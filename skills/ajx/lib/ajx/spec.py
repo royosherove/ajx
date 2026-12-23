@@ -10,7 +10,7 @@ import tomllib
 import urllib.parse
 from pathlib import Path
 
-from . import erroroutput, known_values, plugins
+from . import erroroutput, known_values, plugins, shellchecks
 from .base import env_refs
 from .util import codex_home, env_name_matches, read_json, sha256_bytes, sha256_file
 
@@ -1062,6 +1062,17 @@ def check_warnings(spec):
             if hidden:
                 out.append(erroroutput.hidden_errors_warning(c["name"], hidden))
     return out
+
+
+def shell_warnings(spec, plan):
+    """Commands that can fail unseen, and checks whose program is not on this machine now."""
+    paths = []
+    for cell, _ in plan:
+        path = os.environ.get("PATH", "")  # an environment profile's checks use that of ajx
+        if not environment_for(spec, cell):
+            path = worker_env(spec, cell, auth_for(spec, cell)).get("PATH") or path
+        paths.append(path)
+    return shellchecks.lost_failure_warnings(spec) + shellchecks.missing_program_warnings(spec, paths)
 
 
 def lifetime_warnings(spec, plan):

@@ -357,6 +357,8 @@ var (
 	sources   = map[string]map[string]string{"harness": {}, "auth": {}, "runner": {}, "check": {}}
 	loaded    = map[string]bool{}
 	loadNotes []string
+
+	pythonProblems = map[string]*PythonPluginError{}
 )
 
 // RegisterHarness registers a harness adapter constructor. Later wins.
@@ -522,6 +524,7 @@ func PluginDirs(trialDir string) []string {
 var (
 	pyRegister = regexp.MustCompile(`(?m)^[ \t]*(?:@\s*)?(?:[\w.]+\.)?(\w+)\(\s*(?:kind\s*=\s*)?["'](harness|auth|runner|check)["']\s*,\s*(?:name\s*=\s*)?(?:["']([^"']+)["']|([A-Za-z_]\w*))\s*,?\s*\)`)
 	pyLongText = regexp.MustCompile(`(?s)""".*?"""|\'\'\'.*?\'\'\'`)
+	pyText     = regexp.MustCompile(`["']([^"']+)["']`)
 	pyAlias    = regexp.MustCompile(`\bregister\s+as\s+(\w+)`)
 )
 
@@ -541,7 +544,13 @@ func pyRegistrations(source string) []pyRegistration {
 		name := m[3]
 		if name == "" {
 			constant := regexp.MustCompile(`(?m)^\s*` + m[4] + `\s*(?::\s*\w+\s*)?=\s*["']([^"']+)["']`).FindStringSubmatch(source)
-			if constant == nil {
+			if constant == nil { // `for name in ("one", "two"):`
+				loop := regexp.MustCompile(`(?m)^\s*for\s+` + m[4] + `\s+in\s*[(\[{]([^)\]}]*)[)\]}]`).FindStringSubmatch(source)
+				if loop != nil {
+					for _, each := range pyText.FindAllStringSubmatch(loop[1], -1) {
+						out = append(out, pyRegistration{m[2], each[1]})
+					}
+				}
 				continue
 			}
 			name = constant[1]
@@ -594,10 +603,6 @@ func Load(trialDir string) []string {
 				if NativeEquivalents[filepath.Base(f)] && Has(kind, name) {
 					continue
 				}
-				if kind != "auth" && Has(kind, name) && Source(kind, name) != "python:"+f { // without its sign-in no agent may start
-					notes = append(notes, fmt.Sprintf("%s plugin %q in %s overrides a built-in in the Python CLI; the Go CLI keeps its built-in", kind, name, f))
-					continue
-				}
 				registerPythonPlaceholder(kind, name, f)
 				notes = append(notes, fmt.Sprintf("%s plugin %q is defined in Python (%s); the Go CLI cannot run Python plugins", kind, name, f))
 			}
@@ -616,24 +621,49 @@ func LoadNotes() []string {
 	return append([]string(nil), loadNotes...)
 }
 
+// PythonProblem is why a harness, auth, runner or check of a Python plugin
+// cannot be used here, nil when the name is not that of one.
+func PythonProblem(kind, name string) *PythonPluginError {
+	mu.RLock()
+	defer mu.RUnlock()
+	return pythonProblems[kind+" "+name]
+}
+
 // PythonPluginError is returned by placeholder plugins.
-type PythonPluginError struct{ Kind, Name, Path string }
+type PythonPluginError struct {
+	Kind, Name, Path string
+	BuiltIn          bool // it takes the name of a built-in one
+}
 
 func (e *PythonPluginError) Error() string {
 	if e.Kind == "auth" {
 		return fmt.Sprintf("auth plugin %q is a Python plugin (%s); the Go CLI cannot load it, and the agent would start "+
 			"without that sign-in. Run this trial with the Python CLI (ajx-python), or use a built-in auth type", e.Name, e.Path)
 	}
-	return fmt.Sprintf("%s plugin %q is a Python plugin (%s); the Go CLI cannot load it. Declare it with "+
-		"[adapters.%s] in trial.toml, or run this trial with the Python CLI", e.Kind, e.Name, e.Path, e.Name)
+	way := "Run this trial with the Python CLI (ajx-python)"
+	if e.Kind == "harness" {
+		way = fmt.Sprintf("Declare it with [adapters.%s] in trial.toml, or run this trial with the Python CLI (ajx-python)", e.Name)
+	}
+	if e.BuiltIn {
+		way += fmt.Sprintf(". It takes the place of the built-in %s of that name: to use the built-in one, move the file away", e.Kind)
+	}
+	return fmt.Sprintf("%s plugin %q is a Python plugin (%s); the Go CLI cannot load it. %s", e.Kind, e.Name, e.Path, way)
 }
 
 func registerPythonPlaceholder(kind, name, path string) {
-	perr := &PythonPluginError{kind, name, path}
+	perr := &PythonPluginError{kind, name, path, Source(kind, name) == "builtin"}
+	mu.Lock()
+	if before := pythonProblems[kind+" "+name]; before != nil {
+		perr.BuiltIn = before.BuiltIn
+	}
+	pythonProblems[kind+" "+name] = perr
+	mu.Unlock()
 	src := "python:" + path
 	switch kind {
 	case "harness":
-		RegisterHarness(name, src, func() Harness { return &pythonHarness{err: perr} })
+		RegisterHarness(name, src, func() Harness {
+			return &pythonHarness{BaseHarness: BaseHarness{CanReport: true}, err: perr} // whether it can is for Python to say
+		})
 	case "auth":
 		RegisterAuth(name, src, func(conf M) Auth { return &pythonAuth{AuthBase: NewAuthBase(conf), err: perr} })
 	case "runner":

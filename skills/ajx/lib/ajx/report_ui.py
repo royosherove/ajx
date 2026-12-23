@@ -829,6 +829,9 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
                        'not show that the worker did the task.</div>')
         if row.get("verify_auth_errors"):
             out.append('<div class="notice warn">Verification encountered credential errors. Inspect the checks before comparing outcomes.</div>')
+        if row.get("verify_without_program"):
+            out.append(f'<div class="notice warn">{row["verify_without_program"]} check(s) did not find a program they need, so the verdict '
+                       'may say nothing about the work. Inspect the checks before comparing outcomes.</div>')
         out.append("".join(ask_card(ask, n, prefix=prefix, compact=True) for n, ask in enumerate(asks)) if asks else empty_register(data))
         out.append('<details><summary>Configuration coverage and limits</summary><p class="small">'
                    + esc("; ".join(f"{label}: {value}" for label, value in profiles[4:]))

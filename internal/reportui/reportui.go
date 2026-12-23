@@ -1680,6 +1680,9 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 		if util.Truthy(row["verify_auth_errors"]) {
 			out = append(out, `<div class="notice warn">Verification encountered credential errors. Inspect the checks before comparing outcomes.</div>`)
 		}
+		if util.Truthy(row["verify_without_program"]) {
+			out = append(out, `<div class="notice warn">`+Esc(row["verify_without_program"])+` check(s) did not find a program they need, so the verdict may say nothing about the work. Inspect the checks before comparing outcomes.</div>`)
+		}
 		if len(asks) > 0 {
 			var cards strings.Builder
 			for n, ask := range asks {

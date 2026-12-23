@@ -757,16 +757,20 @@ def checked_outcome(outcome, state):
     return "worker_failed" if outcome == "succeeded" and worker_problem(state) else outcome
 
 
-def verdict_doubt(outcome, checks_with_auth_errors, state, notes=()):
+def verdict_doubt(outcome, checks_with_auth_errors, state, verify=None):
     """What must stand beside a verified outcome wherever it is shown: checks that hit credential errors
     measured ajx's access, and checks that failed after a worker that did not end well judged only what it
-    left. notes: of the checks whose answer can say something else than it seems to. "" when the outcome needs no such words. The native CLI's envcheck.VerdictDoubt is the same rule."""
+    left. verify holds the notes of checks whose answer can say something else than it seems to, or whose program
+    was not there. "" when the outcome needs no such words. The native CLI's envcheck.VerdictDoubt is the same rule."""
     if was_cut(state):
         return ""  # nor does what the earlier checks met
     count = len(checks_with_auth_errors or [])
     problem = worker_problem(state) if outcome in ("failed", "partial") else None
+    missing = len((verify or {}).get("checks_without_program") or [])
+    notes = len((verify or {}).get("check_notes") or []) - missing
     return "; ".join(([f"{count} check(s) hit credential errors"] if count else [])
-                     + ([f"{len(notes)} check(s) have a note on what they saw"] if notes else []) + ([problem] if problem else []))
+                     + ([f"{missing} check(s) did not find a program they need"] if missing else [])
+                     + ([f"{notes} check(s) have a note on what they saw"] if notes > 0 else []) + ([problem] if problem else []))
 
 
 def teardown_summary(results, defined, ran):

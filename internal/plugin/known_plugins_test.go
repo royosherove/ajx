@@ -26,9 +26,11 @@ HELP = 'use @register("auth", "in-a-string")'
 )
 @register("auth", NAME)
 register("check", "called")(Thing)
+for each in ("first", "second"):
+    register("runner", each)(Thing)
 @property
 `
-	want := "[{auth plain} {auth module} {auth alias} {auth keyword} {auth many-lines} {auth constant} {check called}]"
+	want := "[{auth plain} {auth module} {auth alias} {auth keyword} {auth many-lines} {auth constant} {check called} {runner first} {runner second}]"
 	if got := fmt.Sprint(pyRegistrations(source)); got != want {
 		t.Errorf("got %s\nwant %s", got, want)
 	}

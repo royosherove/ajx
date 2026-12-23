@@ -274,6 +274,7 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
         "task_outcome_verified": envcheck.task_outcome(verify.get("outcome"), state),
         "verification_scope": _verification_scope(verify, state),
         **({"checks_with_auth_errors": _auth_error_checks(verify, state)} if _auth_error_checks(verify, state) else {}),
+        **({"checks_without_program": _checks_without_program(verify, state)} if _checks_without_program(verify, state) else {}),
         "journey_provenance": state.get("journey_provenance"),
         "narration_failure": state.get("narration_failure"),
         "reporter": {k: spec["reporter"].get(k) for k in ("harness", "model", "effort")},
@@ -422,6 +423,11 @@ def _auth_error_checks(verify, state):
     return [] if envcheck.was_cut(state) else verify.get("checks_with_auth_errors") or []
 
 
+def _checks_without_program(verify, state):
+    """The checks that did not find a program they need."""
+    return [] if envcheck.was_cut(state) else verify.get("checks_without_program") or []
+
+
 def _verification_scope(verify, state):
     """What the outcome of a run rests on, with every doubt first: the report, asks.md and run.json show it
     beside the outcome."""
@@ -430,7 +436,7 @@ def _verification_scope(verify, state):
     if not verify.get("checks"):
         return "no checks defined"
     doubts = [envcheck.CHECK_CUT] if envcheck.was_cut(state) else [
-        envcheck.worker_problem(state), envcheck.verdict_doubt(None, verify.get("checks_with_auth_errors"), state, verify.get("check_notes"))]
+        envcheck.worker_problem(state), envcheck.verdict_doubt(None, verify.get("checks_with_auth_errors"), state, verify)]
     left = f", {len(verify['checks_not_made'])} could not be made" if verify.get("checks_not_made") and not envcheck.was_cut(state) else ""
     return "; ".join([*filter(None, doubts), f"{verify.get('passed', 0)}/{verify.get('total', 0)} ajx checks passed{left}",
                       "; ".join(c["name"] for c in verify["checks"])])
@@ -605,6 +611,9 @@ def _refresh_verdict(run, verify, state):
     run.pop("checks_with_auth_errors", None)
     if _auth_error_checks(verify, state):
         run["checks_with_auth_errors"] = _auth_error_checks(verify, state)
+    run.pop("checks_without_program", None)
+    if _checks_without_program(verify, state):
+        run["checks_without_program"] = _checks_without_program(verify, state)
     limitations, now_text = [], _verify_limitation({} if envcheck.was_cut(state) else verify)
     for item in run.get("limitations") or []:
         if not (isinstance(item, str) and item.startswith("verify: ") and item.endswith(_VERIFY_LIMITATION_END)):
@@ -717,7 +726,7 @@ def _cell_row(run_dir):
         "runner": run.get("runner"),
         "product_version": run.get("product", {}).get("version"),
         "declared": _short_text(run.get("task_outcome_declared") or "", 160), "verified": verified,
-        "verified_doubt": envcheck.verdict_doubt(verified, auth_errors, state, verify.get("check_notes")) or None,
+        "verified_doubt": envcheck.verdict_doubt(verified, auth_errors, state, verify) or None,
         "worker_problem": envcheck.worker_problem(state) if verified in ("worker_failed", "failed", "partial") else None,
         "stop_reason": run.get("task_stop_reason") or execute.get("stop_reason"),
         "elapsed_seconds": s.get("elapsed_seconds"),
@@ -738,7 +747,7 @@ def _cell_row(run_dir):
         **profile_records(run_dir, state, existing=run),
         "artifacts": profile_artifacts(run_dir),
         "attempts_at_once": execute.get("attempts_at_once"),
-        "verify_auth_errors": len(auth_errors),
+        "verify_auth_errors": len(auth_errors), "verify_without_program": len(_checks_without_program(verify, state)),
         "limitations": len(run.get("limitations") or []),
     }
 

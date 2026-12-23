@@ -1067,7 +1067,7 @@ def _write_ask(w, ask_id, ask, name, run, state, events):
         w.add(f"Note: the agent's run did not complete (stop reason {w.span(stop)}), so the evidence may be partial.\n")
     auth_errors = run.get("checks_with_auth_errors")
     verified = _str(task_outcome(run.get("task_outcome_verified"), state))
-    doubt = verdict_doubt(None, auth_errors if isinstance(auth_errors, list) else None, state)
+    doubt = verdict_doubt(None, auth_errors if isinstance(auth_errors, list) else None, state, run)
     if verified and doubt:
         w.add(f"Note: the task's verified outcome was {w.span(verified)} ({doubt}).\n")
     elif verified and verified != "succeeded":

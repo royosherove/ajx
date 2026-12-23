@@ -13,9 +13,11 @@ import (
 func pythonPluginProblems(sp util.M, cell util.M) []string {
 	var out []string
 	add := func(kind, name string) {
-		src := plugin.Source(kind, name)
-		if path, ok := strings.CutPrefix(src, "python:"); ok && name != "" {
-			msg := (&plugin.PythonPluginError{Kind: kind, Name: name, Path: path}).Error()
+		if _, declared := util.MapOr(sp["adapters"])[name]; kind == "harness" && declared {
+			return // the trial's own adapter goes first
+		}
+		if problem := plugin.PythonProblem(kind, name); problem != nil {
+			msg := problem.Error()
 			if !util.Contains(out, msg) {
 				out = append(out, msg)
 			}
@@ -26,6 +28,7 @@ func pythonPluginProblems(sp util.M, cell util.M) []string {
 		cells = []util.M{cell}
 	} else {
 		add("harness", util.S(util.Get(sp, "reporter", "harness")))
+		add("runner", "local") // the reporter's
 		// Doctor asks the auth plugin itself about its cell.
 		for _, c := range append(util.Maps(sp["cells"]), util.MapOr(sp["reporter"])) {
 			name := util.S(c["auth"])
@@ -42,10 +45,29 @@ func pythonPluginProblems(sp util.M, cell util.M) []string {
 	}
 	for _, c := range cells {
 		add("harness", util.S(c["harness"]))
+		if spec.EnvironmentFor(sp, c) == nil {
+			if rn, err := spec.RunnerFor(sp, c); err == nil {
+				add("runner", rn.Name())
+			}
+		}
 	}
 	if cell == nil {
 		for _, v := range util.Maps(sp["verify"]) {
 			add("check", util.S(v["type"]))
+		}
+	}
+	return out
+}
+
+// otherPluginProblems are those that belong to no cell: a check's, the reporter's.
+func otherPluginProblems(sp util.M) []string {
+	var cells, out []string
+	for _, c := range util.Maps(sp["cells"]) {
+		cells = append(cells, pythonPluginProblems(sp, c)...)
+	}
+	for _, problem := range pythonPluginProblems(sp, nil) {
+		if !util.Contains(cells, problem) && !strings.HasPrefix(problem, "auth ") { // doctor asks each sign-in itself
+			out = append(out, problem)
 		}
 	}
 	return out

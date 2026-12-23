@@ -622,7 +622,7 @@ def cmd_doctor(args):
         for warning in specmod.runner_warnings(spec, specmod.run_plan(spec)):
             print(f"    WARNING {warning}")
         plan = specmod.run_plan(spec)
-        for warning in specmod.port_warnings(spec, plan):
+        for warning in specmod.port_warnings(spec, plan) + specmod.shell_warnings(spec, plan):
             print(f"    WARNING {warning}")
         for note in specmod.shared_home_notes(spec, plan):
             print(f"    NOTE {note}")
@@ -1195,7 +1195,7 @@ def _trial_warnings(spec, plan):
     return (_task_warnings(spec) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
             + specmod.runner_warnings(spec, plan) + specmod.cell_warnings(spec, plan)
             + specmod.lifetime_warnings(spec, plan) + specmod.http_check_warnings(spec, plan)
-            + specmod.port_warnings(spec, plan))
+            + specmod.port_warnings(spec, plan) + specmod.shell_warnings(spec, plan))
 
 
 def cmd_validate(args):

@@ -862,7 +862,7 @@ func (w *writer) ask(askID string, ask M, name string, run, state M, events map[
 		w.add("Note: the agent's run did not complete (stop reason " + w.span(stop) + "), so the evidence may be partial.\n")
 	}
 	verified := str(envcheck.TaskOutcome(run["task_outcome_verified"], state))
-	if doubt := envcheck.VerdictDoubt(nil, len(util.List(run["checks_with_auth_errors"])), 0, state); verified != "" && doubt != "" {
+	if doubt := envcheck.VerdictDoubt(nil, len(util.List(run["checks_with_auth_errors"])), run, state); verified != "" && doubt != "" {
 		w.add("Note: the task's verified outcome was " + w.span(verified) + " (" + doubt + ").\n")
 	} else if verified != "" && verified != "succeeded" {
 		w.add("Note: the task's verified outcome was " + w.span(verified) + ".\n")
