@@ -479,7 +479,7 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
     # Files with an earlier output of ajx. A check may read that: another output there is named, anything else is a change.
     saved = _keys_of(c.record.get("saved"), label)
     held = set()   # the folders that held files
-    for key in was.keys() - opened:
+    for key in was:
         folder = os.path.dirname(key)
         while folder and folder not in held:
             held.add(folder)

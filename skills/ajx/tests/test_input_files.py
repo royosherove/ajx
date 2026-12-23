@@ -370,10 +370,13 @@ class InputFilesTest(unittest.TestCase):
         """`| tee` makes an empty file too: only ajx's own lines in it, or its end, are excused."""
         empty = self.root / "errors.txt"
         empty.touch()
+        (self.root / "cases").mkdir()
+        (self.root / "cases" / ".gitkeep").touch()
         self.run_matrix()
         self.assertEqual((self.since().changed, self.since().unsure), ([], []))
         empty.write_text("bad row\n")
-        self.assertEqual(self.since().changed, ["errors.txt (changed)"])
+        (self.root / "cases" / "new.json").write_text("{}")
+        self.assertEqual(self.since().changed, ["cases/new.json (new)", "errors.txt (changed)"])
 
     def test_an_output_saved_before_the_first_run_is_known(self):
         log = self.root / "logs" / "s.txt"
