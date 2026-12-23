@@ -131,9 +131,9 @@ var contractCellKeys = []string{"harness", "model", "effort", "config", "auth", 
 // CellsContract is what every attempt in one output folder must share: cell
 // definitions, the fixed reporter and the limits. New cells and repetitions may
 // be added; changing these means a new output folder.
-func CellsContract(spec M) M {
+func CellsContract(sp M) M {
 	cells := M{}
-	for _, c := range util.Maps(spec["cells"]) {
+	for _, c := range util.Maps(sp["cells"]) {
 		entry := M{}
 		for _, k := range contractCellKeys {
 			entry[k] = c[k]
@@ -144,19 +144,52 @@ func CellsContract(spec M) M {
 			envList[i] = k
 		}
 		entry["env"] = envList
+		if spec.MountsBeside(sp, c) {
+			entry["mounts"] = "beside trial.toml"
+		}
 		cells[util.Str(c["id"])] = entry
 	}
-	reporterSpec := util.MapOr(spec["reporter"])
+	reporterSpec := util.MapOr(sp["reporter"])
 	reporter := M{}
 	for _, k := range []string{"harness", "model", "effort", "auth"} {
 		reporter[k] = reporterSpec[k]
 	}
-	trial := util.MapOr(spec["trial"])
+	trial := util.MapOr(sp["trial"])
 	limits := M{}
 	for _, k := range []string{"timeout_seconds", "narrate_timeout_seconds", "max_budget_usd", "cache", "shell_startup"} {
 		limits[k] = trial[k]
 	}
 	return M{"cells": cells, "reporter": reporter, "limits": limits}
+}
+
+// reported: a recorded attempt holds something the reporter made: its asks, or
+// a journey in the agent's place. A damaged record cannot say no.
+func reported(out string) bool {
+	states, _ := filepath.Glob(filepath.Join(out, "runs", "*", "state.json"))
+	for _, path := range states {
+		state, stateErr := ReadJSON(path, M{})
+		asks, asksErr := ReadJSON(filepath.Join(filepath.Dir(path), "asks.json"), M{})
+		saved, isMap := state.(M)
+		register, isRegister := asks.(M)
+		if stateErr != nil || asksErr != nil || !isMap || !isRegister ||
+			util.Truthy(util.Get(saved, "narrate", "reconstruction")) || register["extraction_status"] == "ok" ||
+			util.Truthy(saved["extract"]) && !util.Truthy(util.Get(saved, "extract", "is_error")) {
+			return true
+		}
+	}
+	return false
+}
+
+// SavedContract is the recorded contract of an output folder. The reporter
+// counts from its first result on: while every call of it failed there is
+// nothing to compare, and another one may take over in the same folder.
+func SavedContract(meta M, out string) M {
+	saved := util.Map(meta["cells_contract"])
+	if util.Truthy(saved["reporter"]) && !reported(out) {
+		saved = util.Copy(saved)
+		delete(saved, "reporter")
+	}
+	return saved
 }
 
 // ContractChanges lists readable differences that would mix configurations in
@@ -174,6 +207,9 @@ func ContractChanges(saved, current M) []string {
 			continue
 		}
 		after := util.MapOr(afterV)
+		if after["mounts"] != nil && before["mounts"] == nil {
+			out = append(out, fmt.Sprintf("cell %s mounts: an older ajx did not give docker the folders of ./ and ../, this one does", cid))
+		}
 		for _, k := range orderedKeys(before, append(append([]string{}, contractCellKeys...), "env")) {
 			if !PyEqual(before[k], after[k]) {
 				out = append(out, fmt.Sprintf("cell %s %s: %s -> %s", cid, k, PyRepr(before[k]), PyRepr(after[k])))
@@ -222,7 +258,7 @@ func ProfileContract(profiles M) string {
 	for name, profile := range util.MapOr(profiles["agent_configurations"]) {
 		configs[name] = nilIfEmpty(agentconfig.ResumeContract(util.Map(profile)))
 	}
-	return CanonicalJSON(M{"environments": util.MapOr(profiles["environments"]), "agent_configurations": configs}, true)
+	return CanonicalJSON((M{"environments": util.MapOr(profiles["environments"]), "agent_configurations": configs}), true)
 }
 
 // ---------------------------------------------------------------- lock

@@ -47,8 +47,8 @@ func TestItemsMatchTheConsolePage(t *testing.T) {
 	}
 	// An item can also arrive without a literal id (I.push(make(m))): the
 	// page pushes its ten items in this many places.
-	if pushes := strings.Count(body[:end], "I.push("); pushes != 18 {
-		t.Fatalf("the coach now pushes items in %d places, not 18: check for a new or removed item, then update this count", pushes)
+	if pushes := strings.Count(body[:end], "I.push("); pushes != 19 {
+		t.Fatalf("the coach now pushes items in %d places, not 19: check for a new or removed item, then update this count", pushes)
 	}
 }
 
@@ -166,6 +166,10 @@ func TestRules(t *testing.T) {
 			"x\n", []string{"att"}},
 		{"two models with three attempts", "repetitions = 3", "", verify + strong +
 			"[[cells]]\nid = \"a\"\nharness = \"claude-code\"\nmodels = [\"sonnet\", \"opus\"]\n", "x\n", nil},
+		{"models its agent does not take", "repetitions = 3", "", verify + strong + "[adapters.x]\nexecute = [\"x\", \"{prompt}\"]\nclean_args = []\n" +
+			"[[cells]]\nid = \"a\"\nharness = \"x\"\nmodels = [\"m\", \"n\"]\n", "x\n", []string{"one"}},
+		{"an effort its agent does not take", "repetitions = 3", "", verify + strong + "[[cells]]\nid = \"a\"\nharness = \"cursor-agent\"\neffort = \"low\"\n" +
+			"[[cells]]\nid = \"b\"\nharness = \"cursor-agent\"\neffort = \"high\"\n", "x\n", []string{"clean", "one"}},
 		{"identical workers", "repetitions = 3", "", good + "[[cells]]\nid = \"b\"\nharness = \"claude-code\"\n", "x\n", []string{"one"}},
 		{"workers differ in one thing", "repetitions = 3", "", good + "model = \"sonnet\"\n" +
 			"[[cells]]\nid = \"b\"\nharness = \"claude-code\"\nmodel = \"opus\"\n", "x\n", nil},

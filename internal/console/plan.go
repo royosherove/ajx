@@ -13,6 +13,7 @@ import (
 	"github.com/royosherove/ajx/internal/render/pyfmt"
 	"github.com/royosherove/ajx/internal/reportui"
 	"github.com/royosherove/ajx/internal/runner"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -43,7 +44,8 @@ func validated(trial, text string, prompt *string) (M, string) {
 		}
 		text = t
 	}
-	if err := os.WriteFile(tmp, []byte(text), 0o644); err != nil {
+	current, _ := os.ReadFile(trial)
+	if err := os.WriteFile(tmp, []byte(likeFile(text, current)), 0o644); err != nil {
 		return nil, err.Error()
 	}
 	sp, err := specLoad(tmp)
@@ -79,8 +81,8 @@ func folderLock(trial string, newSpec M, beforeText, text string, promptBytes []
 			"agent_configurations": getOr(sp, "agent_configurations", M{})}
 	}
 	promptSha := meta["task_prompt_sha256"]
-	recorded := util.Map(meta["normalized_profiles"])
-	contract := util.Map(meta["cells_contract"])
+	recorded := util.Map(spec.AsToday(newSpec, meta["normalized_profiles"]))
+	contract := util.Map(spec.AsToday(newSpec, runner.SavedContract(meta, out)))
 	if same {
 		promptSha = util.Or(promptSha, util.Get(current, "task", "prompt_sha256"))
 		if len(recorded) == 0 {
@@ -100,7 +102,7 @@ func folderLock(trial string, newSpec M, beforeText, text string, promptBytes []
 	if len(contract) > 0 {
 		found = append(found, runner.ContractChanges(contract, runner.CellsContract(newSpec))...)
 	}
-	if inputs := util.Map(meta["task_inputs"]); len(inputs) > 0 { // recorded by `ajx run`: comparable for any folder
+	if inputs := util.Map(spec.AsToday(newSpec, meta["task_inputs"])); len(inputs) > 0 { // recorded by `ajx run`: comparable for any folder
 		now := jsonRoundTrip(runner.TaskInputs(newSpec))
 		for _, k := range lockedInputs {
 			if !runner.PyEqual(orEmptyList(inputs[k[0]]), orEmptyList(now[k[0]])) {
@@ -185,7 +187,7 @@ func savePlan(trial string, model any, baseSha, promptSha any, actor string, dry
 	if !utf8.Valid(beforeBytes) {
 		return nil, fmt.Errorf("'utf-8' codec can't decode %s", trial)
 	}
-	beforeText := strings.ReplaceAll(string(beforeBytes), "\r\n", "\n") // edited and written with LF
+	beforeText := strings.ReplaceAll(string(beforeBytes), "\r\n", "\n") // edited with LF; writeTrial gives the file its own line ends
 	current, err := planedit.ReadModelText(trial, beforeText)
 	var rendered *planedit.Rendered
 	var changeList []planedit.Change
@@ -227,7 +229,8 @@ func savePlan(trial string, model any, baseSha, promptSha any, actor string, dry
 	promptChanged := prompt != nil && withNewline(*prompt) != withNewline(currentPrompt)
 	var body *string
 	if promptChanged {
-		b := withNewline(*prompt) // the prompt is saved with one final newline
+		onDisk, _ := os.ReadFile(promptFile)
+		b := likeFile(strings.ReplaceAll(withNewline(*prompt), "\r\n", "\n"), onDisk) // the prompt is saved with one final newline
 		body = &b
 	}
 	problems := []any{}

@@ -74,6 +74,7 @@ func stepSummary(sess *ci.Session) error {
 }
 
 func cmdCI(ns *Namespace) (int, error) {
+	defer tellSignIn()
 	var rate *float64
 	// A script's unset variable: refused, never the whole trial or a run without the policy.
 	for _, o := range [][2]string{{"cells", "--cells"}, {"policy", "--policy"}, {"min_success_rate", "--min-success-rate"}} {
@@ -147,6 +148,7 @@ func cmdCI(ns *Namespace) (int, error) {
 						}
 						appendStep(func(m string) { fmt.Fprintln(Stderr, m) })
 						runner.PurgeSignInsNow()
+						tellSignIn()
 						exit(code)
 					})
 				}

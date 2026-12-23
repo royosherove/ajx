@@ -50,8 +50,9 @@ its chat companion executable. Follow the reference for exact support.
 
 Set `[task] identity_cmd` to show the account the way the worker will use it.
 Add a `[[preflight]]` that authenticates with the credentials verification and
-teardown use. No worker starts until required preflights pass. Tag external
-resources with `$AJX_RUN_TOKEN` and tear down by that tag. Let cleanup errors
+teardown use. No worker starts until required preflights pass. Ask in the task
+prompt for external resources to be tagged with `$AJX_RUN_TOKEN` (the worker has
+that variable too, with the same value) and tear down by that tag. Let cleanup errors
 fail; do not hide them with `true`. A check intentionally testing access denial
 can set `allow_auth_errors = true`. See `examples/aws-cloud/`.
 

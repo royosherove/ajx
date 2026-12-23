@@ -83,7 +83,15 @@ var survivePipe = sync.OnceFunc(func() {
 // runMatrix is replaceable in tests.
 var runMatrix = runner.RunMatrix
 
+// tellSignIn ends a command that gave an agent a copy of the sign-in.
+func tellSignIn() {
+	for _, note := range util.SignInNotes() {
+		fmt.Fprintln(Stderr, "\nSIGN-IN: "+note)
+	}
+}
+
 func cmdRun(ns *Namespace) (int, error) {
+	defer tellSignIn()
 	return WithSignals(func(ctx context.Context) (int, error) { return runCmd(ctx, ns) })
 }
 
@@ -94,7 +102,8 @@ func runCmd(ctx context.Context, ns *Namespace) (int, error) {
 		}
 	}
 	stages := splitList(ns.Str("stages"))
-	sp, err := spec.Load(ns.Str("trial"), spec.LoadOpts{CleanupOnly: runner.CleanupOnly(stages)})
+	sp, err := spec.Load(ns.Str("trial"), spec.LoadOpts{CleanupOnly: runner.CleanupOnly(stages),
+		Reads: len(stages) > 0 && !util.Contains(stages, "prepare") && !util.Contains(stages, "execute")})
 	if err != nil {
 		return 2, err
 	}
@@ -124,6 +133,15 @@ func runCmd(ctx context.Context, ns *Namespace) (int, error) {
 		logTo = Stderr
 	}
 	log := func(m string) { fmt.Fprintf(logTo, "[%s] %s\n", time.Now().Format("15:04:05"), m) }
+	if !ns.Bool("dry_run") && !runner.CleanupOnly(stages) {
+		plan, err := spec.RunPlan(sp, splitList(ns.Str("cells")))
+		if err != nil {
+			return 2, err
+		}
+		for _, w := range spec.CellWarnings(sp, plan) {
+			log("WARNING " + w)
+		}
+	}
 	var onlyRuns []string
 	if ns.Has("runs") { // given but empty names no attempt: refused, never the whole matrix
 		onlyRuns = append([]string{}, splitList(ns.Str("runs"))...)

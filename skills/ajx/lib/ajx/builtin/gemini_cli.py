@@ -6,7 +6,8 @@ tool_result{tool_id,status,output,error}, error{severity,message},
 result{status,stats{total_tokens,input_tokens,output_tokens,duration_ms,tool_calls}}.
 """
 
-from ..base import auth_args, Auth, Harness, empty_telemetry, finish_tool, stream_records, text_event, tool_event
+from ..base import (auth_args, Auth, Harness, empty_telemetry, finish_tool, permission_args, prompt_args, stream_records,
+                    text_event, tool_event)
 from ..cloud_auth import CloudAuth
 from ..plugins import register
 
@@ -18,6 +19,7 @@ class GeminiCli(Harness):
     can_resume = True
     clean_supported = False       # ~/.gemini settings/GEMINI.md/extensions are always read
     default_auth = "gemini-login"
+    takes = ("model", "permission_args")
     telemetry = "session output tokens + tool-call count from result.stats; event timestamps"
 
     def _common(self, ctx):
@@ -26,9 +28,11 @@ class GeminiCli(Harness):
 
     def execute(self, ctx):
         argv = ["gemini", "--output-format", "stream-json"] + self._common(ctx)
-        argv += ctx["cell"].get("permission_args") or ["--yolo"]
-        argv += list(ctx["cell"].get("args") or []) + ["-p", ctx["prompt_text"]]
-        proc = self.run(ctx, argv, "execute")
+        argv += permission_args(ctx, "--yolo")
+        # without -p it reads the prompt from standard input (packages/cli/src/gemini.tsx)
+        prompt, stdin = prompt_args(ctx["prompt_text"], "-p")
+        argv += list(ctx["cell"].get("args") or []) + prompt
+        proc = self.run(ctx, argv, "execute", stdin_data=stdin)
         proc["argv"] = self.safe_argv(ctx, argv, hide=(ctx["prompt_text"],))
         proc["session_id"] = _init_session(ctx["run_dir"] / "execute.raw.jsonl")
         return proc
@@ -39,8 +43,9 @@ class GeminiCli(Harness):
             return None
         argv = ["gemini", "--output-format", "stream-json", "--resume", sid,
                 "--approval-mode", "default"] + self._common(ctx)
-        proc = self.run(ctx, argv + ["-p", prompt], "narrate")
-        proc.update(argv=self.safe_argv(ctx, argv + ["-p", prompt], hide=(prompt,)), session_id=sid,
+        text, stdin = prompt_args(prompt, "-p")
+        proc = self.run(ctx, argv + text, "narrate", stdin_data=stdin)
+        proc.update(argv=self.safe_argv(ctx, argv + text, hide=(prompt,)), session_id=sid,
                     tools_disabled="approval-mode default; headless tool requests are not approved")
         return proc
 
@@ -48,7 +53,7 @@ class GeminiCli(Harness):
         out = empty_telemetry(timestamp_source="gemini event timestamps (fallback: arrival)",
                               limitations=["gemini-cli adapter not verified live by ajx tests",
                                            "gemini-cli reads ~/.gemini config; cannot be made clean"])
-        calls, events, buf, buf_at, result, tool_ids = {}, [], [], None, None, set()
+        calls, events, texts, buf, buf_at, result, tool_ids = {}, [], [], [], None, None, set()
         for at, ev, _ in stream_records(ctx["run_dir"] / f"{stage}.raw.jsonl"):
             if not ev:
                 continue
@@ -64,6 +69,7 @@ class GeminiCli(Harness):
                 continue
             if buf and t != "message":
                 events.append(text_event("".join(buf), buf_at))
+                texts.append("".join(buf).strip())
                 buf, buf_at = [], None
             if t == "tool_use":
                 tid = ev.get("tool_id")
@@ -77,8 +83,9 @@ class GeminiCli(Harness):
                 result = ev
         if buf:
             events.append(text_event("".join(buf), buf_at))
+            texts.append("".join(buf).strip())
         out["events"] = events
-        texts = [e["text"] for e in events if e["kind"] == "text"]
+        texts = [t for t in texts if t]   # a line end after the last tool call is not the last word
         out["final_text"] = (texts[-1] if stage == "execute" else "\n".join(texts)) if texts else ""
         if result:
             stats = result.get("stats") or {}

@@ -6,7 +6,8 @@ tool_call{<kind>ToolCall{args, result}}}, result{subtype,result,session_id,durat
 No token counts are exposed.
 """
 
-from ..base import auth_args, Auth, Harness, empty_telemetry, finish_tool, stream_records, text_event, tool_event
+from ..base import (auth_args, Auth, Harness, empty_telemetry, finish_tool, permission_args, prompt_args, stream_records,
+                    text_event, tool_event)
 from ..plugins import register
 
 
@@ -17,6 +18,7 @@ class CursorAgent(Harness):
     can_resume = True
     clean_supported = False
     default_auth = "cursor-login"
+    takes = ("model", "permission_args")
     telemetry = "tool calls, assistant text, arrival timestamps; no tokens"
 
     def _common(self, ctx):
@@ -25,9 +27,12 @@ class CursorAgent(Harness):
 
     def execute(self, ctx):
         argv = ["cursor-agent", "-p", "--output-format", "stream-json"] + self._common(ctx)
-        argv += ctx["cell"].get("permission_args") or ["--force"]
-        argv += list(ctx["cell"].get("args") or []) + [ctx["prompt_text"]]
-        proc = self.run(ctx, argv, "execute")
+        argv += permission_args(ctx, "--force")
+        # Cursor's docs do not name standard input. Other public tools give cursor-agent its prompt that way,
+        # with -p and no prompt argument (nexu-io/open-design, NikolayS/pgroast).
+        prompt, stdin = prompt_args(ctx["prompt_text"])
+        argv += list(ctx["cell"].get("args") or []) + prompt
+        proc = self.run(ctx, argv, "execute", stdin_data=stdin)
         proc["argv"] = self.safe_argv(ctx, argv, hide=(ctx["prompt_text"],))
         proc["session_id"] = _sid(ctx["run_dir"] / "execute.raw.jsonl")
         return proc
@@ -37,8 +42,9 @@ class CursorAgent(Harness):
         if not sid:
             return None
         argv = ["cursor-agent", "-p", "--output-format", "stream-json", "--resume", sid] + self._common(ctx)
-        proc = self.run(ctx, argv + [prompt], "narrate")
-        proc.update(argv=self.safe_argv(ctx, argv + [prompt], hide=(prompt,)), session_id=sid,
+        text, stdin = prompt_args(prompt)
+        proc = self.run(ctx, argv + text, "narrate", stdin_data=stdin)
+        proc.update(argv=self.safe_argv(ctx, argv + text, hide=(prompt,)), session_id=sid,
                     tools_disabled="no --force; headless writes/commands are not approved")
         return proc
 
@@ -46,7 +52,7 @@ class CursorAgent(Harness):
         out = empty_telemetry(timestamp_source="ajx line-arrival timestamps",
                               limitations=["cursor-agent adapter not verified live by ajx tests",
                                            "cursor-agent exposes no token counts"])
-        calls, events = {}, []
+        calls, events, texts = {}, [], []
         for at, ev, _ in stream_records(ctx["run_dir"] / f"{stage}.raw.jsonl"):
             if not ev:
                 continue
@@ -59,6 +65,7 @@ class CursorAgent(Harness):
                                if isinstance(c, dict))
                 if text.strip():
                     events.append(text_event(text, at))
+                    texts.append(text.strip())
             elif t == "tool_call":
                 cid = ev.get("call_id")
                 body = ev.get("tool_call") or {}
@@ -76,8 +83,8 @@ class CursorAgent(Harness):
                 out["harness_reported"].update(duration_ms=ev.get("duration_ms"), is_error=ev.get("is_error"))
         out["events"] = events
         out["tool_status"] = "partial" if calls else "unavailable"
-        if stage == "narrate" and not out["final_text"]:
-            out["final_text"] = "\n".join(e["text"] for e in events if e["kind"] == "text")
+        if texts and not str(out["final_text"]).strip():
+            out["final_text"] = texts[-1] if stage == "execute" else "\n".join(texts)
         return out
 
 

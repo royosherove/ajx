@@ -5,7 +5,7 @@ flag through cell.args if your Copilot CLI version offers JSON output; or subcla
 adapter in a plugin to parse its session logs (~/.copilot/session-state/).
 """
 
-from ..base import auth_args, Auth, Harness, empty_telemetry, read_jsonl
+from ..base import auth_args, Auth, Harness, empty_telemetry, permission_args, plain_output, prompt_args
 from ..plugins import register
 
 
@@ -16,23 +16,25 @@ class CopilotCli(Harness):
     can_resume = False            # resume needs an interactive picker or a session id we cannot read
     clean_supported = False
     default_auth = "github-login"
+    takes = ("model", "permission_args")
     telemetry = "wall clock and stdout only"
 
     def execute(self, ctx):
-        argv = ["copilot", "-p", ctx["prompt_text"]]
+        # it takes a piped prompt when -p is not there ("Run Copilot CLI programmatically", docs.github.com)
+        prompt, stdin = prompt_args(ctx["prompt_text"], "-p")
+        argv = ["copilot"] + prompt
         if ctx["cell"].get("model"):
             argv += ["--model", ctx["cell"]["model"]]
-        argv += ctx["cell"].get("permission_args") or ["--allow-all-tools"]
+        argv += permission_args(ctx, "--allow-all-tools")
         argv += auth_args(ctx) + list(ctx["cell"].get("args") or [])
-        proc = self.run(ctx, argv, "execute")
+        proc = self.run(ctx, argv, "execute", stdin_data=stdin)
         proc["argv"] = self.safe_argv(ctx, argv, hide=(ctx["prompt_text"],))
         proc["session_id"] = None
         return proc
 
     def normalize(self, ctx, stage, exclude_message_ids=()):
-        lines = [r.get("line", "") for r in read_jsonl(ctx["run_dir"] / f"{stage}.raw.jsonl")]
         return empty_telemetry(model_ids=[ctx["cell"].get("model") or "copilot default (unrecorded)"],
-                               final_text="\n".join(lines[-80:]),
+                               **plain_output(ctx["run_dir"] / f"{stage}.raw.jsonl"),
                                timestamp_source="ajx process start/stop and stdout arrival",
                                limitations=["copilot-cli adapter not verified live by ajx tests",
                                             "copilot-cli headless output has no tool/token telemetry",

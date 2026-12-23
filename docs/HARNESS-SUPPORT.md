@@ -86,6 +86,42 @@ Codex's reporter sandbox permits read-only commands. Kiro retains user
 configuration and reports that limit. A fresh session or restricted tool policy
 is not a guarantee of complete filesystem or context isolation.
 
+## Cell settings each agent takes
+
+A cell setting that an agent does not take changes nothing in its command.
+AJX names such an `effort` or `model` in `validate`, `doctor` and `run`, leaves
+it out of the run's recorded settings, and says when two cells start the same
+command. A permission setting the agent does not take is refused, because the
+worker would get full approval instead. So is a misspelt key, with the right one
+in the message; any other key AJX does not know is named.
+
+| Harness | `model` | `effort` | `permission_mode` | `permission_args` in place of |
+|---|---|---|---|---|
+| `claude-code` | yes | yes | yes | |
+| `codex` | yes | yes | | `--dangerously-bypass-approvals-and-sandbox` |
+| `kiro-cli` | yes | yes | | `--trust-all-tools` |
+| `gemini-cli` | yes | | | `--yolo` |
+| `cursor-agent` | yes | | | `--force` |
+| `copilot-cli` | yes | | | `--allow-all-tools` |
+| `[adapters.NAME]` | with `model_args` or `{model}` | with `effort_args` or `{effort}` | | |
+
+`permission_args = []` passes no approval option. In a run without a terminal
+most agents then deny what they would ask about.
+
+The task text is an argument for `kiro-cli`, `gemini-cli`, `cursor-agent` and
+`copilot-cli`. A text that starts with `-`, or is longer than 100,000 bytes, goes
+to them on standard input, so it is neither read as an option nor too long for
+the system. For an `[adapters.NAME]` that passes `{prompt}` as an argument, AJX
+says so before the run. Set `prompt_via = "stdin"` and leave `{prompt}` out, or use
+`{prompt_file}`. A `"--"` before `"{prompt}"` works only when nothing follows it:
+`model_args`, `effort_args`, `clean_args` and a cell's `args` come after `execute`.
+
+The reporter stays fixed from its first result on. While every call of it
+failed, you can change `[reporter]` and make the analysis again in the same
+output folder: `ajx run <trial> --stages extract,measure,render`. For an agent that
+cannot tell its own journey (`copilot-cli`, an adapter without `resume`), run
+`ajx run <trial>` first: there the new reporter writes the journey.
+
 ## Choose a model
 
 `ajx init` and the web console show model suggestions for the selected harness,
