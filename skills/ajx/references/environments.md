@@ -64,7 +64,7 @@ credentials, proxies and startup variables are not inherited. Declare any extra
 provider or task variables in the trial or auth profile. An explicit `PATH` can
 select additional local tools; otherwise the environment uses its own install
 paths and a small system path. An agent installed in `~/.local/bin` is not on that
-path: `doctor` says so, and prints the `PATH` line for `[env]`.
+path: `doctor` says so, and prints the `PATH` line that cures it.
 
 Authentication must work with these fresh directories even when no agent skill
 profile is selected. AJX rejects auth profiles that depend on the caller's home

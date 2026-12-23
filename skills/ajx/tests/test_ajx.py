@@ -1651,7 +1651,8 @@ class DoctorValidateTest(unittest.TestCase):
 
         def run(folder, env, *argv):
             said = '{"loggedIn": false}' if argv[1:] == ("auth", "status") else "2.1.330 (Claude Code)"
-            return {**unchecked_probe(said), "checked": True, "ok": False, "exit_code": 1}
+            code = int(argv[1] == "auth")
+            return {**unchecked_probe(said), "checked": True, "ok": not code, "exit_code": code}
         claude = plugins.get("harness", "claude-code")()
         for auth, want in ((ClaudeSubscription(), sign_in.OUT), (Mine(), sign_in.OPEN)):
             state, _ = sign_in.sign_in_of(sign_in.Query(claude, auth, True, {}, [], "claude", self.tmp, run))

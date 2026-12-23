@@ -404,7 +404,7 @@ func doctorCases() []doctorCase {
 		// The agent's program, where the run looks for it.
 		{check: "agent program", way: "not on the PATH of the environment", cells: strings.Replace(profileCells, "@DIR@/bin:", "", 1), bins: ok,
 			want: "NOT READY", code: 1, says: "FAILED agent program: claude is not on the PATH that this environment gives the worker (/usr/bin:/bin). " +
-				"Yours is <dir>/bin/claude: add PATH = \"<dir>/bin:/usr/bin:/bin\" under [env]\n"},
+				"Yours is <dir>/bin/claude: add PATH = \"<dir>/bin:/usr/bin:/bin\" in the env of [auth.mine]\n"},
 		{check: "agent program", way: "only on the PATH of the environment", cells: strings.Replace(profileCells, "[[cells]]\nid = \"boxed\"\nharness = \"claude-code\"\nauth = \"mine\"\n",
 			"[auth.bare]\ntype = \"env\"\n[adapters.far]\nexecute = [\"farcli\"]\nversion = [\"farcli\"]\n[[cells]]\nid = \"boxed\"\nharness = \"far\"\nauth = \"bare\"\nenv = { PATH = \"@DIR@/bin/far:/usr/bin:/bin\" }\n", 1),
 			bins: with("far/farcli", standInOK), want: "READY", says: "agent program in this environment: <dir>/bin/far/farcli\n"},
