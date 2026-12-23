@@ -726,8 +726,47 @@ def _open_beside(path, flags):
 
 def live_record(out, named=None):
     """The record of the ajx that runs this output folder now, or None."""
-    info = lock_record(out, named=named)
-    return info if info and _record_runs(info) else None
+    try:
+        info = lock_record(out, named=named)
+    except (OSError, ValueError):  # no .lock that can be read
+        info = beside_record(out, named)
+    return info if not no_record(info) and _record_runs(info) else None
+
+
+def no_record(info):
+    """What a .lock holds is no record of a run. A full disk, a crash or a lost machine can leave the file empty or
+    cut. It proves no ajx at work; the second lock is still asked."""
+    return not isinstance(info, dict) or info.get("host") is None and info.get("pid") is None
+
+
+def _no_record_text(path):
+    return (f"{path} is no record of a run (a full disk or a crash can leave such a file), and a run is refused while it is "
+            "there. Remove it if no ajx is at work in this folder")
+
+
+def lock_unusable(out):
+    """What to say of a .lock that can be read and is no record of a run; "": there is none. An empty one stops nobody."""
+    path = Path(out) / ".lock"
+    try:
+        return _no_record_text(path) if path.read_bytes() and no_record(_lock_record(path)) else ""
+    except OSError:
+        return ""
+
+
+def lock_unread(out):
+    """What to say of a .lock that cannot be read; "" when it can, or there is none."""
+    try:
+        (Path(out) / ".lock").read_bytes()
+    except FileNotFoundError:
+        pass
+    except OSError as problem:
+        return f"The lock file cannot be read, so it is not known whether an ajx is at work here: {problem}"
+    return ""
+
+
+def at_work(out):
+    """An ajx is at work in the output folder, or one of another machine may be."""
+    return bool(beside_record(out)) or not lock_unusable(out) and bool(lock_problem(out))
 
 
 def lock_record(out, read=read_json, named=None):
@@ -738,7 +777,7 @@ def lock_record(out, read=read_json, named=None):
     info = read(path, None)
     if isinstance(info, dict) and lock_copied(path, info):
         info = None
-    if info is None or isinstance(info, dict) and not _held_by(path):
+    if no_record(info) or not _held_by(path):
         return beside_record(out, named) or info
     return info
 
@@ -829,6 +868,8 @@ def _held_by(path, locked=False):
     locked: the caller has the kernel's lock on the file. Then no ajx that takes that lock is at work here, whatever
     the record says. Only an older Python ajx takes none; its record has neither a token nor a start."""
     info = _lock_record(path)
+    if no_record(info):
+        return _no_record_text(path)
     if info.get("host") != socket.gethostname():
         return f"lock held by {info.get('host')} (pid {info.get('pid')}); remove {path} if stale"
     if lock_copied(path, info) or locked and ("owner_token" in info or "started" in info):
@@ -1419,6 +1460,26 @@ def _locate(run_dir, state, spec=None):
 def made_elsewhere(run_dir, state):
     """The attempt in run_dir is a copy: its worker, workspace and resources belong to another folder."""
     return _locate(run_dir, state)[1]
+
+
+def copied_attempt(run_dir, state):
+    """What to say of an unfinished attempt that came along in a copy (`cp -r`) of its folder; "": it was made here.
+    Its records name the worker of the other folder, which may be healthy: nobody may be told to end that."""
+    made, copied = _locate(run_dir, state)
+    place = state.get("place")
+    if not copied or not (isinstance(place, dict) and place.get("ino")):
+        return ""  # an older ajx kept only the path, which does not tell a copy from a folder that was renamed
+    here, where = os.path.realpath(run_dir), made
+    mine = "Its worker and what its setup made belong to that folder, so there is nothing to stop or clean up here."
+    next_ = "How it goes there: ajx status '" + str(Path(made).parent.parent).replace("'", "'\"'\"'") + "'"
+    if not made or os.path.realpath(made) == here:
+        where = "another folder that was at this path"
+    if where != made or not os.path.lexists(made):
+        mine = "That folder is not there now, and its worker may still run."
+        next_ = ('Only if this folder took its place: set "place" to "here" in '
+                 f"{os.path.join(here, 'state.json')} and ask again; status then says what is left")
+    return (f"{Path(run_dir).name} is a copy: the attempt was made in {where} and was not finished when it was copied. "
+            f"{mine} {next_}")
 
 
 class Run(held_sign_in.Holder):

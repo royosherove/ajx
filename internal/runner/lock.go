@@ -131,6 +131,9 @@ func RecordRuns(record M) bool {
 // that lock is at work here, whatever the record says. Only an older Python ajx
 // takes none; its record has neither a token nor a start.
 func heldBy(path string, record M, locked bool) error {
+	if noRecord(record) {
+		return &LockedError{noRecordText(path)}
+	}
 	if util.S(record["host"]) != hostname() {
 		return &LockedError{fmt.Sprintf("lock held by %s; inspect %s before removing a stale lock", util.S(record["host"]), path)}
 	}
@@ -142,6 +145,34 @@ func heldBy(path string, record M, locked bool) error {
 			"Remove %s only if that process is gone.", pyStr(record["pid"]), pyStr(record["at"]), path)}
 	}
 	return nil
+}
+
+// noRecord: what a .lock holds is no record of a run. A full disk, a crash or a
+// lost machine can leave the file empty or cut. It proves no ajx at work; the
+// second lock is still asked.
+func noRecord(record M) bool {
+	return record == nil || record["host"] == nil && record["pid"] == nil
+}
+
+func noRecordText(path string) string {
+	return fmt.Sprintf("%s is no record of a run (a full disk or a crash can leave such a file), and a run is refused while it is "+
+		"there. Remove it if no ajx is at work in this folder", path)
+}
+
+// LockUnusable is what to say of a .lock that can be read and is no record of a
+// run; "": there is none. An empty one stops nobody.
+func LockUnusable(output string) string {
+	path := filepath.Join(output, ".lock")
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) == 0 || !noRecord(decodeRecord(data)) {
+		return ""
+	}
+	return noRecordText(path)
+}
+
+func decodeRecord(data []byte) M {
+	value, _ := DecodeJSON(data)
+	return util.Map(value)
 }
 
 // LockError is why a run would refuse output now because another ajx is at
@@ -164,14 +195,18 @@ func LockError(output string, named ...string) error {
 // LockRecord is the record of the run that holds output: that of its .lock, or,
 // when the folder, or a link that led to it, was removed or replaced under a run
 // that goes on, that of the second lock: "output" in it is the folder that run
-// works in. nil: neither. err: the .lock cannot be read.
+// works in. nil: neither. err: the .lock cannot be read, so who is at work is
+// not known. One that can be read and is no record (noRecord) is no lock.
 func LockRecord(output string, named ...string) (M, error) {
 	path := filepath.Join(output, ".lock")
-	value, err := util.ReadJSON(path, nil)
-	record := util.Map(value)
-	if record != nil && lockCopied(path, record) {
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		err = nil
+	}
+	record := decodeRecord(data)
+	if noRecord(record) || lockCopied(path, record) {
 		record = nil
-	} else if record != nil && heldBy(path, record, false) != nil {
+	} else if heldBy(path, record, false) != nil {
 		return record, nil
 	}
 	if beside := besideRecord(outputNames(output, named)); beside != nil {

@@ -56,8 +56,9 @@ type app struct {
 	checking    atomic.Bool
 	ctx         context.Context // ends when the console does, and a readiness check with it
 	cancel      context.CancelFunc
-	gate        gate           // closed once the console is: nothing starts after that
-	wg          sync.WaitGroup // background actions
+	gate        gate                       // closed once the console is: nothing starts after that
+	restart     atomic.Pointer[restarting] // the one that can still be taken back
+	wg          sync.WaitGroup             // background actions
 	shutdown    func()
 }
 
@@ -252,7 +253,9 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 		case "/api/ping":
 			return 200, M{"ok": true, "trial": t, "pid": os.Getpid()}, nil
 		case "/api/state":
-			snap, err := snapshot(t, 14, a.childPids())
+			r := a.restart.Load()
+			waits := r != nil && !r.takenBack()
+			snap, err := snapshotOf(t, 14, a.childPids(), &waits)
 			return 200, snap, err
 		case "/api/plan-contents":
 			res, err := planContents(t)
@@ -318,8 +321,26 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 		// One at a time: of two Stops at once the second is refused, for its signal could cut the cleanup short.
 		a.lock.Lock()
 		defer a.lock.Unlock()
+		waits := a.restart.Load() != nil
 		res, err := stopRun(t, "user", a.watch)
+		if _, ok := asConsoleError(err); err != nil && !ok || !waits || util.Truthy(body["keep_restart"]) {
+			return 200, res, err
+		}
+		// Whoever asks for a stop wants no new attempt. The run stops already, or it was paused and goes on stopping now.
+		if a.takeBack() {
+			return 200, M{"restart_taken_back": true}, nil
+		}
+		if err != nil { // the new attempt began just now
+			res, err = stopRun(t, "user", a.watch)
+		}
 		return 200, res, err
+	case "/api/restart-back":
+		taken := a.takeBack()
+		if entries, _ := readEntries(t, 0); taken || restartTakenBack(entries) { // pressed twice, or on two pages
+			return 200, M{"ok": true}, nil
+		}
+		return 0, nil, Conflict("too late to take the restart back: its new attempt has begun, or did not start. The Live tab " +
+			"shows which. Stop ends a run that goes on")
 	case "/api/again", "/api/restart":
 		return a.again(t, path, body)
 	case "/api/shutdown":
@@ -402,6 +423,7 @@ func (a *app) again(t, path string, body M) (int, any, error) {
 	// The plan the caller saw. It is checked here, before anything is stopped
 	// or changed, and again when the new attempt starts.
 	plan := planArg(body)
+	var waits *restarting
 	a.lock.Lock()
 	err := func() error {
 		if a.checking.Load() {
@@ -433,6 +455,10 @@ func (a *app) again(t, path string, body M) (int, any, error) {
 			}
 		}
 		a.checking.Store(true)
+		if restart {
+			waits = newRestart(a)
+			a.restart.Store(waits)
+		}
 		return nil
 	}()
 	a.lock.Unlock()
@@ -440,22 +466,45 @@ func (a *app) again(t, path string, body M) (int, any, error) {
 		return 0, nil, err
 	}
 	accept := util.Truthy(body["accept_warnings"])
+	opts := AgainOpts{Ctx: a.ctx, Actor: "user", Via: "console", Mode: mode, AcceptWarnings: accept, left: restart, gate: &a.gate}
+	if restart {
+		opts.Ctx, opts.gate = waits.ctx, &waits.gate
+	}
 	a.background(func() error {
+		defer a.restartOver(waits)
 		defer a.checking.Store(false)
 		deadline := time.Now().Add(15 * time.Minute)
-		for restart && time.Now().Before(deadline) {
+		for restart && time.Now().Before(deadline) && waits.ctx.Err() == nil {
 			sp, _ := load(t)
 			entries, _ := readEntries(t, 0)
 			if activeJob(t, entries, outputDir(t, sp)) == nil {
 				break
 			}
-			time.Sleep(time.Second)
+			select {
+			case <-waits.ctx.Done():
+			case <-time.After(time.Second):
+			}
 		}
-		_, err := runAgain(t, AgainOpts{Ctx: a.ctx, Actor: "user", Via: "console", Mode: mode, AcceptWarnings: accept,
-			left: restart, gate: &a.gate}, plan, a.watch)
+		if restart && waits.ctx.Err() != nil {
+			return errClosing
+		}
+		_, err := runAgain(t, opts, plan, a.watch)
 		return err
 	})
 	return 202, M{"ok": true}, nil
+}
+
+// restartOver: the restart r started its new attempt, was refused, or was taken back, which the journal then says.
+func (a *app) restartOver(r *restarting) {
+	if r == nil {
+		return
+	}
+	a.restart.Store(nil)
+	if r.takenBack() && exists(a.trial) {
+		record(a.trial, "user", "start_blocked", M{"taken_back": true, "reason": "you took the restart back before the new attempt began"})
+	}
+	r.end()
+	close(r.over)
 }
 
 // restartPreflight refuses a restart before the run is stopped, in words for

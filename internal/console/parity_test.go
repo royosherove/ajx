@@ -423,7 +423,7 @@ print(json.dumps({"since": console.since(data["trial"], 0, touch=False)["plan"],
 func TestReadyToStartIsFalseUnderAnotherMachinesLock(t *testing.T) {
 	d := newDemo(t, "0")
 	writeJSONFile(t, readinessPath(d.trial), M{"status": "ready", "plan": planSha(d.trial, d.spec()), "problems": []any{}, "warnings": []any{}})
-	for _, lock := range []M{{"pid": 4242, "host": "another-machine"}, {"pid": 4242}, {"host": 5}, {}} {
+	for _, lock := range []M{{"pid": 4242, "host": "another-machine"}, {"pid": 4242}, {"host": 5}} {
 		writeJSONFile(t, filepath.Join(d.out(), ".lock"), lock)
 		goSince, err := Since(d.trial, 0, false)
 		if err != nil {
@@ -473,7 +473,7 @@ func TestReadyToStartNamesWhatStopsAStart(t *testing.T) {
 			t.Errorf("%s:\n  %s", name, strings.Join(diffs, "\n  "))
 		}
 	}
-	for _, text := range []string{"[1,2]", "null", `"abc"`, "garbage{", " "} {
+	for _, text := range []string{"[1,2]", "null", "{}", `"abc"`, "garbage{", " "} {
 		if err := os.WriteFile(lock, []byte(text), 0o644); err != nil {
 			t.Fatal(err)
 		}

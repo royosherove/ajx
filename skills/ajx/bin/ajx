@@ -1404,6 +1404,8 @@ def cmd_status(args):
               f"When ready and authorized, start with: {consolemod.CLI} run {_quoted(trial)}")
     elif not runs and ((out / "runs").is_dir() or (out / "matrix-plan.json").is_file()):
         print("No runs yet.")
+    if not live and (problem := runner.lock_unusable(out) or runner.lock_unread(out)):
+        print(f"{problem}.")
     bad, cleanup, states, redo, waiting = 0, [], [], False, 0
     try:
         inputs = (read_json(out / "matrix-plan.json", {}) or {}).get("task_inputs") or {}
@@ -1423,9 +1425,12 @@ def cmd_status(args):
             st = read(d)  # it can have ended since
         states.append((d, st))
         stopped = left or _nobodys(out, d, st)   # asked of the state as it was read
-        older_worker = older.note(st, d, live=bool(runner.lock_problem(out)))
+        copied = runner.copied_attempt(d, st)
+        older_worker = "" if copied else older.note(st, d, live=bool(runner.lock_problem(out)))
         owed = _cleanup_owed(out, st) if stopped and not older_worker else ""
-        marks, bad_before = [], bad
+        elsewhere = bool(copied and owed)   # what its records name belongs to the folder it was copied from
+        owed = "" if copied else owed
+        marks, bad_before, said_before = [], bad, len(cleanup)
         for s in runner.STAGES:
             v = st["stages"].get(s, {}).get("status")
             if v == "running" and left:
@@ -1440,7 +1445,7 @@ def cmd_status(args):
                     cleanup.append(f"{d.name}: {render.teardown_problem(td, st)}; see {d / 'teardown.json'}")
                     # With an environment, a folder made again is not the one its commands may run in.
                     lost = td == "skipped" and st.get("files_gone") and st.get("environment")
-                    redo = redo or not lost and not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
+                    redo = redo or not copied and not lost and not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
             marks.append(mark)
             # an interrupted prepare: the worker never ran; interrupted checks: no verdict; an interrupted report: what is shown is of before, or nothing
             bad += (v == "error" or v == "interrupted" and (s in ("prepare", "verify", "narrate", "extract", "archive") or bool(left) and s == left["stage"])
@@ -1460,7 +1465,9 @@ def cmd_status(args):
             bad += 1
             cleanup.append(f"{d.name}: {owed}" + ("" if left else f". Run `ajx run <trial> --runs {d.name}`: it goes on "
                                                   "where it stopped, clean-up included"))  # left: its own line has the command
-        if container := render.left_container(st, d.name):
+        container = render.left_container(st, d.name)
+        elsewhere = elsewhere or bool(copied and container)
+        if container and not copied:
             cleanup.append(f"{d.name}: {container}")
         verify = read_json(d / "verify.json", {})
         verified = verify.get("outcome") or read_json(d / "run.json", {}).get("task_outcome_verified") or ""
@@ -1486,15 +1493,24 @@ def cmd_status(args):
         cut = "interrupted" if left and left["stage"] == "archive" else stages.get("archive")
         if files and not older_worker and stages.get("execute") and Path(files).is_dir() and not st.get("files_gone") and files != (st.get("archived") or {}).get("workspace") \
                 and (cut == "interrupted" or cut == "error" and not (st.get("archived") or {}).get("workspace")):
-            print(f"  {d.name}: the worker's files are still in {files}; move them into the run folder with `ajx run <trial> --runs {d.name}`")
+            elsewhere = elsewhere or bool(copied)
+            if not copied:
+                print(f"  {d.name}: the worker's files are still in {files}; move them into the run folder with `ajx run <trial> --runs {d.name}`")
         if lost := envcheck.output_lost(st):
             print(f"  {d.name}: {lost}")
         if waits and not older_worker:
             print(f"  {d.name}: stopped before its report was written; finish it with `ajx run <trial> --runs {d.name}`")
         if left:
             print(f"  {abandoned.text(left, d.name, _repair(left, path, out, d.name, spec))}")
-        elif not runner.lock_problem(out) and (servers := runner.left_running(st, d)):
-            print(f"  {d.name}: {servers}")
+        elif not runner.at_work(out) and (servers := runner.left_running(st, d)):
+            elsewhere = elsewhere or bool(copied)
+            if not copied:
+                print(f"  {d.name}: {servers}")
+        if copied and (elsewhere or left):   # that line says it
+            del cleanup[said_before:]
+            bad += bad == bad_before
+            if not left:
+                print(f"  {copied}")
     for line in cleanup:
         print(f"CLEANUP NOT CONFIRMED {line}")
     if cleanup and not redo and len(cleanup) == waiting:
@@ -1584,12 +1600,7 @@ def _nobodys(out, run_dir, state):
     """No ajx is at work in the output folder, and none was when `state` was read. A run holds the lock from before its
     first mark to after its last, so marks that are the same before and after the lock was seen free are nobody's any
     more."""
-    try:
-        if not (out / ".lock").stat().st_size:
-            return False   # one is just taking it
-    except OSError:
-        pass
-    return not runner.lock_problem(out) and _run_state(run_dir)["stages"] == state["stages"]
+    return not runner.at_work(out) and _run_state(run_dir)["stages"] == state["stages"]
 
 
 def _cleanup_owed(out, state):
