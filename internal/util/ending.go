@@ -37,7 +37,8 @@ func StartGroup(cmd *exec.Cmd) (*Leftover, error) {
 	return l, nil
 }
 
-func noteRecord(path string) {
+// NoteRecord notes the launch record of a worker that EndNow has to end.
+func NoteRecord(path string) {
 	HoldIfEnding()
 	ending.mu.Lock()
 	defer ending.mu.Unlock()
@@ -83,10 +84,17 @@ func EndNow() (wait func(limit time.Duration) []string) {
 	return func(limit time.Duration) (said []string) {
 		until := time.Now().Add(limit)
 		for _, l := range groups {
-			for l.alive() && time.Now().Before(until) {
-				time.Sleep(5 * time.Millisecond)
+			runs := func() bool {
+				if !l.alive() {
+					return false
+				}
+				active, err := ProcessGroupActive(l.pid) // an ended child that nobody collected keeps the group
+				return active || err != nil
 			}
-			if l.alive() {
+			for runs() && time.Now().Before(until) {
+				time.Sleep(10 * time.Millisecond)
+			}
+			if runs() {
 				said = append(said, fmt.Sprintf("a command may still run: end it with `kill -9 -%d`", l.pid))
 			}
 		}

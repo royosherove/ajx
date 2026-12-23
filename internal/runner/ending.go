@@ -17,29 +17,36 @@ func EndNow() (wait func(out string, limit time.Duration) (running, cleanup []st
 	return func(out string, limit time.Duration) (running, cleanup []string) {
 		until := time.Now().Add(limit)
 		running = ended(limit)
+		if out == "" {
+			return running, nil
+		}
 		found, _ := filepath.Glob(filepath.Join(out, "runs", "*", "state.json"))
 		for _, path := range found {
 			id := filepath.Base(filepath.Dir(path))
 			state := util.ReadMap(path)
 			// A stopped docker client is not a stopped container: the run itself, which still goes on, ends the
-			// worker in there and then says so in its state.
-			if !util.Truthy(state["setup_started"]) && util.S(util.Get(state, "stages", "execute", "status")) == "" {
-				continue // not started
-			}
-			for remove(path, state) != "" && !util.WorkerSettled(state) && time.Now().Before(until) &&
-				util.S(util.Get(state, "stages", "execute", "status")) != "done" {
+			// agent in there. It says so in its state, or its container record goes.
+			command, agent := container(path, state)
+			for command != "" && agent && time.Now().Before(until) {
 				time.Sleep(20 * time.Millisecond)
 				state = util.ReadMap(path)
+				command, agent = container(path, state)
 			}
-			if command := remove(path, state); command != "" {
+			if command != "" {
 				what := "its container is not removed yet"
-				if !util.WorkerSettled(state) {
+				if agent {
 					what = "its container, and the agent in it, may still run"
 				}
 				running = append(running, fmt.Sprintf("%s: %s: end it with `%s`", id, what, command))
 			}
+			if !util.Truthy(state["setup_started"]) && util.S(util.Get(state, "stages", "execute", "status")) == "" {
+				continue // not started: there is nothing to clean up
+			}
 			switch util.S(util.Get(state, "stages", "teardown", "status")) {
 			case "done", "error":
+				if _, bad := render.TeardownProblems[util.S(util.Get(state, "teardown", "status"))]; bad {
+					cleanup = append(cleanup, id+": its cleanup failed: see teardown.json")
+				}
 			case "interrupted":
 				cleanup = append(cleanup, id+": its cleanup was cut by a signal, and a rerun does not repeat it: see teardown.json")
 			case "running":
@@ -52,15 +59,16 @@ func EndNow() (wait func(out string, limit time.Duration) (running, cleanup []st
 	}
 }
 
-// remove is the command that removes the container of the attempt with this state file, "" when it has none or it is gone.
-func remove(path string, state M) string {
+// container gives the command that removes the container of the attempt with
+// this state file, "" when it has none or it is gone, and whether an agent may run in it.
+func container(path string, state M) (command string, agent bool) {
 	if util.S(util.Get(state, "environment", "backend")) == "container" && !cleanupConfirmed(state) {
-		return render.RemoveContainer(util.MapOr(state["environment"]))
+		status := util.S(util.Get(state, "stages", "execute", "status"))
+		return render.RemoveContainer(util.MapOr(state["environment"])), status != "" && status != "done" && !util.WorkerSettled(state)
 	}
-	if !util.WorkerSettled(state) { // the docker runner removes its container when it stops the worker
-		if id := util.S(util.ReadMap(filepath.Join(filepath.Dir(path), "runner.container.json"))["id"]); id != "" {
-			return "docker rm -f " + util.Clip(id, 12)
-		}
+	// The docker runner has one for each call of the agent, and removes the record with the container.
+	if id := util.S(util.ReadMap(filepath.Join(filepath.Dir(path), "runner.container.json"))["id"]); id != "" {
+		return "docker rm -f " + util.Clip(id, 12), true
 	}
-	return ""
+	return "", false
 }

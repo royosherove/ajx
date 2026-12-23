@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -1005,7 +1006,7 @@ func (r *Run) teardownSettled() bool {
 func (r *Run) owedTeardown(now []M) (carry []M, owed []string) {
 	carry = []M{}
 	status := util.S(util.Get(r.State, "teardown", "status"))
-	if status == "ok" || status == "" && r.done("teardown") {
+	if status == "ok" || status == "" && r.done("teardown") || r.ownCleanupDone() {
 		return carry, nil
 	}
 	key := func(run, location any) string {
@@ -1034,10 +1035,11 @@ func (r *Run) owedTeardown(now []M) (carry []M, owed []string) {
 		}
 		runs[k] = true // the same command twice counts once
 		well := false
-		for _, rec := range records {
+		for _, rec := range slices.Backward(records) {
 			if key(rec["cmd"], rec["location"]) == k {
 				carry = append(carry, rec)
 				well = exitZero(rec) && !util.Truthy(rec["timed_out"]) && !util.Truthy(rec["auth_errors"])
+				break
 			}
 		}
 		if !well {
@@ -1046,6 +1048,13 @@ func (r *Run) owedTeardown(now []M) (carry []M, owed []string) {
 		}
 	}
 	return carry, owed
+}
+
+// ownCleanupDone: the attempt's own commands had ended well once, or the person
+// said so. What later runs of other commands do is told, but nothing is owed.
+func (r *Run) ownCleanupDone() bool {
+	state := util.MapOr(r.State["teardown"])
+	return state["status"] == "ok" || util.Truthy(state["own_done"])
 }
 
 func (r *Run) stageTeardown() error {
@@ -1057,11 +1066,15 @@ func (r *Run) stageTeardown() error {
 	teardown := util.Maps(r.Spec["teardown"])
 	results, owed := r.owedTeardown(teardown)
 	before := util.OrStr(util.S(util.Get(r.State, "teardown", "status")), "skipped")
+	ownDone := r.ownCleanupDone()
 	retry := "teardown,render"
 	if r.EnvironmentProfile != nil {
 		retry = "teardown,release,render,archive"
 	}
 	if r.cleanedByHand {
+		if !isTerminal(r.Status("execute")) && r.done("prepare") {
+			return runtimeErr("the worker of this attempt has not run yet, so there is nothing to confirm")
+		}
 		if err := r.ensureWorkerStopped(); err != nil {
 			return err
 		}
@@ -1069,15 +1082,21 @@ func (r *Run) stageTeardown() error {
 		r.Log(fmt.Sprintf("[%s] cleanup is confirmed by hand (--cleaned-by-hand): no command ran", r.RunID))
 		return r.save()
 	}
+	note := func() {
+		if len(owed) > 0 {
+			util.MapOr(r.State["teardown"])["owed"] = anyList(owed)
+		}
+		if ownDone && util.Get(r.State, "teardown", "status") != "ok" {
+			util.MapOr(r.State["teardown"])["own_done"] = true
+		}
+	}
 	if len(teardown) > 0 {
 		// Until every command has finished, the cleanup is unfinished. A stop that cuts it
 		// (a second Ctrl-C, a signal) leaves this record, so nothing reads it as confirmed:
 		// a rerun does not repeat a cleanup that a signal interrupted. (After a kill of ajx
 		// the stage is still "running", and a rerun does repeat it.)
 		r.State["teardown"] = M{"status": "unfinished", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}}
-		if len(owed) > 0 {
-			util.MapOr(r.State["teardown"])["owed"] = anyList(owed)
-		}
+		note()
 		if !exists(filepath.Join(r.RunDir, "teardown.json")) { // the notices link to it
 			if err := r.writeJSON("teardown.json", mapsList(results)); err != nil {
 				return err
@@ -1141,13 +1160,10 @@ func (r *Run) stageTeardown() error {
 		return err
 	}
 	r.State["teardown"] = envcheck.TeardownSummary(results, len(teardown), ran)
-	if len(owed) > 0 {
-		summary := util.MapOr(r.State["teardown"])
-		if summary["status"] == "ok" {
-			summary["status"] = before
-		}
-		summary["owed"] = anyList(owed)
+	if summary := util.MapOr(r.State["teardown"]); len(owed) > 0 && summary["status"] == "ok" {
+		summary["status"] = before
 	}
+	note()
 	if err := r.save(); err != nil {
 		return err
 	}

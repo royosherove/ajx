@@ -277,6 +277,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		ctx = context.Background()
 	}
 	r.goctx = ctx
+	if exists(r.processRecordPath()) {
+		util.NoteRecord(r.processRecordPath()) // what an earlier ajx left of the worker ends with this one too
+	}
 	if util.Truthy(r.Spec["_cleanup_only"]) && !CleanupOnly(stages) {
 		return r.State, spec.Errorf("saved cleanup profiles allow only teardown, release, render and archive")
 	}

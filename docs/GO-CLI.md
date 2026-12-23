@@ -495,8 +495,9 @@ with `0` at once:
 - what `ajx ci` could not see end is named (reason `still_running`), with its
   number or its container and the command that ends it;
 - the reason `cleanup_not_confirmed` names each attempt whose cleanup did not
-  finish and the command that goes on, this one with `--allow-reuse`. It runs
-  the cleanup from its start, so write `[[teardown]]` commands that can run twice.
+  finish. The reason `interrupted` has the command that goes on: this one with
+  `--allow-reuse`. It runs such a cleanup from its start, so write `[[teardown]]`
+  commands that can run twice, and then the attempts that did not start.
 
 ### Acceptance policy
 

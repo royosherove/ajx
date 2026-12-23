@@ -229,7 +229,6 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 	} else {
 		join(o.Grace)
 	}
-	HoldIfEnding()
 	pr.Close()
 	lastWrite(readerDone)
 
@@ -1108,7 +1107,7 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 		os.Remove(dir)
 		return nil, err
 	}
-	noteRecord(path)
+	NoteRecord(path)
 	launched, keepOwner := false, false
 	defer func() {
 		if !launched {

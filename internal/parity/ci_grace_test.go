@@ -116,7 +116,7 @@ func TestParityCIGraceLeavesNothingRunning(t *testing.T) {
 				}
 			}
 			again := regexp.MustCompile("`(ajx ci [^`]+)`").FindStringSubmatch(said.String())
-			if again == nil || !strings.Contains(said.String(), "cleanup is not finished (c-r1: ") || strings.Contains(said.String(), "may still run") {
+			if again == nil || !strings.Contains(said.String(), "cleanup_not_confirmed: c-r1: its cleanup ") || strings.Contains(said.String(), "may still run") {
 				t.Fatalf("said:\n%s", said.String())
 			}
 			rerun := exec.Command("/bin/sh", "-c", again[1])
@@ -181,6 +181,16 @@ func TestParityCleanupStaysOwed(t *testing.T) {
 				state := util.ReadMap(filepath.Join(filepath.Dir(resultsOf(t, at(""))), "c-r1", "state.json"))
 				if strings.Contains(text, "NOT CONFIRMED") || code != 0 || util.Truthy(util.Get(state, "teardown", "by_hand")) != byHand {
 					t.Fatalf("exit %d %v\n%s", code, state["teardown"], text)
+				}
+				// From now on nothing is owed: another command that fails can be put right.
+				for _, c := range []struct {
+					run  string
+					good bool
+				}{{"false", false}, {"true", true}} {
+					_ = os.WriteFile(at("trial.toml"), []byte(cut+"[[teardown]]\nrun = \""+c.run+"\"\n"), 0o644)
+					if code, text := ajx("run", "trial.toml", "--runs", "c-r1", "--stages", "teardown,render"); (code == 0) != c.good || strings.Contains(text, "still owed") {
+						t.Fatalf("%s: exit %d\n%s", c.run, code, text)
+					}
 				}
 			})
 		}

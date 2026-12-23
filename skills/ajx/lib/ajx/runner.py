@@ -1043,7 +1043,7 @@ class Run:
         recorded when it was made, count: owed are those that did not end well yet and that the trial no longer has.
         Also returned: what teardown.json holds about its commands that do not run now."""
         status = (self.state.get("teardown") or {}).get("status")
-        if status == "ok" or (not status and self.done("teardown")):
+        if (not status and self.done("teardown")) or self._own_cleanup_done():
             return [], []
         # without an environment profile every command runs on this machine, whatever it says
         key = lambda run, location: (run, location if self.environment_profile else None)  # noqa: E731
@@ -1063,13 +1063,19 @@ class Run:
             if k in runs:
                 continue
             runs.add(k)  # the same command twice counts once
-            same = [r for r in saved if key(r.get("cmd"), r.get("location")) == k]
+            same = [r for r in saved if key(r.get("cmd"), r.get("location")) == k][-1:]
             carry += same
-            last = same[-1] if same else {}
+            last = same[0] if same else {}
             if last.get("exit_code") != 0 or last.get("timed_out") or last.get("auth_errors"):
                 owed.append(cmd)
         self._owed_inside = any(c.get("location") == "environment" for c in owed)
         return carry, [c["run"] for c in owed]
+
+    def _own_cleanup_done(self):
+        """The attempt's own commands had ended well once, or the person said so. What later runs of other commands do is
+        told, but nothing is owed."""
+        state = self.state.get("teardown") or {}
+        return state.get("status") == "ok" or bool(state.get("own_done"))
 
     def _teardown_commands(self, ctx, results):
         """Run each [[teardown]] command. False: no workspace."""
@@ -1127,7 +1133,10 @@ class Run:
             return
         ctx = self.ctx()
         results, owed = self._owed_teardown()
+        extra = {**({"owed": owed} if owed else {}), **({"own_done": True} if self._own_cleanup_done() else {})}
         if self.cleaned_by_hand:
+            if self.done("prepare") and self.status("execute") not in TERMINAL:
+                raise RuntimeError("the worker of this attempt has not run yet, so there is nothing to confirm")
             self._ensure_worker_stopped()
             self.state["teardown"] = {"status": "ok", "commands": 0, "failed": [], "auth_errors": [], "by_hand": now()}
             self.log(f"[{self.run_id}] cleanup is confirmed by hand (--cleaned-by-hand): no command ran")
@@ -1141,8 +1150,7 @@ class Run:
             # (a second Ctrl-C, a signal) leaves this record, so nothing reads it as confirmed:
             # a rerun does not repeat a cleanup that a signal interrupted. (After a kill of ajx
             # the stage is still "running", and a rerun does repeat it.)
-            self.state["teardown"] = {"status": "unfinished", "commands": 0, "failed": [], "auth_errors": [],
-                                      **({"owed": owed} if owed else {})}
+            self.state["teardown"] = {"status": "unfinished", "commands": 0, "failed": [], "auth_errors": [], **extra}
             if not (self.run_dir / "teardown.json").exists():  # the notices link to it
                 write_json(self.run_dir / "teardown.json", results)
             self.save()
@@ -1174,10 +1182,10 @@ class Run:
             raise
         write_json(self.run_dir / "teardown.json", results)
         self.state["teardown"] = envcheck.teardown_summary(results, len(self.spec["teardown"]), ran)
-        if owed:
-            if self.state["teardown"]["status"] == "ok":
-                self.state["teardown"]["status"] = (earlier or {}).get("status") or "skipped"
-            self.state["teardown"]["owed"] = owed
+        if owed and self.state["teardown"]["status"] == "ok":
+            self.state["teardown"]["status"] = (earlier or {}).get("status") or "skipped"
+        if self.state["teardown"]["status"] != "ok":
+            self.state["teardown"].update(extra)
         self.save()
         if self.state["teardown"]["status"] != "ok":
             self.log(f"[{self.run_id}] teardown {self.state['teardown']['status']}: resources the task created may "
@@ -1820,7 +1828,7 @@ class Run:
         """Close an attempt whose prepare did not finish; a rerun repeats what is not confirmed yet."""
         steps = []
         if self._setup_cut() and (self.state.get("teardown") or {}).get("status") != "ok":
-            if not render.teardown_gone(self.state) and not self._teardown_cut():  # else they have nowhere to run
+            if self.cleaned_by_hand or not render.teardown_gone(self.state) and not self._teardown_cut():  # else they have nowhere to run
                 steps.append("teardown")
         elif self._setup_cut() and not self.done("teardown"):
             self.mark("teardown", "done")  # every command had passed; only what follows them was cut

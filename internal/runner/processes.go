@@ -134,7 +134,7 @@ func (r *Run) setupStarted() bool {
 
 func (r *Run) cleanupFailedPrepare(keep bool) error {
 	if r.setupStarted() && util.Get(r.State, "teardown", "status") != "ok" {
-		if !render.TeardownGone(r.State) && !r.teardownCut() { // else its commands have nowhere to run
+		if r.cleanedByHand || !render.TeardownGone(r.State) && !r.teardownCut() { // else its commands have nowhere to run
 			if err := r.safeOrInterrupt("teardown", keep); err != nil {
 				return err
 			}

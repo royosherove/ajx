@@ -184,20 +184,19 @@ func (s *Session) Abort(graceSeconds int, rerun string, settle func(out string) 
 	before := util.List(s.result["reasons"])
 	write := func(running, cleanup []string) {
 		list := append([]any{}, before...)
-		list = append(list, reason("interrupted", SevInconclusive, fmt.Sprintf("cancelled; cleanup had not finished %ds after the signal, so ajx ci ended what still ran and did not wait for more", graceSeconds), nil))
+		list = append(list, reason("interrupted", SevInconclusive, fmt.Sprintf("cancelled; ajx ci had not finished %ds after the signal, so it ended what still ran and did not wait for more. "+
+			"To go on with this evaluation, unfinished cleanup first: `%s`", graceSeconds, rerun), nil))
 		for _, text := range running {
 			list = append(list, reason("still_running", SevInconclusive, text, nil))
 		}
-		text := "cleanup is not finished"
-		if len(cleanup) > 0 {
-			text += " (" + strings.Join(cleanup, "; ") + ")"
+		for _, text := range cleanup {
+			list = append(list, reason("cleanup_not_confirmed", SevInconclusive, text, nil))
 		}
-		s.result["reasons"] = append(list, reason("cleanup_not_confirmed", SevInconclusive,
-			text+". To go on with this evaluation, its cleanup and the attempts that did not start: `"+rerun+"`", nil))
+		s.result["reasons"] = list
 		s.result["finished_at"] = util.Now()
 		s.writeLocked(ExitInterrupted)
 	}
-	write(nil, nil) // first of all: a hard kill can come while we wait
+	write(nil, []string{"cleanup was still running when ajx ci stopped waiting"}) // first of all: a hard kill can come while we wait
 	write(settle(s.paths.out))
 	return ExitInterrupted
 }
