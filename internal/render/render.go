@@ -857,8 +857,8 @@ func AsksMarkdown(run, asksData, tel M) (md string, err error) {
 		again = "There is no journey to extract them from, so a rerun makes none."
 	}
 	switch {
-	case status == "ok" && stages["extract"] == "error":
-		lines = append(lines, "## The last extraction failed", "", "The asks below are those of an earlier extraction. "+again, "")
+	case status == "ok" && (stages["extract"] == "error" || stages["extract"] == "interrupted"):
+		lines = append(lines, "## The last extraction did not end well", "", "The asks below are those of an earlier extraction. "+again, "")
 	case !pyfmt.Equal(getd(asksData, "extraction_status", "unknown"), "ok"):
 		lines = append(lines, "## Extraction did not complete", "", "Status: **"+status+"**. No asks were extracted; this is a reporting "+
 			"failure, not evidence of a clean run. "+again, "")

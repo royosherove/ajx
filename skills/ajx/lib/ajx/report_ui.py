@@ -406,6 +406,9 @@ def review_notice(run, data):
         out.append(f'<div class="notice bad"><strong>Extraction did not complete.</strong> '
                    f'{esc(data.get("extraction_status") or "No extraction recorded")}. '
                    'Regenerate extraction before using this register to prioritize fixes.</div>')
+    elif (run.get("stages") or {}).get("extract") in ("error", "interrupted"):
+        out.append('<div class="notice bad"><strong>The last extraction did not end well.</strong> '
+                   'The asks shown are those of an earlier extraction.</div>')
     if (run.get("teardown") or {}).get("status") in ("failed", "auth_errors", "skipped", "unfinished"):
         out.append('<div class="notice bad"><strong>Cleanup not confirmed.</strong> Resources may still exist. '
                    'Inspect this run’s <a href="teardown.json">teardown record</a>.</div>')

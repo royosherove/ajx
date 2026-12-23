@@ -768,6 +768,9 @@ func ReviewNotice(run, data M) string {
 		b.WriteString(`<div class="notice bad"><strong>Extraction did not complete.</strong> ` +
 			Esc(util.Or(data["extraction_status"], "No extraction recorded")) +
 			`. Regenerate extraction before using this register to prioritize fixes.</div>`)
+	} else if last := rec(run["stages"])["extract"]; last == "error" || last == "interrupted" {
+		b.WriteString(`<div class="notice bad"><strong>The last extraction did not end well.</strong> ` +
+			`The asks shown are those of an earlier extraction.</div>`)
 	}
 	switch util.S(rec(util.Or(run["teardown"], M{}))["status"]) {
 	case "failed", "auth_errors", "skipped", "unfinished":

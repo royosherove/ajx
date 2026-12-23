@@ -143,7 +143,8 @@ harness = "claude-code"
         self.assertEqual(len(self.calls()), 3)
         for run in ("a-r1", "b-r1", "c-r1"):
             self.assertIn("Fake ask", self.asks(run))
-            self.assertIn("The last extraction failed", self.asks(run))
+            self.assertIn("The last extraction did not end well", self.asks(run))
+            self.assertIn("those of an earlier extraction", (self.out / "runs" / run / "report.html").read_text())
             self.assertIn(run, self.advised(self.asks(run)))
             self.assertEqual(self.status(run, "extract"), "error")
         self.assertEqual(self.run_cli().returncode, 0)   # a plain rerun repairs it too, and the page says so

@@ -404,8 +404,8 @@ def asks_markdown(run, asks_data, tel):
         again = (f"Try the journey and the asks again with `ajx run <trial> --runs {run['run_id']}`: up to three model calls for "
                  "this attempt, and one more to group the asks when two or more attempts have some."
                  if stages.get("narrate") == "error" else "There is no journey to extract them from, so a rerun makes none.")
-    if status == "ok" and stages.get("extract") == "error":
-        lines += ["## The last extraction failed", "", f"The asks below are those of an earlier extraction. {again}", ""]
+    if status == "ok" and stages.get("extract") in ("error", "interrupted"):
+        lines += ["## The last extraction did not end well", "", f"The asks below are those of an earlier extraction. {again}", ""]
     elif status != "ok":
         lines += ["## Extraction did not complete", "", f"Status: **{status}**. No asks were extracted; this is a reporting "
                   f"failure, not evidence of a clean run. {again}", ""]

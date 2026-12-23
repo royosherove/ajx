@@ -192,14 +192,15 @@ func TestTheAdviceAfterAFailedExtractionRepairsThatAttempt(t *testing.T) {
 	}
 	for _, id := range []string{"a-r1", "b-r1", "c-r1"} {
 		text := readText(t, filepath.Join(out, "runs", id, "asks.md"))
-		if !strings.Contains(text, "Fake ask") || !strings.Contains(text, "The last extraction failed") ||
+		if !strings.Contains(text, "Fake ask") || !strings.Contains(text, "The last extraction did not end well") ||
+			!strings.Contains(readText(t, filepath.Join(out, "runs", id, "report.html")), "those of an earlier extraction") ||
 			!slices.Contains(advised(t, trial, text), id) || stageStatus(t, out, id, "extract") != "error" {
 			t.Errorf("%s after a failed repair:\n%s", id, text)
 		}
 	}
 	// a plain rerun repairs it too, and the page says so
 	t.Setenv("AJX_FAKE_FAIL", "")
-	if code, stdout, stderr := run(t, "run", trial); code != 0 || strings.Contains(readText(t, asks), "extraction failed") {
+	if code, stdout, stderr := run(t, "run", trial); code != 0 || strings.Contains(readText(t, asks), "did not end well") {
 		t.Errorf("plain rerun: %d %s %s\n%s", code, stdout, stderr, readText(t, asks))
 	}
 }
