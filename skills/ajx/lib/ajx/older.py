@@ -114,3 +114,20 @@ def note(state, run_dir, live=False):
         if state.get("teardown"):
             state["teardown"] = {"status": "skipped", "reason": "worker termination is unconfirmed"}
     return reason
+
+
+def setup_began(state, spec, run_dir):
+    """The Python CLI of v1.2.3 did not record that [[setup]] had begun, so a failed or cut attempt looked as if
+    nothing had to be torn down. Its files say it. Every ajx since writes setup_started when prepare begins."""
+    status = _dict(_dict(state.get("stages")).get("prepare")).get("status")
+    if "setup_started" in state or not spec.get("setup") or status in (None, "", "done"):
+        return False
+    try:
+        if read_json(Path(run_dir) / "setup.json", None):   # the commands that ended
+            return True
+    except (OSError, ValueError, RecursionError):
+        pass
+    if status == "error" or state.get("owned_paths") is None:
+        return False   # a command that fails is in setup.json
+    # Cut: it was in its first command, or before it. preflight.json comes just before.
+    return os.path.lexists(Path(run_dir) / "preflight.json") or not spec.get("preflight")

@@ -1183,6 +1183,8 @@ def _run_view(spec, out, rid, planned, feed_limit):
     d = Path(out) / "runs" / rid
     st = _run_state(d)
     may_run = older.note(st, d, live=bool(runner.lock_problem(out)))
+    if older.setup_began(st, spec or {}, d):
+        st["setup_started"] = True
     marks = st.get("stages") or {}
     stages = [{"name": s, "status": (marks.get(s) or {}).get("status"), "at": (marks.get(s) or {}).get("at"),
                "error": _clip((marks.get(s) or {}).get("error"), 300) or None} for s in runner.STAGES]

@@ -113,3 +113,23 @@ func NoteOlderWorker(state M, runDir string, live bool) string {
 	}
 	return reason
 }
+
+// OlderSetupBegan: the Python CLI of v1.2.3 did not record that [[setup]] had
+// begun, so a failed or cut attempt looked as if nothing had to be torn down.
+// Its files say it. Every ajx since writes setup_started when prepare begins.
+func OlderSetupBegan(state, sp M, runDir string) bool {
+	status := S(Get(state, "stages", "prepare", "status"))
+	if _, known := state["setup_started"]; known || len(List(sp["setup"])) == 0 || status == "" || status == "done" {
+		return false
+	}
+	setup, _ := ReadJSON(filepath.Join(runDir, "setup.json"), nil)
+	if len(List(setup)) > 0 { // the commands that ended
+		return true
+	}
+	if status == "error" || Get(state, "owned_paths") == nil {
+		return false // a command that fails is in setup.json
+	}
+	// Cut: it was in its first command, or before it. preflight.json comes just before.
+	_, err := os.Lstat(filepath.Join(runDir, "preflight.json"))
+	return err == nil || len(List(sp["preflight"])) == 0
+}

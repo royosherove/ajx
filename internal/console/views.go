@@ -483,6 +483,9 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	d := filepath.Join(out, "runs", rid)
 	st := readMap(filepath.Join(d, "state.json"))
 	older := util.NoteOlderWorker(st, d, runner.LockError(out) != nil)
+	if util.OlderSetupBegan(st, sp, d) {
+		st["setup_started"] = true
+	}
 	marks := util.MapOr(st["stages"])
 	stageViews := []any{}
 	started := false

@@ -128,6 +128,9 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 		return nil, spec.Errorf("%s: state.json is missing stage history for an existing attempt; refusing to replay it", r.RunID)
 	}
 	r.State = state
+	if util.OlderSetupBegan(state, sp, r.RunDir) {
+		state["setup_started"] = true
+	}
 	if !readOnly {
 		if r.Harness, err = spec.HarnessFor(sp, util.S(cell["harness"])); err != nil {
 			return nil, err
@@ -484,6 +487,10 @@ func (r *Run) stagePrepare() error {
 	// archive stage would leave these new dirs, and any copied credentials, in workspace_root.
 	delete(r.State, "archived")
 	delete(r.stages(), "archive")
+	r.State["archive_tried"] = false
+	if _, known := r.State["setup_started"]; !known {
+		r.State["setup_started"] = false // its absence marks an older ajx (util.OlderSetupBegan)
+	}
 	r.State["run_token"] = randHex()
 	if err := r.save(); err != nil {
 		return err
@@ -1691,6 +1698,10 @@ func (r *Run) stageArchive() error {
 	if err := r.purgeCredentials(false); err != nil {
 		return err
 	}
+	if _, known := r.State["archive_tried"]; !known {
+		r.State["archive_tried"] = false // see takeOverOlder
+	}
+	older := r.State["archive_tried"] == true
 	var left, differs []string
 	for _, pair := range [][2]string{{"workspace", "workspace"}, {"config_dir", "harness-config"}, {"home_dir", "agent-home"}} {
 		key, dest := pair[0], pair[1]
@@ -1705,7 +1716,11 @@ func (r *Run) stageArchive() error {
 		st, statErr := os.Lstat(target)
 		copied := util.S(moved[key]) != "" && statErr == nil && st.IsDir()
 		if !copied {
-			if lexists(target) {
+			// The older ajx copied first and then removed the original piece by piece.
+			if older && !treeCovers(src, target, false) && treeCovers(target, src, true) {
+				copied = true
+			}
+			if !copied && lexists(target) {
 				// A copy the state does not know. Remove it only when nothing is in it
 				// that the folder coming in lacks (a retried prepare); else keep it.
 				if treeCovers(src, target, false) {
@@ -1725,10 +1740,12 @@ func (r *Run) stageArchive() error {
 				}
 			}
 			var err error
-			if copied, err = moveTree(src, target); err != nil {
+			if copied {
+				r.Log(fmt.Sprintf("[%s] archive: %s holds all that is left in %s, and more; kept it", r.RunID, target, src))
+			} else if copied, err = moveTree(src, target); err != nil {
 				message := fmt.Sprintf("could not move %s into the run folder: %s. That folder is untouched.", src, pyMessage(err))
 				if len(left)+len(differs) > 0 {
-					message += " Also: " + archiveLeftMessage(left, differs)
+					message += " Also: " + archiveLeftMessage(left, differs, older)
 				}
 				return runtimeErr("%s", message)
 			}
@@ -1798,18 +1815,22 @@ func (r *Run) stageArchive() error {
 		}
 	}
 	if len(left)+len(differs) > 0 {
-		return runtimeErr("%s", archiveLeftMessage(left, differs))
+		return runtimeErr("%s", archiveLeftMessage(left, differs, older))
 	}
 	return nil
 }
 
 // archiveLeftMessage says what a finished copy left behind (Python
 // runner._archive_left_message).
-func archiveLeftMessage(left, differs []string) string {
+func archiveLeftMessage(left, differs []string, older bool) string {
 	var parts []string
 	if len(left) > 0 {
-		parts = append(parts, "a complete copy is in the run folder, but the original could not be removed: "+
-			strings.Join(left, ", ")+". Nothing is lost. To finish, make the original removable (`chmod -R u+w` for "+
+		has := "a complete copy is in the run folder, but the original could not be removed: " + strings.Join(left, ", ") + ". Nothing is lost."
+		if older {
+			has = "the copy in the run folder holds all that is left of the original, which could not be removed: " + strings.Join(left, ", ") +
+				". An older ajx tried to archive it before: if it tried more than once, files may be missing in both."
+		}
+		parts = append(parts, has+" To finish, make the original removable (`chmod -R u+w` for "+
 			"read-only folders; files made by another user, such as root in a container, need that user) and run the "+
 			"trial again with `--stages archive`: ajx compares the original with the copy first and removes it only "+
 			"when the copy holds all of it. That run is always safe to repeat.")
