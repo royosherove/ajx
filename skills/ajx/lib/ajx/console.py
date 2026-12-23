@@ -39,7 +39,7 @@ from pathlib import Path
 from . import base, envcheck, inputfiles, plan_edit, plugins, runner, spec as specmod
 from . import model_catalog, worker_owner
 from .report_ui import LABELS, STATUSES
-from .util import SKILL_ROOT, now, parse_ts, sha256_bytes
+from .util import SKILL_ROOT, file_id, now, parse_ts, sha256_bytes
 
 # This program's own launcher. A release package keeps it as bin/ajx-python; bin/ajx is the native program there.
 AJX_BIN = SKILL_ROOT / "bin" / "ajx-python"
@@ -596,9 +596,13 @@ def _jobs(entries):
     return started, finished
 
 
-def _job_alive(trial, e):
-    if e.get("trial_file") and e["trial_file"] != str(trial):
-        return False  # the journal came along in a copy of that trial's folder
+def _own_job(trial, e):
+    """False for a command that the journal of another folder recorded: this folder is a copy of that one. (A
+    renamed folder keeps its inode.)"""
+    return e.get("journal_ino") is None or e["journal_ino"] == file_id(state_dir(trial))[1]
+
+
+def _job_alive(e):
     verb = "report" if e.get("job") == "report" else "run"
     return e.get("host") == socket.gethostname() and _alive(e["pid"]) and _is_ajx(e["pid"], verb) is not False
 
@@ -680,7 +684,7 @@ def reconcile(trial, entries, skip=()):
     started, finished = _jobs(entries)
     changed = False
     for e in started:
-        if e["n"] in finished or int(e["pid"]) in skip or _job_alive(trial, e):
+        if e["n"] in finished or int(e["pid"]) in skip or not _own_job(trial, e) or _job_alive(e):
             continue
         log = state_dir(trial) / "logs" / Path(str(e.get("log") or "none")).name
         if log.exists() and time.time() - log.stat().st_mtime < 3:
@@ -690,11 +694,8 @@ def reconcile(trial, entries, skip=()):
 
 
 def _lock(out):
-    path = Path(out) / ".lock"
-    info = read_json(path, None)
-    if info is None:
-        info = runner.beside_record(out)   # the folder was removed under a run that goes on
-    if not isinstance(info, dict) or runner.lock_copied(path, info):   # copied: that run is the first folder's
+    info = runner.lock_record(out, read_json)
+    if not isinstance(info, dict):
         return None
     same = info.get("host") == socket.gethostname()
     alive = same and _alive(info.get("pid")) and (
@@ -707,7 +708,7 @@ def _foreign_lock(out):
     of another machine, or a file that is no lock record. An empty file that can be written is no
     lock."""
     path = Path(out) / ".lock"
-    if not os.path.lexists(path) or runner.lock_copied(path, runner._lock_record(path)):
+    if not os.path.lexists(path):
         return None
     lock = _lock(out)
     if lock is not None:
@@ -719,6 +720,8 @@ def _foreign_lock(out):
             return None
     except OSError:
         pass
+    if isinstance(read_json(path, None), dict):
+        return None   # it came along in a copy of the folder that run is in
     return "The output folder holds a lock file that cannot be read. A start is refused while it is there."
 
 
@@ -727,7 +730,7 @@ def active_job(trial, entries, out):
     `ajx run` started elsewhere that holds the output directory's lock."""
     started, finished = _jobs(entries)
     for e in reversed(started):
-        if e["n"] not in finished and _job_alive(trial, e):
+        if e["n"] not in finished and _own_job(trial, e) and _job_alive(e):
             return e
     lock = _lock(out)
     if lock and lock["alive"]:
@@ -744,7 +747,7 @@ def launch(trial, job, args, actor, **fields):
         proc = subprocess.Popen([sys.executable, str(AJX_BIN), *args], cwd=str(Path(trial).parent),
                                 stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
                                 start_new_session=True, env=_job_env())
-    entry = record(trial, actor, "job_started", trial_file=str(trial), job=job, pid=proc.pid, host=socket.gethostname(),
+    entry = record(trial, actor, "job_started", journal_ino=file_id(state_dir(trial))[1], job=job, pid=proc.pid, host=socket.gethostname(),
                    command=_display(args), log=log.name, **fields)
     return proc, entry
 
@@ -1079,8 +1082,9 @@ SKIP_OUTPUTS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_c
 
 
 def _workspace(d, st):
-    here = str(Path(d) / "workspace")   # the archived copy is always in the run folder
-    live = None if (st.get("archived") or {}).get("workspace") else (st.get("paths") or {}).get("workspace")
+    here, live = str(Path(d) / "workspace"), None   # the archived copy is always in the run folder
+    if not (st.get("archived") or {}).get("workspace") and not runner.made_elsewhere(d, st):
+        live = (st.get("paths") or {}).get("workspace")
     for candidate in (live, here):
         if candidate and Path(candidate).is_dir():
             return Path(candidate)

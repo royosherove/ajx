@@ -49,6 +49,7 @@ type EnvironmentRunner struct {
 	making            bool // Prepare is at work: a stop gives Docker less time
 	unanswered        bool // Docker never answered the request to make the container: it may still make it
 	released          bool
+	marker            util.M  // the last one written: the run folder that holds it can be removed during a run
 	shielded          bool    // from an interruption or the start of a removal: Docker commands get their own session
 	hurried           float64 // after an interruption: the most seconds one Docker command may take (0: no such limit)
 	dockerBinary      string
@@ -900,6 +901,9 @@ func (r *EnvironmentRunner) readMarker(ctx *plugin.Ctx, handle util.M) (util.M, 
 	if err == nil {
 		data, err = decodeNumbers(raw)
 	}
+	if errors.Is(err, os.ErrNotExist) && r.marker != nil {
+		data, err = r.marker, nil
+	}
 	if err != nil {
 		return nil, envError("Environment preparation was not confirmed; recovery will not recreate it")
 	}
@@ -957,9 +961,12 @@ func (r *EnvironmentRunner) writeMarker(ctx *plugin.Ctx, handle util.M, status s
 			}
 			return err
 		}
-		return nil
+	} else if err := replaceFile(temporary, marker); err != nil {
+		return err
 	}
-	return replaceFile(temporary, marker)
+	written, _ := decodeNumbers([]byte(pyDumps(data, false)))
+	r.marker = util.Map(written)
+	return nil
 }
 
 func identityEquals(v any, info statInfo) bool {

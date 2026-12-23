@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -173,7 +174,7 @@ func TestARenamedTrialFinishesItsOwnAttempt(t *testing.T) {
 	}
 	wantRefusal(t, matrixError(t, filepath.Join(renamed, "trial.toml"), MatrixOpts{}), "Move the folder back")
 	copyFolder(t, renamed, filepath.Join(tmp, "first"))
-	wantRefusal(t, matrixError(t, filepath.Join(renamed, "trial.toml"), MatrixOpts{}), "Move the folder back")
+	wantRefusal(t, matrixError(t, filepath.Join(renamed, "trial.toml"), MatrixOpts{}), "There is a new folder at the old path")
 	if err := os.RemoveAll(filepath.Join(tmp, "first")); err != nil {
 		t.Fatal(err)
 	}
@@ -306,5 +307,60 @@ func TestAWorkerIsEndedAfterItsRecordsWereRemoved(t *testing.T) {
 		if status := util.Get(state, "worker_cleanup", "status"); status != "stopped" && status != util.WorkerUnproven {
 			t.Fatalf("limit %v: %v", limit, state["worker_cleanup"])
 		}
+	}
+}
+
+// What lies under the second lock's name in /tmp may be anybody's: a pipe must
+// not hang status, and a file that a killed run left names no live run.
+func TestTheSecondLockIsBelievedOnlyWhileItIsHeld(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "out")
+	path := besidePath(resolvePath(out))
+	t.Cleanup(func() { _ = os.Remove(path) })
+	if err := os.WriteFile(path, []byte(`{"pid": 1, "host": "`+hostname()+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := LockError(out); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := LockError(out); err != nil {
+		t.Fatal(err)
+	}
+	l, err := AcquireMatrixLock(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// `cp -r out bak; rm -rf out; mv bak out` during a run: the .lock there is a copy,
+// but the run goes on and is still named.
+func TestARunIsNamedWhenItsFolderWasReplacedByACopy(t *testing.T) {
+	tmp := t.TempDir()
+	out := filepath.Join(tmp, "out")
+	l, err := AcquireMatrixLock(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	copyFolder(t, out, filepath.Join(tmp, "bak"))
+	if record, _ := LockRecord(filepath.Join(tmp, "bak")); record != nil {
+		t.Fatal(record)
+	}
+	if err := os.RemoveAll(out); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(tmp, "bak"), out); err != nil {
+		t.Fatal(err)
+	}
+	if record, _ := LockRecord(out); util.Int(record["pid"], 0) != os.Getpid() || LockError(out) == nil {
+		t.Fatalf("the live run is not named: %v", record)
 	}
 }

@@ -931,7 +931,7 @@ class ReviewRegressionTest(unittest.TestCase):
             lock = Path(tmp) / ".lock"
             write_json(lock, {"pid": 2 ** 22 + 12345, "host": socket.gethostname(), "at": "x", "owner_token": "f" * 64})
             held = runner.acquire_lock(tmp)
-            self.assertEqual(sorted(read_json(lock)), ["at", "host", "ino", "pid"])  # valid JSON, nothing left of the old record
+            self.assertEqual(sorted(read_json(lock)), ["at", "host", "pid", "place"])  # valid JSON, nothing left of the old record
             runner.release_lock(held)
 
     def test_release_leaves_a_lock_that_is_not_ours(self):

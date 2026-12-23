@@ -335,6 +335,9 @@ func workspaceDir(d string, st M) string {
 		}
 		return ""
 	}
+	if runner.MadeElsewhere(d, st) {
+		return "" // the live folder is that of the folder this one is a copy of
+	}
 	for _, c := range []any{util.Get(st, "paths", "workspace"), here} {
 		if s, ok := c.(string); ok && s != "" && isDir(s) {
 			return s

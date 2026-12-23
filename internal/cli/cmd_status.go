@@ -124,22 +124,18 @@ func statusRunDirs(out string, sp util.M) ([]string, error) {
 // statusRunner reports only observable liveness. A lock on another host or
 // running stages without a lock are unknown, never proof that a worker is dead.
 func statusRunner(out string) util.M {
-	path := filepath.Join(out, ".lock")
-	value, err := util.ReadJSON(path, nil)
+	info, err := runner.LockRecord(out)
 	if err != nil {
 		return util.M{"state": "unknown", "problem": err.Error()}
 	}
-	info := util.MapOr(value)
-	if value == nil {
-		if info = runner.BesideRecord(out); info == nil { // else the folder was removed under a run that goes on
-			return util.M{"state": "unlocked"}
-		}
+	if info == nil {
+		return util.M{"state": "unlocked"}
 	}
 	host, _ := os.Hostname()
 	state := "unknown"
 	if info["host"] == host && util.Int(info["pid"], 0) > 0 {
 		state = "stale"
-		if !runner.LockCopied(path, info) && runner.PidAlive(util.Int(info["pid"], 0)) {
+		if runner.PidAlive(util.Int(info["pid"], 0)) {
 			state = "running"
 		}
 	}

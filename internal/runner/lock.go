@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -61,8 +63,7 @@ func AcquireMatrixLock(output string) (*MatrixLock, error) {
 			}
 		}
 		l := &MatrixLock{output: output, path: path, token: randHex(), file: f}
-		_, ino := util.FileID(path)
-		data, err := util.MarshalIndent(M{"pid": int64(os.Getpid()), "host": hostname(), "at": util.Now(), "owner_token": l.token, "ino": ino})
+		data, err := util.MarshalIndent(M{"pid": int64(os.Getpid()), "host": hostname(), "at": util.Now(), "owner_token": l.token, "place": placeOf(output)})
 		if err == nil {
 			err = f.Truncate(0)
 		}
@@ -93,11 +94,11 @@ func AcquireMatrixLock(output string) (*MatrixLock, error) {
 
 // heldBy is why the record in the lock file at path refuses a run; nil: it is stale.
 func heldBy(path string, record M) error {
-	if LockCopied(path, record) {
-		return nil
-	}
 	if util.S(record["host"]) != hostname() {
 		return &LockedError{fmt.Sprintf("lock held by %s; inspect %s before removing a stale lock", util.S(record["host"]), path)}
+	}
+	if lockCopied(path, record) {
+		return nil
 	}
 	if pid := lockPid(record["pid"]); pid != 0 && PidAlive(pid) {
 		return &LockedError{fmt.Sprintf("another ajx (pid %d) is running this matrix; stop it or wait", pid)}
@@ -109,21 +110,36 @@ func heldBy(path string, record M) error {
 // work there; nil: it would not. It only reads the lock's record.
 func LockError(output string) error {
 	path := filepath.Join(resolvePath(output), ".lock")
-	if info, err := os.Lstat(path); err != nil || info.Size() == 0 {
-		if record := BesideRecord(output); record != nil {
-			return besideHeld(record)
+	if info, err := os.Lstat(path); err == nil && info.Size() > 0 {
+		if record := util.ReadMap(path); !lockCopied(path, record) {
+			return heldBy(path, record)
 		}
-		return nil
 	}
-	return heldBy(path, util.ReadMap(path))
+	if record := besideRecord(output); record != nil {
+		return besideHeld(record)
+	}
+	return nil
 }
 
-// LockCopied: the lock file came along in a copy of a folder whose run went on.
-// Its record names that run, which is not at work here.
-func LockCopied(path string, record M) bool {
-	was := util.S(record["ino"])
-	_, ino := util.FileID(path)
-	return was != "" && was != ino
+// LockRecord is the record of the run that holds output: that of its .lock, or,
+// when the folder was removed or replaced under a run that goes on, that of the
+// second lock. nil: neither. err: the .lock cannot be read.
+func LockRecord(output string) (M, error) {
+	path := filepath.Join(output, ".lock")
+	value, err := util.ReadJSON(path, nil)
+	record := util.Map(value)
+	if err != nil || value != nil && record == nil || record != nil && !lockCopied(path, record) {
+		return record, err
+	}
+	return besideRecord(output), nil
+}
+
+// lockCopied: the lock file came along in a copy of a folder whose run went on.
+// Its record names that run, which is not at work here. Another machine can see
+// other numbers for the same folder: its lock always counts.
+func lockCopied(path string, record M) bool {
+	place := util.Map(record["place"])
+	return place != nil && util.S(record["host"]) == hostname() && copyOf(place, filepath.Dir(path))
 }
 
 // besideLock is a second lock on the same output folder, kept outside of it.
@@ -139,17 +155,43 @@ type besideLock struct {
 var besideDir = "/tmp"
 
 func besidePath(output string) string {
-	return filepath.Join(besideDir, fmt.Sprintf(".ajx-lock-%d-%s", os.Getuid(), util.Sha256Bytes([]byte(output))[:16]))
+	return filepath.Join(besideDir, fmt.Sprintf(".ajx-lock-%d-%s", os.Geteuid(), util.Sha256Bytes([]byte(output))[:16]))
 }
 
-// BesideRecord names the run that goes on although its output folder, and the
+// besideRecord names the run that goes on although its output folder, and the
 // .lock in it, were removed or replaced; nil: there is none.
-func BesideRecord(output string) M {
-	record := util.ReadMap(besidePath(resolvePath(output)))
-	if pid := lockPid(record["pid"]); pid == 0 || util.S(record["host"]) != hostname() || !PidAlive(pid) {
+func besideRecord(output string) M {
+	f := openBeside(besidePath(resolvePath(output)), os.O_RDONLY)
+	if f == nil {
 		return nil
 	}
-	return record
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
+		return nil // nobody holds it: a killed run left the file
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 1<<16))
+	if err != nil {
+		return nil
+	}
+	record, _ := DecodeJSON(data)
+	return util.Map(record)
+}
+
+// openBeside opens a file that is surely this user's: anybody can put something
+// under a name in /tmp, also a pipe that nobody writes to.
+func openBeside(path string, flags int) *os.File {
+	f, err := os.OpenFile(path, flags|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
+	if err != nil {
+		return nil
+	}
+	info, err := f.Stat()
+	if err == nil && info.Mode().IsRegular() {
+		if st, ok := info.Sys().(*syscall.Stat_t); ok && int(st.Uid) == os.Geteuid() && st.Nlink < 2 {
+			return f
+		}
+	}
+	f.Close()
+	return nil
 }
 
 func besideHeld(record M) error {
@@ -159,17 +201,21 @@ func besideHeld(record M) error {
 
 func lockBeside(output string) (*besideLock, error) {
 	path := besidePath(output)
-	for attempt := 0; attempt < 5; attempt++ {
-		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
-		if err != nil {
+	for attempt := 0; attempt < 10; attempt++ {
+		f := openBeside(path, os.O_RDWR|os.O_CREATE)
+		if f == nil {
 			return nil, nil
 		}
 		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 			f.Close()
-			if errors.Is(err, syscall.EWOULDBLOCK) {
-				return nil, besideHeld(util.ReadMap(path))
+			if !errors.Is(err, syscall.EWOULDBLOCK) {
+				return nil, nil
 			}
-			return nil, nil
+			if attempt >= 5 {
+				return nil, besideHeld(besideRecord(output))
+			}
+			time.Sleep(20 * time.Millisecond) // status or a page can be looking at it
+			continue
 		}
 		pinned, err := f.Stat()
 		current, pathErr := os.Stat(path)

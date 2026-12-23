@@ -177,10 +177,14 @@ func hostname() string {
 	return h
 }
 
-func jobAlive(trial string, e M) bool {
-	if of := pstr(e["trial_file"]); of != "" && of != trial {
-		return false // the journal came along in a copy of that trial's folder
-	}
+// ownJob: false for a command that the journal of another folder recorded: this
+// folder is a copy of that one. (A renamed folder keeps its inode.)
+func ownJob(trial string, e M) bool {
+	_, ino := util.FileID(StateDir(trial))
+	return e["journal_ino"] == nil || pstr(e["journal_ino"]) == ino
+}
+
+func jobAlive(e M) bool {
 	verb := "run"
 	if e["job"] == "report" {
 		verb = "report"
@@ -311,7 +315,7 @@ func reconcile(trial string, entries []M, skip map[int]bool) bool {
 	changed := false
 	for _, e := range started {
 		pid, _ := intOf(e["pid"])
-		if finished[entryN(e)] || skip[pid] || jobAlive(trial, e) {
+		if finished[entryN(e)] || skip[pid] || !ownJob(trial, e) || jobAlive(e) {
 			continue
 		}
 		name := filepath.Base(util.OrStr(pstr(e["log"]), "none"))
@@ -327,15 +331,8 @@ func reconcile(trial string, entries []M, skip map[int]bool) bool {
 }
 
 func lockInfo(out string) M {
-	path := filepath.Join(out, ".lock")
-	info := readMapOrNil(path)
-	if info != nil && runner.LockCopied(path, info) {
-		return nil // it came along in a copy: that run is the first folder's
-	}
-	if info == nil {
-		info = runner.BesideRecord(out) // the folder was removed under a run that goes on
-	}
-	if info == nil {
+	info, err := runner.LockRecord(out)
+	if err != nil || info == nil {
 		return nil
 	}
 	same := util.S(info["host"]) == hostname()
@@ -352,7 +349,7 @@ func activeJob(trial string, entries []M, out string) M {
 	started, finished := jobs(entries)
 	for i := len(started) - 1; i >= 0; i-- {
 		e := started[i]
-		if !finished[entryN(e)] && jobAlive(trial, e) {
+		if !finished[entryN(e)] && ownJob(trial, e) && jobAlive(e) {
 			return e
 		}
 	}
@@ -384,7 +381,8 @@ func launch(trial, job string, args []string, actor string, fields M) (*exec.Cmd
 	if err := cmd.Start(); err != nil {
 		return nil, nil, err
 	}
-	all := M{"trial_file": trial, "job": job, "pid": cmd.Process.Pid, "host": hostname(), "command": display(args), "log": filepath.Base(log)}
+	_, ino := util.FileID(StateDir(trial))
+	all := M{"journal_ino": ino, "job": job, "pid": cmd.Process.Pid, "host": hostname(), "command": display(args), "log": filepath.Base(log)}
 	for k, v := range fields {
 		all[k] = v
 	}

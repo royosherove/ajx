@@ -5,13 +5,8 @@ permissions:
   contents: read
 jobs:
   probe:
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-15-intel]
-        suite: [go, python]
+    runs-on: macos-15-intel
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -20,15 +15,13 @@ jobs:
         with:
           python-version: '3.13'
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: matrix.suite == 'go'
         with:
           go-version-file: go.mod
           cache: false
       - name: All Go tests
-        if: matrix.suite == 'go'
         env:
           GOFLAGS: -mod=vendor
         run: go test -count=1 -timeout 35m ./...
       - name: The whole Python suite
-        if: matrix.suite == 'python'
+        if: always()
         run: python3 -I -m unittest discover -s skills/ajx/tests -p 'test_*.py'

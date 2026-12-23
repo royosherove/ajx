@@ -697,9 +697,6 @@ func foreignLock(out string) string {
 	if err != nil {
 		return ""
 	}
-	if runner.LockCopied(path, readMap(path)) {
-		return ""
-	}
 	if lock := lockInfo(out); lock != nil {
 		if util.Truthy(lock["same_host"]) {
 			return ""
@@ -708,6 +705,9 @@ func foreignLock(out string) string {
 	}
 	if info.Mode().IsRegular() && info.Size() == 0 && info.Mode().Perm()&0o200 != 0 {
 		return ""
+	}
+	if record := readMapOrNil(path); record != nil {
+		return "" // it came along in a copy of the folder that run is in
 	}
 	return "The output folder holds a lock file that cannot be read. A start is refused while it is there."
 }

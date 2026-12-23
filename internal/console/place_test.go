@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/royosherove/ajx/internal/util"
 )
 
 // A copy of a trial folder brings the journal, the lock and the launch records of
@@ -11,16 +13,17 @@ import (
 func TestTheConsoleOfACopyLeavesTheFirstFoldersRunAlone(t *testing.T) {
 	d := newDemo(t, "0")
 	out, sleeper := d.terminalRun(d.trial)
-	entry := M{"job": "run", "pid": sleeper.Process.Pid, "host": hostname(), "trial_file": d.trial}
+	_, ino := util.FileID(StateDir(d.trial))
+	entry := M{"job": "run", "pid": sleeper.Process.Pid, "host": hostname(), "journal_ino": ino}
 	other := filepath.Join(t.TempDir(), "trial.toml")
-	if !jobAlive(d.trial, entry) || jobAlive(other, entry) {
-		t.Fatal("the journal's run counts for its own trial only")
+	if !jobAlive(entry) || !ownJob(d.trial, entry) || ownJob(other, entry) {
+		t.Fatal("the journal's run counts for its own folder only")
 	}
 	if lockInfo(out)["alive"] != true {
 		t.Fatal("the run of this folder is not seen")
 	}
 	lock := readMap(filepath.Join(out, ".lock"))
-	lock["ino"] = "1" // what the first folder's file had
+	lock["place"] = M{"run_dir": "/elsewhere", "dev": "1", "ino": "1"} // what the first folder's file had
 	writeJSONFile(t, filepath.Join(out, ".lock"), lock)
 	if lockInfo(out) != nil || foreignLock(out) != "" || activeJob(d.trial, nil, out) != nil {
 		t.Fatal("a copied lock is taken for a run of this folder: Stop would end the first folder's run")
