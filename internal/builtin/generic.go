@@ -414,8 +414,11 @@ func (h *Declarative) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs
 	}, stage != "execute"), nil
 }
 
+const plainLines = 2000
+
 // plainTelemetry is the stdout-only telemetry of the declarative and copilot
-// adapters: the last 80 stdout lines (or all of them when all is set).
+// adapters: the last plainLines stdout lines and how many came before them, or
+// all of them when all is set. The capture keeps every line.
 func plainTelemetry(ctx *plugin.Ctx, stage string, overrides M, all bool) M {
 	s := newScope()
 	var lines []string
@@ -423,8 +426,9 @@ func plainTelemetry(ctx *plugin.Ctx, stage string, overrides M, all bool) M {
 		line, _ := util.MapOr(row)["line"].(string)
 		lines = append(lines, line)
 	}
-	if !all && len(lines) > 80 {
-		lines = lines[len(lines)-80:]
+	if before := len(lines) - plainLines; !all && before > 0 {
+		lines = lines[before:]
+		overrides["final_text_lines_before"] = int64(before)
 	}
 	overrides["final_text"] = strings.Join(lines, "\n")
 	overrides["timestamp_source"] = "ajx process start/stop and stdout arrival"

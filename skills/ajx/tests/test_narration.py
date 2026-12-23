@@ -37,7 +37,8 @@ class NarrationRejectionTest(unittest.TestCase):
         self.assertTrue(runner.journey_text(text).startswith("# Journey: convert orders"))
 
     def test_every_rejection_has_a_log_reason(self):
-        self.assertEqual(set(runner.NARRATION_REJECTED), {"safety_stop", "no_journey_heading", "empty_or_short"})
+        self.assertEqual(set(runner.NARRATION_REJECTED), {"safety_stop", "no_journey_heading", "empty_or_short",
+                                                         "cut_short"})
 
 
 if __name__ == "__main__":

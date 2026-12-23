@@ -249,6 +249,10 @@ func (h *KiroCli) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs []s
 	// of them
 	if len(fullTexts) > 0 {
 		hr["final_text_concatenated"] = out["final_text"]
+		said := slices.DeleteFunc(slices.Clone(fullTexts), func(t string) bool { return pyStrip(t) == "" })
+		if len(said) > 0 { // a line end is not the last word
+			fullTexts = said
+		}
 		if stage == "execute" {
 			out["final_text"] = fullTexts[len(fullTexts)-1]
 		} else {

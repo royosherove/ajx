@@ -1845,14 +1845,28 @@ var NarrationRejected = map[string]string{
 	"safety_stop":        "self-narration was stopped by the model's safeguards",
 	"no_journey_heading": "self-narration did not include the # Journey account",
 	"empty_or_short":     "self-narration empty or short",
+	"cut_short":          "self-narration was cut by its adapter, so its end is missing",
 }
+
+// cutText matches how an excerpt ends that a text event holds.
+var cutText = regexp.MustCompile(`\.\.\. \[\d+ more chars\]$`)
 
 // NarrationRejection says why a self-narration cannot stand as the journey,
 // or "" when it can. A safeguard stop can leave a refusal in place of the
 // account, and an answer without the requested `# Journey` document is not one.
+// Nor is a text made of text events, which hold only the beginning of a long
+// message.
 func NarrationRejection(text string, ntel M) string {
 	if util.Truthy(util.Get(ntel, "harness_reported", "safety_stops")) {
 		return "safety_stop"
+	}
+	account := JourneyText(text)
+	for _, e := range util.Maps(ntel["events"]) {
+		t := util.S(e["text"])
+		mark := cutText.FindStringIndex(t)
+		if e["kind"] == "text" && mark != nil && util.RuneLen(t[:mark[0]]) == plugin.TextEventMax && strings.Contains(account, util.Tail(t, 100)) {
+			return "cut_short"
+		}
 	}
 	if !journeyHeading.MatchString(text) {
 		if util.RuneLen(text) >= 200 {
@@ -1860,7 +1874,7 @@ func NarrationRejection(text string, ntel M) string {
 		}
 		return "empty_or_short"
 	}
-	if util.RuneLen(JourneyText(text)) < 200 {
+	if util.RuneLen(account) < 200 {
 		return "empty_or_short"
 	}
 	return ""

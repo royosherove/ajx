@@ -5,7 +5,7 @@ flag through cell.args if your Copilot CLI version offers JSON output; or subcla
 adapter in a plugin to parse its session logs (~/.copilot/session-state/).
 """
 
-from ..base import auth_args, Auth, Harness, empty_telemetry, permission_args, prompt_args, read_jsonl
+from ..base import auth_args, Auth, Harness, empty_telemetry, permission_args, plain_output, prompt_args
 from ..plugins import register
 
 
@@ -33,9 +33,8 @@ class CopilotCli(Harness):
         return proc
 
     def normalize(self, ctx, stage, exclude_message_ids=()):
-        lines = [r.get("line", "") for r in read_jsonl(ctx["run_dir"] / f"{stage}.raw.jsonl")]
         return empty_telemetry(model_ids=[ctx["cell"].get("model") or "copilot default (unrecorded)"],
-                               final_text="\n".join(lines[-80:]),
+                               **plain_output(ctx["run_dir"] / f"{stage}.raw.jsonl"),
                                timestamp_source="ajx process start/stop and stdout arrival",
                                limitations=["copilot-cli adapter not verified live by ajx tests",
                                             "copilot-cli headless output has no tool/token telemetry",

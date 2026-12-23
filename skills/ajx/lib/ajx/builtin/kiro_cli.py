@@ -158,6 +158,7 @@ class KiroCli(Harness):
         # outcome is the last message, the narration is all of them
         if full_texts:
             out["harness_reported"]["final_text_concatenated"] = out["final_text"]
+            full_texts = [t for t in full_texts if t.strip()] or full_texts   # a line end is not the last word
             out["final_text"] = full_texts[-1] if stage == "execute" else "\n\n".join(full_texts)
         out["events"] = events
         if not out["stop_reason"]:

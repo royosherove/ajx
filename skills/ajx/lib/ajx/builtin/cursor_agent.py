@@ -52,7 +52,7 @@ class CursorAgent(Harness):
         out = empty_telemetry(timestamp_source="ajx line-arrival timestamps",
                               limitations=["cursor-agent adapter not verified live by ajx tests",
                                            "cursor-agent exposes no token counts"])
-        calls, events = {}, []
+        calls, events, texts = {}, [], []
         for at, ev, _ in stream_records(ctx["run_dir"] / f"{stage}.raw.jsonl"):
             if not ev:
                 continue
@@ -65,6 +65,7 @@ class CursorAgent(Harness):
                                if isinstance(c, dict))
                 if text.strip():
                     events.append(text_event(text, at))
+                    texts.append(text.strip())
             elif t == "tool_call":
                 cid = ev.get("call_id")
                 body = ev.get("tool_call") or {}
@@ -82,8 +83,8 @@ class CursorAgent(Harness):
                 out["harness_reported"].update(duration_ms=ev.get("duration_ms"), is_error=ev.get("is_error"))
         out["events"] = events
         out["tool_status"] = "partial" if calls else "unavailable"
-        if stage == "narrate" and not out["final_text"]:
-            out["final_text"] = "\n".join(e["text"] for e in events if e["kind"] == "text")
+        if texts and not str(out["final_text"]).strip():
+            out["final_text"] = texts[-1] if stage == "execute" else "\n".join(texts)
         return out
 
 
