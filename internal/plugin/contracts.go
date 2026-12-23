@@ -535,7 +535,7 @@ func (a *AuthBase) IdentityOf(argv []string, env map[string]string) (string, boo
 		a.identityProbe = &CommandProbe{}
 		return "", false
 	}
-	p := probeCommand(a.Stop, argv, 30*time.Second, env)
+	p := ProbeCommand(a.Stop, argv, 30*time.Second, env)
 	a.identityProbe = &p
 	out := Excerpt(p.Output, 400)
 	if !p.OK {

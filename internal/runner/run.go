@@ -437,6 +437,48 @@ func binaryRepr(h plugin.Harness) string {
 	return "None"
 }
 
+// EnvironmentFixture is why the starting files cannot go into an environment:
+// a special file, or a link. A link to a file inside the starting files is fine:
+// the copy holds that file, as it does without an environment profile.
+func EnvironmentFixture(sp M, workspace string) error {
+	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
+	if fixture == "" {
+		return nil
+	}
+	leaveOut, err := spec.FixtureFilter(sp, workspace)
+	if err != nil {
+		return err
+	}
+	root, err := filepath.EvalSymlinks(fixture)
+	if err != nil {
+		return err
+	}
+	return filepath.WalkDir(fixture, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p == fixture {
+			return nil
+		}
+		if d.IsDir() && leaveOut(p) {
+			return filepath.SkipDir
+		}
+		if t := d.Type(); t.IsRegular() || t.IsDir() {
+			return nil
+		} else if t&os.ModeSymlink != 0 {
+			target, err := filepath.EvalSymlinks(p)
+			if err == nil && strings.HasPrefix(target, root+string(filepath.Separator)) {
+				if st, err := os.Stat(target); err == nil && st.Mode().IsRegular() {
+					return nil
+				}
+			}
+		}
+		rel, _ := filepath.Rel(fixture, p)
+		return runtimeErr("environment fixtures must contain only regular files and directories, and links to files among them; "+
+			"%s is something else", rel)
+	})
+}
+
 func (r *Run) stagePrepare() error {
 	if util.Truthy(r.Spec["_cleanup_only"]) {
 		return spec.Errorf("saved cleanup profiles cannot prepare a new attempt; reload the trial normally")
@@ -496,23 +538,7 @@ func (r *Run) stagePrepare() error {
 			return err
 		}
 		if r.EnvironmentProfile != nil {
-			err := filepath.WalkDir(fixture, func(p string, d os.DirEntry, err error) error {
-				if err != nil {
-					return err
-				}
-				if p == fixture {
-					return nil
-				}
-				if d.IsDir() && leaveOut(p) {
-					return filepath.SkipDir
-				}
-				if t := d.Type(); !(t.IsRegular() || t.IsDir()) {
-					return runtimeErr("environment fixtures must contain only regular files and directories; " +
-						"symlinks and special files are not copied")
-				}
-				return nil
-			})
-			if err != nil {
+			if err := EnvironmentFixture(r.Spec, workspace); err != nil {
 				return err
 			}
 		}

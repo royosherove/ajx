@@ -57,10 +57,10 @@ func (b *probeBuffer) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-// probeCommand is headless and bounded, including when descendants retain
+// ProbeCommand is headless and bounded, including when descendants retain
 // stdout after the initial process exits. A cancelled ctx (nil: none) ends the
 // program and its children at once.
-func probeCommand(ctx context.Context, argv []string, timeout time.Duration, env map[string]string) CommandProbe {
+func ProbeCommand(ctx context.Context, argv []string, timeout time.Duration, env map[string]string) CommandProbe {
 	if len(argv) == 0 {
 		return CommandProbe{}
 	}
@@ -112,7 +112,7 @@ func ProbeHarnessVersion(h Harness) CommandProbe {
 	if len(h.Base().VersionArgv) == 0 {
 		return CommandProbe{Output: h.Version()}
 	}
-	p := probeCommand(h.Base().Stop, h.Base().VersionArgv, 20*time.Second, nil)
+	p := ProbeCommand(h.Base().Stop, h.Base().VersionArgv, 20*time.Second, nil)
 	p.Output = util.Clip(strings.SplitN(p.Output, "\n", 2)[0], 120)
 	return p
 }

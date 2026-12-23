@@ -296,6 +296,17 @@ class DockerRunner(Runner):
                 raise
         return ["docker", "start", "-a", "-i", cid]
 
+    @staticmethod
+    def problem(env):
+        """Why this runner cannot start a worker here: no docker, or a Docker that does not answer. None when it answers."""
+        if not which("docker"):
+            return "docker is not on the PATH"
+        code, _, err = _docker(env, 10, "ps", "-q")
+        if code != 0:
+            err = " ".join(err.split())
+            return "Docker does not answer: " + (err if len(err) <= 300 else err[:297] + "...")
+        return None
+
     def stop_worker(self, ctx):
         """Remove the container this run recorded, by its id, and prove it is gone. None: no container
         is recorded. Safe to call again."""

@@ -62,6 +62,8 @@ import tempfile
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from .environments import _tail_process
+
 _ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 _HASH = re.compile(r"^[a-f0-9]{64}$")
 _MODES = ("none", "selected", "snapshot")
@@ -571,8 +573,9 @@ def _backend_shell(command, ctx, env=None):
     return ctx["runner"].shell(command, probe, timeout=15, env=env or probe["env"])
 
 
-def _scope_guard(ctx, harness):
-    """Check in the execution backend, without reading any ambient settings."""
+def _scope_guard(ctx, harness, above=True):
+    """Check in the execution backend, without reading any ambient settings.
+    above: look in the folders above the workspace too."""
     workspace = Path(ctx["workspace"]).resolve()
     scopes = {
         "codex": (".agents/skills", ".codex/config.toml", ".codex/hooks.json", ".codex/skills"),
@@ -581,7 +584,8 @@ def _scope_guard(ctx, harness):
         "kiro-cli": (".kiro/agents", ".kiro/skills", ".kiro/settings.json", ".kiro/mcp.json",
                      ".kiro/hooks", ".kiro/powers", ".agents/skills", ".claude/skills"),
     }[harness]
-    checks = [(str(parent / rel), "workspace:" + rel) for parent in (workspace, *workspace.parents) for rel in scopes]
+    checks = [(str(parent / rel), "workspace:" + rel) for parent in (workspace, *(workspace.parents if above else ()))
+              for rel in scopes]
     checks += [(value, "admin-configuration") for value in _SYSTEM_PATHS[harness]]
     if hasattr(ctx.get("runner"), "shell"):
         script = "\n".join(
@@ -838,6 +842,29 @@ def _grant_limitations(skills):
     return [f"skill {skill['name']} declares tool grants (allowed-tools); AJX records them as declared_tool_grants "
             "but does not enforce or restrict them, and a worker running with permission prompts bypassed is not "
             "restricted by them." for skill in skills if skill["declared_tool_grants"]]
+
+
+class _Unprepared:
+    """A local environment that prepare has not made: the same commands in the same variables, without the
+    record that prepare keeps."""
+    backend = "local"
+
+    def __init__(self, runner):
+        self.environment_env, self._child_env = runner.environment_env, runner.child_env
+
+    def shell(self, command, ctx, timeout, env):
+        return _tail_process(["/bin/sh", "-c", command], ctx["workspace"], timeout, self._child_env(env, ctx["unset_env"]))
+
+
+def check(ctx, harness, workspace_root, fixture):
+    """Ask what prepare asks before it installs the agent configuration of a local cell: nothing around the
+    workspace that the agent would read too, and a program of a supported version. Returns the program's path."""
+    name = _name(harness)
+    places = {**ctx, "runner": None}  # look at the folders themselves: there is no attempt yet
+    _scope_guard({**places, "workspace": os.path.join(workspace_root, "attempt")}, name)
+    if fixture:
+        _scope_guard({**places, "workspace": fixture}, name, above=False)
+    return _probe(name, {**ctx, "runner": _Unprepared(ctx["runner"])})["binary"]
 
 
 def prepare(profile, ctx, harness):
