@@ -57,6 +57,8 @@ type Run struct {
 	authCleaned     bool             // the auth plugin's own cleanup was called: once per copy
 	checkLeftovers  []*util.Leftover // what the checks left running
 	wanted          []string         // the stages of this call
+	madeIn          string           // the run folder the attempt was made in, when it is not this one now (place.go)
+	copied          bool             // this folder is a copy: the worker, folders and resources belong to madeIn
 }
 
 // NewRun loads (or starts) the state of one attempt.
@@ -128,6 +130,7 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 		return nil, spec.Errorf("%s: state.json is missing stage history for an existing attempt; refusing to replay it", r.RunID)
 	}
 	r.State = state
+	r.settlePlace()
 	if !readOnly {
 		if r.Harness, err = spec.HarnessFor(sp, util.S(cell["harness"])); err != nil {
 			return nil, err
@@ -193,7 +196,12 @@ func nilIfEmpty(m M) any {
 
 // ------------------------------------------------------------------ state
 
-func (r *Run) save() error { return util.WriteJSON(r.StatePath, r.State) }
+func (r *Run) save() error {
+	if err := r.ownFolder(); err != nil {
+		return err
+	}
+	return util.WriteJSON(r.StatePath, r.State)
+}
 
 func (r *Run) stages() M {
 	st := util.Map(r.State["stages"])
@@ -487,6 +495,7 @@ func (r *Run) stagePrepare() error {
 		r.State["environment_contract_sha256"] = r.ContractSHA256
 	}
 	r.State["paths"] = paths
+	r.madeIn, r.copied = "", false // a new attempt, made here
 	owned := []any{}
 	r.State["owned_paths"] = owned
 	if err := r.save(); err != nil {
@@ -894,7 +903,7 @@ func (r *Run) stageExecute() error {
 	if util.Truthy(proc["argument_problem"]) {
 		r.Log(fmt.Sprintf("[%s] %s", r.RunID, envcheck.WorkerProblem(r.State)))
 	}
-	if !exists(r.processRecordPath()) {
+	if !util.Launched(r.processRecordPath()) {
 		// The live call returned without entering the process launcher.
 		delete(merged, "process_record")
 		r.State["worker_cleanup"] = M{"status": "not_started", "confirmed": true,
@@ -1792,7 +1801,8 @@ func (r *Run) stageArchive() error {
 		if !copied {
 			if lexists(target) {
 				// A copy the state does not know. Remove it only when nothing is in it
-				// that the folder coming in lacks (a retried prepare); else keep it.
+				// that the folder coming in lacks (a retried prepare); else keep it. A name
+				// is not enough: it can be the result of another worker.
 				if treeCovers(src, target, false) {
 					if err := removeOwnTree(target); err != nil {
 						return err
@@ -1806,7 +1816,7 @@ func (r *Run) stageArchive() error {
 					if err := r.save(); err != nil {
 						return err
 					}
-					r.Log(fmt.Sprintf("[%s] archive: an earlier copy holds files the folder coming in lacks; kept it as %s", r.RunID, aside))
+					r.Log(fmt.Sprintf("[%s] archive: an earlier copy holds files the folder coming in lacks or has otherwise; kept it as %s", r.RunID, aside))
 				}
 			}
 			var err error

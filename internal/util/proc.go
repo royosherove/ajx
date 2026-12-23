@@ -680,6 +680,8 @@ type ProcessRecord struct {
 	Descendants string `json:"descendants,omitempty"`
 	// Left names what ajx saw still running then and does not end itself.
 	Left []string `json:"left,omitempty"`
+	// LeftAt is when that was (Unix time).
+	LeftAt int64 `json:"left_at,omitempty"`
 }
 
 type processReply struct {
@@ -753,6 +755,46 @@ func readProcessJSON(path string, value any) error {
 	return json.Unmarshal(data, value)
 }
 
+// launches are the workers this process started, by the path of their record.
+// The report folder, and the record in it, can be removed, renamed or replaced
+// during a run (`git clean -fdx`): that must not make ajx forget its worker.
+var launches sync.Map
+
+// readLaunch is the launch record at path; the one in memory when the file is
+// gone or belongs to another launch.
+func readLaunch(path string) (ProcessRecord, error) {
+	var rec ProcessRecord
+	err := readProcessJSON(path, &rec)
+	if known, ok := launches.Load(path); ok {
+		if known := known.(ProcessRecord); err != nil || rec.Token != known.Token {
+			return known, nil
+		}
+	}
+	return rec, err
+}
+
+// writeLaunch updates the record. For a worker of this process the memory
+// counts: a file that cannot be written does not stop a stop.
+func writeLaunch(path string, rec ProcessRecord) error {
+	known, ok := launches.Load(path)
+	if !ok || known.(ProcessRecord).Token != rec.Token {
+		return writeProcessJSON(path, rec)
+	}
+	launches.Store(path, rec)
+	_ = os.MkdirAll(filepath.Dir(path), 0o755)
+	_ = writeProcessJSON(path, rec)
+	return nil
+}
+
+// Launched reports whether a worker was launched for this record.
+func Launched(path string) bool {
+	if _, ok := launches.Load(path); ok {
+		return true
+	}
+	_, err := os.Lstat(path)
+	return !errors.Is(err, os.ErrNotExist)
+}
+
 func processCall(rec ProcessRecord, action string) (processReply, error) {
 	return processCallUntil(rec, action, time.Now().Add(2*time.Second))
 }
@@ -800,8 +842,8 @@ func StopRecordedProcess(path string) error { return stopRecordedProcess(path, f
 
 // stopRecordedProcess: ask is the time from TERM to KILL.
 func stopRecordedProcess(path string, ask time.Duration) error {
-	var rec ProcessRecord
-	if err := readProcessJSON(path, &rec); err != nil {
+	rec, err := readLaunch(path)
+	if err != nil {
 		return fmt.Errorf("cannot read worker launch identity: %w", err)
 	}
 	if rec.Version != 1 || rec.PID < 0 || rec.PID == 1 || len(rec.Token) != 64 || filepath.Base(rec.Socket) != "control.sock" {
@@ -814,7 +856,7 @@ func stopRecordedProcess(path string, ask time.Duration) error {
 	// whoever has its pid.
 	if rec.lastWord() {
 		rec.Stopped = true
-		if err := writeProcessJSON(path, rec); err != nil {
+		if err := writeLaunch(path, rec); err != nil {
 			return err
 		}
 		removeProcessControl(rec)
@@ -848,7 +890,7 @@ func stopRecordedProcess(path string, ask time.Duration) error {
 					rec.PID = reply.PID
 					// Preserve recovered identity before the stop request:
 					// this coordinator can also die during recovery.
-					if err := writeProcessJSON(path, rec); err != nil {
+					if err := writeLaunch(path, rec); err != nil {
 						return err
 					}
 				}
@@ -870,7 +912,7 @@ func stopRecordedProcess(path string, ask time.Duration) error {
 			if !active {
 				rec.Stopped, rec.Descendants = true, "unproven"
 				told := rec.lastWord()
-				if err := writeProcessJSON(path, rec); err != nil {
+				if err := writeLaunch(path, rec); err != nil {
 					return err
 				}
 				// A stale/corrupted record cannot authorize filesystem deletion.
@@ -885,7 +927,7 @@ func stopRecordedProcess(path string, ask time.Duration) error {
 				// The start is granted only after the pid is on record: this
 				// worker never ran, and an owner without a grant ends by itself.
 				rec.Stopped, rec.Descendants = true, "none"
-				return writeProcessJSON(path, rec)
+				return writeLaunch(path, rec)
 			}
 			if !stopRequested {
 				return errors.New("worker owner is unreachable and its group is still active; no process was signaled. " +
@@ -1180,6 +1222,7 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 	ownerDone := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(ownerDone) }()
 	rec.PID = cmd.Process.Pid
+	launches.Store(path, rec)
 	result = M{"pid": int64(rec.PID), "worker_pid": int64(0), "exit_code": int64(-1),
 		"timed_out": false, "started_at": startedAt, "stopped_at": nil, "process_record": path}
 	if err := writeProcessJSON(path, rec); err != nil {

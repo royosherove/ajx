@@ -222,6 +222,10 @@ class WorkerOwnershipTests(fixtures.TempTest):
         runner, ctx, handle = self.prepared()
         marker = runner._marker_path(ctx, handle)
         marker.unlink()
+        # The run that prepared it still knows, for a run folder that was removed under it. A later one does not.
+        runner.restore_worker_ownership(ctx)
+        self.changes.clear()
+        runner._marker = None
         with self.assertRaisesRegex(EnvironmentError, "not confirmed"):
             runner.restore_worker_ownership(ctx)
         self.assertEqual(self.changes, [])

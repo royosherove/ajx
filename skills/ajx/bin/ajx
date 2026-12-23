@@ -1040,7 +1040,11 @@ def cmd_status(args):
             raise specmod.SpecError(f"cannot read matrix runs in {out}: open {out / 'runs'}: "
                                     f"{(exc.strerror or str(exc)).lower()}") from None
     print(f"{'run':20s} " + " ".join(f"{s[:7]:>7s}" for s in runner.STAGES) + "  verified")
-    if not runs and spec:
+    live = None if runs else runner.live_record(out)
+    if live:
+        print(f"No runs recorded here, but ajx (pid {live['pid']}) is running this matrix now: it has just started, or its "
+              "output folder was removed or replaced while it ran. Stop it or wait before you start another.")
+    elif not runs and spec:
         trial = os.path.abspath(path)   # absolute, so the commands paste from any folder
         print(f"No runs yet. Check the plan with: {consolemod.CLI} validate {_quoted(trial)}\n"
               f"When ready and authorized, start with: {consolemod.CLI} run {_quoted(trial)}")
