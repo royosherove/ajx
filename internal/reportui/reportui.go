@@ -761,7 +761,13 @@ func SimulatedNotice(run M) string {
 func ReviewNotice(run, data M) string {
 	var b strings.Builder
 	b.WriteString(SimulatedNotice(run) + changedNotice(run["changed_since_this_run"]))
-	if pyfmt.Equal(run["review_status"], "incomplete") {
+	stages := rec(run["stages"])
+	told := run["journey_provenance"] != nil && !pyfmt.Equal(run["journey_provenance"], "unavailable")
+	if (stages["narrate"] == "error" || stages["narrate"] == "interrupted") && told {
+		b.WriteString(`<div class="notice bad"><strong>The last try to tell the journey did not end well.</strong> ` +
+			`The journey shown is the one of before.</div>`)
+	}
+	if pyfmt.Equal(run["review_status"], "incomplete") && !(told && pyfmt.Equal(data["extraction_status"], "ok")) {
 		b.WriteString(`<div class="notice bad"><strong>Review incomplete.</strong> The journey or extraction is missing. ` +
 			`The number of asks cannot establish a clean result.</div>`)
 	}
@@ -769,6 +775,9 @@ func ReviewNotice(run, data M) string {
 		b.WriteString(`<div class="notice bad"><strong>Extraction did not complete.</strong> ` +
 			Esc(util.Or(data["extraction_status"], "No extraction recorded")) +
 			`. Regenerate extraction before using this register to prioritize fixes.</div>`)
+	} else if util.Truthy(data["later_extraction"]) {
+		b.WriteString(`<div class="notice bad"><strong>The last extraction did not end well.</strong> ` +
+			`The asks shown are those of an earlier extraction.</div>`)
 	}
 	switch util.S(rec(util.Or(run["teardown"], M{}))["status"]) {
 	case "failed", "auth_errors", "skipped", "unfinished":

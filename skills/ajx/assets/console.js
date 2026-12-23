@@ -3379,7 +3379,7 @@
   function asksText(a, r) {
     if (r && r.never_ran) return [h("span", { class: "badge", text: "never ran" })];
     if (r && a.status === "pending" && !r.current && r.execute.interrupted && !r.complete) return [h("span", { class: "badge warn", text: "stopped: resume to write the report" })];
-    if (a.status === "ready") return [h("span", { class: "badge good", text: `${a.count} ask(s)` }), a.count === 0 ? h("div", { class: "tiny muted", text: a.no_obstacles_observed ? "No obstacles observed." : "No asks extracted." }) : null];
+    if (a.status === "ready") return [h("span", { class: "badge good", text: `${a.count} ask(s)` }), a.count === 0 ? h("div", { class: "tiny muted", text: a.no_obstacles_observed ? "No obstacles observed." : "No asks extracted." }) : null, a.earlier ? h("div", { class: "tiny", text: "From an earlier extraction: the last one did not end well." }) : null];
     if (a.status === "generating") return [h("span", { class: "badge blue", text: "extracting asks\u2026" })];
     if (a.status === "incomplete") return [h("span", { class: "badge bad", text: "incomplete" }), h("div", { class: "tiny", text: a.reason })];
     return [h("span", { class: "badge", text: "asks pending" })];
