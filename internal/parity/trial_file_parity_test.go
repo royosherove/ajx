@@ -412,7 +412,7 @@ func TestParityTheOlderReadingOfWindowsLineEnds(t *testing.T) {
 		"a = [\"\"\"\none\n\"\"\",\n  \"x\\ny\"]\nb = \"x\\r\\ny\"\n", "[t]\nq = \"\"\"say \"\"hi\"\"\ntwo\"\"\"\"\"\n",
 		"a = 1 # \"\"\"\nb = '''\n# not a comment\n[x]\n'''\n", "a = \"x\\ny\"\n",
 		"a = '''\npython3 - <<E\n\"\"\"doc\"\"\"\nE\ntrue\n'''\n", "a = \"\"\"one \\\n\n  two\n\"\"\"\n", "a = \"\"\"one \\  \n  two\nthree\"\"\"\n",
-		"a = \"\"\"\"\ntwo\"\"\"\n",
+		"a = \"\"\"\"\ntwo\"\"\"\n", "a = \"\"\"one \"\"\\\n\"\" two\nthree\"\"\"\n", "a = \"\"\"\\uE000\ntwo\"\"\"\n",
 	} {
 		windows := strings.ReplaceAll(text, "\n", "\r\n")
 		var old map[string]any
@@ -432,7 +432,7 @@ print(json.dumps(spec._older_raw(sys.argv[2])))`, filepath.Join(root, "skills", 
 }
 
 // An attempt that an older ajx began with a setting that is refused today is
-// cleaned up by a plain rerun, and its worker does not start.
+// cleaned up by a plain rerun once its setup ran; before that nothing starts.
 func TestParityABegunAttemptIsCleanedUpAndNotStarted(t *testing.T) {
 	for _, which := range []string{"py", "go"} {
 		for _, inSetup := range []bool{true, false} {
@@ -442,17 +442,16 @@ func TestParityABegunAttemptIsCleanedUpAndNotStarted(t *testing.T) {
 			path := filepath.Join(f.run(), "state.json")
 			state := readJSON(path)
 			state["stages"].(map[string]any)["prepare"].(map[string]any)["status"] = "running" // killed in setup
-			want := ""                                                                         // ajx never runs setup twice in one attempt
-			if !inSetup {                                                                      // killed in preflight: the attempt is prepared again
+			if !inSetup {                                                                      // killed in preflight: the attempt would be prepared again, so it is refused before that
 				delete(state, "setup_started")
-				want = "cell has no setting enviroment"
 			}
 			data, _ := json.Marshal(state)
 			os.WriteFile(path, data, 0o644)
 			f.write(good + "enviroment = \"e\"\n")
 			res := runCLI(t, which, f.dir, "run", f.trial, "--stages", shortRun)
-			if readFile(filepath.Join(f.dir, "torn")) == "" || readFile(filepath.Join(f.run(), "execute.raw.jsonl")) != "" ||
-				!strings.Contains(readFile(path), want) {
+			torn := readFile(filepath.Join(f.dir, "torn")) != ""
+			if torn != inSetup || !inSetup && res.code != 2 || readFile(filepath.Join(f.run(), "execute.raw.jsonl")) != "" ||
+				!inSetup && !strings.Contains(res.stderr, "cell has no setting enviroment") {
 				t.Errorf("%s: %+v\n%s", which, res, readFile(path))
 			}
 		}

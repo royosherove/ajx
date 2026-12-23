@@ -133,7 +133,8 @@ def _older_raw(text):
     reading is only compared with such records; nothing runs from it. internal/spec/older.go is the same."""
     if "\r\n" not in text:
         return None
-    mark = next(c for c in map(chr, range(0xE000, 0xF8FF)) if c not in text)
+    lower = text.lower()
+    mark, joined = (c for c, _ in zip((c for c in map(chr, range(0xE000, 0xF8FF)) if c not in text and f"{ord(c):04x}" not in lower), "12"))
 
     def kept(found):
         token = found[0]
@@ -142,14 +143,14 @@ def _older_raw(text):
         body = token[3:-3]
         body = body[2:] if body.startswith("\r\n") else body.removeprefix("\n")   # the first line end is not in the text
         if token[0] == '"':   # a backslash at a line's end takes the line ends and blanks after it away
-            body = re.sub(r"\\(?:[ \t]*\r?\n[ \t\r\n]*|(.))", lambda m: m[0] if m[1] else "", body, flags=re.S)
+            body = re.sub(r"\\(?:[ \t]*\r?\n[ \t\r\n]*|(.))", lambda m: m[0] if m[1] else joined, body, flags=re.S)
         return token[:3] + "\n" + body.replace("\r\n", mark + "\n") + token[-3:]
 
     try:
         raw = tomllib.loads(_TOML_TOKEN.sub(kept, text))
     except tomllib.TOMLDecodeError:
         return None
-    return _map_texts(raw, lambda t: t.replace(mark + "\n", "\r\n"))
+    return _map_texts(raw, lambda t: t.replace(mark + "\n", "\r\n").replace(joined, ""))
 
 
 # a comment, or a string of one of TOML's four kinds

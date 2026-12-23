@@ -64,9 +64,9 @@ func CheckFixture(sp M, o MatrixOpts) error {
 }
 
 // CheckStart refuses to start an attempt whose cell asks for something ajx
-// would drop, or mounts a folder that is not there. An attempt that began is
-// not asked: it is cleaned up first, and its worker is refused right before it
-// starts. A folder that [[setup]] or [[preflight]] may
+// would drop, or mounts a folder that is not there. An attempt whose worker,
+// setup or environment profile began is not asked: a rerun only cleans it up. One
+// that would be prepared again is. A folder that [[setup]] or [[preflight]] may
 // still make is asked for right before the worker starts.
 func CheckStart(sp M, o MatrixOpts) error {
 	starts := len(o.Stages) == 0 || util.Contains(o.Stages, "execute") || util.Contains(o.Stages, "prepare")
@@ -84,7 +84,7 @@ func CheckStart(sp M, o MatrixOpts) error {
 	for _, it := range plan {
 		id := util.Str(it.Cell["id"])
 		state := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", fmt.Sprintf("%s-r%d", id, it.Rep), "state.json"))
-		if status := util.S(util.Get(state, "stages", "execute", "status")); isTerminal(status) || status == "running" || util.Truthy(state["paths"]) {
+		if status := util.S(util.Get(state, "stages", "execute", "status")); isTerminal(status) || status == "running" || util.Truthy(state["setup_started"]) || util.Truthy(state["environment_contract_sha256"]) {
 			continue
 		}
 		problems := spec.SettingProblems(sp, it.Cell)

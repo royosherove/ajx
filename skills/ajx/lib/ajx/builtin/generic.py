@@ -278,6 +278,8 @@ def _mount_source(m, base):
     source = parts[0]
     if _HOST_PATH.match(source):
         if source[0] == "~":
+            if not os.environ.get("HOME"):
+                raise ValueError(f'the mount "{m}" needs the home folder, and HOME is not set')
             source = os.path.expanduser("~") + source[1:]
         source = "/" + os.path.normpath(os.path.join(base, source)).lstrip("/")
         return source, source

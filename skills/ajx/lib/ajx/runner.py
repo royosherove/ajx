@@ -1896,8 +1896,8 @@ def _go_parallel(runs, parallel, stages, keep_workspace):
 
 def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
     """Raise when an attempt that would start has a cell that asks for something ajx would drop, or that mounts a folder
-    that is not there. An attempt that began is not asked: it is cleaned up first, and its worker
-    is refused right before it starts. A folder that [[setup]] or [[preflight]]
+    that is not there. An attempt whose worker, setup or environment profile
+    began is not asked: a rerun only cleans it up. One that would be prepared again is. A folder that [[setup]] or [[preflight]]
     may still make is asked for right before the worker starts."""
     if spec.get("_cleanup_only") or stages and not {"prepare", "execute"} & set(stages):
         return
@@ -1907,7 +1907,7 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
         state = Path(spec["trial"]["output_dir"]) / "runs" / attempt / "state.json"
         try:
             state = read_json(state, {}) or {}
-            began = bool(state.get("paths")) or state["stages"]["execute"]["status"] in (*TERMINAL, "running")
+            began = bool(state.get("setup_started") or state.get("environment_contract_sha256")) or state["stages"]["execute"]["status"] in (*TERMINAL, "running")
         except (OSError, ValueError, KeyError, TypeError, AttributeError):   # not started; a damaged record is refused by itself
             began = False
         if began or only_runs is not None and attempt not in only_runs:
