@@ -3597,7 +3597,7 @@ def serve(trial, port=0, open_browser=False, idle=IDLE_SECONDS, announce=print, 
     main = threading.current_thread() is threading.main_thread()
     if main:   # before server.json says that this console is there: whoever reads that may stop it at once
         for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-            if sig != signal.SIGHUP or signal.getsignal(sig) is not signal.SIG_IGN:  # else nohup: it lives on when the terminal closes
+            if sig != signal.SIGHUP or signal.getsignal(sig) is not signal.SIG_IGN:  # nohup: it lives on when the terminal closes
                 signal.signal(sig, shutdown)
     lock = _inherited_lock(trial)
     try:

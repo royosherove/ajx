@@ -133,7 +133,7 @@ class CommandInAContainerTest(fakes.TempTest):
 
         def call(args, **kwargs):
             if args[:2] == ["container", "inspect"]:
-                self.container["ExecIDs"] = ["mine"] if time.monotonic() - began < 2.5 else None
+                self.container["ExecIDs"] = ["mine"] if time.monotonic() - began < 3.5 else None
                 if not self.container["ExecIDs"] and not gone:
                     gone.append("exec_die" in logs[0].text())
                     with open(path, "a", encoding="utf-8") as log:

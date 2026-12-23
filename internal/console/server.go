@@ -888,7 +888,7 @@ func Serve(trial string, o ServeOpts) error {
 	// Listened for before server.json says that this console is there: whoever reads that may stop it at once. And not
 	// given back: a stop sends its signal twice, and the second one must not kill what has cleaned up and only exits.
 	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, util.StopSignals...)
+	signal.Notify(sigs, util.StopSignals...) // no HUP under nohup
 	var lock *os.File
 	if tf, err := TrialFile(trial); err == nil {
 		lock = inheritedLock(tf)
