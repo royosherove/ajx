@@ -57,6 +57,12 @@ func NamesASecret(name string) bool {
 	return false
 }
 
+var typedSecret = regexp.MustCompile(`TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|KEY(_|$)|(^|_)(PASS|PWD|PIN|COOKIE)(_|$)`)
+
+// TypedSecret is stricter than NamesASecret, for a value typed into the trial
+// file: KEYBOARD and AUTHOR hold no secret.
+func TypedSecret(name string) bool { return typedSecret.MatchString(strings.ToUpper(name)) }
+
 // MayShow reports whether the value of this variable is routinely no secret.
 func MayShow(name string) bool {
 	up := strings.ToUpper(name)

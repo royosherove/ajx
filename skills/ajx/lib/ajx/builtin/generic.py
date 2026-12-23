@@ -497,7 +497,8 @@ class HttpCheck(Check):
         def redirect_request(self, req, *args):
             new = super().redirect_request(req, *args)
             signin = req.unredirected_hdrs.get("Authorization")
-            if new and signin and (new.type, new.host) == (req.type, req.host):
+            # full_url: behind a proxy, `host` is the proxy
+            if new and signin and urllib.parse.urlsplit(new.full_url)[:2] == urllib.parse.urlsplit(req.full_url)[:2]:
                 new.add_unredirected_header("Authorization", signin)
             return new
 

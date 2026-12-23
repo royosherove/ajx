@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import known_values, plugins
 from .base import env_refs
-from .util import read_json, sha256_bytes, sha256_file
+from .util import env_name_matches, read_json, sha256_bytes, sha256_file
 
 CONFIGS = ("clean", "user")
 SHELL_STARTUP = ("inherit", "skip")
@@ -381,16 +381,7 @@ def auth_env(auth):
     env = auth.env()
     for name, value in env.items():
         known_values.note(name, value, known_values.LONG)
-    conf = getattr(auth, "conf", None)   # a plugin's own Auth may keep no conf, or its own kind
-    conf = conf if isinstance(conf, dict) else {}
-    typed = conf.get("args") if isinstance(conf.get("args"), list) else []
-    for key, raw in [("", a) for a in typed] + list(conf["env"].items() if isinstance(conf.get("env"), dict) else ()):
-        for ref in env_refs(raw):
-            known_values.note(key if known_values.names_a_secret(key) else ref, os.environ.get(ref))
-    listed = [n for names in (auth.required_env, auth.model_env) if isinstance(names, (tuple, list)) for n in names]
-    for name in listed:
-        if name in auth.required_env or known_values.names_a_secret(name):
-            known_values.note(name, os.environ.get(name))
+    typed = _note_named(auth)
     if not type(auth).__module__.startswith("ajx."):   # a plugin can put a value of its own into an argument
         try:
             for arg in auth.extra_args():
@@ -401,10 +392,25 @@ def auth_env(auth):
     return env
 
 
+def _note_named(auth):
+    """The values of the variables that the profile names. Runs nothing of a plugin. Returns the typed arguments."""
+    conf = getattr(auth, "conf", None)   # a plugin's own Auth may keep no conf, or its own kind
+    conf = conf if isinstance(conf, dict) else {}
+    typed = conf.get("args") if isinstance(conf.get("args"), list) else []
+    for key, raw in [("", a) for a in typed] + list(conf["env"].items() if isinstance(conf.get("env"), dict) else ()):
+        for ref in env_refs(raw):
+            known_values.note(key if known_values.names_a_secret(key) else ref, os.environ.get(ref))
+    listed = [n for names in (auth.required_env, auth.model_env) if isinstance(names, (tuple, list)) for n in names]
+    for name in listed:
+        if name in auth.required_env or known_values.names_a_secret(name):
+            known_values.note(name, os.environ.get(name))
+    return typed
+
+
 def note_typed(spec, env):
     """known_values gets what the trial file itself names: the secrets of `env`, and those in a check's url."""
     for name, value in env.items():
-        if known_values.names_a_secret(name):   # typed into the trial file: "true" or "none" is none
+        if known_values.typed_secret(name):   # typed into the trial file: "true" or "none" is none
             known_values.note(name, str(value), 6)
     for check in spec.get("verify") or []:
         if check.get("type") == "http":
@@ -412,12 +418,20 @@ def note_typed(spec, env):
 
 
 def note_secrets(spec):
-    """Before the first command: one cell's command can print what another cell or the reporter signs in with."""
+    """Before the first command: one cell's command can print what another cell or the reporter signs in with, and
+    what the caller's shell has for the sign-ins that ajx knows. A plugin's env() is not asked: it can sign in,
+    and this command may not need that cell."""
+    known = [n for name in plugins.names("auth") for cls in [plugins.get("auth", name)] if cls.__module__.startswith("ajx.")
+             for n in (*cls.required_env, *cls.model_env)]
+    for name, value in os.environ.items():
+        if known_values.names_a_secret(name) and env_name_matches(name, known):
+            known_values.note(name, value, known_values.LONG)
     for cell in (*spec["cells"], {**spec["reporter"], "id": "reporter"}):
         note_typed(spec, {**spec["env"], **(cell.get("env") or {})})
         try:
-            auth_env(auth_for(spec, cell))
-        except Exception:  # noqa: BLE001 - a plugin's; the stage that needs it says so
+            auth = auth_for(spec, cell)
+            (auth_env if type(auth).__module__.startswith("ajx.") else _note_named)(auth)
+        except Exception:  # noqa: BLE001 - whoever needs it says so
             pass
 
 

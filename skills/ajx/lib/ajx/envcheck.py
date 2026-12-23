@@ -318,7 +318,7 @@ def auth_identity(auth, env):
         takes_env = bool(inspect.signature(auth.identity).parameters)
     except (TypeError, ValueError):
         takes_env = False
-    return known_values.hide(auth.identity(env) if takes_env else auth.identity())
+    return known_values.plugin_text(auth.identity(env) if takes_env else auth.identity())
 
 
 def probe_auth_identity(auth, env):

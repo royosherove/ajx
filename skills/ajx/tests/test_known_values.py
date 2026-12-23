@@ -121,6 +121,25 @@ class KnownValuesTest(unittest.TestCase):
                     self.assertNotIn("'ab'", text)
                     self.assertIn("RuntimeError: no sign-in: Command", text)
 
+    def test_a_plugins_own_words_about_a_failed_command(self):
+        for cmd, shown in ((["log'in", "--token", "CAN ARY"], "Command '[\"log'in\", <redacted>]' returned"), (["login"], "Command '['login']' returned"),
+                           ("login CANARY", "Command '<redacted>' returned")):
+            text = f"gave up: {subprocess.CalledProcessError(1, cmd)}"
+            self.assertIn(shown, known_values.plugin_text([text])[0])
+            self.assertIn(shown, known_values.error(RuntimeError(text)))
+        text = f"{subprocess.TimeoutExpired(['login', 'CANARY'], 3)} and {subprocess.CalledProcessError(-9, ['x', 'CANARY'])}"
+        self.assertNotIn("CANARY", known_values.plugin_text(text))
+
+    def test_the_callers_sign_in_is_known_and_no_other_cells_plugin_is_asked(self):
+        root = self.trial('[[preflight]]\nname = "loud"\nrun = "echo $ANTHROPIC_API_KEY $AWS_BEARER_TOKEN_BEDROCK; exit 3"\n',
+                          '[[cells]]\nid = "d"\nharness = "quick"\nauth = "own"',
+                          {"prepare": "pass", "cleanup": "pass", "env": "exit(9)"})
+        code, text = self.ajx(root, "run", "--no-synthesis", "--cells", "c", ANTHROPIC_API_KEY="CANARY-shell-1",
+                              AWS_BEARER_TOKEN_BEDROCK="CANARY-shell-2")
+        self.assertIn("exit 3: <redacted> <redacted>", text)
+        self.assertNotIn("CANARY", text)
+        self.assertEqual((code, self.held(root)), (1, []))
+
     def test_an_http_check_names_its_url_as_written(self):
         def request(url, value):
             with mock.patch.dict(os.environ, {"AJX_T_URL": value}):

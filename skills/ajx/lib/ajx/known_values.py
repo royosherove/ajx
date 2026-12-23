@@ -35,6 +35,11 @@ _ready = None   # (pattern of the long values' forms, the short values, these fo
 _WORDS = ("true", "false", "null", "none", "localhost", "default", "production", "staging", "development")
 
 
+def typed_secret(name):
+    """Stricter than names_a_secret, for a value typed into the trial file: KEYBOARD and AUTHOR hold no secret."""
+    return re.search(r"TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|KEY(_|$)|(^|_)(PASS|PWD|PIN|COOKIE)(_|$)", name.upper()) is not None
+
+
 def names_a_secret(name):
     return any(h in name.upper() for h in SENSITIVE_HINTS)
 
@@ -153,6 +158,23 @@ def hide_all(value):
     return hide(value)
 
 
+# What Python itself says of a failed command: the whole command, in its text.
+_FAILED_COMMAND = re.compile(r"Command '(.*?)' (?=returned non-zero exit status|died with|timed out after)", re.S)
+_FIRST_WORD = re.compile(r"""\[('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"), """)
+
+
+def plugin_text(value):
+    """`hide_all` for what a plugin says in its own words: one that puts a failed command's error into its text
+    puts the command's arguments there, and ajx may never have seen the secret among them."""
+    def without(match):
+        first = _FIRST_WORD.match(match.group(1))
+        listed = f"[{first.group(1)}, {REDACTED}]" if first else match.group(1)
+        return f"Command '{listed if match.group(1).startswith('[') else REDACTED}' "
+    if isinstance(value, (list, tuple)):
+        return [plugin_text(v) for v in value]
+    return hide(_FAILED_COMMAND.sub(without, value)) if isinstance(value, str) else value
+
+
 def _chain(exc):
     seen = []
     while exc is not None and exc not in seen:
@@ -184,7 +206,7 @@ def _without_arguments(exc):
                     swaps.update(dict.fromkeys(forms(part), REDACTED))
     order = sorted(swaps, key=lambda v: (-len(v), v))
     pattern = re.compile("|".join(map(re.escape, order))) if order else None
-    return lambda text: hide(pattern.sub(lambda m: swaps[m.group()], text) if pattern else text)
+    return lambda text: plugin_text(pattern.sub(lambda m: swaps[m.group()], text) if pattern else text)
 
 
 def message(exc):

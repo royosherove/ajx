@@ -21,6 +21,7 @@ import (
 
 	"github.com/royosherove/ajx/internal/agentconfig"
 	"github.com/royosherove/ajx/internal/builtin"
+	"github.com/royosherove/ajx/internal/cloudauth"
 	"github.com/royosherove/ajx/internal/environments"
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/util"
@@ -1325,7 +1326,7 @@ func sortedCopy(items []string) []string {
 // env, and those in a check's url.
 func noteTyped(spec M, env map[string]string) {
 	for k, v := range env {
-		if util.NamesASecret(k) { // typed into the trial file: "true" or "none" is none
+		if util.TypedSecret(k) { // typed into the trial file: "true" or "none" is none
 			util.NoteSecret(k, v, 6)
 		}
 	}
@@ -1337,8 +1338,20 @@ func noteTyped(spec M, env map[string]string) {
 }
 
 // NoteSecrets comes before the first command: one cell's command can print what
-// another cell or the reporter signs in with.
+// another cell or the reporter signs in with, and what the caller's shell has
+// for the sign-ins that ajx knows.
 func NoteSecrets(spec M) {
+	var known []string
+	for _, name := range plugin.Names("auth") {
+		if auth, err := plugin.NewAuth(name, M{}); err == nil {
+			known = append(append(known, auth.Base().RequiredEnv...), auth.Base().ModelEnv...)
+		}
+	}
+	for name, value := range util.Environ() {
+		if util.NamesASecret(name) && cloudauth.Matches(name, known) {
+			util.NoteSecret(name, value, util.LongSecret)
+		}
+	}
 	reporter := util.Copy(util.MapOr(spec["reporter"]))
 	reporter["id"] = "reporter"
 	for _, cell := range append(util.Maps(spec["cells"]), reporter) {

@@ -786,7 +786,7 @@ class Run:
                                                "symlinks and special files are not copied")
             shutil.copytree(self.spec["task"]["fixture_dir"], paths["workspace"], dirs_exist_ok=True, ignore=leave_out)
         ctx = self.ctx()
-        problems = known_values.hide_all(self.auth.problems())
+        problems = known_values.plugin_text(self.auth.problems())
         if problems and self.environment_profile:
             raise RuntimeError(f"environment authentication configuration is not ready: {'; '.join(problems)}")
         if self.environment_profile:

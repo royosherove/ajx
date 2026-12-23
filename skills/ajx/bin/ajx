@@ -551,6 +551,14 @@ def _doctor_directory(path):
         return None
 
 
+def _problems(auth):
+    try:
+        specmod.auth_env(auth)   # problems() can name a value that env() brings
+    except Exception:  # noqa: BLE001 - a plugin's; whoever needs it says so
+        pass
+    return known_values.plugin_text(auth.problems())
+
+
 def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
     """Per cell: model credentials, the worker's tool-shell identity and env warnings; then, per distinct
     verify/teardown environment, the same identity under /bin/sh and the [[preflight]] results.
@@ -573,7 +581,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
     if offline:
         _skip(skipped, "reporter", "model sign-in and credentials")
         _skip(skipped, "reporter", "model identity")
-    reporter_problems = [] if offline else known_values.hide_all(reporter_auth.problems())
+    reporter_problems = [] if offline else _problems(reporter_auth)
     first = _sign_in_first(spec)
     if reporter_problems and first and envcheck.only_the_saved_sign_in_is_missing(reporter_auth):
         _uncheck(unchecked, "reporter", "saved sign-in", f"{_failed_here('; '.join(reporter_problems), '', first)}. {WHY_REPORT}")
@@ -614,7 +622,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
         harness = specmod.harness_for(spec, cell["harness"])
         auth = specmod.auth_for(spec, cell)
         rn = specmod.runner_for(spec, cell)
-        probs = [] if offline else known_values.hide_all(auth.problems())
+        probs = [] if offline else _problems(auth)
         profile = specmod.environment_for(spec, cell)
         if profile:
             print(f"cell {cell['id']:16s} harness={cell['harness']} model={cell.get('model') or 'harness default'}")

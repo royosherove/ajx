@@ -499,7 +499,32 @@ func PluginDirs(trialDir string) []string {
 	return dirs
 }
 
-var pyRegister = regexp.MustCompile(`@register\(\s*["'](harness|auth|runner|check)["']\s*,\s*["']([^"']+)["']\s*\)`)
+// pyRegister finds a registration in any everyday spelling: an imported alias,
+// a module in front, name=, a constant of the file, a trailing comma. Comments
+// are taken out first.
+var (
+	pyRegister = regexp.MustCompile(`(?:@\s*[\w.]+|\bregister)\(\s*(?:kind\s*=\s*)?["'](harness|auth|runner|check)["']\s*,\s*(?:name\s*=\s*)?(?:["']([^"']+)["']|([A-Za-z_]\w*))\s*,?\s*\)`)
+	pyComment  = regexp.MustCompile(`(?m)^[ \t]*#.*$`)
+)
+
+type pyRegistration struct{ kind, name string }
+
+func pyRegistrations(source string) []pyRegistration {
+	source = pyComment.ReplaceAllString(source, "")
+	var out []pyRegistration
+	for _, m := range pyRegister.FindAllStringSubmatch(source, -1) {
+		name := m[2]
+		if name == "" {
+			constant := regexp.MustCompile(`(?m)^\s*` + m[3] + `\s*(?::\s*\w+\s*)?=\s*["']([^"']+)["']`).FindStringSubmatch(source)
+			if constant == nil {
+				continue
+			}
+			name = constant[1]
+		}
+		out = append(out, pyRegistration{m[1], name})
+	}
+	return out
+}
 
 // NativeEquivalents maps a Python plugin file name (e.g. "console_demo.py") to
 // true when a Go builtin already provides the names it registers.
@@ -539,8 +564,8 @@ func Load(trialDir string) []string {
 			if err != nil {
 				continue
 			}
-			for _, m := range pyRegister.FindAllStringSubmatch(string(data), -1) {
-				kind, name := m[1], m[2]
+			for _, found := range pyRegistrations(string(data)) {
+				kind, name := found.kind, found.name
 				if NativeEquivalents[filepath.Base(f)] && Has(kind, name) {
 					continue
 				}
