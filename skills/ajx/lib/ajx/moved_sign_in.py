@@ -26,7 +26,9 @@ _ASIDE, _TOLD, _MADE, _LOCK = {}, set(), set(), threading.Lock()
 # A name that git gives in its folder of objects. What it holds is packed: nothing there can be known again by content.
 _GITS_OWN = re.compile(r"/\.git/objects/(.*/)?([0-9a-f]{38}|[0-9a-f]{62}|(tmp_)?(pack|obj|idx)[-_].*|multi-pack-index.*|"
                        r"commit-graph.*|graph-.*|packs|alternates)\Z")
-_CODEX_NAMES = {"config.toml", "history.jsonl", "sessions", "archived_sessions", "version.json", "models_cache.json"}
+_OWN_NAMES = {"config.toml", "history.jsonl", "sessions", "archived_sessions", "version.json", "models_cache.json"}   # hardly any other folder has two
+_CODEX_NAMES = _OWN_NAMES | {"auth.json", "AGENTS.md", "skills", "prompts", "rules", "memories", "log"}
+_CODEX_MODE = re.compile(r"(api_?key|chatgpt|agent|personal|bedrock)", re.I)   # what Codex gives auth_mode; other programs have the field too
 _SHORT_LIVED = ("/tmp/", "/private/tmp/", "/private/var/folders/", "/dev/shm/", "/run/")
 
 
@@ -34,11 +36,13 @@ _SHORT_LIVED = ("/tmp/", "/private/tmp/", "/private/var/folders/", "/dev/shm/", 
 class Tree:
     """A folder to look through. home: it is one that ajx gave Codex, and the auth.json in it began as a copy of that
     file. fixture: the starting files; what looks like a sign-in there already is a sample.
-    number: the util.folder_id that ajx made it with."""
+    number: the util.folder_id that ajx made it with. stays: nothing removes it before the archive, and checks and the
+    teardown can need what is in it."""
     path: str
     home: str = ""
     fixture: str = ""
     number: str = ""
+    stays: bool = False
 
 
 @dataclass
@@ -60,7 +64,7 @@ class Watch:
         marks = util.sign_in_marks()
         return all(home in _TOLD for home in util.moved_folders(self.folders).values()) and all(
             _look_at_place(file, trees, marks, self.seen).sound
-            or file in marks and os.path.lexists(_ASIDE.get(marks[file].sum, "")) for file in self.files)
+            or any(os.path.lexists(_ASIDE.get(mark.sum, "")) for mark in marks.get(file, [])) for file in self.files)
 
 
 @dataclass
@@ -101,11 +105,16 @@ def looks_like_sign_in(data):
 
     def text(value):
         return isinstance(value, str) and value != ""
-    tokens, mode = fields.get("tokens"), text(fields.get("auth_mode"))
-    if isinstance(tokens, dict) and text(tokens.get("refresh_token")) and (mode or fields.keys() & {"OPENAI_API_KEY", "last_refresh"}):
+    tokens = fields["tokens"] if isinstance(fields.get("tokens"), dict) else {}
+    codex = text(fields.get("auth_mode")) and _CODEX_MODE.match(fields["auth_mode"])
+    if text(tokens.get("refresh_token")) and (codex or fields.keys() & {"OPENAI_API_KEY", "last_refresh"}):
         return True
-    return mode and any(fields.get(name) not in (None, "", {}) for name in ("OPENAI_API_KEY", "tokens", "agent_identity",
-                        "personal_access_token", "bedrock_api_key", "bedrock_access_keys"))
+    if not codex:
+        return False
+    key = fields.get("OPENAI_API_KEY")
+    return bool(text(key) and not key.startswith("$") or text(tokens.get("access_token")) or text(tokens.get("id_token"))
+                or any(text(fields.get(name)) or isinstance(fields.get(name), dict) and fields[name]
+                       for name in ("agent_identity", "personal_access_token", "bedrock_api_key", "bedrock_access_keys")))
 
 
 def _telling(data):
@@ -116,26 +125,26 @@ def _telling(data):
 def _look_at_place(file, trees, marks, seen):
     """seen says that this process noted the files before the agent ran. Else what lies there now proves nothing by
     being there."""
-    mark = marks.get(file)
+    marks = marks.get(file, []) if seen else []
     try:
         real = os.path.realpath(file, strict=True)
         for tree in trees:
             root = os.path.realpath(tree.path)
-            if (real == root or real.startswith(root + "/")) and not (seen and mark and mark.real == real) \
+            if (real == root or real.startswith(root + "/")) and not any(mark.real == real for mark in marks) \
                     and not file.startswith(root + "/"):
                 return _Place()   # a link that leads into the agent's folder
         data, info = util.read_sign_in(real)
     except OSError:
-        if seen and mark and mark.real != file and not os.path.lexists(file):
-            with suppress(OSError):
-                data, info = util.read_sign_in(mark.real)
-                if hashlib.sha256(data).digest() == mark.sum:
-                    return _Place(True, mark.sum if _telling(data) else b"", mark.real, info, link=True)
+        for mark in marks:
+            if mark.real != file and not os.path.lexists(file):
+                with suppress(OSError):
+                    data, info = util.read_sign_in(mark.real)
+                    if hashlib.sha256(data).digest() == mark.sum:
+                        return _Place(True, mark.sum if _telling(data) else b"", mark.real, info, link=True)
         return _Place()
     content = hashlib.sha256(data).digest()
     full, key = bool(looks_like_sign_in(data)), util.key_only(data)
-    noted = mark if seen else None
-    sound = bool(full or noted and noted.sum == content or key and (not noted or noted.key))
+    sound = full or key and not marks or any(mark.sum == content or key and mark.key for mark in marks)
     return _Place(sound, content if _telling(data) else b"", real, info, full=full, key=key)
 
 
@@ -145,7 +154,8 @@ def settle(spec, watch, trees, everything=False, log=lambda line: None):
     place where ajx knew of no sign-in: the person can have signed in since, or another agent had it away for a while."""
     files = list(dict.fromkeys([*watch.files, *util.sign_in_files(spec)]))
     absent = [file for file in files if file not in watch.files and not _look_at_place(file, trees, {}, False).sound]
-    if not everything and watch.seen and not absent and not watch.unsettled(trees):
+    early = not everything and watch.seen and not watch.unsettled(trees)
+    if early and not absent:
         return
     marks = {file: mark for file, mark in util.sign_in_marks().items() if file in files}
     places = {file: _look_at_place(file, trees, marks, watch.seen) for file in files}
@@ -156,10 +166,11 @@ def settle(spec, watch, trees, everything=False, log=lambda line: None):
                 link, to = os.path.dirname(file), os.path.dirname(to)   # it was the folder that is a link
             util.tell_sign_in(f"The link {link} is gone. Your Codex sign-in itself is still at {at.real}. To put the link back: ln -s "
                               f"{_quoted(to)} {_quoted(link)}")
-    look, failed = _Look(marks, places, watch, absent), None
+    look, failed = _Look(marks, places, watch, absent, everything), None
     try:
+        look.find_folders(trees)
         for tree in trees:
-            if os.path.isdir(tree.path) and not os.path.islink(tree.path):
+            if not (early and tree.stays) and os.path.isdir(tree.path) and not os.path.islink(tree.path):
                 look.folder(str(tree.path), tree)
         # A folder goes back first: the way back of a file leads into it.
         for one in sorted(look.found, key=lambda one: -1 if one.folder else one.rank):
@@ -224,18 +235,23 @@ def _writable(folder):
 class _Look:
     """Walks folders for sign-ins. It follows no link. What it cannot look at, as a folder of another user, it passes over."""
 
-    def __init__(self, marks, places, watch, absent):
+    def __init__(self, marks, places, watch, absent, everything=True):
         self.seen, self.aside = watch.seen, False   # aside: a whole folder was put aside
         self.marks, self.places, self.moved = marks, places, util.moved_folders(watch.folders)
         self.missing = [file for file, at in places.items() if not at.sound and file in watch.files]
+        self.everything = everything   # the look before the archive: until then what is known by its looks only stays in the workspace
+        self.numbered = set()   # the places of folders that were found by their number
         self.absent = absent   # the places where ajx knew of none, and there is none
         self.sums = {at.sum: file for file, at in places.items() if at.sum}
-        for file, mark in marks.items() if self.seen else ():   # of two with the same content, the one that is gone
+        for file, mark in self._all_marks() if self.seen else ():   # of two with the same content, the one that is gone
             if mark.sum not in self.sums or not places[file].sound:
                 self.sums[mark.sum] = file
         # The person's own can be util.key_only.
         self.keys = any(not places[file].full and not (self.seen and file in marks) for file in watch.files)
         self.samples, self.found, self.closed = {}, [], []
+
+    def _all_marks(self):
+        return [(file, mark) for file, marks in self.marks.items() for mark in marks]
 
     def close(self):
         """Put the modes back of what an agent closed."""
@@ -282,31 +298,57 @@ class _Look:
         """A person can keep the sign-in in a folder where ajx looks."""
         return any(at.info and os.path.samestat(at.info, info) and os.path.realpath(path) == at.real for at in self.places.values())
 
-    def _whole_folder(self, folder, tree, info, names):
-        """(the place of the person's folder when `folder` is that one, moved here as a whole; whether by its looks). One
-        that went to another disk has another number. As long as one is gone, a folder with a sign-in or two of the names
-        that Codex uses is taken for it: what else is in it can be the person's only one too. The folder that ajx gave
-        Codex looks the same, so its own top is asked that only when an agent put another folder in its place."""
+    def find_folders(self, trees):
+        """Note which folders of the person lie in trees by their number: no other is taken for one of them by its looks."""
+        for tree in trees if self.moved else ():
+            for at, folders, files in os.walk(tree.path):
+                with suppress(OSError):
+                    home = self._by_number(os.lstat(at), folders + files)
+                    if home:
+                        self.numbered.add(home)
+                        folders.clear()
+
+    def _by_number(self, info, names):
+        """The place of the person's folder with this number. One that this process does not hold can be gone, and its number
+        given to another folder: that one has no name of Codex in it."""
         number = util.folder_id(info)
-        if self.moved.get(number):
-            return self.moved[number], False
-        if folder == str(tree.path) and tree.number in ("", number):
+        home = self.moved.get(number, "")
+        return home if home and (util.held_folder(number) or _CODEX_NAMES & set(names)) else ""
+
+    def _whole_folder(self, folder, tree, info, names):
+        """(the place of the person's folder when `folder` is that one, moved here as a whole; whether by its looks). A copy,
+        as one on another disk, has another number. As long as one is gone and was not found, a folder with a sign-in, with
+        half of the names that were in it, or with two of the names that Codex uses is taken for it: what else is in it can
+        be the person's only one too. The folder that ajx gave Codex looks the same, so its own top is asked that only when
+        an agent put another folder in its place."""
+        home, names = self._by_number(info, names), set(names)
+        if home:
+            return home, False
+        if folder == str(tree.path) and tree.number in ("", util.folder_id(info)):
+            return "", False
+        try:
+            data, _ = util.read_sign_in(os.path.join(folder, "auth.json"))
+        except OSError:
+            data = b""
+        if not self.everything and tree.stays and not (_telling(data) and hashlib.sha256(data).digest() in self.sums):
             return "", False
         gone = sorted(self.moved.values()) or [os.path.dirname(file) for file in self.missing]
-        gone = [home for home in gone if not os.path.exists(home) or os.path.realpath(home) != home]
-        unknown, used = not gone, len(_CODEX_NAMES & set(names))
+        gone = [home for home in gone if home not in self.numbered and home not in _TOLD
+                and (not os.path.exists(home) or os.path.realpath(home) != home)]
+        for home in gone if self.seen else ():
+            noted = util.folder_names(home)
+            if noted and 2 * len(noted & names) >= len(noted):
+                return home, True
+        if gone and len(names & (_OWN_NAMES if self.seen else _CODEX_NAMES)) > 1:
+            return gone[0], True
+        unknown = not gone
         if unknown:
             gone = [os.path.dirname(file) for file in self.absent if not os.path.lexists(os.path.dirname(file))]
-        if not gone:
+        if not gone or unknown and not names & _OWN_NAMES:
             return "", False
-        if unknown or used < 2:
-            try:
-                data, _ = util.read_sign_in(os.path.join(folder, "auth.json"))
-            except OSError:
-                return "", False
-            if not (looks_like_sign_in(data) or self.keys and util.key_only(data)) \
-                    or self._sample(tree.fixture, hashlib.sha256(data).digest()) or unknown and not used:
-                return "", False
+        if not (looks_like_sign_in(data) or self.keys and util.key_only(data)) \
+                or self._sample(tree.fixture, hashlib.sha256(data).digest()):
+            return "", False
         return gone[0], True
 
     def _file(self, path, info, tree):
@@ -315,7 +357,7 @@ class _Look:
             one.given, one.home, one.rank = True, tree.home, 2
             if tree.home not in self.places or tree.home in self.absent:
                 one.rank = 3   # ajx gave none
-        for file, mark in self.marks.items():
+        for file, mark in self._all_marks():
             if os.path.samestat(mark.info, info):
                 one.rank, one.home, one.given = 0, file, False
         if one.rank > 0 and _GITS_OWN.search(path):
@@ -332,6 +374,8 @@ class _Look:
             one.rank, one.home = 1, self.sums[one.sum]
         if one.rank == 3 and (looks_like_sign_in(data) or self.keys and util.key_only(data)):
             one.rank = 2
+        if one.rank == 2 and not one.given and not self.everything and tree.stays:
+            return
         if one.rank in (1, 2) and not one.given and self._sample(tree.fixture, one.sum):
             return
         if one.rank < 3:
@@ -454,7 +498,7 @@ class _Look:
             return f"{text} There is more than one of them: look which one is right before you put it back."
         _TOLD.add(home)
         if self.seen and home in self.marks and os.path.lexists(home):
-            home = self.marks[home].real   # past a link of the person's own, such as to a folder of settings
+            home = self.marks[home][-1].real   # past a link of the person's own, such as to a folder of settings
         if self.aside:
             return f"{text} Put the folder back first, then this file: mv -i {_quoted(to)} {_quoted(home)}"
         return text + self._way_back(to, home)

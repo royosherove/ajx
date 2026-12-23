@@ -34,7 +34,7 @@ class MovedSignInTest(unittest.TestCase):
             patch = mock.patch.object(moved_sign_in, name, value)
             patch.start()
             self.addCleanup(patch.stop)
-        for name, value in (("_MARKS", {}), ("_ORIGINAL_FILES", {}), ("_ORIGINAL_FOLDERS", {}), ("_FOLDER_PLACES", {}), ("_BESIDE", {}), ("_SIGN_IN_NOTES", [])):
+        for name, value in (("_MARKS", {}), ("_ORIGINAL_FILES", {}), ("_ORIGINAL_FOLDERS", {}), ("_BESIDE", {}), ("_NAMES", {}), ("_SIGN_IN_NOTES", [])):
             patch = mock.patch.object(util, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -55,7 +55,7 @@ class MovedSignInTest(unittest.TestCase):
 
     def forget(self):
         """As a new ajx after a kill: nothing is known of the file."""
-        for known in (util._MARKS, util._ORIGINAL_FILES, util._ORIGINAL_FOLDERS, util._FOLDER_PLACES):
+        for known in (util._MARKS, util._ORIGINAL_FILES, util._ORIGINAL_FOLDERS, util._BESIDE):
             known.clear()
         self.seen = False
         util.note_original(str(self.file))
@@ -278,6 +278,68 @@ class MovedSignInTest(unittest.TestCase):
         self.settle()
         self.assertNotIn("put it back", util.sign_in_notes()[0])
 
+    def test_what_the_person_made_anew_before_an_attempt(self):
+        """Another number of the folder, another file: the marks of the first attempt do not know them."""
+        import shutil
+        for folder in (False, True):
+            with self.subTest(folder=folder):
+                self.setUp()
+                shutil.copytree(self.file.parent, self.root / "new")
+                shutil.rmtree(self.file.parent)
+                (self.root / "new").rename(self.file.parent)
+                self.file.unlink()
+                self.file.write_text('{"OPENAI_API_KEY": "MADE-UP"}')
+                with mock.patch.object(util, "sign_in_files", return_value=[str(self.file)]):
+                    util.renote_originals(self.spec)
+                self.folders = util.folder_marks()
+                self.assertEqual(util.moved_folders(self.folders), {})
+                (self.file.parent if folder else self.file).rename(self.work / "x")
+                self.settle()
+                self.assertEqual(self.kept(), ["codex/auth.json", "codex/config.toml"] if folder else ["auth.json"])
+
+    def test_a_copied_and_removed_folder_is_known_by_its_names(self):
+        import shutil
+        self.file.unlink()
+        for name in ("a", "b", "c"):
+            (self.file.parent / name).write_text("mine")
+        util._BESIDE.clear()
+        util.note_original(str(self.file))
+        self.folders = util.folder_marks()
+        shutil.copytree(self.file.parent, self.work / "dot")
+        shutil.rmtree(self.file.parent)
+        (self.work / "app").mkdir()
+        (self.work / "app" / "config.toml").write_text("product")
+        self.settle()
+        self.assertEqual((self.kept(), self.left()), (["codex/a", "codex/b", "codex/c", "codex/config.toml"], ["config.toml"]))
+
+    def test_a_number_from_a_record_is_no_proof(self):
+        """The folder was removed, and the disk gave its number to a folder of the product."""
+        (self.work / "dist").mkdir()
+        (self.work / "dist" / "x").write_text("product")
+        self.file.unlink()
+        (self.root / "own" / "config.toml").unlink()
+        self.file.parent.rmdir()
+        self.forget()
+        self.folders = [f"{util.folder_id(os.stat(self.work / 'dist'))} {self.root / 'own'}"]
+        self.settle()
+        self.assertEqual((self.kept(), self.left()), ([], ["x"]))
+
+    def test_what_only_looks_like_one_stays_until_the_archive(self):
+        """A check or the teardown can need it."""
+        (self.work / "s.json").write_text(OWN.replace("MADE-UP", "OTHER"))
+        self.file.unlink()
+        for everything in (False, True):
+            moved_sign_in.settle(self.spec, moved_sign_in.Watch([], [], True), [moved_sign_in.Tree(str(self.work), stays=True)], everything)
+            self.assertEqual(self.left(), [] if everything else ["s.json"])
+
+    def test_the_form_of_a_sign_in(self):
+        for text, yes in {'{"auth_mode": "api", "tokens": 4096}': False, '{"auth_mode": "apikey", "OPENAI_API_KEY": "${KEY}"}': False,
+                          '{"auth_mode": "oauth", "tokens": {"refresh_token": "x"}}': False, '{"auth_mode": "chatgpt", "tokens": {}}': False,
+                          '{"auth_mode": "apikey", "OPENAI_API_KEY": "x"}': True, '{"auth_mode": "chatgpt", "tokens": {"access_token": "x"}}': True,
+                          '{"last_refresh": "x", "tokens": {"refresh_token": "x"}}': True}.items():
+            with self.subTest(text):
+                self.assertEqual(moved_sign_in.looks_like_sign_in(text.encode()), yes)
+
     def test_folders_of_git(self):
         objects = self.work / ".git" / "objects"
         (objects / "ab").mkdir(parents=True)
@@ -363,7 +425,7 @@ class MovedSignInTest(unittest.TestCase):
         for folder in (False, True):
             with self.subTest(folder=folder):
                 self.setUp()
-                for known in (util._MARKS, util._BESIDE, util._FOLDER_PLACES):
+                for known in (util._MARKS, util._BESIDE):
                     known.clear()
                 (self.file.parent if folder else self.file).rename(self.work / "x")
                 (self.work / "product.json").write_text('{"OPENAI_API_KEY": "placeholder"}')

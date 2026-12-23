@@ -36,9 +36,11 @@ import (
 // signInTree is a folder to look through. home: it is one that ajx gave Codex,
 // and the auth.json in it began as a copy of that file. fixture: the starting
 // files; what looks like a sign-in there already is a sample. number: the
-// util.FolderID that ajx made it with.
+// util.FolderID that ajx made it with. stays: nothing removes it before the
+// archive, and checks and the teardown can need what is in it.
 type signInTree struct {
 	path, home, fixture, number string
+	stays                       bool
 }
 
 // signInWatch is what is known of the person's sign-ins from before the agent
@@ -80,21 +82,35 @@ func looksLikeSignIn(data []byte) bool {
 	}
 	_, keyed := fields["OPENAI_API_KEY"]
 	_, dated := fields["last_refresh"]
-	tokens := map[string]json.RawMessage{}
-	_ = json.Unmarshal(fields["tokens"], &tokens)
-	if text(tokens["refresh_token"]) && (keyed || dated || text(fields["auth_mode"])) {
+	mode := ""
+	_ = json.Unmarshal(fields["auth_mode"], &mode)
+	codex := codexMode.MatchString(mode)
+	object := func(raw json.RawMessage) map[string]json.RawMessage {
+		found := map[string]json.RawMessage{}
+		_ = json.Unmarshal(raw, &found)
+		return found
+	}
+	tokens := object(fields["tokens"])
+	if text(tokens["refresh_token"]) && (keyed || dated || codex) {
 		return true
 	}
-	if !text(fields["auth_mode"]) {
+	if !codex {
 		return false
 	}
-	for _, name := range []string{"OPENAI_API_KEY", "tokens", "agent_identity", "personal_access_token", "bedrock_api_key", "bedrock_access_keys"} {
-		if value := string(fields[name]); value != "" && value != "null" && value != "{}" && value != `""` {
+	if key := ""; json.Unmarshal(fields["OPENAI_API_KEY"], &key) == nil && key != "" && !strings.HasPrefix(key, "$") {
+		return true
+	}
+	for _, name := range []string{"agent_identity", "personal_access_token", "bedrock_api_key", "bedrock_access_keys"} {
+		if text(fields[name]) || len(object(fields[name])) > 0 {
 			return true
 		}
 	}
-	return false
+	return text(tokens["access_token"]) || text(tokens["id_token"])
 }
+
+// codexMode: the values that Codex gives auth_mode. Other programs have the
+// field too.
+var codexMode = regexp.MustCompile(`(?i)^(api_?key|chatgpt|agent|personal|bedrock)`)
 
 // telling: a file with this content can be known by it. "{}" says nothing.
 func telling(data []byte) bool { return len(data) >= 20 || looksLikeSignIn(data) }
@@ -139,8 +155,14 @@ func lookAtPlace(file string, trees []signInTree, marks []util.SignInMark, seen 
 		return at
 	}
 	at = place{known: telling(data), sum: sha256.Sum256(data), real: real, info: info, full: looksLikeSignIn(data), key: util.KeyOnly(data)}
-	noted := slices.IndexFunc(marks, func(mark util.SignInMark) bool { return seen && mark.File == file })
-	at.sound = at.full || noted >= 0 && marks[noted].Sum == at.sum || at.key && (noted < 0 || marks[noted].Key)
+	noted := false
+	for _, mark := range marks {
+		if seen && mark.File == file {
+			noted = true
+			at.sound = at.sound || mark.Sum == at.sum || at.key && mark.Key
+		}
+	}
+	at.sound = at.sound || at.full || at.key && !noted
 	return at
 }
 
@@ -169,11 +191,12 @@ func settleSignIns(sp M, watch signInWatch, trees []signInTree, all bool, log fu
 			}
 		}
 	}
-	if !all && seen && len(absent) == 0 && !watch.unsettled(trees) {
+	early := !all && seen && !watch.unsettled(trees)
+	if early && len(absent) == 0 {
 		return nil
 	}
 	marks := slices.DeleteFunc(util.SignInMarks(), func(mark util.SignInMark) bool { return !util.Contains(files, mark.File) })
-	look := signInLook{seen: seen, marks: marks, absent: absent, moved: util.MovedFolders(watch.folders), places: map[string]place{}, sums: map[[32]byte]string{}}
+	look := signInLook{all: all, seen: seen, marks: marks, absent: absent, moved: util.MovedFolders(watch.folders), places: map[string]place{}, sums: map[[32]byte]string{}}
 	for _, file := range files {
 		at := lookAtPlace(file, trees, marks, seen)
 		look.places[file] = at
@@ -203,7 +226,11 @@ func settleSignIns(sp M, watch signInWatch, trees []signInTree, all bool, log fu
 		}
 	}
 	defer look.close()
+	look.findFolders(trees)
 	for _, tree := range trees {
+		if early && tree.stays {
+			continue
+		}
 		if st, err := os.Lstat(tree.path); err == nil && st.IsDir() {
 			look.folder(tree.path, tree, st)
 		}
@@ -422,18 +449,20 @@ func writable(dir string, act func() error) error {
 // signInLook walks folders for sign-ins. It follows no link. What it cannot
 // look at, as a folder of another user, it passes over.
 type signInLook struct {
-	seen    bool // by this process, before the agent ran
-	marks   []util.SignInMark
-	places  map[string]place             // of the person's files
-	missing []string                     // those that are not sound there
-	absent  []string                     // the places where ajx knew of none, and there is none
-	moved   map[string]string            // the places of the person's folders that are not there, by util.FolderID
-	sums    map[[32]byte]string          // the person's files by what they held or hold
-	keys    bool                         // the person's own can be util.KeyOnly
-	samples map[string]map[[32]byte]bool // of the starting files by their folder, read when first needed
-	found   []foundSignIn
-	closed  []func() // puts the modes back of what an agent closed
-	aside   bool     // a whole folder was put aside
+	all       bool // it is the look before the archive: until then what is known by its looks only stays in the workspace
+	seen      bool // by this process, before the agent ran
+	marks     []util.SignInMark
+	places    map[string]place             // of the person's files
+	missing   []string                     // those that are not sound there
+	absent    []string                     // the places where ajx knew of none, and there is none
+	moved     map[string]string            // the places of the person's folders that are not there, by util.FolderID
+	sums      map[[32]byte]string          // the person's files by what they held or hold
+	keys      bool                         // the person's own can be util.KeyOnly
+	samples   map[string]map[[32]byte]bool // of the starting files by their folder, read when first needed
+	found     []foundSignIn
+	closed    []func()        // puts the modes back of what an agent closed
+	byNumbers map[string]bool // the places of folders that were found by their number
+	aside     bool            // a whole folder was put aside
 }
 
 func (l *signInLook) close() {
@@ -490,17 +519,70 @@ func (l *signInLook) inPlace(path string, info os.FileInfo) bool {
 	return false
 }
 
+// findFolders notes which folders of the person lie in trees by their number:
+// no other is taken for one of them by its looks.
+func (l *signInLook) findFolders(trees []signInTree) {
+	l.byNumbers = map[string]bool{}
+	for _, tree := range trees {
+		if len(l.moved) == 0 {
+			return
+		}
+		_ = filepath.WalkDir(tree.path, func(path string, d fs.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				if st, err := d.Info(); err == nil && l.moved[util.FolderID(st)] != "" {
+					if entries, _ := os.ReadDir(path); l.byNumber(st, entries) != "" {
+						l.byNumbers[l.moved[util.FolderID(st)]] = true
+						return fs.SkipDir
+					}
+				}
+			}
+			return nil
+		})
+	}
+}
+
+// byNumber is the place of the person's folder with this number. One that this
+// process does not hold can be gone, and its number given to another folder: that
+// one has no name of Codex in it.
+func (l *signInLook) byNumber(st os.FileInfo, entries []os.DirEntry) string {
+	id := util.FolderID(st)
+	if home := l.moved[id]; home != "" && (util.HeldFolder(id) || count(entries, codexNames) > 0) {
+		return home
+	}
+	return ""
+}
+
+var (
+	codexNames = []string{"auth.json", "config.toml", "history.jsonl", "sessions", "archived_sessions", "version.json", "models_cache.json",
+		"AGENTS.md", "skills", "prompts", "rules", "memories", "log"}
+	codexOwnNames = codexNames[1:7] // hardly any other folder has two of them
+)
+
+func count(entries []os.DirEntry, names []string) (n int) {
+	for _, e := range entries {
+		if util.Contains(names, e.Name()) {
+			n++
+		}
+	}
+	return n
+}
+
 // wholeFolder is the place of the person's folder when dir is that one, moved
-// here as a whole. byLooks: one that went to another disk has another number. As
-// long as one is gone, a folder with a sign-in or two of the names that Codex
-// uses is taken for it: what else is in it can be the person's only one too. The
-// folder that ajx gave Codex looks the same, so its own top is asked that only
-// when an agent put another folder in its place.
+// here as a whole. byLooks: a copy, as one on another disk, has another number.
+// As long as one is gone and was not found, a folder with a sign-in, with half of
+// the names that were in it, or with two of the names that Codex uses is taken
+// for it: what else is in it can be the person's only one too. The folder that
+// ajx gave Codex looks the same, so its own top is asked that only when an agent
+// put another folder in its place.
 func (l *signInLook) wholeFolder(dir string, tree signInTree, st os.FileInfo, entries []os.DirEntry) (home string, byLooks bool) {
-	if home := l.moved[util.FolderID(st)]; home != "" {
+	if home := l.byNumber(st, entries); home != "" {
 		return home, false
 	}
 	if dir == tree.path && (tree.number == "" || tree.number == util.FolderID(st)) {
+		return "", false
+	}
+	data, _, err := util.ReadSignIn(filepath.Join(dir, "auth.json"))
+	if !l.all && tree.stays && (err != nil || !telling(data) || l.sums[sha256.Sum256(data)] == "") {
 		return "", false
 	}
 	gone := slices.Sorted(maps.Values(l.moved))
@@ -509,33 +591,35 @@ func (l *signInLook) wholeFolder(dir string, tree signInTree, st os.FileInfo, en
 			gone = append(gone, filepath.Dir(file))
 		}
 	}
+	putAside.mu.Lock()
+	defer putAside.mu.Unlock()
 	gone = slices.DeleteFunc(gone, func(home string) bool {
 		_, err := os.Stat(home)
-		return err == nil && resolvePath(home) == home
+		return l.byNumbers[home] || putAside.homes[home] || err == nil && resolvePath(home) == home
 	})
+	for _, home := range gone {
+		if names := util.FolderNames(home); l.seen && len(names) > 0 && 2*count(entries, names) >= len(names) {
+			return home, true
+		}
+	}
+	names := codexOwnNames
+	if !l.seen {
+		names = codexNames
+	}
+	if len(gone) > 0 && count(entries, names) > 1 {
+		return gone[0], true
+	}
 	unknown := len(gone) == 0
 	for _, file := range l.absent {
 		if unknown && !lexists(filepath.Dir(file)) {
 			gone = append(gone, filepath.Dir(file))
 		}
 	}
-	if len(gone) == 0 {
+	if len(gone) == 0 || unknown && count(entries, codexOwnNames) == 0 {
 		return "", false
 	}
-	names, enough := 0, 2
-	if unknown {
-		enough = 7
-	}
-	for _, e := range entries {
-		if util.Contains([]string{"config.toml", "history.jsonl", "sessions", "archived_sessions", "version.json", "models_cache.json"}, e.Name()) {
-			names++
-		}
-	}
-	if names < enough {
-		data, _, err := util.ReadSignIn(filepath.Join(dir, "auth.json"))
-		if err != nil || !looksLikeSignIn(data) && !(l.keys && util.KeyOnly(data)) || l.sample(tree.fixture, sha256.Sum256(data)) || unknown && names == 0 {
-			return "", false
-		}
+	if err != nil || !looksLikeSignIn(data) && !(l.keys && util.KeyOnly(data)) || l.sample(tree.fixture, sha256.Sum256(data)) {
+		return "", false
 	}
 	return gone[0], true
 }
@@ -574,6 +658,9 @@ func (l *signInLook) file(path string, info os.FileInfo, tree signInTree) {
 	}
 	if one.rank == 3 && (looksLikeSignIn(data) || l.keys && util.KeyOnly(data)) {
 		one.rank = 2
+	}
+	if one.rank == 2 && !one.given && !l.all && tree.stays {
+		return
 	}
 	if one.rank > 0 && one.rank < 3 && !one.given && l.sample(tree.fixture, one.sum) {
 		return
@@ -666,6 +753,7 @@ func (r *Run) signInTrees() (trees []signInTree) {
 					tree.home = copier.SignInSource()
 				}
 			}
+			tree.stays = key == "workspace" || key == "cache_dir"
 			if key == "workspace" {
 				tree.fixture = util.S(util.Get(r.Spec, "task", "fixture_dir"))
 			}
@@ -682,7 +770,7 @@ func (r *Run) watchSignIns(fresh bool) {
 	if !fresh && (r.done("archive") || r.Status("execute") != "" && r.State["sign_ins_settled"] != true) {
 		return
 	}
-	util.NoteOriginals(r.Spec) // the person can have signed in since ajx began
+	util.RenoteOriginals(r.Spec)
 	files, folders := []any{}, []any{}
 	if !fresh { // what is gone since an earlier process of this attempt stays known
 		files, folders = util.List(r.State["sign_in_files"]), util.List(r.State["sign_in_folders"])
@@ -749,8 +837,9 @@ func (w signInWatch) accounted(trees []signInTree) bool {
 		}
 	}
 	return !slices.ContainsFunc(w.files, func(file string) bool {
-		noted := slices.IndexFunc(marks, func(mark util.SignInMark) bool { return mark.File == file })
-		return !lookAtPlace(file, trees, marks, w.seen).sound && (noted < 0 || !lexists(putAside.paths[marks[noted].Sum]))
+		return !lookAtPlace(file, trees, marks, w.seen).sound && !slices.ContainsFunc(marks, func(mark util.SignInMark) bool {
+			return mark.File == file && lexists(putAside.paths[mark.Sum])
+		})
 	})
 }
 

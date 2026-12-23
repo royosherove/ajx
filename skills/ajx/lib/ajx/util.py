@@ -713,12 +713,14 @@ _ORIGINAL_FILES, _ORIGINAL_FOLDERS = {}, {}
 # What the person's sign-in files are known by again: identity and content. It lives in this process only: nothing of
 # it is written, logged or told.
 SignInMark = namedtuple("SignInMark", "real info sum key")   # real: where its links led; key: key_only
-_MARKS, _FOLDER_PLACES, _BESIDE = {}, {}, {}   # _BESIDE: the folder_marks by sign-in file
+# _MARKS: a list for each file, as the person can write it anew. _BESIDE: the folder_marks by sign-in file. _NAMES: what
+# lay in the folder of each, by its place.
+_MARKS, _BESIDE, _NAMES = {}, {}, {}
 
 
 def sign_in_marks():
     """The marks of the files that note_original found, by path."""
-    return dict(_MARKS)
+    return {file: list(marks) for file, marks in _MARKS.items()}
 
 
 def read_sign_in(file):
@@ -733,34 +735,75 @@ def read_sign_in(file):
 
 def note_original(file):
     """Note a sign-in file, and its folder as named and where its links lead."""
-    real, mark = os.path.realpath(file), _MARKS.get(str(file))
+    real, marks = os.path.realpath(file), _MARKS.get(str(file))
     places = ((real, _ORIGINAL_FILES), (os.path.dirname(real), _ORIGINAL_FOLDERS),
               (os.path.dirname(os.path.abspath(file)), _ORIGINAL_FOLDERS))
-    if mark:   # noted before an agent ran; what lies there now can be its doing
-        places = places[:1] if mark.real == real else ()
+    if marks:   # noted before an agent ran; what lies there now can be its doing
+        places = places[:1] if any(mark.real == real for mark in marks) else ()
     for path, noted in places:
-        try:
-            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-        except OSError:
-            continue
-        info = os.fstat(fd)
-        if stat.S_ISDIR(info.st_mode) != (noted is _ORIGINAL_FOLDERS) or (info.st_dev, info.st_ino) in noted:
-            os.close(fd)
-        else:
-            noted[info.st_dev, info.st_ino] = fd
-            if noted is _ORIGINAL_FOLDERS:
-                _FOLDER_PLACES[os.path.realpath(path)] = info
-    if not mark:
+        _hold(path, noted)
+    if not marks:
         with suppress(OSError):
             data, info = read_sign_in(file)
-            _MARKS[str(file)] = SignInMark(real, info, hashlib.sha256(data).digest(), key_only(data))
+            _MARKS[str(file)] = [SignInMark(real, info, hashlib.sha256(data).digest(), key_only(data))]
     if not _BESIDE.get(str(file)):   # of the first time that there was a folder: later it can be an agent's doing
-        beside = _BESIDE[str(file)] = []
         for path in (os.path.dirname(real), os.path.realpath(os.path.dirname(os.path.abspath(file)))):
+            _note_beside(str(file), path)
+
+
+def _hold(path, noted):
+    """Keep a file or folder of the person open: the disk gives its number to no other."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return
+    info = os.fstat(fd)
+    if stat.S_ISDIR(info.st_mode) != (noted is _ORIGINAL_FOLDERS) or (info.st_dev, info.st_ino) in noted:
+        os.close(fd)
+    else:
+        noted[info.st_dev, info.st_ino] = fd
+
+
+def _note_beside(file, folder):
+    """Note the folder, a real place, for file."""
+    try:
+        mark = f"{folder_id(os.stat(folder))} {folder}"
+        names = [name for name in os.listdir(folder) if name != "auth.json"]
+    except OSError:
+        return
+    if mark not in _BESIDE.setdefault(file, []):
+        _BESIDE[file].append(mark)
+    _NAMES[folder] = names
+    _hold(folder, _ORIGINAL_FOLDERS)
+
+
+def renote_originals(spec):
+    """note_original for the start of an attempt: the person can have written the file or made the folder anew since the
+    last one. Only what is in the same real place counts: anything else can be an agent's doing."""
+    note_originals(spec)
+    for file in sign_in_files(spec):
+        for mark in list(_BESIDE.get(file, [])):
+            folder = mark.partition(" ")[2]
+            if os.path.realpath(folder) == folder:
+                _note_beside(file, folder)
+        real, marks = os.path.realpath(file), _MARKS.get(file, [])
+        if any(mark.real == real for mark in marks):
             with suppress(OSError):
-                one = f"{folder_id(os.stat(path))} {path}"
-                if one not in beside:
-                    beside.append(one)
+                data, info = read_sign_in(real)
+                content = hashlib.sha256(data).digest()
+                if not any(mark.sum == content and os.path.samestat(mark.info, info) for mark in marks):
+                    marks.append(SignInMark(real, info, content, key_only(data)))
+                    _hold(real, _ORIGINAL_FILES)
+
+
+def folder_names(folder):
+    """The names that were in a noted folder of the person."""
+    return set(_NAMES.get(folder, []))
+
+
+def held_folder(number):
+    """This process noted a folder with this number and keeps it open: the disk gives the number to no other."""
+    return tuple(int(part) for part in number.split(":")) in _ORIGINAL_FOLDERS
 
 
 def key_only(data):
@@ -777,7 +820,7 @@ def key_only(data):
 def folder_marks():
     """What the person's folders (~/.codex) that note_original noted are known by again: the number the disk gave each, and
     its place. A later ajx needs them after a kill. They tell nothing about the sign-in."""
-    return [f"{folder_id(info)} {path}" for path, info in _FOLDER_PLACES.items()]
+    return list(dict.fromkeys(mark for marks in _BESIDE.values() for mark in marks))
 
 
 def noted_folders(spec):
@@ -796,7 +839,8 @@ def moved_folders(marks):
     for mark in marks:
         number, _, path = mark.partition(" ")
         try:
-            if folder_id(os.stat(path)) != number or os.path.realpath(path) != path:
+            # It can have been made anew: there is a mark for each.
+            if f"{folder_id(os.stat(path))} {path}" not in marks or os.path.realpath(path) != path:
                 moved[number] = path
         except FileNotFoundError:
             moved[number] = path
@@ -1154,9 +1198,9 @@ def note_renewal(auth, config_dir):
         ours, our_time = _last_renewal(os.path.join(config_dir, os.path.basename(file)), os.O_NOFOLLOW)
     except OSError:
         return ""
-    mark = _MARKS.get(file)
+    marks = _MARKS.get(file)
     with suppress(OSError):
-        if theirs is None and mark and mark.sum != hashlib.sha256(read_sign_in(file)[0]).digest():
+        if theirs is None and marks and hashlib.sha256(read_sign_in(file)[0]).digest() not in [mark.sum for mark in marks]:
             return ""   # what lies there now is not the sign-in the copy was made from
     if ours is not None and (theirs is None or ours > theirs):
         note = (f"Codex renewed your sign-in during this run, in ajx's copy, which does not stay. ajx never changes your own file, "

@@ -89,7 +89,7 @@ class ReportFolderSecretsTest(unittest.TestCase):
         for whole in (False, True):
             with self.subTest(whole_folder=whole), mock.patch.dict(util._ORIGINAL_FILES, clear=True), \
                     mock.patch.dict(util._ORIGINAL_FOLDERS, clear=True), \
-                    mock.patch.dict(util._MARKS, clear=True), mock.patch.dict(util._FOLDER_PLACES, clear=True):
+                    mock.patch.dict(util._MARKS, clear=True), mock.patch.dict(util._BESIDE, clear=True):
                 shutil.rmtree(self.root / "ws", ignore_errors=True)
                 shutil.rmtree(self.root / "ajx-reports", ignore_errors=True)
                 run = self.attempt()

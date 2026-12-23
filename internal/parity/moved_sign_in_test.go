@@ -71,6 +71,9 @@ func TestParityMovedSignIn(t *testing.T) {
 		{name: "by a report call without a copy", act: `mv "$OWN" a.json`, stage: "extract", api: true},
 		{name: "killed in a report call without a copy", act: `mv "$OWN" a.json`, stage: "extract", api: true, kill: true},
 		{name: "its folder killed in a report call without a copy", act: `mv "$(dirname "$OWN")" dot`, stage: "extract", api: true, kill: true},
+		{name: "its folder by copy and remove", act: `cp -r "$(dirname "$OWN")" "$CODEX_HOME/dot"; rm -r "$(dirname "$OWN")"`},
+		{name: "its folder put back as a copy and moved by a later stage", first: "prepare",
+			act: `cp -r "$(dirname "$OWN")" bak; rm -r "$(dirname "$OWN")"; mv bak "$(dirname "$OWN")"; mv "$(dirname "$OWN")" "$CODEX_HOME/dot"`},
 		{name: "deep folders", act: `mkdir -p ` + strings.Repeat("d/", 1050), stays: true},
 		{name: "killed and nothing moved", act: `:`, kill: true, stays: true},
 	} {

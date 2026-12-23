@@ -22,6 +22,7 @@ var originals struct {
 	files, folders []original
 	marks          []SignInMark
 	beside         map[string][]string // the FolderMarks by sign-in file
+	names          map[string][]string // what lay in the folder of each, by its place
 }
 
 type original struct {
@@ -107,11 +108,97 @@ func MovedFolders(marks []string) map[string]string {
 		id, path, _ := strings.Cut(mark, " ")
 		now, err := os.Stat(path)
 		if real, linkErr := filepath.EvalSymlinks(path); err != nil && errors.Is(err, os.ErrNotExist) ||
-			err == nil && (FolderID(now) != id || linkErr == nil && real != path) {
+			err == nil && (!Contains(marks, FolderID(now)+" "+path) || linkErr == nil && real != path) { // it can have been made anew: a mark for each
 			moved[id] = path
 		}
 	}
 	return moved
+}
+
+// FolderNames are the names that were in a noted folder of the person.
+func FolderNames(path string) []string {
+	originals.mu.Lock()
+	defer originals.mu.Unlock()
+	return append([]string{}, originals.names[path]...)
+}
+
+// HeldFolder: a folder with this number was noted by this process, which keeps
+// it open: the disk gives the number to no other.
+func HeldFolder(id string) bool {
+	for _, mark := range FolderMarks() {
+		if number, _, _ := strings.Cut(mark, " "); number == id {
+			return true
+		}
+	}
+	return false
+}
+
+// noteBeside notes the folder at dir, a real place, for file. originals.mu is held.
+func noteBeside(file, dir string) {
+	f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_DIRECTORY, 0)
+	if err != nil {
+		return
+	}
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return
+	}
+	if originals.beside == nil {
+		originals.beside, originals.names = map[string][]string{}, map[string][]string{}
+	}
+	if mark := FolderID(info) + " " + dir; !Contains(originals.beside[file], mark) {
+		originals.beside[file] = append(originals.beside[file], mark)
+	}
+	names, _ := f.Readdirnames(10000)
+	originals.names[dir] = nil
+	for _, name := range names {
+		if name != "auth.json" {
+			originals.names[dir] = append(originals.names[dir], name)
+		}
+	}
+	if among(originals.folders, info) {
+		f.Close()
+	} else {
+		originals.folders = append(originals.folders, original{dir, info, f})
+	}
+}
+
+// RenoteOriginals is NoteOriginals for the start of an attempt: the person can
+// have written the file or made the folder anew since the last one. Only what is
+// in the same real place counts: anything else can be an agent's doing.
+func RenoteOriginals(sp M) {
+	NoteOriginals(sp)
+	originals.mu.Lock()
+	defer originals.mu.Unlock()
+	for _, file := range SignInFiles(sp) {
+		for _, mark := range append([]string{}, originals.beside[file]...) {
+			_, dir, _ := strings.Cut(mark, " ")
+			if real, err := filepath.EvalSymlinks(dir); err == nil && real == dir {
+				noteBeside(file, dir)
+			}
+		}
+		real, err := filepath.EvalSymlinks(file)
+		if err != nil {
+			continue
+		}
+		data, info, err := ReadSignIn(real)
+		same, known := false, false
+		for _, mark := range originals.marks {
+			if err == nil && mark.File == file {
+				same = same || mark.Real == real
+				known = known || mark.Sum == sha256.Sum256(data) && os.SameFile(mark.Info, info)
+			}
+		}
+		if same && !known {
+			originals.marks = append(originals.marks, SignInMark{file, real, info, sha256.Sum256(data), KeyOnly(data)})
+			if f, err := os.OpenFile(real, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil && !among(originals.files, info) {
+				originals.files = append(originals.files, original{real, info, f})
+			} else if err == nil {
+				f.Close()
+			}
+		}
+	}
 }
 
 // NoteOriginal notes a sign-in file, and its folder as named and where its
@@ -139,14 +226,9 @@ func NoteOriginal(file string) {
 		if len(originals.beside[file]) > 0 {
 			return
 		}
-		if originals.beside == nil {
-			originals.beside = map[string][]string{}
-		}
 		for _, dir := range []string{filepath.Dir(real), filepath.Dir(file)} {
 			if to, err := filepath.EvalSymlinks(dir); err == nil && dir != "." {
-				if st, err := os.Stat(to); err == nil && !Contains(originals.beside[file], FolderID(st)+" "+to) {
-					originals.beside[file] = append(originals.beside[file], FolderID(st)+" "+to)
-				}
+				noteBeside(file, to)
 			}
 		}
 	}()

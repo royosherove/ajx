@@ -1849,6 +1849,7 @@ class Run:
         return [moved_sign_in.Tree(archived.get(key) or self._live_root(key), home=source if key == "config_dir" else "",
                                    fixture=str(self.spec["task"].get("fixture_dir") or "") if key == "workspace" else "",
                                    # a move to another disk gives another number
+                                   stays=key in ("workspace", "cache_dir"),
                                    number=numbers.get(key, "") if archived.get(key) in (None, "", self._live_root(key)) else "")
                 for key in ("config_dir", "home_dir", "workspace", "cache_dir")
                 # what is not archived belongs to the folder that this one is a copy of
@@ -1861,7 +1862,7 @@ class Run:
             return
         self._prepared = True
         # Where, never what: a later ajx can tell whether one is gone.
-        util.note_originals(self.spec)   # the person can have signed in since ajx began
+        util.renote_originals(self.spec)
         files, folders = [], []
         if fresh:
             self.state.pop("sign_in_home", None)
