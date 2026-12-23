@@ -672,28 +672,43 @@ const OlderTrial = "older_trial_sha256"
 // OlderPlan is when that plan was written.
 const OlderPlan = "older_planned_at"
 
-const olderRan = "is newer than this attempt, so it may have changed, and an older ajx ran since without a record of the first [env] and [auth] values"
+const olderRan = "is newer than this attempt, so it may have changed, and an older ajx did not record the [env] and [auth] values of this attempt"
 
 // CanPutBack: with the old trial file the cleanup would run again.
 func CanPutBack(why string) bool { return !strings.HasSuffix(why, olderRan) }
 
 // olderPlanLies: the plan was written after the attempt was made, so its hash
 // can be of another trial file, unless that file is older than the attempt.
-func olderPlanLies(sp, plan M, runDir string) bool {
-	made := "" // of the folder's first attempt: a later one can have waited with values that were read before
-	for _, state := range util.GlobIn(filepath.Dir(runDir), "*/state.json") {
-		at := util.S(util.Get(util.ReadMap(state), "stages", "prepare", "at"))
+func olderPlanLies(sp M, planned any, runDir string, counts func(state M) bool) bool {
+	made := "" // of the first of these attempts: a later one can have waited with values that were read before
+	for _, path := range util.GlobIn(filepath.Dir(runDir), "*/state.json") {
+		state := util.ReadMap(path)
+		if !counts(state) {
+			continue
+		}
+		at := util.S(util.Get(state, "stages", "prepare", "at"))
 		if first := util.SecondsBetween(made, at); made == "" || first != nil && *first < 0 {
 			made = util.OrStr(at, made)
 		}
 	}
-	late := util.SecondsBetween(made, util.S(util.Or(plan[OlderPlan], plan["planned_at"])))
+	late := util.SecondsBetween(made, util.S(planned))
 	if late == nil || *late <= 0 {
 		return false
 	}
 	at, err := util.ParseTS(made)
 	file, statErr := os.Stat(util.S(sp["path"]))
 	return err != nil || statErr != nil || changedAt(file).After(at)
+}
+
+// madePast: an older ajx made this attempt after the folder's record, so the
+// record says nothing about it.
+func madePast(record, state M) bool {
+	if record["recorded_at"] == nil || state["command_values"] != nil || state["cell_contract"] != nil {
+		return false
+	}
+	adopted := util.S(record["adopted_at"])
+	since := util.SecondsBetween(adopted, util.S(util.Get(state, "stages", "prepare", "at")))
+	return adopted == "" || since != nil && *since > 0
 }
 
 const cannotTell = "ajx cannot tell whether its commands would get the same values: "
@@ -733,11 +748,15 @@ func ValuesChange(sp, cell, kept M, runDir string) string {
 	if kept == nil {
 		chosen = recordedChoice(runDir)
 		out := util.S(util.Get(sp, "trial", "output_dir"))
-		saved, plan := util.MapOr(readInputs(out)["settings"]), util.ReadMap(filepath.Join(out, "matrix-plan.json"))
+		record, plan := readInputs(out), util.ReadMap(filepath.Join(out, "matrix-plan.json"))
+		saved, past := util.MapOr(record["settings"]), func(state M) bool { return madePast(record, state) }
 		kept = M{"trial_sha256": saved["trial_sha256"], "key": saved["key"], "values": util.MapOr(saved["cells"])[id]}
-		if first := plan[OlderTrial]; first != nil || kept["values"] == nil {
+		if past(util.ReadMap(filepath.Join(runDir, "state.json"))) {
+			kept = M{"trial_sha256": plan["trial_sha256"]}
+			lies = olderPlanLies(sp, plan["planned_at"], runDir, past)
+		} else if first := plan[OlderTrial]; first != nil || kept["values"] == nil {
 			kept = M{"trial_sha256": util.Or(first, plan["trial_sha256"])}
-			lies = olderPlanLies(sp, plan, runDir)
+			lies = olderPlanLies(sp, util.Or(plan[OlderPlan], plan["planned_at"]), runDir, func(M) bool { return true })
 		}
 	}
 	if kept["trial_sha256"] == nil || kept["trial_sha256"] == sp["sha256"] && !lies { // nothing says that the file changed

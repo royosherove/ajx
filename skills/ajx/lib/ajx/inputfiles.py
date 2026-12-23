@@ -472,7 +472,7 @@ def _recorded_choice(run_dir):
 # written anew by each run.
 OLDER_TRIAL = "older_trial_sha256"
 OLDER_PLAN = "older_planned_at"   # when that plan was written
-OLDER_RAN = "is newer than this attempt, so it may have changed, and an older ajx ran since without a record of the first [env] and [auth] values"
+OLDER_RAN = "is newer than this attempt, so it may have changed, and an older ajx did not record the [env] and [auth] values of this attempt"
 CANNOT_TELL = "ajx cannot tell whether its commands would get the same values: "
 
 
@@ -496,14 +496,26 @@ def _gives_values(run_dir):
     return not isinstance(names, list) or any(n not in own for n in names)
 
 
-def _older_plan_lies(spec, plan, run_dir):
+def _made_past(record, state):
+    """An older ajx made this attempt after the folder's record, so the record says nothing about it."""
+    if not record.get("recorded_at") or state.get("command_values") or state.get("cell_contract"):
+        return False
+    if not record.get("adopted_at"):
+        return True
+    try:
+        return seconds_between(record["adopted_at"], state["stages"]["prepare"]["at"]) > 0
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
+def _older_plan_lies(spec, planned, run_dir, counts):
     """The plan was written after the attempt was made, so its hash can be of another trial file, unless that file is
     older than the attempt."""
     try:
-        # of the folder's first attempt: a later one can have waited with values that were read before
+        # of the first of these attempts: a later one can have waited with values that were read before
         made = min((state["stages"]["prepare"]["at"] for _, _, state in _attempts(Path(run_dir).parent.parent, every=True)
-                    if (_dict(state.get("stages")).get("prepare") or {}).get("at")), key=parse_ts)
-        if seconds_between(made, plan.get(OLDER_PLAN) or plan.get("planned_at")) <= 0:
+                    if counts(state) and (_dict(state.get("stages")).get("prepare") or {}).get("at")), key=parse_ts)
+        if seconds_between(made, planned) <= 0:
             return False
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return False
@@ -523,15 +535,23 @@ def values_change(spec, cell, kept, run_dir):
     else:
         chosen = _recorded_choice(run_dir)
         out = Path(spec["trial"]["output_dir"])
-        saved = _dict(_read(out / INPUTS_FILE).get("settings"))
+        record = _read(out / INPUTS_FILE)
+        saved = _dict(record.get("settings"))
         kept = {**saved, "values": _dict(saved.get("cells")).get(cell["id"])}
         try:
             plan = _dict(read_json(out / "matrix-plan.json", {}))
         except (OSError, ValueError):
             plan = {}
-        if plan.get(OLDER_TRIAL) or kept["values"] is None:
+        try:
+            state = _dict(read_json(Path(run_dir) / "state.json", {}))
+        except (OSError, ValueError):
+            state = {}
+        if _made_past(record, state):
+            kept = {"trial_sha256": plan.get("trial_sha256")}
+            lies = _older_plan_lies(spec, plan.get("planned_at"), run_dir, lambda other: _made_past(record, other))
+        elif plan.get(OLDER_TRIAL) or kept["values"] is None:
             kept = {"trial_sha256": plan.get(OLDER_TRIAL) or plan.get("trial_sha256")}
-            lies = _older_plan_lies(spec, plan, run_dir)
+            lies = _older_plan_lies(spec, plan.get(OLDER_PLAN) or plan.get("planned_at"), run_dir, lambda _: True)
     if kept.get("trial_sha256") is None or kept["trial_sha256"] == spec["sha256"] and not lies:   # nothing says that the file changed
         return ""
     now, before = command_values(spec, cell), _dict(kept.get("values"))

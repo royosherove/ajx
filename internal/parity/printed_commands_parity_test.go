@@ -150,7 +150,7 @@ func TestParityOwedCleanupWithOtherValues(t *testing.T) {
 		{"sign-in", `"me"`, `"you"`, "", "the [auth] table of a changed since"},
 		{"profile", `"one"`, `"two"`, "", "the [env] values of a changed since"},
 		{"an older ajx", `"one"`, `"two"`, "", "an older ajx did not record its [env] and [auth] values"},
-		{"an older ajx again", `"one"`, `"two"`, "", "an older ajx ran since without a record"},
+		{"an older ajx again", `"one"`, `"two"`, "", "is newer than this attempt, so it may have changed, and an older ajx did not record"},
 		{"an older ajx gone", `NAME = "one", PIN = "hunter-one"`, "", "", "an older ajx did not record its [env] and [auth] values"},
 		{"cache", "[trial]\n", "[trial]\ncache = \"shared\"\n", "", "trial.cache changed since"},
 		{"sign-in kind", "auth = \"gw\"\n", "auth = \"inherit\"\n", "", "of a changed since"},
@@ -227,6 +227,50 @@ func TestParityOwedCleanupWithOtherValues(t *testing.T) {
 				r := runCLI(t, first, dir, append([]string{"run", "trial.toml"}, commands[0]...)...)
 				if here(dir+"res-one-me") || !here(dir+"res-two-me") {
 					t.Errorf("the values are back: %+v", r)
+				}
+			})
+		}
+	}
+}
+
+// TestParityOwedCleanupOfALaterOlderAttempt: an older ajx made an attempt with
+// other values in a folder that this one had recorded. The record says nothing
+// about it: its cleanup runs while the trial file is the one it ran with.
+func TestParityOwedCleanupOfALaterOlderAttempt(t *testing.T) {
+	for _, first := range []string{"py", "go"} {
+		for _, folder := range []string{"recorded", "adopted"} {
+			t.Run(folder+" "+first, func(t *testing.T) {
+				dir := printedTrial(t, "touch done.txt", "test -f done.txt", "test -f HERE/online && rm HERE/res-$NAME", "env = { NAME = \"one\" }\n")
+				put(t, dir+"res-one", "")
+				put(t, dir+"res-two", "")
+				runCLI(t, first, dir, "run", "trial.toml", "--no-synthesis")
+				record := readJSON(dir + "own/input-files.json")
+				if folder == "adopted" {
+					record["adopted_at"] = record["recorded_at"]
+				}
+				_ = os.RemoveAll(dir + "own")
+				one, _ := os.ReadFile(dir + "trial.toml")
+				put(t, dir+"trial.toml", strings.Replace(string(one), `"one"`, `"two"`, 1))
+				runCLI(t, first, dir, "run", "trial.toml", "--no-synthesis")
+				state := readJSON(dir + "own/runs/a-r1/state.json")
+				delete(state, "command_values")
+				delete(state, "cell_contract")
+				for path, v := range map[string]any{"own/input-files.json": record, "own/runs/a-r1/state.json": state} {
+					text, _ := json.Marshal(v)
+					put(t, dir+path, string(text))
+				}
+				put(t, dir+"online", "")
+				args := []string{"run", "trial.toml", "--runs", "a-r1", "--stages", "teardown,render"}
+				two, _ := os.ReadFile(dir + "trial.toml")
+				put(t, dir+"trial.toml", string(one)) // what the record holds is not what this attempt had
+				py, gov := runCLI(t, "py", dir, args...), runCLI(t, "go", dir, args...)
+				same(t, "the first values", py, gov, nil)
+				if gov.code != 2 || !strings.Contains(gov.stderr, "its cleanup was not run") || !here(dir+"res-one") || !here(dir+"res-two") {
+					t.Fatalf("the first values: %+v", gov)
+				}
+				put(t, dir+"trial.toml", string(two))
+				if r := runCLI(t, first, dir, args...); !strings.Contains(r.stdout, "stage teardown: done") || !here(dir+"res-one") || here(dir+"res-two") {
+					t.Errorf("its own values: %+v", r)
 				}
 			})
 		}
