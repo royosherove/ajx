@@ -11,8 +11,10 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 
@@ -150,3 +152,10 @@ def _name_a_hang(seconds):
 
 if os.environ.get("AJX_TEST_LIMIT_SECONDS"):
     _name_a_hang(float(os.environ["AJX_TEST_LIMIT_SECONDS"]))
+
+
+def own_sleep(stand_in):
+    """Replaces time.sleep for the calling thread only. A thread that an earlier test left behind (the watchdog of
+    a console) sleeps on, instead of taking the exception or the count that a test waits for."""
+    real, mine = time.sleep, threading.get_ident()
+    return mock.patch.object(time, "sleep", lambda s: stand_in(s) if threading.get_ident() == mine else real(s))
