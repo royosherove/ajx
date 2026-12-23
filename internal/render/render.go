@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	ajx "github.com/royosherove/ajx"
 	"github.com/royosherove/ajx/internal/envcheck"
@@ -34,13 +35,16 @@ type M = util.M
 var Stages = []string{"prepare", "execute", "verify", "teardown", "normalize", "narrate", "release", "extract",
 	"measure", "render", "archive"}
 
-// LeftContainer names the container a run could not confirm removed, and the
-// one command that removes it. "" when there is none, or it is kept on purpose.
+// LeftContainer names the container a run could not confirm removed, or keeps
+// for its cleanup, and the one command that ends it. "" when there is none.
 func LeftContainer(state M, runID string) string {
 	environment, cleanup := rec(state["environment"]), rec(state["environment_cleanup"])
 	name := util.S(environment["name"])
-	if name == "" || len(cleanup) == 0 || cleanup["confirmed"] == true || cleanup["status"] == "deferred_teardown" {
+	if name == "" || len(cleanup) == 0 || cleanup["confirmed"] == true {
 		return ""
+	}
+	if cleanup["status"] == "deferred_teardown" {
+		return keptContainer(name, environment, runID)
 	}
 	if strings.Contains(util.S(cleanup["error"]), "ownership labels do not match") {
 		return "container " + name + " does not carry this run's labels, so ajx did not touch it; look at it before you remove it"
@@ -55,6 +59,22 @@ func LeftContainer(state M, runID string) string {
 	}
 	return "container " + name + " is not confirmed removed and may still run: remove it with `" + docker + " rm -f " + name +
 		"`, or let ajx try again: `ajx run <trial> --runs " + runID + again
+}
+
+// keptContainer: its [[teardown]] is not done, and only that container can run
+// it again. "" once its lifetime is over.
+func keptContainer(name string, environment M, runID string) string {
+	expires, timed := util.Num(environment["expires_at"])
+	if util.S(environment["backend"]) != "container" || timed && float64(time.Now().Unix()) >= expires {
+		return ""
+	}
+	until := ""
+	if timed {
+		until = " It ends by itself at " + time.Unix(int64(expires), 0).UTC().Format("2006-01-02 15:04") + " UTC."
+	}
+	return "container " + name + " was left running on purpose: its [[teardown]] did not succeed, and only this container can run it again. " +
+		"After fixing the cause: `ajx run <trial> --runs " + runID + " --stages teardown,release,render,archive`. To end the container " +
+		"without that cleanup: `ajx run <trial> --runs " + runID + " --stages release,render,archive`." + until
 }
 
 const containerGone = "its container is removed, so the commands that ran in it cannot be repeated"
@@ -417,6 +437,9 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 		if value, ok := hr[key]; ok {
 			inventory[key] = value
 		}
+	}
+	if note := util.S(ex["docker_note"]); note != "" {
+		limitations = append(limitations, note)
 	}
 	for _, l := range CredentialLimitations(env, verify, rec(state["teardown"])) {
 		limitations = append(limitations, l)

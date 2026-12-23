@@ -7,6 +7,7 @@ import re
 import shlex
 import stat
 import statistics
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote
@@ -157,6 +158,8 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
     inventory = {key: hr[key] for key in ("skills_visible", "skills_inventory", "slash_commands_visible",
                                         "ajx_skills_visible", "ajx_slash_commands_visible") if key in hr}
     problem = envcheck.worker_problem(state)
+    if ex.get("docker_note"):
+        limitations.append(ex["docker_note"])
     limitations += credential_limitations(env, verify, state.get("teardown"))
     profiles = profile_records(run_dir, state, cell)
     limitations += report_ui.profile_limitations(profiles)
@@ -261,13 +264,26 @@ def teardown_problem(status, state):
     return TEARDOWN_PROBLEMS[status] + (f"; {_CONTAINER_GONE}" if teardown_gone(state) else "")
 
 
+def _kept_container(name, environment, run_id):
+    """Its [[teardown]] is not done, and only that container can run it again. "" once its lifetime is over."""
+    expires = environment.get("expires_at")
+    if environment.get("backend") != "container" or expires and time.time() >= expires:
+        return ""
+    until = f" It ends by itself at {time.strftime('%Y-%m-%d %H:%M', time.gmtime(expires))} UTC." if expires else ""
+    return (f"container {name} was left running on purpose: its [[teardown]] did not succeed, and only this container can run it "
+            f"again. After fixing the cause: `ajx run <trial> --runs {run_id} --stages teardown,release,render,archive`. To end "
+            f"the container without that cleanup: `ajx run <trial> --runs {run_id} --stages release,render,archive`.{until}")
+
+
 def left_container(state, run_id):
-    """Names the container a run could not confirm removed, and the one command that removes it.
-    "" when there is none, or it is kept on purpose."""
+    """Names the container a run could not confirm removed, or keeps for its cleanup, and the one command that
+    ends it. "" when there is none."""
     environment, cleanup = state.get("environment") or {}, state.get("environment_cleanup") or {}
     name = environment.get("name")
-    if not name or not cleanup or cleanup.get("confirmed") is True or cleanup.get("status") == "deferred_teardown":
+    if not name or not cleanup or cleanup.get("confirmed") is True:
         return ""
+    if cleanup.get("status") == "deferred_teardown":
+        return _kept_container(name, environment, run_id)
     if "ownership labels do not match" in (cleanup.get("error") or ""):
         return f"container {name} does not carry this run's labels, so ajx did not touch it; look at it before you remove it"
     host = environment.get("docker_host")

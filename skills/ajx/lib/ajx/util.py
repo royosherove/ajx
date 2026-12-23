@@ -31,6 +31,17 @@ def now():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+def say(ctx, text):
+    """Tell the person watching the run something, when anybody listens."""
+    if ctx.get("log"):
+        ctx["log"](text)
+
+
+def one_line(text, limit):
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
 def parse_ts(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 

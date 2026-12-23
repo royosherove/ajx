@@ -701,7 +701,7 @@ class Run:
             "prompt_text": self.spec["task"]["prompt_text"], "state": self.state, "env": env,
             "unset_env": unset, "runner": self.runner, "auth": self.auth,
             "check_env": {**env, **envcheck.check_vars(self.spec, self.state.get("run_token", ""))},
-            "environment_profile": self.environment_profile,
+            "environment_profile": self.environment_profile, "log": lambda text: self.log(f"[{self.run_id}] {text}"),
             "agent_configuration_profile": self.configuration_profile,
         }
         if self.environment_profile and ctx["home_dir"] and not archived:
@@ -908,6 +908,9 @@ class Run:
         except BaseException:
             if not self.process_record.exists():
                 self._no_worker_started()
+            if self.state["execute"].get("runner_problem"):
+                self.log(f"[{self.run_id}] this attempt has no end of the worker, so its checks are not made. For a new "
+                         "attempt raise repetitions, or use a new output_dir")
             raise
         stop = "timeout" if proc["timed_out"] else ("exit" if proc["exit_code"] == 0 else f"exit_{proc['exit_code']}")
         self.state["execute"] = {**self.state["execute"], **proc, "stop_reason": stop}
@@ -961,8 +964,10 @@ class Run:
                 continue
             check_stop()
             plugin = plugins.get("check", check["type"])()
+            unknown = (self.state.get("execute") or {}).get("runner_problem")  # no end of the worker: nothing to judge
             try:
-                res = plugin.run(check, ctx if not home or check["type"] == "file_exists" else  # that one follows no link
+                res = {"passed": False, "not_made": True, "detail": f"could not check: {unknown}"} if unknown else \
+                    plugin.run(check, ctx if not home or check["type"] == "file_exists" else  # that one follows no link
                                  {**ctx, "workspace": Path(home), "check_env": {**ctx["check_env"], "PWD": home}})
             except Exception as exc:  # noqa: BLE001
                 res = {"passed": False, "detail": f"check crashed: {type(exc).__name__}: {exc}"}
@@ -971,6 +976,7 @@ class Run:
             why = self._could_not_check(check, res, ctx)
             if why:
                 res = {**res, "passed": False, "not_made": True, "detail": f"could not check: {why}"}
+                self.log(f"[{self.run_id}] could not check {check['name']!r}: {why}")
             # A check that could not authenticate says nothing about the agent's work, pass or fail
             # (`! aws ... | grep -q i-` passes when aws has no credentials). stderr only: stdout is
             # often the product's own output (a 401 page, CloudTrail records, lint codes).
@@ -1068,11 +1074,12 @@ class Run:
     def _could_not_check(self, check, res, ctx):
         """Why a check inside a managed environment was not made at all, or was cut by the end of the container;
         "" for a check that gave an answer. That is no failure of the worker's result."""
-        if (not self.environment_profile or check.get("location") != "environment"
-                or res.get("exit_code") == 0 or res.get("timed_out")):
+        if not self.environment_profile or check.get("location") != "environment":
             return ""
         if res.get("error"):
             return res["error"]
+        if res.get("exit_code") == 0 or res.get("timed_out"):
+            return ""
         ended = getattr(self.runner, "ended", None)
         return ended(ctx) if ended else ""
 
@@ -1851,6 +1858,7 @@ class Run:
                 self.log(f"[{self.run_id}] {stage} failed: {exc}")
                 if unstopped:
                     # A lost owner is not a normal task failure: do not verify beside a worker that may run.
+                    self._log_container()
                     raise unstopped from exc
                 if stage == "release":
                     self._log_container()

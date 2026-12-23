@@ -193,7 +193,7 @@ func (r *EnvironmentRunner) containerGone(handle util.M, e startedExec, data uti
 	case data == nil || util.S(data["Id"]) != e.container:
 		return "the container was gone before the end of " + what + " (it was removed, or Docker was restarted)"
 	case util.Get(data, "State", "Running") != true:
-		return "the container was stopped while " + what + " ran"
+		return "the container was stopped, restarted or removed while " + what + " ran"
 	case util.S(util.Get(data, "State", "StartedAt")) != e.since:
 		return "the container was restarted while " + what + " ran"
 	}

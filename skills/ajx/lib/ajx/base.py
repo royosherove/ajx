@@ -18,15 +18,17 @@ Normalized telemetry returned by Harness.normalize():
 """
 
 import json
+import math
 import os
 import re
 import shutil
 import signal
 import subprocess
 import threading
+import time
 from pathlib import Path
 
-from .util import child_env, fill, read_jsonl, run_streaming
+from .util import child_env, fill, now, read_jsonl, run_streaming
 
 
 # --------------------------------------------------------------------------- helpers
@@ -280,6 +282,8 @@ class Harness:
         # ends it itself: ending the local process does not.
         prepare = getattr(ctx["runner"], "prepare_worker", None)
         stop = getattr(ctx["runner"], "stop_worker", None)
+        settle = getattr(ctx["runner"], "settle_worker", None)
+        limit, began = timeout or ctx["timeout"], time.monotonic()
         try:
             if prepare:
                 full_argv = prepare(ctx, full_argv, full_env)
@@ -287,6 +291,15 @@ class Harness:
                                  ctx["run_dir"] / f"{stage}.stderr.txt", timeout or ctx["timeout"],
                                  env=full_env, stdin_data=stdin_data, reap_after_exit=(stage != "execute"),
                                  record=ctx.get("process_record") if stage == "execute" else None)
+            if settle and not proc["timed_out"]:
+                # The launched command is only the client of the place where the worker runs.
+                problem = settle(ctx, full_argv, ctx["run_dir"] / f"{stage}.stderr.txt", proc,
+                                 began + limit if limit else math.inf)
+                if problem:
+                    if stage == "execute" and ctx["state"].get("execute"):
+                        ctx["state"]["execute"].update(proc, exit_code=None, runner_problem=problem,
+                                                       stop_reason="unknown", stopped_at=now())
+                    raise RuntimeError(problem)
         except BaseException as interrupted:
             if environment:
                 try:
@@ -534,6 +547,13 @@ class Runner:
         """Make what must exist before the launch and return the argv to stream. For a runner whose
         worker a signal to the local process group cannot end (a container)."""
         return argv
+
+    def settle_worker(self, ctx, argv, err_path, proc, until):
+        """Called when the launched command, a client of the place where the worker runs, ended by itself.
+        Wait (at most until time.monotonic() is `until`) for a worker that outlived it, and write the worker's own
+        exit_code, or timed_out, into proc. Returns why the worker has no end of its own: it never started, its
+        place is gone, or nobody answers. "" when it has one."""
+        return ""
 
     def stop_worker(self, ctx):
         """End what this run's last prepare_worker made and prove it. None when there is nothing,

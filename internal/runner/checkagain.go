@@ -100,11 +100,14 @@ func (r *Run) checkAgain() (first []M, refusal string) {
 // all, or was cut by the end of the container; "" for a check that gave an
 // answer. That is no failure of the worker's result.
 func (r *Run) couldNotCheck(check, res M, ctx *plugin.Ctx) string {
-	if r.EnvironmentProfile == nil || util.S(check["location"]) != "environment" || exitZero(res) || util.Truthy(res["timed_out"]) {
+	if r.EnvironmentProfile == nil || util.S(check["location"]) != "environment" {
 		return ""
 	}
 	if problem := util.S(res["error"]); problem != "" {
 		return problem
+	}
+	if exitZero(res) || util.Truthy(res["timed_out"]) {
+		return ""
 	}
 	if runner, ok := r.Runner.(interface{ Ended(*plugin.Ctx) string }); ok {
 		return runner.Ended(ctx)

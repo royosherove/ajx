@@ -640,7 +640,11 @@ func (r *Run) stagePrepare() error {
 			return err
 		}
 		if !exitZero(res) {
-			return runtimeErr("setup command failed: %s exit=%s", PyRepr(cmd["run"]), pyStr(res["exit_code"]))
+			why := "exit=" + pyStr(res["exit_code"])
+			if problem := util.S(res["error"]); problem != "" {
+				why = problem
+			}
+			return runtimeErr("setup command failed: %s %s", PyRepr(cmd["run"]), why)
 		}
 		if r.EnvironmentProfile != nil && util.S(cmd["location"]) == "host" {
 			if _, err := r.managed().RestoreWorkerOwnership(ctx); err != nil {
@@ -871,6 +875,10 @@ func (r *Run) stageExecute() error {
 	if err := r.save(); err != nil {
 		return err
 	}
+	if util.S(merged["runner_problem"]) != "" {
+		r.Log(fmt.Sprintf("[%s] this attempt has no end of the worker, so its checks are not made. For a new attempt raise "+
+			"repetitions, or use a new output_dir", r.RunID))
+	}
 	return executeErr
 }
 
@@ -903,6 +911,7 @@ func (r *Run) stageVerify() (err error) {
 	defer back()
 	results := []M{}
 	started := util.Now()
+	unknown := util.S(util.Get(r.State, "execute", "runner_problem")) // no end of the worker: nothing to judge
 	for i, check := range util.Maps(r.Spec["verify"]) {
 		if len(first) > 0 && !noVerdict(first[i]) {
 			results = append(results, first[i]) // it judged the world the worker left; that is gone
@@ -917,7 +926,12 @@ func (r *Run) stageVerify() (err error) {
 			checkCtx = ctx.Clone()
 			checkCtx.Workspace, checkCtx.CheckEnv = home, util.MergeEnv(ctx.CheckEnv, map[string]string{"PWD": home})
 		}
-		res, err := runCheck(plug, check, checkCtx)
+		var res M
+		if unknown == "" {
+			res, err = runCheck(plug, check, checkCtx)
+		} else {
+			res = M{"passed": false, "not_made": true, "detail": "could not check: " + unknown}
+		}
 		if util.Interrupted(err) || r.interrupted() {
 			return util.ErrInterrupted
 		}
@@ -929,6 +943,7 @@ func (r *Run) stageVerify() (err error) {
 		}
 		if why := r.couldNotCheck(check, res, ctx); why != "" {
 			res["passed"], res["not_made"], res["detail"] = false, true, "could not check: "+why
+			r.Log(fmt.Sprintf("[%s] could not check %s: %s", r.RunID, PyRepr(check["name"]), why))
 		}
 		// A check that could not authenticate says nothing about the agent's work, pass or fail
 		// (`! aws ... | grep -q i-` passes when aws has no credentials). stderr only: stdout is
