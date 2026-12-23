@@ -9,6 +9,7 @@ immutable Linux image ID/digest. The image needs Python 3, /bin/sh, /usr/bin/env
 The tests never pull images, use credentials, or call an agent/model provider.
 """
 
+import _thread
 import copy
 import json
 import os
@@ -1071,7 +1072,7 @@ class ContainerEnvironmentTest(TempTest):
         runner._docker_binary = "/synthetic/docker"
         completed = subprocess.CompletedProcess([], 0, stdout="{}", stderr="")
         with mock.patch.dict(os.environ, {"SYNTHETIC_HOST_TOKEN": "not-for-docker"}):
-            with mock.patch.object(envmod.subprocess, "run", return_value=completed) as command:
+            with mock.patch.object(envmod, "_run_docker", return_value=completed) as command:
                 runner._docker(["info"])
         kwargs = command.call_args.kwargs
         self.assertNotIn("SYNTHETIC_HOST_TOKEN", kwargs["env"])
@@ -1091,16 +1092,144 @@ class ContainerEnvironmentTest(TempTest):
             runner.shell("sleep 60", ctx)
         self.assertEqual(runner._hurried, envmod._HURRIED_DOCKER)
         silent = subprocess.TimeoutExpired("docker", 1)
-        with mock.patch.object(envmod.subprocess, "run", side_effect=silent) as command:
+        with mock.patch.object(envmod, "_run_docker", side_effect=silent) as command:
             runner._docker_binary = "/synthetic/docker"
             for _ in range(2):
                 with self.assertRaises(EnvironmentError):
                     EnvironmentRunner._docker(runner, ["info"])
         self.assertEqual([call.kwargs["timeout"] for call in command.call_args_list],
                          [envmod._HURRIED_DOCKER, envmod._SILENT_DOCKER])
+        # Known to be silent: no command waits for it again, and abort leaves the removal to the caller.
+        self.process.side_effect = None
+        with mock.patch.object(runner, "_docker", side_effect=EnvironmentError("silent")) as docker:
+            with self.assertRaises(EnvironmentError):
+                runner.shell("true", ctx)
+            docker.assert_not_called()
+            record = runner.abort(ctx)
+            docker.assert_called_once()
+        self.assertEqual((record["confirmed"], record["environment_retained"]), (False, True))
+
+    def test_a_question_to_docker_is_shorter_than_a_removal_after_a_stop(self):
+        runner = EnvironmentRunner(profile(self.base))
+        runner._docker_binary = "/synthetic/docker"
+        runner.hurry()
+        done = subprocess.CompletedProcess([], 0, "", "")
+        with mock.patch.object(envmod, "_run_docker", return_value=done) as command:
+            for args in (["container", "inspect", "x"], ["container", "ls"], ["container", "rm", "--force", "x"]):
+                runner._docker(args)
+        self.assertEqual([call.kwargs["timeout"] for call in command.call_args_list],
+                         [envmod._ANSWER_DOCKER, envmod._ANSWER_DOCKER, envmod._HURRIED_DOCKER])
+
+    def test_a_stopped_worker_hurries_docker_before_it_is_aborted(self):
+        from ajx import base
+        order = []
+        runner = mock.Mock(spec=["hurry", "abort"], hurry=lambda: order.append("hurry"), abort=lambda ctx: order.append("abort"))
+        runner.wrap = lambda argv, ctx, env: argv
+        runner.child_env = lambda env, unset=(): dict(env)
+        ctx = {**context(self.root), "runner": runner, "environment_profile": {"backend": "container"}, "timeout": 5}
+        with mock.patch.object(base, "run_streaming", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            base.Harness().run(ctx, ["true"], "execute")
+        self.assertEqual(order, ["hurry", "abort"])
+
+    def test_a_stop_during_a_silent_create_ends_soon_and_owns_the_container(self):
+        silent = self.root / "docker"
+        silent.write_text("#!/bin/sh\nexec sleep 60\n")
+        silent.chmod(0o755)
+        engine, creates = self.engine, []
+
+        class Silent(FakeRunner):
+            def _docker(self, args, **kwargs):
+                if args[0] != "run":
+                    return super()._docker(args, **kwargs)
+                creates.append(args)
+                threading.Timer(0.2, _thread.interrupt_main).start()
+                return EnvironmentRunner._docker(self, args, **kwargs)
+
+        runner = Silent(profile(self.base), engine)
+        runner._docker_binary = str(silent)
+        ctx = context(self.root)
+        plan = persist(runner, ctx)
+        begin = time.monotonic()
+        with self.assertRaises(KeyboardInterrupt):
+            runner.prepare(ctx)
+        self.assertLess(time.monotonic() - begin, 15)
+        self.assertEqual(runner._hurried, envmod._SILENT_DOCKER)
+        engine.unreachable = True
+        self.assertIn("unanswered_at", runner.release(ctx))
+        engine.unreachable = False
+        record = runner.release(ctx)
+        self.assertEqual((record["confirmed"], record["name"]), (False, plan["name"]), "it may still come")
+        engine.call(creates[0])  # Docker wakes up
+        self.assertEqual(runner.release(ctx)["status"], "released")
+        self.assertEqual(engine.containers, {})
+        self.assertIs(runner.release(ctx)["confirmed"], True, "it was removed: nothing is still to come")
+
+        # A rerun right after the stop: Docker makes the container while it looks.
+        ctx["state"]["environment_cleanup"] = {"confirmed": False, "unanswered_at": time.time()}
+        with mock.patch.object(envmod.time, "sleep", lambda seconds: engine.call(creates[0])):
+            self.assertEqual(FakeRunner(profile(self.base), engine).release(ctx)["status"], "released")
+        self.assertEqual(engine.containers, {})
+        self.addCleanup(util.clear_stop)
+        util.request_stop()  # a stop while the rerun looks: it says so at once, and the next one looks again
+        self.assertIs(FakeRunner(profile(self.base), engine).release(ctx)["confirmed"], False)
+        util.clear_stop()
+        with self.assertRaises(KeyboardInterrupt):
+            with util.noted_stops():  # as the release stage does: the stop is held back, and seen
+                threading.Timer(0.2, _thread.interrupt_main).start()
+                begin = time.monotonic()
+                self.assertIs(FakeRunner(profile(self.base), engine).release(ctx)["confirmed"], False)
+                self.assertLess(time.monotonic() - begin, 10)
+        self.assertFalse(util.stop_pressed())
+        ctx["state"]["environment_cleanup"]["unanswered_at"] += 3600  # the clock was set back
+        self.assertLessEqual(self._looked(ctx, engine), envmod._LATE_CREATE + 1)
+        ctx["state"]["environment_cleanup"]["unanswered_at"] = time.time() - envmod._LATE_CREATE
+        self.assertIs(FakeRunner(profile(self.base), engine).release(ctx)["confirmed"], True)
+
+    def test_a_stop_just_before_a_docker_time_limit_is_not_a_docker_error(self):
+        def late(proc, timeout=None):
+            signal.raise_signal(signal.SIGINT)
+            time.sleep(0.2)
+            raise subprocess.TimeoutExpired("docker", timeout)
+        with mock.patch.object(envmod.subprocess.Popen, "communicate", late), self.assertRaises(KeyboardInterrupt):
+            envmod._run_docker(["sleep", "30"], timeout=0.1, grace=0, watch=True)
+        for error in (OSError("no such program"), subprocess.TimeoutExpired("docker", 1)):
+            with self.assertRaises(KeyboardInterrupt), util.noted_stops():
+                signal.raise_signal(signal.SIGINT)
+                raise error
+            with self.assertRaises(type(error)) as caught, util.noted_stops():
+                raise error
+            self.assertIs(caught.exception, error)
+
+    def _looked(self, ctx, engine):
+        clock = [time.time()]
+        begin = clock[0]
+        with mock.patch.object(envmod.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds)), \
+                mock.patch.object(envmod.time, "time", lambda: clock[0]):
+            FakeRunner(profile(self.base), engine).release(ctx)
+        return clock[0] - begin
+
+    def test_a_stop_before_the_create_asks_docker_nothing_more(self):
+        runner = FakeRunner(profile(self.base), self.engine)
+        ctx = context(self.root)
+        persist(runner, ctx)
+        with mock.patch.object(runner, "_docker", side_effect=KeyboardInterrupt) as docker:
+            with self.assertRaises(KeyboardInterrupt):
+                runner.prepare(ctx)
+            self.assertIs(runner.release(ctx)["confirmed"], True)
+        docker.assert_called_once()
 
 
 class PoolThreadStopTest(unittest.TestCase):
+    def test_a_stop_ends_the_wait_for_a_slow_search_of_the_output(self):
+        def slow(_):
+            threading.Timer(0.5, os.kill, (os.getpid(), signal.SIGINT)).start()
+            time.sleep(6)
+
+        begin = time.monotonic()
+        with self.assertRaises(KeyboardInterrupt):
+            envmod._tail_process(["echo", "x"], "/", 60, dict(os.environ), slow)
+        self.assertLess(time.monotonic() - begin, 4)
+
     def test_a_stop_ends_a_container_command_of_a_parallel_run(self):
         """A signal reaches the main thread only; request_stop() passes it on. A command that starts after
         the stop is cleanup and runs to its end."""

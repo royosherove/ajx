@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -184,6 +185,36 @@ func jobAlive(e M) bool {
 	return util.S(e["host"]) == hostname() && alive(e["pid"]) && isAjx(e["pid"], verb) != 0
 }
 
+var (
+	attemptLine = regexp.MustCompile(`(?m)^(\[[0-9:]+\] )?\[[^\]\s]+-r[0-9]+\] `)
+	refusalLine = regexp.MustCompile(`^(trial file error|console|locked|stage refused|cleanup unconfirmed|ajx: error): (.+)$`)
+)
+
+// refusal reads a command's log: the reason ajx gave on its last line when it
+// refused or failed ("" when it did not), and whether an attempt was touched
+// before that. A run that refuses at once and one that ends well can both be
+// left without an exit code, so the code alone does not tell them apart.
+func refusal(trial string, log any) (reason string, touched bool) {
+	if !util.Truthy(log) {
+		return "", false
+	}
+	lines := logTail(trial, log, 40)
+	if f, err := os.Open(filepath.Join(StateDir(trial), "logs", filepath.Base(pstr(log)))); err == nil {
+		head, _ := io.ReadAll(io.LimitReader(f, 16<<20))
+		f.Close()
+		touched = attemptLine.Match(head)
+	}
+	for i := len(lines) - 1; i >= 0; i-- {
+		if line := strings.TrimSpace(pstr(lines[i])); line != "" {
+			if m := refusalLine.FindStringSubmatch(line); m != nil {
+				reason = m[2]
+			}
+			break
+		}
+	}
+	return reason, touched
+}
+
 // verifiedWords is an attempt's verified outcome for a sentence.
 func verifiedWords(run M) string {
 	if outcome := pstr(util.Get(run, "verify", "outcome")); outcome != "worker_failed" {
@@ -193,8 +224,15 @@ func verifiedWords(run M) string {
 }
 
 // jobSummary is what a finished command left behind, in words, rather than its exit code.
-func jobSummary(trial string, job any, code any) string {
-	if c, ok := intOf(code); ok && code != nil {
+func jobSummary(trial string, job, code, log any) string {
+	reason, touched := refusal(trial, log)
+	if c, ok := intOf(code); ok && code != nil && c == 0 {
+		reason = "" // it ended well, whatever its last line looks like
+	}
+	if reason != "" && !touched {
+		return "did not start: " + clip(reason, 1000)
+	}
+	if c, ok := intOf(code); ok && code != nil && reason == "" {
 		switch c {
 		case 130, -2:
 			return "was stopped; the evidence so far is kept"
@@ -234,17 +272,23 @@ func jobSummary(trial string, job any, code any) string {
 	}()
 	c, _ := intOf(code)
 	lead := "finished with problems"
-	if code == nil || c == 0 || job == "report" {
+	if reason != "" {
+		lead = "ended with an error: " + clip(reason, 1000)
+	} else if code == nil || c == 0 || job == "report" {
 		lead = "finished"
 	}
 	if len(parts) > 0 {
-		return lead + ": " + strings.Join(parts, "; ")
+		sep := ": "
+		if reason != "" {
+			sep = ". "
+		}
+		return lead + sep + strings.Join(parts, "; ")
 	}
 	return lead
 }
 
 // finishJob records a launched command's end once, whichever process notices first.
-func finishJob(trial string, jobN, pid int, exitCode any, job any) bool {
+func finishJob(trial string, jobN, pid int, exitCode, job, log any) bool {
 	marker := filepath.Join(StateDir(trial), fmt.Sprintf("finished-%d", jobN))
 	f, err := os.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -252,7 +296,7 @@ func finishJob(trial string, jobN, pid int, exitCode any, job any) bool {
 	}
 	f.Close()
 	record(trial, "console", "job_finished", M{"job_n": jobN, "pid": pid, "job": job, "exit_code": exitCode,
-		"summary": jobSummary(trial, job, exitCode)})
+		"summary": jobSummary(trial, job, exitCode, log)})
 	return true
 }
 
@@ -272,7 +316,7 @@ func reconcile(trial string, entries []M, skip map[int]bool) bool {
 		if st, err := os.Stat(log); err == nil && time.Since(st.ModTime()) < 3*time.Second {
 			continue
 		}
-		if finishJob(trial, entryN(e), pid, nil, e["job"]) {
+		if finishJob(trial, entryN(e), pid, nil, e["job"], e["log"]) {
 			changed = true
 		}
 	}

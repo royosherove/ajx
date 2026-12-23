@@ -117,7 +117,7 @@ import uuid
 from pathlib import Path, PurePosixPath
 
 from .base import Runner
-from .util import PIPE_BYTES, _Tail, check_stop, env_name_matches, now
+from .util import PIPE_BYTES, _Tail, check_stop, env_name_matches, noted_stops, now, stop_pressed
 from .worker_owner import collect
 
 
@@ -764,11 +764,67 @@ def _private_host_directories(run_dir, paths):
 # Someone waits for an interrupted run to end: each Docker command gets _HURRIED_DOCKER seconds, and
 # once one got no answer the next get _SILENT_DOCKER.
 _HURRIED_DOCKER, _SILENT_DOCKER = 10, 2
+# The limit for a question, and for everything while the environment is being made; and what a stop leaves
+# the command that makes the container.
+_ANSWER_DOCKER = _CREATE_GRACE = 3
+_LATE_CREATE = 30  # the seconds in which a rerun looks for a container that Docker may still make
+
+
+def _run_docker(argv, *, timeout, grace, watch, **kwargs):
+    """subprocess.run for a Docker command; a stop ends it, after `grace` seconds in which it may end by itself.
+    A terminal's Ctrl-C reaches ajx only: it must not cut a removal, nor look like Docker's own answer.
+    With `watch` a stop passed on to a pool thread counts too. A KeyboardInterrupt from here has `answered`
+    when Docker's command ended by itself."""
+    proc = None
+    try:
+        with noted_stops() as raise_noted, subprocess.Popen(
+                argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, errors="replace", start_new_session=True, **kwargs) as proc:
+            ends = time.monotonic() + timeout
+            try:
+                while True:
+                    try:
+                        out, err = proc.communicate(timeout=max(0, min(0.2, ends - time.monotonic())))
+                        break
+                    except subprocess.TimeoutExpired:
+                        raise_noted()  # before the time limit: a stop is never taken for a Docker error
+                        if watch:
+                            check_stop()
+                        if time.monotonic() >= ends:
+                            raise
+            except KeyboardInterrupt:
+                try:
+                    proc.wait(grace)
+                except subprocess.TimeoutExpired:
+                    pass
+                raise
+            finally:
+                proc.kill()
+                collect(proc)
+    except KeyboardInterrupt as stop:
+        stop.answered = proc is not None and proc.returncode is not None and proc.returncode >= 0
+        raise
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+
+
+def ask_tool(argv, cwd, env):
+    """Run a declared starting tool on this machine as prepare does in a local environment: what it leaves
+    in the background is not waited for and is ended."""
+    return _tail_process(["/bin/sh", "-c", shlex.join(argv)], cwd, _TOOL_SECONDS, env)
+
+
+_TOOL_SECONDS = 15
 
 
 def _tail_process(argv, cwd, timeout, env, watch=None):
-    """Process-group timeout plus bounded in-memory output (never shell=True).
+    """Process-group timeout plus bounded in-memory output (never shell=True). A stop is raised between two
+    waits only: inside Popen it would lose the process, inside wait() its lock, and the next wait() would hang.
     `watch` is called with every piece of the standard output."""
+    with noted_stops() as raise_noted:
+        return _tail_noted(argv, cwd, timeout, env, watch, raise_noted)
+
+
+def _tail_noted(argv, cwd, timeout, env, watch, raise_noted):
     started = now()
     result = {"exit_code": None, "timed_out": False, "stdout": "", "stderr": "",
               "started_at": started, "stopped_at": None}
@@ -784,11 +840,12 @@ def _tail_process(argv, cwd, timeout, env, watch=None):
 
     def read(stream, tail, limit, watch=None):
         try:
-            while chunk := stream.read1(65536):
-                tail.extend(chunk)
-                del tail[:-limit]
-                if watch:
-                    piece.take(chunk)
+            with stream:  # closed here, also when this outlives the call
+                while chunk := stream.read1(65536):
+                    tail.extend(chunk)
+                    del tail[:-limit]
+                    if watch:
+                        piece.take(chunk)
         except (OSError, ValueError):
             pass
 
@@ -803,6 +860,7 @@ def _tail_process(argv, cwd, timeout, env, watch=None):
             try:
                 result["exit_code"] = proc.wait(timeout=max(min(left_of(), 0.2), 0))
             except subprocess.TimeoutExpired:
+                raise_noted()
                 check_stop()  # a stop passed on to this pool thread, once: cleanup commands run to their end
                 result["timed_out"] = left_of() <= 0
     finally:
@@ -818,9 +876,8 @@ def _tail_process(argv, cwd, timeout, env, watch=None):
             left_of = piece.clock(1, PIPE_BYTES if result["exit_code"] is not None else -1)
             while thread.is_alive() and left_of() > 0:
                 thread.join(0.1)
-        for stream in (proc.stdout, proc.stderr):
-            if not any(t.is_alive() for t in readers):
-                stream.close()
+                if result["exit_code"] is not None:
+                    raise_noted()  # the search can take long
     result.update(stdout=bytes(tails[0]).decode(errors="replace"),
                   stderr=bytes(tails[1]).decode(errors="replace"), stopped_at=now())
     return result
@@ -852,6 +909,8 @@ class EnvironmentRunner(Runner):
         self._creation_failure = None
         self._released = False
         self._hurried = None  # after an interruption: the most seconds one Docker command may take
+        self._making = False  # prepare is at work: a stop gives Docker less time
+        self._unanswered = False  # Docker never answered the request to make the container: it may still make it
         self._shielded = False  # from an interruption or the start of a removal: Docker commands get their own session
         self._docker_binary = None
         # PATH is runtime selection, not credential inheritance. Capture before worker execution.
@@ -1037,18 +1096,29 @@ class EnvironmentRunner(Runner):
     def _docker(self, args, *, ctx=None, handle=None, timeout=30):
         """Small fakeable command interface; management never receives worker/host secrets."""
         env = {**_BASE_ENV, "PATH": _MANAGER_PATH, "HOME": "/nonexistent"}
-        if self._hurried:
-            timeout = min(timeout, self._hurried)
+        limit = self._hurried
+        if limit and args[0] == "container" and args[1] in ("inspect", "ls"):
+            limit = min(limit, _ANSWER_DOCKER)  # only a removal has work to do
+        if limit:
+            timeout = min(timeout, limit)
+        # A cut one leaves open what Docker still makes: let it end, also at a terminal's Ctrl-C.
+        making = self._making and args[0] == "run"
+        begin = time.monotonic()
         try:
             for tries in range(3):
-                proc = subprocess.run(self._docker_prefix(ctx, handle) + list(args), capture_output=True,
-                                      text=True, errors="replace", env=env, stdin=subprocess.DEVNULL, timeout=timeout,
-                                      start_new_session=self._shielded)  # a terminal's Ctrl-C must not cut a removal
-                # It can hit the new process before that has its own session; docker did not run then.
+                proc = _run_docker(self._docker_prefix(ctx, handle) + list(args), env=env, timeout=timeout,
+                                   grace=_CREATE_GRACE if making else 0, watch=not self._shielded)
+                # A Ctrl-C can hit the new process before that has its own session; docker did not run then.
                 if not self._shielded or -proc.returncode not in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
                     break
+        except KeyboardInterrupt as stop:
+            if making and getattr(stop, "answered", False):
+                self._unanswered = False
+            elif time.monotonic() - begin >= _SILENT_DOCKER:
+                self._hurried = _SILENT_DOCKER  # it gave no answer before the stop either
+            raise
         except (OSError, subprocess.TimeoutExpired) as exc:
-            if self._hurried and timeout >= self._hurried:  # not a command with a shorter limit of its own
+            if limit and timeout >= limit:  # not a command with a shorter limit of its own
                 self._hurried = _SILENT_DOCKER
             raise EnvironmentError(f"Docker {args[0]} unavailable ({type(exc).__name__}); "
                                    "check the local daemon; ownership/cleanup is unconfirmed") from None
@@ -1534,6 +1604,7 @@ class EnvironmentRunner(Runner):
                 self._running(ctx, handle)
             return copy.deepcopy(self._prepared)
         fresh = self._fresh_owner == handle["owner"]
+        self._making = True
         try:
             if self.backend == "container":
                 if time.time() >= handle["expires_at"]:
@@ -1548,8 +1619,11 @@ class EnvironmentRunner(Runner):
                     self._write_marker(ctx, handle, "preparing", initial=True)
                     self._ensure_roots(ctx, handle)
                     self._created_owner = handle["owner"]
-                    created = self._docker(self._create_argv(handle), ctx=ctx, handle=handle,
+                    argv = self._create_argv(handle)
+                    self._unanswered = True
+                    created = self._docker(argv, ctx=ctx, handle=handle,
                                            timeout=min(30, max(1, handle["expires_at"] - time.time())))
+                    self._unanswered = False
                     if created["code"]:
                         # Keep the engine's own words: "creation failed" alone hid a VM bind-mount limit.
                         self._creation_failure = _docker_failure(created)
@@ -1579,14 +1653,20 @@ class EnvironmentRunner(Runner):
             self._preparing = False
             return report
         except BaseException as exc:
+            if not isinstance(exc, Exception):
+                self.hurry()
             self._preparing = False
             self._preparation_failed = True
             # Only clean our own attempted create. A collision must never remove someone else's resource.
-            if self.backend == "container" and self._created_owner == handle["owner"]:
+            # After a stop a silent Docker is asked once, by the caller's own release.
+            if (self.backend == "container" and self._created_owner == handle["owner"]
+                    and self._hurried != _SILENT_DOCKER):
                 cleanup = self.release(ctx)
                 if isinstance(exc, (EnvironmentError, ValueError)):
                     exc.add_note("Environment preparation cleanup: " + json.dumps(cleanup, sort_keys=True))
             raise
+        finally:
+            self._making = False
 
     def _running(self, ctx, handle):
         if self._released:
@@ -1626,12 +1706,15 @@ class EnvironmentRunner(Runner):
 
     def hurry(self):
         """Keep every later Docker command short: the run was interrupted."""
-        self._hurried, self._shielded = self._hurried or _HURRIED_DOCKER, True
+        self._hurried = self._hurried or (_ANSWER_DOCKER if self._making else _HURRIED_DOCKER)
+        self._shielded = True
 
     def shell(self, command, ctx, timeout=600, env=None):
         if not isinstance(command, str) or "\0" in command:
             _fail("environment.shell", "expected a shell command string without NUL bytes")
         full_env = self._worker_env(ctx, env)
+        if self.backend == "container" and self._hurried == _SILENT_DOCKER:
+            raise EnvironmentError("Docker gave no answer since the stop, so the command was not started")
         try:
             result = _tail_process(self.wrap(["/bin/sh", "-c", command], ctx, full_env),
                                    ctx["workspace"], timeout, full_env,
@@ -1639,7 +1722,8 @@ class EnvironmentRunner(Runner):
         except BaseException as exc:
             if not isinstance(exc, Exception):
                 self.hurry()
-            if self.backend == "container":
+            # A stopped prepare removes the container instead.
+            if self.backend == "container" and (isinstance(exc, Exception) or not self._making):
                 self.abort(ctx)
             raise
         result["cmd"] = command
@@ -1765,7 +1849,7 @@ class EnvironmentRunner(Runner):
                 "read_mount_writes_denied": True, "scope": "synthetic sentinels, not an exhaustive escape proof"}
         if fresh:
             for tool in self.profile["tools"]:
-                result = self.shell(shlex.join(tool["argv"]), ctx, timeout=15)
+                result = self.shell(shlex.join(tool["argv"]), ctx, timeout=_TOOL_SECONDS)
                 observed = {"name": tool["name"], "required": tool["required"], "argv": list(tool["argv"]),
                             **{k: result[k] for k in ("exit_code", "timed_out", "stdout", "stderr")}}
                 for stream in ("stdout", "stderr"):
@@ -1808,6 +1892,10 @@ class EnvironmentRunner(Runner):
             return {"status": "workers_stopped", "confirmed": True, "backend": "container",
                     "name": handle["name"], "container_id": data["Id"], "environment_retained": True}
         except (EnvironmentError, ValueError, OSError) as exc:
+            if self._hurried == _SILENT_DOCKER:
+                # The caller's own release asks once more. Here the teardown may still need the container.
+                return {"status": "failed", "confirmed": False, "backend": self.backend, "error": str(exc),
+                        "environment_retained": True, "cancellation_error": str(exc)}
             cleanup = self.release(ctx)
             return {**cleanup, "environment_retained": False, "cancellation_error": str(exc)}
 
@@ -1822,6 +1910,7 @@ class EnvironmentRunner(Runner):
     def _release(self, ctx):
         try:
             handle = self._handle(ctx, cleanup=True)
+            never = self._hurried and self._fresh_owner == handle["owner"]
             self._fresh_owner, self._shielded = None, True
             if self.backend == "local":
                 marker = self._marker_path(ctx, handle)
@@ -1832,7 +1921,25 @@ class EnvironmentRunner(Runner):
                         "worker_stop": "caller-managed",
                         "limitations": ["No local sandbox or independent process-lifetime guarantee; "
                                         "caller must reap harness process groups before archiving."]}
+            if never:  # stopped before that: a Docker that may be silent has nothing to answer
+                self._released = True
+                return {"status": "already_absent", "confirmed": True, "backend": "container",
+                        "name": handle["name"], "reason": "stopped before Docker was asked to make the container"}
             data = self._find(handle, ctx)
+            if data is None:
+                # Docker never answered the request to make it, to this run or to one that was stopped a moment ago.
+                before = ((ctx.get("state") or {}).get("environment_cleanup") or {}).get("unanswered_at")
+                asked = min(before or math.inf, time.time())  # a clock that was set back must not make this wait long
+                while (before and not self._unanswered and not self._hurried and data is None
+                       and not stop_pressed() and time.time() < asked + _LATE_CREATE):
+                    time.sleep(1)
+                    data = self._find(handle, ctx)
+                if data is None and (self._unanswered or before and time.time() < asked + _LATE_CREATE):
+                    return {"status": "failed", "confirmed": False, "backend": "container", "name": handle["name"],
+                            "unanswered_at": asked,
+                            "error": "Docker did not answer the request to make the container; it is not there now, "
+                                     "but Docker may still make it"}
+            self._unanswered = False  # it was made
             if data is None:
                 self._released = True
                 reason = ("not present; container creation failed (see creation_failure)" if self._creation_failure
@@ -1850,7 +1957,8 @@ class EnvironmentRunner(Runner):
             return {"status": "released", "confirmed": True, "backend": "container",
                     "name": handle["name"], "container_id": identity, "host_evidence": "preserved"}
         except (EnvironmentError, ValueError, OSError) as exc:
-            return {"status": "failed", "confirmed": False, "backend": self.backend, "error": str(exc)}
+            return {"status": "failed", "confirmed": False, "backend": self.backend, "error": str(exc),
+                    **({"unanswered_at": time.time()} if self._unanswered else {})}  # for a rerun, which looks longer
 
 
 __all__ = ["EnvironmentError", "EnvironmentRunner", "normalize_profiles", "validate_for_cell"]

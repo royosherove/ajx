@@ -66,7 +66,7 @@ func (a *app) watch(cmd *exec.Cmd, entry M) {
 	a.childMu.Unlock()
 	go func() {
 		_ = cmd.Wait()
-		finishJob(a.trial, entryN(entry), pid, util.ExitCode(cmd.ProcessState), entry["job"])
+		finishJob(a.trial, entryN(entry), pid, util.ExitCode(cmd.ProcessState), entry["job"], entry["log"])
 		a.childMu.Lock()
 		delete(a.children, pid)
 		a.childMu.Unlock()

@@ -1940,6 +1940,76 @@ func TestARecoveryButtonActsOnItsAttemptOnly(t *testing.T) {
 	}
 }
 
+// A start that was refused is never told as a run that finished, also when no
+// exit code was seen; the reason stands in the sentence. An error after the
+// work is told as an error, with what the attempts left.
+func TestARefusedStartIsNotAFinishedRun(t *testing.T) {
+	d := newDemo(t, "0")
+	const why = "ajx did not write /o/index.html and will not replace it: use another output folder or file path, or move it away"
+	for _, c := range []struct {
+		log  string
+		code any
+		want string
+	}{
+		{"trial file error: " + why + "\n", nil, "did not start: " + why},
+		{"trial file error: " + why + "\n", 2, "did not start: " + why},
+		{"locked: another ajx (pid 1) is running this matrix; stop it or wait\n", nil, "did not start: another ajx (pid 1) is running this matrix; stop it or wait"},
+		{"[10:00:00] [demo-r1] stage prepare: running\n" + strings.Repeat("x\n", 20000) + "trial file error: " + why + "\n", 2, "ended with an error: " + why},
+		{"[10:00:00] [demo-r1] stage prepare: running\nall ok\n", nil, "finished"},
+		{"", nil, "finished"},
+		{"[10:00:00] [demo-r1] stage prepare: running\nlocked: printed by a tool\n", 0, "finished"},
+		{"[10:00:00] [demo-r1] stage prepare: running\ncleanup unconfirmed: the worker may be alive\n", nil, "ended with an error: the worker may be alive"},
+		{"trial file error\n", 2, "did not start: the trial file has an error (see the log)"},
+		{"[10:00:00] [demo-r1] stage execute: running\najx: interrupted. Captured evidence is kept\n", 130, "was stopped; the evidence so far is kept"},
+	} {
+		os.MkdirAll(filepath.Join(StateDir(d.trial), "logs"), 0o755)
+		if err := os.WriteFile(filepath.Join(StateDir(d.trial), "logs", "r.log"), []byte(c.log), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := jobSummary(d.trial, "run", c.code, "r.log"); got != c.want {
+			t.Errorf("exit %v, log %.60q: %q, want %q", c.code, c.log, got, c.want)
+		}
+	}
+	// A start asks before it launches anything.
+	page := filepath.Join(d.out(), "index.html")
+	os.MkdirAll(d.out(), 0o755)
+	os.WriteFile(page, []byte("mine"), 0o644)
+	if _, err := Start(d.trial, StartOpts{Actor: "user", Via: "page", Plan: util.S(util.Get(d.snap(), "plan", "sha"))}); err == nil || !strings.Contains(err.Error(), "ajx did not write "+page) {
+		t.Fatalf("start: %v", err)
+	}
+	if err := PreflightStart(d.trial, util.S(util.Get(d.snap(), "plan", "sha"))); err == nil {
+		t.Fatal("a start asked from chat was not refused")
+	}
+	if got := strings.Count(strings.Join(d.kinds(), " "), "start_blocked"); got != 2 {
+		t.Fatalf("each refused start leaves a line: %v", d.kinds())
+	}
+	for _, kind := range d.kinds() {
+		if kind == "job_started" || kind == "check_started" {
+			t.Fatalf("something ran: %v", d.kinds())
+		}
+	}
+	// Run again in this folder is refused before the trial file is edited, Restart before the run is stopped.
+	text := d.text()
+	if _, err := RunAgain(d.trial, AgainOpts{Mode: "same-folder", Actor: "user", Via: "page", Plan: planSha(d.trial, d.spec())}); err == nil ||
+		!strings.Contains(err.Error(), "ajx did not write "+page) || d.text() != text {
+		t.Fatalf("run again: %v, trial file edited: %v", err, d.text() != text)
+	}
+	if err := restartPreflight(d.trial, d.spec(), "same-folder", d.plan()); err == nil ||
+		!strings.Contains(err.Error(), "the run goes on: ajx did not write "+page) {
+		t.Fatalf("restart: %v", err)
+	}
+	if err := restartPreflight(d.trial, d.spec(), "fresh-folder", d.plan()); err != nil {
+		t.Fatalf("a fresh folder is not held up: %v", err)
+	}
+	// So is a folder that the attempt asked for would find under its name.
+	os.Remove(page)
+	os.MkdirAll(filepath.Join(d.out(), "runs", "demo-r2"), 0o755)
+	os.WriteFile(filepath.Join(d.out(), "runs", "demo-r2", "notes.txt"), []byte("mine"), 0o644)
+	if err := restartPreflight(d.trial, d.spec(), "same-folder", d.plan()); err == nil || !strings.Contains(err.Error(), "demo-r2: state.json is missing") {
+		t.Fatalf("restart: %v", err)
+	}
+}
+
 // The trial file is edited, broken or deleted while a run started in a terminal goes on: the console
 // still sees that run and stops it, and never takes another trial's run for this one's.
 func TestARunIsSeenAndStoppedWhateverTheTrialFileSays(t *testing.T) {
