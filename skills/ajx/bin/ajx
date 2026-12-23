@@ -1410,7 +1410,17 @@ def cmd_status(args):
     trial = _trial_of(out, spec)
     since = runner.inputs_since(trial) if trial else None
 
-    def named(text):
+    def named(text, run_id=None):
+        if run_id and since and since.changed:   # a run refuses to go on then
+            plain = f"`ajx run <trial> --runs {run_id}"
+            for line, now_true in (
+                    (f"Run {plain}`: it goes on where it stopped, clean-up included",
+                     f"The trial changed since, so it cannot be finished: clean up with {plain} --stages {abandoned.STOP_STAGES}`"),
+                    (f"move them into the run folder with {plain}`", f"move them into the run folder with {plain} --stages archive`"),
+                    (f"finish it with {plain}`", "the trial changed since, so it cannot be finished"),
+                    (f"{plain}` checks, ends it and finishes the report; {plain} --stages teardown` only checks and ends it",
+                     f"The trial changed since, so it gets no verdict: {plain} --stages teardown` ends it")):
+                text = text.replace(line, now_true)
         return specmod.name_output_of(out, text)
 
     def read(d):
@@ -1441,7 +1451,7 @@ def cmd_status(args):
                 mark = TEARDOWN_MARKS[td]
                 if not older_worker:
                     cleanup.append(f"{d.name}: {render.teardown_problem(td, st)}; see {d / 'teardown.json'}"
-                                   + (f". First do what {held} says" if (held := held_sign_in.note_of(d, st)) else ""))
+                                   + (f". First do what {held} says" if (held := held_sign_in.note_of(d)) else ""))
                     # With an environment, a folder made again is not the one its commands may run in.
                     lost = td == "skipped" and st.get("files_gone") and st.get("environment")
                     redo = redo or not held and not lost and not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
@@ -1463,12 +1473,9 @@ def cmd_status(args):
             waiting += 1
             bad += 1
             how = f". Run `ajx run <trial> --runs {d.name}`: it goes on where it stopped, clean-up included"
-            if since and since.changed:   # a run refuses to go on then
-                how = (". The trial changed since, so it cannot be finished: clean up with `ajx run <trial> --runs "
-                       f"{d.name} --stages {abandoned.STOP_STAGES}`")
-            if held := held_sign_in.note_of(d, st):
+            if held := held_sign_in.note_of(d):
                 how = f". First do what {held} says"
-            cleanup.append(f"{d.name}: {owed}" + ("" if left else how))  # left: its own line has the command
+            cleanup.append(named(f"{d.name}: {owed}" + ("" if left else how), d.name))  # left: its own line has the command
         if container := render.left_container(st, d.name):
             cleanup.append(f"{d.name}: {container}")
         verify = read_json(d / "verify.json", {})
@@ -1496,7 +1503,7 @@ def cmd_status(args):
         if files and not older_worker and stages.get("execute") and Path(files).is_dir() and not st.get("files_gone") and files != (st.get("archived") or {}).get("workspace") \
                 and (cut == "interrupted" or cut == "error" and not (st.get("archived") or {}).get("workspace")):
             needs = st.get("workspace_waits")
-            if held := held_sign_in.note_of(d, st):   # no command comes before that
+            if held := held_sign_in.note_of(d):   # no command comes before that
                 print(f"  {d.name}: the worker's files are held: your sign-in was moved or changed. First do what {held} says")
             elif (st.get("environment_cleanup") or {}).get("status") == "deferred_teardown":
                 print(named(f"  {d.name}: the worker's files stay in {files} until its teardown ended well, which may need them: "
@@ -1506,15 +1513,15 @@ def cmd_status(args):
                 print(named(f"  {d.name}: the worker's files stay in {files} until its {' and '.join(needs)} ended well, which may "
                             f"need them: `ajx run <trial> --runs {d.name} --stages {','.join(needs)},render`"))
             else:
-                print(named(f"  {d.name}: the worker's files are still in {files}; move them into the run folder with `ajx run <trial> --runs {d.name}`"))
+                print(named(f"  {d.name}: the worker's files are still in {files}; move them into the run folder with `ajx run <trial> --runs {d.name}`", d.name))
         if lost := envcheck.output_lost(st):
             print(f"  {d.name}: {lost}")
-        if waits and not older_worker and not held_sign_in.note_of(d, st):
-            print(named(f"  {d.name}: stopped before its report was written; finish it with `ajx run <trial> --runs {d.name}`"))
+        if waits and not older_worker and not held_sign_in.note_of(d):
+            print(named(f"  {d.name}: stopped before its report was written; finish it with `ajx run <trial> --runs {d.name}`", d.name))
         if left:
             print(f"  {abandoned.text(left, d.name, _repair(left, path, out, d.name, spec))}")
         elif not runner.lock_problem(out) and (servers := runner.left_running(st, d)):
-            print(named(f"  {d.name}: {servers}"))
+            print(named(f"  {d.name}: {servers}", d.name))
     for line in cleanup:
         print(named(f"CLEANUP NOT CONFIRMED {line}"))
     if cleanup and not redo and len(cleanup) == waiting:

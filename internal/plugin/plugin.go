@@ -57,6 +57,7 @@ type Ctx struct {
 	LeftRunning               func(*util.Leftover) // given what a host command left running; nil leaves it alone
 	Git                       *util.GitRules       // for host commands of an environment profile after the worker; may be nil
 	Stray                     func(util.Stray)     // given what is left of a host command that was stopped; may be nil
+	EndsAll                   func()               // called before everything in the attempt's container is ended; may be nil
 	Log                       func(string)         // tells the person watching the run; may be nil
 	Extra                     M                    // anything else a plugin needs to stash
 }

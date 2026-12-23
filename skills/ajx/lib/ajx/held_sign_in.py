@@ -457,11 +457,11 @@ def hold_call(spec, scratch, configs, why):
     return SignInHeldError(f"your Codex sign-in may have been moved, changed or copied: {why}")
 
 
-def note_of(run_dir, state):
+def note_of(run_dir):
     """The file that a person must follow before anything else is done with an attempt whose agent moved their
     sign-in; "" when there is none."""
     note = os.path.join(run_dir, HELD_FILE)
-    return note if state.get("sign_in_held") is True or os.path.lexists(note) else ""
+    return note if os.path.lexists(note) else ""   # gone: they did, and the next run finds it so
 
 
 def _note_held_call(folder, kept):

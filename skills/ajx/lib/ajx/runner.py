@@ -109,7 +109,7 @@ def left_running(state, run_dir):
     left = worker_owner.worker_left(Path(run_dir) / "execute.process.json")
     if not left:
         return ""
-    if held := held_sign_in.note_of(run_dir, state):
+    if held := held_sign_in.note_of(run_dir):
         return ("its worker has ended, but what it started still runs until the teardown: "
                 f"{inputfiles.listing(left)}. First do what {held} says: the teardown can delete files in the workspace")
     again = f"`ajx run <trial> --runs {Path(run_dir).name}"
@@ -1442,7 +1442,7 @@ class Run(held_sign_in.Holder):
     def __init__(self, spec, cell, rep, log, read_only=False):
         """`read_only` checks what is recorded and writes nothing."""
         said = never_raising(log)
-        self.spec, self.cell, self.rep, self.log = spec, cell, rep, lambda line: said(specmod.name_output(spec, line))
+        self.spec, self.cell, self.rep, self.log = spec, cell, rep, lambda line: said(self._complete(line))
         self.run_id = f"{cell['id']}-r{rep}"
         self._gate = SimpleNamespace(open=True)  # see go()
         self.crowd = None  # the attempts of this call; None: this one runs outside run_matrix
@@ -1497,7 +1497,7 @@ class Run(held_sign_in.Holder):
                               if c["id"] == cell["id"]]
                 if not any(contract_matches(saved, c, key) for c in
                            (contract, {**contract, "agent_configuration": self.configuration_profile}, *older_read)):
-                    if spec.get("_cleanup_only") and self._other_values():
+                    if spec.get("_cleanup_only") and self._other_values() and bool(self.environment_profile) == bool(self.state.get("environment")):
                         return   # refuse_values refuses the cleanup and says how to go on; by hand no command runs
                     raise specmod.SpecError(f"{self.run_id}: environment, agent configuration, or task changed; "
                                             "use a new trial output directory for a new comparison")
@@ -1507,6 +1507,13 @@ class Run(held_sign_in.Holder):
         elif self.environment_profile and self.state.get("paths"):
             raise specmod.SpecError(f"{self.run_id}: cannot add environment profiles to an existing attempt; "
                                     "use a new trial output directory")
+
+    def _complete(self, line):
+        """A line for the person, with commands that work."""
+        line = specmod.name_output(self.spec, line)
+        if held := held_sign_in.note_of(self.run_dir):   # no command comes before that
+            line = line.replace("`ajx run <trial>", f"(first do what {held} says) `ajx run <trial>")
+        return line
 
     # ------------------------------------------------------------------ state
 
@@ -1599,18 +1606,28 @@ class Run(held_sign_in.Holder):
         if self.cleaned_by_hand or not self.spec["teardown"] or not self._teardown_runs(stages) or self._teardown_settled():
             return
         why = self._other_values()
+        put = "the values back as they were"
         if why:
-            note = held_sign_in.note_of(self.run_dir, self.state)
-            put = "the values back as they were"
+            note = held_sign_in.note_of(self.run_dir)
             if why.startswith(inputfiles.CANNOT_TELL):
                 put = f"{Path(self.spec['path']).name} back exactly as it was"
+            put = f"Put {put} when the attempt ran, and repeat this command; then change them again. Or remove"
+            if why.endswith(inputfiles.OLDER_RAN):   # the old trial file would not help
+                put = "Remove"
             first = f"First do what {note} says. " if note else ""
             again = "teardown,release,render,archive" if self.state.get("environment") else "teardown,render"
             raise specmod.SpecError(specmod.name_output(
                 self.spec, f"{self.run_id}: its cleanup was not run: {why}, so its commands could remove something else and "
-                f"leave what this attempt made. {first}Put {put} when the attempt ran, and repeat this command; "
-                "then change them again. Or remove what it made yourself, and say so: `ajx run <trial> --runs "
+                f"leave what this attempt made. {first}{put} what it made yourself, and say so: `ajx run <trial> --runs "
                 f"{self.run_id} --stages {again} --cleaned-by-hand`"))
+
+    def _ends_all(self):
+        """Note, before everything in the attempt's container is ended (a check at its time limit, a stop), that the
+        checks still to come miss what the worker left."""
+        if self.done("execute") and not self.done("verify"):
+            self.state["worker_left_running"] = True
+            with suppress(OSError):
+                self.save()
 
     def _note_worker_left(self):
         """Record what the worker left running for the checks, so that a later ajx can tell whether it was ended."""
@@ -1764,7 +1781,7 @@ class Run(held_sign_in.Holder):
     def _files_left(self):
         """Name the workspace that an archive did not get to."""
         src = (self.state.get("paths") or {}).get("workspace")
-        if held_sign_in.note_of(self.run_dir, self.state):
+        if held_sign_in.note_of(self.run_dir):
             return   # that note names it, and comes first
         if src and self.status("execute") and not self.done("archive") and Path(src).exists() and not self.state.get("files_gone") \
                 and src != (self.state.get("archived") or {}).get("workspace"):
@@ -1819,7 +1836,7 @@ class Run(held_sign_in.Holder):
             "unset_env": unset, "runner": self.runner, "auth": self.auth,
             "check_env": {**env, **envcheck.check_vars(self.spec, self.state.get("run_token", ""))},
             "environment_profile": self.environment_profile, "log": lambda text: self.log(f"[{self.run_id}] {text}"),
-            "agent_configuration_profile": self.configuration_profile, "stray": self._note_stray,
+            "agent_configuration_profile": self.configuration_profile, "stray": self._note_stray, "ends_all": self._ends_all,
         }
         if not self.environment_profile:  # with the docker runner these run on the host
             owncopy.own_env(self.spec, workspace, ctx["check_env"], True)
@@ -2218,6 +2235,7 @@ class Run(held_sign_in.Holder):
                 continue
             check_stop()
             before, asked, note = {}, False, ""
+            changed, cleaned = self._world_changed()  # before it is asked: its own time limit can end the rest
             plugin, servers = plugins.get("check", check["type"])(), len(self._check_leftovers)
             unknown = (self.state.get("execute") or {}).get("runner_problem")  # no end of the worker: nothing to judge
             removed = not unknown and (self.state.get("execute") or {}).get("removed_workspace")
@@ -2263,7 +2281,6 @@ class Run(held_sign_in.Holder):
             # its errors there.
             errors = [] if check.get("allow_auth_errors") else envcheck.check_auth_errors(check, res)
             res.pop(SEEN, None)
-            changed, cleaned = self._world_changed()
             if changed and not removed and not errors and _answers_for_nothing(check, res, cleaned):
                 res = {**res, "passed": False, "not_made": True, "detail":
                        "could not check: before it was asked, what the worker left had been ended or cleaned up (by ajx, or by a restart), "
@@ -4263,7 +4280,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             for warning in specmod.runner_warnings(spec, starts):
                 log(f"WARNING {warning}")
         if not recovery:
-            meta_before = meta.get("trial_sha256")
+            meta_before = meta.get("trial_sha256"), meta.get("planned_at")
             contract = cells_contract(spec)   # a cell that is out of the plan today can come back
             before = inputfiles._dict(meta.get("cells_contract"))
             contract["cells"] = {**inputfiles._dict(before.get("cells")), **contract["cells"]}
@@ -4290,8 +4307,9 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                         if specmod.agent_configuration_for(spec, c) else None,
                 } for c in spec["cells"]],
             })
-            if inputs.started and not inputs.record and meta_before:
-                meta.setdefault(inputfiles.OLDER_TRIAL, meta_before)
+            if inputs.started and not inputs.record and meta_before[0]:
+                meta.setdefault(inputfiles.OLDER_TRIAL, meta_before[0])
+                meta.setdefault(inputfiles.OLDER_PLAN, meta_before[1])
             meta.pop("wall_clock_comparable", None)  # an older ajx's word for the whole folder; each attempt keeps its own
             write_json(out / "matrix-plan.json", meta)
             if not dry_run:

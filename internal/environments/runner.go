@@ -1900,6 +1900,9 @@ func (r *EnvironmentRunner) Abort(ctx *plugin.Ctx) util.M {
 			"limitations": []any{"The caller must reap local process groups; abort keeps the prepared " +
 				"environment available for cleanup until final release."}}
 	}
+	if ctx.EndsAll != nil {
+		ctx.EndsAll()
+	}
 	if ctx.Context().Err() != nil {
 		r.Hurry()
 	}

@@ -264,20 +264,19 @@ func NameOutput(sp M, text string) string {
 }
 
 // NameOutputOf is NameOutput for the attempts in the output folder out, by what
-// is recorded there. Not for a copy: its attempts belong to the folder they were made in.
+// is recorded there. --output is left out only when the trial file is known to
+// name that folder: named without need it is right too, and without it `ajx run`
+// would start a new attempt.
 func NameOutputOf(out, text string) string {
 	if !namesAttempts.MatchString(text) {
 		return text
 	}
 	plan := util.ReadMap(filepath.Join(out, "matrix-plan.json"))
-	if plan["output_dir"] != Resolve(out) {
-		return text
-	}
-	sp, err := Load(util.S(plan["trial_file"]), LoadOpts{CleanupOnly: true, Output: out})
+	sp, err := Load(util.S(plan["trial_file"]), LoadOpts{CleanupOnly: true})
 	if err != nil {
-		return text
+		sp = M{"_own_output_dir": "?"}
 	}
-	return NameOutput(sp, text)
+	return NameOutput(M{"trial": M{"output_dir": Resolve(out)}, "_own_output_dir": sp["_own_output_dir"]}, text)
 }
 
 func joinBase(base, p string) string {

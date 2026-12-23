@@ -24,7 +24,7 @@ import unicodedata
 from pathlib import Path
 
 from . import spec as specmod
-from .util import now, own_folder, parse_ts, read_json, same_process, write_json
+from .util import now, own_folder, parse_ts, read_json, same_process, seconds_between, write_json
 
 INPUTS_FILE = "input-files.json"
 # the most files one folder may hold to be compared, and how much of it is read whole: one file, and all together
@@ -424,6 +424,8 @@ def command_values(spec, cell):
 # What matrix-plan.json keeps of the trial file that attempts of an older ajx were made with: its own trial_sha256 is
 # written anew by each run.
 OLDER_TRIAL = "older_trial_sha256"
+OLDER_PLAN = "older_planned_at"   # when that plan was written
+OLDER_RAN = "changed after this attempt began, and an older ajx ran since without a record of the first [env] and [auth] values"
 CANNOT_TELL = "ajx cannot tell whether its commands would get the same values: "
 
 
@@ -435,7 +437,23 @@ def _gives_values(run_dir):
         names = _dict(read_json(Path(run_dir) / "environment.json", {})).get("worker_env_names")
     except (OSError, ValueError):
         names = None
-    return not isinstance(names, list) or any(n not in CACHE_VARS and not str(n).startswith("AJX_") for n in names)
+    own = ("HOME", "PATH", "TMPDIR", "ENV", "BASH_ENV", "ZDOTDIR", "CLAUDE_CODE_USE_BEDROCK", *CACHE_VARS)
+    return not isinstance(names, list) or any(n not in own and not str(n).startswith("AJX_") for n in names)
+
+
+def _older_plan_lies(spec, plan, run_dir):
+    """The plan was written after the attempt was made, so its hash can be of another trial file, unless that file is
+    older than the attempt."""
+    try:
+        made = read_json(Path(run_dir) / "state.json", {})["stages"]["prepare"]["at"]
+        if seconds_between(made, plan.get(OLDER_PLAN) or plan.get("planned_at")) <= 0:
+            return False
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False
+    try:
+        return os.stat(spec["path"]).st_mtime > parse_ts(made).timestamp()
+    except OSError:
+        return True
 
 
 def values_change(spec, cell, kept, run_dir):
@@ -453,6 +471,10 @@ def values_change(spec, cell, kept, run_dir):
             plan = {}
         if plan.get(OLDER_TRIAL) or kept["values"] is None:
             kept = {"trial_sha256": plan.get(OLDER_TRIAL) or plan.get("trial_sha256")}
+            if _older_plan_lies(spec, plan, run_dir):
+                today = command_values(spec, cell)["values"]
+                gives = _gives_values(run_dir) or today.get("env") is not None or len(today) > 2
+                return f"{CANNOT_TELL}{file} {OLDER_RAN}" if gives else ""
     if kept.get("trial_sha256") in (None, spec["sha256"]):   # nothing says that the file changed
         return ""
     now, before = command_values(spec, cell), _dict(kept.get("values"))

@@ -2205,6 +2205,8 @@ class EnvironmentRunner(Runner):
                     "worker_stop": "caller-managed",
                     "limitations": ["The caller must reap local process groups; abort keeps the prepared "
                                     "environment available for cleanup until final release."]}
+        if ctx.get("ends_all"):
+            ctx["ends_all"]()
         self._enough()
         try:
             handle = self._handle(ctx, cleanup=True)

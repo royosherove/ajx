@@ -630,6 +630,27 @@ func CommandValues(sp, cell M) M {
 // an older ajx were made with: its own trial_sha256 is written anew by each run.
 const OlderTrial = "older_trial_sha256"
 
+// OlderPlan is when that plan was written.
+const OlderPlan = "older_planned_at"
+
+const olderRan = "changed after this attempt began, and an older ajx ran since without a record of the first [env] and [auth] values"
+
+// CanPutBack: with the old trial file the cleanup would run again.
+func CanPutBack(why string) bool { return !strings.HasSuffix(why, olderRan) }
+
+// olderPlanLies: the plan was written after the attempt was made, so its hash
+// can be of another trial file, unless that file is older than the attempt.
+func olderPlanLies(sp, plan M, runDir string) bool {
+	made := util.S(util.Get(util.ReadMap(filepath.Join(runDir, "state.json")), "stages", "prepare", "at"))
+	late := util.SecondsBetween(made, util.S(util.Or(plan[OlderPlan], plan["planned_at"])))
+	if late == nil || *late <= 0 {
+		return false
+	}
+	at, err := util.ParseTS(made)
+	file, statErr := os.Stat(util.S(sp["path"]))
+	return err != nil || statErr != nil || file.ModTime().After(at)
+}
+
 const cannotTell = "ajx cannot tell whether its commands would get the same values: "
 
 // CannotTell: that answer of ValuesChange is no known change.
@@ -640,8 +661,9 @@ func CannotTell(why string) bool { return strings.HasPrefix(why, cannotTell) }
 func givesValues(runDir string) bool {
 	record := util.ReadMap(filepath.Join(runDir, "environment.json"))
 	names, known := record["worker_env_names"]
+	own := append([]string{"HOME", "PATH", "TMPDIR", "ENV", "BASH_ENV", "ZDOTDIR", "CLAUDE_CODE_USE_BEDROCK"}, CacheVars...)
 	return !known || slices.ContainsFunc(util.Strings(names), func(name string) bool {
-		return !util.Contains(CacheVars, name) && !strings.HasPrefix(name, "AJX_")
+		return !util.Contains(own, name) && !strings.HasPrefix(name, "AJX_")
 	})
 }
 
@@ -658,6 +680,12 @@ func ValuesChange(sp, cell, kept M, runDir string) string {
 		kept = M{"trial_sha256": saved["trial_sha256"], "key": saved["key"], "values": util.MapOr(saved["cells"])[id]}
 		if first := plan[OlderTrial]; first != nil || kept["values"] == nil {
 			kept = M{"trial_sha256": util.Or(first, plan["trial_sha256"])}
+			if olderPlanLies(sp, plan, runDir) {
+				if today := util.MapOr(CommandValues(sp, cell)["values"]); givesValues(runDir) || today["env"] != nil || len(today) > 2 {
+					return cannotTell + file + " " + olderRan
+				}
+				return ""
+			}
 		}
 	}
 	if kept["trial_sha256"] == nil || kept["trial_sha256"] == sp["sha256"] { // nothing says that the file changed

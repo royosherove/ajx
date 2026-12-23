@@ -566,7 +566,11 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 	if util.Truthy(state["environment"]) {
 		cleanup = "teardown,release,render,archive"
 	}
-	redo := spec.NameOutput(sp, fmt.Sprintf("redo with ajx run trial.toml --runs %s-r%d --stages %s", util.Str(cellM["id"]), rep, cleanup))
+	redo := ""
+	if note := filepath.Join(runDir, "SIGN-IN-MOVED.txt"); isFile(note) { // runner.HeldNote
+		redo = "first do what " + note + " says, then "
+	}
+	redo += spec.NameOutput(sp, fmt.Sprintf("redo with ajx run trial.toml --runs %s-r%d --stages %s", util.Str(cellM["id"]), rep, cleanup))
 	counted := verify
 	if envcheck.WasCut(state) {
 		counted = nil // see authErrorChecks

@@ -204,7 +204,7 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
         limitations.append(ex["docker_note"])
     cleanup = "teardown,release,render,archive" if state.get("environment") else "teardown,render"
     limitations += credential_limitations(env, {} if envcheck.was_cut(state) else verify, state.get("teardown"),
-                                          specmod.name_output(spec, f"redo with ajx run trial.toml --runs {cell['id']}-r{rep} --stages {cleanup}"))
+                                          _first_the_note(run_dir) + specmod.name_output(spec, f"redo with ajx run trial.toml --runs {cell['id']}-r{rep} --stages {cleanup}"))
     profiles = profile_records(run_dir, state, cell)
     limitations += report_ui.profile_limitations(profiles)
     if report_ui.cleanup_problem(profiles.get("environment_cleanup")):
@@ -302,6 +302,12 @@ TEARDOWN_PROBLEMS = {
     "skipped": "teardown did not run (the workspace was missing, or the worker was not confirmed stopped)",
     "unfinished": "teardown was interrupted before it finished",
 }
+
+
+def _first_the_note(run_dir):
+    from .held_sign_in import note_of
+    note = note_of(run_dir)
+    return f"first do what {note} says, then " if note else ""
 
 
 def repair_command(stages, run_id, named):

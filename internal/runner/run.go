@@ -106,7 +106,13 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 	}
 	r := &Run{Spec: sp, Cell: cell, Rep: rep, Log: log, Override: map[string]StageFunc{}, goctx: context.Background(), signInGone: func() {}}
 	r.RunID = fmt.Sprintf("%s-r%d", util.Str(cell["id"]), rep)
-	r.Log = func(m string) { log(spec.NameOutput(sp, m)) }
+	r.Log = func(m string) {
+		m = spec.NameOutput(sp, m)
+		if held := HeldNote(r.RunDir); held != "" { // no command comes before that
+			m = strings.ReplaceAll(m, "`ajx run <trial>", "(first do what "+held+" says) `ajx run <trial>")
+		}
+		log(m)
+	}
 	r.OutDir = util.S(util.Get(sp, "trial", "output_dir"))
 	r.RunDir = filepath.Join(r.OutDir, "runs", r.RunID)
 	if err := stateMissing(r.RunDir, r.RunID); err != nil {
@@ -188,7 +194,8 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 					matches = matches || c["id"] == cell["id"] && contractMatches(saved, contractOf(older, c), key)
 				}
 			}
-			if !matches && util.Truthy(sp["_cleanup_only"]) && r.otherValues() != "" {
+			if !matches && util.Truthy(sp["_cleanup_only"]) && r.otherValues() != "" &&
+				(r.EnvironmentProfile != nil) == util.Truthy(r.State["environment"]) { // else nothing would release it
 				return r, nil // valuesProblem refuses the cleanup and says how to go on; by hand no command runs
 			}
 			if !matches {
@@ -397,6 +404,7 @@ func (r *Run) Ctx() *plugin.Ctx {
 		EnvironmentProfile:        r.EnvironmentProfile,
 		AgentConfigurationProfile: r.ConfigurationProfile,
 		Stray:                     r.noteStray,
+		EndsAll:                   r.endsAll,
 		Log:                       func(text string) { r.Log(fmt.Sprintf("[%s] %s", r.RunID, text)) },
 	}
 	if r.EnvironmentProfile == nil { // with the docker runner these run on the host
@@ -1303,6 +1311,7 @@ func (r *Run) stageVerify() (err error) {
 		definition := util.MapOr(spec.DatesAsText(check)) // as in TaskInputs, and before the check could change it
 		name := definition["name"]
 		delete(definition, "name")
+		changed, cleaned := r.worldChanged() // before it is asked: its own time limit can end the rest
 		var res M
 		var before map[int]util.PortServer
 		asked := false
@@ -1369,7 +1378,7 @@ func (r *Run) stageVerify() (err error) {
 		if !util.Truthy(check["allow_auth_errors"]) {
 			errs = envcheck.CheckAuthErrors(check, res)
 		}
-		if changed, cleaned := r.worldChanged(); changed && !removed && len(errs) == 0 && answersForNothing(check, res, cleaned) {
+		if changed && !removed && len(errs) == 0 && answersForNothing(check, res, cleaned) {
 			said := "failed"
 			if util.Truthy(res["passed"]) {
 				said = "passed"

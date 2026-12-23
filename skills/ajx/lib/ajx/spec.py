@@ -116,17 +116,16 @@ def name_output(spec, text):
 
 
 def name_output_of(out, text):
-    """name_output for the attempts in the output folder out, by what is recorded there. Not for a copy: its
-    attempts belong to the folder they were made in."""
+    """name_output for the attempts in the output folder out, by what is recorded there. --output is left out only when
+    the trial file is known to name that folder: named without need it is right too, and without it `ajx run` would
+    start a new attempt."""
     if not _NAMES_ATTEMPTS.search(text):
         return text
     try:
-        plan = read_json(Path(out) / "matrix-plan.json", {}) or {}
-        if plan.get("output_dir") != os.path.realpath(out):
-            return text
-        return name_output(load(plan["trial_file"], cleanup_only=True, output=out), text)
+        own = load((read_json(Path(out) / "matrix-plan.json", {}) or {})["trial_file"], cleanup_only=True)["_own_output_dir"]
     except Exception:  # noqa: BLE001 - a saved folder is read without its trial
-        return text
+        own = "?"
+    return name_output({"trial": {"output_dir": os.path.realpath(out)}, "_own_output_dir": own}, text)
 
 
 # A file with the text a trial file would have: the console checks a new attempt with it before it edits the

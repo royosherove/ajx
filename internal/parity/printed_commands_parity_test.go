@@ -1,7 +1,9 @@
 package parity
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -78,11 +80,12 @@ func here(path string) bool { _, err := os.Lstat(path); return err == nil }
 // none of them is needed twice.
 func TestParityPrintedCleanupOfACIFolder(t *testing.T) {
 	for _, reader := range []string{"py", "go"} {
-		for _, from := range []string{"ci", "ci again", "status"} {
+		for _, from := range []string{"ci", "ci again", "status", "renamed", "broken"} {
 			t.Run(reader+" "+from, func(t *testing.T) {
 				dir := printedTrial(t, "touch done.txt", "test -f done.txt",
 					"test -e HERE/began || { touch HERE/began; sleep 30; }; rm HERE/resource", "")
 				put(t, dir+"resource", "")
+				out := "res out"
 				var said strings.Builder
 				ci := exec.Command(goBin, "ci", "trial.toml", "--output", "res out", "--skip-doctor")
 				ci.Dir, ci.Env, ci.Stdout, ci.Stderr = dir, env(), &said, &said
@@ -97,8 +100,16 @@ func TestParityPrintedCleanupOfACIFolder(t *testing.T) {
 				text, pattern := said.String(), "`(ajx run trial.toml --output [^`]+)`"
 				if from == "ci again" { // it does not repeat the cleanup, and says so beside "passed"
 					text = typed(t, "go", dir, regexp.MustCompile("`(ajx ci [^`]+--skip-doctor[^`]*)`").FindStringSubmatch(text)[1])
-				} else if from == "status" {
-					text = runCLI(t, reader, dir, "status", "res out").stdout
+				} else if from != "ci" {
+					trial, _ := os.ReadFile(dir + "trial.toml")
+					if from == "renamed" {
+						_ = os.Rename(dir+"res out", dir+"kept")
+						out = "kept"
+					} else if from == "broken" {
+						put(t, dir+"trial.toml", "[")
+					}
+					text = runCLI(t, reader, dir, "status", out).stdout
+					put(t, dir+"trial.toml", string(trial))
 					pattern = `(ajx run <trial> --output .* --stages teardown,render) `
 				}
 				found := regexp.MustCompile(pattern).FindStringSubmatch(text)
@@ -107,7 +118,7 @@ func TestParityPrintedCleanupOfACIFolder(t *testing.T) {
 				}
 				command := strings.NewReplacer("<trial>", "trial.toml", "<attempt>", "a-r1").Replace(found[1])
 				text = typed(t, reader, dir, command)
-				if after := runCLI(t, reader, dir, "status", "res out").stdout; here(dir+"resource") || here(dir+"own") || strings.Contains(after, "CLEANUP NOT") {
+				if after := runCLI(t, reader, dir, "status", out).stdout; here(dir+"resource") || here(dir+"own") || strings.Contains(after, "CLEANUP NOT") {
 					t.Errorf("%s\n%s\n%s", command, text, after)
 				}
 			})
@@ -139,6 +150,7 @@ func TestParityOwedCleanupWithOtherValues(t *testing.T) {
 		{"sign-in", `"me"`, `"you"`, "", "the [auth] table of a changed since"},
 		{"profile", `"one"`, `"two"`, "", "the [env] values of a changed since"},
 		{"an older ajx", `"one"`, `"two"`, "", "an older ajx did not record its [env] and [auth] values"},
+		{"an older ajx again", `"one"`, `"two"`, "", "an older ajx ran since without a record"},
 		{"an older ajx gone", `NAME = "one", PIN = "hunter-one"`, "", "", "an older ajx did not record its [env] and [auth] values"},
 		{"no key", "[trial]\n", "[trial]\n# note\n", "", "the key to compare its [env] and [auth] values with is gone"},
 		{"setup failed", `"one"`, `"two"`, "[[setup]]\nrun = \"false\"\n", "the [env] values of a changed since"},
@@ -166,6 +178,13 @@ func TestParityOwedCleanupWithOtherValues(t *testing.T) {
 					delete(state, "command_values")
 					text, _ := json.Marshal(state)
 					put(t, dir+"own/runs/a-r1/state.json", string(text))
+					if c.name == "an older ajx again" { // it wrote the hash of today's file into the plan
+						plan := readJSON(dir + "own/matrix-plan.json")
+						today, _ := os.ReadFile(dir + "trial.toml")
+						plan["trial_sha256"], plan["planned_at"] = fmt.Sprintf("%x", sha256.Sum256(today)), time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+						text, _ = json.Marshal(plan)
+						put(t, dir+"own/matrix-plan.json", string(text))
+					}
 					if r := runCLI(t, first, dir, "run", "trial.toml", "--dry-run"); r.code != 0 && c.name == "an older ajx" {
 						t.Fatalf("dry run: %+v", r)
 					}
@@ -198,6 +217,9 @@ func TestParityOwedCleanupWithOtherValues(t *testing.T) {
 						t.Errorf("by hand: %s", said)
 					}
 					return
+				}
+				if c.name == "an older ajx again" {
+					return // the old file would not help
 				}
 				put(t, dir+"trial.toml", string(data))
 				r := runCLI(t, first, dir, append([]string{"run", "trial.toml"}, commands[0]...)...)
@@ -322,5 +344,28 @@ func TestParityHeldAttemptNamesTheNoteFirst(t *testing.T) {
 		see("ajx was killed in the checks")
 		runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis")
 		see("the teardown failed")
+	}
+}
+
+// TestParityStatusOfAChangedTrial: a run refuses to go on once the trial
+// changed, so status names what still works.
+func TestParityStatusOfAChangedTrial(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		dir := printedTrial(t, "sleep 300 > /dev/null 2>&1 & echo $! > HERE/server", "true", "touch HERE/cleaned", "")
+		runCLI(t, which, dir, "run", "trial.toml", "--stages", "prepare,execute")
+		server := pidIn(dir + "server")
+		defer syscall.Kill(server, syscall.SIGKILL)
+		data, _ := os.ReadFile(dir + "trial.toml")
+		put(t, dir+"trial.toml", strings.Replace(string(data), "sleep 300", "sleep 301", 1))
+		py, gov := runCLI(t, "py", dir, "status", "trial.toml"), runCLI(t, "go", dir, "status", "trial.toml")
+		same(t, "status", py, gov, nil)
+		found := regexp.MustCompile("`(ajx run <trial>[^`]+)`").FindAllStringSubmatch(gov.stdout, -1)
+		if len(found) != 1 {
+			t.Fatalf("%s: %s", which, gov.stdout)
+		}
+		said := typed(t, which, dir, strings.Replace(found[0][1], "<trial>", "trial.toml", 1))
+		if !here(dir+"cleaned") || syscall.Kill(server, 0) == nil {
+			t.Errorf("%s: %s", which, said)
+		}
 	}
 }

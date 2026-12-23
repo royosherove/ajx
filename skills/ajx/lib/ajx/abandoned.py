@@ -27,7 +27,7 @@ def look(run_dir, state):
     worker, left = _worker(run_dir, state) if status("execute") else ("not_started", [])
     cleanup = {"done": "ran", "running": "cut", "interrupted": "cut", "error": "cut"}.get(status("teardown"), "not_run")
     return {"stage": stage, "worker": worker, "left": left, "cleanup": cleanup,
-            "held": held_sign_in.note_of(run_dir, state), "older": older.worker(state, run_dir), "no_retry": stage == "prepare" and bool(state.get("setup_started"))}
+            "held": held_sign_in.note_of(run_dir), "older": older.worker(state, run_dir), "no_retry": stage == "prepare" and bool(state.get("setup_started"))}
 
 
 def _worker(run_dir, state):

@@ -242,14 +242,18 @@ func runStateOf(d string) (util.M, error) {
 
 const goesOn = ". Run `ajx run <trial> --runs %s`: it goes on where it stopped, clean-up included"
 
-// onlyCleansUp corrects that line once the trial changed: a run refuses to go on then.
+// onlyCleansUp corrects such lines once the trial changed: a run refuses to go on then.
 func onlyCleansUp(line, dir string, c *spec.InputCheck) string {
 	if c == nil || len(c.Changed) == 0 {
 		return line
 	}
-	id := filepath.Base(dir)
-	return strings.Replace(line, fmt.Sprintf(goesOn, id), ". The trial changed since, so it cannot be finished: clean up with `ajx run <trial> --runs "+
-		id+" --stages "+runner.StopStages+"`", 1)
+	plain := "`ajx run <trial> --runs " + filepath.Base(dir)
+	return strings.NewReplacer(
+		fmt.Sprintf(goesOn, filepath.Base(dir)), ". The trial changed since, so it cannot be finished: clean up with "+plain+" --stages "+runner.StopStages+"`",
+		"move them into the run folder with "+plain+"`", "move them into the run folder with "+plain+" --stages archive`",
+		"finish it with "+plain+"`", "the trial changed since, so it cannot be finished",
+		plain+"` checks, ends it and finishes the report; "+plain+" --stages teardown` only checks and ends it",
+		"The trial changed since, so it gets no verdict: "+plain+" --stages teardown` ends it").Replace(line)
 }
 
 func readRun(d string) (runRow, []string, error) {
@@ -310,7 +314,7 @@ func readRun(d string) (runRow, []string, error) {
 				// With an environment, a folder made again is not the one its commands may run in.
 				row.redo = !render.TeardownGone(row.state) && !(td == "skipped" && util.Truthy(state["files_gone"]) && util.Truthy(state["environment"]))
 				line := fmt.Sprintf("%s: %s; see %s", filepath.Base(d), render.TeardownProblem(td, row.state), filepath.Join(d, "teardown.json"))
-				if held := runner.HeldNote(d, state); held != "" {
+				if held := runner.HeldNote(d); held != "" {
 					line, row.redo = line+". First do what "+held+" says", false
 				}
 				cleanup = append(cleanup, line)
@@ -324,7 +328,7 @@ func readRun(d string) (runRow, []string, error) {
 	if owed := cleanupOwed(out, state); owed != "" && stopped {
 		row.owed = true
 		how := ""
-		if held := runner.HeldNote(d, state); row.left == nil && held != "" {
+		if held := runner.HeldNote(d); row.left == nil && held != "" {
 			how = ". First do what " + held + " says"
 		} else if row.left == nil { // else its own line has the command
 			how = fmt.Sprintf(goesOn, filepath.Base(d))
@@ -344,10 +348,10 @@ func readRun(d string) (runRow, []string, error) {
 			}
 		}
 	}
-	if held := runner.HeldNote(d, state); held != "" && row.note != "" { // no command comes before that
+	if held := runner.HeldNote(d); held != "" && row.note != "" { // no command comes before that
 		row.note = filepath.Base(d) + ": the worker's files are held: your sign-in was moved or changed. First do what " + held + " says"
 	}
-	if !row.bad && reportCut(row) && runner.HeldNote(d, state) == "" {
+	if !row.bad && reportCut(row) && runner.HeldNote(d) == "" {
 		row.bad = true
 		row.note = filepath.Base(d) + ": stopped before its report was written; finish it with `ajx run <trial> --runs " + filepath.Base(d) + "`"
 	}
@@ -570,7 +574,7 @@ func status(path string, tail int, _ bool) (int, error) {
 				util.S(active["stage"]), util.Str(util.Or(active["started_at"], "unknown")), elapsed, row.liveness)
 		}
 		if row.note != "" {
-			outln("  " + name(row.note))
+			outln("  " + name(onlyCleansUp(row.note, d, since)))
 		}
 		if lost := envcheck.OutputLost(row.state); lost != "" {
 			outln("  " + filepath.Base(d) + ": " + lost)
@@ -578,7 +582,7 @@ func status(path string, tail int, _ bool) (int, error) {
 		if row.left != nil {
 			outln("  " + row.left.Text(filepath.Base(d), repair(row.left, path, out, filepath.Base(d), sp)))
 		} else if row.servers != "" {
-			outln("  " + name(filepath.Base(d)+": "+row.servers))
+			outln("  " + name(onlyCleansUp(filepath.Base(d)+": "+row.servers, d, since)))
 		}
 	}
 	for _, line := range cleanup {
@@ -658,7 +662,7 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 		}
 		rec := util.M{"run_id": filepath.Base(d), "dir": d, "stages": row.stages, "marks": strs(row.marks),
 			"verified": row.outcome, "worker_problem": nilIfEmpty(row.problem), "checks_with_auth_errors": strs(row.authErrs), "teardown_status": nilIfEmpty(row.teardown),
-			"cleanup_confirmed": confirmed, "started": row.started, "runner_state": row.liveness, "left_running": nilIfEmpty(name(row.servers)), "stage_errors": stageErrors(row.state),
+			"cleanup_confirmed": confirmed, "started": row.started, "runner_state": row.liveness, "left_running": nilIfEmpty(name(onlyCleansUp(row.servers, d, since))), "stage_errors": stageErrors(row.state),
 			"active_stages": activeStages(row, time.Now()), "output_lost": nilIfEmpty(envcheck.OutputLost(row.state)), "abandoned": nil}
 		if row.left != nil {
 			rec["abandoned"] = util.M{"stage": row.left.Stage, "worker": row.left.Worker, "left": strs(row.left.Left), "cleanup": row.left.Cleanup,

@@ -661,7 +661,7 @@ func (r *Run) lastSave() error {
 
 // filesLeft names the workspace that an archive did not get to.
 func (r *Run) filesLeft() {
-	if HeldNote(r.RunDir, r.State) != "" {
+	if HeldNote(r.RunDir) != "" {
 		return // that note names it, and comes first
 	}
 	if src := util.S(r.paths()["workspace"]); !r.done("archive") && r.Status("execute") != "" && src != "" && src != r.archived()["workspace"] && exists(src) && !util.Truthy(r.State["files_gone"]) {

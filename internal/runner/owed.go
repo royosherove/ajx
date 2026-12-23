@@ -31,7 +31,7 @@ func (r *Run) valuesProblem(stages []string) error {
 		return nil
 	}
 	first := ""
-	if note := HeldNote(r.RunDir, r.State); note != "" {
+	if note := HeldNote(r.RunDir); note != "" {
 		first = "First do what " + note + " says. "
 	}
 	why := r.otherValues()
@@ -42,8 +42,12 @@ func (r *Run) valuesProblem(stages []string) error {
 	if spec.CannotTell(why) {
 		put = "Put " + filepath.Base(util.S(r.Spec["path"])) + " back exactly as it was when the attempt ran"
 	}
+	put += ", and repeat this command; then change them again. Or remove"
+	if !spec.CanPutBack(why) {
+		put = "Remove"
+	}
 	return spec.Errorf("%s", spec.NameOutput(r.Spec, r.RunID+": its cleanup was not run: "+why+
-		", so its commands could remove something else and leave what this attempt made. "+first+put+", and repeat this command; then change them again. Or remove what it made yourself, and say so: `ajx run <trial> --runs "+
+		", so its commands could remove something else and leave what this attempt made. "+first+put+" what it made yourself, and say so: `ajx run <trial> --runs "+
 		r.RunID+" --stages "+cleanupStages(r.State)+" --cleaned-by-hand`"))
 }
 
@@ -60,8 +64,8 @@ func cleanupStages(state M) string {
 
 // HeldNote is the file that a person must follow before anything else is done
 // with an attempt whose agent moved their sign-in; "" when there is none.
-func HeldNote(runDir string, state M) string {
-	if note := filepath.Join(runDir, heldFile); state["sign_in_held"] == true || lexists(note) {
+func HeldNote(runDir string) string {
+	if note := filepath.Join(runDir, heldFile); lexists(note) { // gone: they did, and the next run finds it so
 		return note
 	}
 	return ""
@@ -73,7 +77,7 @@ func CleanupAgain(state M, runDir string) string {
 	runID := filepath.Base(runDir)
 	_, problem := render.TeardownProblems[util.S(util.Get(state, "teardown", "status"))]
 	ended := util.S(util.Get(state, "stages", "teardown", "status"))
-	if !problem || ended != "done" && ended != "interrupted" || render.TeardownGone(state) || util.WorkerMayRun(state) || HeldNote(runDir, state) != "" {
+	if !problem || ended != "done" && ended != "interrupted" || render.TeardownGone(state) || util.WorkerMayRun(state) || HeldNote(runDir) != "" {
 		return ""
 	}
 	return "ajx run <trial> --runs " + runID + " --stages " + cleanupStages(state)
@@ -85,6 +89,15 @@ func (r *Run) noteWorkerLeft() {
 	r.State["worker_left"] = anyList(util.RecordedWorkerLeft(r.processRecordPath()))
 	if runner, ok := r.Runner.(interface{ Began(*plugin.Ctx) string }); ok && r.inContainer() {
 		r.State["container_began"] = runner.Began(r.Ctx())
+	}
+}
+
+// endsAll notes, before everything in the attempt's container is ended (a check
+// at its time limit, a stop), that the checks still to come miss what the worker left.
+func (r *Run) endsAll() {
+	if r.done("execute") && !r.done("verify") {
+		r.State["worker_left_running"] = true
+		_ = r.save() // a stop of ajx may not come back from here
 	}
 }
 
