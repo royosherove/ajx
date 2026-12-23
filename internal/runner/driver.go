@@ -589,7 +589,7 @@ func (r *Run) lastSave() error {
 
 // filesLeft names the workspace that an archive did not get to.
 func (r *Run) filesLeft() {
-	if src := util.S(r.paths()["workspace"]); !r.done("archive") && src != "" && src != r.archived()["workspace"] && exists(src) && !util.Truthy(r.State["files_gone"]) {
+	if src := util.S(r.paths()["workspace"]); !r.done("archive") && r.Status("execute") != "" && src != "" && src != r.archived()["workspace"] && exists(src) && !util.Truthy(r.State["files_gone"]) {
 		r.Log(fmt.Sprintf("[%s] the worker's files are still in %s; run the same command again to move them into the run folder", r.RunID, src))
 	}
 }

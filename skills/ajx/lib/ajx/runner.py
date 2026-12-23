@@ -1164,7 +1164,7 @@ class Run:
     def _files_left(self):
         """Name the workspace that an archive did not get to."""
         src = (self.state.get("paths") or {}).get("workspace")
-        if src and not self.done("archive") and Path(src).exists() and not self.state.get("files_gone") \
+        if src and self.status("execute") and not self.done("archive") and Path(src).exists() and not self.state.get("files_gone") \
                 and src != (self.state.get("archived") or {}).get("workspace"):
             self.log(f"[{self.run_id}] the worker's files are still in {src}; run the same command again to move them into "
                      "the run folder")

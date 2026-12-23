@@ -1103,7 +1103,7 @@ def cmd_status(args):
                   " (stage marker age; process liveness unverified)")
         files = (st.get("paths") or {}).get("workspace")
         cut = stages.get("archive")
-        if files and Path(files).is_dir() and not st.get("files_gone") and files != (st.get("archived") or {}).get("workspace") \
+        if files and stages.get("execute") and Path(files).is_dir() and not st.get("files_gone") and files != (st.get("archived") or {}).get("workspace") \
                 and (cut == "interrupted" or cut == "error" and not (st.get("archived") or {}).get("workspace")):
             print(f"  {d.name}: the worker's files are still in {files}; run the trial again to move them into the run folder")
         if lost := envcheck.output_lost(st):
