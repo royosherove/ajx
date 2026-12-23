@@ -4,6 +4,7 @@ container or of the command. The native CLI's settle_test.go and docker_runner_t
 import json
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -121,28 +122,40 @@ class CommandInAContainerTest(fakes.TempTest):
         self.assertEqual(started["id"], "mine")
 
     def test_the_log_is_read_as_a_stream_and_may_come_late(self):
-        """After a wait too: the command is no longer live, and its end is not in the log yet."""
-        log = self.root / "log"
-        log.write_text(self.runner._started and self.mine())
-        docker = self.root / "docker"
-        docker.write_text(f"#!/bin/sh\nexec tail -n +1 -f {log}\n")
+        """After a wait too: the command is no longer live, and its end is not in the log yet. It is added after the
+        look that finds the command gone, and the next look comes when the stream has brought it: no clock decides."""
+        path, docker = self.root / "log", self.root / "docker"
+        path.write_text(self.runner._started and self.mine())
+        docker.write_text(f"#!/bin/sh\nexec tail -n +1 -f {path}\n")
         docker.chmod(0o755)
-        self.engine.events, began, late = None, time.monotonic(), []
+        self.engine.events, began, logs, gone = None, time.monotonic(), [], []
         find = self.engine.call
 
         def call(args, **kwargs):
             if args[:2] == ["container", "inspect"]:
                 self.container["ExecIDs"] = ["mine"] if time.monotonic() - began < 2.5 else None
-                if time.monotonic() - began > 2.5 and not late:
-                    late.append(threading.Timer(0.5, log.write_text, [self.mine(4)]))
-                    late[0].start()
+                if not self.container["ExecIDs"] and not gone:
+                    gone.append("exec_die" in logs[0].text())
+                    with open(path, "a", encoding="utf-8") as log:
+                        log.write(event("exec_die", "mine", "4"))
             return find(args, **kwargs)
+
+        def rest(seconds):
+            time.sleep(min(seconds, 0.1))
+            end = time.monotonic() + 30
+            while gone and "exec_die" not in logs[0].text() and time.monotonic() < end:
+                time.sleep(0.01)
+
+        def follow(*_):
+            logs.append(envmod._EventLog([str(docker)], "c"))
+            return logs[0]
         self.engine.call = call
         self.client = (0, "")
-        with mock.patch.object(fakes.FakeRunner, "_events",
-                               lambda *a: envmod._EventLog([str(docker)], "c")), \
+        with mock.patch.object(fakes.FakeRunner, "_events", follow), \
+                mock.patch.object(envmod, "time", types.SimpleNamespace(**{**vars(time), "sleep": rest})), \
                 mock.patch.object(self.runner, "wrap", lambda argv, ctx, env: argv):
             self.assertEqual(self.runner.shell("x", self.ctx, timeout=20)["exit_code"], 4)
+        self.assertEqual(gone, [False])
 
     def test_without_a_log_the_id_is_the_only_new_command_that_runs(self):
         docker = self.root / "docker"
