@@ -2666,7 +2666,7 @@ def _handler(app):
             if not 0 <= length <= 2_000_000:
                 raise ConsoleError("request too large or malformed")
             try:
-                data = loads(self.rfile.read(length).decode("utf-8") or "{}")
+                data = loads(decode(self.rfile.read(length)) or "{}")
             except ValueError:
                 raise ConsoleError("the request body is not valid JSON") from None
             if not isinstance(data, dict):
