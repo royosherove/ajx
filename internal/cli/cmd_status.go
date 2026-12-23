@@ -322,9 +322,6 @@ func readRun(d string) (runRow, []string, error) {
 	if !util.Truthy(outcome) {
 		outcome = util.ReadMap(filepath.Join(d, "run.json"))["task_outcome_verified"]
 	}
-	if row.stages["verify"] == "error" { // what is saved is the answer of an earlier check
-		outcome = nil
-	}
 	row.outcome, row.problem = envcheck.TaskOutcome(outcome, state), envcheck.WorkerProblem(state)
 	if util.Truthy(outcome) {
 		row.verified = spec.PyStr(row.outcome)

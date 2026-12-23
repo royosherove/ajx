@@ -3082,7 +3082,7 @@ class Run:
         if keep_workspace and "archive" in wanted:
             wanted.remove("archive")
         self._wanted = wanted = self._in_order(wanted)
-        self.state["wanted"] = wanted  # saved with the next mark: `ajx status` tells a pause from an end without a word
+        self.state["wanted"] = list(wanted)  # saved with the next mark: `ajx status` tells a pause from an end without a word
         redo = ()  # checks that were asked again: the report was made with the older ones
         # A plain rerun that tells the journey or extracts the asks again (they had failed) also does again
         # what is made from them: finished asks or a finished report would still show the failure.
