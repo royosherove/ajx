@@ -296,6 +296,9 @@ func readRun(d string) (runRow, []string, error) {
 	if row.outcome == "worker_failed" {
 		row.verified += ": " + row.problem + "; " + envcheck.ChecksProveNothing
 	}
+	if row.outcome == "check_cut" {
+		row.verified += ": " + envcheck.CheckCut
+	}
 	if errs := util.Strings(verify["checks_with_auth_errors"]); len(errs) > 0 {
 		row.authErrs = errs
 		row.verified += fmt.Sprintf(" (%d check(s) hit credential errors)", len(errs))

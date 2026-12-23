@@ -217,10 +217,14 @@ func refusal(trial string, log any) (reason string, touched bool) {
 
 // verifiedWords is an attempt's verified outcome for a sentence.
 func verifiedWords(run M) string {
-	if outcome := pstr(util.Get(run, "verify", "outcome")); outcome != "worker_failed" {
+	switch outcome := pstr(util.Get(run, "verify", "outcome")); outcome {
+	case "worker_failed":
+		return "not verified (the worker failed)"
+	case "check_cut":
+		return "not verified (the last check did not finish)"
+	default:
 		return util.OrStr(outcome, "not verified")
 	}
-	return "not verified (the worker failed)"
 }
 
 // jobSummary is what a finished command left behind, in words, rather than its exit code.

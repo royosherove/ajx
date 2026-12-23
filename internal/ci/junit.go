@@ -133,6 +133,8 @@ func JUnit(result util.M) string {
 			tc.errorTag = [2]string{"verification_untrusted", "the checks printed credential or permission errors; their outcome is not trustworthy"}
 		case "not_run":
 			tc.errorTag = [2]string{"verification_missing", util.OrStr(notMade(ver["checks"]), "no verification checks ran")}
+		case "check_cut":
+			tc.errorTag = [2]string{"verification_cut", envcheck.CheckCut}
 		default:
 			msg := "the attempt did not produce a verified outcome"
 			for _, e := range util.Maps(r["stage_errors"]) {

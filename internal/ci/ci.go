@@ -502,7 +502,7 @@ type RunRecord struct {
 	ID, Cell       string
 	Rep            int
 	Dir            string
-	Outcome        string // passed | failed | error | missing | interrupted | untrusted | not_run | worker_failed
+	Outcome        string // passed | failed | error | missing | interrupted | untrusted | not_run | worker_failed | check_cut
 	WorkerProblem  string // why the worker did not end well ("" = it did)
 	Verify         util.M
 	StageErrors    []util.M
@@ -593,8 +593,8 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 		r.Outcome = "passed"
 	case outcome == "failed" || outcome == "partial":
 		r.Outcome = "failed"
-	case outcome == "not_run":
-		r.Outcome = "not_run"
+	case outcome == "not_run", outcome == "check_cut":
+		r.Outcome = outcome
 	case interrupted:
 		r.Outcome = "interrupted"
 	default:
@@ -678,6 +678,7 @@ var unknownReason = map[string][2]string{
 	"untrusted":     {"verification_untrusted", "the checks printed credential or permission errors; their outcome is not trustworthy"},
 	"not_run":       {"verification_missing", "no verification checks ran for this attempt"},
 	"worker_failed": {"worker_failed", envcheck.ChecksProveNothing},
+	"check_cut":     {"verification_cut", envcheck.CheckCut},
 }
 
 // notMade names the checks that could not be made, and why the first was not; "" when all were.

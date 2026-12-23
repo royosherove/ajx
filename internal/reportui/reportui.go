@@ -36,7 +36,7 @@ var Labels = map[string][2]string{
 
 // StatusNames is the Python STATUSES order.
 var StatusNames = []string{"verified_defect", "observed_friction", "untested_risk", "feature_request",
-	"succeeded", "partial", "failed", "not_run", "worker_failed"}
+	"succeeded", "partial", "failed", "not_run", "worker_failed", "check_cut"}
 
 // Statuses maps an evidence or verification status to [text, tone].
 var Statuses = map[string][2]string{
@@ -44,7 +44,7 @@ var Statuses = map[string][2]string{
 	"untested_risk": {"Untested risk", "info"}, "feature_request": {"Feature request", "info"},
 	"succeeded": {"Verified success", "good"}, "partial": {"Partially verified", "warn"},
 	"failed": {"Verification failed", "bad"}, "not_run": {"Not verified", "warn"},
-	"worker_failed": {"Not verified: the worker failed", "warn"},
+	"worker_failed": {"Not verified: the worker failed", "warn"}, "check_cut": {"Not verified: the last check did not finish", "warn"},
 }
 
 // ExtensionHeadings are the extension-state table headings.
