@@ -11,7 +11,7 @@ import json
 import os
 from pathlib import Path
 
-from ..base import auth_args, Auth, Harness, empty_telemetry, finish_tool, stream_records, text_event, tool_event
+from ..base import auth_args, Auth, Harness, empty_telemetry, finish_tool, permission_args, stream_records, text_event, tool_event
 from ..agent_configuration import (configuration, ensure_reporter_context, launch_args, launch_binary,
                                    launch_context, launch_env)
 from ..plugins import register
@@ -28,6 +28,7 @@ class Codex(Harness):
     can_report = True
     clean_supported = True        # per-run CODEX_HOME (no user AGENTS.md / config / MCP)
     default_auth = "codex-chatgpt"
+    takes = ("model", "effort", "permission_args")
     telemetry = "per-turn output tokens (turn.completed), command/file/mcp items; arrival timestamps"
 
     def _isolated(self, ctx):
@@ -51,7 +52,7 @@ class Codex(Harness):
                 "--cd", str(ctx["workspace"])] + self._common(ctx)
         if ctx.get("run_token"):  # Codex can keep variables with TOKEN in their name from the commands it runs
             argv += ["-c", f'shell_environment_policy.set.AJX_RUN_TOKEN="{ctx["run_token"]}"']
-        argv += ctx["cell"].get("permission_args") or ["--dangerously-bypass-approvals-and-sandbox"]
+        argv += permission_args(ctx, "--dangerously-bypass-approvals-and-sandbox")
         argv += list(ctx["cell"].get("args") or []) + ["-"]
         proc = self.run(launch_context(ctx), argv, "execute", stdin_data=ctx["prompt_text"], extra_env=self.clean_env(ctx))
         proc["session_id"] = self._thread(ctx["run_dir"] / "execute.raw.jsonl")
@@ -68,12 +69,9 @@ class Codex(Harness):
         sid = self.stage_state(ctx, "execute").get("session_id")
         if not sid:
             return None
-        if configuration(ctx):
-            # --sandbox belongs to exec, not its resume subcommand in current CLIs.
-            argv = [launch_binary(ctx, self), "exec", "--sandbox", "read-only", "resume", sid,
-                    "--json", "--skip-git-repo-check"]
-        else:
-            argv = ["codex", "exec", "resume", sid, "--json", "--skip-git-repo-check", "--sandbox", "read-only"]
+        # --sandbox belongs to exec, not to its resume subcommand (codex-rs/exec/src/cli.rs).
+        argv = [launch_binary(ctx, self), "exec", "--sandbox", "read-only", "resume", sid,
+                "--json", "--skip-git-repo-check"]
         argv += self._common(ctx) + ["-"]
         proc = self.run(launch_context(ctx), argv, "narrate", stdin_data=prompt, extra_env=self.clean_env(ctx))
         proc.update(session_id=sid, tools_disabled="read-only sandbox (commands may still run read-only)")
