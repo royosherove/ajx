@@ -246,6 +246,8 @@ func fakeCLI(args []string) int {
 	}
 	switch args[0] {
 	case "validate":
+		for hold := os.Getenv("AJX_FAKE_HOLD"); hold != "" && isFile(hold); time.Sleep(20 * time.Millisecond) {
+		}
 		fmt.Println("trial file ok")
 		for _, line := range strings.Split(os.Getenv("AJX_FAKE_VALIDATE"), "|") {
 			if line != "" {
@@ -254,6 +256,12 @@ func fakeCLI(args []string) int {
 		}
 		return 0
 	case "doctor":
+		if seen := os.Getenv("AJX_FAKE_SEEN"); seen != "" { // the file on disk, then what the check reads instead
+			data, _ := os.ReadFile(args[1])
+			sp, _ := load(args[1])
+			same := !strings.Contains(outputDir(args[1], sp), "-20")
+			_ = os.WriteFile(seen, fmt.Appendf(nil, "%s\n===\n%d %v", data, repetitions(sp), same), 0o600)
+		}
 		fmt.Println("doctor: ready")
 		for _, line := range strings.Split(os.Getenv("AJX_FAKE_DOCTOR"), "|") {
 			if line != "" {
@@ -271,7 +279,7 @@ func fakeCLI(args []string) int {
 		dest := filepath.Join(args[1], "share", flagValue(args, "--run")) // the console names the output folder
 		_ = os.MkdirAll(dest, 0o755)
 		for _, n := range []string{"report.html", "journey.html", "asks.md"} {
-			_ = os.WriteFile(filepath.Join(dest, n), []byte("shared "+n), 0o644)
+			_ = os.WriteFile(filepath.Join(dest, n), []byte(util.MarkPage("shared "+n)), 0o644)
 		}
 		fmt.Println("exported to " + dest)
 		return 0
@@ -341,7 +349,7 @@ func fakeRun(args []string) int {
 		if only != "" && !strings.HasPrefix(rid, only+"-r") {
 			continue
 		}
-		if one := flagValue(args, "--runs"); one != "" && rid != one {
+		if some := flagValue(args, "--runs"); some != "" && !slices.Contains(strings.Split(some, ","), rid) {
 			continue
 		}
 		d := filepath.Join(out, "runs", rid)

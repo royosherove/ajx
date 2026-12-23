@@ -26,11 +26,12 @@ var demoGenerate = demo.Generate
 var openConsole = consoleOpen
 
 func cmdReport(ns *Namespace) (int, error) {
+	defer tellSignIn()
 	return WithSignals(func(ctx context.Context) (int, error) { return reportCmd(ctx, ns) }) // a stop also ends the reporter call
 }
 
 func reportCmd(ctx context.Context, ns *Namespace) (int, error) {
-	sp, err := spec.Load(ns.Str("trial"), spec.LoadOpts{})
+	sp, err := spec.Load(ns.Str("trial"), spec.LoadOpts{Reads: true})
 	if err != nil {
 		return 2, err
 	}
@@ -260,7 +261,7 @@ func exportAskIssue(ns *Namespace, id, runDir, dest string, failJ func(string) (
 	for _, kind := range util.Strings(summary["masked_order"]) {
 		maskedParts = append(maskedParts, fmt.Sprintf("%s x %s", util.Str(masked[kind]), kind))
 	}
-	maskedLine := "masked by pattern: nothing matched"
+	maskedLine := "masked by pattern: 0 values (this does not mean that the text holds no secret)"
 	if len(maskedParts) > 0 {
 		maskedLine = "masked by pattern: " + strings.Join(maskedParts, ", ")
 	}
@@ -452,6 +453,10 @@ func consoleOpen(trial string, o consoleOpenOpts) (int, error) {
 	}
 	where := console.ShortTrial(tf)
 	outf("AJX Console: %s\n", util.Str(info["url"]))
+	if util.Truthy(info["not_opened"]) {
+		outf("Not opened in the browser: this console gave no one-time link (an older ajx may have started it), and the link above would show its key to other users of this machine. "+
+			"Open the link above yourself, or start a new console: ajx console stop %s, then ajx console open %s\n", where, where)
+	}
 	started, stops := "Already running in the background", "it stops after 30 idle minutes or with"
 	if util.Truthy(info["started"]) {
 		started = "Started in the background"
@@ -550,12 +555,16 @@ func cmdConsole(ns *Namespace) (int, error) {
 			}
 			return fail(msg)
 		}
+		cursor := console.JournalCursor(trial)
 		stopped, err := console.StopConsole(trial)
 		if err != nil {
 			return 2, err
 		}
 		if stopped {
 			outln("console stopped; runs keep going")
+			if console.DroppedSince(trial, cursor) {
+				outln("a start was still being prepared: it was dropped, and nothing was started for it")
+			}
 		} else {
 			line := "no console was running for this trial"
 			if pid, other := console.OtherConsole(trial); pid != 0 {
@@ -630,10 +639,18 @@ func cmdConsole(ns *Namespace) (int, error) {
 		outln(line + " " + where)
 		return 0, nil
 	case "start":
+		if err := console.CheckQuote(ns.Str("quote")); err != nil {
+			return 2, err
+		}
 		if err := console.PreflightStart(trial, ns.Str("plan")); err != nil {
 			return 2, err
 		}
-		outln("checking readiness (ajx validate, then ajx doctor) for this plan...")
+		runs, _, _, reports := console.Starts(trial)
+		line := "this starts " + console.Agents(runs)
+		if len(reports) > 0 {
+			line += " and finishes the report for " + console.AttemptList(reports)
+		}
+		outln(line + "; checking readiness first (ajx validate, then ajx doctor) for this plan...")
 		entry, err := console.Start(trial, console.StartOpts{Actor: "agent", Via: "chat", Plan: ns.Str("plan"),
 			Quote: ns.Str("quote"), AcceptWarnings: ns.Bool("accept_warnings")})
 		if err != nil {
@@ -643,17 +660,26 @@ func cmdConsole(ns *Namespace) (int, error) {
 			util.Str(entry["command"]), num(entry["pid"]))
 		return 0, nil
 	case "again":
+		if err := console.CheckQuote(ns.Str("quote")); err != nil {
+			return 2, err
+		}
+		left, same, runs, _ := console.Starts(trial)
 		mode := "fresh-folder"
 		if ns.Bool("same_folder") {
-			mode = "same-folder"
+			mode, runs = "same-folder", same
+		} else {
+			left = nil
 		}
-		outf("run again (%s): checking readiness (ajx validate, then ajx doctor)...\n", mode)
+		outf("run again (%s): this starts %s; checking readiness first (ajx validate, then ajx doctor)...\n", mode, console.Agents(runs))
 		entry, err := console.RunAgain(trial, console.AgainOpts{Actor: "agent", Via: "chat", Mode: mode, Plan: ns.Str("plan"),
 			Quote: ns.Str("quote"), AcceptWarnings: ns.Bool("accept_warnings")})
 		if err != nil {
 			return 2, err
 		}
 		outf("started %s (pid %s); earlier attempts are kept as they were\n", util.Str(entry["command"]), num(entry["pid"]))
+		if len(left) > 0 {
+			outf("not started: %s, left from before; `ajx console start`, or Resume on the page, starts them\n", console.AttemptList(left))
+		}
 		return 0, nil
 	}
 	return 2, nil

@@ -153,7 +153,7 @@ func TestStructuredResponseFromFencedTextIsValidated(t *testing.T) {
 	}
 }
 
-func TestFailedReextractionInvalidatesPreviousRegister(t *testing.T) {
+func TestFailedReextractionKeepsTheGoodRegister(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "journey.md"), []byte("# Synthetic journey"), 0o644)
 	os.WriteFile(filepath.Join(dir, "digest.md"), []byte("Synthetic evidence"), 0o644)
@@ -168,9 +168,18 @@ func TestFailedReextractionInvalidatesPreviousRegister(t *testing.T) {
 	if _, err := reporter.Extract(context.Background(), testSpec(), dir); err == nil {
 		t.Fatal("no error")
 	}
-	status := util.S(pyfmt.ReadMap(filepath.Join(dir, "asks.json"))["extraction_status"])
-	if status != "failed: reporter call raised RuntimeError" {
-		t.Fatal(status)
+	status := func() string { return util.S(pyfmt.ReadMap(filepath.Join(dir, "asks.json"))["extraction_status"]) }
+	kept := pyfmt.ReadMap(filepath.Join(dir, "asks.json"))
+	if status() != "ok" || len(util.List(kept["asks"])) != len(util.List(reg["asks"])) ||
+		kept["later_extraction"] != "failed: reporter call raised RuntimeError" || render.ReviewStatus(dir, M{"journey_provenance": "self"}) != "incomplete" {
+		t.Fatal(kept)
+	}
+	if err := reporter.SkipAsks(dir, "no journey"); err == nil || status() != "ok" {
+		t.Fatal("good asks were replaced, or it was not said:", err, status())
+	}
+	os.Remove(filepath.Join(dir, "asks.json"))
+	if _, err := reporter.Extract(context.Background(), testSpec(), dir); err == nil || status() != "failed: reporter call raised RuntimeError" {
+		t.Fatal(err, status())
 	}
 	if render.ReviewStatus(dir, M{"journey_provenance": "self"}) != "incomplete" {
 		t.Fatal("review should be incomplete")
@@ -221,13 +230,19 @@ func TestExtractAssignsIDsCostsAndErrata(t *testing.T) {
 	if !strings.Contains(string(journey), "- x -> evidence: y (E-001)") {
 		t.Fatal(string(journey))
 	}
-	// An invalid register becomes a failed stub naming the reason.
+	// An invalid register becomes a failed stub naming the reason, unless good asks are there.
 	reporter.Call = func(context.Context, M, string, string, string, M) (M, error) {
 		return M{"proc": M{"is_error": true, "timed_out": true}, "text": "", "structured": nil}, nil
 	}
 	res, err = reporter.Extract(context.Background(), testSpec(), dir)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || util.Get(res, "asks", "extraction_status") != "ok" ||
+		res["failed"] != "reporter returned no valid register (timeout); the asks of the earlier extraction are kept" {
+		t.Fatal(res, err)
+	}
+	os.Remove(filepath.Join(dir, "asks.json"))
+	res, err = reporter.Extract(context.Background(), testSpec(), dir)
+	if err != nil || res["failed"] != "reporter returned no valid register (timeout)" {
+		t.Fatal(res, err)
 	}
 	if got := util.Get(res, "asks", "extraction_status"); got != "failed: reporter returned no valid register (timeout)" {
 		t.Fatal(got)
@@ -346,5 +361,26 @@ func TestReconstructAndInterruptedExtract(t *testing.T) {
 	}
 	if s := pyfmt.ReadMap(filepath.Join(dir, "asks.json"))["extraction_status"]; s != "in progress" {
 		t.Fatal(s)
+	}
+}
+
+func TestAVeryLongJourneyIsBoundedInThePromptWithItsEnd(t *testing.T) {
+	const end = "NOT DONE: the deploy step failed"
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "journey.md"), []byte("# Journey: x\n\n"+strings.Repeat("I read a line.\n", 200_000)+end), 0o644)
+	os.WriteFile(filepath.Join(dir, "digest.md"), []byte("digest"), 0o644)
+	sent := ""
+	saved := reporter.Call
+	reporter.Call = func(_ context.Context, _ M, _, _, prompt string, _ M) (M, error) {
+		sent = prompt
+		return M{"proc": M{"is_error": false}, "text": "", "structured": M{"asks": []any{}}}, nil
+	}
+	defer func() { reporter.Call = saved }()
+	res, err := reporter.Extract(context.Background(), testSpec(), dir)
+	if err != nil || util.Get(res, "proc", "journey_cut") != true {
+		t.Fatal(res, err)
+	}
+	if !strings.Contains(sent, end) || len(sent) > 80_000 || !strings.Contains(sent, "characters left out here by ajx") {
+		t.Fatal(len(sent))
 	}
 }

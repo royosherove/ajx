@@ -10,6 +10,7 @@ coordinating agent see the same trial, and closing either one never stops a run.
 
 import hashlib
 import codecs
+import contextlib
 import fcntl
 import hmac
 import http.client
@@ -30,16 +31,17 @@ import sys
 import threading
 import time
 import tomllib
+import unicodedata
 import urllib.parse
 import urllib.request
 import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from . import base, envcheck, inputfiles, plan_edit, plugins, runner, spec as specmod
+from . import base, envcheck, export as exportmod, inputfiles, known_values, plan_edit, plugins, runner, spec as specmod
 from . import model_catalog, worker_owner
 from .report_ui import LABELS, STATUSES
-from .util import SKILL_ROOT, now, parse_ts, sha256_bytes
+from .util import SKILL_ROOT, edited_page, file_id, kept_pages, now, own_folder, parse_ts, sha256_bytes
 
 # This program's own launcher. A release package keeps it as bin/ajx-python; bin/ajx is the native program there.
 AJX_BIN = SKILL_ROOT / "bin" / "ajx-python"
@@ -87,6 +89,7 @@ REPORT_CSP = ("sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox
 
 class ConsoleError(Exception):
     status = 400
+    extra = {}  # more for the page, beside the message
 
 
 class Conflict(ConsoleError):
@@ -109,9 +112,18 @@ def trial_file(path, gone_ok=False):
     return p
 
 
+_KNOWN_STATE_DIRS = set()   # where it is settled whether git leaves the folder out: a page asks for it all the time
+
+
 def state_dir(trial):
     d = Path(trial).parent / STATE_DIR
-    d.mkdir(mode=0o700, exist_ok=True)
+    if d not in _KNOWN_STATE_DIRS or not d.is_dir():
+        try:
+            own_folder(d, ours=True, mode=0o700)   # the page's key and what the runs printed lie here
+        except OSError:
+            if not d.is_dir():
+                raise   # else it can only be read: nothing new lands there
+        _KNOWN_STATE_DIRS.add(d)
     return d
 
 
@@ -128,6 +140,13 @@ def _write_private(path, data):
 def _clip(text, limit):
     text = "" if text is None else str(text)
     return text if len(text) <= limit else text[:limit - 1] + "\u2026"
+
+
+def _ends(text, limit):
+    """_clip for what an agent said: how it ends counts most, so the cut is in the middle."""
+    text = "" if text is None else str(text)
+    head = limit // 3
+    return text if len(text) <= limit else f"{text[:head]} [\u2026] {text[head + 5 - limit:]}"
 
 
 def _short(path):
@@ -266,7 +285,7 @@ def load(trial):
     try:
         return specmod.load(trial, readiness=False), None
     except Exception as exc:  # noqa: BLE001 - an invalid trial is something to show, not a crash
-        return None, str(exc) if isinstance(exc, specmod.SpecError) else f"{type(exc).__name__}: {exc}"
+        return None, known_values.message(exc) if isinstance(exc, specmod.SpecError) else known_values.error(exc)
 
 
 def _has_file(path):
@@ -471,19 +490,63 @@ def _plan_parts(trial, spec=None):
         h.update(part)
         rest.update(part)
     pp = prompt_path(trial, spec)
-    update(b"\0prompt\0" + (pp.read_bytes() if pp and pp.is_file() else b""))
+    prompt = pp.read_bytes() if pp and pp.is_file() else b""
+    update(b"\0prompt\0" + prompt)
     complete, covers = True, ["trial.toml", "the task prompt"]
-    fixture = (spec or {}).get("task", {}).get("fixture_dir")
-    for label, root, ignore in (("the starting files", fixture, fixture and specmod.fixture_leaves_out(spec)),
-                                ("the trial's plugins", Path(trial).parent / "plugins", _plugin_caches)):
-        if root and Path(root).is_dir():
+    parts = {"trial": sha256_bytes(data), "prompt": sha256_bytes(prompt), "files": "", "plugins": ""}
+    roots = _plan_roots(trial, spec)
+    for label, key, ignore in (("the starting files", "files", "files" in roots and specmod.fixture_leaves_out(spec)),
+                               ("the trial's plugins", "plugins", _plugin_caches)):
+        if key in roots:
+            root = roots[key]
             # The trial file is covered above; inside the fixture it must not count twice, or run again's
             # own edit of it would look like a change to the starting files.
             digest, ok = _tree_digest(root, ignore, omit=os.path.realpath(trial))
             update(b"\0" + label.encode() + b"\0" + digest.encode())
+            parts[key] = digest
             complete &= ok
             covers.append(label)
-    return {"sha": h.hexdigest(), "complete": complete, "covers": covers}, sha256_bytes(data), rest.hexdigest()
+    return {"sha": h.hexdigest(), "complete": complete, "covers": covers, "parts": parts}, sha256_bytes(data), rest.hexdigest()
+
+
+def _plan_roots(trial, spec):
+    """The folders a plan covers, by the name of their part; one that is not there is left out."""
+    roots = {"files": (spec or {}).get("task", {}).get("fixture_dir"), "plugins": Path(trial).parent / "plugins"}
+    return {key: root for key, root in roots.items() if root and Path(root).is_dir()}
+
+
+def plan_contents(trial):
+    """What the page compares to say what changed: the text of the trial file and of the task, and a
+    short digest for each starting file and plugin."""
+    for _ in range(3):
+        spec, _ = load(trial)
+        info = plan_info(trial, spec)
+        pp = prompt_path(trial, spec)
+        found = {"sha": info["sha"], "trial": Path(trial).read_text(encoding="utf-8", errors="replace"),
+                 "prompt": pp.read_text(encoding="utf-8", errors="replace") if pp and pp.is_file() else "",
+                 "files": {}, "plugins": {}}
+        if info["complete"]:
+            for key, root in _plan_roots(trial, spec).items():
+                found[key] = _tree_files(root)
+        if plan_sha(trial, spec) == info["sha"]:
+            return found
+    raise Conflict("the plan is changing right now; look again in a moment")
+
+
+def _tree_files(root):
+    """name -> short digest for the files _tree_digest counted in root on its last walk."""
+    text = lambda name: os.fsencode(name).decode("utf-8", "replace")  # noqa: E731
+    files = {}
+    for item in _DIGESTS.get(str(root), ((),))[0]:
+        if item[0] == "link":
+            files[text(item[1])] = "-> " + text(item[2])
+            continue
+        try:
+            data = Path(root, item[1]).read_bytes()
+        except OSError:
+            data = b""
+        files[text(item[1])] = sha256_bytes(data)[:12]
+    return files
 
 
 def plan_sha(trial, spec=None):
@@ -596,6 +659,12 @@ def _jobs(entries):
     return started, finished
 
 
+def _own_job(trial, e):
+    """False for a command that the journal of another folder recorded: this folder is a copy of that one. (A
+    renamed folder keeps its inode.)"""
+    return e.get("journal_ino") is None or e["journal_ino"] == file_id(state_dir(trial))[1]
+
+
 def _job_alive(e):
     verb = "report" if e.get("job") == "report" else "run"
     return e.get("host") == socket.gethostname() and _alive(e["pid"]) and _is_ajx(e["pid"], verb) is not False
@@ -626,7 +695,8 @@ def _refusal(trial, log):
 def _verified_words(run):
     """An attempt's verified outcome for a sentence."""
     outcome = (run.get("verify") or {}).get("outcome") or "not verified"
-    return "not verified (the worker failed)" if outcome == "worker_failed" else outcome
+    return {"worker_failed": "not verified (the worker failed)",
+            "check_cut": "not verified (the last check has not finished)"}.get(outcome, outcome)
 
 
 def _job_summary(trial, job, code, log=None):
@@ -677,8 +747,16 @@ def reconcile(trial, entries, skip=()):
     their exit codes; others wait a few quiet seconds so a reaper can record the code first."""
     started, finished = _jobs(entries)
     changed = False
+    # shortcut: a pid that another process has taken since hides a dropped start; keep the start time too if that is ever seen.
+    req = _dropped_start(entries)
+    # Read again now that the process is gone: its last line may be the run it started.
+    now_ = read_entries(trial)[0] if req and not _alive(req["pid"]) else []
+    if req and _dropped_start(now_, req["pid"]) and not active_job(trial, now_, output_dir(trial)):
+        _record_dropped(trial, "the console ended" if req.get("actor") == "user" else "the command that asked for it ended",
+                        req["pid"])
+        changed = True
     for e in started:
-        if e["n"] in finished or int(e["pid"]) in skip or _job_alive(e):
+        if e["n"] in finished or int(e["pid"]) in skip or not _own_job(trial, e) or _job_alive(e):
             continue
         log = state_dir(trial) / "logs" / Path(str(e.get("log") or "none")).name
         if log.exists() and time.time() - log.stat().st_mtime < 3:
@@ -688,7 +766,7 @@ def reconcile(trial, entries, skip=()):
 
 
 def _lock(out):
-    info = read_json(Path(out) / ".lock", None)
+    info = runner.lock_record(out, read_json)
     if not isinstance(info, dict):
         return None
     same = info.get("host") == socket.gethostname()
@@ -714,6 +792,8 @@ def _foreign_lock(out):
             return None
     except OSError:
         pass
+    if isinstance(read_json(path, None), dict):
+        return None   # it came along in a copy of the folder that run is in
     return "The output folder holds a lock file that cannot be read. A start is refused while it is there."
 
 
@@ -722,7 +802,7 @@ def active_job(trial, entries, out):
     `ajx run` started elsewhere that holds the output directory's lock."""
     started, finished = _jobs(entries)
     for e in reversed(started):
-        if e["n"] not in finished and _job_alive(e):
+        if e["n"] not in finished and _own_job(trial, e) and _job_alive(e):
             return e
     lock = _lock(out)
     if lock and lock["alive"]:
@@ -739,16 +819,16 @@ def launch(trial, job, args, actor, **fields):
         proc = subprocess.Popen([sys.executable, str(AJX_BIN), *args], cwd=str(Path(trial).parent),
                                 stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
                                 start_new_session=True, env=_job_env())
-    entry = record(trial, actor, "job_started", job=job, pid=proc.pid, host=socket.gethostname(),
+    entry = record(trial, actor, "job_started", journal_ino=file_id(state_dir(trial))[1], job=job, pid=proc.pid, host=socket.gethostname(),
                    command=_display(args), log=log.name, **fields)
     return proc, entry
 
 
-def _run_cli(args, timeout, cwd):
+def _run_cli(args, timeout, cwd, env=None):
     argv = [sys.executable, str(AJX_BIN), *args]
     try:
         p = subprocess.run(argv, cwd=str(cwd), capture_output=True, text=True, timeout=timeout,
-                           stdin=subprocess.DEVNULL, env=_job_env())
+                           stdin=subprocess.DEVNULL, env={**_job_env(), **(env or {})})
         output, code, timed_out = (p.stdout or "") + (p.stderr or ""), p.returncode, False
     except subprocess.TimeoutExpired as exc:
         parts = [x.decode("utf-8", "replace") if isinstance(x, bytes) else (x or "") for x in (exc.stdout, exc.stderr)]
@@ -768,7 +848,7 @@ def readiness(trial, current_plan=None):
     if not r:
         return {"status": "unknown", "current": False}
     if r.get("status") == "checking" and not _alive(r.get("pid")):
-        r["status"] = "unknown"
+        r["status"], current_plan = "unknown", None   # it never said anything about this plan
     r["current"] = bool(current_plan) and r.get("plan") == current_plan
     return r
 
@@ -779,16 +859,16 @@ _PROBLEM = re.compile(r"NOT READY|FAILED|PROBLEMS|WARNING|trial file error|error
 DOCTOR_UNCHECKED = 4  # `ajx doctor`: no check failed, and it could not make them all
 
 
-def check(trial, actor="user"):
-    """`ajx validate` then `ajx doctor`, recorded for the plan they checked."""
+def check(trial, actor="user", plan=None, env=None):
+    """`ajx validate` then `ajx doctor`, recorded for the plan they checked. `env` is added to what the two get."""
     trial = trial_file(trial)
     spec, _ = load(trial)
-    plan = plan_sha(trial, spec)
+    plan = plan or plan_sha(trial, spec)
     _write_private(_readiness_path(trial), {"status": "checking", "plan": plan, "started_at": now(), "pid": os.getpid()})
     record(trial, actor, "check_started", plan=plan[:12])
     steps, ok, unchecked = [], True, False
     for name, timeout in (("validate", 120), ("doctor", 300)):
-        res = _run_cli([name, str(trial)], timeout, trial.parent)
+        res = _run_cli([name, str(trial)], timeout, trial.parent, env)
         steps.append({"name": name, **res})
         if name == "doctor" and res["exit_code"] == DOCTOR_UNCHECKED:
             unchecked = True
@@ -796,7 +876,7 @@ def check(trial, actor="user"):
             ok = False
             break
     lines = [line.strip() for s in steps for line in s["output"].splitlines()]
-    warnings = [line[len("WARNING "):] for line in lines if line.startswith("WARNING ")]
+    warnings = list(dict.fromkeys(line[len("WARNING "):] for line in lines if line.startswith("WARNING ")))  # validate and doctor can say the same
     warnings = sorted(warnings, key=lambda w: not w.startswith("NOT CHECKED "))[:12]  # those first: a start hangs on them
     problems = [line for line in lines if _PROBLEM.search(line) and not line.startswith("WARNING ")][:12]
     account = bool(spec and (spec["task"].get("identity_cmd") or spec["preflight"]))
@@ -849,7 +929,8 @@ def _asks_view(asks, marks):
             "top": [{"id": a.get("id"), "title": a.get("title"), "labels": a.get("labels") or [],
                      "event_refs": a.get("event_refs") or [], "evidence_status": a.get("evidence_status"),
                      "requested_behavior": _clip(a.get("requested_behavior"), 400),
-                     "consequence": _clip(a.get("consequence"), 300)} for a in items[:8]]}
+                     "consequence": _clip(a.get("consequence"), 300)} for a in items[:8]],
+            "earlier": bool(asks.get("later_extraction")) and (marks.get("extract") or {}).get("status") != "running"}
 
 
 def _analysis_confirm(rid, attempts):
@@ -876,7 +957,9 @@ def _recovery(run_dir, marks, teardown, env_cleanup):
             and teardown in ("failed", "auth_errors", "skipped", "unfinished"):
         stages = "teardown,release,render,archive" if cleanup.get("status") == "deferred_teardown" else "teardown,render"
         out.append({"stages": stages, "label": STAGE_SETS[stages], "command": command(stages),
-                    "why": "Cleanup was not confirmed; resources the task created may still exist."})
+                    "why": "Cleanup was not confirmed; resources the task created may still exist."
+                    + (f" Container {cleanup['name']} was left running for it." if stages != "teardown,render"
+                       and cleanup.get("name") else "")})
     elif left:
         name = cleanup.get("name")
         out.append({"stages": "release,render", "label": STAGE_SETS["release,render"], "command": command("release,render"),
@@ -967,7 +1050,7 @@ def _execution_uncached(spec, d, st):
     if timed_out:
         error = "it reached the time limit"
     elif code not in (None, 0) and not ex.get("interrupted"):
-        candidates = [((tel or {}).get("final_text") or "").strip()]
+        candidates = [_ends(" ".join(((tel or {}).get("final_text") or "").split()), 300)]
         candidates += [str(i.get("text") or "").strip() for i in reversed(feed) if i.get("kind") == "text"][:1]
         stderr = d / "execute.stderr.txt"
         if stderr.is_file():
@@ -1074,9 +1157,10 @@ SKIP_OUTPUTS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_c
 
 
 def _workspace(d, st):
-    archived = (st.get("archived") or {}).get("workspace")
-    live = (st.get("paths") or {}).get("workspace")
-    for candidate in (archived, live, str(Path(d) / "workspace")):
+    here, live = str(Path(d) / "workspace"), None   # the archived copy is always in the run folder
+    if not (st.get("archived") or {}).get("workspace") and not runner.made_elsewhere(d, st):
+        live = (st.get("paths") or {}).get("workspace")
+    for candidate in (live, here):
         if candidate and Path(candidate).is_dir():
             return Path(candidate)
     return None
@@ -1193,19 +1277,25 @@ def _run_view(spec, out, rid, planned, feed_limit):
     owned_env = bool(cell and specmod.environment_for(spec, cell))
     prepared = (marks.get("prepare") or {}).get("status")
     # Finished means a resume can do nothing more: rendered, or a preparation that cannot be retried.
-    never_ran = prepared == "interrupted" or (prepared == "error" and (owned_env or bool(st.get("setup_started"))))
+    never_ran = (prepared == "interrupted" and (owned_env or runner.setup_may_have_run(spec, st))
+                 or prepared == "error" and (owned_env or bool(st.get("setup_started"))))
     # A resume still has the cleanup of an unfinished setup to do until that is confirmed.
     cleanup_owed = never_ran and bool(st.get("setup_started")) and (
         teardown != "ok" or (marks.get("teardown") or {}).get("status") != "done"
         or bool(st.get("environment")) and (env_cleanup or {}).get("confirmed") is not True)
+    # A start runs the worker of an attempt that has none yet, also after a preparation that ended before its [[setup]].
+    to_start = not exec_mark.get("status") and not never_ran and not (
+        prepared == "running" and (owned_env or bool(st.get("setup_started"))))
     complete = (marks.get("render") or {}).get("status") == "done" or (never_ran and not cleanup_owed)
+    if complete and cell and envcheck.task_outcome("succeeded", st) == "check_cut":
+        complete = not runner.check_still_owed(spec, cell, int(rid.rpartition("-r")[2]))
     feed, note = (_feed(spec, d, feed_limit) if exec_mark.get("status") and feed_limit > 0 else ([], None))
     asks_data = read_json(d / "asks.json", None)
     outputs, truncated = (_outputs(d, st, fixture=((spec or {}).get("task") or {}).get("fixture_dir"))
                           if started and feed_limit > 0 else ([], False))
     view = {
         "id": rid, "planned": planned, "started": started, "has_state": (d / "state.json").is_file(),
-        "complete": complete, "never_ran": never_ran, "current": current,
+        "complete": complete, "never_ran": never_ran, "to_start": to_start, "current": current,
         "stages": stages,
         "execute": {"status": exec_mark.get("status"), "started_at": exec_started,
                     "stopped_at": execution.get("stopped_at"),
@@ -1217,7 +1307,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
             "outcome": envcheck.task_outcome(verify.get("outcome"), st), "passed": verify.get("passed"), "total": verify.get("total"),
             "auth_errors": verify.get("checks_with_auth_errors") or [],
             "checks": [{"name": c.get("name"), "passed": c.get("passed"), "detail": _clip(c.get("detail"), 200),
-                        "location": c.get("location") or (c.get("definition") or {}).get("location")}
+                        "not_made": bool(c.get("not_made")), "location": c.get("location") or (c.get("definition") or {}).get("location")}
                        for c in verify.get("checks") or []]},
         "teardown": teardown,
         "teardown_commands": [{"cmd": _clip(c.get("cmd"), 200), "exit_code": c.get("exit_code"),
@@ -1243,12 +1333,13 @@ def _run_view(spec, out, rid, planned, feed_limit):
         "review_status": run_json.get("review_status"),
         "outputs": outputs, "outputs_truncated": truncated,
         "journey": _journey_view(d, st) if feed_limit > 0 else None,
-        "declared": _clip(run_json.get("task_outcome_declared"), 400) or None,
+        "declared": _ends(run_json.get("task_outcome_declared"), 400) or None,
         "journey_provenance": st.get("journey_provenance"),
         "feed": feed, "feed_note": note,
         "links": {key: f"runs/{rid}/{name}" for key, name in (
             ("report", "report.html"), ("journey", "pretty-journey.html"), ("asks", "asks.md"),
             ("journey_md", "journey.md")) if (d / name).is_file()},
+        "kept_pages": kept_pages(d),
         "recovery": _recovery(d, marks, teardown, env_cleanup),
     }
     return view
@@ -1294,25 +1385,28 @@ def _output(spec, out, runs):
         since = _inputs_since(spec, out)
         current_profiles = {"schema_version": 1, "environments": spec.get("environments", {}),
                             "agent_configurations": spec.get("agent_configurations", {})}
-        if meta.get("task_prompt_sha256") and meta["task_prompt_sha256"] != spec["task"]["prompt_sha256"]:
+        elsewhere = runner.place_problem(spec)
+        if elsewhere:
+            kind, blocker = "changed", elsewhere
+        elif meta.get("task_prompt_sha256") and meta["task_prompt_sha256"] != spec["task"]["prompt_sha256"]:
             kind = "changed"
             blocker = ("This output folder holds attempts of a different task prompt. Use a fresh output folder "
                        "to run the current task; the recorded attempts keep their original prompt.")
         elif meta.get("normalized_profiles") and \
-                runner._profile_contract(meta["normalized_profiles"]) != runner._profile_contract(current_profiles):
+                runner._profile_contract(specmod.as_today(spec, meta["normalized_profiles"])) != runner._profile_contract(current_profiles):
             kind = "changed"
             blocker = ("The environment or agent profiles changed after this output folder was started. "
                        "Use a fresh output folder.")
-        elif meta.get("cells_contract") and runner.contract_changes(meta["cells_contract"], runner.cells_contract(spec)):
+        elif meta.get("cells_contract") and runner.contract_changes(specmod.as_today(spec, runner.saved_contract(meta, out)), runner.cells_contract(spec)):
             kind = "changed"
             blocker = ("These attempts were recorded with other settings ("
-                       + "; ".join(runner.contract_changes(meta["cells_contract"], runner.cells_contract(spec))[:3])
+                       + "; ".join(runner.contract_changes(specmod.as_today(spec, runner.saved_contract(meta, out)), runner.cells_contract(spec))[:3])
                        + "). Run again in a fresh output folder so the results stay comparable.")
         elif "task_inputs" not in meta:
             kind = "changed"
             blocker = ("These attempts carry no record of the checks and task inputs they were made with, so no "
                        "attempt can be added to them. Use a fresh output folder.")
-        elif not runner.same_inputs(meta["task_inputs"], runner.task_inputs(spec)):
+        elif not runner.same_inputs(specmod.as_today(spec, meta["task_inputs"]), runner.task_inputs(spec)):
             kind = "changed"
             blocker = ("The success checks, the setup, preflight or cleanup commands, or the task inputs changed "
                        "after this output folder was started. Use a fresh output folder; the recorded attempts "
@@ -1331,8 +1425,10 @@ def _output(spec, out, runs):
     return {"dir": str(out), "short": _short(out), "exists": Path(out).is_dir(), "started": len(started),
             "planned": len(planned), "complete": len(done), "blocker": blocker, "blocker_kind": kind,
             "resumable": bool(started) and not blocker, "pending_reports": pending, "unstarted": unstarted,
+            "to_start": [r["id"] for r in planned if r["to_start"]],
             "attempts_exist": any(r["has_state"] for r in runs),
             "index": "index.html" if (Path(out) / "index.html").is_file() else None,
+            "kept_pages": kept_pages(out),
             "unsure": since.unsure_lines() if since else []}
 
 
@@ -1370,7 +1466,7 @@ def _signin(spec, cell):
     try:
         auth = specmod.auth_for(spec, cell)
     except Exception as exc:  # noqa: BLE001
-        return {"profile": cell.get("auth"), "type": None, "description": f"unavailable: {exc}"}
+        return {"profile": cell.get("auth"), "type": None, "description": f"unavailable: {known_values.message(exc)}"}
     desc = getattr(type(auth), "description", "") or ""
     if auth.plugin_name == "inherit":
         desc = "Uses the login and settings this agent CLI already has on your machine."
@@ -1503,7 +1599,7 @@ def _process(trial, entries, job, out, ready):
                         and stop.get("job_n") == job.get("n"))
         view.update(state="stopping" if stopping else ("running" if job.get("job") in ("run", "stages") else "busy"),
                     job=job.get("job"), pid=job.get("pid"), since=job.get("at"), by=job.get("actor"),
-                    command=job.get("command"), outside=bool(job.get("outside")))
+                    command=job.get("command"), outside=bool(job.get("outside")), runs=job.get("runs"))
         restart = _last(entries, "restart_requested")
         view["restarting"] = bool(restart and restart.get("job_n") == job.get("n"))
     elif ready.get("status") == "checking":
@@ -1535,6 +1631,9 @@ def describe(e):
             return f"{what} ended"
         return f"{what} finished" if code == 0 else (f"{what} was stopped" if code in (130, -2) else f"{what} ended with exit {code}")
     if k == "run_again":
+        if e.get("runs"):
+            where = "this output folder" if e.get("mode") == "same-folder" else "a fresh output folder"
+            return f"Run again in {where}: {agents(e['runs'])}"
         return ("Run again: one more attempt in this output folder" if e.get("mode") == "same-folder"
                 else "Run again: a fresh output folder")
     if k == "restart_requested":
@@ -1548,6 +1647,7 @@ def describe(e):
         "console_started": "Opened the console",
         "console_stopped": "Closed the console",
         "shutdown_requested": "Asked the console to stop (runs keep going)",
+        "again_undone": "Put trial.toml back as it was before Run again",
     }
     if k in labels:
         return labels[k]
@@ -1562,9 +1662,12 @@ def describe(e):
         return "Changed the plan: " + ("; ".join(items[:3]) + (f"; and {len(items) - 3} more" if len(items) > 3 else "")
                                        if items else "no visible change")
     if k == "fresh_output":
-        return f"Switched to a fresh output folder: {e.get('output_dir')}"
+        return f"Switched to a fresh output folder: {e.get('output_dir')}" + (
+            f" (attempts per worker: {e['attempts']}, as planned)" if e.get("attempts") is not None else "")
     if k in ("message", "note", "progress"):
         return str(e.get("text") or "")  # the actor says who wrote it
+    if k == "attempt_added":
+        return "Added one attempt per worker: " + ", ".join(e.get("changes") or [])
     if k == "exported":
         return f"Exported {e.get('run')} for sharing"
     return str(k)
@@ -1646,6 +1749,7 @@ def snapshot(trial, *, feed_limit=14, skip=()):
     journal_progress(trial, out, spec)
     entries, _ = read_entries(trial)
     output = _output(spec, out, runs)
+    output["run_again"] = {mode.replace("-", "_"): _again_runs(spec, out, mode, entries)[1] for mode in AGAIN_MODES}
     process = _process(trial, entries, job, out, ready)
     started = any(r["has_state"] for r in runs)
     lock_reason = ("Locked while a run or command is in progress." if job else
@@ -1667,6 +1771,7 @@ def snapshot(trial, *, feed_limit=14, skip=()):
         "schema": SCHEMA, "generated_at": now(),
         "trial": _trial_view(trial, spec, error, out),
         "plan": {"sha": plan["sha"], "short": plan["sha"][:12], "complete": plan["complete"], "covers": plan["covers"],
+                 "parts": plan["parts"],
                  "approval": _approval(entries, plan["sha"]), "ready_to_start": ready_to_start, "not_ready": not_ready},
         "readiness": ready,
         "process": process,
@@ -1677,6 +1782,8 @@ def snapshot(trial, *, feed_limit=14, skip=()):
         "agent": presence(trial),
         "console": _console_view(trial),
         "pending_start": _pending_start(entries, ready),
+        "start_dropped": _start_dropped(entries),
+        "start_waits": _start_waits(trial, entries),
         "locks": {"prompt": lock_reason, "settings": settings_lock, "kind": "job" if job else "attempts" if started else None},
         "plan_model": plan_model,
         "plan_options": plan_options,
@@ -1749,7 +1856,8 @@ def since(trial, cursor=0, touch=True):
         do_not.append("start another run or edit the trial while this one is in progress")
     elif kind == "complete":
         do_not.append(f"start again: every planned attempt finished. To run it again, use `{CLI} console again {where} "
-                      "--same-folder` (one more comparable attempt) or `--fresh-folder`, with the user's approval")
+                      f"--same-folder` (starts {agents(snap['output']['run_again']['same_folder'])}) or `--fresh-folder` "
+                      f"(starts {agents(snap['output']['run_again']['fresh_folder'])}), with the user's approval of that number")
     elif kind == "changed":
         do_not.append("start in this output folder: the task, its files or profiles changed. Offer a fresh output folder")
     if snap["output"]["started"] and kind != "changed":
@@ -1761,7 +1869,8 @@ def since(trial, cursor=0, touch=True):
     out = Path(snap["output"]["dir"])
     return {
         "schema": SCHEMA, "trial": str(trial), "trial_error": trial_error, "since": cursor, "cursor": new_cursor,
-        "headline": _headline(snap).rstrip(".") + "." + (f" {len(messages)} message(s) for you." if messages else ""),
+        "headline": _headline(snap).rstrip(".") + "."
+        + (f" A start was dropped: {snap['start_dropped']['reason']}." if snap["start_dropped"] else "") + (f" {len(messages)} message(s) for you." if messages else ""),
         "changes": [{"n": e["n"], "at": e.get("at"), "actor": e.get("actor"), "kind": e.get("kind"),
                      "text": _clip(describe(e), 600)} for e in entries],
         "messages_for_agent": messages,
@@ -1774,7 +1883,7 @@ def since(trial, cursor=0, touch=True):
                       "unchecked": bool(snap["readiness"].get("unchecked"))},
         "process": {k: snap["process"].get(k) for k in ("state", "job", "pid", "since", "by", "command", "stale_lock")},
         "output": {k: snap["output"][k] for k in ("dir", "started", "planned", "complete", "blocker", "blocker_kind",
-                                                   "index", "pending_reports", "unstarted")},
+                                                   "index", "pending_reports", "unstarted", "to_start", "run_again")},
         "runs": [{"id": r["id"], "stage": r["current"], "complete": r["complete"], "model": r.get("model"),
                   "verified": (r.get("verify") or {}).get("outcome"), "cleanup": r["teardown"],
                   "exit_code": (r.get("result") or {}).get("exit_code"),
@@ -1879,6 +1988,7 @@ def preflight_start(trial, plan=None):
 def _refuse_output(spec):
     """What `ajx run` would refuse in the output folder, before a start."""
     try:
+        runner.refuse_start(spec)
         runner.refuse_output(spec)
     except specmod.SpecError as exc:
         raise ConsoleError(str(exc)) from None
@@ -1894,8 +2004,32 @@ def preflight_chat_start(trial, plan):
         raise
 
 
-def start(trial, *, actor, via, plan=None, quote=None, accept_warnings=False, again=None, on_launch=None):
-    """Check readiness when it is missing for this exact plan, record approval, launch `ajx run`.
+def _may_start(ready, accept_warnings):
+    """Refuse a start after a setup check that failed, or whose warnings nobody accepted."""
+    if ready.get("status") != "ready":
+        raise ConsoleError("not ready; the readiness check lists what to fix")
+    if ready.get("needs_ack") and ready.get("warnings") and not accept_warnings:
+        raise ConsoleError(("the readiness check could not check everything; what is open needs your acceptance before "
+                            "this task starts: " if ready.get("unchecked") else
+                            "the readiness check passed with warnings that need your acceptance before this task "
+                            "acts in an account: ") + " | ".join(_clip(w, 200) for w in ready["warnings"][:3]))
+
+
+def _approve_and_launch(trial, current, ready, actor, via, quote, accept_warnings, again, runs=None):
+    """Record the approval of exactly this plan and launch it: every attempt that is left, or only `runs`."""
+    entries, _ = read_entries(trial)
+    if _approval(entries, current)["state"] != "valid":
+        record(trial, actor, "approved", plan=current, via=via, quote=_clip(quote, 500) if quote else None,
+               again=again, accepted_warnings=[_clip(w, 300) for w in ready.get("warnings") or []]
+               if accept_warnings else None)
+    return launch(trial, "run", ["run", str(trial), "--expect-plan", current,
+                                 *(["--runs", ",".join(runs)] if runs else [])], actor,
+                  plan=current[:12], via=via, runs=runs or None)
+
+
+def start(trial, *, actor, via, plan=None, quote=None, accept_warnings=False, again=None, on_launch=None, gate=None):
+    """Check readiness when it is missing for this exact plan, record approval, launch `ajx run`. `gate` is
+    of the console that starts it.
     The run itself refuses to start if the plan changes after approval (--expect-plan). On a task that
     acts in an account, readiness warnings must be accepted explicitly."""
     trial = trial_file(trial)
@@ -1904,22 +2038,12 @@ def start(trial, *, actor, via, plan=None, quote=None, accept_warnings=False, ag
         ready = readiness(trial, current)
         if not (ready["current"] and ready.get("status") == "ready"):
             ready = check(trial, actor)
-        if ready.get("status") != "ready":
-            raise ConsoleError("not ready; the readiness check lists what to fix")
-        if ready.get("needs_ack") and ready.get("warnings") and not accept_warnings:
-            raise ConsoleError(("the readiness check could not check everything; what is open needs your acceptance before "
-                                "this task starts: " if ready.get("unchecked") else
-                                "the readiness check passed with warnings that need your acceptance before this task "
-                                "acts in an account: ") + " | ".join(_clip(w, 200) for w in ready["warnings"][:3]))
-        if plan_sha(trial, load(trial)[0]) != current:
-            raise Conflict("the plan changed during the readiness check; review it and start again")
-        entries, _ = read_entries(trial)
-        if _approval(entries, current)["state"] != "valid":
-            record(trial, actor, "approved", plan=current, via=via, quote=_clip(quote, 500) if quote else None,
-                   again=again, accepted_warnings=[_clip(w, 300) for w in ready.get("warnings") or []]
-                   if accept_warnings else None)
-        proc, entry = launch(trial, "run", ["run", str(trial), "--expect-plan", current], actor,
-                             plan=current[:12], via=via)
+        _may_start(ready, accept_warnings)
+        with gate or contextlib.nullcontext():
+            if plan_sha(trial, load(trial)[0]) != current:
+                raise Conflict("the plan changed during the readiness check; review it and start again")
+            _ensure_idle(trial)
+            proc, entry = _approve_and_launch(trial, current, ready, actor, via, quote, accept_warnings, again)
     except ConsoleError as exc:
         record(trial, actor, "start_blocked", reason=_clip(str(exc), 1000))
         raise
@@ -1928,19 +2052,23 @@ def start(trial, *, actor, via, plan=None, quote=None, accept_warnings=False, ag
     return entry
 
 
-def run_again(trial, *, actor, via, mode, plan=None, quote=None, accept_warnings=False, on_launch=None):
-    """Start a new attempt of the same task: 'same-folder' adds one attempt to this output folder (the
-    settings must be unchanged, so the attempts stay comparable); 'fresh-folder' points output_dir at
-    a new, empty folder. Finished and stopped attempts are kept, never run again."""
+def run_again(trial, *, actor, via, mode, plan=None, quote=None, accept_warnings=False, on_launch=None, left=False,
+              gate=None):
+    """Start a new attempt of the same task: 'same-folder' adds one attempt for each worker to this output
+    folder (the settings must be unchanged, so the attempts stay comparable) and starts only that; attempts
+    that were left stay left, unless `left` (Restart here). 'fresh-folder' points output_dir at a new, empty
+    folder. Finished and stopped attempts are kept, never run again. When the new attempt does not start, the
+    trial file is not changed."""
     trial = trial_file(trial)
     try:
-        following = _prepare_again(trial, actor, mode, plan)
+        proc, entry = _again(trial, actor, via, mode, plan, quote, accept_warnings, left, gate)
     except ConsoleError as exc:
         # A new attempt that was asked for and did not start leaves a line, as a refused Start does.
         record(trial, actor, "start_blocked", reason=_clip(str(exc), 1000))
         raise
-    return start(trial, actor=actor, via=via, plan=following, quote=quote, accept_warnings=accept_warnings,
-                 again=mode, on_launch=on_launch)
+    if on_launch:
+        on_launch(proc, entry)
+    return entry
 
 
 def _again_preflight(trial, mode, plan):
@@ -1967,27 +2095,278 @@ def _again_preflight(trial, mode, plan):
         if view["blocker_kind"] == "changed":
             raise ConsoleError(view["blocker"])
         # with the attempt that is asked for
-        _refuse_output({**spec, "trial": {**spec["trial"], "repetitions": spec["trial"]["repetitions"] + 1}})
+        reps = _again_runs(spec, out, mode, [])[0]
+        if reps > MAX_ATTEMPTS:
+            raise _too_many()
+        _refuse_output(_with_reps(spec, reps))
     return current, file_sha, rest
 
 
-def _prepare_again(trial, actor, mode, plan):
-    """Point the trial at the new attempt and return the plan id to start. Its own edit of the trial
-    file changes the plan id, so it proves the new id is the plan the caller named plus that edit and
-    nothing else: the file it edited is the one whose id matched, the file on disk afterwards is the
-    one it wrote, and everything else the id covers is unchanged."""
+def _again(trial, actor, via, mode, plan, quote, accept_warnings, left, gate):
+    """Check the new attempt first, and edit the trial file only when it starts. That edit changes the plan id,
+    so it proves the new id is the plan the caller named plus the edit and nothing else: the file it edits is
+    the one whose id matched, the file on disk afterwards is the one it wrote, and everything else the id
+    covers is unchanged."""
     current, file_sha, rest = _again_preflight(trial, mode, plan)
-    _ensure_idle(trial)
-    saved = add_attempt(trial, file_sha, actor) if mode == "same-folder" else fresh_output(trial, file_sha, actor)
-    spec, error = load(trial)
-    if error:
-        raise ConsoleError(f"the trial file has an error: {error}")
-    info, file_now, rest_now = _plan_parts(trial, spec)
-    if file_now != saved.get("sha256") or rest_now != rest:
-        raise Conflict("the plan changed while the new attempt was being set up; nothing was started. "
+    spec = _ensure_idle(trial)
+    before = _file_text(trial)
+    entries, _ = read_entries(trial)
+    text, kind, fields = _build_again(trial, mode, spec, before, entries)
+    out = output_dir(trial, spec)
+    runs = named = _again_runs(spec, out, mode, entries)[1]
+    if mode != "same-folder":
+        runs = None
+    elif left:
+        named, runs = _output(spec, out, _runs(spec, out, 0))["to_start"] + named, None
+    record(trial, actor, "run_again", mode=mode, from_plan=current[:12], runs=named, pid=os.getpid())
+    ready = _check_again(trial, actor, current, text)
+    _may_start(ready, accept_warnings)
+    changed = Conflict("the plan changed while the new attempt was being set up; nothing was started. "
                        "Look at the plan, then run again.")
-    record(trial, actor, "run_again", mode=mode, from_plan=current[:12])
-    return info["sha"]
+    with gate or contextlib.nullcontext():
+        _ensure_idle(trial)
+        if plan_sha(trial, load(trial)[0]) != current:
+            raise changed
+        saved = _write_trial(trial, text, file_sha, actor, kind, **fields)
+        try:
+            info, file_now, rest_now = _plan_parts(trial, load(trial)[0])
+            if file_now != saved or rest_now != rest:
+                raise changed
+            # shortcut: a kill between the edit above and this launch leaves the edit; it is a few milliseconds.
+            proc, entry = _approve_and_launch(trial, info["sha"], ready, actor, via, quote, accept_warnings, mode, runs)
+        except BaseException:
+            with contextlib.suppress(ConsoleError):   # the file goes back, unless somebody changed it in between
+                _write_trial(trial, before, saved, actor, "again_undone")
+            raise
+        _write_private(_readiness_path(trial), {**ready, "plan": info["sha"]})
+        if kind == "fresh_output":
+            _release_abandoned(out)
+    return proc, entry
+
+
+# ---- one yes, what it starts
+
+def check_quote(quote):
+    """Refuse an approval without words: `--quote ""` (an unset variable in a script), or one that holds
+    only spaces or characters nobody sees, is not the user's yes."""
+    if not any(unicodedata.category(c) not in ("Zs", "Zl", "Zp", "Cc", "Cf") for c in str(quote or "")):
+        raise ConsoleError("--quote is empty, so nothing was started. Ask the user, then pass their own words.")
+
+
+def attempt_list(ids):
+    """Attempts named in a sentence: at most six, then how many more."""
+    return ", ".join(ids[:6]) + (f" and {len(ids) - 6} more" if len(ids) > 6 else "")
+
+
+def agents(ids):
+    """'1 agent (a-r4)' or '2 agents (a-r4, b-r4)'."""
+    if not ids:
+        return "no agent"
+    return f"{len(ids)} agent{'' if len(ids) == 1 else 's'} ({attempt_list(ids)})"
+
+
+def _planned_reps(spec, entries):
+    """The number of attempts the person planned. Run again raises `repetitions` for each attempt it adds; a
+    fresh folder starts over with what was planned, unless somebody set the number after that."""
+    now_, undone = spec["trial"]["repetitions"], 0
+    for e in reversed(entries):
+        kind = e.get("kind")
+        if undone and kind in ("attempt_added", "fresh_output"):
+            undone -= 1   # AJX took this edit back
+            continue
+        if kind == "again_undone":
+            undone += 1
+        if kind == "attempt_added":
+            planned = e.get("planned")
+            return planned if isinstance(planned, int) and planned > 0 and e.get("repetitions") == now_ else now_
+        if kind in ("trial_edited", "fresh_output") or (kind in ("settings_changed", "plan_changed")
+                                                        and any("attempts" in str(c) for c in e.get("changes") or [])):
+            return now_
+    return now_
+
+
+def _with_reps(spec, reps):
+    return {**spec, "trial": {**spec["trial"], "repetitions": reps}}
+
+
+MAX_ATTEMPTS = 50   # the most attempts a worker can have in one output folder
+
+
+def _too_many():
+    return ConsoleError(f"this output folder has no room for another attempt: {MAX_ATTEMPTS} per worker is the most. "
+                        "Run again in a fresh folder.")
+
+
+def _again_runs(spec, out, mode, entries):
+    """What run again starts a worker for, one attempt for each worker of the plan, and the `repetitions` it
+    writes. A new attempt in the same folder takes a number no attempt there has had."""
+    if not spec:
+        return 0, []
+    if mode != "same-folder":
+        reps = _planned_reps(spec, entries)
+        return reps, [f"{c['id']}-r{r}" for c, r in specmod.run_plan(_with_reps(spec, reps))]
+    cells = {c["id"] for c in spec["cells"]}
+    runs_dir = Path(out) / "runs"
+    had = [re.fullmatch(r"(.+)-r(\d+)", d.name) for d in runs_dir.iterdir() if d.is_dir()] if runs_dir.is_dir() else []
+    top = max([spec["trial"]["repetitions"], *(int(m[2]) for m in had if m and m[1] in cells)]) + 1
+    if top > MAX_ATTEMPTS:
+        return top, []
+    return top, [f"{c['id']}-r{r}" for c, r in specmod.run_plan(_with_reps(spec, top)) if r == top]
+
+
+def starts(trial):
+    """What a yes would start now: the attempts a start runs, those run again adds in this folder, those a
+    fresh folder gets, and the attempts whose report a start finishes. Empty when the trial cannot be read;
+    the start itself then says why."""
+    trial = trial_file(trial)
+    spec, _ = load(trial)
+    if not spec:
+        return [], [], [], []
+    out, (entries, _) = output_dir(trial, spec), read_entries(trial)
+    view = _output(spec, out, _runs(spec, out, 0))
+    same, fresh = (_again_runs(spec, out, mode, entries)[1] for mode in ("same-folder", "fresh-folder"))
+    return view["to_start"], same, fresh, view["pending_reports"]
+
+
+# Run again's own edit is written only when the run starts: the setup check before that reads the text from a
+# file of its own, so a refusal has nothing to take back.
+def _new_attempt(trial, spec, text, entries):
+    """One more attempt for each worker in this output folder: (text, journal kind, its fields)."""
+    before = spec["trial"]["repetitions"]
+    reps = _again_runs(spec, output_dir(trial, spec), "same-folder", entries)[0]
+    if reps > MAX_ATTEMPTS:
+        raise _too_many()
+    return set_value(text, "trial", "repetitions", reps), "attempt_added", {
+        "changes": [f"attempts {before} -> {reps}"], "repetitions": reps, "planned": _planned_reps(spec, entries)}
+
+
+def _new_folder(trial, spec, text, entries):
+    """output_dir at a new, empty folder next to the current one, with the attempts that were planned: those
+    run again added to the old folder are not repeated."""
+    current = output_dir(trial, spec)
+    name = re.sub(r"-\d{8}-\d{6}$", "", current.name) + datetime.now().strftime("-%Y%m%d-%H%M%S")
+    target = current.parent / name
+    try:
+        value = os.path.relpath(target, trial.parent)
+    except ValueError:
+        value = str(target)
+    text, attempts = set_value(text, "trial", "output_dir", value), None
+    reps = _planned_reps(spec, entries)
+    if reps != spec["trial"]["repetitions"]:
+        text, attempts = set_value(text, "trial", "repetitions", reps), reps
+    return text, "fresh_output", {"output_dir": value, "attempts": attempts}
+
+
+def _build_again(trial, mode, spec, text, entries):
+    return (_new_attempt if mode == "same-folder" else _new_folder)(trial, spec, text, entries)
+
+
+def _write_again(trial, mode, spec, base_sha, actor):
+    text, kind, fields = _build_again(trial, mode, spec, _file_text(trial), read_entries(trial)[0])
+    sha = _write_trial(trial, text, base_sha, actor, kind, **fields)
+    if kind == "fresh_output":
+        _release_abandoned(output_dir(trial, spec))
+    return {"sha256": sha, "output_dir": fields.get("output_dir"), "attempts": fields.get("attempts")}
+
+
+def _check_again(trial, actor, plan, text):
+    """The setup check for the trial as run again's edit makes it. What it finds is kept for the plan the person
+    named, so the page shows it and its warnings can be accepted."""
+    candidate = state_dir(trial) / f"again-{os.getpid()}-{threading.get_ident()}-{Path(trial).name}"
+    try:
+        candidate.write_bytes(text.encode("utf-8"))
+        candidate.chmod(0o600)
+        return check(trial, actor, plan, {specmod.CANDIDATE_ENV: str(candidate)})
+    finally:
+        candidate.unlink(missing_ok=True)
+
+
+def _dropped_start(entries, pid=None):
+    """A start somebody asked for that neither ran nor was refused: its process, `pid` in the entry, has to
+    say which it was before it ends. With a pid: the last one that process owes."""
+    req = None
+    for e in entries:
+        kind = e.get("kind")
+        if kind in ("start_requested", "restart_requested", "run_again"):
+            if e.get("pid") is not None and pid in (None, e["pid"]):
+                req = e
+            elif pid is None:
+                req = None
+        elif kind == "approved" or kind == "job_started" and e.get("job") == "run":
+            req = None   # an approval is written right before the launch: from there on the run speaks for itself
+        elif kind == "start_blocked" and req and (e.get("actor") == req.get("actor") or e.get("actor") == "console"
+                                                  and e.get("pid") in (None, req["pid"])):
+            req = None   # not a refusal of somebody else's start
+    return req
+
+
+def _own_start(entries):
+    """Whether this process still owes such a start."""
+    return _dropped_start(entries, os.getpid()) is not None
+
+
+def _record_dropped(trial, how, pid):
+    """The line for a start that process pid did not make; the text it still checked goes."""
+    record(trial, "console", "start_blocked", dropped=True, pid=pid, reason=f"{how} before the run began, so nothing was started")
+    for path in state_dir(trial).glob(f"again-{pid}-*"):
+        path.unlink(missing_ok=True)
+
+
+def _start_waits(trial, entries):
+    """Whether the console of this trial still owes a start: closing it would drop that."""
+    pid = (read_json(_server_path(trial), {}) or {}).get("pid")
+    return pid is not None and _dropped_start(entries, pid) is not None
+
+
+def _start_dropped(entries):
+    """The last start when it was dropped, until somebody asks for another; else None."""
+    for e in reversed(entries):
+        kind = e.get("kind")
+        if kind == "start_blocked":
+            return {"at": e.get("at"), "reason": e.get("reason")} if e.get("dropped") is True else None
+        if kind in ("start_requested", "restart_requested", "run_again") or kind == "job_started" and e.get("job") == "run":
+            return None
+    return None
+
+
+def journal_cursor(trial):
+    """The number of the journal's last line."""
+    try:
+        return read_entries(trial_file(trial, gone_ok=True))[1]
+    except ConsoleError:
+        return 0
+
+
+def dropped_since(trial, cursor):
+    """Whether a start was dropped after the journal's line `cursor` (`ajx console stop` says so)."""
+    try:
+        return _start_dropped(read_entries(trial_file(trial, gone_ok=True), cursor)[0]) is not None
+    except ConsoleError:
+        return False
+
+
+class Closing(Exception):
+    """Ends a start of a console that is closing; the closing console writes the line that says so."""
+
+
+class _Gate:
+    """Keeps a closing console from starting anything: a start passes it to edit the trial and launch."""
+
+    def __init__(self):
+        self.lock, self.closed = threading.Lock(), False
+
+    def __enter__(self):
+        self.lock.acquire()
+        if self.closed:
+            self.lock.release()
+            raise Closing
+
+    def __exit__(self, *_):
+        self.lock.release()
+
+    def close(self):
+        with self.lock:
+            self.closed = True
 
 
 def stop(trial, actor):
@@ -2036,16 +2415,28 @@ def rebuild_reports(trial, actor, on_launch=None):
     return entry
 
 
-def export(trial, actor, run_id):
+def export(trial, actor, run_id, replace=None):
+    """Write the shared copy of an attempt. A copy the person changed is replaced only when `replace` names it
+    with the hash of what it holds: the page asks first, and what was asked about is what is replaced."""
     trial = trial_file(trial, gone_ok=True)
     spec, _ = load(trial)
     out = output_dir(trial, spec)
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*-r\d+", str(run_id)):
         raise ConsoleError("export needs a run id")
+    dest = out / "share" / run_id
+    replace = replace if isinstance(replace, dict) else {}
+    pages = [(name, *edited_page(dest / name)) for _, name in exportmod.FILES]
+    changed = [{"name": name, "sha256": sha256_bytes(data)} for name, edited, data in pages if edited]
+    if any(replace.get(c["name"]) != c["sha256"] for c in changed):
+        *more, last = [c["name"] for c in changed]
+        names = f"{', '.join(more)} and {last}" if more else last
+        asked = Conflict(f"not exported: {names} in the shared folder may hold changes of yours, and an export would "
+                         "replace them")
+        asked.extra = {"changed": changed}
+        raise asked
     res = _run_cli(["export", str(out), "--run", run_id, "--force"], 120, trial.parent)
     if res["exit_code"] != 0:
         raise ConsoleError(res["output"].strip() or "export failed")
-    dest = out / "share" / run_id
     record(trial, actor, "exported", run=run_id)
     return {"output": res["output"], "dest": _short(dest),
             "files": [f"share/{run_id}/{n}" for n in ("report.html", "journey.html", "asks.md") if (dest / n).is_file()]}
@@ -2072,10 +2463,24 @@ def set_value(text, table, key, value, index=0):
         raise ConsoleError(str(exc)) from None
 
 
+def _like_file(text, current):
+    """`text` with the kind of line end that `current`, the bytes of the file it replaces, has on most of its lines.
+    The page edits with plain ones. A text that brings its own Windows ones was edited line by line and stays."""
+    if "\r\n" in text or 2 * current.count(b"\r\n") <= current.count(b"\n"):
+        return text
+    return text.replace("\n", "\r\n")
+
+
+def _file_text(trial):
+    """The file with its own line ends, which set_value keeps line by line."""
+    return Path(trial).read_bytes().decode("utf-8")
+
+
 def _write_trial(trial, text, base_sha, actor, kind, **fields):
     current = Path(trial).read_bytes()
     if base_sha and base_sha != sha256_bytes(current):
         raise Conflict("trial.toml changed on disk (by your agent or an editor). Reload to see the new version.")
+    text = _like_file(text, current)
     try:
         tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
@@ -2101,7 +2506,7 @@ def _contract_guard(trial, text):
     if not meta.get("cells_contract") or not any((out / "runs").glob("*/state.json")):
         return
     tmp = Path(trial).with_name(f".{Path(trial).name}.contract-{os.getpid()}.tmp")
-    tmp.write_text(text, encoding="utf-8")
+    tmp.write_text(_like_file(text, Path(trial).read_bytes()), encoding="utf-8")
     try:
         new_spec = specmod.load(tmp, readiness=False)
     except Exception:  # noqa: BLE001 - the normal validation reports it
@@ -2110,7 +2515,7 @@ def _contract_guard(trial, text):
         tmp.unlink(missing_ok=True)
     if Path(new_spec["trial"]["output_dir"]) != out:
         return  # a new output folder starts a new set of attempts
-    changed = runner.contract_changes(meta["cells_contract"], runner.cells_contract(new_spec))
+    changed = runner.contract_changes(specmod.as_today(new_spec, runner.saved_contract(meta, out)), runner.cells_contract(new_spec))
     if changed:
         raise ConsoleError("not saved: this output folder holds attempts made with the current settings ("
                            + "; ".join(changed[:3]) + "). Change output_dir too, or use Run again in a fresh folder.")
@@ -2137,7 +2542,7 @@ def save_settings(trial, changes, base_sha, actor="user"):
     old = (spec or {}).get("trial") or {}
     raw_cells = _raw(trial).get("cells") or []
     cells_before = {i: c.get("model") for i, c in enumerate(raw_cells)}
-    text, notes = Path(trial).read_text(encoding="utf-8"), []
+    text, notes = _file_text(trial), []
     if "timeout_minutes" in changes:
         minutes = _number(changes["timeout_minutes"], "time limit", 1, 24 * 60)
         text = set_value(text, "trial", "timeout_seconds", int(round(minutes * 60)))
@@ -2195,18 +2600,7 @@ def _number(value, label, low, high):
 
 def fresh_output(trial, base_sha, actor="user"):
     trial = trial_file(trial)
-    spec = _ensure_idle(trial)
-    current = output_dir(trial, spec)
-    name = re.sub(r"-\d{8}-\d{6}$", "", current.name) + datetime.now().strftime("-%Y%m%d-%H%M%S")
-    target = current.parent / name
-    try:
-        value = os.path.relpath(target, trial.parent)
-    except ValueError:
-        value = str(target)
-    text = set_value(Path(trial).read_text(encoding="utf-8"), "trial", "output_dir", value)
-    sha = _write_trial(trial, text, base_sha, actor, "fresh_output", output_dir=value)
-    _release_abandoned(current)
-    return {"sha256": sha, "output_dir": value}
+    return _write_again(trial, "fresh-folder", _ensure_idle(trial), base_sha, actor)
 
 
 def _release_abandoned(out):
@@ -2222,7 +2616,9 @@ def _release_abandoned(out):
     threads = []
     for record in Path(out).glob("runs/*/execute.process.json"):
         try:
-            launched = ((read_json(record.with_name("state.json"), {}) or {}).get("execute") or {}).get("process_record")
+            state = read_json(record.with_name("state.json"), {}) or {}
+            launched = (state.get("execute") or {}).get("process_record") \
+                and not runner.made_elsewhere(record.parent, state)   # a copy's record leads to another folder's worker
         except (OSError, ValueError, AttributeError):
             continue
         if launched:
@@ -2233,10 +2629,11 @@ def _release_abandoned(out):
 
 
 def add_attempt(trial, base_sha, actor="user"):
-    spec, error = load(trial_file(trial))
-    if error:
-        raise ConsoleError(error)
-    return save_settings(trial, {"repetitions": spec["trial"]["repetitions"] + 1}, base_sha, actor)
+    trial = trial_file(trial)
+    spec = _ensure_idle(trial)
+    if not spec:
+        raise ConsoleError(load(trial)[1])
+    return _write_again(trial, "same-folder", spec, base_sha, actor)
 
 
 def _validated(trial, text, prompt=None):
@@ -2255,7 +2652,7 @@ def _validated(trial, text, prompt=None):
             tmp_prompt = Path(trial).with_name(f".task-prompt.{tag}.tmp")
             tmp_prompt.write_text(prompt, encoding="utf-8")
             text = plan_edit.set_value(text, "task", "prompt_file", tmp_prompt.name)
-        tmp.write_text(text, encoding="utf-8")
+        tmp.write_text(_like_file(text, Path(trial).read_bytes()), encoding="utf-8")
         return specmod.load(tmp, readiness=False), None
     except Exception as exc:  # noqa: BLE001 - report, never raise from a preview
         return None, str(exc)
@@ -2277,8 +2674,9 @@ def _folder_lock(trial, new_spec, before_text, text, prompt_bytes):
     profiles_of = lambda sp: {"schema_version": 1, "environments": sp.get("environments", {}),  # noqa: E731
                               "agent_configurations": sp.get("agent_configurations", {})}
     prompt_sha = meta.get("task_prompt_sha256") or (current["task"]["prompt_sha256"] if same else None)
+    meta = specmod.as_today(new_spec, meta)
     recorded = meta.get("normalized_profiles") or (profiles_of(current) if same else None)
-    contract = meta.get("cells_contract") or (runner.cells_contract(current) if same else None)
+    contract = runner.saved_contract(meta, out) or (runner.cells_contract(current) if same else None)
     found = []
     if prompt_sha and prompt_sha != sha256_bytes(prompt_bytes):
         found.append("the task prompt")
@@ -2291,10 +2689,10 @@ def _folder_lock(trial, new_spec, before_text, text, prompt_bytes):
         now = runner.task_inputs(new_spec)
         for key, label in (("verify", "the success checks"), ("setup", "the setup commands"),
                            ("preflight", "the preflight commands"), ("teardown", "the cleanup commands")):
-            if (inputs.get(key) or []) != (now.get(key) or []):
+            if not runner.same_inputs(inputs.get(key) or [], now.get(key) or []):
                 found.append(label)
         for key in runner.TASK_INPUT_KEYS:
-            if inputs.get(key) != now.get(key):
+            if not runner.same_inputs(inputs.get(key), now.get(key)):
                 found.append(f"task {key.replace('_', ' ')}")
     elif same:  # folders made before task_inputs were recorded: compare with the current file
         old, new = tomllib.loads(before_text), tomllib.loads(text)
@@ -2318,7 +2716,7 @@ def save_plan(trial, model, base_sha=None, prompt_sha=None, actor="user", dry_ru
     if not dry_run:
         _ensure_idle(trial)
     before_bytes = Path(trial).read_bytes()
-    before_text = before_bytes.decode("utf-8").replace("\r\n", "\n")  # edited and written with LF
+    before_text = before_bytes.decode("utf-8").replace("\r\n", "\n")  # edited with LF; _write_trial gives the file its own line ends
     try:
         current = plan_edit.read_model(trial, before_text)
         text, prompt, added = plan_edit.render(trial, model, before_text, current)
@@ -2330,7 +2728,9 @@ def save_plan(trial, model, base_sha=None, prompt_sha=None, actor="user", dry_ru
     prompt_file = Path(trial).parent / (current["task"]["prompt_file"] or "task-prompt.md")
     with_nl = lambda t: t if t.endswith("\n") else t + "\n"  # noqa: E731 - the prompt is saved with one
     prompt_changed = prompt is not None and with_nl(prompt) != with_nl(current["task"]["prompt"] or "")
-    body = with_nl(prompt) if prompt_changed else None
+    body = None
+    if prompt_changed:
+        body = _like_file(with_nl(prompt).replace("\r\n", "\n"), prompt_file.read_bytes() if prompt_file.is_file() else b"")
     problems = []
     if prompt is not None and not prompt.strip():
         problems.append("the task prompt cannot be empty")
@@ -2384,7 +2784,7 @@ def save_plan(trial, model, base_sha=None, prompt_sha=None, actor="user", dry_ru
     finally:
         if tmp is not None:
             tmp.unlink(missing_ok=True)
-    return {"sha256": sha, "changes": change_list}
+    return {"sha256": sha, "prompt_sha256": sha256_bytes(body.encode("utf-8")) if replaced else None, "changes": change_list}
 
 
 def save_prompt(trial, text, base_sha, actor="user"):
@@ -2402,7 +2802,7 @@ def save_prompt(trial, text, base_sha, actor="user"):
     text = str(text).replace("\r\n", "\n")
     if not text.strip():
         raise ConsoleError("the task prompt cannot be empty")
-    text = text if text.endswith("\n") else text + "\n"
+    text = _like_file(text if text.endswith("\n") else text + "\n", current)
     tmp = path.with_name(f".{path.name}.console-{os.getpid()}-{threading.get_ident()}.tmp")
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
@@ -2415,12 +2815,15 @@ def save_prompt(trial, text, base_sha, actor="user"):
 
 class App:
     def __init__(self, trial, token, idle):
-        self.trial, self.token, self.idle = trial, token, idle
+        self.trial, self.token, self.idle = trial, token, idle   # token: the key, sent in a header by the page itself
+        self.view = secrets.token_urlsafe(24)   # the cookie's value: opens files, never acts (see _viewing)
+        self.tickets = {}   # one-time tickets that no page has used yet: when each ends
         self.port = None
         self.children = {}
         self.last_request = time.time()
         self.lock = threading.Lock()
         self.checking = threading.Event()
+        self.gate = _Gate()   # closed once the console is: nothing starts after that
         self.shutdown = lambda: None  # set by make_server
 
     def watch(self, proc, entry):
@@ -2432,6 +2835,17 @@ class App:
             self.children.pop(proc.pid, None)
         threading.Thread(target=reap, daemon=True).start()
 
+    def new_ticket(self):
+        """What the browser gets on its command line, where other users of the machine can read it:
+        worth the key once, for two minutes."""
+        ticket = secrets.token_urlsafe(24)
+        self.tickets[ticket] = time.monotonic() + 120
+        return ticket
+
+    def use_ticket(self, ticket):
+        ends = self.tickets.pop(ticket, None) if isinstance(ticket, str) else None
+        return ends is not None and time.monotonic() < ends
+
     def busy(self):
         return any(p.poll() is None for p in list(self.children.values())) or self.checking.is_set()
 
@@ -2439,7 +2853,7 @@ class App:
         def run():
             try:
                 fn()
-            except ConsoleError:
+            except (ConsoleError, Closing):
                 pass  # already recorded in the journal for the page
             except Exception as exc:  # noqa: BLE001
                 if Path(self.trial).exists():
@@ -2467,6 +2881,17 @@ def _restart_preflight(trial, spec, mode, plan):
         raise type(exc)(goes_on + str(exc)) from None
 
 
+NEED_KEY = "this page needs the link printed by `ajx console` (it carries a key)"
+SPENT_TICKET = ("this link works once, for two minutes; it was used already or is too old. "
+                "Run `ajx console open <trial>` for a new one")
+
+
+# A console's key in a file: in its link, in its header, or in server.json and copies of it (quoted
+# again inside JSON or HTML, or printed by Python).
+_FILE_KEY = re.compile(
+    rb"""(#token=|X-AJX-Token: ?|token\\*(?:"|'|&quot;|&#34;|&#39;|&#x27;)[ \t\r\n]*:[ \t\r\n]*\\*(?:"|'|&quot;|&#34;|&#39;|&#x27;))[A-Za-z0-9_-]{32}(_?(?:[^A-Za-z0-9_-]|$))""")
+
+
 def _handler(app):
     class Handler(http.server.BaseHTTPRequestHandler):
         server_version = "AJXConsole/1"  # HTTP/1.0: one request per connection, no unread-body reuse
@@ -2492,8 +2917,9 @@ def _handler(app):
                     return self._static(ASSETS / path[8:], STATIC[path[8:]])
                 if method == "POST" and path == "/api/session":
                     return self._session()
-                if not self._authorized(method):
-                    return self._json(403, {"error": "this page needs the link printed by `ajx console` (it carries a key)"})
+                self._cookie_only = not self._has_key()
+                if self._cookie_only and not self._viewing(method, path):
+                    return self._json(403, {"error": NEED_KEY})
                 if method == "GET" and path.startswith("/files/"):
                     return self._file(path[len("/files/"):])
                 if method == "GET" and path.startswith("/logs/"):
@@ -2507,11 +2933,11 @@ def _handler(app):
                 status, data = result
                 return self._json(status, data)
             except ConsoleError as exc:
-                return self._json(exc.status, {"error": str(exc)})
+                return self._json(exc.status, {"error": str(exc), **exc.extra})
             except (BrokenPipeError, ConnectionResetError):
                 return None
             except Exception as exc:  # noqa: BLE001 - report, keep serving
-                return self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
+                return self._json(500, {"error": known_values.error(exc)})
 
         def _route(self, method, path, body):
             t = app.trial
@@ -2520,10 +2946,16 @@ def _handler(app):
                     return 200, {"ok": True, "trial": str(t), "pid": os.getpid()}
                 if path == "/api/state":
                     return 200, snapshot(t, skip=set(app.children))
+                if path == "/api/plan-contents":
+                    return 200, plan_contents(t)
                 if path == "/api/trial-text":
                     text = Path(t).read_text(encoding="utf-8", errors="replace")
                     return 200, {"text": text, "sha256": sha256_bytes(Path(t).read_bytes())}
                 return None
+            if path == "/api/ticket":
+                return 200, {"ok": True, "ticket": app.new_ticket()}
+            if path in ("/api/stages", "/api/report") and app.checking.is_set():
+                raise Conflict("a readiness check or start is already in progress")
             if path == "/api/check":
                 if app.checking.is_set():
                     raise Conflict("a readiness check is already running")
@@ -2542,13 +2974,13 @@ def _handler(app):
                     if app.busy():
                         raise Conflict("a readiness check or command is already running")
                     preflight_start(t, body.get("plan"))
-                    record(t, "user", "start_requested", plan=str(body.get("plan") or "")[:12])
+                    record(t, "user", "start_requested", plan=str(body.get("plan") or "")[:12], pid=os.getpid())
                     app.checking.set()
 
                 def run_start():
                     try:
                         start(t, actor="user", via="console", plan=body.get("plan"),
-                              accept_warnings=bool(body.get("accept_warnings")), on_launch=app.watch)
+                              accept_warnings=bool(body.get("accept_warnings")), on_launch=app.watch, gate=app.gate)
                     finally:
                         app.checking.clear()
                 app.background(run_start)
@@ -2559,15 +2991,22 @@ def _handler(app):
             if path in ("/api/again", "/api/restart"):
                 return self._again(t, path, body)
             if path == "/api/shutdown":
+                # Closing ends a start that still checks. The page says so before it asks; one that did not know is told first.
+                waits = _own_start(read_entries(t)[0])
+                if waits != bool(body.get("drops_start")):
+                    raise Conflict("a start is still being prepared, and closing the console now would drop it" if waits else
+                                   "the start is no longer being prepared: look whether it runs, then close the console")
+                app.gate.close()   # what has not started by now does not start
+                entries, _ = read_entries(t)
                 record(t, "user", "shutdown_requested")
                 threading.Timer(0.3, app.shutdown).start()
-                return 200, {"ok": True, "reopen": f"{CLI} console open {short_trial(t)}"}
+                return 200, {"ok": True, "reopen": f"{CLI} console open {short_trial(t)}", "dropped": _own_start(entries)}
             if path == "/api/stages":
                 return 200, {"ok": True, "entry": run_stages(t, "user", body.get("run"), body.get("stages"), app.watch)}
             if path == "/api/report":
                 return 200, {"ok": True, "entry": rebuild_reports(t, "user", app.watch)}
             if path == "/api/export":
-                return 200, export(t, "user", body.get("run"))
+                return 200, export(t, "user", body.get("run"), body.get("replace"))
             if path == "/api/plan/preview":
                 return 200, save_plan(t, body.get("model"), dry_run=True)
             if path == "/api/plan/save":
@@ -2604,7 +3043,8 @@ def _handler(app):
                         raise ConsoleError("nothing is running; use Run again")
                     _restart_preflight(t, spec, mode, plan)
                     stop(t, "user")
-                    record(t, "user", "restart_requested", mode=mode, job_n=job.get("n"), plan=str(plan or "")[:12])
+                    record(t, "user", "restart_requested", mode=mode, job_n=job.get("n"), plan=str(plan or "")[:12],
+                           pid=os.getpid())
                 else:
                     _ensure_idle(t)
                     _again_preflight(t, mode, plan)
@@ -2619,7 +3059,8 @@ def _handler(app):
                             break
                         time.sleep(1)
                     run_again(t, actor="user", via="console", mode=mode, plan=plan,
-                              accept_warnings=bool(body.get("accept_warnings")), on_launch=app.watch)
+                              accept_warnings=bool(body.get("accept_warnings")), on_launch=app.watch, left=restart,
+                              gate=app.gate)
                 finally:
                     app.checking.clear()
             app.background(after_stop)
@@ -2637,18 +3078,25 @@ def _handler(app):
                     return value
             return ""
 
-        def _authorized(self, method):
-            header = self.headers.get("X-AJX-Token") or ""
-            if hmac.compare_digest(header.encode(), app.token.encode()):
-                return True
-            # Opened links (reports, logs) carry the session cookie; actions always need the header.
-            return method == "GET" and hmac.compare_digest(self._cookie().encode(), app.token.encode())
+        def _has_key(self):
+            return hmac.compare_digest((self.headers.get("X-AJX-Token") or "").encode(), app.token.encode())
+
+        def _viewing(self, method, path):
+            """A link opened from the page (a report, a log, a worker's file), in a tab that has only the
+            cookie. A browser sends the cookie to every other server on 127.0.0.1 too, so its value opens
+            these files and nothing else."""
+            return (method == "GET" and path.startswith(("/files/", "/logs/", "/workspace/"))
+                    and hmac.compare_digest(self._cookie().encode(), app.view.encode()))
 
         def _session(self):
-            header = self.headers.get("X-AJX-Token") or ""
-            if not hmac.compare_digest(header.encode(), app.token.encode()):
-                return self._json(403, {"error": "this page needs the link printed by `ajx console` (it carries a key)"})
-            self._json(200, {"ok": True}, cookie=f"ajx_console_{app.port}={app.token}; HttpOnly; SameSite=Lax; Path=/")
+            """Let a page in that has the key or a ticket. A ticket's page gets the key in the answer."""
+            ticket, answer = self._body().get("ticket"), {"ok": True}
+            if app.use_ticket(ticket):
+                answer["token"] = app.token
+            elif not self._has_key():
+                spent = ticket and isinstance(ticket, str)
+                return self._json(410 if spent else 403, {"error": SPENT_TICKET if spent else NEED_KEY})
+            self._json(200, answer, cookie=f"ajx_console_{app.port}={app.view}; HttpOnly; SameSite=Lax; Path=/")
 
         def _body(self):
             if "application/json" not in (self.headers.get("Content-Type") or ""):
@@ -2661,11 +3109,18 @@ def _handler(app):
                 raise ConsoleError("request too large or malformed")
             try:
                 data = json.loads(self.rfile.read(length) or b"{}")
-            except ValueError:
+            except (ValueError, RecursionError):
                 raise ConsoleError("the request body is not valid JSON") from None
             if not isinstance(data, dict):
                 raise ConsoleError("expected a JSON object")
             return data
+
+        def _send_file(self, data, ctype, extra=None):
+            if self._cookie_only:
+                # It can hold this console's key or another one's (a trial made inside a workspace has its
+                # own), and the cookie must not lead to either.
+                data = _FILE_KEY.sub(rb"\1(key hidden)\2", data.replace(app.token.encode(), b"(key hidden)"))
+            self._send(200, data, ctype, extra)
 
         def _send(self, status, data, ctype, extra=None):
             self.send_response(status)
@@ -2695,7 +3150,7 @@ def _handler(app):
                 return self._json(404, {"error": "not found"})
             # Reports quote worker output: run them as an opaque origin, without the console's cookie.
             extra = {"Content-Security-Policy": REPORT_CSP} if target.suffix in (".html", ".svg") else None
-            self._send(200, target.read_bytes(), CONTENT_TYPES[target.suffix], extra)
+            self._send_file(target.read_bytes(), CONTENT_TYPES[target.suffix], extra)
 
         def _workspace_file(self, rel):
             """A file the worker wrote, as plain text (or a download), from inside its workspace only."""
@@ -2718,13 +3173,13 @@ def _handler(app):
             except UnicodeDecodeError:
                 safe = urllib.parse.quote(target.name, safe="")  # the worker chose this name: percent-encode it
                 ctype, extra = "application/octet-stream", {"Content-Disposition": f"attachment; filename*=UTF-8''{safe}"}
-            self._send(200, data, ctype, extra)
+            self._send_file(data, ctype, extra)
 
         def _log(self, name):
             target = state_dir(app.trial) / "logs" / Path(urllib.parse.unquote(name)).name
             if not target.is_file():
                 return self._json(404, {"error": "not found"})
-            self._send(200, target.read_bytes(), "text/plain; charset=utf-8")
+            self._send_file(target.read_bytes(), "text/plain; charset=utf-8")
 
     return Handler
 
@@ -2736,15 +3191,32 @@ def _server_path(trial):
 def _ping_identity(info, timeout=2):
     """Ask the server on info's port, with info's session key, who it is: its answer ({ok, pid,
     trial}), or None when no console accepts that key."""
+    return _ask_server(info, "/api/ping", None, timeout)
+
+
+def _ask_server(info, path, body, timeout):
+    """Send one request with info's session key to the server on info's port (a POST when there is a
+    body): its answer, or None when it did not say ok."""
     try:
-        req = urllib.request.Request(f"http://127.0.0.1:{int(info['port'])}/api/ping",
-                                     headers={"X-AJX-Token": str(info["token"])})
+        req = urllib.request.Request(f"http://127.0.0.1:{int(info['port'])}{path}", data=body,
+                                     headers={"X-AJX-Token": str(info["token"]), "Content-Type": "application/json"})
         # No proxy: the console is on this machine, whatever http_proxy says (as in the Go CLI).
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout) as res:
             answer = json.loads(res.read())
     except (OSError, ValueError, KeyError, TypeError, OverflowError, http.client.HTTPException):
         return None
     return answer if isinstance(answer, dict) and answer.get("ok") is True else None
+
+
+def _ticket_link(port, ticket):
+    return f"http://127.0.0.1:{port}/#ticket={ticket}"
+
+
+def _browser_link(info):
+    """A link for the browser's command line, with a one-time ticket in place of the key; None when the
+    console on info's port gives none (an older ajx, or one that is ending)."""
+    ticket = (_ask_server(info, "/api/ticket", b"{}", 5) or {}).get("ticket")
+    return _ticket_link(info["port"], ticket) if ticket else None
 
 
 def _ping(info, timeout=2):
@@ -2863,6 +3335,14 @@ def _inherited_lock(trial):
     return int(text)
 
 
+def _end_starts(trial, app):
+    """A start that still waits or checks ends with the console: the journal says so."""
+    app.gate.close()
+    if Path(trial).exists():
+        if _own_start(read_entries(trial)[0]):
+            _record_dropped(trial, "the console was closed", os.getpid())
+
+
 def serve(trial, port=0, open_browser=False, idle=IDLE_SECONDS, announce=print, foreground=False):
     trial = trial_file(trial)
     lock = _inherited_lock(trial)
@@ -2889,13 +3369,14 @@ def serve(trial, port=0, open_browser=False, idle=IDLE_SECONDS, announce=print, 
     threading.Thread(target=watchdog, daemon=True).start()
     announce(url)
     if open_browser:
-        webbrowser.open(url)
+        webbrowser.open(_ticket_link(app.port, app.new_ticket()))
     try:
         httpd.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
         pass
     finally:
         httpd.server_close()
+        _end_starts(trial, app)
         if (read_json(_server_path(trial), {}) or {}).get("pid") == os.getpid():
             _server_path(trial).unlink(missing_ok=True)
         record(trial, "console", "console_stopped")
@@ -2940,7 +3421,11 @@ def open_console(trial, *, port=0, open_browser=True, timeout=15):
             if lock is not None:
                 os.close(lock)
     if open_browser:
-        webbrowser.open(info["url"])
+        link = _browser_link(info)
+        if link:
+            webbrowser.open(link)
+        else:
+            info["not_opened"] = True   # no link that is safe on the browser's command line
     return info
 
 

@@ -21,6 +21,7 @@ import (
 
 	"github.com/royosherove/ajx/internal/agentconfig"
 	"github.com/royosherove/ajx/internal/builtin"
+	"github.com/royosherove/ajx/internal/cloudauth"
 	"github.com/royosherove/ajx/internal/environments"
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/util"
@@ -144,6 +145,9 @@ type LoadOpts struct {
 	// credentials (Python readiness=False: `ajx console` validates edits
 	// without the trial's secrets exported).
 	SkipReadiness bool
+	// Reads: the command starts no worker (`ajx report`), so a cell a run would
+	// refuse (cellProblem) does not keep finished results from being read.
+	Reads bool
 }
 
 // PlanItem is one (cell, repetition) of the run plan.
@@ -153,7 +157,9 @@ type PlanItem struct {
 }
 
 // DecodeTOML parses TOML text into the canonical JSON shape (util.Normalize).
-func DecodeTOML(text string) (M, error) {
+func DecodeTOML(text string) (M, error) { return decodeTOML(util.TOMLText(text)) }
+
+func decodeTOML(text string) (M, error) {
 	raw := map[string]any{}
 	if _, err := toml.Decode(text, &raw); err != nil {
 		var pe toml.ParseError
@@ -387,22 +393,33 @@ func profileError(err error, prefix string) error {
 	return &Error{Msg: prefix + err.Error()}
 }
 
-// Load parses and validates a trial file.
-func Load(path string, o LoadOpts) (M, error) {
+// CandidateEnv names a file with the text a trial file would have: the console checks a new attempt with
+// it before it edits the trial. It holds only for the trial beside whose .ajx-console folder it lies.
+const CandidateEnv = "AJX_TRIAL_CANDIDATE"
+
+func candidate(path string) string {
+	c := os.Getenv(CandidateEnv)
+	if c != "" && filepath.Dir(c) == filepath.Join(filepath.Dir(path), ".ajx-console") && strings.HasSuffix(c, "-"+filepath.Base(path)) {
+		return c
+	}
+	return path
+}
+
+func load(path string, o LoadOpts, read func(string) string) (M, error) {
 	readiness := !o.SkipReadiness
 	cleanupOnly := o.CleanupOnly
 	path = Resolve(path)
 	if _, err := os.Stat(path); err != nil {
 		return nil, Errorf("trial file not found: %s", path)
 	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(candidate(path))
 	if err != nil {
 		return nil, Errorf("cannot read trial file %s: %v", path, err)
 	}
 	if !utf8.Valid(data) {
 		return nil, Errorf("trial file %s is not valid UTF-8", path)
 	}
-	raw, err := DecodeTOML(string(data))
+	raw, err := decodeTOML(read(string(data)))
 	if err != nil {
 		return nil, err
 	}
@@ -515,7 +532,8 @@ func Load(path string, o LoadOpts) (M, error) {
 		}
 		if err := need(savedPlan["trial_file"] == path && savedPlan["trial_id"] == trial["id"] &&
 			valuesEqual(savedPlan["product"], trial["product"]),
-			"saved profile contract belongs to a different trial"); err != nil {
+			"saved profile contract belongs to a different trial: its attempts were made with %s. "+
+				"Use that folder; when this one was only renamed, move it back", util.Str(savedPlan["trial_file"])); err != nil {
 			return nil, err
 		}
 	}
@@ -742,6 +760,7 @@ func Load(path string, o LoadOpts) (M, error) {
 		"environments": profiles["environments"], "agent_configurations": profiles["agent_configurations"],
 		"_configuration_environment": util.Map(local["ajx-local"]),
 		"_cleanup_only":              cleanupOnly,
+		"_misspelt_tables":           misspeltTables(raw),
 	}
 
 	_, rawHasRunner := raw["runner"]
@@ -891,6 +910,11 @@ func Load(path string, o LoadOpts) (M, error) {
 			return nil, Errorf("%s", problem)
 		}
 		for _, cell := range util.Maps(cells) {
+			if !o.Reads {
+				if err := cellProblem(spec, cell); err != nil {
+					return nil, err
+				}
+			}
 			prefix, err := wrapperPrefix(spec, cell)
 			if err != nil {
 				return nil, err
@@ -1123,10 +1147,11 @@ func WorkerEnv(spec, cell M, auth plugin.Auth) map[string]string {
 	for k, v := range util.MapOr(cell["env"]) {
 		env[k] = PyStr(v)
 	}
+	noteTyped(spec, env)
 	if auth == nil {
 		return env
 	}
-	for k, v := range auth.Env() {
+	for k, v := range plugin.AuthEnv(auth) {
 		env[k] = v
 	}
 	if EnvironmentFor(spec, cell) != nil {
@@ -1181,6 +1206,21 @@ func AuthFor(spec, cell M, override string) (plugin.Auth, error) {
 		}
 		typ = ref
 	}
+	if typ == "codex-chatgpt" { // worker, reporter and doctor: one account
+		var unset any
+		if util.Contains(util.Strings(conf["unset"]), "CODEX_HOME") {
+			unset = "" // the person's own CODEX_HOME does not count
+		}
+		home, err := util.CodexHome(conf["codex_home"], util.Get(conf, "env", "CODEX_HOME"), util.Get(cell, "env", "CODEX_HOME"),
+			util.Get(spec, "env", "CODEX_HOME"), unset)
+		if err != nil {
+			return nil, Errorf("cell %s: %s", cid, err)
+		}
+		if home != "" {
+			conf = util.Copy(conf)
+			conf["codex_home"] = home
+		}
+	}
 	auth, err := plugin.NewAuth(typ, conf)
 	if err != nil {
 		return nil, err
@@ -1208,7 +1248,11 @@ func AuthFor(spec, cell M, override string) (plugin.Auth, error) {
 // else the cell's or trial's legacy [runner], else local.
 func RunnerFor(spec, cell M) (plugin.Runner, error) {
 	if environment := EnvironmentFor(spec, cell); environment != nil {
-		return environments.NewEnvironmentRunner(environment), nil
+		rn := environments.NewEnvironmentRunner(environment)
+		if er, ok := rn.(*environments.EnvironmentRunner); ok && Older(spec) != nil {
+			er.Older = EnvironmentFor(Older(spec), cell)
+		}
+		return rn, nil
 	}
 	conf := util.Or(cell["runner"], spec["runner"])
 	if s, ok := conf.(string); ok && s != "" {
@@ -1318,4 +1362,45 @@ func sortedCopy(items []string) []string {
 	out := append([]string{}, items...)
 	sort.Strings(out)
 	return out
+}
+
+// noteTyped gives util.Hide what the trial file itself names: the secrets of
+// env, and those in a check's url.
+func noteTyped(spec M, env map[string]string) {
+	for k, v := range env {
+		if util.TypedSecret(k) { // typed into the trial file: "true" or "none" is none
+			util.NoteSecret(k, v, 6)
+		}
+	}
+	for _, check := range util.Maps(spec["verify"]) {
+		if util.S(check["type"]) == "http" {
+			builtin.NoteURL(util.S(check["url"]))
+		}
+	}
+}
+
+// NoteSecrets comes before the first command: one cell's command can print what
+// another cell or the reporter signs in with, and what the caller's shell has
+// for the sign-ins that ajx knows.
+func NoteSecrets(spec M) {
+	var known []string
+	for _, name := range plugin.Names("auth") {
+		if auth, err := plugin.NewAuth(name, M{}); err == nil {
+			known = append(append(known, auth.Base().RequiredEnv...), auth.Base().ModelEnv...)
+		}
+	}
+	for name, value := range util.Environ() {
+		if util.NamesASecret(name) && cloudauth.Matches(name, known) {
+			util.NoteSecret(name, value, util.LongSecret)
+		}
+	}
+	reporter := util.Copy(util.MapOr(spec["reporter"]))
+	reporter["id"] = "reporter"
+	for _, cell := range append(util.Maps(spec["cells"]), reporter) {
+		auth, err := AuthFor(spec, cell, "")
+		if err != nil {
+			auth = nil // whoever needs it says so
+		}
+		WorkerEnv(spec, cell, auth)
+	}
 }
