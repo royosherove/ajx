@@ -9,6 +9,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -183,8 +184,12 @@ def listeners(port):
     return _listeners(None, port)[0]
 
 
+_IDENTITY = threading.Lock()
+
+
 def _identity(pid):
-    found = worker_owner._relative(pid)
+    with _IDENTITY:  # on macOS the answer comes through one shared buffer
+        found = worker_owner._relative(pid)
     return found[0] if found else None
 
 
