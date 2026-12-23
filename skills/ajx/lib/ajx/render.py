@@ -17,7 +17,7 @@ try:
 except ImportError:  # no kernel file lock on this platform
     fcntl = None
 
-from . import __version__, envcheck, evidence, inputfiles, known_values, mdlite, plugins, report_ui
+from . import __version__, envcheck, evidence, inputfiles, known_values, mdlite, older, plugins, report_ui
 from .base import auth_redactor
 from .evidence import FINAL_MESSAGE_FILE, final_message
 from .spec import SpecError, takes
@@ -199,6 +199,7 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
                            "listing does not establish their origin, activation, or exposure to evaluation instructions")
     inventory = {key: hr[key] for key in ("skills_visible", "skills_inventory", "slash_commands_visible",
                                         "ajx_skills_visible", "ajx_slash_commands_visible") if key in hr}
+    verify = {} if envcheck.no_verdict(state) else verify
     if ex.get("docker_note"):
         limitations.append(ex["docker_note"])
     cleanup = "teardown,release,render,archive" if state.get("environment") else "teardown,render"
@@ -320,8 +321,18 @@ def teardown_gone(record):
     return ((record or {}).get("environment_cleanup") or {}).get("teardown_repeatable") is False
 
 
+def teardown_owed(state):
+    """Names the cleanup commands that an unconfirmed cleanup still waits for and that the trial file no longer has;
+    "" when there is none."""
+    owed = (state.get("teardown") or {}).get("owed") or []
+    if not owed:
+        return ""
+    return ("; still owed, as it was when the attempt ran, and no longer in the trial file: `" + "`, `".join(owed)
+            + "`. Put it back into [[teardown]] and retry, or clean up by hand and then retry with --cleaned-by-hand")
+
+
 def teardown_problem(status, state):
-    return TEARDOWN_PROBLEMS[status] + (f"; {_CONTAINER_GONE}" if teardown_gone(state) else "")
+    return TEARDOWN_PROBLEMS[status] + (f"; {_CONTAINER_GONE}" if teardown_gone(state) else teardown_owed(state))
 
 
 def _kept_container(name, environment, run_id):
@@ -356,14 +367,17 @@ def left_container(state, run_id):
 
 
 def teardown_record(state, spec):
-    if not spec["teardown"]:
-        return {"status": "none defined"}
     summary = state.get("teardown")
+    # A cleanup that is not confirmed stays so when its command has left the trial file.
+    if not spec["teardown"] and (summary or {}).get("status") not in TEARDOWN_PROBLEMS:
+        return {"status": "none defined"}
     if not summary:  # never ran, or ran before ajx recorded a teardown summary
         stage = (state.get("stages", {}).get("teardown") or {}).get("status")
         # "interrupted": cut by an ajx that did not record "unfinished" yet
         return {"status": "unchecked" if stage == "done" else "unfinished" if stage == "interrupted" else "not run"}
-    return {k: summary.get(k) for k in ("status", "commands", "failed")} | {"auth_error_lines": len(summary.get("auth_errors") or [])}
+    return ({k: summary.get(k) for k in ("status", "commands", "failed")}
+            | {"auth_error_lines": len(summary.get("auth_errors") or [])}
+            | {k: summary[k] for k in ("owed", "by_hand") if summary.get(k)})
 
 
 def credential_limitations(env, verify, teardown, redo):
@@ -371,7 +385,7 @@ def credential_limitations(env, verify, teardown, redo):
     out = []
     problem = TEARDOWN_PROBLEMS.get((teardown or {}).get("status"))
     if problem:
-        redo = _CONTAINER_GONE if teardown_gone(env) else redo
+        redo = _CONTAINER_GONE if teardown_gone(env) else redo + teardown_owed({"teardown": teardown})
         out.append(f"cleanup: {problem}; resources the task created outside the workspace may still exist "
                    f"(see teardown.json; {redo})")
     if text := _verify_limitation(verify):
@@ -401,6 +415,8 @@ def _auth_error_checks(verify, state):
 def _verification_scope(verify, state):
     """What the outcome of a run rests on, with every doubt first: the report, asks.md and run.json show it
     beside the outcome."""
+    if why := envcheck.no_verdict(state):
+        return why
     if not verify.get("checks"):
         return "no checks defined"
     doubts = [envcheck.CHECK_CUT] if envcheck.was_cut(state) else [
@@ -590,6 +606,15 @@ def _refresh_verdict(run, verify, state):
     return before != [run.get(key) for key in keys]
 
 
+def _note_older_worker(run, state, run_dir):
+    """A report does not call an attempt clean beside a worker of an older ajx that may still run, and takes that
+    back once a person said that it has ended."""
+    if older.note(state, run_dir):
+        run["teardown"] = {"status": (state.get("teardown") or {}).get("status"), "older_worker": True}
+    elif (run.get("teardown") or {}).get("older_worker") is True:
+        run["teardown"] = teardown_record(state, {"teardown": True})
+
+
 def refresh_outcome(run_dir):
     """Render the pages of a run again when they show another verdict than verify.json: the matrix links to
     them and an export copies them. Any other run is left as it is."""
@@ -621,6 +646,7 @@ def run_report(run_dir, changed_since=""):
     state = read_json(run_dir / "state.json", {}) or {}
     verify = read_json(run_dir / "verify.json", {}) or {}
     _refresh_verdict(run, verify, state)
+    _note_older_worker(run, state, run_dir)
     run.update(profile_records(run_dir, state, existing=run))
     declare(run, run_dir, tel)
     run.pop("changed_since_this_run", None)
@@ -663,6 +689,7 @@ def _cell_row(run_dir):
     meas = read_json(run_dir / "measurements.json", {})
     asks = read_json(run_dir / "asks.json", {"asks": []})
     state = read_json(run_dir / "state.json", {"stages": {}})
+    _note_older_worker(run, state, run_dir)
     s = meas.get("task_summary", {})
     hr = s.get("harness_reported") or {}
     verified = envcheck.task_outcome(run.get("task_outcome_verified"), state)

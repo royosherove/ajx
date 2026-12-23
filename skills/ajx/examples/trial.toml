@@ -29,6 +29,7 @@ human = "unavailable"
 # name = "task credentials work"  # a task whose cleanup cannot authenticate never starts
 # run = "aws sts get-caller-identity --profile <task profile>"
 # allow_auth_errors = true        # only for a check that expects access to be denied
+# signs_in = "task"               # only when this step (or a [[setup]]) signs in: "task" or an auth profile; doctor then does not stop on it
 # A complete cloud task (credential preflight, tagged teardown, separate model profile): aws-cloud/
 
 [[setup]]

@@ -322,6 +322,10 @@ as a string. It can contain a harness JSON event or ordinary text. Parsing the
 outer record does not parse the inner line. These files differ from
 `events.jsonl`, which already contains normalized AJX events.
 
+The recording can have a hole when the disk was full: `execute.output_lost` in
+`state.json` then holds how many lines were lost and why, and counts made from
+the recording can be too low.
+
 To inspect original lines without assuming they are JSON:
 
 ```sh

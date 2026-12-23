@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/royosherove/ajx/internal/runner"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 
 	_ "github.com/royosherove/ajx/internal/builtin"
@@ -249,7 +250,7 @@ func TestStopsEarlyAndMapsExitCodes(t *testing.T) {
 	if code != ExitInconclusive || called || !strings.Contains(codes(res), "not_ready") {
 		t.Fatalf("doctor: %d %v %s", code, called, codes(res))
 	}
-	// Exit 4: no check failed, and doctor could not make them all. That is no reason to stop, and it is said.
+	// Exit 4: nothing failed for good, and doctor could not settle every check. That is no reason to stop, and it is said.
 	passed := map[string]attempt{"a-r1": {outcome: "succeeded", teardown: "ok"}, "b-r1": {outcome: "succeeded", teardown: "ok"}}
 	code, res, _ = evaluate(t, Options{Trial: trial}, hooks(ExitInconclusive, fakeRun(passed, nil)))
 	if code != ExitPassed || !strings.Contains(codes(res), "doctor_unchecked/warning") || util.Get(res, "doctor", "ready") != nil {
@@ -302,7 +303,13 @@ func TestAbortWritesAnInconclusiveResult(t *testing.T) {
 	block := make(chan struct{})
 	var s *Session
 	runFn := func(ctx context.Context, sp util.M, o runner.MatrixOpts, lock *runner.MatrixLock) (util.M, error) {
-		if code := s.Abort(5); code != ExitInterrupted {
+		if code := s.Abort(5, "ajx ci t --allow-reuse", func(got string) ([]string, []string) {
+			first := util.ReadMap(filepath.Join(out, "ci-result.json"))
+			if got != spec.Resolve(out) || !strings.Contains(codes(first), "cleanup_not_confirmed") {
+				t.Errorf("no result on disk before the wait: %q %v", got, first["reasons"])
+			}
+			return []string{"the agent may still run: end it with `kill -9 -12`"}, []string{"a-r1: its cleanup was ended"}
+		}); code != ExitInterrupted {
 			t.Errorf("abort code %d", code)
 		}
 		close(block)
@@ -314,6 +321,10 @@ func TestAbortWritesAnInconclusiveResult(t *testing.T) {
 	res := util.ReadMap(filepath.Join(out, "ci-result.json"))
 	if code != ExitInterrupted || res["decision"] != Inconclusive || !strings.Contains(codes(res), "cleanup_not_confirmed") {
 		t.Fatalf("%d %v %s", code, res["decision"], codes(res))
+	}
+	if text := fmt.Sprint(res["reasons"]); strings.Count(text, "cleanup_not_confirmed") != 1 || !strings.Contains(text, "kill -9 -12") ||
+		!strings.Contains(text, "a-r1: its cleanup was ended") || !strings.Contains(text, "`ajx ci t --allow-reuse`") {
+		t.Fatalf("reasons: %s", text)
 	}
 }
 

@@ -23,6 +23,7 @@ type Abandoned struct {
 	Worker  string   // what util.RecordedWorker says, or "not_started"
 	Left    []string // what still runs, "12 (node)" each
 	Cleanup string   // "not_run", "cut" or "ran"
+	Older   string   // what util.OlderWorker says
 	NoRetry bool     // a setup command had begun: the attempt cannot start again
 }
 
@@ -39,7 +40,7 @@ func AbandonedAttempt(runDir string, state M) *Abandoned {
 	if again, at := runningStage(util.ReadMap(filepath.Join(runDir, "state.json"))); again != stage || at != began {
 		return nil
 	}
-	a := &Abandoned{Stage: stage, Worker: "not_started", Cleanup: "not_run", NoRetry: stage == "prepare" && util.Truthy(state["setup_started"])}
+	a := &Abandoned{Stage: stage, Worker: "not_started", Cleanup: "not_run", Older: util.OlderWorker(state, runDir), NoRetry: stage == "prepare" && util.Truthy(state["setup_started"])}
 	switch util.S(util.Get(state, "stages", "teardown", "status")) {
 	case "done":
 		a.Cleanup = "ran"
@@ -53,7 +54,7 @@ func AbandonedAttempt(runDir string, state M) *Abandoned {
 }
 
 func attemptWorker(runDir string, state M) (string, []string) {
-	if util.WorkerSettled(state) {
+	if util.WorkerSettled(state) || util.OlderWorkerEnded(runDir) {
 		return util.WorkerHasEnded, nil
 	}
 	record := filepath.Join(runDir, "execute.process.json")
@@ -135,9 +136,13 @@ func (a *Abandoned) command() string {
 // paths; own says that out is the output folder the trial file names. `ajx run`
 // only knows that one: anywhere else it would start a new attempt. An attempt
 // that the trial sp no longer plans, or that a run would refuse because the
-// trial changed since (refused), can only be cleaned up.
+// trial changed since (refused), can only be cleaned up. Beside the worker of
+// an older ajx no command helps before a person has looked for it.
 func (a *Abandoned) Repair(sp M, trial, out, runID string, own, refused bool) string {
 	quote := func(path string) string { return "'" + strings.ReplaceAll(path, "'", `'"'"'`) + "'" }
+	if a.Older != "" {
+		return "A" + strings.TrimPrefix(a.Older, "a")
+	}
 	does, again := "Repair it with: ", ""
 	if a.NoRetry {
 		does = "Its setup had begun, so its worker never starts; finish its cleanup with: "

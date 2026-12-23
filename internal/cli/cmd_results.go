@@ -19,6 +19,7 @@ const (
 	resultsTopAsks  = 3
 	resultsTitleMax = 120
 	resultsCheckMax = 160
+	resultsLeftMax  = 1200 // what may still run, with the paths and commands that end it
 	resultsIDMax    = 40
 	resultsEvidence = 8
 	resultsProblems = 8
@@ -101,7 +102,7 @@ func resultsDoc(path string) (int, util.M, error) {
 	out := util.S(status["output_dir"])
 	notConfirmed := []any{}
 	for _, line := range util.Strings(status["cleanup_not_confirmed"]) {
-		notConfirmed = append(notConfirmed, cut(line, 2*resultsCheckMax))
+		notConfirmed = append(notConfirmed, cut(line, resultsLeftMax))
 	}
 	doc := util.M{"schema_version": SchemaVersion, "command": "results", "output_dir": out, "index": nil,
 		"ok": code == 0, "exit_code": code, "cleanup_not_confirmed": notConfirmed,

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/render"
 	"github.com/royosherove/ajx/internal/res"
 	"github.com/royosherove/ajx/internal/spec"
@@ -26,6 +27,7 @@ type MatrixOpts struct {
 	Stages        []string
 	KeepWorkspace bool
 	DryRun        bool
+	CleanedByHand bool // the person says the named attempts are cleaned up: teardown runs no command
 	Synthesize    bool
 	Log           func(string) // nil = print to stdout
 	doctor, piped bool         // see DoctorOutputError
@@ -115,6 +117,51 @@ type matrixInspection struct {
 	inputs                *spec.InputCheck // nil during recovery
 }
 
+// CheckedOtherwise names the attempts that were checked with other checks than
+// the trial has now. Each keeps the full definition of its checks in
+// verify.json, so this holds also where matrix-plan.json was written anew: the
+// Python CLI of v1.2.3 did that after a changed check.
+func CheckedOtherwise(sp M) []string {
+	var found []string
+	now := util.List(TaskInputs(sp)["verify"])
+	var written []any // the CLI of v1.2.3 wrote dates in another form there
+	if data, err := util.MarshalIndent(M{"verify": sp["verify"]}); err == nil {
+		if again, err := util.DecodeJSON(data); err == nil {
+			written = util.List(util.Get(again, "verify"))
+		}
+	}
+	runs := filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs")
+	entries, _ := os.ReadDir(runs) // sorted; the path can hold a pattern sign
+	for _, entry := range entries {
+		saved, ok := util.ReadMap(filepath.Join(runs, entry.Name(), "verify.json"))["checks"].([]any)
+		if !ok {
+			continue
+		}
+		differs := len(saved) != len(now)
+		for i, check := range util.Maps(saved) {
+			then := util.Copy(util.Map(check["definition"]))
+			if ok = ok && util.Map(check["definition"]) != nil; !ok || differs || i >= len(now) {
+				continue
+			}
+			then["name"] = check["name"]
+			if _, err := plugin.NewCheck(util.S(then["type"])); err != nil {
+				// A Python check plugin could write into its definition and give the result another name.
+				then["name"] = util.Get(now[i], "name")
+				for k := range then {
+					if _, today := util.Map(now[i])[k]; !today {
+						delete(then, k)
+					}
+				}
+			}
+			differs = !PyEqual(spec.AsToday(sp, then), now[i]) && !(i < len(written) && PyEqual(then, written[i]))
+		}
+		if ok && differs { // not ok: a check without a definition, nothing to compare
+			found = append(found, entry.Name())
+		}
+	}
+	return found
+}
+
 // InputsSince compares the files a check can read, and what the trial file says
 // about checks and conditions, with those the recorded attempts were made with.
 func InputsSince(sp M) *spec.InputCheck {
@@ -123,7 +170,7 @@ func InputsSince(sp M) *spec.InputCheck {
 		return c
 	}
 	meta := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "matrix-plan.json"))
-	if saved, ok := meta["task_inputs"]; ok && !PyEqual(spec.AsToday(sp, saved), TaskInputs(sp)) {
+	if saved, ok := meta["task_inputs"]; ok && !PyEqual(spec.AsToday(sp, saved), TaskInputs(sp)) || len(CheckedOtherwise(sp)) > 0 {
 		c.Changed = append([]string{"the checks, commands or task inputs in " + filepath.Base(util.S(sp["path"])) + " (changed)"}, c.Changed...)
 	}
 	out := util.S(util.Get(sp, "trial", "output_dir"))
@@ -185,7 +232,7 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 	meta := util.MapOr(metaV)
 	profiles := M{"schema_version": int64(1), "environments": valueOr(sp, "environments", M{}),
 		"agent_configurations": valueOr(sp, "agent_configurations", M{})}
-	states, _ := filepath.Glob(filepath.Join(out, "runs", "*", "state.json"))
+	states := util.GlobIn(out, "runs/*/state.json")
 	hasStates := len(states) > 0
 	if !recovery && hasStates {
 		saved, recorded := meta["task_inputs"]
@@ -196,6 +243,11 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 		if !PyEqual(spec.AsToday(sp, saved), TaskInputs(sp)) {
 			return nil, spec.Errorf("verification, setup, preflight, teardown or task inputs changed; " +
 				"use a new output directory, or request only cleanup stages to recover the original attempts")
+		}
+		if found := CheckedOtherwise(sp); len(found) > 0 {
+			return nil, spec.Errorf("verification changed: %s had other checks (see verify.json there), so the recorded results "+
+				"do not answer today's checks; use a new output directory, or request only cleanup stages to recover the "+
+				"original attempts", spec.InputList(found))
 		}
 	}
 	if !recovery && util.Truthy(meta["normalized_profiles"]) && hasStates {
@@ -249,14 +301,31 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 			return nil, spec.Errorf("no recorded attempts were found for cleanup")
 		}
 	}
-	// Refuse the entire explicit replay request before updating provenance or
-	// starting any newly added cells/repetitions in the same matrix.
+	// A worker that may still run is asked about before anything is written or started.
+	var ids, reasons []string
 	for _, it := range plan {
 		run, err := loadRun(sp, it.Cell, it.Rep, nil, true)
 		if err != nil {
 			return nil, err
 		}
-		if err := run.placeProblem(o.Stages); err != nil {
+		if err := run.placeProblem(o.Stages); err != nil { // first: a copy's worker belongs to another folder
+			return nil, err
+		}
+		if reason := util.OlderWorker(run.State, run.RunDir); reason != "" && !run.copied {
+			if len(ids) > 0 {
+				reason = run.RunID + ": " + reason
+			}
+			ids, reasons = append(ids, run.RunID), append(reasons, reason)
+		}
+	}
+	if len(ids) > 0 {
+		return nil, &ProcessRecoveryError{RunID: ids[0], Reason: strings.Join(reasons, "\n")}
+	}
+	// Refuse the entire explicit replay request before updating provenance or
+	// starting any newly added cells/repetitions in the same matrix.
+	for _, it := range plan {
+		run, err := loadRun(sp, it.Cell, it.Rep, nil, true)
+		if err != nil {
 			return nil, err
 		}
 		if o.DryRun {
@@ -331,6 +400,13 @@ func OutputError(sp M) error {
 	return err
 }
 
+// TrialRefused: err says that the trial changed, not that an attempt waits for
+// a person to look for the worker of an older ajx.
+func TrialRefused(err error) bool {
+	var worker *ProcessRecoveryError
+	return err != nil && !errors.As(err, &worker)
+}
+
 // DoctorOutputError is OutputError for doctor. Like `ajx status` it notes, in a
 // record that is there already, a file that its own output goes to and that
 // the attempts did not know (`2> logs/doctor.err`), and writes nothing else. piped: the output goes into a pipe, and a file
@@ -381,6 +457,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			if err != nil {
 				return nil, err
 			}
+			run.cleanedByHand = o.CleanedByHand
 			runs = append(runs, run)
 		}
 		var mu sync.Mutex
