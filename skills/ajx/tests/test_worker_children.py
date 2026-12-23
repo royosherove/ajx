@@ -809,7 +809,7 @@ class SignalTest(unittest.TestCase):
                 family = worker_owner._Family()
                 family.whole, family.blind, family.forks = False, False, None
                 family.members, family.versions = {200}, {worker: 200}
-            everyone = {pid: worker_owner._Relative(row) for pid, row in {**base, **rows}.items()}
+            everyone = {pid: worker_owner._Relative(*row) for pid, row in {**base, **rows}.items()}
             with mock.patch.object(worker_owner, "_relatives", return_value=everyone):
                 return sorted(family.look()), family
 
