@@ -1179,7 +1179,7 @@ func TaskOutcome(outcome any, state M) any {
 }
 
 // CheckCut explains a "check_cut" outcome.
-const CheckCut = "the last check did not finish, so an earlier result does not count; `ajx run <trial>` asks again, or says why it cannot"
+const CheckCut = "the last check has not finished, so an earlier result does not count; `ajx run <trial>` asks again, or says why it cannot"
 
 // CheckedOutcome is the outcome that finished checks give.
 func CheckedOutcome(outcome any, state M) any {

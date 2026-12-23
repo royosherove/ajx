@@ -1023,7 +1023,7 @@ func RefreshOutcome(runDir string) error {
 		return nil // a file that cannot be read is named by its own reader
 	}
 	if err := RunReport(runDir); err != nil {
-		return fmt.Errorf("the saved outcome of this run does not hold (its worker failed, or its last check did not finish), and its pages could not be rendered again: %w", err)
+		return fmt.Errorf("the saved outcome of this run does not hold (its worker failed, or its last check has not finished), and its pages could not be rendered again: %w", err)
 	}
 	return nil
 }

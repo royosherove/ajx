@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/royosherove/ajx/internal/render"
@@ -284,10 +285,19 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		var mu sync.Mutex
 		changed := ""
 		if recovery {
-			changed = spec.InputList(InputsSince(sp).Changed)
+			if changed = spec.InputList(InputsSince(sp).Changed); changed != "" {
+				changed = "these changed since the attempt was made: " + changed
+			} else if _, err := spec.Load(util.S(sp["path"]), spec.LoadOpts{}); err != nil { // a secret that is not set, for one
+				changed = "the trial cannot run a check as it is now: " + err.Error()
+			}
 		}
 		for _, run := range runs {
 			run.changed = changed
+			if recovery && changed == "" && run.Auth != nil {
+				if problems := run.Auth.Problems(nil); len(problems) > 0 {
+					run.changed = "its sign-in is not ready here: " + strings.Join(problems, "; ")
+				}
+			}
 			run.pages = func() {
 				mu.Lock()
 				defer mu.Unlock()

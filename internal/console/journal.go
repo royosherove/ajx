@@ -221,7 +221,7 @@ func verifiedWords(run M) string {
 	case "worker_failed":
 		return "not verified (the worker failed)"
 	case "check_cut":
-		return "not verified (the last check did not finish)"
+		return "not verified (the last check has not finished)"
 	default:
 		return util.OrStr(outcome, "not verified")
 	}

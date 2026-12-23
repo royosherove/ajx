@@ -82,7 +82,7 @@ test("shared verification badges retain every label, tone, and count", () => {
     ["succeeded", "Verified", "good"], ["partial", "Some checks failed", "warn"],
     ["failed", "Checks failed", "bad"], ["not_run", "No checks", ""],
     ["worker_failed", "Not verified: the worker failed", "warn"],
-    ["check_cut", "Not verified: the last check did not finish", "warn"], ["unrecognized", "unrecognized", ""],
+    ["check_cut", "Not verified: the last check has not finished", "warn"], ["unrecognized", "unrecognized", ""],
   ]) {
     const badge = ui.verificationBadge(verify(outcome));
     assert.equal(badge.className, "badge " + tone);
@@ -126,7 +126,7 @@ test("Results keeps stricter failed-start and credential-error outcomes", () => 
   assert.equal(ui.Results.outcome(s, r)[0], "warn");
   assert.match(ui.Results.outcome(s, r)[2], /^Not verified: the worker reached the time limit/);
   v.outcome = "check_cut";
-  assert.match(ui.Results.outcome(s, r)[2], /^Not verified: the last check did not finish/);
+  assert.match(ui.Results.outcome(s, r)[2], /^Not verified: the last check has not finished/);
   v.outcome = "worker_failed";
   r.result = { error: "boom" };
   assert.match(ui.Results.outcome(s, r)[2], /^Not verified: the worker stopped with an error/);

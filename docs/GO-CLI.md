@@ -876,7 +876,7 @@ so does one that wants something gone (a `!` before a command, or another
 
 While a check is asked again the older verdict does not count. If that check is cut
 (Ctrl-C, a kill, an error), every page, `status`, `results` and `ajx ci` say
-`check_cut`: the last check did not finish. The next `ajx run <trial>` asks again, or
+`check_cut`: the last check has not finished. The next `ajx run <trial>` asks again, or
 says why it cannot.
 
 The order holds however you name the stages, and in however many commands: setup,
@@ -884,12 +884,14 @@ worker, checks, cleanup.
 
 - A request that ends or removes something of an attempt whose worker has ended
   (`--stages normalize,narrate`, `--stages teardown`, `--stages release`) asks the checks
-  that are still owed first. When the trial changed since, its checks are not those of
-  the attempt: the cleanup goes on without them and says so.
+  that are still owed first. When the trial changed since, or a sign-in it needs is not
+  set in this shell, its checks cannot judge the attempt: the cleanup goes on without
+  them, says so, and the attempt gets no verdict.
 - An attempt that was cleaned up before its worker started (`--stages prepare`, then
   `--stages teardown`) starts no worker: what `[[setup]]` made is gone. `ajx run` says so,
   exits with 1 and names the way on: a new `output_dir`, or that attempt's folder
-  deleted. When the trial has no `[[setup]]`, the attempt is prepared again.
+  deleted. When the trial has no `[[setup]]` and no environment profile, the attempt
+  is prepared again.
 - After `--stages prepare,execute` a server that the worker left keeps running for the
   checks. `status`, and `run` when it is stopped, name it and the command that checks and
   ends it. (On a Mac a process in a session of its own is not seen here.)

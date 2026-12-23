@@ -22,7 +22,7 @@ STATUSES = {
     "untested_risk": ("Untested risk", "info"), "feature_request": ("Feature request", "info"),
     "succeeded": ("Verified success", "good"), "partial": ("Partially verified", "warn"),
     "failed": ("Verification failed", "bad"), "not_run": ("Not verified", "warn"),
-    "worker_failed": ("Not verified: the worker failed", "warn"), "check_cut": ("Not verified: the last check did not finish", "warn"),
+    "worker_failed": ("Not verified: the worker failed", "warn"), "check_cut": ("Not verified: the last check has not finished", "warn"),
 }
 JOURNEY_PAGE_MAX = 200000   # characters of the account on the journey page
 EVENT_ID = re.compile(r"^E-\d{3,}$")

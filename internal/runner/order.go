@@ -29,20 +29,30 @@ func (r *Run) cleanupCounts(stages []string, keep bool) error {
 	if early := util.SecondsBetween(util.S(util.Get(r.stages(), "teardown", "at")), began); early != nil && *early > 0 {
 		return r.forgetTeardown() // an older ajx started the worker after it
 	}
-	if !r.done("prepare") || r.Status("execute") != "" || len(stages) > 0 && !util.Contains(stages, "execute") {
+	if r.Status("execute") != "" || len(stages) > 0 && !util.Contains(stages, "execute") {
+		return nil
+	}
+	if _, recorded := r.State["setup_started"]; r.Status("prepare") == "interrupted" && !recorded && SetupMayHaveRun(r.Spec, r.State) {
+		r.State["setup_started"] = true // by an older ajx: what it may have set up is cleaned up, and the way on is named
+	}
+	if !r.done("prepare") {
 		return nil
 	}
 	moved := util.Truthy(r.State["archived"]) || util.Truthy(r.State["environment_cleanup"])
 	if !moved && (!r.cleanupBegan() || r.done("teardown") && len(util.List(r.Spec["teardown"])) == 0) {
 		return r.forgetTeardown() // it had no command: nothing was taken away
 	}
-	if SetupMayHaveRun(r.Spec, r.State) {
+	if SetupMayHaveRun(r.Spec, r.State) || r.EnvironmentProfile != nil { // an environment is made only once, too
 		r.State["setup_started"] = true
+	} else if len(stages) > 0 {
+		r.Log(fmt.Sprintf("[%s] the worker was not started: %s. `ajx run <trial> --runs %s` without --stages prepares it again",
+			r.RunID, cleanedUpFirst, r.RunID))
+		return r.mark("prepare", "error", M{"error": cleanedUpFirst})
 	}
 	if err := r.mark("prepare", "error", M{"error": cleanedUpFirst}); err != nil {
 		return err
 	}
-	if r.setupStarted() || r.EnvironmentProfile != nil {
+	if r.setupStarted() {
 		return nil
 	}
 	r.Log(fmt.Sprintf("[%s] this attempt was cleaned up before its worker started, so it is prepared again", r.RunID))
@@ -68,11 +78,12 @@ func (r *Run) inOrder(wanted []string) []string {
 	if ended && !r.done("teardown") && !util.Contains(wanted, "teardown") {
 		wanted = append(wanted, "teardown") // a crash between execute and teardown must still tear down
 	}
+	if util.Contains(wanted, "release") && !isTerminal(r.Status("teardown")) && !util.Contains(wanted, "teardown") &&
+		(util.Contains(wanted, "execute") || r.EnvironmentProfile != nil && r.done("prepare")) {
+		wanted = append(wanted, "teardown")
+	}
 	if !ended && !util.Contains(wanted, "execute") {
 		return wanted
-	}
-	if util.Contains(wanted, "release") && !r.done("teardown") && !util.Contains(wanted, "teardown") {
-		wanted = append(wanted, "teardown")
 	}
 	if !util.Contains(wanted, "teardown") || util.Contains(wanted, "verify") || r.skip("verify") {
 		return wanted
@@ -81,8 +92,7 @@ func (r *Run) inOrder(wanted []string) []string {
 		return wanted
 	}
 	if r.changed != "" {
-		r.Log(fmt.Sprintf("[%s] cleaned up without its checks, so it gets no verdict: these changed since the attempt was made: %s",
-			r.RunID, r.changed))
+		r.Log(fmt.Sprintf("[%s] cleaned up without its checks, so it gets no verdict: %s", r.RunID, r.changed))
 		return wanted
 	}
 	r.Log(fmt.Sprintf("[%s] the checks come first: the cleanup takes away what they look at", r.RunID))
@@ -90,7 +100,7 @@ func (r *Run) inOrder(wanted []string) []string {
 }
 
 // LeftRunning says that something the worker of an attempt started still runs,
-// for the checks that are still to come; "" when nothing does.
+// until its teardown; "" when nothing does.
 func LeftRunning(state M, runDir string) string {
 	stage := func(name string) string { return util.S(util.Get(state, "stages", name, "status")) }
 	if stage("execute") != "done" || isTerminal(stage("teardown")) || state["worker_cleanup"] != nil {
@@ -101,6 +111,6 @@ func LeftRunning(state M, runDir string) string {
 		return ""
 	}
 	again := "`ajx run <trial> --runs " + filepath.Base(runDir)
-	return "its worker has ended, but what it started still runs, for the checks that are still to come: " + spec.InputList(left) +
-		". " + again + "` checks, ends it and finishes the report; " + again + " --stages verify,teardown` only checks and ends it"
+	return "its worker has ended, but what it started still runs until the teardown: " + spec.InputList(left) +
+		". " + again + "` checks, ends it and finishes the report; " + again + " --stages teardown` only checks and ends it"
 }

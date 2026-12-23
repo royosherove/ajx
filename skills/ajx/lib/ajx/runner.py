@@ -86,8 +86,7 @@ def setup_may_have_run(spec, state):
 
 
 def left_running(state, run_dir):
-    """That something the worker of an attempt started still runs, for the checks that are still to come; ""
-    when nothing does."""
+    """That something the worker of an attempt started still runs, until its teardown; "" when nothing does."""
     def status(stage):
         return ((state.get("stages") or {}).get(stage) or {}).get("status")
 
@@ -97,9 +96,9 @@ def left_running(state, run_dir):
     if not left:
         return ""
     again = f"`ajx run <trial> --runs {Path(run_dir).name}"
-    return ("its worker has ended, but what it started still runs, for the checks that are still to come: "
+    return ("its worker has ended, but what it started still runs until the teardown: "
             f"{inputfiles.listing(left)}. {again}` checks, ends it and finishes the report; {again} --stages "
-            "verify,teardown` only checks and ends it")
+            "teardown` only checks and ends it")
 
 
 _NEGATED = re.compile(r"(^|[;&|({\n]|\b(if|while|until|then|do|else)\b)\s*!\s", re.A)
@@ -1849,15 +1848,16 @@ class Run:
                 raise ValueError(f"unknown stage(s) {unknown}; stages are {list(STAGES)}")
         self._cleanup_counts(stages, keep_workspace)
         cleaned_up_first = self.state["stages"].get("prepare", {}).get("error") == CLEANED_UP_FIRST
-        if self.status("prepare") in TERMINAL and (self._setup_cut() or self.environment_profile and cleaned_up_first):
+        if self.status("prepare") in TERMINAL and self._setup_cut():
             if stages and "teardown" in stages:
                 self.state["stages"].pop("teardown", None)  # asked for by name: repeat it, also when a signal cut it
             # Setup never runs twice in one attempt: only what is left of its cleanup is done.
             self._clean_up_unprepared(keep_workspace)
             if not cleanup_only(stages):
                 # The run folder is what a cleanup is retried from: deleting it is no advice before that is done.
-                why = CLEANED_UP_FIRST if cleaned_up_first else "an earlier run stopped after [[setup]] had begun"
-                self.log(f"[{self.run_id}] the worker was not started: {why}, and ajx never runs setup twice in one attempt. For a fresh attempt, use a new output_dir"
+                why = CLEANED_UP_FIRST if cleaned_up_first else ("an earlier run stopped after [[setup]] had begun, and ajx "
+                                                                 "never runs setup twice in one attempt")
+                self.log(f"[{self.run_id}] the worker was not started: {why}. For a fresh attempt, use a new output_dir"
                          + (f" or delete {self.run_dir}" if self.done("archive") else ""))
             return self.state
         if self.environment_profile and self.status("prepare") == "interrupted":
@@ -1868,6 +1868,10 @@ class Run:
                     self._cleanup_interrupted("prepare", keep_workspace=True)
                 else:
                     self._safe("archive")
+            if not cleanup_only(stages):
+                self.log(f"[{self.run_id}] the worker was not started: an earlier run was stopped while it prepared the environment, "
+                         "and ajx makes it only once in one attempt. For a fresh attempt, use a new output_dir"
+                         + (f" or delete {self.run_dir}" if self.done("archive") else ""))
             return self.state
         if not stages and self._container_owed():
             self._remove_owed_container(keep_workspace)
@@ -1966,16 +1970,25 @@ class Run:
         if early is not None and early > 0:
             self._forget_teardown()  # an older ajx started the worker after it
             return
-        if not self.done("prepare") or self.status("execute") or stages and "execute" not in stages:
+        if self.status("execute") or stages and "execute" not in stages:
+            return
+        if self.status("prepare") == "interrupted" and "setup_started" not in self.state and setup_may_have_run(self.spec, self.state):
+            self.state["setup_started"] = True  # by an older ajx: what it may have set up is cleaned up, and the way on is named
+        if not self.done("prepare"):
             return
         moved = self.state.get("archived") or self.state.get("environment_cleanup")
         if not moved and (not self._cleanup_began() or self.done("teardown") and not self.spec["teardown"]):
             self._forget_teardown()  # it had no command: nothing was taken away
             return
-        if setup_may_have_run(self.spec, self.state):
+        if setup_may_have_run(self.spec, self.state) or self.environment_profile:  # an environment is made only once, too
             self.state["setup_started"] = True
+        elif stages:
+            self.log(f"[{self.run_id}] the worker was not started: {CLEANED_UP_FIRST}. `ajx run <trial> --runs "
+                     f"{self.run_id}` without --stages prepares it again")
+            self.mark("prepare", "error", error=CLEANED_UP_FIRST)
+            return
         self.mark("prepare", "error", error=CLEANED_UP_FIRST)
-        if not self.state.get("setup_started") and not self.environment_profile:
+        if not self.state.get("setup_started"):
             self.log(f"[{self.run_id}] this attempt was cleaned up before its worker started, so it is prepared again")
             self._clean_up_unprepared(keep_workspace)
 
@@ -1991,15 +2004,15 @@ class Run:
         ended = self.status("execute") in TERMINAL
         if ended and not self.done("teardown") and "teardown" not in wanted:
             wanted = [*wanted, "teardown"]  # a crash between execute and teardown must still tear down
+        if ("release" in wanted and self.status("teardown") not in TERMINAL and "teardown" not in wanted
+                and ("execute" in wanted or self.environment_profile and self.done("prepare"))):
+            wanted = [*wanted, "teardown"]
         if not ended and "execute" not in wanted:
             return wanted
-        if "release" in wanted and not self.done("teardown") and "teardown" not in wanted:
-            wanted = [*wanted, "teardown"]
         if "teardown" not in wanted or "verify" in wanted or self._skip("verify") or self._check_again()[1]:
             return wanted
         if self._changed:
-            self.log(f"[{self.run_id}] cleaned up without its checks, so it gets no verdict: these changed since the "
-                     f"attempt was made: {self._changed}")
+            self.log(f"[{self.run_id}] cleaned up without its checks, so it gets no verdict: {self._changed}")
             return wanted
         self.log(f"[{self.run_id}] the checks come first: the cleanup takes away what they look at")
         return [*wanted, "verify"]
@@ -2251,8 +2264,17 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                     log(f"[{run.run_id}] the pages still show the verdict from before these checks: {exc}")
 
         changed = inputfiles.listing(inputs_since(spec).changed) if recovery else ""
+        if changed:
+            changed = f"these changed since the attempt was made: {changed}"
+        elif recovery:
+            try:
+                specmod.load(spec["path"])
+            except specmod.SpecError as exc:  # a secret that is not set, for one
+                changed = f"the trial cannot run a check as it is now: {exc}"
         for run in runs:
             run._pages, run._changed = pages, changed
+            if recovery and not changed and (problems := run.auth.problems()):
+                run._changed = f"its sign-in is not ready here: {'; '.join(problems)}"
         if not recovery:
             meta.update({
                 "trial_id": spec["trial"]["id"], "product": spec["trial"]["product"], "trial_file": spec["path"],

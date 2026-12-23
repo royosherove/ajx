@@ -634,7 +634,7 @@ def _verified_words(run):
     """An attempt's verified outcome for a sentence."""
     outcome = (run.get("verify") or {}).get("outcome") or "not verified"
     return {"worker_failed": "not verified (the worker failed)",
-            "check_cut": "not verified (the last check did not finish)"}.get(outcome, outcome)
+            "check_cut": "not verified (the last check has not finished)"}.get(outcome, outcome)
 
 
 def _job_summary(trial, job, code, log=None):

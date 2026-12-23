@@ -602,7 +602,7 @@ def task_outcome(outcome, state):
     return checked_outcome(outcome, state)
 
 
-CHECK_CUT = ("the last check did not finish, so an earlier result does not count; `ajx run <trial>` asks again, or says "
+CHECK_CUT = ("the last check has not finished, so an earlier result does not count; `ajx run <trial>` asks again, or says "
              "why it cannot")
 
 

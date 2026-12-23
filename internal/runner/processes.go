@@ -211,8 +211,13 @@ func (r *Run) logNotStarted(stages []string) {
 		or = " or delete " + r.RunDir
 	}
 	if util.S(util.Get(r.stages(), "prepare", "error")) == cleanedUpFirst {
-		r.Log(fmt.Sprintf("[%s] the worker was not started: %s, and ajx never runs setup twice in one attempt. "+
+		r.Log(fmt.Sprintf("[%s] the worker was not started: %s. "+
 			"For a fresh attempt, use a new output_dir%s", r.RunID, cleanedUpFirst, or))
+		return
+	}
+	if !r.setupStarted() {
+		r.Log(fmt.Sprintf("[%s] the worker was not started: an earlier run was stopped while it prepared the environment, "+
+			"and ajx makes it only once in one attempt. For a fresh attempt, use a new output_dir%s", r.RunID, or))
 		return
 	}
 	r.Log(fmt.Sprintf("[%s] the worker was not started: an earlier run stopped after [[setup]] had begun, "+
