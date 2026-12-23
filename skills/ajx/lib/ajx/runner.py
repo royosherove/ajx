@@ -2330,11 +2330,6 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         changed = inputfiles.listing(inputs_since(spec).changed) if recovery else ""
         if changed:
             changed = f"these changed since the attempt was made: {changed}"
-        elif recovery:
-            try:
-                specmod.load(spec["path"])
-            except specmod.SpecError as exc:  # a secret that is not set, for one
-                changed = f"the trial cannot run a check as it is now: {exc}"
         for run in runs:
             run._pages, run._changed = pages, changed
             if recovery and not changed and (problems := run.auth.problems()):

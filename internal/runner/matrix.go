@@ -333,8 +333,6 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		if recovery {
 			if changed = spec.InputList(InputsSince(sp).Changed); changed != "" {
 				changed = "these changed since the attempt was made: " + changed
-			} else if _, err := spec.Load(util.S(sp["path"]), spec.LoadOpts{}); err != nil { // a secret that is not set, for one
-				changed = "the trial cannot run a check as it is now: " + err.Error()
 			}
 		}
 		for _, run := range runs {
