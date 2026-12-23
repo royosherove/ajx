@@ -1,0 +1,215 @@
+"""`ajx run --stages X` starts X and nothing else, and the commands ajx prints as advice work as typed. The model
+calls are counted with a recording stand-in for `claude`."""
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import _testenv  # noqa: F401  (own HOME, TMPDIR and sign-in variables; no real agent program)
+from ajx.util import read_json
+
+HERE = Path(__file__).resolve().parent
+AJX = HERE.parent / "bin" / "ajx"
+
+
+class NamedStagesTest(unittest.TestCase):
+    """Cells a, b and c, one attempt each. The preflight fails while the file `block` exists."""
+
+    def make(self, profile=False):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        shutil.copy(HERE / "fixtures" / "recording-claude", self.bin / "claude")
+        (self.bin / "claude").chmod(0o755)
+        self.record, self.block, self.out = self.tmp / "calls.log", self.tmp / "block", self.tmp / "out"
+        path = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
+        self.env = {**os.environ, "PATH": path, "AJX_FAKE_REC": str(self.record)}
+        self.trial = self.tmp / "trial.toml"
+        (self.tmp / "task-prompt.md").write_text("say hi\n")
+        text = f'''[trial]
+id = "t"
+product = "p"
+workspace_root = "{self.tmp / "ws"}"
+output_dir = "{self.out}"
+timeout_seconds = 60
+narrate_timeout_seconds = 60
+[task]
+prompt_file = "task-prompt.md"
+[[preflight]]
+name = "service"
+run = "test ! -f {self.block}"
+[[verify]]
+name = "true"
+run = "true"
+[reporter]
+harness = "claude-code"
+'''
+        within = ""
+        if profile:
+            text += (f'[auth.key]\ntype = "env"\nisolates_config = true\nenv = {{ ANTHROPIC_API_KEY = "stand-in" }}\n'
+                     f'[environments.dev]\nbackend = "local"\n[env]\nPATH = "{path}"\nAJX_FAKE_REC = "{self.record}"\n')
+            within = 'environment = "dev"\nauth = "key"\n'
+        for cell in "abc":
+            text += f'[[cells]]\nid = "{cell}"\nharness = "claude-code"\n{within}'
+        self.trial.write_text(text)
+
+    def cli(self, *args, fail=""):
+        return subprocess.run([sys.executable, str(AJX), *map(str, args)], capture_output=True, text=True, timeout=180,
+                              env={**self.env, "AJX_FAKE_FAIL": fail})
+
+    def run_cli(self, *args, fail=""):
+        return self.cli("run", self.trial, *args, fail=fail)
+
+    def calls(self):
+        """The model calls since the last look, as "<kind> <last two parts of the folder it ran in>", sorted."""
+        lines = self.record.read_text().splitlines() if self.record.is_file() else []
+        self.record.unlink(missing_ok=True)
+        calls = [line.split("\t", 1) for line in lines]
+        return sorted(f"{kind} {'/'.join(Path(where).parts[-2:])}" for kind, where in calls if kind != "version")
+
+    def status(self, run, stage):
+        return (read_json(self.out / "runs" / run / "state.json")["stages"].get(stage) or {}).get("status")
+
+    def asks(self, run):
+        return (self.out / "runs" / run / "asks.md").read_text()
+
+    def advised(self, text):
+        """The one command that text names, as the arguments a person would type."""
+        found = re.findall(r"ajx run <trial>( [^`)\n]*)", text)
+        self.assertEqual(len(found), 1, text)
+        return found[0].split()
+
+    def test_named_stages_start_only_what_they_name(self):
+        for profile in (False, True):   # archived; released and not archived
+            with self.subTest(released=profile):
+                self.make(profile)
+                first = ["--no-synthesis"] + ["--keep-workspace"] * profile
+                self.run_cli(*first, "--runs", "a-r1,b-r1")
+                self.block.touch()
+                self.run_cli(*first, "--runs", "c-r1")
+                self.block.unlink()
+                self.assertEqual((self.status("a-r1", "extract"), self.status("c-r1", "prepare")), ("done", "error"))
+                kept = sorted((self.tmp / "ws").iterdir())
+                self.assertEqual(bool(kept), profile)
+                self.calls()
+                for stages in ("narrate", "verify", "teardown", "normalize", "release", "measure", "render", "prepare", "execute",
+                               "narrate,render", "measure,render", "teardown,render", "extract", "narrate,extract",
+                               "extract,measure,render"):
+                    shutil.rmtree(self.out / "synthesis", ignore_errors=True)   # nothing to reuse: a call would be made
+                    res = self.run_cli("--stages", stages)
+                    self.assertEqual(self.calls(), ["report-schema a-r1/extract.reporter", "report-schema b-r1/extract.reporter",
+                                                    "report-schema synthesis/synthesize.reporter"] if "extract" in stages else [],
+                                     f"{stages}\n{res.stdout}{res.stderr}")
+                    if stages in ("prepare", "execute"):
+                        self.assertEqual(res.returncode, 2)
+                        self.assertIn(f"refusing to redo ['{stages}']", res.stderr)
+                self.assertEqual(sorted((self.tmp / "ws").iterdir()), kept)
+
+    def test_narrate_again_in_a_kept_workspace(self):
+        self.make()
+        self.assertEqual(self.run_cli("--runs", "a-r1", "--keep-workspace").returncode, 0)
+        self.calls()
+        self.run_cli("--runs", "a-r1", "--stages", "narrate")
+        self.assertEqual([call.split()[0] for call in self.calls()], ["narrate", "report"])   # its own words are too short
+        self.assertIsNone(self.status("a-r1", "archive"))
+        self.run_cli("--runs", "a-r1", "--stages", "archive")
+        self.run_cli("--runs", "a-r1", "--stages", "archive", "--keep-workspace")
+        self.assertEqual(self.status("a-r1", "archive"), "done")
+
+    def test_the_advice_after_a_failed_extraction_repairs_that_attempt(self):
+        self.make()
+        self.assertEqual(self.run_cli("--runs", "a-r1", fail="extract").returncode, 1)
+        self.assertEqual(self.status("a-r1", "extract"), "error")
+        self.run_cli("--runs", "b-r1,c-r1")
+        advice = self.advised(self.asks("a-r1"))
+        others = [(self.out / "runs" / run / name).read_bytes() for run in ("b-r1", "c-r1") for name in ("asks.json", "state.json")]
+        self.calls()
+        self.assertEqual(self.run_cli(*advice).returncode, 0)
+        self.assertEqual(self.calls(), ["report-schema a-r1/extract.reporter", "report-schema synthesis/synthesize.reporter"])
+        self.assertEqual(others, [(self.out / "runs" / run / name).read_bytes()
+                                  for run in ("b-r1", "c-r1") for name in ("asks.json", "state.json")])
+        self.assertIn("Fake ask", self.asks("a-r1"))
+        self.assertNotIn("ajx run", self.asks("a-r1"))
+
+        # every attempt again, and every call fails: all good asks stay, and it is said
+        self.assertEqual(self.run_cli("--stages", "extract,measure,render", fail="extract").returncode, 1)
+        self.assertEqual(len(self.calls()), 3)
+        for run in ("a-r1", "b-r1", "c-r1"):
+            self.assertIn("Fake ask", self.asks(run))
+            self.assertIn("The last extraction failed", self.asks(run))
+            self.assertIn(run, self.advised(self.asks(run)))
+            self.assertEqual(self.status(run, "extract"), "error")
+        self.assertEqual(self.run_cli().returncode, 0)   # a plain rerun repairs it too, and the page says so
+        self.assertNotIn("extraction failed", self.asks("a-r1"))
+
+    def test_the_advice_after_a_failed_journey_repairs_that_attempt(self):
+        self.make()
+        self.run_cli("--runs", "a-r1", fail="narrate,report")
+        self.run_cli("--runs", "b-r1")
+        advice = self.advised(self.asks("a-r1"))
+        self.calls()
+        self.assertEqual(self.run_cli(*advice).returncode, 0, advice)
+        calls = " ".join(self.calls())
+        self.assertNotIn("execute", calls)
+        self.assertNotIn("b-r1", calls)
+        self.assertIn("Fake ask", self.asks("a-r1"))
+
+    def test_the_advice_of_an_export_works(self):
+        self.make()
+        self.run_cli("--runs", "a-r1")
+        self.run_cli("--runs", "b-r1", "--stages", "prepare,execute")
+        for number, (run, lost, calls) in enumerate((("a-r1", "asks.md", 0), ("a-r1", "asks.json", 1),
+                                                     ("b-r1", "", 4))):   # 4: narrate, report, extract, synthesis
+            args = ["export", self.trial, "--run", run, "--dest", self.tmp / f"x{number}"]
+            if lost:
+                (self.out / "runs" / run / lost).unlink()
+            if lost == "asks.json":
+                args += ["--ask", "ASK-001", "--format", "issue"]
+            refused = self.cli(*args)
+            self.assertNotEqual(refused.returncode, 0)
+            advice = self.advised(refused.stdout + refused.stderr)
+            self.calls()
+            self.run_cli(*advice)
+            self.assertEqual(len(self.calls()), calls, advice)
+            res = self.cli(*args)
+            self.assertEqual(res.returncode, 0, f"{advice}\n{res.stdout}{res.stderr}")
+        self.block.touch()
+        self.run_cli("--runs", "c-r1")
+        refused = self.cli("export", self.trial, "--run", "c-r1")
+        self.assertIn("its task has not run to an end", refused.stdout + refused.stderr)
+        self.assertNotIn("ajx run", refused.stdout + refused.stderr)
+
+    def test_an_empty_selector_is_refused(self):
+        self.make()
+        for args in (["--cells", ""], ["--cells="], ["--stages", ""], ["--stages=", "--cells", "a"], ["--dry-run", "--cells", ""]):
+            res = self.run_cli(*args)
+            self.assertEqual(res.returncode, 2, args)
+            self.assertIn("leave the option out", res.stderr)
+        self.assertEqual((self.calls(), self.out.exists()), ([], False))
+
+    def test_a_version_command_never_starts_the_worker(self):
+        self.make(profile=True)
+        worker, version = self.tmp / "worker.log", self.tmp / "version.log"
+        for name, script in (("run-agent", f"printf '%s\\n' \"$1\" >> {worker}"), ("my-agent", f"pwd >> {version}\necho my-agent 1.0 $1")):
+            (self.bin / name).write_text(f"#!/bin/sh\n{script}\n")
+            (self.bin / name).chmod(0o755)
+        self.trial.write_text(self.trial.read_text().replace(
+            "[auth.key]", '[adapters.mine]\nexecute = ["run-agent", "{prompt}"]\nversion = ["my-agent", "--version"]\n[auth.key]').replace(
+            'id = "a"\nharness = "claude-code"', 'id = "a"\nharness = "mine"'))
+        res = self.run_cli("--runs", "a-r1", "--no-synthesis")
+        self.assertEqual(worker.read_text().strip(), "say hi", res.stdout + res.stderr)
+        env = read_json(self.out / "runs" / "a-r1" / "environment.json")
+        self.assertEqual((env["harness"]["version_before"], env["harness_version_after"]), ("my-agent 1.0 --version",) * 2)
+        for where in version.read_text().split():
+            self.assertNotIn(f"{os.sep}ws{os.sep}", where)
+
+
+if __name__ == "__main__":
+    unittest.main()

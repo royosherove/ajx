@@ -653,7 +653,8 @@ func readAsks(runDir string) ([]string, map[string]M, error) {
 	path := filepath.Join(runDir, "asks.json")
 	if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() {
 		return nil, nil, &Error{fmt.Sprintf("%s: cannot export an ask without asks.json in %s "+
-			"(extract the asks first: ajx run <trial> --stages extract,measure,render)", pyfmt.Name(runDir), pyfmt.CleanPath(runDir))}
+			"(%s)", pyfmt.Name(runDir), pyfmt.CleanPath(runDir),
+			repair(runDir, "extract the asks first, with one or two reporter model calls", "extract,measure,render"))}
 	}
 	data := readObject(path)
 	if data == nil {

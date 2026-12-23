@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"slices"
 	"sync"
 	"syscall"
 
@@ -339,6 +340,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		if len(blocked) > 0 {
 			return r.State, &StageRefusalError{RunID: r.RunID, Stages: blocked}
 		}
+		if keepWorkspace { // archive is not done, so its mark stays
+			stages = without(stages, "archive")
+		}
 		if util.Truthy(r.State["archived"]) {
 			var late, keep []string
 			for _, s := range stages {
@@ -356,13 +360,11 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		} else if util.Truthy(r.State["environment_cleanup"]) && util.Contains(stages, "narrate") {
 			r.Log(fmt.Sprintf("[%s] refusing to resume narration after environment release; "+
 				"keeping the existing journey", r.RunID))
-			var keep []string
-			for _, s := range stages {
-				if s != "narrate" {
-					keep = append(keep, s)
-				}
-			}
-			stages = keep
+			stages = without(stages, "narrate")
+		}
+		if len(stages) == 0 { // every named stage was refused; an empty list below means all stages
+			ended = true
+			return r.State, nil
 		}
 		for _, s := range stages { // explicitly requested post-processing stages are redone
 			delete(r.stages(), s)
@@ -378,20 +380,17 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		}
 	}
 	if keepWorkspace {
-		var keep []string
-		for _, s := range wanted {
-			if s != "archive" {
-				keep = append(keep, s)
-			}
-		}
-		wanted = keep
+		wanted = without(wanted, "archive")
 	}
 	if isTerminal(r.Status("execute")) && !r.done("teardown") && !util.Contains(wanted, "teardown") {
 		wanted = append(wanted, "teardown") // a crash between execute and teardown must still tear down
 	}
 	r.wanted = wanted
+	// A plain rerun that tells the journey or extracts the asks again (they had failed) also does
+	// again what is made from them: a finished extract or report would still show the failure.
+	stale := false
 	for _, stage := range Stages {
-		if !util.Contains(wanted, stage) || r.skip(stage) {
+		if !util.Contains(wanted, stage) || r.skip(stage) && !(stale && (stage == "extract" || stage == "measure" || stage == "render")) {
 			continue
 		}
 		if stage == "archive" && !util.Truthy(r.State["paths"]) {
@@ -401,6 +400,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			r.Log(fmt.Sprintf("[%s] skip %s: prerequisites %s not reached", r.RunID, stage, pyTuple(Prereqs[stage])))
 			continue
 		}
+		stale = stale || len(stages) == 0 && (stage == "narrate" || stage == "extract")
 		var err error
 		if r.interrupted() {
 			// The interruption landed between stages: Python marks the next stage interrupted.
@@ -438,6 +438,10 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	}
 	ended = true
 	return r.State, nil
+}
+
+func without(stages []string, name string) []string {
+	return slices.DeleteFunc(slices.Clone(stages), func(s string) bool { return s == name })
 }
 
 // handleInterrupt is Python's `except BaseException` branch of Run.go.

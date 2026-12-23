@@ -938,6 +938,9 @@ def _with_signals(fn, *args):
 
 
 def _run(args):
+    for option, name in (("stages", "stage"), ("cells", "cell")):
+        if getattr(args, option) == "":   # a script's unset variable: refused, never everything
+            raise specmod.SpecError(f"--{option} names no {name}; give a name, or leave the option out")
     stages = [s.strip() for s in args.stages.split(",")] if args.stages else None
     spec = specmod.load(args.trial, cleanup_only=runner.cleanup_only(stages))
     expected = getattr(args, "expect_plan", None)
@@ -1032,7 +1035,7 @@ def cmd_status(args):
             print(f"  {active['stage']}: started {active['started_at'] or 'unknown'}; elapsed {elapsed}"
                   " (stage marker age; process liveness unverified)")
         if waits:
-            print(f"  {d.name}: stopped before its report was written; run the trial again to finish it")
+            print(f"  {d.name}: stopped before its report was written; finish it with `ajx run <trial> --runs {d.name}`")
     for line in cleanup:
         print(f"CLEANUP NOT CONFIRMED {line}")
     if cleanup and not redo:
@@ -1663,6 +1666,9 @@ def main(argv=None):
     except runner.LockedError as exc:
         print(f"locked: {exc}", file=sys.stderr)
         return 3
+    except runner.StageRefusalError as exc:
+        print(f"stage refused: {exc}", file=sys.stderr)
+        return 2
     except runner.ProcessRecoveryError as exc:
         print(f"cleanup unconfirmed: {exc}", file=sys.stderr)
         return 1

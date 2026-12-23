@@ -980,6 +980,10 @@ class RunnerFixesTest(DemoCase):
         self.assertEqual(self._run().returncode, 0)
         rd = self.out() / "runs" / "demo-r1"
         (rd / "journey.md").unlink()
+        self._run("--stages", "extract,measure,render")   # the good asks stay, and it is an error
+        self.assertEqual(read_json(rd / "asks.json")["extraction_status"], "ok")
+        self.assertEqual(read_json(rd / "state.json")["stages"]["extract"]["status"], "error")
+        (rd / "asks.json").unlink()
         self._run("--stages", "extract,measure,render")
         self.assertTrue(read_json(rd / "asks.json")["extraction_status"].startswith("skipped: journey.md missing"))
         self.assertEqual(read_json(rd / "state.json")["stages"]["extract"]["status"], "done")

@@ -88,6 +88,11 @@ func cmdRun(ns *Namespace) (int, error) {
 }
 
 func runCmd(ctx context.Context, ns *Namespace) (int, error) {
+	for _, o := range [][2]string{{"stages", "stage"}, {"cells", "cell"}} {
+		if ns.Has(o[0]) && ns.Str(o[0]) == "" { // a script's unset variable: refused, never everything
+			return 2, spec.Errorf("--%s names no %s; give a name, or leave the option out", o[0], o[1])
+		}
+	}
 	stages := splitList(ns.Str("stages"))
 	sp, err := spec.Load(ns.Str("trial"), spec.LoadOpts{CleanupOnly: runner.CleanupOnly(stages)})
 	if err != nil {

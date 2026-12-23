@@ -168,6 +168,21 @@ def load_rules(run_dir, home=None):
     return replacement_rules(paths, Path.home() if home is None else home, state.get("archived")), warnings
 
 
+def _repair(run_dir, first, named):
+    """The advice for an attempt that lacks a file which the named stages would write."""
+    from .render import repair_command
+    try:
+        saved = read_json(run_dir / "state.json", {})["stages"]
+        command = repair_command({name: mark.get("status") for name, mark in saved.items()}, run_dir.name, named)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        command = ""
+    if not command:
+        return "its task has not run to an end, so there is no report"
+    if "--stages" not in command:
+        return f"finish its report first, with the model calls that are left: {command}"
+    return f"{first}: {command}"
+
+
 def export_run(run_dir, dest, *, home=None):
     """Write report.html, journey.html and asks.md for one run into `dest` (created with parents).
 
@@ -181,7 +196,7 @@ def export_run(run_dir, dest, *, home=None):
     missing = [src for src, _ in FILES if not (run_dir / src).is_file()]
     if missing:
         raise ExportError(f"{run_dir.name}: cannot export without {', '.join(missing)} in {run_dir} "
-                          "(render the run first: ajx run <trial> --stages render)")
+                          f"({_repair(run_dir, 'render the run first', 'render')})")
     rules, warnings = load_rules(run_dir, home)
     counts = {}
     outputs = []

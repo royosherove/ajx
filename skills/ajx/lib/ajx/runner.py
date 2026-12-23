@@ -180,6 +180,10 @@ def never_raising(log):
     return said
 
 
+class StageRefusalError(RuntimeError):
+    """A named stage that never runs twice in one attempt."""
+
+
 class ProcessRecoveryError(RuntimeError):
     """The attempt stays as it is: its worker is not confirmed stopped, so nothing may verify or archive it."""
 
@@ -539,15 +543,15 @@ def _free_name(prefix):
     return f"{prefix}{n}"
 
 
-def _archive_left_message(left, differs):
+def _archive_left_message(run_id, left, differs):
     """What a finished copy left behind (Go runner.archiveLeftMessage)."""
     parts = []
     if left:
         parts.append(
             "a complete copy is in the run folder, but the original could not be removed: "
             f"{', '.join(left)}. Nothing is lost. To finish, make the original removable (`chmod -R u+w` for "
-            "read-only folders; files made by another user, such as root in a container, need that user) and run the "
-            "trial again with `--stages archive`: ajx compares the original with the copy first and removes it only "
+            "read-only folders; files made by another user, such as root in a container, need that user) and run "
+            f"`ajx run <trial> --runs {run_id} --stages archive`: ajx compares the original with the copy first and removes it only "
             "when the copy holds all of it. That run is always safe to repeat.")
     if differs:
         parts.append(
@@ -561,6 +565,7 @@ def _archive_left_message(left, differs):
 class Run:
     _check_leftovers = ()  # what the checks left running (util.Leftover)
     _wanted = STAGES  # the stages of this call
+    extracted = False  # this call got asks from the reporter
 
     def __init__(self, spec, cell, rep, log, read_only=False):
         """`read_only` checks what is recorded and writes nothing."""
@@ -881,8 +886,12 @@ class Run:
         available = context_shell(f"command -v {shlex.quote(binary)}", ctx, timeout=20, location="environment")
         version = None
         if available["exit_code"] == 0 and self.harness.version_argv:
-            argv = [binary, *self.harness.version_argv[1:]]
-            result = context_shell(shlex.join(argv), ctx, timeout=20, location="environment")
+            # The worker's own program is asked where it was found. Another one is run as it is written, outside
+            # the workspace: never the worker's program with its arguments, which it could take for a task.
+            argv = self.harness.version_argv
+            command = (shlex.join([binary, *argv[1:]]) if argv[0] == self.harness.binary
+                       else "cd / && " + shlex.join(argv))
+            result = context_shell(command, ctx, timeout=20, location="environment")
             text = (result["stdout"] or result["stderr"]).strip()
             version = text.splitlines()[0][:160] if result["exit_code"] == 0 and text else None
         return {"available": available["exit_code"] == 0, "version_before": version,
@@ -1235,15 +1244,16 @@ class Run:
 
     def stage_extract(self):
         if self.state.get("journey_provenance") == JOURNEY_UNAVAILABLE:
-            reporter.write_asks_stub(self.run_dir, "skipped: no journey to extract from")
-            return
+            return reporter.skip_asks(self.run_dir, "no journey to extract from")
         missing = [n for n in ("journey.md", "digest.md") if not (self.run_dir / n).is_file()]
         if missing:
-            reporter.write_asks_stub(self.run_dir, f"skipped: {' and '.join(missing)} missing (narration did not finish)")
-            return
+            return reporter.skip_asks(self.run_dir, f"{' and '.join(missing)} missing (narration did not finish)")
         result = reporter.extract(self.spec, self.run_dir)
         self.state["extract"] = result["proc"]
         self.save()
+        if result.get("failed"):
+            raise RuntimeError(result["failed"])
+        self.extracted = True
 
     def _teardown_needs_environment(self):
         """A teardown retry repeats every command, including previously successful environment steps."""
@@ -1451,7 +1461,7 @@ class Run:
                 except OSError as exc:  # shutil.Error is an OSError
                     message = f"could not move {src} into the run folder: {exc}. That folder is untouched."
                     if left or differs:
-                        message += " Also: " + _archive_left_message(left, differs)
+                        message += " Also: " + _archive_left_message(self.run_id, left, differs)
                     raise RuntimeError(message) from exc
             if moved.get(key) != target:
                 moved[key] = target
@@ -1492,7 +1502,7 @@ class Run:
             if changed:
                 write_json(self.run_dir / name, data)
         if left or differs:
-            raise RuntimeError(_archive_left_message(left, differs))
+            raise RuntimeError(_archive_left_message(self.run_id, left, differs))
 
     # ------------------------------------------------------------------ driver
 
@@ -1672,6 +1682,8 @@ class Run:
                 self.log(f"[{self.run_id}] refusing to redo {blocked}: a task runs once per repetition; add a "
                          f"repetition or delete {self.run_dir}")
                 return self.state
+            if keep_workspace:  # archive is not done, so its mark stays
+                stages = [s for s in stages if s != "archive"]
             if self.state.get("archived"):
                 late = [s for s in stages if s in NOT_REDOABLE_AFTER_ARCHIVE]
                 if late:
@@ -1682,6 +1694,8 @@ class Run:
                 self.log(f"[{self.run_id}] refusing to resume narration after environment release; "
                          "keeping the existing journey")
                 stages = [s for s in stages if s != "narrate"]
+            if not stages:  # every named stage was refused; an empty list below means all stages
+                return self.state
             for s in stages:  # explicitly requested post-processing stages are redone
                 self.state["stages"].pop(s, None)
             self.save()
@@ -1691,14 +1705,18 @@ class Run:
         if self.status("execute") in TERMINAL and not self.done("teardown") and "teardown" not in wanted:
             wanted.append("teardown")  # a crash between execute and teardown must still tear down
         self._wanted = wanted
+        # A plain rerun that tells the journey or extracts the asks again (they had failed) also does again
+        # what is made from them: a finished extract or report would still show the failure.
+        stale = False
         for stage in STAGES:
-            if stage not in wanted or self._skip(stage):
+            if stage not in wanted or self._skip(stage) and not (stale and stage in ("extract", "measure", "render")):
                 continue
             if stage == "archive" and not self.state.get("paths"):
                 continue
             if not self._ready(stage):
                 self.log(f"[{self.run_id}] skip {stage}: prerequisites {PREREQS.get(stage)} not reached")
                 continue
+            stale = stale or not stages and stage in ("narrate", "extract")
             self._gate.open = True  # no stop is being answered here
             unstopped = None
             try:
@@ -1971,6 +1989,11 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 raise specmod.SpecError("no recorded attempts were found for cleanup")
             log("Recovering original attempts with cleanup and offline rendering only.")
         runs = [] if dry_run else [Run(spec, c, r, log) for c, r in plan]
+        for run in runs:  # refuse the whole request before anything starts, as the Go CLI does
+            blocked = [s for s in stages or () if s in NOT_REDOABLE and run.status(s) in TERMINAL and not run._setup_cut()]
+            if blocked:
+                raise StageRefusalError(f"{run.run_id}: refusing to redo {blocked}: a task runs once per repetition; "
+                                        "use a new repetition or output directory")
         if not recovery:
             meta.update({
                 "trial_id": spec["trial"]["id"], "product": spec["trial"]["product"], "trial_file": spec["path"],
@@ -2024,7 +2047,9 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             since = inputs_since(spec)
             if not recovery:   # cleanup makes no verdict
                 since.note_end(spec)
-        render.matrix_report(spec, synthesize=synthesize and not recovery, log=log,
+        # Named stages start what they name: the asks are grouped again only when one of them extracted asks.
+        kept_only = bool(stages) and not any(run.extracted for run in runs)
+        render.matrix_report(spec, synthesize=synthesize and not recovery, kept_only=kept_only, log=log,
                              changed_since=inputfiles.listing(since.changed))
     finally:
         release_lock(lock)

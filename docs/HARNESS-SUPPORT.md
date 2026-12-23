@@ -155,7 +155,10 @@ in the table above.
 ## Extend an adapter
 
 For a worker, define `[adapters.<name>]` with an argv template or implement the
-`Harness` contract. For reporting, implement
+`Harness` contract. `version` names the command that prints the agent's version. In
+an environment profile it runs before and after the task; when its program is
+not the first word of `execute`, it runs outside the task's workspace.
+For reporting, implement
 `report(ctx, prompt, schema=None) -> {proc, text, structured}` and set
 `can_report = True`. Use a fresh session with explicit tool restrictions.
 AJX performs response validation and credential cleanup around the call.

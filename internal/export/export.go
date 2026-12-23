@@ -39,6 +39,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/royosherove/ajx/internal/render"
 	"github.com/royosherove/ajx/internal/render/pyfmt"
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -524,6 +525,22 @@ func loadRules(runDir, home string) ([]Rule, []any, error) {
 	return ReplacementRules(paths, home, util.Map(state["archived"])), warnings, nil
 }
 
+// repair is the advice for an attempt that lacks a file which stages would write.
+func repair(runDir, first, stages string) string {
+	saved, marks := util.MapOr(readObject(filepath.Join(runDir, "state.json"))["stages"]), util.M{}
+	for name, mark := range saved {
+		marks[name] = util.Get(mark, "status")
+	}
+	command := strings.Trim(render.RepairCommand(marks, pyfmt.Name(runDir), stages), "`")
+	switch {
+	case command == "":
+		return "its task has not run to an end, so there is no report"
+	case !strings.Contains(command, "--stages"):
+		return "finish its report first, with the model calls that are left: " + command
+	}
+	return first + ": " + command
+}
+
 // ExportRun writes report.html, journey.html and asks.md for one run into
 // dest (created with parents). It returns M{files, replacements, dest,
 // warnings} plus replacement_order, the labels in Python's dict order for
@@ -540,8 +557,8 @@ func ExportRun(runDir, dest string, o ExportOpts) (M, error) {
 		}
 	}
 	if len(missing) > 0 {
-		return nil, &Error{fmt.Sprintf("%s: cannot export without %s in %s (render the run first: ajx run <trial> --stages render)",
-			pyfmt.Name(runDir), strings.Join(missing, ", "), pyfmt.CleanPath(runDir))}
+		return nil, &Error{fmt.Sprintf("%s: cannot export without %s in %s (%s)",
+			pyfmt.Name(runDir), strings.Join(missing, ", "), pyfmt.CleanPath(runDir), repair(runDir, "render the run first", "render"))}
 	}
 	rules, warnings, err := loadRules(runDir, o.Home)
 	if err != nil {

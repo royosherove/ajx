@@ -57,6 +57,7 @@ type Run struct {
 	authCleaned     bool             // the auth plugin's own cleanup was called: once per copy
 	checkLeftovers  []*util.Leftover // what the checks left running
 	wanted          []string         // the stages of this call
+	extracted       bool             // this call got asks from the reporter
 }
 
 // NewRun loads (or starts) the state of one attempt.
@@ -801,8 +802,13 @@ func (r *Run) harnessFacts(ctx *plugin.Ctx, refresh bool) (M, error) {
 	}
 	var version any
 	if va := r.Harness.Base().VersionArgv; exitZero(available) && len(va) > 0 {
-		argv := append([]string{binary}, va[1:]...)
-		result, err := r.contextShell(util.ShellJoin(argv), ctx, 20, "environment")
+		// The worker's own program is asked where it was found. Another one is run as it is written, outside the
+		// workspace: never the worker's program with its arguments, which it could take for a task.
+		command := "cd / && " + util.ShellJoin(va)
+		if va[0] == r.Harness.Base().BinaryName {
+			command = util.ShellJoin(append([]string{binary}, va[1:]...))
+		}
+		result, err := r.contextShell(command, ctx, 20, "environment")
 		if err != nil {
 			return nil, err
 		}
@@ -1315,7 +1321,7 @@ func narrationFailureSummary(message string) string {
 
 func (r *Run) stageExtract() error {
 	if util.S(r.State["journey_provenance"]) == JourneyUnavailable {
-		return reporter.WriteAsksStub(r.RunDir, "skipped: no journey to extract from", nil)
+		return reporter.SkipAsks(r.RunDir, "no journey to extract from")
 	}
 	var missing []string
 	for _, n := range []string{"journey.md", "digest.md"} {
@@ -1324,15 +1330,21 @@ func (r *Run) stageExtract() error {
 		}
 	}
 	if len(missing) > 0 {
-		return reporter.WriteAsksStub(r.RunDir, "skipped: "+strings.Join(missing, " and ")+
-			" missing (narration did not finish)", nil)
+		return reporter.SkipAsks(r.RunDir, strings.Join(missing, " and ")+" missing (narration did not finish)")
 	}
 	result, err := reporter.Extract(r.goctx, r.Spec, r.RunDir)
 	if err != nil {
 		return err
 	}
 	r.State["extract"] = util.MapOr(result)["proc"]
-	return r.save()
+	if err := r.save(); err != nil {
+		return err
+	}
+	if failed := util.S(result["failed"]); failed != "" {
+		return runtimeErr("%s", failed)
+	}
+	r.extracted = true
+	return nil
 }
 
 // teardownNeedsEnvironment: a teardown retry repeats every command, including
@@ -1729,7 +1741,7 @@ func (r *Run) stageArchive() error {
 			if copied, err = moveTree(src, target); err != nil {
 				message := fmt.Sprintf("could not move %s into the run folder: %s. That folder is untouched.", src, pyMessage(err))
 				if len(left)+len(differs) > 0 {
-					message += " Also: " + archiveLeftMessage(left, differs)
+					message += " Also: " + archiveLeftMessage(r.RunID, left, differs)
 				}
 				return runtimeErr("%s", message)
 			}
@@ -1799,20 +1811,20 @@ func (r *Run) stageArchive() error {
 		}
 	}
 	if len(left)+len(differs) > 0 {
-		return runtimeErr("%s", archiveLeftMessage(left, differs))
+		return runtimeErr("%s", archiveLeftMessage(r.RunID, left, differs))
 	}
 	return nil
 }
 
 // archiveLeftMessage says what a finished copy left behind (Python
 // runner._archive_left_message).
-func archiveLeftMessage(left, differs []string) string {
+func archiveLeftMessage(runID string, left, differs []string) string {
 	var parts []string
 	if len(left) > 0 {
 		parts = append(parts, "a complete copy is in the run folder, but the original could not be removed: "+
 			strings.Join(left, ", ")+". Nothing is lost. To finish, make the original removable (`chmod -R u+w` for "+
-			"read-only folders; files made by another user, such as root in a container, need that user) and run the "+
-			"trial again with `--stages archive`: ajx compares the original with the copy first and removes it only "+
+			"read-only folders; files made by another user, such as root in a container, need that user) and run "+
+			"`ajx run <trial> --runs "+runID+" --stages archive`: ajx compares the original with the copy first and removes it only "+
 			"when the copy holds all of it. That run is always safe to repeat.")
 	}
 	if len(differs) > 0 {

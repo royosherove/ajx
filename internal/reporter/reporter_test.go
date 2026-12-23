@@ -153,7 +153,7 @@ func TestStructuredResponseFromFencedTextIsValidated(t *testing.T) {
 	}
 }
 
-func TestFailedReextractionInvalidatesPreviousRegister(t *testing.T) {
+func TestFailedReextractionKeepsTheGoodRegister(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "journey.md"), []byte("# Synthetic journey"), 0o644)
 	os.WriteFile(filepath.Join(dir, "digest.md"), []byte("Synthetic evidence"), 0o644)
@@ -168,9 +168,16 @@ func TestFailedReextractionInvalidatesPreviousRegister(t *testing.T) {
 	if _, err := reporter.Extract(context.Background(), testSpec(), dir); err == nil {
 		t.Fatal("no error")
 	}
-	status := util.S(pyfmt.ReadMap(filepath.Join(dir, "asks.json"))["extraction_status"])
-	if status != "failed: reporter call raised RuntimeError" {
-		t.Fatal(status)
+	status := func() string { return util.S(pyfmt.ReadMap(filepath.Join(dir, "asks.json"))["extraction_status"]) }
+	if status() != "ok" {
+		t.Fatal(status())
+	}
+	if err := reporter.SkipAsks(dir, "no journey"); err == nil || status() != "ok" {
+		t.Fatal("good asks were replaced, or it was not said:", err, status())
+	}
+	os.Remove(filepath.Join(dir, "asks.json"))
+	if _, err := reporter.Extract(context.Background(), testSpec(), dir); err == nil || status() != "failed: reporter call raised RuntimeError" {
+		t.Fatal(err, status())
 	}
 	if render.ReviewStatus(dir, M{"journey_provenance": "self"}) != "incomplete" {
 		t.Fatal("review should be incomplete")
@@ -221,13 +228,19 @@ func TestExtractAssignsIDsCostsAndErrata(t *testing.T) {
 	if !strings.Contains(string(journey), "- x -> evidence: y (E-001)") {
 		t.Fatal(string(journey))
 	}
-	// An invalid register becomes a failed stub naming the reason.
+	// An invalid register becomes a failed stub naming the reason, unless good asks are there.
 	reporter.Call = func(context.Context, M, string, string, string, M) (M, error) {
 		return M{"proc": M{"is_error": true, "timed_out": true}, "text": "", "structured": nil}, nil
 	}
 	res, err = reporter.Extract(context.Background(), testSpec(), dir)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || util.Get(res, "asks", "extraction_status") != "ok" ||
+		res["failed"] != "reporter returned no valid register (timeout); the asks of the earlier extraction are kept" {
+		t.Fatal(res, err)
+	}
+	os.Remove(filepath.Join(dir, "asks.json"))
+	res, err = reporter.Extract(context.Background(), testSpec(), dir)
+	if err != nil || res["failed"] != "reporter returned no valid register (timeout)" {
+		t.Fatal(res, err)
 	}
 	if got := util.Get(res, "asks", "extraction_status"); got != "failed: reporter returned no valid register (timeout)" {
 		t.Fatal(got)

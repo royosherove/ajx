@@ -165,7 +165,28 @@ def write_errata(run_dir, errata):
     path.write_text(text, encoding="utf-8")
 
 
+KEPT_ASKS = "; the asks of the earlier extraction are kept"
+
+
+def _good_asks(run_dir):
+    """asks.json holds the asks of an extraction that ended well."""
+    try:
+        return read_json(Path(run_dir) / "asks.json")["extraction_status"] == "ok"
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return False
+
+
+def skip_asks(run_dir, why):
+    """Record why no asks can be extracted. Good asks stay, and then it is an error."""
+    if _good_asks(run_dir):
+        raise RuntimeError(why + KEPT_ASKS)
+    write_asks_stub(run_dir, f"skipped: {why}")
+
+
 def write_asks_stub(run_dir, status, extractor=None):
+    """An empty asks.json with this extraction status. A failure never replaces good asks: then nothing is written."""
+    if _good_asks(run_dir):
+        return
     write_json(Path(run_dir) / "asks.json", {
         "asks": [], "journey_errata": [], "strengths": [], "gates": [], "no_obstacles_observed": False,
         "extraction_status": status, "extractor": extractor or {}})
@@ -198,8 +219,11 @@ def extract(spec, run_dir):
         data = {}
     if res["proc"].get("is_error") or not isinstance(data, dict) or "asks" not in data:
         reason = res["proc"].get("result_subtype") or ("timeout" if res["proc"].get("timed_out") else "no structured output")
-        write_asks_stub(run_dir, f"failed: reporter returned no valid register ({reason})", extractor)
-        return {"proc": res["proc"], "asks": read_json(run_dir / "asks.json")}
+        failed = f"reporter returned no valid register ({reason})"
+        write_asks_stub(run_dir, f"failed: {failed}", extractor)
+        if _good_asks(run_dir):
+            failed += KEPT_ASKS
+        return {"proc": res["proc"], "asks": read_json(run_dir / "asks.json"), "failed": failed}
     asks = data.get("asks") or []
     for i, ask in enumerate(asks, 1):
         ask["id"] = f"ASK-{i:03d}"
