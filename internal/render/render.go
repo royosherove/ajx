@@ -1448,7 +1448,7 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	wall := "; attempts at once: " + ProfileMD(atOnce)
 	if comparable == false {
 		wall += " (**concurrent runs: wall clock not comparable**)"
-	} else if comparable == nil {
+	} else if comparable == nil && reportui.Timed(rows) > 1 {
 		wall += " (**wall clock may not be comparable**)"
 	}
 	md := []string{"# AJX matrix: " + pyfmt.Str(ix(trial, "product")) + " / " + pyfmt.Str(ix(trial, "id")), "",

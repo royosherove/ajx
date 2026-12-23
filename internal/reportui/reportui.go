@@ -1456,6 +1456,17 @@ func consistencyLabel(key string) string {
 	return strings.ReplaceAll(key, "_", " ")
 }
 
+// Timed counts the runs with a time: one alone has nothing to be compared with.
+func Timed(rows []M) int {
+	n := 0
+	for _, r := range rows {
+		if r["elapsed_seconds"] != nil {
+			n++
+		}
+	}
+	return n
+}
+
 // AtOnce says how many attempts ran at the same time while each timed run did
 // its task, and whether the run times can be compared: true when each ran
 // alone, false when some ran beside others, nil when that is not known.
@@ -1527,7 +1538,7 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 	if consistency["wall_clock_comparable"] == false {
 		out = append(out, `<div class="notice warn"><strong>Concurrent runs.</strong> Run times are shown for context and cannot be compared. `+
 			`How many ran at the same time: `+Esc(consistency["attempts_at_once"])+`.</div>`)
-	} else if consistency["wall_clock_comparable"] == nil {
+	} else if consistency["wall_clock_comparable"] == nil && Timed(rows) > 1 {
 		out = append(out, `<div class="notice warn"><strong>Run times may not be comparable.</strong> `+
 			`How many ran at the same time: `+Esc(consistency["attempts_at_once"])+`.</div>`)
 	}

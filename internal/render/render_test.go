@@ -788,6 +788,16 @@ func TestRunTimesAreComparableOnlyWhenEachRunWasAlone(t *testing.T) {
 	}
 }
 
+// One run has nothing to be compared with, so a time of unknown worth is no warning.
+func TestOneRunOfAnOlderAjxGetsNoWarningAboutTimes(t *testing.T) {
+	p := newProfiles(t)
+	p.makeRun("sample", 1, atOnce(0))
+	p.matrix()
+	if text := read(t, filepath.Join(p.out, "index.html")) + read(t, filepath.Join(p.out, "matrix.md")); strings.Contains(text, "may not be comparable") {
+		t.Error("a warning about comparing one run")
+	}
+}
+
 // A run whose reporter failed has no register: that is not 0 asks, and it is not one of the runs an ask was looked for in.
 func TestARunWithoutARegisterIsNotCounted(t *testing.T) {
 	p := newProfiles(t)

@@ -242,14 +242,18 @@ func Conditions(before, after []Run) (differ []Difference, unchecked []string) {
 // have a time. An attempt that does not record it (an older ajx made it) is no
 // difference: nobody knows.
 func atOnce(differ []Difference, unchecked []string, before, after []Run) ([]Difference, []string) {
-	known := true
+	known, get := true, func(r Run) string { return r.AtOnce }
 	side := func(runs []Run) (timed []Run, values string) {
 		var seen []string
 		for _, r := range runs {
-			if r.Elapsed == nil {
-				continue
+			if r.Elapsed != nil {
+				timed = append(timed, r)
 			}
-			timed = append(timed, r)
+		}
+		if len(timed) == 0 {
+			timed = runs
+		}
+		for _, r := range timed {
 			if r.AtOnce == "" {
 				known = false
 			} else {
@@ -260,11 +264,15 @@ func atOnce(differ []Difference, unchecked []string, before, after []Run) ([]Dif
 	}
 	b, inBefore := side(before)
 	a, inAfter := side(after)
+	counts, others := tally(b, get), tally(a, get)
+	differs := inBefore != inAfter
+	for v, n := range counts {
+		differs = differs || known && n*len(a) != others[v]*len(b) // not the same share of attempts
+	}
 	switch {
-	case inBefore != "" && inAfter != "" && inBefore != inAfter:
-		get := func(r Run) string { return r.AtOnce }
-		differ = append(differ, Difference{AttemptsAtOnce, shown(tally(b, get), len(b), false), shown(tally(a, get), len(a), false)})
-	case !known || len(b) == 0 || len(a) == 0:
+	case inBefore != "" && inAfter != "" && differs:
+		differ = append(differ, Difference{AttemptsAtOnce, shown(counts, len(b), false), shown(others, len(a), false)})
+	case !known:
 		unchecked = append(unchecked, AttemptsAtOnce)
 	}
 	return differ, unchecked

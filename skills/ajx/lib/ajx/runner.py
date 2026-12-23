@@ -2018,7 +2018,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         if dry_run:
             return meta
         # How many tasks run at the same time in this call: `parallel`, or fewer when fewer are still to start.
-        left = sum(run.status("execute") not in TERMINAL for run in runs)
+        # Not one that only cleans up: its setup was cut, or its worker already started in an earlier call.
+        left = sum(run.status("execute") is None and not run._setup_cut() for run in runs)
         for run in runs:
             run.at_once = max(1, min(parallel, left))
         try:

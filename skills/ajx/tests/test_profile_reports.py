@@ -164,6 +164,12 @@ class ProfileReportsTest(unittest.TestCase):
                 self.assertIn(text, (self.out / "matrix.md").read_text(encoding="utf-8"))
                 self.assertIn(page, (self.out / "index.html").read_text(encoding="utf-8"))
 
+    def test_one_run_of_an_older_ajx_gets_no_warning_about_times(self):
+        self.make_run(state_extra={"execute": {"stop_reason": "exit"}})
+        self.matrix()
+        for name in ("index.html", "matrix.md"):
+            self.assertNotIn("may not be comparable", (self.out / name).read_text(encoding="utf-8"))
+
     def test_a_run_without_a_register_is_not_counted(self):
         for rep in (1, 2, 3):
             self.make_run(rep=rep)

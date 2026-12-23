@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -772,6 +773,19 @@ func TestCompareNamesAttemptsThatRanSideBySide(t *testing.T) {
 	if doc["fair"] != false || util.Compact(doc["differences"]) != `[{"after":["1"],"before":["3"],"what":"attempts at once"}]` || change(doc) != nil ||
 		!strings.Contains(text, "  attempts at once: 3 -> 1\n") || !strings.Contains(text, " not comparable\n") || !strings.Contains(text, "The times cannot be compared") {
 		t.Errorf("3 and 1: %s\n%s", util.Compact(doc), text)
+	}
+	// the same two numbers on both sides, in other shares
+	mixed := func(from string, counts ...int) string {
+		dir := t.TempDir()
+		for i, n := range counts {
+			rd := filepath.Join(dir, "runs", fmt.Sprintf("a-r%d", i+1))
+			copyTree(t, from, rd)
+			set(rd, n)
+		}
+		return dir
+	}
+	if doc := compareJSON(t, 0, mixed(before, 3, 3, 1), mixed(before, 3, 1, 1)); doc["fair"] != false || change(doc) != nil {
+		t.Errorf("3, 3, 1 and 3, 1, 1: %s", util.Compact(doc))
 	}
 	set(after, 3)
 	doc = compareJSON(t, 0, before, after)

@@ -696,6 +696,11 @@ def _consistency_label(key):
     return "run times can be compared" if key == "wall_clock_comparable" else key.replace("_", " ")
 
 
+def timed(rows):
+    """The number of runs with a time: one alone has nothing to be compared with."""
+    return sum(row.get("elapsed_seconds") is not None for row in rows)
+
+
 def at_once(rows):
     """How many attempts ran at the same time while each timed run did its task, and whether the run times can be
     compared: True when each ran alone, False when some ran beside others, None when that is not known."""
@@ -734,7 +739,7 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
     if consistency["wall_clock_comparable"] is False:
         out.append('<div class="notice warn"><strong>Concurrent runs.</strong> Run times are shown for context and cannot be compared. '
                    f'How many ran at the same time: {esc(consistency.get("attempts_at_once"))}.</div>')
-    elif consistency["wall_clock_comparable"] is None:
+    elif consistency["wall_clock_comparable"] is None and timed(rows) > 1:
         out.append('<div class="notice warn"><strong>Run times may not be comparable.</strong> '
                    f'How many ran at the same time: {esc(consistency.get("attempts_at_once"))}.</div>')
     if len(consistency["product_versions"]) > 1:

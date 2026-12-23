@@ -385,7 +385,8 @@ func recordInputs(sp M, checked *matrixInspection, log func(string)) error {
 func setAtOnce(runs []*Run, parallel int) {
 	left := 0
 	for _, run := range runs {
-		if !isTerminal(run.Status("execute")) {
+		// Not one that only cleans up: its setup was cut, or its worker already started in an earlier call.
+		if run.Status("execute") == "" && !(run.setupStarted() && !run.done("prepare")) {
 			left++
 		}
 	}
