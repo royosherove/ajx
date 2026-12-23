@@ -135,7 +135,7 @@ class HeldSignInTest(unittest.TestCase):
         shutil.rmtree(self.file.parent)
         self.assertEqual(held_sign_in.watch({}), ([], ""))
         (self.work / "a").write_text(sign_in(1))
-        self.assertEqual((held_sign_in.away([]), held_sign_in.copies_in(self.work, [])), ("", ([str(self.work / "a")], [])))
+        self.assertEqual((held_sign_in.away([]), held_sign_in.copies_in(self.work, [])), ("", ([], [str(self.work / "a")], [])))
 
     def test_copies(self):
         places, _ = held_sign_in.watch({})
@@ -145,13 +145,13 @@ class HeldSignInTest(unittest.TestCase):
         (self.work / "link").symlink_to(self.file)
         (self.work / "other").write_text('{"tokens": {"input_tokens": 12}, "OPENAI_API_KEY": null}')
         (self.work / "deep").chmod(0o500)
-        copies, _ = held_sign_in.copies_in(self.work, places)
+        copies = held_sign_in.copies_in(self.work, places)[0]
         held_sign_in.remove_copies(copies)
         self.assertEqual(sorted(copies), [str(self.work / "deep" / "notes.txt"), str(self.work / "second")])
         self.assertEqual((self.file.read_text(), sorted(p.name for p in self.work.iterdir())), (sign_in(2), ["deep", "link", "other"]))
         (self.root / "way").symlink_to(self.file.parent)
         for folder in (self.root / "way", self.file.parent):   # never the original
-            self.assertEqual(held_sign_in.copies_in(folder, places), ([], []))
+            self.assertEqual(held_sign_in.copies_in(folder, places), ([], [], []))
         self.assertTrue(self.file.exists())
         self.file.write_text(sign_in(5))   # renewed: a copy of what it held before is a copy too, and one of ajx's own that was renewed
         (self.work / "before").write_text(sign_in(2))
@@ -164,32 +164,36 @@ class HeldSignInTest(unittest.TestCase):
         (self.work / "package.json").write_text("{}")
         for name in ("before", "renewed"):
             (self.work / name).unlink()
-        self.assertEqual(held_sign_in.copies_in(self.work, places), ([], []))
+        self.assertEqual(held_sign_in.copies_in(self.work, places), ([], [], []))
 
     def test_what_looks_like_a_sign_in(self):
-        """What a copy held as an agent made it can be known no more."""
+        """It can be another account: such a file never goes."""
         fixture = self.root / "fixture"
         fixture.mkdir()
         for folder in (fixture, self.work):
             (folder / "example.json").write_text(sign_in(1, "EXAMPLE"))
             (folder / "changed.json").write_text(sign_in(1, folder.name))
         (self.work / "bom.json").write_bytes(b"\xef\xbb\xbf" + sign_in(4).encode())
-        (self.work / "key.json").write_text('{"OPENAI_API_KEY": "MADE-UP-KEY"}')
-        for name, text in {"list": '["access_token"]', "null": '{"tokens": {"access_token": null}}', "text": 'x["access_token"]' * 3, "cut": sign_in(4)[:-1]}.items():
+        (self.work / "key.json").write_text('{"OPENAI_API_KEY": "MADE-UP-KEY", "tokens": null}')
+        (self.work / "dist").mkdir()
+        (self.work / "dist" / "again.json").write_text(sign_in(1, "EXAMPLE"))
+        for name, text in {"app": '{"OPENAI_API_KEY": "sk-your-key-here", "port": 80}', "list": '["access_token"]', "null": '{"tokens": {"access_token": null}}', "text": 'x["access_token"]' * 3, "cut": sign_in(4)[:-1]}.items():
             (self.work / name).write_text(text)
-        copies, _ = held_sign_in.copies_in(self.work, [], fixture=str(fixture))
-        self.assertEqual([os.path.basename(path) for path in copies], ["bom.json", "changed.json", "key.json"])
+        copies, alike, _ = held_sign_in.copies_in(self.work, [], fixture=str(fixture))
+        self.assertEqual((copies, [os.path.basename(path) for path in alike]), ([], ["bom.json", "changed.json", "key.json"]))
+        self.assertIn("bom.json", held_sign_in.take_copies_out(self.work, []))
+        self.assertTrue((self.work / "bom.json").exists())
 
     @unittest.skipIf(os.geteuid() == 0, "root can read all")
     def test_what_it_cannot_look_into(self):
         places, _ = held_sign_in.watch({})
         (self.work / "shut").mkdir()
         for path in (self.work / "shut" / "x", self.work / "two", self.work / "small"):
-            path.write_text(sign_in(1) if path.name != "small" else "{}")
+            path.write_text(sign_in(2) if path.name != "small" else "{}")
             path.chmod(0)
         os.link(self.work / "two", self.root / "elsewhere")   # that can be a file of the person: its rights stay
         (self.work / "shut").chmod(0)
-        self.assertEqual(held_sign_in.copies_in(self.work, places), ([str(self.work / "shut" / "x")], [str(self.work / "two")]))
+        self.assertEqual(held_sign_in.copies_in(self.work, places), ([str(self.work / "shut" / "x")], [], [str(self.work / "two")]))
         self.assertEqual([oct((self.work / name).stat().st_mode & 0o777) for name in ("shut", "two")], ["0o0", "0o0"])
         (self.work / "shut").chmod(0o700)
         self.assertEqual((self.work / "shut" / "x").stat().st_mode & 0o777, 0)
@@ -213,6 +217,96 @@ class HeldSignInTest(unittest.TestCase):
         self.assertIn(str(kept), util.sign_in_notes()[0])
         shutil.rmtree(kept)
         self.assertEqual(held_sign_in.held_calls(self.root / "out"), [])
+
+    def test_a_report_call_that_can_only_be_renamed(self):
+        """Its folder and the place for it are on two disks, and a file in it cannot be read."""
+        from ajx import runner
+        out, other = self.root / "trials" / "t" / "ajx-reports" / "p" / "t", self.root / "ws"
+        scratch = out / "extract.reporter"
+        scratch.mkdir(parents=True)
+        other.mkdir()
+        spec = {"trial": {"workspace_root": str(other), "output_dir": str(out)}}
+        with mock.patch.object(runner, "_move_tree", side_effect=PermissionError(13, "no")):
+            held_sign_in.hold_call(spec, str(scratch), "", held_sign_in.UNSURE_CALL + "x")
+        self.assertFalse(scratch.exists())
+        [near] = [path for path in (self.root / "trials").iterdir() if path.name.startswith("kept-report-call-")]
+        self.assertTrue((near / "call").is_dir())
+        self.assertNotIn("only a part", "".join(util.sign_in_notes()))
+        scratch.mkdir()
+        util._SIGN_IN_NOTES.clear()
+        with mock.patch.object(runner, "_move_tree", side_effect=PermissionError(13, "no")), mock.patch.object(util, "nearest_folders", return_value=[]):
+            held_sign_in.hold_call(spec, str(scratch), "", held_sign_in.UNSURE_CALL + "x")
+        self.assertIn("could not take the folders", "".join(util.sign_in_notes()))
+
+    def test_a_cut_report_call_whose_note_is_gone(self):
+        scratch = self.root / "trials" / "t" / "ajx-reports" / "p" / "t" / "extract.reporter"
+        scratch.mkdir(parents=True)
+        (self.root / "ws").mkdir()
+        spec = {"trial": {"workspace_root": str(self.root / "ws"), "output_dir": str(scratch.parent)}}
+        (scratch / "extract.response.txt").write_text("a call that ended well")
+        self.assertFalse(held_sign_in.hold_left_call(spec, scratch))
+        shutil.copyfile(self.file, scratch / "a")
+        self.assertTrue(held_sign_in.hold_left_call(spec, scratch))
+        self.assertFalse(scratch.exists())
+        [kept] = (self.root / "ws").iterdir()
+        self.assertEqual((kept / "call" / "a").read_text(), sign_in(2))
+
+    def test_a_cut_report_call_that_has_the_only_file(self):
+        """Its agent moved the sign-in into the private folder, and removed or overwrote ajx's note."""
+        scratch = self.root / "trials" / "t" / "ajx-reports" / "p" / "t" / "extract.reporter"
+        spec = {"trial": {"workspace_root": str(self.root / "ws"), "output_dir": str(scratch.parent)}}
+        (self.root / "ws").mkdir()
+        for note in (None, "{}", '{"places": []}'):
+            for back in (False, True):   # the person signed in again, or put it back
+                with self.subTest(note=note, back=back):
+                    scratch.mkdir(parents=True)
+                    self.file.write_text(sign_in(2))
+                    held_sign_in._KNOWN.clear()
+                    private = util.ReporterFolder.new(spec, scratch)
+                    self.file.rename(private.path / "auth.json")
+                    if note:
+                        (scratch / held_sign_in.AT_WORK).write_text(note)
+                    if back:
+                        shutil.copyfile(private.path / "auth.json", self.file)
+                    if not note:
+                        self.assertTrue(held_sign_in.hold_left_call(spec, scratch), "it is at work")
+                        self.assertTrue((private.path / "auth.json").exists())
+                    private.close()
+                    self.assertEqual(held_sign_in.hold_left_call(spec, scratch), not back)
+                    self.assertEqual([path.read_text() for path in (self.root / "ws").rglob("auth.json")], [sign_in(2)])
+                    shutil.rmtree(self.root / "trials")
+                    for folder in (self.root / "ws").iterdir():
+                        shutil.rmtree(folder)
+
+    def test_two_cut_report_calls_and_a_new_sign_in(self):
+        """Each private folder is looked at, whatever the order of their names, and the call's own config folder."""
+        scratch = self.root / "trials" / "t" / "ajx-reports" / "p" / "t" / "extract.reporter"
+        spec = {"trial": {"workspace_root": str(self.root / "ws"), "output_dir": str(scratch.parent)}}
+        (self.root / "ws").mkdir()
+        for place in (0, 1, "config"):
+            for noted in (False, True):
+                with self.subTest(place=place, noted=noted):
+                    (scratch / "config").mkdir(parents=True)
+                    self.file.write_text(sign_in(2))
+                    held_sign_in._KNOWN.clear()
+                    places = held_sign_in.record(held_sign_in.watch(spec)[0])
+                    folders = [util.ReporterFolder.new(spec, scratch) for _ in range(2)] if place != "config" else []
+                    for folder in folders:
+                        (folder.path / "session.log").write_text("x")
+                        folder.close()
+                    self.file.rename(scratch / "config" / "auth.json" if place == "config" else sorted(folder.path for folder in folders)[place] / "auth.json")
+                    if noted:
+                        (scratch / held_sign_in.AT_WORK).write_text(json.dumps({"places": places}))
+                    self.file.write_text(sign_in(5, "NEW"))   # the person signed in again
+                    held_sign_in._KNOWN.clear()
+                    held_sign_in._SUMS.clear()
+                    self.assertTrue(held_sign_in.hold_left_call(spec, scratch))
+                    self.assertFalse(scratch.exists())
+                    self.assertEqual([path.read_text() for path in (self.root / "ws").rglob("auth.json")], [sign_in(2)])
+                    self.assertEqual(len(list((self.root / "ws").rglob("session.log"))), len(folders))
+                    shutil.rmtree(self.root / "trials")
+                    for folder in (self.root / "ws").iterdir():
+                        shutil.rmtree(folder)
 
     def test_a_report_call_that_is_at_work_is_left_alone(self):
         import subprocess

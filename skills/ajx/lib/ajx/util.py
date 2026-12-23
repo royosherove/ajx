@@ -1227,6 +1227,19 @@ def sign_in_root(spec):
                        "repository, or cannot be written; set trial.workspace_root to a folder outside of both")
 
 
+def nearest_folders(spec, path):
+    """The folders to which a rename can move path, out of the trial's folder with its reports and of any git repository, the
+    nearest first."""
+    output = Path(os.path.realpath(spec["trial"].get("output_dir") or os.path.dirname(path)))
+    top = [at for at in (output, *output.parents) if at.name == "ajx-reports"] or [output]   # all of it can be shared
+    found = []
+    with suppress(OSError):
+        disk = os.stat(path).st_dev
+        found = [str(at) for at in list(top[-1].parent.parents)[:-1] if os.stat(at).st_dev == disk
+                 and not _taken_along(at, output) and os.access(at, os.W_OK | os.X_OK)]
+    return found
+
+
 _REPORTER_FOLDER = re.compile(r"ajx-reporter-[0-9a-f]{10}-[0-9A-Za-z_]+")
 _SIGN_IN_NOTES = []
 
@@ -1290,6 +1303,28 @@ class ReporterFolder:
     def left(cls, spec, scratch):
         """The private folders that killed ajx left of calls whose own folder is scratch. Each is locked now: end
         with remove_left."""
+        found = []
+        for path, pointer in sorted(cls._all_of(spec, scratch).items()):
+            try:
+                found.append(cls(path, pointer))
+            except OSError:
+                continue
+        return found
+
+    @classmethod
+    def at_work(cls, spec, scratch, left):
+        """An ajx that is at work holds a private folder of a call whose own folder is scratch. left: those that this
+        process took."""
+        for path in set(cls._all_of(spec, scratch)) - {str(folder.path) for folder in left}:
+            with suppress(OSError):
+                info = os.lstat(path)
+                if stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid():
+                    return True
+        return False
+
+    @staticmethod
+    def _all_of(spec, scratch):
+        """All private folders of such calls, each with the note in scratch that names it."""
         scratch, pointers = Path(scratch), {}
         for note in scratch.glob("*.at") if scratch.is_dir() and not scratch.is_symlink() else ():
             if _REPORTER_FOLDER.fullmatch(note.stem) and note.is_file() and not note.is_symlink():
@@ -1311,13 +1346,7 @@ class ReporterFolder:
                 continue
             for name in names:
                 pointers.setdefault(os.path.join(root, name), scratch / f"{name}.at")
-        found = []
-        for path, pointer in sorted(pointers.items()):
-            try:
-                found.append(cls(path, pointer))
-            except OSError:
-                continue
-        return found
+        return pointers
 
     def close(self):
         """Leave the folder as it is."""

@@ -644,7 +644,7 @@ var errUnread = errors.New("cannot be read")
 // leaveOut takes out of the workspace what is not kept with the reports, and
 // says so once. stays: that could not be done, so the whole workspace stays
 // where it is, outside the reports.
-func (r *Run) leaveOut(copies, unread []string) (stays bool, err error) {
+func (r *Run) leaveOut(found foundInWorkspace) (stays bool, err error) {
 	workspace := util.S(r.paths()["workspace"])
 	delete(r.State, "workspace_waits")
 	if st, err := os.Lstat(workspace); workspace == "" || err != nil || !st.IsDir() || !r.ownedPath(workspace) {
@@ -676,7 +676,7 @@ func (r *Run) leaveOut(copies, unread []string) (stays bool, err error) {
 			return path == name || strings.HasPrefix(path, strings.TrimSuffix(name, "/")+"/")
 		})
 	}
-	for _, path := range copies {
+	for _, path := range found.copies {
 		if !goes(path) {
 			names = append(names, path)
 		}
@@ -690,10 +690,16 @@ func (r *Run) leaveOut(copies, unread []string) (stays bool, err error) {
 			"workspace stays at %s until then. Run the trial again with `--runs %s --stages %s,render`",
 			strings.Join(waits, " and "), leftOutListing(names), workspace, r.RunID, strings.Join(waits, ","))
 	}
-	not := "take out what your git ignores"
-	if i := slices.IndexFunc(unread, func(path string) bool { return !goes(path) }); err == nil && i >= 0 {
-		not = "look for a copy of your Codex sign-in in all of it"
-		err = &fs.PathError{Path: filepath.Join(workspace, unread[i]), Err: errUnread}
+	not, then := "take out what your git ignores", ""
+	unsure := func(paths []string, why error) {
+		not = "rule out that a Codex sign-in is in it"
+		err = &fs.PathError{Path: workspace, Err: fmt.Errorf("%s %w", leftOutListing(paths), why)}
+	}
+	if unread := slices.DeleteFunc(slices.Clone(found.unread), goes); err == nil && len(found.alike) > 0 {
+		unsure(found.alike, errors.New("looks like one that ajx does not know"))
+		then = fmt.Sprintf(". To keep the rest, take that out and run the trial again with `--runs %s --stages archive,render`", r.RunID)
+	} else if err == nil && len(unread) > 0 {
+		unsure(unread, errUnread)
 	}
 	for _, name := range names {
 		if err == nil {
@@ -706,12 +712,11 @@ func (r *Run) leaveOut(copies, unread []string) (stays bool, err error) {
 		if errors.As(err, &pe) {
 			why = pe.Path + ": " + pe.Err.Error()
 		}
-		again := ""
 		if errors.Is(err, os.ErrPermission) || errors.Is(err, errUnread) {
-			again = fmt.Sprintf(". To keep it after all: `%s`, then run the trial again with `--runs %s --stages archive,render`", r.takeBack(workspace), r.RunID)
+			then = fmt.Sprintf(". To keep it after all: `%s`, then run the trial again with `--runs %s --stages archive,render`", r.takeBack(workspace), r.RunID)
 		}
 		r.Log(fmt.Sprintf("[%s] the workspace is not kept with the reports, because ajx could not %s (%s). "+
-			"It stays at %s and can hold secrets; delete it when you do not need it%s", r.RunID, not, why, workspace, again))
+			"It stays at %s and can hold secrets; delete it when you do not need it%s", r.RunID, not, why, workspace, then))
 		return true, nil
 	}
 	if err != nil {

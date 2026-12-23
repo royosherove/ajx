@@ -67,7 +67,7 @@ type = "claude-bedrock"
 env = { AWS_PROFILE = "sandbox", AWS_REGION = "us-east-1" }
 identity_cmd = ["aws", "sts", "get-caller-identity", "--profile", "sandbox"]
 
-[auth.openai]
+[auth.openai]                        # Codex with an API key: ajx also hands it over as CODEX_API_KEY, which Codex reads today
 type = "openai-api"
 env = { OPENAI_API_KEY = "${OPENAI_API_KEY}" }
 

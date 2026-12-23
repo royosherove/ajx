@@ -171,7 +171,7 @@ auth = "a"
         attempt = out / "runs" / "c-r1" / "extract.reporter" / "config"
         for folder in (old, live, attempt):
             folder.mkdir(parents=True, exist_ok=True)
-            (folder / "auth.json").write_text("{}")
+            shutil.copyfile(root / "login" / "auth.json", folder / "auth.json")
         os.utime(old, (1, 1))
         runner.run_matrix(spec, log=lambda _: None, synthesize=False)
         self.assertEqual(self.copies(root), [str((live / "auth.json").relative_to(root))],
@@ -492,7 +492,7 @@ timeout = 100
                             reporter._reporter_call(spec, root / "out", "synthesize", "x")
                         except RuntimeError as exc:   # held, and no call is made after that one
                             self.assertIn(act, (folder_moved_in, file_moved_in), exc)
-                            self.assertIn("your Codex sign-in ", str(exc))
+                            self.assertRegex(str(exc), "your Codex sign-in (may have been moved|was there when ajx started)")
                 runner._purge_reporter_copy(root / "out" / "synthesize.reporter", self.fail)
                 self.assertEqual((root / "precious").read_text(), "the person's")
                 kept = [p for p in root.rglob("auth.json") if not p.is_symlink() and p.read_text() == '{"made-up": "no sign-in"}'

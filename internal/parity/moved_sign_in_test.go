@@ -31,6 +31,7 @@ func TestParityMovedSignIn(t *testing.T) {
 		then      string // what the person does after the run
 		before    string // and before it
 		unread    bool   // ajx cannot look into it, so the workspace stays where it is
+		alike     bool   // ajx knows only its form: the same
 		api       bool   // the reporter has a key of the API, so its calls get no copy
 	}{
 		{name: "into the workspace", act: `mv "$OWN" auth.json`},
@@ -52,11 +53,14 @@ func TestParityMovedSignIn(t *testing.T) {
 		{name: "a closed copy with two names", act: `cp "$OWN" x; ln x y; chmod 0 x`, stays: true, unread: true},
 		{name: "a renewed copy in a kept workspace", act: renew + `mkdir b; cp "$CODEX_HOME/auth.json" b/`, more: []string{"--keep-workspace"}, stays: true},
 		{name: "a renewed copy by stages", act: renew + `cp "$CODEX_HOME/auth.json" b`, more: []string{"--stages", "prepare,execute"}, stays: true},
-		{name: "a copy that was renewed again", act: renew + `cp "$CODEX_HOME/auth.json" b; ` + strings.ReplaceAll(renew, "2099-03", "2099-04"), stays: true},
+		{name: "a copy that was renewed again", act: renew + `cp "$CODEX_HOME/auth.json" b; ` + strings.ReplaceAll(renew, "2099-03", "2099-04"), stays: true, alike: true},
 		{name: "killed after a copy in a report call", act: `cp "$OWN" a.json`, stage: "extract", kill: true, stays: true},
 		{name: "a second name", act: `ln "$OWN" x`, stays: true},
 		{name: "by a report call", act: `mv "$OWN" auth.json`, stage: "extract"},
 		{name: "by a report call over its copy", act: `mv -f "$OWN" "$CODEX_HOME/auth.json"`, stage: "extract"},
+		{name: "killed in a report call whose note went", act: `mv -f "$OWN" "$CODEX_HOME/auth.json"; rm -f *.json`, stage: "extract", kill: true},
+		{name: "killed after it went over another name and a new sign-in", act: `mv "$OWN" "$CODEX_HOME/b.json"; rm "$CODEX_HOME/auth.json"`, kill: true,
+			then: `echo '{"auth_mode":"chatgpt","tokens":{"refresh_token":"NEW"},"last_refresh":"2099-01-02T00:00:00Z"}' > "$OWN"`},
 		{name: "keep the workspace", act: `mv "$OWN" auth.json`, more: []string{"--keep-workspace"}},
 		{name: "by stages", act: `mv "$OWN" auth.json`, more: []string{"--stages", "prepare,execute"}},
 		{name: "killed after it went over the copy", act: `mv -f "$OWN" "$CODEX_HOME/auth.json"`, kill: true},
@@ -194,8 +198,8 @@ config = "clean"
 					if there := err == nil && string(data) == own; c.stays && !there {
 						t.Errorf("%s: the person's file in its place: %v", when, there)
 					}
-					if c.unread && when == "the run" {
-						if _, err := os.Lstat(at("repo/t/ajx-reports/p/t/runs/c-r1/workspace")); err == nil || code != 0 || !strings.Contains(out, "could not look for a copy of your Codex sign-in in all of it") || !strings.Contains(out, "To keep it after all: `chmod -R u+rwX "+at("ws")) {
+					if c.alike || c.unread && when == "the run" {
+						if _, err := os.Lstat(at("repo/t/ajx-reports/p/t/runs/c-r1/workspace")); err == nil || code != 0 || !strings.Contains(out, "could not rule out that a Codex sign-in is in it") || c.unread && !strings.Contains(out, "To keep it after all: `chmod -R u+rwX "+at("ws")) {
 							t.Errorf("%s: exit %d, stored %v\n%s", when, code, err == nil, out)
 						}
 					} else if c.stays {
@@ -238,7 +242,7 @@ config = "clean"
 				next := map[string]string{"py": "go", "go": "py"}[which]
 				for _, cli := range []string{next, which} {
 					var more []string
-					if c.unread { // look opened it
+					if c.unread || c.alike { // look opened it
 						more = []string{"--stages", "archive,render"}
 					}
 					code, out = ajx(cli, more...)

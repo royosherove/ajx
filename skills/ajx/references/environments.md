@@ -210,11 +210,31 @@ No model is called, and no secret is read or printed.
 | Agent | What doctor asks | When it cannot tell (`NOT CHECKED`) |
 |---|---|---|
 | Claude Code | `claude auth status`; with Bedrock `aws sts get-caller-identity` | before version 2.1.325, where asking is not safe; Vertex AI and Foundry without a key; Bedrock without `aws`, or with `awsCredentialExport` or `awsAuthRefresh` in its settings |
-| Codex | `codex login status`, for `codex-chatgpt` where the saved sign-in lies | a `codex-provider` without a key; `OPENAI_API_KEY` alone, which newer versions do not read |
+| Codex | `codex login status`, for `codex-chatgpt` where the saved sign-in lies | a `codex-provider` without a key; before version 0.44.0 a key beside a saved sign-in |
 | Kiro CLI | `kiro-cli whoami` | |
 | Cursor Agent | `cursor-agent status` | |
 | Gemini CLI | whether `~/.gemini` is there at all | always, when it is |
 | Copilot CLI | nothing | without a token in the environment |
+
+An OpenAI API key for Codex needs the auth type `openai-api`. Codex itself reads `OPENAI_API_KEY` only before version
+0.35.0, and `CODEX_API_KEY` from 0.44.0. With that type AJX gives your `OPENAI_API_KEY` to Codex as `CODEX_API_KEY` too. It
+stands in place of a `CODEX_API_KEY` of your own and wins over a saved sign-in. Setup, preflight, checks and cleanup do not
+get that second name. Without the key `doctor` says `NOT READY` and `run` refuses, so that Codex takes no other sign-in in its
+place; `validate` does not ask for it. A Codex from 0.35.0 to 0.43.0 reads no key at all: update it.
+With `config = "user"` an `OPENAI_BASE_URL` that is not OpenAI's own is refused: a Codex before 0.44.0 would send your saved sign-in there.
+So is one behind a `runner.prefix` that may not pass the key on (ssh, sudo, `env -i`, a script that AJX does not know): Codex could send a sign-in of that side
+there. Set key and address up on that side and use the auth type `inherit`.
+
+An `OPENAI_BASE_URL` (a gateway) goes to Codex as its setting `openai_base_url` too, because newer versions do not read the
+variable. (Behind a `runner.prefix` or in a docker runner it stands, as a model provider `ajx`, in the `config.toml` of the clean Codex folder of the attempt
+while Codex runs, so it is lost together with that folder. A prefix that passes variables on
+by name has to name `CODEX_HOME` and `AJX_OPENAI_API_KEY`, the key for that provider.) It stands in the process list, so one that holds a user, a password or a query is refused: use `codex-provider`, with the secret in a
+variable that its `env_key` or `env_http_headers` names.
+AJX does not give Codex a gateway's key without its address, so the address belongs beside the key: write `OPENAI_BASE_URL` in
+the `env` of the auth profile, with a profile of its own for each address (OpenAI's own is `https://api.openai.com/v1`).
+`validate`, `doctor` and `run` refuse before any start when that is empty, when a cell's `env` names another one, or when the
+profile has none and the trial names one anywhere else (`OPENAI_BASE_URL`, a `base_url`, `--env-file`). AJX does not see an address that is only in your own `~/.codex/config.toml`, in an
+image, or in a script that a runner starts. A command of your own from `[adapters.*]` gets the second name only when there is no address.
 
 An agent that says it is signed out, or whose sign-in has ended, is `NOT READY`. A sign-in that is there, or a
 key that is set, is `READY`: whether the provider accepts it shows only in a model call, so the `READY` line says
@@ -533,10 +553,11 @@ The trial's own `[[teardown]]` runs also while an attempt is held, and can delet
 `CODEX_HOME` that only the trial names, and that its own setup made or its own teardown removes, may go. When a setup or teardown makes a link that was there
 lead elsewhere, AJX cannot tell that from an agent's doing, so it holds the attempt.
 A renewal of the sign-in in its place, or a new `codex login`, is no change; a new API key during a run is.
-While your sign-in is in its place, copies of it, and files with the form of a Codex sign-in that your fixture
-does not have too, are left out of the reports, also when a later command archives a workspace that
-`--keep-workspace` or a stopped run left. When AJX cannot look into a file there, as one that belongs to root, the whole
-workspace stays outside the reports, and the run says where, with the command that lets AJX finish. The folders of a report call are then moved out.
+While your sign-in is in its place, copies of it are left out of the reports, also when a later command archives a
+workspace that `--keep-workspace` or a stopped run left. A file that AJX cannot read, as one that belongs to root, or that
+has the form of a Codex sign-in that AJX does not know, can be a sign-in too, perhaps the only file of another account. AJX
+does not delete it: the whole workspace stays outside the reports, and the run says where, and what to do to keep the rest. The folders of a report call are then moved out.
+A sample of such a file that lies in your fixture is no reason for that; one that a `[[setup]]` makes is.
 AJX cannot tell a changed file from yours after a hard kill when it had made no copy, notices nothing when
 the sign-in was away already as `ajx` began, does not notice when only another file of `~/.codex` was moved,
 and does not find a copy that is packed, part of another file or in another form.

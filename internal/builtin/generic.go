@@ -65,7 +65,8 @@ var inheritHints = []providerHint{
 		[]string{"CLOUD_ML_REGION", "ANTHROPIC_VERTEX_*", "VERTEX_REGION_*", "GOOGLE_APPLICATION_CREDENTIALS", "CLOUDSDK_*"}},
 	{"CLAUDE_CODE_USE_FOUNDRY", "claude via Microsoft Foundry", []string{"claude-code"}, []string{"ANTHROPIC_FOUNDRY_*", "AZURE_*"}},
 	{"ANTHROPIC_API_KEY", "Anthropic API key", []string{"claude-code"}, []string{"ANTHROPIC_BASE_URL"}},
-	{"OPENAI_API_KEY", "OpenAI API key", []string{"codex"}, []string{"OPENAI_*"}},
+	{"CODEX_API_KEY", "OpenAI API key", []string{"codex"}, []string{"OPENAI_*"}},
+	{"OPENAI_API_KEY", "OpenAI API key", nil, []string{"OPENAI_*"}}, // Codex does not read it since 0.35.0
 	{"GEMINI_API_KEY", "Gemini API key", []string{"gemini-cli"}, nil},
 	{"GOOGLE_GENAI_USE_VERTEXAI", "Gemini via Vertex AI", []string{"gemini-cli"}, []string{"GOOGLE_*", "CLOUDSDK_*"}},
 	{"CURSOR_API_KEY", "Cursor API key", []string{"cursor-agent"}, nil},
@@ -172,7 +173,7 @@ func (a *InheritAuth) Identity(env map[string]string) (string, bool) {
 //
 //	[auth.my-gateway]
 //	type = "env"
-//	env = { OPENAI_BASE_URL = "https://gateway.example", OPENAI_API_KEY = "${GATEWAY_KEY}" }
+//	env = { ANTHROPIC_BASE_URL = "https://gateway.example", ANTHROPIC_AUTH_TOKEN = "${GATEWAY_KEY}" }
 //	unset = ["ANTHROPIC_API_KEY"]
 //	args = []
 //	required_env = ["GATEWAY_KEY"]

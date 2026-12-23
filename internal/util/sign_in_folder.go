@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -57,6 +58,36 @@ func SignInRoot(sp M) (string, error) {
 	}
 	return "", fmt.Errorf("no place for a copy of the sign-in: %s each lie in the output folder or in a git repository, or cannot be "+
 		"written; set trial.workspace_root to a folder outside of both", strings.Join(roots, ", "))
+}
+
+// NearestFolders are the folders to which a rename can move path, out of the
+// trial's folder with its reports and of any git repository, the nearest first.
+func NearestFolders(sp M, path string) (folders []string) {
+	disk := func(path string) (string, bool) {
+		number, err := FolderNumber(path)
+		disk, _, _ := strings.Cut(number, ":")
+		return disk, err == nil
+	}
+	mine, ok := disk(path)
+	output := RealPath(OrStr(S(Get(sp, "trial", "output_dir")), filepath.Dir(path)))
+	top := output // of the reports: all of it can be shared
+	for at := output; at != filepath.Dir(at); at = filepath.Dir(at) {
+		if filepath.Base(at) == "ajx-reports" {
+			top = at
+		}
+	}
+	for at := filepath.Dir(filepath.Dir(top)); ok && at != filepath.Dir(at); at = filepath.Dir(at) {
+		if other, there := disk(at); there && other == mine && !takenAlong(at, output) && syscall.Access(at, 2|1) == nil {
+			folders = append(folders, at)
+		}
+	}
+	return folders
+}
+
+// HasNote: the note in the call's own folder that names this one is there.
+func (f *ReporterFolder) HasNote() bool {
+	_, err := os.Lstat(f.pointer)
+	return err == nil
 }
 
 // ReporterFolder is the private folder that holds the sign-in of one report
@@ -145,6 +176,34 @@ func opened(dir string, info os.FileInfo) {
 // LeftReporterFolders are the private folders that killed ajx left of calls
 // whose own folder is scratch. Each is locked now: end with RemoveLeft.
 func LeftReporterFolders(sp M, scratch string) (left []*ReporterFolder) {
+	pointers := reporterFoldersOf(sp, scratch)
+	for _, dir := range SortedKeys(pointers) {
+		if f := lockReporterFolder(dir, false); f != nil {
+			f.pointer = pointers[dir]
+			left = append(left, f)
+		}
+	}
+	return left
+}
+
+// ReporterAtWork: an ajx that is at work holds a private folder of a call whose
+// own folder is scratch. left are those that this process took.
+func ReporterAtWork(sp M, scratch string, left []*ReporterFolder) bool {
+	for dir := range reporterFoldersOf(sp, scratch) {
+		info, err := os.Lstat(dir)
+		if err != nil || slices.ContainsFunc(left, func(f *ReporterFolder) bool { return f.Path == dir }) {
+			continue
+		}
+		if st, ok := info.Sys().(*syscall.Stat_t); ok && info.IsDir() && int(st.Uid) == os.Geteuid() {
+			return true
+		}
+	}
+	return false
+}
+
+// reporterFoldersOf are all private folders of such calls, each with the note in
+// scratch that names it.
+func reporterFoldersOf(sp M, scratch string) map[string]string {
 	pointers := map[string]string{}
 	if st, err := os.Lstat(scratch); err == nil && st.IsDir() {
 		notes, _ := os.ReadDir(scratch)
@@ -172,13 +231,7 @@ func LeftReporterFolders(sp M, scratch string) (left []*ReporterFolder) {
 			}
 		}
 	}
-	for _, dir := range SortedKeys(pointers) {
-		if f := lockReporterFolder(dir, false); f != nil {
-			f.pointer = pointers[dir]
-			left = append(left, f)
-		}
-	}
-	return left
+	return pointers
 }
 
 // Remove ends the folder of a call that is over. The sign-in of the person is in

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/reporter"
@@ -110,9 +111,11 @@ func (r *Run) lookForCopies() error {
 	if _, noted := r.State["sign_in_places"]; !noted || r.State["sign_ins_checked"] == true || len(r.paths()) == 0 || r.done("archive") {
 		return nil
 	}
-	if _, _, err := r.signInCopies(util.SignInContent(filepath.Join(r.liveRoot("config_dir"), "auth.json"))); err != nil {
+	found, err := r.signInCopies(util.SignInContent(filepath.Join(r.liveRoot("config_dir"), "auth.json")))
+	if err != nil {
 		return err
 	}
+	r.found = &found
 	if !util.WorkerMayRun(r.State) {
 		r.State["sign_ins_checked"] = true // before the copy goes: a later ajx must not miss it
 	}
@@ -189,92 +192,174 @@ func (r *Run) signInAway() string {
 		}
 		record = []any{M{"path": copier.SignInSource()}}
 	}
-	return util.SignInAway(util.PlacesFrom(record), copyOf, copied)
+	places := util.PlacesFrom(record)
+	if why := util.SignInAway(places, copyOf, copied); why != "" || r.State["sign_ins_checked"] == true || r.Runner.Name() == "docker" || r.inContainer() {
+		return why
+	}
+	folders := []string{} // these would be deleted
+	for _, key := range []string{"config_dir", "home_dir", "cache_dir"} {
+		if folder := r.liveRoot(key); folder != "" && noted {
+			folders = append(folders, folder)
+		}
+	}
+	return util.OtherSignIn(folders, false, places)
 }
 
-// signInCopies are the copies in the workspace, as paths below it, of the sign-in
-// that is in its place and of what ajx's own copy held (copied). leaveOut takes
-// them out. When a sign-in that was there is gone, such a copy can be the last one.
-// unread is what it could not look into, when an agent could reach a sign-in.
-func (r *Run) signInCopies(copied []byte) (names, unread []string, err error) {
+// foundInWorkspace is what signInCopies found, as paths below the workspace.
+type foundInWorkspace struct {
+	copies []string // leaveOut takes them out
+	alike  []string // can be a sign-in: the workspace stays where it is
+	unread []string // the same, when an agent could reach a sign-in
+}
+
+// signInCopies looks for copies in the workspace of the sign-in that is in its
+// place and of what ajx's own copy held (copied). When a sign-in that was there is
+// gone, such a copy can be the last one.
+func (r *Run) signInCopies(copied []byte) (found foundInWorkspace, err error) {
 	places := r.signIns
+	recorded, noted := r.State["sign_in_places"]
 	if places == nil {
-		places = util.PlacesFrom(r.State["sign_in_places"])
+		places = util.PlacesFrom(recorded)
 	}
 	workspace := r.liveRoot("workspace")
 	if workspace == "" || r.copied {
-		return nil, nil, nil
+		return found, nil
 	}
-	copies, closed := util.CopiesIn(workspace, util.S(util.Get(r.Spec, "task", "fixture_dir")), places, copied)
-	if util.S(r.State["sign_in_copy_of"]) != "" || len(places) > 0 && r.Runner.Name() != "docker" && !r.inContainer() {
-		for _, path := range closed {
-			if name, err := filepath.Rel(workspace, path); err == nil {
-				unread = append(unread, name)
+	copies, alike, unread := util.CopiesIn(workspace, util.S(util.Get(r.Spec, "task", "fixture_dir")), places, copied)
+	told := map[string]bool{}
+	for _, one := range util.Maps(r.State["sign_in_copies"]) { // found by an earlier look: what they hold may be known no more
+		path := filepath.Join(workspace, util.S(one["path"]))
+		if mark := util.FileMark(path); mark != "" && mark == util.S(one["mark"]) {
+			told[path] = true
+			if !util.Contains(copies, path) {
+				copies = append(copies, path)
 			}
 		}
 	}
-	for _, path := range util.Strings(r.State["sign_ins_gone"]) {
+	gone := util.Strings(r.State["sign_ins_gone"])
+	for _, path := range gone {
 		if len(copies) > 0 && !lexists(path) {
-			return nil, nil, r.holdAttempt(path + " is gone, and a copy of a sign-in is in the workspace")
+			return found, r.holdAttempt(path + " is gone, and a copy of a sign-in is in the workspace")
 		}
 	}
 	if copyOf := util.S(r.State["sign_in_copy_of"]); len(copies) > 0 && copyOf != "" && len(copied) > 0 && util.OtherContent(copyOf, copied) {
-		return nil, nil, r.holdAttempt(copyOf + " does not hold any more what it held, and a copy of that is in the workspace")
+		return found, r.holdAttempt(copyOf + " does not hold any more what it held, and a copy of that is in the workspace")
 	}
-	told := util.Strings(r.State["sign_in_copies"])
-	for _, name := range told { // found by an earlier look: what they hold may be known no more
-		if lexists(filepath.Join(workspace, name)) {
-			names = append(names, name)
+	_, copier := r.Auth.(plugin.SignInCopier) // an older ajx did not note the places
+	if util.S(r.State["sign_in_copy_of"]) == "" && (noted || !copier) {
+		none := noted && len(gone) == 0 && !slices.ContainsFunc(places, func(p util.SignInPlace) bool { return p.Number == "" })
+		if none || r.Runner.Name() == "docker" || r.inContainer() {
+			unread = nil
 		}
 	}
-	for _, path := range copies {
-		if name, err := filepath.Rel(workspace, path); err == nil && !util.Contains(names, name) {
-			names = append(names, name)
+	names := func(paths []string, but []string) (names []string) {
+		for _, path := range paths {
+			if name, err := filepath.Rel(workspace, path); err == nil && !util.Contains(but, path) {
+				names = append(names, name)
+			}
+		}
+		return names
+	}
+	found = foundInWorkspace{names(copies, nil), names(alike, copies), names(unread, copies)}
+	marks := []any{}
+	for i, path := range copies {
+		if utf8.ValidString(found.copies[i]) { // state.json holds no broken text
+			marks = append(marks, M{"path": found.copies[i], "mark": util.FileMark(path)})
 		}
 	}
-	if slices.ContainsFunc(names, func(name string) bool { return !util.Contains(told, name) }) {
-		r.Log(fmt.Sprintf("[%s] copies of your Codex sign-in in the workspace, or files that look like one, which stay out of the reports: %s", r.RunID, leftOutListing(names)))
+	if slices.ContainsFunc(copies, func(path string) bool { return !told[path] }) {
+		r.Log(fmt.Sprintf("[%s] copies of your Codex sign-in in the workspace, which stay out of the reports: %s", r.RunID, leftOutListing(found.copies)))
 	}
-	if len(names) > 0 {
-		r.State["sign_in_copies"] = anyList(names)
+	delete(r.State, "sign_in_copies")
+	if len(marks) > 0 {
+		r.State["sign_in_copies"] = marks
 	}
-	return names, unread, nil
+	return found, nil
 }
 
-// holdCall moves the folders of a report call out of the output folder, whole.
 func holdCall(sp M, scratch, config, why string) error {
+	return holdCalls(sp, scratch, []string{config}, why)
+}
+
+// holdCalls moves the folders of a report call out of the output folder, whole.
+// configs are its private ones: calls that were killed earlier can have left some.
+func holdCalls(sp M, scratch string, configs []string, why string) error {
+	kept, root := "", ""
 	root, err := util.SignInRoot(sp)
-	if err != nil {
-		root = filepath.Dir(scratch)
+	if near := util.NearestFolders(sp, scratch); err != nil && len(near) > 0 {
+		root, err = near[0], nil
 	}
-	kept, err := os.MkdirTemp(root, "kept-report-call-")
+	if err == nil {
+		kept, err = os.MkdirTemp(root, "kept-report-call-")
+	}
 	if err == nil { // before anything moves: a kill can come
-		var list *os.File
-		if list, err = os.OpenFile(filepath.Join(filepath.Dir(scratch), heldCallsFile), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600); err == nil {
-			_, err = list.WriteString(kept + "\n")
-			err = errors.Join(err, list.Close())
-		}
+		err = noteHeldCall(filepath.Dir(scratch), kept)
 	}
-	for _, move := range [][2]string{{"config", config}, {"call", scratch}} {
-		if err == nil && move[1] != "" && lexists(move[1]) {
-			var copied bool
-			if copied, err = moveTree(move[1], filepath.Join(kept, move[0])); err == nil && copied {
-				err = removeOwnTree(move[1])
+	for i, config := range configs {
+		if err == nil && config != "" && lexists(config) {
+			name, copied := "config", false
+			if i > 0 {
+				name = fmt.Sprintf("config-%d", i+1)
+			}
+			if copied, err = moveTree(config, filepath.Join(kept, name)); err == nil && copied {
+				err = removeOwnTree(config)
 			}
 		}
 	}
-	if strings.HasPrefix(why, util.UnreadCall) {
-		util.TellSignIn(fmt.Sprintf("The agent of a report call can have left a copy of your Codex sign-in: %s.", why))
+	if err == nil {
+		err = moveCall(sp, scratch, kept)
+	}
+	if strings.HasPrefix(why, util.UnsureCall) {
+		util.TellSignIn(fmt.Sprintf("The agent of a report call can have left a copy of your Codex sign-in, or another one: %s.", why))
 	} else {
 		util.TellSignIn(fmt.Sprintf("Your Codex sign-in was moved or changed while the agent of a report call ran: %s. ajx does not know where it is now. "+
 			"Look in %s too: that agent could write there.", why, filepath.Dir(scratch)))
 	}
 	if err != nil {
 		util.TellSignIn(fmt.Sprintf("ajx could not take the folders of that report call out of the reports (%s): look for your sign-in in %s, %s and %s.",
-			pyMessage(err), scratch, config, kept))
+			pyMessage(err), scratch, strings.Join(configs, ", "), kept))
 	}
 	tellHeldCalls(filepath.Dir(scratch))
 	return fmt.Errorf("%w: %s", reporter.ErrHeld, why)
+}
+
+// moveCall moves the own folder of a report call to kept, or, when that is on
+// another disk and a file cannot be read, beside the reports: there a rename will do.
+func moveCall(sp M, scratch, kept string) error {
+	if !lexists(scratch) { // the agent removed it
+		return os.Mkdir(filepath.Join(kept, "call"), 0o700)
+	}
+	copied, err := moveTree(scratch, filepath.Join(kept, "call"))
+	if err == nil && copied {
+		err = removeOwnTree(scratch)
+	}
+	if err == nil {
+		return nil
+	}
+	for _, root := range util.NearestFolders(sp, scratch) {
+		near, nearErr := os.MkdirTemp(root, "kept-report-call-")
+		if nearErr != nil {
+			continue
+		}
+		if nearErr = noteHeldCall(filepath.Dir(scratch), near); nearErr == nil {
+			nearErr = os.Rename(scratch, filepath.Join(near, "call"))
+		}
+		if nearErr == nil {
+			_ = os.Symlink(filepath.Join(near, "call"), filepath.Join(kept, "call"))
+			return nil
+		}
+		_ = os.Remove(near)
+	}
+	return err
+}
+
+func noteHeldCall(dir, kept string) error {
+	list, err := os.OpenFile(filepath.Join(dir, heldCallsFile), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = list.WriteString(kept + "\n")
+	return errors.Join(err, list.Close())
 }
 
 // heldCalls is where the folders of report calls are, as long as they are there.
@@ -289,7 +374,16 @@ func heldCalls(dir string) (paths []string) {
 }
 
 func tellHeldCalls(dir string) {
+	cut := slices.ContainsFunc(reporterFolders(dir), func(scratch string) bool { return lexists(filepath.Join(scratch, reporter.AtWork)) })
 	for _, path := range heldCalls(dir) {
+		if strings.HasPrefix(filepath.Base(path), "kept-report-call-") && syscall.Rmdir(path) == nil { // nothing came into it
+			continue
+		}
+		if cut && !lexists(filepath.Join(path, "call")) {
+			util.TellSignIn("ajx could take only a part of the folders of a report call, whose agent may have moved or copied your Codex sign-in, out of the reports, to " + path + ". " +
+				"The rest is still in " + dir + ". Look for your sign-in in both, before you share the reports.")
+			continue
+		}
 		util.TellSignIn("The folders of a report call, whose agent may have moved or copied your Codex sign-in, are in " + path + ". ajx took them out of the reports, whole, " +
 			"and deleted nothing. Look for your sign-in there, and delete that folder when you are done.")
 	}
@@ -299,8 +393,8 @@ func tellHeldCalls(dir string) {
 // nothing of the call may go, also as it is still at work.
 func holdLeftCall(sp M, scratch string) bool {
 	path := filepath.Join(scratch, reporter.AtWork)
-	if st, err := os.Lstat(scratch); err != nil || !st.IsDir() || !lexists(path) {
-		return false
+	if st, err := os.Lstat(scratch); err != nil || !st.IsDir() || !lexists(path) { // no call was cut, or its agent removed the note too
+		return holdUnnotedCall(sp, scratch)
 	}
 	lock, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err == nil {
@@ -311,9 +405,7 @@ func holdLeftCall(sp M, scratch string) bool {
 	}
 	for _, kept := range heldCalls(filepath.Dir(scratch)) {
 		if !lexists(filepath.Join(kept, "call")) { // a kill came between the two moves of holdCall
-			if copied, err := moveTree(scratch, filepath.Join(kept, "call")); err == nil && copied {
-				_ = removeOwnTree(scratch)
-			}
+			_ = moveCall(sp, scratch, kept)
 			tellHeldCalls(filepath.Dir(scratch))
 			return true
 		}
@@ -321,24 +413,73 @@ func holdLeftCall(sp M, scratch string) bool {
 	value, _ := ReadJSON(path, nil)
 	record := util.MapOr(value)
 	left := util.LeftReporterFolders(sp, scratch)
-	config, copyOf := "", util.S(record["copy_of"])
+	var configs []string // one for each call that was killed
+	var copied [][]byte
 	for _, folder := range left {
 		defer folder.Close()
-		config = folder.Path
-	}
-	if config == "" { // a restart emptied that folder
-		copyOf = ""
+		configs = append(configs, folder.Path)
+		copied = append(copied, util.SignInContent(filepath.Join(folder.Path, "auth.json")))
 	}
 	places := util.PlacesFrom(record["places"])
-	why := util.SignInAway(places, copyOf, filepath.Join(config, "auth.json"))
+	if len(places) == 0 { // none was there, or the agent wrote over the note
+		for _, folder := range left {
+			folder.Close()
+		}
+		if holdUnnotedCall(sp, scratch) {
+			return true
+		}
+		_ = os.Remove(path)
+		return false
+	}
+	why := util.SignInAway(places, "", "")
 	if why == "" {
-		why = util.TakeCopiesOut(scratch, places, util.SignInContent(filepath.Join(config, "auth.json")))
+		why = util.OtherSignIn(append(slices.Clone(configs), filepath.Join(scratch, "config")), util.S(record["copy_of"]) != "", places)
+	}
+	if why == "" {
+		why = util.TakeCopiesOut(scratch, places, copied...)
 	}
 	if why == "" {
 		_ = os.Remove(path)
 		return false
 	}
-	_ = holdCall(sp, scratch, config, why)
+	_ = holdCalls(sp, scratch, configs, why)
+	return true
+}
+
+// holdUnnotedCall: what the sign-in was as that call began is not known, so ajx
+// deletes only what is the same as the one in its place. True also when that call
+// is still at work.
+func holdUnnotedCall(sp M, scratch string) bool {
+	left := util.LeftReporterFolders(sp, scratch)
+	why := ""
+	var configs []string // one for each call that was killed
+	for _, folder := range left {
+		defer folder.Close()
+		configs = append(configs, folder.Path)
+		if !folder.HasNote() && lexists(scratch) {
+			why = util.UnsureCall + "the agent removed ajx's own notes in " + scratch
+		}
+	}
+	if util.ReporterAtWork(sp, scratch, left) {
+		return true
+	}
+	places, _ := util.WatchSignIns(sp)
+	if why == "" && len(configs) > 0 && !slices.ContainsFunc(places, func(p util.SignInPlace) bool { return p.Number == "" }) {
+		why = util.UnsureCall + "your own is not in its place, and that call left " + leftOutListing(configs)
+	}
+	if why == "" {
+		copies, _, _ := util.CopiesIn(scratch, "", places)
+		if why = util.OtherSignIn(append(slices.Clone(configs), scratch), true, places); why == "" {
+			copies = slices.DeleteFunc(copies, func(path string) bool { return path == filepath.Join(scratch, "config", "auth.json") }) // of version 1.2.3, which goes
+			if len(copies) > 0 {
+				why = util.UnsureCall + leftOutListing(copies)
+			}
+		}
+	}
+	if why == "" {
+		return false
+	}
+	_ = holdCalls(sp, scratch, configs, why)
 	return true
 }
 
