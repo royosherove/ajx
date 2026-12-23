@@ -1,6 +1,7 @@
 name: Mac probe (temporary)
 on:
-  pull_request:
+  push:
+    branches: [bug/moved-sign-in-stays-with-the-person]
 permissions:
   contents: read
 jobs:
