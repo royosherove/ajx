@@ -64,7 +64,9 @@ func EndNow() (wait func(out string, limit time.Duration) (running, cleanup []st
 func container(path string, state M) (command string, agent bool) {
 	if util.S(util.Get(state, "environment", "backend")) == "container" && !cleanupConfirmed(state) {
 		status := util.S(util.Get(state, "stages", "execute", "status"))
-		return render.RemoveContainer(util.MapOr(state["environment"])), status != "" && status != "done" && !util.WorkerSettled(state)
+		agent = status != "" && status != "done" && !util.WorkerSettled(state) ||
+			util.S(util.Get(state, "stages", "narrate", "status")) == "running" // the agent tells its journey in there
+		return render.RemoveContainer(util.MapOr(state["environment"])), agent
 	}
 	// The docker runner has one for each call of the agent, and removes the record with the container.
 	if id := util.S(util.ReadMap(filepath.Join(filepath.Dir(path), "runner.container.json"))["id"]); id != "" {

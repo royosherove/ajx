@@ -1112,9 +1112,10 @@ class Run:
             ran = read_json(self.run_dir / "teardown.json", []) or []
         except (OSError, ValueError):
             return False
-        if not isinstance(ran, list) or len(ran) != len(commands):
+        # Records of commands that the trial no longer has come first (_owed_teardown).
+        if not isinstance(ran, list) or len(ran) < len(commands):
             return False
-        for saved, cmd in zip(ran, commands):
+        for saved, cmd in zip(ran[len(ran) - len(commands):], commands):
             if (not isinstance(saved, dict) or (saved.get("cmd"), saved.get("location")) != (cmd["run"], cmd.get("location"))
                     or not cmd.get("allow_auth_errors")
                     and envcheck.auth_error_lines(saved.get("stdout") or "", saved.get("stderr") or "")):
