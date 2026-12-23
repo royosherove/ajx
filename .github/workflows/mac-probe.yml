@@ -5,8 +5,8 @@ permissions:
   contents: read
 jobs:
   mac:
-    runs-on: macos-15-intel
-    timeout-minutes: 80
+    runs-on: macos-15
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -14,12 +14,9 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          cache: false
-      - run: go test -count=1 ./...
-        env:
-          GOFLAGS: -mod=vendor
-      - if: always()
-        run: python3 -I -m unittest discover -s skills/ajx/tests -p 'test_*.py'
+      - run: |
+          python3 -I .github/scripts/mac_probe.py tail 200 10
+          for side in 3 12 40; do
+            python3 -I .github/scripts/mac_probe.py old 300 $side
+            python3 -I .github/scripts/mac_probe.py new 300 $side
+          done
