@@ -345,7 +345,10 @@ ends together with everything it started.
 
 HTTP checks use a fresh direct connection with ambient and global-opener proxies
 disabled, recorded as `proxy_policy = "disabled"` in verification results.
-The coordinator's normal TLS certificate trust still applies. An HTTP check
+The coordinator's normal TLS certificate trust still applies. The `url` may hold
+`${VAR}` references and a sign-in (`https://user:${PASSWORD}@host/health`), which
+is sent as basic authentication; percent-encode a value that holds a space, `%`
+or one of `/ ? # @ : [ ]`. Records show the url as it is written. An HTTP check
 that needs a proxy must use an explicitly configured host shell check.
 
 With a root coordinator, AJX restores the planned non-root worker's ownership

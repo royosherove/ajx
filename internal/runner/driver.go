@@ -277,7 +277,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			if err == nil {
 				err = syncErr
 			} else {
-				r.Log(fmt.Sprintf("[%s] final run.json update failed: %v", r.RunID, syncErr))
+				r.Log(fmt.Sprintf("[%s] final run.json update failed: %s", r.RunID, pyMessage(syncErr)))
 			}
 		}
 	}()

@@ -303,12 +303,12 @@ func inputSettings(sp M) map[string]M {
 	return out
 }
 
-// settingsKey is the secret the settings' digests are made with. An output
+// SettingsKey is the secret the settings' digests are made with. An output
 // folder is shared (a CI artifact, a report), and a plain digest of a short
 // password can be guessed there. So the key stays beside the trial file, which
 // holds the values themselves; nothing in the output folder can be tested
 // without it. "" when there is none and none may or can be made.
-func settingsKey(trialFile string, create bool) string {
+func SettingsKey(trialFile string, create bool) string {
 	dir := filepath.Join(filepath.Dir(trialFile), consoleState)
 	path := filepath.Join(dir, "settings.key")
 	read := func() string {
@@ -346,7 +346,8 @@ func settingsKey(trialFile string, create bool) string {
 	return read()
 }
 
-func keyedDigest(key, text string) string {
+// KeyedDigest is made with SettingsKey.
+func KeyedDigest(key, text string) string {
 	h := hmac.New(sha256.New, []byte(key))
 	h.Write([]byte(text))
 	return hex.EncodeToString(h.Sum(nil))
@@ -363,7 +364,7 @@ func settingsRecord(sp M, create, used bool) (M, string) {
 	}
 	key := ""
 	if used {
-		key = settingsKey(Resolve(util.S(sp["path"])), create)
+		key = SettingsKey(Resolve(util.S(sp["path"])), create)
 	}
 	cells := M{}
 	for cell, values := range settings {
@@ -375,14 +376,14 @@ func settingsRecord(sp M, create, used bool) (M, string) {
 			case key == "":
 				tags[name] = "set"
 			default:
-				tags[name] = keyedDigest(key, name+"\x00"+util.PyJSON(DatesAsText(v)))
+				tags[name] = KeyedDigest(key, name+"\x00"+util.PyJSON(DatesAsText(v)))
 			}
 		}
 		cells[cell] = tags
 	}
 	record := M{"key": nil, "cells": cells, "trial_sha256": sp["sha256"]}
 	if key != "" {
-		record["key"] = keyedDigest(key, "key")
+		record["key"] = KeyedDigest(key, "key")
 	}
 	return record, key
 }
@@ -613,7 +614,7 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 	sort.Strings(keys)
 	key256 := ""
 	if saved := util.MapOr(c.Record["settings"])["key"]; saved != nil {
-		if key := settingsKey(filepath.Join(base, "x"), false); key != "" && saved == keyedDigest(key, "key") {
+		if key := SettingsKey(filepath.Join(base, "x"), false); key != "" && saved == KeyedDigest(key, "key") {
 			key256 = key
 		}
 	}
@@ -773,7 +774,7 @@ var secretName = regexp.MustCompile(`(secrets?|tokens?|credentials?|api[_-]?keys
 	`|\.(key|pem|env)(\.|$)|^pass\.|^auth\.json$`)
 
 func sealMark(key, name, mark string) string {
-	return "keyed " + keyedDigest(key, "file\x00"+name+"\x00"+mark)
+	return "keyed " + KeyedDigest(key, "file\x00"+name+"\x00"+mark)
 }
 
 // Save writes the record. With one already there, its files stay what the

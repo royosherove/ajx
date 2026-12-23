@@ -21,6 +21,7 @@ import (
 
 	"github.com/royosherove/ajx/internal/agentconfig"
 	"github.com/royosherove/ajx/internal/builtin"
+	"github.com/royosherove/ajx/internal/cloudauth"
 	"github.com/royosherove/ajx/internal/environments"
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/util"
@@ -1146,10 +1147,11 @@ func WorkerEnv(spec, cell M, auth plugin.Auth) map[string]string {
 	for k, v := range util.MapOr(cell["env"]) {
 		env[k] = PyStr(v)
 	}
+	noteTyped(spec, env)
 	if auth == nil {
 		return env
 	}
-	for k, v := range auth.Env() {
+	for k, v := range plugin.AuthEnv(auth) {
 		env[k] = v
 	}
 	if EnvironmentFor(spec, cell) != nil {
@@ -1360,4 +1362,45 @@ func sortedCopy(items []string) []string {
 	out := append([]string{}, items...)
 	sort.Strings(out)
 	return out
+}
+
+// noteTyped gives util.Hide what the trial file itself names: the secrets of
+// env, and those in a check's url.
+func noteTyped(spec M, env map[string]string) {
+	for k, v := range env {
+		if util.TypedSecret(k) { // typed into the trial file: "true" or "none" is none
+			util.NoteSecret(k, v, 6)
+		}
+	}
+	for _, check := range util.Maps(spec["verify"]) {
+		if util.S(check["type"]) == "http" {
+			builtin.NoteURL(util.S(check["url"]))
+		}
+	}
+}
+
+// NoteSecrets comes before the first command: one cell's command can print what
+// another cell or the reporter signs in with, and what the caller's shell has
+// for the sign-ins that ajx knows.
+func NoteSecrets(spec M) {
+	var known []string
+	for _, name := range plugin.Names("auth") {
+		if auth, err := plugin.NewAuth(name, M{}); err == nil {
+			known = append(append(known, auth.Base().RequiredEnv...), auth.Base().ModelEnv...)
+		}
+	}
+	for name, value := range util.Environ() {
+		if util.NamesASecret(name) && cloudauth.Matches(name, known) {
+			util.NoteSecret(name, value, util.LongSecret)
+		}
+	}
+	reporter := util.Copy(util.MapOr(spec["reporter"]))
+	reporter["id"] = "reporter"
+	for _, cell := range append(util.Maps(spec["cells"]), reporter) {
+		auth, err := AuthFor(spec, cell, "")
+		if err != nil {
+			auth = nil // whoever needs it says so
+		}
+		WorkerEnv(spec, cell, auth)
+	}
 }

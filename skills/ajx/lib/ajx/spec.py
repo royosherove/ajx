@@ -7,10 +7,12 @@ import re
 import shlex
 import stat
 import tomllib
+import urllib.parse
 from pathlib import Path
 
-from . import plugins
-from .util import codex_home, read_json, sha256_bytes, sha256_file
+from . import known_values, plugins
+from .base import env_refs
+from .util import codex_home, env_name_matches, read_json, sha256_bytes, sha256_file
 
 CONFIGS = ("clean", "user")
 SHELL_STARTUP = ("inherit", "skip")
@@ -449,11 +451,79 @@ def harness_names(spec):
     return sorted(set(plugins.names("harness")) | set(spec.get("adapters") or {}))
 
 
+def note_url(url):
+    """A server can print a url's value as it came or decoded."""
+    for name in env_refs(url):
+        value = os.environ.get(name, "")
+        known_values.note(name, value)
+        known_values.note(name, urllib.parse.unquote(value))
+
+
+def auth_env(auth):
+    """auth.env(), and known_values gets every value the profile brings: a command can print it."""
+    env = auth.env()
+    for name, value in env.items():
+        known_values.note(name, value, known_values.LONG)
+    typed = _note_named(auth)
+    if not type(auth).__module__.startswith("ajx."):   # a plugin can put a value of its own into an argument
+        try:
+            for arg in auth.extra_args():
+                if arg not in typed:
+                    known_values.note("", arg.partition("=")[2] if str(arg).startswith("-") else arg, known_values.LONG)
+        except Exception:  # noqa: BLE001 - it may need what prepare() makes; the launch asks again and says so
+            pass
+    return env
+
+
+def _note_named(auth):
+    """The values of the variables that the profile names. Runs nothing of a plugin. Returns the typed arguments."""
+    conf = getattr(auth, "conf", None)   # a plugin's own Auth may keep no conf, or its own kind
+    conf = conf if isinstance(conf, dict) else {}
+    typed = conf.get("args") if isinstance(conf.get("args"), list) else []
+    for key, raw in [("", a) for a in typed] + list(conf["env"].items() if isinstance(conf.get("env"), dict) else ()):
+        for ref in env_refs(raw):
+            known_values.note(key if known_values.names_a_secret(key) else ref, os.environ.get(ref))
+    listed = [n for names in (auth.required_env, auth.model_env) if isinstance(names, (tuple, list)) for n in names]
+    for name in listed:
+        if name in auth.required_env or known_values.names_a_secret(name):
+            known_values.note(name, os.environ.get(name))
+    return typed
+
+
+def note_typed(spec, env):
+    """known_values gets what the trial file itself names: the secrets of `env`, and those in a check's url."""
+    for name, value in env.items():
+        if known_values.typed_secret(name):   # typed into the trial file: "true" or "none" is none
+            known_values.note(name, str(value), 6)
+    for check in spec.get("verify") or []:
+        if check.get("type") == "http":
+            note_url(check.get("url"))
+
+
+def note_secrets(spec):
+    """Before the first command: one cell's command can print what another cell or the reporter signs in with, and
+    what the caller's shell has for the sign-ins that ajx knows. A plugin's env() is not asked: it can sign in,
+    and this command may not need that cell."""
+    known = [n for name in plugins.names("auth") for cls in [plugins.get("auth", name)] if cls.__module__.startswith("ajx.")
+             for n in (*cls.required_env, *cls.model_env)]
+    for name, value in os.environ.items():
+        if known_values.names_a_secret(name) and env_name_matches(name, known):
+            known_values.note(name, value, known_values.LONG)
+    for cell in (*spec["cells"], {**spec["reporter"], "id": "reporter"}):
+        note_typed(spec, {**spec["env"], **(cell.get("env") or {})})
+        try:
+            auth = auth_for(spec, cell)
+            (auth_env if type(auth).__module__.startswith("ajx.") else _note_named)(auth)
+        except Exception:  # noqa: BLE001 - whoever needs it says so
+            pass
+
+
 def worker_env(spec, cell, auth):
     """Variables ajx sets for a worker: trial [env], then the cell's env, then the auth profile's."""
     env = dict(spec["env"])
     env.update({k: str(v) for k, v in (cell.get("env") or {}).items()})
-    env.update(auth.env())
+    note_typed(spec, env)
+    env.update(auth_env(auth))
     if environment_for(spec, cell):
         # Selecting an auth profile authorizes its explicitly required variables,
         # without inheriting unrelated caller credentials or harness settings.

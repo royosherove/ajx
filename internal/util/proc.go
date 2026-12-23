@@ -439,6 +439,7 @@ func (l *Leftover) Stop() {
 
 // RunShell runs `<shell> -c cmd` non-interactively (stdin /dev/null) in its
 // own process group, keeping output tails (stdout 8000, stderr 4000 chars).
+// The values that NoteSecret has are taken out of both.
 // A timeout kills the group and records exit_code nil and timed_out true.
 // Otherwise the answer is the command's own exit code: a background child that
 // keeps the output open holds it for at most 5 seconds, and stays (see
@@ -567,8 +568,8 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 		}
 		rest.end()
 	}
-	res["stdout"] = Tail(tails[0].String(), 8000)
-	res["stderr"] = Tail(tails[1].String(), 4000)
+	res["stdout"] = HideTail(tails[0].String(), 8000)
+	res["stderr"] = HideTail(tails[1].String(), 4000)
 	res["stopped_at"] = Now()
 	if interrupted {
 		res["interrupted"] = true
