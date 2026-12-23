@@ -109,7 +109,7 @@ def inputs_since(spec):
     if "task_inputs" in meta and not same_inputs(specmod.as_today(spec, meta["task_inputs"]), task_inputs(spec)):
         c.changed.insert(0, f"the checks, commands or task inputs in {Path(spec['path']).name} (changed)")
     if meta.get("cells_contract"):
-        c.changed += contract_changes(specmod.as_today(spec, meta["cells_contract"]), cells_contract(spec))
+        c.changed += contract_changes(specmod.as_today(spec, saved_contract(meta, spec["trial"]["output_dir"])), cells_contract(spec))
     return c
 
 
@@ -140,6 +140,30 @@ def cells_contract(spec):
         "limits": {k: trial.get(k) for k in ("timeout_seconds", "narrate_timeout_seconds", "max_budget_usd", "cache",
                                              "shell_startup")},
     }
+
+
+def _reported(out):
+    """Whether a recorded attempt holds something the reporter made: its asks, or a journey in the agent's place.
+    A damaged record cannot say no."""
+    for path in (Path(out) / "runs").glob("*/state.json"):
+        try:
+            state, asks = read_json(path, {}), read_json(path.parent / "asks.json", {})
+            done = state.get("extract")
+            if (state.get("narrate") or {}).get("reconstruction") or asks.get("extraction_status") == "ok" \
+                    or done and not done.get("is_error"):
+                return True
+        except (OSError, ValueError, AttributeError):
+            return True
+    return False
+
+
+def saved_contract(meta, out):
+    """The recorded contract of an output folder. The reporter counts from its first result on: while every call
+    of it failed there is nothing to compare, and another one may take over in the same folder."""
+    saved = meta.get("cells_contract") or {}
+    if saved.get("reporter") and not _reported(out):
+        return {k: v for k, v in saved.items() if k != "reporter"}
+    return saved
 
 
 def contract_changes(saved, current):
@@ -418,12 +442,30 @@ def _purge_credential_tree(fd):
 
 def _reporter_folders(folder):
     """The folders ajx makes for its report calls, by its own names only."""
-    return [found for stage in ("extract", "reconstruct", "synthesize") if (found := folder / f"{stage}.reporter").exists()]
+    return [folder / f"{stage}.reporter" for stage in ("extract", "reconstruct", "synthesize")]
+
+
+def _note_reporter_renewal(spec, config):
+    """Codex may have renewed the copy that a killed ajx left there."""
+    try:
+        auth = specmod.auth_for(spec, {"id": "reporter", "harness": spec["reporter"]["harness"],
+                                       "auth": spec["reporter"].get("auth")})
+    except (KeyError, specmod.SpecError):
+        return
+    util.note_renewal(auth, config)
+
+
+def purge_left_reporter_folders(spec, scratch, log=lambda line: None):
+    """Remove the private folders that a killed ajx left of the report call whose own folder is scratch."""
+    for left in util.ReporterFolder.left(spec, scratch):
+        _note_reporter_renewal(spec, left.path)
+        _purge_reporter_copy(left.path, log)
+        left.remove_left()
 
 
 def _purge_reporter_copy(scratch, log):
     """A link in its place is not ajx's folder: what it leads to can be the person's own sign-in."""
-    if os.path.islink(scratch):
+    if os.path.islink(scratch) or not os.path.isdir(scratch):
         return
     try:
         fd = _open_directory_nofollow(Path(scratch).parent.resolve() / Path(scratch).name)
@@ -436,17 +478,19 @@ def _purge_reporter_copy(scratch, log):
 
 
 def _purge_old_synthesis_copy(spec, out, log):
-    """A killed ajx can leave the reporter's sign-in copy in <out>/synthesis. `ajx report` holds no lock, so only a
-    copy older than any call may last is taken away."""
+    """A killed ajx can leave the reporter's sign-in copy in <out>/synthesis. `ajx report` holds no lock on the
+    output folder, so of the copies in it only one older than any call may last is taken away."""
     if (out / "synthesis").is_symlink():
         return   # it leads to a person's folder; the run refuses it next
     limit = int(spec["trial"].get("narrate_timeout_seconds") or 900) + 60
     for scratch in _reporter_folders(out / "synthesis"):
-        try:
+        purge_left_reporter_folders(spec, scratch, log)
+        try:   # up to version 1.2.3 the copy lay in the output folder
             made = (scratch / "config").stat().st_mtime  # the copy's own time is that of the original
         except OSError:
             continue
         if time.time() - made > limit:
+            _note_reporter_renewal(spec, scratch / "config")
             _purge_reporter_copy(scratch, log)
 
 
@@ -747,10 +791,12 @@ class Run:
         if self.state.get("paths"):  # ajx was killed in an earlier prepare: its folders are about to be forgotten
             self._leave_no_sign_in()
         # Unnamed random dirs: nothing in the path reveals an evaluation, a cell, or a sibling run.
-        paths = {"workspace": str((root / _rand()).resolve()), "config_dir": str((root / _rand()).resolve()),
+        # The two folders that a copy of the sign-in can lie in have a root of their own.
+        sign_in_root = util.sign_in_root(self.spec) if envcheck.stages_sign_in(self.auth) else root
+        paths = {"workspace": str((root / _rand()).resolve()), "config_dir": str((sign_in_root / _rand()).resolve()),
                  "cache_dir": str((root / _rand()).resolve())}
         if self.environment_profile:
-            paths["home_dir"] = str((root / _rand()).resolve())
+            paths["home_dir"] = str((sign_in_root / _rand()).resolve())
             self.state["environment_contract_sha256"] = self.contract_sha256
         self.state["paths"] = paths
         self.state["owned_paths"] = []
@@ -928,6 +974,8 @@ class Run:
             raise
         stop = "timeout" if proc["timed_out"] else ("exit" if proc["exit_code"] == 0 else f"exit_{proc['exit_code']}")
         self.state["execute"] = {**self.state["execute"], **proc, "stop_reason": stop}
+        if proc.get("argument_problem"):
+            self.log(f"[{self.run_id}] {envcheck.worker_problem(self.state)}")
         if not self.process_record.exists():
             self._no_worker_started()
         self.save()
@@ -1393,6 +1441,8 @@ class Run:
                     descriptors.callback(os.close, fd)
                     roots[key] = (root, fd)
             try:
+                if "config_dir" in roots:
+                    self._note_renewal(roots["config_dir"][0])
                 # Hooks take filesystem paths, not fds. Never give a still-active worker
                 # the opportunity to redirect those paths during unconfirmed release.
                 if confirmed and "config_dir" in roots and not errors and not again:
@@ -1412,8 +1462,16 @@ class Run:
                         _purge_credential_tree(fd)
                     except OSError as exc:
                         errors.append(f"{key}: {type(exc).__name__}")
+                    if confirmed and not archived.get(key):  # before the archive takes the folder into the output folder
+                        util.keep_original(roots[key][0])
             if errors:
                 raise RuntimeError(f"credential purge could not safely complete: {'; '.join(errors)}")
+
+    def _note_renewal(self, config_dir):
+        """Say it at once when Codex renewed the sign-in in the worker's copy."""
+        note = util.note_renewal(self.auth, config_dir)
+        if note:
+            self.log(f"[{self.run_id}] SIGN-IN: {note}")
 
     def _leave_no_sign_in(self):
         """The last act of a run, however it ends: also after an error of ajx's own, a failed archive, or with
@@ -1424,7 +1482,11 @@ class Run:
             self.log(f"[{self.run_id}] a copy of the sign-in may still be in "
                      f"{(self.state.get('paths') or {}).get('config_dir')}; delete it there: {exc}")
         for scratch in _reporter_folders(self.run_dir):  # a killed ajx left it; this run holds the lock
-            _purge_reporter_copy(scratch, lambda line: self.log(f"[{self.run_id}] {line}"))
+            def log(line):
+                self.log(f"[{self.run_id}] {line}")
+            _note_reporter_renewal(self.spec, scratch / "config")
+            _purge_reporter_copy(scratch, log)
+            purge_left_reporter_folders(self.spec, scratch, log)
 
     def stage_archive(self):
         """Move the workspace and harness config under the run dir so later workers cannot discover
@@ -1660,6 +1722,13 @@ class Run:
                     if not (ended and stages and "archive" not in stages and self.done("prepare")
                             and self.status("narrate") not in TERMINAL):
                         self._leave_no_sign_in()
+                    elif not self.state.get("archived"):   # the process of the next stages would not know it
+                        self._note_renewal((self.state.get("paths") or {}).get("config_dir") or "")
+                        owned = self.state.get("owned_paths")
+                        for key in ("config_dir", "home_dir"):
+                            folder = (self.state.get("paths") or {}).get(key)
+                            if folder and (owned is None or folder in owned):
+                                util.keep_original(folder)
 
     def _go(self, stages=None, keep_workspace=False):
         if self.spec.get("_cleanup_only") and not cleanup_only(stages):
@@ -1962,7 +2031,7 @@ def refuse_output(spec, plan=None, doctor=False, piped=False):
             raise specmod.SpecError("matrix profiles or task changed; use a new trial output directory "
                                     "or request only cleanup stages to recover the original attempts")
     if meta.get("cells_contract") and any((out / "runs").glob("*/state.json")):
-        changed = contract_changes(specmod.as_today(spec, meta["cells_contract"]), cells_contract(spec))
+        changed = contract_changes(specmod.as_today(spec, saved_contract(meta, out)), cells_contract(spec))
         if changed:
             raise specmod.SpecError("this output folder holds attempts made with other settings ("
                                     + "; ".join(changed[:6]) + "); use a new trial output directory so the "

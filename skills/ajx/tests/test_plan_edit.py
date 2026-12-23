@@ -440,7 +440,12 @@ class SavePlanTest(PlanEditCase):
                         self.assertEqual(data.count(b"\r\n"), data.count(b"\r"))
 
     def test_an_output_folder_with_attempts_takes_only_more_attempts_new_workers_or_another_folder(self):
-        self.record_attempt()
+        out, original = self.record_attempt(), self.trial.read_bytes()
+        model = plan_edit.read_model(self.trial)
+        model["reporter"].update(model="demo-model")
+        console.save_plan(self.trial, model, self.base())   # no reporter has reported yet: another may
+        self.trial.write_bytes(original)
+        write_json(out / "runs" / "demo-r1" / "asks.json", {"extraction_status": "ok"})
         for edit in (lambda m: m["workers"][0].update(model="other"),
                      lambda m: m["checks"][0].update(expect_exit=3),
                      lambda m: m["task"].update(prompt="A different task.\n"),

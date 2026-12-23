@@ -144,6 +144,9 @@ type LoadOpts struct {
 	// credentials (Python readiness=False: `ajx console` validates edits
 	// without the trial's secrets exported).
 	SkipReadiness bool
+	// Reads: the command starts no worker (`ajx report`), so a cell a run would
+	// refuse (cellProblem) does not keep finished results from being read.
+	Reads bool
 }
 
 // PlanItem is one (cell, repetition) of the run plan.
@@ -893,6 +896,11 @@ func load(path string, o LoadOpts, read func(string) string) (M, error) {
 			return nil, Errorf("%s", problem)
 		}
 		for _, cell := range util.Maps(cells) {
+			if !o.Reads {
+				if err := cellProblem(spec, cell); err != nil {
+					return nil, err
+				}
+			}
 			prefix, err := wrapperPrefix(spec, cell)
 			if err != nil {
 				return nil, err
@@ -1182,6 +1190,21 @@ func AuthFor(spec, cell M, override string) (plugin.Auth, error) {
 			return nil, err
 		}
 		typ = ref
+	}
+	if typ == "codex-chatgpt" { // worker, reporter and doctor: one account
+		var unset any
+		if util.Contains(util.Strings(conf["unset"]), "CODEX_HOME") {
+			unset = "" // the person's own CODEX_HOME does not count
+		}
+		home, err := util.CodexHome(conf["codex_home"], util.Get(conf, "env", "CODEX_HOME"), util.Get(cell, "env", "CODEX_HOME"),
+			util.Get(spec, "env", "CODEX_HOME"), unset)
+		if err != nil {
+			return nil, Errorf("cell %s: %s", cid, err)
+		}
+		if home != "" {
+			conf = util.Copy(conf)
+			conf["codex_home"] = home
+		}
 	}
 	auth, err := plugin.NewAuth(typ, conf)
 	if err != nil {
