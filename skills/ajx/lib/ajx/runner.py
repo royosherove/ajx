@@ -4025,14 +4025,10 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
         raise specmod.SpecError("; ".join(sorted(set(found))))
 
 
-def refuse_output(spec, plan=None, doctor=False, piped=False, stages=None):
+def refuse_output(spec, plan=None, stages=None):
     """Raise when `ajx run` would refuse the output folder for what it holds, in the run's own words. It is the
     run's own inspection and writes nothing; doctor and the console ask it for the whole trial before a start.
-    Whether another ajx is at work there is lock_problem's answer. Returns the InputCheck.
-    `doctor`: like `ajx status` it notes, in a record that is there already, a file that its own output goes to and
-    that the attempts did not know (`2> logs/doctor.err`), and writes nothing else. `piped`: that output goes into a pipe, and
-    a file beside the trial, new or with an old answer of doctor, that was written since it began is where the pipe leads
-    (`ajx doctor trial.toml | tee logs/doctor.txt`). Once it holds the whole answer, the run knows it as doctor's."""
+    Whether another ajx is at work there is lock_problem's answer. Returns the InputCheck."""
     out = Path(spec["trial"]["output_dir"])
     found = render.foreign_files(out, spec["task"]["prompt_sha256"])
     if found:
@@ -4069,17 +4065,13 @@ def refuse_output(spec, plan=None, doctor=False, piped=False, stages=None):
             raise specmod.SpecError("this output folder holds attempts made with other settings ("
                                     + "; ".join(changed[:6]) + "); use a new trial output directory so the "
                                     "attempts stay comparable, or request only cleanup stages")
-    inputs = inputfiles.check(spec, doctor)
-    if doctor and inputs.started and inputs.saved:
-        inputfiles.note_own_files(spec, inputs.saved)
-    if piped:
-        inputs.changed = [name for name in inputs.changed if name not in inputs.fresh]
+    inputs = inputfiles.check(spec)
     if inputs.changed:
         raise specmod.SpecError(
             f"the attempts in this output folder are older than these changes: {inputfiles.listing(inputs.changed)}. "
             "A check, a command or the worker may depend on them, so the recorded results are not today's, and nothing "
-            "was run or checked again; use a new output directory, undo the changes, or request only cleanup "
-            "stages to recover the original attempts")
+            "was run or checked again; use a new output directory, undo the changes (put a changed or missing "
+            "file back, move a new file or a saved output away), or request only cleanup stages to recover the original attempts")
     for cell, rep in specmod.run_plan(spec) if plan is None else plan:
         Run(spec, cell, rep, None, read_only=True).refuse_place(stages)
     refuse_older_workers(spec, plan)

@@ -462,7 +462,14 @@ settings, task text, checks or reporter, or in the share of attempts with each
 value, the first line says so (`fair` is `false`): such a pair is not a
 fair compare. So it does when the attempts of one side ran side by side
 (`parallel`) and those of the other did not: then the times have no `change`,
-because attempts that run at the same time can slow each other down. The text then names the conditions that are the same and the
+because attempts that run at the same time can slow each other down.
+The pair is not fair either when the two output folders' records
+(`input-files.json`) differ in the files a check can read (every file of the trial
+folder) or in the starting files; then the text does not call the checks the same, and
+names each file with a short digest or `not there`. A folder without
+that record (an older ajx, a run folder copied out of its output folder), a saved output
+of ajx and a digest made with another key cannot be compared: `not_checked[]` then holds
+`files a check can read` or `starting files`. The text then names the conditions that are the same and the
 ones some run did not record (`not_checked[]`), and shows a hash by its first
 12 characters, or whole when two hashes start alike; the JSON holds it whole. A run that did not finish or did not pass its checks is named in
 `warnings[]`. Exit code 1 means a side cannot say what its asks were (no run,
@@ -903,18 +910,40 @@ prompt is different: the worker gets its bytes as you wrote them, Windows line
 ends included, and changing them is a changed prompt. The console saves both
 files with the kind of line end they had.
 
-Undo the change and the folder is usable again. `status`, `results`, `report`,
+Undo the change and the folder is usable again: put a changed or missing file back,
+move a new one, or a saved output that ajx does not know, out of the trial folder or
+delete it. `status`, `results`, `report`,
 `export` and the console say `CHANGED SINCE THESE RUNS` with the same names; their exit codes stay as
 they are, because the attempts themselves are what they were. A file whose time alone
 changed is no change.
 
 | ajx only names it, or does not see it | |
 |---|---|
-| a new file elsewhere (notes beside `trial.toml`, a saved output), a new or longer `*.log`, a file that the trial's own commands changed while they ran (after `kill -9`, one that changed within twice the longest command and 5 seconds, because ajx cannot know when the cut command ended), one that changed after the start and before the first check, and one that was different when a run ended and is put back since | one line, "ajx cannot tell whether these files matter"; the run goes on |
+| a new file elsewhere (notes beside `trial.toml`), a new or longer `*.log`, a file that held only what ajx printed when the attempts were made and that is deleted now, a file that the trial's own commands changed while they ran (after `kill -9`, one that changed within twice the longest command and 5 seconds, because ajx cannot know when the cut command ended), one that changed after the start and before the first check, an empty file made just before the command began (`| tee` makes one), and one that was different when a run ended and is put back since | one line, "ajx cannot tell whether these files matter"; the run goes on |
+| what ajx itself printed into a file (see below) | never a change |
 | ajx's own folders and files, `.git`, `__pycache__`, `.pytest_cache`, `.idea`, `.vscode`, editor backup files, another trial's `trial.toml` | never a change |
 | a file outside the trial folder and the fixture that no link there leads to; the product itself when it is installed elsewhere and the trial has no `product_version_cmd`; the caller's own variables behind a `${NAME}` | not seen: use a new output folder yourself |
 | a folder with more than 100000 files; the middle of a file over 64 MB | said in one line |
 | attempts made by an older ajx | said once, by the next run; compared from then on |
+
+**Saved output.** You can save what ajx prints beside the trial, with `>`, `>>` or
+`| tee`: `ajx run trial.toml | tee logs/run.txt`, `ajx status trial.toml >> NOTES.md`.
+The lines that ajx printed count as nothing there, and every other line is compared: a
+file that was there before stays compared as if nothing had been added to it (one line
+says that ajx's output was added), and
+`ajx status trial.toml > expected.csv` is a changed `expected.csv`. A file that already held
+an output of ajx when the attempts were made is named when it holds another one now, and
+is a change when it holds anything else. ajx knows its own lines by short digests in
+`.ajx-console/printed.log` beside the trial file (no text is kept there; the oldest go when
+it passes 4 MB).
+
+| Not known as ajx's | What to do when the folder is refused for it |
+|---|---|
+| lines that another program changed on the way (`| ts`, `script`), a list that is gone (`git clean -fdx`, another checkout) | delete the log |
+| another program's lines above ajx's (`{ date; ajx run trial.toml; } > logs/run.txt`) | save it outside the trial folder, or name it `*.log`; a new output folder for the attempts that are there |
+| what `validate`, `doctor`, `status` or `run --dry-run` printed into a pipe before the first run (`| tee logs/plan.txt`), when the log holds other words later or is deleted | use `>`, `*.log` or a place outside the trial folder; a new output folder for the attempts that are there |
+| ajx's lines added to a file whose name says that it holds a secret (`tokens.md`) | take them out again |
+| ajx's lines in a fixture folder apart from the trial: the worker gets the whole file | take them out again |
 
 In the fixture, a log and a new file count like every other starting file, unless the
 trial itself is inside that fixture.
