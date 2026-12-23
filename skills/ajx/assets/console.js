@@ -3355,8 +3355,8 @@
         h("p", { class: "small", style: "margin:0 0 8px", "data-key": "restart-calls", text: "\u201cRestart here\u201d also finishes the report of each stopped attempt whose worker had started"
           + (s.plan_model && Coach.shared.simulated(s.plan_model) ? "." : ", and that calls the model again: the worker's agent for the journey, the reporter for the asks.")
           + " \u201cRestart in a fresh folder\u201d leaves those reports unfinished." }),
-        h("p", { class: "small", style: "margin:0 0 8px", "data-key": "restart-starts" }, h("b", { text: "Here" }), ` starts ${agentsText([...left, ...againIds(s, "same_folder")])}`
-          + `${left.length ? `: the new attempt, and ${left.length} that did not start yet` : ""}. `, h("b", { text: "In a fresh folder" }), ` starts ${agentsText(againIds(s, "fresh_folder"))}. `
+        h("p", { class: "small", style: "margin:0 0 8px", "data-key": "restart-starts" }, h("b", { text: "Here" }), s.output.run_again && !againIds(s, "same_folder").length ? " is off: this output folder has as many attempts as it can hold. "
+          : ` starts ${agentsText([...left, ...againIds(s, "same_folder")])}` + `${left.length ? `: the new attempt, and ${left.length} that did not start yet` : ""}. `, h("b", { text: "In a fresh folder" }), ` starts ${agentsText(againIds(s, "fresh_folder"))}. `
           + callsPer(s)),
         stop.cut.map((line) => h("div", { class: "warnbox", style: "margin:0 0 8px", "data-key": "restart-cuts", text: line })),
         plan ? null : h("div", { class: "errbox", "data-key": "restart-plan-changed", text: (ui.seenPlan || s.plan.approval.state !== "none" ? "The plan changed since you last looked at it, so Restart is off." : "You have not looked at the plan on this page yet, so Restart is off.") + " Look at the Plan tab: it says what changed. Then come back and restart. The run goes on." }),
