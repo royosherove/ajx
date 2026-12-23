@@ -146,7 +146,7 @@ class FamilyTest(unittest.TestCase):
         real = subprocess.Popen
 
         def late(argv, **kw):
-            if argv[-2:-1] == [worker_owner.__file__]:
+            if worker_owner.__file__ in argv:
                 for folder in self.tmp.glob(".ajx-worker-*"):
                     os.rmdir(folder)
             return real(argv, **kw)
