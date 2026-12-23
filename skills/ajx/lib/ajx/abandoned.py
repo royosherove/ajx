@@ -25,11 +25,12 @@ def look(run_dir, state):
     status = lambda name: ((state.get("stages") or {}).get(name) or {}).get("status")  # noqa: E731
     worker, pid = _worker(run_dir, state) if status("execute") else ("not_started", 0)
     cleanup = {"done": "ran", "running": "cut", "interrupted": "cut", "error": "cut"}.get(status("teardown"), "not_run")
-    return {"stage": stage, "worker": worker, "pid": pid or None, "cleanup": cleanup}
+    return {"stage": stage, "worker": worker, "pid": pid or None, "cleanup": cleanup,
+            "no_retry": stage == "prepare" and bool(state.get("setup_started"))}
 
 
 def _worker(run_dir, state):
-    if util.worker_settled(state):
+    if isinstance(state.get("worker_cleanup"), (dict, type(None))) and util.worker_settled(state):
         return worker_owner.HAS_ENDED, 0
     record = run_dir / "execute.process.json"
     worker, pid = worker_owner.recorded_worker(record)
@@ -50,7 +51,7 @@ def _running(state):
     for name in runner.STAGES:
         record = stages.get(name) or {}
         if isinstance(record, dict) and record.get("status") == "running":
-            return name, record.get("started_at") or record.get("at") or ""
+            return name, record.get("at") or record.get("started_at") or ""  # a repeated stage keeps its first started_at
     return "", ""
 
 
@@ -74,8 +75,19 @@ def _left(out, began):
         return False
 
 
-def text(found, run_id, trial, cli="ajx"):
-    """What the attempt is and what repairs it. trial is the trial's file as it goes on a command line."""
+def repair_command(trial, out, run_id, own, cli="ajx"):
+    """Resumes one attempt. trial and out are paths; own says that out is the output folder the trial file
+    names. `ajx run` only knows that one: anywhere else it would start a new attempt."""
+    quoted = lambda path: "'" + str(path).replace("'", "'\"'\"'") + "'"  # noqa: E731
+    if not trial:
+        return f"{cli} run <trial> --runs {run_id}"
+    if own:
+        return f"{cli} run {quoted(trial)} --runs {run_id}"
+    return f"ajx ci {quoted(trial)} --output {quoted(out)} --allow-reuse --cells {run_id.rpartition('-r')[0]}"
+
+
+def text(found, run_id, repair):
+    """What the attempt is and what repairs it."""
     pid = found["pid"]
     worker = {"not_started": "its worker never started",
               worker_owner.RUNS: f"its worker STILL RUNS (pid {pid}), with no time limit",
@@ -83,5 +95,7 @@ def text(found, run_id, trial, cli="ajx"):
               worker_owner.HAS_ENDED: "its worker has ended",
               worker_owner.NOT_CERTAIN: "ajx cannot tell whether its worker still runs"}[found["worker"]]
     cleanup = {"not_run": "its cleanup did not run", "cut": "its cleanup did not finish", "ran": "its cleanup ran"}[found["cleanup"]]
-    return (f"{run_id} was abandoned during {found['stage']}, the ajx that ran it is gone: {worker}; {cleanup}. "
-            f"Repair it with: {cli} run {trial} --runs {run_id}")
+    if found["stage"] in ("prepare", "verify", "teardown"):
+        worker += "; a command of that stage may still run"
+    does = ("Its setup had begun, so its worker never starts; finish its cleanup with" if found["no_retry"] else "Repair it with")
+    return f"{run_id} was abandoned during {found['stage']}, the ajx that ran it is gone: {worker}; {cleanup}. {does}: {repair}"

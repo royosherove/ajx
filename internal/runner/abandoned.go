@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -15,6 +16,7 @@ type Abandoned struct {
 	Worker  string // what util.RecordedWorker says, or "not_started"
 	PID     int    // of what still runs
 	Cleanup string // "not_run", "cut" or "ran"
+	NoRetry bool   // a setup command had begun: the attempt cannot start again
 }
 
 // AbandonedAttempt looks at an attempt whose state says "running"; nil when an
@@ -30,7 +32,7 @@ func AbandonedAttempt(runDir string, state M) *Abandoned {
 	if again, at := runningStage(util.ReadMap(filepath.Join(runDir, "state.json"))); again != stage || at != began {
 		return nil
 	}
-	a := &Abandoned{Stage: stage, Worker: "not_started", Cleanup: "not_run"}
+	a := &Abandoned{Stage: stage, Worker: "not_started", Cleanup: "not_run", NoRetry: stage == "prepare" && util.Truthy(state["setup_started"])}
 	switch util.S(util.Get(state, "stages", "teardown", "status")) {
 	case "done":
 		a.Cleanup = "ran"
@@ -64,7 +66,7 @@ func attemptWorker(runDir string, state M) (string, int) {
 func runningStage(state M) (stage, began string) {
 	for _, name := range Stages {
 		if rec := util.MapOr(util.Get(state, "stages", name)); rec["status"] == "running" {
-			return name, util.S(util.Or(rec["started_at"], rec["at"]))
+			return name, util.S(util.Or(rec["at"], rec["started_at"])) // a repeated stage keeps its first started_at
 		}
 	}
 	return "", ""
@@ -91,9 +93,22 @@ func stageLeft(out, began string) bool {
 	return err1 == nil && err2 == nil && start.Before(taken)
 }
 
-// Text says what the attempt is and what repairs it. trial is the trial's
-// file as it goes on a command line.
-func (a *Abandoned) Text(runID, trial string) string {
+// RepairCommand resumes one attempt. trial and out are paths; own says that out
+// is the output folder the trial file names. `ajx run` only knows that one:
+// anywhere else it would start a new attempt.
+func RepairCommand(trial, out, runID string, own bool) string {
+	quote := func(path string) string { return "'" + strings.ReplaceAll(path, "'", `'"'"'`) + "'" }
+	if trial == "" {
+		return "ajx run <trial> --runs " + runID
+	}
+	if own {
+		return "ajx run " + quote(trial) + " --runs " + runID
+	}
+	return "ajx ci " + quote(trial) + " --output " + quote(out) + " --allow-reuse --cells " + runID[:max(strings.LastIndex(runID, "-r"), 0)]
+}
+
+// Text says what the attempt is and what repairs it.
+func (a *Abandoned) Text(runID, repair string) string {
 	worker := map[string]string{
 		"not_started":         "its worker never started",
 		util.WorkerRuns:       fmt.Sprintf("its worker STILL RUNS (pid %d), with no time limit", a.PID),
@@ -102,6 +117,12 @@ func (a *Abandoned) Text(runID, trial string) string {
 		util.WorkerNotCertain: "ajx cannot tell whether its worker still runs",
 	}[a.Worker]
 	cleanup := map[string]string{"not_run": "its cleanup did not run", "cut": "its cleanup did not finish", "ran": "its cleanup ran"}[a.Cleanup]
-	return fmt.Sprintf("%s was abandoned during %s, the ajx that ran it is gone: %s; %s. Repair it with: ajx run %s --runs %s",
-		runID, a.Stage, worker, cleanup, trial, runID)
+	if a.Stage == "prepare" || a.Stage == "verify" || a.Stage == "teardown" {
+		worker += "; a command of that stage may still run"
+	}
+	does := "Repair it with"
+	if a.NoRetry {
+		does = "Its setup had begun, so its worker never starts; finish its cleanup with"
+	}
+	return fmt.Sprintf("%s was abandoned during %s, the ajx that ran it is gone: %s; %s. %s: %s", runID, a.Stage, worker, cleanup, does, repair)
 }

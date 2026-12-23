@@ -19,13 +19,17 @@ import (
 // here-documents, functions or eval must be judged too.
 func ErrorOutput(cmd string, expectsFailure bool) (merged bool, hidden string) {
 	parts := shellParts(cmd)
-	start := 0 // where the pipeline of this part begins
+	start := 0         // where the pipeline of this part begins
+	showsText := false // an echo or printf whose text comes out: it can be that of a captured command
+	for i, p := range parts {
+		showsText = showsText || len(p.words) > 0 && (p.words[0] == "echo" || p.words[0] == "printf") && !p.captured && (p.after != "|" || pipeShows(parts[i+1:]))
+	}
 	for i, p := range parts {
 		if p.before != "|" {
 			start = i
 		}
 		out, err := "shown", "error"
-		if p.captured && !showsVariable.MatchString(cmd) || p.after == "|" && !pipeShows(parts[i+1:]) {
+		if p.captured && !showsText || p.after == "|" && !pipeShows(parts[i+1:]) {
 			out = "gone"
 		}
 		for _, r := range p.redirects {
@@ -45,14 +49,16 @@ func ErrorOutput(cmd string, expectsFailure bool) (merged bool, hidden string) {
 		first, last := i, i+1
 		if p.group { // a redirect behind a bracket, `fi` or `done` is that of the commands before it
 			first, last = 0, i
+		} else if len(p.words) == 1 && p.words[0] == "exec" { // that of everything after it
+			first, last = i+1, len(parts)
 		}
 		merged = merged || err == "shown" && (len(p.words) > 0 || p.group)
 		for j := first; j < last && err == "gone" && hidden == ""; j++ {
 			from := start
-			if p.group {
+			if j != i {
 				from = j
 			}
-			if parts[j].decides(parts, j, from, expectsFailure || !p.group && p.captured && emptyTest.MatchString(cmd)) {
+			if parts[j].decides(parts, j, from, expectsFailure || j == i && p.captured && emptyTest.MatchString(cmd)) {
 				hidden = parts[j].text
 			}
 		}
@@ -84,11 +90,33 @@ var signsNowhereIn = []string{"test", "[", "[[", "command", "type", "which", "ha
 	"wc", "stat", "find", "diff", "cmp", "cd", "pwd", "echo", "printf", "true", "false", ":", "rm", "mkdir", "touch", "mv", "cp", "ln", "chmod",
 	"sort", "uniq", "cut", "tr", "sed", "awk", "jq", "tee", "kill", "pkill", "pgrep", "ps", "sleep", "wait", "read", "date", "basename", "dirname",
 	"readlink", "realpath", "file", "sha256sum", "shasum", "md5sum", "exit", "return", "export", "set", "unset", "local", "source", ".", "lsof",
-	"curl", "wget", "nc", "fi", "done", "esac", "for", "case"}
+	"curl", "wget", "nc", "sqlite3", "docker", "podman", "fi", "done", "esac", "for", "case"}
+
+// staysLocal: this call of a program that can sign in, or run anything, does not.
+func staysLocal(words []string) bool {
+	second := ""
+	for _, w := range words[1:] {
+		if second = w; w == "--version" || w == "--help" || w == "-h" || !strings.HasPrefix(w, "-") {
+			break
+		}
+	}
+	switch {
+	case slices.Contains(signsNowhereIn, words[0]):
+		return true
+	case slices.Contains(signsIn, words[0]):
+		return slices.Contains([]string{"--version", "--help", "-h", "version", "help", "fmt", "validate", "lint", "template", "completion"}, second)
+	case words[0] == "git":
+		return !slices.Contains([]string{"ls-remote", "fetch", "pull", "push", "clone"}, second)
+	case interpreter.MatchString(words[0]): // `python3 -c ...`, `node -e ...`: a one-line test
+		return len(words) > 1 && strings.HasPrefix(words[1], "-")
+	}
+	return false
+}
 
 var (
 	shellPrefix   = []string{"!", "if", "elif", "while", "until", "then", "else", "do", "time", "env", "sudo", "nohup", "timeout"}
-	quotedScript  = regexp.MustCompile(`\b(?:ba|da|z)?sh\s+-[a-z]*c\s+'([^']*)'`)
+	quotedScript  = regexp.MustCompile(`\b(?:(?:ba|da|z)?sh\s+(?:-\S+\s+(?:pipefail\s+)?)*?-[a-z]*c|eval)\s+(?:'([^']*)'|"((?:[^"\\]|\\.)*)")`)
+	escaped       = regexp.MustCompile(`\\(["$\\` + "`" + `])`)
 	quotedText    = regexp.MustCompile("'[^']*'|\"(?:[^\"$`\\\\]|\\\\.|\\$[^(\"`])*\"")
 	variableText  = regexp.MustCompile(`\$\{[^}]*\}`)
 	shellComment  = regexp.MustCompile(`(?m)(^|\s)#.*$`)
@@ -98,14 +126,17 @@ var (
 	redirectFile  = regexp.MustCompile(`([0-9]?)>[>|]?\s*([^\s;|&()<>]+)`)
 	shellOperator = regexp.MustCompile("\\$\\(|&&|\\|\\||[;|&()\\n`]|(?:^|\\s)[{}](?:\\s|$)")
 	assignment    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+	interpreter   = regexp.MustCompile(`^(python[0-9.]*|node|ruby|perl|php)$`)
 	duration      = regexp.MustCompile(`^(-.*|[0-9.]+[smhd]?)$`)
-	showsVariable = regexp.MustCompile(`\b(echo|printf)\b`)
 	emptyTest     = regexp.MustCompile(`-z\s|!=`)
 )
 
 func shellParts(cmd string) []shellPart {
 	s := strings.ReplaceAll(cmd, "\\\n", " ")
-	s = quotedScript.ReplaceAllString(s, "( $1 )")
+	s = quotedScript.ReplaceAllStringFunc(s, func(m string) string {
+		found := quotedScript.FindStringSubmatch(m)
+		return "( " + found[1] + escaped.ReplaceAllString(found[2], "$1") + " )"
+	})
 	s = quotedText.ReplaceAllString(s, "_")
 	s = strings.ReplaceAll(s, `"`, " ") // text with a command inside
 	s = variableText.ReplaceAllString(s, "_")
@@ -149,6 +180,9 @@ func shellParts(cmd string) []shellPart {
 			}
 			waits = waits || w == "timeout"
 			p.negated = p.negated || slices.Contains([]string{"!", "if", "elif", "while", "until"}, w)
+		}
+		if len(p.words) > 0 && strings.HasPrefix(p.words[0], "/") { // the program, wherever it is installed
+			p.words[0] = p.words[0][strings.LastIndex(p.words[0], "/")+1:]
 		}
 		p.group = before == ")" && len(p.words) == 0 || len(p.words) == 1 && slices.Contains([]string{"fi", "done", "esac"}, p.words[0])
 		if !resumes { // what follows $( ) belongs to the command around it
@@ -197,16 +231,21 @@ func SignsIn(cmd string) bool {
 
 // pipeShows: what goes into this pipe comes out of the check.
 func pipeShows(rest []shellPart) bool {
-	if len(rest) == 0 || len(rest[0].words) == 0 || slices.Contains(rest[0].redirects, "1:") || slices.Contains(rest[0].redirects, "b:") ||
-		!slices.Contains([]string{"tee", "cat", "head", "tail", "sort", "uniq", "sed", "awk"}, rest[0].words[0]) {
-		return false
+	for _, p := range rest {
+		if len(p.words) == 0 || slices.Contains(p.redirects, "1:") || slices.Contains(p.redirects, "b:") ||
+			!slices.Contains([]string{"tee", "cat", "head", "tail", "sort", "uniq", "sed", "awk"}, p.words[0]) {
+			return false
+		}
+		if p.after != "|" {
+			return true
+		}
 	}
-	return rest[0].after != "|" || pipeShows(rest[1:])
+	return false
 }
 
 // decides: a failed sign-in in this command can decide the check unseen.
 func (p shellPart) decides(parts []shellPart, i, start int, failureWanted bool) bool {
-	if len(p.words) == 0 || slices.Contains(signsNowhereIn, p.words[0]) {
+	if len(p.words) == 0 || staysLocal(p.words) {
 		return false
 	}
 	if slices.Contains(signsIn, p.words[0]) || failureWanted || p.negated || parts[start].negated {

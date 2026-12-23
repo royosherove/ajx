@@ -330,21 +330,27 @@ func countBad(rows []runRow) int {
 	return n
 }
 
-// trialArg is the trial's file for a command that pastes from any folder:
-// the one given, else the one the output folder names.
-func trialArg(path, out string, sp util.M) string {
+// repairCommand resumes one attempt of this output folder, from any folder.
+func repairCommand(path, out, runID string, sp util.M) string {
 	if sp == nil {
 		path = util.S(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["trial_file"])
+		if isFile(path) {
+			sp, _ = spec.Load(path, spec.LoadOpts{CleanupOnly: true})
+		}
 	} else if isDir(path) {
 		path = filepath.Join(path, "trial.toml")
 	}
 	if !isFile(path) {
-		return "<trial>"
+		return runner.RepairCommand("", out, runID, true)
 	}
-	if abs, err := filepath.Abs(path); err == nil {
-		path = abs
+	abs := func(p string) string {
+		if full, err := filepath.Abs(p); err == nil {
+			return full
+		}
+		return p
 	}
-	return "'" + strings.ReplaceAll(path, "'", "'\"'\"'") + "'"
+	own := sp == nil || realDir(util.S(util.Get(sp, "trial", "output_dir"))) == realDir(out)
+	return runner.RepairCommand(abs(path), abs(out), runID, own)
 }
 
 func clip7(s string) string { return util.Clip(s, 7) }
@@ -409,7 +415,7 @@ func status(path string, tail int, _ bool) (int, error) {
 			outln("  " + row.note)
 		}
 		if row.left != nil {
-			outln("  " + row.left.Text(filepath.Base(d), trialArg(path, out, sp)))
+			outln("  " + row.left.Text(filepath.Base(d), repairCommand(path, out, filepath.Base(d), sp)))
 		}
 	}
 	for _, line := range cleanup {
@@ -478,7 +484,7 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 			"active_stages": activeStages(row, time.Now()), "abandoned": nil}
 		if row.left != nil {
 			rec["abandoned"] = util.M{"stage": row.left.Stage, "worker": row.left.Worker, "pid": nil, "cleanup": row.left.Cleanup,
-				"text": row.left.Text(filepath.Base(d), trialArg(path, out, sp))}
+				"text": row.left.Text(filepath.Base(d), repairCommand(path, out, filepath.Base(d), sp))}
 			if row.left.PID > 0 {
 				util.MapOr(rec["abandoned"])["pid"] = row.left.PID
 			}

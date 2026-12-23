@@ -325,8 +325,9 @@ each plain shell check that can never fail (`true`, `:`, `exit 0`, `/bin/true`,
 `echo ...`). They warn too when a check throws away the error output of a command
 that may need a sign-in (`! aws ... >/dev/null 2>&1`, `aws ... 2>&1 | grep -q x`):
 AJX cannot see an expired sign-in there, and the check can pass for that reason
-alone. No such warning is given for local programs (`grep`, `test`, `curl`, ...), for a
-command whose failure fails the check, or with `allow_auth_errors = true`.
+alone. No such warning is given for local programs (`grep`, `test`, `git status`, `curl`,
+...), for another program whose failure fails the check, or with `allow_auth_errors = true`.
+AJX reads the everyday shapes of a shell line, not every one: no warning is no proof.
 They also warn when `[trial] max_budget_usd` is set and the
 harness of a planned cell does not enforce it (only `claude-code` does): the
 warning names the harness and its cells. For a harness declared in the trial
@@ -534,10 +535,12 @@ measured AJX's access. `ajx ci` counts the attempt as `untrusted`; `status`,
 (`verified_doubt`), and none counts it as verified. AJX looks for the words of
 such errors in a check's error output. In its standard output it looks only when
 the command sends its errors there (`2>&1`), and it then leaves out the line of a
-passed test, a line that `expect_stdout` asks for, words that stand in the check's
-own command, and words that products print too (`401 Unauthorized`, `not logged
-in`, `token expired`), unless a program that signs in (`aws`, `gcloud`, `az`,
-`gh`, `kubectl`, `terraform`, ...) runs in the command. What a check throws away
+passed test, words that `expect_stdout` asks for and words that stand in the check's
+own command. Unless a program that signs in (`aws`, `gcloud`, `az`, `gh`,
+`kubectl`, `terraform`, ...) runs in the command, only whole sentences count there
+("An error occurred (ExpiredToken) when calling ...", "Unable to locate
+credentials"), not a bare word such as `AccessDenied` or `401 Unauthorized`: test
+runners print those for a good product. What a check throws away
 nobody can see: `validate` warns about it, and `ajx ci` prints the warning and
 records it as `check_errors_hidden`.
 
