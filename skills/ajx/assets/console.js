@@ -263,14 +263,17 @@
   function markPlanSeen(s) {
     if (ui.tab !== "plan" || document.hidden) return;
     if (!ui.seenPlan) recallSeen(s);
-    if (!ui.seenPlan || (ui.seenPlan !== s.plan.sha && (s.plan.approval.state === "valid" || ownEdit(s)))) takeSeen(s);
+    if (!ui.seenPlan || (ui.seenPlan !== s.plan.sha && (newlyApproved(s) || ownEdit(s)))) takeSeen(s);
     loadContents(s);
   }
+
+  // An approval from before the last look says nothing about a plan that somebody put back since.
+  const newlyApproved = (s) => s.plan.approval.state === "valid" && s.plan.approval.at !== (ui.seen || {}).approved;
 
   const SEEN = "ajx-console-seen";
   function takeSeen(s) {
     ui.seenPlan = s.plan.sha;
-    ui.seen = { parts: s.plan.parts, model: s.plan_model, contents: ui.nowContents && ui.nowContents.sha === s.plan.sha ? ui.nowContents : null };
+    ui.seen = { parts: s.plan.parts, model: s.plan_model, approved: s.plan.approval.at, contents: ui.nowContents && ui.nowContents.sha === s.plan.sha ? ui.nowContents : null };
     ui.own = {};  // a save counts once: the same text written later by somebody else is a change
     keepSeen(s);
   }
@@ -278,13 +281,13 @@
   function keepSeen(s) {
     const c = ui.seen.contents;
     try {
-      sessionStorage.setItem(SEEN, JSON.stringify({ trial: s.trial.path, sha: ui.seenPlan, parts: ui.seen.parts, contents: c && { files: c.files, plugins: c.plugins } }));
+      sessionStorage.setItem(SEEN, JSON.stringify({ trial: s.trial.path, sha: ui.seenPlan, parts: ui.seen.parts, approved: ui.seen.approved, contents: c && { files: c.files, plugins: c.plugins } }));
     } catch (e) { /* no storage, or it is full: a reload then counts as a first look */ }
   }
   function recallSeen(s) {
     let was = null;
     try { was = JSON.parse(sessionStorage.getItem(SEEN) || "null"); } catch (e) { was = null; }
-    if (was && was.sha && was.trial === s.trial.path) { ui.seenPlan = was.sha; ui.seen = { parts: was.parts, model: null, contents: was.contents }; }
+    if (was && was.sha && was.trial === s.trial.path) { ui.seenPlan = was.sha; ui.seen = { parts: was.parts, approved: was.approved, model: null, contents: was.contents }; }
   }
 
   function ownWrite(part, from, to) {

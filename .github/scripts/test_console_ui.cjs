@@ -207,6 +207,15 @@ test("Start waits after a change the person has not seen, and says what changed"
   ui.markPlanSeen({ ...mine, plan: { ...mine.plan, sha: SHA("c"), parts: parts({ trial: "t1", prompt: "p1" }) } });
   ui.markPlanSeen({ ...mine, plan: { ...mine.plan, sha: SHA("d"), parts: parts({ trial: "t2", prompt: "p1" }) } });
   assert.equal(page.seenPlan, SHA("b"));
+  // A new approval is a look, whoever wrote the plan; one from before the last look is not.
+  const approved = (sha, at) => idle({ plan: { ...first.plan, sha: SHA(sha), parts: parts({ trial: sha }), approval: { state: "valid", at } } });
+  ui.markPlanSeen(approved("e", "10:00"));
+  assert.equal(page.seenPlan, SHA("e"));
+  ui.ownWrite("trial", "e", "t2");
+  ui.markPlanSeen({ ...mine, plan: { ...mine.plan, parts: parts({ trial: "t2" }), approval: { state: "stale", at: "10:00" } } });
+  assert.equal(page.seenPlan, SHA("b"), "the person's own save");
+  ui.markPlanSeen(approved("e", "10:00"));
+  assert.equal(page.seenPlan, SHA("b"), "the approved plan put back by somebody else");
   page.seenPlan = page.seen = page.nowContents = undefined;
 });
 
