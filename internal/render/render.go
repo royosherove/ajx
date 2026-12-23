@@ -19,6 +19,7 @@ import (
 
 	ajx "github.com/royosherove/ajx"
 	"github.com/royosherove/ajx/internal/envcheck"
+	"github.com/royosherove/ajx/internal/evidence"
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/render/pyfmt"
 	"github.com/royosherove/ajx/internal/reporter"
@@ -116,7 +117,14 @@ func cell(v any, limit int) string {
 		s = pyfmt.Str(v)
 	}
 	text := pyfmt.Strip(strings.ReplaceAll(pyfmt.CollapseSpace(s), "|", "\\|"))
-	if limit <= 0 || util.RuneLen(text) <= limit {
+	if limit <= 0 {
+		return text
+	}
+	return shortText(text, limit)
+}
+
+func shortText(text string, limit int) string {
+	if util.RuneLen(text) <= limit {
 		return text
 	}
 	return util.Clip(text, limit-1) + "…"
@@ -368,6 +376,35 @@ func harnessFacts(h plugin.Harness) (string, bool) {
 	return h.Name(), h.Base().CleanSupported
 }
 
+// declare puts the agent's last words on the run's record, and the whole of
+// them in a file of their own.
+func declare(run M, runDir string, tel M) error {
+	shown, whole, before := evidence.FinalMessage(tel)
+	if _, ok := tel["final_text"]; !ok { // no telemetry any more: the record stays
+		return nil
+	}
+	run["task_outcome_declared"] = nil
+	if whole != "" {
+		run["task_outcome_declared"] = shown
+	}
+	delete(run, "final_message")
+	var file any
+	if shown != whole {
+		file = evidence.FinalMessageFile
+	}
+	text := whole
+	if text != "" {
+		text += "\n"
+	}
+	if err := os.WriteFile(filepath.Join(runDir, evidence.FinalMessageFile), []byte(text), 0o644); err != nil {
+		return err
+	}
+	if file != nil || before > 0 {
+		run["final_message"] = M{"characters": int64(util.RuneLen(whole)), "file": file, "earlier_lines": int64(before)}
+	}
+	return nil
+}
+
 // WriteRunJSON assembles and writes run.json for a run.
 func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness, auth plugin.Auth, rn plugin.Runner) (run M, err error) {
 	defer pyfmt.Recover(&err)
@@ -403,6 +440,9 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 	}
 	if !cleanSupported && pyfmt.Equal(pyfmt.Index(cellM, "config"), "clean") && !util.Truthy(state["agent_configuration"]) {
 		limitations = append(limitations, harnessName+" cannot disable user config; 'clean' here means only no AJX material was supplied")
+	}
+	if util.Truthy(rec(state["extract"])["journey_cut"]) {
+		limitations = append(limitations, "the journey is very long: the asks were extracted from its beginning and its end only")
 	}
 	if flags := util.List(tel["isolation_flags"]); len(flags) > 0 {
 		limitations = append(limitations, fmt.Sprintf("isolation flags on %d tool call(s); see telemetry.execute.json", len(flags)))
@@ -492,10 +532,6 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 	for _, s := range util.List(setupV) {
 		setup = append(setup, pyfmt.Index(s, "cmd"))
 	}
-	var declared any
-	if text := util.Clip(util.S(tel["final_text"]), 2000); text != "" {
-		declared = text
-	}
 	scope := "no checks defined"
 	if checks := util.List(getd(verify, "checks", []any{})); util.Truthy(verify["checks"]) {
 		var names []string
@@ -575,7 +611,7 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 			"authorized_operations": []any{"all tool calls auto-approved in an unnamed workspace"}},
 		"task_started_at": ex["started_at"], "task_stopped_at": ex["stopped_at"],
 		"task_stop_reason":      ex["stop_reason"],
-		"task_outcome_declared": declared,
+		"task_outcome_declared": nil,
 		"task_outcome_verified": envcheck.TaskOutcome(verify["outcome"], state),
 		"verification_scope":    scope,
 		"journey_provenance":    state["journey_provenance"],
@@ -594,6 +630,9 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 	}
 	for k, v := range profiles {
 		run[k] = v
+	}
+	if err := declare(run, runDir, tel); err != nil {
+		return nil, err
 	}
 	if err := pyfmt.WriteJSON(filepath.Join(runDir, "run.json"), run); err != nil {
 		return nil, err
@@ -1018,6 +1057,9 @@ func RunReport(runDir string, changedSince ...string) (err error) {
 	for k, v := range profiles {
 		run[k] = v
 	}
+	if err := declare(run, runDir, tel); err != nil {
+		return err
+	}
 	delete(run, "changed_since_this_run")
 	if text := strings.Join(changedSince, ""); text != "" {
 		run["changed_since_this_run"] = text
@@ -1154,7 +1196,7 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 		"config": rec(getd(agent, "settings", M{}))["config"], "auth": rec(getd(run, "auth", M{}))["type"],
 		"runner":          run["runner"],
 		"product_version": rec(getd(run, "product", M{}))["version"],
-		"declared":        util.Clip(pyfmt.Str(util.Or(run["task_outcome_declared"], "")), 160), "verified": verified, "worker_problem": workerProblem,
+		"declared":        shortText(pyfmt.Str(util.Or(run["task_outcome_declared"], "")), 160), "verified": verified, "worker_problem": workerProblem,
 		"stop_reason": run["task_stop_reason"], "elapsed_seconds": s["elapsed_seconds"],
 		"tool_calls": s["tool_calls"], "tool_status": s["tool_status"], "failed_tool_calls": s["failed_tool_calls"],
 		"retries": s["retries_after_error"], "output_tokens": s["output_tokens"], "usage_status": s["usage_status"],
