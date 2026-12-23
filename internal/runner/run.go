@@ -1587,7 +1587,9 @@ func (r *Run) leaveNoSignIn() {
 	}
 	// A killed ajx left it; this run holds the lock.
 	for _, dir := range reporterFolders(r.RunDir) {
-		purgeReporterCopies(r.Spec, dir, func(string) bool { return true }, func(m string) { r.Log(fmt.Sprintf("[%s] %s", r.RunID, m)) })
+		log := func(m string) { r.Log(fmt.Sprintf("[%s] %s", r.RunID, m)) }
+		purgeReporterCopy(dir, log)
+		purgeLeftReporterFolders(r.Spec, dir, log)
 	}
 }
 
@@ -1627,18 +1629,16 @@ func reporterFolders(folder string) []string {
 	return found
 }
 
-// purgeReporterCopies removes what a killed ajx left of the report call whose
-// folder is dir, when old says so of the folder that holds the copy: the
-// private one, or one inside dir, where ajx made it up to version 1.2.3.
-func purgeReporterCopies(sp M, dir string, old func(config string) bool, log func(string)) {
-	if old(filepath.Join(dir, "config")) {
-		purgeReporterCopy(dir, log)
-	}
-	for _, config := range util.ReporterCopyFolders(sp, dir) {
-		if old(config) {
-			purgeReporterCopy(config, log)
-			util.RemoveReporterCopyFolder(config)
-		}
+func init() {
+	reporter.PurgeLeft = func(sp M, scratch string) { purgeLeftReporterFolders(sp, scratch, func(string) {}) }
+}
+
+// purgeLeftReporterFolders removes the private folders that a killed ajx left
+// of the report call whose own folder is scratch.
+func purgeLeftReporterFolders(sp M, scratch string, log func(string)) {
+	for _, left := range util.LeftReporterFolders(sp, scratch) {
+		purgeReporterCopy(left.Path, log)
+		left.RemoveLeft()
 	}
 }
 
@@ -1662,8 +1662,8 @@ func purgeReporterCopy(dir string, log func(string)) {
 }
 
 // purgeOldSynthesisCopy: a killed ajx can leave the reporter's sign-in copy in
-// <out>/synthesis. `ajx report` holds no lock, so only a copy older than any
-// call may last is taken away.
+// <out>/synthesis. `ajx report` holds no lock on the output folder, so of the
+// copies in it only one older than any call may last is taken away.
 func purgeOldSynthesisCopy(sp M, out string, log func(string)) {
 	limit := util.Int(util.Get(sp, "trial", "narrate_timeout_seconds"), 0)
 	if limit == 0 {
@@ -1673,10 +1673,12 @@ func purgeOldSynthesisCopy(sp M, out string, log func(string)) {
 		return // a link leads to a person's folder; the run refuses it next
 	}
 	for _, dir := range reporterFolders(filepath.Join(out, "synthesis")) {
-		purgeReporterCopies(sp, dir, func(config string) bool {
-			info, err := os.Stat(config) // the copy's own time is that of the original
-			return err == nil && time.Since(info.ModTime()) > time.Duration(limit+60)*time.Second
-		}, log)
+		purgeLeftReporterFolders(sp, dir, log)
+		// Up to version 1.2.3 the copy lay in the output folder.
+		info, err := os.Stat(filepath.Join(dir, "config")) // the copy's own time is that of the original
+		if err == nil && time.Since(info.ModTime()) > time.Duration(limit+60)*time.Second {
+			purgeReporterCopy(dir, log)
+		}
 	}
 }
 

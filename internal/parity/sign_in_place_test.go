@@ -57,7 +57,7 @@ func TestParitySignInCopyIsNotTakenAlong(t *testing.T) {
 				"repo/t/task-prompt.md": "x\n", "repo/t/trial.toml": `[trial]
 id = "t"
 product = "p"
-workspace_root = "../ws"
+workspace_root = "` + at("repo/ws") + `"
 repetitions = 2
 [env]
 HERE = "` + dir + `"
@@ -142,13 +142,13 @@ config = "clean"
 
 			// kill -9 in each report call: the copy is not in the repository, and the next run takes it away
 			other := map[string]string{"py": "go", "go": "py"}[which]
-			for _, stage := range []string{"extract", "reconstruct"} {
+			for _, stage := range []string{"extract", "reconstruct", "synthesize"} {
 				if err := os.RemoveAll(at("repo/t/ajx-reports")); err != nil {
 					t.Fatal(err)
 				}
 				os.Remove(at("started"))
 				os.WriteFile(at("slow-"+stage), nil, 0o644)
-				cmd := ajx(which, "run", at("repo/t/trial.toml"), "--no-synthesis")
+				cmd := ajx(which, "run", at("repo/t/trial.toml"))
 				cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 				if err := cmd.Start(); err != nil {
 					t.Fatal(err)
@@ -173,7 +173,7 @@ config = "clean"
 				}
 				git("add", ".")
 				git("-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-q", "--allow-empty", "-m", "after the kill")
-				if out, err := ajx(other, "run", at("repo/t/trial.toml"), "--no-synthesis").CombinedOutput(); err != nil && !strings.Contains(string(out), "succeeded") {
+				if out, err := ajx(other, "run", at("repo/t/trial.toml")).CombinedOutput(); err != nil && !strings.Contains(string(out), "succeeded") {
 					t.Fatalf("%v %s", err, out)
 				}
 				clean("the run after a kill in " + stage)

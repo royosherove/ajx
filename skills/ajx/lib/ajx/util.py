@@ -6,6 +6,7 @@ import io
 import json
 import math
 import errno
+import fcntl
 import shutil
 import stat
 import os
@@ -17,7 +18,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -709,43 +710,140 @@ def sign_in_root(spec):
                        "repository, or cannot be written; set trial.workspace_root to a folder outside of both")
 
 
-def _reporter_copy_prefix(scratch):
+_REPORTER_FOLDER = re.compile(r"ajx-reporter-[0-9a-f]{10}-[0-9A-Za-z_]+")
+_SIGN_IN_NOTES = []
+
+
+def _reporter_folder_prefix(scratch):
     scratch = os.path.join(os.path.realpath(os.path.dirname(scratch)), os.path.basename(scratch))
     return f"ajx-reporter-{sha256_bytes(os.fsencode(scratch))[:10]}-"
 
 
-def make_reporter_copy_folder(spec, scratch):
-    """Make the private folder for the sign-in of one report call. Its name comes from the call's own folder,
-    scratch, so that a later ajx finds what a killed one left."""
-    return tempfile.mkdtemp(prefix=_reporter_copy_prefix(scratch), dir=sign_in_root(spec))
+class ReporterFolder:
+    """The private folder that holds the sign-in of one report call. Its maker holds a lock on it, so that another
+    ajx can tell a call that runs from what a killed ajx left. `pointer` is a file in the call's own folder that says
+    where this one is."""
 
-
-def reporter_copy_folders(spec, scratch):
-    """The folders of make_reporter_copy_folder that are still there for scratch: real folders of this user, of
-    that name only."""
-    prefix, found = _reporter_copy_prefix(scratch), []
-    for root in _sign_in_roots(spec):
+    def __init__(self, path, pointer):
+        """Raises OSError for what is not a real folder of this user and that name, and for one that an ajx at work holds."""
+        self.path, self.pointer = Path(path), Path(pointer)
+        if not _REPORTER_FOLDER.fullmatch(self.path.name):
+            raise OSError(errno.EINVAL, "not a folder of a report call", str(path))
+        self.fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            with os.scandir(root) as entries:
-                found += [Path(e.path) for e in entries if e.name.startswith(prefix) and e.is_dir(follow_symlinks=False)
-                          and e.stat(follow_symlinks=False).st_uid == os.geteuid()]
-        except OSError:
-            continue
-    return found
+            if os.fstat(self.fd).st_uid != os.geteuid():
+                raise PermissionError(errno.EPERM, "not this user's folder", str(path))
+            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BaseException:
+            os.close(self.fd)
+            raise
+
+    @classmethod
+    def new(cls, spec, scratch):
+        """For a call whose own folder is scratch. A later ajx finds what is left of it by the note in scratch, and
+        by its name when the reports are gone."""
+        path = tempfile.mkdtemp(prefix=_reporter_folder_prefix(scratch), dir=sign_in_root(spec))
+        folder = cls(path, Path(scratch) / f"{os.path.basename(path)}.at")
+        try:
+            with open(os.open(folder.pointer, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as note:
+                note.write(os.fsencode(path))
+        except BaseException:
+            folder.remove()
+            raise
+        return folder
+
+    @classmethod
+    def left(cls, spec, scratch):
+        """The private folders that killed ajx left of calls whose own folder is scratch. Each is locked now: end
+        with remove_left."""
+        scratch, pointers = Path(scratch), {}
+        for note in scratch.glob("*.at") if scratch.is_dir() and not scratch.is_symlink() else ():
+            if _REPORTER_FOLDER.fullmatch(note.stem) and note.is_file() and not note.is_symlink():
+                path = os.fsdecode(note.read_bytes())
+                if os.path.isabs(path) and os.path.basename(path) == note.stem:
+                    if os.path.lexists(path):
+                        pointers[path] = note
+                    else:
+                        note.unlink(missing_ok=True)  # gone already
+        prefix = _reporter_folder_prefix(scratch)
+        for root in _sign_in_roots(spec):
+            try:
+                names = [name for name in os.listdir(root) if name.startswith(prefix)]
+            except OSError:
+                continue
+            for name in names:
+                pointers.setdefault(os.path.join(root, name), scratch / f"{name}.at")
+        found = []
+        for path, pointer in sorted(pointers.items()):
+            try:
+                found.append(cls(path, pointer))
+            except OSError:
+                continue
+        return found
+
+    def _close(self):
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+    def remove(self):
+        """End the folder of a call that is over. When an agent moved the person's own sign-in into it, the folder is
+        kept under another name, which no later clean-up takes for ajx's, and the person is told."""
+        try:
+            if _holds_original(self.path):
+                kept = self.path.with_name(self.path.name.replace("ajx-reporter-", "kept-sign-in-", 1))
+                try:
+                    self.path.rename(kept)
+                except OSError:
+                    kept = self.path
+                tell_sign_in(f"An agent moved your own sign-in into the folder that ajx gave it. ajx did not delete it: it is in "
+                             f"{kept}. Move it back to where it was.")
+            else:
+                shutil.rmtree(self.path, ignore_errors=True)
+            with suppress(OSError):
+                self.pointer.unlink()
+        finally:
+            self._close()
+
+    def remove_left(self):
+        """End a folder that a killed ajx left, after its copies are gone. ajx cannot tell any more whether the
+        person's own file was moved there: it takes away empty folders only."""
+        try:
+            for at, _, _ in os.walk(self.path, topdown=False):
+                with suppress(OSError):
+                    os.rmdir(at)
+            if not os.path.lexists(self.path):
+                with suppress(OSError):
+                    self.pointer.unlink()
+        finally:
+            self._close()
 
 
-def remove_reporter_copy_folder(folder):
-    """Remove such a folder whole, unless an agent moved the person's own sign-in into it."""
+def _holds_original(folder):
+    """The person's own sign-in or its folder lies in folder, under any name. What cannot be looked at counts as that."""
+    def original(path):
+        info = os.lstat(path)
+        return (info.st_dev, info.st_ino) in _ORIGINAL_FILES or original_folder(info)
+
+    def fail(exc):
+        raise exc
     try:
-        if original_folder(os.lstat(folder)):
-            return
-        for at, folders, files in os.walk(folder):
-            if any(original_folder(os.lstat(os.path.join(at, name))) for name in folders) \
-                    or any(originals_last_name(os.lstat(os.path.join(at, name))) for name in files):
-                return
+        return original(folder) or any(original(os.path.join(at, name)) for at, folders, files in os.walk(folder, onerror=fail)
+                                       for name in folders + files)
+    except FileNotFoundError:
+        return False
     except OSError:
-        return
-    shutil.rmtree(folder, ignore_errors=True)
+        return True
+
+
+def tell_sign_in(note):
+    """Keep what the person must hear about their sign-in until the command ends."""
+    if note not in _SIGN_IN_NOTES:
+        _SIGN_IN_NOTES.append(note)
+
+
+def sign_in_notes():
+    return list(_SIGN_IN_NOTES)
 
 
 def _drain(stream, tail, over):

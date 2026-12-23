@@ -33,43 +33,90 @@ func TestSignInRootIsNeverTakenAlong(t *testing.T) {
 	}
 }
 
-func TestReporterCopyFoldersAreThoseOfTheirCall(t *testing.T) {
+func TestReporterFolders(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	sp := M{"trial": M{"workspace_root": root, "output_dir": filepath.Join(root, "out")}}
-	scratch := filepath.Join(root, "out", "extract.reporter")
-	mine, err := MakeReporterCopyFolder(sp, scratch)
-	if err != nil {
-		t.Fatal(err)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
-	other, err := MakeReporterCopyFolder(sp, filepath.Join(root, "out", "synthesize.reporter"))
-	if err != nil {
-		t.Fatal(err)
+	at := func(name string) string { return filepath.Join(root, name) }
+	for _, dir := range []string{"ws", "other", "own", "out/extract.reporter", "out/synthesize.reporter"} {
+		must(os.MkdirAll(at(dir), 0o755))
 	}
-	if err := os.Symlink(root, mine+"-link"); err != nil {
-		t.Fatal(err)
+	sp := M{"trial": M{"workspace_root": at("ws"), "output_dir": at("out")}}
+	scratch := at("out/extract.reporter")
+	make := func(scratch string) *ReporterFolder {
+		t.Helper()
+		f, err := NewReporterFolder(sp, scratch)
+		must(err)
+		return f
 	}
-	if err := os.WriteFile(mine+"-file", nil, 0o600); err != nil {
-		t.Fatal(err)
+	left := func(want ...string) []*ReporterFolder {
+		t.Helper()
+		found := LeftReporterFolders(sp, scratch)
+		var paths []string
+		for _, f := range found {
+			paths = append(paths, f.Path)
+		}
+		if strings.Join(paths, " ") != strings.Join(want, " ") {
+			t.Errorf("left: %v, want %v", paths, want)
+		}
+		return found
 	}
-	if found := ReporterCopyFolders(sp, scratch); len(found) != 1 || found[0] != mine {
-		t.Errorf("found %v, want %s", found, mine)
+	mine, synthesis := make(scratch), make(at("out/synthesize.reporter"))
+	if st, err := os.Stat(mine.Path); err != nil || st.Mode().Perm() != 0o700 {
+		t.Errorf("%v %v", st, err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "auth.json"), []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
+	left() // a call that runs is not what a killed ajx left
+	mine.lock.Close()
+	synthesis.lock.Close()
+	must(os.Symlink(at("own"), mine.Path+"l"))
+	must(os.WriteFile(mine.Path+"f", nil, 0o600))
+	sp["trial"].(M)["workspace_root"] = at("other") // found by the note all the same
+	left(mine.Path)[0].lock.Close()
+	sp["trial"].(M)["workspace_root"] = at("ws")
+	must(os.Remove(mine.pointer)) // found by its name all the same
+	must(os.WriteFile(filepath.Join(mine.Path, "log"), nil, 0o600))
+	left(mine.Path)[0].RemoveLeft()
+	if _, err := os.Stat(filepath.Join(mine.Path, "log")); err != nil {
+		t.Error("a file that ajx does not know was removed from a killed call's folder")
 	}
-	NoteOriginal(filepath.Join(root, "auth.json"))
-	if err := os.Rename(filepath.Join(root, "auth.json"), filepath.Join(mine, "auth.json")); err != nil { // as an agent can do
-		t.Fatal(err)
+	must(os.Remove(filepath.Join(mine.Path, "log")))
+	left(mine.Path)[0].RemoveLeft()
+	left()
+
+	// The person's own sign-in, moved in as an agent can do, under any names.
+	for name, move := range map[string]func(string) error{
+		"one name":  func(to string) error { return os.Rename(at("own/auth.json"), to+"/auth.json") },
+		"two names": func(to string) error { must(os.Rename(at("own/auth.json"), to+"/a")); return os.Link(to+"/a", to+"/b") },
+		"a folder":  func(to string) error { return os.Rename(at("own"), to+"/dot") },
+	} {
+		must(os.MkdirAll(at("own"), 0o755))
+		must(os.WriteFile(at("own/auth.json"), []byte(name), 0o600))
+		NoteOriginal(at("own/auth.json"))
+		f := make(scratch)
+		must(move(f.Path))
+		f.Remove()
+		kept := strings.Replace(f.Path, "ajx-reporter-", "kept-sign-in-", 1)
+		if entries, err := os.ReadDir(kept); err != nil || len(entries) == 0 {
+			t.Errorf("%s: the person's own sign-in is gone: %v", name, err)
+		}
+		if !strings.Contains(strings.Join(SignInNotes(), "\n"), kept) {
+			t.Errorf("%s: the person is not told where it is", name)
+		}
+		left()
 	}
-	RemoveReporterCopyFolder(mine)
-	RemoveReporterCopyFolder(other)
-	if _, err := os.Stat(filepath.Join(mine, "auth.json")); err != nil {
-		t.Error("the person's own sign-in was deleted")
-	}
-	if _, err := os.Stat(other); err == nil {
-		t.Error("the folder stayed")
+	f := make(scratch)
+	must(os.WriteFile(filepath.Join(f.Path, "log"), nil, 0o600))
+	f.Remove()
+	for _, gone := range []string{f.Path, f.pointer} {
+		if _, err := os.Lstat(gone); err == nil {
+			t.Errorf("%s stayed", gone)
+		}
 	}
 }

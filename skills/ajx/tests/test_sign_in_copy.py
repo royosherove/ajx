@@ -305,21 +305,58 @@ timeout = 100
             with self.assertRaisesRegex(RuntimeError, "set trial.workspace_root to a folder outside of both"):
                 util.sign_in_root(spec)
 
-    def test_only_the_folders_of_its_own_call_are_found_again(self):
+    def test_the_folder_of_a_report_call_is_found_again_after_a_kill(self):
         root = self.make()
+        scratch, other = root / "out" / "extract.reporter", root / "out" / "synthesize.reporter"
+        for folder in (scratch, other, root / "elsewhere"):
+            folder.mkdir(parents=True)
         spec = {"trial": {"workspace_root": str(root / "ws"), "output_dir": str(root / "out")}}
-        mine, other = (util.make_reporter_copy_folder(spec, root / "out" / name) for name in ("extract.reporter", "synthesize.reporter"))
-        name = Path(mine).name
-        (root / "ws" / (name + "-link")).symlink_to(root / "login")
-        (root / "ws" / (name + "-file")).write_text("x")
-        self.assertEqual(os.stat(mine).st_mode & 0o777, 0o700)
-        self.assertEqual(util.reporter_copy_folders(spec, root / "out" / "extract.reporter"), [Path(mine)])
-        util.note_original(root / "login" / "auth.json")
-        (root / "login" / "auth.json").rename(Path(mine) / "auth.json")  # as an agent can do
-        util.remove_reporter_copy_folder(mine)
-        util.remove_reporter_copy_folder(other)
-        self.assertTrue((Path(mine) / "auth.json").exists(), "the person's own sign-in was deleted")
-        self.assertFalse(Path(other).exists())
+
+        def left():
+            return util.ReporterFolder.left(spec, scratch)
+
+        mine, synthesis = util.ReporterFolder.new(spec, scratch), util.ReporterFolder.new(spec, other)
+        self.assertEqual(mine.path.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(left(), [], "a call that runs is not what a killed ajx left")
+        mine._close(), synthesis._close()
+        Path(f"{mine.path}l").symlink_to(root / "login")
+        Path(f"{mine.path}f").write_text("x")
+        spec["trial"]["workspace_root"] = str(root / "elsewhere")
+        found = left()   # by the note
+        self.assertEqual([f.path for f in found], [mine.path])
+        found[0]._close()
+        spec["trial"]["workspace_root"] = str(root / "ws")
+        mine.pointer.unlink()
+        (mine.path / "log").write_text("x")
+        found = left()   # by its name
+        self.assertEqual([f.path for f in found], [mine.path])
+        found[0].remove_left()
+        self.assertTrue((mine.path / "log").exists(), "a file that ajx does not know was removed")
+        (mine.path / "log").unlink()
+        left()[0].remove_left()
+        self.assertFalse(mine.path.exists())
+
+    def test_an_original_that_was_moved_into_the_folder_of_a_report_call(self):
+        def two_names(root, to):
+            (root / "login" / "auth.json").rename(to / "a")
+            os.link(to / "a", to / "b")
+
+        for name, move in {"one name": lambda root, to: (root / "login" / "auth.json").rename(to / "auth.json"),
+                           "two names": two_names, "a folder": lambda root, to: (root / "login").rename(to / "dot")}.items():
+            with self.subTest(name), mock.patch.object(util, "_SIGN_IN_NOTES", []):
+                root = self.make()
+                scratch = root / "out" / "extract.reporter"
+                scratch.mkdir(parents=True)
+                spec = {"trial": {"workspace_root": str(root / "ws"), "output_dir": str(root / "out")}}
+                util.note_original(root / "login" / "auth.json")
+                folder = util.ReporterFolder.new(spec, scratch)
+                move(root, folder.path)
+                folder.remove()
+                kept = Path(str(folder.path).replace("ajx-reporter-", "kept-sign-in-"))
+                self.assertTrue(list(kept.iterdir()), "the person's own sign-in was deleted")
+                self.assertIn(str(kept), util.sign_in_notes()[0])
+                self.assertEqual(util.ReporterFolder.left(spec, scratch), [])
+                self.assertFalse(folder.pointer.exists())
 
     def test_whatever_a_reporter_puts_in_place_of_its_folder(self):
         """Three calls in a row. Neither the person's sign-in nor another file of the person's is removed or

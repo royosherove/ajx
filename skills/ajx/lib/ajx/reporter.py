@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import plugins
 from .envcheck import stages_sign_in
-from .util import SKILL_ROOT, make_reporter_copy_folder, note_originals, read_json, remove_reporter_copy_folder, write_json
+from .util import SKILL_ROOT, ReporterFolder, note_originals, read_json, write_json
 
 PROMPTS = SKILL_ROOT / "prompts"
 SCHEMAS = SKILL_ROOT / "schemas"
@@ -45,17 +45,20 @@ def _reporter_ctx(spec, run_dir, stage):
         if folder.is_symlink():  # an agent of an earlier call put it there: only the link goes
             folder.unlink()
         folder.mkdir(exist_ok=True)
-    config = str(scratch / "config")
+    config, private = str(scratch / "config"), None
     if stages_sign_in(auth):
         if os.listdir(config):  # what a killed ajx up to version 1.2.3 left there; the next run looks again
             with contextlib.suppress(Exception):
                 auth.cleanup({"spec": spec, "cell": cell, "config_dir": config})
-        config = make_reporter_copy_folder(spec, scratch)
+        from .runner import purge_left_reporter_folders
+        purge_left_reporter_folders(spec, scratch)
+        private = ReporterFolder.new(spec, scratch)
+        config = str(private.path)
     return {"spec": spec, "cell": cell, "run_dir": Path(run_dir), "workspace": scratch,
             "config_dir": config, "cache_dir": "", "run_token": "",
             "timeout": int(spec["trial"].get("narrate_timeout_seconds") or 900),
             "prompt_text": "", "state": {}, "env": auth.env(), "unset_env": auth.unset(), "runner": runner,
-            "auth": auth, "stage_name": stage}
+            "auth": auth, "stage_name": stage}, private
 
 
 def full_prompt(prompt, schema=None):
@@ -72,7 +75,7 @@ def _reporter_call(spec, run_dir, stage, prompt, schema=None):
     from .spec import harness_for
     note_originals(spec)
     harness = harness_for(spec, spec["reporter"]["harness"])
-    ctx = _reporter_ctx(spec, run_dir, stage)
+    ctx, private = _reporter_ctx(spec, run_dir, stage)
     prompt = full_prompt(prompt, schema)
     place = os.path.realpath(ctx["config_dir"])
     os.utime(ctx["config_dir"])  # from now on it holds a live copy (runner._purge_old_synthesis_copy)
@@ -84,8 +87,8 @@ def _reporter_call(spec, run_dir, stage, prompt, schema=None):
             try:
                 ctx["auth"].cleanup(ctx)
             finally:
-                if stages_sign_in(ctx["auth"]):
-                    remove_reporter_copy_folder(place)
+                if private:
+                    private.remove()
     proc = result["proc"]
     proc.update(role="reporter", harness=harness.name)
     proc["is_error"] = bool(proc.get("is_error") or proc.get("timed_out")

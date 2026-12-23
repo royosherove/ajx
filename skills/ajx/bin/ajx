@@ -30,6 +30,7 @@ Public quickstart: https://ajx.dev/agents/
 
 import argparse
 from decimal import Decimal
+import functools
 import hashlib
 import io
 import json
@@ -46,7 +47,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, inputfiles, plugins, render, runner, spec as specmod  # noqa: E402,E501
+from ajx import __version__, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, inputfiles, plugins, render, runner, spec as specmod, util  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_failure, unchecked_probe  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
@@ -887,6 +888,18 @@ def _hangup(signum, frame):
     raise KeyboardInterrupt(f"signal {signum}")
 
 
+def _tells_sign_in(fn):
+    """End a command that gave an agent a copy of the sign-in with what the person must hear about it."""
+    @functools.wraps(fn)
+    def told(args):
+        try:
+            return fn(args)
+        finally:
+            for note in util.sign_in_notes() if sys.stderr else []:
+                print(f"\nSIGN-IN: {note}", file=sys.stderr, flush=True)
+    return told
+
+
 def cmd_run(args):
     return _with_signals(_run, args)
 
@@ -937,6 +950,7 @@ def _with_signals(fn, *args):
             signal.signal(sig, handler)
 
 
+@_tells_sign_in
 def _run(args):
     stages = [s.strip() for s in args.stages.split(",")] if args.stages else None
     spec = specmod.load(args.trial, cleanup_only=runner.cleanup_only(stages))
@@ -1284,6 +1298,7 @@ def cmd_report(args):
     return _with_signals(_report, args)  # a stop also ends the reporter call
 
 
+@_tells_sign_in
 def _report(args):
     spec = specmod.load(args.trial)
     out = Path(spec["trial"]["output_dir"])

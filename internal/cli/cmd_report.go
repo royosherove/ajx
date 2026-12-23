@@ -26,6 +26,7 @@ var demoGenerate = demo.Generate
 var openConsole = consoleOpen
 
 func cmdReport(ns *Namespace) (int, error) {
+	defer tellSignIn()
 	return WithSignals(func(ctx context.Context) (int, error) { return reportCmd(ctx, ns) }) // a stop also ends the reporter call
 }
 

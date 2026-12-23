@@ -409,15 +409,11 @@ def _reporter_folders(folder):
     return [folder / f"{stage}.reporter" for stage in ("extract", "reconstruct", "synthesize")]
 
 
-def _purge_reporter_copies(spec, scratch, old, log):
-    """Remove what a killed ajx left of the report call whose folder is scratch, when `old` says so of the folder that
-    holds the copy: the private one, or one inside scratch, where ajx made it up to version 1.2.3."""
-    if old(scratch / "config"):
-        _purge_reporter_copy(scratch, log)
-    for config in util.reporter_copy_folders(spec, scratch):
-        if old(config):
-            _purge_reporter_copy(config, log)
-            util.remove_reporter_copy_folder(config)
+def purge_left_reporter_folders(spec, scratch, log=lambda line: None):
+    """Remove the private folders that a killed ajx left of the report call whose own folder is scratch."""
+    for left in util.ReporterFolder.left(spec, scratch):
+        _purge_reporter_copy(left.path, log)
+        left.remove_left()
 
 
 def _purge_reporter_copy(scratch, log):
@@ -435,19 +431,19 @@ def _purge_reporter_copy(scratch, log):
 
 
 def _purge_old_synthesis_copy(spec, out, log):
-    """A killed ajx can leave the reporter's sign-in copy in <out>/synthesis. `ajx report` holds no lock, so only a
-    copy older than any call may last is taken away."""
+    """A killed ajx can leave the reporter's sign-in copy in <out>/synthesis. `ajx report` holds no lock on the
+    output folder, so of the copies in it only one older than any call may last is taken away."""
     if (out / "synthesis").is_symlink():
         return   # it leads to a person's folder; the run refuses it next
     limit = int(spec["trial"].get("narrate_timeout_seconds") or 900) + 60
-
-    def old(config):
-        try:
-            return time.time() - config.stat().st_mtime > limit  # the copy's own time is that of the original
-        except OSError:
-            return False
     for scratch in _reporter_folders(out / "synthesis"):
-        _purge_reporter_copies(spec, scratch, old, log)
+        purge_left_reporter_folders(spec, scratch, log)
+        try:   # up to version 1.2.3 the copy lay in the output folder
+            made = (scratch / "config").stat().st_mtime  # the copy's own time is that of the original
+        except OSError:
+            continue
+        if time.time() - made > limit:
+            _purge_reporter_copy(scratch, log)
 
 
 def _move_tree(src, dst):
@@ -1409,7 +1405,10 @@ class Run:
             self.log(f"[{self.run_id}] a copy of the sign-in may still be in "
                      f"{(self.state.get('paths') or {}).get('config_dir')}; delete it there: {exc}")
         for scratch in _reporter_folders(self.run_dir):  # a killed ajx left it; this run holds the lock
-            _purge_reporter_copies(self.spec, scratch, lambda config: True, lambda line: self.log(f"[{self.run_id}] {line}"))
+            def log(line):
+                self.log(f"[{self.run_id}] {line}")
+            _purge_reporter_copy(scratch, log)
+            purge_left_reporter_folders(self.spec, scratch, log)
 
     def stage_archive(self):
         """Move the workspace and harness config under the run dir so later workers cannot discover
