@@ -44,7 +44,11 @@ start)
   echo '{"Status":"running","Running":true,"StartedAt":"2026-01-01T00:00:00Z"}' > "$d/$id.state"
   ran() { "$@"; echo "{\"Status\":\"exited\",\"ExitCode\":$?,\"StartedAt\":\"2026-01-01T00:00:00Z\"}" > "$d/$id.new"; mv "$d/$id.new" "$d/$id.state"; }
   if [ -e "$d/cut" ]; then # the connection is lost, the container goes on
-    ran "$@" > /dev/null 2>&1 & sleep 0.3
+    # exec: a dash that runs a function with its output elsewhere keeps the old output open, so the client would not end.
+    # The worker ends once ajx has asked for its state three times, however slow the machine is.
+    ( exec > /dev/null 2>&1
+      n=0; while [ $n -lt 600 ] && [ "$(grep -c 'json .State' "$d/calls")" -lt 3 ]; do n=$((n+1)); sleep 0.05; done
+      ran "$@" ) &
     echo "error waiting for container: unexpected EOF" >&2; exit 0
   fi
   ran "$@"; exit "$(sed 's/.*ExitCode":\([0-9]*\).*/\1/' "$d/$id.state")" ;;
@@ -282,7 +286,7 @@ func TestDockerRunnerAsksDockerHowTheWorkerEnded(t *testing.T) {
 			builtin.DockerLostWait = 500 * time.Millisecond
 			t.Cleanup(func() { builtin.DockerLostWait = old })
 			tmp := resolvePath(t.TempDir())
-			path := writeTrial(t, tmp, "[runner]\ntype = \"docker\"\nimage = \"img:1\"\n[adapters.w]\nexecute = [\"sh\", \"-c\", \"sleep 2; echo whole > out\"]\n"+
+			path := writeTrial(t, tmp, "[runner]\ntype = \"docker\"\nimage = \"img:1\"\n[adapters.w]\nexecute = [\"sh\", \"-c\", \"echo whole > out\"]\n"+
 				"[[verify]]\nname = \"whole\"\nrun = \"grep whole out\"\n", "[[cells]]\nid = \"f\"\nharness = \"w\"\n")
 			var logs []string
 			r := newRun(t, loadSpec(t, path), func(s string) { logs = append(logs, s) })

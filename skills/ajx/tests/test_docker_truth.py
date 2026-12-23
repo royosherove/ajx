@@ -222,7 +222,7 @@ class WorkerInTheDockerRunnerTest(stand_in.StandInDockerCase):
     def run_with(self, mode):
         (self.docker / mode).touch()
         logs = []
-        path = stand_in.write_trial(self.root, ["sh", "-c", "sleep 2; echo whole > out"])
+        path = stand_in.write_trial(self.root, ["sh", "-c", "echo whole > out"])
         path.write_text(path.read_text() + '[[verify]]\nname = "whole"\nrun = "grep whole out"\n')
         spec = specmod.load(path)
         run = runmod.Run(spec, spec["cells"][0], 1, logs.append)
