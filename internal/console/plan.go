@@ -80,7 +80,7 @@ func folderLock(trial string, newSpec M, beforeText, text string, promptBytes []
 	}
 	promptSha := meta["task_prompt_sha256"]
 	recorded := util.Map(meta["normalized_profiles"])
-	contract := util.Map(meta["cells_contract"])
+	contract := runner.SavedContract(meta, out)
 	if same {
 		promptSha = util.Or(promptSha, util.Get(current, "task", "prompt_sha256"))
 		if len(recorded) == 0 {

@@ -24,6 +24,7 @@ import (
 	"github.com/royosherove/ajx/internal/reporter"
 	"github.com/royosherove/ajx/internal/reportui"
 	"github.com/royosherove/ajx/internal/res"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -367,6 +368,17 @@ func harnessFacts(h plugin.Harness) (string, bool) {
 	return h.Name(), h.Base().CleanSupported
 }
 
+// authorizedOperations is what the worker was allowed to do, as the cell says it.
+func authorizedOperations(cell M) string {
+	if args := cell["permission_args"]; args != nil {
+		return "tool permissions set by the cell's permission_args: " + pyfmt.Dumps(args, pyfmt.DumpOpts{})
+	}
+	if mode := util.S(cell["permission_mode"]); mode != "" && mode != "bypassPermissions" {
+		return "tool permissions set by the cell's permission_mode: " + mode
+	}
+	return "all tool calls auto-approved in an unnamed workspace"
+}
+
 // WriteRunJSON assembles and writes run.json for a run.
 func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness, auth plugin.Auth, rn plugin.Runner) (run M, err error) {
 	defer pyfmt.Recover(&err)
@@ -402,6 +414,11 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 	}
 	if !cleanSupported && pyfmt.Equal(pyfmt.Index(cellM, "config"), "clean") && !util.Truthy(state["agent_configuration"]) {
 		limitations = append(limitations, harnessName+" cannot disable user config; 'clean' here means only no AJX material was supplied")
+	}
+	for _, key := range []string{"model", "effort"} {
+		if util.Truthy(cellM[key]) && !spec.Takes(sp, cellM, key) {
+			limitations = append(limitations, fmt.Sprintf("%s was set for this cell, and %s does not take it: the worker ran without it", key, harnessName))
+		}
 	}
 	if flags := util.List(tel["isolation_flags"]); len(flags) > 0 {
 		limitations = append(limitations, fmt.Sprintf("isolation flags on %d tool call(s); see telemetry.execute.json", len(flags)))
@@ -454,7 +471,11 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 		mode = "ci"
 	}
 	settings := M{}
-	candidates := M{"effort": cellM["effort"], "config": pyfmt.Index(cellM, "config"),
+	effort := cellM["effort"]
+	if !spec.Takes(sp, cellM, "effort") {
+		effort = nil
+	}
+	candidates := M{"effort": effort, "config": pyfmt.Index(cellM, "config"),
 		"permission_mode": hr["permission_mode"], "args": cellM["args"]}
 	for k, v := range candidates {
 		if util.Truthy(v) {
@@ -571,7 +592,7 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 		"constraints": M{"human_available": !pyfmt.Equal(task["human"], "unavailable"),
 			"time_limit_seconds":    pyfmt.Index(trial, "timeout_seconds"),
 			"spending_limit":        trial["max_budget_usd"],
-			"authorized_operations": []any{"all tool calls auto-approved in an unnamed workspace"}},
+			"authorized_operations": []any{authorizedOperations(cellM)}},
 		"task_started_at": ex["started_at"], "task_stopped_at": ex["stopped_at"],
 		"task_stop_reason":      ex["stop_reason"],
 		"task_outcome_declared": declared,

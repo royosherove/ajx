@@ -159,6 +159,31 @@ func CellsContract(spec M) M {
 	return M{"cells": cells, "reporter": reporter, "limits": limits}
 }
 
+// reported: a recorded attempt holds something the reporter made: its asks, or
+// a journey in the agent's place.
+func reported(out string) bool {
+	states, _ := filepath.Glob(filepath.Join(out, "runs", "*", "state.json"))
+	for _, path := range states {
+		if util.Truthy(util.Get(util.ReadMap(path), "narrate", "reconstruction")) ||
+			util.ReadMap(filepath.Join(filepath.Dir(path), "asks.json"))["extraction_status"] == "ok" {
+			return true
+		}
+	}
+	return false
+}
+
+// SavedContract is the recorded contract of an output folder. The reporter
+// counts from its first result on: while every call of it failed there is
+// nothing to compare, and another one may take over in the same folder.
+func SavedContract(meta M, out string) M {
+	saved := util.Map(meta["cells_contract"])
+	if util.Truthy(saved["reporter"]) && !reported(out) {
+		saved = util.Copy(saved)
+		delete(saved, "reporter")
+	}
+	return saved
+}
+
 // ContractChanges lists readable differences that would mix configurations in
 // one output folder (added cells are fine). Python iterates the saved dicts in
 // insertion order; Go reports keys in the Python key order for known parts and

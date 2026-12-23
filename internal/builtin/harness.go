@@ -2,6 +2,7 @@ package builtin
 
 import (
 	"path/filepath"
+	"strings"
 
 	"github.com/royosherove/ajx/internal/agentconfig"
 	"github.com/royosherove/ajx/internal/plugin"
@@ -35,6 +36,32 @@ func cellStr(ctx *plugin.Ctx, key string) string {
 // cellList is list(cell.get(key) or []).
 func cellList(ctx *plugin.Ctx, key string) []string {
 	return util.Strings(ctx.Cell[key])
+}
+
+// argTextBytes: Linux takes at most 128 KiB in one argument, its end mark
+// included. ajx leaves room below that for what a wrapper adds when it quotes
+// the text for another shell.
+const argTextBytes = 100_000
+
+// promptArgs is how a text reaches an agent that takes it as an argument or on
+// standard input: the arguments, or the text as stdin. An argument that starts
+// with "-" is an option to most programs, and a long one cannot be passed at
+// all, so such a text goes on standard input. before is what stands before the
+// text as an argument.
+func promptArgs(text string, before ...string) ([]string, *string) {
+	if strings.HasPrefix(text, "-") || len(text) > argTextBytes {
+		return nil, strp(text)
+	}
+	return append(before, text), nil
+}
+
+// permissionArgs are the cell's permission_args exactly as written, also an
+// empty list; the adapter's default without them.
+func permissionArgs(ctx *plugin.Ctx, def string) []string {
+	if ctx.Cell["permission_args"] == nil {
+		return []string{def}
+	}
+	return cellList(ctx, "permission_args")
 }
 
 func cellConfig(ctx *plugin.Ctx) string { return util.S(ctx.Cell["config"]) }

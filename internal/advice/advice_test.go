@@ -166,6 +166,8 @@ func TestRules(t *testing.T) {
 			"x\n", []string{"att"}},
 		{"two models with three attempts", "repetitions = 3", "", verify + strong +
 			"[[cells]]\nid = \"a\"\nharness = \"claude-code\"\nmodels = [\"sonnet\", \"opus\"]\n", "x\n", nil},
+		{"an effort its agent does not take", "repetitions = 3", "", verify + strong + "[[cells]]\nid = \"a\"\nharness = \"cursor-agent\"\neffort = \"low\"\n" +
+			"[[cells]]\nid = \"b\"\nharness = \"cursor-agent\"\neffort = \"high\"\n", "x\n", []string{"clean", "one"}},
 		{"identical workers", "repetitions = 3", "", good + "[[cells]]\nid = \"b\"\nharness = \"claude-code\"\n", "x\n", []string{"one"}},
 		{"workers differ in one thing", "repetitions = 3", "", good + "model = \"sonnet\"\n" +
 			"[[cells]]\nid = \"b\"\nharness = \"claude-code\"\nmodel = \"opus\"\n", "x\n", nil},

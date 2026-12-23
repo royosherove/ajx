@@ -81,7 +81,7 @@ func InputsSince(sp M) *spec.InputCheck {
 	if saved, ok := meta["task_inputs"]; ok && !PyEqual(saved, TaskInputs(sp)) {
 		c.Changed = append([]string{"the checks, commands or task inputs in " + filepath.Base(util.S(sp["path"])) + " (changed)"}, c.Changed...)
 	}
-	if saved := util.Map(meta["cells_contract"]); len(saved) > 0 {
+	if saved := SavedContract(meta, util.S(util.Get(sp, "trial", "output_dir"))); len(saved) > 0 {
 		c.Changed = append(c.Changed, ContractChanges(saved, CellsContract(sp))...)
 	}
 	return c
@@ -153,7 +153,7 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 		}
 	}
 	if !recovery && util.Truthy(meta["cells_contract"]) && hasStates {
-		if changed := ContractChanges(util.MapOr(meta["cells_contract"]), CellsContract(sp)); len(changed) > 0 {
+		if changed := ContractChanges(SavedContract(meta, out), CellsContract(sp)); len(changed) > 0 {
 			if len(changed) > 6 {
 				changed = changed[:6]
 			}

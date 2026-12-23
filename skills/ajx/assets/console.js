@@ -1167,9 +1167,11 @@
     // An environment difference brings its own sign-in and starting setup, and another agent its own
     // models, sign-in and effort: those follow from the one thing compared.
     const ABSORBS = { env: ["auth", "config"], cli: ["model", "auth", "effort"] };
-    function wdiffs(m) {
+    function wdiffs(m, H = harness) {
       const f = m.workers[0], d = new Set();
-      for (const w of m.workers.slice(1)) for (const [k, , get] of ASPECTS) if (get(f) !== get(w)) d.add(k);
+      // a setting the worker's agent does not take is no difference
+      const used = (k, get, w) => ((H(w.cli).ignores || []).includes(k) || (k === "config" && cannotClean(m, w, H)) ? "" : get(w));
+      for (const w of m.workers.slice(1)) for (const [k, , get] of ASPECTS) if (used(k, get, f) !== used(k, get, w)) d.add(k);
       for (const [k, gone] of Object.entries(ABSORBS)) if (d.has(k)) for (const g of gone) d.delete(g);
       return [...d];
     }
@@ -1249,7 +1251,12 @@
       } else {
         const D = wdiffs(m), second = "worker-" + m.workers[1].id;
         if (D.length === 1) I.push({ id: "one", st: "ok", t: "Comparisons change one thing at a time", w: `The workers differ only in ${ASPECT[D[0]]}.` });
-        else if (!D.length) I.push({ id: "one", st: "warn", t: "Comparisons change one thing at a time", w: "The workers are identical, so there is nothing to compare. Change one thing.", show: second });
+        else if (!D.length) {
+          const unused = ASPECTS.filter(([, , get]) => m.workers.some((w) => get(w) !== get(m.workers[0]))).map((a) => a[1]);
+          I.push({ id: "one", st: "warn", t: "Comparisons change one thing at a time", show: second,
+                   w: unused.length ? `The workers start the same command: they differ only in ${unused.join(" and ")}, which their agent does not take. Change one thing.`
+                                    : "The workers are identical, so there is nothing to compare. Change one thing." });
+        }
         else {
           const keep = D.includes("skills") ? "skills" : D.includes("env") ? "env" : D.includes("cli") ? "cli" : D[0];
           I.push({ id: "one", st: "warn", t: "Comparisons change one thing at a time", w: `“${m.workers[0].id}” and the others differ in ${D.map((d) => ASPECT[d]).join(", ")}: you could not tell which one made the difference.`,

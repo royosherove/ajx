@@ -1,6 +1,7 @@
 """Kiro CLI (`kiro-cli chat --output-format stream-json`). Verified live: ACP event stream."""
 
-from ..base import Auth, Harness, auth_args, empty_telemetry, finish_tool, stream_records, text_event, tool_event
+from ..base import (Auth, Harness, auth_args, empty_telemetry, finish_tool, permission_args, prompt_args, stream_records,
+                    text_event, tool_event)
 from ..agent_configuration import (configuration, ensure_reporter_context, launch_args, launch_binary,
                                    launch_context, launch_env)
 from ..plugins import register
@@ -20,6 +21,16 @@ def _restricted_auth_args(ctx):
     return restricted
 
 
+def _with_prompt(argv, text, headless=False):
+    """(argv with the text, stdin). kiro-cli reads standard input only with --no-interactive and without a prompt
+    argument, and with --no-interactive it denies a tool that is not trusted instead of asking
+    (https://kiro.dev/docs/cli/headless/). A second --no-interactive would be an error."""
+    args, stdin = prompt_args(text)
+    if (headless or stdin is not None) and not {"--no-interactive", "--non-interactive"} & set(argv):
+        argv = argv + ["--no-interactive"]
+    return argv + args, stdin
+
+
 @register("harness", "kiro-cli")
 class KiroCli(Harness):
     binary = "kiro-cli"
@@ -29,6 +40,7 @@ class KiroCli(Harness):
     clean_supported = False
     verified_live = True
     default_auth = "kiro-login"
+    takes = ("model", "effort", "permission_args")
     telemetry = "tool calls (no independent total), credits, arrival timestamps; no tokens"
 
     def clean_env(self, ctx):
@@ -36,15 +48,17 @@ class KiroCli(Harness):
 
     def execute(self, ctx):
         cell = ctx["cell"]
-        argv = [launch_binary(ctx, self), "chat", "--output-format", "stream-json", "--trust-all-tools"]
+        argv = [launch_binary(ctx, self), "chat", "--output-format", "stream-json"]
+        argv += permission_args(ctx, "--trust-all-tools")
         if cell.get("model"):
             argv += ["--model", cell["model"]]
         if cell.get("effort"):
             argv += ["--effort", cell["effort"]]
         if configuration(ctx):
             argv += auth_args(ctx)
-        argv += list(cell.get("args") or []) + launch_args(ctx, self) + [ctx["prompt_text"]]
-        proc = self.run(launch_context(ctx), argv, "execute", extra_env=self.clean_env(ctx))
+        argv, stdin = _with_prompt(argv + list(cell.get("args") or []) + launch_args(ctx, self), ctx["prompt_text"],
+                                   headless=cell.get("permission_args") is not None)
+        proc = self.run(launch_context(ctx), argv, "execute", stdin_data=stdin, extra_env=self.clean_env(ctx))
         proc["argv"] = self.safe_argv(ctx, argv, hide=(ctx["prompt_text"],))
         proc["session_id"] = self._session_id(ctx["run_dir"] / "execute.raw.jsonl")
         return proc
@@ -66,9 +80,9 @@ class KiroCli(Harness):
             argv += ["--model", ctx["cell"]["model"]]
         if configuration(ctx):
             argv += _restricted_auth_args(ctx)
-        argv += launch_args(ctx, self)
-        proc = self.run(launch_context(ctx), argv + [prompt], "narrate", extra_env=self.clean_env(ctx))
-        proc.update(argv=self.safe_argv(ctx, argv + [prompt], hide=(prompt,)), session_id=sid,
+        argv, stdin = _with_prompt(argv + launch_args(ctx, self), prompt)
+        proc = self.run(launch_context(ctx), argv, "narrate", stdin_data=stdin, extra_env=self.clean_env(ctx))
+        proc.update(argv=self.safe_argv(ctx, argv, hide=(prompt,)), session_id=sid,
                     tools_disabled="untrusted (--trust-tools=); headless tool requests are denied")
         return proc
 
@@ -81,8 +95,9 @@ class KiroCli(Harness):
         if ctx["cell"].get("effort"):
             argv += ["--effort", ctx["cell"]["effort"]]
         argv += _restricted_auth_args(ctx)
-        proc = self.run(ctx, argv + [prompt], ctx["stage_name"])
-        proc.update(argv=self.safe_argv(ctx, argv + [prompt], hide=(prompt,)),
+        argv, stdin = _with_prompt(argv, prompt)
+        proc = self.run(ctx, argv, ctx["stage_name"], stdin_data=stdin)
+        proc.update(argv=self.safe_argv(ctx, argv, hide=(prompt,)),
                     tools_policy="no trusted tools; headless tool requests are denied")
         return self.report_result(ctx, proc)
 

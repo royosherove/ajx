@@ -119,6 +119,15 @@ func runCmd(ctx context.Context, ns *Namespace) (int, error) {
 		logTo = Stderr
 	}
 	log := func(m string) { fmt.Fprintf(logTo, "[%s] %s\n", time.Now().Format("15:04:05"), m) }
+	if !ns.Bool("dry_run") && !runner.CleanupOnly(stages) {
+		plan, err := spec.RunPlan(sp, splitList(ns.Str("cells")))
+		if err != nil {
+			return 2, err
+		}
+		for _, w := range spec.CellWarnings(sp, plan) {
+			log("WARNING " + w)
+		}
+	}
 	var onlyRuns []string
 	if ns.Has("runs") { // given but empty names no attempt: refused, never the whole matrix
 		onlyRuns = append([]string{}, splitList(ns.Str("runs"))...)
