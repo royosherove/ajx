@@ -368,8 +368,19 @@ func harnessFacts(h plugin.Harness) (string, bool) {
 	return h.Name(), h.Base().CleanSupported
 }
 
-// authorizedOperations is what the worker was allowed to do, as the cell says it.
-func authorizedOperations(cell M, auth plugin.Auth) string {
+// fullApproval is what each built-in agent is started with when the cell limits nothing.
+var fullApproval = []string{"bypassPermissions", "--dangerously-bypass-approvals-and-sandbox", "--trust-all-tools", "--yolo",
+	"--force", "--allow-all-tools"}
+
+// authorizedOperations is what the worker was allowed to do, as the cell says
+// it. The recorded command decides: an older ajx could leave the cell's keys out.
+func authorizedOperations(cell M, auth plugin.Auth, argv []string) string {
+	given := util.Strings(cell["permission_args"])
+	for _, a := range argv {
+		if util.Contains(fullApproval, a) && !util.Contains(given, a) {
+			return "all tool calls auto-approved in an unnamed workspace"
+		}
+	}
 	if cell["permission_args"] != nil {
 		redact, args := plugin.AuthRedactor(auth), []any{}
 		for _, a := range util.Strings(cell["permission_args"]) {
@@ -600,7 +611,7 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 		"constraints": M{"human_available": !pyfmt.Equal(task["human"], "unavailable"),
 			"time_limit_seconds":    pyfmt.Index(trial, "timeout_seconds"),
 			"spending_limit":        trial["max_budget_usd"],
-			"authorized_operations": []any{authorizedOperations(cellM, auth)}},
+			"authorized_operations": []any{authorizedOperations(cellM, auth, util.Strings(ex["argv"]))}},
 		"task_started_at": ex["started_at"], "task_stopped_at": ex["stopped_at"],
 		"task_stop_reason":      ex["stop_reason"],
 		"task_outcome_declared": declared,

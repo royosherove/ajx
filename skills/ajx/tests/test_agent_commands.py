@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "lib"))
 
 import _guard  # noqa: F401, E402  (no test starts a real agent program)
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables)
-from ajx import spec as specmod  # noqa: E402
+from ajx import render, spec as specmod  # noqa: E402
 
 PROGRAMS = {"kiro-cli": "kiro-cli", "gemini-cli": "gemini", "cursor-agent": "cursor-agent", "copilot-cli": "copilot",
             "codex": "codex", "other": "other"}
@@ -171,6 +171,9 @@ harness = "{reporter}"
             self.assertIn("--no-interactive", argv)
             allowed = json.loads((trial.parent / "out/runs/c-r1/run.json").read_text())["constraints"]["authorized_operations"]
             self.assertIn("permission_args: " + value, allowed[0])
+        cell = {"permission_mode": "plan"}   # a run of an older ajx, which dropped the key
+        self.assertIn("all tool calls", render.authorized_operations(cell, None, ["codex", "--dangerously-bypass-approvals-and-sandbox"]))
+        self.assertIn("plan", render.authorized_operations(cell, None, ["claude", "--permission-mode", "plan"]))
 
     def test_a_key_that_would_not_limit_the_worker_is_refused(self):
         for harness, line, words in (

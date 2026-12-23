@@ -118,7 +118,9 @@ says so before the run. Set `prompt_via = "stdin"` and leave `{prompt}` out, or 
 
 The reporter stays fixed from its first result on. While every call of it
 failed, you can change `[reporter]` and make the analysis again in the same
-output folder: `ajx run <trial> --stages extract,measure,render`.
+output folder: `ajx run <trial> --stages extract,measure,render`. For an agent that
+cannot tell its own journey (`copilot-cli`, an adapter without `resume`), run
+`ajx run <trial>` first: there the new reporter writes the journey.
 
 ## Choose a model
 

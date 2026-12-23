@@ -136,8 +136,17 @@ def profile_artifacts(run_dir):
         if (Path(run_dir) / filename).is_file()}
 
 
-def authorized_operations(cell, auth):
-    """What the worker was allowed to do, as the cell says it."""
+# What each built-in agent is started with when the cell limits nothing.
+FULL_APPROVAL = ("bypassPermissions", "--dangerously-bypass-approvals-and-sandbox", "--trust-all-tools", "--yolo", "--force",
+                 "--allow-all-tools")
+
+
+def authorized_operations(cell, auth, argv):
+    """What the worker was allowed to do, as the cell says it. The recorded command decides: an older ajx could
+    leave the cell's keys out."""
+    given = cell.get("permission_args") or []
+    if any(a in FULL_APPROVAL and a not in given for a in argv or []):
+        return "all tool calls auto-approved in an unnamed workspace"
     if cell.get("permission_args") is not None:
         return f"tool permissions set by the cell's permission_args: {json.dumps(list(map(auth_redactor(auth), cell['permission_args'])), ensure_ascii=False)}"
     if cell.get("permission_mode") not in (None, "", "bypassPermissions"):
@@ -225,7 +234,7 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
         "constraints": {"human_available": spec["task"].get("human") != "unavailable",
                         "time_limit_seconds": spec["trial"]["timeout_seconds"],
                         "spending_limit": spec["trial"].get("max_budget_usd"),
-                        "authorized_operations": [authorized_operations(cell, auth)]},
+                        "authorized_operations": [authorized_operations(cell, auth, ex.get("argv"))]},
         "task_started_at": ex.get("started_at"), "task_stopped_at": ex.get("stopped_at"),
         "task_stop_reason": ex.get("stop_reason"),
         "task_outcome_declared": (tel.get("final_text") or "")[:2000] or None,
