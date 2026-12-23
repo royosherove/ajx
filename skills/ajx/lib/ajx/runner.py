@@ -1743,7 +1743,7 @@ class Run:
             result = reporter.reconstruct(self.spec, self.run_dir)
         except Exception as exc:  # noqa: BLE001
             if self._has_journey():
-                raise kept(f"the reporter could not tell the journey again ({type(exc).__name__}: {exc})") from exc
+                raise kept(f"the reporter could not tell the journey again ({known_values.error(exc)})") from exc
             self._write_journey(f"# Journey unavailable\n\nSelf-narration was not possible and the reporter "
                                 f"reconstruction failed: {known_values.error(exc)}. The evidence digest is in digest.md.",
                                 JOURNEY_UNAVAILABLE)

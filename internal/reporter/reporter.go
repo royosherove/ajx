@@ -601,7 +601,7 @@ func Extract(goCtx context.Context, sp M, runDir string) (M, error) {
 		if !util.Interrupted(err) { // Python's `except Exception` lets KeyboardInterrupt through
 			_ = WriteAsksStub(runDir, "failed: reporter call raised "+pyfmt.TypeName(err), nil)
 			if goodAsks(runDir) {
-				err = pyfmt.Errorf(pyfmt.TypeName(err), "%s", err.Error()+keptAsks)
+				err = pyfmt.Errorf(pyfmt.TypeName(err), "%s", util.Hide(err.Error())+keptAsks)
 			}
 		}
 		return nil, err
