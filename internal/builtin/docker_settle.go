@@ -58,8 +58,11 @@ func (r *DockerRunner) SettleWorker(ctx *plugin.Ctx, argv []string, errPath stri
 			}
 		case strings.HasPrefix(state.StartedAt, "0001-"):
 			data, _ := os.ReadFile(errPath)
-			return "the worker never started in its container: " + util.OneLine(util.OrStr(state.Error,
-				util.Tail(string(data), 600), "Docker gives no cause"), 600), nil
+			cause := util.OrStr(state.Error, util.Tail(string(data), 600), "Docker gives no cause")
+			if at := strings.Index(cause, `exec: "`); at >= 0 { // after the names of four layers of Docker
+				cause = strings.TrimSuffix(cause[at:], ": unknown")
+			}
+			return "the worker never started in its container: " + util.OneLine(cause, 600), nil
 		case !state.Running && !state.Paused && !state.Restarting:
 			data, _ := os.ReadFile(errPath)
 			lost := waited || !silent.IsZero() || util.DockerClientWords(util.Tail(string(data), 4000)) != ""

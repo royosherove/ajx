@@ -1436,6 +1436,7 @@ class Run:
                     "reason": "Task teardown needs its original environment. Retry teardown,release,render,archive; "
                               "explicit release,render,archive discards the environment without confirming task cleanup.",
                     "expires_at": self.state["environment"].get("expires_at"),
+                    **({"name": self.state["environment"].get("name")} if self._in_container() else {}),
                 }
             else:
                 result = self.runner.release(self.ctx())

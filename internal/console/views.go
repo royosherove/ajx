@@ -167,12 +167,15 @@ func recovery(dir, rid string, marks M, teardown any, envCleanup M) []any {
 	left := len(cleanup) > 0 && cleanup["confirmed"] != true && cleanup["status"] != "deferred_teardown"
 	if !(left && ended == "interrupted") && cleanup["teardown_repeatable"] != false && (ended == "done" || ended == "interrupted") && teardown != nil &&
 		(td == "failed" || td == "auth_errors" || td == "skipped" || td == "unfinished") {
-		stagesKey := "teardown,render"
+		stagesKey, why := "teardown,render", "Cleanup was not confirmed; resources the task created may still exist."
 		if cleanup["status"] == "deferred_teardown" {
 			stagesKey = "teardown,release,render,archive"
+			if name := pstr(cleanup["name"]); name != "" {
+				why += " Container " + name + " was left running for it."
+			}
 		}
 		out = append(out, M{"stages": stagesKey, "label": StageSets[stagesKey], "command": command(stagesKey),
-			"why": "Cleanup was not confirmed; resources the task created may still exist."})
+			"why": why})
 	} else if left {
 		why := "The worker's environment was not confirmed removed."
 		if name := pstr(cleanup["name"]); name != "" {

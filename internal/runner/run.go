@@ -1483,6 +1483,9 @@ func (r *Run) stageRelease() error {
 				"explicit release,render,archive discards the environment without confirming task cleanup.",
 			"expires_at": util.Get(r.State, "environment", "expires_at"),
 		}
+		if r.inContainer() {
+			result["name"] = util.Get(r.State, "environment", "name")
+		}
 	} else {
 		mr, err := r.needManaged()
 		if err != nil {

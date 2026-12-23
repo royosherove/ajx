@@ -328,8 +328,10 @@ class DockerRunner(Runner):
                             f"does not know how the worker ended ({cause})")
             elif str(state.get("StartedAt")).startswith("0001-"):
                 printed = Path(err_path).read_text(encoding="utf-8", errors="replace")[-600:].strip()
-                return ("the worker never started in its container: "
-                        + one_line(state.get("Error") or printed or "Docker gives no cause", 600))
+                cause = state.get("Error") or printed or "Docker gives no cause"
+                if 'exec: "' in cause:  # after the names of four layers of Docker
+                    cause = cause[cause.index('exec: "'):].removesuffix(": unknown")
+                return "the worker never started in its container: " + one_line(cause, 600)
             elif not any(state.get(key) for key in ("Running", "Paused", "Restarting")):
                 printed = Path(err_path).read_text(encoding="utf-8", errors="replace")[-4000:]
                 lost = waited or silent is not None or docker_client_words(printed)

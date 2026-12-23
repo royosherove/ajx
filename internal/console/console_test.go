@@ -1236,7 +1236,7 @@ func TestACheckWithWarningsOnAnAccountTaskNeedsAcceptance(t *testing.T) {
 // task account, and a start waits until a person accepts it.
 func TestACheckThatCouldNotCheckEverythingNeedsAcceptance(t *testing.T) {
 	d := newDemo(t, "0")
-	t.Setenv("AJX_FAKE_DOCTOR", strings.Repeat("WARNING other|", 12)+"WARNING NOT CHECKED a: model sign-in. Only the container can answer|NOT FULLY CHECKED: doctor found no fault, but could not settle 1 check(s) here.")
+	t.Setenv("AJX_FAKE_DOCTOR", "WARNING "+strings.Join(strings.Fields("a b c d e f g h i j k l"), " other|WARNING ")+" other|WARNING other|WARNING other|WARNING NOT CHECKED a: model sign-in. Only the container can answer|NOT FULLY CHECKED: doctor found no fault, but could not settle 1 check(s) here.")
 	res, err := check(d.trial, "user")
 	if err != nil {
 		t.Fatal(err)
