@@ -50,7 +50,7 @@ from . import held_sign_in, known_values, leftout, util, worker_owner
 from .base import TEXT_EVENT_MAX, probe_command
 from .builtin.generic import IMAGE_RECORD, DockerRunner, image_id
 from .util import (check_stop, child_env, clean, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
-                   run_shell, seconds_between, sha256_bytes, skill_fingerprint, stop_requested, stop_waits, write_json,
+                   run_shell, seconds_between, sha256_bytes, skill_fingerprint, stop_requested, stop_waits, stray_runs, write_json,
                    write_record)
 
 STAGES = ("prepare", "execute", "verify", "teardown", "normalize", "narrate", "release", "extract",
@@ -1676,7 +1676,7 @@ class Run(held_sign_in.Holder):
             "unset_env": unset, "runner": self.runner, "auth": self.auth,
             "check_env": {**env, **envcheck.check_vars(self.spec, self.state.get("run_token", ""))},
             "environment_profile": self.environment_profile, "log": lambda text: self.log(f"[{self.run_id}] {text}"),
-            "agent_configuration_profile": self.configuration_profile,
+            "agent_configuration_profile": self.configuration_profile, "stray": self._note_stray,
         }
         if not self.environment_profile:  # with the docker runner these run on the host
             owncopy.own_env(self.spec, workspace, ctx["check_env"], True)
@@ -1980,11 +1980,26 @@ class Run(held_sign_in.Holder):
         leftovers, self._check_leftovers = self._check_leftovers, []
         try:
             for left in leftovers:
-                left.stop()
+                for stray in left.stop():
+                    self._note_stray(stray)
         except BaseException:  # another Ctrl-C: no more waiting, but none stays
             for left in leftovers:
-                left.kill()
+                for stray in left.kill():
+                    self._note_stray(stray)
             raise
+
+    def _note_stray(self, stray):
+        """Keep what a stopped command left running, for the teardown's answer."""
+        self.state.setdefault("still_running", []).append(stray)
+        self.log(f"[{self.run_id}] a command was stopped, but ajx could not end this process of it: {stray['name']}. "
+                 "End it yourself")
+
+    def _strays(self):
+        """The names of those of them that run now; the others are forgotten."""
+        kept = [stray for stray in self.state.pop("still_running", ()) if stray_runs(stray)]
+        if kept:
+            self.state["still_running"] = kept
+        return [stray["name"] for stray in kept]
 
     def stage_verify(self):
         follows = True  # an interruption runs the teardown itself
@@ -2293,6 +2308,9 @@ class Run(held_sign_in.Holder):
         # without task_inputs an older ajx made the attempt
         wrote = ((plan["task_inputs"] or {}).get("teardown") or [] if "task_inputs" in plan
                  else [{"run": r.get("cmd"), "location": r.get("location")} for r in saved])
+        # What ended well beside a stopped command that still ran proves nothing: that one could go on making things.
+        before = self.state.get("teardown") or {}
+        unsure, owes = before.get("still_running") or self.state.get("still_running"), before.get("owed") or []
         carry, owed = [], []
         for cmd in wrote:
             k = key(cmd["run"], cmd.get("location"))
@@ -2302,7 +2320,7 @@ class Run(held_sign_in.Holder):
             same = [r for r in saved if key(r.get("cmd"), r.get("location")) == k][-1:]
             carry += same
             last = same[0] if same else {}
-            if last.get("exit_code") != 0 or last.get("timed_out") or last.get("auth_errors"):
+            if unsure or cmd["run"] in owes or last.get("exit_code") != 0 or last.get("timed_out") or last.get("auth_errors"):
                 owed.append(cmd)
         self._owed_inside = any(c.get("location") == "environment" for c in owed)
         return carry, [c["run"] for c in owed]
@@ -2392,6 +2410,15 @@ class Run(held_sign_in.Holder):
             if self.done("prepare") and self.status("execute") not in TERMINAL:
                 raise RuntimeError("the worker of this attempt has not run yet, so there is nothing to confirm")
             self._ensure_worker_stopped()
+            if left := self._strays():
+                record = self.state.get("teardown") or {}
+                if record.get("status") in (None, "ok", "skipped"):
+                    record = {"status": "failed", "commands": 0, "failed": [], "auth_errors": []}
+                self.state["teardown"] = {**record, "still_running": left}
+                self.log(f"[{self.run_id}] cleanup is not confirmed: {', '.join(left)} still runs, a command that ajx stopped, "
+                         "and can still make things. End it, look again at what it made, then repeat this")
+                self.save()
+                return
             self.state["teardown"] = {"status": "ok", "commands": 0, "failed": [], "auth_errors": [], "by_hand": now()}
             self.log(f"[{self.run_id}] cleanup is confirmed by hand (--cleaned-by-hand): no command ran")
             self.save()
@@ -2399,6 +2426,7 @@ class Run(held_sign_in.Holder):
         retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
         rerun = "repeats" if self._setup_cut() else "does not repeat"
         earlier = self.state.get("teardown")
+        beside = self._strays()  # the stopped commands that run beside this cleanup
         if self.spec["teardown"]:
             # Until every command has finished, the cleanup is unfinished. A stop that cuts it
             # (a second Ctrl-C, a signal) leaves this record, so nothing reads it as confirmed:
@@ -2446,17 +2474,39 @@ class Run(held_sign_in.Holder):
                          f"it; resources the task created may still exist; finish it with "
                          f"`ajx run <trial> --runs {self.run_id} --stages {retry}`")
             raise
-        self.state["teardown"] = envcheck.teardown_summary(results, len(self.spec["teardown"]), ran)
-        if owed and self.state["teardown"]["status"] == "ok":
-            self.state["teardown"]["status"] = (earlier or {}).get("status") or "skipped"
-        if self.state["teardown"]["status"] != "ok":
-            self.state["teardown"].update(extra)
+        summary = envcheck.teardown_summary(results, len(self.spec["teardown"]), ran)
+        if owed and summary["status"] == "ok":
+            summary["status"] = (earlier or {}).get("status") or "skipped"
+        self.state["teardown"] = summary
+
+        def still_runs():  # it can still make what the teardown was to remove, and so could one that ended meanwhile
+            more = [name for name in self._strays() if name not in beside]
+            beside.extend(more)
+            if beside:
+                summary["still_running"] = beside
+                if summary["status"] == "ok":
+                    summary["status"] = "failed"
+            if summary["status"] != "ok":
+                summary.update(extra)
+            return more
+
+        still_runs()
         try:
             write_record(self.run_dir / "teardown.json", results)
-            self.save()
+            self.save()  # before the wait below: a stop in it does not undo what has passed
         except OSError as exc:
             raise RuntimeError(f"{len(results)} of {len(self.spec['teardown'])} teardown command(s) ran, but that could not "
                                f"be recorded (a rerun runs them again): {exc}") from exc
+        cut = None
+        try:
+            self._stop_check_leftovers()
+        except BaseException as exc:  # noqa: BLE001 - raised below, once the answer is said
+            cut = exc
+        if still_runs():
+            try:
+                self.save()
+            except OSError as exc:
+                cut = cut or RuntimeError(f"the cleanup's answer could not be recorded: {exc}")
         if self.state["teardown"]["status"] == "skipped" and not ran and self.environment_profile:
             self.log(f"[{self.run_id}] teardown skipped: its commands run in {ctx['workspace']}, and that folder is gone, so "
                      "they cannot be run any more. Resources the task created may still exist: look for them and remove "
@@ -2473,6 +2523,8 @@ class Run(held_sign_in.Holder):
             self.log(f"[{self.run_id}] teardown {self.state['teardown']['status']}: resources the task created may "
                      f"still exist; see teardown.json, then `ajx run <trial> --runs {self.run_id} --stages {retry}`"
                      + render.teardown_owed(self.state))
+        if cut:
+            raise cut
         env = read_json(self.run_dir / "environment.json", {})
         if self.environment_profile:
             try:

@@ -398,8 +398,10 @@ func DockerInfo(ttl time.Duration) util.M {
 		ask := func(argv ...string) string {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			out, err := exec.CommandContext(ctx, "docker", argv...).Output() // stdin is /dev/null
-			if err != nil {
+			cmd := exec.CommandContext(ctx, "docker", argv...) // stdin is /dev/null
+			util.OwnGroup(cmd)
+			out, err := cmd.Output()
+			if util.Answered(err) != nil {
 				return ""
 			}
 			return strings.ToValidUTF8(string(out), "�")

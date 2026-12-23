@@ -35,6 +35,9 @@ func headline(snap M) string {
 		if len(active) > 0 {
 			head += ": " + strings.Join(active, ", ")
 		}
+		if util.Truthy(proc["paused"]) {
+			head += ". AJX itself is paused in its terminal (Ctrl-Z): the worker goes on, and its time limit does not end it until AJX goes on. Type fg there, or stop the run"
+		}
 		if e := util.Get(snap, "trial", "error"); util.Truthy(e) {
 			head += ". The trial file cannot be used now: " + util.S(e)
 		}

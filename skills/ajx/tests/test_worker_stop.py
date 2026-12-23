@@ -20,7 +20,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _guard  # noqa: E402,F401
 
-from ajx import environments, outsearch, util, worker_owner  # noqa: E402
+from ajx import environments, outsearch, runner, spec as specmod, util, worker_owner  # noqa: E402
 from ajx.util import run_streaming  # noqa: E402
 
 AJX = Path(__file__).resolve().parents[1] / "bin" / "ajx"
@@ -518,14 +518,30 @@ class ParallelStopTest(unittest.TestCase):
 
     def test_a_stop_while_attempts_prepare_starts_no_worker_and_still_tears_down(self):
         # After setup ajx asks each tool for its version: a slow one of this test's own holds both
-        # attempts late in prepare, where a stop is answered only before the worker would start.
+        # attempts late in prepare. The stop ends it.
         probe = self.tmp / "bin" / "uv"
-        probe.write_text(f'#!/bin/sh\n: > "{self.tmp}/probe-began-$$"\nsleep 3\necho "uv 0 (fake)"\n')
+        probe.write_text(f'#!/bin/sh\n: > "{self.tmp}/probe-began-$$"\nsleep 30\necho "uv 0 (fake)"\n')
         probe.chmod(0o755)
+        began = time.monotonic()
         states = self.stop_in_setup('[[setup]]\nrun = "true"\n', began="probe-began-*")
-        for state in states:
-            self.assertIn("before the worker started", state["stages"]["prepare"]["note"])
+        self.assertLess(time.monotonic() - began, 20, "the stop waited for a version command")
         self.assert_torn_down_and_not_resumed(states)
+
+    def test_a_stop_between_prepare_and_the_worker_starts_no_worker(self):
+        spec = specmod.load(_trial(self.tmp, self.pids, parallel=2, cells=2))
+        runs = [runner.Run(spec, cell, 1, lambda text: None) for cell in spec["cells"]]
+        ready = threading.Barrier(2)
+        for run in runs:
+            def prepare(stage=run.stage_prepare):
+                stage()
+                ready.wait(LIMIT)
+                util.request_stop()
+            run.stage_prepare = prepare
+        with self.assertRaises(KeyboardInterrupt):
+            runner._go_parallel(runs, 2, None, False)
+        for run in runs:
+            self.assertIn("before the worker started", run.state["stages"]["prepare"]["note"])
+        self.assert_torn_down_and_not_resumed([run.state for run in runs])
 
     def test_a_stop_that_cuts_a_setup_command_short_still_tears_down(self):
         began = time.monotonic()

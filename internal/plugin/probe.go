@@ -94,6 +94,9 @@ func ProbeCommandIn(ctx context.Context, dir string, argv []string, timeout time
 	var stdout, stderr probeBuffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
+	if len(bytes.TrimSpace(stdout.data))+len(bytes.TrimSpace(stderr.data)) > 0 { // without an answer nothing is checked
+		err = util.Answered(err)
+	}
 	if cmd.Process != nil {
 		// Version/identity commands must not leave background descendants.
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)

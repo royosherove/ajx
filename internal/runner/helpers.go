@@ -67,7 +67,7 @@ func probe(parent context.Context, argv []string) any {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	cmd.WaitDelay = 2 * time.Second
-	err := cmd.Run()
+	err := util.Answered(cmd.Run())
 	if ctx.Err() != nil {
 		return nil
 	}
