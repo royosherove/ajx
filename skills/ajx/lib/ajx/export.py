@@ -175,9 +175,11 @@ def load_rules(run_dir, home=None):
 def _repair(run_dir, first, named):
     """The advice for an attempt that lacks a file which the named stages would write."""
     from .render import repair_command
+    from .spec import name_output_of
     try:
         saved = read_json(run_dir / "state.json", {})["stages"]
-        command = repair_command({name: mark.get("status") for name, mark in saved.items()}, run_dir.name, named)
+        command = name_output_of(run_dir.parent.parent, repair_command(
+            {name: mark.get("status") for name, mark in saved.items()}, run_dir.name, named))
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         command = ""
     if not command:

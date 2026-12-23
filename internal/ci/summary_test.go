@@ -255,3 +255,15 @@ func TestSummarySaysWhenTheTargetOrTheCellsWereNarrowed(t *testing.T) {
 		t.Errorf("head:\n%s", strings.SplitN(md, "###", 2)[0])
 	}
 }
+
+// A command of ajx's own can be copied out of the summary; what others wrote stays text.
+func TestSummaryKeepsAjxCommandsWhole(t *testing.T) {
+	const command = "`ajx run a/t.toml --output '/x y/out' --runs a-r1 --stages teardown,render`"
+	got := mdMessage("a-r1: cleanup is failed: @me. `ajx ci` does not repeat it: " + command)
+	if !strings.HasSuffix(got, " "+command) || strings.Contains(got, "@me") {
+		t.Error(got)
+	}
+	if text := strings.Repeat("a ", 400) + "#1"; mdMessage(text) != mdText(text, 2*summaryText) {
+		t.Error("a message without a command changed")
+	}
+}

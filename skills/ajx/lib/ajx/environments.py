@@ -163,6 +163,8 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
 done
 exit 1
 """
+# Ends with 3 when _STOP_WORKERS would find something to end.
+_LOOK_FOR_WORKERS = _STOP_WORKERS.replace('kill -s KILL "$pid" 2>/dev/null || :', "exit 3")
 _ROOTS = ("workspace", "config_dir", "cache_dir", "home_dir")
 _LIMITS = {"cpus": 1.0, "memory_mb": 1024, "pids": 256, "tmpfs_mb": 64, "lifetime_seconds": 3600}
 _REQUIRED = {"filesystem_isolation", "network_isolation", "non_root", "resource_limits", "lifetime"}
@@ -1789,6 +1791,31 @@ class EnvironmentRunner(Runner):
         except (EnvironmentError, ValueError) as exc:
             return str(exc)
 
+    def workers_left(self, ctx):
+        """Whether something of the worker, or that a setup started, runs in this attempt's container; True also when
+        that cannot be told."""
+        if self.backend != "container":
+            return False
+        try:
+            handle = self._handle(ctx, cleanup=True)
+            data = self._find(handle, ctx)
+            return data is None or self._docker(
+                ["exec", "--user", handle["worker_user"], "--workdir", "/", data["Id"],
+                 "/usr/bin/env", "-i", "PATH=" + _PATH, "HOME=/nonexistent",
+                 "/bin/sh", "-c", _LOOK_FOR_WORKERS, "ajx-look-for-workers", handle["worker_user"].split(":")[0]],
+                ctx=ctx, handle=handle, timeout=5)["code"] != 0
+        except (EnvironmentError, ValueError, OSError):
+            return True
+
+    def began(self, ctx):
+        """When this attempt's container started; "" when that is not known. A container that was started again has lost
+        what ran in it."""
+        try:
+            data = self._find(self._handle(ctx, cleanup=True), ctx) if self.backend == "container" else None
+        except (EnvironmentError, ValueError):
+            return ""
+        return ((data or {}).get("State") or {}).get("StartedAt") or ""
+
     def wrap(self, argv, ctx, env):
         argv = _arguments(argv, "environment.argv")
         handle = self._handle(ctx)
@@ -2196,6 +2223,8 @@ class EnvironmentRunner(Runner):
                     "worker_stop": "caller-managed",
                     "limitations": ["The caller must reap local process groups; abort keeps the prepared "
                                     "environment available for cleanup until final release."]}
+        if ctx.get("ends_all"):
+            ctx["ends_all"]()
         self._enough()
         try:
             handle = self._handle(ctx, cleanup=True)

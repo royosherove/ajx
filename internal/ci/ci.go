@@ -198,8 +198,25 @@ func (s *Session) Abort(graceSeconds int, rerun string, settle func(out string) 
 		s.writeLocked(ExitInterrupted)
 	}
 	write(nil, []string{"cleanup was still running when ajx ci stopped waiting"}) // first of all: a hard kill can come while we wait
-	write(settle(s.paths.out))
+	running, cleanup := settle(s.paths.out)
+	for i := range cleanup {
+		cleanup[i] = s.command(cleanup[i])
+	}
+	write(running, cleanup)
 	return ExitInterrupted
+}
+
+// command completes the `ajx run <trial>` commands in a text with this trial and folder.
+func (s *Session) command(text string) string {
+	return strings.ReplaceAll(spec.NameOutput(s.sp, text), "ajx run <trial>", "ajx run "+util.ShellQuote(s.o.Trial))
+}
+
+// StatusCommand shows the attempts of this evaluation.
+func (s *Session) StatusCommand() string {
+	if s.o.Output != "" {
+		return "ajx status " + util.ShellQuote(s.o.Output)
+	}
+	return "ajx status " + util.ShellQuote(s.o.Trial)
 }
 
 // Aborted reports that Abort wrote the result: its caller ends the process.
@@ -499,7 +516,7 @@ func (s *Session) run(ctx context.Context) int {
 	}
 	decision, code, reasons := s.evaluate()
 	if exitOverride == ExitInterrupted && slices.ContainsFunc(reasons, func(r util.M) bool { return r["code"] == "cleanup_not_confirmed" }) {
-		extra[0]["message"] = "the run was cancelled, and its cleanup is NOT confirmed: `ajx status` says what may be left"
+		extra[0]["message"] = "the run was cancelled, and its cleanup is NOT confirmed: `" + s.StatusCommand() + "` says what may be left"
 	}
 	for _, line := range passedOver {
 		reasons = append(reasons, reason("check_failure_passed_over", SevWarning, line, nil))
@@ -573,6 +590,7 @@ type RunRecord struct {
 	StageErrors    []util.M
 	Stages         util.M
 	Cleanup        string
+	CleanupAgain   string // the command that repeats a cleanup which did not end well
 	CleanupOK      bool
 	ReportDone     bool
 	ReportProblems []string
@@ -628,6 +646,7 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 	// teardown is only harmless when no preparation or execution was attempted.
 	attemptStarted := util.Truthy(stages["prepare"]) || util.Truthy(stages["execute"]) ||
 		util.Truthy(st["paths"]) || util.Truthy(st["setup_started"]) || fileExists(filepath.Join(dir, "setup.json"))
+	r.CleanupAgain = runner.CleanupAgain(st, dir)
 	r.CleanupOK = r.Cleanup == "ok" || r.Cleanup == "none defined" || (r.Cleanup == "not run" && !attemptStarted)
 	if _, present := st["worker_cleanup"]; present && !util.WorkerSettled(st) {
 		r.CleanupOK = false
@@ -779,6 +798,13 @@ func notMade(checks any) string {
 		util.OneLine(strings.Join(names, "; "), 200), util.OneLine(why, 300))
 }
 
+func (s *Session) again(r RunRecord) string {
+	if r.CleanupAgain == "" {
+		return ""
+	}
+	return s.command(". `ajx ci` does not repeat it: `" + r.CleanupAgain + "`")
+}
+
 // withoutProgram is what the first check that did not find a program saw.
 func withoutProgram(checks any) string {
 	for _, c := range util.Maps(checks) {
@@ -850,7 +876,7 @@ func (s *Session) evaluate() (string, int, []util.M) {
 				sev = SevFailure
 			}
 			reasons = append(reasons, reason("cleanup_not_confirmed", sev,
-				fmt.Sprintf("%s: cleanup is %s; resources the task created may still exist", r.ID, r.Cleanup),
+				fmt.Sprintf("%s: cleanup is %s; resources the task created may still exist%s", r.ID, r.Cleanup, s.again(r)),
 				util.M{"run_id": r.ID, "cell": r.Cell}))
 		}
 		if r.ReportDone {
@@ -888,7 +914,7 @@ func (s *Session) evaluate() (string, int, []util.M) {
 				sev = SevFailure
 			}
 			reasons = append(reasons, reason("cleanup_not_confirmed", sev,
-				fmt.Sprintf("%s %s, and its cleanup is %s; its worker and resources the task created may still exist: `ajx status` shows it", r.ID, why, r.Cleanup),
+				fmt.Sprintf("%s %s, and its cleanup is %s; its worker and resources the task created may still exist: `%s` shows it", r.ID, why, r.Cleanup, s.StatusCommand()),
 				util.M{"run_id": r.ID, "cell": r.Cell}))
 		}
 	}

@@ -150,6 +150,8 @@ type LoadOpts struct {
 	// Reads: the command starts no worker (`ajx report`), so a cell a run would
 	// refuse (cellProblem) does not keep finished results from being read.
 	Reads bool
+	// Output takes the place of trial.output_dir, as in `ajx ci --output`.
+	Output string
 }
 
 // PlanItem is one (cell, repetition) of the run plan.
@@ -244,6 +246,37 @@ func OutputDirProblem(trialFile, promptPath, outputDir string) string {
 // the trial file in it: another trial may write by the same link.
 func OutputName(path, written string) string {
 	return filepath.Clean(written) + "\x00" + path
+}
+
+var namesAttempts = regexp.MustCompile(`(ajx run (?:<trial>|trial\.toml)) --runs `)
+
+// NameOutput adds --output to the commands in a text of ajx's own when the
+// attempts are not in the folder that the trial file names (`ajx ci --output`):
+// without it `ajx run` looks for them in the trial's own folder.
+func NameOutput(sp M, text string) string {
+	out, own := util.S(util.Get(sp, "trial", "output_dir")), util.S(util.Get(sp, "_own_output_dir"))
+	if own == "" || out == own {
+		return text
+	}
+	return namesAttempts.ReplaceAllStringFunc(text, func(command string) string {
+		return strings.TrimSuffix(command, "--runs ") + "--output " + util.ShellQuote(out) + " --runs "
+	})
+}
+
+// NameOutputOf is NameOutput for the attempts in the output folder out, by what
+// is recorded there. --output is left out only when the trial file is known to
+// name that folder: named without need it is right too, and without it `ajx run`
+// would start a new attempt.
+func NameOutputOf(out, text string) string {
+	if !namesAttempts.MatchString(text) {
+		return text
+	}
+	plan := util.ReadMap(filepath.Join(out, "matrix-plan.json"))
+	sp, err := Load(util.S(plan["trial_file"]), LoadOpts{CleanupOnly: true})
+	if err != nil {
+		sp = M{"_own_output_dir": "?"}
+	}
+	return NameOutput(M{"trial": M{"output_dir": Resolve(out)}, "_own_output_dir": sp["_own_output_dir"]}, text)
 }
 
 func joinBase(base, p string) string {
@@ -508,6 +541,12 @@ func load(path string, o LoadOpts, read func(string) string) (M, error) {
 		return nil, err
 	}
 	written := joinBase(base, od)
+	own := Resolve(written)
+	if o.Output != "" {
+		if written, err = filepath.Abs(o.Output); err != nil {
+			return nil, err
+		}
+	}
 	outputDir := Resolve(written)
 	trial["output_dir"] = outputDir
 	if _, err := os.Stat(filepath.Join(outputDir, InputsFile)); err == nil { // a run compares the trial's files: what is printed from now on is noted
@@ -779,6 +818,7 @@ func load(path string, o LoadOpts, read func(string) string) (M, error) {
 		"environments": profiles["environments"], "agent_configurations": profiles["agent_configurations"],
 		"_configuration_environment": util.Map(local["ajx-local"]),
 		"_cleanup_only":              cleanupOnly,
+		"_own_output_dir":            own,
 		"_output_name":               OutputName(path, written),
 		"_misspelt_tables":           misspeltTables(raw),
 	}

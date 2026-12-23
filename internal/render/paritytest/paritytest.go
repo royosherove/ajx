@@ -151,6 +151,11 @@ func CompareTrees(t *testing.T, py, goDir string) {
 		return out
 	}
 	pyFiles, goFiles := list(py), list(goDir)
+	realPy, errPy := filepath.EvalSymlinks(py)
+	realGo, errGo := filepath.EvalSymlinks(goDir)
+	if errPy != nil || errGo != nil {
+		t.Fatal(errPy, errGo)
+	}
 	if strings.Join(pyFiles, "\n") != strings.Join(goFiles, "\n") {
 		t.Errorf("file sets differ:\npython: %v\ngo:     %v", pyFiles, goFiles)
 	}
@@ -160,9 +165,10 @@ func CompareTrees(t *testing.T, py, goDir string) {
 		if errA != nil || errB != nil {
 			continue
 		}
-		// Absolute paths name each tree's own copy of the fixture.
-		a = bytes.ReplaceAll(a, []byte(py), []byte("<root>"))
-		b = bytes.ReplaceAll(b, []byte(goDir), []byte("<root>"))
+		// Absolute paths name each tree's own copy of the fixture, also with links
+		// resolved; which of the two a text has must be the same in both.
+		a = bytes.ReplaceAll(bytes.ReplaceAll(a, []byte(py), []byte("<root>")), []byte(realPy), []byte("<real root>"))
+		b = bytes.ReplaceAll(bytes.ReplaceAll(b, []byte(goDir), []byte("<root>")), []byte(realGo), []byte("<real root>"))
 		if strings.HasSuffix(rel, ".json") || strings.HasSuffix(rel, ".jsonl") {
 			ca, cb := CanonicalJSON(t, rel, a), CanonicalJSON(t, rel, b)
 			if ca != cb {

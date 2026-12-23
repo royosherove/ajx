@@ -172,6 +172,31 @@ func RecordedWorkerLeft(record string) (left []string) {
 	return left
 }
 
+// LostSince reports whether something of left, what RecordedWorkerLeft gave
+// once, was ended: by an ajx, or with its owner. What ended by itself while the
+// owner looked after it is no loss: a check that was asked at once could have
+// missed it too. A restart of the machine also ends what a [[setup]] had started,
+// so it counts whatever left holds; a Mac has no boot id, there only the owner
+// tells. known: left was recorded; else there may have been something.
+func LostSince(record string, left []string, known bool) bool {
+	var rec ProcessRecord
+	if readProcessJSON(record, &rec) != nil {
+		return false
+	}
+	boot, _, linux := strings.Cut(rec.Started, ":")
+	own, _ := ProcessStart(os.Getpid())
+	if today, _, _ := strings.Cut(own, ":"); linux && boot != "" && today != "" && today != boot {
+		return true
+	}
+	if known && len(left) == 0 {
+		return false
+	}
+	if rec.Stopped {
+		return true
+	}
+	return !rec.lastWord() && RecordedWorker(record) != WorkerChildRuns
+}
+
 func (r procRow) ended() bool {
 	return strings.HasPrefix(r.state, "Z") || strings.HasPrefix(r.state, "X")
 }

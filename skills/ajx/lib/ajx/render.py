@@ -204,7 +204,7 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
         limitations.append(ex["docker_note"])
     cleanup = "teardown,release,render,archive" if state.get("environment") else "teardown,render"
     limitations += credential_limitations(env, {} if envcheck.was_cut(state) else verify, state.get("teardown"),
-                                          f"redo with ajx run trial.toml --runs {cell['id']}-r{rep} --stages {cleanup}")
+                                          _first_the_note(run_dir) + specmod.name_output(spec, f"redo with ajx run trial.toml --runs {cell['id']}-r{rep} --stages {cleanup}"))
     profiles = profile_records(run_dir, state, cell)
     limitations += report_ui.profile_limitations(profiles)
     if report_ui.cleanup_problem(profiles.get("environment_cleanup")):
@@ -303,6 +303,12 @@ TEARDOWN_PROBLEMS = {
     "skipped": "teardown did not run (the workspace was missing, or the worker was not confirmed stopped)",
     "unfinished": "teardown was interrupted before it finished",
 }
+
+
+def _first_the_note(run_dir):
+    from .held_sign_in import note_of
+    note = note_of(run_dir)
+    return f"first do what {note} says, then " if note else ""
 
 
 def repair_command(stages, run_id, named):
@@ -675,7 +681,7 @@ def run_report(run_dir, changed_since=""):
     for key in ("environment", "agent_configuration"):
         artifacts.pop(key, None)
     artifacts.update(profile_artifacts(run_dir))
-    write_page(run_dir / "asks.md", asks_markdown(run, asks_data, tel))
+    write_page(run_dir / "asks.md", specmod.name_output_of(run_dir.parent.parent, asks_markdown(run, asks_data, tel)))
     run["review_status"] = review_status(run_dir, {"journey_provenance": run.get("journey_provenance")})
     run.setdefault("artifacts", {})["pretty_journey"] = "pretty-journey.html"
     journey_path = run_dir / "journey.md"

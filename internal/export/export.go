@@ -42,6 +42,7 @@ import (
 
 	"github.com/royosherove/ajx/internal/render"
 	"github.com/royosherove/ajx/internal/render/pyfmt"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -536,7 +537,7 @@ func repair(runDir, first, stages string) string {
 	for name, mark := range saved {
 		marks[name] = util.Get(mark, "status")
 	}
-	command := strings.Trim(render.RepairCommand(marks, pyfmt.Name(runDir), stages), "`")
+	command := strings.Trim(spec.NameOutputOf(filepath.Dir(filepath.Dir(runDir)), render.RepairCommand(marks, pyfmt.Name(runDir), stages)), "`")
 	switch {
 	case command == "":
 		return "its task has not run to an end, so there is no report"

@@ -257,8 +257,8 @@ func TestParityADeadAttemptIsNotRunning(t *testing.T) {
 	}
 }
 
-// TestParityADeadCiRunNamesItsOwnFolder: `ajx run` does not know the folder of
-// `ajx ci --output`; there it would start a new attempt.
+// TestParityADeadCiRunNamesItsOwnFolder: without --output `ajx run` would start
+// a new attempt in the trial's own folder.
 func TestParityADeadCiRunNamesItsOwnFolder(t *testing.T) {
 	base, trial, _ := verdictFolder(t, "true", "test -d .", "slow", 60)
 	out := filepath.Join(base, "ci out")
@@ -266,11 +266,11 @@ func TestParityADeadCiRunNamesItsOwnFolder(t *testing.T) {
 	defer syscall.Kill(worker, syscall.SIGKILL)
 	rp, rg := runCLI(t, "py", base, "status", out), runCLI(t, "go", base, "status", out)
 	same(t, "status of a ci folder", rp, rg, nil)
-	want := "did not run yet, with: ajx ci '" + trial + "' --output '" + out + "' --allow-reuse --cells a\n"
+	want := "ajx run '" + trial + "' --output '" + out + "' --runs a-r1\n"
 	if rg.code != 1 || !strings.Contains(rg.stdout, want) {
 		t.Fatalf("exit %d\n%s", rg.code, rg.stdout)
 	}
-	runCLI(t, "go", base, "ci", trial, "--output", out, "--allow-reuse", "--cells", "a")
+	runCLI(t, "go", base, "run", trial, "--output", out, "--runs", "a-r1")
 	if after := runCLI(t, "go", base, "status", out); strings.Contains(after.stdout, "abandoned") || syscall.Kill(worker, 0) == nil {
 		t.Errorf("the named command did not repair it\n%s", after.stdout)
 	}

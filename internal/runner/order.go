@@ -136,6 +136,10 @@ func LeftRunning(state M, runDir string) string {
 	if len(left) == 0 {
 		return ""
 	}
+	if held := HeldNote(runDir); held != "" {
+		return "its worker has ended, but what it started still runs until the teardown: " + spec.InputList(left) +
+			". First do what " + held + " says: the teardown can delete files in the workspace"
+	}
 	again := "`ajx run <trial> --runs " + filepath.Base(runDir)
 	return "its worker has ended, but what it started still runs until the teardown: " + spec.InputList(left) +
 		". " + again + "` checks, ends it and finishes the report; " + again + " --stages teardown` only checks and ends it"

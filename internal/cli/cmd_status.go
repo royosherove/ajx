@@ -246,6 +246,22 @@ func runStateOf(d string) (util.M, error) {
 	}
 }
 
+const goesOn = ". Run `ajx run <trial> --runs %s`: it goes on where it stopped, clean-up included"
+
+// onlyCleansUp corrects such lines once the trial changed: a run refuses to go on then.
+func onlyCleansUp(line, dir string, c *spec.InputCheck) string {
+	if c == nil || len(c.Refused()) == 0 {
+		return line
+	}
+	plain := "`ajx run <trial> --runs " + filepath.Base(dir)
+	return strings.NewReplacer(
+		fmt.Sprintf(goesOn, filepath.Base(dir)), ". The trial changed since, so it cannot be finished: clean up with "+plain+" --stages "+runner.StopStages+"`",
+		"move them into the run folder with "+plain+"`", "move them into the run folder with "+plain+" --stages archive`",
+		"finish it with "+plain+"`", "the trial changed since, so it cannot be finished",
+		plain+"` checks, ends it and finishes the report; "+plain+" --stages teardown` only checks and ends it",
+		"The trial changed since, so it gets no verdict: "+plain+" --stages teardown` ends it").Replace(line)
+}
+
 func readRun(d string) (runRow, []string, error) {
 	row, out := runRow{dir: d}, filepath.Dir(filepath.Dir(d))
 	inputs := util.MapOr(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["task_inputs"])
@@ -306,8 +322,11 @@ func readRun(d string) (runRow, []string, error) {
 				row.bad = true
 				// With an environment, a folder made again is not the one its commands may run in.
 				row.redo = !render.TeardownGone(row.state) && !(td == "skipped" && util.Truthy(state["files_gone"]) && util.Truthy(state["environment"]))
-				cleanup = append(cleanup, fmt.Sprintf("%s: %s; see %s", filepath.Base(d), render.TeardownProblem(td, row.state),
-					filepath.Join(d, "teardown.json")))
+				line := fmt.Sprintf("%s: %s; see %s", filepath.Base(d), render.TeardownProblem(td, row.state), filepath.Join(d, "teardown.json"))
+				if held := runner.HeldNote(d); held != "" {
+					line, row.redo = line+". First do what "+held+" says", false
+				}
+				cleanup = append(cleanup, line)
 			}
 		}
 		row.marks = append(row.marks, mark)
@@ -319,8 +338,10 @@ func readRun(d string) (runRow, []string, error) {
 	if owed := cleanupOwed(out, state); owed != "" && stopped {
 		row.owed = copied == ""
 		how := ""
-		if row.left == nil { // else its own line has the command
-			how = fmt.Sprintf(". Run `ajx run <trial> --runs %s`: it goes on where it stopped, clean-up included", filepath.Base(d))
+		if held := runner.HeldNote(d); row.left == nil && held != "" {
+			how = ". First do what " + held + " says"
+		} else if row.left == nil { // else its own line has the command
+			how = fmt.Sprintf(goesOn, filepath.Base(d))
 		}
 		if elsewhere = copied != ""; !elsewhere {
 			cleanup = append(cleanup, filepath.Base(d)+": "+owed+how)
@@ -330,9 +351,20 @@ func readRun(d string) (runRow, []string, error) {
 		if s := row.stages["archive"]; s == "interrupted" || s == "error" && util.Get(state, "archived", "workspace") == nil {
 			elsewhere = elsewhere || copied != ""
 			row.note = filepath.Base(d) + ": the worker's files are still in " + src + "; move them into the run folder with `ajx run <trial> --runs " + filepath.Base(d) + "`"
+			if util.Get(state, "environment_cleanup", "status") == "deferred_teardown" {
+				row.note = filepath.Base(d) + ": the worker's files stay in " + src + " until its teardown ended well, which may need them: `ajx run <trial> --runs " +
+					filepath.Base(d) + " --stages teardown,release,render,archive`"
+			} else if util.Truthy(state["workspace_waits"]) { // a plain rerun leaves them there again
+				waits := util.OrStr(strings.Join(util.Strings(state["workspace_waits"]), ","), "teardown") // an older ajx kept no names
+				row.note = filepath.Base(d) + ": the worker's files stay in " + src + " until its " + strings.ReplaceAll(waits, ",", " and ") +
+					" ended well, which may need them: `ajx run <trial> --runs " + filepath.Base(d) + " --stages " + waits + ",render`"
+			}
 		}
 	}
-	if !row.bad && reportCut(row) {
+	if held := runner.HeldNote(d); held != "" && row.note != "" { // no command comes before that
+		row.note = filepath.Base(d) + ": the worker's files are held: your sign-in was moved or changed. First do what " + held + " says"
+	}
+	if !row.bad && reportCut(row) && runner.HeldNote(d) == "" {
 		row.bad = true
 		row.note = filepath.Base(d) + ": stopped before its report was written; finish it with `ajx run <trial> --runs " + filepath.Base(d) + "`"
 	}
@@ -499,6 +531,14 @@ func runsElsewhere(out string, live util.M) string {
 		util.Str(live["pid"]), runner.BesideWhy(out, util.M{"output": at}))
 }
 
+// namer completes the commands in a line; a trial file that was given names out itself.
+func namer(out string, sp util.M) func(string) string {
+	if sp != nil {
+		return func(text string) string { return text }
+	}
+	return func(text string) string { return spec.NameOutputOf(out, text) }
+}
+
 // noRunsYet explains an empty table and, for a trial file, names the next commands.
 func noRunsYet(path, out string, sp util.M) string {
 	if live := statusRunner(out, sp); live["state"] == "running" {
@@ -547,13 +587,17 @@ func status(path string, tail int, _ bool) (int, error) {
 	}
 	var rows []runRow
 	var cleanup []string
+	name := namer(out, sp)
+	since := inputsSince(out, sp)
 	for _, d := range dirs {
 		row, c, err := readRun(d)
 		if err != nil {
 			return 1, err
 		}
 		rows = append(rows, row)
-		cleanup = append(cleanup, c...)
+		for _, line := range c {
+			cleanup = append(cleanup, onlyCleansUp(line, d, since))
+		}
 		var marks []string
 		for _, m := range row.marks {
 			marks = append(marks, fmt.Sprintf("%7s", m))
@@ -568,7 +612,7 @@ func status(path string, tail int, _ bool) (int, error) {
 				util.S(active["stage"]), util.Str(util.Or(active["started_at"], "unknown")), elapsed, row.liveness)
 		}
 		if row.note != "" {
-			outln("  " + row.note)
+			outln("  " + name(onlyCleansUp(row.note, d, since)))
 		}
 		if lost := envcheck.OutputLost(row.state); lost != "" {
 			outln("  " + filepath.Base(d) + ": " + lost)
@@ -576,11 +620,11 @@ func status(path string, tail int, _ bool) (int, error) {
 		if row.left != nil {
 			outln("  " + row.left.Text(filepath.Base(d), repair(row.left, path, out, filepath.Base(d), sp)))
 		} else if row.servers != "" {
-			outln("  " + filepath.Base(d) + ": " + row.servers)
+			outln("  " + name(onlyCleansUp(filepath.Base(d)+": "+row.servers, d, since)))
 		}
 	}
 	for _, line := range cleanup {
-		outln("CLEANUP NOT CONFIRMED " + line)
+		outln("CLEANUP NOT CONFIRMED " + name(line))
 	}
 	owed := 0
 	for _, r := range rows {
@@ -593,11 +637,11 @@ func status(path string, tail int, _ bool) (int, error) {
 	} else if !slices.ContainsFunc(rows, func(r runRow) bool { return r.redo }) {
 		outln("Resources the task created may still exist: check for them by hand.")
 	} else {
-		outln("Resources the task created may still exist. A plain rerun repeats this cleanup only when the worker never started. After fixing the cause: " +
+		outln(name("Resources the task created may still exist. A plain rerun repeats this cleanup only when the worker never started. After fixing the cause: " +
 			"ajx run <trial> --runs <attempt> --stages teardown,render " +
-			"(with an environment profile: --stages teardown,release,render,archive)")
+			"(with an environment profile: --stages teardown,release,render,archive)"))
 	}
-	if c := inputsSince(out, sp); c != nil {
+	if c := since; c != nil {
 		if len(c.Changed) > 0 {
 			outln(changedLine(spec.InputList(c.Changed)))
 		}
@@ -634,6 +678,8 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 	var runs []any
 	var cleanup []any
 	var rows []runRow
+	name := namer(out, sp)
+	since := inputsSince(out, sp)
 	for _, d := range dirs {
 		row, c, err := readRun(d)
 		if err != nil {
@@ -641,7 +687,7 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 		}
 		rows = append(rows, row)
 		for _, line := range c {
-			cleanup = append(cleanup, line)
+			cleanup = append(cleanup, name(onlyCleansUp(line, d, since)))
 		}
 		confirmed := row.teardown == "ok" && row.stages["teardown"] == "done" &&
 			row.stages["execute"] != "running" &&
@@ -654,7 +700,7 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 		}
 		rec := util.M{"run_id": filepath.Base(d), "dir": d, "stages": row.stages, "marks": strs(row.marks),
 			"verified": row.outcome, "worker_problem": nilIfEmpty(row.problem), "checks_with_auth_errors": strs(row.authErrs), "checks_without_program": strs(row.lacking), "teardown_status": nilIfEmpty(row.teardown),
-			"cleanup_confirmed": confirmed, "started": row.started, "runner_state": row.liveness, "left_running": nilIfEmpty(row.servers), "stage_errors": stageErrors(row.state),
+			"cleanup_confirmed": confirmed, "started": row.started, "runner_state": row.liveness, "left_running": nilIfEmpty(name(onlyCleansUp(row.servers, d, since))), "stage_errors": stageErrors(row.state),
 			"active_stages": activeStages(row, time.Now()), "output_lost": nilIfEmpty(envcheck.OutputLost(row.state)), "abandoned": nil}
 		if row.left != nil {
 			rec["abandoned"] = util.M{"stage": row.left.Stage, "worker": row.left.Worker, "left": strs(row.left.Left), "cleanup": row.left.Cleanup,
@@ -677,7 +723,7 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 	}
 	// null: this folder has no record to compare with, or its trial file is gone
 	doc["changed_since"], doc["unsure_since"] = nil, nil
-	if c := inputsSince(out, sp); c != nil && (c.Record != nil || c.Older || len(c.Changed) > 0) {
+	if c := since; c != nil && (c.Record != nil || c.Older || len(c.Changed) > 0) {
 		doc["changed_since"], doc["unsure_since"] = changedList(c), strs(c.UnsureLines())
 		if versions := runner.ProductVersions(trialOf(out, sp)); len(versions) > 0 {
 			doc["product_versions"] = strs(versions)

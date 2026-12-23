@@ -38,6 +38,7 @@ import json
 import math
 import re
 import os
+import shlex
 import shutil
 import signal
 import stat
@@ -49,7 +50,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, abandoned, agent_configuration, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, inputfiles, known_values, older, owncopy, plugins, printed, render, runner, sign_in, spec as specmod, util, waysback  # noqa: E402,E501
+from ajx import __version__, abandoned, agent_configuration, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, held_sign_in, inputfiles, known_values, older, owncopy, plugins, printed, render, runner, sign_in, spec as specmod, util, waysback  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_command, probe_failure, unchecked_probe, which  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
@@ -1330,7 +1331,13 @@ def _run(args):
         if getattr(args, option) == "":   # a script's unset variable: refused, never everything
             raise specmod.SpecError(f"--{option} names no {name}; give a name, or leave the option out")
     stages = [s.strip() for s in args.stages.split(",")] if args.stages else None
-    spec = specmod.load(args.trial, cleanup_only=runner.cleanup_only(stages),
+    if args.output is not None:   # it never starts a trial in a new place
+        if not args.runs:
+            raise specmod.SpecError("--output needs --runs with the attempts in that folder; for a new run set trial.output_dir")
+        if not args.output or not any((Path(args.output) / "runs").glob("*/state.json")):
+            raise specmod.SpecError(f"--output {shlex.quote(args.output)}: no attempts of a trial are there; name the folder that "
+                                    "`ajx ci --output` was given")
+    spec = specmod.load(args.trial, cleanup_only=runner.cleanup_only(stages), output=args.output,
                         starts=not stages or bool({"prepare", "execute"} & set(stages)))
     expected = getattr(args, "expect_plan", None)
     if expected == "":   # a script's unset variable: refused, never a run without the check
@@ -1412,6 +1419,22 @@ def cmd_status(args):
     except (OSError, ValueError, AttributeError):
         inputs = {}
 
+    trial = _trial_of(out, spec)
+    since = runner.inputs_since(trial) if trial else None
+
+    def named(text, run_id=None):
+        if run_id and since and since.refused():   # a run refuses to go on then
+            plain = f"`ajx run <trial> --runs {run_id}"
+            for line, now_true in (
+                    (f"Run {plain}`: it goes on where it stopped, clean-up included",
+                     f"The trial changed since, so it cannot be finished: clean up with {plain} --stages {abandoned.STOP_STAGES}`"),
+                    (f"move them into the run folder with {plain}`", f"move them into the run folder with {plain} --stages archive`"),
+                    (f"finish it with {plain}`", "the trial changed since, so it cannot be finished"),
+                    (f"{plain}` checks, ends it and finishes the report; {plain} --stages teardown` only checks and ends it",
+                     f"The trial changed since, so it gets no verdict: {plain} --stages teardown` ends it")):
+                text = text.replace(line, now_true)
+        return text if spec else specmod.name_output_of(out, text)   # a trial file that was given names out itself
+
     def read(d):
         st = _run_state(d)
         if older.setup_began(st, inputs, d):
@@ -1442,10 +1465,11 @@ def cmd_status(args):
             if s == "teardown" and st["stages"].get(s, {}).get("status") in ("done", "interrupted") and td in TEARDOWN_MARKS:
                 mark = TEARDOWN_MARKS[td]
                 if not older_worker:
-                    cleanup.append(f"{d.name}: {render.teardown_problem(td, st)}; see {d / 'teardown.json'}")
+                    cleanup.append(f"{d.name}: {render.teardown_problem(td, st)}; see {d / 'teardown.json'}"
+                                   + (f". First do what {held} says" if (held := held_sign_in.note_of(d)) else ""))
                     # With an environment, a folder made again is not the one its commands may run in.
                     lost = td == "skipped" and st.get("files_gone") and st.get("environment")
-                    redo = redo or not copied and not lost and not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
+                    redo = redo or not copied and not held and not lost and not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
             marks.append(mark)
             # a stage that was cut, the worker's too: the attempt is not a whole one, also when a rerun finished the rest
             bad += v in ("error", "interrupted") or s == "teardown" and mark in TEARDOWN_MARKS.values()
@@ -1462,8 +1486,10 @@ def cmd_status(args):
         if owed:
             waiting += 1
             bad += 1
-            cleanup.append(f"{d.name}: {owed}" + ("" if left else f". Run `ajx run <trial> --runs {d.name}`: it goes on "
-                                                  "where it stopped, clean-up included"))  # left: its own line has the command
+            how = f". Run `ajx run <trial> --runs {d.name}`: it goes on where it stopped, clean-up included"
+            if held := held_sign_in.note_of(d):
+                how = f". First do what {held} says"
+            cleanup.append(named(f"{d.name}: {owed}" + ("" if left else how), d.name))  # left: its own line has the command
         container = render.left_container(st, d.name)
         elsewhere = elsewhere or bool(copied and container)
         if container and not copied:
@@ -1494,34 +1520,43 @@ def cmd_status(args):
                 and (cut == "interrupted" or cut == "error" and not (st.get("archived") or {}).get("workspace")):
             elsewhere = elsewhere or bool(copied)
             if not copied:
-                print(f"  {d.name}: the worker's files are still in {files}; move them into the run folder with `ajx run <trial> --runs {d.name}`")
+                needs = st.get("workspace_waits")
+                if held := held_sign_in.note_of(d):   # no command comes before that
+                    print(f"  {d.name}: the worker's files are held: your sign-in was moved or changed. First do what {held} says")
+                elif (st.get("environment_cleanup") or {}).get("status") == "deferred_teardown":
+                    print(named(f"  {d.name}: the worker's files stay in {files} until its teardown ended well, which may need them: "
+                                f"`ajx run <trial> --runs {d.name} --stages teardown,release,render,archive`"))
+                elif needs:   # a plain rerun leaves them there again (an older ajx kept no names)
+                    needs = needs if isinstance(needs, list) else ["teardown"]
+                    print(named(f"  {d.name}: the worker's files stay in {files} until its {' and '.join(needs)} ended well, which may "
+                                f"need them: `ajx run <trial> --runs {d.name} --stages {','.join(needs)},render`"))
+                else:
+                    print(named(f"  {d.name}: the worker's files are still in {files}; move them into the run folder with `ajx run <trial> --runs {d.name}`", d.name))
         if lost := envcheck.output_lost(st):
             print(f"  {d.name}: {lost}")
-        if waits and not older_worker:
-            print(f"  {d.name}: stopped before its report was written; finish it with `ajx run <trial> --runs {d.name}`")
+        if waits and not older_worker and not held_sign_in.note_of(d):
+            print(named(f"  {d.name}: stopped before its report was written; finish it with `ajx run <trial> --runs {d.name}`", d.name))
         if left:
             print(f"  {abandoned.text(left, d.name, _repair(left, path, out, d.name, spec))}")
         elif not runner.at_work(out) and (servers := runner.left_running(st, d)):
             elsewhere = elsewhere or bool(copied)
             if not copied:
-                print(f"  {d.name}: {servers}")
+                print(named(f"  {d.name}: {servers}", d.name))
         if copied and (elsewhere or left):   # that line says it
             del cleanup[said_before:]
             bad += bad == bad_before
             if not left:
                 print(f"  {copied}")
     for line in cleanup:
-        print(f"CLEANUP NOT CONFIRMED {line}")
+        print(named(f"CLEANUP NOT CONFIRMED {line}"))
     if cleanup and not redo and len(cleanup) == waiting:
         pass  # each line says what to do
     elif cleanup and not redo:
         print("Resources the task created may still exist: check for them by hand.")
     elif cleanup:
-        print("Resources the task created may still exist. A plain rerun repeats this cleanup only when the worker never started. After fixing the cause: "
-              "ajx run <trial> --runs <attempt> --stages teardown,render "
-              "(with an environment profile: --stages teardown,release,render,archive)")
-    trial = _trial_of(out, spec)
-    since = runner.inputs_since(trial) if trial else None
+        print(named("Resources the task created may still exist. A plain rerun repeats this cleanup only when the worker never started. After fixing the cause: "
+                    "ajx run <trial> --runs <attempt> --stages teardown,render "
+                    "(with an environment profile: --stages teardown,release,render,archive)"))
     if since and since.changed:
         print(_changed_line(inputfiles.listing(since.changed)))
     for line in since.unsure_lines() if since else []:
@@ -2108,6 +2143,8 @@ def main(argv=None):
     s.add_argument("--runs", help="only these attempts, named by id as `ajx status` lists them (a-r1,b-r2); an id that "
                    "is not in the plan is refused")
     s.add_argument("--stages")
+    s.add_argument("--output", metavar="DIR", help="with --runs: the attempts are in this output folder of an earlier `ajx ci "
+                   "--output`, not in the trial's output_dir")
     s.add_argument("--dry-run", action="store_true", help="start no worker: print the matrix plan as JSON and save "
                    "it as matrix-plan.json in the trial's output folder")
     s.add_argument("--keep-workspace", action="store_true")

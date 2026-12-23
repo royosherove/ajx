@@ -87,6 +87,8 @@ var runMatrix = runner.RunMatrix
 
 const cleanedByHandHelp = "with --runs and --stages teardown,render: you removed what these attempts created yourself; run no cleanup command and record the cleanup as confirmed by hand"
 
+const runOutputHelp = "with --runs: the attempts are in this output folder of an earlier `ajx ci --output`, not in the trial's output_dir"
+
 // tellSignIn ends a command that gave an agent a copy of the sign-in.
 func tellSignIn() {
 	for _, note := range util.SignInNotes() {
@@ -106,7 +108,16 @@ func runCmd(ctx context.Context, ns *Namespace) (int, error) {
 		}
 	}
 	stages := splitList(ns.Str("stages"))
-	sp, err := spec.Load(ns.Str("trial"), spec.LoadOpts{CleanupOnly: runner.CleanupOnly(stages),
+	output := ns.Str("output")
+	if ns.Has("output") { // it never starts a trial in a new place
+		if len(splitList(ns.Str("runs"))) == 0 {
+			return 2, spec.Errorf("--output needs --runs with the attempts in that folder; for a new run set trial.output_dir")
+		}
+		if output == "" || len(util.GlobIn(output, "runs/*/state.json")) == 0 {
+			return 2, spec.Errorf("--output %s: no attempts of a trial are there; name the folder that `ajx ci --output` was given", util.ShellQuote(output))
+		}
+	}
+	sp, err := spec.Load(ns.Str("trial"), spec.LoadOpts{CleanupOnly: runner.CleanupOnly(stages), Output: output,
 		Reads: len(stages) > 0 && !util.Contains(stages, "prepare") && !util.Contains(stages, "execute")})
 	if err != nil {
 		return 2, err

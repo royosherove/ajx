@@ -623,6 +623,192 @@ func (c *InputCheck) compareSettings(sp M) {
 	}
 }
 
+// CommandValues is what an attempt keeps of the variables that the trial file
+// gives its commands: keyed digests, never a value.
+func CommandValues(sp, cell M) M {
+	now, _ := settingsRecord(sp, false, false)
+	values := M{}
+	for name, tag := range util.MapOr(util.MapOr(now["cells"])[util.Str(cell["id"])]) {
+		if name == "env" || name == "auth" || strings.HasPrefix(name, "auth ") {
+			values[name] = tag
+		}
+	}
+	return M{"trial_sha256": sp["sha256"], "key": now["key"], "values": values, "chosen": chosenValues(sp, cell)}
+}
+
+// chosenValues are the settings that make ajx set variables of its own, over
+// those of the trial: the cache folders, ZDOTDIR, and those of a sign-in.
+func chosenValues(sp, cell M) M {
+	ref, table := signIn(sp, cell)
+	chosen := M{"cache": util.Get(sp, "trial", "cache"), "sign_in": util.OrStr(util.S(table["type"]), ref)}
+	if EnvironmentFor(sp, cell) == nil {
+		chosen["shell_startup"] = cell["shell_startup"]
+	}
+	return chosen
+}
+
+// recordedChoice is what an older ajx recorded of them for the attempt in runDir.
+func recordedChoice(runDir string) M {
+	record := util.ReadMap(filepath.Join(runDir, "environment.json"))
+	cache, _, _ := strings.Cut(util.S(record["cache_state"]), " ")
+	if cache != "" && cache != "isolated" {
+		cache = "shared"
+	}
+	return M{"cache": nilIfEmpty(cache), "sign_in": util.Get(record, "auth", "type"),
+		"shell_startup": util.Get(record, "env_checks", "shell_startup", "requested_mode")}
+}
+
+func nilIfEmpty(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+// OlderTrial is what matrix-plan.json keeps of the trial file that attempts of
+// an older ajx were made with: its own trial_sha256 is written anew by each run.
+const OlderTrial = "older_trial_sha256"
+
+// OlderPlan is when that plan was written.
+const OlderPlan = "older_planned_at"
+
+const olderRan = "may have changed since this attempt read it, and an older ajx did not record the [env] and [auth] values of this attempt"
+
+// CanPutBack: with the old trial file the cleanup would run again.
+func CanPutBack(why string) bool { return !strings.HasSuffix(why, olderRan) }
+
+// olderPlanLies: the plan was written after the attempt was made, so its hash
+// can be of another trial file, unless that file is older than all attempts: one
+// can have waited with values that its ajx had read before.
+func olderPlanLies(sp M, planned any, runDir string, counts func(state M) bool) bool {
+	made, first := "", "" // the first of these attempts, and of the folder
+	earlier := func(a, b string) string {
+		if since := util.SecondsBetween(a, b); a == "" || since != nil && *since < 0 {
+			return util.OrStr(b, a)
+		}
+		return a
+	}
+	for _, path := range util.GlobIn(filepath.Dir(runDir), "*/state.json") {
+		state := util.ReadMap(path)
+		at := util.S(util.Get(state, "stages", "prepare", "at"))
+		if first = earlier(first, at); counts(state) {
+			made = earlier(made, at)
+		}
+	}
+	late := util.SecondsBetween(made, util.S(planned))
+	if late == nil || *late <= 0 {
+		return false
+	}
+	at, err := util.ParseTS(first)
+	file, statErr := os.Stat(util.S(sp["path"]))
+	return err != nil || statErr != nil || changedAt(file).After(at)
+}
+
+// madePast: an older ajx made this attempt after the folder's record, so the
+// record says nothing about it.
+func madePast(record, state M) bool {
+	if record["recorded_at"] == nil || state["command_values"] != nil || state["cell_contract"] != nil {
+		return false
+	}
+	adopted := util.S(record["adopted_at"])
+	since := util.SecondsBetween(adopted, util.S(util.Get(state, "stages", "prepare", "at")))
+	return adopted == "" || since != nil && *since > 0
+}
+
+const cannotTell = "ajx cannot tell whether its commands would get the same values: "
+
+// CannotTell: that answer of ValuesChange is no known change.
+func CannotTell(why string) bool { return strings.HasPrefix(why, cannotTell) }
+
+// givesValues: the trial gave the worker of this attempt variables, as far as an
+// older ajx recorded that; a name that ajx itself set counts when it is not known here.
+func givesValues(runDir string) bool {
+	record := util.ReadMap(filepath.Join(runDir, "environment.json"))
+	names, known := record["worker_env_names"]
+	// Only what ajx set itself, over any value of the trial.
+	own := []string{"AJX_RUN_TOKEN", "AJX_TRIAL_DIR"}
+	if util.Get(record, "auth", "type") == "claude-bedrock" {
+		own = append(own, "CLAUDE_CODE_USE_BEDROCK")
+	}
+	if strings.HasPrefix(util.S(record["cache_state"]), "isolated") {
+		own = append(own, CacheVars...)
+	}
+	if util.Get(record, "env_checks", "shell_startup", "requested_mode") == "skip" {
+		own = append(own, "ZDOTDIR")
+	}
+	return !known || slices.ContainsFunc(util.Strings(names), func(name string) bool {
+		return !util.Contains(own, name)
+	})
+}
+
+// ValuesChange says why the variables that a command of the trial gets today
+// may not be those that the attempt with these CommandValues ran with; "" when
+// they are the same. An older ajx kept none (nil): then the records of the
+// output folder and of the attempt in runDir say it. What the shell itself sets
+// is on no record.
+func ValuesChange(sp, cell, kept M, runDir string) string {
+	id, file := util.Str(cell["id"]), filepath.Base(util.S(sp["path"]))
+	lies, chosen := false, util.MapOr(kept["chosen"])
+	if kept == nil {
+		chosen = recordedChoice(runDir)
+		out := util.S(util.Get(sp, "trial", "output_dir"))
+		record, plan := readInputs(out), util.ReadMap(filepath.Join(out, "matrix-plan.json"))
+		saved, past := util.MapOr(record["settings"]), func(state M) bool { return madePast(record, state) }
+		kept = M{"trial_sha256": saved["trial_sha256"], "key": saved["key"], "values": util.MapOr(saved["cells"])[id]}
+		if past(util.ReadMap(filepath.Join(runDir, "state.json"))) {
+			kept = M{"trial_sha256": plan["trial_sha256"]}
+			lies = olderPlanLies(sp, plan["planned_at"], runDir, past)
+		} else if first := plan[OlderTrial]; first != nil || kept["values"] == nil {
+			kept = M{"trial_sha256": util.Or(first, plan["trial_sha256"])}
+			lies = olderPlanLies(sp, util.Or(plan[OlderPlan], plan["planned_at"]), runDir, func(M) bool { return true })
+		}
+	}
+	if kept["trial_sha256"] == nil || kept["trial_sha256"] == sp["sha256"] && !lies { // nothing says that the file changed
+		return ""
+	}
+	now, older := CommandValues(sp, cell), M{}
+	for _, name := range []string{"cache", "shell_startup", "sign_in"} {
+		if was, is := chosen[name], util.MapOr(now["chosen"])[name]; was != nil && is != nil && was != is {
+			return map[string]string{"cache": "trial.cache", "shell_startup": "the shell_startup of " + id, "sign_in": "the sign-in of " + id}[name] + " changed since"
+		}
+	}
+	if o := Older(sp); o != nil {
+		older = util.MapOr(CommandValues(o, cell)["values"])
+	}
+	before, today := util.MapOr(kept["values"]), util.MapOr(now["values"])
+	if len(before) == 0 {
+		if givesValues(runDir) || today["env"] != nil || len(today) > 2 { // more than "env" and "auth"
+			if lies {
+				return cannotTell + file + " " + olderRan
+			}
+			return cannotTell + file + " changed since, and an older ajx did not record its [env] and [auth] values"
+		}
+		return ""
+	}
+	comparable := kept["key"] != nil && kept["key"] == now["key"]
+	_, recorded := before["auth"]
+	names := util.Copy(before)
+	for name := range today {
+		names[name] = true
+	}
+	unknown := ""
+	for _, name := range util.SortedKeys(names) {
+		was, is := before[name], today[name]
+		switch {
+		case name != "env" && !strings.HasPrefix(name, "auth") || was == nil && is == nil:
+		case name != "env" && !recorded: // nor did that one, but the folder's other records are compared without it too
+		case was == nil || is == nil || comparable && was != is && was != older[name]:
+			if name == "env" {
+				return "the [env] values of " + id + " changed since"
+			}
+			return "the [auth] table of " + id + " changed since"
+		case !comparable:
+			unknown = cannotTell + file + " changed since, and the key to compare its [env] and [auth] values with is gone from " + consoleState
+		}
+	}
+	return unknown
+}
+
 // Unrecorded reports whether attempts of a cell of the plan were made by an ajx
 // that did not record their permissions and sign-in.
 func (c *InputCheck) Unrecorded(sp M) bool {

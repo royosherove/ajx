@@ -31,7 +31,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from . import plugins, printed, spec as specmod
-from .util import child_env, now, own_folder, parse_ts, read_json, same_process, write_json
+from .util import child_env, now, own_folder, parse_ts, read_json, same_process, seconds_between, write_json
 
 INPUTS_FILE = "input-files.json"
 # the most files one folder may hold to be compared, and how much of it is read whole: one file, and all together
@@ -438,6 +438,147 @@ def _compare_settings(c, spec):
     if unknown:
         c.changed.append(f"{Path(spec['path']).name} (changed, and the key to compare its [env], [adapters], [runner] and "
                          "[auth] with is gone from .ajx-console)")
+
+
+def command_values(spec, cell):
+    """What an attempt keeps of the variables that the trial file gives its commands: keyed digests, never a value."""
+    now = _settings_record(spec, False)[0]
+    return {"trial_sha256": spec["sha256"], "key": now["key"],
+            "values": {name: tag for name, tag in _dict(now["cells"].get(cell["id"])).items()
+                       if name in ("env", "auth") or name.startswith("auth ")},
+            "chosen": _chosen_values(spec, cell)}
+
+
+def _chosen_values(spec, cell):
+    """The settings that make ajx set variables of its own, over those of the trial: the cache folders, ZDOTDIR, and
+    those of a sign-in."""
+    ref, table = _sign_in(spec, cell)
+    return {"cache": spec["trial"].get("cache"), "sign_in": table.get("type") or ref,
+            **({} if specmod.environment_for(spec, cell) else {"shell_startup": cell.get("shell_startup")})}
+
+
+def _recorded_choice(run_dir):
+    """What an older ajx recorded of them for the attempt in run_dir."""
+    try:
+        record = _dict(read_json(Path(run_dir) / "environment.json", {}))
+    except (OSError, ValueError):
+        return {}
+    cache = str(record.get("cache_state") or "").partition(" ")[0]
+    return {"cache": cache and ("isolated" if cache == "isolated" else "shared"), "sign_in": _dict(record.get("auth")).get("type"),
+            "shell_startup": _dict(_dict(record.get("env_checks")).get("shell_startup")).get("requested_mode")}
+
+
+# What matrix-plan.json keeps of the trial file that attempts of an older ajx were made with: its own trial_sha256 is
+# written anew by each run.
+OLDER_TRIAL = "older_trial_sha256"
+OLDER_PLAN = "older_planned_at"   # when that plan was written
+OLDER_RAN = "may have changed since this attempt read it, and an older ajx did not record the [env] and [auth] values of this attempt"
+CANNOT_TELL = "ajx cannot tell whether its commands would get the same values: "
+
+
+def _gives_values(run_dir):
+    """The trial gave the worker of this attempt variables, as far as an older ajx recorded that; a name that ajx
+    itself set counts when it is not known here."""
+    from .spec import CACHE_VARS
+    try:
+        record = _dict(read_json(Path(run_dir) / "environment.json", {}))
+    except (OSError, ValueError):
+        record = {}
+    names = record.get("worker_env_names")
+    # Only what ajx set itself, over any value of the trial.
+    own = {"AJX_RUN_TOKEN", "AJX_TRIAL_DIR"}
+    if _dict(record.get("auth")).get("type") == "claude-bedrock":
+        own.add("CLAUDE_CODE_USE_BEDROCK")
+    if str(record.get("cache_state") or "").startswith("isolated"):
+        own.update(CACHE_VARS)
+    if _dict(_dict(record.get("env_checks")).get("shell_startup")).get("requested_mode") == "skip":
+        own.add("ZDOTDIR")
+    return not isinstance(names, list) or any(n not in own for n in names)
+
+
+def _made_past(record, state):
+    """An older ajx made this attempt after the folder's record, so the record says nothing about it."""
+    if not record.get("recorded_at") or state.get("command_values") or state.get("cell_contract"):
+        return False
+    if not record.get("adopted_at"):
+        return True
+    try:
+        return seconds_between(record["adopted_at"], state["stages"]["prepare"]["at"]) > 0
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
+def _older_plan_lies(spec, planned, run_dir, counts):
+    """The plan was written after the attempt was made, so its hash can be of another trial file, unless that file is
+    older than all attempts: one can have waited with values that its ajx had read before."""
+    try:
+        made = [(state["stages"]["prepare"]["at"], counts(state)) for _, _, state in _attempts(Path(run_dir).parent.parent, every=True)
+                if (_dict(state.get("stages")).get("prepare") or {}).get("at")]
+        first = min((at for at, _ in made), key=parse_ts)
+        if seconds_between(min((at for at, counted in made if counted), key=parse_ts), planned) <= 0:
+            return False
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False
+    try:
+        return _changed_at(os.stat(spec["path"])) > parse_ts(first).timestamp()
+    except OSError:
+        return True
+
+
+def values_change(spec, cell, kept, run_dir):
+    """Why the variables that a command of the trial gets today may not be those that the attempt with these
+    command_values ran with; "" when they are the same. An older ajx kept none (None): then the records of the output
+    folder and of the attempt in run_dir say it. What the shell itself sets is on no record. The native CLI's ValuesChange is the same."""
+    file, lies = Path(spec["path"]).name, False
+    if isinstance(kept, dict):
+        chosen = _dict(kept.get("chosen"))
+    else:
+        chosen = _recorded_choice(run_dir)
+        out = Path(spec["trial"]["output_dir"])
+        record = _read(out / INPUTS_FILE)
+        saved = _dict(record.get("settings"))
+        kept = {**saved, "values": _dict(saved.get("cells")).get(cell["id"])}
+        try:
+            plan = _dict(read_json(out / "matrix-plan.json", {}))
+        except (OSError, ValueError):
+            plan = {}
+        try:
+            state = _dict(read_json(Path(run_dir) / "state.json", {}))
+        except (OSError, ValueError):
+            state = {}
+        if _made_past(record, state):
+            kept = {"trial_sha256": plan.get("trial_sha256")}
+            lies = _older_plan_lies(spec, plan.get("planned_at"), run_dir, lambda other: _made_past(record, other))
+        elif plan.get(OLDER_TRIAL) or kept["values"] is None:
+            kept = {"trial_sha256": plan.get(OLDER_TRIAL) or plan.get("trial_sha256")}
+            lies = _older_plan_lies(spec, plan.get(OLDER_PLAN) or plan.get("planned_at"), run_dir, lambda _: True)
+    if kept.get("trial_sha256") is None or kept["trial_sha256"] == spec["sha256"] and not lies:   # nothing says that the file changed
+        return ""
+    now, before = command_values(spec, cell), _dict(kept.get("values"))
+    for name, what in (("cache", "trial.cache"), ("shell_startup", f"the shell_startup of {cell['id']}"), ("sign_in", f"the sign-in of {cell['id']}")):
+        if chosen.get(name) and now["chosen"].get(name) and chosen[name] != now["chosen"][name]:
+            return f"{what} changed since"
+    if not before:
+        today = now["values"]
+        if _gives_values(run_dir) or today.get("env") is not None or len(today) > 2:   # more than "env" and "auth"
+            if lies:
+                return f"{CANNOT_TELL}{file} {OLDER_RAN}"
+            return f"{CANNOT_TELL}{file} changed since, and an older ajx did not record its [env] and [auth] values"
+        return ""
+    old = command_values(spec["_older"], cell)["values"] if spec.get("_older") else {}
+    comparable, unknown = kept.get("key") is not None and kept["key"] == now["key"], ""
+    for name in sorted({*before, *now["values"]}):
+        was, is_ = before.get(name), now["values"].get(name)
+        if name != "env" and not name.startswith("auth") or was is None and is_ is None:
+            continue
+        if name != "env" and "auth" not in before:
+            continue   # nor did that one, but the folder's other records are compared without it too
+        if was is None or is_ is None or comparable and was not in (is_, old.get(name)):
+            return (f"the [env] values of {cell['id']} changed since" if name == "env"
+                    else f"the [auth] table of {cell['id']} changed since")
+        if not comparable:
+            unknown = f"{CANNOT_TELL}{file} changed since, and the key to compare its [env] and [auth] values with is gone from .ajx-console"
+    return unknown
 
 
 def unrecorded(c, spec):

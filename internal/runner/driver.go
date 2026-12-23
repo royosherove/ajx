@@ -387,6 +387,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			return r.State, valueErr("unknown stage(s) %s; stages are %s", pyList(unknown), pyList(Stages))
 		}
 	}
+	if err := r.valuesProblem(stages); err != nil {
+		return r.State, err
+	}
 	if err := r.cleanupCounts(stages, keepWorkspace); err != nil {
 		return r.State, err
 	}
@@ -658,6 +661,9 @@ func (r *Run) lastSave() error {
 
 // filesLeft names the workspace that an archive did not get to.
 func (r *Run) filesLeft() {
+	if HeldNote(r.RunDir) != "" {
+		return // that note names it, and comes first
+	}
 	if src := util.S(r.paths()["workspace"]); !r.done("archive") && r.Status("execute") != "" && src != "" && src != r.archived()["workspace"] && exists(src) && !util.Truthy(r.State["files_gone"]) {
 		r.Log(fmt.Sprintf("[%s] the worker's files are still in %s; run the same command again to move them into the run folder", r.RunID, src))
 	}

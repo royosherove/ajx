@@ -380,6 +380,24 @@ def worker_left(path):
             if owner in row[:2] and pid != owner and row[2][:1] not in "ZX"]
 
 
+def lost_since(path, left):
+    """Whether something of `left`, what worker_left gave once, was ended: by an ajx, or with its owner. What ended by
+    itself while the owner looked after it is no loss: a check that was asked at once could have missed it too. A
+    restart of the machine also ends what a [[setup]] had started, so it counts whatever `left` holds; a Mac has no
+    boot id, there only the owner tells. None: it was not recorded, so there may have been something."""
+    try:
+        record = _read_record(path)
+    except WorkerStopError:
+        return False
+    boot, linux, _ = str(record.get("started") or "").partition(":")
+    today = process_start(os.getpid())[0].partition(":")[0]
+    if linux and boot and today and boot != today:
+        return True
+    if left == []:
+        return False
+    return record.get("stopped") is True or not _last_word(record) and recorded_worker(path) != CHILD_RUNS
+
+
 # ------------------------------------------------------------------ the owner process
 
 

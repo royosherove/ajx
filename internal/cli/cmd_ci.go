@@ -197,7 +197,7 @@ func cmdCI(ns *Namespace) (int, error) {
 	say(ci.Summary(result))
 	for _, r := range util.Maps(result["reasons"]) {
 		// a failed attempt is named too: its worker may not have ended well, or its check found no program
-		if util.S(r["severity"]) != ci.SevWarning || r["code"] == "verification_failed" || r["code"] == "check_program_missing" {
+		if util.S(r["severity"]) != ci.SevWarning || r["code"] == "verification_failed" || r["code"] == "check_program_missing" || r["code"] == "cleanup_not_confirmed" {
 			say("ci:   " + util.S(r["code"]) + ": " + util.S(r["message"]))
 		}
 	}
@@ -219,7 +219,7 @@ func cmdCI(ns *Namespace) (int, error) {
 	}
 	appendStep(say)
 	if code == ci.ExitInterrupted {
-		fmt.Fprintln(Stderr, "ajx: interrupted. Captured evidence is kept; `"+rerunCI()+"` finishes the remaining stages. A rerun repeats an interrupted cleanup only when the worker never started: `ajx status` shows it.")
+		fmt.Fprintln(Stderr, "ajx: interrupted. Captured evidence is kept; `"+rerunCI()+"` finishes the remaining stages. It repeats an interrupted cleanup only when the worker never started: `"+sess.StatusCommand()+"` shows it.")
 	}
 	return code, nil
 }

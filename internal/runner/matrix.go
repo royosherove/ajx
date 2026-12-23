@@ -317,6 +317,11 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 		if err := run.placeProblem(o.Stages); err != nil { // first: a copy's worker belongs to another folder
 			return nil, err
 		}
+		if run.cleanedByHand = o.CleanedByHand; run.Status("execute") != "running" { // else its worker is ended first
+			if err := run.valuesProblem(o.Stages); err != nil {
+				return nil, err
+			}
+		}
 		if reason := util.OlderWorker(run.State, run.RunDir); reason != "" && !run.copied {
 			if len(ids) > 0 {
 				reason = run.RunID + ": " + reason
@@ -537,6 +542,9 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			"planned_at":          util.Now(),
 			"normalized_profiles": profiles,
 			"configurations":      configurations,
+		}
+		if checked.inputs.Started && checked.inputs.Record == nil && meta[spec.OlderTrial] == nil {
+			meta[spec.OlderTrial], meta[spec.OlderPlan] = meta["trial_sha256"], meta["planned_at"]
 		}
 		delete(meta, "wall_clock_comparable") // an older ajx's word for the whole folder; each attempt keeps its own
 		for k, v := range update {

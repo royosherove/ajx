@@ -1168,7 +1168,9 @@ progress, as in the Python CLI. A `[[teardown]]` cut this way is recorded as
 say the cleanup is not confirmed, and `run` and `status` exit 1. A rerun finishes
 the remaining stages but does not repeat the cleanup, because its commands may be
 half done; `ajx run <trial> --runs <attempt> --stages teardown,render` does (with
-an environment profile: `--stages teardown,release,render,archive`). The exception
+an environment profile: `--stages teardown,release,render,archive`). For the attempts of
+`ajx ci --output DIR`, add `--output DIR`: `ajx run <trial> --output DIR --runs <attempt> ...`
+finishes or cleans up named attempts in that folder. The exception
 is an attempt that stopped after `[[setup]]` had begun: its worker never started, so a rerun
 repeats the cleanup until it is `ok` and does nothing else.
 
@@ -1178,6 +1180,18 @@ trial file since, or was changed, a retry says which one is still owed and stays
 not confirmed. Put it back and retry, or remove the resources by hand and say so:
 `ajx run <trial> --runs <attempt> --stages teardown,render --cleaned-by-hand`. That
 runs no command and records `teardown.by_hand` in `state.json`.
+
+An owed cleanup runs with the `[env]` and `[auth]` values that the attempt ran with, or
+not at all: with another value the same command could remove another resource. When one
+changed since, or ajx cannot tell, the command is refused (exit 2) and nothing is removed
+or recorded. Put the values back and repeat it, or clean up by hand as above. ajx keeps
+only keyed digests of the values, never the values, and does not know what your
+shell itself sets.
+
+Checks that a stopped ajx did not get to are asked by the next run. When what the worker
+left is gone by then (ajx ended it at the end of `--timeout-grace`, or the machine or the
+container was started again), a check that fails, or that wants something gone, is recorded
+as "could not check", never as passed or failed.
 
 When the cut `[[teardown]]` ran in a container environment, ajx then removes that
 attempt's container, found by its owner label. A further signal does not cut the
