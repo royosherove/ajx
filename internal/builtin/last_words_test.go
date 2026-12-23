@@ -60,3 +60,19 @@ func TestPlainOutputKeepsItsEndAndCountsWhatCameBefore(t *testing.T) {
 		t.Error("nothing came before")
 	}
 }
+
+func TestALineEndAfterTheLastToolCallIsNotTheLastWord(t *testing.T) {
+	chunk := func(text string) M {
+		return M{"type": "sessionUpdate", "data": M{"update": M{"sessionUpdate": "agent_message_chunk", "content": M{"text": text}}}}
+	}
+	for name, events := range map[string][]any{
+		"gemini-cli": {M{"type": "message", "role": "assistant", "content": lastWords}, M{"type": "tool_use", "tool_id": "t", "tool_name": "x"},
+			M{"type": "message", "role": "assistant", "content": "\n"}, M{"type": "result", "status": "success"}},
+		"kiro-cli": {chunk(lastWords), M{"type": "sessionUpdate", "data": M{"update": M{"sessionUpdate": "tool_call", "toolCallId": "t"}}},
+			chunk("\n"), M{"type": "runFinished", "data": M{"stopReason": "end_turn", "finalText": lastWords + "\n"}}},
+	} {
+		ctx := testCtx(t, t.TempDir(), M{"id": "a", "harness": name, "config": "user"}, M{}, "")
+		writeRaw(t, filepath.Join(ctx.RunDir, "execute.raw.jsonl"), events, "")
+		eq(t, mustNormalize(t, harness(t, name), ctx, "execute", nil)["final_text"], lastWords, name)
+	}
+}

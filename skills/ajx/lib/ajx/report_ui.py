@@ -627,8 +627,8 @@ def journey_body(run, data, tel, summary, markdown):
     events = [event for event in tel.get("events") or [] if isinstance(event.get("eid"), str) and EVENT_ID.fullmatch(event["eid"])]
     marks = annotations(markdown, data, events)
     shown = both_ends(markdown, JOURNEY_PAGE_MAX, 4000)
-    cut = "" if shown == markdown else ('<p class="notice">This account is very long. Its beginning and its end are below. '
-                                        '<a href="journey.md">Read the whole account</a>.</p>')
+    cut = "" if shown == markdown else ('<p class="notice">This account is very long. Its beginning and its end are below. The whole account is in '
+                                        '<a href="journey.md">journey.md</a>.</p>')
     legend = "".join(f'<span>{icon} {esc(name)}</span>' for name, (icon, _) in LABELS.items())
     # Link citations only when the referenced event is available in the current evidence.
     cited = re.sub(r"\[(E-\d{3,})\](?!\()", lambda m: f"[{m[1]}](#{m[1]})" if m[1] in marks else m[0], shown)
@@ -652,11 +652,11 @@ def declared_outcome(run):
         return "<p>Not recorded</p>"
     notes = []
     if cut.get("file"):
-        notes.append(f'This text has {esc(number(cut.get("characters")))} characters. Its beginning and its end are below. '
-                     f'<a href="{esc(cut["file"])}">Read the whole text</a>.')
+        notes.append(f'This text has {esc(number(cut.get("characters")))} characters. Its beginning and its end are below. The whole text is in '
+                     f'<a href="{esc(cut["file"])}">{esc(cut["file"])}</a>.')
     if cut.get("earlier_lines"):
-        notes.append(f'The agent printed {esc(number(cut["earlier_lines"]))} lines before this text. '
-                     '<a href="execute.raw.jsonl">See all it printed</a>.')
+        notes.append(f'The agent printed {esc(number(cut["earlier_lines"]))} lines before this text. They are in '
+                     '<a href="execute.raw.jsonl">execute.raw.jsonl</a>.')
     return (f'<p class="notice">{" ".join(notes)}</p>' if notes else "") + f'<div class="declared">{esc(text)}</div>'
 
 
@@ -686,8 +686,9 @@ def run_body(run, data, summary, digest, journey_exists):
             + '</div><div class="panel"><h3>Times a person was needed</h3>'
             + (f"<ul>{gates}</ul>" if gates else '<p class="muted">No point where a person was needed was recorded.</p>') + "</div></div></section>"
             + '<section class="section" id="verification"><h2>Verification and coverage</h2><div class="two-columns">'
-            + f'<div class="panel">{checks}</div><div class="panel"><h3>Evidence coverage</h3>{coverage_html}</div>'
-            + f'<div class="panel wide"><h3>Agent’s declaration at stop</h3>{declared_outcome(run)}</div></div></section>'
+            + f'<div class="panel">{checks}</div>'
+            + f'<div class="panel wide"><h3>Agent’s declaration at stop</h3>{declared_outcome(run)}</div>'
+            + f'<div class="panel"><h3>Evidence coverage</h3>{coverage_html}</div></div></section>'
             + '<section class="section" id="method"><h2>Method and limits</h2><div class="panel">'
             + f'<p class="small">{esc(agent.get("harness_name"))} {esc(agent.get("harness_version"))}; '
             f'model {esc(agent.get("model_id") or agent.get("model_requested") or "default")}; '

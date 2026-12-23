@@ -102,3 +102,10 @@ func TestNarrationMadeOfCutTextEventsIsRejected(t *testing.T) {
 		t.Fatalf("a whole account is rejected: %q", got)
 	}
 }
+
+func TestNarrationThatQuotesACutTextIsAccepted(t *testing.T) {
+	quoting := "# Journey: x\n\n" + strings.Repeat("detail ", 60) + "\n\nThe tool printed: abc... [300 more chars]"
+	if got := NarrationRejection(quoting, M{"events": []any{plugin.TextEvent(quoting, nil, nil)}}); got != "" {
+		t.Fatalf("the agent's own words are taken for a cut: %q", got)
+	}
+}

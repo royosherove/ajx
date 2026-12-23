@@ -143,10 +143,9 @@ def profile_artifacts(run_dir):
 def declare(run, run_dir, tel):
     """The agent's last words on the run's record; a text too long for a page is whole in a file of its own."""
     shown, whole, before = final_message(tel)
-    if not whole:   # nothing captured, or no telemetry any more
-        run.setdefault("task_outcome_declared", None)
+    if "final_text" not in tel:   # no telemetry any more: the record stays
         return
-    run["task_outcome_declared"] = shown
+    run["task_outcome_declared"] = shown or None
     run.pop("final_message", None)
     path = Path(run_dir) / FINAL_MESSAGE_FILE
     if shown != whole:
@@ -159,6 +158,7 @@ def declare(run, run_dir, tel):
 
 
 def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
+    from . import reporter
     run_dir = Path(run_dir)
     env = read_json(run_dir / "environment.json", {})
     verify = read_json(run_dir / "verify.json", {})
@@ -170,6 +170,10 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
         limitations += [f"auth: {p}" for p in env["auth"]["problems"]]
     if not harness.clean_supported and cell["config"] == "clean" and not state.get("agent_configuration"):
         limitations.append(f"{harness.name} cannot disable user config; 'clean' here means only no AJX material was supplied")
+    if (run_dir / "journey.md").is_file():
+        journey = (run_dir / "journey.md").read_text(encoding="utf-8")
+        if reporter.journey_for_prompt(journey) != journey:
+            limitations.append("the journey is very long: the asks were extracted from its beginning and its end only")
     if tel.get("isolation_flags"):
         limitations.append(f"isolation flags on {len(tel['isolation_flags'])} tool call(s); see telemetry.execute.json")
     hr = tel.get("harness_reported") or {}
@@ -238,7 +242,7 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
                         "spending_limit": spec["trial"].get("max_budget_usd"),
                         "authorized_operations": ["all tool calls auto-approved in an unnamed workspace"]},
         "task_started_at": ex.get("started_at"), "task_stopped_at": ex.get("stopped_at"),
-        "task_stop_reason": ex.get("stop_reason"),
+        "task_stop_reason": ex.get("stop_reason"), "task_outcome_declared": None,
         "task_outcome_verified": envcheck.task_outcome(verify.get("outcome"), state),
         "verification_scope": f"{problem + '; ' if problem else ''}{verify.get('passed', 0)}/{verify.get('total', 0)} ajx checks passed; "
                               + "; ".join(c["name"] for c in verify.get("checks", [])) if verify.get("checks") else "no checks defined",

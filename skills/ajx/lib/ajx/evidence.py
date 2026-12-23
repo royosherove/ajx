@@ -239,7 +239,8 @@ def build_digest(spec, cell, state, tel, verify, environment, include_verificati
     hr = s["harness_reported"]
     if hr:
         lines.append(f"- Harness-reported (estimates, labeled as such): "
-                     + "; ".join(f"{k}={v}" for k, v in hr.items() if v not in (None, "", [], {})))
+                     + "; ".join(f"{k}={v}" for k, v in hr.items()
+                               if v not in (None, "", [], {}) and k != "final_text_concatenated"))
     lines += ["", "## Timeline", "",
               "| Event | +mm:ss | Kind | Tool | Input / text | Duration s | Error | Output excerpt |",
               "|---|---|---|---|---|---|---|---|"]

@@ -36,12 +36,18 @@ func TestTheReportShowsTheEndAndLinksToTheWhole(t *testing.T) {
 	if _, err := os.Stat(file); !os.IsNotExist(err) || !jsonEqual(run, M{"task_outcome_declared": "Done."}) {
 		t.Fatal(err, run)
 	}
+	set(run, M{"final_text": long})
+	set(run, M{"final_text": ""})
+	if _, err := os.Stat(file); !os.IsNotExist(err) || run["task_outcome_declared"] != nil {
+		t.Fatal(err, run)
+	}
+	run = M{"task_outcome_declared": "Done."}
 	set(run, M{"events": []any{}}) // the telemetry is gone: the record stays
 	if !jsonEqual(run, M{"task_outcome_declared": "Done."}) {
 		t.Fatal(run)
 	}
 	account := reportui.JourneyBody(M{}, M{}, M{}, M{}, "# Journey: x\n\n"+strings.Repeat("I read a line.\n\n", 200_000)+end)
-	expectIn(t, account, end, `<a href="journey.md">Read the whole account</a>`)
+	expectIn(t, account, end, `<a href="journey.md">journey.md</a>`)
 	if len(account) > 400_000 {
 		t.Fatal(len(account))
 	}

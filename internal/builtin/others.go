@@ -1,6 +1,7 @@
 package builtin
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/royosherove/ajx/internal/cloudauth"
@@ -145,6 +146,7 @@ func (h *GeminiCli) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs [
 		texts = append(texts, pyStrip(strings.Join(buf, "")))
 	}
 	out["events"] = events
+	texts = slices.DeleteFunc(texts, func(t string) bool { return t == "" }) // a line end after the last tool call is not the last word
 	switch {
 	case len(texts) == 0:
 		out["final_text"] = ""

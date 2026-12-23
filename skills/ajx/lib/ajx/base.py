@@ -192,6 +192,7 @@ def empty_telemetry(**overrides):
 
 
 PLAIN_LINES = 2000
+TEXT_EVENT_MAX = 1200
 
 
 def plain_output(raw_path, whole=False):
@@ -210,7 +211,7 @@ def tool_event(tid, name, raw_input, at, message_id=None):
 
 
 def text_event(text, at, message_id=None):
-    return {"kind": "text", "text": excerpt(text, 1200), "at": at, "message_id": message_id}
+    return {"kind": "text", "text": excerpt(text, TEXT_EVENT_MAX), "at": at, "message_id": message_id}
 
 
 def finish_tool(call, at, is_error, output):

@@ -46,7 +46,7 @@ from types import SimpleNamespace
 from . import agent_configuration, envcheck, inputfiles, plugins, reporter, render, spec as specmod
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import util, worker_owner
-from .base import probe_command
+from .base import TEXT_EVENT_MAX, probe_command
 from .util import (check_stop, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
                    run_shell, sha256_bytes, skill_fingerprint, stop_requested, stop_waits, write_json)
 
@@ -335,7 +335,7 @@ def narration_rejection(text, ntel):
     if (ntel.get("harness_reported") or {}).get("safety_stops"):
         return "safety_stop"
     account = journey_text(text)
-    if any(_CUT_TEXT.search(t) and t[-100:] in account for t in
+    if any((m := _CUT_TEXT.search(t)) and m.start() == TEXT_EVENT_MAX and t[-100:] in account for t in
            (e.get("text") or "" for e in ntel.get("events") or [] if e.get("kind") == "text")):
         return "cut_short"
     if not JOURNEY_HEADING.search(text):

@@ -379,13 +379,13 @@ func harnessFacts(h plugin.Harness) (string, bool) {
 // a page is whole in a file of its own.
 func declare(run M, runDir string, tel M) error {
 	shown, whole, before := evidence.FinalMessage(tel)
-	if whole == "" { // nothing captured, or no telemetry any more
-		if _, ok := run["task_outcome_declared"]; !ok {
-			run["task_outcome_declared"] = nil
-		}
+	if _, ok := tel["final_text"]; !ok { // no telemetry any more: the record stays
 		return nil
 	}
-	run["task_outcome_declared"] = shown
+	run["task_outcome_declared"] = nil
+	if whole != "" {
+		run["task_outcome_declared"] = shown
+	}
 	delete(run, "final_message")
 	path := filepath.Join(runDir, evidence.FinalMessageFile)
 	var file any
@@ -438,6 +438,9 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 	}
 	if !cleanSupported && pyfmt.Equal(pyfmt.Index(cellM, "config"), "clean") && !util.Truthy(state["agent_configuration"]) {
 		limitations = append(limitations, harnessName+" cannot disable user config; 'clean' here means only no AJX material was supplied")
+	}
+	if journey, err := readText(filepath.Join(runDir, "journey.md")); err == nil && reporter.JourneyForPrompt(journey) != journey {
+		limitations = append(limitations, "the journey is very long: the asks were extracted from its beginning and its end only")
 	}
 	if flags := util.List(tel["isolation_flags"]); len(flags) > 0 {
 		limitations = append(limitations, fmt.Sprintf("isolation flags on %d tool call(s); see telemetry.execute.json", len(flags)))
@@ -606,6 +609,7 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 			"authorized_operations": []any{"all tool calls auto-approved in an unnamed workspace"}},
 		"task_started_at": ex["started_at"], "task_stopped_at": ex["stopped_at"],
 		"task_stop_reason":      ex["stop_reason"],
+		"task_outcome_declared": nil,
 		"task_outcome_verified": envcheck.TaskOutcome(verify["outcome"], state),
 		"verification_scope":    scope,
 		"journey_provenance":    state["journey_provenance"],

@@ -80,6 +80,7 @@ class GeminiCli(Harness):
             events.append(text_event("".join(buf), buf_at))
             texts.append("".join(buf).strip())
         out["events"] = events
+        texts = [t for t in texts if t]   # a line end after the last tool call is not the last word
         out["final_text"] = (texts[-1] if stage == "execute" else "\n".join(texts)) if texts else ""
         if result:
             stats = result.get("stats") or {}

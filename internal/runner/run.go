@@ -1859,7 +1859,9 @@ func NarrationRejection(text string, ntel M) string {
 	}
 	account := JourneyText(text)
 	for _, e := range util.Maps(ntel["events"]) {
-		if t := util.S(e["text"]); e["kind"] == "text" && cutText.MatchString(t) && strings.Contains(account, util.Tail(t, 100)) {
+		t := util.S(e["text"])
+		mark := cutText.FindStringIndex(t)
+		if e["kind"] == "text" && mark != nil && util.RuneLen(t[:mark[0]]) == plugin.TextEventMax && strings.Contains(account, util.Tail(t, 100)) {
 			return "cut_short"
 		}
 	}

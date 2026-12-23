@@ -33,8 +33,9 @@ const (
 	ErrataEnd   = "<!-- ajx:errata:end -->"
 )
 
-// journeyPromptMax bounds the journey in the extraction prompt, in characters.
-const journeyPromptMax = 60000
+// JourneyForPrompt is the journey as the extraction prompt has it: of a very
+// long one its beginning and its end.
+func JourneyForPrompt(journey string) string { return evidence.BothEnds(journey, 60000, 2000, "") }
 
 // AskRequired are the string fields every extracted ask must carry.
 var AskRequired = []string{"title", "requested_behavior", "evidence_status", "how_observed", "consequence",
@@ -538,8 +539,7 @@ func Extract(goCtx context.Context, sp M, runDir string) (M, error) {
 	if len(validIDs) > 0 {
 		ids = strings.Join(validIDs, ", ")
 	}
-	// shortcut: only the journey is bounded here; the digest has limits of its own.
-	prompt, err := Prompt("extract.md", "journey", evidence.BothEnds(journey, journeyPromptMax, 2000, ""), "digest", digest,
+	prompt, err := Prompt("extract.md", "journey", JourneyForPrompt(journey), "digest", digest,
 		"product", pyfmt.Str(util.Get(sp, "trial", "product")), "valid_ids", ids)
 	if err != nil {
 		return nil, err

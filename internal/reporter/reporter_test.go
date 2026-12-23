@@ -348,3 +348,21 @@ func TestReconstructAndInterruptedExtract(t *testing.T) {
 		t.Fatal(s)
 	}
 }
+
+func TestAVeryLongJourneyIsBoundedInThePromptWithItsEnd(t *testing.T) {
+	const end = "NOT DONE: the deploy step failed"
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "journey.md"), []byte("# Journey: x\n\n"+strings.Repeat("I read a line.\n", 200_000)+end), 0o644)
+	os.WriteFile(filepath.Join(dir, "digest.md"), []byte("digest"), 0o644)
+	sent := ""
+	saved := reporter.Call
+	reporter.Call = func(_ context.Context, _ M, _, _, prompt string, _ M) (M, error) {
+		sent = prompt
+		return nil, pyfmt.Errorf("RuntimeError", "fake failure")
+	}
+	defer func() { reporter.Call = saved }()
+	_, _ = reporter.Extract(context.Background(), testSpec(), dir)
+	if !strings.Contains(sent, end) || len(sent) > 80_000 || !strings.Contains(sent, "characters left out here by ajx") {
+		t.Fatal(len(sent))
+	}
+}

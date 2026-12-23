@@ -608,7 +608,7 @@ func BuildDigest(sp, cell, state, tel, verify, environment M, o DigestOpts) stri
 	if hr := util.MapOr(s["harness_reported"]); len(hr) > 0 {
 		var parts []string
 		for _, k := range util.SortedKeys(hr) {
-			if !emptyValue(hr[k]) {
+			if !emptyValue(hr[k]) && k != "final_text_concatenated" {
 				parts = append(parts, k+"="+number(hr[k]))
 			}
 		}

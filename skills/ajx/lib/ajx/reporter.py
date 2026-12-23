@@ -173,6 +173,11 @@ def write_asks_stub(run_dir, status, extractor=None):
         "extraction_status": status, "extractor": extractor or {}})
 
 
+def journey_for_prompt(journey):
+    """The journey as the extraction prompt has it: of a very long one its beginning and its end."""
+    return both_ends(journey, JOURNEY_PROMPT_MAX, 2000)
+
+
 def extract(spec, run_dir):
     run_dir = Path(run_dir)
     journey = (run_dir / "journey.md").read_text(encoding="utf-8")
@@ -180,8 +185,7 @@ def extract(spec, run_dir):
     tel = read_json(run_dir / "telemetry.execute.json", {"events": []})
     valid_ids = [e["eid"] for e in tel["events"]]
     schema = json.loads((SCHEMAS / "asks.schema.json").read_text(encoding="utf-8"))
-    # shortcut: only the journey is bounded here; the digest has limits of its own.
-    prompt = _prompt("extract.md", journey=both_ends(journey, JOURNEY_PROMPT_MAX, 2000), digest=digest, product=spec["trial"]["product"],
+    prompt = _prompt("extract.md", journey=journey_for_prompt(journey), digest=digest, product=spec["trial"]["product"],
                      valid_ids=", ".join(valid_ids) if valid_ids else "(none: this harness exposes no events; use journey_anchors only)")
     (run_dir / "extract.prompt.md").write_text(prompt, encoding="utf-8")
     write_asks_stub(run_dir, "in progress")

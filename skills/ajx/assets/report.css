@@ -97,6 +97,7 @@ details[open] > summary { margin-bottom: 5px }
 .panel > :last-child { margin-bottom: 0 }
 .two-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 18px }
 .two-columns .panel { margin: 0 }
+.two-columns:has(> .wide) { grid-auto-flow: dense }
 .two-columns .wide { grid-column: 1 / -1 }
 .coverage { display: grid; grid-template-columns: max-content 1fr; gap: 8px 18px; margin: 12px 0; font-size: 13px }
 .coverage dt { color: var(--muted) }

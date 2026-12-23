@@ -1319,8 +1319,8 @@ func JourneyBody(run, data, tel, summary M, markdown string) string {
 	}
 	shown, cut := evidence.BothEnds(markdown, journeyPageMax, 4000, ""), ""
 	if shown != markdown {
-		cut = `<p class="notice">This account is very long. Its beginning and its end are below. ` +
-			`<a href="journey.md">Read the whole account</a>.</p>`
+		cut = `<p class="notice">This account is very long. Its beginning and its end are below. The whole account is in ` +
+			`<a href="journey.md">journey.md</a>.</p>`
 	}
 	cited := citeEvents(shown, marks)
 	if cited == "" {
@@ -1352,12 +1352,12 @@ func declaredOutcome(run M) string {
 	}
 	var notes []string
 	if util.Truthy(cut["file"]) {
-		notes = append(notes, `This text has `+Esc(Number(cut["characters"]))+` characters. Its beginning and its end are below. `+
-			`<a href="`+Esc(cut["file"])+`">Read the whole text</a>.`)
+		notes = append(notes, `This text has `+Esc(Number(cut["characters"]))+` characters. Its beginning and its end are below. The whole text is in `+
+			`<a href="`+Esc(cut["file"])+`">`+Esc(cut["file"])+`</a>.`)
 	}
 	if util.Truthy(cut["earlier_lines"]) {
-		notes = append(notes, `The agent printed `+Esc(Number(cut["earlier_lines"]))+` lines before this text. `+
-			`<a href="execute.raw.jsonl">See all it printed</a>.`)
+		notes = append(notes, `The agent printed `+Esc(Number(cut["earlier_lines"]))+` lines before this text. They are in `+
+			`<a href="execute.raw.jsonl">execute.raw.jsonl</a>.`)
 	}
 	notice := ""
 	if len(notes) > 0 {
@@ -1426,8 +1426,9 @@ func RunBody(run, data, summary M, digest string, journeyExists bool) string {
 		`<div class="two-columns"><div class="panel"><h3>What helped</h3>` + strengthsHTML +
 		`</div><div class="panel"><h3>Times a person was needed</h3>` + gatesHTML + "</div></div></section>" +
 		`<section class="section" id="verification"><h2>Verification and coverage</h2><div class="two-columns">` +
-		`<div class="panel">` + checks + `</div><div class="panel"><h3>Evidence coverage</h3>` + cov.String() + `</div>` +
-		`<div class="panel wide"><h3>Agent’s declaration at stop</h3>` + declaredOutcome(run) + `</div></div></section>` +
+		`<div class="panel">` + checks + `</div>` +
+		`<div class="panel wide"><h3>Agent’s declaration at stop</h3>` + declaredOutcome(run) + `</div>` +
+		`<div class="panel"><h3>Evidence coverage</h3>` + cov.String() + `</div></div></section>` +
 		`<section class="section" id="method"><h2>Method and limits</h2><div class="panel">` +
 		`<p class="small">` + Esc(agent["harness_name"]) + ` ` + Esc(agent["harness_version"]) + `; ` +
 		`model ` + Esc(util.Or(agent["model_id"], agent["model_requested"], "default")) + `; ` +

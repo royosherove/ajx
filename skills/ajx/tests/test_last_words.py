@@ -10,7 +10,7 @@ import _guard  # noqa: F401, E402  (no test starts a real agent program)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import console, evidence, plugins, render, report_ui, reporter, runner  # noqa: E402
+from ajx import console, evidence, export, plugins, render, report_ui, reporter, runner  # noqa: E402
 from ajx.base import text_event  # noqa: E402
 from ajx.builtin.generic import Declarative  # noqa: E402
 
@@ -56,6 +56,21 @@ class LastWordsTest(unittest.TestCase):
         self.assertEqual(runner.narration_rejection(event["text"], {"events": [event]}), "cut_short")
         whole = "# Journey: x\n\n" + LONG
         self.assertIsNone(runner.narration_rejection(whole, {"events": [event]}))
+        quoting = "# Journey: x\n\n" + "detail " * 60 + "\n\nThe tool printed: abc... [300 more chars]"   # the agent's own words
+        self.assertIsNone(runner.narration_rejection(quoting, {"events": [text_event(quoting, None)]}))
+
+    def test_a_line_end_after_the_last_tool_call_is_not_the_last_word(self):
+        gemini = [{"type": "message", "role": "assistant", "content": END}, {"type": "tool_use", "tool_id": "t", "tool_name": "x"},
+                  {"type": "message", "role": "assistant", "content": "\n"}, {"type": "result", "status": "success"}]
+        self.assertEqual(self.normalize(plugins.get("harness", "gemini-cli")(), "execute", gemini)["final_text"], END)
+
+        def chunk(text):
+            return {"type": "sessionUpdate", "data": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": text}}}}
+        kiro = [chunk(END), {"type": "sessionUpdate", "data": {"update": {"sessionUpdate": "tool_call", "toolCallId": "t"}}},
+                chunk("\n"), {"type": "runFinished", "data": {"stopReason": "end_turn", "finalText": "x" * 50_000}}]
+        tel = self.normalize(plugins.get("harness", "kiro-cli")(), "execute", kiro)
+        self.assertEqual(tel["final_text"], END)
+        self.assertLess(len(digest({**tel, "events": []})), 5000)   # kiro's own copy of all messages is not in it
 
     def test_plain_output_keeps_its_end_and_counts_what_came_before(self):
         harnesses = [plugins.get("harness", "copilot-cli")(), Declarative("mine", {"execute": ["mine"]})]
@@ -100,6 +115,11 @@ class LastWordsTest(unittest.TestCase):
         render.declare(run, self.dir, {"final_text": "Done."})   # a later, short one leaves no old file
         self.assertEqual(run, {"task_outcome_declared": "Done."})
         self.assertFalse((self.dir / "final-message.txt").exists())
+        render.declare(run, self.dir, {"final_text": text})
+        render.declare(run, self.dir, {"final_text": ""})
+        self.assertEqual(run, {"task_outcome_declared": None})
+        self.assertFalse((self.dir / "final-message.txt").exists())
+        run = {"task_outcome_declared": "Done."}
         render.declare(run, self.dir, {"events": []})   # the telemetry is gone: the record stays
         self.assertEqual(run, {"task_outcome_declared": "Done."})
 
@@ -107,9 +127,9 @@ class LastWordsTest(unittest.TestCase):
         journey = "# Journey: x\n\n" + "I read a line.\n\n" * 200_000 + END
         page = report_ui.journey_body({}, {}, {"events": []}, {}, journey)
         self.assertIn(END, page)
-        self.assertIn('<a href="journey.md">Read the whole account</a>', page)
+        self.assertIn('<a href="journey.md">journey.md</a>', page)
         self.assertLess(len(page), 400_000)
-        self.assertNotIn("Read the whole account", report_ui.journey_body({}, {}, {"events": []}, {}, "# Journey: x\n\n" + LONG))
+        self.assertNotIn("This account is very long", report_ui.journey_body({}, {}, {"events": []}, {}, "# Journey: x\n\n" + LONG))
         (self.dir / "journey.md").write_text(journey, encoding="utf-8")
         (self.dir / "digest.md").write_text("", encoding="utf-8")
         sent = []
@@ -120,11 +140,20 @@ class LastWordsTest(unittest.TestCase):
         self.assertIn(END, sent[0])
         self.assertLess(len(sent[0]), 80_000)
 
+    def test_an_export_keeps_the_words_and_drops_only_the_link(self):
+        html = '<ul><li>See <a href="journey.md">the account</a>. NOT DONE</li><li><a href="verify.json">Checks</a></li></ul>'
+        self.assertEqual(export.rewrite_html_links(html), "<ul><li>See the account. NOT DONE</li></ul>")
+        self.assertEqual(export.rewrite_markdown_links("- [all](execute.raw.jsonl)\n- [run](run.json)\n"), "- all\n")
+        self.assertEqual(export.rewrite_html_links('<p><a href="final-message.txt">final-message.txt</a>.</p>'), "<p>final-message.txt.</p>")
+
     def test_the_console_shows_how_the_text_ends(self):
         text = console._ends(LONG, 400)
         self.assertTrue(text.startswith("- Step 0") and text.endswith(END) and "[\u2026]" in text)
         self.assertEqual(len(text), 400)
         self.assertEqual(console._ends("short", 400), "short")
+        (self.dir / "telemetry.execute.json").write_text(json.dumps({"events": [], "final_text": LONG}), encoding="utf-8")
+        failed = console._execution_uncached(None, self.dir, {"execute": {"exit_code": 1}})
+        self.assertTrue(failed["error"].endswith(END) and len(failed["error"]) == 300, failed["error"])
 
 
 if __name__ == "__main__":
