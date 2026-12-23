@@ -135,6 +135,17 @@ class DockerRunnerImageTest(StandInDockerCase):
         said = self.said()
         self.assertEqual(len(said), 1, said)
         self.assertIn("docker does not name it now: Cannot connect to the Docker daemon", said[0])
+        other = run.parent / "c-r2"   # the setup of each attempt built its own image under the name
+        shutil.copytree(run, other)
+        (other / "runner.image.json").write_text('{"image": "img:1", "id": "sha256:two"}')
+        (self.docker / "image").write_text("sha256:two\n")
+        (self.docker / "image-fails").unlink()
+        said = self.said("repetitions = 2")
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("attempts in this folder ran in both", said[0])
+        shutil.rmtree(other)
+        (self.docker / "image").unlink()
+        (self.docker / "image-fails").touch()
         (self.docker / "image-fails").unlink()
         (run / "runner.image.json").unlink()   # an older ajx
         (self.docker / "image").write_text("sha256:two\n")

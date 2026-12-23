@@ -338,8 +338,9 @@ def image_line(spec):
 def refuse_image(spec, log):
     """Raise when the docker runner's image name leads to another image today than when the recorded attempts ran. What
     cannot be compared is said through log."""
-    known, unsure, changed = {}, {}, []
-    for cell, rid, was in recorded_images(spec):
+    known, unsure, changed, recorded = {}, {}, [], recorded_images(spec)
+    met = {was["id"] for _, _, was in recorded}
+    for cell, rid, was in recorded:
         auth, image = specmod.auth_for(spec, cell), str(specmod.runner_for(spec, cell).conf["image"])
         env = child_env(specmod.worker_env(spec, cell, auth), auth.unset())
         key = json.dumps([image, specmod.worker_env(spec, cell, auth), auth.unset()], default=str)
@@ -351,6 +352,9 @@ def refuse_image(spec, log):
         today, why = known[key]
         if not today:
             unsure.setdefault(f"docker does not name it now: {' '.join(why.split())}", []).append(rid)
+        elif today != was["id"] and today in met:
+            unsure.setdefault(f"{image} was {was['id'][:19]} then and is {today[:19]} now, and attempts in this folder ran in both: "
+                              "the trial itself may build them", []).append(rid)
         elif today != was["id"]:
             changed.append(f"{rid}: {image} {was['id'][:19]} -> {today[:19]}")
     if changed:

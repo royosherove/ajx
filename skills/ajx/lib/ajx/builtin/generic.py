@@ -274,15 +274,10 @@ class DockerRunner(Runner):
         if stopped and execution:
             execution["runner_stop"] = stopped  # an earlier "not confirmed" is no longer true
         image = str(self.conf["image"])
-        ident, _ = image_id(env, image)
-        if not ident:
+        if not image_id(env, image)[0]:
             # Pull first, where a cancel can end the docker client and leave nothing behind.
             # A failed pull is reported by create below.
             _docker(env, ctx.get("timeout") or 3600, "pull", image)
-            ident, _ = image_id(env, image)
-        record = Path(ctx["run_dir"]) / IMAGE_RECORD
-        if not record.exists():   # the worker's: a later call in this folder (its own narration) may find another
-            write_json(record, {"image": image, "id": ident})
         # Not cancelled part way: a docker client killed while the daemon creates the container
         # would leave one that nothing knows about.
         with _signals_held():
@@ -299,6 +294,11 @@ class DockerRunner(Runner):
             except OSError:
                 _docker(env, 10, "rm", "-f", "-v", cid)
                 raise
+            record = Path(ctx["run_dir"]) / IMAGE_RECORD
+            if not record.exists():   # the worker's: a later call in this folder (its own narration) may find another
+                # Asked of the container: `docker create` can have pulled another image than the name led to before.
+                _, own, _ = _docker(env, 10, "container", "inspect", "--format", "{{.Image}}", cid)
+                write_json(record, {"image": image, "id": (own and image_id(env, own)[0]) or image_id(env, image)[0]})
         return ["docker", "start", "-a", "-i", cid]
 
     def stop_worker(self, ctx):

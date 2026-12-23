@@ -807,7 +807,7 @@ print the recorded version.
 
 The same three compare the image of `[runner] type = "docker"`: each attempt keeps the id of the image its worker ran in
 (`runner.image.json` in its run folder), and a tag that leads to another image today is refused. When docker cannot be
-asked, or the attempts have no recorded id, ajx says so in one line and goes on. An image behind a `wrapper`
+asked, the attempts have no recorded id, or attempts of the folder ran in both images (the trial builds them), ajx says so in one line and goes on. An image behind a `wrapper`
 prefix (`docker exec`) is not seen.
 
 Undo the change and the folder is usable again. `status`, `results`, `report`,

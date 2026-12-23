@@ -78,7 +78,12 @@ func refuseImage(ctx context.Context, sp M, log func(string)) error {
 		}
 		unsure[why] = append(unsure[why], id)
 	}
-	for _, r := range recordedImages(sp) {
+	recorded := recordedImages(sp)
+	met := map[string]bool{}
+	for _, r := range recorded {
+		met[r.wasID] = true
+	}
+	for _, r := range recorded {
 		if r.wasID == "" {
 			doubt("its id was not recorded (an older ajx, or docker did not name it)", r.runID)
 			continue
@@ -99,6 +104,9 @@ func refuseImage(ctx context.Context, sp M, log func(string)) error {
 		}
 		if today.id == "" {
 			doubt("docker does not name it now: "+strings.Join(strings.Fields(today.why), " "), r.runID)
+		} else if today.id != r.wasID && met[today.id] {
+			doubt(image+" was "+util.Clip(r.wasID, 19)+" then and is "+util.Clip(today.id, 19)+" now, and attempts in this folder ran in both: "+
+				"the trial itself may build them", r.runID)
 		} else if today.id != r.wasID {
 			changed = append(changed, r.runID+": "+image+" "+util.Clip(r.wasID, 19)+" -> "+util.Clip(today.id, 19))
 		}
