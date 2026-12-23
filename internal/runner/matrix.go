@@ -490,7 +490,11 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 				starts = append(starts, plan[i])
 			}
 		}
-		for _, w := range spec.RunnerWarnings(sp, starts) {
+		warnings := spec.RunnerWarnings(sp, starts)
+		if len(starts) > 0 {
+			warnings = append(warnings, spec.StartingFileWarnings(sp)...)
+		}
+		for _, w := range warnings {
 			log("WARNING " + w)
 		}
 	}

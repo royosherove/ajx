@@ -30,7 +30,7 @@ GIT_PRIVATE = ("info/sparse-checkout", "logs/HEAD", "logs/refs/bisect", "logs/re
 
 def own_copy(spec, workspace):
     """Gives the workspace a git repository and Python environments of its own wherever the copied ones lead
-    back to where they came from. After an error the workspace may still lead there: no worker may start in it."""
+    back to where they came from, and makes a link from one starting file to another a link inside the workspace. After an error the workspace may still lead there: no worker may start in it."""
     fixture = spec["task"].get("fixture_dir")
     if fixture:
         _OwnCopy(os.path.realpath(fixture), os.path.realpath(workspace)).walk()
@@ -41,12 +41,13 @@ class _OwnCopy:
         self.fixture, self.workspace = fixture, workspace  # resolved
 
     def walk(self):
-        """Visits every folder of the workspace with the resolved folder it is a copy of. The copy follows
-        links, so the workspace holds none."""
-        todo = [(self.fixture, self.workspace)]
+        """Visits every folder of the workspace with the resolved folder it is a copy of. The copy followed
+        links: relink puts them back."""
+        # The third: a folder outside the fixture that a link leads to, and its copy.
+        todo = [(self.fixture, self.workspace, None)]
         while todo:
-            src, dst = todo.pop()
-            if _is_venv(dst):
+            src, dst, self.linked = todo.pop()
+            if is_venv(dst):
                 try:
                     self.venv(src, dst)
                 except (OSError, shutil.Error) as exc:
@@ -57,7 +58,7 @@ class _OwnCopy:
                     self.settle_git(src, dst, None, moved=False)
                 # Below it: the repositories of submodules, also those not checked out, and worktrees that a tool
                 # keeps there.
-                todo += [(os.path.realpath(f"{src}/{entry.name}"), entry.path) for entry in os.scandir(dst)
+                todo += [(os.path.realpath(f"{src}/{entry.name}"), entry.path, self.linked) for entry in os.scandir(dst)
                          if entry.is_dir() and entry.name not in ("objects", "refs", "worktrees")]
                 continue
             for entry in sorted(os.scandir(dst), key=lambda e: e.name):
@@ -65,8 +66,38 @@ class _OwnCopy:
                 if entry.name == ".git" and not entry.is_dir():
                     with _unsafe(source):
                         self.git_file(src, dst)
-                elif entry.is_dir():
-                    todo.append((os.path.realpath(source) if os.path.islink(source) else source, entry.path))
+                elif os.path.islink(source):
+                    if not self.relink(source, entry.path) and entry.is_dir():
+                        target = os.path.realpath(source)
+                        todo.append((target, entry.path, self.linked if _inside(target, self.fixture) else (target, entry.path)))
+                elif entry.is_dir(follow_symlinks=False):
+                    todo.append((source, entry.path, self.linked))
+
+    def counterpart(self, path):
+        """The workspace's copy of the resolved path, "" for what was not copied."""
+        for root, copied in (self.linked or (self.fixture, self.workspace), (self.fixture, self.workspace)):
+            if _inside(path, root):
+                return copied + path[len(root):]
+        return ""
+
+    def relink(self, source, path):
+        """Makes `path`, the copy of what the link `source` leads to, a link again when the workspace has its own copy
+        of that. Two copies are not one: a program in node_modules/.bin finds its files only through the link, and a
+        package of the same project that is linked into node_modules would stay as it was before the worker's change.
+        A relative link to a plain file stays a copy, for a file_exists check takes no links."""
+        text, info = os.readlink(source), os.lstat(path)
+        folder = stat.S_ISDIR(info.st_mode)
+        if stat.S_ISLNK(info.st_mode) or not folder and not info.st_mode & 0o111 and not os.path.isabs(text):
+            return False
+        # The last place first. One step alone leads into a folder outside the fixture that was copied (npm link).
+        step = os.path.normpath(os.path.join(os.path.dirname(source), text))
+        for target in (os.path.realpath(source), os.path.join(os.path.realpath(os.path.dirname(step)), os.path.basename(step))):
+            own = self.counterpart(target)
+            if not own or _inside(path, own) or not (os.path.isdir if folder else os.path.isfile)(own):
+                continue  # left out of the copy
+            _replace_by_link(path, os.path.relpath(own, os.path.dirname(path)))
+            return True
+        return False
 
     # ------------------------------------------------------------------ git
 
@@ -178,6 +209,7 @@ class _OwnCopy:
         """Makes the programs and activate scripts in dst/bin use dst: they hold the full path of the
         environment they were made for. A program finds its Python beside itself and activate looks for the
         environment, so both still work where the workspace is archived or mounted."""
+        self.editable(src, dst)
         folder = os.path.join(dst, "bin")
         if not os.path.isdir(folder):
             return
@@ -187,6 +219,47 @@ class _OwnCopy:
             self.venv_bin(src, dst, folder)
         finally:
             os.chmod(folder, mode)
+
+    def editable(self, src, dst):
+        """Makes a package that was installed to be edited (`pip install -e .`, `uv sync`) come from the workspace. Such
+        an install is the full path of the project's source in site-packages: a check would import the person's own
+        code and never the worker's. The path is written as seen from the file, so it holds where the workspace is
+        archived."""
+        # An environment that was copied by hand into the starting files names the project it was made in.
+        made, script = "", os.path.join(src, "bin", "activate")
+        if m := VENV_ASSIGN.search(_read(script)) if os.path.isfile(script) else None:
+            end = "/" + os.path.relpath(dst, self.workspace)
+            if os.path.isabs(m[2]) and os.path.normpath(m[2]).endswith(end):
+                made = os.path.normpath(m[2])[:-len(end)]
+
+        def own(path):
+            if not os.path.isabs(path):
+                return ""
+            if copied := self.counterpart(os.path.realpath(path)):
+                return copied
+            path = os.path.normpath(path)
+            copied = self.workspace + path[len(made):]
+            return copied if made and _inside(path, made) and os.path.exists(copied) else ""
+        for file in site_files(dst):
+            site, code, before = os.path.dirname(file), file.endswith(".py"), _read(file)
+
+            def literal(m):
+                copied = own(m[1] or m[2])
+                if not copied:
+                    return m[0]
+                if not code:
+                    # shortcut: a line of code in a .pth file does not know its file, so it holds only until the archive.
+                    return repr(copied)
+                return f"__import__('os').path.abspath(__file__ + {'/../' + os.path.relpath(copied, site)!r})"
+            lines = before.split("\n")
+            for i, line in enumerate(lines):
+                path = line.rstrip(" \t\r")
+                if code or line.startswith(("import ", "import\t")):
+                    lines[i] = ABS_LITERAL.sub(literal, line)
+                elif copied := own(path):
+                    lines[i] = os.path.relpath(copied, site) + line[len(path):]
+            if "\n".join(lines) != before:
+                _rewrite(file, "\n".join(lines))
 
     def venv_bin(self, src, dst, folder):
         rel = os.path.relpath(dst, self.workspace)
@@ -215,7 +288,7 @@ class _OwnCopy:
                 continue
             texts[path] = text
             if name == "activate":
-                roots |= {value for _, value in _VENV_ASSIGN.findall(text) if os.path.isabs(value)}
+                roots |= {value for _, value in VENV_ASSIGN.findall(text) if os.path.isabs(value)}
             m = _VENV_SHEBANG.match(text) or _VENV_EXEC.match(text)
             if m and (os.path.realpath(m[1]) == src or os.path.normpath(m[1]) == own):
                 roots.add(m[1])
@@ -238,11 +311,11 @@ else
         _ajx_venv=$_ajx_dir/""" + _quoted(rel) + """; _ajx_dir=${_ajx_dir%/*}
     done
 fi
-""" + _VENV_ASSIGN.sub(lambda m: m[1] + '"$_ajx_venv"', text))
+""" + VENV_ASSIGN.sub(lambda m: m[1] + '"$_ajx_venv"', text))
             m = _VENV_SHEBANG.match(before)
             again = None if m else _VENV_EXEC.match(before)  # the second kind has its own ending
             m = m or again
-            if m and _is_venv(m[1]):
+            if m and is_venv(m[1]):
                 made = os.path.realpath(m[1])
                 if made == src or os.path.normpath(m[1]) == own:
                     made = own
@@ -279,7 +352,40 @@ def _git_inside(copied, dst):
     _rewrite(file, f"gitdir: {os.path.relpath(copied, dst)}\n")
 
 
-def _is_venv(folder):
+ABS_LITERAL = re.compile(r"""'(/[^'\\\n]*)'|"(/[^"\\\n]*)\"""")  # a full path as Python writes it into a program
+
+
+def site_files(venv):
+    """The files in an environment's site-packages that say where an editable install has its source: path files, and
+    the finders that setuptools, hatch, pdm, meson-python and scikit-build write."""
+    lib = os.path.join(venv, "lib")
+    for version in sorted(os.listdir(lib)) if os.path.isdir(lib) else ():
+        site = os.path.join(lib, version, "site-packages")
+        for name in sorted(os.listdir(site)) if version.startswith("python") and os.path.isdir(site) else ():
+            path = os.path.join(site, name)
+            if (name.endswith((".pth", ".egg-link")) or name.endswith(".py") and "editable" in name) \
+                    and os.path.isfile(path) and not os.path.islink(path):
+                yield path
+
+
+def _replace_by_link(path, link):
+    """Puts a link in the place of path, also where the copied folders are read-only."""
+    parent = os.path.dirname(path)
+    mode = stat.S_IMODE(os.stat(parent).st_mode)
+    os.chmod(parent, mode | 0o700)
+    try:
+        if os.path.isdir(path):
+            for folder, _, _ in os.walk(path):
+                os.chmod(folder, 0o700)
+            shutil.rmtree(path)
+        else:
+            os.remove(path)
+        os.symlink(link, path)
+    finally:
+        os.chmod(parent, mode)
+
+
+def is_venv(folder):
     return os.path.isfile(f"{folder}/pyvenv.cfg") or os.path.isdir(f"{folder}/conda-meta")
 
 
@@ -306,7 +412,7 @@ _VENV_BESIDE = "#!/bin/sh\n'''exec' \"$(dirname -- \"$(realpath -- \"$0\")\")\"/
 # A program that needs its first line or its docstring where it is: _VENV_BESIDE is a text to Python.
 _VENV_TEXT_FIRST = re.compile(r"""(?:[ \t\f]*#[^\n]*coding[:=]|(?:[ \t\f]*(?:#[^\n]*)?\r?\n)*[rRuU]?["'])""")
 # VIRTUAL_ENV in the activate script of venv, virtualenv and uv.
-_VENV_ASSIGN = re.compile(r"""^([ \t]*(?:export[ \t]+)?VIRTUAL_ENV=)["']?(.*?)["']?[ \t]*$""", re.M)
+VENV_ASSIGN = re.compile(r"""^([ \t]*(?:export[ \t]+)?VIRTUAL_ENV=)["']?(.*?)["']?[ \t]*$""", re.M)
 
 
 def _quoted(text):
@@ -413,7 +519,7 @@ def own_env(spec, workspace, env, inherits):
             place = next((link for link in sorted(links) if os.path.realpath(link) == real), place)
         own = workspace + place[len(fixture):]
         # The worker may have removed the copy: that is no way back to the person's.
-        return own if _inside(place, fixture) and (made or _is_venv(own) or _is_venv(place)) else None
+        return own if _inside(place, fixture) and (made or is_venv(own) or is_venv(place)) else None
     for name in ("VIRTUAL_ENV", "CONDA_PREFIX", "UV_PROJECT_ENVIRONMENT"):
         if own := copied(value(name), name == "UV_PROJECT_ENVIRONMENT"):
             env[name] = own

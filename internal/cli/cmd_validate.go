@@ -72,7 +72,8 @@ func taskWarnings(sp util.M) []string {
 // trialWarnings are the warnings about the trial as a whole, in the order
 // validate and the dry run print them.
 func trialWarnings(sp util.M, plan []spec.PlanItem) []string {
-	warnings := append(append(taskWarnings(sp), spec.CheckWarnings(sp)...), spec.BudgetWarnings(sp, plan)...)
+	warnings := append(taskWarnings(sp), spec.StartingFileWarnings(sp)...)
+	warnings = append(append(warnings, spec.CheckWarnings(sp)...), spec.BudgetWarnings(sp, plan)...)
 	warnings = append(append(warnings, spec.RunnerWarnings(sp, plan)...), spec.CellWarnings(sp, plan)...)
 	return append(append(warnings, spec.LifetimeWarnings(sp, plan)...), spec.HTTPCheckWarnings(sp, plan)...)
 }

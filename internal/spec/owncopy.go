@@ -21,7 +21,8 @@ import (
 // writes in the workspace only. The Python CLI does the same (owncopy.py).
 
 // OwnCopy gives the workspace a git repository and Python environments of its
-// own wherever the copied ones lead back to where they came from. After an
+// own wherever the copied ones lead back to where they came from, and makes a
+// link from one starting file to another a link inside the workspace. After an
 // error the workspace may still lead there: no worker may start in it.
 func OwnCopy(sp M, workspace string) error {
 	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
@@ -32,9 +33,22 @@ func OwnCopy(sp M, workspace string) error {
 	return c.walk(c.fixture, c.workspace)
 }
 
-type ownCopy struct{ fixture, workspace string } // resolved
+type ownCopy struct {
+	fixture, workspace string // resolved
+	linked, at         string // a folder outside the fixture that a link leads to, and its copy
+}
 
-// walk visits dst, the copy of the resolved folder src. The copy follows links, so dst holds none.
+// counterpart is the workspace's copy of the resolved path, "" for what was not copied.
+func (c ownCopy) counterpart(path string) string {
+	if c.linked != "" && inside(path, c.linked) {
+		return filepath.Join(c.at, strings.TrimPrefix(path, c.linked))
+	} else if inside(path, c.fixture) {
+		return filepath.Join(c.workspace, strings.TrimPrefix(path, c.fixture))
+	}
+	return ""
+}
+
+// walk visits dst, the copy of the resolved folder src. The copy followed links: relink puts them back.
 func (c ownCopy) walk(src, dst string) error {
 	if isVenv(dst) {
 		if err := c.venv(src, dst); err != nil {
@@ -75,16 +89,83 @@ func (c ownCopy) walk(src, dst string) error {
 			if err := c.gitFile(src, dst); err != nil {
 				return unsafe(from, err)
 			}
-		} else if e.IsDir() {
+		} else if linked, err := c.relink(from, to); err != nil {
+			return err
+		} else if e.IsDir() && !linked {
+			inner := c
 			if st, err := os.Lstat(from); err == nil && st.Mode()&os.ModeSymlink != 0 {
-				from = Resolve(from)
+				if from = Resolve(from); !inside(from, c.fixture) {
+					inner.linked, inner.at = from, to
+				}
 			}
-			if err := c.walk(from, to); err != nil {
+			if err := inner.walk(from, to); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// relink makes to, the copy of what the link from leads to, a link again when
+// the workspace has its own copy of that. Two copies are not one: a program in
+// node_modules/.bin finds its files only through the link, and a package of the
+// same project that is linked into node_modules would stay as it was before the
+// worker's change. A relative link to a plain file stays a copy, for a
+// file_exists check takes no links.
+func (c ownCopy) relink(from, to string) (bool, error) {
+	text, err := os.Readlink(from)
+	if err != nil {
+		return false, nil
+	}
+	st, err := os.Lstat(to)
+	if err != nil || st.Mode()&os.ModeSymlink != 0 || !st.IsDir() && st.Mode()&0o111 == 0 && !filepath.IsAbs(text) {
+		return false, nil
+	}
+	// The last place first. One step alone leads into a folder outside the fixture that was copied (npm link).
+	step := text
+	if !filepath.IsAbs(step) {
+		step = filepath.Join(filepath.Dir(from), step)
+	}
+	for _, target := range []string{Resolve(from), filepath.Join(Resolve(filepath.Dir(step)), filepath.Base(step))} {
+		own := c.counterpart(target)
+		if own == "" || inside(to, own) {
+			continue
+		}
+		if now, err := os.Stat(own); err != nil || now.IsDir() != st.IsDir() {
+			continue // left out of the copy
+		}
+		link, err := filepath.Rel(filepath.Dir(to), own)
+		if err != nil {
+			return false, err
+		}
+		return true, replaceByLink(to, link)
+	}
+	return false, nil
+}
+
+// replaceByLink puts a link in the place of path, also where the copied folders are read-only.
+func replaceByLink(path, link string) error {
+	parent := filepath.Dir(path)
+	st, err := os.Stat(parent)
+	if err != nil {
+		return err
+	}
+	if err := os.Chmod(parent, st.Mode().Perm()|0o700); err != nil {
+		return err
+	}
+	defer os.Chmod(parent, st.Mode().Perm())
+	if err := filepath.WalkDir(path, func(p string, d os.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			err = os.Chmod(p, 0o700)
+		}
+		return err
+	}); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(path); err != nil {
+		return err
+	}
+	return os.Symlink(link, path)
 }
 
 func isDir(path string) bool {
@@ -456,6 +537,9 @@ func isVenv(dir string) bool {
 // beside itself and activate looks for the environment, so both still work
 // where the workspace is archived or mounted.
 func (c ownCopy) venv(src, dst string) error {
+	if err := c.editable(src, dst); err != nil {
+		return err
+	}
 	bin := filepath.Join(dst, "bin")
 	st, err := os.Stat(bin)
 	if err != nil || !st.IsDir() {
@@ -579,6 +663,104 @@ fi
 		}
 	}
 	return nil
+}
+
+// absLiteral is a full path as Python writes it into a program.
+var absLiteral = regexp.MustCompile(`'(/[^'\\\n]*)'|"(/[^"\\\n]*)"`)
+
+// editable makes a package that was installed to be edited (`pip install -e .`,
+// `uv sync`) come from the workspace. Such an install is the full path of the
+// project's source in site-packages: a check would import the person's own code
+// and never the worker's. The path is written as seen from the file, so it
+// holds where the workspace is archived.
+func (c ownCopy) editable(src, dst string) error {
+	// An environment that was copied by hand into the starting files names the project it was made in.
+	made := ""
+	if text, err := os.ReadFile(filepath.Join(src, "bin", "activate")); err == nil {
+		if m := venvAssign.FindSubmatch(text); m != nil && filepath.IsAbs(string(m[2])) {
+			rel, err := filepath.Rel(c.workspace, dst)
+			if root, ok := strings.CutSuffix(filepath.Clean(string(m[2])), "/"+rel); ok && err == nil {
+				made = root
+			}
+		}
+	}
+	own := func(path string) string {
+		if !filepath.IsAbs(path) {
+			return ""
+		}
+		if copied := c.counterpart(Resolve(path)); copied != "" {
+			return copied
+		}
+		if path = filepath.Clean(path); made != "" && inside(path, made) {
+			copied := filepath.Join(c.workspace, strings.TrimPrefix(path, made))
+			if _, err := os.Stat(copied); err == nil {
+				return copied
+			}
+		}
+		return ""
+	}
+	for _, file := range siteFiles(dst) {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		site, code := filepath.Dir(file), strings.HasSuffix(file, ".py")
+		literal := func(line string) string {
+			return absLiteral.ReplaceAllStringFunc(line, func(quoted string) string {
+				copied := own(quoted[1 : len(quoted)-1])
+				if copied == "" {
+					return quoted
+				}
+				rel, err := filepath.Rel(site, copied)
+				if !code || err != nil {
+					// shortcut: a line of code in a .pth file does not know its file, so it holds only until the archive.
+					return Repr(copied)
+				}
+				return "__import__('os').path.abspath(__file__ + " + Repr("/../"+rel) + ")"
+			})
+		}
+		lines := strings.SplitAfter(string(data), "\n")
+		for i, line := range lines {
+			path := strings.TrimRight(line, " \t\r\n")
+			if code || strings.HasPrefix(line, "import ") || strings.HasPrefix(line, "import\t") {
+				lines[i] = literal(line)
+			} else if copied := own(path); copied != "" {
+				rel, err := filepath.Rel(site, copied)
+				if err != nil {
+					return err
+				}
+				lines[i] = rel + line[len(path):]
+			}
+		}
+		if text := strings.Join(lines, ""); text != string(data) {
+			if err := rewrite(file, text); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// siteFiles are the files in an environment's site-packages that say where an
+// editable install has its source: path files, and the finders that setuptools,
+// hatch, pdm, meson-python and scikit-build write.
+func siteFiles(venv string) []string {
+	var out []string
+	versions, _ := os.ReadDir(filepath.Join(venv, "lib"))
+	for _, v := range versions {
+		if !strings.HasPrefix(v.Name(), "python") {
+			continue
+		}
+		site := filepath.Join(venv, "lib", v.Name(), "site-packages")
+		files, _ := os.ReadDir(site)
+		for _, f := range files {
+			name := f.Name()
+			if ext := filepath.Ext(name); f.Type().IsRegular() && (ext == ".pth" || ext == ".egg-link" || ext == ".py" && strings.Contains(name, "editable")) {
+				out = append(out, filepath.Join(site, name))
+			}
+		}
+	}
+	return out
 }
 
 // venvProgram reads the first lines of a program made for an environment: all of

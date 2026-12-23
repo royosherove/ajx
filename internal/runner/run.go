@@ -924,6 +924,9 @@ func (r *Run) stagePrepare() error {
 	if len(setupResults) > 0 {
 		setupDone()
 	}
+	if why := spec.LeadsBack(r.Spec, ctx.Workspace); why != "" {
+		return runtimeErr("%s; the worker was not started", why)
+	}
 	var probes M
 	var harnessFacts M
 	if r.EnvironmentProfile != nil {
