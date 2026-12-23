@@ -329,6 +329,11 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 		ok = ok && avail && len(problems) == 0
 	}
 	if sp != nil {
+		for _, problem := range otherPluginProblems(sp) {
+			r.line("    FAILED %s", problem)
+			r.list("trial_problems", problem)
+			ok = false
+		}
 		warnings := envcheck.ShellSyntaxWarnings(sp)
 		for _, w := range warnings {
 			r.line("    WARNING %s", w)
@@ -353,7 +358,7 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			r.line("    WARNING %s", w)
 		}
 		r.doc["runner_warnings"] = strs(prefixes)
-		for _, w := range spec.PortWarnings(sp, plan) {
+		for _, w := range append(spec.PortWarnings(sp, plan), spec.ShellWarnings(sp, plan)...) {
 			r.line("    WARNING %s", w)
 		}
 		for _, n := range spec.SharedHomeNotes(sp, plan) {

@@ -46,7 +46,7 @@ from types import SimpleNamespace
 from . import agent_configuration, envcheck, environments, inputfiles, older, owncopy, plugins, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
-from . import check_truth, held_sign_in, known_values, leftout, util, worker_owner
+from . import check_truth, held_sign_in, known_values, leftout, shellchecks, util, worker_owner
 from .base import TEXT_EVENT_MAX, probe_command, resolve
 from .builtin.generic import IMAGE_RECORD, DockerRunner, image_id
 from .util import (check_stop, child_env, clean, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
@@ -2193,6 +2193,10 @@ class Run(held_sign_in.Holder):
             if why and not res.get("not_made"):
                 res = {**res, "passed": False, "not_made": True, "detail": f"could not check: {why}"}
                 self.log(f"[{self.run_id}] could not check {check['name']!r}: {why}")
+            missing = shellchecks.program_missing(check, res) if asked and not res.get("not_made") else ""
+            if missing:
+                res = {**res, "detail": f"{res.get('detail', '')}; {missing}", "no_program": missing}
+                self.log(f"[{self.run_id}] check {check['name']}: {known_values.hide_all(missing)}")
             if note and not res.get("not_made"):
                 res = {**res, "detail": f"{res.get('detail', '')}; {note}", "note": note}
                 self.log(f"[{self.run_id}] check {check['name']}: {note}")
@@ -2221,7 +2225,8 @@ class Run(held_sign_in.Holder):
             "note": "ajx reporter verification, run after the task agent stopped; not part of the task",
             "checks_with_auth_errors": [r["name"] for r in results if r.get("auth_errors")],
             "checks_not_made": not_made,
-            "check_notes": [f"{r['name']}: {r['note']}" for r in results if r.get("note")],
+            "check_notes": [f"{r['name']}: {r[key]}" for r in results for key in ("no_program", "note") if r.get(key)],
+            "checks_without_program": [r["name"] for r in results if r.get("no_program")],
             "checks": results})
 
     def _asked_ports(self, check):

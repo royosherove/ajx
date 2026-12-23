@@ -1349,6 +1349,10 @@ func (r *Run) stageVerify() (err error) {
 			res["passed"], res["not_made"], res["detail"] = false, true, "could not check: "+why
 			r.Log(fmt.Sprintf("[%s] could not check %s: %s", r.RunID, PyRepr(check["name"]), why))
 		}
+		if missing := spec.ProgramMissing(check, res); asked && missing != "" && !util.Truthy(res["not_made"]) {
+			res["detail"], res["no_program"] = util.S(res["detail"])+"; "+missing, missing
+			r.Log(fmt.Sprintf("[%s] check %s: %s", r.RunID, util.Str(check["name"]), util.HideAll(missing)))
+		}
 		if note != "" && !util.Truthy(res["not_made"]) {
 			res["detail"], res["note"] = util.S(res["detail"])+"; "+note, note
 			r.Log(fmt.Sprintf("[%s] check %s: %s", r.RunID, util.Str(check["name"]), note))
@@ -1382,7 +1386,7 @@ func (r *Run) stageVerify() (err error) {
 		results = append(results, rec)
 	}
 	passed := 0
-	withAuthErrors, notMade, notes := []any{}, []any{}, []any{}
+	withAuthErrors, notMade, notes, noProgram := []any{}, []any{}, []any{}, []any{}
 	for _, rec := range results {
 		if util.Truthy(rec["passed"]) {
 			passed++
@@ -1392,6 +1396,10 @@ func (r *Run) stageVerify() (err error) {
 		}
 		if util.Truthy(rec["not_made"]) {
 			notMade = append(notMade, rec["name"])
+		}
+		if util.Truthy(rec["no_program"]) {
+			noProgram = append(noProgram, rec["name"])
+			notes = append(notes, fmt.Sprintf("%s: %s", util.Str(rec["name"]), util.S(rec["no_program"])))
 		}
 		if util.Truthy(rec["note"]) {
 			notes = append(notes, fmt.Sprintf("%s: %s", util.Str(rec["name"]), util.S(rec["note"])))
@@ -1412,7 +1420,7 @@ func (r *Run) stageVerify() (err error) {
 		"outcome":                 envcheck.CheckedOutcome(outcome, r.State),
 		"worker_problem":          util.Or(envcheck.WorkerProblem(r.State), nil),
 		"note":                    "ajx reporter verification, run after the task agent stopped; not part of the task",
-		"checks_with_auth_errors": withAuthErrors, "checks_not_made": notMade, "check_notes": notes,
+		"checks_with_auth_errors": withAuthErrors, "checks_not_made": notMade, "check_notes": notes, "checks_without_program": noProgram,
 		"checks": mapsList(results)})
 }
 

@@ -831,6 +831,9 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
                        'not show that the worker did the task.</div>')
         if row.get("verify_auth_errors"):
             out.append('<div class="notice warn">Verification encountered credential errors. Inspect the checks before comparing outcomes.</div>')
+        if row.get("verify_without_program"):
+            out.append(f'<div class="notice warn">{row["verify_without_program"]} check(s) did not find a program they need, so the verdict '
+                       'may say nothing about the work. Inspect the checks before comparing outcomes.</div>')
         out.append("".join(ask_card(ask, n, prefix=prefix, compact=True) for n, ask in enumerate(asks)) if asks else empty_register(data))
         out.append('<details><summary>Configuration coverage and limits</summary><p class="small">'
                    + esc("; ".join(f"{label}: {value}" for label, value in profiles[4:]))
@@ -866,7 +869,8 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
                   f'<small><a href="{prefix}report.html#configuration">Capabilities and limits</a></small>',
                   dash[profiles[2]] + extensions,
                   badge(profiles[6], "bad" if cleanup_problem(row.get("environment_cleanup")) else ""),
-                  verdict(row.get("verified"), row.get("verify_auth_errors")), esc(_duration_or(row.get("elapsed_seconds"), "—")),
+                  verdict(row.get("verified"), row.get("verify_auth_errors"))
+                  + ("<small>a check did not find its program</small>" if row.get("verify_without_program") else ""), esc(_duration_or(row.get("elapsed_seconds"), "—")),
                   f'{esc(_pair_or(row.get("tool_calls"), row.get("failed_tool_calls"), "—"))}<small>{esc(row.get("tool_status"))}</small>',
                   f'{measure["output_tokens"]}<small>{esc(usage)}</small>',
                   "—<small>no register</small>" if row["asks"] is None else str(row["asks"]), measure["cost_estimate_usd"], measure["credits"]]

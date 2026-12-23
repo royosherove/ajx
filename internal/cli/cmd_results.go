@@ -209,6 +209,10 @@ func resultsDoc(path string) (int, util.M, error) {
 			run["checks_with_auth_errors"] = names
 			problems = append(problems, cut("credential errors in checks: "+strings.Join(util.Strings(names), ", "), resultsCheckMax))
 		}
+		if names := util.Strings(s["checks_without_program"]); len(names) > 0 {
+			run["checks_without_program"] = s["checks_without_program"]
+			problems = append(problems, cut("a program was not found, so the verdict may say nothing about the work, in checks: "+strings.Join(names, ", "), resultsCheckMax))
+		}
 		if len(problems) > resultsProblems {
 			problems = append(problems[:resultsProblems:resultsProblems], fmt.Sprintf("and %d more", len(problems)-resultsProblems))
 		}
@@ -219,7 +223,7 @@ func resultsDoc(path string) (int, util.M, error) {
 		if state == "finished" {
 			finished++
 		}
-		if s["verified"] == "succeeded" && len(util.List(s["checks_with_auth_errors"])) == 0 {
+		if s["verified"] == "succeeded" && len(util.List(s["checks_with_auth_errors"])) == 0 && len(util.List(s["checks_without_program"])) == 0 {
 			verified++
 		}
 		if run["review_status"] == "ready" {

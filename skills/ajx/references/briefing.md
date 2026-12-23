@@ -62,7 +62,8 @@ can set `allow_auth_errors = true`. A step that itself makes a sign-in names it 
 A shell `[[verify]]` check runs in the run's workspace (where the agent worked)
 on the machine running ajx, or inside a declared `[environments.*]` environment
 with `location = "environment"`; `$AJX_TRIAL_DIR` is the host folder holding
-`trial.toml` (not mounted in a container).
+`trial.toml` (not mounted in a container). A check of several lines passes when its last
+one does: begin it with `set -e`, or join the commands with `&&`.
 
 Doctor shows model auth separately from the task identity in the worker's tool
 shell and the verification/cleanup shell. Never present model auth as proof of
