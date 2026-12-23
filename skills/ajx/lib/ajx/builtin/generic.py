@@ -909,13 +909,11 @@ class HttpCheck(Check):
                 return super().do_open(Connection, req, **kwargs)
 
         handlers = [type("Http", (Seen, urllib.request.HTTPHandler), {}), type("Https", (Seen, urllib.request.HTTPSHandler), {})]
-        open_url = urllib.request.build_opener(*handlers, *([urllib.request.ProxyHandler({})] if isolated else [])).open
+        proxies = [urllib.request.ProxyHandler({})] if isolated else []
         pattern = check.get("expect_body")
         try:
             request = self._request(resolve(check["url"]))
-            open_url = (urllib.request.build_opener(urllib.request.ProxyHandler({}), self._SameHost()).open if isolated
-                        else urllib.request.build_opener(self._SameHost()).open if request.unredirected_hdrs
-                        else urllib.request.urlopen)
+            open_url = urllib.request.build_opener(*handlers, self._SameHost(), *proxies).open
         except Exception as exc:  # noqa: BLE001
             status, broke = None, exc
         else:
