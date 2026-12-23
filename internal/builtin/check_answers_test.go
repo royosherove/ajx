@@ -56,7 +56,7 @@ func TestAFileCanBeAskedForItsLineEnds(t *testing.T) {
 	for _, c := range []struct {
 		pattern   string
 		dos, unix bool
-	}{{`a\r\nb`, true, false}, {"b\r\n", true, false}, {`[^\r]\nend`, false, true}, {`^b[^\r\n]*$`, true, true}} {
+	}{{`a\r\nb`, true, false}, {"b\r\n", true, false}, {`[^\r]\nend`, false, true}, {`^b[^\r\n]*$`, true, true}, {`^b[^\r]*$`, true, true}, {`\A[^\r]*\z`, false, true}} {
 		for name, want := range map[string]bool{"dos": c.dos, "unix": c.unix} {
 			if res := runCheck(t, "file_exists", M{"path": name, "contains": c.pattern}, &plugin.Ctx{Workspace: dir}); res["passed"] != want {
 				t.Errorf("%s with %q: %v", name, c.pattern, res["passed"])

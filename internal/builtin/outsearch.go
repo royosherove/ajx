@@ -73,12 +73,14 @@ func matchText(re *regexp.Regexp, r io.Reader) bool {
 }
 
 // namesCR tells how a file is read for a pattern that names a carriage return:
-// as it is too, or only as it is ([^\r] asks for a line end without one).
-// "[^\r\n]" is just the rest of a line.
+// as it is too, or only as it is ("[^\r]\n" asks for a line end without one).
+// "[^\r\n]" and "[^\r]*" are just the rest of a line.
 func namesCR(re *regexp.Regexp) (too, only bool) {
 	pattern := strings.NewReplacer(`\\`, "", `[^\r\n]`, "", `[^\n\r]`, "").Replace(re.String())
-	return namedCR.MatchString(pattern), strings.Contains(pattern, `[^\r]`)
+	return namedCR.MatchString(pattern), withoutCR.MatchString(pattern)
 }
+
+var withoutCR = regexp.MustCompile(`\[\^\\r\]($|[^*+{])|\\A\[\^\\r\][*+]\\[Zz]`)
 
 var namedCR = regexp.MustCompile(`\r|\\r|\\x0[dD]`)
 
