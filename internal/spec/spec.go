@@ -1181,6 +1181,21 @@ func AuthFor(spec, cell M, override string) (plugin.Auth, error) {
 		}
 		typ = ref
 	}
+	if typ == "codex-chatgpt" { // worker, reporter and doctor: one account
+		var unset any
+		if util.Contains(util.Strings(conf["unset"]), "CODEX_HOME") {
+			unset = "" // the person's own CODEX_HOME does not count
+		}
+		home, err := util.CodexHome(conf["codex_home"], util.Get(conf, "env", "CODEX_HOME"), util.Get(cell, "env", "CODEX_HOME"),
+			util.Get(spec, "env", "CODEX_HOME"), unset)
+		if err != nil {
+			return nil, Errorf("cell %s: %s", cid, err)
+		}
+		if home != "" {
+			conf = util.Copy(conf)
+			conf["codex_home"] = home
+		}
+	}
 	auth, err := plugin.NewAuth(typ, conf)
 	if err != nil {
 		return nil, err

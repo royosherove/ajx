@@ -637,10 +637,49 @@ def note_original(file):
 
 def note_originals(spec):
     """Note every sign-in that a trial can copy."""
-    note_original(Path.home() / ".codex" / "auth.json")
+    def env(holder):
+        return (holder.get("env") or {}).get("CODEX_HOME")
+    homes = [str(Path.home() / ".codex"), own_codex_home()]
+    named = [(None, env(spec))] + [(None, env(cell)) for cell in spec.get("cells") or []]
     for conf in (spec.get("auth") or {}).values():
-        if isinstance(conf, dict) and conf.get("codex_home"):
-            note_original(Path(conf["codex_home"]) / "auth.json")
+        if isinstance(conf, dict):
+            named += [(conf.get("codex_home"), None), (None, env(conf))]
+    for values in named:
+        try:
+            homes.append(codex_home(*values))
+        except ValueError:
+            continue
+    for home in filter(None, homes):
+        note_original(Path(home) / "auth.json")
+
+
+_ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def codex_home(named, *envs):
+    """The folder of the Codex account that a trial names: `named` (codex_home of the auth profile), else the first of
+    envs (CODEX_HOME of the profile's env, of the cell's and of [env]) that is there. "" when the trial names none: the
+    account is then the person's own (own_codex_home)."""
+    def resolve(value):
+        home = _ENV_REF.sub(lambda m: os.environ.get(m.group(1), ""), str(value))
+        return str(Path.home()) + home[1:] if home == "~" or home.startswith("~/") else home
+    if named is not None and str(named) != "":
+        home = resolve(named)
+        if not home or home[0] == "~":
+            raise ValueError(f"codex_home {json.dumps(str(named), ensure_ascii=False)} names no folder: write a path, or one that "
+                             "starts with ~/")
+        return os.path.abspath(home)
+    for value in envs:
+        if value is not None:
+            home = resolve(value)
+            return os.path.abspath(home) if home else str(Path.home() / ".codex")  # so codex reads an empty CODEX_HOME
+    return ""
+
+
+def own_codex_home():
+    """The folder that the person's own codex uses."""
+    home = os.environ.get("CODEX_HOME")
+    return os.path.abspath(home) if home else str(Path.home() / ".codex")
 
 
 def original_folder(info):
@@ -891,7 +930,114 @@ def tell_sign_in(note):
 
 
 def sign_in_notes():
-    return list(_SIGN_IN_NOTES)
+    return _SIGN_IN_NOTES + renewal_notes()
+
+
+# Codex renews a ChatGPT sign-in while it runs, about 8 days after the last renewal, and a renewal uses up the
+# sign-in it started from. In a clean run it renews the copy that ajx makes and removes: the person's own file is
+# then used up. ajx never changes that file, so it can only say so: doctor before the run (renewal_due), and every
+# command after it (note_renewal). Only the date of the last renewal is read, and it is not printed or kept.
+_RENEWAL_NEAR = 7 * 86400   # a day less than Codex's 8, so that a run that takes hours is told too
+_RENEWAL_DATE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)", re.ASCII)
+_RENEWALS = {}   # the person's file: (what to tell, the copy's date or None)
+_RENEWALS_LOCK = threading.Lock()
+
+
+def _no_number(name):
+    raise ValueError(f"{name} is no JSON")
+
+
+def _last_renewal(path, flags=0):
+    """(date of the last renewal or None, when the file was written) of a sign-in file."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | flags)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None, info.st_mtime
+        try:
+            with open(fd, "rb", closefd=False) as file:
+                document = json.loads(file.read(1 << 20).decode("utf-8", "replace"), parse_int=str, parse_constant=_no_number)
+            text = document.get("last_refresh")
+            if isinstance(text, str) and _RENEWAL_DATE.fullmatch(text):
+                return datetime.fromisoformat(text).timestamp(), info.st_mtime
+        except (OSError, ValueError, AttributeError, OverflowError, RecursionError):
+            pass
+        return None, info.st_mtime
+    finally:
+        os.close(fd)
+
+
+def sign_in_cure(file):
+    """The command that signs in again where the file lies."""
+    home = os.path.dirname(file)
+    if home == str(Path.home() / ".codex") == own_codex_home():
+        return "`codex login`"
+    return "`CODEX_HOME='" + home.replace("'", "'\"'\"'") + "' codex login`"
+
+
+def renewal_due(file):
+    """Why a run may renew the sign-in in `file`; "" when that is not expected, or when there is no such file."""
+    file = str(file)
+    try:
+        date = _last_renewal(file)[0]
+    except FileNotFoundError:
+        return ""
+    except OSError:
+        date = None
+    then = "A run gives Codex a copy and removes it afterwards, so a renewal there leaves your own Codex signed out. "
+    if date is None:
+        return (f"{file} has no date of its last renewal that ajx can read, so ajx does not know whether Codex will renew it "
+                f"during the run. {then}If that happens, run {sign_in_cure(file)}")
+    if time.time() - date >= _RENEWAL_NEAR:
+        return (f"The sign-in in {file} was last renewed more than 7 days ago, and Codex renews it after about 8 days, "
+                f"so it will likely do that during the run. {then}Run {sign_in_cure(file)} first, then start the run")
+    return ""
+
+
+def note_renewal(auth, config_dir):
+    """Look at the copy that `auth` made in config_dir, before it is removed. Returns what to tell the person
+    the first time that a copy of their file turns out to be renewed."""
+    file = getattr(auth, "sign_in_source", None)
+    if file is None or not str(config_dir):
+        return ""
+    file = str(file())
+    try:
+        theirs, their_time = _last_renewal(file)
+        ours, our_time = _last_renewal(os.path.join(config_dir, os.path.basename(file)), os.O_NOFOLLOW)
+    except OSError:
+        return ""
+    if ours is not None and (theirs is None or ours > theirs):
+        note = (f"Codex renewed your sign-in during this run, in ajx's copy, which does not stay. ajx never changes your own file, "
+                f"{file}, and what it holds is now used up: Codex can say that its refresh token was already used, also in attempts "
+                f"and reports that are still to come. To sign in again, run {sign_in_cure(file)}.")
+    elif ours is None and our_time - their_time > 2:   # the copy has the time of the original
+        note = (f"ajx's copy of your sign-in was changed during this run, and it has no date that tells whether Codex renewed it. "
+                f"ajx never changes your own file, {file}. If Codex now says that you are signed out, run {sign_in_cure(file)}.")
+    else:
+        return ""
+    with _RENEWALS_LOCK:
+        if file in _RENEWALS and not _cured(_RENEWALS[file], theirs):
+            return ""
+        _RENEWALS[file] = note, ours
+    return note
+
+
+def _cured(renewal, theirs):
+    """The person signed in again after that renewal."""
+    return renewal[1] is not None and theirs is not None and theirs > renewal[1]
+
+
+def renewal_notes():
+    """What note_renewal found in this process and what still holds."""
+    notes = []
+    for file, renewal in list(_RENEWALS.items()):
+        try:
+            theirs = _last_renewal(file)[0]
+        except OSError:
+            theirs = None
+        if not _cured(renewal, theirs):
+            notes.append(renewal[0])
+    return sorted(notes)
 
 
 def _drain(stream, tail, over):

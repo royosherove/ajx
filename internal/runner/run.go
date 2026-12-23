@@ -1539,6 +1539,9 @@ func (r *Run) purgeCredentials(again bool) error {
 		}
 		roots[key] = rootRec{root, dir}
 	}
+	if cfg, ok := roots["config_dir"]; ok {
+		r.noteRenewal(cfg.path)
+	}
 	var hookErr error
 	// Hooks take filesystem paths, not fds. Never give a still-active worker
 	// the opportunity to redirect those paths during unconfirmed release.
@@ -1591,6 +1594,7 @@ func (r *Run) leaveNoSignIn() {
 	// A killed ajx left it; this run holds the lock.
 	for _, dir := range reporterFolders(r.RunDir) {
 		log := func(m string) { r.Log(fmt.Sprintf("[%s] %s", r.RunID, m)) }
+		noteReporterRenewal(r.Spec, filepath.Join(dir, "config"))
 		purgeReporterCopy(dir, log)
 		purgeLeftReporterFolders(r.Spec, dir, log)
 	}
@@ -1614,6 +1618,7 @@ func (r *Run) liveRoot(key string) string {
 // PurgeSignInsNow is for an end of the process that waits for nothing: it
 // removes the copies of the sign-in that runs and reporter calls still hold.
 func PurgeSignInsNow() {
+	util.NoteRenewalsNow()
 	for _, path := range util.SignInRoots() { // resolved when they were noted: a link on the way now is not ajx's
 		if pinned, err := openDirectoryNofollow(path); err == nil {
 			_ = purgeCredentialTree(pinned.root)
@@ -1632,6 +1637,21 @@ func reporterFolders(folder string) []string {
 	return found
 }
 
+// noteRenewal says it at once when Codex renewed the sign-in in the worker's copy.
+func (r *Run) noteRenewal(configDir string) {
+	if note := plugin.NoteRenewal(r.Auth, configDir); note != "" {
+		r.Log(fmt.Sprintf("[%s] SIGN-IN: %s", r.RunID, note))
+	}
+}
+
+// noteReporterRenewal: Codex may have renewed the copy a killed ajx left there.
+func noteReporterRenewal(sp M, config string) {
+	rep := util.MapOr(sp["reporter"])
+	if auth, err := spec.AuthFor(sp, M{"id": "reporter", "harness": rep["harness"], "auth": rep["auth"]}, ""); err == nil {
+		plugin.NoteRenewal(auth, config)
+	}
+}
+
 func init() {
 	reporter.PurgeLeft = func(sp M, scratch string) { purgeLeftReporterFolders(sp, scratch, func(string) {}) }
 }
@@ -1640,6 +1660,7 @@ func init() {
 // of the report call whose own folder is scratch.
 func purgeLeftReporterFolders(sp M, scratch string, log func(string)) {
 	for _, left := range util.LeftReporterFolders(sp, scratch) {
+		noteReporterRenewal(sp, left.Path)
 		purgeReporterCopy(left.Path, log)
 		left.RemoveLeft()
 	}
@@ -1680,6 +1701,7 @@ func purgeOldSynthesisCopy(sp M, out string, log func(string)) {
 		// Up to version 1.2.3 the copy lay in the output folder.
 		info, err := os.Stat(filepath.Join(dir, "config")) // the copy's own time is that of the original
 		if err == nil && time.Since(info.ModTime()) > time.Duration(limit+60)*time.Second {
+			noteReporterRenewal(sp, filepath.Join(dir, "config"))
 			purgeReporterCopy(dir, log)
 		}
 	}

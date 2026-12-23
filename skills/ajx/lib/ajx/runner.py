@@ -409,9 +409,20 @@ def _reporter_folders(folder):
     return [folder / f"{stage}.reporter" for stage in ("extract", "reconstruct", "synthesize")]
 
 
+def _note_reporter_renewal(spec, config):
+    """Codex may have renewed the copy that a killed ajx left there."""
+    try:
+        auth = specmod.auth_for(spec, {"id": "reporter", "harness": spec["reporter"]["harness"],
+                                       "auth": spec["reporter"].get("auth")})
+    except (KeyError, specmod.SpecError):
+        return
+    util.note_renewal(auth, config)
+
+
 def purge_left_reporter_folders(spec, scratch, log=lambda line: None):
     """Remove the private folders that a killed ajx left of the report call whose own folder is scratch."""
     for left in util.ReporterFolder.left(spec, scratch):
+        _note_reporter_renewal(spec, left.path)
         _purge_reporter_copy(left.path, log)
         left.remove_left()
 
@@ -443,6 +454,7 @@ def _purge_old_synthesis_copy(spec, out, log):
         except OSError:
             continue
         if time.time() - made > limit:
+            _note_reporter_renewal(spec, scratch / "config")
             _purge_reporter_copy(scratch, log)
 
 
@@ -1374,6 +1386,8 @@ class Run:
                     descriptors.callback(os.close, fd)
                     roots[key] = (root, fd)
             try:
+                if "config_dir" in roots:
+                    self._note_renewal(roots["config_dir"][0])
                 # Hooks take filesystem paths, not fds. Never give a still-active worker
                 # the opportunity to redirect those paths during unconfirmed release.
                 if confirmed and "config_dir" in roots and not errors and not again:
@@ -1398,6 +1412,12 @@ class Run:
             if errors:
                 raise RuntimeError(f"credential purge could not safely complete: {'; '.join(errors)}")
 
+    def _note_renewal(self, config_dir):
+        """Say it at once when Codex renewed the sign-in in the worker's copy."""
+        note = util.note_renewal(self.auth, config_dir)
+        if note:
+            self.log(f"[{self.run_id}] SIGN-IN: {note}")
+
     def _leave_no_sign_in(self):
         """The last act of a run, however it ends: also after an error of ajx's own, a failed archive, or with
         --keep-workspace. The stages remove the copy in good order; this is for all the ways past them."""
@@ -1409,6 +1429,7 @@ class Run:
         for scratch in _reporter_folders(self.run_dir):  # a killed ajx left it; this run holds the lock
             def log(line):
                 self.log(f"[{self.run_id}] {line}")
+            _note_reporter_renewal(self.spec, scratch / "config")
             _purge_reporter_copy(scratch, log)
             purge_left_reporter_folders(self.spec, scratch, log)
 
@@ -1647,6 +1668,7 @@ class Run:
                             and self.status("narrate") not in TERMINAL):
                         self._leave_no_sign_in()
                     elif not self.state.get("archived"):   # the process of the next stages would not know it
+                        self._note_renewal((self.state.get("paths") or {}).get("config_dir") or "")
                         owned = self.state.get("owned_paths")
                         for key in ("config_dir", "home_dir"):
                             folder = (self.state.get("paths") or {}).get(key)

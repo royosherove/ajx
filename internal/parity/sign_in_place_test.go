@@ -12,6 +12,14 @@ import (
 	"time"
 )
 
+// codexAnswers is what a stand-in for codex answers in $stage of a report call.
+const codexAnswers = `case "$stage" in
+  extract) echo '{"asks": [{"title": "Fake ask", "requested_behavior": "x", "evidence_status": "observed_friction", "how_observed": "x", "consequence": "x", "event_refs": [], "journey_anchors": [], "labels": [], "priority_rationale": "x", "verification": "x"}], "journey_errata": [], "strengths": [], "gates": [], "no_obstacles_observed": false}' > "$response" ;;
+  synthesize) echo '{"clusters": []}' > "$response" ;;
+  reconstruct) echo "What happened." > "$response" ;;
+esac
+`
+
 // takenAlongCodex is a stand-in for codex that is a reporter too. Every call
 // notes its stage and its CODEX_HOME, and commits the repository as a person
 // would who works beside the run.
@@ -30,12 +38,7 @@ echo "$stage $CODEX_HOME" >> "$HERE/calls"
 if [ -e "$HERE/slow-$stage" ]; then echo $$ > "$HERE/pid"; mv "$HERE/pid" "$HERE/started"; exec sleep 300; fi
 echo '{"type":"thread.started","thread_id":"th-1"}'
 [ "$stage" = narrate ] && [ -e "$HERE/no-narration" ] && exit 1
-case "$stage" in
-  extract) echo '{"asks": [{"title": "Fake ask", "requested_behavior": "x", "evidence_status": "observed_friction", "how_observed": "x", "consequence": "x", "event_refs": [], "journey_anchors": [], "labels": [], "priority_rationale": "x", "verification": "x"}], "journey_errata": [], "strengths": [], "gates": [], "no_obstacles_observed": false}' > "$response" ;;
-  synthesize) echo '{"clusters": []}' > "$response" ;;
-  reconstruct) echo "What happened." > "$response" ;;
-esac
-echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}'
+` + codexAnswers + `echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}'
 `
 
 // TestParitySignInCopyIsNotTakenAlong: a person commits the repository, or

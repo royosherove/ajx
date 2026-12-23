@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import plugins
 from .envcheck import stages_sign_in
-from .util import SKILL_ROOT, ReporterFolder, note_originals, read_json, write_json
+from .util import SKILL_ROOT, ReporterFolder, note_originals, note_renewal, read_json, write_json
 
 PROMPTS = SKILL_ROOT / "prompts"
 SCHEMAS = SKILL_ROOT / "schemas"
@@ -85,7 +85,10 @@ def _reporter_call(spec, run_dir, stage, prompt, schema=None):
     finally:
         if os.path.realpath(ctx["config_dir"]) == place:  # else the agent put a link on the way: not ajx's folder
             try:
-                ctx["auth"].cleanup(ctx)
+                try:
+                    note_renewal(ctx["auth"], place)  # the command says it when it ends
+                finally:
+                    ctx["auth"].cleanup(ctx)
             finally:
                 if private:
                     private.remove()

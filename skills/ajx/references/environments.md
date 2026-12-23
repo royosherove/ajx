@@ -239,6 +239,38 @@ isolates_config = true
 required_env = ["KIRO_API_KEY"]
 ```
 
+### The Codex sign-in
+
+With `codex-chatgpt`, AJX uses one Codex account for the worker, the reporter and `ajx doctor`, which
+prints the file it looked at. The account is that of the first folder that is set:
+
+1. `codex_home` in the auth profile: a path; `~/` and `${VAR}` work
+2. `CODEX_HOME` in the auth profile's `env`, in the cell's `env` or in `[env]` (a cell's own counts for that worker only)
+3. your own `CODEX_HOME`
+4. `~/.codex`
+
+```toml
+[auth.work]
+type = "codex-chatgpt"
+codex_home = "~/.codex-work"
+```
+
+Name the profile on the cell and under `[reporter]` (`auth = "work"`): each of them that does not name it uses
+the account of steps 2 to 4.
+
+A clean worker and every report call get a copy of `auth.json`, which AJX removes afterwards. AJX never
+changes your own file. Codex renews a sign-in while it runs, about 8 days after the last renewal, and
+a renewal uses up the sign-in it started from. When that happens in the copy, the renewed sign-in is removed with
+it: your own Codex, and every attempt or report call that still comes, can then fail with "refresh token was already used".
+
+- **Before the run**, `ajx doctor` says `NOT CHECKED`, not `READY`, when the last renewal is more than 7 days old,
+  or when the file has no date of it (an API key saved with `codex login` has none: use `openai-api` for that).
+  It reads that date only. Run `codex login`, then start the run.
+- **After the run**, `ajx run`, `ajx ci` and `ajx report` end with a `SIGN-IN:` line when a copy was renewed
+  (`ajx ci` also records the warning `sign_in_renewed`). Run `codex login` to sign in again.
+
+With `config = "user"` the worker uses your own folder, so a renewal stays; a Codex reporter still gets a copy.
+
 Select `auth = "kiro"` on the Kiro cell. Required variable values come from the
 caller; do not write credentials into TOML.
 
