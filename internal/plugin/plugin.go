@@ -192,9 +192,12 @@ func ToolEvent(tid any, name string, rawInput any, at any, messageID any) M {
 		"input_raw": rawInput, "at": at, "end": nil, "is_error": nil, "output": "", "message_id": messageID}
 }
 
+// TextEventMax is how much of a message a text event holds, in characters.
+const TextEventMax = 1200
+
 // TextEvent is a normalized assistant message.
 func TextEvent(text string, at any, messageID any) M {
-	return M{"kind": "text", "text": Excerpt(text, 1200), "at": at, "message_id": messageID}
+	return M{"kind": "text", "text": Excerpt(text, TextEventMax), "at": at, "message_id": messageID}
 }
 
 // FinishTool records a tool call's end.
