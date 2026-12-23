@@ -35,18 +35,13 @@ def without_mark(text, pattern):
     return text[1:] if text.startswith("\ufeff") and not re.search(r"(?i)feff|\ufeff", pattern) else text
 
 
-def newlines(pattern):
-    """How a text is read for `pattern`: every line end as "\\n" (None), or as it is when the pattern names a "\\r"."""
-    return "" if re.search(r"\r|\\r|\\x0[dD]", pattern) else None
-
-
 def search(pattern, read, hold=HOLD, lines=True):
     """Search the text that `read(size)` gives as bytes, b"" at its end, for a multi-line `pattern`. Without
     `lines` it is one text, not lines, and must be shorter than 2 * `hold`."""
     regex = re.compile(pattern, re.M if lines else 0)
     looks_ahead = re.search(r"\\Z|\(\?[=!]", pattern) is not None  # right only when the end is known
     at_edge = re.search(r"\$|\\[bB]", pattern) is not None         # right only when the next character is known
-    decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")("replace"), translate=lines and newlines(pattern) is None)
+    decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")("replace"), translate=lines)
     text, start, cut, begun = "", 0, False, False
     while True:
         chunk = read(1 << 20)

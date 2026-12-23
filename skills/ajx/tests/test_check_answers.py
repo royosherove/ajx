@@ -73,8 +73,21 @@ class AuthErrors(unittest.TestCase):
     def test_a_passed_test_is_no_error_of_a_check(self):
         res = util.run_shell("printf 'test_401 (T.test) returns 401 Unauthorized ... ok\\n  \\342\\234\\223 says 403 Forbidden (3 ms)\\n"
                              "PASS AccessDenied\\nExpiredToken\\n' >&2", "/")
-        self.assertEqual(auth_lines.auth_errors_of(dict(res), "stderr", tests=True), ["ExpiredToken"])
+        self.assertEqual(auth_lines.check_auth_errors_of(dict(res), "x"), ["ExpiredToken"])
         self.assertEqual(len(auth_lines.auth_errors_of(res, "stderr")), 4)
+
+    def test_an_early_error_of_a_plain_command_that_worked(self):
+        for command, code, want in (("npm test", 0, []), ("npm test && npm run e2e 2>&1", 0, []), ("npm test", 1, ["ExpiredToken"]),
+                                    ("! aws x | grep -q y", 0, ["ExpiredToken"]), ("aws x; true", 0, ["ExpiredToken"]),
+                                    ("aws x &", 0, ["ExpiredToken"]), ("test -z $(aws x)", 0, ["ExpiredToken"])):
+            res = {"exit_code": code, "stderr": "long after", auth_lines.SEEN: {"stderr": ["ExpiredToken"]}}
+            self.assertEqual(auth_lines.check_auth_errors_of(res, command), want, command)
+
+    def test_many_passed_tests_do_not_hide_an_error(self):
+        scan = auth_lines.AuthScan()
+        scan.feed(b"".join(b"test_%d returns 401 Unauthorized ... ok\n" % i for i in range(3000)) + b"Unable to locate credentials\n")
+        self.assertEqual(scan.lines()[-1], "Unable to locate credentials")
+        self.assertEqual(len(scan.lines()), 6)
 
     def test_a_preflight(self):
         entry = {"name": "p", "run": f"echo 'token has expired'; {FLOOD}", "timeout": 60}
@@ -91,13 +104,20 @@ class Lines(unittest.TestCase):
                 (b"\xef\xbb\xbf\xef\xbb\xbfid\n", "^id$", False), (b"a\n\xef\xbb\xbfid\n", "^id$", False),
                 (b"\xef\xbb\xbf", "^$", True), (b"a\xffb\r\n", "^a.b$", True),
                 (b"x" * 3_000_000 + b"end\r\nlast", "end$", True), (b"id,item\n", "^item$", False),
-                (b"a\r\nb\r\n", r"a\r\nb", True), (b"a\nb\n", r"\r", False)):
+                (b"id,total\r\n7,42\r\n", r"^7,[^\r\n]+$", True), (b"path=C:\\reports\r\n", r"^path=C:\\reports$", True),
+                (b"a\r\nb\r\n", r"a\r?\nb$", True)):
             with self.subTest(text=text[:40], pattern=pattern), tempfile.TemporaryDirectory() as folder:
                 (Path(folder) / "out.csv").write_bytes(text)
                 ctx = {"workspace": folder, "env": {}, "check_env": {}, "unset_env": ()}
                 self.assertEqual(FileExistsCheck().run({"path": "out.csv", "contains": pattern}, ctx)["passed"], want)
                 res = ShellCheck().run({"run": "cat out.csv", "expect_stdout": pattern, "timeout": 30}, ctx)
                 self.assertEqual(res["passed"], want, res["detail"])
+
+    def test_a_file_can_be_asked_for_its_line_ends(self):
+        for text, want in ((b"a\r\nb\r\n", True), (b"a\nb\n", False)):
+            with tempfile.TemporaryDirectory() as folder:
+                (Path(folder) / "f").write_bytes(text)
+                self.assertEqual(FileExistsCheck().run({"path": "f", "contains": r"a\r\nb"}, {"workspace": folder})["passed"], want)
 
     def test_a_long_file_is_read_in_pieces_up_to_the_limit(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(FileExistsCheck, "LIMIT", 3_000_000):

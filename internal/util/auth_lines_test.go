@@ -81,8 +81,13 @@ func TestRunShellSeesAnAuthErrorFarFromTheEnd(t *testing.T) {
 		}
 	}
 	tests := M{"stderr": "test_401 (T) returns 401 Unauthorized ... ok\n  ✓ says 403 Forbidden (3 ms)\nPASS AccessDenied\nExpiredToken\n"}
-	if got := CheckAuthErrorsOf(tests); len(got) != 1 || got[0] != "ExpiredToken" {
+	if got := CheckAuthErrorsOf(tests, "x"); len(got) != 1 || got[0] != "ExpiredToken" {
 		t.Errorf("a test suite: %q", got)
+	}
+	for command, want := range map[string]int{"npm test": 0, "npm test && npm run e2e 2>&1": 0, "! aws x | grep -q y": 1, "aws x; true": 1, "aws x &": 1, "test -z $(aws x)": 1} {
+		if got := CheckAuthErrorsOf(M{"exit_code": int64(0), "stderr": "long after", AuthSeen: M{"stderr": []any{"ExpiredToken"}}}, command); len(got) != want {
+			t.Errorf("an early error of %q: %q", command, got)
+		}
 	}
 	if got := AuthErrorsOf(M{"stderr": "x\nBad credentials"}, "stderr"); len(got) != 1 {
 		t.Errorf("a plugin's own result: %q", got)

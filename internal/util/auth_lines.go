@@ -147,9 +147,10 @@ const (
 // and keeps only those lines. The Python CLI does the same in
 // lib/ajx/auth_lines.py.
 type AuthScan struct {
-	mu    sync.Mutex
-	rest  []byte // the start of a line that has no end yet
-	lines []string
+	mu     sync.Mutex
+	rest   []byte // the start of a line that has no end yet
+	lines  []string
+	passed int
 }
 
 func (s *AuthScan) Write(p []byte) (int, error) {
@@ -202,7 +203,10 @@ func (s *AuthScan) add(line []byte) {
 		return
 	}
 	for _, found := range AuthErrorLines(toValidUTF8(string(line))) {
-		if !Contains(s.lines, found) {
+		if !Contains(s.lines, found) && !(passedTest.MatchString(found) && s.passed >= 5) {
+			if passedTest.MatchString(found) {
+				s.passed++ // a long list of them must not fill the place of an error
+			}
 			s.lines = append(s.lines, found)
 		}
 	}
@@ -246,8 +250,17 @@ var passedTest = regexp.MustCompile(`^\s*([✓✔√]|ok \d|(--- )?PASS(ED)?\b)|
 
 // CheckAuthErrorsOf is AuthErrorsOf for the error output of a check, where a
 // test suite can report. The line of a passed test ("returns 401 Unauthorized
-// ... ok") is no error.
-func CheckAuthErrorsOf(res M) []string { return authErrorsOf(res, true, "stderr") }
+// ... ok") is no error. An error before the stored end of the output counts
+// unless the command is a plain one that ended with 0: its own exit code
+// says that it worked, whatever a test in it logged.
+func CheckAuthErrorsOf(res M, command string) []string {
+	if code, ok := Num(res["exit_code"]); ok && code == 0 && !hidesExitCode.MatchString(strings.TrimSpace(command)) {
+		delete(res, AuthSeen)
+	}
+	return authErrorsOf(res, true, "stderr")
+}
+
+var hidesExitCode = regexp.MustCompile("[!|;`\n]|\\$\\(|[^&>]&($|[^&>])")
 
 func authErrorsOf(res M, tests bool, streams ...string) []string {
 	out := []string{}

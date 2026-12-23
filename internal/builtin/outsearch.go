@@ -69,11 +69,8 @@ func (s *outputSearch) found(tail string) (bool, string) {
 
 // matchText looks for re in the lines of r, a file or an output.
 func matchText(re *regexp.Regexp, r io.Reader) bool {
-	return re.MatchReader(&outputRunes{r: bufio.NewReaderSize(r, 1<<16), lines: !asksForCR.MatchString(re.String()), begun: asksForMark(re)})
+	return re.MatchReader(&outputRunes{r: bufio.NewReaderSize(r, 1<<16), lines: true, begun: asksForMark(re)})
 }
-
-// asksForCR: the pattern names a carriage return, so it is not read as part of a line end.
-var asksForCR = regexp.MustCompile(`\r|\\r|\\x0[dD]|\\x\{0*[dD]\}`)
 
 const byteOrderMark = '\uFEFF'
 

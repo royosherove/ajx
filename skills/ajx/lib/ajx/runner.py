@@ -44,7 +44,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import agent_configuration, envcheck, environments, inputfiles, plugins, reporter, render, spec as specmod
-from .auth_lines import SEEN, auth_errors_of
+from .auth_lines import SEEN, auth_errors_of, check_auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import util, worker_owner
 from .base import TEXT_EVENT_MAX, probe_command
@@ -74,15 +74,15 @@ def _no_verdict(check):
     return bool(check.get("auth_errors") or check.get("not_made"))
 
 
-_NEGATED = re.compile(r"(^|[;&|({\n]|\b(if|while|until|then|do|else)\b)\s*!\s", re.A)
+_NEGATED = re.compile(r"(^|[;&|({\n]|\b(if|while|until|then|do|else)\b)\s*!\s|\btest\s+-z\s|\[\s+-z\s", re.A)
 
 
 def _answers_for_nothing(check, res, cleaned):
     """In a changed world a failed check does not show that the worker failed, and one that wants something gone does
-    not show that the worker left it so. A file is what it was.
+    not show that the worker left it so. A file is what it was, unless a cleanup command was started.
     shortcut: that is a "!" before a command, or any "!" once a cleanup command was started (test ! -e x); read the
     command as a shell does if that marks too many checks."""
-    if check["type"] == "file_exists" or res.get("not_made"):
+    if check["type"] == "file_exists" and not cleaned or res.get("not_made"):
         return False
     run = str(check.get("run") or "")
     return not res["passed"] or bool(_NEGATED.search(run)) or cleaned and "!" in run or int(check.get("expect_exit") or 0) != 0
@@ -996,12 +996,12 @@ class Run:
             if len(self._check_leftovers) > servers:
                 res = {**res, "left_running": True}
             why = self._could_not_check(check, res, ctx)
-            if why:
+            if why and not res.get("not_made"):
                 res = {**res, "passed": False, "not_made": True, "detail": f"could not check: {why}"}
             # A check that could not authenticate says nothing about the agent's work, pass or fail
             # (`! aws ... | grep -q i-` passes when aws has no credentials). stderr only: stdout is
             # often the product's own output (a 401 page, CloudTrail records, lint codes).
-            errors = [] if check.get("allow_auth_errors") else auth_errors_of(res, "stderr", tests=True)
+            errors = [] if check.get("allow_auth_errors") else check_auth_errors_of(res, str(check.get("run") or ""))
             res.pop(SEEN, None)
             changed, cleaned = self._world_changed()
             if changed and not errors and _answers_for_nothing(check, res, cleaned):

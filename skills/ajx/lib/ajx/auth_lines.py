@@ -59,7 +59,7 @@ def _holds_one(data, words):
 
 class AuthScan:
     def __init__(self):
-        self._busy, self._rest, self._lines = threading.Lock(), b"", []
+        self._busy, self._rest, self._lines, self._passed = threading.Lock(), b"", [], 0
 
     def feed(self, chunk):
         with self._busy:
@@ -87,7 +87,11 @@ class AuthScan:
     def _add(self, line):
         from .envcheck import auth_error_lines
         if len(self._lines) < KEPT and _holds_one(line, PHRASES):
-            self._lines += [found for found in auth_error_lines(line.decode(errors="replace")) if found not in self._lines]
+            for found in auth_error_lines(line.decode(errors="replace")):
+                passed = bool(_PASSED_TEST.search(found))  # a long list of them must not fill the place of an error
+                if found not in self._lines and not (passed and self._passed >= 5):
+                    self._lines.append(found)
+                    self._passed += passed
 
     def lines(self):
         """What was found up to now, a last line without an end included."""
@@ -104,12 +108,23 @@ def note(result, stdout, stderr):
     return result
 
 
+_HIDES_EXIT_CODE = re.compile(r"[!|;`\n]|\$\(|[^&>]&($|[^&>])")
+
+
+def check_auth_errors_of(result, command):
+    """auth_errors_of for the error output of a check, where a test suite can report: the line of a passed test
+    ("returns 401 Unauthorized ... ok") is no error. An error before the stored end of the output counts unless the
+    command is a plain one that ended with 0: its own exit code says that it worked, whatever a test in it logged."""
+    if result.get("exit_code") == 0 and not _HIDES_EXIT_CODE.search(command.strip()):
+        result.pop(SEEN, None)
+    return auth_errors_of(result, "stderr", tests=True)
+
+
 def auth_errors_of(result, *streams, tests=False):
     """The credential and permission errors in the named outputs of a command, at most 5, wherever they stood in
     them. For a result that was not made by run_shell or an environment (a check plugin's own) the stored text
     is looked at. What `note` put there is taken out: it is not for a record.
-    `tests`: a test suite can report there, and the line of a passed test ("returns 401 Unauthorized ... ok") is no
-    error."""
+    `tests`: leave out the lines of passed tests."""
     from .envcheck import auth_error_lines
     seen = result.pop(SEEN, None) or {}
     lines = [line for stream in streams for line in seen.get(stream) or auth_error_lines(result.get(stream))]

@@ -261,6 +261,12 @@ func fileMatches(ctx *plugin.Ctx, root *os.Root, rel string, regex *regexp.Regex
 	if matchText(regex, text) {
 		return true, false
 	}
+	if strings.Contains(regex.String(), `\r`) { // it may ask for the line ends themselves
+		if _, err := f.Seek(0, io.SeekStart); err == nil &&
+			regex.MatchReader(bufio.NewReaderSize(io.LimitReader(stoppable{ctx.Context(), f}, fileLimit), 1<<16)) {
+			return true, false
+		}
+	}
 	return false, text.N <= 0 && info.Size() > fileLimit
 }
 
