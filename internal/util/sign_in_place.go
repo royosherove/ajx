@@ -277,6 +277,10 @@ func TrialCommands(sp M) func() (own, removed, made []string) {
 		if _, known := signInPlaces.known[path]; err != nil && !known { // one that is known is only away for a while
 			signInPlaces.fresh[path] = true
 		}
+		if err == nil && signInPlaces.busy == 0 && !signInPlaces.made[path] { // no command wrote what is there: the person signed in
+			delete(signInPlaces.setup, path)
+			delete(signInPlaces.ended, path)
+		}
 		if signInPlaces.setup[path] { // from now on it can go at any moment, also for an attempt beside this one
 			signInPlaces.ended[path] = true
 		}

@@ -195,9 +195,9 @@ class HeldSignInTest(unittest.TestCase):
             done = held_sign_in.trial_commands({})
             self.file.unlink()
             done()
+            held_sign_in.trial_commands({})    # of another attempt, and still at work
             self.file.write_text(sign_in(1))   # the person's
             places, _ = held_sign_in.watch({})
-            held_sign_in.trial_commands({})    # of another attempt, and still at work
             self.assertEqual(held_sign_in.away(places), "")
             self.file.rename(self.work / "x")
             self.assertTrue(held_sign_in.away(places))
@@ -212,6 +212,20 @@ class HeldSignInTest(unittest.TestCase):
             copy.write_text(sign_in(1))
             self.assertEqual(held_sign_in.last_copy_in(places, [str(self.work)], str(copy)), "")
             self.assertIn(str(copy), held_sign_in.last_copy_in(places, [str(self.work)], str(own)))
+
+    def test_the_person_signs_in_while_no_command_runs(self):
+        with mock.patch.object(util, "own_codex_home", return_value=str(self.file.parent)):
+            self.file.unlink()
+            for act in (lambda: self.file.write_text(sign_in(3)), self.file.unlink):
+                done = held_sign_in.trial_commands({})
+                act()
+                done()
+            self.file.write_text(sign_in(1))   # the person's
+            held_sign_in.trial_commands({})()
+            places, _ = held_sign_in.watch({})
+            held_sign_in.trial_commands({})    # a slow setup of another attempt
+            self.file.unlink()
+            self.assertTrue(held_sign_in.away(places))
 
     def test_only_an_agent_ran_since_it_was_noted(self):
         with mock.patch.object(util, "own_codex_home", return_value=str(self.file.parent)):

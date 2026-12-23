@@ -207,6 +207,10 @@ def trial_commands(spec):
 
     with _LOCK:
         _FRESH.update(path for path in paths if not there[path] and path not in _KNOWN)   # one that is known is only away for a while
+        if not _BUSY:   # what is there and no command wrote: the person signed in
+            theirs = {path for path in paths if there[path] and path not in _MADE}
+            _SETUP.difference_update(theirs)
+            _ENDED.difference_update(theirs)
         _ENDED.update(path for path in paths if path in _SETUP)   # from now on it can go at any moment, also for an attempt beside this one
         _BUSY.append(1)
         _TURN[0] += 1
