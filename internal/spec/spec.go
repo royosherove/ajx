@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1265,6 +1266,17 @@ func AuthFor(spec, cell M, override string) (plugin.Auth, error) {
 	}
 	b.Profile = ref
 	b.Harness = harnessName
+	if a, ok := auth.(*builtin.OpenAIAPI); ok {
+		_, a.Codex = h.(*builtin.Codex)
+		if slices.ContainsFunc(util.List(spec["cells"]), func(c any) bool { return util.Str(util.MapOr(c)["id"]) == util.Str(cell["id"]) }) { // the reporter has no prefix
+			if prefix, err := wrapperPrefix(spec, cell); err == nil && prefix != nil {
+				a.KeepsBack = prefix.KeepsBack("CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_HOME")
+			}
+		}
+		a.OwnFolder = util.S(cell["config"]) == "user" && !util.Truthy(cell["agent_configuration"])
+		a.Trial = []map[string]string{util.StrMap(cell["env"]), util.StrMap(spec["env"])}
+		a.Unsure = lostAddress(spec, cell, a)
+	}
 	if util.Truthy(cell["environment"]) || util.Truthy(cell["agent_configuration"]) {
 		environment := EnvironmentFor(spec, cell)
 		// Resolve again at preparation, without caching secrets or binding host reporters
@@ -1274,6 +1286,60 @@ func AuthFor(spec, cell M, override string) (plugin.Auth, error) {
 		}
 	}
 	return auth, nil
+}
+
+var (
+	addressName  = regexp.MustCompile(`[A-Za-z0-9_]*[Bb][Aa][Ss][Ee]_[Uu][Rr][Ll][A-Za-z0-9_]*`)
+	takesAddress = regexp.MustCompile(`(-u|unset)[ \t='"]*OPENAI_BASE_URL([^A-Za-z0-9_=]|$)`)
+)
+
+// namesAddress: v, a part of the trial, names an address that a key of OpenAI
+// can be for: OPENAI_BASE_URL, Codex's own setting, one of a provider, or a
+// file of variables. Another product's variable is none, nor is taking it away.
+func namesAddress(v any) bool {
+	switch v := v.(type) {
+	case M:
+		for key, item := range v {
+			if namesAddress(key) || namesAddress(item) {
+				return true
+			}
+		}
+	case []any:
+		return namesAddress(takesAddress.ReplaceAllString(strings.Join(util.Strings(v), " "), " ")) || slices.ContainsFunc(v, func(item any) bool {
+			_, text := item.(string)
+			return !text && namesAddress(item)
+		})
+	case string:
+		return strings.Contains(v, "--env-file") || slices.ContainsFunc(addressName.FindAllString(v, -1), func(name string) bool {
+			return strings.EqualFold(name, "OPENAI_BASE_URL") || name == "base_url"
+		})
+	}
+	return false
+}
+
+// lostAddress is why ajx does not know the address that a key of openai-api is for.
+func lostAddress(spec, cell M, auth *builtin.OpenAIAPI) string {
+	const name = "OPENAI_BASE_URL"
+	cure := ": write " + name + " in the env of [auth." + auth.Profile + "], with a profile of its own for each address (https://api.openai.com/v1 is OpenAI itself)"
+	own, set := auth.Env()[name]
+	mine, inCell := util.StrMap(cell["env"])[name]
+	if set {
+		if inCell && strings.TrimSpace(mine) != strings.TrimSpace(own) { // in [env] it can be for the task: the profile's counts
+			return "the trial names one " + name + " for this agent, and auth " + auth.Profile + " another" + cure + ", or take it out of the env of the cell"
+		}
+		return ""
+	}
+	parts := []any{spec["env"], spec["cells"], spec["adapters"], spec["runner"], spec["reporter"]}
+	for _, profile := range util.MapOr(spec["auth"]) {
+		profile := util.Copy(util.MapOr(profile))
+		delete(profile, "unset")
+		parts = append(parts, profile)
+	}
+	if !slices.ContainsFunc(parts, namesAddress) {
+		return ""
+	}
+	return "the trial names an address that an OpenAI key can be for (" + name + ", a base_url or --env-file), and auth " + auth.Profile +
+		" has none, so its key could go to the wrong place" + cure
 }
 
 // RunnerFor constructs the cell's runner: the environment profile's runner,
