@@ -32,7 +32,7 @@ def look(run_dir, state):
     status = lambda name: ((state.get("stages") or {}).get(name) or {}).get("status")  # noqa: E731
     cleanup = {"done": "ran", "running": "cut", "interrupted": "cut", "error": "cut"}.get(status("teardown"), "not_run")
     if copied:  # nobody here is to be stopped or cleaned up after
-        return {"stage": stage, "worker": ELSEWHERE, "left": [], "cleanup": cleanup, "older": "", "no_retry": False, "copied": copied}
+        return {"stage": stage, "worker": ELSEWHERE, "left": [], "cleanup": cleanup, "held": "", "older": "", "no_retry": False, "copied": copied}
     worker, left = _worker(run_dir, state) if status("execute") else ("not_started", [])
     return {"stage": stage, "worker": worker, "left": left, "cleanup": cleanup,
             "held": held_sign_in.note_of(run_dir), "older": older.worker(state, run_dir), "no_retry": stage == "prepare" and bool(state.get("setup_started"))}
