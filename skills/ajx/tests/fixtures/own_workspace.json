@@ -219,6 +219,73 @@
    },
    "work": "tool 1 && test -e .venv/changed-by-1 && test \"$VIRTUAL_ENV\" -ef .venv",
    "trial": "[runner]\ntype = \"docker\"\nimage = \"none\"\n"
+  },
+  {
+   "name": "bare repository beside its worktrees",
+   "make": "git init -q repo && cd repo && echo one > app.txt && git add . && git commit -qm one && echo two >> app.txt && git commit -qam two && mkdir ../proj && git clone -q --bare . ../proj/repo.git && cd ../proj && git -C repo.git worktree add -q ../main2 -b m && git -C repo.git worktree add -q ../../out -b o && cd ../out && echo A > draft.txt && git add draft.txt && echo B > draft.txt && echo wip >> app.txt && echo new > untracked.txt && cd ../proj/main2 && echo A > draft.txt && git add draft.txt && echo B > draft.txt && echo wip >> app.txt && echo new > untracked.txt",
+   "fixture": "proj",
+   "persons": [
+    "proj/main2",
+    "out"
+   ],
+   "work": "cd main2 && git worktree repair && (git worktree remove --force @R@/out || true) && test -n \"$(git log --oneline)\" && echo w > w.txt && git add -A && git commit -qm agent && git reset -q --hard HEAD~1 && git checkout -q -b agent && echo s >> app.txt && git stash -q && git clean -fdxq && git gc -q"
+  },
+  {
+   "name": "submodule that is not checked out",
+   "make": "git init -q repo && cd repo && echo one > app.txt && git add . && git commit -qm one && echo two >> app.txt && git commit -qam two && git init -q ../super && cd ../super && git -c protocol.file.allow=always submodule --quiet add ../repo sub && git commit -qm s && git -C sub worktree add -q ../../out -b o && git submodule --quiet deinit -f sub && cd ../out && echo A > draft.txt && git add draft.txt && echo B > draft.txt && echo wip >> app.txt && echo new > untracked.txt",
+   "fixture": "super",
+   "persons": [
+    "super",
+    "out"
+   ],
+   "work": "git -c protocol.file.allow=always submodule --quiet update --init && cd sub && git worktree repair && (git worktree remove --force @R@/out || true) && git status"
+  },
+  {
+   "name": "hooks named in full",
+   "make": "git init -q repo && cd repo && echo one > app.txt && git add . && git commit -qm one && echo two >> app.txt && git commit -qam two && git config core.hooksPath \"$PWD/.git/hooks\" && rm -rf .git/hooks && mkdir .git/hooks && ln -s /nowhere .git/hooks/gone && git worktree add -q ../wt -b w && cd ../wt && echo A > draft.txt && git add draft.txt && echo B > draft.txt && echo wip >> app.txt && echo new > untracked.txt",
+   "fixture": "wt",
+   "persons": [
+    "wt"
+   ],
+   "work": "echo x > \"$(git rev-parse --git-path hooks)/pre-push\" && test -e .git/hooks/pre-push && test ! -e @R@/repo/.git/hooks/pre-push"
+  },
+  {
+   "name": "active Python environment that is a link",
+   "make": "mkdir proj && cd proj && @PYTHON@ -m venv --without-pip .venv && for n in tool long; do { if [ $n = tool ]; then echo \"#!$PWD/.venv/bin/python3\"; else printf \"#!/bin/sh\\n'''exec' \\\"$PWD/.venv/bin/python3\\\" \\\"\\$0\\\" \\\"\\$@\\\"\\n' '''\\n\"; fi; printf 'import sys\\nopen(sys.prefix + \"/changed-by-\" + sys.argv[1], \"w\").close()\\n'; } > .venv/bin/$n && chmod +x .venv/bin/$n; done && mv .venv ../env && ln -s ../env .venv && sed -i.bak \"s,/proj/.venv,/env,\" ../env/bin/tool && rm ../env/bin/*.bak",
+   "fixture": "proj",
+   "persons": [
+    "env",
+    "proj"
+   ],
+   "env": {
+    "VIRTUAL_ENV": "@R@/env",
+    "PATH": "@R@/env/bin:@PATH@"
+   },
+   "work": "tool 1 && test -e .venv/changed-by-1"
+  },
+  {
+   "name": "active Python environment that the worker removes",
+   "make": "mkdir proj && cd proj && @PYTHON@ -m venv --without-pip .venv && for n in tool long; do { if [ $n = tool ]; then echo \"#!$PWD/.venv/bin/python3\"; else printf \"#!/bin/sh\\n'''exec' \\\"$PWD/.venv/bin/python3\\\" \\\"\\$0\\\" \\\"\\$@\\\"\\n' '''\\n\"; fi; printf 'import sys\\nopen(sys.prefix + \"/changed-by-\" + sys.argv[1], \"w\").close()\\n'; } > .venv/bin/$n && chmod +x .venv/bin/$n; done",
+   "fixture": "proj",
+   "persons": [
+    "proj"
+   ],
+   "env": {
+    "VIRTUAL_ENV": "@R@/proj/.venv",
+    "PATH": "@R@/proj/.venv/bin:@PATH@"
+   },
+   "work": "rm -rf .venv && ! command -v tool",
+   "trial": "[[teardown]]\nrun = \"tool 1 || test ! -e .venv\"\n"
+  },
+  {
+   "name": "Python environment as the starting files, workspace inside",
+   "make": "mkdir proj && cd proj && @PYTHON@ -m venv --without-pip . && for n in tool long; do { if [ $n = tool ]; then echo \"#!$PWD/bin/python3\"; else printf \"#!/bin/sh\\n'''exec' \\\"$PWD/bin/python3\\\" \\\"\\$0\\\" \\\"\\$@\\\"\\n' '''\\n\"; fi; printf 'import sys\\nopen(sys.prefix + \"/changed-by-\" + sys.argv[1], \"w\").close()\\n'; } > bin/$n && chmod +x bin/$n; done && printf '#!%s\\n\"\"\"doc\"\"\"\\nimport sys\\nopen(sys.prefix + \"/\" + __doc__, \"w\").close()\\n' \"$PWD/bin/python3\" > bin/doc && chmod +x bin/doc",
+   "fixture": "proj",
+   "persons": [
+    "proj"
+   ],
+   "workspace_root": "proj/ws",
+   "work": "bin/tool 1 && bin/doc && . bin/activate && tool 2 && test -e changed-by-1 && test -e changed-by-2 && test -e doc"
   }
  ]
 }

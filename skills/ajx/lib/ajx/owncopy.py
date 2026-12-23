@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import stat
+from contextlib import contextmanager
 from pathlib import Path
 
 from .spec import _inside
@@ -47,18 +48,17 @@ class _OwnCopy:
                 except (OSError, shutil.Error) as exc:
                     raise RuntimeError(f"the starting files hold a Python environment ({src}) that ajx cannot give "
                                        f"the workspace a copy of its own of: {exc}") from exc
+            if os.path.isfile(f"{dst}/HEAD") and os.path.isdir(f"{dst}/objects") and os.path.isdir(f"{dst}/refs"):
+                with _unsafe(src):  # a .git folder, a bare repository
+                    self.settle_git(src, dst, None, moved=False)
+                if os.path.isdir(f"{dst}/modules"):  # of submodules, also those not checked out
+                    todo.append((os.path.realpath(f"{src}/modules"), f"{dst}/modules"))
+                continue
             for entry in sorted(os.scandir(dst), key=lambda e: e.name):
                 source = os.path.join(src, entry.name)
-                if entry.name == ".git":
-                    try:
-                        if entry.is_dir():
-                            self.settle_git(os.path.realpath(source), entry.path, "..", moved=False)
-                        else:
-                            self.git_file(src, dst)
-                    except (OSError, shutil.Error) as exc:
-                        raise RuntimeError(f"the starting files hold a git repository ({source}) that ajx cannot give "
-                                           "the workspace a copy of its own of; without one the worker's git commands "
-                                           f"would change yours: {exc}") from exc
+                if entry.name == ".git" and not entry.is_dir():
+                    with _unsafe(source):
+                        self.git_file(src, dst)
                 elif entry.is_dir():
                     todo.append((os.path.realpath(source) if os.path.islink(source) else source, entry.path))
 
@@ -80,14 +80,15 @@ class _OwnCopy:
         if _inside(gitdir, self.fixture):
             copied = self.workspace + gitdir[len(self.fixture):]
             if os.path.isdir(copied):
-                self.git_inside(gitdir, copied, dst)
+                _git_inside(copied, dst)
                 return
         common = gitdir
         if os.path.isfile(f"{gitdir}/commondir"):
             common = _resolve_from(gitdir, _read(f"{gitdir}/commondir").strip())
         os.remove(file)
         if common == gitdir:  # a submodule, or `git init --separate-git-dir`
-            _copy_repo(gitdir, None, file, file, lambda rel: rel == "worktrees")
+            # Submodules are copied where they are checked out.
+            _copy_repo(gitdir, None, file, file, lambda rel: rel in ("worktrees", "modules"))
             self.settle_git(gitdir, file, "..", moved=True)
             return
         base, worktree = file, ".."
@@ -100,20 +101,11 @@ class _OwnCopy:
             self.settle_git(gitdir, file, "..", moved=True)  # its own config.worktree
         self.settle_git(common, base, worktree, moved=True)
 
-    def git_inside(self, gitdir, copied, dst):
-        """Points dst/.git at copied, the workspace's own copy of the repository gitdir."""
-        file = os.path.join(dst, ".git")
-        _rewrite(file, f"gitdir: {os.path.relpath(copied, dst)}\n")
-        if os.path.isfile(f"{copied}/gitdir"):  # a worktree: git keeps the way back too
-            _rewrite(f"{copied}/gitdir", file + "\n")
-        else:
-            self.settle_git(gitdir, copied, os.path.relpath(dst, copied), moved=False)
-
     def settle_git(self, src, dst, worktree, moved):
-        """Makes the settings of dst, the copy of the repository src, describe the copy: its files are in the
-        folder worktree (seen from dst), and an object store it borrows from is still found. moved: dst has
-        another place in the workspace than src has in the fixture. Where no setting leads elsewhere, as in a
-        normal clone, nothing is written."""
+        """Makes the settings of dst, the copy of the repository src, describe the copy: its files and hooks are
+        in the workspace, and an object store it borrows from is still found. moved: dst has another place in the
+        workspace than src has in the fixture, and its files are in worktree (seen from dst). Where no setting
+        leads elsewhere, as in a normal clone, nothing is written."""
         for name in ("config", "config.worktree"):
             path = os.path.join(dst, name)
             if not os.path.exists(path):
@@ -124,10 +116,18 @@ class _OwnCopy:
                 if key == "bare":
                     return "false" if moved and value.lower() != "false" else None
                 value = value.strip('"')
-                place = os.path.normpath(os.path.join(dst, value))
-                if (place != os.path.normpath(os.path.join(dst, worktree)) and (moved or not _inside(place, self.workspace))
+                if key == "hookspath":
+                    place = os.path.normpath(value)
+                    if _inside(place, src):
+                        return dst + place[len(src):]
+                    return self.workspace + place[len(self.fixture):] if _inside(place, self.fixture) else None
+                place, to = os.path.normpath(os.path.join(dst, value)), worktree
+                if not moved:
+                    to = (os.path.relpath(self.workspace + place[len(self.fixture):], dst)
+                          if os.path.isabs(value) and _inside(place, self.fixture) else "..")
+                if (place != os.path.normpath(os.path.join(dst, to)) and (moved or not _inside(place, self.workspace))
                         or any(c in value for c in '\\"#;')):
-                    return worktree
+                    return to
                 return None
             settled = _settle_core(text, change)
             if settled != text:
@@ -135,6 +135,8 @@ class _OwnCopy:
         # A worktree that is not in the workspace is the person's: `git worktree repair` would take it over.
         trees = os.path.join(dst, "worktrees")
         for name in os.listdir(trees) if os.path.isdir(trees) else ():
+            if not os.path.isdir(f"{trees}/{name}"):
+                continue
             back = os.path.join(src, "worktrees", name, "gitdir")
             if os.path.isfile(back):
                 back = _read(back).strip()
@@ -171,7 +173,8 @@ class _OwnCopy:
     def venv_bin(self, src, dst, folder):
         rel = os.path.relpath(dst, self.workspace)
         mark = "# ajx: the environment of workspace " + os.path.basename(self.workspace)
-        roots = {src, os.path.join(self.fixture, rel)}  # the names the scripts have for the environment they were made for
+        own = os.path.join(self.fixture, rel) if rel != "." else self.fixture
+        roots = {src, own}  # the names the scripts have for the environment they were made for
         texts = {}
         for name in sorted(os.listdir(folder)):
             path, source = os.path.join(folder, name), os.path.join(src, "bin", name)
@@ -189,12 +192,24 @@ class _OwnCopy:
             info = os.lstat(path)
             if not stat.S_ISREG(info.st_mode) or info.st_size > 1 << 20:
                 continue  # a compiled program
-            old = text = _read(path)
+            text = _read(path)
             if "\0" in text:
                 continue
-            made_for = {value for _, value in _VENV_ASSIGN.findall(text) if os.path.isabs(value)}
-            if name == "activate" and made_for:
-                roots |= made_for
+            texts[path] = text
+            if name == "activate":
+                roots |= {value for _, value in _VENV_ASSIGN.findall(text) if os.path.isabs(value)}
+            m = _VENV_SHEBANG.match(text) or _VENV_EXEC.match(text)
+            if m and (os.path.realpath(m[1]) == src or os.path.normpath(m[1]) == own):
+                roots.add(m[1])
+        longest = "|".join(re.escape(root) for root in sorted(roots, key=len, reverse=True))
+        old = re.compile(rf"(?:{longest})(?=[^\w.-]|\Z)", re.ASCII)
+
+        def named(text):
+            return old.sub(lambda _: dst, text)
+        for path, before in texts.items():
+            # What is only named (activate.csh, activate.fish) is named in full: these cannot look for themselves.
+            text = named(before)
+            if os.path.basename(path) == "activate" and text != before:
                 text = (mark + r"""
 if [ -n "${BASH_SOURCE:-}" ]; then _ajx_venv=$(CDPATH= cd -- "$(dirname -- "$BASH_SOURCE")/.." && pwd)
 elif [ -n "${ZSH_VERSION:-}" ]; then eval '_ajx_venv=${(%):-%x}'; _ajx_venv=$(CDPATH= cd -- "$(dirname -- "$_ajx_venv")/.." && pwd)
@@ -206,44 +221,57 @@ else
     done
 fi
 """ + _VENV_ASSIGN.sub(lambda m: m[1] + '"$_ajx_venv"', text))
-            m, rest = _VENV_SHEBANG.match(text), ' "$0" "$@"\n\' \'\'\'\n'
-            text_first = m and _VENV_TEXT_FIRST.match(text, m.end())
-            if not m:
-                m, rest = _VENV_EXEC.match(text), "\n"
+            m = _VENV_SHEBANG.match(before)
+            again = None if m else _VENV_EXEC.match(before)  # the second kind has its own ending
+            m = m or again
             if m and _is_venv(m[1]):
-                own, made = os.path.join(self.fixture, rel) if rel != "." else self.fixture, os.path.realpath(m[1])
+                made = os.path.realpath(m[1])
                 if made == src or os.path.normpath(m[1]) == own:
-                    roots.add(m[1])
                     made = own
                 if _inside(made, self.fixture):  # else a program of an environment elsewhere, as pipx makes
                     theirs = self.workspace + made[len(self.fixture):] + "/bin/"
                     python = theirs + (m[2] if os.path.isfile(theirs + m[2]) else "python")
-                    if text_first and " " not in python and len(os.fsencode(python)) < 250:
+                    body = before[m.end():]
+                    if (not again and _VENV_TEXT_FIRST.match(body) and " " not in python
+                            and len(os.fsencode(python)) < 250):
                         # shortcut: such a program stops working when the workspace is archived.
-                        text = f"#!{python}{m[3]}\n" + text[m.end():]
+                        text = f"#!{python}{m[3]}\n" + named(body)
                     else:
-                        text = _VENV_BESIDE + os.path.relpath(python, folder) + m[3] + rest + text[m.end():]
-            texts[path] = (old, text)
-        names = re.compile("(?:" + "|".join(re.escape(r) for r in sorted(roots, key=len, reverse=True)) + r")(?=[^\w.-]|\Z)",
-                           re.ASCII)
-        for path, (old, text) in texts.items():
-            # What is left (activate.csh, activate.fish) is named in full: these cannot look for themselves.
-            text = names.sub(lambda _: dst, text)
-            if text != old:
+                        rest = m[3] if again else m[3] + ' "$0" "$@"\n\' \'\'\''
+                        text = _VENV_BESIDE + os.path.relpath(python, folder) + rest + "\n" + named(body)
+            if text != before:
                 _rewrite(path, text)
+
+
+@contextmanager
+def _unsafe(repository):
+    try:
+        yield
+    except (OSError, shutil.Error) as exc:
+        raise RuntimeError(f"the starting files hold a git repository ({repository}) that ajx cannot give the workspace "
+                           "a copy of its own of; without one the worker's git commands would change yours: "
+                           f"{exc}") from exc
+
+
+def _git_inside(copied, dst):
+    """Points dst/.git at copied, the workspace's own copy of the repository it named."""
+    file = os.path.join(dst, ".git")
+    if os.path.isfile(f"{copied}/gitdir"):  # a worktree: git keeps the way back too
+        _rewrite(f"{copied}/gitdir", file + "\n")
+    _rewrite(file, f"gitdir: {os.path.relpath(copied, dst)}\n")
 
 
 def _is_venv(folder):
     return os.path.isfile(f"{folder}/pyvenv.cfg") or os.path.isdir(f"{folder}/conda-meta")
 
 
-_SECTION = re.compile(r"^[ \t]*\[([^\]\n]*)\]", re.M)
-_CORE = re.compile(r"^([ \t]*(?:\[[^\]\n]*\][ \t]*)?)(worktree|bare)[ \t]*(?:=((?:\\\r?\n|\\.|[^\\\n])*))?$",
+_SECTION = re.compile(r"^\ufeff?[ \t]*\[([^\]\n]*)\]", re.M)
+_CORE = re.compile(r"^(\ufeff?[ \t]*(?:\[[^\]\n]*\][ \t]*)?)(worktree|bare|hooksPath)[ \t]*(?:=((?:\\\r?\n|\\.|[^\\\n])*))?$",
                    re.I | re.M | re.A)
 
 
 def _settle_core(text, change):
-    """Gives core.worktree and core.bare in the text of a git config the values that change(key, value)
+    """Gives core.worktree, core.bare and core.hooksPath in the text of a git config the values that change(key, value)
     returns; None leaves one as it is."""
     def settle(m):
         sections = _SECTION.findall(text[:m.end(1)])
@@ -315,6 +343,9 @@ def _copy_into(src, dst, leave_out):
             if leave_out(name if rel == "." else f"{rel}/{name}"):
                 out.append(name)
                 continue
+            if os.path.islink(os.path.join(folder, name)) and not os.path.exists(os.path.join(folder, name)):
+                out.append(name)  # a link that leads nowhere, for example to a hook that is gone
+                continue
             mode = os.stat(os.path.join(folder, name)).st_mode
             if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
                 out.append(name)
@@ -352,8 +383,15 @@ def own_env(spec, workspace, env, inherits):
             return None
         venv = os.path.normpath(venv)
         place = os.path.join(os.path.realpath(os.path.dirname(venv)), os.path.basename(venv)).rstrip("/")
+        if not _inside(place, fixture):
+            # activate gives the real place of an environment that is a link in the fixture.
+            # shortcut: only links directly in the fixture are looked at; walk it when deeper ones matter.
+            real = os.path.realpath(venv)
+            links = (entry.path for entry in os.scandir(fixture) if entry.is_symlink()) if os.path.isdir(fixture) else ()
+            place = next((link for link in sorted(links) if os.path.realpath(link) == real), place)
         own = workspace + place[len(fixture):]
-        return own if _inside(place, fixture) and _is_venv(own) else None
+        # The worker may have removed the copy: that is no way back to the person's.
+        return own if _inside(place, fixture) and (_is_venv(own) or _is_venv(place)) else None
     for name in ("VIRTUAL_ENV", "CONDA_PREFIX"):
         if own := copied(value(name)):
             env[name] = own

@@ -450,14 +450,30 @@ def wrapper_prefix(spec, cell):
     return prefix() if callable(prefix) else None
 
 
+def _workspace_in_repository(spec):
+    """A workspace root inside a git repository when the workspace gets none of its own. owncopy.own_env keeps
+    git out of it with a variable, and a wrapper's program may drop that."""
+    fixture = spec["task"].get("fixture_dir")
+    if fixture and os.path.lexists(os.path.join(fixture, ".git")):
+        return ""
+    root = Path(spec["trial"]["workspace_root"]).resolve()
+    for folder in (root, *root.parents):
+        if os.path.lexists(folder / ".git"):
+            return (f"trial.workspace_root ({root}) is inside the git repository {folder}. If the runner's prefix does not "
+                    "pass variables on (sudo and ssh do not), git commands of the worker change that repository: set "
+                    "trial.workspace_root to a folder outside it")
+    return ""
+
+
 def runner_warnings(spec, plan):
-    """Wrapper prefixes of which ajx cannot tell how they pass the worker's command on, each with its cells."""
+    """Wrapper prefixes of which ajx cannot tell how they pass the worker's command on, or that may let git
+    leave the workspace, each with its cells."""
     planned, cells = {c["id"] for c, _ in plan}, {}
     for c in spec["cells"]:
         prefix = wrapper_prefix(spec, c)
-        text = prefix.warning() if prefix and c["id"] in planned else ""
-        if text:
-            cells.setdefault(text, []).append(c["id"])
+        if prefix and c["id"] in planned:
+            for text in filter(None, (prefix.warning(), _workspace_in_repository(spec))):
+                cells.setdefault(text, []).append(c["id"])
     return [f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}: {text}" for text, ids in cells.items()]
 
 

@@ -42,21 +42,28 @@ func (c ownCopy) walk(src, dst string) error {
 				"a copy of its own of: %w", src, err)
 		}
 	}
+	unsafe := func(repo string, err error) error {
+		return fmt.Errorf("the starting files hold a git repository (%s) that ajx cannot give the workspace a copy "+
+			"of its own of; without one the worker's git commands would change yours: %w", repo, err)
+	}
+	if isFile(filepath.Join(dst, "HEAD")) && isDir(filepath.Join(dst, "objects")) && isDir(filepath.Join(dst, "refs")) {
+		if err := c.settleGit(src, dst, "", false); err != nil { // a .git folder, a bare repository
+			return unsafe(src, err)
+		}
+		if modules := filepath.Join(dst, "modules"); isDir(modules) { // of submodules, also those not checked out
+			return c.walk(Resolve(filepath.Join(src, "modules")), modules)
+		}
+		return nil
+	}
 	entries, err := os.ReadDir(dst)
 	if err != nil {
 		return err
 	}
 	for _, e := range entries {
 		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
-		if e.Name() == ".git" {
-			if e.IsDir() {
-				err = c.settleGit(Resolve(from), to, "..", false)
-			} else {
-				err = c.gitFile(src, dst)
-			}
-			if err != nil {
-				return fmt.Errorf("the starting files hold a git repository (%s) that ajx cannot give the workspace a copy "+
-					"of its own of; without one the worker's git commands would change yours: %w", from, err)
+		if e.Name() == ".git" && !e.IsDir() {
+			if err := c.gitFile(src, dst); err != nil {
+				return unsafe(from, err)
 			}
 		} else if e.IsDir() {
 			if st, err := os.Lstat(from); err == nil && st.Mode()&os.ModeSymlink != 0 {
@@ -125,7 +132,7 @@ func (c ownCopy) gitFile(src, dst string) error {
 	}
 	if inside(gitdir, c.fixture) {
 		if copied := filepath.Join(c.workspace, strings.TrimPrefix(gitdir, c.fixture)); isDir(copied) {
-			return c.gitInside(gitdir, copied, dst)
+			return gitInside(copied, dst)
 		}
 	}
 	common := gitdir
@@ -136,7 +143,9 @@ func (c ownCopy) gitFile(src, dst string) error {
 		return err
 	}
 	if common == gitdir { // a submodule, or `git init --separate-git-dir`
-		if err := copyRepo(gitdir, "", file, file, func(rel string) bool { return rel == "worktrees" }); err != nil {
+		if err := copyRepo(gitdir, "", file, file, func(rel string) bool {
+			return rel == "worktrees" || rel == "modules" // copied where they are checked out
+		}); err != nil {
 			return err
 		}
 		return c.settleGit(gitdir, file, "..", true)
@@ -170,24 +179,19 @@ func resolveFrom(dir, path string) string {
 	return Resolve(path)
 }
 
-// gitInside points dst/.git at copied, the workspace's own copy of the repository gitdir.
-func (c ownCopy) gitInside(gitdir, copied, dst string) error {
+// gitInside points dst/.git at copied, the workspace's own copy of the repository it named.
+func gitInside(copied, dst string) error {
 	file := filepath.Join(dst, ".git")
 	rel, err := filepath.Rel(dst, copied)
 	if err != nil {
 		return err
 	}
-	if err := rewrite(file, "gitdir: "+rel+"\n"); err != nil {
-		return err
-	}
 	if back := filepath.Join(copied, "gitdir"); isFile(back) { // a worktree: git keeps the way back too
-		return rewrite(back, file+"\n")
+		if err := rewrite(back, file+"\n"); err != nil {
+			return err
+		}
 	}
-	worktree, err := filepath.Rel(copied, dst)
-	if err != nil {
-		return err
-	}
-	return c.settleGit(gitdir, copied, worktree, false)
+	return rewrite(file, "gitdir: "+rel+"\n")
 }
 
 // copyRepo copies the repository common to base and, for a worktree, its own
@@ -219,11 +223,11 @@ func copyRepo(common, gitdir, base, file string, leaveOut func(rel string) bool)
 }
 
 var (
-	gitSection = regexp.MustCompile(`(?m)^[ \t]*\[([^\]\n]*)\]`)
-	gitCore    = regexp.MustCompile(`(?im)^([ \t]*(?:\[[^\]\n]*\][ \t]*)?)(worktree|bare)[ \t]*(?:=((?:\\\r?\n|\\.|[^\\\n])*))?$`)
+	gitSection = regexp.MustCompile(`(?m)^\x{FEFF}?[ \t]*\[([^\]\n]*)\]`)
+	gitCore    = regexp.MustCompile(`(?im)^(\x{FEFF}?[ \t]*(?:\[[^\]\n]*\][ \t]*)?)(worktree|bare|hooksPath)[ \t]*(?:=((?:\\\r?\n|\\.|[^\\\n])*))?$`)
 )
 
-// settleCore gives core.worktree and core.bare in the text of a git config the
+// settleCore gives core.worktree, core.bare and core.hooksPath in the text of a git config the
 // values that change returns; "" leaves one as it is.
 func settleCore(text string, change func(key, value string) string) string {
 	out, last := "", 0
@@ -244,9 +248,9 @@ func settleCore(text string, change func(key, value string) string) string {
 }
 
 // settleGit makes the settings of dst, the copy of the repository src, describe
-// the copy: its files are in the folder worktree (seen from dst), and an object
-// store it borrows from is still found. moved: dst has another place in the
-// workspace than src has in the fixture. Where no setting leads elsewhere, as in
+// the copy: its files and hooks are in the workspace, and an object store it
+// borrows from is still found. moved: dst has another place in the workspace
+// than src has in the fixture, and its files are in worktree (seen from dst). Where no setting leads elsewhere, as in
 // a normal clone, nothing is written.
 func (c ownCopy) settleGit(src, dst, worktree string, moved bool) error {
 	for _, name := range []string{"config", "config.worktree"} {
@@ -266,6 +270,21 @@ func (c ownCopy) settleGit(src, dst, worktree string, moved bool) error {
 			}
 			value = strings.Trim(value, `"`)
 			place := filepath.Clean(value)
+			if key == "hookspath" {
+				if rest := strings.TrimPrefix(place, src); inside(place, src) {
+					return filepath.Join(dst, rest)
+				} else if inside(place, c.fixture) {
+					return filepath.Join(c.workspace, strings.TrimPrefix(place, c.fixture))
+				}
+				return ""
+			}
+			if !moved {
+				if worktree = ".."; inside(place, c.fixture) {
+					if rel, err := filepath.Rel(dst, filepath.Join(c.workspace, strings.TrimPrefix(place, c.fixture))); err == nil {
+						worktree = rel
+					}
+				}
+			}
 			if !filepath.IsAbs(place) {
 				place = filepath.Join(dst, place)
 			}
@@ -287,6 +306,9 @@ func (c ownCopy) settleGit(src, dst, worktree string, moved bool) error {
 		return err
 	}
 	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
 		back, err := os.ReadFile(filepath.Join(src, "worktrees", e.Name(), "gitdir"))
 		if err == nil {
 			place := filepath.Dir(resolveFrom(filepath.Join(src, "worktrees", e.Name()), strings.TrimSpace(string(back))))
@@ -336,6 +358,9 @@ func copyInto(src, dst, rel string, leaveOut func(rel string) bool) error {
 			continue
 		}
 		st, err := os.Stat(filepath.Join(src, name))
+		if _, linked := os.Readlink(filepath.Join(src, name)); err != nil && linked == nil {
+			continue // a link that leads nowhere, for example to a hook that is gone
+		}
 		if err != nil {
 			return err
 		}
@@ -416,7 +441,8 @@ func (c ownCopy) venv(src, dst string) error {
 	}
 	quoted := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 	mark := "# ajx: the environment of workspace " + filepath.Base(c.workspace)
-	roots := []string{src, filepath.Join(c.fixture, rel)} // the names the scripts have for the environment they were made for
+	own := filepath.Join(c.fixture, rel)
+	roots := []string{src, own} // the names the scripts have for the environment they were made for
 	texts := map[string]string{}
 	for _, e := range entries {
 		path := filepath.Join(bin, e.Name())
@@ -452,15 +478,31 @@ func (c ownCopy) venv(src, dst string) error {
 			continue
 		}
 		text := string(data)
-		if m := venvAssign.FindAllStringSubmatch(text, -1); e.Name() == "activate" && len(m) > 0 {
-			moved := false
-			for _, assign := range m {
+		texts[path] = text
+		if e.Name() == "activate" {
+			for _, assign := range venvAssign.FindAllStringSubmatch(text, -1) {
 				if filepath.IsAbs(assign[2]) {
-					roots, moved = append(roots, assign[2]), true
+					roots = append(roots, assign[2])
 				}
 			}
-			if moved {
-				text = mark + "\n" + `if [ -n "${BASH_SOURCE:-}" ]; then _ajx_venv=$(CDPATH= cd -- "$(dirname -- "$BASH_SOURCE")/.." && pwd)
+		}
+		if m := venvProgram(text); m != nil && (Resolve(m[1]) == src || filepath.Clean(m[1]) == own) {
+			roots = append(roots, m[1])
+		}
+	}
+	sort.Slice(roots, func(i, j int) bool { return len(roots[i]) > len(roots[j]) })
+	for i, root := range roots {
+		roots[i] = regexp.QuoteMeta(root)
+	}
+	old := regexp.MustCompile(`(?:` + strings.Join(roots, "|") + `)([^\w.-]|$)`)
+	named := func(text string) string {
+		return old.ReplaceAllString(text, strings.ReplaceAll(dst, "$", "$$")+"${1}")
+	}
+	for path, before := range texts {
+		// What is only named (activate.csh, activate.fish) is named in full: these cannot look for themselves.
+		text := named(before)
+		if filepath.Base(path) == "activate" && text != before {
+			text = mark + "\n" + `if [ -n "${BASH_SOURCE:-}" ]; then _ajx_venv=$(CDPATH= cd -- "$(dirname -- "$BASH_SOURCE")/.." && pwd)
 elif [ -n "${ZSH_VERSION:-}" ]; then eval '_ajx_venv=${(%):-%x}'; _ajx_venv=$(CDPATH= cd -- "$(dirname -- "$_ajx_venv")/.." && pwd)
 else
     _ajx_venv=` + quoted(dst) + `; _ajx_dir=$PWD
@@ -470,53 +512,49 @@ else
     done
 fi
 ` + venvAssign.ReplaceAllString(text, `${1}"$$_ajx_venv"`)
+		}
+		if m := venvProgram(before); m != nil && isVenv(m[1]) {
+			made := Resolve(m[1])
+			if made == src || filepath.Clean(m[1]) == own {
+				made = own
+			}
+			if inside(made, c.fixture) { // else a program of an environment elsewhere, as pipx makes
+				python := filepath.Join(c.workspace, strings.TrimPrefix(made, c.fixture), "bin", m[2])
+				if !isFile(python) {
+					python = filepath.Join(filepath.Dir(python), "python")
+				}
+				body := before[len(m[0]):]
+				if m[4] == "" && venvTextFirst.MatchString(body) && !strings.Contains(python, " ") && len(python) < 250 {
+					// shortcut: such a program stops working when the workspace is archived.
+					text = "#!" + python + m[3] + "\n" + named(body)
+				} else {
+					if python, err = filepath.Rel(bin, python); err != nil {
+						return err
+					}
+					if m[4] == "" {
+						m[3] += " \"$0\" \"$@\"\n' '''"
+					}
+					text = venvBeside + python + m[3] + "\n" + named(body)
+				}
 			}
 		}
-		texts[path] = text
-		m, rest := venvShebang.FindStringSubmatch(text), " \"$0\" \"$@\"\n' '''\n"
-		textFirst := m != nil && venvTextFirst.MatchString(text[len(m[0]):])
-		if m == nil {
-			m, rest = venvExec.FindStringSubmatch(text), "\n"
-		}
-		if m == nil || !isVenv(m[1]) {
-			continue
-		}
-		made := Resolve(m[1])
-		if own := filepath.Join(c.fixture, rel); made == src || filepath.Clean(m[1]) == own {
-			roots, made = append(roots, m[1]), own
-		} else if !inside(made, c.fixture) {
-			continue // a program of an environment elsewhere, as pipx makes
-		}
-		theirs := filepath.Join(c.workspace, strings.TrimPrefix(made, c.fixture), "bin")
-		python := m[2]
-		if !isFile(filepath.Join(theirs, python)) {
-			python = "python"
-		}
-		if to := filepath.Join(theirs, python); textFirst && !strings.Contains(to, " ") && len(to) < 250 {
-			// shortcut: such a program stops working when the workspace is archived.
-			texts[path] = "#!" + to + m[3] + "\n" + text[len(m[0]):]
-			continue
-		}
-		if python, err = filepath.Rel(bin, filepath.Join(theirs, python)); err != nil {
-			return err
-		}
-		texts[path] = venvBeside + python + m[3] + rest + text[len(m[0]):]
-	}
-	sort.Slice(roots, func(i, j int) bool { return len(roots[i]) > len(roots[j]) })
-	for i, root := range roots {
-		roots[i] = regexp.QuoteMeta(root)
-	}
-	old := regexp.MustCompile(`(?:` + strings.Join(roots, "|") + `)([^\w.-]|$)`)
-	for path, text := range texts {
-		// What is left (activate.csh, activate.fish) is named in full: these cannot look for themselves.
-		text = old.ReplaceAllString(text, strings.ReplaceAll(dst, "$", "$$")+"${1}")
-		if data, err := os.ReadFile(path); err != nil {
-			return err
-		} else if string(data) != text {
+		if text != before {
 			if err := rewrite(path, text); err != nil {
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+// venvProgram reads the first lines of a program made for an environment: all of
+// them, the environment, its Python, the rest of the line, and "exec" for the second kind.
+func venvProgram(text string) []string {
+	if m := venvShebang.FindStringSubmatch(text); m != nil {
+		return append(m, "")
+	}
+	if m := venvExec.FindStringSubmatch(text); m != nil {
+		return append(m, "exec")
 	}
 	return nil
 }
@@ -553,7 +591,20 @@ func OwnEnv(sp M, workspace string, env map[string]string, inherits bool) {
 			return ""
 		}
 		place := filepath.Join(Resolve(filepath.Dir(venv)), filepath.Base(venv))
-		if own := filepath.Join(workspace, strings.TrimPrefix(place, fixture)); inside(place, fixture) && isVenv(own) {
+		if !inside(place, fixture) {
+			// activate gives the real place of an environment that is a link in the fixture.
+			// shortcut: only links directly in the fixture are looked at; walk it when deeper ones matter.
+			real := Resolve(venv)
+			entries, _ := os.ReadDir(fixture)
+			for _, e := range entries {
+				if link := filepath.Join(fixture, e.Name()); e.Type()&os.ModeSymlink != 0 && Resolve(link) == real {
+					place = link
+					break
+				}
+			}
+		}
+		// The worker may have removed the copy: that is no way back to the person's.
+		if own := filepath.Join(workspace, strings.TrimPrefix(place, fixture)); inside(place, fixture) && (isVenv(own) || isVenv(place)) {
 			return own
 		}
 		return ""

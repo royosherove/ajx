@@ -152,7 +152,7 @@ stops before the worker starts. In a workspace that
 has no repository, git finds none, also when `trial.workspace_root` is inside
 one. That last part is a variable (`GIT_CEILING_DIRECTORIES`): with a wrapper
 runner that drops variables (`sudo`, `ssh`), keep `trial.workspace_root`
-outside every repository. `git push` still reaches the remote the repository
+outside every repository; `ajx validate` warns of it. `git push` still reaches the remote the repository
 names.
 Do not ask the user to supply fictional records you can construct from the brief.
 Record the product version source without inspecting defects or solving the task.
