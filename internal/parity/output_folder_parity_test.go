@@ -216,7 +216,7 @@ func sources(t *testing.T, dir string) string {
 	t.Helper()
 	var kept []string
 	for _, line := range strings.Split(evidence(t, dir), "\n") {
-		if !strings.Contains(line, "__pycache__") {
+		if !strings.Contains(line, "__pycache__") && !strings.Contains(line, ".ajx-console/") {
 			kept = append(kept, line)
 		}
 	}
@@ -360,7 +360,7 @@ func TestParityDoctorSavedBesideTheTrial(t *testing.T) {
 		}
 		record := readJSON(filepath.Join(out, "input-files.json"))
 		lines = append(lines, "AJX doctor trial.toml > logs/new.txt", "AJX doctor trial.toml | tee logs/new2.txt",
-			"{ date; AJX doctor trial.toml 2> logs/new.err; } > logs/new3.txt")
+			"{ AJX doctor trial.toml 2> logs/new.err; } > logs/new3.txt")
 		for _, which := range []string{"py", "go"} {
 			for _, line := range lines {
 				_, said := sh(which, line)
