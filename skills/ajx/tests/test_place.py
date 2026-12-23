@@ -178,6 +178,13 @@ class PlaceTest(unittest.TestCase):
             entry = {"n": 1, "kind": "job_started", "job": "run", "pid": 2 ** 22 + 12345, "host": "x", "journal_ino": ino}
             self.assertEqual(console.reconcile(trial, [entry]), ended)
 
+    def test_a_link_that_leads_to_itself_is_no_crash(self):
+        loop = self.tmp / "loop"
+        loop.symlink_to(loop)   # before Python 3.13, Path.resolve() raises on it
+        self.assertIsNone(runner.live_record(loop))
+        self.assertEqual(runner.lock_problem(loop), "")
+        self.assertFalse(runner.made_elsewhere(loop, {"place": {"run_dir": str(loop)}}))
+
     def test_the_lock_in_a_copy_holds_nobody_up(self):
         self.first.mkdir()
         first = runner.acquire_lock(self.first)
