@@ -141,8 +141,9 @@ def drop_teardown(state, run_dir):
     if prepare.get("status") == "done":
         return
     try:
-        ran = read_json(Path(run_dir) / "setup.json", None)
-        began = ran[0]["started_at"] if ran else prepare.get("at") if prepare.get("status") == "running" else None
+        began = prepare.get("at")
+        if prepare.get("status") == "error":   # else setup.json can be of an earlier try: it is written after a command
+            began = read_json(Path(run_dir) / "setup.json", None)[0]["started_at"]
         later = seconds_between(_dict(stages.get("teardown")).get("at"), began)
     except (OSError, ValueError, RecursionError, KeyError, IndexError, TypeError, AttributeError):
         return

@@ -141,11 +141,13 @@ func DropOlderTeardown(state M, runDir string) {
 		return
 	}
 	began := S(Get(stages, "prepare", "at"))
-	setup, _ := ReadJSON(filepath.Join(runDir, "setup.json"), nil)
-	if ran := Maps(setup); len(ran) > 0 {
+	if S(Get(stages, "prepare", "status")) == "error" { // else setup.json can be of an earlier try: it is written after a command
+		setup, _ := ReadJSON(filepath.Join(runDir, "setup.json"), nil)
+		ran := Maps(setup)
+		if len(ran) == 0 {
+			return
+		}
 		began = S(ran[0]["started_at"])
-	} else if S(Get(stages, "prepare", "status")) != "running" {
-		return
 	}
 	if later := SecondsBetween(S(Get(stages, "teardown", "at")), began); later != nil && *later > 0 {
 		delete(stages, "teardown")

@@ -205,10 +205,12 @@ class OlderAjxTest(unittest.TestCase):
                 self.assertEqual(older.setup_began(state, spec, folder), began)
 
     def test_an_older_teardown_does_not_answer_for_a_later_setup(self):
-        for at, kept in (("2026-01-01T00:00:05Z", False), ("2026-01-01T00:00:12Z", True)):
-            with self.subTest(at), tempfile.TemporaryDirectory() as folder:
+        for status, at, kept in (("error", "2026-01-01T00:00:05Z", False), ("error", "2026-01-01T00:00:12Z", True),
+                                 ("running", "2026-01-01T00:00:12Z", False), ("interrupted", "2026-01-01T00:00:12Z", False)):
+            with self.subTest(at, status=status), tempfile.TemporaryDirectory() as folder:
                 write_json(Path(folder) / "setup.json", [{"cmd": "x", "started_at": "2026-01-01T00:00:09Z"}])
-                state = {"stages": {"prepare": {"status": "error"}, "teardown": {"status": "done", "at": at}},
+                state = {"stages": {"prepare": {"status": status, "at": "2026-01-01T00:00:20Z"},
+                                    "teardown": {"status": "done", "at": at}},
                          "teardown": {"status": "ok"}}
                 older.drop_teardown(state, folder)
                 self.assertEqual(("teardown" in state, "teardown" in state["stages"]), (kept, kept))
