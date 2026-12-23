@@ -70,7 +70,7 @@ func ForgetServers(port int) {
 // PortServer is who listens on a port, as far as ajx can tell.
 type PortServer struct {
 	Owner     string // "attempt a-r1", "another ajx run", or "" when ajx cannot tell
-	Sure      bool   // it is below that attempt's worker, by the system's own word; else it is likely
+	Sure      bool   // it is below that attempt's worker and works in its workspace; else it is likely
 	Mine      bool   // it is this attempt's
 	Listening bool
 	Pids      []int
@@ -123,6 +123,15 @@ func ServerOwner(runDir string, ip netip.Addr, port int) PortServer {
 				}
 			}
 		}
+		if dir != "" && dir != filepath.Base(runDir) {
+			// A daemon belongs to the worker that called it first, and serves others too (tmux). So the folder counts as well.
+			switch folder := processFolder(pid); {
+			case inWorkspace(folder, runDir):
+				dir = filepath.Base(runDir)
+			case !inWorkspace(folder, filepath.Join(runs, dir)):
+				certain = false
+			}
+		}
 		if dir == "" {
 			environ := processEnviron(pid)
 			check, token := checkMark.FindStringSubmatch(environ), tokenMark.FindStringSubmatch(environ)
@@ -132,10 +141,8 @@ func ServerOwner(runDir string, ip netip.Addr, port int) PortServer {
 			case check != nil:
 				// The mark says who started it, not whose app a daemon serves by now.
 				dir, certain = runOfToken(runs, filepath.Base(runDir), check[1]), false
-			case token != nil: // a worker's that left its family, as on macOS
-				if dir, certain = runOfToken(runs, filepath.Base(runDir), token[1]), false; dir == "*" {
-					return PortServer{Pids: pids}
-				}
+			case token != nil: // a worker's that left its family, as on macOS, or of another trial
+				dir, certain = runOfToken(runs, filepath.Base(runDir), token[1]), false
 			}
 			if r, ok := relativeOf(pid); ok && dir == "" {
 				if run, ok := seenServers.Load(seenServer{r.id, port}); ok && filepath.Dir(run.(string)) == runs {
@@ -153,6 +160,30 @@ func ServerOwner(runDir string, ip netip.Addr, port int) PortServer {
 		out.Owner = "another ajx run"
 	}
 	return out
+}
+
+// inWorkspace: folder lies in the workspace of the attempt of runDir.
+func inWorkspace(folder, runDir string) bool {
+	state := ReadMap(filepath.Join(runDir, "state.json"))
+	for _, root := range []string{S(Get(state, "paths", "workspace")), S(Get(state, "archived", "workspace"))} {
+		if real, err := filepath.EvalSymlinks(root); err == nil && root != "" && folder != "" &&
+			(folder == real || strings.HasPrefix(folder, real+string(filepath.Separator))) {
+			return true
+		}
+	}
+	return false
+}
+
+// OtherAttemptRan reports whether another attempt of this output folder had a
+// worker: what that one left can still answer.
+func OtherAttemptRan(runDir string) bool {
+	states, _ := filepath.Glob(filepath.Join(globQuote(filepath.Dir(runDir)), "*", "state.json"))
+	for _, path := range states {
+		if filepath.Dir(path) != filepath.Clean(runDir) && Truthy(ReadMap(path)["execute"]) {
+			return true
+		}
+	}
+	return false
 }
 
 // OtherWorkerLives reports whether another attempt of this output folder has a

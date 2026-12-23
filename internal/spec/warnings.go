@@ -205,7 +205,7 @@ func LocalPorts(command string) []int {
 }
 
 var (
-	plainAsk  = regexp.MustCompile(`^\s*(?:curl|wget)(?:\s+-{1,2}[\w-]+(?:[= ][\w./-]+)?)*\s+['"]?(https?://[^\s'"|;&<>()$` + "`" + `]+)['"]?\s*(?:\|[^|;&\n]+)*\s*$`)
+	plainAsk  = regexp.MustCompile(`^\s*(?:curl|wget)(?:\s+-{1,2}[\w-]+(?:[= ][\w./][\w./-]*)?)*\s+['"]?(https?://[^\s'"|;&<>()$` + "`" + `]+)['"]?\s*(?:\|[^|;&\n]+)*\s*$`)
 	elsewhere = regexp.MustCompile(`\s-x|proxy|--resolve|--connect-to|--unix-socket`)
 )
 

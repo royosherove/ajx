@@ -39,8 +39,8 @@ var gpgPrograms = map[string]string{"gpg.program": "gpg", "gpg.openpgp.program":
 const gitWalkLimit = 60 * time.Second
 
 // NewGitRules looks at the repositories of a workspace after the worker.
-// fixture is the trial's folder of starting files: a filter that its repository has
-// too stays on while the worker changed no setting, for it is the person's own.
+// fixture is the trial's folder of starting files: Git LFS that its repository has
+// too stays on while the worker changed no setting.
 func NewGitRules(ctx context.Context, env map[string]string, workspace, fixture string) *GitRules {
 	rules := &GitRules{settings: [][2]string{{"core.fsmonitor", "false"}}, hooks: [][2]string{{"core.hooksPath", os.DevNull}}}
 	git := WhichIn("git", env)
@@ -60,7 +60,7 @@ func NewGitRules(ctx context.Context, env map[string]string, workspace, fixture 
 			rules.Unknown = err.Error()
 			continue
 		}
-		own := len(places) == 1 && fixture != "" && ownFilters(ctx, git, asking, place, fixture, entries, end)
+		own := fixture != "" && ownLFS(ctx, git, asking, fixture, entries, end)
 		for _, entry := range entries {
 			name, _, _ := strings.Cut(entry, "\n")
 			kind, rest, _ := strings.Cut(name, ".")
@@ -104,38 +104,35 @@ func NewGitRules(ctx context.Context, env map[string]string, workspace, fixture 
 	return rules
 }
 
-// ownFilters: the worker changed no setting of the repository it was given,
-// and no filter in it is a program of the workspace.
-func ownFilters(ctx context.Context, git string, env map[string]string, place, fixture string, entries []string, end time.Time) bool {
+// lfs is what `git lfs install` writes. No other filter stays on: the text of
+// a command does not show what of the workspace it would run or read.
+var lfs = map[string]string{"clean": "git-lfs clean -- %f", "smudge": "git-lfs smudge -- %f", "process": "git-lfs filter-process", "required": "true"}
+
+// ownLFS: the worker changed no setting of the repository it was given, and
+// every filter in it is Git LFS, as installed.
+func ownLFS(ctx context.Context, git string, env map[string]string, fixture string, entries []string, end time.Time) bool {
+	for _, entry := range entries {
+		name, value, _ := strings.Cut(entry, "\n")
+		if key, filter := strings.CutPrefix(name, "filter.lfs."); strings.HasPrefix(name, "filter.") && (!filter || lfs[key] != value) {
+			return false
+		}
+	}
 	if _, err := os.Lstat(filepath.Join(fixture, ".git")); err != nil {
 		return false
 	}
 	before, err := gitConfig(ctx, git, env, fixture, end)
-	if err != nil || !slices.Equal(before, entries) {
-		return false
-	}
-	for _, entry := range entries {
-		name, value, _ := strings.Cut(entry, "\n")
-		if !strings.HasPrefix(name, "filter.") {
-			continue
-		}
-		for _, word := range strings.FieldsFunc(value, func(r rune) bool { return strings.ContainsRune(" \t\n'\"=;|&()<>$`", r) }) {
-			if !filepath.IsAbs(word) {
-				word = filepath.Join(place, word)
-			}
-			real, err := filepath.EvalSymlinks(word)
-			if _, there := os.Lstat(word); there == nil && (err != nil || real == place || strings.HasPrefix(real, place+string(filepath.Separator))) {
-				return false
-			}
-		}
-	}
-	return true
+	return err == nil && slices.Equal(before, entries)
 }
 
 var (
 	gitWord   = regexp.MustCompile(`(?:^|[^\w.-])git(?:$|[^\w.-])`)
 	gitAsks   = regexp.MustCompile(`(?:^|[^\w.-])git\s+(?:-[cC]\s+\S+\s+|-\S+\s+)*([a-z][a-z-]*)`)
 	usesHooks = []string{"commit", "push", "merge", "am", "rebase", "hook", "config", "checkout", "switch", "pull"}
+)
+
+var (
+	shellParts = regexp.MustCompile("[|;&()`\n]")
+	readsOnly  = regexp.MustCompile(`^[\s"'!$]*(?:git\s+(?:-[cC]\s+[\w./=-]+\s+)*config\s|(?:test|\[|grep|echo|cat|wc|head|tail|sort|true|false)(?:\s|$)|[=\]>-]|$)`)
 )
 
 // gitSubcommands are the git commands that a shell line names, and whether it
@@ -147,12 +144,20 @@ func gitSubcommands(command string) (names []string, any bool) {
 	return names, gitWord.MatchString(command)
 }
 
+// readsSettingsOnly: all that the line does is to look at git's settings.
+// Then git starts nothing, and the settings are to be seen as they are.
+func readsSettingsOnly(command string) bool {
+	names, _ := gitSubcommands(command)
+	return slices.Contains(names, "config") &&
+		!slices.ContainsFunc(shellParts.Split(command, -1), func(part string) bool { return !readsOnly.MatchString(part) })
+}
+
 // Env is env for one check. It fails when the command speaks of git and ajx
 // cannot know what git would start.
 func (g *GitRules) Env(command string, env map[string]string) (map[string]string, error) {
 	names, speaks := gitSubcommands(command)
-	if len(names) > 0 && !slices.ContainsFunc(names, func(name string) bool { return name != "config" }) {
-		return env, nil // it reads the settings, and starts nothing
+	if readsSettingsOnly(command) {
+		return env, nil
 	}
 	if speaks && g.Unknown != "" {
 		return nil, fmt.Errorf("ajx did not run this check, for it cannot know which programs of the worker git would start on "+
@@ -170,8 +175,7 @@ func (g *GitRules) Note(command string, passed bool) string {
 	if g == nil || len(g.Off) == 0 {
 		return ""
 	}
-	names, speaks := gitSubcommands(command)
-	if passed && !speaks || len(names) > 0 && !slices.ContainsFunc(names, func(name string) bool { return name != "config" }) {
+	if _, speaks := gitSubcommands(command); passed && !speaks || readsSettingsOnly(command) {
 		return ""
 	}
 	return fmt.Sprintf("%s of the worker's repository was switched off for this check on your machine, so git can say something else "+

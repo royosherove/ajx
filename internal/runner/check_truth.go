@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/spec"
@@ -21,6 +23,9 @@ import (
 
 func (r *Run) ports(check M) map[int]util.PortServer {
 	out := map[int]util.PortServer{}
+	if check["type"] != "shell" { // an http check looks while it is connected
+		return out
+	}
 	for _, port := range r.askedPorts(check) {
 		out[port] = util.ServerOwner(r.RunDir, netip.Addr{}, port)
 	}
@@ -38,8 +43,16 @@ func (r *Run) askedPorts(check M) []int {
 	return nil
 }
 
+// checkServers are what the checks of ended attempts may have left while
+// another attempt was at work, and could be using it.
+var checkServers struct {
+	mu    sync.Mutex
+	later []func()
+}
+
 // endCheckServers ends the servers that checks left in a session of their own
-// and names what else of theirs still runs.
+// and names what else of theirs still runs. While another attempt is at work
+// that waits, for its checks can be using such a server.
 func (r *Run) endCheckServers() {
 	if !r.checksRan {
 		return
@@ -49,14 +62,32 @@ func (r *Run) endCheckServers() {
 	for _, check := range util.Maps(r.Spec["verify"]) {
 		ports = append(ports, r.askedPorts(check)...)
 	}
-	defer func() {
+	end := func() {
+		if left := util.EndMarked(util.S(r.State["run_token"]), ports); len(left) > 0 {
+			r.Log(fmt.Sprintf("[%s] a [[verify]] command left programs running that ajx does not end: %s. End them yourself if "+
+				"you do not need them: one that holds a port can answer the next attempt's checks", r.RunID, strings.Join(left, ", ")))
+		}
 		for _, port := range ports {
 			util.ForgetServers(port)
 		}
-	}()
-	if left := util.EndMarked(util.S(r.State["run_token"]), ports); len(left) > 0 {
-		r.Log(fmt.Sprintf("[%s] a [[verify]] command left programs running that ajx does not end: %s. End them yourself if "+
-			"you do not need them: one that holds a port can answer the next attempt's checks", r.RunID, strings.Join(left, ", ")))
+	}
+	if util.OtherWorkerLives(r.RunDir) {
+		checkServers.mu.Lock()
+		checkServers.later = append(checkServers.later, end)
+		checkServers.mu.Unlock()
+		return
+	}
+	end()
+	endOwedCheckServers()
+}
+
+func endOwedCheckServers() {
+	checkServers.mu.Lock()
+	later := checkServers.later
+	checkServers.later = nil
+	checkServers.mu.Unlock()
+	for _, end := range later {
+		end()
 	}
 }
 
@@ -64,8 +95,9 @@ var (
 	notUsable = regexp.MustCompile(`(?i)permission denied|dubious ownership|operation not permitted|EACCES`)
 	// Git's own words when it does not read a repository, and a command that
 	// hides them. (`git diff --no-index` and `git clone` do not read this one.)
-	gitRefused = regexp.MustCompile(`dubious ownership|safe\.directory|[Nn]ot a git repository|--find-renames\[|fatal: .*[Pp]ermission denied`)
-	hidesError = regexp.MustCompile(`2>|&>`)
+	gitRefused = regexp.MustCompile(`dubious ownership|fatal: .*[Pp]ermission denied|[Nn]ot a git repository|--find-renames\[`)
+	// One git command that hides them, alone or as `test -z "$(git ...)"`.
+	hidesError = regexp.MustCompile(`^\s*(?:!\s*|(?:test|\[)\s+-z\s+"?\$\()?git\s+(?:status|diff|log|ls-files|diff-index)\b[^|;&()]*(?:2>|&>)[^|;()]*\)?"?\s*\]?\s*$`)
 	readsGit   = regexp.MustCompile(`(?:^|[^\w.-])git\s+(?:status|diff|log|show|ls-files|diff-index|diff-files|rev-parse|branch|describe)\b`)
 	otherRepo  = regexp.MustCompile(`safe\.directory|--no-index|\bGIT_DIR=`)
 )
@@ -75,8 +107,8 @@ var (
 // It turns a verdict only on certain evidence, and starts no program.
 func (r *Run) judge(check, res M, before map[int]util.PortServer, ctx *plugin.Ctx) string {
 	attempts := len(util.List(r.Spec["cells"])) * util.Int(util.Get(r.Spec, "trial", "repetitions"), 1)
-	// --stages can keep an earlier attempt's server up.
-	together := util.Int(util.Get(r.Spec, "trial", "parallel"), 1) > 1 && attempts > 1 || util.OtherWorkerLives(r.RunDir)
+	// What an earlier attempt left can answer too: a container, a server of its own user.
+	together := util.Int(util.Get(r.Spec, "trial", "parallel"), 1) > 1 && attempts > 1 || util.OtherAttemptRan(r.RunDir)
 	passed := util.Truthy(res["passed"])
 	if server := util.Map(res["server"]); check["type"] == "http" && server != nil {
 		port, owner := util.Int(server["port"], 0), util.S(server["owner"])
@@ -124,9 +156,14 @@ func (r *Run) judge(check, res M, before map[int]util.PortServer, ctx *plugin.Ct
 		return ""
 	}
 	run, stderr := util.S(check["run"]), util.S(res["stderr"])
-	refused := gitRefused.MatchString(stderr) && readsGit.MatchString(run)
-	if !refused && hidesError.MatchString(run) && readsGit.MatchString(run) && !otherRepo.MatchString(run) {
-		_, refused = util.ForeignOwner(filepath.Join(ctx.Workspace, ".git")) // git refuses such a repository
+	refused := false
+	if git := filepath.Join(ctx.Workspace, ".git"); readsGit.MatchString(run) && !otherRepo.MatchString(run) && lexists(git) {
+		if refused = gitRefused.MatchString(stderr); !refused && hidesError.MatchString(run) {
+			if _, theirs := util.ForeignOwner(git); theirs { // git refuses such a repository, unless the person's settings allow it
+				allowed, err := util.Output(ctx.Context(), []string{"git", "-C", "/", "config", "--get-all", "safe.directory"}, 10*time.Second, nil)
+				refused = err != nil && allowed == ""
+			}
+		}
 	}
 	switch {
 	case refused:
@@ -149,7 +186,7 @@ func othersServer(port int, owner string) string {
 }
 
 func cannotTell(port int) string {
-	return fmt.Sprintf("ajx cannot tell whose server answered on port %d, and another attempt is at work too: it can be that one's", port)
+	return fmt.Sprintf("ajx cannot tell whose server answered on port %d, and other attempts worked on this machine too: it can be one of theirs", port)
 }
 
 // foreignFiles says who else owns something in dir, and the way out.

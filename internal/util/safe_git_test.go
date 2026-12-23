@@ -57,3 +57,51 @@ func TestSafeGitEnvStartsNothing(t *testing.T) {
 		t.Errorf("status %q; diff exit %d %q; name %q", status, code, diff, name)
 	}
 }
+
+// Git LFS of the starting files stays on while the worker changed no setting.
+// No other filter does: a command's text does not show what it would run.
+func TestGitRulesKeepOnlyLFSOfTheStartingFiles(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("needs git")
+	}
+	env := map[string]string{"PATH": os.Getenv("PATH"), "HOME": t.TempDir()}
+	for name, c := range map[string]struct {
+		clean, later string
+		off          bool
+	}{
+		"as installed":       {"git-lfs clean -- %f", "", false},
+		"changed since":      {"git-lfs clean -- %f", "lfs.extension.x.clean", true},
+		"a tool of the repo": {`"$(git rev-parse --show-toplevel)"/clean.sh`, "", true},
+	} {
+		dirs := []string{t.TempDir(), t.TempDir()}
+		for i, dir := range dirs {
+			for _, args := range [][]string{{"init", "-q"}, {"config", "filter.lfs.clean", c.clean}, {"config", "x.y", "same"}, {"config", c.later, "prog"}} {
+				if args[1] == "" || args[1] == c.later && i == 0 {
+					continue
+				}
+				if out, err := exec.Command(git, append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+					t.Fatalf("%v: %v %s", args, err, out)
+				}
+			}
+		}
+		if rules := NewGitRules(context.Background(), env, dirs[1], dirs[0]); (len(rules.Off) > 0) != c.off || rules.Unknown != "" {
+			t.Errorf("%s: off %v, unknown %q", name, rules.Off, rules.Unknown)
+		}
+	}
+}
+
+func TestGitConfigAloneSeesTheSettings(t *testing.T) {
+	for command, want := range map[string]bool{
+		`test "$(git config core.hooksPath)" = .husky`:          true,
+		"git config filter.lfs.clean | grep git-lfs":            true,
+		"git config user.name me && sh sc.sh":                   false,
+		`git config --get user.name; git -C "$(echo .)" status`: false,
+		`git config -l >/dev/null; git "status"`:                false,
+		"git status":                                            false,
+	} {
+		if got := readsSettingsOnly(command); got != want {
+			t.Errorf("%s: %v", command, got)
+		}
+	}
+}

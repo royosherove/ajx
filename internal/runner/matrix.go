@@ -430,6 +430,7 @@ func recordInputs(sp M, checked *matrixInspection, log func(string)) error {
 // starting; started ones clean up and finish. The first error in plan order is
 // returned, an interruption first.
 func runAll(ctx context.Context, runs []*Run, parallel int, stages []string, keep bool) error {
+	defer endOwedCheckServers()
 	if parallel <= 1 {
 		for _, run := range runs {
 			if ctx.Err() != nil {

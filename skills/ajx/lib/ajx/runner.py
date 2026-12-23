@@ -173,8 +173,10 @@ def _profile_contract(profiles):
 
 # Git's own words when it does not read a repository, and a command that hides them. (`git diff --no-index` and
 # `git clone` do not read this one.)
-_GIT_REFUSED = re.compile(r"dubious ownership|safe\.directory|[Nn]ot a git repository|--find-renames\[|fatal: .*[Pp]ermission denied")
-_HIDES_ERROR = re.compile(r"2>|&>")
+_GIT_REFUSED = re.compile(r"dubious ownership|fatal: .*[Pp]ermission denied|[Nn]ot a git repository|--find-renames\[")
+# One git command that hides them, alone or as `test -z "$(git ...)"`.
+_HIDES_ERROR = re.compile(r"""^\s*(?:!\s*|(?:test|\[)\s+-z\s+"?\$\()?git\s+(?:status|diff|log|ls-files|diff-index)\b[^|;&()]*(?:2>|&>)[^|;()]*\)?"?\s*\]?\s*\Z""",
+                          re.A)
 _READS_GIT = re.compile(r"(?:^|[^\w.-])git\s+(?:status|diff|log|show|ls-files|diff-index|diff-files|rev-parse|branch|describe)\b", re.A)
 _OTHER_REPO = re.compile(r"safe\.directory|--no-index|\bGIT_DIR=")
 _NOT_USABLE = re.compile(r"permission denied|dubious ownership|operation not permitted|EACCES", re.I)
@@ -412,6 +414,15 @@ def _open_own_folder(name, flags, fd):
             raise
         os.chmod(name, 0o700, dir_fd=fd)
         return os.open(name, flags, dir_fd=fd)
+
+
+# What the checks of ended attempts may have left while another attempt was at work, and could be using it.
+_OWED_CHECK_SERVERS = []
+
+
+def end_owed_check_servers():
+    while _OWED_CHECK_SERVERS:
+        _OWED_CHECK_SERVERS.pop()()
 
 
 def _files_in(folders):
@@ -1029,13 +1040,26 @@ class Run:
         finally:
             if self._checks_ran:
                 self._checks_ran = False
-                ports = [port for check in self.spec["verify"] for port in self._asked_ports(check)]
-                if left := check_truth.end_marked(self.state.get("run_token"), ports):
-                    self.log(f"[{self.run_id}] a [[verify]] command left programs running that ajx does not end: "
-                             f"{', '.join(left)}. End them yourself if you do not need them: one that holds a port can "
-                             "answer the next attempt's checks")
-                for port in ports:
-                    check_truth.forget_servers(port)
+                self._end_check_servers()
+
+    def _end_check_servers(self):
+        """End the servers that checks left in a session of their own, and name what else of theirs still runs. While
+        another attempt is at work that waits, for its checks can be using such a server."""
+        ports = [port for check in self.spec["verify"] for port in self._asked_ports(check)]
+
+        def end():
+            if left := check_truth.end_marked(self.state.get("run_token"), ports):
+                self.log(f"[{self.run_id}] a [[verify]] command left programs running that ajx does not end: "
+                         f"{', '.join(left)}. End them yourself if you do not need them: one that holds a port can "
+                         "answer the next attempt's checks")
+            for port in ports:
+                check_truth.forget_servers(port)
+
+        if check_truth.other_worker_lives(self.run_dir):
+            _OWED_CHECK_SERVERS.append(end)
+        else:
+            end()
+            end_owed_check_servers()
 
     def stage_verify(self):
         follows = True  # an interruption runs the teardown itself
@@ -1099,15 +1123,17 @@ class Run:
         return []
 
     def _ports(self, check):
+        if check["type"] != "shell":
+            return {}  # an http check looks while it is connected
         return {port: check_truth.server_owner(self.run_dir, None, port) for port in self._asked_ports(check)}
 
     def _judge(self, check, res, before, ctx):
         """Look at a check's answer again; the note to it, or "". `before` is what listened on its ports when it began.
         It turns a verdict only on certain evidence, and starts no program."""
         trial = self.spec["trial"]
-        # --stages can keep an earlier attempt's server up.
+        # What an earlier attempt left can answer too: a container, a server of its own user.
         together = (int(trial.get("parallel") or 1) > 1 and len(self.spec["cells"]) * int(trial.get("repetitions") or 1) > 1
-                    or check_truth.other_worker_lives(self.run_dir))
+                    or check_truth.other_attempt_ran(self.run_dir))
 
         def others(port, owner):
             res["passed"] = False
@@ -1117,8 +1143,8 @@ class Run:
             return f"the server of {owner} held port {port} while this check ran: what it saw can be that one's"
 
         def cannot_tell(port):
-            return (f"ajx cannot tell whose server answered on port {port}, and another attempt is at work too: "
-                    "it can be that one's")
+            return (f"ajx cannot tell whose server answered on port {port}, and other attempts worked on this machine "
+                    "too: it can be one of theirs")
 
         if check["type"] == "http" and isinstance(server := res.get("server"), dict) and "sure" in server and not server["mine"]:
             if server["owner"] and server["sure"]:
@@ -1149,9 +1175,11 @@ class Run:
         owned, stderr = self._foreign_files(ctx["workspace"]), res.get("stderr") or ""
         if not owned:
             return ""
-        refused = bool(_GIT_REFUSED.search(stderr) and _READS_GIT.search(run))
-        if not refused and _HIDES_ERROR.search(run) and _READS_GIT.search(run) and not _OTHER_REPO.search(run):
-            refused = check_truth.foreign_owner(os.path.join(ctx["workspace"], ".git")) is not None  # git refuses such a repository
+        refused, git = False, os.path.join(ctx["workspace"], ".git")
+        if _READS_GIT.search(run) and not _OTHER_REPO.search(run) and os.path.lexists(git):
+            refused = bool(_GIT_REFUSED.search(stderr))
+            if not refused and _HIDES_ERROR.search(run) and check_truth.foreign_owner(git) is not None:
+                refused = not check_truth.git_allows_foreign()  # git refuses such a repository, unless the person's settings allow it
         if refused:
             res["passed"] = False
             return f"git refused to read the repository in the workspace, so this check saw nothing of it: {owned}"
@@ -2300,6 +2328,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             else:
                 _go_parallel(runs, parallel, stages, keep_workspace)
         finally:
+            end_owed_check_servers()
             since = inputs_since(spec)
             if not recovery:   # cleanup makes no verdict
                 since.note_end(spec)

@@ -339,16 +339,16 @@ variables. The repository is not changed, and neither is what it does not name.
 |---|---|
 | `core.fsmonitor` | off |
 | hooks (`core.hooksPath`, `.git/hooks`, `hook.*`) | off, unless the command itself asks for hooks: `git commit`, `merge`, `rebase`, `push`, `pull`, `checkout` and the like |
-| `filter.*.clean`, `smudge`, `process` | off: the file counts as it is. A filter of your own starting files stays on while the worker changed no setting of that repository |
+| `filter.*.clean`, `smudge`, `process` | off: the file counts as it is. Git LFS that your starting files have (`git lfs install --local`) stays on while the worker changed no setting of that repository |
 | `diff.external`, `diff.*.command` | replaced by plain `diff -u` |
 | `diff.*.textconv` | off: the file's own text |
 | `gpg.program`, `gpg.*.program` | git's defaults, from your own `PATH` |
 | missing objects of a partial clone | not fetched (git 2.45 or newer) |
 
 When a filter or a diff program was off, a note beside the verdict says so:
-git can then call a file changed that is not, or the other way round (Git LFS,
-`nbstripout`). `location = "environment"` runs the check with it. A command
-that only reads settings (`git config`) sees the repository as it is. When AJX cannot
+git can then call a file changed that is not, or the other way round (`nbstripout`,
+LFS that the worker installed). `location = "environment"` runs the check with it. A command
+that does nothing but read settings (`git config`) sees the repository as it is. When AJX cannot
 know what a repository names, a check that calls git is not run and fails with
 the reason: a folder that git can enter and nobody can list, or settings for
 some branches only (`includeIf "onbranch:..."`).

@@ -131,6 +131,37 @@ def _live_worker(path):
         return 0
 
 
+def _folder(pid):
+    if sys.platform == "darwin":
+        lines = _ask("/usr/sbin/lsof", "-nP", "-a", "-p", str(pid), "-d", "cwd", "-Fn").splitlines()
+        return next((line[1:] for line in lines if line[:1] == "n"), "")
+    try:
+        return os.readlink(f"/proc/{pid}/cwd")
+    except OSError:
+        return ""
+
+
+def _state(run_dir):
+    try:
+        state = json.loads((Path(run_dir) / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def _in_workspace(folder, run_dir):
+    """folder lies in the workspace of the attempt of run_dir."""
+    state = _state(run_dir)
+    roots = [(state.get(key) or {}).get("workspace") for key in ("paths", "archived")]
+    return bool(folder) and any(root and (folder + os.sep).startswith(os.path.realpath(root) + os.sep) for root in roots)
+
+
+def other_attempt_ran(run_dir):
+    """Another attempt of this output folder had a worker: what that one left can still answer."""
+    return any(_state(path.parent).get("execute") for path in Path(run_dir).parent.glob("*/state.json")
+               if path.parent != Path(run_dir))
+
+
 def other_worker_lives(run_dir):
     """Another attempt of this output folder has a worker, or what it started, that still runs."""
     return any(_live_worker(path) for path in Path(run_dir).parent.glob("*/execute.process.json")
@@ -175,7 +206,7 @@ def forget_servers(port):
 class PortServer:
     """Who listens on a port, as far as ajx can tell."""
     owner: str = ""  # "attempt a-r1", "another ajx run", or "" when ajx cannot tell
-    sure: bool = False  # it is below that attempt's worker, by the system's own word; else it is likely
+    sure: bool = False  # it is below that attempt's worker and works in its workspace; else it is likely
     mine: bool = False  # it is this attempt's
     listening: bool = False
     pids: list = field(default_factory=list)
@@ -210,6 +241,13 @@ def server_owner(run_dir, ip, port):
                 if not name and one in recorded and _live_worker(recorded[one]) == one:
                     name = recorded[one].parent.name
             at, steps = parent, steps + 1
+        if name and name != run_dir.name:
+            # A daemon belongs to the worker that called it first, and serves others too (tmux). So the folder counts as well.
+            folder = _folder(pid)
+            if _in_workspace(folder, run_dir):
+                name = run_dir.name
+            elif not _in_workspace(folder, run_dir.parent / name):
+                certain = False
         if not name:
             environ = _environ(pid)
             check, token = _CHECK_MARK.search(environ), _TOKEN_MARK.search(environ)
@@ -217,10 +255,8 @@ def server_owner(run_dir, ip, port):
                 return PortServer(pids=pids)
             if check:  # the mark says who started it, not whose app a daemon serves by now
                 name, certain = _run_of_token(run_dir, check[1]), False
-            elif token:  # a worker's that left its family, as on macOS
+            elif token:  # a worker's that left its family, as on macOS, or of another trial
                 name, certain = _run_of_token(run_dir, token[1]), False
-                if name == "*":
-                    return PortServer(pids=pids)
             elif (seen := _SEEN_SERVERS.get((_identity(pid), port))) and seen.parent == run_dir.parent:
                 name, certain = seen.name, False
         if not name or found not in ("", name):
@@ -355,12 +391,20 @@ _GIT_ASKS = re.compile(r"(?:^|[^\w.-])git\s+(?:-[cC]\s+\S+\s+|-\S+\s+)*([a-z][a-
 _USES_HOOKS = {"commit", "push", "merge", "am", "rebase", "hook", "config", "checkout", "switch", "pull"}
 
 
+_SHELL_PARTS = re.compile(r"[|;&()`\n]")
+_READS_ONLY = re.compile(r"""^[\s"'!$]*(?:git\s+(?:-[cC]\s+[\w./=-]+\s+)*config\s|(?:test|\[|grep|echo|cat|wc|head|tail|sort|true|false)(?:\s|$)|[=\]>-]|$)""", re.A)
+# What `git lfs install` writes. No other filter stays on: the text of a command does not show what of the workspace it
+# would run or read.
+_LFS = {"filter.lfs.clean": "git-lfs clean -- %f", "filter.lfs.smudge": "git-lfs smudge -- %f",
+        "filter.lfs.process": "git-lfs filter-process", "filter.lfs.required": "true"}
+
+
 class GitRules:
     """A repository that a worker could write can name programs which git starts. This switches off, for the host checks
     of an environment profile, those that `git status`, `git diff` and `git log` would start, through git's own
     environment variables; the repository is not changed, and what it does not name is not touched. Needs git 2.31 or
-    newer. `fixture` is the trial's folder of starting files: a filter that its repository has too stays on while the
-    worker changed no setting, for it is the person's own."""
+    newer. `fixture` is the trial's folder of starting files: Git LFS that its repository has too stays on while the
+    worker changed no setting."""
 
     def __init__(self, env, workspace, fixture=None):
         self.settings, self.hooks = [("core.fsmonitor", "false")], [("core.hooksPath", os.devnull)]
@@ -375,7 +419,7 @@ class GitRules:
         named = set()
         for place in places:
             entries = self._config(place)
-            own = len(places) == 1 and fixture and self._own_filters(place, str(fixture), entries)
+            own = fixture and self._own_lfs(str(fixture), entries)
             for name in (entry.partition("\n")[0] for entry in entries):
                 kind, _, rest = name.partition(".")
                 driver, dot, key = rest.rpartition(".")  # the driver's name can be empty
@@ -421,21 +465,17 @@ class GitRules:
         # Settings that git cannot read stop its other commands too.
         return [] if listed.returncode else listed.stdout.decode("utf-8", "surrogateescape").removesuffix("\0").split("\0")
 
-    def _own_filters(self, place, fixture, entries):
-        """The worker changed no setting of the repository it was given, and no filter in it is a program of the workspace."""
-        if not os.path.lexists(os.path.join(fixture, ".git")) or self._config(fixture) != entries:
-            return False
+    def _own_lfs(self, fixture, entries):
+        """The worker changed no setting of the repository it was given, and every filter in it is Git LFS, as installed."""
         for name, _, value in (entry.partition("\n") for entry in entries):
-            for word in re.split(r"""[ \t\n'"=;|&()<>$`]+""", value) if name.startswith("filter.") else ():
-                path = os.path.join(place, word)
-                if word and os.path.lexists(path) and (not os.path.exists(path) or (os.path.realpath(path) + os.sep).startswith(place + os.sep)):
-                    return False
-        return True
+            if name.startswith("filter.") and _LFS.get(name) != value:
+                return False
+        return os.path.lexists(os.path.join(fixture, ".git")) and self._config(fixture) == entries
 
     @staticmethod
     def _reads_settings_only(command):
-        names = _GIT_ASKS.findall(command)
-        return bool(names) and set(names) == {"config"}
+        """All that the line does is to look at git's settings. Then git starts nothing, and they are to be seen as they are."""
+        return "config" in _GIT_ASKS.findall(command) and all(_READS_ONLY.search(part) for part in _SHELL_PARTS.split(command))
 
     def env(self, command, env):
         """env for one check. Raises when the command speaks of git and ajx cannot know what git would start."""
@@ -452,6 +492,16 @@ class GitRules:
             return ""
         return (f"{', '.join(self.off)} of the worker's repository was switched off for this check on your machine, so git can say "
                 "something else about its files than in the repository itself; location = \"environment\" runs the check with it")
+
+
+def git_allows_foreign():
+    """The person's own git settings let git read a repository of another user, or git does not say."""
+    try:
+        res = subprocess.run(["git", "-C", "/", "config", "--get-all", "safe.directory"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10, start_new_session=True)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return res.returncode == 0 or bool(res.stdout.strip())
 
 
 def first_foreign(folder):

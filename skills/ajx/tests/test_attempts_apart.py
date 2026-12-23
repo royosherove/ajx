@@ -131,6 +131,26 @@ class SafeGit(Folder):
         self.assertFalse((self.tmp / "started").exists())
 
 
+    def test_only_lfs_of_the_starting_files_stays_on(self):
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.tmp)}
+        for i, (clean, later, off) in enumerate((("git-lfs clean -- %f", None, []), ("git-lfs clean -- %f", "lfs.extension.x.clean", ["filter.lfs"]),
+                                                 ('"$(git rev-parse --show-toplevel)"/clean.sh', None, ["filter.lfs"]))):
+            dirs = [self.tmp / f"{i}{name}" for name in "ab"]
+            for folder in dirs:
+                subprocess.run(["git", "init", "-q", str(folder)], check=True, env=env)
+                subprocess.run(["git", "-C", str(folder), "config", "filter.lfs.clean", clean], check=True, env=env)
+            if later:
+                subprocess.run(["git", "-C", str(dirs[1]), "config", later, "prog"], check=True, env=env)
+            rules = check_truth.GitRules(env, dirs[1], dirs[0])
+            self.assertEqual((rules.off, rules.unknown), (off, ""), clean)
+
+    def test_git_config_alone_sees_the_settings(self):
+        for command, want in (('test "$(git config core.hooksPath)" = .husky', True), ("git config filter.lfs.clean | grep git-lfs", True),
+                              ("git config user.name me && sh sc.sh", False), ('git config --get user.name; git -C "$(echo .)" status', False),
+                              ('git config -l >/dev/null; git "status"', False), ("git status", False)):
+            self.assertEqual(check_truth.GitRules._reads_settings_only(command), want, command)
+
+
 class Archive(Folder):
     def test_a_copy_leaves_sockets_out_and_opens_what_the_worker_closed(self):
         src = self.tmp / "s"

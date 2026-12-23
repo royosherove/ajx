@@ -245,13 +245,13 @@ func TestParityWhatGitSaysStaysTrue(t *testing.T) {
 		checks [][2]string // command, "" or the words its detail must have
 		passed bool
 	}{
-		"settings of the starting files": {"touch a.up m.py; printf 'def f():\n    return  1\n' > m.py", [][2]string{
-			{`test -z "$(git status --porcelain -- a.up)"`, ""}, {"git diff-index --quiet HEAD -- a.up || git diff --quiet -- a.up", ""},
+		"settings of the starting files": {"touch m.py; printf 'def f():\n    return  1\n' > m.py", [][2]string{
 			{"git diff -w --exit-code -- m.py", ""}, {`git diff | grep -q "^diff --git a/m.py"`, ""}}, true},
 		"hooks and filters are the task": {`git config core.hooksPath .husky; mkdir .husky; printf '#!/bin/sh\nexit 1\n' > .husky/pre-commit; chmod +x .husky/pre-commit
 git config filter.lfs.clean "git-lfs clean -- %f"`, [][2]string{
 			{`test "$(git config core.hooksPath)" = .husky`, ""}, {"! git -c user.name=a -c user.email=a@example.com commit --allow-empty -m x", ""},
 			{"git config filter.lfs.clean | grep git-lfs", ""}, {"test -d .husky", ""}}, true},
+		"another filter of the starting files": {"touch a.up", [][2]string{{"git diff --quiet -- a.up", "filter.up of the worker's repository was switched off"}}, false},
 		"settings nobody can know": {`printf '[includeIf "onbranch:other"]\n\tpath = more\n' >> .git/config`, [][2]string{
 			{"test -f m.py", ""}, {"git status", "ajx did not run this check"}}, false},
 	} {

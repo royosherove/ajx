@@ -76,6 +76,11 @@ func processEnviron(pid int) string {
 	return string(data)
 }
 
+func processFolder(pid int) string {
+	folder, _ := os.Readlink("/proc/" + strconv.Itoa(pid) + "/cwd")
+	return folder
+}
+
 func markedProcesses(mark string) (pids []int) {
 	entries, _ := os.ReadDir("/proc")
 	for _, e := range entries {

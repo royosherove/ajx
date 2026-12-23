@@ -52,6 +52,15 @@ func processEnviron(pid int) string {
 	return ask("/bin/ps", "-Eww", "-o", "command=", "-p", strconv.Itoa(pid))
 }
 
+func processFolder(pid int) string {
+	for _, line := range strings.Split(ask("/usr/sbin/lsof", "-nP", "-a", "-p", strconv.Itoa(pid), "-d", "cwd", "-Fn"), "\n") {
+		if folder, ok := strings.CutPrefix(line, "n"); ok {
+			return folder
+		}
+	}
+	return ""
+}
+
 func markedProcesses(mark string) (pids []int) {
 	for _, line := range strings.Split(ask("/bin/ps", "-axEww", "-o", "pid=,command="), "\n") {
 		number, text, _ := strings.Cut(strings.TrimSpace(line), " ")
