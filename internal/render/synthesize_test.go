@@ -101,7 +101,9 @@ func TestMatrixSynthesisFailureIsLoggedButInterruptionPropagates(t *testing.T) {
 	if util.MapOr(pyfmt.ReadMap(filepath.Join(out, "matrix.json")))["clusters"] != nil {
 		t.Fatal("clusters recorded")
 	}
-	synthesize = func(context.Context, M, string, []M, MatrixOpts, func(string)) ([]M, error) { return nil, context.Canceled }
+	synthesize = func(context.Context, M, string, []M, MatrixOpts, func(string)) ([]M, error) {
+		return nil, context.Canceled
+	}
 	if err := MatrixReport(sp, MatrixOpts{Synthesize: true, Log: func(string) {}}); err == nil {
 		t.Fatal("interruption swallowed")
 	}

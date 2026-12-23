@@ -562,14 +562,14 @@ counts as success.
 | `plan` | `sha256` (the plan ID the AJX Console approves: trial file, task prompt, starting files and the trial's plugins; `null` when those files are too large to fingerprint, over 2000 files or 64 MB), `runs[]`, `cells[]`, `verify_checks`, `only_cells[]` |
 | `policy` | the effective policy and the file's `path` and `sha256` |
 | `validate`, `doctor` | their warnings and output lines; doctor's `ready` and `file` |
-| `runs[]` | per planned attempt: `run_id`, `cell`, `repetition`, `harness`, `model`, `outcome` (`passed`, `failed`, `missing`, `error`, `interrupted`, `untrusted`, `not_run`, `worker_failed`), `worker_problem` (why the worker did not end well, or `null`), `stages`, `stage_errors[]`, `execute_seconds`, `verification` (`outcome`, `passed`, `total`, `checks[]`, `checks_with_auth_errors[]`), `cleanup` (`status`, `confirmed`), `report_complete`, `artifacts` (report, journey, asks, run/verify/state JSON, measurements) |
+| `runs[]` | per planned attempt: `run_id`, `cell`, `repetition`, `harness`, `model`, `outcome` (`passed`, `failed`, `missing`, `error`, `interrupted`, `untrusted`, `not_run`, `worker_failed`, `check_cut`), `worker_problem` (why the worker did not end well, or `null`), `stages`, `stage_errors[]`, `execute_seconds`, `verification` (`outcome`, `passed`, `total`, `checks[]`, `checks_with_auth_errors[]`), `cleanup` (`status`, `confirmed`), `report_complete`, `artifacts` (report, journey, asks, run/verify/state JSON, measurements) |
 | `cells[]` | `cell`, `planned`, `passed`, `failed`, `unknown`, `success_rate`, `target`, `status` |
 | `coverage` | counts: `planned`, `recorded`, `verified`, `passed`, `failed`, `unknown`, `cleanup_confirmed`, `reports_complete` |
 | `artifacts` | `output_dir`, `matrix_report`, `matrix_json`, `matrix_markdown`, `result`, `junit`, `doctor` |
 
 Reason codes: `invalid_config`, `output_not_fresh`, `not_ready`, `locked`,
 `interrupted`, `run_error`, `incomplete`, `run_missing`, `stage_error`,
-`verification_missing`, `verification_untrusted`, `worker_failed`, `verification_failed`
+`verification_missing`, `verification_cut`, `verification_untrusted`, `worker_failed`, `verification_failed`
 (warning), `success_rate_below_target`, `insufficient_evidence`,
 `insufficient_repetitions`, `no_checks`, `cleanup_not_confirmed`,
 `reporting_incomplete`, `artifact_write_error`.
@@ -858,7 +858,7 @@ exit code 2 before anything runs. The exceptions are checks that gave no verdict
 | no cleanup yet (`--stages prepare,execute,verify`) | asks every check again |
 | a check could not sign in (`AUTH`), there is no `[[teardown]]` | after you signed in: asks only the checks without a verdict |
 | a check could not sign in, and each `[[teardown]]` command could not either | the same; add `teardown`: `--stages verify,teardown,render` asks first and cleans up then |
-| Ctrl-C in a check, and there is no `[[teardown]]` | asks every check (a plain `ajx run` before it finishes the report) |
+| Ctrl-C in a check, and there is no `[[teardown]]` | asks what has no verdict yet; a plain `ajx run` does the same and finishes the report |
 | a `[[teardown]]` command ran, or the environment was released | refused: what the check looks at may be gone |
 | every check gave a verdict | refused |
 
@@ -867,6 +867,26 @@ new output directory. While the checks run, the workspace has its old path again
 link to the saved folder), so programs that hold it, as those of a Python venv do, still
 start. A check that fails then, when ajx has ended something that the worker left
 running, counts as one that could not be made.
+
+While a check is asked again the older verdict does not count. If that check is cut
+(Ctrl-C, a kill, an error), every page, `status`, `results` and `ajx ci` say
+`check_cut`: the last check did not finish. The next `ajx run <trial>` asks again, or
+says why it cannot.
+
+The order holds however you name the stages, and in however many commands: setup,
+worker, checks, cleanup.
+
+- A request that ends or removes something of an attempt whose worker has ended
+  (`--stages normalize,narrate`, `--stages teardown`, `--stages release`) asks the checks
+  that are still owed first. When the trial changed since, its checks are not those of
+  the attempt: the cleanup goes on without them and says so.
+- An attempt that was cleaned up before its worker started (`--stages prepare`, then
+  `--stages teardown`) starts no worker: what `[[setup]]` made is gone. `ajx run` says so,
+  exits with 1 and names the way on: a new `output_dir`, or that attempt's folder
+  deleted. When the trial has no `[[setup]]`, the attempt is prepared again.
+- After `--stages prepare,execute` a server that the worker left keeps running for the
+  checks. `status`, and `run` when it is stopped, name it and the command that checks and
+  ends it. (On a Mac a process in a session of its own is not seen here.)
 
 If a sign-in may expire during a long task, run `--stages prepare,execute,verify`
 first, look, and then the rest with a plain `ajx run`.
