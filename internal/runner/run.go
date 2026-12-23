@@ -129,7 +129,7 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 	}
 	r.State = state
 	if util.OlderSetupBegan(state, sp, r.RunDir) {
-		state["setup_started"] = true
+		state["setup_started"], state["setup_by_older"] = true, true
 	}
 	if !readOnly {
 		if r.Harness, err = spec.HarnessFor(sp, util.S(cell["harness"])); err != nil {
@@ -492,6 +492,7 @@ func (r *Run) stagePrepare() error {
 		r.State["setup_started"] = false // its absence marks an older ajx (util.OlderSetupBegan)
 	}
 	r.State["run_token"] = randHex()
+	r.State["prepare_token"] = r.State["run_token"] // see util.OlderKeyKnown
 	if err := r.save(); err != nil {
 		return err
 	}
@@ -1706,10 +1707,16 @@ func (r *Run) stageArchive() error {
 	for _, pair := range [][2]string{{"workspace", "workspace"}, {"config_dir", "harness-config"}, {"home_dir", "agent-home"}} {
 		key, dest := pair[0], pair[1]
 		src := util.S(paths[key])
-		if src == "" || !r.ownedPath(src) || !exists(src) {
+		if src == "" || !r.ownedPath(src) {
 			continue
 		}
 		target := filepath.Join(r.RunDir, dest)
+		if !exists(src) {
+			if st, err := os.Lstat(target); older && util.S(moved[key]) == "" && err == nil && st.IsDir() {
+				moved[key] = target // the person removed what the older ajx could not: its copy is what there is
+			}
+			continue
+		}
 		// A recorded copy is complete: an earlier archive made it and then could not
 		// remove the original. What is left of that original must never replace it.
 		// (prepare clears the record, so it always belongs to these originals.)

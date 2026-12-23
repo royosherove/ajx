@@ -184,6 +184,46 @@ class OlderAjxTest(unittest.TestCase):
                 self.assertFalse((self.root / "made.log").exists(), "setup ran twice in one attempt")
                 self.assertEqual((self.root / "torn.log").read_text(), "torn\n")
 
+    def test_whether_an_older_setup_had_begun(self):
+        spec = {"setup": [{"run": "x"}], "preflight": [{"run": "y"}]}
+        passed, failed, ran = [{"passed": True}], [{"passed": False}], [{"cmd": "x", "exit_code": 1}]
+        for name, status, state, preflight, setup, began in [
+            ("setup failed", "error", {}, passed, ran, True),
+            ("preflight failed", "error", {}, failed, None, False),
+            ("the program is missing", "error", {}, None, None, False),
+            ("cut in the first setup command", "running", {}, passed, None, True),
+            ("cut in preflight", "running", {}, None, None, False),
+            ("cut in preflight, after a try that failed there", "interrupted", {}, failed, None, False),
+            ("this ajx, cut before setup", "running", {"setup_started": False, "prepare_token": "a"}, passed, None, False),
+            ("this ajx, then the older one", "error", {"setup_started": False, "prepare_token": "b"}, passed, ran, True),
+        ]:
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                for file, content in (("preflight.json", preflight), ("setup.json", setup)):
+                    if content is not None:
+                        write_json(Path(folder) / file, content)
+                state = {"stages": {"prepare": {"status": status}}, "owned_paths": [], "run_token": "a", **state}
+                self.assertEqual(older.setup_began(state, spec, folder), began)
+
+    def test_a_failed_archive_of_this_ajx_does_not_speak_of_an_older_one(self):
+        self.ajx("run")
+        spec = specmod.load(self.trial)
+        run = runner.Run(spec, spec["cells"][0], 1, lambda text: None)
+        source = Path(run.state["paths"]["workspace"])
+        source.mkdir()
+        telemetry = read_json(self.run_dir / "run.json")
+        write_json(self.run_dir / "run.json", {**telemetry, "transcript_path": "/somewhere"})
+        run.state["stages"]["archive"]["status"] = "error"
+        run._detect_interrupted()
+
+        def refuse(path, **kw):
+            raise PermissionError(13, "Permission denied")
+
+        with mock.patch.object(runner.shutil, "rmtree", refuse), \
+                mock.patch.object(runner, "_tree_covers", lambda *a, **k: True), self.assertRaises(RuntimeError) as raised:
+            run.state["paths"].pop("cache_dir", None)
+            run.stage_archive()
+        self.assertIn("a complete copy is in the run folder", str(raised.exception))
+
     def test_an_archive_that_an_older_ajx_left_half_done_keeps_the_full_copy(self):
         """v1.2.3 copied to another disk, then removed the original piece by piece and stopped at a folder it may
         not change. What is left of the original is less than the copy."""
@@ -241,8 +281,11 @@ class OlderAjxTest(unittest.TestCase):
             ("docker, narration rebuilt", docker, "done", None, {"exit_code": 0},
              {"narrate": {"reconstruction": True}, "narration_failure": {"category": "resume_error"}}, True),
             ("docker, narrated too little", docker, "done", None, {"exit_code": 0},
-             {"narrate": {"reconstruction": True},
+             {"narrate": {"reconstruction": True, "started_at": "2026-01-01T00:10:01.000Z"},
               "narration_failure": {"category": "empty_or_short", "stop_reason": "success"}}, False),
+            ("docker, narrated too little and stayed", docker, "done", None, {"exit_code": 0},
+             {"narrate": {"reconstruction": True, "started_at": "2026-01-01T00:20:00.000Z"},
+              "narration_failure": {"category": "empty_or_short", "stop_reason": "success"}}, True),
             ("docker, never resumed", docker, "done", None, {"exit_code": 0},
              {"narrate": {"reconstruction": True}, "narration_failure": {"category": "session_unavailable"}}, False),
             ("docker, this ajx", docker, "interrupted", SEEN, {"process_record": "x", "runner_stop": None}, {}, False),
@@ -250,6 +293,7 @@ class OlderAjxTest(unittest.TestCase):
             with self.subTest(name):
                 with tempfile.TemporaryDirectory() as folder:
                     write_json(Path(folder) / "environment.json", {"runner": runner_})
+                    (Path(folder) / "narrate.raw.jsonl").write_text('{"at": "2026-01-01T00:10:00.000Z", "line": "{}"}\n')
                     state = {"stages": {"execute": {"status": status, "note": note}}, "execute": {"started_at": START, **execute},
                              **extra}
                     self.assertEqual(bool(older.worker(state, folder)), asked)

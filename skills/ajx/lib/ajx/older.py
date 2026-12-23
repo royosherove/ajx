@@ -6,7 +6,7 @@ import shlex
 import sys
 from pathlib import Path
 
-from .util import read_json, seconds_between, worker_settled
+from .util import read_json, read_jsonl, seconds_between, worker_settled
 
 # What to say of a worker whose end the older ajx, or a person, saw.
 ENDED = "an older ajx started the worker and kept no launch record; that ajx, or a person, saw it end"
@@ -59,7 +59,7 @@ def _cut(proc):
     return bool(proc.get("timed_out")) or isinstance(code, int) and code < 0
 
 
-def _container_left(state):
+def _container_left(state, run_dir):
     """`docker run --rm` that ended by itself took its container with it. Any other end stopped only the docker
     client: of the worker, or of the agent that was resumed to narrate."""
     ex, narrate, stages = _dict(state.get("execute")), _dict(state.get("narrate")), _dict(state.get("stages"))
@@ -73,7 +73,14 @@ def _container_left(state):
     if narrate.get("reconstruction") is True:   # it took the place of the first try's record
         failure = _dict(state.get("narration_failure"))
         if failure.get("stop_reason") is not None:
-            return False   # the agent's own last word: it ended by itself
+            # The agent said its last word. It ended by itself when the reconstruction began right after it, not at the
+            # time limit.
+            try:
+                last = [line["at"] for line in read_jsonl(run_dir / "narrate.raw.jsonl") if line.get("at")][-1]
+                waited = seconds_between(last, narrate.get("started_at"))
+            except (OSError, ValueError, AttributeError, TypeError, IndexError):
+                waited = None
+            return waited is None or waited > 3
         return failure.get("category") not in ("resume_unsupported", "session_unavailable")
     return _cut(narrate)
 
@@ -89,7 +96,7 @@ def worker(state, run_dir):
         return ""
     paths = _dict(state.get("paths"))
     if "runner_stop" not in ex and _dict(read(run_dir / "environment.json").get("runner")).get("type") == "docker" \
-            and not os.path.lexists(run_dir / "runner.container.json") and _container_left(state):
+            and not os.path.lexists(run_dir / "runner.container.json") and _container_left(state, run_dir):
         workspace = paths.get("workspace") or str(run_dir / "workspace")
         return ("an older ajx started this worker in a docker container and kept no record of it, so the container may "
                 f"still run. Look for it with `docker ps -a --filter volume={shlex.quote(workspace)}` and end it with "
@@ -119,11 +126,17 @@ def note(state, run_dir, live=False):
     return reason
 
 
+def key_known(state, key):
+    """This ajx wrote `key` about the attempt as it is prepared now. The older ajx carries keys it does not know over
+    to a new prepare, which gives the attempt a new run_token."""
+    return key in state and state.get("prepare_token") in (None, "", state.get("run_token"))
+
+
 def setup_began(state, spec, run_dir):
     """The Python CLI of v1.2.3 did not record that [[setup]] had begun, so a failed or cut attempt looked as if
     nothing had to be torn down. Its files say it. Every ajx since writes setup_started when prepare begins."""
     status = _dict(_dict(state.get("stages")).get("prepare")).get("status")
-    if "setup_started" in state or not spec.get("setup") or status in (None, "", "done"):
+    if key_known(state, "setup_started") or state.get("setup_started") or not spec.get("setup") or status in (None, "", "done"):
         return False
     try:
         if read_json(Path(run_dir) / "setup.json", None):   # the commands that ended
@@ -133,4 +146,10 @@ def setup_began(state, spec, run_dir):
     if status == "error" or state.get("owned_paths") is None:
         return False   # a command that fails is in setup.json
     # Cut: it was in its first command, or before it. preflight.json comes just before.
-    return os.path.lexists(Path(run_dir) / "preflight.json") or not spec.get("preflight")
+    try:
+        preflight = [_dict(check) for check in read_json(Path(run_dir) / "preflight.json", []) or []]
+    except (OSError, ValueError, RecursionError, TypeError):
+        preflight = []
+    if not preflight:
+        return not spec.get("preflight")
+    return all(check.get("passed") is True for check in preflight)   # else it is of a try that did not come to setup

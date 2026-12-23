@@ -228,6 +228,9 @@ func (r *Run) logNotStarted(stages []string) {
 	if r.done("archive") {
 		or = " or delete " + r.RunDir
 	}
+	if util.Truthy(r.State["setup_by_older"]) {
+		or += ". An older ajx may have run setup more than once here; what its earlier tries made is not on record: look for it by hand"
+	}
 	r.Log(fmt.Sprintf("[%s] the worker was not started: an earlier run stopped after [[setup]] had begun, "+
 		"and ajx never runs setup twice in one attempt. For a fresh attempt, use a new output_dir%s", r.RunID, or))
 }

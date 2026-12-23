@@ -617,7 +617,7 @@ class Run:
             raise specmod.SpecError(f"{self.run_id}: state.json contains no run state; preserve the evidence and use a "
                                     "new output directory")
         if older.setup_began(self.state, spec, self.run_dir):
-            self.state["setup_started"] = True
+            self.state["setup_started"] = self.state["setup_by_older"] = True
         marks = self.state.get("stages")
         if not isinstance(marks, dict):
             raise specmod.SpecError(f"{self.run_id}: state.json has no valid stages object; refusing to treat it as an "
@@ -780,7 +780,7 @@ class Run:
         self.state["stages"].pop("archive", None)
         self.state["archive_tried"] = False
         self.state.setdefault("setup_started", False)   # its absence marks an older ajx (older.setup_began)
-        self.state["run_token"] = _rand()
+        self.state["run_token"] = self.state["prepare_token"] = _rand()   # see older.key_known
         self.save()
         if self.spec["task"]["fixture_dir"]:
             # ajx's own folders inside the fixture (reports, earlier workspaces) are not the person's files.
@@ -1482,20 +1482,24 @@ class Run:
                 exc.add_note(f"Credential purge also failed: {type(cleanup_exc).__name__}")
             raise
         self._purge_credentials()
-        old = self.state.setdefault("archive_tried", False)   # see _take_over_older
+        older_tried = self.state.setdefault("archive_tried", False)   # see _take_over_older
         left, differs = [], []
         for key, dest in (("workspace", "workspace"), ("config_dir", "harness-config"), ("home_dir", "agent-home")):
             src = paths.get(key)
             owned = self.state.get("owned_paths")
-            if not src or not (owned is None or src in owned) or not Path(src).exists():
+            if not src or not (owned is None or src in owned):
                 continue
             target = str(self.run_dir / dest)
+            if not Path(src).exists():
+                if older_tried and not moved.get(key) and os.path.isdir(target) and not os.path.islink(target):
+                    moved[key] = target   # the person removed what the older ajx could not: its copy is what there is
+                continue
             # A recorded copy is complete: an earlier archive made it and then could not
             # remove the original. What is left of that original must never replace it.
             # (prepare clears the record, so it always belongs to these originals.)
             copied = bool(moved.get(key)) and os.path.isdir(target) and not os.path.islink(target)
             # The older ajx copied first and then removed the original piece by piece.
-            if not copied and old and not _tree_covers(src, target) and _tree_covers(target, src, same=True):
+            if not copied and older_tried and not _tree_covers(src, target) and _tree_covers(target, src, same=True):
                 copied = True
                 self.log(f"[{self.run_id}] archive: {target} holds all that is left in {src}, and more; kept it")
             if not copied:
@@ -1516,7 +1520,7 @@ class Run:
                 except OSError as exc:  # shutil.Error is an OSError
                     message = f"could not move {src} into the run folder: {exc}. That folder is untouched."
                     if left or differs:
-                        message += " Also: " + _archive_left_message(left, differs, old)
+                        message += " Also: " + _archive_left_message(left, differs, older_tried)
                     raise RuntimeError(message) from exc
             if moved.get(key) != target:
                 moved[key] = target
@@ -1557,7 +1561,7 @@ class Run:
             if changed:
                 write_json(self.run_dir / name, data)
         if left or differs:
-            raise RuntimeError(_archive_left_message(left, differs, old))
+            raise RuntimeError(_archive_left_message(left, differs, older_tried))
 
     # ------------------------------------------------------------------ driver
 
@@ -1627,8 +1631,11 @@ class Run:
             ex.setdefault("runner_stop", None)
         # Every ajx since v1.2.3 writes archive_tried when it begins to archive. An archive that failed without it was
         # the older ajx's: what is left of the original can be less than its copy.
-        if "archive_tried" not in self.state and self.status("archive") not in (None, "done"):
+        # An older one that prepared again after this ajx kept its keys, but made a new run_token.
+        if not older.key_known(self.state, "archive_tried") and self.status("archive") not in (None, "done"):
             self.state["archive_tried"] = True
+        if self.state.get("run_token"):
+            self.state["prepare_token"] = self.state["run_token"]
 
     def _detect_interrupted(self):
         # A stage that still runs was cut by a kill: since when, and when that was found. A command of the trial may
@@ -1732,7 +1739,9 @@ class Run:
                 # The run folder is what a cleanup is retried from: deleting it is no advice before that is done.
                 self.log(f"[{self.run_id}] the worker was not started: an earlier run stopped after [[setup]] had begun, "
                          "and ajx never runs setup twice in one attempt. For a fresh attempt, use a new output_dir"
-                         + (f" or delete {self.run_dir}" if self.done("archive") else ""))
+                         + (f" or delete {self.run_dir}" if self.done("archive") else "")
+                         + (". An older ajx may have run setup more than once here; what its earlier tries made is not on "
+                            "record: look for it by hand" if self.state.get("setup_by_older") else ""))
             return self.state
         if self.environment_profile and self.status("prepare") == "interrupted":
             # As with failed preparation, release before archiving and purging credentials.

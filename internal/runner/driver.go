@@ -176,8 +176,13 @@ func (r *Run) detectInterrupted() error {
 	// Every ajx since v1.2.3 writes archive_tried when it begins to archive. An
 	// archive that failed without it was the older ajx's: what is left of the
 	// original can be less than its copy.
-	if _, known := r.State["archive_tried"]; !known && r.Status("archive") != "" && r.Status("archive") != "done" {
+	// An older one that prepared again after this ajx kept its keys, but made a
+	// new run_token.
+	if !util.OlderKeyKnown(r.State, "archive_tried") && r.Status("archive") != "" && r.Status("archive") != "done" {
 		r.State["archive_tried"] = true
+	}
+	if token := util.S(r.State["run_token"]); token != "" {
+		r.State["prepare_token"] = token
 	}
 	// A stage that still runs was cut by a kill: since when, and when that was found. A command of the
 	// trial may have written a file in that time (spec.commandTimes), whatever becomes of the stage's mark.

@@ -46,7 +46,7 @@ func OlderEndUnseen(state M) bool {
 // olderContainerLeft: `docker run --rm` that ended by itself took its
 // container with it. Any other end stopped only the docker client: of the
 // worker, or of the agent that was resumed to narrate.
-func olderContainerLeft(state M) bool {
+func olderContainerLeft(state M, runDir string) bool {
 	cut := func(proc M) bool { return Truthy(proc["timed_out"]) || Int(proc["exit_code"], 0) < 0 }
 	ex, narrate := MapOr(state["execute"]), MapOr(state["narrate"])
 	status := S(Get(state, "stages", "execute", "status"))
@@ -59,8 +59,14 @@ func olderContainerLeft(state M) bool {
 	}
 	if narrate["reconstruction"] == true { // it took the place of the first try's record
 		why := S(Get(state, "narration_failure", "category"))
-		if Get(state, "narration_failure", "stop_reason") != nil {
-			return false // the agent's own last word: it ended by itself
+		if Get(state, "narration_failure", "stop_reason") != nil { // the agent said its last word
+			// It ended by itself when the reconstruction began right after it, not at the time limit.
+			var last string
+			for _, line := range ReadJSONL(filepath.Join(runDir, "narrate.raw.jsonl")) {
+				last = OrStr(S(Get(line, "at")), last)
+			}
+			waited := SecondsBetween(last, S(narrate["started_at"]))
+			return waited == nil || *waited > 3
 		}
 		return why != "resume_unsupported" && why != "session_unavailable"
 	}
@@ -79,7 +85,7 @@ func OlderWorker(state M, runDir string) string {
 		return ""
 	}
 	if _, current := ex["runner_stop"]; !current && S(Get(ReadMap(filepath.Join(runDir, "environment.json")), "runner", "type")) == "docker" {
-		if _, err := os.Lstat(filepath.Join(runDir, "runner.container.json")); err != nil && olderContainerLeft(state) {
+		if _, err := os.Lstat(filepath.Join(runDir, "runner.container.json")); err != nil && olderContainerLeft(state, runDir) {
 			workspace := OrStr(S(Get(state, "paths", "workspace")), filepath.Join(runDir, "workspace"))
 			return "an older ajx started this worker in a docker container and kept no record of it, so the container may still " +
 				"run. Look for it with `docker ps -a --filter volume=" + ShellQuote(workspace) + "` and end it with " +
@@ -117,12 +123,21 @@ func NoteOlderWorker(state M, runDir string, live bool) string {
 	return reason
 }
 
+// OlderKeyKnown: this ajx wrote key about the attempt as it is prepared now.
+// The older ajx carries keys it does not know over to a new prepare, which
+// gives the attempt a new run_token.
+func OlderKeyKnown(state M, key string) bool {
+	_, known := state[key]
+	token := S(state["prepare_token"])
+	return known && (token == "" || token == S(state["run_token"]))
+}
+
 // OlderSetupBegan: the Python CLI of v1.2.3 did not record that [[setup]] had
 // begun, so a failed or cut attempt looked as if nothing had to be torn down.
 // Its files say it. Every ajx since writes setup_started when prepare begins.
 func OlderSetupBegan(state, sp M, runDir string) bool {
 	status := S(Get(state, "stages", "prepare", "status"))
-	if _, known := state["setup_started"]; known || len(List(sp["setup"])) == 0 || status == "" || status == "done" {
+	if OlderKeyKnown(state, "setup_started") || Truthy(state["setup_started"]) || len(List(sp["setup"])) == 0 || status == "" || status == "done" {
 		return false
 	}
 	setup, _ := ReadJSON(filepath.Join(runDir, "setup.json"), nil)
@@ -133,6 +148,11 @@ func OlderSetupBegan(state, sp M, runDir string) bool {
 		return false // a command that fails is in setup.json
 	}
 	// Cut: it was in its first command, or before it. preflight.json comes just before.
-	_, err := os.Lstat(filepath.Join(runDir, "preflight.json"))
-	return err == nil || len(List(sp["preflight"])) == 0
+	preflight, _ := ReadJSON(filepath.Join(runDir, "preflight.json"), nil)
+	for _, check := range Maps(preflight) {
+		if check["passed"] != true { // of an earlier try: it did not come to setup
+			return false
+		}
+	}
+	return len(List(preflight)) > 0 || len(List(sp["preflight"])) == 0
 }

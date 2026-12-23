@@ -1,6 +1,7 @@
 package util
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -42,13 +43,21 @@ func TestOlderWorkerAsksAboutWhatIsNotOnRecord(t *testing.T) {
 		{"docker, narration rebuilt", "docker", "done", "", M{"exit_code": int64(0)},
 			M{"narrate": M{"reconstruction": true}, "narration_failure": M{"category": "resume_error"}}, true},
 		{"docker, narrated too little", "docker", "done", "", M{"exit_code": int64(0)},
-			M{"narrate": M{"reconstruction": true}, "narration_failure": M{"category": "empty_or_short", "stop_reason": "success"}}, false},
+			M{"narrate": M{"reconstruction": true, "started_at": "2026-01-01T00:10:01.000Z"},
+				"narration_failure": M{"category": "empty_or_short", "stop_reason": "success"}}, false},
+		{"docker, narrated too little and stayed", "docker", "done", "", M{"exit_code": int64(0)},
+			M{"narrate": M{"reconstruction": true, "started_at": "2026-01-01T00:20:00.000Z"},
+				"narration_failure": M{"category": "empty_or_short", "stop_reason": "success"}}, true},
 		{"docker, never resumed", "docker", "done", "", M{"exit_code": int64(0)},
 			M{"narrate": M{"reconstruction": true}, "narration_failure": M{"category": "session_unavailable"}}, false},
 		{"docker, this ajx", "docker", "interrupted", seenStop, M{"process_record": "x", "runner_stop": nil}, nil, false},
 	} {
 		dir := t.TempDir()
 		if err := WriteJSON(filepath.Join(dir, "environment.json"), M{"runner": M{"type": c.runner}}); err != nil {
+			t.Fatal(err)
+		}
+		raw := []byte("{\"at\": \"2026-01-01T00:10:00.000Z\", \"line\": \"{}\"}\n")
+		if err := os.WriteFile(filepath.Join(dir, "narrate.raw.jsonl"), raw, 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if _, given := c.execute["started_at"]; !given {
@@ -79,6 +88,43 @@ func TestOlderWorkerAsksAboutWhatIsNotOnRecord(t *testing.T) {
 		}
 		if reason := OlderWorker(state, dir); reason != "" {
 			t.Errorf("%s: a person's word is not taken: %q", c.name, reason)
+		}
+	}
+}
+
+// The same table is in skills/ajx/tests/test_older_ajx.py.
+func TestWhetherAnOlderSetupHadBegun(t *testing.T) {
+	sp := M{"setup": []any{M{"run": "x"}}, "preflight": []any{M{"run": "y"}}}
+	passed, failed, ran := []any{M{"passed": true}}, []any{M{"passed": false}}, []any{M{"cmd": "x", "exit_code": int64(1)}}
+	for _, c := range []struct {
+		name, status     string
+		state            M
+		preflight, setup []any
+		began            bool
+	}{
+		{"setup failed", "error", nil, passed, ran, true},
+		{"preflight failed", "error", nil, failed, nil, false},
+		{"the program is missing", "error", nil, nil, nil, false},
+		{"cut in the first setup command", "running", nil, passed, nil, true},
+		{"cut in preflight", "running", nil, nil, nil, false},
+		{"cut in preflight, after a try that failed there", "interrupted", nil, failed, nil, false},
+		{"this ajx, cut before setup", "running", M{"setup_started": false, "prepare_token": "a"}, passed, nil, false},
+		{"this ajx, then the older one", "error", M{"setup_started": false, "prepare_token": "b"}, passed, ran, true},
+	} {
+		dir := t.TempDir()
+		for name, content := range map[string][]any{"preflight.json": c.preflight, "setup.json": c.setup} {
+			if content != nil {
+				if err := WriteJSON(filepath.Join(dir, name), content); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		state := M{"stages": M{"prepare": M{"status": c.status}}, "owned_paths": []any{}, "run_token": "a"}
+		for k, v := range c.state {
+			state[k] = v
+		}
+		if began := OlderSetupBegan(state, sp, dir); began != c.began {
+			t.Errorf("%s: %v", c.name, began)
 		}
 	}
 }
