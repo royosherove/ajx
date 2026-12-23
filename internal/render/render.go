@@ -1138,6 +1138,11 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 	if register == nil {
 		register = []any{}
 	}
+	// Without a register nobody knows what the run asked for: that is not 0 asks.
+	counts := []any{int64(len(register)), int64(len(util.List(asks["gates"]))), int64(defects)}
+	if len(register) == 0 && !pyfmt.Equal(asks["extraction_status"], "ok") {
+		counts = []any{nil, nil, nil}
+	}
 	verified, workerProblem := envcheck.TaskOutcome(run["task_outcome_verified"], state), any(nil)
 	if verified == "worker_failed" {
 		workerProblem = envcheck.WorkerProblem(state)
@@ -1151,20 +1156,21 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 		"runner":          run["runner"],
 		"product_version": rec(getd(run, "product", M{}))["version"],
 		"declared":        util.Clip(pyfmt.Str(util.Or(run["task_outcome_declared"], "")), 160), "verified": verified, "worker_problem": workerProblem,
-		"stop_reason": run["task_stop_reason"], "elapsed_seconds": s["elapsed_seconds"],
+		"stop_reason": util.Or(run["task_stop_reason"], rec(state["execute"])["stop_reason"]), "elapsed_seconds": s["elapsed_seconds"],
 		"tool_calls": s["tool_calls"], "tool_status": s["tool_status"], "failed_tool_calls": s["failed_tool_calls"],
 		"retries": s["retries_after_error"], "output_tokens": s["output_tokens"], "usage_status": s["usage_status"],
 		"cost_estimate_usd": hr["cost_estimate_usd"], "credits": hr["credits"],
-		"asks": int64(len(util.List(asks["asks"]))), "gates": int64(len(util.List(asks["gates"]))),
+		"asks": counts[0], "gates": counts[1],
 		"ask_register":          register,
 		"no_obstacles_observed": getd(asks, "no_obstacles_observed", false),
-		"defects":               int64(defects),
+		"defects":               counts[2],
 		"journey_provenance":    provenance,
 		"extraction_status":     asks["extraction_status"],
 		"review_status":         run["review_status"], "stages": stages,
 		"errors":             errs,
 		"teardown":           rec(util.Or(run["teardown"], M{}))["status"],
 		"artifacts":          ProfileArtifacts(runDir),
+		"attempts_at_once":   rec(state["execute"])["attempts_at_once"],
 		"verify_auth_errors": int64(len(util.List(verify["checks_with_auth_errors"]))),
 		"limitations":        int64(len(util.List(run["limitations"]))),
 	}
@@ -1172,6 +1178,14 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 		row[k] = v
 	}
 	return row, nil
+}
+
+// asksMD is the "Asks (defects)" and "Gates" cells of a run in matrix.md.
+func asksMD(r M) string {
+	if r["asks"] == nil {
+		return "no register | not known"
+	}
+	return pyfmt.Str(r["asks"]) + " (" + pyfmt.Str(r["defects"]) + ") | " + pyfmt.Str(r["gates"])
 }
 
 func variance(rows []M, key string) any {
@@ -1368,6 +1382,7 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 		envBackends = append(envBackends, values[1][1])
 		agentProfiles = append(agentProfiles, values[2][1])
 	}
+	atOnce, comparable := reportui.AtOnce(rows)
 	consistency := M{
 		"prompt_sha256":                ix(ix(sp, "task"), "prompt_sha256"),
 		"product_versions":             sortedSet(productVersions),
@@ -1375,7 +1390,8 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 		"environment_profiles":         sortedSet(envProfiles),
 		"environment_backends":         sortedSet(envBackends),
 		"agent_configuration_profiles": sortedSet(agentProfiles),
-		"wall_clock_comparable":        getd(plan, "wall_clock_comparable", true),
+		"wall_clock_comparable":        comparable,
+		"attempts_at_once":             atOnce,
 		"configuration_note": "Compare resolved environments, capabilities, extension modes, content hashes, and states. " +
 			"A shared profile name does not establish identical configuration. Enabled extensions do not prove use; " +
 			"missing telemetry remains unknown. Configuration differences do not establish a measured improvement.",
@@ -1429,14 +1445,16 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 		return nil, err
 	}
 
-	wall := ""
-	if !util.Truthy(consistency["wall_clock_comparable"]) {
-		wall = " (**concurrent runs: wall clock not comparable**)"
+	wall := "; attempts at once: " + ProfileMD(atOnce)
+	if comparable == false {
+		wall += " (**concurrent runs: wall clock not comparable**)"
+	} else if comparable == nil {
+		wall += " (**wall clock may not be comparable**)"
 	}
 	md := []string{"# AJX matrix: " + pyfmt.Str(ix(trial, "product")) + " / " + pyfmt.Str(ix(trial, "id")), "",
 		"Task prompt sha256 `" + util.Clip(pyfmt.Str(consistency["prompt_sha256"]), 16) + "…`; " +
 			fmt.Sprintf("%d run(s) across %d cell(s); ", len(rows), len(cells)) +
-			"order seed " + pyfmt.Str(ix(trial, "order_seed")) + "; parallel " + pyfmt.Str(ix(trial, "parallel")) + wall + ".", "",
+			"order seed " + pyfmt.Str(ix(trial, "order_seed")) + wall + ".", "",
 	}
 	if o.ChangedSince != "" {
 		md = append(md, "**"+reportui.ChangedSince+"** "+ProfileMD(o.ChangedSince)+". "+reportui.ChangedSinceHelp, "")
@@ -1456,7 +1474,7 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 			"**"+pyfmt.Str(r["verified"])+"** | "+cell(r["declared"], 90)+" | "+pyfmt.Str(r["stop_reason"])+" | "+mm(r["elapsed_seconds"])+" | "+
 			fmtv(r["tool_calls"], "")+" ("+pyfmt.Str(r["tool_status"])+") | "+fmtv(r["failed_tool_calls"], "")+" | "+fmtv(r["retries"], "")+" | "+
 			fmtv(r["output_tokens"], "")+" ("+pyfmt.Str(r["usage_status"])+") | "+
-			pyfmt.Str(r["asks"])+" ("+pyfmt.Str(r["defects"])+") | "+pyfmt.Str(r["gates"])+" | "+pyfmt.Str(util.Or(r["journey_provenance"], "missing"))+
+			asksMD(r)+" | "+pyfmt.Str(util.Or(r["journey_provenance"], "missing"))+
 			" | [report](runs/"+pyfmt.Quote(util.S(r["dir"]), "")+"/report.html) |")
 	}
 	anyErrors := false
@@ -1470,6 +1488,20 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 		for _, r := range rows {
 			if util.Truthy(r["errors"]) {
 				md = append(md, "- "+pyfmt.Str(r["run_id"])+": "+join(r["errors"], "; "))
+			}
+		}
+	}
+	var unread []string
+	for _, r := range rows {
+		if r["asks"] == nil {
+			unread = append(unread, pyfmt.Str(r["run_id"]))
+		}
+	}
+	if len(unread) > 0 {
+		md = append(md, "", "No register of asks (what these runs asked for is not known; that is not the same as no asks):", "")
+		for _, r := range rows {
+			if r["asks"] == nil {
+				md = append(md, "- "+ProfileMD(r["run_id"])+": "+ProfileMD(util.Or(r["extraction_status"], "the reporter did not run")))
 			}
 		}
 	}
@@ -1524,16 +1556,20 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	if repetitions(ix(trial, "repetitions")) > 1 {
 		md = append(md, "", "## Per-cell variance (min / median / max)", "",
 			"| Cell | Runs | Verified outcomes | Wall clock s | Tool calls | Failed | Output tokens | Asks |", "|---|---|---|---|---|---|---|---|")
-		v := func(x any) string {
+		v := func(x, runs any) string {
 			m, ok := x.(M)
 			if !ok || len(m) == 0 {
 				return "n/a"
 			}
-			return fmtv(m["min"], "") + " / " + fmtv(m["median"], "") + " / " + fmtv(m["max"], "")
+			text := fmtv(m["min"], "") + " / " + fmtv(m["median"], "") + " / " + fmtv(m["max"], "")
+			if m["n"] != runs {
+				text += " (" + pyfmt.Str(m["n"]) + " of " + pyfmt.Str(runs) + " runs)"
+			}
+			return text
 		}
 		for _, c := range cells {
-			md = append(md, "| "+pyfmt.Str(c["cell"])+" | "+pyfmt.Str(c["runs"])+" | "+join(c["verified"], ", ")+" | "+v(c["elapsed_seconds"])+" | "+
-				v(c["tool_calls"])+" | "+v(c["failed_tool_calls"])+" | "+v(c["output_tokens"])+" | "+v(c["asks"])+" |")
+			md = append(md, "| "+pyfmt.Str(c["cell"])+" | "+pyfmt.Str(c["runs"])+" | "+join(c["verified"], ", ")+" | "+v(c["elapsed_seconds"], c["runs"])+" | "+
+				v(c["tool_calls"], c["runs"])+" | "+v(c["failed_tool_calls"], c["runs"])+" | "+v(c["output_tokens"], c["runs"])+" | "+v(c["asks"], c["runs"])+" |")
 		}
 	}
 	md = append(md, "", "## Configuration evidence", "")
@@ -1570,15 +1606,18 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 		md = append(md, "- "+k+": "+comparabilityMD(consistency[k]))
 	}
 	if len(clusters) > 0 {
-		md = append(md, "", "## Asks across runs (clustered; clustering is inferred by the reporter model)", "",
-			"| Cluster | Ask | Status | Observed in | Members |", "|---|---|---|---|---|")
+		md = append(md, "", "## Asks across runs (clustered; clustering is inferred by the reporter model)", "")
+		if len(unread) > 0 {
+			md = append(md, "Counted over the runs that have a register of asks. No register: "+ProfileMD(strings.Join(unread, ", "))+".", "")
+		}
+		md = append(md, "| Cluster | Ask | Status | Observed in | Members |", "|---|---|---|---|---|")
 		for _, c := range clusters {
 			var members []string
 			for _, m := range util.List(ix(c, "members")) {
 				members = append(members, "["+pyfmt.Str(ix(m, "run_id"))+"/"+pyfmt.Str(ix(m, "ask_id"))+"](runs/"+pyfmt.Str(ix(m, "run_id"))+"/asks.md)")
 			}
 			md = append(md, "| "+pyfmt.Str(ix(c, "id"))+" | "+pyfmt.Str(ix(c, "title"))+" | "+pyfmt.Str(ix(c, "evidence_status"))+" | "+
-				pyfmt.Str(ix(c, "observed_in"))+fmt.Sprintf("/%d runs | ", len(rows))+strings.Join(members, ", ")+" |")
+				pyfmt.Str(ix(c, "observed_in"))+fmt.Sprintf("/%d runs | ", len(rows)-len(unread))+strings.Join(members, ", ")+" |")
 		}
 		md = append(md, "", "Representative observations:", "")
 		for _, c := range clusters {
@@ -1599,6 +1638,10 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 			tag := ""
 			if !pyfmt.Equal(a["extraction_status"], "ok") {
 				tag = " [extraction " + pyfmt.Str(getd(a, "extraction_status", "missing")) + "]"
+			}
+			if r["asks"] == nil {
+				md = append(md, "- **"+pyfmt.Str(r["run_id"])+"**"+tag+": not known")
+				continue
 			}
 			md = append(md, fmt.Sprintf("- **%s** (%d)%s: %s", pyfmt.Str(r["run_id"]), len(util.List(a["asks"])), tag, orStr(strings.Join(listing, "; "), "none")))
 		}

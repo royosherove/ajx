@@ -87,6 +87,11 @@ func TestSummaryIsWrittenBesideTheResultVerdictFirst(t *testing.T) {
 		strings.Index(got, "List the valid") > strings.Index(got, "Say what was written") {
 		t.Errorf("top asks:\n%s", got)
 	}
+	// A reporter that failed leaves an empty register: that is not 0 asks.
+	os.WriteFile(filepath.Join(out, "runs", "b-r1", "asks.json"), []byte(`{"asks": [], "extraction_status": "failed: no valid register"}`), 0o644)
+	if got := section(t, SummaryMarkdown(s.Result()), "Top asks"); !strings.Contains(got, "in 1 of 1 runs.") || !strings.Contains(got, "Not counted: `b-r1`. No register of asks") {
+		t.Errorf("b-r1 has no register:\n%s", got)
+	}
 	if got := section(t, md, "Artifacts"); !strings.Contains(got, "`ci-result.json`") || !strings.Contains(got, "`junit.xml`") ||
 		!strings.Contains(got, "`runs/a-r1/report.html`") || !strings.Contains(got, out) {
 		t.Errorf("artifacts:\n%s", got)

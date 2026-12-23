@@ -567,6 +567,7 @@ class Run:
         self.spec, self.cell, self.rep, self.log = spec, cell, rep, never_raising(log)
         self.run_id = f"{cell['id']}-r{rep}"
         self._gate = SimpleNamespace(open=True)  # see go()
+        self.at_once = None  # how many tasks run at the same time in this call; set by run_matrix
         self._auth_cleaned = False  # the auth plugin's own cleanup was called: once per copy
         self.out_dir = Path(spec["trial"]["output_dir"])
         self.run_dir = self.out_dir / "runs" / self.run_id
@@ -895,7 +896,8 @@ class Run:
         planned = self.harness.plan(ctx) or {}
         requested = {k: self.cell.get(k) for k in ("harness", "model", "effort", "config", "auth")}
         self.state["execute"] = {**planned, "requested": requested, "started_at": now(), "stopped_at": None,
-                                 "stop_reason": "running", "process_record": str(self.process_record)}
+                                 "stop_reason": "running", "process_record": str(self.process_record),
+                                 **({"attempts_at_once": self.at_once} if self.at_once else {})}
         self.save()
         try:
             proc = self.harness.execute({**self.ctx(), "process_record": self.process_record})
@@ -1981,7 +1983,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                          or [f"{c['id']}-r{r}" for c, r in plan],
                 "parallel": parallel,
                 "cells_contract": cells_contract(spec), "task_inputs": task_inputs(spec),
-                "wall_clock_comparable": parallel == 1, "planned_at": now(),
+                "planned_at": now(),
                 "normalized_profiles": profiles,
                 "configurations": [{
                     "cell": c["id"], "environment": c.get("environment"),
@@ -1994,6 +1996,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                         if specmod.agent_configuration_for(spec, c) else None,
                 } for c in spec["cells"]],
             })
+            meta.pop("wall_clock_comparable", None)  # an older ajx's word for the whole folder; each attempt keeps its own
             write_json(out / "matrix-plan.json", meta)
             if not dry_run:
                 _record_inputs(inputs, spec, log)
@@ -2014,6 +2017,10 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                                         f"{exc.strerror or exc}") from None
         if dry_run:
             return meta
+        # How many tasks run at the same time in this call: `parallel`, or fewer when fewer are still to start.
+        left = sum(run.status("execute") not in TERMINAL for run in runs)
+        for run in runs:
+            run.at_once = max(1, min(parallel, left))
         try:
             if parallel == 1:
                 for run in runs:

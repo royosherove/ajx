@@ -299,12 +299,13 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			"trial_sha256": sp["sha256"], "task_prompt_sha256": task["prompt_sha256"],
 			"skill_revision": res.Fingerprint(), "order_seed": trial["order_seed"],
 			"order": savedOrder(meta, order, o.OnlyRuns), "parallel": int64(parallel),
-			"cells_contract":        CellsContract(sp),
-			"task_inputs":           TaskInputs(sp),
-			"wall_clock_comparable": parallel == 1, "planned_at": util.Now(),
+			"cells_contract":      CellsContract(sp),
+			"task_inputs":         TaskInputs(sp),
+			"planned_at":          util.Now(),
 			"normalized_profiles": profiles,
 			"configurations":      configurations,
 		}
+		delete(meta, "wall_clock_comparable") // an older ajx's word for the whole folder; each attempt keeps its own
 		for k, v := range update {
 			meta[k] = v
 		}
@@ -341,6 +342,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if o.DryRun {
 		return meta, nil
 	}
+	setAtOnce(runs, parallel)
 	err = runAll(ctx, runs, parallel, o.Stages, o.KeepWorkspace)
 	since := InputsSince(sp)
 	if !recovery { // cleanup makes no verdict
@@ -376,6 +378,20 @@ func recordInputs(sp M, checked *matrixInspection, log func(string)) error {
 		}
 	}
 	return c.Save(sp)
+}
+
+// setAtOnce tells each attempt how many run at the same time in this call: the
+// trial's parallel, or fewer when fewer tasks are still to start.
+func setAtOnce(runs []*Run, parallel int) {
+	left := 0
+	for _, run := range runs {
+		if !isTerminal(run.Status("execute")) {
+			left++
+		}
+	}
+	for _, run := range runs {
+		run.atOnce = max(1, min(parallel, left))
+	}
 }
 
 // runAll runs attempts in plan order, or with up to parallel at once

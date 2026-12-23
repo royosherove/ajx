@@ -677,7 +677,7 @@ func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
 	offline(t)
 	out, before, after := exampleRuns(t)
 	_, text, _ := run(t, "compare", before, after)
-	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, task text, checks. Not recorded, so not checked: reporter.\n") ||
+	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, task text, checks, attempts at once. Not recorded, so not checked: reporter.\n") ||
 		strings.Contains(text, "Not a fair compare") {
 		t.Errorf("text:\n%s", text)
 	}
@@ -685,7 +685,7 @@ func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
 	editJSON(t, filepath.Join(after, "run.json"), func(doc util.M) { delete(util.MapOr(doc["agent"]), "model_id") })
 	_, text, _ = run(t, "compare", before, after)
 	if !strings.HasPrefix(text, "Not a fair compare: the sides differ in model.\n  model: example-model -> (not recorded)\n") ||
-		!strings.Contains(text, "\nSame on both sides: product, harness, harness version, agent settings, task text, checks. Not recorded, so not checked: reporter.\n") {
+		!strings.Contains(text, "\nSame on both sides: product, harness, harness version, agent settings, task text, checks, attempts at once. Not recorded, so not checked: reporter.\n") {
 		t.Errorf("text:\n%s", text)
 	}
 	editJSON(t, filepath.Join(after, "run.json"), func(doc util.M) { util.MapOr(doc["agent"])["model_id"] = "example-model" })
@@ -702,7 +702,7 @@ func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
 	doc := compareJSON(t, 0, b, a)
 	_, text, _ = run(t, "compare", b, a)
 	if doc["fair"] != true || util.Compact(doc["not_checked"]) != `["harness","reporter"]` ||
-		!strings.Contains(text, "\nSame on both sides: product, harness version, model, agent settings, task text, checks. Not recorded, so not checked: harness, reporter.\n") {
+		!strings.Contains(text, "\nSame on both sides: product, harness version, model, agent settings, task text, checks, attempts at once. Not recorded, so not checked: harness, reporter.\n") {
 		t.Errorf("%s\n%s", util.Compact(doc["not_checked"]), text)
 	}
 	// every condition recorded and equal: no second sentence
@@ -713,7 +713,7 @@ func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
 		})
 	}
 	_, text, _ = run(t, "compare", before, after)
-	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, task text, checks, reporter.\n") || strings.Contains(text, "Not recorded") {
+	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, task text, checks, reporter, attempts at once.\n") || strings.Contains(text, "Not recorded") {
 		t.Errorf("text:\n%s", text)
 	}
 }
@@ -755,5 +755,33 @@ func TestCompareTextKeepsHashesApartAcrossAttempts(t *testing.T) {
 	_, text, _ := run(t, "compare", before, after)
 	if !strings.Contains(text, "\n  task text: "+h1+" -> "+h3+" (1 of 2 attempts), "+h2+" (1 of 2 attempts)\n") {
 		t.Errorf("text:\n%s", text)
+	}
+}
+
+// Attempts that ran side by side slow each other down: their times are not set against others as a change of the product.
+func TestCompareNamesAttemptsThatRanSideBySide(t *testing.T) {
+	offline(t)
+	_, before, after := exampleRuns(t)
+	set := func(dir string, n any) {
+		editJSON(t, filepath.Join(dir, "state.json"), func(doc util.M) { util.MapOr(doc["execute"])["attempts_at_once"] = n })
+	}
+	change := func(doc util.M) any { return util.Maps(util.Get(doc, "measured", "metrics"))[0]["change"] }
+	set(before, 3)
+	doc := compareJSON(t, 0, before, after)
+	_, text, _ := run(t, "compare", before, after)
+	if doc["fair"] != false || util.Compact(doc["differences"]) != `[{"after":["1"],"before":["3"],"what":"attempts at once"}]` || change(doc) != nil ||
+		!strings.Contains(text, "  attempts at once: 3 -> 1\n") || !strings.Contains(text, " not comparable\n") || !strings.Contains(text, "The times cannot be compared") {
+		t.Errorf("3 and 1: %s\n%s", util.Compact(doc), text)
+	}
+	set(after, 3)
+	doc = compareJSON(t, 0, before, after)
+	if doc["fair"] != true || change(doc) == nil || !strings.Contains(util.Compact(doc["caveats"]), "Attempts ran at the same time on both sides") {
+		t.Errorf("3 and 3: %s", util.Compact(doc))
+	}
+	// an older ajx did not say: not a difference, and not "the same"
+	set(before, nil)
+	doc = compareJSON(t, 0, before, after)
+	if doc["fair"] != true || !strings.Contains(util.Compact(doc["not_checked"]), "attempts at once") || !strings.Contains(util.Compact(doc["caveats"]), "It is not recorded how many") {
+		t.Errorf("not recorded: %s", util.Compact(doc))
 	}
 }

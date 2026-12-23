@@ -724,7 +724,8 @@ func AskIssue(runDir, askID string, o ExportOpts) (string, M, error) {
 	if stop == "" {
 		stop = str(util.MapOr(state["execute"])["stop_reason"])
 	}
-	if stop != "" && stop != "completed" {
+	// "exit" is a worker that ended by itself with exit code 0; "completed" is what older demo reports hold.
+	if stop != "" && stop != "exit" && stop != "completed" {
 		w.add("Note: the agent's run did not complete (stop reason " + w.span(stop) + "), so the evidence may be partial.\n")
 	}
 	if verified := str(envcheck.TaskOutcome(run["task_outcome_verified"], state)); verified != "" && verified != "succeeded" {

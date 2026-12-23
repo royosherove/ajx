@@ -590,15 +590,25 @@ func TestParallelMatrixRunsBothCells(t *testing.T) {
 	if strings.Join(sortedStrings(ids), ",") != "a-r1,b-r1" {
 		t.Fatalf("runs %v", ids)
 	}
-	if util.Truthy(util.Get(mx, "plan", "wall_clock_comparable")) {
+	if util.Get(mx, "consistency", "wall_clock_comparable") != false {
 		t.Fatal("parallel matrix marked wall-clock comparable")
 	}
 	if exists(filepath.Join(out, ".lock")) {
 		t.Fatal("lock left behind")
 	}
 	plan := readMapT(t, filepath.Join(out, "matrix-plan.json"))
-	if util.Int(plan["parallel"], 0) != 2 || plan["wall_clock_comparable"] != false || len(util.List(plan["order"])) != 2 {
+	if util.Int(plan["parallel"], 0) != 2 || len(util.List(plan["order"])) != 2 {
 		t.Fatalf("matrix-plan %v", plan)
+	}
+	// parallel = 1 later says nothing about the attempts that ran together, and the new ones run alone.
+	text = strings.Replace(text, "parallel = 2\n", "parallel = 1\nrepetitions = 2\n", 1)
+	_ = os.WriteFile(path, []byte(text), 0o644)
+	if _, err := RunMatrix(context.Background(), loadSpec(t, path), MatrixOpts{Log: func(string) {}}); err != nil {
+		t.Fatal(err)
+	}
+	mx = readMapT(t, filepath.Join(out, "matrix.json"))
+	if got := util.Get(mx, "consistency", "attempts_at_once"); got != "2 (a-r1, b-r1); 1 (a-r2, b-r2)" || util.Get(mx, "consistency", "wall_clock_comparable") != false {
+		t.Fatalf("attempts at once: %v, comparable %v", got, util.Get(mx, "consistency", "wall_clock_comparable"))
 	}
 }
 

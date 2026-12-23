@@ -57,6 +57,7 @@ type Run struct {
 	authCleaned     bool             // the auth plugin's own cleanup was called: once per copy
 	checkLeftovers  []*util.Leftover // what the checks left running
 	wanted          []string         // the stages of this call
+	atOnce          int              // how many tasks run at the same time in this call; 0: not known
 }
 
 // NewRun loads (or starts) the state of one attempt.
@@ -836,6 +837,9 @@ func (r *Run) stageExecute() error {
 	exec["stopped_at"] = nil
 	exec["stop_reason"] = "running"
 	exec["process_record"] = r.processRecordPath()
+	if r.atOnce > 0 {
+		exec["attempts_at_once"] = int64(r.atOnce)
+	}
 	r.State["execute"] = exec
 	if err := r.save(); err != nil {
 		return err

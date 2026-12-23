@@ -102,7 +102,7 @@ class ProfileReportsTest(unittest.TestCase):
             "journey_provenance": "self-narrated synthetic account",
             "stages": {"execute": {"status": "done"}, "render": {"status": "done"}},
             "execute": {"started_at": "2026-01-01T00:00:00Z", "stopped_at": "2026-01-01T00:00:02Z",
-                        "stop_reason": "completed"},
+                        "stop_reason": "exit", "attempts_at_once": 1},
             **(state_extra or {}),
         }
         snapshot = {"harness": {"version_before": "synthetic-1"}, "product_version_before": "1.0"}
@@ -142,6 +142,48 @@ class ProfileReportsTest(unittest.TestCase):
 
     def matrix(self):
         return render.matrix_report(self.spec, synthesize=False, log=lambda message: None)
+
+    def test_run_times_are_comparable_only_when_each_run_was_alone(self):
+        """Each attempt says how many ran beside it. Today's `parallel` and an older ajx's plan do not."""
+        for i, (counts, comparable, text, page) in enumerate((
+                ((1, 1), True, "attempts at once: 1.", "<dt>run times can be compared</dt><dd>yes</dd>"),
+                ((3, 1), False, "attempts at once: 3 (sample-r1); 1 (sample-r2) (**concurrent runs",
+                 "How many ran at the same time: 3 (sample-r1); 1 (sample-r2).</div>"),
+                ((None, None), None, "attempts at once: not recorded (**wall clock may not be comparable**).",
+                 "<dt>run times can be compared</dt><dd>unknown</dd>"),
+                ((None, 1), None, "attempts at once: 1 (sample-r2); not recorded (sample-r1) (**wall clock may",
+                 "<strong>Run times may not be comparable.</strong>"))):
+            with self.subTest(counts=counts):
+                self.out = Path(self.tmp.name) / str(i)
+                self.spec["trial"]["output_dir"] = str(self.out)
+                for rep, n in enumerate(counts, 1):
+                    self.make_run(rep=rep, state_extra={"execute": {
+                        "stop_reason": "exit", **({"attempts_at_once": n} if n else {})}})
+                write_json(self.out / "matrix-plan.json", {"parallel": 1, "wall_clock_comparable": True})
+                self.assertIs(self.matrix()["consistency"]["wall_clock_comparable"], comparable)
+                self.assertIn(text, (self.out / "matrix.md").read_text(encoding="utf-8"))
+                self.assertIn(page, (self.out / "index.html").read_text(encoding="utf-8"))
+
+    def test_a_run_without_a_register_is_not_counted(self):
+        for rep in (1, 2, 3):
+            self.make_run(rep=rep)
+        rd = self.out / "runs" / "sample-r2"
+        write_json(rd / "asks.json", {"asks": [], "gates": [], "extraction_status": "failed: reporter returned no valid register"})
+        render.run_report(rd)
+        clusters = [{"id": "AJX-001", "title": "Explain", "evidence_status": "observed_friction", "observed_in": 2,
+                     "members": [{"run_id": "sample-r1", "ask_id": "ASK-001"}, {"run_id": "sample-r3", "ask_id": "ASK-001"}],
+                     "representative_observation": {"run_id": "sample-r1", "text": "seen"}}]
+        with mock.patch.object(render, "synthesize_clusters", return_value=clusters):
+            row = render.matrix_report(self.spec, log=lambda message: None)["runs"][1]
+        self.assertEqual((row["asks"], row["defects"], row["gates"]), (None, None, None))
+        text = (self.out / "matrix.md").read_text(encoding="utf-8")
+        for want in ("| no register | not known |", "\n- sample-r2: failed: reporter returned no valid register\n",
+                     " (2 of 3 runs) |", "No register: sample-r2.", "| 2/2 runs |"):
+            self.assertIn(want, text)
+        page = (self.out / "index.html").read_text(encoding="utf-8")
+        self.assertIn("there is no register of what they asked for: sample-r2.</div>", page)
+        self.assertIn("<td>—<small>no register</small></td>", page)
+        self.assertIn("<h2>Product asks</h2><p>Not known</p>", (rd / "report.html").read_text(encoding="utf-8"))
 
     def test_matrix_comparability_calls_a_missing_version_unknown(self):
         self.make_run(artifacts=False)

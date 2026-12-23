@@ -966,7 +966,8 @@ def ask_issue(run_dir, ask_id, *, home=None):
           "`<secret removed>` stands for a value AJX masked.\n")
     execute = state.get("execute") if isinstance(state.get("execute"), dict) else {}
     stop = _str(run.get("task_stop_reason")) or _str(execute.get("stop_reason"))
-    if stop and stop != "completed":
+    # "exit" is a worker that ended by itself with exit code 0; "completed" is what older demo reports hold.
+    if stop not in ("", "exit", "completed"):
         w.add(f"Note: the agent's run did not complete (stop reason {w.span(stop)}), so the evidence may be partial.\n")
     verified = _str(task_outcome(run.get("task_outcome_verified"), state))
     if verified and verified != "succeeded":

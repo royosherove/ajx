@@ -134,7 +134,10 @@ func resultsDoc(path string) (int, util.M, error) {
 		}
 		register, err := util.ReadMapStrict(filepath.Join(dir, "asks.json"))
 		if list, ok := register["asks"].([]any); err == nil && ok {
-			run["asks_total"] = len(list)
+			if run["asks_total"] = len(list); len(list) == 0 && register["extraction_status"] != "ok" {
+				run["asks_total"] = nil // what the run asked for is not known: that is not 0 asks
+				problems = append(problems, cut("no register of asks: "+util.OrStr(util.S(register["extraction_status"]), "asks.json does not say that the reporter produced it"), resultsCheckMax))
+			}
 			asks := []any{}
 			for i, a := range util.Maps(list) {
 				if i == resultsTopAsks {

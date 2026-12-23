@@ -168,6 +168,21 @@ func TestResultsTellsTheTruthAboutUnfinishedAndLongRuns(t *testing.T) {
 	}
 }
 
+// A reporter that failed leaves an empty register: that is not 0 asks.
+func TestResultsDoesNotCountAnUnreadRunAsZeroAsks(t *testing.T) {
+	offline(t)
+	tf := threeRunDemo(t)
+	file := filepath.Join(filepath.Dir(tf), "ajx-reports", "orders-cli", "console-demo", "runs", "demo-r2", "asks.json")
+	if err := util.WriteJSON(file, util.M{"asks": []any{}, "extraction_status": "failed: reporter returned no valid register"}); err != nil {
+		t.Fatal(err)
+	}
+	_, text, _ := run(t, "results", tf, "--json")
+	r := util.Maps(decode(t, text)["runs"])[1]
+	if r["asks_total"] != nil || !strings.Contains(strings.Join(util.Strings(r["problems"]), "; "), "no register of asks: failed: reporter returned") {
+		t.Errorf("unread run: %v", r)
+	}
+}
+
 // What `ajx status` shows as trouble must not read as a clean result here.
 func TestResultsNamesRunningFailedAndUncleanRuns(t *testing.T) {
 	offline(t)

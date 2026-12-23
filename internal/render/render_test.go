@@ -209,7 +209,7 @@ func (p *profiles) makeRun(cellID string, rep int, o runOpts) (string, M, M) {
 		"journey_provenance": "self-narrated synthetic account",
 		"stages":             M{"execute": M{"status": "done"}, "render": M{"status": "done"}},
 		"execute": M{"started_at": "2026-01-01T00:00:00Z", "stopped_at": "2026-01-01T00:00:02Z",
-			"stop_reason": "completed"},
+			"stop_reason": "exit", "attempts_at_once": int64(1)},
 	}
 	for k, v := range o.stateExtra {
 		state[k] = v
@@ -746,4 +746,81 @@ func TestCurrentAdapterShapesAndUncontrolledSourcesKeepEvidence(t *testing.T) {
 		t.Fatal(matrix["runs"])
 	}
 	expectIn(t, read(t, filepath.Join(p.out, "index.html")), "Expiry cause unknown")
+}
+
+// atOnce is the execute record of an attempt that ran beside others; 0: an older ajx did not say.
+func atOnce(n int) runOpts {
+	execute := M{"started_at": "2026-01-01T00:00:00Z", "stopped_at": "2026-01-01T00:00:02Z", "stop_reason": "exit"}
+	if n > 0 {
+		execute["attempts_at_once"] = int64(n)
+	}
+	return runOpts{stateExtra: M{"execute": execute}}
+}
+
+// Each attempt says how many ran beside it. Today's `parallel` and an older ajx's plan do not.
+func TestRunTimesAreComparableOnlyWhenEachRunWasAlone(t *testing.T) {
+	for name, c := range map[string]struct {
+		counts     []int
+		comparable any
+		text, page string
+	}{
+		"alone":        {[]int{1, 1}, true, "attempts at once: 1.", "<dt>run times can be compared</dt><dd>yes</dd>"},
+		"side by side": {[]int{3, 3}, false, "attempts at once: 3 (**concurrent runs: wall clock not comparable**).", "<strong>Concurrent runs.</strong>"},
+		"mixed":        {[]int{3, 1}, false, "attempts at once: 3 (sample-r1); 1 (sample-r2) (**concurrent runs", "How many ran at the same time: 3 (sample-r1); 1 (sample-r2).</div>"},
+		"old folder":   {[]int{0, 0}, nil, "attempts at once: not recorded (**wall clock may not be comparable**).", "<dt>run times can be compared</dt><dd>unknown</dd>"},
+		"old and new":  {[]int{0, 1}, nil, "attempts at once: 1 (sample-r2); not recorded (sample-r1) (**wall clock may", "<strong>Run times may not be comparable.</strong>"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newProfiles(t)
+			for i, n := range c.counts {
+				p.makeRun("sample", i+1, atOnce(n))
+			}
+			if err := pyfmt.WriteJSON(filepath.Join(p.out, "matrix-plan.json"), M{"parallel": int64(1), "wall_clock_comparable": true}); err != nil {
+				t.Fatal(err)
+			}
+			matrix := p.matrix()
+			if got := util.Get(matrix, "consistency", "wall_clock_comparable"); got != c.comparable {
+				t.Errorf("wall_clock_comparable: %v, want %v", got, c.comparable)
+			}
+			expectIn(t, read(t, filepath.Join(p.out, "matrix.md")), c.text)
+			expectIn(t, read(t, filepath.Join(p.out, "index.html")), c.page)
+		})
+	}
+}
+
+// A run whose reporter failed has no register: that is not 0 asks, and it is not one of the runs an ask was looked for in.
+func TestARunWithoutARegisterIsNotCounted(t *testing.T) {
+	p := newProfiles(t)
+	for rep := 1; rep <= 3; rep++ {
+		p.makeRun("sample", rep, atOnce(1))
+	}
+	rd := filepath.Join(p.out, "runs", "sample-r2")
+	if err := pyfmt.WriteJSON(filepath.Join(rd, "asks.json"), M{"asks": []any{}, "gates": []any{}, "extraction_status": "failed: reporter returned no valid register"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunReport(rd); err != nil {
+		t.Fatal(err)
+	}
+	synthesize = func(context.Context, M, string, []M, bool, func(string)) ([]M, error) {
+		return []M{{"id": "AJX-001", "title": "Explain", "evidence_status": "observed_friction", "observed_in": int64(2),
+			"members":                    []any{M{"run_id": "sample-r1", "ask_id": "ASK-001"}, M{"run_id": "sample-r3", "ask_id": "ASK-001"}},
+			"representative_observation": M{"run_id": "sample-r1", "text": "seen"}}}, nil
+	}
+	matrix, err := MatrixData(p.sp, MatrixOpts{Synthesize: true, Log: func(string) {}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row := util.Maps(matrix["runs"])[1]; row["asks"] != nil || row["defects"] != nil || row["gates"] != nil {
+		t.Errorf("unread run: asks %v, defects %v, gates %v", row["asks"], row["defects"], row["gates"])
+	}
+	text := read(t, filepath.Join(p.out, "matrix.md"))
+	for _, want := range []string{"| no register | not known |", "\n- sample-r2: failed: reporter returned no valid register\n", " (2 of 3 runs) |",
+		"No register: sample-r2.", "| 2/2 runs |"} {
+		expectIn(t, text, want)
+	}
+	page := read(t, filepath.Join(p.out, "index.html"))
+	expectIn(t, page, "there is no register of what they asked for: sample-r2.</div>")
+	expectIn(t, page, "<td>—<small>no register</small></td>")
+	report := read(t, filepath.Join(rd, "report.html"))
+	expectIn(t, report, "<h2>Product asks</h2><p>Not known</p>")
 }
