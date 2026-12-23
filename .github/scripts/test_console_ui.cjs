@@ -437,7 +437,7 @@ test("Restart names the plan the person saw, and is off when the plan changed si
   assert.equal(ui.restartPlan(snap(sha, { state: "none" })), "", "no approval and no look at the Plan tab: nothing to name");
   const all = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");
   const from = all.indexOf('ui.restartOpen && p.state === "running" && !broken ? h("div", { class: "againbox" }'), box = all.slice(from, all.indexOf('"Cancel")', from));
-  assert.equal(box.split('act("/api/restart", { mode: ').length, 3);
+  assert.equal(box.split('actStop("/api/restart", { mode: ').length, 3, "both ask when the run may belong to another folder");
   assert.equal(box.split(", plan, accept_warnings: ui.acceptWarnings }").length, 3, "both Restart buttons send the plan");
   assert.ok(box.includes('"data-key": "restart-plan-changed"'), "the box says why Restart is off");
   assert.ok(all.includes('if (ui.tab !== "plan" || document.hidden) return;'), "only a Plan tab on screen counts as seen");
@@ -454,6 +454,35 @@ test("Restart names the plan the person saw, and is off when the plan changed si
   for (const line of [sig, head]) assert.ok(line && line.includes("restartPlan(s)") && line.includes("restartFailed(s)"));
   // And when the trial file breaks, is repaired, or names another output folder.
   for (const line of [sig, head]) assert.ok(line.includes("s.trial.error") && line.includes("s.trial.output_dir"));
+});
+
+test("a stop the server asks about ends nothing before a yes to that run", async () => {
+  const all = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");
+  assert.doesNotMatch(all, /\bact\("\/api\/(stop|restart|stages)"/, "every button that can end a run asks");
+  const from = all.indexOf("  async function actStop("), source = all.slice(from, all.indexOf("\n  }\n", from) + 4);
+  // What the server asks, one after the other, then what the person answers.
+  const press = async (path, body, runs, answers) => {
+    const sent = [], asked = [], said = [];
+    const act = async (to, what, okMsg, onError) => {
+      sent.push([to, what]);
+      const run = runs.shift();
+      if (run === undefined) return { ok: true };
+      assert.equal(onError({ data: { unplaced: { run, text: `Run ${run} may be another folder's.` } } }), true, "the page asks, no error is shown");
+      return null;
+    };
+    const actStop = vm.runInNewContext(`(${source.trim()})`, { act, confirm: (q) => { asked.push(q); return answers.shift(); }, toast: (t) => said.push(t) });
+    return { res: await actStop(path, body, "Stopping"), sent: JSON.parse(JSON.stringify(sent)), asked, said };
+  };
+  const plain = await press("/api/stop", {}, [], []);
+  assert.deepEqual([plain.res, plain.sent, plain.asked], [{ ok: true }, [["/api/stop", {}]], []], "a run of this folder: no question");
+  const no = await press("/api/stop", {}, ["12"], [false]);
+  assert.deepEqual([no.res, no.sent, no.said], [null, [["/api/stop", {}]], ["Nothing was stopped."]]);
+  assert.match(no.asked[0], /Run 12 may be another folder's\.\n\nStop it anyway\?/);
+  const yes = await press("/api/restart", { mode: "fresh-folder", plan: "p" }, ["12"], [true]);
+  assert.deepEqual(yes.sent[1], ["/api/restart", { mode: "fresh-folder", plan: "p", unplaced_ok: "12" }]);
+  assert.match(yes.asked[0], /then start a new attempt\?/);
+  const other = await press("/api/stop", {}, ["12", "13"], [true, false]);
+  assert.deepEqual([other.sent.length, other.asked.length, other.said], [2, 2, ["Nothing was stopped."]], "another run by then: asked again");
 });
 
 test("a restart whose new attempt did not start says so until a run starts", () => {
