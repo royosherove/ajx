@@ -203,8 +203,8 @@ func (s *AuthScan) add(line []byte) {
 		return
 	}
 	for _, found := range AuthErrorLines(HideLine(ansiCodes.ReplaceAllString(toValidUTF8(string(line)), ""))) {
-		if !Contains(s.lines, found) && !(passedTest.MatchString(found) && s.passed >= 5) {
-			if passedTest.MatchString(found) {
+		if !Contains(s.lines, found) && !(PassedTest.MatchString(found) && s.passed >= 5) {
+			if PassedTest.MatchString(found) {
 				s.passed++ // a long list of them must not fill the place of an error
 			}
 			s.lines = append(s.lines, found)
@@ -245,8 +245,8 @@ func AuthErrorsOf(res M, streams ...string) []string {
 	return authErrorsOf(res, false, streams...)
 }
 
-// passedTest is how test runners begin or end the line of a test that passed.
-var passedTest = regexp.MustCompile(`^\s*([✓✔√]|ok \d|(--- )?PASS(ED)?\b)|\b(PASSED|ok)\s*(\[\s*\d+%\])?$`)
+// PassedTest is how test runners begin or end the line of a test that passed.
+var PassedTest = regexp.MustCompile(`^\s*([✓✔√]|ok \d|(--- )?PASS(ED)?\b)|\b(PASSED|ok)\s*(\[\s*\d+%\])?$`)
 
 // CheckAuthErrorsOf is AuthErrorsOf for the error output of a check, where a
 // test suite can report. The line of a passed test ("returns 401 Unauthorized
@@ -254,10 +254,29 @@ var passedTest = regexp.MustCompile(`^\s*([✓✔√]|ok \d|(--- )?PASS(ED)?\b)|
 // unless the command ended with 0 and does not hide the exit code of a program
 // in it: then that code says that it worked, whatever a test logged.
 func CheckAuthErrorsOf(res M, command string) []string {
-	if code, ok := Num(res["exit_code"]); ok && code == 0 && !hidesExitCode(command) {
+	if exitCodeSpeaks(res, command) {
 		delete(res, AuthSeen)
 	}
 	return authErrorsOf(res, true, "stderr")
+}
+
+func exitCodeSpeaks(res M, command string) bool {
+	code, ok := Num(res["exit_code"])
+	return ok && code == 0 && !hidesExitCode(command)
+}
+
+// AuthLinesSeen are the errors that a check printed on one stream before the
+// stored end of its output, where they count (see CheckAuthErrorsOf).
+func AuthLinesSeen(res M, command, stream string) []string {
+	if exitCodeSpeaks(res, command) {
+		return nil
+	}
+	return Strings(Get(res, AuthSeen, stream))
+}
+
+// PlainLines are the lines of an output without colours and known secrets.
+func PlainLines(text string) []string {
+	return SplitLines(Hide(ansiCodes.ReplaceAllString(text, "")))
 }
 
 var (
@@ -307,7 +326,7 @@ func authErrorsOf(res M, tests bool, streams ...string) []string {
 			lines = AuthErrorLines(Hide(ansiCodes.ReplaceAllString(Str(res[stream]), "")))
 		}
 		for _, line := range lines {
-			if len(out) < 5 && !Contains(out, line) && !(tests && passedTest.MatchString(line)) {
+			if len(out) < 5 && !Contains(out, line) && !(tests && PassedTest.MatchString(line)) {
 				out = append(out, line)
 			}
 		}

@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -714,6 +715,9 @@ type processReply struct {
 	Left  []int  `json:"left,omitempty"` // what the last stop could not end
 	Error string `json:"error,omitempty"`
 	N     string `json:"n,omitempty"` // the request it answers, on a workerLine
+	// Ended: the worker itself has ended. The Python CLI's owner gives its result.
+	Ended  bool            `json:"ended,omitempty"`
+	Result json.RawMessage `json:"result,omitempty"`
 }
 
 type processIdentityError struct{ message string }
@@ -973,6 +977,40 @@ func processSend(rec ProcessRecord, message map[string]string, deadline time.Tim
 	return reply, nil
 }
 
+// What RecordedWorker answers.
+const (
+	WorkerRuns       = "runs"
+	WorkerChildRuns  = "child_runs" // the worker itself ended, a process it started has not
+	WorkerHasEnded   = "ended"
+	WorkerNotCertain = "unknown"
+)
+
+// RecordedWorker says whether the worker of a launch record still runs,. It only
+// looks: it signals nothing and writes nothing.
+// A process that merely has the recorded pid is "unknown", never "runs".
+func RecordedWorker(path string) string {
+	var rec ProcessRecord
+	if readProcessJSON(path, &rec) != nil || rec.Version != 1 || rec.PID < 0 || rec.PID == 1 || len(rec.Token) != 64 || filepath.Base(rec.Socket) != "control.sock" {
+		return WorkerNotCertain
+	}
+	if rec.Stopped || rec.lastWord() {
+		return WorkerHasEnded
+	}
+	if reply, err := processCall(rec, "status"); err == nil {
+		_, err := os.Stat(filepath.Join(filepath.Dir(rec.Socket), "result.json")) // of an older ajx
+		if reply.Ended || len(reply.Result) > 0 || err == nil {
+			return WorkerChildRuns
+		}
+		return WorkerRuns
+	}
+	if host, err := os.Hostname(); err == nil && rec.Host == host && rec.PID > 1 {
+		if active, err := rec.active(); err == nil && !active {
+			return WorkerHasEnded
+		}
+	}
+	return WorkerNotCertain
+}
+
 // StopRecordedProcess asks the recorded owner to end the worker and every
 // process it started, and waits until no live group member remains.
 // RecordedFamilyEnded then says whether that is proven. Missing identity or a lost owner with live
@@ -1201,6 +1239,7 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 	// starts and the idle owner cannot remain forever.
 	idle := time.AfterFunc(10*time.Second, func() { os.Exit(1) })
 	started := false
+	var workerEnded atomic.Bool
 	var turn sync.Mutex // requests come through the line and through the socket
 	answer := func(req map[string]string, c net.Conn) {
 		turn.Lock()
@@ -1212,7 +1251,7 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 		} else {
 			switch req["action"] {
 			case "status":
-				reply.Left = kin.left
+				reply.Left, reply.Ended = kin.left, workerEnded.Load()
 			case "stop":
 				stopNow = true
 			case "start":
@@ -1222,6 +1261,7 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 					child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
 					began := Now()
 					ended := func(result processResult) {
+						workerEnded.Store(true)
 						result.StartedAt, result.StoppedAt = began, Now()
 						send(line, lineMessage{Result: &result})
 						for line == nil && writeProcessJSON(filepath.Join(control, "result.json"), result) != nil {
