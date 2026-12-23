@@ -1,0 +1,128 @@
+package spec
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	"github.com/royosherove/ajx/internal/builtin"
+	"github.com/royosherove/ajx/internal/plugin"
+	"github.com/royosherove/ajx/internal/util"
+)
+
+// SettingProblems names what a cell asks for and ajx would drop, so the worker
+// would run somewhere else, or with other limits, than the trial file says. A
+// trial with one loads (its recorded results stay readable), but `ajx
+// validate`, `ajx doctor` and every start refuse it. The Python CLI's
+// setting_problems says the same.
+func SettingProblems(sp, cell M) []string {
+	var out []string
+	for _, table := range []struct {
+		name  string
+		items M
+	}{{"cell", cell}, {"[trial]", util.MapOr(sp["trial"])}} {
+		for _, key := range util.SortedKeys(table.items) {
+			for _, want := range []string{"environment", "agent_configuration", "runner"} {
+				if inTrial := table.name == "[trial]"; inTrial && want == "runner" && (key == want || misspelt(key, want)) {
+					out = append(out, fmt.Sprintf("[trial] has no setting %s, so ajx would not use it: write a [runner] table, or runner in the cell", key))
+				} else if misspelt(key, want) {
+					out = append(out, fmt.Sprintf("%s has no setting %s, so ajx would not use it: write %s", table.name, key, want))
+				}
+			}
+		}
+	}
+	out = append(out, util.Strings(sp["_misspelt_tables"])...)
+	if EnvironmentFor(sp, cell) != nil {
+		return out
+	}
+	given := util.Or(cell["runner"], sp["runner"])
+	conf, isTable := given.(M)
+	if name, ok := given.(string); ok {
+		conf = M{"type": name}
+	} else if !isTable && util.Truthy(given) {
+		out = append(out, `runner must be a table, as in runner = { type = "docker", image = "..." }`)
+	}
+	if _, typed := conf["type"]; !typed {
+		for _, key := range []string{"image", "mounts", "args", "prefix"} {
+			if kind := map[bool]string{true: "wrapper", false: "docker"}[key == "prefix"]; conf[key] != nil {
+				out = append(out, fmt.Sprintf(`runner has %s but no type, so the worker would run on this machine: write type = "%s"`, key, kind))
+				break
+			}
+		}
+	}
+	if ownDocker(conf) {
+		out = append(out, builtin.DockerProblems(conf, filepath.Dir(util.S(sp["path"])))...)
+	}
+	return out
+}
+
+// misspeltTables names top-level tables that are close to one ajx reads.
+func misspeltTables(raw M) []any {
+	out := []any{}
+	for _, key := range util.SortedKeys(raw) {
+		for _, want := range []string{"environments", "agent_configurations", "runner"} {
+			if misspelt(key, want) {
+				out = append(out, fmt.Sprintf("the trial file has no table [%s], so ajx would not use it: write [%s]", key, want))
+			}
+		}
+	}
+	return out
+}
+
+// MissingMounts are the folders a docker cell mounts that are not there now.
+func MissingMounts(sp, cell M) []string { return ofDocker(sp, cell, builtin.MissingMounts) }
+
+// MountLines say what each mount of a docker cell is on this machine.
+func MountLines(sp, cell M) []string { return ofDocker(sp, cell, builtin.MountLines) }
+
+// MountsBeside: a docker cell mounts a folder named from trial.toml, which an
+// older ajx gave docker as something else.
+func MountsBeside(sp, cell M) bool {
+	conf, _ := util.Or(cell["runner"], sp["runner"]).(M)
+	return EnvironmentFor(sp, cell) == nil && ownDocker(conf) && builtin.MountsBeside(conf)
+}
+
+func ofDocker(sp, cell M, ask func(conf M, base string) []string) []string {
+	conf, _ := util.Or(cell["runner"], sp["runner"]).(M)
+	if EnvironmentFor(sp, cell) != nil || !ownDocker(conf) {
+		return nil
+	}
+	return ask(conf, filepath.Dir(util.S(sp["path"])))
+}
+
+// ownDocker: the docker runner is ajx's own, not a plugin of that name.
+func ownDocker(conf M) bool {
+	return conf["type"] == "docker" && plugin.Source("runner", "docker") == "builtin"
+}
+
+// misspelt: key is want but for its case, its separators or up to two slips of
+// a letter (one in a short name).
+func misspelt(key, want string) bool {
+	if key == want {
+		return false
+	}
+	plain := strings.NewReplacer("_", "", "-", "", " ", "")
+	a, b := []rune(plain.Replace(strings.ToLower(key))), []rune(plain.Replace(want))
+	rows := make([][]int, len(a)+1)
+	for i := range rows {
+		rows[i] = make([]int, len(b)+1)
+		rows[i][0] = i
+	}
+	for j := range b {
+		rows[0][j+1] = j + 1
+	}
+	for i := range a {
+		for j := range b {
+			cost := rows[i][j]
+			if a[i] != b[j] {
+				cost++
+			}
+			cost = min(cost, rows[i+1][j]+1, rows[i][j+1]+1)
+			if i > 0 && j > 0 && a[i] == b[j-1] && a[i-1] == b[j] {
+				cost = min(cost, rows[i-1][j-1]+1) // two letters swapped
+			}
+			rows[i+1][j+1] = cost
+		}
+	}
+	return rows[len(a)][len(b)] <= min(2, len(b)/5)
+}
