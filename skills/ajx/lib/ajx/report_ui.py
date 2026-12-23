@@ -417,6 +417,8 @@ def review_notice(run, data):
 def changed_notice(files):
     if not files:
         return ""
+    if str(files).startswith(inputfiles.NOT_KNOWN):
+        return f'<div class="notice bad">{esc(files)}</div>'
     return (f'<div class="notice bad"><strong>{inputfiles.CHANGED_SINCE}</strong> {esc(files)}. '
             f'{inputfiles.CHANGED_SINCE_HELP}</div>')
 

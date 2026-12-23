@@ -837,6 +837,7 @@ func (r *Run) stageExecute() error {
 	exec["stop_reason"] = "running"
 	exec["process_record"] = r.processRecordPath()
 	r.State["execute"] = exec
+	r.State["agent_folders"] = spec.AgentFolders(r.Spec, r.Cell)
 	if err := r.save(); err != nil {
 		return err
 	}

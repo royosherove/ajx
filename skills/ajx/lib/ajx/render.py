@@ -810,7 +810,8 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since):
           f"Task prompt sha256 `{consistency['prompt_sha256'][:16]}…`; {len(rows)} run(s) across {len(cells)} cell(s); "
           f"order seed {spec['trial']['order_seed']}; parallel {spec['trial']['parallel']}"
           + ("" if consistency["wall_clock_comparable"] else " (**concurrent runs: wall clock not comparable**)") + ".", "",
-          *([f"**{inputfiles.CHANGED_SINCE}** {_profile_md(changed_since)}. {inputfiles.CHANGED_SINCE_HELP}", ""]
+          *([f"**{_profile_md(changed_since)}**", ""] if changed_since.startswith(inputfiles.NOT_KNOWN) else
+            [f"**{inputfiles.CHANGED_SINCE}** {_profile_md(changed_since)}. {inputfiles.CHANGED_SINCE_HELP}", ""]
             if changed_since else []),
           "## Runs", "",
           "| Run | Harness | Model (observed) | Config | Environment / backend | Agent profile / skills / plugins / hooks (declared) | Environment cleanup | Verified | Declared (excerpt) | Stop | Wall clock | Tool calls | Failed | Retries | Output tokens | Asks (defects) | Gates | Journey | Report |",

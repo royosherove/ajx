@@ -119,7 +119,7 @@ def _record_inputs(c, spec, log):
         if c.record is None:
             log("This output folder has no record of the files and settings its attempts were made with (an older ajx "
                 "made it), so ajx cannot tell whether a file, an [env] value or the worker's command changed since. "
-                "From now on it can.")
+                "The commands go on saying so; changes from now on are named.")
     c.save(spec)
 
 
@@ -903,6 +903,7 @@ class Run:
         requested = {k: self.cell.get(k) for k in ("harness", "model", "effort", "config", "auth")}
         self.state["execute"] = {**planned, "requested": requested, "started_at": now(), "stopped_at": None,
                                  "stop_reason": "running", "process_record": str(self.process_record)}
+        self.state["agent_folders"] = inputfiles.agent_folders(self.spec, self.cell)
         self.save()
         try:
             proc = self.harness.execute({**self.ctx(), "process_record": self.process_record})
@@ -1919,6 +1920,12 @@ def refuse_output(spec, plan=None):
             "A check, a command or the worker may depend on them, so the recorded results are not today's, and nothing "
             "was run or checked again; use a new output directory, undo the changes (put a changed or missing "
             "file back, move a new file or a saved output away), or request only cleanup stages to recover the original attempts")
+    if inputs.doubt:
+        raise specmod.SpecError(
+            "it is not known whether the attempts in this output folder are about today's files: an older ajx made them "
+            f"and recorded none, and now this is other: {inputfiles.listing(inputs.doubt)}. Nothing was run or checked again; "
+            "use a new output directory, put back what was there when this ajx first ran here, or request only cleanup "
+            "stages to recover the original attempts")
     for cell, rep in specmod.run_plan(spec) if plan is None else plan:
         Run(spec, cell, rep, None, read_only=True)
     return inputs
@@ -2024,7 +2031,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             if not recovery:   # cleanup makes no verdict
                 since.note_end(spec)
         render.matrix_report(spec, synthesize=synthesize and not recovery, log=log,
-                             changed_since=inputfiles.listing(since.changed))
+                             changed_since=since.since())
     finally:
         release_lock(lock)
     return meta

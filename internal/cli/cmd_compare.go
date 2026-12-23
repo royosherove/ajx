@@ -245,7 +245,20 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 		differences = append(differences, util.M{"what": d.What, "before": clean(d.Before, alike), "after": clean(d.After, alike)})
 	}
 	if len(sides["before"]) > 0 && len(sides["after"]) > 0 {
-		checked, starting := spec.CompareInputs(outputFolderOf(sides["before"]), outputFolderOf(sides["after"]))
+		before, after := outputFolderOf(sides["before"]), outputFolderOf(sides["after"])
+		attempts := func(runs []compareRun) (ids []string) {
+			for _, r := range runs {
+				ids = append(ids, filepath.Base(realDir(r.Dir)))
+			}
+			return ids
+		}
+		settings := spec.CompareSettings(spec.SettingsSide{Out: before, Attempts: attempts(sides["before"])},
+			spec.SettingsSide{Out: after, Attempts: attempts(sides["after"])})
+		for _, what := range settings.Differ {
+			differences = append(differences, util.M{"what": what, "before": []any{"as recorded"}, "after": []any{"another"}})
+		}
+		unchecked = append(unchecked, settings.Unknown...)
+		checked, starting := spec.CompareInputs(before, after)
 		for _, d := range []struct {
 			what string
 			spec.InputDiff
@@ -415,9 +428,14 @@ func cmdCompare(ns *Namespace) (int, error) {
 		settled[what] = true
 	}
 	var same, conditions []string
-	for _, what := range append(compare.ConditionNames(), compareCheckFiles, compareStartingFiles) {
-		// A check whose file is another one is not the same check.
-		if !settled[what] && !(what == "checks" && settled[compareCheckFiles] && (util.Contains(unsure, compareCheckFiles) || !util.Contains(unchecked, compareCheckFiles))) {
+	differs := func(what string) bool {
+		return settled[what] && (util.Contains(unsure, what) || !util.Contains(unchecked, what))
+	}
+	for _, what := range append(compare.ConditionNames(), compareCheckFiles, compareStartingFiles, spec.EnvValues, spec.WorkerCommand,
+		spec.RunnerSetting, spec.OwnFolders, spec.OtherInputs) {
+		// A check whose file is another one is not the same check, and settings with another skill are not the same settings.
+		if !settled[what] && !(what == "checks" && differs(compareCheckFiles)) &&
+			!(what == "agent settings" && (differs(compare.SkillsAndProfile) || differs(spec.OwnFolders))) {
 			same = append(same, what)
 		}
 	}

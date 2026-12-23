@@ -99,7 +99,7 @@ func TestCompareJSONContract(t *testing.T) {
 		r["verified"] != "succeeded" || r["harness"] != "codex" || r["model"] != "example-model" || r["product_version"] != "1.2.0" {
 		t.Errorf("run: %v", r)
 	}
-	if util.Compact(doc["not_checked"]) != `["reporter","files a check can read","starting files"]` {
+	if util.Compact(doc["not_checked"]) != `["time limit","reporter","[env] values","worker command","runner","own agent folders","setup and task inputs","files a check can read","starting files"]` {
 		t.Errorf("not checked: %s", util.Compact(doc["not_checked"]))
 	}
 	if doc["fair"] != true || len(util.List(doc["differences"])) != 0 || len(util.List(doc["warnings"])) != 0 {
@@ -677,7 +677,7 @@ func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
 	offline(t)
 	out, before, after := exampleRuns(t)
 	_, text, _ := run(t, "compare", before, after)
-	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, task text, checks. Not recorded, so not checked: reporter, files a check can read, starting files.\n") ||
+	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, skills and agent profile, task text, checks. Not recorded, so not checked: time limit, reporter, [env] values, worker command, runner, own agent folders, setup and task inputs, files a check can read, starting files.\n") ||
 		strings.Contains(text, "Not a fair compare") {
 		t.Errorf("text:\n%s", text)
 	}
@@ -685,7 +685,7 @@ func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
 	editJSON(t, filepath.Join(after, "run.json"), func(doc util.M) { delete(util.MapOr(doc["agent"]), "model_id") })
 	_, text, _ = run(t, "compare", before, after)
 	if !strings.HasPrefix(text, "Not a fair compare: the sides differ in model.\n  model: example-model -> (not recorded)\n") ||
-		!strings.Contains(text, "\nSame on both sides: product, harness, harness version, agent settings, task text, checks. Not recorded, so not checked: reporter, files a check can read, starting files.\n") {
+		!strings.Contains(text, "\nSame on both sides: product, harness, harness version, agent settings, skills and agent profile, task text, checks. Not recorded, so not checked: time limit, reporter, [env] values, worker command, runner, own agent folders, setup and task inputs, files a check can read, starting files.\n") {
 		t.Errorf("text:\n%s", text)
 	}
 	editJSON(t, filepath.Join(after, "run.json"), func(doc util.M) { util.MapOr(doc["agent"])["model_id"] = "example-model" })
@@ -701,8 +701,8 @@ func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
 	b, a := trial("baseline-codex-r1"), trial("revised-codex-r1")
 	doc := compareJSON(t, 0, b, a)
 	_, text, _ = run(t, "compare", b, a)
-	if doc["fair"] != true || util.Compact(doc["not_checked"]) != `["harness","reporter","files a check can read","starting files"]` ||
-		!strings.Contains(text, "\nSame on both sides: product, harness version, model, agent settings, task text, checks. Not recorded, so not checked: harness, reporter, files a check can read, starting files.\n") {
+	if doc["fair"] != true || util.Compact(doc["not_checked"]) != `["harness","time limit","reporter","[env] values","worker command","runner","own agent folders","setup and task inputs","files a check can read","starting files"]` ||
+		!strings.Contains(text, "\nSame on both sides: product, harness version, model, agent settings, skills and agent profile, task text, checks. Not recorded, so not checked: harness, time limit, reporter, [env] values, worker command, runner, own agent folders, setup and task inputs, files a check can read, starting files.\n") {
 		t.Errorf("%s\n%s", util.Compact(doc["not_checked"]), text)
 	}
 	// every condition recorded and equal: no second sentence
@@ -713,7 +713,7 @@ func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
 		})
 	}
 	_, text, _ = run(t, "compare", before, after)
-	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, task text, checks, reporter. Not recorded, so not checked: files a check can read, starting files.\n") {
+	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, skills and agent profile, task text, checks, reporter. Not recorded, so not checked: time limit, [env] values, worker command, runner, own agent folders, setup and task inputs, files a check can read, starting files.\n") {
 		t.Errorf("text:\n%s", text)
 	}
 }
@@ -836,5 +836,106 @@ func TestCompareSeesOtherCheckAndStartingFiles(t *testing.T) {
 	editJSON(t, filepath.Join(a, "input-files.json"), func(doc util.M) { doc["settings"] = util.M{"key": "other"} })
 	if doc := compareJSON(t, 0, b, a); doc["fair"] != true || !strings.Contains(util.Compact(doc["not_checked"]), check) {
 		t.Errorf("another key: %v %v", doc["differences"], doc["not_checked"])
+	}
+}
+
+// What run.json and the two output folders record about the worker's
+// conditions is compared: other settings are never called the same.
+func TestCompareSeesOtherSkillsAndSettings(t *testing.T) {
+	offline(t)
+	_, before, _ := exampleRuns(t)
+	skill := func(sha string) util.M {
+		return util.M{"skills": util.M{"mode": "selected", "entries": []any{util.M{"name": "csv", "sha256": sha}}},
+			"plugins": util.M{"mode": "none"}, "hooks": util.M{"mode": "none"}}
+	}
+	side := func(change func(run, plan, record util.M)) string {
+		dir := filepath.Join(t.TempDir(), "o")
+		copyTree(t, before, filepath.Join(dir, "runs", "c-r1"))
+		plan := util.M{"task_inputs": util.M{"fixture_dir": nil, "setup": []any{}}, "cells_contract": util.M{"cells": util.M{"c": util.M{"harness": "x"}}}}
+		record := util.M{"recorded_at": "2026-01-01T00:00:00.000Z", "files": util.M{"trial": util.M{"a": "a 1"}}, "ajx_files": []any{},
+			"settings": util.M{"key": "k", "trial_sha256": "same", "cells": util.M{"c": util.M{"env": "e1", "worker": nil, "runner": nil}}}}
+		editJSON(t, filepath.Join(dir, "runs", "c-r1", "run.json"), func(run util.M) {
+			run["agent_configuration"], run["constraints"] = skill("aaa"), util.M{"time_limit_seconds": 60}
+			change(run, plan, record)
+		})
+		folders := util.MapOr(util.Or(record["test_folders"], util.M{"c-r1": util.M{"~/.kiro/skills": "one"}}))
+		for id, marks := range folders {
+			if err := util.WriteJSON(filepath.Join(dir, "runs", id, "state.json"), util.M{"stages": util.M{}, "agent_folders": marks}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for name, doc := range map[string]util.M{"matrix-plan.json": plan, "input-files.json": record} {
+			if err := util.WriteJSON(filepath.Join(dir, name), doc); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	cell := func(record util.M) util.M {
+		return util.MapOr(util.MapOr(util.MapOr(record["settings"])["cells"])["c"])
+	}
+	b := side(func(_, _, _ util.M) {})
+	for name, c := range map[string]struct {
+		change             func(run, plan, record util.M)
+		differ, notChecked string
+	}{
+		"the same":          {func(_, _, _ util.M) {}, "", ""},
+		"a skill's content": {func(run, _, _ util.M) { run["agent_configuration"] = skill("bbb") }, "skills and agent profile", ""},
+		"no profile":        {func(run, _, _ util.M) { run["agent_configuration"] = nil }, "skills and agent profile", ""},
+		"the time limit":    {func(run, _, _ util.M) { run["constraints"] = util.M{"time_limit_seconds": 50} }, "time limit", ""},
+		"an [env] value":    {func(_, _, r util.M) { cell(r)["env"] = "e2" }, "[env] values", ""},
+		"a [runner]":        {func(_, _, r util.M) { cell(r)["runner"] = "r" }, "runner", ""},
+		"another key": {func(_, _, r util.M) {
+			util.MapOr(r["settings"])["key"] = "k2"
+			util.MapOr(r["settings"])["trial_sha256"] = "other"
+			cell(r)["env"] = "e2"
+		}, "", "[env] values"},
+		"no key could be made": {func(_, _, r util.M) { util.MapOr(r["settings"])["key"] = nil; cell(r)["env"] = "set" }, "", ""},
+		"no key, another trial": {func(_, _, r util.M) {
+			util.MapOr(r["settings"])["key"], util.MapOr(r["settings"])["trial_sha256"], cell(r)["env"] = nil, "other", "set"
+		}, "", "[env] values"},
+		"another checkout": {func(_, _, r util.M) {
+			util.MapOr(r["settings"])["key"], util.MapOr(r["settings"])["trial_sha256"] = "k2", "same"
+			cell(r)["env"] = "e2"
+		}, "", ""},
+		"the person's skills":   {func(_, _, r util.M) { r["test_folders"] = util.M{"c-r1": util.M{"~/.kiro/skills": "two"}} }, "own agent folders", ""},
+		"skills not looked at":  {func(_, _, r util.M) { r["test_folders"] = util.M{"c-r1": nil} }, "", "own agent folders"},
+		"a setup command":       {func(_, p, _ util.M) { util.MapOr(p["task_inputs"])["setup"] = []any{"x"} }, "setup and task inputs", ""},
+		"an older ajx made one": {func(_, _, r util.M) { r["adopted_at"] = "2026-01-02T00:00:00.000Z" }, "", "[env] values+worker command+runner+files a check can read+starting files"},
+	} {
+		dir := side(c.change)
+		doc := compareJSON(t, 0, b, dir)
+		var differ, notChecked []string
+		for _, d := range util.Maps(doc["differences"]) {
+			differ = append(differ, util.S(d["what"]))
+		}
+		for _, what := range util.Strings(doc["not_checked"]) {
+			if what != "reporter" {
+				notChecked = append(notChecked, what)
+			}
+		}
+		_, text, _ := run(t, "compare", b, dir)
+		same := strings.Contains(text, "model, agent settings, ")
+		if strings.Join(differ, "+") != c.differ || strings.Join(notChecked, "+") != c.notChecked || doc["fair"] != (c.differ == "") ||
+			same != (c.differ != "skills and agent profile" && c.differ != "own agent folders") {
+			t.Errorf("%s: fair %v, differ %v, not checked %v\n%s", name, doc["fair"], differ, notChecked, text)
+		}
+	}
+	// Two attempts of one folder: each has its own cell's settings and its own skills.
+	dir := side(func(_, _, r util.M) {
+		util.MapOr(util.MapOr(r["settings"])["cells"])["d"] = util.M{"env": "e2", "worker": nil, "runner": nil}
+		r["test_folders"] = util.M{"c-r1": util.M{"~/.kiro/skills": "one"}, "c-r2": util.M{"~/.kiro/skills": "two"}, "d-r1": util.M{"~/.kiro/skills": "one"}}
+	})
+	for id, want := range map[string]string{"c-r2": "own agent folders", "d-r1": "[env] values"} {
+		run, _ := os.ReadFile(filepath.Join(dir, "runs", "c-r1", "run.json"))
+		os.WriteFile(filepath.Join(dir, "runs", id, "run.json"), run, 0o644)
+		for _, name := range []string{"asks.json", "verify.json"} {
+			data, _ := os.ReadFile(filepath.Join(dir, "runs", "c-r1", name))
+			os.WriteFile(filepath.Join(dir, "runs", id, name), data, 0o644)
+		}
+		doc := compareJSON(t, 0, filepath.Join(dir, "runs", "c-r1"), filepath.Join(dir, "runs", id))
+		if got := util.Maps(doc["differences"]); len(got) != 1 || got[0]["what"] != want {
+			t.Errorf("c-r1 and %s: %v", id, got)
+		}
 	}
 }

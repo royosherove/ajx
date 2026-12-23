@@ -168,6 +168,11 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 				"output directory, undo the changes (put a changed or missing file back, move a new file or a saved output away), or request only cleanup stages to recover the original attempts",
 				spec.InputList(inputs.Changed))
 		}
+		if len(inputs.Doubt) > 0 {
+			return nil, spec.Errorf("it is not known whether the attempts in this output folder are about today's files: an older ajx made them "+
+				"and recorded none, and now this is other: %s. Nothing was run or checked again; use a new output directory, put back what was "+
+				"there when this ajx first ran here, or request only cleanup stages to recover the original attempts", spec.InputList(inputs.Doubt))
+		}
 	}
 	if recovery {
 		// Unstarted repetitions own nothing; never create new attempts during recovery.
@@ -332,7 +337,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		return meta, &interruptError{}
 	}
 	if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: o.Synthesize && !recovery, Log: log, Ctx: ctx,
-		ChangedSince: spec.InputList(since.Changed)}); err != nil {
+		ChangedSince: since.Since()}); err != nil {
 		if util.Interrupted(err) || ctx.Err() != nil {
 			return meta, &interruptError{}
 		}
@@ -351,7 +356,8 @@ func recordInputs(sp M, checked *matrixInspection, log func(string)) error {
 	if c.Started {
 		if c.Record == nil {
 			log("This output folder has no record of the files and settings its attempts were made with (an older ajx made it), so " +
-				"ajx cannot tell whether a file, an [env] value or the worker's command changed since. From now on it can.")
+				"ajx cannot tell whether a file, an [env] value or the worker's command changed since. The commands go on saying so; " +
+				"changes from now on are named.")
 		}
 	}
 	return c.Save(sp)

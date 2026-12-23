@@ -1070,6 +1070,8 @@ def _trial_of(out, spec):
 
 
 def _changed_line(changed):
+    if changed.startswith(inputfiles.NOT_KNOWN):
+        return changed
     return f"CHANGED SINCE THESE RUNS: {changed}\n{inputfiles.CHANGED_SINCE_HELP}"
 
 
@@ -1227,7 +1229,7 @@ def cmd_export(args):
         return _fail(f"export: --dest must not be the run directory itself ({run_dir})")
     trial = _trial_of(out, spec)
     since = runner.inputs_since(trial) if trial else None
-    changed = inputfiles.listing(since.changed) if since else ""
+    changed = since.since() if since else ""
     if changed:
         print(_changed_line(changed), file=sys.stderr)
     if issue:
@@ -1287,8 +1289,7 @@ def cmd_report(args):
 def _report(args):
     spec = specmod.load(args.trial)
     out = Path(spec["trial"]["output_dir"])
-    since = runner.inputs_since(spec)
-    changed = inputfiles.listing(since.changed)
+    changed = runner.inputs_since(spec).since()
 
     def log(message):
         if sys.stderr is None:  # closed by the caller; print() would use stdout, which is the path only
