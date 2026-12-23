@@ -80,7 +80,14 @@ func WritePage(path, text string) error {
 		}
 		PageNote(fmt.Sprintf("%s %s. That version is kept as %s", path, why, filepath.Base(kept)))
 	}
-	return WriteFileAtomic(path, []byte(MarkPage(text)), 0o644)
+	info, statErr := os.Lstat(path)
+	if err := WriteFileAtomic(path, []byte(MarkPage(text)), 0o644); err != nil {
+		return err
+	}
+	if statErr == nil { // a page others may read stays one
+		return os.Chmod(path, info.Mode().Perm())
+	}
+	return nil
 }
 
 var keptPage = regexp.MustCompile(`^.+\.earlier(-\d+)?\.(md|html)$`)

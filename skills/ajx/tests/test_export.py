@@ -271,6 +271,9 @@ class ExportRunTest(unittest.TestCase):
             self.assertEqual((folder / "asks.earlier-3.md").read_bytes(), b"no mark \xff\n")
             self.assertEqual(unmark_page(page.read_text()), "six\n")
             self.assertIn("was changed after ajx wrote it. That version is kept as asks.earlier.md", notes.getvalue())
+            page.chmod(0o640)
+            write_page(page, "six\n")
+            self.assertEqual(stat.S_IMODE(page.stat().st_mode), 0o640)
             target = folder / "target.txt"
             target.write_text("theirs")
             page.unlink()

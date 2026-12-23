@@ -179,7 +179,7 @@ func headerOf(name string, label any, array bool) string {
 	if array {
 		return name
 	}
-	return name + "." + pyStr(label)
+	return name + "." + Key(pyStr(label))
 }
 
 // readsAs reports whether the entries of name in the text are want.

@@ -419,7 +419,7 @@
     return h("div", { class: "disk-choice" },
       h("div", { class: "row" }, h("button", { type: "button", "aria-expanded": String(Boolean(disk)), onclick: disk ? hide : show },
         disk ? `Hide the saved ${name}` : `Show the saved ${name}`)),
-      disk ? [h("textarea", { class: "mono", rows: 10, readonly: true, "aria-label": `${name} as it is saved now`, "data-key": "disk-" + name }, disk.text),
+      disk ? [h("textarea", { class: "mono", rows: Math.min(10, disk.text.split("\n").length + 1), readonly: true, "aria-label": `${name} as it is saved now`, "data-key": "disk-" + name }, disk.text),
               h("div", { class: "row" },
                 mine ? h("button", { type: "button", onclick: mine }, "Save my text over it") : null,
                 h("button", { type: "button", onclick: theirs }, "Use this one and drop my text"))] : null);
@@ -496,6 +496,11 @@
     if (s.trial.error) {
       main.push(h("div", { class: "card err" }, h("h2", { text: "AJX cannot load this trial file" }), h("pre", { text: s.trial.error }),
                   h("p", { class: "note", text: "Fix it under Advanced, or ask your agent. Nothing can start until the trial loads." })));
+    }
+    if (Coach.dirty()) {
+      main.push(h("div", { class: "warnbox" }, h("b", { text: "You have changes that are not saved. " }),
+        "They were made in the page's usual form, which cannot show the trial file as it is now. They come back when it can.",
+        h("div", { class: "row disk-choice" }, h("button", { type: "button", onclick: () => { Coach.drop(); renderTab("plan", true); } }, "Drop those changes"))));
     }
     main.push(promptCard(s), checksCard(s), placeCard(s), agentsCard(s), advancedCard(s));
     return [h("div", { class: "grid" }, h("div", {}, ...main), h("aside", { class: "side" }, startCard(s)))];
@@ -911,7 +916,7 @@
       snap: null, saved: null, cur: null, savedSig: "", base: { sha: "", prompt: "" }, serverSig: null, stale: false,
       adoptNext: false, open: null, tab: "check", recipe: null, flash: new Set(), changed: new Set(), pv: new Set(),
       prev: false, full: false, undo: [], typing: null, note: "", preview: null, saving: false, fileText: null,
-      timer: null, flashTimer: null, addText: "", addWhy: "", addBase: null, press: false, held: false, drag: null, lastLock: undefined, opened: false, el: null, seq: 0,
+      timer: null, flashTimer: null, adds: {}, press: false, held: false, drag: null, lastLock: undefined, opened: false, el: null, seq: 0,
     };
 
     // ---------------------------------------------------------------- small helpers
@@ -1414,6 +1419,7 @@
     function commit(label, fn, o = {}) {
       if (P.saving) { toast("Saving… make that change again in a moment.", true); return; }
       if (!can(o.path || "*")) { toast(lockKind() === "job" ? "Locked while a run or command is in progress." : "Locked for this output folder: its attempts used these settings.", true); return; }
+      if (addProblem().length) { toast(`Finish what you typed in the Add box first, or clear it. ${addProblem()[0]}`, true); paintAll(); return; }
       const before = clone(P.cur), x = clone(P.cur);
       P.note = "";
       const ret = fn(x);
@@ -1426,6 +1432,7 @@
       }
       const id = pushUndo(before);
       P.typing = null;
+      P.adds = {};
       P.cur = x;
       flashNodes(changeList(before, x).map((c) => c.node));
       if (target) P.open = target;
@@ -1446,6 +1453,7 @@
       const before = P.cur;
       P.cur = top.m;
       P.typing = null;
+      P.adds = {};
       flashNodes(changeList(before, P.cur).map((c) => c.node));
       settle();
       if (P.open && !popDef(P.open)) P.open = null;
@@ -1458,6 +1466,7 @@
       const before = P.cur;
       P.cur = clone(P.saved);
       P.typing = null;
+      P.adds = {};
       P.preview = null;
       flashNodes(changeList(before, P.cur).map((c) => c.node));
       settle();
@@ -1468,7 +1477,7 @@
     function onText(el, path, o) {
       if (!can(path) || P.saving) return;
       if (P.typing !== path) { pushUndo(); P.typing = path; }
-      let v = el.value;
+      let v = o.cmd ? el.value.replace(/\n+$/, "") : el.value;
       if (o.num) v = v.trim() === "" ? "" : Number.isFinite(Number(v)) ? Number(v) : v;
       setP(P.cur, path, v);
       if (o.ns) el.classList.toggle("cp-bad", /\s/.test(el.value));
@@ -1583,10 +1592,10 @@
     // o.cmd: a command. Always a box of lines, for a one-line field would glue pasted lines into another command.
     const rowsOf = (text) => Math.min(8, Math.max(1, String(text ?? "").split("\n").length));
     function inp(path, o = {}) {
-      if (o.cmd) o = { mono: 1, area: 1, rows: rowsOf(getP(P.cur, path)), ...o };
+      if (o.cmd) o = { mono: 1, area: 1, cls: " cp-lines", rows: rowsOf(getP(P.cur, path)), ...o };
       const v = o.value !== undefined ? o.value : getP(P.cur, path);
       const el = h(o.area ? "textarea" : "input", {
-        type: o.area ? null : o.num ? "number" : "text", class: "cp-in" + (o.mono ? " cp-mono" : ""), "data-key": "cp:" + path,
+        type: o.area ? null : o.num ? "number" : "text", class: "cp-in" + (o.mono ? " cp-mono" : "") + (o.cls || ""), "data-key": "cp:" + path,
         placeholder: o.ph || null, list: o.list || null, rows: o.area ? o.rows || 3 : null, step: o.num ? o.step || "any" : null,
         min: o.min ?? null, spellcheck: o.mono || o.ns ? "false" : null, autocomplete: "off", disabled: !can(o.lock || path) || null, readonly: P.saving || null,
         "aria-label": o.aria || null, oninput: (e) => { if (o.cmd) e.target.rows = rowsOf(e.target.value); onText(e.target, path, o); },
@@ -1609,38 +1618,38 @@
         h("span", { text }));
     }
     // What is typed in an Add box is part of the draft from the first letter, so Save takes it in and Start
-    // waits for it. Until it is added, or another edit begins, it shows in its box and not in the list.
-    const adding = (path) => P.typing === "add:" + path;
-    const addProblem = () => (String(P.typing).startsWith("add:") && P.addWhy ? [P.addWhy] : []);
-    const listed = (path, list) => (adding(path) && P.addText.trim() ? list.slice(0, -1) : list);
+    // waits for it. P.adds holds each such box's text by its list; the entry is then the last of that list.
+    // It shows in its box, not in the list, until it is added or the editors are drawn anew after another change.
+    const typedAdd = (path) => Boolean(P.adds[path] && P.adds[path].text.trim());
+    const listed = (path, list) => (typedAdd(path) ? list.slice(0, -1) : list);
+    const addProblem = () => Object.entries(P.adds).filter(([path, a]) => typedAdd(path) && a.why).map(([, a]) => a.why);
     function addRow(path, ph, push, o = {}) {
       const lock = o.lock || path, ok = can(lock);
-      const input = h(o.cmd ? "textarea" : "input", { type: o.cmd ? null : "text", rows: o.cmd ? 1 : null, class: "cp-in" + (o.mono || o.cmd ? " cp-mono" : ""), "data-key": "cp-add:" + path,
+      const input = h(o.cmd ? "textarea" : "input", { type: o.cmd ? null : "text", rows: o.cmd ? 1 : null, class: "cp-in" + (o.mono || o.cmd ? " cp-mono" : "") + (o.cmd ? " cp-lines" : ""), "data-key": "cp-add:" + path,
                                  placeholder: ph, title: o.cmd ? "Enter adds it. Shift+Enter starts a new line." : null, readonly: P.saving || null,
                                  list: o.list || null, spellcheck: "false", autocomplete: "off", disabled: !ok || null, "aria-label": o.aria || ph,
                                  onkeydown: (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); go(); } },
                                  oninput: () => {
                                    if (!can(lock) || P.saving) return;
-                                   if (!adding(path)) { P.addBase = clone(P.cur); pushUndo(); P.typing = "add:" + path; }
-                                   P.addText = input.value;
-                                   P.cur = clone(P.addBase);
-                                   if (input.value.trim()) push(P.cur, input.value.trim());
-                                   P.addWhy = input.value.trim() && o.check ? o.check(input.value.trim()) || "" : "";
-                                   if (o.cmd) input.rows = rowsOf(input.value);
+                                   if (P.typing !== "add:" + path) { pushUndo(); P.typing = "add:" + path; }
+                                   const text = input.value, v = text.trim();
+                                   if (typedAdd(path)) getP(P.cur, path).pop();
+                                   if (v) push(P.cur, v);
+                                   P.adds[path] = { text, why: v && o.check ? o.check(v) : null };
+                                   if (o.cmd) input.rows = rowsOf(text);
                                    if (settle()) paintAll(); else paintLive();
                                    schedulePreview();
                                  } });
-      input.value = adding(path) ? P.addText : "";
+      input.value = P.adds[path] ? P.adds[path].text : "";
       if (o.cmd) input.rows = rowsOf(input.value);
       const go = () => {
-        const v = input.value.trim();
-        if (!v || !adding(path) || P.saving) return;
-        const why = o.check ? o.check(v) : null;
-        if (why) { toast(why, true); return; }
-        const id = P.undo.length ? P.undo[P.undo.length - 1].id : 0;
+        if (!typedAdd(path) || P.saving) return;
+        if (P.adds[path].why) { toast(P.adds[path].why, true); return; }
+        const top = P.typing === "add:" + path && P.undo[P.undo.length - 1];
+        delete P.adds[path];
         P.typing = null;
         paintAll("cp-add:" + path);
-        toast(o.label || "Added it", false, { label: "Undo", fn: () => undo(id) });
+        toast(o.label || "Added it", false, top ? { label: "Undo", fn: () => undo(top.id) } : null);
       };
       return h("div", { class: "cp-lr" }, input, h("button", { type: "button", class: "cp-mini", disabled: !ok || null, onclick: go }, "Add"));
     }
@@ -2458,6 +2467,7 @@
       P.serverSig = stable([s.plan_model, s.trial.sha256, (s.trial.prompt || {}).sha256]);
       P.undo = [];
       P.typing = null;
+      P.adds = {};
       P.preview = null;
       P.stale = false;
       P.adoptNext = false;
@@ -2506,7 +2516,10 @@
       P.prevEl = h("div", { class: "cp-prev", role: "region", "aria-label": "What this writes", hidden: true });
       P.barEl = h("div", { class: "cp-bar", role: "region", "aria-label": "Unsaved changes", hidden: true });
       P.barEl.addEventListener("pointerdown", () => { P.press = true; });
-      for (const end of ["pointerup", "pointercancel"]) addEventListener(end, () => { if (P.press) setTimeout(() => { P.press = false; P.held = false; paintBar(); }); });
+      // A finger's press ends before the field is left and the click comes, so a click ends it, or half a second without one.
+      for (const [end, wait] of [["click", 0], ["pointerup", 500], ["pointercancel", 0]]) {
+        addEventListener(end, () => { if (P.press) setTimeout(() => { P.press = false; P.held = false; paintBar(); }, wait); });
+      }
       P.more = h("details", { class: "cp-card cp-more", "data-key": "cp-more", "data-more": "", "data-zone": "more",
                              ontoggle: () => { const a = P.open && anchor(P.open); if (P.open && !P.more.open && !(a && onScreen(a))) closePop(); else placePop(); } },
         h("summary", {}, "More settings", h("small", { text: "the reporter, accounts, where the worker runs, the output folder, the trial file" })),
@@ -2562,7 +2575,8 @@
 
     // Repaint what depends on edits made outside the coach (the trial.toml editor under Advanced).
     function touch() { if (P.el && P.el.isConnected && P.snap) { paintStart(); paintBar(); } }
-    return { render, touch, dirty: () => Boolean(P.el && P.el.isConnected) && (dirty() || P.stale),
+    return { render, touch, dirty: () => Boolean(P.cur) && (dirty() || P.stale),
+             drop: () => { P.serverSig = null; P.cur = clone(P.saved); P.stale = false; P.adds = {}; },
              shared: { envName, envFacts, modelsOf, simulated, plural, stable, FOLDER, BOUNDARY } };  // pure helpers the Live map reuses
   })();
 
@@ -3478,7 +3492,7 @@
   async function exportRun(key, id, replace) {
     delete ui.exportAsks[key];
     const res = await act("/api/export", { run: id, replace: replace || {} }, (x) => `Exported to ${x.dest}`,
-      (e) => { const asked = Boolean(e.data && e.data.changed); if (asked) { ui.exportAsks[key] = e.data.changed; delete ui.exports[key]; } return asked; });
+      (e) => { const asked = Boolean(e.data && e.data.changed); if (asked) { $("#toast").hidden = true; ui.exportAsks[key] = e.data.changed; delete ui.exports[key]; } return asked; });
     if (res) ui.exports[key] = res;
     renderTab("results", true);
   }

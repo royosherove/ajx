@@ -159,6 +159,8 @@ def write_page(path, text):
     tmp = path.with_name(f"{path.name}.{secrets.token_hex(4)}.tmp")
     try:  # whole or not at all: a page cut by a full disk or a kill would look like one a person changed
         tmp.write_text(mark_page(text), encoding="utf-8")
+        if path.is_file():  # a page others may read stays one
+            tmp.chmod(stat.S_IMODE(path.stat().st_mode))
         tmp.replace(path)
     finally:
         tmp.unlink(missing_ok=True)

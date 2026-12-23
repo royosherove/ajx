@@ -366,7 +366,7 @@ def edit_entries(text, name, raws, olds, news, array):
             if section is not None and belongs(section, _):
                 last = _last_line(lines, start, end)
                 kept += [c for c in comments[start:last + 1] if c]
-        fresh = [line for label, entry in news for line in block(name if array else f"{name}.{label}", entry, array)]
+        fresh = [line for label, entry in news for line in block(name if array else f"{name}.{key(label)}", entry, array)]
         result = replace_sections(text, belongs, kept + fresh)
         if _read(result, name, array) != [(None if array else label, entry) for label, entry in news]:
             raise PlanError(f"could not write {name} safely; edit trial.toml directly")
@@ -418,7 +418,7 @@ def _edit_in_place(text, name, raws, olds, news, array):
     want, made = [], []  # each new entry as the file will have it, and its lines
     slots, at = [[] for _ in spans], used[0] if used and not moved else 0  # which new entries go in the place of each old one
     for n, ((label, table), p) in enumerate(zip(news, pairs)):
-        header = name if array else f"{name}.{label}"
+        header = name if array else f"{name}.{key(label)}"
         if p is None:
             want.append(table)
             made.append(block(header, table, array)[:-1])

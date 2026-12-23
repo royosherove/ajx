@@ -60,6 +60,13 @@ func TestAPageAPersonChangedIsKept(t *testing.T) {
 		!strings.Contains(notes[2], "an older ajx wrote it. That version is kept as asks.earlier-3.md") {
 		t.Fatalf("notes %q", notes)
 	}
+	if err := os.Chmod(page, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	write("six\n")
+	if info, _ := os.Stat(page); info.Mode().Perm() != 0o640 {
+		t.Fatalf("the page's mode changed to %v", info.Mode())
+	}
 	// A link is moved, and what it points to is not written.
 	target := filepath.Join(dir, "target.txt")
 	os.WriteFile(target, []byte("theirs"), 0o644)
