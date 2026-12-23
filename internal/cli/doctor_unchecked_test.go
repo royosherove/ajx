@@ -51,6 +51,21 @@ func TestDoctorListsWhatOnlyTheContainerCanAnswer(t *testing.T) {
 	}
 }
 
+// Without an identity_cmd nobody asked the container either.
+func TestDoctorLeavesASignInWithoutACommandOpenInAContainer(t *testing.T) {
+	offline(t)
+	path := headlessDoctorFixture(t, `['no-such']`, "#!/bin/sh\necho synthetic-v1\n", "", "")
+	rewrite(t, path, func(text string) string {
+		text = strings.Replace(text, "identity_cmd=['no-such']\n", "[adapters.mine]\nexecute=['mine-agent']\n[environments.box]\nbackend='container'\nimage='sha256:"+
+			strings.Repeat("a", 64)+"'\n", 1)
+		return strings.Replace(text, "id='worker'\nharness='codex'\n", "id='worker'\nharness='mine'\nenvironment='box'\n", 1)
+	})
+	_, out, _ := run(t, "doctor", path, "--json")
+	if got := uncheckedChecks(t, out); !strings.Contains(got, "worker:model_identity") {
+		t.Fatalf("unchecked %q\n%s", got, out)
+	}
+}
+
 func TestDoctorNotFullyCheckedIsNotReadyInJSON(t *testing.T) {
 	offline(t)
 	path := headlessDoctorFixture(t, `['ajx-no-such-program']`, "#!/bin/sh\necho synthetic-v1\n", "", "")

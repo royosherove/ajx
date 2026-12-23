@@ -27,7 +27,7 @@ from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args,
 from ..outsearch import ABSENT, NOTES, OutputSearch, names_cr, without_mark
 from ..plugins import names as plugin_names, register
 from .codex import codex_account
-from ..util import check_stop, child_env, context_shell, fill_all, docker_client_words, end_of, now, one_line, run_shell, say
+from ..util import check_stop, child_env, context_shell, fill_all, docker_client_words, end_of, now, one_line, run_shell, say, write_json
 from ..wrapper_prefix import Prefix
 
 
@@ -439,7 +439,7 @@ class DockerRunner(Runner):
             execution["runner_stop"] = stopped  # an earlier "not confirmed" is no longer true
         image = str(self.conf["image"])
         options = _without_removal(argv[2:], list(self.conf.get("args") or []), image)
-        if _docker(env, 10, "image", "inspect", image)[0] != 0:
+        if not image_id(env, image)[0]:
             # Pull first, where a cancel can end the docker client and leave nothing behind.
             # A failed pull is reported by create below.
             _docker(env, ctx.get("timeout") or 3600, "pull", image)
@@ -460,6 +460,11 @@ class DockerRunner(Runner):
                 _docker(env, 10, "rm", "-f", "-v", cid)
                 raise
             self._container = cid
+            record = Path(ctx["run_dir"]) / IMAGE_RECORD
+            if not record.exists():   # the worker's: a later call in this folder (its own narration) may find another
+                # Asked of the container: `docker create` can have pulled another image than the name led to before.
+                _, own, _ = _docker(env, 10, "container", "inspect", "--format", "{{.Image}}", cid)
+                write_json(record, {"image": image, "id": (own and image_id(env, own)[0]) or image_id(env, image)[0]})
         return ["docker", "start", "-a", "-i", cid]
 
     def ask(self, env, ask):
@@ -576,6 +581,15 @@ class DockerRunner(Runner):
                             f"`docker rm -f {cid[:12]}`"}
                     return self._unstopped
                 time.sleep(0.2)
+
+
+IMAGE_RECORD = "runner.image.json"
+
+
+def image_id(env, image):
+    """(the id of the image that a name leads to now, or None; why there is none)."""
+    code, out, err = _docker(env, 10, "image", "inspect", "--format", "{{.Id}}", image)
+    return (out, "") if code == 0 and out else (None, err or "no answer")
 
 
 WORKER_OUTLIVED_DOCKER = ("the connection to Docker was lost while the worker ran; ajx waited for the worker's own end. "

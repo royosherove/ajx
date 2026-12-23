@@ -1825,9 +1825,9 @@ class DoctorValidateTest(unittest.TestCase):
             self.assertNotIn("\nREADY", out)
             self.assertFalse(mark.exists(), "the answer here may differ from the one in the container")
             code, out = self._doctor_with(image + '[auth.m]\ntype = "env"\n', self.PROFILE_CELL)
-            self.assertEqual(code, 4, out)  # only the program is left open
-            self.assertIn("could not settle 1 check(s) here: agent program (p).", out)
-            self.assertIn("harness auth identity (model credentials): n/a\n", out)
+            self.assertEqual(code, 4, out)  # nobody asked the container, so a sign-in without identity_cmd is open too
+            self.assertIn("could not settle 2 check(s) here: agent program (p); model sign-in (p).", out)
+            self.assertIn("    WARNING NOT CHECKED p: model sign-in. Only the container can answer", out)
 
             # A host preflight that fails here may need what one in the container makes first.
             code, out = self._doctor_with('[[preflight]]\nname = "inside"\nrun = "touch made"\n[[preflight]]\nname = "outside"\n'

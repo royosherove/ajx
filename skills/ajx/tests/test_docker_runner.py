@@ -30,7 +30,9 @@ d="$FAKE_DOCKER"
 printf '%s\n' "$*" >> "$d/calls"
 down() { echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock." >&2; exit 1; }
 case "$1" in
-image) exit 0 ;;
+image)
+  [ -e "$d/image-fails" ] && down
+  cat "$d/image" 2>/dev/null || echo sha256:one ;;
 create)
   [ -e "$d/create-fails" ] && { echo "Error response from daemon: Conflict. The container name is already in use." >&2; exit 125; }
   id=$(printf '%064x' $$)
@@ -117,6 +119,54 @@ class StandInDockerCase(unittest.TestCase):
 
     def calls(self):
         return (self.docker / "calls").read_text()
+
+
+class DockerRunnerImageTest(StandInDockerCase):
+    """An attempt is the answer about the image its worker ran in, not about what the tag leads to later."""
+
+    def said(self, extra="", stages=("verify",)):
+        lines, trial = [], self.root / "trial"   # the stand-in's own files are not beside it
+        trial.mkdir(exist_ok=True)
+        spec = specmod.load(write_trial(trial, ["sh", "-c", "echo fake-run"], extra=extra))
+        runner.run_matrix(spec, stages=stages, log=lines.append, synthesize=False)
+        self.spec = spec
+        return [line for line in lines if "cannot tell" in line]
+
+    def test_a_rebuilt_image_is_another_one(self):
+        self.assertEqual(self.said(stages=["prepare", "execute", "teardown"]), [])
+        run = Path(self.spec["trial"]["output_dir"]) / "runs" / "c-r1"
+        self.assertEqual(json.loads((run / "runner.image.json").read_text()), {"image": "img:1", "id": "sha256:one"})
+        self.assertIn("img:1 (sha256:one)", runner.image_line(self.spec))
+        self.assertEqual(self.said(), [])
+        (self.docker / "image").write_text("sha256:two\n")
+        for extra in ("", "repetitions = 2"):
+            with self.assertRaisesRegex(specmod.SpecError, "c-r1: img:1 sha256:one -> sha256:two"):
+                self.said(extra)
+        (self.docker / "image").unlink()
+        (self.docker / "image-fails").touch()   # not asked is not another
+        said = self.said()
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("docker does not name it now: Cannot connect to the Docker daemon", said[0])
+        other = run.parent / "c-r2"   # the setup of each attempt built its own image under the name
+        shutil.copytree(run, other)
+        state = json.loads((other / "state.json").read_text())
+        (other / "state.json").write_text(json.dumps({**state, "place": "here"}))   # it stands for one made here
+        (other / "runner.image.json").write_text('{"image": "img:1", "id": "sha256:two"}')
+        (self.docker / "image").write_text("sha256:two\n")
+        (self.docker / "image-fails").unlink()
+        said = self.said("repetitions = 2")
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("attempts in this folder ran in both", said[0])
+        shutil.rmtree(other)
+        (self.docker / "image").unlink()
+        (self.docker / "image-fails").touch()
+        (self.docker / "image-fails").unlink()
+        (run / "runner.image.json").unlink()   # an older ajx
+        (self.docker / "image").write_text("sha256:two\n")
+        said = self.said()
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("its id was not recorded", said[0])
+        self.assertEqual(runner.image_line(self.spec), "")
 
 
 class DockerRunnerStopTest(StandInDockerCase):

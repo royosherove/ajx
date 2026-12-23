@@ -379,6 +379,8 @@ WHY_LATER = ("`ajx run` asks again in prepare, when that is done, and writes the
 WHY_ELSEWHERE = ("Only the place where the worker runs can answer (this machine, if the runner stays on it). The run does not ask it either: "
                  "ask it there by hand")
 WHY_ASK = "The run does not ask it either. An `identity_cmd` in the [auth] profile makes doctor ask it"
+WHY_PREFLIGHT_HERE = ("It passed on this machine, and the worker runs elsewhere. Ask it there by hand; when it is "
+                      "about this machine, or reaches the other side itself (ssh host ...), write location = \"host\" in it")
 WHY_REPORT = "The run does not ask it again: without this sign-in the workers run and the report fails"
 
 
@@ -439,6 +441,8 @@ def _sign_in_there(query):
     state, text = sign_in.sign_in_of(query._replace(run=None))
     if not (own and state == sign_in.GIVEN) and envcheck.asks_identity(query.auth, query.env):
         return sign_in.OPEN, ""
+    if state == sign_in.UNKNOWN and query.auth.name != "inherit":
+        return sign_in.OPEN, ""  # the trial names a sign-in, and nobody asked that place
     return state, text
 
 
@@ -620,6 +624,8 @@ def cmd_doctor(args):
             print(f"    WARNING {warning}")
         for warning in specmod.http_check_warnings(spec, specmod.run_plan(spec)):
             print(f"    WARNING {warning}")
+        for warning in specmod.runner_warnings(spec, specmod.run_plan(spec, None)):
+            print(f"    WARNING {warning}")
         link = runner.broken_link(spec)
         if link:  # no copy of the starting files can be made, here or in a run
             print(f"    FAILED starting files: {link} is a link that leads nowhere")
@@ -634,10 +640,14 @@ def cmd_doctor(args):
         for key in ("workspace_root", "output_dir"):
             problem = _doctor_directory(str(spec["trial"][key]))
             if not problem and key == "output_dir":
-                problem = runner.lock_problem(spec["trial"][key])
+                problem = runner.lock_problem(spec["trial"][key], spec["_output_name"])
                 try:
                     if not problem:
-                        runner.refuse_output({**spec, "cells": all_cells}, doctor=True, piped=_piped())  # it may hold the other cells
+                        whole = {**spec, "cells": all_cells}  # the folder may hold attempts of the other cells
+                        runner.refuse_output(whole, doctor=True, piped=_piped())
+                        if not offline:
+                            for refuse in (runner.refuse_version, runner.refuse_image):
+                                refuse(whole, lambda line: print(f"    NOTE {line}"))
                 except specmod.SpecError as exc:
                     problem = str(exc)   # the words with which the run would refuse
             if problem:
@@ -838,8 +848,8 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
         return (cmd.get("location") or "environment") == "environment"
     shared_ws = ws
 
-    def add_group(env, cell, tool, ctx=None, container=False, unsigned=False):
-        group = groups.setdefault(sig(env), {"env": env, "cells": [], "tool": [], "ctx": ctx,
+    def add_group(env, cell, tool, ctx=None, container=False, unsigned=False, elsewhere=False):
+        group = groups.setdefault((sig(env), elsewhere), {"env": env, "elsewhere": elsewhere, "cells": [], "tool": [], "ctx": ctx,
                                              "container": container, "before": ""})
         if unsigned:
             group["before"], group["copied"] = COPIES_FIRST, specmod.auth_for(spec, cell)
@@ -934,8 +944,12 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
             continue
         checks, view = envcheck.inspect_cell(spec, cell, harness, auth, rn, ws, ctx)
         eff = view["effective"]
+        elsewhere = not checks.get("runs_here", checks["local_runner"])
+        if elsewhere and rn.name == "wrapper":
+            unsigned = False  # behind ssh or sudo it signs in with what its own side has, not with the copy
+        here = checks["local_runner"]  # behind any prefix not: `env HOME=...` stays on this machine and changes the sign-in
         ask_env, says_where = sign_in.saved_env(auth, eff) if unsigned else (eff, False)
-        here, auth_probe, state, text = checks["local_runner"], unchecked_probe(), "", ""
+        auth_probe, state, text = unchecked_probe(), "", ""
         query = sign_in.Query(harness, auth, cell.get("config") == "clean", eff, cell.get("args") or [], agent, ws, run)
         if not offline and (here or says_where):  # elsewhere another sign-in answers, but for a copied one
             # A clean cell sees no sign-in but the copied one and a key.
@@ -975,7 +989,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
         first, _ = _sign_in_first(spec, auth.profile)
         if unsigned:  # the copy is made before every step; without says_where the answer needs it
             first = "" if says_where else COPIES_FIRST
-        if probs and not checks["local_runner"] and not unsigned and envcheck.only_the_saved_sign_in_is_missing(auth):
+        if probs and not here and not unsigned and envcheck.only_the_saved_sign_in_is_missing(auth):
             _uncheck(unchecked, cell["id"], "saved sign-in where the worker runs",
                      f"Not on this machine ({'; '.join(probs)}). {WHY_ELSEWHERE}")
             probs, state = [], ""
@@ -1086,7 +1100,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
             env = specmod.worker_env(spec, cell, auth)
             owncopy.own_env(spec, ws, env, True)
             add_group(envcheck.command_env(env, auth.unset(), "doctor", spec), cell,
-                      checks["task_identity"])
+                      checks["task_identity"], elsewhere=elsewhere)
     if not (ident_cmd or spec["preflight"]):
         return ok
     for group in groups.values():
@@ -1144,6 +1158,9 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
                 _uncheck(unchecked, scope, f"preflight {rec['name']}",
                          f"{_failed_here(envcheck.preflight_failure(rec), '', before)}. `ajx run` runs it "
                          "after that, and starts no worker when it fails")
+                continue
+            if rec["passed"] and group["elsewhere"] and here[i].get("location") != "host":
+                _uncheck(unchecked, scope, f"preflight {rec['name']} where the worker runs", WHY_PREFLIGHT_HERE)
                 continue
             print(f"    preflight {rec['name']}: " + ("ok" if rec["passed"] else f"FAILED ({envcheck.preflight_failure(rec)})"))
             ok &= rec["passed"]
@@ -1344,14 +1361,17 @@ def cmd_status(args):
     except FileNotFoundError:
         runs = []
     except OSError as exc:   # runs is a file, or may not be read: the Go CLI's words
-        if not out.is_dir():
+        if not os.path.isdir(out):
             runs = []
         else:
             raise specmod.SpecError(f"cannot read matrix runs in {out}: open {out / 'runs'}: "
                                     f"{(exc.strerror or str(exc)).lower()}") from None
     print(f"{'run':20s} " + " ".join(f"{s[:7]:>7s}" for s in runner.STAGES) + "  verified")
-    live = None if runs else runner.live_record(out)
-    if live:
+    live = runner.live_record(out, spec and spec["_output_name"]) or {}
+    if live.get("output", os.path.realpath(out)) != os.path.realpath(out):
+        print(f"ajx (pid {live['pid']}) is running this matrix now{runner.beside_why(out, live)} while it ran. "
+              "Stop it or wait before you start another.")
+    elif live and not runs:
         print(f"No runs recorded here, but ajx (pid {live['pid']}) is running this matrix now: it has just started, or its "
               "output folder was removed or replaced while it ran. Stop it or wait before you start another.")
     elif not runs and spec:
@@ -1422,6 +1442,8 @@ def cmd_status(args):
     if since and since.changed:
         print(_changed_line(inputfiles.listing(since.changed)))
     for line in since.unsure_lines() if since else []:
+        print(line)
+    for line in filter(None, (runner.version_line(trial), runner.image_line(trial)) if trial else ()):
         print(line)
     tail = getattr(args, "tail", None) or 0   # `run` calls cmd_status without the option
     if tail > 0:

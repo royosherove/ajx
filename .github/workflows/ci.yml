@@ -79,11 +79,11 @@ jobs:
           ln -s "$RUNNER_TEMP/real" "$RUNNER_TEMP/linked"
           TMPDIR="$RUNNER_TEMP/linked/tmp" go test -count=1 ./...
       - name: Parity with the Python CLI
-        env:
-          AJX_PARITY: '1'
-        # The whole package takes about 10 minutes, which is also go test's own limit.
-        # 25 minutes stays under the job's 45: a hang prints its stack.
-        run: go test ./internal/parity/ -run Parity -count=1 -v -timeout 25m
+        # Four parts side by side, each with go test's limit of 25 minutes, which
+        # stays under the job's 45: a hang prints its stack.
+        run: |
+          python3 -I .github/scripts/test_run_parity.py
+          python3 -I .github/scripts/run_parity.py --parts 4 --timeout 25m
       - name: CLI smoke test
         run: |
           "$RUNNER_TEMP/ajx" --help

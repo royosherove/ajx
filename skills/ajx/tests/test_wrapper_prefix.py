@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import _guard  # noqa: F401, E402  (no test starts a real agent program)
 
@@ -134,6 +135,97 @@ class WrapperPrefixTest(unittest.TestCase):
             for name in ("C.UTF-8", "de_DE.ISO-8859-1"):
                 done = subprocess.run(["sh", "-c", line], capture_output=True, env={**os.environ, "LC_ALL": name}, timeout=30)
                 self.assertEqual(done.stdout, b"echo", done.stderr)
+
+    def test_what_a_prefix_passes_on(self):
+        rows = json.loads((SKILL / "tests/fixtures/wrapper-prefix.json").read_text(encoding="utf-8"))["reach"]
+        for row in rows:
+            with self.subTest(row=row):
+                prefix = wrapper_prefix.Prefix(row)
+                self.assertEqual((*prefix.reach(), prefix.spoils), (row["env"], row["by"], row["here"], row["packed"]))
+        text, names = wrapper_prefix.Prefix({"prefix": ["ssh", "-o", "SendEnv=KEPT", "h"]}).env_warning(
+            [("[env]", "AWS_PROFILE"), ("[env]", "KEPT"), ("sign-in", "AWS_PROFILE"), ("sign-in", "KEY")])
+        self.assertTrue(text.startswith("the worker does not get what ajx sets here: AWS_PROFILE ([env]), KEY (sign-in). ssh in"), text)
+        self.assertEqual(names, ["AWS_PROFILE", "KEY"])
+
+    def test_sudo_with_a_shell_gives_the_worker_the_exact_text(self):
+        def as_sudo(shell, command):   # a backslash before each byte but letters, digits, _, - and $, one line, `shell -c`
+            line = b" ".join(re.sub(rb"([^A-Za-z0-9_$-])", rb"\\\1", os.fsencode(word)) for word in command)
+            return subprocess.run([shell, "-c", line], cwd=tmp, input=b"touch RAN\n", capture_output=True, timeout=30)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+            tool = tmp / "show"
+            tool.write_text('#!/bin/sh\nLC_ALL=C; export LC_ALL; printf "%s\\0" "$@"\n')
+            tool.chmod(0o755)
+            for shell in filter(None, map(shutil.which, ("sh", "bash", "dash", "zsh", "ksh", "tcsh", "csh", "fish"))):
+                for text in (HOSTILE, *FAR, ["Costs $20, $HOME and ${HOME}\nsecond line\n\n", "", "$$ $- $@", "許功蓋; touch RAN; "]):
+                    for prefix in (["sudo", "-i"], ["sudo", "-s", "bash", "-c"], ["ssh", "h", "sudo", "-i"], ["ssh", "h", "sudo", "-i", "bash", "-lc"]):
+                        with self.subTest(shell=shell, prefix=prefix, text=text):
+                            full = wrap(prefix, [str(tool), *text])
+                            if full[0] == "ssh":   # the shell of the host cuts the line into words
+                                words = subprocess.run([shell, "-c", f"{tool} {' '.join(full[4:])}"], capture_output=True, check=True, timeout=30)
+                                full = ["sudo", "-i", *map(os.fsdecode, words.stdout.split(b"\0")[:-1])]
+                            done = as_sudo(shell, full[2:])
+                            self.assertEqual(done.stdout, b"".join(os.fsencode(a) + b"\0" for a in text), done.stderr)
+                            self.assertEqual(list(tmp.rglob("RAN")), [])
+            # a long Chinese text still fits into one argument of 128 KB where the locale is UTF-8
+            text = "中文字" * 6000 + "\n"
+            with mock.patch.dict(os.environ, {"LC_ALL": "C.UTF-8"}):
+                full = wrap(["sudo", "-i"], [str(tool), text])
+            self.assertEqual(as_sudo("sh", full[2:]).stdout.decode(), text + "\0")
+        self.assertEqual(wrap(["sudo", "-i"], ["claude", "-p", "it's"]), ["sudo", "-i", "claude", "-p", "it's"])
+        with self.assertRaises(ValueError):   # sudo would change the path
+            wrap({"prefix": ["sudo", "-i", "env", "-C", "{workspace}"], "workspace": "/a$b"})
+
+    def test_a_script_that_hands_the_text_to_a_shell_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp).resolve() / "box"
+            for text, name in (('#!/bin/sh\nexec ssh me@host "$@"\n', "ssh"), ('#!/bin/bash\nHOST=h\ntimeout 60 /usr/bin/ssh \\\n  -t "$HOST" $* # x\n', "ssh"),
+                               ('#!/bin/sh\ncd /x && eval "$@"\n', "eval"), ('#!/bin/sh\ndocker exec c bash -lc "$*"\n', "bash"),
+                               ('#!/bin/sh\n# ssh h "$@"\nexec "$@"\n', ""), ('#!/bin/bash\nssh h "$(printf \'%q \' "$@")"\n', ""),
+                               ('#!/bin/bash\neval set -- "$(getopt -o +x -- "$@")"\n[ "$1" = -- ] && shift\nexec "$@"\n', ""),
+                               ('#!/bin/sh\ncat <<EOF\n  ssh host "$@"\nEOF\nexec "$@"\n', ""),
+                               ('#!/bin/sh\nssh host "cd /tmp && $*"\n', 'ssh'),
+                               ('#!/bin/sh\nsu - bob -c "cd /x && $*"\n', 'su'),
+                               ('#!/bin/sh\n# quote it\nif ssh h "$@"; then exit 0; fi\n', 'ssh'),
+                               ('#!/bin/sh\nrun() { ssh h "$@"; }; run "$@"\n', ''),
+                               ('#!/bin/sh\nretry 3 ssh h "$@"\n', 'ssh'),
+                               ('#!/bin/sh\nssh -fN bastion & exec "$@"\n', ''),
+                               ('#!/bin/sh\nssh h true # for "$@"\nexec "$@"\n', ''),
+                               ('#!/bin/sh\necho ssh "$@"; exec "$@"\n', ''),
+                               ('#!/bin/sh\nexec bwrap --ro-bind /etc/ssh /etc/ssh "$@"\n', ''),
+                               ('#!/bin/sh\nexec sh -c \'cd /x && exec "$@"\' _ "$@"\n', ''),
+                               ('#!/bin/bash\nGIT_SSH_COMMAND="ssh -i /k -o A=no" exec "$@"\n', ''),
+                               ('#!/bin/sh\nexec docker run --rm -e GIT_SSH_COMMAND="ssh -i /k" img "$@"\n', ''),
+                               ('#!/bin/sh\nexec bash -c \'ssh -fN tunnel; exec "$@"\' _ "$@"\n', ''),
+                               ('#!/bin/sh\nlog "no ssh here: $*"\nexec "$@"\n', ''),
+                               ('#!/bin/sh\nnix-shell -p git ssh --run "$*"\n', ''),
+                               ('#!/bin/bash\neval set -- "$(getopt -n "$(basename "$(readlink -f "$0")")" -o +v -- "$@")"\nexec "$@"\n', ''),
+                               ('#!/bin/sh\ncat <<END-USAGE\nx\nEND-USAGE\nssh h "$@"\n', 'ssh'),
+                               ('#!/bin/sh\nsshpass -f f ssh h "$@"\n', 'ssh'),
+                               ('#!/bin/bash\nremote() { ssh build@h "$@"; }\nremote mkdir -p /c\nexec "$@"\n', ''),
+                               ('#!/bin/sh\nssh vault cat /key | "$@"\n', ''),
+                               ('#!/bin/sh\neval "exec \\"\\$@\\""\n', ''),
+                               ('#!/bin/sh\nssh h "echo \\$*"; exec "$@"\n', ''),
+                               ('#!/bin/sh\nc="$*"; set -- -N h; ssh "$@" & exec $c\n', ''),
+                               ('#!/bin/sh\ncat x | ssh h "$@"\n', 'ssh'),
+                               ('#!/bin/bash\nset -euo pipefail\nssh build@h "$@"\n', 'ssh'),
+                               ('#!/bin/sh\nset -x\nssh h "cd /srv && $*"\n', 'ssh'),
+                               ('#!/bin/sh\necho "usage()"\nssh h "$@"\n', 'ssh'),
+                               ('#!/bin/sh\nset -e -- nice "$@"\nssh h true; exec "$@"\n', ''),
+                               ('#!/bin/bash\nremote::run() {\n  ssh h "$@"\n}\nremote::run true\nexec "$@"\n', ''),
+                               ('#!/bin/bash\nif true; then run() {\nssh h "$@"\n}; fi\nexec "$@"\n', ''),
+                               ('#!/bin/bash\nset -o errexit -- -N h\nssh "$@"\n', ''),
+                               ('#!/bin/sh\nssh h true && exec "$@"\n', ""), ('#!/usr/bin/env python3\nssh "$@"\n', ""), ('ssh h "$@"\n', "")):
+                script.write_text(text)
+                for prefix in ([str(script)], ["nice", str(script), "x"]):
+                    with self.subTest(text=text, prefix=prefix):
+                        if name:
+                            with self.assertRaisesRegex(ValueError, f"hands its arguments to {name}, which"):
+                                wrap(prefix)
+                        else:
+                            wrap(prefix)
+                        wrap(prefix, shell_join=True)   # the person said which it is
+                        wrap(prefix, shell_join=False)
 
     def test_load_refuses_before_anything_starts_and_validate_says_what_it_cannot_know(self):
         with tempfile.TemporaryDirectory() as tmp:

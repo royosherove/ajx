@@ -194,6 +194,8 @@ const codexOut = "#!/bin/sh\ncase \"$1\" in login|whoami) echo 'Not logged in' >
 
 var verdictRe = regexp.MustCompile(`(?m)^(READY|NOT FULLY CHECKED|NOT READY \(offline\)|NOT READY|CONFIG OK, SIGN-IN NOT CHECKED):`)
 
+var runnerRe = regexp.MustCompile(`(?m)^    runner=(wrapper|docker) .*\n`)
+
 func verdict(out string) string {
 	found := verdictRe.FindAllString(out, -1)
 	if len(found) != 1 {
@@ -220,6 +222,10 @@ func doctorCases() []doctorCase {
 	}
 	codex, signedOut := with("codex", codexIn), with("codex", codexOut)
 	bedrock := []string{"CLAUDE_CODE_USE_BEDROCK=1"}
+	behind := func(prefix, cells string) string {
+		return "[runner]\ntype = \"wrapper\"\nprefix = " + prefix + "\n" + cells
+	}
+	docker := "[runner]\ntype = \"docker\"\nimage = \"i\"\n"
 	plainSetup := "[[setup]]\nrun = \"true\"\n"
 	setup := plainSetup + "signs_in = [\"mine\", \"task\", \"saved\"]\n"
 	hosted := "[[preflight]]\nname = \"access\"\nrun = \"pf-check\"\nlocation = \"host\"\n"
@@ -497,18 +503,18 @@ func doctorCases() []doctorCase {
 			bins: with("task-who", standInSilent), want: "NOT READY", code: 1, says: "task identity (worker tool shell, ", hint: "mine\", \"task"},
 		{check: "plain step", way: "a clean cell shares the profile", cells: strings.Replace(codexCells, "config = \"user\"", "config = \"user\"\n[[cells]]\nid = \"clean\"\nharness = \"codex\"\nauth = \"saved\"", 1),
 			task: plainSetup, bins: signedOut, want: "NOT READY", code: 1, says: "PROBLEMS: ['no codex login found at "},
-		{check: "plain step", way: "the saved sign-in of a worker elsewhere is not looked for here", cells: "[runner]\nprefix = [\"env\"]\ntype = \"wrapper\"\n" +
+		{check: "plain step", way: "the saved sign-in of a worker elsewhere is not looked for here", cells: behind(`["ssh", "h"]`, "") +
 			strings.Replace(codexCells, "harness = \"codex\"\nauth = \"saved\"\n\n[auth", "harness = \"claude-code\"\n\n[auth", 1), task: plainSetup, bins: signedOut,
 			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED cx: saved sign-in where the worker runs. Not on this machine (no codex login"},
-		{check: "plain step", way: "a missing key stays a fault for a worker elsewhere", cells: "[runner]\nprefix = [\"env\"]\ntype = \"wrapper\"\n" +
+		{check: "plain step", way: "a missing key stays a fault for a worker elsewhere", cells: behind(`["ssh", "h"]`, "") +
 			strings.Replace(strings.Replace(claudeCells, "identity_cmd", "required_env = [\"AJX_NOT_SET\"]\nidentity_cmd", 1), "auth = \"mine\"\n", "", 1),
 			task: plainSetup, bins: ok, want: "NOT READY", code: 1, says: "PROBLEMS: ['missing env var AJX_NOT_SET']\n"},
-		{check: "copied sign-in", way: "it has ended, for a worker elsewhere", cells: "[runner]\nprefix = [\"env\"]\ntype = \"wrapper\"\n" + strings.Replace(copiedCells, "echo me", "exit 3; echo", 1),
+		{check: "copied sign-in", way: "it has ended, for a worker elsewhere", cells: docker + strings.Replace(copiedCells, "echo me", "exit 3; echo", 1),
 			bins: codex, want: "NOT READY", code: 1, says: "FAILED model identity check: exit 3\n"},
-		{check: "copied sign-in", way: "only the worker's place has the program that asks it", cells: "[runner]\nprefix = [\"env\"]\ntype = \"wrapper\"\n" +
+		{check: "copied sign-in", way: "only the worker's place has the program that asks it", cells: docker +
 			strings.Replace(copiedCells, "[\"sh\", \"-c\", \"test -f $CODEX_HOME/auth.json && echo me from $CODEX_HOME\"]", "[\"codex-far\"]", 1),
 			bins: codex, want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED cx: model sign-in where the worker runs. "},
-		{check: "plain step", way: "the sign-in of a worker elsewhere is not asked here", cells: "[runner]\nprefix = [\"env\"]\ntype = \"wrapper\"\n" +
+		{check: "plain step", way: "the sign-in of a worker elsewhere is not asked here", cells: behind(`["ssh", "h"]`, "") +
 			strings.Replace(claudeCells, "auth = \"mine\"\n", "", 1), task: plainSetup, bins: with("model-who", standInSilent),
 			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED cc: model sign-in where the worker runs. "},
 		// A clean codex cell gets a copy of the sign-in: it is asked where it lies now.
@@ -521,6 +527,35 @@ func doctorCases() []doctorCase {
 		{check: "copied sign-in", way: "the task's account has nothing to do with it", cells: copiedCells, task: taskWho,
 			bins: func() map[string]string { b := with("task-who", standInSilent); b["codex"] = codexIn; return b }(),
 			want: "NOT READY", code: 1, says: "task identity (worker tool shell, "},
+		{check: "wrapper prefix", way: "a preflight that passes here says nothing about the worker behind ssh", cells: behind(`["ssh", "h"]`, reporterOnlyCells),
+			task: preflight, bins: ok, want: "NOT FULLY CHECKED", code: 4,
+			says: "WARNING NOT CHECKED plain: preflight account where the worker runs. It passed on this machine, and the worker runs elsewhere."},
+		{check: "wrapper prefix", way: "another user on this machine", cells: behind(`["sudo", "-u", "x"]`, reporterOnlyCells), task: preflight, bins: ok,
+			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED plain: preflight account where the worker runs."},
+		{check: "wrapper prefix", way: "a preflight that is about this machine", cells: behind(`["ssh", "h"]`, reporterOnlyCells), task: hosted, bins: ok,
+			want: "NOT FULLY CHECKED", code: 4, says: "preflight access: ok\n"},
+		{check: "wrapper prefix", way: "a preflight fails here: the run would stop", cells: behind(`["ssh", "h"]`, reporterOnlyCells), task: preflight,
+			bins: with("pf-check", standInSilent), want: "NOT READY", code: 1, says: "preflight account: FAILED (exit 3)\n"},
+		{check: "wrapper prefix", way: "nice stays here", cells: behind(`["nice"]`, reporterOnlyCells), task: preflight, bins: ok, want: "NOT FULLY CHECKED", code: 4,
+			says: "preflight account: ok\n"},
+		{check: "docker runner", way: "a preflight that passes here", cells: strings.Replace(reporterOnlyCells, "[adapters.plain]",
+			"[runner]\ntype = \"docker\"\nimage = \"i\"\n\n[adapters.plain]", 1), task: preflight, bins: ok, want: "NOT FULLY CHECKED", code: 4,
+			says: "WARNING NOT CHECKED plain: preflight account where the worker runs."},
+		{check: "wrapper prefix", way: "what does not get through", cells: behind(`["ssh", "h"]`, claudeCells), task: "[env]\nAWS_PROFILE = \"sandbox\"\n", bins: ok,
+			want: "NOT FULLY CHECKED", code: 4, says: "WARNING the worker does not get what ajx sets here: AWS_PROFILE ([env]), CLAUDE_CONFIG_DIR (config folder). ssh in"},
+		{check: "wrapper prefix", way: "signed out here says nothing about the worker", cells: behind(`["ssh", "h"]`, claudeCells),
+			bins: with("model-who", standInSilent), want: "NOT READY", code: 1,
+			says: "WARNING NOT CHECKED cc: model sign-in where the worker runs. Only the place where the worker runs can answer"},
+		{check: "wrapper prefix", way: "a program ajx does not know", cells: behind(`["my-box"]`, reporterOnlyCells), bins: with("my-box", standInOK), want: "NOT FULLY CHECKED", code: 4,
+			says: "WARNING cell plain: ajx cannot tell whether runner.prefix (my-box ...) keeps the worker's arguments apart."},
+		{check: "wrapper prefix", way: "env can give the worker another sign-in", cells: behind(`["env", "HOME=/x"]`, claudeCells), bins: with("model-who", standInSilent),
+			want: "NOT READY", code: 1, says: "WARNING NOT CHECKED cc: model sign-in where the worker runs. "},
+		{check: "wrapper prefix", way: "a sign-in without identity_cmd", cells: behind(`["ssh", "h"]`, ownCells("claude-code", "claude-subscription")), bins: ok,
+			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED w: model sign-in where the worker runs. Only the place where the worker runs can answer"},
+		{check: "wrapper prefix", way: "a sign-in without identity_cmd, for an agent ajx does not know", cells: behind(`["ssh", "h"]`, "[adapters.mine]\nexecute = [\"mine-agent\"]\n"+ownCells("mine", "rep")),
+			bins: ok, want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED w: model sign-in where the worker runs. "},
+		{check: "copied sign-in", way: "a worker behind ssh does not get the copy", cells: behind(`["ssh", "h"]`, strings.Replace(copiedCells, "echo me", "exit 3; echo", 1)),
+			bins: codex, want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED cx: model sign-in where the worker runs. "},
 		{check: "profile", way: "sign-in would fail, --offline", cells: profileCells, task: taskWho + preflight, bins: with("model-who", standInSilent),
 			offline: true, want: "CONFIG OK, SIGN-IN NOT CHECKED", says: "SKIPPED (--offline) boxed: model identity\n"},
 	}
@@ -609,10 +644,7 @@ func runDoctorCase(c doctorCase, which, dir string) (result, error) {
 	if i := strings.Index(text, "\n"); i >= 0 {
 		text = text[i+1:]
 	}
-	// Python lists a runner's settings as written, Go by name.
-	text = strings.ReplaceAll(text, "{'type': 'wrapper', 'prefix': ['env']}", "{'prefix': ['env'], 'type': 'wrapper'}")
-	text = strings.ReplaceAll(text, "{'type': 'wrapper', 'prefix': ['no-such-wrapper']}", "{'prefix': ['no-such-wrapper'], 'type': 'wrapper'}")
-	text = strings.ReplaceAll(text, "{'type': 'docker', 'image': 'x:1'}", "{'image': 'x:1', 'type': 'docker'}")
+	text = runnerRe.ReplaceAllString(text, "    runner=$1\n") // the two print its keys in another order
 	return result{code, strings.ReplaceAll(text, dir, "<dir>"), errb.String()}, nil
 }
 

@@ -153,6 +153,13 @@ class ClaudeCode(Harness):
         auth = ctx.get("auth")
         return ctx["cell"]["config"] == "clean" and (auth is None or auth.isolates_config)
 
+    def _known_isolated(self, ctx):
+        """_isolated for the record: None (not known) when the worker may not get the config folder, because it runs
+        behind a wrapper prefix."""
+        prefix = getattr(ctx.get("runner"), "prefix", None)
+        far = callable(prefix) and prefix().reach()[0] != "yes"
+        return self._isolated(ctx) and (None if far else True)
+
     def clean_env(self, ctx):
         if configuration(ctx):
             return launch_env(ctx, self)
@@ -200,7 +207,7 @@ class ClaudeCode(Harness):
 
     def plan(self, ctx):
         """Session id is chosen up front so a crash mid-run still leaves a findable transcript."""
-        return {"session_id": str(uuid.uuid4()), "config_isolated": self._isolated(ctx)}
+        return {"session_id": str(uuid.uuid4()), "config_isolated": self._known_isolated(ctx)}
 
     def execute(self, ctx):
         sid = self.stage_state(ctx, "execute").get("session_id") or str(uuid.uuid4())
@@ -212,7 +219,7 @@ class ClaudeCode(Harness):
             argv += ["--max-budget-usd", str(budget)]
         argv += list(ctx["cell"].get("args") or [])
         proc = self.run(launch_context(ctx), argv, "execute", stdin_data=ctx["prompt_text"], extra_env=self.clean_env(ctx))
-        proc.update(session_id=sid, config_isolated=self._isolated(ctx))
+        proc.update(session_id=sid, config_isolated=self._known_isolated(ctx))
         return proc
 
     def narrate(self, ctx, prompt):
@@ -250,9 +257,9 @@ class ClaudeCode(Harness):
         return {"proc": proc, "text": text, "structured": structured}
 
     def _projects_dir(self, ctx):
-        isolated = self.stage_state(ctx, "execute").get("config_isolated")
-        base = Path(ctx["config_dir"]) if isolated else Path.home() / ".claude"
-        return base / "projects"
+        isolated, own = self.stage_state(ctx, "execute").get("config_isolated", False), Path(ctx["config_dir"]) / "projects"
+        # None: not known, so the worker's own words are where it wrote them
+        return own if isolated or isolated is None and own.exists() else Path.home() / ".claude" / "projects"
 
     def _transcripts_of(self, ctx, sid):
         return list(self._projects_dir(ctx).glob(f"*/{sid}.jsonl")) if sid else []
