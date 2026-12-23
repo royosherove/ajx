@@ -27,7 +27,7 @@ from pathlib import Path
 
 from . import erroroutput, known_values, owncopy, plugins, spec as specmod
 from .auth_lines import ANSI, PASSED_TEST, auth_errors_of, auth_lines_seen, check_auth_errors_of
-from .base import AWS_CREDENTIAL_ENV, Auth, excerpt, probe_failure, unchecked_probe
+from .base import AWS_CREDENTIAL_ENV, Auth, excerpt, for_agent, probe_failure, unchecked_probe
 from .util import child_env, env_name_matches, run_shell
 
 # Heuristic. Phrases that cloud/SaaS CLIs and SDKs print when they cannot authenticate...
@@ -245,7 +245,9 @@ def worker_view(spec, harness, auth, ctx):
     except Exception as exc:  # noqa: BLE001 - a plugin's clean_env must not break doctor or prepare
         extra, errors = {}, [f"{harness.name}.clean_env failed: {known_values.error(exc)}"]
     make_env = ctx["runner"].child_env if ctx.get("environment_profile") else child_env
-    process = make_env({**ctx["env"], **extra}, tuple(harness.strip_env) + tuple(ctx.get("unset_env", auth.unset())))
+    drop = tuple(harness.strip_env) + tuple(ctx.get("unset_env", auth.unset()))
+    extra = {**extra, **for_agent(auth, {**ctx["env"], **extra}, drop)}
+    process = make_env({**ctx["env"], **extra}, drop)
     layers = harness.settings_env(process, ctx["workspace"])
     effective, source = dict(process), {}
     for label, values in layers:
@@ -501,7 +503,9 @@ def _set_for_worker(spec, cell, auth, ctx, view):
     """What ajx sets for the worker as (what it is, name): the trial's [env], the sign-in and the config folder. Names only."""
     out = [("[env]", name) for table in (spec["env"], cell.get("env") or {}) for name in sorted(table)]
     if auth is not None:
-        out += [("sign-in", name) for name in sorted([*auth.env(), *auth.required_env])]
+        out += [("sign-in", name) for name in sorted([*auth.env(), *auth.required_env,
+                                                       *for_agent(auth, ctx["env"], ctx.get("unset_env") or ()),
+                                                       *getattr(auth, "folder_names", lambda _: ())(ctx)])]
     folder = str(ctx.get("config_dir") or "")
     return out + [("config folder", name) for name, value in sorted(view["launch"].items()) if folder and str(value) == folder]
 

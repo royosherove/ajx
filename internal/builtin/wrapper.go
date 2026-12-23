@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -838,6 +839,18 @@ func slicesContain(words []string, pattern *regexp.Regexp) bool {
 		}
 	}
 	return false
+}
+
+// KeepsBack is the program of this prefix that does not pass on one of these
+// variables that ajx sets, or where ajx cannot tell; "" when all get through. A
+// prefix that mentions one sets it or takes it away.
+func (p *WrapperPrefix) KeepsBack(names ...string) string {
+	env, by, _ := p.Reach()
+	words := regexp.MustCompile("[^A-Za-z0-9_]+").Split(strings.Join(p.items, " "), -1)
+	if env == "yes" && !slices.ContainsFunc(names, func(name string) bool { return slices.Contains(words, name) }) {
+		return ""
+	}
+	return util.OrStr(by, p.program)
 }
 
 // EnvWarning says which of the names that ajx sets for the worker do not get
