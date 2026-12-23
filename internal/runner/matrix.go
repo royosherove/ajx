@@ -263,6 +263,12 @@ func OutputError(sp M) error {
 	return err
 }
 
+// DoctorOutputError is OutputError without CheckStart, which doctor asks by itself.
+func DoctorOutputError(sp M) error {
+	_, err := inspectMatrix(sp, MatrixOpts{})
+	return err
+}
+
 func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if ctx == nil {
 		ctx = context.Background()
