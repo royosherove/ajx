@@ -23,7 +23,7 @@ import os
 import re
 from pathlib import Path
 
-from .util import mark_page, read_json, unmark_page
+from .util import mark_page, own_folder, read_json, unmark_page
 
 FILES = (("report.html", "report.html"), ("pretty-journey.html", "journey.html"), ("asks.md", "asks.md"))
 LABELS = {"workspace": "/workspace", "home_dir": "/agent-home",
@@ -187,6 +187,12 @@ def _repair(run_dir, first, named):
     return f"{first}: {command}"
 
 
+def make_dest(run_dir, dest):
+    if dest.parent == run_dir.parent.parent / "share":   # the default place, in the output folder
+        own_folder(dest.parent, top=dest.parent.parent, siblings=True)
+    dest.mkdir(parents=True, exist_ok=True)
+
+
 def export_run(run_dir, dest, *, home=None):
     """Write report.html, journey.html and asks.md for one run into `dest` (created with parents).
 
@@ -212,7 +218,7 @@ def export_run(run_dir, dest, *, home=None):
         text = rewrite_paths(unmark_page(text), rules, counts)
         text = rewrite_markdown_links(text) if dst.endswith(".md") else rewrite_html_links(text)
         outputs.append((dst, mark_page(text)))
-    dest.mkdir(parents=True, exist_ok=True)
+    make_dest(run_dir, dest)
     for dst, text in outputs:
         target = dest / dst
         if target.is_symlink():

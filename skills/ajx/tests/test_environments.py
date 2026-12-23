@@ -1407,7 +1407,7 @@ harness = "codex"
 run = 'printf ready > "$HOME/prepared-tool"'
 
 [[teardown]]
-run = 'test -e allow-cleanup || exit 4; test "$(cat "$HOME/prepared-tool")" = ready && touch "$HOME/teardown-ran"'
+run = 'test -e allow-cleanup || exit 4; test "$(cat "$HOME/prepared-tool")" = ready && touch "$HOME/teardown-ran" teardown-ran'
 
 [[teardown]]
 location = "host"
@@ -1457,7 +1457,7 @@ auth = "test"
         self.assertEqual(retried.state["environment"], handle)
         self.assertTrue(retried.done("archive"))
         self.assertEqual((retried.run_dir / "workspace" / "task-ran").read_text(), "x")
-        self.assertTrue((retried.run_dir / "agent-home" / "teardown-ran").exists())
+        self.assertTrue((retried.run_dir / "workspace" / "teardown-ran").exists())
         self.assertIsNone(retried.runner._find(handle, retried.ctx()))
 
     def test_ctrl_c_during_a_teardown_removes_the_containers(self):

@@ -230,7 +230,8 @@ def _load(path, raw, cleanup_only, readiness, starts):
         _need(saved_plan.get("trial_file") == str(path)
               and saved_plan.get("trial_id") == trial["id"]
               and saved_plan.get("product") == trial["product"],
-              "saved profile contract belongs to a different trial")
+              "saved profile contract belongs to a different trial: its attempts were made with "
+              f"{saved_plan.get('trial_file')}. Use that folder; when this one was only renamed, move it back")
 
     task = dict(raw.get("task") or {})
     _need(task.get("prompt_file"), "task.prompt_file is required")
@@ -611,6 +612,21 @@ def wrapper_prefix(spec, cell):
     return prefix() if callable(prefix) else None
 
 
+def _workspace_in_repository(spec):
+    """A workspace root inside a git repository when the workspace gets none of its own. owncopy.own_env keeps
+    git out of it with a variable, and a wrapper's program may drop that."""
+    fixture = spec["task"].get("fixture_dir")
+    if fixture and os.path.lexists(os.path.join(fixture, ".git")):
+        return ""
+    root = Path(spec["trial"]["workspace_root"]).resolve()
+    for folder in (root, *root.parents):
+        if os.path.lexists(folder / ".git"):
+            return (f"trial.workspace_root ({root}) is inside the git repository {folder}. If the runner's prefix does not "
+                    "pass variables on (sudo and ssh do not), git commands of the worker change that repository: set "
+                    "trial.workspace_root to a folder outside it")
+    return ""
+
+
 def _token_warning(spec, cell):
     """The trial tags or cleans up with the run token, and nothing in the wrapper prefix carries it to where the worker
     runs."""
@@ -626,11 +642,13 @@ def _token_warning(spec, cell):
 
 
 def runner_warnings(spec, plan):
-    """Wrapper prefixes of which ajx cannot tell how they pass the worker's command on, each with its cells."""
+    """Wrapper prefixes of which ajx cannot tell how they pass the worker's command on, or that may let git
+    leave the workspace, each with its cells."""
     planned, cells = {c["id"] for c, _ in plan}, {}
     for c in spec["cells"]:
         prefix = wrapper_prefix(spec, c)
-        for text in filter(None, (prefix.warning(), _token_warning(spec, c)) if prefix and c["id"] in planned else ()):
+        for text in filter(None, (prefix.warning(), _token_warning(spec, c), _workspace_in_repository(spec))
+                           if prefix and c["id"] in planned else ()):
             cells.setdefault(text, []).append(c["id"])
     return [f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}: {text}" for text, ids in cells.items()]
 

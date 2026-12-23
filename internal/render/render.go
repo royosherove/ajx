@@ -1819,7 +1819,9 @@ func SynthesizeClusters(goCtx context.Context, sp M, out string, rows []M, o Mat
 
 // newClusters makes the reporter call and keeps its answer with the hash of its inputs.
 func newClusters(goCtx context.Context, sp M, synDir, path, inputs, prompt string, schema M, known map[string]bool, log func(string)) ([]M, error) {
-	if err := os.Mkdir(synDir, 0o777); err != nil && !os.IsExist(err) {
+	st, err := os.Stat(path)
+	own := util.OwnFolder{Ours: err == nil && st.Mode().IsRegular(), Top: filepath.Dir(synDir), Mode: 0o777, Siblings: true}
+	if _, err := own.Make(synDir); err != nil {
 		return nil, err
 	}
 	res, err := reporter.Call(goCtx, sp, synDir, "synthesize", prompt, schema)

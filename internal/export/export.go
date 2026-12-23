@@ -546,6 +546,15 @@ func repair(runDir, first, stages string) string {
 	return first + ": " + command
 }
 
+func makeDest(runDir, dest string) error {
+	if share := filepath.Dir(dest); share == filepath.Join(runDir, "..", "..", "share") { // the default place, in the output folder
+		if _, err := (util.OwnFolder{Top: filepath.Dir(share), Mode: 0o777, Siblings: true}).Make(share); err != nil {
+			return err
+		}
+	}
+	return os.MkdirAll(dest, 0o777)
+}
+
 // ExportRun writes report.html, journey.html and asks.md for one run into
 // dest (created with parents). It returns M{files, replacements, dest,
 // warnings} plus replacement_order, the labels in Python's dict order for
@@ -588,7 +597,7 @@ func ExportRun(runDir, dest string, o ExportOpts) (M, error) {
 		}
 		outputs = append(outputs, output{f[1], util.MarkPage(text)})
 	}
-	if err := os.MkdirAll(dest, 0o777); err != nil {
+	if err := makeDest(runDir, dest); err != nil {
 		return nil, err
 	}
 	files := []any{}
