@@ -792,14 +792,15 @@ The same refusal, with the names of what changed, comes after a change to:
   `output_dir`. Give each trial its own.
 
 Only what a recorded attempt used counts. The settings of a cell without an attempt, of an
-attempt whose start failed (a preflight, the setup), and the sign-in of a reporter that wrote nothing
+attempt whose start failed or was cut (a preflight, the setup), and the sign-in of a reporter that wrote nothing
 yet can be put right in the same folder. Each attempt keeps the settings it was made with, so a cell that
 leaves the plan and comes back is still compared with them.
 
-`run`, `ci`, `doctor` (without `--offline`) and a start from the console also run `product_version_cmd` once
+`run`, `ci` and `doctor` (without `--offline`, so also a start from the console) run `product_version_cmd` once
 in a scratch copy of the starting files, and refuse the folder when the product has another version than
 the recorded attempts had. When they cannot tell, they say so in one line and go on: the command fails or is gone,
-it prints something new each time, or the cell runs in a container. If your command prints more than the
+it prints something new each time, it prints something else in an attempt than outside one (it reads what a
+`[[setup]]` makes), the cell runs in a container, or an older ajx made the attempts. If your command prints more than the
 version (a date), take it out of the trial file and run again. `status` and `results` do not run it; they
 print the recorded version.
 

@@ -51,6 +51,7 @@ type Run struct {
 	Override map[string]StageFunc
 
 	explicitRelease bool
+	workerRan       bool // by this process
 	stopped         bool // this run was interrupted: what follows is clean-up
 	goctx           context.Context
 	signInGone      func()           // ends holdsSignIn
@@ -692,6 +693,17 @@ func (r *Run) stagePrepare() error {
 	if err != nil {
 		return err
 	}
+	// Asked again as a later run will ask it: only the two answers outside an attempt can be compared.
+	var outside any
+	if v := util.S(productVersion); v != "" && !strings.HasPrefix(v, noVersion) {
+		o, err := versionOutside(r.goctx, r.Spec, r.Cell)
+		if err != nil {
+			return err
+		}
+		if o != "" {
+			outside = o
+		}
+	}
 	hb := r.Harness.Base()
 	harnessRec := M{"name": r.Harness.Name()}
 	for k, v := range harnessFacts {
@@ -729,18 +741,19 @@ func (r *Run) stagePrepare() error {
 	}
 	snapshot := M{
 		"taken_at": util.Now(), "probes": probes, "harness": harnessRec,
-		"product_version_before": productVersion,
-		"auth":                   authRec,
-		"task_identity":          checks["task_identity"],
-		"default_aws_identity":   checks["default_aws_identity"],
-		"env_checks":             envcheck.Record(checks),
-		"runner":                 r.Runner.Describe(),
-		"worker_env_names":       anyList(util.SortedKeys(ctx.Env)),
-		"caller_env_names":       anyList(callerNames),
-		"cache_state":            cacheState,
-		"config":                 r.Cell["config"],
-		"execution_environment":  r.State["environment_report"],
-		"agent_configuration":    r.State["agent_configuration"],
+		"product_version_before":  productVersion,
+		"product_version_outside": outside,
+		"auth":                    authRec,
+		"task_identity":           checks["task_identity"],
+		"default_aws_identity":    checks["default_aws_identity"],
+		"env_checks":              envcheck.Record(checks),
+		"runner":                  r.Runner.Describe(),
+		"worker_env_names":        anyList(util.SortedKeys(ctx.Env)),
+		"caller_env_names":        anyList(callerNames),
+		"cache_state":             cacheState,
+		"config":                  r.Cell["config"],
+		"execution_environment":   r.State["environment_report"],
+		"agent_configuration":     r.State["agent_configuration"],
 	}
 	if err := r.writeJSON("environment.json", snapshot); err != nil {
 		return err
@@ -838,6 +851,7 @@ func (r *Run) stageExecute() error {
 		exec[k] = v
 	}
 	exec["requested"] = requested
+	r.workerRan = true
 	exec["started_at"] = util.Now()
 	exec["stopped_at"] = nil
 	exec["stop_reason"] = "running"
@@ -1108,13 +1122,15 @@ func (r *Run) stageTeardown() error {
 	} else {
 		env["harness_version_after"] = r.Harness.Version()
 	}
-	env["product_version_after"] = nil
-	if exists(ctx.Workspace) {
-		pv, err := r.productVersion(ctx)
-		if err != nil {
-			return err
+	if r.workerRan { // a cleanup that comes later says nothing about the product the worker had
+		env["product_version_after"] = nil
+		if exists(ctx.Workspace) {
+			pv, err := r.productVersion(ctx)
+			if err != nil {
+				return err
+			}
+			env["product_version_after"] = pv
 		}
-		env["product_version_after"] = pv
 	}
 	return r.writeJSON("environment.json", env)
 }

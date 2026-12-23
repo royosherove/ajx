@@ -111,6 +111,7 @@ It does not contain the worker launch arguments; look in `state.json` at
 | `taken_at`, `probes` | Snapshot time and observed platform/tool versions |
 | `harness` | Worker name, version and adapter capabilities |
 | `product_version_before`, `product_version_after` | Product version probe results, when configured |
+| `product_version_outside` | The same command asked in a scratch copy of the starting files when the attempt began: a later run compares its own answer with this one |
 | `runner`, `config`, `cache_state` | Runner description and selected configuration/cache behavior |
 | `auth`, `task_identity`, `default_aws_identity` | Recorded authentication route and identity probe results; these can contain private output |
 | `worker_env_names`, `caller_env_names` | Selected environment variable names, not their values |

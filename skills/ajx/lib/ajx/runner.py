@@ -145,7 +145,7 @@ def product_version(run):
     except (RuntimeError, ValueError) as exc:
         return f"unavailable ({type(exc).__name__})"
     text = (res["stdout"] or res["stderr"]).strip()
-    return text.splitlines()[0][:160] if res["exit_code"] == 0 and text else f"unavailable (exit {res['exit_code']})"
+    return re.split(r"[\r\n]", text)[0][:160] if res["exit_code"] == 0 and text else f"unavailable (exit {res['exit_code']})"
 
 
 def cleanup_only(stages):
@@ -173,15 +173,14 @@ def saved_contract(out, meta):
     saved = meta.get("cells_contract") or {}
     if not saved:
         return {}
-    planned, cells = saved.get("cells") or {}, {}
+    table, planned, cells = inputfiles._dict, inputfiles._dict(saved.get("cells")), {}
     for cid, _, state in inputfiles._attempts(out):
-        execute = state.get("execute")
-        own = state.get("cell_contract") or {**planned.get(cid, {}), **((execute.get("requested") if isinstance(execute, dict) else None) or {})}
+        own = table(state.get("cell_contract")) or {**table(planned.get(cid)), **table(table(state.get("execute")).get("requested"))}
         if cid not in cells or not same_inputs(own, planned.get(cid)):
             cells[cid] = own
     return {**saved, "cells": cells,
             # an older ajx recorded these two only, and beside the contract
-            "trial": saved.get("trial") or {k: meta[name] for k, name in (("id", "trial_id"), ("product", "product")) if meta.get(name)}}
+            "trial": table(saved.get("trial")) or {k: meta[name] for k, name in (("id", "trial_id"), ("product", "product")) if meta.get(name)}}
 
 
 def contract_changes(saved, current):
@@ -201,24 +200,46 @@ def contract_changes(saved, current):
 
 
 def recorded_versions(spec):
-    """{cell id: {attempt id: [the product's version before the worker, and after it]}} of the attempts of the plan
-    that recorded one."""
+    """{cell id: {attempt id: {"before", "after", "outside"}}}: the product's version before the worker, after it, and
+    as asked outside the attempt at that time (version_outside), of the attempts of the plan that recorded one."""
     out, cells = {}, {c["id"] for c in spec["cells"]}
     for cell, run, _ in inputfiles._attempts(spec["trial"]["output_dir"]):
         try:
             record = read_json(run / "environment.json", {}) or {}
-            versions = [record.get("product_version_before"), record.get("product_version_after")]
+            versions = {k: record.get(f"product_version_{k}") for k in ("before", "after", "outside")}
         except (OSError, ValueError, AttributeError):
             continue
-        if cell in cells and isinstance(versions[0], str):
-            out.setdefault(cell, {})[run.name] = [v for v in versions if isinstance(v, str)]
+        if cell in cells and isinstance(versions["before"], str):
+            out.setdefault(cell, {})[run.name] = versions
     return out
+
+
+def version_outside(spec, cell):
+    """What product_version_cmd prints for a cell outside an attempt, in a scratch copy of the starting files (the
+    command may be one of them); None for a cell in a container, and when no such copy can be made (an environment
+    refuses some temp folders)."""
+    auth, place, profile = specmod.auth_for(spec, cell), specmod.runner_for(spec, cell), specmod.environment_for(spec, cell)
+    if profile and profile.get("backend") != "local":
+        return None
+    cmd = spec["trial"]["product_version_cmd"]
+    try:
+        with tempfile.TemporaryDirectory(prefix="ajx-version-", ignore_cleanup_errors=True) as tmp:
+            envcheck.scratch_workspace(spec, tmp)
+            ctx = (envcheck.environment_ctx if profile else envcheck.placeholder_ctx)(spec, cell, auth, place, tmp)
+            return product_version(
+                lambda: run_shell(cmd, ctx["workspace"], timeout=60, env=place.child_env(ctx["check_env"], ctx["unset_env"]))
+                if profile else context_shell(cmd, ctx, timeout=60))
+    except (OSError, RuntimeError, ValueError, shutil.Error):
+        return None
+
+
+NO_VERSION = "unavailable ("
 
 
 def version_line(spec):
     """What a command that starts nothing says about the product's version; "" when none is recorded."""
-    versions = {v[0] for attempts in recorded_versions(spec).values() for v in attempts.values()}
-    versions = sorted(v for v in versions if not v.startswith("unavailable ("))
+    versions = {v["before"] for attempts in recorded_versions(spec).values() for v in attempts.values()}
+    versions = sorted(v for v in versions if not v.startswith(NO_VERSION))
     return f"Product version when these attempts ran: {inputfiles.listing(versions)}. `ajx run` compares it with today's." if versions else ""
 
 
@@ -231,48 +252,45 @@ def refuse_version(spec, log):
         return
     reuse = "The attempts that are in this output folder already are used as they are."
     if not cmd:
-        versions = sorted({v[0] for attempts in recorded.values() for v in attempts.values()})
+        versions = sorted({v["before"] for attempts in recorded.values() for v in attempts.values()})
         log(f"ajx cannot tell whether the product is still the version of the recorded attempts ({inputfiles.listing(versions)}): "
             f"product_version_cmd is gone from {Path(spec['path']).name}. {reuse}")
         return
     known, unsure, changed = {}, {}, []   # known: environment -> version, so that equal cells ask once
 
     def ask(cell, again=False):
-        auth, place = specmod.auth_for(spec, cell), specmod.runner_for(spec, cell)
-        profile = specmod.environment_for(spec, cell)
-        if profile and profile.get("backend") != "local":
-            return None
-        key = json.dumps([cell.get("environment"), bool(profile), specmod.worker_env(spec, cell, auth), auth.unset()], default=str)
+        auth = specmod.auth_for(spec, cell)
+        key = json.dumps([cell.get("environment"), cell.get("agent_configuration"), specmod.worker_env(spec, cell, auth), auth.unset()],
+                         default=str)
         if again or key not in known:
-            with tempfile.TemporaryDirectory(prefix="ajx-version-", ignore_cleanup_errors=True) as tmp:
-                envcheck.scratch_workspace(spec, tmp)   # the command may be in the starting files
-                ctx = (envcheck.environment_ctx if profile else envcheck.placeholder_ctx)(spec, cell, auth, place, tmp)
-                known[key] = product_version(
-                    lambda: run_shell(cmd, ctx["workspace"], timeout=60, env=place.child_env(ctx["check_env"], ctx["unset_env"]))
-                    if profile else context_shell(cmd, ctx, timeout=60))
+            known[key] = version_outside(spec, cell)
         return known[key]
 
+    def doubt(why, run_id):
+        unsure.setdefault(why, []).append(run_id)
+
     for cell in spec["cells"]:
-        attempts = recorded.get(cell["id"])
-        if not attempts:
-            continue
-        today = ask(cell)
-        if today is None:
-            unsure.setdefault("ajx does not ask for it inside a container", []).extend(attempts)
-            continue
-        other = {rid: v for rid, v in attempts.items() if today not in v}
-        if today.startswith("unavailable ("):
-            unsure.setdefault(f"product_version_cmd gives no version here: {today}", []).extend(attempts)
-        elif other and ask(cell, again=True) != today:
-            unsure.setdefault("product_version_cmd prints something new each time", []).extend(attempts)
-        else:
-            for rid, versions in other.items():
-                if versions[0].startswith("unavailable ("):
-                    unsure.setdefault("it gave no version when they were made", []).append(rid)
-                elif len(set(versions)) > 1:
-                    unsure.setdefault("it printed two versions while they ran", []).append(rid)
-                else:
-                    changed.append(f"{rid}: {versions[0]!r} -> {today!r}")
+        for rid, was in recorded.get(cell["id"], {}).items():
+            before, after, outside = was["before"], was["after"], was["outside"]
+            today = ask(cell)
+            if today is None:
+                doubt("ajx cannot ask for it outside an attempt (a container, or an environment that refuses the temp folder)", rid)
+            elif before.startswith(NO_VERSION):
+                doubt("it gave no version when they were made", rid)
+            elif today.startswith(NO_VERSION):
+                doubt(f"product_version_cmd gives no version here: {today}", rid)
+            elif isinstance(outside, str) and outside != before:
+                doubt("the command prints something else outside an attempt (it may read what the setup makes)", rid)
+            elif today in (before, after if isinstance(outside, str) else None):   # after: the worker installed it
+                continue
+            elif not isinstance(outside, str):
+                doubt(f"it was {before!r} then, product_version_cmd prints {today!r} now, and what was recorded is not enough to compare them (an older ajx)", rid)
+            elif isinstance(after, str) and after != before:
+                doubt("it printed two versions while they ran", rid)
+            elif ask(cell, again=True) != today:
+                doubt("product_version_cmd prints something new each time", rid)
+            else:
+                changed.append(f"{rid}: {before!r} -> {today!r}")
     if changed:
         raise specmod.SpecError(
             f"the attempts in this output folder were made with another version of the product ({inputfiles.listing(changed)}), so "
@@ -718,6 +736,7 @@ class Run:
                                     "unstarted attempt")
         if read_only:   # a cleanup takes what is there
             self._refuse_bad_history(marks)
+        self.worker_ran = False   # by this process
         self.harness = specmod.harness_for(spec, cell["harness"])
         self.auth = specmod.auth_for(spec, cell)
         self.runner = specmod.runner_for(spec, cell)
@@ -961,7 +980,9 @@ class Run:
             "harness": {"name": self.harness.name, **harness_facts, "verified_live": self.harness.verified_live,
                         "clean_supported": self.harness.clean_supported, "can_resume": self.harness.can_resume,
                         "telemetry": self.harness.telemetry},
-            "product_version_before": self._product_version(ctx),
+            "product_version_before": (version := self._product_version(ctx)),
+            # asked again as a later run will ask it: only the two answers outside an attempt can be compared
+            "product_version_outside": version_outside(self.spec, self.cell) if version and not version.startswith(NO_VERSION) else None,
             "auth": {**self.auth.describe(), "profile": self.auth.profile, "problems": problems,
                      "identity": checks["auth_identity"],
                      **({"provider_hint": self.auth.provider_hint(view["effective"])}
@@ -1015,6 +1036,7 @@ class Run:
         self.log(f"[{self.run_id}] executing task with {self.harness.name} model={self.cell.get('model') or 'harness default'}")
         # Record what we can before launching so a crash mid-run still leaves a findable session.
         planned = self.harness.plan(ctx) or {}
+        self.worker_ran = True
         requested = {k: self.cell.get(k) for k in ("harness", "model", "effort", "config", "auth")}
         self.state["execute"] = {**planned, "requested": requested, "started_at": now(), "stopped_at": None,
                                  "stop_reason": "running", "process_record": str(self.process_record)}
@@ -1264,7 +1286,8 @@ class Run:
                 env["harness_version_after"] = None
         else:
             env["harness_version_after"] = self.harness.version()
-        env["product_version_after"] = self._product_version(ctx) if Path(ctx["workspace"]).exists() else None
+        if self.worker_ran:   # a cleanup that comes later says nothing about the product the worker had
+            env["product_version_after"] = self._product_version(ctx) if Path(ctx["workspace"]).exists() else None
         write_json(self.run_dir / "environment.json", env)
 
     def stage_normalize(self):
@@ -2100,10 +2123,10 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         runs = [] if dry_run else [Run(spec, c, r, log) for c, r in plan]
         if not recovery:
             contract = cells_contract(spec)   # a cell that is out of the plan today can come back
-            before = meta.get("cells_contract") or {}
-            contract["cells"] = {**(before.get("cells") or {}), **contract["cells"]}
+            before = inputfiles._dict(meta.get("cells_contract"))
+            contract["cells"] = {**inputfiles._dict(before.get("cells")), **contract["cells"]}
             if not contract["trial"]["product_version_cmd"]:   # so can the command
-                contract["trial"]["product_version_cmd"] = (before.get("trial") or {}).get("product_version_cmd")
+                contract["trial"]["product_version_cmd"] = inputfiles._dict(before.get("trial")).get("product_version_cmd")
             meta.update({
                 "trial_id": spec["trial"]["id"], "product": spec["trial"]["product"], "trial_file": spec["path"],
                 "output_dir": str(out),

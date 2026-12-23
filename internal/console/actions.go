@@ -1,7 +1,6 @@
 package console
 
 import (
-	"context"
 	"errors"
 	"maps"
 	"os/exec"
@@ -99,22 +98,10 @@ func preflightStart(trial string, plan *string) (M, string, error) {
 	if blocked := outputView(sp, out, runViews(sp, out, 0)); blocked["blocker"] != nil {
 		return nil, "", Errorf("%s", py(blocked["blocker"]))
 	}
-	if err := refuseOutput(sp); err != nil {
-		return nil, "", err
+	if err := runner.OutputError(sp); err != nil {
+		return nil, "", Errorf("%s", err.Error())
 	}
 	return sp, current, nil
-}
-
-// refuseOutput is what `ajx run` would refuse in the output folder, before a start.
-func refuseOutput(sp M) error {
-	err := runner.OutputError(sp)
-	if err == nil {
-		err = runner.RefuseVersion(context.Background(), sp, func(string) {}) // the run says what it cannot compare
-	}
-	if err != nil {
-		return Errorf("%s", err.Error())
-	}
-	return nil
 }
 
 // Start checks readiness when it is missing for this exact plan, records the
@@ -264,8 +251,8 @@ func againPreflight(trial, mode string, plan *string) (current, fileSha, rest st
 		next, trialTable := maps.Clone(sp), maps.Clone(util.Map(sp["trial"]))
 		trialTable["repetitions"] = util.Int(trialTable["repetitions"], 1) + 1 // the attempt that is asked for
 		next["trial"] = trialTable
-		if err := refuseOutput(next); err != nil {
-			return "", "", "", err
+		if err := runner.OutputError(next); err != nil {
+			return "", "", "", Errorf("%s", err.Error())
 		}
 	}
 	return current, fileSha, rest, nil

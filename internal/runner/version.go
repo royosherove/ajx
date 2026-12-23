@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,11 +31,11 @@ func VersionLine(versions []string) string {
 	return "Product version when these attempts ran: " + spec.InputList(versions) + ". `ajx run` compares it with today's."
 }
 
-func firstVersions(recorded map[string]map[string][]string) []string {
+func firstVersions(recorded map[string]map[string]spec.Versions) []string {
 	var out []string
 	for _, attempts := range recorded {
 		for _, v := range attempts {
-			out = append(out, v[0])
+			out = append(out, v.Before)
 		}
 	}
 	slices.Sort(out)
@@ -62,71 +63,54 @@ func RefuseVersion(ctx context.Context, sp M, log func(string)) error {
 		if err != nil {
 			return "", err
 		}
-		key := util.PyJSON([]any{cell["environment"], spec.EnvironmentFor(sp, cell) != nil, util.AnyMap(spec.WorkerEnv(sp, cell, auth)), strings.Join(auth.Unset(), "\x00")})
+		key := util.PyJSON([]any{cell["environment"], cell["agent_configuration"], util.AnyMap(spec.WorkerEnv(sp, cell, auth)), strings.Join(auth.Unset(), "\x00")})
 		if v, ok := known[key]; ok && !again {
 			return v, nil
 		}
-		v, err := versionToday(ctx, sp, cell, auth, cmd)
+		v, err := versionOutside(ctx, sp, cell)
 		known[key] = v
 		return v, err
 	}
 	var changed, reasons []string
 	unsure := map[string][]string{}
-	doubt := func(why string, runs ...string) {
+	doubt := func(why, id string) {
 		if unsure[why] == nil {
 			reasons = append(reasons, why)
 		}
-		unsure[why] = append(unsure[why], runs...)
+		unsure[why] = append(unsure[why], id)
 	}
 	for _, cell := range util.Maps(sp["cells"]) {
 		attempts := recorded[util.Str(cell["id"])]
-		if len(attempts) == 0 {
-			continue
-		}
-		var all, other []string
-		if profile := spec.EnvironmentFor(sp, cell); profile != nil && profile["backend"] != "local" {
-			for id := range attempts {
-				all = append(all, id)
-			}
-			slices.Sort(all)
-			doubt("ajx does not ask for it inside a container", all...)
-			continue
-		}
-		today, err := ask(cell, false)
-		if err != nil {
-			return err
-		}
-		for id, versions := range attempts {
-			all = append(all, id)
-			if !slices.Contains(versions, today) {
-				other = append(other, id)
-			}
-		}
-		slices.Sort(all)
-		slices.Sort(other)
-		if strings.HasPrefix(today, noVersion) {
-			doubt("product_version_cmd gives no version here: "+today, all...)
-			continue
-		}
-		if len(other) > 0 {
-			second, err := ask(cell, true)
+		for _, id := range slices.Sorted(maps.Keys(attempts)) {
+			was := attempts[id]
+			today, err := ask(cell, false)
 			if err != nil {
 				return err
 			}
-			if second != today {
-				doubt("product_version_cmd prints something new each time", all...)
-				continue
-			}
-		}
-		for _, id := range other {
-			versions := attempts[id]
 			switch {
-			case strings.HasPrefix(versions[0], noVersion):
+			case today == "":
+				doubt("ajx cannot ask for it outside an attempt (a container, or an environment that refuses the temp folder)", id)
+			case strings.HasPrefix(was.Before, noVersion):
 				doubt("it gave no version when they were made", id)
-			case len(versions) > 1 && versions[0] != versions[1]:
+			case strings.HasPrefix(today, noVersion):
+				doubt("product_version_cmd gives no version here: "+today, id)
+			case was.Outside != "" && was.Outside != was.Before:
+				doubt("the command prints something else outside an attempt (it may read what the setup makes)", id)
+			case today == was.Before, was.Outside != "" && today == was.After: // the worker installed it
+			case was.Outside == "":
+				doubt("it was "+PyRepr(was.Before)+" then, product_version_cmd prints "+PyRepr(today)+" now, and what was recorded is not enough to compare them (an older ajx)", id)
+			case was.After != "" && was.After != was.Before:
 				doubt("it printed two versions while they ran", id)
 			default:
-				changed = append(changed, id+": "+PyRepr(versions[0])+" -> "+PyRepr(today))
+				second, err := ask(cell, true)
+				if err != nil {
+					return err
+				}
+				if second != today {
+					doubt("product_version_cmd prints something new each time", id)
+				} else {
+					changed = append(changed, id+": "+PyRepr(was.Before)+" -> "+PyRepr(today))
+				}
 			}
 		}
 	}
@@ -141,26 +125,36 @@ func RefuseVersion(ctx context.Context, sp M, log func(string)) error {
 	return nil
 }
 
-// versionToday runs product_version_cmd for a cell in a scratch copy of the
-// starting files: the command may be one of them.
-func versionToday(ctx context.Context, sp, cell M, auth plugin.Auth, cmd string) (string, error) {
+// versionOutside is what product_version_cmd prints for a cell outside an
+// attempt, in a scratch copy of the starting files (the command may be one of
+// them); "" for a cell in a container, and when no such copy can be made (an
+// environment refuses some temp folders). The error is a stop.
+func versionOutside(ctx context.Context, sp, cell M) (string, error) {
+	profile, cmd := spec.EnvironmentFor(sp, cell), util.S(util.Get(sp, "trial", "product_version_cmd"))
+	if profile != nil && profile["backend"] != "local" {
+		return "", nil
+	}
+	auth, err := spec.AuthFor(sp, cell, "")
+	if err != nil {
+		return "", nil
+	}
 	place, err := spec.RunnerFor(sp, cell)
 	if err != nil {
-		return "", err
+		return "", nil
 	}
 	tmp, err := os.MkdirTemp("", "ajx-version-")
 	if err != nil {
-		return "", err
+		return "", nil
 	}
 	defer os.RemoveAll(tmp)
 	if _, err := envcheck.ScratchWorkspace(sp, tmp); err != nil {
-		return "", err
+		return "", nil
 	}
 	pctx := envcheck.PlaceholderCtx(sp, cell, auth, place, tmp)
 	var res M
-	if managed, ok := place.(plugin.ManagedRunner); ok && spec.EnvironmentFor(sp, cell) != nil {
+	if managed, ok := place.(plugin.ManagedRunner); ok && profile != nil {
 		if pctx, err = envcheck.EnvironmentCtx(sp, cell, auth, managed, tmp); err != nil {
-			return "", err
+			return "", nil
 		}
 		res = util.RunShell(ctx, cmd, pctx.Workspace, time.Minute, util.ShellOpts{Env: managed.ChildEnv(pctx.CheckEnv, pctx.UnsetEnv)})
 	} else {

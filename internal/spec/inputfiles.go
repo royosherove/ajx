@@ -320,8 +320,7 @@ type Attempt struct {
 }
 
 // Attempts are those that keep something of what they were made with. One whose
-// start failed (a preflight, the setup) is made again from the beginning by the
-// next run.
+// start failed or was cut (a preflight, the setup) has no worker's result.
 func Attempts(out string) []Attempt {
 	var found []Attempt
 	paths, _ := filepath.Glob(filepath.Join(out, "runs", "*", "state.json"))
@@ -329,7 +328,8 @@ func Attempts(out string) []Attempt {
 		dir := filepath.Dir(path)
 		state := util.ReadMap(path) // damaged: it counts
 		stages := util.MapOr(state["stages"])
-		if _, executed := stages["execute"]; !executed && util.MapOr(stages["prepare"])["status"] == "error" {
+		prepare := util.S(util.MapOr(stages["prepare"])["status"])
+		if _, executed := stages["execute"]; !executed && util.Contains([]string{"error", "interrupted", "running"}, prepare) {
 			continue
 		}
 		cell := ""
@@ -365,10 +365,14 @@ func reporterUsed(out string) bool {
 	return false
 }
 
-// RecordedVersions are the product's versions before the worker and after it, by
-// cell and attempt id, of the attempts of the plan that recorded one.
-func RecordedVersions(sp M) map[string]map[string][]string {
-	out := map[string]map[string][]string{}
+// Versions are the product's version before the worker of an attempt, after it,
+// and as asked outside the attempt at that time; "" when not recorded.
+type Versions struct{ Before, After, Outside string }
+
+// RecordedVersions are the Versions, by cell and attempt id, of the attempts of
+// the plan that recorded one.
+func RecordedVersions(sp M) map[string]map[string]Versions {
+	out := map[string]map[string]Versions{}
 	cells := map[string]bool{}
 	for _, c := range util.Maps(sp["cells"]) {
 		cells[util.Str(c["id"])] = true
@@ -379,14 +383,10 @@ func RecordedVersions(sp M) map[string]map[string][]string {
 		if !ok || !cells[a.Cell] {
 			continue
 		}
-		versions := []string{before}
-		if after, ok := record["product_version_after"].(string); ok {
-			versions = append(versions, after)
-		}
 		if out[a.Cell] == nil {
-			out[a.Cell] = map[string][]string{}
+			out[a.Cell] = map[string]Versions{}
 		}
-		out[a.Cell][filepath.Base(a.Dir)] = versions
+		out[a.Cell][filepath.Base(a.Dir)] = Versions{before, util.S(record["product_version_after"]), util.S(record["product_version_outside"])}
 	}
 	return out
 }

@@ -1880,7 +1880,6 @@ def _refuse_output(spec):
     """What `ajx run` would refuse in the output folder, before a start."""
     try:
         runner.refuse_output(spec)
-        runner.refuse_version(spec, lambda line: None)   # the run says it
     except specmod.SpecError as exc:
         raise ConsoleError(str(exc)) from None
 

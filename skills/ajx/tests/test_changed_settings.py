@@ -103,6 +103,29 @@ class ChangedSettingsTest(unittest.TestCase):
         self.edit("4711", "4712")
         self.assertEqual(self.said(), [])
         self.assertTrue((self.out / "runs" / "demo-r1" / "verify.json").exists())
+        state = self.out / "runs" / "demo-r1" / "state.json"   # a start that was cut has no worker's result either
+        saved = json.loads(state.read_text())
+        self.edit("4712\" }", "4713\" }")
+        self.assertEqual(self.since().changed, ["[auth.gw] env of demo+the reporter (changed)"])
+        for status in ("running", "interrupted"):
+            state.write_text(json.dumps({**saved, "stages": {"prepare": {"status": status, "at": inputfiles.now()}}}))
+            self.assertEqual(self.since().changed, [])
+
+    def test_damaged_records_are_no_crash(self):
+        self.run_matrix()
+        for name, key in (("runs/demo-r1/state.json", "cell_contract"), ("matrix-plan.json", "trial"), ("matrix-plan.json", "cells")):
+            path = self.out / name
+            saved = path.read_text()
+            for value in (None, [1], 3, "x", True):
+                record = json.loads(saved)
+                (record if key == "cell_contract" else record["cells_contract"])[key] = value
+                path.write_text(json.dumps(record))
+                self.since()
+                try:
+                    self.said(dry_run=True)
+                except specmod.SpecError:
+                    pass
+            path.write_text(saved)
 
     def test_the_version_of_the_product(self):
         version, count = self.root.parent / "version", self.root.parent / "count"
@@ -112,21 +135,39 @@ class ChangedSettingsTest(unittest.TestCase):
         self.assertEqual(self.said(), [])
         version.write_text("tool 2.0\n")
         self.assertIn("demo-r1: 'tool 1.0' -> 'tool 2.0'", self.refused("another version of the product"))
+        # a cleanup asked for after the upgrade does not make the attempt one of the new version
+        test_rerun_inputs.RerunInputsTest.run_matrix(self, stages=["teardown"])
+        self.refused("demo-r1: 'tool 1.0' -> 'tool 2.0'")
         env = self.out / "runs" / "demo-r1" / "environment.json"
         record = json.loads(env.read_text())
-        for after, today, words in (("tool 2.0", "tool 2.0", None),   # the worker installed it
-                                    ("tool 1.5", "tool 2.0", "it printed two versions while they ran")):
-            env.write_text(json.dumps({**record, "product_version_after": after}))
-            said = self.said()
-            self.assertEqual(len(said), 1 if words else 0, said)
-            self.assertIn(words or "", "".join(said))
-        env.write_text(json.dumps({**record, "product_version_before": "unavailable (exit 1)", "product_version_after": None}))
-        self.assertIn("it gave no version when they were made", self.said()[0])
+        self.assertEqual(record["product_version_after"], "tool 1.0")
+        for change, words in (({"after": "tool 2.0"}, None),   # the worker installed it
+                              ({"after": "tool 1.5"}, "it printed two versions while they ran"),
+                              ({"outside": "tool 0.9"}, "the command prints something else outside an attempt"),
+                              ({"outside": None}, "it was 'tool 1.0' then, product_version_cmd prints 'tool 2.0' now"),
+                              ({"outside": None, "after": "tool 2.0"}, "it was 'tool 1.0' then"),   # an older ajx's cleanup
+                              ({"before": "unavailable (exit 1)"}, "it gave no version when they were made")):
+            with self.subTest(change):
+                env.write_text(json.dumps({**record, **{f"product_version_{k}": v for k, v in change.items()}}))
+                said = self.said()
+                self.assertEqual(len(said), 1 if words else 0, said)
+                self.assertIn(words or "", "".join(said))
+        # a command that reads what the setup makes: a rerun with nothing changed goes on, and says it
+        shutil.rmtree(self.out)
+        original = self.trial.read_text()
+        self.edit(f"cat {version}", "cat VERSION || echo none")
+        self.edit('[[setup]]\nrun = "true"', '[[setup]]\nrun = "echo 1.2 > VERSION"')
+        self.run_matrix()
+        self.assertIn("prints something else outside an attempt", self.said()[0])
+        self.trial.write_text(original)
         # one that prints something new each time: every run goes on
         shutil.rmtree(self.out)
         self.edit(f"cat {version}", f"echo x >> {count}; wc -l < {count}")
         self.run_matrix()
-        env.write_text(json.dumps({**json.loads(env.read_text()), "product_version_after": None}))
+        for _ in range(2):
+            self.assertIn("prints something else outside an attempt", self.said()[0])
+        record = json.loads(env.read_text())
+        env.write_text(json.dumps({**record, **dict.fromkeys(("product_version_after", "product_version_outside"), record["product_version_before"])}))
         for _ in range(2):
             self.assertIn("prints something new each time", self.said()[0])
 
