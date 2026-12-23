@@ -81,6 +81,10 @@ h3 { font-size: 15px; margin: 0 0 6px }
 .badge.dark { color: #fff; background: var(--rail) }
 .note { font-size: 13px; color: var(--muted); margin: 6px 0 0 }
 .warnbox { margin-top: 8px; padding: 8px 11px; border-radius: 8px; background: var(--amber-soft); color: var(--amber); font-size: 13px }
+.disk-choice { margin-top: 8px }
+.disk-choice button { color: var(--ink) }
+.warnbox + #text-actions, .warnbox + #prompt-actions { margin-top: 10px }
+.disk-choice textarea { margin: 8px 0 }
 .errbox { margin-top: 8px; padding: 8px 11px; border-radius: 8px; background: var(--red-soft); color: var(--red); font-size: 13px }
 .okbox { margin-top: 8px; padding: 8px 11px; border-radius: 8px; background: var(--green-soft); color: var(--green); font-size: 13px }
 .cmd { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; color: var(--muted); word-break: break-all }
@@ -301,6 +305,7 @@ input:disabled, textarea:disabled { background: #f3f6fa; color: #6b7a90; border-
 .cp-page .cp-lb { display: block; font-weight: 700; font-size: 12.5px; margin-bottom: 3px }
 .cp-page .cp-h { font-size: 11.8px; color: var(--muted); margin-top: 3px }
 .cp-page .cp-in { border: 1px solid #b9c6d8; border-radius: 8px; padding: 5px 9px; background: #fff; width: 100%; font-size: 13.5px }
+.cp-page textarea.cp-lines { field-sizing: content; min-height: 0; max-height: 14em }
 .cp-page textarea.cp-in { resize: vertical; line-height: 1.4 }
 .cp-page .cp-in.cp-mono { font: 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 6px 9px }
 .cp-page .cp-in:disabled { background: #f1f4f9; color: var(--muted); cursor: not-allowed }

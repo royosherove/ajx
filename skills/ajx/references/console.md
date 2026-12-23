@@ -121,6 +121,9 @@ The Plan tab opens on one short path:
 
 Click a row or a box to edit it. The page updates as you type. Press Esc or **Close** to close
 the editor. Rarely used fields are folded inside an editor.
+A command can have several lines, as in `trial.toml`; pasted lines stay lines. What you type in
+an **Add** box is part of the draft before you press **Add** or Enter (Shift+Enter starts a new
+line): **Save** takes it in, and Start waits for it.
 A console link with `&open=task` added after its key (or `checks`, `run`, `reporter`, `account`,
 `advanced`, `worker-<name>`, `env-<name>`) opens that editor when the page loads; `advanced` is
 the output folder, and the environment on your machine is `env-@local`.
@@ -149,7 +152,12 @@ the output folder, and the environment on your machine is `env-@local`.
 - If your agent or an editor changes something the editor shows while you have unsaved edits, the
   bar says so. **Reload** asks first, then shows the new version and drops your edits. A change the editor does
   not show, such as a new comment, keeps your edits.
-- Saving rewrites only the sections you changed. Other keys, sections and comments stay as written.
+- Saving rewrites only what you changed. Other keys, checks, commands, workers, sections and their
+  comments stay as written.
+- Under More settings, **Edit trial.toml directly** has its own **Save trial.toml**. When AJX refuses the text, or the
+  file changed on disk while you typed, your text stays in the box and the page says why. **Show the saved
+  trial.toml** shows the file; then keep yours or take that one.
+- The browser asks before you leave or reload a page that has unsaved text.
   Settings the editor does not show, such as directory mounts, are kept as written. Change those
   in `trial.toml` or ask your agent.
 

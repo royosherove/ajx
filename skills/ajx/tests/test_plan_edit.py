@@ -109,6 +109,85 @@ class EditTest(PlanEditCase):
         self.assertIn("worker demo \u00b7 model: default -> opus", changes)
         self.assertIn("run settings \u00b7 attempts: 1 -> 3", changes)
 
+    COMMENTED = '''[trial]
+id = "t"
+product = "p"
+
+[task]
+prompt_file = "task-prompt.md"
+
+# all the checks
+[[verify]]  # head one
+# why cmp, not diff
+name = "one"
+run = "true"  # trail one
+# end one
+
+# intro two
+[[verify]]
+name = "two"
+# in two
+type = "http"
+url = "http://127.0.0.1:1/"
+[verify.headers]
+# in headers
+accept = "text/plain"
+
+[environments.box]
+backend = "container"  # trail box
+image = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+[environments.box.limits]
+# why so much
+memory_mb = 2048
+cpus = 2
+
+[environments.other]
+# in other
+backend = "local"
+
+[[cells]]
+# ask before removing
+id = "w1"
+harness = "claude-code"
+
+[[cells]]
+id = "w2"
+# in w2
+harness = "claude-code"
+environment = "other"
+agent_configuration = "a"
+
+[agent_configurations.a]
+# in a
+skills = { mode = "none" }
+'''
+
+    def test_comments_inside_the_entries_an_edit_leaves_alone_stay(self):
+        cases = [
+            ('add a check', 'm["checks"].append({"name": "three", "type": "file", "path": "x", "where": "host"})', ''),
+            ('change a check', 'm["checks"][0]["run"] = "false"', ''),
+            ('rename a check and add one', 'm["checks"][0]["name"] = "uno"; m["checks"].append({"name": "three", "type": "cmd", "run": "x", "where": "host"})', ''),
+            ('move a check', 'm["checks"].reverse()', ''),
+            ('remove a check', 'm["checks"].pop(0)', 'head one|why cmp, not diff|trail one|end one'),
+            ('add a worker', 'm["workers"].append({**m["workers"][0], "id": "w3"})', ''),
+            ('change a worker', 'm["workers"][1]["model"] = "opus"', ''),
+            ('change a limit', 'm["envs"][[e["id"] for e in m["envs"]].index("box")]["limits"]["memory_mb"] = 4096', ''),
+            ('give a skill', 'm["workers"][1].update(skills="folders", skillPaths=["s"])', ''),
+        ]
+        trial = self.copy("console-demo")
+        trial.write_text(self.COMMENTED)
+        comments = [line[line.index("# ") + 2:] for line in self.COMMENTED.splitlines() if "# " in line]
+        for name, edit, gone in cases:
+            with self.subTest(name):
+                model = plan_edit.read_model(trial)
+                exec(edit, {"m": model})
+                text, _, _ = plan_edit.render(trial, model)
+                for comment in comments:
+                    self.assertEqual(text.count("# " + comment + "\n"), 0 if comment in gone.split("|") else 1, f"{comment}\n{text}")
+                if name == "move a check":  # what is said about a check moves with it
+                    self.assertIn("# intro two\n[[verify]]\nname = \"two\"\n# in two", text)
+                    self.assertLess(text.index("# in two"), text.index("# why cmp"))
+
     def test_multi_line_commands_stay_readable_and_exact(self):
         trial = self.copy("console-demo")
         model = plan_edit.read_model(trial)
