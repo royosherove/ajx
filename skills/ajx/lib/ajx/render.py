@@ -16,11 +16,12 @@ try:
 except ImportError:  # no kernel file lock on this platform
     fcntl = None
 
-from . import __version__, envcheck, inputfiles, mdlite, plugins, report_ui
+from . import __version__, envcheck, inputfiles, known_values, mdlite, plugins, report_ui
 from .base import auth_redactor
 from .evidence import FINAL_MESSAGE_FILE, final_message
 from .spec import SpecError, takes
-from .util import SKILL_ROOT, now, read_json, sha256_bytes, sha256_file, skill_fingerprint, write_json, write_page
+from .util import (SKILL_ROOT, now, own_folder, read_json, sha256_bytes, sha256_file, skill_fingerprint, write_json,
+                   write_page)
 
 page = report_ui.page
 
@@ -819,7 +820,7 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since):
         try:
             clusters = synthesize_clusters(spec, out, rows, log, fresh)
         except Exception as exc:  # noqa: BLE001
-            log(f"synthesis skipped: {exc}")
+            log(f"synthesis skipped: {known_values.message(exc)}")
     matrix = {"schema_version": 1, "trial": {k: spec["trial"][k] for k in ("id", "product", "repetitions", "parallel", "order_seed")},
               "plan": plan, "consistency": consistency, "runs": rows, "cells": cells, "clusters": clusters, "generated_at": now()}
     # Asked again: the reporter call takes a while, and another step may have written here meanwhile.
@@ -986,7 +987,7 @@ def synthesize_clusters(spec, out, rows, log, fresh=False):
         return kept
     log("synthesis: one reporter model call to group the asks across runs")
     try:
-        syn_dir.mkdir(exist_ok=True)
+        own_folder(syn_dir, ours=(syn_dir / "clusters.json").is_file(), top=out, siblings=True)
         res = reporter._reporter_call(spec, syn_dir, "synthesize", prompt, schema)
         if res["proc"].get("is_error"):
             raise ValueError("reporter returned an invalid clustering response")
@@ -1000,6 +1001,6 @@ def synthesize_clusters(spec, out, rows, log, fresh=False):
     except Exception as exc:  # noqa: BLE001
         if kept is None:
             raise
-        log(f"synthesis: the new call failed ({exc}); the kept one is used")
+        log(f"synthesis: the new call failed ({known_values.message(exc)}); the kept one is used")
         return kept
     return clusters

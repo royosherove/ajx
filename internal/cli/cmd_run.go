@@ -83,7 +83,15 @@ var survivePipe = sync.OnceFunc(func() {
 // runMatrix is replaceable in tests.
 var runMatrix = runner.RunMatrix
 
+// tellSignIn ends a command that gave an agent a copy of the sign-in.
+func tellSignIn() {
+	for _, note := range util.SignInNotes() {
+		fmt.Fprintln(Stderr, "\nSIGN-IN: "+note)
+	}
+}
+
 func cmdRun(ns *Namespace) (int, error) {
+	defer tellSignIn()
 	return WithSignals(func(ctx context.Context) (int, error) { return runCmd(ctx, ns) })
 }
 

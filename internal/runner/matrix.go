@@ -243,6 +243,9 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := run.placeProblem(o.Stages); err != nil {
+			return nil, err
+		}
 		if o.DryRun {
 			continue
 		}

@@ -1480,7 +1480,7 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 			if util.Interrupted(err) {
 				return nil, err
 			}
-			log("synthesis skipped: " + err.Error())
+			log("synthesis skipped: " + util.Hide(err.Error()))
 		} else if c != nil {
 			clusters, clustersSet = c, true
 		}
@@ -1774,7 +1774,7 @@ func SynthesizeClusters(goCtx context.Context, sp M, out string, rows []M, fresh
 	log("synthesis: one reporter model call to group the asks across runs")
 	clusters, err = newClusters(goCtx, sp, synDir, path, inputs, prompt, schema, known, log)
 	if err != nil && isKept && !util.Interrupted(err) {
-		log("synthesis: the new call failed (" + err.Error() + "); the kept one is used")
+		log("synthesis: the new call failed (" + util.Hide(err.Error()) + "); the kept one is used")
 		return kept, nil
 	}
 	return clusters, err
@@ -1782,7 +1782,9 @@ func SynthesizeClusters(goCtx context.Context, sp M, out string, rows []M, fresh
 
 // newClusters makes the reporter call and keeps its answer with the hash of its inputs.
 func newClusters(goCtx context.Context, sp M, synDir, path, inputs, prompt string, schema M, known map[string]bool, log func(string)) ([]M, error) {
-	if err := os.Mkdir(synDir, 0o777); err != nil && !os.IsExist(err) {
+	st, err := os.Stat(path)
+	own := util.OwnFolder{Ours: err == nil && st.Mode().IsRegular(), Top: filepath.Dir(synDir), Mode: 0o777, Siblings: true}
+	if _, err := own.Make(synDir); err != nil {
 		return nil, err
 	}
 	res, err := reporter.Call(goCtx, sp, synDir, "synthesize", prompt, schema)

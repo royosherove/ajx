@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -467,10 +468,21 @@ func HTTPCheck(check M, ctx *plugin.Ctx) (M, error) {
 	if f, ok := util.Num(check["timeout"]); ok && f > 0 {
 		timeout = time.Duration(f * float64(time.Second))
 	}
-	client := &http.Client{Transport: transport, Timeout: timeout}
-	target := plugin.Resolve(check["url"])
+	client := &http.Client{Transport: transport, Timeout: timeout, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		// A redirect to the same scheme, host and port keeps the url's sign-in; another one does not get it.
+		if from := via[len(via)-1].URL; req.URL.User == nil && req.URL.Scheme == from.Scheme && req.URL.Host == from.Host {
+			req.URL.User = from.User
+		}
+		return nil
+	}}
+	written := util.S(check["url"])
+	NoteURL(written)
+	target := plugin.Resolve(written)
 	failed := func(err error) (M, error) {
-		return M{"passed": false, "detail": "request failed: " + pyErrorText(err),
+		return M{"passed": false, "detail": "request failed: " + whyFailed(written, err),
 			"proxy_policy": proxyPolicy, "started_at": started, "stopped_at": util.Now()}, nil
 	}
 	req, err := http.NewRequestWithContext(ctx.Context(), http.MethodGet, target, nil)
@@ -507,13 +519,15 @@ func HTTPCheck(check M, ctx *plugin.Ctx) (M, error) {
 			detail += fmt.Sprintf("; expect_body not found in the first %d MB; the answer is longer, and the rest was not looked at", bodyLimit/1_000_000)
 		case os.IsTimeout(broke):
 			detail += "; expect_body not found; the answer broke off: timed out"
+		case broke != nil && len(plugin.EnvRefs(written)) > 0: // its text can name the host (whyFailed)
+			detail += "; expect_body not found; the answer broke off"
 		case broke != nil:
 			detail += "; expect_body not found; the answer broke off: " + broke.Error()
 		default:
 			detail += "; expect_body not found"
 		}
 	}
-	return M{"passed": passed, "detail": detail, "stdout": util.Clip(validUTF8(string(head)), 2000),
+	return M{"passed": passed, "detail": detail, "stdout": util.Clip(util.Hide(validUTF8(string(head))), 2000),
 		"proxy_policy": proxyPolicy, "started_at": started, "stopped_at": util.Now()}, nil
 }
 
@@ -583,6 +597,44 @@ func urllibProxy(req *http.Request) (*url.URL, error) {
 	}
 	return url.Parse(proxy)
 }
+
+// NoteURL notes the values that a url's ${VAR} references bring.
+func NoteURL(written string) {
+	for _, name := range plugin.EnvRefs(written) {
+		util.NoteURLSecret(name, os.Getenv(name))
+	}
+}
+
+// whyFailed says what went wrong. The error's own text can repeat any piece of
+// the url, cut at any place, so for a url with a variable it is not used.
+func whyFailed(written string, err error) string {
+	if len(plugin.EnvRefs(written)) == 0 {
+		return pyErrorText(err)
+	}
+	var failed *url.Error
+	var dns *net.DNSError
+	var tlsRecord tls.RecordHeaderError
+	var tlsCert *tls.CertificateVerificationError
+	why := "the connection failed"
+	switch {
+	case !errors.As(err, &failed) || failed.Op == "parse":
+		why = badURL
+	case failed.Timeout():
+		why = "timed out"
+	case errors.As(err, &dns):
+		why = "the host name was not found"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		why = "connection refused"
+	case errors.As(err, &tlsRecord) || errors.As(err, &tlsCert):
+		why = "the TLS connection failed"
+	case strings.Contains(failed.Err.Error(), "unsupported protocol scheme"), strings.Contains(failed.Err.Error(), "no Host in request URL"):
+		why = badURL
+	}
+	return why + " (url as written: " + written + ")"
+}
+
+const badURL = "the url is not valid once its variables are filled in; percent-encode a value that holds a space, " +
+	"%, or one of / ? # @ : [ ]"
 
 // pyErrorText approximates "<ExceptionType>: <message>" of urllib failures.
 func pyErrorText(err error) string {

@@ -128,35 +128,50 @@ func localRunner() plugin.Runner {
 
 // reporterCtx is a minimal ctx for a reporter harness call (clean, isolated,
 // no project files visible).
-func reporterCtx(goCtx context.Context, sp M, runDir, stage string) (*plugin.Ctx, error) {
+func reporterCtx(goCtx context.Context, sp M, runDir, stage string) (*plugin.Ctx, *util.ReporterFolder, error) {
 	rep := util.MapOr(sp["reporter"])
 	cell := M{"id": "reporter", "harness": rep["harness"], "model": rep["model"], "effort": rep["effort"],
 		"config": "clean", "args": []any{}, "env": M{}, "auth": rep["auth"], "runner": nil,
 		"environment": nil, "agent_configuration": nil}
 	auth, err := spec.AuthFor(sp, cell, "")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	scratch := filepath.Join(runDir, stage+".reporter")
 	for _, folder := range []string{scratch, filepath.Join(scratch, "config")} {
 		if st, err := os.Lstat(folder); err == nil && st.Mode()&os.ModeSymlink != 0 {
 			if err := os.Remove(folder); err != nil { // an agent of an earlier call put it there: only the link goes
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		if err := mkdirExist(folder); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
+	}
+	config, private := filepath.Join(scratch, "config"), (*util.ReporterFolder)(nil)
+	if auth.Base().StagesSignIn {
+		if left, _ := os.ReadDir(config); len(left) > 0 { // what a killed ajx up to version 1.2.3 left there; the next run looks again
+			_ = auth.Cleanup(&plugin.Ctx{Go: goCtx, Spec: sp, Cell: cell, ConfigDir: config})
+		}
+		PurgeLeft(sp, scratch)
+		if private, err = util.NewReporterFolder(sp, scratch); err != nil {
+			return nil, nil, err
+		}
+		config = private.Path
 	}
 	timeout := util.Int(util.Get(sp, "trial", "narrate_timeout_seconds"), 0)
 	if timeout == 0 {
 		timeout = 900
 	}
 	return &plugin.Ctx{Go: goCtx, Spec: sp, Cell: cell, RunDir: runDir, Workspace: scratch,
-		ConfigDir: filepath.Join(scratch, "config"), CacheDir: "", RunToken: "", Timeout: timeout,
-		PromptText: "", State: M{}, Env: auth.Env(), UnsetEnv: auth.Unset(), Runner: localRunner(),
-		Auth: auth, StageName: stage}, nil
+		ConfigDir: config, CacheDir: "", RunToken: "", Timeout: timeout,
+		PromptText: "", State: M{}, Env: plugin.AuthEnv(auth), UnsetEnv: auth.Unset(), Runner: localRunner(),
+		Auth: auth, StageName: stage}, private, nil
 }
+
+// PurgeLeft removes what a killed ajx left of an earlier call with this folder.
+// The runner, which knows how to remove a sign-in safely, sets it.
+var PurgeLeft = func(sp M, scratch string) {}
 
 // mkdirExist is Path.mkdir(exist_ok=True): the parent must exist.
 func mkdirExist(path string) error {
@@ -186,11 +201,11 @@ func FullPrompt(prompt string, schema M) string {
 // marked as an error with result_subtype "invalid structured response").
 func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, schema M) (M, error) {
 	util.NoteOriginals(sp)
-	ctx, err := reporterCtx(goCtx, sp, runDir, stage)
+	h, err := spec.HarnessFor(sp, util.S(util.Get(sp, "reporter", "harness")))
 	if err != nil {
 		return nil, err
 	}
-	h, err := spec.HarnessFor(sp, util.S(util.Get(sp, "reporter", "harness")))
+	ctx, private, err := reporterCtx(goCtx, sp, runDir, stage)
 	if err != nil {
 		return nil, err
 	}
@@ -206,8 +221,12 @@ func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, sch
 			if now, gone := filepath.EvalSymlinks(ctx.ConfigDir); gone != nil || now != place {
 				return // the agent put a link on the way: not ajx's folder
 			}
+			plugin.NoteRenewal(ctx.Auth, place) // the command says it when it ends
 			if cleanupErr := ctx.Auth.Cleanup(ctx); cleanupErr != nil {
 				result, err = nil, cleanupErr
+			}
+			if private != nil {
+				private.Remove()
 			}
 		}()
 		if err := ctx.Auth.Prepare(ctx); err != nil {

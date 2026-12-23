@@ -30,6 +30,7 @@ Public quickstart: https://ajx.dev/agents/
 
 import argparse
 from decimal import Decimal
+import functools
 import hashlib
 import io
 import json
@@ -46,7 +47,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, inputfiles, plugins, render, runner, spec as specmod  # noqa: E402,E501
+from ajx import __version__, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, inputfiles, known_values, owncopy, plugins, render, runner, spec as specmod, util  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_failure, unchecked_probe  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
@@ -433,6 +434,8 @@ def cmd_doctor(args):
     skipped, unchecked = [], []
     spec = specmod.load(args.trial) if args.trial else None
     plugins.load(Path(spec["path"]).parent if spec else None)
+    if spec:
+        specmod.note_secrets(spec)
     print(banner(), end="")
     print(f"python {sys.version.split()[0]}")
     names = specmod.harness_names(spec) if spec else plugins.names("harness")
@@ -463,6 +466,8 @@ def cmd_doctor(args):
             print(f"    WARNING {warning}")
         with _doctor_scratch(spec) as tmp:
             ok &= _doctor_cells(spec, Path(tmp), skipped if offline else None, unchecked)
+        if not offline:
+            _doctor_codex_sign_ins(spec, unchecked)
         for cmd in spec["verify"]:
             print(f"verify  {cmd['type']:10s} {cmd['name']}")
         print(f"workspace_root={spec['trial']['workspace_root']} output_dir={spec['trial']['output_dir']}")
@@ -494,6 +499,23 @@ def cmd_doctor(args):
     print("READY: the checked prerequisites passed. Run only within the authorized scope." if ok else
           "NOT READY: fix the FAILED/PROBLEMS or missing harnesses above before `ajx run`.")
     return 0 if ok else 1
+
+
+def _doctor_codex_sign_ins(spec, unchecked):
+    """Name, once for each, the Codex sign-in files that the trial uses, and say when Codex is likely to renew one
+    in a copy."""
+    users, copied = {}, {}
+    for cell in [{**spec["reporter"], "id": "reporter", "config": "clean"}, *spec["cells"]]:
+        source = getattr(specmod.auth_for(spec, cell), "sign_in_source", None)
+        if source:
+            users.setdefault(str(source()), []).append(cell["id"])
+            if cell.get("config") == "clean" or specmod.environment_for(spec, cell):
+                copied.setdefault(str(source()), []).append(cell["id"])
+    for file, scopes in users.items():
+        print(f"Codex sign-in of {', '.join(scopes)}: {file}")
+        due = util.renewal_due(file) if file in copied else ""
+        if due:
+            _uncheck(unchecked, ", ".join(copied[file]), "whether the Codex sign-in stays as it is", due)
 
 
 def _doctor_scratch(spec):
@@ -549,6 +571,14 @@ def _doctor_directory(path):
         return None
 
 
+def _problems(auth):
+    try:
+        specmod.auth_env(auth)   # problems() can name a value that env() brings
+    except Exception:  # noqa: BLE001 - a plugin's; whoever needs it says so
+        pass
+    return known_values.plugin_text(auth.problems())
+
+
 def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
     """Per cell: model credentials, the worker's tool-shell identity and env warnings; then, per distinct
     verify/teardown environment, the same identity under /bin/sh and the [[preflight]] results.
@@ -571,13 +601,13 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
     if offline:
         _skip(skipped, "reporter", "model sign-in and credentials")
         _skip(skipped, "reporter", "model identity")
-    reporter_problems = [] if offline else reporter_auth.problems()
+    reporter_problems = [] if offline else _problems(reporter_auth)
     first = _sign_in_first(spec)
     if reporter_problems and first and envcheck.only_the_saved_sign_in_is_missing(reporter_auth):
         _uncheck(unchecked, "reporter", "saved sign-in", f"{_failed_here('; '.join(reporter_problems), '', first)}. {WHY_REPORT}")
         reporter_problems = []
     if not offline:  # the report is a model call too: its sign-in is checked like a cell's
-        reporter_env = child_env(reporter_auth.env(), reporter_auth.unset())
+        reporter_env = child_env(specmod.auth_env(reporter_auth), reporter_auth.unset())
         reporter_probe = once(("auth", reporter_auth.profile, reporter_auth.harness, sig(reporter_env)),
                               lambda: envcheck.probe_auth_identity(reporter_auth, reporter_env))
         failure = envcheck.auth_probe_failure(reporter_probe)
@@ -612,7 +642,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
         harness = specmod.harness_for(spec, cell["harness"])
         auth = specmod.auth_for(spec, cell)
         rn = specmod.runner_for(spec, cell)
-        probs = [] if offline else auth.problems()
+        probs = [] if offline else _problems(auth)
         profile = specmod.environment_for(spec, cell)
         dropped, late_mounts = specmod.setting_problems(spec, cell), specmod.missing_mounts(spec, cell)
         if not setup and not may_log_in:
@@ -759,7 +789,9 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
         if profile:
             add_group(rn.child_env(ctx["check_env"], ctx["unset_env"]), cell, checks["task_identity"], ctx, False, unsigned)
         else:
-            add_group(envcheck.command_env(specmod.worker_env(spec, cell, auth), auth.unset(), "doctor", spec), cell,
+            env = specmod.worker_env(spec, cell, auth)
+            owncopy.own_env(spec, ws, env, True)
+            add_group(envcheck.command_env(env, auth.unset(), "doctor", spec), cell,
                       checks["task_identity"])
     if not (ident_cmd or spec["preflight"]):
         return ok
@@ -852,6 +884,7 @@ def _trial_warnings(spec, plan):
 
 def cmd_validate(args):
     spec = specmod.load(args.trial)
+    specmod.note_secrets(spec)
     plan = specmod.run_plan(spec, _cells(args))
     dropped = [f"cell {c['id']}: {problem}" for c, _ in plan for problem in specmod.setting_problems(spec, c)]
     if dropped:
@@ -899,6 +932,18 @@ def _hangup(signum, frame):
     os.dup2(devnull, 1)
     os.dup2(devnull, 2)
     raise KeyboardInterrupt(f"signal {signum}")
+
+
+def _tells_sign_in(fn):
+    """End a command that gave an agent a copy of the sign-in with what the person must hear about it."""
+    @functools.wraps(fn)
+    def told(args):
+        try:
+            return fn(args)
+        finally:
+            for note in util.sign_in_notes() if sys.stderr else []:
+                print(f"\nSIGN-IN: {note}", file=sys.stderr, flush=True)
+    return told
 
 
 def cmd_run(args):
@@ -951,6 +996,7 @@ def _with_signals(fn, *args):
             signal.signal(sig, handler)
 
 
+@_tells_sign_in
 def _run(args):
     stages = [s.strip() for s in args.stages.split(",")] if args.stages else None
     spec = specmod.load(args.trial, cleanup_only=runner.cleanup_only(stages),
@@ -1006,7 +1052,11 @@ def cmd_status(args):
             raise specmod.SpecError(f"cannot read matrix runs in {out}: open {out / 'runs'}: "
                                     f"{(exc.strerror or str(exc)).lower()}") from None
     print(f"{'run':20s} " + " ".join(f"{s[:7]:>7s}" for s in runner.STAGES) + "  verified")
-    if not runs and spec:
+    live = None if runs else runner.live_record(out)
+    if live:
+        print(f"No runs recorded here, but ajx (pid {live['pid']}) is running this matrix now: it has just started, or its "
+              "output folder was removed or replaced while it ran. Stop it or wait before you start another.")
+    elif not runs and spec:
         trial = os.path.abspath(path)   # absolute, so the commands paste from any folder
         print(f"No runs yet. Check the plan with: {consolemod.CLI} validate {_quoted(trial)}\n"
               f"When ready and authorized, start with: {consolemod.CLI} run {_quoted(trial)}")
@@ -1186,7 +1236,7 @@ def _status_tail(spec, states, limit):
         try:
             events = list(progress(d, "execute", limit) or [])[-limit:]
         except Exception as exc:  # noqa: BLE001 - a status feed must never take status down
-            print(f"  (progress unavailable: {type(exc).__name__}: {exc})")
+            print(f"  (progress unavailable: {known_values.error(exc)})")
             continue
         if not events:
             print("  (no worker events recorded)")
@@ -1285,7 +1335,7 @@ def _export_ask_issue(args, run_dir, dest, note_export):
     note_export(summary)
     name = summary["files"][0]
     masked = ", ".join(f"{n} x {kind}" for kind, n in summary["masked"].items())
-    print("masked by pattern: " + (masked or "nothing matched"), file=sys.stderr)
+    print("masked by pattern: " + (masked or "0 values (this does not mean that the text holds no secret)"), file=sys.stderr)
     print(f"Read {name} before you paste it anywhere: AJX masks by pattern only (private keys, tokens and "
           "passwords, account and user names, home folders, e-mail addresses). It can miss a secret, and the rest of "
           "the command output stays as recorded.", file=sys.stderr)
@@ -1306,6 +1356,7 @@ def cmd_report(args):
     return _with_signals(_report, args)  # a stop also ends the reporter call
 
 
+@_tells_sign_in
 def _report(args):
     spec = specmod.load(args.trial, starts=False)
     out = Path(spec["trial"]["output_dir"])
@@ -1681,10 +1732,10 @@ def main(argv=None):
     try:
         return args.fn(args)
     except specmod.SpecError as exc:
-        print(f"trial file error: {exc}", file=sys.stderr)
+        print(f"trial file error: {known_values.message(exc)}", file=sys.stderr)
         return 2
     except consolemod.ConsoleError as exc:
-        print(f"console: {exc}", file=sys.stderr)
+        print(f"console: {known_values.message(exc)}", file=sys.stderr)
         return 2
     except runner.LockedError as exc:
         print(f"locked: {exc}", file=sys.stderr)
@@ -1699,6 +1750,10 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    code = main()
+    try:
+        code = main()
+    except Exception as exc:  # noqa: BLE001 - as Python prints it, without a secret that ajx or a plugin's command held
+        sys.stderr.write(known_values.trace(exc))
+        code = 1
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # all is done: one more Ctrl-C must not change the exit code
     sys.exit(code)

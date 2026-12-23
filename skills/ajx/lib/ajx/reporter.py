@@ -4,14 +4,17 @@ The reporter is a fresh restricted session, fixed per trial so report quality is
 matrix confounder. AJX validates structured results and computes measured costs itself.
 """
 
+import contextlib
 import json
 import os
 import re
 from pathlib import Path
 
-from . import plugins
+from . import known_values, plugins
+from .envcheck import stages_sign_in
 from .evidence import both_ends
-from .util import SKILL_ROOT, note_originals, read_json, write_json
+from .util import (SKILL_ROOT, ReporterFolder, files_in, files_made, note_originals, note_renewal, read_json, remove_files,
+                   write_json)
 
 PROMPTS = SKILL_ROOT / "prompts"
 SCHEMAS = SKILL_ROOT / "schemas"
@@ -45,11 +48,20 @@ def _reporter_ctx(spec, run_dir, stage):
         if folder.is_symlink():  # an agent of an earlier call put it there: only the link goes
             folder.unlink()
         folder.mkdir(exist_ok=True)
+    config, private = str(scratch / "config"), None
+    if stages_sign_in(auth):
+        if os.listdir(config):  # what a killed ajx up to version 1.2.3 left there; the next run looks again
+            with contextlib.suppress(Exception):
+                auth.cleanup({"spec": spec, "cell": cell, "config_dir": config})
+        from .runner import purge_left_reporter_folders
+        purge_left_reporter_folders(spec, scratch)
+        private = ReporterFolder.new(spec, scratch)
+        config = str(private.path)
     return {"spec": spec, "cell": cell, "run_dir": Path(run_dir), "workspace": scratch,
-            "config_dir": str(scratch / "config"), "cache_dir": "", "run_token": "",
+            "config_dir": config, "cache_dir": "", "run_token": "",
             "timeout": int(spec["trial"].get("narrate_timeout_seconds") or 900),
-            "prompt_text": "", "state": {}, "env": auth.env(), "unset_env": auth.unset(), "runner": runner,
-            "auth": auth, "stage_name": stage}
+            "prompt_text": "", "state": {}, "env": specmod.auth_env(auth), "unset_env": auth.unset(), "runner": runner,
+            "auth": auth, "stage_name": stage}, private
 
 
 def full_prompt(prompt, schema=None):
@@ -65,17 +77,42 @@ def _reporter_call(spec, run_dir, stage, prompt, schema=None):
     """Run the reporter harness once; return dict(proc, text, structured, output_tokens)."""
     from .spec import harness_for
     note_originals(spec)
-    ctx = _reporter_ctx(spec, run_dir, stage)
     harness = harness_for(spec, spec["reporter"]["harness"])
+    ctx, private = _reporter_ctx(spec, run_dir, stage)
     prompt = full_prompt(prompt, schema)
     place = os.path.realpath(ctx["config_dir"])
     os.utime(ctx["config_dir"])  # from now on it holds a live copy (runner._purge_old_synthesis_copy)
+    before = {folder: files_in(folder) for folder in {str(ctx["workspace"]), place}}
+    made = {}   # what prepare() puts there: the auth's own cleanup can fail
     try:
-        ctx["auth"].prepare(ctx)
+        try:
+            ctx["auth"].prepare(ctx)
+        finally:
+            made = {folder: files_made(folder, known) for folder, known in before.items()}
         result = harness.report(ctx, prompt, schema)
     finally:
         if os.path.realpath(ctx["config_dir"]) == place:  # else the agent put a link on the way: not ajx's folder
-            ctx["auth"].cleanup(ctx)
+            try:
+                try:
+                    note_renewal(ctx["auth"], place)  # the command says it when it ends
+                finally:
+                    ctx["auth"].cleanup(ctx)
+            except Exception as exc:
+                removed, left = [], []
+                for folder, names in made.items():
+                    gone, stay = remove_files(folder, names)
+                    removed += [f"config/{name}" if private and folder == place else name for name in gone]
+                    left += [os.path.join(folder, name) for name in stay]
+                raise RuntimeError(f"auth cleanup failed: {known_values.message(exc)}"
+                                   + (f"; ajx removed what prepare() had made: {', '.join(removed)}" if removed else "")
+                                   + (f"; delete these, they may hold a sign-in: {', '.join(left)}" if left else "")) from exc
+            except BaseException:   # a stop: what prepare() made must not stay in the reports either
+                for folder, names in made.items():
+                    remove_files(folder, names)
+                raise
+            finally:
+                if private:
+                    private.remove()
     proc = result["proc"]
     proc.update(role="reporter", harness=harness.name)
     proc["is_error"] = bool(proc.get("is_error") or proc.get("timed_out")
