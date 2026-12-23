@@ -175,12 +175,14 @@ class HeldSignInTest(unittest.TestCase):
             (folder / "changed.json").write_text(sign_in(1, folder.name))
         (self.work / "bom.json").write_bytes(b"\xef\xbb\xbf" + sign_in(4).encode())
         (self.work / "key.json").write_text('{"OPENAI_API_KEY": "MADE-UP-KEY", "tokens": null}')
+        (self.work / "newer.json").write_text('{"auth_mode": "agentIdentity", "OPENAI_API_KEY": null, "agent_identity": "MADE-UP"}')
+        (self.work / "undated.json").write_text('{"tokens": {"refresh_token": "MADE-UP"}}')
         (self.work / "dist").mkdir()
         (self.work / "dist" / "again.json").write_text(sign_in(1, "EXAMPLE"))
-        for name, text in {"app": '{"OPENAI_API_KEY": "sk-your-key-here", "port": 80}', "list": '["access_token"]', "null": '{"tokens": {"access_token": null}}', "text": 'x["access_token"]' * 3, "cut": sign_in(4)[:-1]}.items():
+        for name, text in {"app": '{"OPENAI_API_KEY": "sk-your-key-here", "port": 80}', "mode": '{"auth_mode": "chatgpt", "tokens": null}', "list": '["access_token"]', "null": '{"tokens": {"access_token": null}}', "text": 'x["access_token"]' * 3, "cut": sign_in(4)[:-1]}.items():
             (self.work / name).write_text(text)
         copies, alike, _ = held_sign_in.copies_in(self.work, [], fixture=str(fixture))
-        self.assertEqual((copies, [os.path.basename(path) for path in alike]), ([], ["bom.json", "changed.json", "key.json"]))
+        self.assertEqual((copies, [os.path.basename(path) for path in alike]), ([], ["bom.json", "changed.json", "key.json", "newer.json", "undated.json"]))
         self.assertIn("bom.json", held_sign_in.take_copies_out(self.work, []))
         self.assertTrue((self.work / "bom.json").exists())
 

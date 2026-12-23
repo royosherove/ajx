@@ -335,10 +335,10 @@ func CopiesIn(dir, fixture string, places []SignInPlace, contents ...[]byte) (co
 	return copies, alike, unread
 }
 
-// looksLikeSignIn: data has the form of what Codex writes: tokens with a date, or
-// an API key with nothing beside it that Codex does not know.
+// looksLikeSignIn: data has a form that Codex writes. Such a file is only held, so
+// when in doubt it is one. But an app's own settings can have an OPENAI_API_KEY.
 func looksLikeSignIn(data []byte) bool {
-	if !bytes.Contains(data, []byte(`"last_refresh"`)) && !bytes.Contains(data, []byte(`"OPENAI_API_KEY"`)) {
+	if !bytes.Contains(data, []byte(`_token"`)) && !bytes.Contains(data, []byte(`"auth_mode"`)) && !bytes.Contains(data, []byte(`"OPENAI_API_KEY"`)) {
 		return false
 	}
 	var form map[string]any
@@ -346,15 +346,24 @@ func looksLikeSignIn(data []byte) bool {
 		return false
 	}
 	tokens := MapOr(form["tokens"])
-	if S(form["last_refresh"]) != "" && S(tokens["access_token"])+S(tokens["refresh_token"])+S(tokens["id_token"]) != "" {
+	if S(tokens["access_token"])+S(tokens["refresh_token"])+S(tokens["id_token"]) != "" {
 		return true
 	}
-	for key := range form {
-		if key != "OPENAI_API_KEY" && key != "auth_mode" && key != "tokens" && key != "last_refresh" {
-			return false
+	_, mode := form["auth_mode"]
+	_, key := form["OPENAI_API_KEY"]
+	other := false // a key that Codex does not know
+	for name, value := range form {
+		switch name {
+		case "auth_mode", "OPENAI_API_KEY", "tokens", "last_refresh":
+		case "agent_identity", "personal_access_token", "bedrock_api_key":
+			if (mode || key) && Truthy(value) {
+				return true
+			}
+		default:
+			other = true
 		}
 	}
-	return S(form["OPENAI_API_KEY"]) != ""
+	return S(form["OPENAI_API_KEY"]) != "" && (mode || !other)
 }
 
 // FileMark tells later whether a file is still the one it was, without a word of
