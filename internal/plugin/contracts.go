@@ -186,15 +186,29 @@ func (b *BaseHarness) Run(ctx *Ctx, argv []string, stage string, o RunOpts) (M, 
 		timeout = ctx.Timeout
 	}
 	stopper, _ := ctx.Runner.(WorkerStopper)
+	settler, _ := ctx.Runner.(WorkerSettler)
 	if stopper != nil {
 		if fullArgv, err = stopper.PrepareWorker(ctx, fullArgv, fullEnv); err != nil {
 			return nil, err
 		}
 	}
+	began := time.Now()
 	proc, err := util.RunStreaming(ctx.Context(), fullArgv, ctx.Workspace,
 		ctx.RunDir+"/"+stage+".raw.jsonl", ctx.RunDir+"/"+stage+".stderr.txt",
 		time.Duration(timeout)*time.Second,
 		util.StreamOpts{Env: fullEnv, StdinData: o.StdinData, ReapAfterExit: stage != "execute"})
+	problem := ""
+	if settler != nil && err == nil && !util.Truthy(proc["timed_out"]) {
+		var until time.Time
+		if timeout > 0 {
+			until = began.Add(time.Duration(timeout) * time.Second)
+		}
+		if problem, err = settler.SettleWorker(ctx, fullArgv, ctx.RunDir+"/"+stage+".stderr.txt", proc, until); problem != "" && err == nil {
+			problem = util.Hide(problem) // it can repeat the program's arguments
+			proc["runner_problem"], proc["exit_code"] = problem, nil
+			err = errors.New(problem)
+		}
+	}
 	if stopper != nil {
 		// Ending the local process does not end a worker the runner put
 		// elsewhere: after an exit, the time limit and a cancel alike.
@@ -202,7 +216,7 @@ func (b *BaseHarness) Run(ctx *Ctx, argv []string, stage string, o RunOpts) (M, 
 			if proc != nil {
 				proc["runner_stop"] = stopped
 			}
-			if stopped["confirmed"] != true && err == nil {
+			if stopped["confirmed"] != true && (err == nil || problem != "") {
 				err = errors.New(util.OrStr(util.S(stopped["reason"]), "the runner could not confirm that its worker stopped"))
 			}
 		}
@@ -602,6 +616,19 @@ type Runner interface {
 	LocalTranscripts() bool
 	Wrap(argv []string, ctx *Ctx, env map[string]string) ([]string, error)
 	Describe() M
+}
+
+// WorkerSettler is a runner whose launch command is only the client of the
+// place where the worker runs. The end of a client is not the end of a worker,
+// and its exit code is not the worker's until that place was asked.
+//
+// SettleWorker is called when the client ended by itself. It waits (at most
+// until the time limit; zero: none) for a worker that outlived its client, and
+// writes the worker's own exit code, or timed_out, into proc. problem says why
+// the worker has no end of its own: it never started, its place is gone, or
+// nobody answers. A stop returns util.ErrInterrupted.
+type WorkerSettler interface {
+	SettleWorker(ctx *Ctx, argv []string, errPath string, proc M, until time.Time) (problem string, err error)
 }
 
 // WorkerStopper is a runner whose worker a signal to the local process group
