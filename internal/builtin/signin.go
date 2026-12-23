@@ -79,9 +79,10 @@ func given(name string) SignIn { return SignIn{SignInGiven, name + " is set"} }
 
 var credentialName = regexp.MustCompile(`(?i)key|token|secret|password|credential`)
 
-// credentialRefs is the variable with which a profile of type env or
-// codex-provider hands a sign-in over, as far as it has a value. An address, a
-// region or a PATH is no sign-in.
+// credentialRefs is the variable with which a profile hands a sign-in over to a
+// model provider of the person's own, as far as it has a value. An address, a
+// region or a PATH is no sign-in. The variables that an agent itself reads are
+// known by name: a token of another service is not its sign-in.
 func credentialRefs(auth plugin.Auth, env map[string]string) string {
 	names := append([]string{}, auth.Base().RequiredEnv...)
 	conf := util.Map(auth.Base().Conf["env"])
@@ -113,12 +114,11 @@ type SignInQuery struct {
 
 func (q SignInQuery) run(argv ...string) plugin.CommandProbe { return q.Run(q.Dir, q.Env, argv...) }
 
-// passes reports whether the agent's command line has one of words, as a word
-// or as the start of a value.
+// passes reports whether an argument of the agent's command line holds one of words.
 func (q SignInQuery) passes(words ...string) bool {
 	for _, arg := range append(append([]string{}, q.Auth.ExtraArgs()...), q.Args...) {
 		for _, word := range words {
-			if strings.HasPrefix(arg, word) {
+			if strings.Contains(arg, word) {
 				return true
 			}
 		}
@@ -134,12 +134,6 @@ func SignInOf(q SignInQuery) SignIn {
 	}
 	if plugin.Source("harness", name) != "builtin" {
 		return SignIn{State: SignInUnknown}
-	}
-	typ := q.Auth.Name()
-	if typ == "env" || typ == "codex-provider" {
-		if v := credentialRefs(q.Auth, env); v != "" {
-			return given(v)
-		}
 	}
 	switch name {
 	case "claude-code":
@@ -187,8 +181,8 @@ func SaysSignedOut(text string) bool { return signedOut.MatchString(text) }
 
 var (
 	signedOut = regexp.MustCompile(`(?i)\bnot (currently )?(logged|signed) in\b|\bnot authenticated\b`)
-	// A question that did not get through says nothing about the sign-in.
-	notReached = regexp.MustCompile(`(?i)could not connect|connect(ion)? (timeout|refused|reset|was closed)|timed out|read timeout|name resolution|endpoint url`)
+	// What aws says about the sign-in itself. A question that did not get through says nothing about it.
+	awsSignedOut = regexp.MustCompile(`(?i)credentials|expired|\bsso\b|InvalidClientTokenId|SignatureDoesNotMatch|AuthFailure|config profile .* could not be found|aws (sso )?login`)
 )
 
 func claudeSignIn(q SignInQuery) SignIn {
@@ -203,7 +197,7 @@ func claudeSignIn(q SignInQuery) SignIn {
 			switch said := util.OneLine(p.Output, 200); {
 			case p.OK:
 				return SignIn{SignInShown, said}
-			case p.TimedOut || p.ExitCode == nil || notReached.MatchString(p.Output):
+			case p.TimedOut || !awsSignedOut.MatchString(p.Output):
 				return SignIn{SignInOpen, "`aws sts get-caller-identity` gave no answer (" + p.Failure() + "): " + said}
 			default:
 				return SignIn{SignInOut, "`aws sts get-caller-identity` failed (" + p.Failure() + "): " + said}
@@ -214,7 +208,7 @@ func claudeSignIn(q SignInQuery) SignIn {
 		}
 		return SignIn{SignInOpen, "Claude Code signs in to Amazon Bedrock with the AWS sign-in, and there is no `aws` program to ask"}
 	case env["CLAUDE_CODE_USE_VERTEX"] != "":
-		return googleSignIn(env, here)
+		return googleSignIn(q)
 	case env["CLAUDE_CODE_USE_FOUNDRY"] != "":
 		if v := isSet(env, "ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_AUTH_TOKEN", "AZURE_CLIENT_SECRET"); v != "" {
 			return given(v)
@@ -241,16 +235,20 @@ func claudeSignIn(q SignInQuery) SignIn {
 	if !isBool {
 		return SignIn{SignInOpen, "`claude auth status` gave no answer (" + util.OrStr(p.Failure(), "no JSON") + ")"}
 	}
-	if !in {
-		const said = "not signed in, says `claude auth status`"
-		if env["ANTHROPIC_BASE_URL"] != "" || q.passes("--settings", "--setting-sources") || anyFile(q.Dir, ".claude/settings.json", ".claude/settings.local.json") {
+	out := func(said string) SignIn {
+		said += ", says `claude auth status`"
+		if isSet(env, "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS") != "" || q.passes("--settings", "--setting-sources") ||
+			anyFile(q.Dir, ".claude/settings.json", ".claude/settings.local.json") {
 			return SignIn{SignInOpen, said + "; the settings or the gateway of this trial may sign it in"}
 		}
 		return SignIn{SignInOut, said + ". Sign in with `claude auth login`"}
 	}
+	if !in {
+		return out("not signed in")
+	}
 	if text, _ := status["loginExpiresAt"].(string); text != "" {
 		if ends, err := time.Parse(time.RFC3339, text); err == nil && ends.Before(time.Now()) {
-			return SignIn{SignInOut, "the saved sign-in ended on " + ends.UTC().Format("2006-01-02") + ", says `claude auth status`. Sign in with `claude auth login`"}
+			return out("the saved sign-in ended on " + ends.UTC().Format("2006-01-02"))
 		}
 	}
 	method, _ := status["authMethod"].(string)
@@ -274,7 +272,10 @@ var plainWord = regexp.MustCompile(`^ \([a-z_.]{1,30}\)$`)
 
 func codexSignIn(q SignInQuery) SignIn {
 	saved, _ := q.Auth.(*CodexChatGPT)
-	if q.Auth.Name() == "codex-provider" || q.passes("model_provider", "--config=model_provider", "-cmodel_provider", "--oss", "--profile") {
+	if q.Auth.Name() == "codex-provider" || q.passes("model_provider", "profile", "--oss") || util.Contains(q.Args, "-p") {
+		if v := credentialRefs(q.Auth, q.Env); v != "" {
+			return given(v)
+		}
 		return SignIn{SignInOpen, "AJX does not know whether this model provider needs a sign-in, and has nothing to ask"}
 	}
 	if saved == nil {
@@ -304,12 +305,17 @@ func codexSignIn(q SignInQuery) SignIn {
 }
 
 // googleSignIn is Vertex AI: a key, or Application Default Credentials.
-func googleSignIn(env map[string]string, here bool) SignIn {
+func googleSignIn(q SignInQuery) SignIn {
+	env := q.Env
 	if v := isSet(env, "GOOGLE_API_KEY"); v != "" {
 		return given(v)
 	}
 	if file := env["GOOGLE_APPLICATION_CREDENTIALS"]; file != "" {
-		if _, err := os.Stat(file); here && os.IsNotExist(err) {
+		at := file
+		if !filepath.IsAbs(at) {
+			at = filepath.Join(q.Dir, at) // the agent looks from its own folder
+		}
+		if _, err := os.Stat(at); q.Run != nil && os.IsNotExist(err) {
 			return SignIn{SignInOut, "GOOGLE_APPLICATION_CREDENTIALS names a file that is not there: " + file}
 		}
 		return given("GOOGLE_APPLICATION_CREDENTIALS")
@@ -320,7 +326,7 @@ func googleSignIn(env map[string]string, here bool) SignIn {
 func geminiSignIn(q SignInQuery) SignIn {
 	env, here := q.Env, q.Run != nil
 	if env["GOOGLE_GENAI_USE_VERTEXAI"] != "" {
-		return googleSignIn(env, here)
+		return googleSignIn(q)
 	}
 	if v := isSet(env, "GEMINI_API_KEY"); v != "" {
 		return given(v)

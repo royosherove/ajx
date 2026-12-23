@@ -58,8 +58,9 @@ _CREDENTIAL_NAME = re.compile("key|token|secret|password|credential", re.IGNOREC
 
 
 def _credential_refs(auth):
-    """The variables with which a profile of type env or codex-provider hands a sign-in over. An address, a
-    region or a PATH is no sign-in."""
+    """The variables with which a profile hands a sign-in over to a model provider of the person's own, or to a
+    plugin's. An address, a region or a PATH is no sign-in. The variables that an agent itself reads are known by
+    name: a token of another service is not its sign-in."""
     conf = auth.conf.get("env") or {}
     names = [*auth.required_env, *(key for key in sorted(conf) if _ENV_REF.search(str(conf[key])))]
     return [name for name in names if _CREDENTIAL_NAME.search(name)]
@@ -80,8 +81,8 @@ class Query(NamedTuple):
         return self.run(self.folder, self.env, *argv)
 
     def passes(self, *words):
-        """Its command line has one of words, as a word or as the start of a value."""
-        return any(str(arg).startswith(words) for arg in [*self.auth.extra_args(), *self.args])
+        """An argument of its command line holds one of words."""
+        return any(word in str(arg) for arg in [*self.auth.extra_args(), *self.args] for word in words)
 
 
 def sign_in_of(query):
@@ -98,7 +99,7 @@ def _sign_in_of(query):
         return NONE, ""
     if not type(query.harness).__module__.startswith("ajx.builtin."):
         return UNKNOWN, ""
-    if auth.name in ("env", "codex-provider") or not type(auth).__module__.startswith("ajx."):
+    if not type(auth).__module__.startswith("ajx."):
         if found := _given(env, *_credential_refs(auth)):
             return found
     if name == "claude-code":
@@ -118,9 +119,9 @@ def _sign_in_of(query):
 
 
 _SIGNED_OUT = re.compile(r"\bnot (currently )?(logged|signed) in\b|\bnot authenticated\b", re.IGNORECASE)
-# A question that did not get through says nothing about the sign-in.
-_NOT_REACHED = re.compile("could not connect|connect(ion)? (timeout|refused|reset|was closed)|timed out|read timeout|"
-                          "name resolution|endpoint url", re.IGNORECASE)
+# What aws says about the sign-in itself. A question that did not get through says nothing about it.
+_AWS_SIGNED_OUT = re.compile(r"credentials|expired|\bsso\b|InvalidClientTokenId|SignatureDoesNotMatch|AuthFailure|"
+                             r"config profile .* could not be found|aws (sso )?login", re.IGNORECASE)
 
 
 def says_signed_out(text):
@@ -159,14 +160,14 @@ def _claude(query):
             said = _one_line(probe["output"])
             if probe["ok"]:
                 return SHOWN, said
-            if probe["timed_out"] or probe["exit_code"] is None or _NOT_REACHED.search(probe["output"]):
+            if probe["timed_out"] or not _AWS_SIGNED_OUT.search(probe["output"]):
                 return OPEN, f"`aws sts get-caller-identity` gave no answer ({probe_failure(probe)}): {said}"
             return OUT, f"`aws sts get-caller-identity` failed ({probe_failure(probe)}): {said}"
         if env.get("AWS_ACCESS_KEY_ID") and env.get("AWS_SECRET_ACCESS_KEY"):
             return _given(env, "AWS_ACCESS_KEY_ID")
         return OPEN, "Claude Code signs in to Amazon Bedrock with the AWS sign-in, and there is no `aws` program to ask"
     if env.get("CLAUDE_CODE_USE_VERTEX"):
-        return _google(env, here)
+        return _google(query)
     if env.get("CLAUDE_CODE_USE_FOUNDRY"):
         return _given(env, "ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_AUTH_TOKEN", "AZURE_CLIENT_SECRET") or (
             OPEN, "Claude Code signs in to Microsoft Foundry with the Azure sign-in, which AJX does not ask")
@@ -187,16 +188,18 @@ def _claude(query):
         status = None
     if not isinstance(status, dict) or not isinstance(status.get("loggedIn"), bool):
         return OPEN, f"`claude auth status` gave no answer ({probe_failure(probe) or 'no JSON'})"
-    if not status["loggedIn"]:
-        said = "not signed in, says `claude auth status`"
-        if (env.get("ANTHROPIC_BASE_URL") or query.passes("--settings", "--setting-sources")
+
+    def out(said):
+        said += ", says `claude auth status`"
+        if (env.get("ANTHROPIC_BASE_URL") or env.get("ANTHROPIC_CUSTOM_HEADERS") or query.passes("--settings", "--setting-sources")
                 or _any_file(query.folder, ".claude/settings.json", ".claude/settings.local.json")):
             return OPEN, said + "; the settings or the gateway of this trial may sign it in"
         return OUT, said + ". Sign in with `claude auth login`"
+    if not status["loggedIn"]:
+        return out("not signed in")
     ends = _date(status.get("loginExpiresAt"))
     if ends and ends < datetime.now(timezone.utc):
-        return OUT, (f"the saved sign-in ended on {ends:%Y-%m-%d}, says `claude auth status`. "
-                     "Sign in with `claude auth login`")
+        return out(f"the saved sign-in ended on {ends:%Y-%m-%d}")
     method = status.get("authMethod")
     method = f" ({method})" if isinstance(method, str) and re.fullmatch(r"[a-z_.]{1,30}", method) else ""
     return GIVEN, f"signed in, says `claude auth status`{method}"
@@ -218,9 +221,8 @@ def _date(value):
 
 def _codex(query):
     auth, env = query.auth, query.env
-    if auth.name == "codex-provider" or query.passes("model_provider", "--config=model_provider", "-cmodel_provider",
-                                                     "--oss", "--profile"):
-        return OPEN, "AJX does not know whether this model provider needs a sign-in, and has nothing to ask"
+    if auth.name == "codex-provider" or query.passes("model_provider", "profile", "--oss") or "-p" in query.args:
+        return _given(env, *_credential_refs(auth)) or (OPEN, "AJX does not know whether this model provider needs a sign-in, and has nothing to ask")
     there, saved = saved_env(auth, env)
     if not saved and type(auth).prepare is not Auth.prepare:
         return OPEN, "The auth plugin copies a sign-in of its own, and only a run does that"
@@ -244,12 +246,14 @@ def _codex(query):
     return state, text
 
 
-def _google(env, here):
+def _google(query):
     """Vertex AI: a key, or Application Default Credentials."""
+    env = query.env
     if found := _given(env, "GOOGLE_API_KEY"):
         return found
     if file := env.get("GOOGLE_APPLICATION_CREDENTIALS"):
-        if here and not os.path.exists(file):
+        # The agent looks from its own folder.
+        if query.run is not None and not os.path.exists(os.path.join(query.folder, file)):
             return OUT, f"GOOGLE_APPLICATION_CREDENTIALS names a file that is not there: {file}"
         return _given(env, "GOOGLE_APPLICATION_CREDENTIALS")
     return OPEN, "Vertex AI signs in with Google's Application Default Credentials, which AJX does not ask"
@@ -258,7 +262,7 @@ def _google(env, here):
 def _gemini(query):
     env, here = query.env, query.run is not None
     if env.get("GOOGLE_GENAI_USE_VERTEXAI"):
-        return _google(env, here)
+        return _google(query)
     if found := _given(env, "GEMINI_API_KEY"):
         return found
     # Every Gemini CLI sign-in leaves this folder; these variables, and a .env file, sign in without it.
