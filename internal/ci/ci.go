@@ -456,6 +456,9 @@ func (s *Session) run(ctx context.Context) int {
 		reasons = append(reasons, reason("inputs_changed", SevWarning,
 			"files or settings changed while the attempts were made: "+spec.InputList(since.Changed), nil))
 	}
+	for _, note := range util.RenewalNotes() {
+		reasons = append(reasons, reason("sign_in_renewed", SevWarning, note, nil))
+	}
 	reasons = append(extra, reasons...)
 	if unchecked {
 		reasons = append(reasons, reason("doctor_unchecked", SevWarning,

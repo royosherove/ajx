@@ -6,6 +6,7 @@ import re
 import signal
 import stat
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -18,6 +19,7 @@ from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args,
                     resolve, version_of, which)
 from ..outsearch import ABSENT, NOTES, OutputSearch, names_cr, without_mark
 from ..plugins import names as plugin_names, register
+from .codex import codex_account
 from ..util import check_stop, child_env, context_shell, fill_all, docker_client_words, end_of, now, one_line, run_shell, say
 from ..wrapper_prefix import Prefix
 
@@ -140,7 +142,32 @@ class Declarative(Harness):
         self.can_resume = bool(conf.get("resume"))
         self.clean_supported = "clean_args" in conf or "clean_env" in conf
         self.strip_env = tuple(conf.get("strip_env") or ())
+        # A key it has no place for changes nothing in the worker's command.
+        used = json.dumps([conf.get(k) for k in ("execute", "resume", "env", "clean_args", "clean_env")], default=str)
+        self.takes = tuple(k for k in ("model", "effort") if conf.get(f"{k}_args") or "{" + k + "}" in used)
         self.telemetry = "wall clock and stdout only (declarative adapter)"
+
+    def prompt_argument(self, text, args=()):
+        """What can go wrong with this task text as an argument: ("option" or "long", the words) or None.
+        shortcut: only Linux's limit for one argument is known here; macOS counts all arguments together, and a
+        text over that limit fails there when the worker starts."""
+        words = [*self.conf["execute"], *(args or ())]
+        for i, arg in enumerate(words):
+            if not isinstance(arg, str) or "{prompt}" not in arg:
+                continue
+            size = len(arg.replace("{prompt}", text).encode("utf-8", "replace"))
+            if sys.platform == "linux" and size > 131071:
+                return "long", (f"the task text makes an argument of {size} bytes for {self.binary}, and Linux takes at "
+                                "most 131071")
+            if arg.startswith("{prompt}") and text.startswith("-") and "--" not in words[:i]:
+                return "option", (f'the task text starts with "-" and is passed as an argument, so {self.binary} may '
+                                  "read it as an option")
+        return None
+
+    def _model(self, cell):
+        """The cell's model where it reaches the command."""
+        used = "model" in self.takes or any("{model}" in a for a in cell.get("args") or [])
+        return cell.get("model") if used else None
 
     def _values(self, ctx, prompt, sid, write=True):
         pf = ctx["run_dir"] / "prompt-input.txt"
@@ -162,7 +189,8 @@ class Declarative(Harness):
         return fill_all(argv, values) + auth_args(ctx)
 
     def _env(self, ctx, values):
-        env = {k: fill(str(v), values) for k, v in (self.conf.get("env") or {}).items()}
+        env = codex_account(ctx)  # of an adapter that wraps codex
+        env.update({k: fill(str(v), values) for k, v in (self.conf.get("env") or {}).items()})
         if ctx["cell"]["config"] == "clean":
             env.update({k: fill(str(v), values) for k, v in (self.conf.get("clean_env") or {}).items()})
         return env
@@ -193,6 +221,9 @@ class Declarative(Harness):
                         extra_env=self._env(ctx, values))
         proc["argv"] = self.safe_argv(ctx, argv, hide=(ctx["prompt_text"],))
         proc["session_id"] = self._find_session(ctx, "execute", pre)
+        problem = self.prompt_argument(ctx["prompt_text"], ctx["cell"].get("args"))
+        if problem and proc.get("exit_code") not in (0, None):
+            proc["argument_problem"] = problem[1]
         return proc
 
     def narrate(self, ctx, prompt):
@@ -209,7 +240,7 @@ class Declarative(Harness):
     def normalize(self, ctx, stage, exclude_message_ids=()):
         return empty_telemetry(
             session_id=self.stage_state(ctx, stage).get("session_id"),
-            model_ids=[ctx["cell"].get("model") or "harness default (unrecorded)"],
+            model_ids=[self._model(ctx["cell"]) or "harness default (unrecorded)"],
             **plain_output(ctx["run_dir"] / f"{stage}.raw.jsonl", whole=stage != "execute"),
             timestamp_source="ajx process start/stop and stdout arrival",
             limitations=[f"{self.name}: declarative adapter; no token or tool-call telemetry"])

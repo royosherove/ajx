@@ -224,15 +224,13 @@ func FinishTool(call M, at any, isError bool, output any) {
 	}
 }
 
-var envRef = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
-
 // Resolve expands ${VAR} references from the caller's environment.
 func Resolve(value any) string {
 	s, ok := value.(string)
 	if !ok {
 		return util.Str(value)
 	}
-	return envRef.ReplaceAllStringFunc(s, func(m string) string {
+	return util.EnvRef.ReplaceAllStringFunc(s, func(m string) string {
 		return os.Getenv(m[2 : len(m)-1])
 	})
 }
@@ -240,7 +238,7 @@ func Resolve(value any) string {
 // EnvRefs lists the ${VAR} names referenced by value.
 func EnvRefs(value string) []string {
 	var out []string
-	for _, m := range envRef.FindAllStringSubmatch(value, -1) {
+	for _, m := range util.EnvRef.FindAllStringSubmatch(value, -1) {
 		out = append(out, m[1])
 	}
 	return out

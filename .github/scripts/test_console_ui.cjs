@@ -44,7 +44,7 @@ function components() {
   // The Plan tab's pure helpers: what the short list and the Start card say.
   const shared = "shared: { envName,";
   assert.equal(script.split(shared).length, 2, "expected the Plan module's shared helpers");
-  script = script.replace(shared, "plan: { warnLines, gloss, totalText, budgetHint, simulated, warnKind, popRoof, cleanItem, ownSetup }, " + shared);
+  script = script.replace(shared, "plan: { warnLines, gloss, totalText, budgetHint, simulated, warnKind, popRoof, cleanItem, ownSetup, wdiffs, unread }, " + shared);
   script += "\nglobalThis.components = { pageState: ui, exportRow, promptCard, settingsMoved, mustAccept, restartPlan, restartFailed, stopWords, processCard, runStage, stageStatus, verificationBadge, verificationWarning, verifyText, modelHint, Live, Results, Coach };\n})();";
   const context = {
     Node, URLSearchParams, location: { hash: "" },
@@ -444,6 +444,25 @@ test("every plan setting still has its control in the Plan editor", () => {
   for (const box of ["task", "checks", "run", "reporter", "account", "advanced", "x-in", "x-out"]) has(`row("${box}",`, `the ${box} row`);
   has('row("worker-" + w.id', "a row for each worker");
   has('"data-n": id', "a box for each environment");
+});
+
+test("a setting the agent does not take is no difference between two workers", () => {
+  const H = (name) => ({ name, clean: name === "codex", ignores: { "cursor-agent": ["effort"], codex: [], adapter: ["model"], plugin: null }[name] });
+  const model = (cli, one, two) => ({ workers: [one, two].map((w, i) => ({ id: "w" + i, cli, config: "clean", env: "@local", ...w })),
+                                      envs: [{ id: "@local", kind: "folder" }, { id: "fresh", kind: "profile" }] });
+  const diffs = (...a) => [...ui.Coach.plan.wdiffs(model(...a), H)];
+  assert.deepEqual(diffs("cursor-agent", { effort: "low" }, { effort: "high" }), []);
+  assert.deepEqual(diffs("codex", { effort: "low" }, { effort: "high" }), ["effort"]);
+  assert.deepEqual(diffs("cursor-agent", { config: "clean" }, { config: "user" }), []);
+  assert.deepEqual(diffs("codex", { config: "clean" }, { config: "user" }), ["config"]);
+  assert.deepEqual(diffs("cursor-agent", { effort: "low", model: "a" }, { effort: "high", model: "b" }), ["model"]);
+  assert.deepEqual(diffs("adapter", { model: "a" }, { model: "b" }), []);
+  const args = { extra: { args: ["--model", "{model}"] } };
+  assert.deepEqual(diffs("adapter", { model: "a", ...args }, { model: "b", ...args }), ["model"], "the cell's own args use it");
+  assert.equal(ui.Coach.plan.unread({ cli: "adapter" }, "model", H), true);
+  assert.equal(ui.Coach.plan.unread({ cli: "adapter", ...args }, "model", H), false);
+  assert.deepEqual(diffs("codex", { extra: { note: 1 } }, { extra: { note: 2 } }), []);
+  assert.deepEqual(diffs("plugin", { extra: { note: 1 } }, { extra: { note: 2 } }), ["extra"], "a plugin may read its own keys");
 });
 
 test("the clean item never says a worker starts clean when its agent cannot", () => {

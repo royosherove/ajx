@@ -18,8 +18,9 @@ except ImportError:  # no kernel file lock on this platform
     fcntl = None
 
 from . import __version__, envcheck, inputfiles, mdlite, plugins, report_ui
+from .base import auth_redactor
 from .evidence import FINAL_MESSAGE_FILE, final_message
-from .spec import SpecError
+from .spec import SpecError, takes
 from .util import SKILL_ROOT, now, read_json, sha256_bytes, sha256_file, skill_fingerprint, write_json, write_page
 
 page = report_ui.page
@@ -141,6 +142,24 @@ def profile_artifacts(run_dir):
         if (Path(run_dir) / filename).is_file()}
 
 
+# What each built-in agent is started with when the cell limits nothing.
+FULL_APPROVAL = ("bypassPermissions", "--dangerously-bypass-approvals-and-sandbox", "--trust-all-tools", "--yolo", "--force",
+                 "--allow-all-tools")
+
+
+def authorized_operations(cell, auth, argv):
+    """What the worker was allowed to do, as the cell says it. The recorded command decides: an older ajx could
+    leave the cell's keys out."""
+    given = cell.get("permission_args") or []
+    if any(a in FULL_APPROVAL and a not in given for a in argv or []):
+        return "all tool calls auto-approved in an unnamed workspace"
+    if cell.get("permission_args") is not None:
+        return f"tool permissions set by the cell's permission_args: {json.dumps(list(map(auth_redactor(auth), cell['permission_args'])), ensure_ascii=False)}"
+    if cell.get("permission_mode") not in (None, "", "bypassPermissions"):
+        return f"tool permissions set by the cell's permission_mode: {cell['permission_mode']}"
+    return "all tool calls auto-approved in an unnamed workspace"
+
+
 def declare(run, run_dir, tel):
     """The agent's last words on the run's record, and the whole of them in a file of their own."""
     shown, whole, before = final_message(tel)
@@ -166,6 +185,8 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
         limitations += [f"auth: {p}" for p in env["auth"]["problems"]]
     if not harness.clean_supported and cell["config"] == "clean" and not state.get("agent_configuration"):
         limitations.append(f"{harness.name} cannot disable user config; 'clean' here means only no AJX material was supplied")
+    limitations += [f"{key} was set for this cell, and {harness.name} does not take it: the worker ran without it"
+                    for key in ("model", "effort") if cell.get(key) and not takes(spec, cell, key, harness)]
     if (state.get("extract") or {}).get("journey_cut"):
         limitations.append("the journey is very long: the asks were extracted from its beginning and its end only")
     if tel.get("isolation_flags"):
@@ -210,10 +231,10 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
                     "version_after": env.get("product_version_after")},
         "agent": {
             "model_id": ",".join(tel.get("model_ids") or []) or None,
-            "model_requested": (ex.get("requested") or {}).get("model", cell.get("model")), "model_version": None,
+            "model_requested": (ex.get("requested") or {}).get("model", cell.get("model")) if takes(spec, cell, "model", harness) else None, "model_version": None,
             "harness_name": harness.name, "harness_version": env.get("harness", {}).get("version_before"),
             "harness_version_after": env.get("harness_version_after"),
-            "settings": {k: v for k, v in {"effort": cell.get("effort"), "config": cell["config"],
+            "settings": {k: v for k, v in {"effort": cell.get("effort") if takes(spec, cell, "effort", harness) else None, "config": cell["config"],
                                            "permission_mode": tel.get("harness_reported", {}).get("permission_mode"),
                                            "args": cell.get("args")}.items() if v},
         },
@@ -236,7 +257,7 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
         "constraints": {"human_available": spec["task"].get("human") != "unavailable",
                         "time_limit_seconds": spec["trial"]["timeout_seconds"],
                         "spending_limit": spec["trial"].get("max_budget_usd"),
-                        "authorized_operations": ["all tool calls auto-approved in an unnamed workspace"]},
+                        "authorized_operations": [authorized_operations(cell, auth, ex.get("argv"))]},
         "task_started_at": ex.get("started_at"), "task_stopped_at": ex.get("stopped_at"),
         "task_stop_reason": ex.get("stop_reason"), "task_outcome_declared": None,
         "task_outcome_verified": envcheck.task_outcome(verify.get("outcome"), state),
