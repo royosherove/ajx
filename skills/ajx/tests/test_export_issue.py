@@ -220,13 +220,15 @@ class AskIssueTest(unittest.TestCase):
 
     def test_a_good_run_is_not_called_cut_off(self):
         """The runner writes "exit" for a worker that ended by itself: that run did complete."""
-        for stop, cut in (("exit", False), ("completed", False), ("", False), ("exit_1", True), ("timeout", True), ("running", True)):
+        for stop, cut in (("exit", False), ("completed", False), ("", False), ("exit_1", True), ("timeout", True), ("running", True),
+                          ("unknown", False)):
             with self.subTest(stop=stop), tempfile.TemporaryDirectory() as tmp:
                 d, lay = _issue_run(tmp, [_ask("ASK-001", "Good", "E-001")], [_tool("E-001", "tool", "ok", False)])
                 write_json(d / "run.json", {"task_stop_reason": stop})
                 write_json(d / "state.json", {"execute": {"stop_reason": stop}})
                 text, _ = export_issue.ask_issue(d, "ASK-001", home=lay["home"])
                 self.assertEqual("did not complete" in text, cut)
+                self.assertEqual("it is not known how the agent's run ended" in text, stop == "unknown")
 
     def test_run_that_failed_or_was_cut_off(self):
         with tempfile.TemporaryDirectory() as tmp:

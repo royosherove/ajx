@@ -1058,7 +1058,9 @@ def _write_ask(w, ask_id, ask, name, run, state, events):
     execute = state.get("execute") if isinstance(state.get("execute"), dict) else {}
     stop = _str(run.get("task_stop_reason")) or _str(execute.get("stop_reason"))
     # "exit" is a worker that ended by itself with exit code 0; "completed" is what older demo reports hold.
-    if stop not in ("", "exit", "completed"):
+    if stop == "unknown":  # the program that ran the worker elsewhere could not say
+        w.add("Note: it is not known how the agent's run ended, so the evidence may be partial.\n")
+    elif stop not in ("", "exit", "completed"):
         w.add(f"Note: the agent's run did not complete (stop reason {w.span(stop)}), so the evidence may be partial.\n")
     verified = _str(task_outcome(run.get("task_outcome_verified"), state))
     if verified and verified != "succeeded":

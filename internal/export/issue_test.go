@@ -976,13 +976,15 @@ func TestExportAskIssueRefusesADestThatIsAFile(t *testing.T) {
 
 // The runner writes "exit" for a worker that ended by itself: that run did complete.
 func TestIssueTextOfAGoodRunDoesNotSayItWasCutOff(t *testing.T) {
-	for stop, cut := range map[string]bool{"exit": false, "completed": false, "": false, "exit_1": true, "timeout": true, "running": true} {
+	for stop, cut := range map[string]bool{"exit": false, "completed": false, "": false, "exit_1": true, "timeout": true, "running": true, "unknown": false} {
 		runDir, l := issueRun(t, []any{askOf("ASK-001", "Good", "E-001")}, []util.M{tool("E-001", "tool", "ok", false)},
 			func(run, state util.M) {
 				run["task_stop_reason"], state["execute"] = stop, util.M{"stop_reason": stop}
 			})
 		if text, _ := issueText(t, runDir, l, "ASK-001"); strings.Contains(text, "did not complete") != cut {
 			t.Errorf("stop reason %q, cut off %v:\n%s", stop, cut, text)
+		} else if strings.Contains(text, "it is not known how the agent's run ended") != (stop == "unknown") {
+			t.Errorf("stop reason %q:\n%s", stop, text)
 		}
 	}
 }
