@@ -81,11 +81,11 @@ func OriginalsLastName(info os.FileInfo) bool {
 	return among(originals.files, info) && (!ok || uint64(st.Nlink) < 2)
 }
 
-// isOriginal: the person's own sign-in or its folder, under any name.
-func isOriginal(info os.FileInfo) bool {
+// originalFile: the person's own sign-in, under any name.
+func originalFile(info os.FileInfo) bool {
 	originals.mu.Lock()
 	defer originals.mu.Unlock()
-	return among(originals.folders, info) || among(originals.files, info)
+	return among(originals.files, info)
 }
 
 // CopySignIn makes dst a new file with the contents, mode and time of src. What

@@ -724,16 +724,27 @@ class ReporterFolder:
     ajx can tell a call that runs from what a killed ajx left. `pointer` is a file in the call's own folder that says
     where this one is."""
 
-    def __init__(self, path, pointer):
+    def __init__(self, path, pointer, fresh=False):
         """Raises OSError for what is not a real folder of this user and that name, and for one that an ajx at work holds."""
         self.path, self.pointer = Path(path), Path(pointer)
         if not _REPORTER_FOLDER.fullmatch(self.path.name):
             raise OSError(errno.EINVAL, "not a folder of a report call", str(path))
+        info = os.lstat(path)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+            raise PermissionError(errno.EPERM, "not this user's folder", str(path))
+        _opened(path, info)
         self.fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            if os.fstat(self.fd).st_uid != os.geteuid():
-                raise PermissionError(errno.EPERM, "not this user's folder", str(path))
-            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise
+            except OSError:
+                # shortcut: a disk without such locks (some network disks): a folder is left when it is a day old.
+                if not fresh and time.time() - info.st_mtime < 86400:
+                    raise
+            if not os.path.samestat(os.fstat(self.fd), os.lstat(path)):
+                raise FileNotFoundError(errno.ENOENT, "taken for a left one", str(path))
         except BaseException:
             os.close(self.fd)
             raise
@@ -742,8 +753,14 @@ class ReporterFolder:
     def new(cls, spec, scratch):
         """For a call whose own folder is scratch. A later ajx finds what is left of it by the note in scratch, and
         by its name when the reports are gone."""
-        path = tempfile.mkdtemp(prefix=_reporter_folder_prefix(scratch), dir=sign_in_root(spec))
-        folder = cls(path, Path(scratch) / f"{os.path.basename(path)}.at")
+        for attempt in range(10):  # another ajx can take a new folder for a left one before the lock is on it
+            path = tempfile.mkdtemp(prefix=_reporter_folder_prefix(scratch), dir=sign_in_root(spec))
+            try:
+                folder = cls(path, Path(scratch) / f"{os.path.basename(path)}.at", fresh=True)
+                break
+            except OSError:
+                if attempt == 9:
+                    raise
         try:
             with open(os.open(folder.pointer, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as note:
                 note.write(os.fsencode(path))
@@ -759,7 +776,11 @@ class ReporterFolder:
         scratch, pointers = Path(scratch), {}
         for note in scratch.glob("*.at") if scratch.is_dir() and not scratch.is_symlink() else ():
             if _REPORTER_FOLDER.fullmatch(note.stem) and note.is_file() and not note.is_symlink():
-                path = os.fsdecode(note.read_bytes())
+                try:
+                    with open(note, "rb") as text:
+                        path = os.fsdecode(text.read(8192))
+                except OSError:
+                    continue
                 if os.path.isabs(path) and os.path.basename(path) == note.stem:
                     if os.path.lexists(path):
                         pointers[path] = note
@@ -787,18 +808,9 @@ class ReporterFolder:
             self.fd = None
 
     def remove(self):
-        """End the folder of a call that is over. When an agent moved the person's own sign-in into it, the folder is
-        kept under another name, which no later clean-up takes for ajx's, and the person is told."""
+        """End the folder of a call that is over, but for keep_original."""
         try:
-            if _holds_original(self.path):
-                kept = self.path.with_name(self.path.name.replace("ajx-reporter-", "kept-sign-in-", 1))
-                try:
-                    self.path.rename(kept)
-                except OSError:
-                    kept = self.path
-                tell_sign_in(f"An agent moved your own sign-in into the folder that ajx gave it. ajx did not delete it: it is in "
-                             f"{kept}. Move it back to where it was.")
-            else:
+            if not keep_original(self.path):
                 shutil.rmtree(self.path, ignore_errors=True)
             with suppress(OSError):
                 self.pointer.unlink()
@@ -819,21 +831,53 @@ class ReporterFolder:
             self._close()
 
 
+def _opened(folder, info):
+    """Give the owner back the rights to a folder that an agent closed."""
+    if info.st_mode & 0o700 != 0o700:
+        with suppress(OSError):
+            os.chmod(folder, 0o700)
+
+
 def _holds_original(folder):
-    """The person's own sign-in or its folder lies in folder, under any name. What cannot be looked at counts as that."""
-    def original(path):
+    """Without folder the person's own sign-in or its folder would be gone, under whatever name an agent moved it
+    there. A further name of a file that is still elsewhere does not count. What cannot be looked at does."""
+    names = {}
+
+    def own(path):
         info = os.lstat(path)
-        return (info.st_dev, info.st_ino) in _ORIGINAL_FILES or original_folder(info)
+        if stat.S_ISDIR(info.st_mode):
+            _opened(path, info)
+            return original_folder(info)
+        key = info.st_dev, info.st_ino
+        if key in _ORIGINAL_FILES:
+            names[key] = names.get(key, 0) + 1
+        return names.get(key, 0) >= info.st_nlink
 
     def fail(exc):
         raise exc
     try:
-        return original(folder) or any(original(os.path.join(at, name)) for at, folders, files in os.walk(folder, onerror=fail)
-                                       for name in folders + files)
+        return own(folder) or any(own(os.path.join(at, name)) for at, folders, files in os.walk(folder, onerror=fail)
+                                  for name in folders + files)
     except FileNotFoundError:
         return False
     except OSError:
         return True
+
+
+def keep_original(folder):
+    """Look for the person's own sign-in in a folder of ajx that is about to go. When an agent moved it there, the
+    folder gets another name, which no later clean-up takes for ajx's, and the person is told."""
+    folder = Path(folder)
+    if not _holds_original(folder):
+        return False
+    kept = folder.with_name("kept-sign-in-" + folder.name.removeprefix("ajx-reporter-"))
+    try:
+        folder.rename(kept)
+    except OSError:
+        kept = folder
+    tell_sign_in(f"An agent moved your own sign-in into a folder that ajx gave it. ajx did not delete it: it is in {kept}. "
+                 "Move it back to where it was.")
+    return True
 
 
 def tell_sign_in(note):

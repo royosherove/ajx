@@ -94,7 +94,13 @@ func TestReporterFolders(t *testing.T) {
 	for name, move := range map[string]func(string) error{
 		"one name":  func(to string) error { return os.Rename(at("own/auth.json"), to+"/auth.json") },
 		"two names": func(to string) error { must(os.Rename(at("own/auth.json"), to+"/a")); return os.Link(to+"/a", to+"/b") },
-		"a folder":  func(to string) error { return os.Rename(at("own"), to+"/dot") },
+		"a closed folder": func(to string) error {
+			must(os.Mkdir(to+"/shut", 0o700))
+			must(os.Rename(at("own/auth.json"), to+"/shut/x"))
+			must(os.Chmod(to+"/shut", 0))
+			return os.Chmod(to, 0)
+		},
+		"a folder": func(to string) error { return os.Rename(at("own"), to+"/dot") },
 	} {
 		must(os.MkdirAll(at("own"), 0o755))
 		must(os.WriteFile(at("own/auth.json"), []byte(name), 0o600))
@@ -111,8 +117,15 @@ func TestReporterFolders(t *testing.T) {
 		}
 		left()
 	}
+	// A further name of a file that is still in its place goes with the folder.
+	must(os.MkdirAll(at("own"), 0o755))
+	must(os.WriteFile(at("own/auth.json"), nil, 0o600))
+	NoteOriginal(at("own/auth.json"))
 	f := make(scratch)
-	must(os.WriteFile(filepath.Join(f.Path, "log"), nil, 0o600))
+	must(os.Link(at("own/auth.json"), filepath.Join(f.Path, "log")))
+	// Notes that ajx did not write do no harm.
+	must(os.WriteFile(filepath.Join(scratch, "ajx-reporter-0123456789-x.at"), []byte(at("own")), 0))
+	left()
 	f.Remove()
 	for _, gone := range []string{f.Path, f.pointer} {
 		if _, err := os.Lstat(gone); err == nil {

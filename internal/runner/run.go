@@ -1568,6 +1568,9 @@ func (r *Run) purgeCredentials(again bool) error {
 		if err := purgeCredentialTree(rr.dir.root); err != nil {
 			errs = append(errs, key+": "+pyTypeName(err))
 		}
+		if confirmed && util.S(archived[key]) == "" { // before the archive takes the folder into the output folder
+			util.KeepOriginal(rr.path)
+		}
 	}
 	if hookErr != nil {
 		return hookErr

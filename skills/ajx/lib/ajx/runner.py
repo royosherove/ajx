@@ -1393,6 +1393,8 @@ class Run:
                         _purge_credential_tree(fd)
                     except OSError as exc:
                         errors.append(f"{key}: {type(exc).__name__}")
+                    if confirmed and not archived.get(key):  # before the archive takes the folder into the output folder
+                        util.keep_original(roots[key][0])
             if errors:
                 raise RuntimeError(f"credential purge could not safely complete: {'; '.join(errors)}")
 

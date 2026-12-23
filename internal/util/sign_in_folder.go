@@ -3,7 +3,9 @@ package util
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
 
 // A copy of the person's sign-in is made only where nothing takes it along: not
@@ -85,13 +88,15 @@ func NewReporterFolder(sp M, scratch string) (*ReporterFolder, error) {
 	if err != nil {
 		return nil, err
 	}
-	dir, err := os.MkdirTemp(root, reporterFolderPrefix(scratch)+"*")
-	if err != nil {
-		return nil, err
-	}
-	f := lockReporterFolder(dir)
-	if f == nil {
-		return nil, fmt.Errorf("cannot lock %s, the folder for a copy of the sign-in", dir)
+	var f *ReporterFolder
+	dir := ""
+	for try := 0; f == nil; try++ { // another ajx can take a new folder for a left one before the lock is on it
+		if dir, err = os.MkdirTemp(root, reporterFolderPrefix(scratch)+"*"); err != nil {
+			return nil, err
+		}
+		if f = lockReporterFolder(dir, true); f == nil && try == 9 {
+			return nil, fmt.Errorf("cannot lock %s, the folder for a copy of the sign-in", dir)
+		}
 	}
 	f.pointer = filepath.Join(scratch, filepath.Base(dir)+pointerEnd)
 	if err := os.WriteFile(f.pointer, []byte(dir), 0o600); err != nil {
@@ -103,22 +108,38 @@ func NewReporterFolder(sp M, scratch string) (*ReporterFolder, error) {
 
 // lockReporterFolder is nil for what is not a real folder of this user and that
 // name, and for one that an ajx at work holds.
-func lockReporterFolder(dir string) *ReporterFolder {
-	if !reporterFolderName.MatchString(filepath.Base(dir)) {
+func lockReporterFolder(dir string, fresh bool) *ReporterFolder {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || !reporterFolderName.MatchString(filepath.Base(dir)) {
 		return nil
 	}
+	if st, ok := info.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Geteuid() {
+		return nil
+	}
+	opened(dir, info)
 	lock, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil
 	}
-	info, err := lock.Stat()
-	if err == nil {
-		if st, ok := info.Sys().(*syscall.Stat_t); ok && int(st.Uid) == os.Geteuid() && syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
+	switch err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); {
+	case err == nil:
+		held, err := lock.Stat()
+		if now, gone := os.Lstat(dir); err == nil && gone == nil && os.SameFile(held, now) {
 			return &ReporterFolder{Path: dir, lock: lock}
 		}
+	// shortcut: a disk without such locks (some network disks): a folder is left when it is a day old.
+	case !errors.Is(err, syscall.EWOULDBLOCK) && (fresh || time.Since(info.ModTime()) > 24*time.Hour):
+		return &ReporterFolder{Path: dir, lock: lock}
 	}
 	lock.Close()
 	return nil
+}
+
+// opened gives the owner back the rights to a folder that an agent closed.
+func opened(dir string, info os.FileInfo) {
+	if info.Mode().Perm()&0o700 != 0o700 {
+		_ = os.Chmod(dir, 0o700)
+	}
 }
 
 // LeftReporterFolders are the private folders that killed ajx left of calls
@@ -133,8 +154,7 @@ func LeftReporterFolders(sp M, scratch string) (left []*ReporterFolder) {
 				continue
 			}
 			pointer := filepath.Join(scratch, note.Name())
-			at, _ := os.ReadFile(pointer)
-			if dir := string(at); filepath.IsAbs(dir) && filepath.Base(dir) == name {
+			if dir := readNote(pointer); filepath.IsAbs(dir) && filepath.Base(dir) == name {
 				if _, err := os.Lstat(dir); err != nil {
 					_ = os.Remove(pointer) // gone already
 				} else {
@@ -153,7 +173,7 @@ func LeftReporterFolders(sp M, scratch string) (left []*ReporterFolder) {
 		}
 	}
 	for _, dir := range SortedKeys(pointers) {
-		if f := lockReporterFolder(dir); f != nil {
+		if f := lockReporterFolder(dir, false); f != nil {
 			f.pointer = pointers[dir]
 			left = append(left, f)
 		}
@@ -161,33 +181,72 @@ func LeftReporterFolders(sp M, scratch string) (left []*ReporterFolder) {
 	return left
 }
 
-// Remove ends the folder of a call that is over. When an agent moved the
-// person's own sign-in into it, the folder is kept under another name, which no
-// later clean-up takes for ajx's, and the person is told.
+// Remove ends the folder of a call that is over, but for KeepOriginal.
 func (f *ReporterFolder) Remove() {
 	defer f.lock.Close()
-	own := false
-	_ = filepath.WalkDir(f.Path, func(_ string, d fs.DirEntry, _ error) error {
-		if d == nil {
-			return nil
+	if !KeepOriginal(f.Path) {
+		_ = os.RemoveAll(f.Path)
+	}
+	_ = os.Remove(f.pointer)
+}
+
+func readNote(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	text, _ := io.ReadAll(io.LimitReader(f, 8192))
+	return string(text)
+}
+
+// holdsOriginal: without dir the person's own sign-in or its folder would be
+// gone, under whatever name an agent moved it there. A further name of a file
+// that is still elsewhere does not count. What cannot be looked at does.
+func holdsOriginal(dir string) bool {
+	names, own := map[uint64]uint64{}, false
+	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		var info os.FileInfo
+		if err == nil {
+			info, err = d.Info()
 		}
-		if info, err := d.Info(); err == nil && isOriginal(info) {
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return nil
+		case err != nil || info.IsDir() && OriginalFolder(info):
 			own = true
+		case info.IsDir():
+			opened(path, info)
+		case originalFile(info):
+			if st, ok := info.Sys().(*syscall.Stat_t); ok {
+				names[uint64(st.Ino)]++
+				own = names[uint64(st.Ino)] >= uint64(st.Nlink)
+			} else {
+				own = true
+			}
+		}
+		if own {
 			return fs.SkipAll
 		}
 		return nil
 	})
-	if own {
-		kept := filepath.Join(filepath.Dir(f.Path), "kept-sign-in-"+strings.TrimPrefix(filepath.Base(f.Path), "ajx-reporter-"))
-		if os.Rename(f.Path, kept) != nil {
-			kept = f.Path
-		}
-		TellSignIn("An agent moved your own sign-in into the folder that ajx gave it. ajx did not delete it: it is in " + kept +
-			". Move it back to where it was.")
-	} else {
-		_ = os.RemoveAll(f.Path)
+	return own
+}
+
+// KeepOriginal looks for the person's own sign-in in a folder of ajx that is
+// about to go. When an agent moved it there, the folder gets another name, which
+// no later clean-up takes for ajx's, and the person is told.
+func KeepOriginal(dir string) bool {
+	if !holdsOriginal(dir) {
+		return false
 	}
-	_ = os.Remove(f.pointer)
+	kept := filepath.Join(filepath.Dir(dir), "kept-sign-in-"+strings.TrimPrefix(filepath.Base(dir), "ajx-reporter-"))
+	if os.Rename(dir, kept) != nil {
+		kept = dir
+	}
+	TellSignIn("An agent moved your own sign-in into a folder that ajx gave it. ajx did not delete it: it is in " + kept +
+		". Move it back to where it was.")
+	return true
 }
 
 // RemoveLeft ends a folder that a killed ajx left, after its copies are gone.

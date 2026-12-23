@@ -341,8 +341,14 @@ timeout = 100
             (root / "login" / "auth.json").rename(to / "a")
             os.link(to / "a", to / "b")
 
+        def closed(root, to):
+            (to / "shut").mkdir()
+            (root / "login" / "auth.json").rename(to / "shut" / "x")
+            (to / "shut").chmod(0)
+            to.chmod(0)
+
         for name, move in {"one name": lambda root, to: (root / "login" / "auth.json").rename(to / "auth.json"),
-                           "two names": two_names, "a folder": lambda root, to: (root / "login").rename(to / "dot")}.items():
+                           "two names": two_names, "a closed folder": closed, "a folder": lambda root, to: (root / "login").rename(to / "dot")}.items():
             with self.subTest(name), mock.patch.object(util, "_SIGN_IN_NOTES", []):
                 root = self.make()
                 scratch = root / "out" / "extract.reporter"
@@ -357,6 +363,25 @@ timeout = 100
                 self.assertIn(str(kept), util.sign_in_notes()[0])
                 self.assertEqual(util.ReporterFolder.left(spec, scratch), [])
                 self.assertFalse(folder.pointer.exists())
+        root = self.make()   # a further name of a file that is still in its place goes with the folder
+        (root / "out").mkdir()
+        util.note_original(root / "login" / "auth.json")
+        folder = util.ReporterFolder.new(spec | {"trial": {"workspace_root": str(root / "ws"), "output_dir": ""}}, root / "out")
+        os.link(root / "login" / "auth.json", folder.path / "x")
+        folder.remove()
+        self.assertFalse(folder.path.exists())
+        self.assertTrue((root / "login" / "auth.json").exists())
+
+    def test_a_worker_that_moves_the_original_into_its_folder(self):
+        """It is not archived into the output folder, and the next run does not delete it."""
+        root = self.make()
+        (root / "bin" / "codex").write_text(AGENT.replace("touch \"$HERE/had-sign-in\"", """{
+  touch "$HERE/had-sign-in"; mv -f "$HERE/login/auth.json" "$CODEX_HOME/auth.json"; }"""))
+        for _ in range(2):
+            run = subprocess.run([sys.executable, "-I", str(AJX), "run", str(root / "trial.toml"), "--no-synthesis"],
+                                 cwd=root, capture_output=True, text=True, timeout=60)
+            self.assertEqual([p.parent.parent for p in root.rglob("auth.json")], [root / "ws"], run.stdout + run.stderr)
+            self.assertIn("SIGN-IN: An agent moved your own sign-in", run.stderr) if _ == 0 else None
 
     def test_whatever_a_reporter_puts_in_place_of_its_folder(self):
         """Three calls in a row. Neither the person's sign-in nor another file of the person's is removed or
