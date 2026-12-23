@@ -275,8 +275,10 @@ In `ajx console since`, `readiness.unchecked` is then `true`.
 
 ## Stop the console
 
-**Close console** in the page header stops the server for that trial; runs keep going. From a
-terminal:
+**Close console** in the page header stops the server for that trial; runs keep going. A readiness
+check that this console runs ends with it, and so do doctor and your `[[preflight]]` commands (`TERM`,
+then `KILL` for doctor after 3 seconds). After `kill -9` of a console its check goes on by itself: the
+next console shows it as `checking`, and starts no second one before it has ended. From a terminal:
 
 ```sh
 ajx console list                 # every console server running for you, with its link

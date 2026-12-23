@@ -343,7 +343,8 @@
 
   async function stopConsole() {
     const where = ui.snap ? ui.snap.trial.short.replace(/\/trial\.toml$/, "") : "<trial>";
-    if (!confirm(`Close this console?\n\nIts server stops. Runs keep going. Reopen it any time with:\najx console open ${where}`)) return;
+    const check = ui.snap && ["checking", "starting"].includes(ui.snap.process.state) ? " The readiness check ends." : "";
+    if (!confirm(`Close this console?\n\nIts server stops. Runs keep going.${check} Reopen it any time with:\najx console open ${where}`)) return;
     try {
       const res = await api("/api/shutdown", {});
       ui.stopped = res.reopen || `ajx console open ${where}`;
