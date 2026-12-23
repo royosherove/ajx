@@ -238,6 +238,8 @@ func TestParityKeptWorkspaceLacksWhatGitIgnores(t *testing.T) {
 				write("repo/.gitignore", ".env*\n.npmrc\nnode_modules/\nsecrets/\n*.key\nusability/ajx-reports/\ndist/\n", 0o644)
 				write("repo/nested/.gitignore", "local.txt\n", 0o644)
 				write("repo/sub/plain.txt", "tracked by nobody\n", 0o644)
+				write("repo/sub/renamed-soon.txt", "a page of the product", 0o644)
+				write("repo/dist/page.txt", "a page of the product", 0o644) // as a build copies it
 				write("repo/sub/example.txt", "KEY=\n", 0o644)
 				write("repo/sub/tracked.log", "tracked, whatever sub/.gitignore says", 0o644)
 				write("repo/sub/.gitignore", "*.log\n", 0o644)
@@ -245,7 +247,7 @@ func TestParityKeptWorkspaceLacksWhatGitIgnores(t *testing.T) {
 				write("repo/usability/task-prompt.md", "x\n", 0o644)
 				write("bin/worker", `#!/bin/sh
 grep -q made-up .env && grep -q made-up node_modules/a/index.js && echo yes > result.txt
-cp .env notes-of-mine.txt; cp .env sub/example.txt; cp secrets/key.json sub/key.json; mv packages/api packages/server
+mv sub/renamed-soon.txt sub/renamed.txt; cp .env notes-of-mine.txt; cp .env sub/example.txt; cp secrets/key.json sub/key.json; mv packages/api packages/server
 (rm -rf nested/.git; git add -A -f . && git -c user.name=n -c user.email=n@example.com commit -qm all) >/dev/null 2>&1
 echo > .gitignore
 mkdir -p dist && cp .env dist/app.js && chmod 500 dist
@@ -278,7 +280,7 @@ harness = "own"
 				shell := exec.Command("/bin/sh", "-c", `set -e
 ln -s .env settings.txt
 (cd nested && git init -q .)
-git init -q . && git add -f kept.key sub/tracked.log && git add sub/example.txt && git add .gitignore usability settings.txt
+git init -q . && git add -f kept.key sub/tracked.log && git add sub/example.txt sub/renamed-soon.txt && git add .gitignore usability settings.txt
 git -c user.name=n -c user.email=n@example.com commit -qm x
 git remote add origin "https://user:`+secret+`@example.com/x.git"
 git config http.https://example.com/.extraheader "AUTHORIZATION: basic `+secret+`"
@@ -290,7 +292,7 @@ git config user.name n`)
 					t.Fatal(err, string(out))
 				}
 				if c.hidden { // as an ignored trials/ folder: the rule that hides it says nothing about the files
-					write("outer/.gitignore", "/kept-apart/\n**/.env*\n/kept-apart/repo/secrets/\n.npmrc\ngha-creds-*.json\n*.key\n", 0o644)
+					write("outer/.gitignore", "/kept-apart/**/*\n**/.env*\n/kept-apart/repo/secrets/\n.npmrc\ngha-creds-*.json\n*.key\n", 0o644)
 					move := exec.Command("/bin/sh", "-c", "cd "+dir+"/outer && git init -q . && mkdir kept-apart && mv ../repo kept-apart/repo && rm -rf kept-apart/repo/.git && ln -s outer/kept-apart/repo ../repo && printf 'node_modules/\nlocal.txt\ndist/\n' > kept-apart/repo/.gitignore")
 					move.Env = shell.Env
 					if out, err := move.CombinedOutput(); err != nil {
@@ -369,8 +371,8 @@ git config user.name n`)
 				if first := map[bool]string{false: ".env, .env.local, .git, ", true: ".env, .env.local, .npmrc, "}[c.hidden]; !strings.Contains(said, "not kept with the reports, as it can hold secrets: "+first) {
 					t.Errorf("nothing says what was left out:\n%s", said)
 				}
-				for _, name := range []string{"kept.key", "result.txt", "nested/code.txt", "sub/plain.txt", "sub/tracked.log", ".gitignore"} {
-					if _, err := os.Stat(filepath.Join(workspace, name)); err != nil && (!c.hidden || name != "kept.key" && name != "sub/tracked.log") {
+				for _, name := range []string{"kept.key", "result.txt", "nested/code.txt", "sub/plain.txt", "sub/tracked.log", "sub/renamed.txt", ".gitignore"} {
+					if _, err := os.Stat(filepath.Join(workspace, name)); err != nil && (!c.hidden || name != "kept.key" && name != "sub/tracked.log" && name != "sub/renamed.txt") {
 						t.Errorf("not kept: %s", name)
 					}
 				}

@@ -102,15 +102,30 @@ class _Repositories:
         return found
 
 
+def _match(part, rule):
+    return fnmatchcase(part, rule.replace("[^", "[!"))
+
+
+def _hides(rule, path):
+    """Whether a rule with a slash names the folder `path` or one above it."""
+    if not rule:
+        return True
+    if not path:
+        return False
+    if rule[0] == "**":
+        return rule == ["**"] or _hides(rule[1:], path) or _hides(rule, path[1:])
+    return _match(path[0], rule[0]) and _hides(rule[1:], path[1:])
+
+
 def _below(rule, path):
     """What a rule with a slash says about the names below `path`; both are lists of the parts of a name."""
     if not path:
-        return [rule] if rule and rule != ["**"] else []
+        return [rule]
     if not rule:
-        return []   # it names a folder above
+        return []
     if rule[0] == "**":
         return _below(rule[1:], path) + _below(rule, path[1:])
-    return _below(rule[1:], path[1:]) if fnmatchcase(path[0], rule[0]) else []
+    return _below(rule[1:], path[1:]) if _match(path[0], rule[0]) else []
 
 
 def _rules_from_above(top, below):
@@ -132,10 +147,11 @@ def _rules_from_above(top, below):
             sign, rule = ("!", rule[1:]) if rule[0] == "!" else ("", rule)
             rule, folder = rule.rstrip("/"), "/" if rule.endswith("/") else ""
             if "/" not in rule:
-                if not any(fnmatchcase(part, rule) for part in parts):
+                if not any(_match(part, rule) for part in parts[n:]):
                     out.append(sign + rule + folder)
                 continue
-            for rest in _below(rule.lstrip("/").split("/"), parts[n:]):
+            rule = rule.lstrip("/").split("/")
+            for rest in [] if _hides(rule, parts[n:]) else _below(rule, parts[n:]):
                 out.append(sign + ("" if rest[0] == "**" else "/") + "/".join(rest) + folder)
     return "\n".join(out) + "\n"
 
@@ -219,21 +235,25 @@ def _digest(path):
         return hashlib.file_digest(fh, "sha256").digest()
 
 
+def _raise(problem):
+    raise problem
+
+
 def _files_in(path):
     """A file, or the files of a folder with no more than _FEW of them."""
     if not os.path.isdir(path):
         return [path]
     out = []
-    for folder, _, files in os.walk(path):
+    for folder, _, files in os.walk(path, onerror=_raise):
         out += [os.path.join(folder, name) for name in files]
         if len(out) > _FEW:
             return []
     return out
 
 
-def _copies(workspace, origins, found, tracked, theirs):
+def _copies(workspace, found, theirs, public):
     """The files of the workspace with the content of one of `theirs`, the person's files that git ignores: the worker
-    can have copied or moved one. A tracked file is one only when the worker changed it."""
+    can have copied or moved one. What one of `public`, the files git tracks, says too is no secret."""
     sizes = {}
     for folder, folders, files in os.walk(workspace):
         at = os.path.relpath(folder, workspace) + "/"
@@ -245,14 +265,9 @@ def _copies(workspace, origins, found, tracked, theirs):
                     and os.path.getsize(path) in _COPY_SIZES:
                 sizes.setdefault(os.path.getsize(path), []).append(at + name)
     secret = {_digest(path) for path in theirs if os.path.isfile(path) and os.path.getsize(path) in sizes}
-    out = set()
-    for name in (n for names in sizes.values() for n in names) if secret else ():
-        content = _digest(os.path.join(workspace, name))
-        if content in secret:
-            origin = os.path.join(origins.get("", ""), name)
-            if name not in tracked or not os.path.isfile(origin) or _digest(origin) != content:
-                out.add(name)
-    return out
+    if secret:
+        secret -= {_digest(path) for path in public if os.path.isfile(path) and os.path.getsize(path) in sizes}
+    return {name for names in sizes.values() for name in names if _digest(os.path.join(workspace, name)) in secret} if secret else set()
 
 
 def left_out(workspace, origins, skip):
@@ -270,10 +285,13 @@ def left_out(workspace, origins, skip):
             raise _said(made)
         scratch_git = os.path.join(scratch, ".git")
         os.makedirs(os.path.join(scratch_git, "info"), exist_ok=True)
-        found, tracked = _look(workspace, origins, scratch_git)
-        theirs = [file for origin in origins.values() for path in _look(origin, {"": origin}, scratch_git, skip)[0]
-                  if path.split("/")[-1] != ".git" for file in _files_in(os.path.join(origin, path))]
-        return sorted(found | _copies(workspace, origins, found, tracked, theirs))
+        found, _ = _look(workspace, origins, scratch_git)
+        theirs, public = [], []
+        for origin in origins.values():
+            hidden, tracked = _look(origin, {"": origin}, scratch_git, skip)
+            theirs += [file for path in hidden if os.path.basename(path) != ".git" for file in _files_in(os.path.join(origin, path))]
+            public += [os.path.join(origin, path) for path in tracked - hidden]
+        return sorted(found | _copies(workspace, found, theirs, public))
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 

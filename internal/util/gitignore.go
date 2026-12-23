@@ -98,7 +98,7 @@ func AgentFolders(root string, folders []string) error {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return err
 	}
-	if (!made || !inRepository(root)) && !ignoreMarked(root) {
+	if (!made || !InRepository(root)) && !ignoreMarked(root) {
 		return nil
 	}
 	f, err := os.OpenFile(filepath.Join(root, ".gitignore"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
@@ -133,7 +133,8 @@ func ignoreMarked(folder string) bool {
 	return err == nil && string(start) == ignoreMark
 }
 
-func inRepository(folder string) bool {
+// InRepository: a folder above, or this one, holds a .git.
+func InRepository(folder string) bool {
 	for folder = RealPath(folder); ; folder = filepath.Dir(folder) {
 		if _, err := os.Lstat(filepath.Join(folder, ".git")); err == nil {
 			return true
@@ -150,7 +151,7 @@ func inRepository(folder string) bool {
 func trackedByGit(folder string, siblings bool) (tracked, asked bool) {
 	folder = RealPath(folder)
 	parent, name := filepath.Dir(folder), filepath.Base(folder)
-	if !inRepository(parent) {
+	if !InRepository(parent) {
 		return false, false // and no question: on a Mac without its developer tools `git` opens a window
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

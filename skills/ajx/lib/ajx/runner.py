@@ -845,6 +845,7 @@ class Run:
                             raise RuntimeError("environment fixtures must contain only regular files and directories; "
                                                "symlinks and special files are not copied")
             shutil.copytree(self.spec["task"]["fixture_dir"], paths["workspace"], dirs_exist_ok=True, ignore=leave_out)
+            self.state["fixture_in_git"] = util.in_repository(self.spec["task"]["fixture_dir"])
         ctx = self.ctx()
         problems = self.auth.problems()
         if problems and self.environment_profile:
@@ -1519,8 +1520,9 @@ class Run:
         origins = {f".ajx-mounts/{i}": mount["source"]
                    for i, mount in enumerate((self.state.get("environment") or {}).get("mounts") or [])
                    if mount.get("access") == "write"}
-        if self.spec["task"]["fixture_dir"]:
-            origins[""] = self.spec["task"]["fixture_dir"]
+        fixture = self.spec["task"]["fixture_dir"]
+        if fixture and (os.path.isdir(fixture) or self.state.get("fixture_in_git") is not False):   # gone, it had no git to ask
+            origins[""] = fixture
         try:
             leaves_out = specmod.fixture_leaves_out(self.spec) if "" in origins else lambda folder, names: ()
             names = leftout.left_out(workspace, origins, lambda folder, name: bool(leaves_out(folder, [name])))

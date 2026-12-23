@@ -171,22 +171,37 @@ func (r *repositories) of(dir string) (*ignoreRules, error) {
 	return found, nil
 }
 
+func ruleMatches(rule, part string) bool {
+	ok, _ := path.Match(strings.ReplaceAll(rule, "[!", "[^"), part)
+	return ok
+}
+
+// ruleHides: a rule with a slash names the folder parts or one above it.
+func ruleHides(rule, parts []string) bool {
+	switch {
+	case len(rule) == 0:
+		return true
+	case len(parts) == 0:
+		return false
+	case rule[0] == "**":
+		return len(rule) == 1 || ruleHides(rule[1:], parts) || ruleHides(rule, parts[1:])
+	}
+	return ruleMatches(rule[0], parts[0]) && ruleHides(rule[1:], parts[1:])
+}
+
 // rulesBelow is what a rule with a slash says about the names below path; both
 // are the parts of a name.
 func rulesBelow(rule, parts []string) [][]string {
 	if len(parts) == 0 {
-		if len(rule) == 0 || len(rule) == 1 && rule[0] == "**" {
-			return nil
-		}
 		return [][]string{rule}
 	}
 	if len(rule) == 0 {
-		return nil // it names a folder above
+		return nil
 	}
 	if rule[0] == "**" {
 		return append(rulesBelow(rule[1:], parts), rulesBelow(rule, parts[1:])...)
 	}
-	if ok, _ := path.Match(rule[0], parts[0]); ok {
+	if ruleMatches(rule[0], parts[0]) {
 		return rulesBelow(rule[1:], parts[1:])
 	}
 	return nil
@@ -219,12 +234,16 @@ func (g gitAsker) rulesFromAbove(top, below string) (string, error) {
 				rule, folder = strings.TrimRight(rule, "/"), "/"
 			}
 			if !strings.Contains(rule, "/") {
-				if !slices.ContainsFunc(parts, func(part string) bool { ok, _ := path.Match(rule, part); return ok }) {
+				if !slices.ContainsFunc(parts[n:], func(part string) bool { return ruleMatches(rule, part) }) {
 					out += sign + rule + folder + "\n"
 				}
 				continue
 			}
-			for _, rest := range rulesBelow(strings.Split(strings.TrimLeft(rule, "/"), "/"), parts[n:]) {
+			long := strings.Split(strings.TrimLeft(rule, "/"), "/")
+			if ruleHides(long, parts[n:]) {
+				continue
+			}
+			for _, rest := range rulesBelow(long, parts[n:]) {
 				if rest[0] != "**" {
 					sign += "/"
 				}
@@ -434,12 +453,15 @@ func digest(path string) (sum [32]byte, err error) {
 }
 
 // filesOf is a file, or the files of a folder with no more than fewFiles of them.
-func filesOf(path string) (files []string) {
+func filesOf(path string) (files []string, err error) {
 	if !isDir(path) {
-		return []string{path}
+		return []string{path}, nil
 	}
-	_ = filepath.WalkDir(resolvePath(path), func(p string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() {
+	err = filepath.WalkDir(resolvePath(path), func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
 			files = append(files, p)
 		}
 		if len(files) > fewFiles {
@@ -448,13 +470,13 @@ func filesOf(path string) (files []string) {
 		}
 		return nil
 	})
-	return files
+	return files, err
 }
 
 // findCopies adds to found the files of the workspace with the content of one of
 // theirs, the person's files that git ignores: the worker can have copied or
-// moved one. A tracked file is one only when the worker changed it.
-func findCopies(workspace, origin string, found, tracked map[string]bool, theirs []string) error {
+// moved one. What one of public, the files git tracks, says too is no secret.
+func findCopies(workspace string, found map[string]bool, theirs, public []string) error {
 	sizes := map[int64][]string{}
 	err := filepath.WalkDir(workspace, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -485,6 +507,15 @@ func findCopies(workspace, origin string, found, tracked map[string]bool, theirs
 			secret[sum] = true
 		}
 	}
+	for _, path := range public {
+		if st, err := os.Stat(path); err == nil && len(secret) > 0 && copySize(st) && sizes[st.Size()] != nil {
+			sum, err := digest(path)
+			if err != nil {
+				return err
+			}
+			delete(secret, sum)
+		}
+	}
 	if len(secret) == 0 {
 		return nil
 	}
@@ -495,9 +526,7 @@ func findCopies(workspace, origin string, found, tracked map[string]bool, theirs
 				return err
 			}
 			if secret[sum] {
-				if own, err := digest(filepath.Join(origin, rel)); !tracked[rel] || err != nil || own != sum {
-					found[rel] = true
-				}
+				found[rel] = true
 			}
 		}
 	}
@@ -531,23 +560,32 @@ func leftOut(ctx context.Context, workspace string, origins map[string]string, s
 	if err := os.MkdirAll(filepath.Join(scratch, "info"), 0o755); err != nil {
 		return nil, err
 	}
-	found, tracked, err := g.look(workspace, origins, scratch, func(string) bool { return false })
+	found, _, err := g.look(workspace, origins, scratch, func(string) bool { return false })
 	if err != nil {
 		return nil, err
 	}
-	var theirs []string
+	var theirs, public []string
 	for _, origin := range origins {
-		ignored, _, err := g.look(origin, map[string]string{"": origin}, scratch, skip)
+		ignored, tracked, err := g.look(origin, map[string]string{"": origin}, scratch, skip)
 		if err != nil {
 			return nil, err
 		}
 		for rel := range ignored {
 			if filepath.Base(rel) != ".git" {
-				theirs = append(theirs, filesOf(filepath.Join(origin, rel))...)
+				files, err := filesOf(filepath.Join(origin, rel))
+				if err != nil {
+					return nil, err
+				}
+				theirs = append(theirs, files...)
+			}
+		}
+		for rel := range tracked {
+			if !ignored[rel] {
+				public = append(public, filepath.Join(origin, rel))
 			}
 		}
 	}
-	if err := findCopies(workspace, origins[""], found, tracked, theirs); err != nil {
+	if err := findCopies(workspace, found, theirs, public); err != nil {
 		return nil, err
 	}
 	return util.SortedKeys(found), nil
@@ -615,7 +653,7 @@ func (r *Run) leaveOut() (stays bool, err error) {
 			origins[filepath.Join(".ajx-mounts", fmt.Sprint(i))] = util.S(mount["source"])
 		}
 	}
-	if fixture := util.S(util.Get(r.Spec, "task", "fixture_dir")); fixture != "" {
+	if fixture := util.S(util.Get(r.Spec, "task", "fixture_dir")); fixture != "" && (isDir(fixture) || r.State["fixture_in_git"] != false) { // gone, it had no git to ask
 		origins[""] = fixture
 	}
 	ctx := r.goctx

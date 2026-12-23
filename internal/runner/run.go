@@ -532,6 +532,7 @@ func (r *Run) stagePrepare() error {
 		if err := copyTree(fixture, workspace, leaveOut); err != nil {
 			return err
 		}
+		r.State["fixture_in_git"] = util.InRepository(fixture)
 	}
 	ctx := r.Ctx()
 	var problems []string

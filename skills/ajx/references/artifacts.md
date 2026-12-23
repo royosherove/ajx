@@ -251,7 +251,8 @@ archive stage AJX leaves out of the kept copy:
   made it there (a new `.env`, a built `dist/`), and what a `.gitignore` in the
   workspace itself names. A file that git tracks is kept.
 - a file of up to 1 MB with the same content as such a file of yours, under any
-  name, for example after the agent copied `.env` or renamed its folder. Ignored
+  name, for example after the agent copied `.env` or renamed its folder; not when a
+  file that git tracks has that content too. Ignored
   folders with more than 200 files, such as `node_modules`, are not compared.
 - every `.git` folder: its settings can hold a sign-in, and its history an ignored
   file that the agent committed.

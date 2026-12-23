@@ -724,7 +724,7 @@ def agent_folders(root, folders):
     with _IGNORE_LOCK:   # attempts prepare in parallel
         made = not root.exists()
         root.mkdir(parents=True, exist_ok=True)
-        if made and _in_repository(root) or _ignore_marked(root):
+        if made and in_repository(root) or _ignore_marked(root):
             with open(root / ".gitignore", "a", encoding="utf-8") as fh:
                 fh.write(("" if fh.tell() else _IGNORE_AGENT) + "".join(f"/{Path(f).name}/\n" for f in folders))
 
@@ -737,7 +737,7 @@ def _ignore_marked(folder):
         return False
 
 
-def _in_repository(folder):
+def in_repository(folder):
     folder = Path(folder).resolve()
     return any(os.path.lexists(above / ".git") for above in (folder, *folder.parents))
 
@@ -746,7 +746,7 @@ def _tracked_by_git(folder, siblings):
     """Whether git tracks a file in folder, or with `siblings` the reports in a folder beside it. None: git was not
     asked or gave no answer, as outside a repository."""
     folder = Path(folder).resolve()
-    if not _in_repository(folder.parent):
+    if not in_repository(folder.parent):
         return None   # and no question: on a Mac without its developer tools `git` opens a window
     env = {k: v for k, v in os.environ.items() if not re.fullmatch("GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)", k)}   # a hook's
     try:
