@@ -36,16 +36,15 @@ import stat
 import tempfile
 import threading
 import time
-import traceback
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as wait_futures
 from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import agent_configuration, envcheck, inputfiles, plugins, reporter, render, spec as specmod
+from . import agent_configuration, envcheck, inputfiles, owncopy, plugins, reporter, render, spec as specmod
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
-from . import leftout, util, worker_owner
+from . import known_values, leftout, util, worker_owner
 from .base import TEXT_EVENT_MAX, probe_command
 from .util import (check_stop, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
                    run_shell, sha256_bytes, skill_fingerprint, stop_requested, stop_waits, write_json, write_record)
@@ -196,6 +195,31 @@ def _profile_contract(profiles):
             for name, profile in profiles["agent_configurations"].items()
         },
     }, sort_keys=True)
+
+
+def contract_mark(contract, key):
+    """What state.json keeps of the conditions an attempt was made with. The output folder is shared and holds
+    all of them but the values of the cell's `env`, so with a plain digest a short password could be guessed.
+    With such values the digest is made with the key of input-files.json ("keyed <the key's own digest> <digest>
+    <digest without the values>"); without a key ("names <digest without the values>") only the names count."""
+    text, cell = json.dumps(contract, sort_keys=True), contract["cell"]
+    if not cell.get("env"):
+        return sha256_bytes(text.encode())
+    names = sha256_bytes(json.dumps({**contract, "cell": {**cell, "env": sorted(cell["env"])}}, sort_keys=True).encode())
+    if not key:
+        return f"names {names}"
+    return " ".join(("keyed", inputfiles.keyed_digest(key, "key"), inputfiles.keyed_digest(key, "contract\0" + text), names))
+
+
+def contract_matches(saved, contract, key):
+    """Whether an attempt was made with these conditions. When the key is another one, the values cannot be
+    compared here; refuse_output refuses then, through input-files.json, when the trial file changed."""
+    if not str(saved).startswith(("keyed ", "names ")):   # an older ajx
+        return saved == sha256_bytes(json.dumps(contract, sort_keys=True).encode())
+    then, today = saved.split(), contract_mark(contract, key).split()
+    if then[-1] != today[-1]:
+        return False
+    return then[:2] != today[:2] or then == today
 
 
 class LockedError(RuntimeError):
@@ -817,7 +841,7 @@ def _free_name(prefix):
     return f"{prefix}{n}"
 
 
-def _archive_left_message(left, differs, unpruned=()):
+def _archive_left_message(run_id, left, differs, unpruned=()):
     """What a finished copy left behind (Go runner.archiveLeftMessage)."""
     parts = []
     if unpruned:
@@ -825,13 +849,13 @@ def _archive_left_message(left, differs, unpruned=()):
             "ajx keeps nothing of the agent's own home and config folder but the transcript a report is made from, and could "
             f"not remove the rest: {', '.join(unpruned)}. It stays there, outside the reports, and can hold a sign-in. "
             "Take out what is yours; then remove it, or make it removable (files made by another user, such as root in a "
-            "container, need that user) and run the trial again with `--stages archive`.")
+            f"container, need that user) and run `ajx run <trial> --runs {run_id} --stages archive`.")
     if left:
         parts.append(
             "a complete copy is in the run folder, but the original could not be removed: "
             f"{', '.join(left)}. Nothing is lost. To finish, make the original removable (`chmod -R u+w` for "
-            "read-only folders; files made by another user, such as root in a container, need that user) and run the "
-            "trial again with `--stages archive`: ajx compares the original with the copy first and removes it only "
+            "read-only folders; files made by another user, such as root in a container, need that user) and run "
+            f"`ajx run <trial> --runs {run_id} --stages archive`: ajx compares the original with the copy first and removes it only "
             "when the copy holds all of it. That run is always safe to repeat.")
     if differs:
         parts.append(
@@ -901,6 +925,9 @@ class Run:
     _wanted = STAGES  # the stages of this call
     _had_room = False  # disk space was set aside; when it is gone, the disk was full
     _unsaved = False  # state.json is older than self.state: the last write of it failed
+    extracted = False  # this call got asks from the reporter
+    retold = False  # this call wrote a journey
+    remade = False  # this call did narrate or extract again
 
     def __init__(self, spec, cell, rep, log, read_only=False):
         """`read_only` checks what is recorded and writes nothing."""
@@ -944,18 +971,20 @@ class Run:
                     "agent_configuration": agent_configuration.resume_contract(configuration),
                     "cell": cell, "prompt_sha256": spec["task"]["prompt_sha256"]}
         contract = contract_of(spec, cell)
-        self.contract_sha256 = sha256_bytes(json.dumps(contract, sort_keys=True).encode())
-        if self.state.get("environment_contract_sha256"):
-            if self.state["environment_contract_sha256"] != self.contract_sha256:
+        saved = self.state.get("environment_contract_sha256")
+        key = inputfiles.settings_key(Path(spec["path"]).resolve(), not read_only) \
+            if cell.get("env") and (saved or self.environment_profile) else ""
+        self.contract_sha256 = contract_mark(contract, key)
+        if saved:
+            if saved != self.contract_sha256:
                 # Upgrade old fingerprints only when every original field still matches.
-                legacy = {**contract, "agent_configuration": self.configuration_profile}
-                legacy_sha256 = sha256_bytes(json.dumps(legacy, sort_keys=True).encode())
-                older = [sha256_bytes(json.dumps(contract_of(spec["_older"], c), sort_keys=True).encode())
-                         for c in (spec.get("_older") or {}).get("cells", []) if c["id"] == cell["id"]]
-                if self.state["environment_contract_sha256"] not in (legacy_sha256, *older):
+                older = [contract_of(spec["_older"], c) for c in (spec.get("_older") or {}).get("cells", [])
+                         if c["id"] == cell["id"]]
+                if not any(contract_matches(saved, c, key) for c in
+                           (contract, {**contract, "agent_configuration": self.configuration_profile}, *older)):
                     raise specmod.SpecError(f"{self.run_id}: environment, agent configuration, or task changed; "
                                             "use a new trial output directory for a new comparison")
-                if not read_only:
+                if not read_only and not self.contract_sha256.startswith("names "):
                     self.state["environment_contract_sha256"] = self.contract_sha256
                     self.save()
         elif self.environment_profile and self.state.get("paths"):
@@ -1181,6 +1210,12 @@ class Run:
             # The cleanup result can change after the last render (a redo that was cut, a redo
             # without render): `ajx report` and the pages it rebuilds read it from here.
             record["teardown"] = render.teardown_record(self.state, self.spec)
+            try:
+                ready = render.review_status(self.run_dir, self.state) == "ready"
+            except (OSError, ValueError, TypeError, AttributeError, RecursionError):   # a damaged asks.json
+                ready = False
+            if not ready:   # only a report that is written again makes it ready
+                record["review_status"] = "incomplete"
             write_record(path, record)
 
     def ctx(self):
@@ -1198,6 +1233,7 @@ class Run:
         if self.spec["trial"]["cache"] == "isolated" and paths.get("cache_dir"):
             env.update({v: str(Path(paths["cache_dir"]) / v.lower()) for v in specmod.CACHE_VARS})
         workspace = archived.get("workspace") or paths.get("workspace") or str(self.run_dir / "workspace")
+        owncopy.own_env(self.spec, workspace, env, not self.environment_profile and self.runner.name != "docker")
         config_dir = archived.get("config_dir") or paths.get("config_dir", "")
         ctx = {
             "spec": self.spec, "cell": self.cell, "run_dir": self.run_dir, "workspace": Path(workspace),
@@ -1212,6 +1248,8 @@ class Run:
             "environment_profile": self.environment_profile,
             "agent_configuration_profile": self.configuration_profile,
         }
+        if not self.environment_profile:  # with the docker runner these run on the host
+            owncopy.own_env(self.spec, workspace, ctx["check_env"], True)
         if self.environment_profile and ctx["home_dir"] and not archived:
             declared_path = env.get("PATH")
             env.update(self.runner.environment_env(ctx))
@@ -1279,9 +1317,10 @@ class Run:
                             raise RuntimeError("environment fixtures must contain only regular files and directories; "
                                                "symlinks and special files are not copied")
             shutil.copytree(self.spec["task"]["fixture_dir"], paths["workspace"], dirs_exist_ok=True, ignore=leave_out)
+            owncopy.own_copy(self.spec, paths["workspace"])
             self.state["fixture_in_git"] = util.in_repository(self.spec["task"]["fixture_dir"])
         ctx = self.ctx()
-        problems = self.auth.problems()
+        problems = known_values.plugin_text(self.auth.problems())
         if problems and self.environment_profile:
             raise RuntimeError(f"environment authentication configuration is not ready: {'; '.join(problems)}")
         if self.environment_profile:
@@ -1300,7 +1339,7 @@ class Run:
             self.save()
             ctx = self.ctx()
         self._auth_cleaned = False
-        self.auth.prepare(ctx)
+        self._prepare_auth(ctx)
         if self.environment_profile:
             self.runner.restore_worker_ownership(ctx)
         if self.spec["preflight"]:  # same shell and env as verify/teardown: a run that cannot clean up never starts
@@ -1387,6 +1426,35 @@ class Run:
                                    "cannot be prepared again: make room there, then use a new output_dir") from None
             raise
 
+    def _prepare_auth(self, ctx):
+        """Note the files that the auth profile puts into the attempt's folders: its own cleanup can fail."""
+        self.state.pop("auth_files", None)
+        self.state.pop("auth_cleanup", None)
+        if not envcheck.stages_sign_in(self.auth):
+            return self.auth.prepare(ctx)
+        folders = {key: ctx[key] for key in ("workspace", "config_dir", "home_dir") if ctx[key]}
+        before = {key: util.files_in(folder) for key, folder in folders.items()}
+        try:
+            self.auth.prepare(ctx)
+        finally:   # one that failed half-way can have made some
+            made = {key: util.files_made(folder, before[key]) for key, folder in folders.items()}
+            self.state["auth_files"] = {key: names for key, names in made.items() if names}
+            self.save()
+
+    def _auth_cleanup_failed(self, exc, roots):
+        """The auth plugin's own cleanup raised: ajx removes what its prepare() had made, and says so."""
+        removed, stay = [], []
+        for key, names in (self.state.get("auth_files") or {}).items():
+            root = roots.get(key) or (self.state.get("paths") or {}).get(key)
+            gone, left = util.remove_files(root, names)
+            removed += [f"{key}/{name}" for name in gone]
+            stay += [os.path.join(root, name) for name in left]
+        self.state["auth_cleanup"] = {"status": "failed", "error": known_values.error(exc), "removed": removed, "left": stay}
+        self.save()
+        self.log(f"[{self.run_id}] auth cleanup failed: {known_values.message(exc)}"
+                 + (f"; ajx removed what prepare() had made: {', '.join(removed)}" if removed else ""))
+        return stay
+
     def _product_version(self, ctx):
         cmd = self.spec["trial"].get("product_version_cmd")
         if not cmd:
@@ -1409,8 +1477,12 @@ class Run:
         available = context_shell(f"command -v {shlex.quote(binary)}", ctx, timeout=20, location="environment")
         version = None
         if available["exit_code"] == 0 and self.harness.version_argv:
-            argv = [binary, *self.harness.version_argv[1:]]
-            result = context_shell(shlex.join(argv), ctx, timeout=20, location="environment")
+            # The worker's own program is asked where it was found. Another one is run as it is written, outside
+            # the workspace: never the worker's program with its arguments, which it could take for a task.
+            argv = self.harness.version_argv
+            command = (shlex.join([binary, *argv[1:]]) if argv[0] == self.harness.binary
+                       else "cd / && " + shlex.join(argv))
+            result = context_shell(command, ctx, timeout=20, location="environment")
             text = (result["stdout"] or result["stderr"]).strip()
             version = text.splitlines()[0][:160] if result["exit_code"] == 0 and text else None
         return {"available": available["exit_code"] == 0, "version_before": version,
@@ -1498,7 +1570,7 @@ class Run:
                 try:
                     res = plugin.run(check, ctx)
                 except Exception as exc:  # noqa: BLE001
-                    res = {"passed": False, "detail": f"check crashed: {type(exc).__name__}: {exc}"}
+                    res = {"passed": False, "detail": f"check crashed: {known_values.error(exc)}"}
                 unstarted = res.get("exit_code") is None and not res.get("timed_out")
                 if not res["passed"] and (unstarted or self._swept(ctx["workspace"])):
                     self._files_gone(ctx, NO_VERDICT)  # they went before it could start, or while it ran
@@ -1507,7 +1579,7 @@ class Run:
             # often the product's own output (a 401 page, CloudTrail records, lint codes).
             errors = [] if check.get("allow_auth_errors") else envcheck.auth_error_lines(res.get("stderr"))
             results.append({"name": check["name"], "type": check["type"], "scope": check.get("scope"),
-                            "definition": {k: v for k, v in check.items() if k != "name"}, **res,
+                            "definition": {k: v for k, v in check.items() if k != "name"}, **known_values.hide_all(res),
                             **({"auth_errors": errors} if errors else {})})
         passed = sum(1 for r in results if r["passed"])
         total = len(results)
@@ -1611,7 +1683,7 @@ class Run:
                 except ValueError as exc:  # the environment refuses the attempt's paths, as once it is archived
                     at = now()
                     res = {"cmd": cmd["run"], "exit_code": None, "timed_out": False, "started_at": at, "stopped_at": at,
-                           "stdout": "", "stderr": f"ValueError: {exc}", "location": "environment"}
+                           "stdout": "", "stderr": known_values.error(exc), "location": "environment"}
                 results.append({**{k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at", "stopped_at",
                                                         "stdout", "stderr", "location")},
                                 "auth_errors": [] if cmd.get("allow_auth_errors")
@@ -1767,18 +1839,35 @@ class Run:
     def _write_journey(self, text, provenance):
         header = f"<!-- provenance: {provenance} -->\n"
         (self.run_dir / "journey.md").write_text(header + text.strip() + "\n", encoding="utf-8")
-        self.state["journey_provenance"] = provenance
+        self.state["journey_provenance"], self.retold = provenance, True
         self.save()
 
     def stage_narrate(self):
+        self.remade = True
         ctx = self.ctx()
         tel = read_json(self.run_dir / "telemetry.execute.json")
         if self.status("execute") not in ("done", "interrupted") or tel is None:
+            if self._has_journey():
+                raise RuntimeError("telemetry.execute.json is missing; the journey of before is kept")
             self._write_journey(
                 f"# Journey unavailable\n\nThe task never ran to a recordable stopping point (execute stage status: "
                 f"{self.status('execute')}). There is no agent experience to narrate; see state.json and digest.md.",
                 JOURNEY_UNAVAILABLE)
             return
+        # A good journey is replaced only by a better or an equal one: the worker's own account only by a new own account.
+        own = self._has_journey() and str(self.state["journey_provenance"]).startswith("self-narrated")
+        if own and (self.state.get("archived") or self.state.get("environment_cleanup")):
+            self.log(f"[{self.run_id}] the worker's session is gone, so its own account of before is kept; no model call")
+            return
+        earlier, earlier_tel = self.state.get("narrate"), read_json(self.run_dir / "telemetry.narrate.json")
+
+        def kept(why):
+            self.state["narrate"] = earlier
+            if earlier_tel is not None:
+                write_json(self.run_dir / "telemetry.narrate.json", earlier_tel)
+            self.save()
+            return RuntimeError(f"{why}; the journey of before is kept")
+
         narrator_digest = self.run_dir / "digest.narrator.md"
         digest = (narrator_digest if narrator_digest.exists() else self.run_dir / "digest.md").read_text(encoding="utf-8")
         prompt = reporter.narrate_prompt(self.spec, self.cell, self.run_id, digest)
@@ -1793,8 +1882,8 @@ class Run:
             try:
                 proc = self.harness.narrate(ctx, prompt)
             except Exception as exc:  # noqa: BLE001
-                self.log(f"[{self.run_id}] self-narration failed: {exc}")
-                failure = {"category": "resume_error", "message": f"{type(exc).__name__}: {exc}"}
+                self.log(f"[{self.run_id}] self-narration failed: {known_values.message(exc)}")
+                failure = {"category": "resume_error", "message": known_values.error(exc)}
                 proc = None
             if proc:
                 self.state["narrate"] = proc
@@ -1809,6 +1898,9 @@ class Run:
             self._write_journey(journey_text(text),
                                 f"self-narrated: the original task agent, resumed after the task; {restriction}")
             return
+        if own:
+            why = NARRATION_REJECTED[rejected] if rejected else failure["message"]
+            raise kept(f"the worker could not tell its journey again ({why}), and no reporter was asked")
         if proc:
             self.log(f"[{self.run_id}] {NARRATION_REJECTED[rejected]}; falling back to a labeled reconstruction")
             failure = {"category": rejected, "message": NARRATION_REJECTED[rejected]}
@@ -1819,10 +1911,14 @@ class Run:
         try:
             result = reporter.reconstruct(self.spec, self.run_dir)
         except Exception as exc:  # noqa: BLE001
+            if self._has_journey():
+                raise kept(f"the reporter could not tell the journey again ({known_values.error(exc)})") from exc
             self._write_journey(f"# Journey unavailable\n\nSelf-narration was not possible and the reporter "
-                                f"reconstruction failed: {type(exc).__name__}: {exc}. The evidence digest is in digest.md.",
+                                f"reconstruction failed: {known_values.error(exc)}. The evidence digest is in digest.md.",
                                 JOURNEY_UNAVAILABLE)
             raise
+        if not result["text"].strip() and self._has_journey():
+            raise kept("the reporter returned no text")
         self.state["narrate"] = {**result["proc"], "reconstruction": True,
                                  **({"self_narration_rejected": rejected} if rejected else {})}
         if result["text"].strip():
@@ -1832,18 +1928,26 @@ class Run:
                                 f"agent could not narrate ({failure['category']}: {reason}). No recollection is claimed.")
         else:
             self._write_journey("# Journey unavailable\n\nThe reporter returned no text.", JOURNEY_UNAVAILABLE)
+            raise RuntimeError("the reporter returned no text")
 
     def stage_extract(self):
+        self.remade = True
         if self.state.get("journey_provenance") == JOURNEY_UNAVAILABLE:
-            reporter.write_asks_stub(self.run_dir, "skipped: no journey to extract from")
-            return
+            return reporter.skip_asks(self.run_dir, "no journey to extract from")
         missing = [n for n in ("journey.md", "digest.md") if not (self.run_dir / n).is_file()]
         if missing:
-            reporter.write_asks_stub(self.run_dir, f"skipped: {' and '.join(missing)} missing (narration did not finish)")
-            return
-        result = reporter.extract(self.spec, self.run_dir)
+            return reporter.skip_asks(self.run_dir, f"{' and '.join(missing)} missing (narration did not finish)")
+        try:
+            result = reporter.extract(self.spec, self.run_dir)
+        except KeyboardInterrupt:
+            if read_json(self.run_dir / "asks.json", {}).get("later_extraction"):
+                self.log(f"[{self.run_id}] the extraction was stopped; the asks of the earlier one are kept")
+            raise
         self.state["extract"] = result["proc"]
         self.save()
+        if result.get("failed"):
+            raise RuntimeError(result["failed"])
+        self.extracted = True
 
     def _teardown_needs_environment(self):
         """A teardown retry repeats every command, including previously successful environment steps."""
@@ -1973,13 +2077,16 @@ class Run:
                 # the opportunity to redirect those paths during unconfirmed release.
                 if confirmed and "config_dir" in roots and not errors and not again:
                     self._auth_cleaned = True
-                    ctx = self.ctx()
-                    ctx["config_dir"] = roots["config_dir"][0]
-                    ctx["home_dir"] = roots["home_dir"][0] if "home_dir" in roots else ""
                     try:
+                        ctx = self.ctx()   # asks the plugin's env(), which can fail too
+                        ctx["config_dir"] = roots["config_dir"][0]
+                        ctx["home_dir"] = roots["home_dir"][0] if "home_dir" in roots else ""
                         self.auth.cleanup(ctx)
-                    except Exception as exc:  # noqa: BLE001
-                        self.log(f"[{self.run_id}] auth cleanup failed: {exc}")
+                    except BaseException as exc:
+                        errors += [f"{path} may still hold a sign-in; delete it there" for path in
+                                   self._auth_cleanup_failed(exc, {key: root for key, (root, _) in roots.items()})]
+                        if not isinstance(exc, Exception):
+                            raise
             finally:
                 # Also runs if an auth hook is interrupted; descriptors stay pinned if a
                 # worker replaces a root, ancestor, or descendant with a symlink.
@@ -2006,7 +2113,7 @@ class Run:
             self._purge_credentials(again=self._auth_cleaned or bool(self.state.get("archived")))
         except Exception as exc:  # noqa: BLE001
             self.log(f"[{self.run_id}] a copy of the sign-in may still be in "
-                     f"{(self.state.get('paths') or {}).get('config_dir')}; delete it there: {exc}")
+                     f"{(self.state.get('paths') or {}).get('config_dir')}; delete it there: {known_values.message(exc)}")
         if (self.state.get("teardown") or {}).get("status") == "ok" or self.done("teardown") and not self.spec["teardown"]:
             try:
                 self._remove_host_context()  # with --keep-workspace no archive does it; a failed teardown needs it again
@@ -2166,7 +2273,7 @@ class Run:
                 except OSError as exc:  # shutil.Error is an OSError
                     message = f"could not move {src} into the run folder: {exc}. That folder is untouched."
                     if left or differs or unpruned:
-                        message += " Also: " + _archive_left_message(left, differs, unpruned)
+                        message += " Also: " + _archive_left_message(self.run_id, left, differs, unpruned)
                     raise RuntimeError(message) from exc
             if moved.get(key) != target:
                 moved[key] = target
@@ -2204,7 +2311,7 @@ class Run:
             if changed:
                 write_record(self.run_dir / name, data)
         if left or differs or unpruned:
-            raise RuntimeError(_archive_left_message(left, differs, unpruned))
+            raise RuntimeError(_archive_left_message(self.run_id, left, differs, unpruned))
 
     # ------------------------------------------------------------------ driver
 
@@ -2225,7 +2332,7 @@ class Run:
             except BaseException as exc:
                 self._gate.open = False
                 result = {"status": "error" if isinstance(exc, Exception) else "interrupted",
-                          "error": f"{type(exc).__name__}: {exc}"}
+                          "error": known_values.error(exc)}
                 if name == "release" and self._released():
                     result = {"status": "done"}  # the signal did not cut the removal
             else:
@@ -2317,7 +2424,28 @@ class Run:
             return True  # A failed owned attempt is evidence, not permission to allocate a replacement.
         if st == "interrupted" and (stage in REDO_WHEN_INTERRUPTED or stage == "archive"):  # archive can always be repeated
             return False  # e.g. Stop during reporting: finish the report instead of leaving it half written
+        if stage == "extract" and self._asks_owed() or stage == "narrate" and self._journey_owed():
+            return False
         return st in ("done", "interrupted") or (stage == "execute" and st == "error")
+
+    def _asks_owed(self):
+        """The extract stage reads done, but it holds no answer and there is a journey to ask about. An older ajx
+        called a failed extraction done, also when only the journey was told again later."""
+        try:
+            status = str(read_json(self.run_dir / "asks.json", {}).get("extraction_status") or "")
+        except (OSError, ValueError, AttributeError, RecursionError):
+            return False
+        return status.startswith(("failed", "skipped")) and self._has_journey()
+
+    def _journey_owed(self):
+        """Narrate reads done, but the reporter had returned no text. An older ajx called that done."""
+        return self.status("execute") in ("done", "interrupted") and (self.run_dir / "telemetry.execute.json").is_file() \
+            and self.state.get("journey_provenance") == JOURNEY_UNAVAILABLE
+
+    def _has_journey(self):
+        """A journey is told, by the worker or by the reporter."""
+        return self.state.get("journey_provenance") not in (None, "", JOURNEY_UNAVAILABLE) \
+            and (self.run_dir / "journey.md").is_file()
 
     def go(self, stages=None, keep_workspace=False):
         """A stop is raised where it lands while the gate is open. Who catches it closes the gate with the first
@@ -2351,7 +2479,7 @@ class Run:
                 try:
                     self._sync_run_record()
                 except Exception as exc:  # preserve the original interruption/failure
-                    self.log(f"[{self.run_id}] final run.json update failed: {exc}")
+                    self.log(f"[{self.run_id}] final run.json update failed: {known_values.message(exc)}")
                 try:
                     self._last_save()
                 except OSError:
@@ -2417,6 +2545,8 @@ class Run:
                 self.log(f"[{self.run_id}] refusing to redo {blocked}: a task runs once per repetition; add a "
                          f"repetition or delete {self.run_dir}")
                 return self.state
+            if keep_workspace:  # archive is not done, so its mark stays
+                stages = [s for s in stages if s != "archive"]
             if self.state.get("archived"):
                 if self.state.get("left_out") and "teardown" in stages and (self.state.get("teardown") or {}).get("status") == "ok":
                     self.log(f"[{self.run_id}] teardown is confirmed and the kept workspace lacks files it may need; nothing is repeated")
@@ -2439,6 +2569,8 @@ class Run:
                 self.log(f"[{self.run_id}] refusing to resume narration after environment release; "
                          "keeping the existing journey")
                 stages = [s for s in stages if s != "narrate"]
+            if not stages:  # every named stage was refused; an empty list below means all stages
+                return self.state
             for s in stages:  # explicitly requested post-processing stages are redone
                 self.state["stages"].pop(s, None)
             self.save()
@@ -2448,8 +2580,13 @@ class Run:
         if self.status("execute") in TERMINAL and not self.done("teardown") and "teardown" not in wanted:
             wanted.append("teardown")  # a crash between execute and teardown must still tear down
         self._wanted = self.state["wanted"] = wanted  # saved with the next mark: `ajx status` tells a pause from an end without a word
+        # A plain rerun that tells the journey or extracts the asks again (they had failed) also does again
+        # what is made from them: finished asks or a finished report would still show the failure.
+        def stale(stage):
+            return not stages and (stage == "extract" and self.retold or stage in ("measure", "render") and self.remade)
+
         for stage in STAGES:
-            if stage not in wanted or self._skip(stage):
+            if stage not in wanted or self._skip(stage) and not stale(stage):
                 continue
             if stage == "archive" and not self.state.get("paths"):
                 continue
@@ -2486,8 +2623,8 @@ class Run:
             except Exception as exc:  # noqa: BLE001
                 if stage == "verify":
                     self.state["no_verdict"] = True
-                self._mark_anyway(stage, "error", error=f"{type(exc).__name__}: {exc}", trace=traceback.format_exc()[-3000:])
-                self.log(f"[{self.run_id}] {stage} failed: {exc}")
+                self._mark_anyway(stage, "error", error=known_values.error(exc), trace=known_values.trace(exc)[-3000:])
+                self.log(f"[{self.run_id}] {stage} failed: {known_values.message(exc)}")
                 if unstopped:
                     # A lost owner is not a normal task failure: do not verify beside a worker that may run.
                     raise unstopped from exc
@@ -2549,7 +2686,7 @@ class Run:
             try:
                 self._purge_credentials()  # a kept workspace never keeps copied credentials
             except RuntimeError as exc:
-                self.log(f"[{self.run_id}] {exc}")
+                self.log(f"[{self.run_id}] {known_values.message(exc)}")
 
     def _safe_or_stop(self, stage, keep_workspace):
         """_safe, and a signal takes the cleanup path of any other stage."""
@@ -2585,7 +2722,7 @@ class Run:
             getattr(self, f"stage_{stage}")()
             self.mark(stage, "done")
         except Exception as exc:  # noqa: BLE001
-            self._mark_anyway(stage, "error", error=str(exc))
+            self._mark_anyway(stage, "error", error=known_values.message(exc))
 
 
 def _go_parallel(runs, parallel, stages, keep_workspace):
@@ -2769,6 +2906,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
     lock = acquire_lock(out)
     try:
         util.note_originals(spec)
+        specmod.note_secrets(spec)
         _purge_old_synthesis_copy(spec, out, log)
         # Cleanup of recorded attempts is not held up by a report file or a change.
         inputs = None if recovery else refuse_output(spec, plan, stages=stages)
@@ -2836,7 +2974,9 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             since = inputs_since(spec)
             if not recovery:   # cleanup makes no verdict
                 since.note_end(spec)
-        render.matrix_report(spec, synthesize=synthesize and not recovery, log=log,
+        # Named stages start what they name: the asks are grouped again only when one of them extracted asks.
+        kept_only = bool(stages) and not any(run.extracted for run in runs)
+        render.matrix_report(spec, synthesize=synthesize and not recovery, kept_only=kept_only, log=log,
                              changed_since=inputfiles.listing(since.changed))
     finally:
         release_lock(lock)

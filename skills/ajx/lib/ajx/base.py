@@ -26,6 +26,7 @@ import subprocess
 import threading
 from pathlib import Path
 
+from . import known_values
 from .util import child_env, fill, read_jsonl, run_streaming
 
 
@@ -116,7 +117,7 @@ def probe_command(argv, timeout, env=None):
     probe["exit_code"] = proc.returncode
     probe["ok"] = proc.returncode == 0 and not probe["timed_out"]
     text = out[-8000:] if out.strip() else err[-8000:]
-    probe["output"] = text.decode(errors="replace").strip()
+    probe["output"] = known_values.hide_tail(text.decode(errors="replace"), 8000).strip()
     return probe
 
 
@@ -488,7 +489,12 @@ def resolve(value):
 _ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
-REDACTED = "<redacted>"   # stands in a record for a value ajx resolved for an auth setting
+def env_refs(value):
+    """The names of the ${VAR} references in value."""
+    return _ENV_REF.findall(value) if isinstance(value, str) else []
+
+
+REDACTED = known_values.REDACTED
 
 
 def auth_redactor(auth):
@@ -610,6 +616,6 @@ def which(binary):
     return shutil.which(binary)
 
 
-__all__ = ["AWS_CREDENTIAL_ENV", "Harness", "Auth", "Runner", "Check", "Path", "auth_args", "excerpt", "empty_telemetry",
+__all__ = ["AWS_CREDENTIAL_ENV", "Harness", "Auth", "Runner", "Check", "Path", "auth_args", "env_refs", "excerpt", "empty_telemetry",
            "fill", "finish_tool", "permission_args", "plain_output", "probe_command", "probe_failure", "prompt_args", "read_jsonl", "resolve", "stream_records", "summarize_input", "text_event",
            "tool_event", "unchecked_probe", "version_of", "which"]

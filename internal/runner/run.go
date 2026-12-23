@@ -60,6 +60,9 @@ type Run struct {
 	wanted          []string         // the stages of this call
 	hadRoom         bool             // disk space was set aside; when it is gone, the disk was full
 	unsaved         error            // why state.json is older than State; nil when it is not
+	extracted       bool             // this call got asks from the reporter
+	retold          bool             // this call wrote a journey
+	remade          bool             // this call did narrate or extract again
 	madeIn          string           // the run folder the attempt was made in, when it is not this one now (place.go)
 	copied          bool             // this folder is a copy: the worker, folders and resources belong to madeIn
 }
@@ -153,16 +156,20 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 			"cell":                cell, "prompt_sha256": util.Get(sp, "task", "prompt_sha256")}
 	}
 	contract := contractOf(sp, cell)
-	r.ContractSHA256 = util.Sha256Bytes([]byte(PyDumps(contract)))
-	if saved := util.S(r.State["environment_contract_sha256"]); saved != "" {
-		if !contractMatches(saved, contract) {
+	saved, key := util.S(r.State["environment_contract_sha256"]), ""
+	if util.Truthy(cell["env"]) && (saved != "" || r.EnvironmentProfile != nil) {
+		key = spec.SettingsKey(spec.Resolve(util.S(sp["path"])), !readOnly)
+	}
+	r.ContractSHA256 = contractMark(PyDumps, contract, key)
+	if saved != "" {
+		if !contractMatches(saved, contract, key) {
 			// Upgrade old fingerprints only when every original field still matches.
 			legacy := util.Copy(contract)
 			legacy["agent_configuration"] = nilIfEmpty(r.ConfigurationProfile)
-			matches := contractMatches(saved, legacy)
+			matches := contractMatches(saved, legacy, key)
 			if older := spec.Older(sp); older != nil && !matches {
 				for _, c := range util.Maps(older["cells"]) {
-					matches = matches || c["id"] == cell["id"] && contractMatches(saved, contractOf(older, c))
+					matches = matches || c["id"] == cell["id"] && contractMatches(saved, contractOf(older, c), key)
 				}
 			}
 			if !matches {
@@ -170,7 +177,7 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 					"use a new trial output directory for a new comparison", r.RunID)
 			}
 		}
-		if saved != r.ContractSHA256 && !readOnly {
+		if saved != r.ContractSHA256 && !readOnly && !strings.HasPrefix(r.ContractSHA256, "names ") {
 			r.State["environment_contract_sha256"] = r.ContractSHA256
 			if err := r.save(); err != nil {
 				return nil, err
@@ -183,11 +190,49 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 	return r, nil
 }
 
+// contractMark is what state.json keeps of the conditions an attempt was made
+// with. The output folder is shared and holds all of them but the values of the
+// cell's `env`, so with a plain digest a short password could be guessed. With
+// such values the digest is made with the key of input-files.json ("keyed <the
+// key's own digest> <digest> <digest without the values>"); without a key
+// ("names <digest without the values>") only the names count.
+func contractMark(dump func(any) string, contract M, key string) string {
+	text, cell := dump(contract), util.MapOr(contract["cell"])
+	env := util.MapOr(cell["env"])
+	if len(env) == 0 {
+		return util.Sha256Bytes([]byte(text))
+	}
+	bare, without := util.Copy(cell), util.Copy(contract)
+	bare["env"] = anyList(util.SortedKeys(env))
+	without["cell"] = bare
+	names := util.Sha256Bytes([]byte(dump(without)))
+	if key == "" {
+		return "names " + names
+	}
+	return strings.Join([]string{"keyed", spec.KeyedDigest(key, "key"), spec.KeyedDigest(key, "contract\x00"+text), names}, " ")
+}
+
 // contractMatches compares a saved fingerprint with the exact Python bytes,
-// then with integral numbers normalized (profiles reloaded from JSON).
-func contractMatches(saved string, contract M) bool {
-	return saved == util.Sha256Bytes([]byte(PyDumps(contract))) ||
-		saved == util.Sha256Bytes([]byte(CanonicalJSON(contract, true)))
+// then with integral numbers normalized (profiles reloaded from JSON). When the
+// key is another one, the values cannot be compared here; the matrix refuses
+// then, through input-files.json, when the trial file changed.
+func contractMatches(saved string, contract M, key string) bool {
+	for _, dump := range []func(any) string{PyDumps, func(v any) string { return CanonicalJSON(v, true) }} {
+		if !strings.HasPrefix(saved, "keyed ") && !strings.HasPrefix(saved, "names ") { // an older ajx
+			if saved == util.Sha256Bytes([]byte(dump(contract))) {
+				return true
+			}
+			continue
+		}
+		then, today := strings.Fields(saved), strings.Fields(contractMark(dump, contract, key))
+		if then[len(then)-1] != today[len(today)-1] {
+			continue
+		}
+		if len(then) != 4 || len(today) != 4 || then[1] != today[1] || then[2] == today[2] {
+			return true
+		}
+	}
+	return false
 }
 
 func nilIfEmpty(m M) any {
@@ -274,6 +319,9 @@ func (r *Run) syncRunRecord() error {
 	// The cleanup result can change after the last render (a redo that was cut, a redo
 	// without render): `ajx report` and the pages it rebuilds read it from here.
 	record["teardown"] = render.TeardownRecord(r.State, r.Spec)
+	if render.ReviewStatus(r.RunDir, r.State) != "ready" { // only a report that is written again makes it ready
+		record["review_status"] = "incomplete"
+	}
 	return util.WriteRecord(path, record)
 }
 
@@ -309,6 +357,7 @@ func (r *Run) Ctx() *plugin.Ctx {
 		}
 	}
 	workspace := util.OrStr(util.S(archived["workspace"]), util.S(paths["workspace"]), filepath.Join(r.RunDir, "workspace"))
+	spec.OwnEnv(r.Spec, workspace, env, r.EnvironmentProfile == nil && r.Runner.Name() != "docker")
 	configDir := util.OrStr(util.S(archived["config_dir"]), util.S(paths["config_dir"]))
 	runToken := util.S(r.State["run_token"])
 	if runToken != "" { // what the worker tags with it, a teardown finds by it
@@ -325,6 +374,9 @@ func (r *Run) Ctx() *plugin.Ctx {
 		CheckEnv:                  util.MergeEnv(env, envcheck.CheckVars(r.Spec, runToken)),
 		EnvironmentProfile:        r.EnvironmentProfile,
 		AgentConfigurationProfile: r.ConfigurationProfile,
+	}
+	if r.EnvironmentProfile == nil { // with the docker runner these run on the host
+		spec.OwnEnv(r.Spec, workspace, ctx.CheckEnv, true)
 	}
 	if r.EnvironmentProfile != nil && ctx.HomeDir != "" && len(archived) == 0 {
 		if mr, ok := r.Runner.(plugin.ManagedRunner); ok {
@@ -613,6 +665,9 @@ func (r *Run) stagePrepare() error {
 			}
 		}
 		if err := copyTree(fixture, workspace, leaveOut); err != nil {
+			return err
+		}
+		if err := spec.OwnCopy(r.Spec, workspace); err != nil {
 			return err
 		}
 		r.State["fixture_in_git"] = util.InRepository(fixture)
@@ -905,8 +960,13 @@ func (r *Run) harnessFacts(ctx *plugin.Ctx, refresh bool) (M, error) {
 	}
 	var version any
 	if va := r.Harness.Base().VersionArgv; exitZero(available) && len(va) > 0 {
-		argv := append([]string{binary}, va[1:]...)
-		result, err := r.contextShell(util.ShellJoin(argv), ctx, 20, "environment")
+		// The worker's own program is asked where it was found. Another one is run as it is written, outside the
+		// workspace: never the worker's program with its arguments, which it could take for a task.
+		command := "cd / && " + util.ShellJoin(va)
+		if va[0] == r.Harness.Base().BinaryName {
+			command = util.ShellJoin(append([]string{binary}, va[1:]...))
+		}
+		result, err := r.contextShell(command, ctx, 20, "environment")
 		if err != nil {
 			return nil, err
 		}
@@ -1057,7 +1117,7 @@ func (r *Run) stageVerify() (err error) {
 		}
 		rec := M{"name": check["name"], "type": check["type"], "scope": check["scope"], "definition": definition}
 		for k, v := range res {
-			rec[k] = v
+			rec[k] = util.HideAll(v)
 		}
 		if len(errs) > 0 {
 			rec["auth_errors"] = anyList(errs)
@@ -1341,11 +1401,12 @@ func (r *Run) writeJourney(text, provenance string) error {
 	if err := writeText(filepath.Join(r.RunDir, "journey.md"), header+strings.TrimSpace(text)+"\n"); err != nil {
 		return err
 	}
-	r.State["journey_provenance"] = provenance
+	r.State["journey_provenance"], r.retold = provenance, true
 	return r.save()
 }
 
 func (r *Run) stageNarrate() error {
+	r.remade = true
 	ctx := r.Ctx()
 	telV, err := ReadJSON(filepath.Join(r.RunDir, "telemetry.execute.json"), nil)
 	if err != nil {
@@ -1353,9 +1414,34 @@ func (r *Run) stageNarrate() error {
 	}
 	tel := util.Map(telV)
 	if st := r.Status("execute"); (st != "done" && st != "interrupted") || telV == nil {
+		if r.hasJourney() {
+			return runtimeErr("telemetry.execute.json is missing; the journey of before is kept")
+		}
 		return r.writeJourney(fmt.Sprintf("# Journey unavailable\n\nThe task never ran to a recordable stopping point "+
 			"(execute stage status: %s). There is no agent experience to narrate; see state.json and digest.md.",
 			r.statusRepr("execute")), JourneyUnavailable)
+	}
+	// A good journey is replaced only by a better or an equal one: the worker's own account only by a new own account.
+	own := r.hasJourney() && strings.HasPrefix(util.S(r.State["journey_provenance"]), "self-narrated")
+	if own && (util.Truthy(r.State["archived"]) || util.Truthy(r.State["environment_cleanup"])) {
+		r.Log(fmt.Sprintf("[%s] the worker's session is gone, so its own account of before is kept; no model call", r.RunID))
+		return nil
+	}
+	earlier, earlierTel := r.State["narrate"], any(nil)
+	if earlierTel, err = ReadJSON(filepath.Join(r.RunDir, "telemetry.narrate.json"), nil); err != nil {
+		return err
+	}
+	keep := func(why string) error {
+		r.State["narrate"] = earlier
+		if earlierTel != nil {
+			if err := r.writeJSON("telemetry.narrate.json", earlierTel); err != nil {
+				return err
+			}
+		}
+		if err := r.save(); err != nil {
+			return err
+		}
+		return runtimeErr("%s; the journey of before is kept", why)
 	}
 	digestPath := filepath.Join(r.RunDir, "digest.narrator.md")
 	if !exists(digestPath) {
@@ -1431,6 +1517,13 @@ func (r *Run) stageNarrate() error {
 		}
 		return r.writeJourney(JourneyText(text), "self-narrated: the original task agent, resumed after the task; "+restriction)
 	}
+	if own {
+		why := util.S(failure["message"])
+		if rejected != "" {
+			why = NarrationRejected[rejected]
+		}
+		return keep("the worker could not tell its journey again (" + why + "), and no reporter was asked")
+	}
 	if len(proc) > 0 {
 		r.Log(fmt.Sprintf("[%s] %s; falling back to a labeled reconstruction", r.RunID, NarrationRejected[rejected]))
 		failure = M{"category": rejected, "message": NarrationRejected[rejected]}
@@ -1447,11 +1540,18 @@ func (r *Run) stageNarrate() error {
 		return util.ErrInterrupted
 	}
 	if err != nil {
+		if r.hasJourney() {
+			return keep("the reporter could not tell the journey again (" + pyErrString(err) + ")")
+		}
 		if jerr := r.writeJourney(fmt.Sprintf("# Journey unavailable\n\nSelf-narration was not possible and the reporter "+
 			"reconstruction failed: %s. The evidence digest is in digest.md.", pyErrString(err)), JourneyUnavailable); jerr != nil {
 			return jerr
 		}
 		return err
+	}
+	silent := strings.TrimSpace(util.S(result["text"])) == ""
+	if silent && r.hasJourney() {
+		return keep("the reporter returned no text")
 	}
 	narrate := util.Copy(util.MapOr(result["proc"]))
 	narrate["reconstruction"] = true
@@ -1459,7 +1559,7 @@ func (r *Run) stageNarrate() error {
 		narrate["self_narration_rejected"] = rejected
 	}
 	r.State["narrate"] = narrate
-	if strings.TrimSpace(util.S(result["text"])) != "" {
+	if !silent {
 		// The full message remains structured in state/run.json. Keep the
 		// provenance comment on one line and prevent closing its HTML comment.
 		reason := narrationFailureSummary(util.S(failure["message"]))
@@ -1467,7 +1567,10 @@ func (r *Run) stageNarrate() error {
 			"EDITORIAL RECONSTRUCTION by the reporter agent from recorded evidence; the original "+
 				"agent could not narrate ("+util.S(failure["category"])+": "+reason+"). No recollection is claimed.")
 	}
-	return r.writeJourney("# Journey unavailable\n\nThe reporter returned no text.", JourneyUnavailable)
+	if err := r.writeJourney("# Journey unavailable\n\nThe reporter returned no text.", JourneyUnavailable); err != nil {
+		return err
+	}
+	return runtimeErr("the reporter returned no text")
 }
 
 func narrationFailureSummary(message string) string {
@@ -1482,8 +1585,9 @@ func narrationFailureSummary(message string) string {
 }
 
 func (r *Run) stageExtract() error {
+	r.remade = true
 	if util.S(r.State["journey_provenance"]) == JourneyUnavailable {
-		return reporter.WriteAsksStub(r.RunDir, "skipped: no journey to extract from", nil)
+		return reporter.SkipAsks(r.RunDir, "no journey to extract from")
 	}
 	var missing []string
 	for _, n := range []string{"journey.md", "digest.md"} {
@@ -1492,15 +1596,24 @@ func (r *Run) stageExtract() error {
 		}
 	}
 	if len(missing) > 0 {
-		return reporter.WriteAsksStub(r.RunDir, "skipped: "+strings.Join(missing, " and ")+
-			" missing (narration did not finish)", nil)
+		return reporter.SkipAsks(r.RunDir, strings.Join(missing, " and ")+" missing (narration did not finish)")
 	}
 	result, err := reporter.Extract(r.goctx, r.Spec, r.RunDir)
+	if util.Interrupted(err) && util.Truthy(util.ReadMap(filepath.Join(r.RunDir, "asks.json"))["later_extraction"]) {
+		r.Log(fmt.Sprintf("[%s] the extraction was stopped; the asks of the earlier one are kept", r.RunID))
+	}
 	if err != nil {
 		return err
 	}
 	r.State["extract"] = util.MapOr(result)["proc"]
-	return r.save()
+	if err := r.save(); err != nil {
+		return err
+	}
+	if failed := util.S(result["failed"]); failed != "" {
+		return runtimeErr("%s", failed)
+	}
+	r.extracted = true
+	return nil
 }
 
 // teardownNeedsEnvironment: a teardown retry repeats every command, including
@@ -1749,7 +1862,7 @@ func (r *Run) purgeCredentials(again bool) error {
 // remove the copy in good order; this is for all the ways past them.
 func (r *Run) leaveNoSignIn() {
 	if err := r.purgeCredentials(r.authCleaned || util.Truthy(r.State["archived"])); err != nil {
-		r.Log(fmt.Sprintf("[%s] a copy of the sign-in may still be in %s; delete it there: %v", r.RunID, util.S(r.paths()["config_dir"]), err))
+		r.Log(fmt.Sprintf("[%s] a copy of the sign-in may still be in %s; delete it there: %s", r.RunID, util.S(r.paths()["config_dir"]), pyMessage(err)))
 	}
 	if util.Get(r.State, "teardown", "status") == "ok" || r.done("teardown") && len(util.List(r.Spec["teardown"])) == 0 {
 		// With --keep-workspace no archive does it; a failed teardown needs it again.
@@ -2037,7 +2150,7 @@ func (r *Run) stageArchive() error {
 			if copied, err = moveTree(src, target); err != nil {
 				message := fmt.Sprintf("could not move %s into the run folder: %s. That folder is untouched.", src, pyMessage(err))
 				if len(left)+len(differs)+len(unpruned) > 0 {
-					message += " Also: " + archiveLeftMessage(left, differs, unpruned)
+					message += " Also: " + archiveLeftMessage(r.RunID, left, differs, unpruned)
 				}
 				return runtimeErr("%s", message)
 			}
@@ -2103,26 +2216,26 @@ func (r *Run) stageArchive() error {
 		}
 	}
 	if len(left)+len(differs)+len(unpruned) > 0 {
-		return runtimeErr("%s", archiveLeftMessage(left, differs, unpruned))
+		return runtimeErr("%s", archiveLeftMessage(r.RunID, left, differs, unpruned))
 	}
 	return nil
 }
 
 // archiveLeftMessage says what a finished copy left behind (Python
 // runner._archive_left_message).
-func archiveLeftMessage(left, differs, unpruned []string) string {
+func archiveLeftMessage(runID string, left, differs, unpruned []string) string {
 	var parts []string
 	if len(unpruned) > 0 {
 		parts = append(parts, "ajx keeps nothing of the agent's own home and config folder but the transcript a report is made "+
 			"from, and could not remove the rest: "+strings.Join(unpruned, ", ")+". It stays there, outside the reports, and "+
 			"can hold a sign-in. Take out what is yours; then remove it, or make it removable (files made by another user, "+
-			"such as root in a container, need that user) and run the trial again with `--stages archive`.")
+			"such as root in a container, need that user) and run `ajx run <trial> --runs "+runID+" --stages archive`.")
 	}
 	if len(left) > 0 {
 		parts = append(parts, "a complete copy is in the run folder, but the original could not be removed: "+
 			strings.Join(left, ", ")+". Nothing is lost. To finish, make the original removable (`chmod -R u+w` for "+
-			"read-only folders; files made by another user, such as root in a container, need that user) and run the "+
-			"trial again with `--stages archive`: ajx compares the original with the copy first and removes it only "+
+			"read-only folders; files made by another user, such as root in a container, need that user) and run "+
+			"`ajx run <trial> --runs "+runID+" --stages archive`: ajx compares the original with the copy first and removes it only "+
 			"when the copy holds all of it. That run is always safe to repeat.")
 	}
 	if len(differs) > 0 {

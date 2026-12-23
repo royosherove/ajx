@@ -62,6 +62,9 @@ cat > /dev/null
 [ -e "$CODEX_HOME/auth.json" ] && touch "$HERE/had-sign-in"
 echo '{"type":"thread.started","thread_id":"th-1"}'
 [ "$SLOW" = execute ] && { touch "$HERE/started"; exec sleep 300; }
+cat <<'ANSWER'
+{"type":"item.completed","item":{"id":"i-1","type":"agent_message","text":"{\"asks\": [], \"journey_errata\": [], \"strengths\": [], \"gates\": [], \"no_obstacles_observed\": true}"}}
+ANSWER
 echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}'
 `, 0o755)
 				check, last, agent := "true", "true", c.slow

@@ -220,8 +220,8 @@ The cleanup records answer different questions:
   the named original is left (for example root-owned files from a container
   worker when `workspace_root` is on another filesystem, or directories the
   worker made read-only). Make that original removable (`chmod -R u+w`, or
-  as the user who owns the files) and run the trial again with
-  `--stages archive`: AJX
+  as the user who owns the files) and run
+  `ajx run trial.toml --runs ATTEMPT --stages archive`: AJX
   compares it with the copy and removes it only when the copy holds all of
   it. A recorded copy is never replaced by what is left of the original.
 - An archive `error` that says "the original differs from its copy in the

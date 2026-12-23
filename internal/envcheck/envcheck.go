@@ -43,15 +43,6 @@ import (
 
 type M = util.M
 
-// Values are printed only for names that are routinely non-secret; anything else shows as hidden.
-var (
-	ShownSuffixes = []string{"_PROFILE", "_REGION", "_LOCATION", "_PROJECT", "_PROJECT_ID", "_SUBSCRIPTION_ID", "_ACCOUNT_ID"}
-	ShownNames    = []string{"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "AWS_PAGER",
-		"AWS_DEFAULT_OUTPUT", "LANG", "LC_ALL", "LC_CTYPE", "TZ"}
-	SensitiveHints = []string{"KEY", "TOKEN", "SECRET", "PASSWORD", "PASS", "PWD", "CREDENTIAL", "SESSION", "COOKIE", "AUTH",
-		"HEADER", "PRIVATE", "CERT"}
-)
-
 // CredentialPatterns are (heuristic) phrases that cloud/SaaS CLIs and SDKs
 // print when they cannot authenticate...
 var CredentialPatterns = []string{
@@ -190,13 +181,7 @@ func Shown(name string, value any) string {
 		return "<unset>"
 	}
 	v := util.Str(value)
-	up := strings.ToUpper(name)
-	for _, h := range SensitiveHints {
-		if strings.Contains(up, h) {
-			return "<value hidden>"
-		}
-	}
-	if !(util.Contains(ShownNames, up) || hasSuffix(up, ShownSuffixes)) {
+	if !util.MayShow(name) {
 		return "<value hidden>"
 	}
 	if util.RuneLen(v) > 80 {
@@ -284,6 +269,9 @@ func ScratchWorkspace(sp M, tmp string) (string, error) {
 			return ws, err
 		}
 		if err := CopyTree(fixture, ws, leaveOut); err != nil {
+			return ws, err
+		}
+		if err := spec.OwnCopy(sp, ws); err != nil {
 			return ws, err
 		}
 	}
@@ -379,8 +367,10 @@ func PlaceholderCtx(sp, cell M, auth plugin.Auth, runner plugin.Runner, tmp stri
 	if unset == nil {
 		unset = []string{}
 	}
+	workspace := filepath.Join(tmp, "workspace")
+	spec.OwnEnv(sp, workspace, env, spec.EnvironmentFor(sp, cell) == nil && runner != nil && runner.Name() != "docker")
 	return &plugin.Ctx{
-		Spec: sp, Cell: cell, RunDir: tmp, Workspace: filepath.Join(tmp, "workspace"),
+		Spec: sp, Cell: cell, RunDir: tmp, Workspace: workspace,
 		ConfigDir: filepath.Join(tmp, "harness-config"), CacheDir: filepath.Join(tmp, "cache"),
 		RunToken: "doctor", Timeout: util.Int(util.Get(sp, "trial", "timeout_seconds"), 1800),
 		NarrateTimeout: util.Int(util.Get(sp, "trial", "narrate_timeout_seconds"), 900),
@@ -841,7 +831,7 @@ func AuthIdentity(auth plugin.Auth, env map[string]string) any {
 	if !ok {
 		return nil
 	}
-	return id
+	return util.Hide(id)
 }
 
 // IdentityResult runs an identity command as `<shell> -c` (shell "": /bin/sh,

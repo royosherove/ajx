@@ -284,20 +284,20 @@ func readRun(d string) (runRow, []string, error) {
 	}
 	if owed := cleanupOwed(out, state); gone && owed != "" {
 		row.owed = true
-		cleanup = append(cleanup, fmt.Sprintf("%s: %s. Run the trial again (`ajx run <trial>`): it goes on where it stopped, clean-up included",
-			filepath.Base(d), owed))
+		cleanup = append(cleanup, fmt.Sprintf("%s: %s. Run `ajx run <trial> --runs %s`: it goes on where it stopped, clean-up included",
+			filepath.Base(d), owed, filepath.Base(d)))
 	}
 	if row.died != "" && (row.died != "prepare" || !util.Truthy(state["setup_started"])) {
-		row.note = fmt.Sprintf("%s: ajx ended while %s ran; run the trial again to go on from there", filepath.Base(d), row.died)
+		row.note = fmt.Sprintf("%s: ajx ended while %s ran; go on from there with `ajx run <trial> --runs %s`", filepath.Base(d), row.died, filepath.Base(d))
 	}
 	if src := util.S(util.Get(state, "paths", "workspace")); isDir(src) && row.stages["execute"] != nil && src != util.Get(state, "archived", "workspace") && !util.Truthy(state["files_gone"]) {
 		if s := row.stages["archive"]; s == "interrupted" || s == "error" && util.Get(state, "archived", "workspace") == nil {
-			row.note = filepath.Base(d) + ": the worker's files are still in " + src + "; run the trial again to move them into the run folder"
+			row.note = filepath.Base(d) + ": the worker's files are still in " + src + "; move them into the run folder with `ajx run <trial> --runs " + filepath.Base(d) + "`"
 		}
 	}
 	if !row.bad && reportCut(row) {
 		row.bad = true
-		row.note = filepath.Base(d) + ": stopped before its report was written; run the trial again to finish it"
+		row.note = filepath.Base(d) + ": stopped before its report was written; finish it with `ajx run <trial> --runs " + filepath.Base(d) + "`"
 	}
 	if left := render.LeftContainer(row.state, filepath.Base(d)); left != "" {
 		row.redo = false // one advice: this line has the command
