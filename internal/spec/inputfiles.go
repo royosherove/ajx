@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -275,6 +276,121 @@ func inputTree(sp M, root string, skip func(real string) bool) (M, map[string]in
 // settingNames are the settings compared per cell, with the words a person reads.
 var settingNames = [][2]string{{"env", "the [env] values"}, {"worker", "the worker's command ([adapters])"}, {"runner", "[runner]"}}
 
+// ContractKeys are the cell keys that matrix-plan.json holds as they are written
+// (runner.CellsContract).
+var ContractKeys = []string{"harness", "model", "effort", "config", "auth", "args", "runner", "environment",
+	"agent_configuration", "shell_startup", "permission_mode", "permission_args"}
+
+// signIn is the name and the table of the sign-in a cell or the reporter uses;
+// the table is nil when it is a built-in type.
+func signIn(sp, cell M) (string, M) {
+	ref := util.Str(cell["auth"])
+	if ref == "" {
+		if h, err := HarnessFor(sp, util.Str(cell["harness"])); err == nil {
+			ref = h.Base().DefaultAuthName()
+		}
+	}
+	return ref, util.Map(util.MapOr(sp["auth"])[ref])
+}
+
+// signInSettings adds the values of the sign-in's table to values. "auth" is
+// the mark that they are recorded, key by key. A value that says nothing is no
+// value, and two keys are only what ajx itself asks or warns with.
+func signInSettings(sp, cell, values M) M {
+	values["auth"] = nil
+	_, table := signIn(sp, cell)
+	for k, v := range table {
+		empty := v == nil || v == any("")
+		if m, ok := v.(M); ok {
+			empty = len(m) == 0
+		} else if l, ok := v.([]any); ok {
+			empty = len(l) == 0
+		}
+		if k != "identity_cmd" && k != "model_env" && !empty {
+			values["auth "+k] = v
+		}
+	}
+	return values
+}
+
+// Attempt is a recorded attempt: its cell, its run folder and its state.json.
+type Attempt struct {
+	Cell, Dir string
+	State     M
+}
+
+// Attempts are those that keep something of what they were made with. One whose
+// start failed (a preflight, the setup) is made again from the beginning by the
+// next run.
+func Attempts(out string) []Attempt {
+	var found []Attempt
+	paths, _ := filepath.Glob(filepath.Join(out, "runs", "*", "state.json"))
+	for _, path := range paths {
+		dir := filepath.Dir(path)
+		state := util.ReadMap(path) // damaged: it counts
+		stages := util.MapOr(state["stages"])
+		if _, executed := stages["execute"]; !executed && util.MapOr(stages["prepare"])["status"] == "error" {
+			continue
+		}
+		cell := ""
+		if i := strings.LastIndex(filepath.Base(dir), "-r"); i >= 0 {
+			cell = filepath.Base(dir)[:i]
+		}
+		found = append(found, Attempt{cell, dir, state})
+	}
+	return found
+}
+
+// usedCells are the cells whose settings the recorded attempts depend on.
+func usedCells(out string) map[string]bool {
+	used := map[string]bool{}
+	for _, a := range Attempts(out) {
+		used[a.Cell] = true
+	}
+	return used
+}
+
+// reporterUsed reports whether something in the output folder was written by the
+// reporter. A reporter that could not sign in wrote nothing, and its sign-in can
+// be put right.
+func reporterUsed(out string) bool {
+	if _, err := os.Stat(filepath.Join(out, "synthesis", "clusters.json")); err == nil {
+		return true
+	}
+	for _, a := range Attempts(out) {
+		if util.ReadMap(filepath.Join(a.Dir, "asks.json"))["extraction_status"] == "ok" || util.Truthy(util.MapOr(a.State["narrate"])["reconstruction"]) {
+			return true
+		}
+	}
+	return false
+}
+
+// RecordedVersions are the product's versions before the worker and after it, by
+// cell and attempt id, of the attempts of the plan that recorded one.
+func RecordedVersions(sp M) map[string]map[string][]string {
+	out := map[string]map[string][]string{}
+	cells := map[string]bool{}
+	for _, c := range util.Maps(sp["cells"]) {
+		cells[util.Str(c["id"])] = true
+	}
+	for _, a := range Attempts(util.S(util.Get(sp, "trial", "output_dir"))) {
+		record := util.ReadMap(filepath.Join(a.Dir, "environment.json"))
+		before, ok := record["product_version_before"].(string)
+		if !ok || !cells[a.Cell] {
+			continue
+		}
+		versions := []string{before}
+		if after, ok := record["product_version_after"].(string); ok {
+			versions = append(versions, after)
+		}
+		if out[a.Cell] == nil {
+			out[a.Cell] = map[string][]string{}
+		}
+		out[a.Cell][filepath.Base(a.Dir)] = versions
+	}
+	return out
+}
+
 // inputSettings are the values, per cell, that decide what a worker and a check
 // do and that no other record in the output folder holds. nil: not set.
 func inputSettings(sp M) map[string]M {
@@ -297,6 +413,12 @@ func inputSettings(sp M) map[string]M {
 		runner := util.Or(cell["runner"], sp["runner"])
 		if m, ok := runner.(M); util.Truthy(runner) && runner != any("local") && !(ok && len(m) == 1 && m["type"] == "local") {
 			values["runner"] = runner
+		}
+		signInSettings(sp, cell, values)
+		for k, v := range cell { // a plugin can read any key of its cell
+			if k != "id" && k != "group" && k != "env" && !util.Contains(ContractKeys, k) {
+				values["cell "+k] = v
+			}
 		}
 		out[util.Str(cell["id"])] = values
 	}
@@ -359,8 +481,8 @@ func keyedDigest(key, text string) string {
 // settingsRecord is what is kept of the settings: that one is set, and its keyed
 // digest. It returns the key too; used says that something else needs one.
 func settingsRecord(sp M, create, used bool) (M, string) {
-	settings := inputSettings(sp)
-	for _, values := range settings {
+	settings, reporter := inputSettings(sp), signInSettings(sp, util.MapOr(sp["reporter"]), M{})
+	for _, values := range append(slices.Collect(maps.Values(settings)), reporter) {
 		for _, v := range values {
 			used = used || v != nil
 		}
@@ -369,8 +491,7 @@ func settingsRecord(sp M, create, used bool) (M, string) {
 	if used {
 		key = settingsKey(Resolve(util.S(sp["path"])), create)
 	}
-	cells := M{}
-	for cell, values := range settings {
+	tagsOf := func(values M) M {
 		tags := M{}
 		for name, v := range values {
 			switch {
@@ -382,9 +503,13 @@ func settingsRecord(sp M, create, used bool) (M, string) {
 				tags[name] = keyedDigest(key, name+"\x00"+util.PyJSON(DatesAsText(v)))
 			}
 		}
-		cells[cell] = tags
+		return tags
 	}
-	record := M{"key": nil, "cells": cells, "trial_sha256": sp["sha256"]}
+	cells := M{}
+	for cell, values := range settings {
+		cells[cell] = tagsOf(values)
+	}
+	record := M{"key": nil, "cells": cells, "reporter": tagsOf(reporter), "trial_sha256": sp["sha256"]}
 	if key != "" {
 		record["key"] = keyedDigest(key, "key")
 	}
@@ -400,29 +525,82 @@ func (c *InputCheck) compareSettings(sp M) {
 	now, _ := settingsRecord(sp, false, false)
 	comparable := saved["key"] != nil && saved["key"] == now["key"]
 	unknown := false
-	savedCells, cells := util.MapOr(saved["cells"]), util.MapOr(now["cells"])
+	type pair struct {
+		who               string
+		cell, before, now M
+	}
+	var pairs []pair
+	out := util.S(util.Get(sp, "trial", "output_dir"))
+	savedCells, cells, used := util.MapOr(saved["cells"]), util.MapOr(now["cells"]), usedCells(out)
+	for _, cell := range util.Maps(sp["cells"]) {
+		id := util.Str(cell["id"])
+		if before, ok := savedCells[id]; ok && used[id] {
+			pairs = append(pairs, pair{id, cell, util.MapOr(before), util.MapOr(cells[id])})
+		}
+	}
+	slices.SortFunc(pairs, func(a, b pair) int { return strings.Compare(a.who, b.who) })
+	if before := util.Map(saved["reporter"]); before != nil && reporterUsed(out) {
+		pairs = append(pairs, pair{"the reporter", util.MapOr(sp["reporter"]), before, util.MapOr(now["reporter"])})
+	}
+	words, names, more := map[string]string{}, []string{}, M{}
 	for _, setting := range settingNames {
-		var changed []string
-		for _, cell := range util.SortedKeys(savedCells) {
-			if _, ok := cells[cell]; !ok {
-				continue
-			}
-			was, is := util.MapOr(savedCells[cell])[setting[0]], util.MapOr(cells[cell])[setting[0]]
-			switch {
-			case was == nil && is == nil:
-			case was == nil || is == nil || comparable && was != is:
-				changed = append(changed, cell)
-			case !comparable:
-				unknown = true
+		names, words[setting[0]] = append(names, setting[0]), setting[1]
+	}
+	for _, p := range pairs {
+		for _, tags := range []M{p.before, p.now} {
+			for name := range tags {
+				if words[name] == "" {
+					more[name] = true
+				}
 			}
 		}
-		if len(changed) > 0 {
-			c.Changed = append(c.Changed, setting[1]+" of "+strings.Join(changed, "+")+" (changed)")
+	}
+	for _, name := range append(names, util.SortedKeys(more)...) {
+		changed, order := map[string][]string{}, []string{}
+		for _, p := range pairs {
+			was, is := p.before[name], p.now[name]
+			if _, recorded := p.before["auth"]; was == nil && is == nil || words[name] == "" && !recorded { // an older ajx made the attempts
+				continue
+			}
+			if was != nil && is != nil && !comparable {
+				unknown = true
+				continue
+			}
+			if was == is {
+				continue
+			}
+			what := words[name]
+			if kind, key, _ := strings.Cut(name, " "); what == "" && kind == "auth" {
+				ref, _ := signIn(sp, p.cell)
+				what = "[auth." + ref + "] " + key
+			} else if what == "" {
+				what = "the cell key " + key
+			}
+			if changed[what] == nil {
+				order = append(order, what)
+			}
+			changed[what] = append(changed[what], p.who)
+		}
+		for _, what := range order {
+			c.Changed = append(c.Changed, what+" of "+strings.Join(changed[what], "+")+" (changed)")
 		}
 	}
 	if unknown {
-		c.Changed = append(c.Changed, filepath.Base(util.S(sp["path"]))+" (changed, and the key to compare its [env], [adapters] and [runner] with is gone from "+consoleState+")")
+		c.Changed = append(c.Changed, filepath.Base(util.S(sp["path"]))+" (changed, and the key to compare its [env], [adapters], [runner] and [auth] with is gone from "+consoleState+")")
 	}
+}
+
+// Unrecorded reports whether attempts of a cell of the plan were made by an ajx
+// that did not record their permissions and sign-in.
+func (c *InputCheck) Unrecorded(sp M) bool {
+	cells, used := util.MapOr(util.MapOr(c.Record["settings"])["cells"]), usedCells(util.S(util.Get(sp, "trial", "output_dir")))
+	for _, cell := range util.Maps(sp["cells"]) {
+		id := util.Str(cell["id"])
+		if _, recorded := util.MapOr(cells[id])["auth"]; used[id] && !recorded {
+			return true
+		}
+	}
+	return false
 }
 
 // CheckInputs compares today's files with the record in the trial's output

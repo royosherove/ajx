@@ -339,8 +339,8 @@ changes the exit code.
 | `docs --json` | `topics[]` (`topic`, `path`), `source`, `quickstart`; with a topic: `topic`, `source`, `content` |
 | `validate --json` | `ok`, `trial` (`id`, `product`, `path`, `sha256`), `prompt` (`path`, `sha256`), `runs[]` (`run_id`, `cell`, `repetition`, `harness`, `model`, `config`, `auth`, `environment`, `agent_configuration`, `backend`), `verify_checks`, `setup`, `teardown`, `preflight`, `identity_cmd_set`, `output_dir`, `warnings[]` (`cell`, `text`), `profiles[]`, `advice[]` (`id`, `state`: `done` or `todo`, `title`, `text`, `fix`: null, or the `file` to edit and the `change` to make), `lines[]` |
 | `doctor --json` | `ready`, `exit_code`, `harnesses[]` (`name`, `checked`: host or container, `installed`, `version`, `verified_live`, `resume`, `reporter`, `clean`, `telemetry`), `reporter` (`harness`, `model`, `auth`, `problems[]`), `cells[]` (`auth`, `auth_identity`, `task_identity`, `default_aws_identity`, `aws_profile_source`, `configuration`, `shell_startup`, `aws_settings_sources`, `warnings[]`, `problems[]`, `runner`, or for environment profiles `backend`, `backend_prerequisites`, `mount_probe`), `command_environments[]` (`cells`, `task_identity`, `preflight[]`, `warnings[]`), `verify[]`, `unchecked[]`, `lines[]`; with `--offline` also `offline`, `config_ok`, `skipped[]` (`scope`, `check`, `name`, `reason`) |
-| `status --json` | `ok`, `exit_code`, `output_dir`, `stages[]`, `runs[]` (`run_id`, `dir`, `stages` (stage to status), `marks[]`, `verified`, `worker_problem` (why the worker did not end well, or `null`), `checks_with_auth_errors[]`, `teardown_status`, `cleanup_confirmed`, `started` (false for a planned run with no stage yet), `stage_errors[]`, and `events[]` with `--tail N`), `cleanup_not_confirmed[]`, `changed_since[]` (what changed after the attempts were made; `null` when that is not known) and `unsure_since[]` |
-| `results --json` | `ok`, `exit_code` (as `status`), `summary`, `output_dir`, `index`, `run_files[]` (report file names under `runs/<run_id>/`), `runs[]` (`run_id`, `state`: `finished`, `running`, `interrupted`, `error`, `unfinished` or `not_started`; `verified`, `cleanup`, `cleanup_confirmed`, `review_status`, `asks_total`, `asks[]`: the first three with `id`, `title`, `status`, `evidence[]`, `recheck`; `problems[]`, `missing_files[]` and `checks_with_auth_errors[]` only when not empty), `cleanup_not_confirmed[]`, `changed_since[]` and `unsure_since[]` only when not empty |
+| `status --json` | `ok`, `exit_code`, `output_dir`, `stages[]`, `runs[]` (`run_id`, `dir`, `stages` (stage to status), `marks[]`, `verified`, `worker_problem` (why the worker did not end well, or `null`), `checks_with_auth_errors[]`, `teardown_status`, `cleanup_confirmed`, `started` (false for a planned run with no stage yet), `stage_errors[]`, and `events[]` with `--tail N`), `cleanup_not_confirmed[]`, `changed_since[]` (what changed after the attempts were made; `null` when that is not known), `unsure_since[]` and, when recorded, `product_versions[]` |
+| `results --json` | `ok`, `exit_code` (as `status`), `summary`, `output_dir`, `index`, `run_files[]` (report file names under `runs/<run_id>/`), `runs[]` (`run_id`, `state`: `finished`, `running`, `interrupted`, `error`, `unfinished` or `not_started`; `verified`, `cleanup`, `cleanup_confirmed`, `review_status`, `asks_total`, `asks[]`: the first three with `id`, `title`, `status`, `evidence[]`, `recheck`; `problems[]`, `missing_files[]` and `checks_with_auth_errors[]` only when not empty), `cleanup_not_confirmed[]`, `changed_since[]`, `unsure_since[]` and `product_versions[]` (what the product was when the attempts ran) only when not empty |
 | `compare --json` | `ok`, `exit_code`, `before` and `after` (`path`, `attempts`, `asks`: distinct asks, `null` when unknown; `runs[]`: `run_id`, `state`, `asks_known`, `asks`, `verified`, `harness`, `model`, `product_version`), `fair`, `differences[]` (`what`, `before[]`, `after[]`), `not_checked[]`, `warnings[]`, `asks` (`compared`, `counts.before`: `gone`, `still_there`, `may_be_same`; `counts.after`: `new`, `still_there`, `may_be_same`; `gone[]` and `new[]`: asks with `id`, `run_id`, `title`, `requested_behavior`, `recheck`, `attempts`, `seen_in[]`; `still_there[]` and `may_be_same[]`: pairs with `before`, `after`, `title_similarity`, `behavior_similarity`, `overall_similarity`, and for a doubtful pair `before_also_still_there`, `after_also_still_there`), `measured` (`attempts`, `verified`: per side `attempts`, `recorded`, `succeeded`; `metrics[]`: `name`, `before` and `after` with `values[]` and `median`, `change`), `caveats[]` |
 | `run --json` | `ok`, `exit_code`, `output_dir`, `matrix_report`, `markdown`, `order[]`, `status` (the `status --json` document); with `--dry-run`, `plan` (the matrix plan) and `warnings[]` (`cell`, `text`) |
 | `report --json` | `index`, `matrix_markdown`, `matrix_json`, `runs_rendered[]`, `synthesis`, `changed_since[]` |
@@ -784,7 +784,24 @@ The same refusal, with the names of what changed, comes after a change to:
 - a file in the trial folder or a starting file (the fixture). ajx cannot know which
   files a check opens, so every file there counts: one that changed or is gone, a new
   starting file, and a new file in a folder that held files before (`cases/new.json`);
-- an `[env]` value, the worker's command in `[adapters]`, or `[runner]`.
+- an `[env]` value, the worker's command in `[adapters]`, or `[runner]`;
+- what the worker may do: `permission_mode`, `permission_args`, or any other key of its `[[cells]]` entry;
+- the `[auth.NAME]` table that the cell or the reporter uses (`type`, `args`, `env` and every other
+  key but `identity_cmd` and `model_env`, with which ajx only asks and warns). ajx names the key, never its value;
+- the trial's `id`, `product` or `product_version_cmd`, or another trial folder that writes into the same
+  `output_dir`. Give each trial its own.
+
+Only what a recorded attempt used counts. The settings of a cell without an attempt, of an
+attempt whose start failed (a preflight, the setup), and the sign-in of a reporter that wrote nothing
+yet can be put right in the same folder. Each attempt keeps the settings it was made with, so a cell that
+leaves the plan and comes back is still compared with them.
+
+`run`, `ci`, `doctor` (without `--offline`) and a start from the console also run `product_version_cmd` once
+in a scratch copy of the starting files, and refuse the folder when the product has another version than
+the recorded attempts had. When they cannot tell, they say so in one line and go on: the command fails or is gone,
+it prints something new each time, or the cell runs in a container. If your command prints more than the
+version (a date), take it out of the trial file and run again. `status` and `results` do not run it; they
+print the recorded version.
 
 Undo the change and the folder is usable again. `status`, `results`, `report`,
 `export` and the console say `CHANGED SINCE THESE RUNS` with the same names; their exit codes stay as
@@ -795,7 +812,7 @@ changed is no change.
 |---|---|
 | a new file elsewhere (notes beside `trial.toml`, a saved output), a new or longer `*.log`, a file that the trial's own commands changed while they ran (after `kill -9`, one that changed within twice the longest command and 5 seconds, because ajx cannot know when the cut command ended), one that changed after the start and before the first check, and one that was different when a run ended and is put back since | one line, "ajx cannot tell whether these files matter"; the run goes on |
 | ajx's own folders and files, `.git`, `__pycache__`, `.pytest_cache`, `.idea`, `.vscode`, editor backup files, another trial's `trial.toml` | never a change |
-| a file outside the trial folder and the fixture that no link there leads to; the product itself when it is installed elsewhere; an `[auth]` table | not seen: use a new output folder yourself |
+| a file outside the trial folder and the fixture that no link there leads to; the product itself when it is installed elsewhere and the trial has no `product_version_cmd`; the caller's own variables behind a `${NAME}` | not seen: use a new output folder yourself |
 | a folder with more than 100000 files; the middle of a file over 64 MB | said in one line |
 | attempts made by an older ajx | said once, by the next run; compared from then on |
 

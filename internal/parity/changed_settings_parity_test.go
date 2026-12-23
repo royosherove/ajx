@@ -1,0 +1,195 @@
+package parity
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// TestParityChangedSettings: what the worker may do, its sign-in, the trial's
+// name or the product changes after the attempts were made. Neither CLI gives
+// the old verdict as today's, and both say it with the same words.
+func TestParityChangedSettings(t *testing.T) {
+	for _, first := range []string{"py", "go"} {
+		version := filepath.Join(t.TempDir(), "version")
+		put := func(path, text string) {
+			t.Helper()
+			if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		put(version, "tool 1.0\n")
+		base, trial, original, dirs := rerunFolder(t, first,
+			"[trial]\n", "[adapters.sh1]\nversion = [\"true\"]\nexecute = [\"/bin/sh\", \"-c\", \"echo one > f\"]\n"+
+				"[auth.gw]\ntype = \"env\"\nargs = [\"--provider=one\"]\nenv = { PIN = \"hunter2\" }\n"+
+				"[auth.rep]\ntype = \"env\"\nenv = { WHO = \"rep-one\" }\n[auth.other]\ntype = \"env\"\nargs = [\"--unused\"]\n"+
+				"[trial]\nproduct_version_cmd = \"cat "+version+"\"\n",
+			"id = \"demo\"\nharness = \"console-demo\"", "id = \"demo\"\nharness = \"sh1\"\nauth = \"gw\"\nnote = \"a\"",
+			"[reporter]\n", "[reporter]\nauth = \"rep\"\n")
+		out := filepath.Join(filepath.Dir(trial), "out")
+		before := evidence(t, out)
+		for _, secret := range []string{"hunter2", "--provider=one", "rep-one"} {
+			if data, _ := os.ReadFile(filepath.Join(out, "input-files.json")); strings.Contains(string(data), secret) {
+				t.Errorf("%s: input-files.json holds %s", first, secret)
+			}
+		}
+		refused := func(what, name string, status bool, args ...string) {
+			t.Helper()
+			py, gov := runCLI(t, "py", base, args...), runCLI(t, "go", base, args...)
+			same(t, first+" then "+what, py, gov, dirs)
+			if gov.code != 2 || !strings.Contains(gov.stderr, name) || strings.Contains(gov.stderr, "hunter") {
+				t.Errorf("%s then %s: %d\n%s\n%s", first, what, gov.code, gov.stdout, gov.stderr)
+			}
+			if after := evidence(t, out); after != before {
+				diff(t, first+" then "+what+": the refused runs changed the folder", before, after)
+			}
+			py, gov = runCLI(t, "py", base, "status", trial), runCLI(t, "go", base, "status", trial)
+			same(t, first+" status after "+what, py, gov, dirs)
+			if strings.HasPrefix(name, "trial id") || strings.HasPrefix(name, "trial product:") {
+				if gov.code != 2 || !strings.Contains(gov.stderr, "the attempts are of id 't', product 'orders-cli'") {
+					t.Errorf("%s: status after %s: %d\n%s", first, what, gov.code, gov.stderr)
+				}
+				return
+			}
+			if status != strings.Contains(gov.stdout, "CHANGED SINCE THESE RUNS: "+name) || !strings.Contains(gov.stdout, "Product version when these attempts ran: tool 1.0.") {
+				t.Errorf("%s: status after %s:\n%s", first, what, gov.stdout)
+			}
+		}
+		for _, c := range [][3]string{
+			{"cell demo permission_mode: None -> 'plan'", "note = \"a\"", "note = \"a\"\npermission_mode = \"plan\""},
+			{"cell demo permission_args: None -> ['--ask']", "note = \"a\"", "note = \"a\"\npermission_args = [\"--ask\"]"},
+			{"the cell key note of demo (changed)", "note = \"a\"", "note = \"b\""},
+			{"the cell key note of demo (changed)", "note = \"a\"", ""},
+			{"[auth.gw] args of demo (changed)", "--provider=one", "--provider=two"},
+			{"[auth.gw] env of demo (changed)", "hunter2", "hunter3"},
+			{"[auth.gw] unset of demo (changed)", "[auth.gw]\n", "[auth.gw]\nunset = [\"X\"]\n"},
+			{"[auth.gw] type of demo (changed)", "[auth.gw]\ntype = \"env\"", "[auth.gw]\ntype = \"inherit\""},
+			{"trial id: 't' -> 't2'", "id = \"t\"", "id = \"t2\""},
+			{"trial product: 'orders-cli' -> 'orders 2'", "product = \"orders-cli\"", "product = \"orders 2\""},
+			{"trial product_version_cmd: ", "product_version_cmd = \"cat ", "product_version_cmd = \"cat  "},
+		} {
+			if !strings.Contains(original, c[1]) {
+				t.Fatalf("the trial file has no %q", c[1])
+			}
+			put(trial, strings.Replace(original, c[1], c[2], 1))
+			refused(c[0], c[0], true, "run", trial, "--no-synthesis")
+			doctorSaysAsRun(t, base, trial, first+" then "+c[0], "--offline")
+		}
+		put(trial, original)
+		put(version, "tool 2.0\n")
+		refused("a new version", "demo-r1: 'tool 1.0' -> 'tool 2.0'", false, "run", trial, "--no-synthesis")
+		goesOn := func(what, says string) {
+			t.Helper()
+			for _, which := range []string{"py", "go"} {
+				r := runCLI(t, which, base, "run", trial, "--no-synthesis")
+				if r.code == 2 || strings.Contains(r.stdout, "CHANGED") || strings.Contains(r.stdout, "cannot tell") != (says != "") || !strings.Contains(r.stdout, says) {
+					t.Errorf("%s then %s, %s: %d\n%s\n%s", first, which, what, r.code, r.stdout, r.stderr)
+				}
+			}
+		}
+		put(version, "tool 1.0\n")
+		put(trial, strings.Replace(original, "rep-one", "rep-two", 1))
+		goesOn("the sign-in of a reporter that wrote nothing", "")
+		asks := filepath.Join(out, "runs", "demo-r1", "asks.json")
+		stub, _ := os.ReadFile(asks)
+		put(trial, original)
+		goesOn("the sign-in is put back", "")
+		put(asks, `{"asks": [], "extraction_status": "ok"}`)
+		before = evidence(t, out)
+		put(trial, strings.Replace(original, "rep-one", "rep-two", 1))
+		refused("the sign-in of a reporter that wrote", "[auth.rep] env of the reporter (changed)", true, "run", trial, "--no-synthesis")
+		put(asks, string(stub))
+		put(version, "tool 2.0\n")
+		put(trial, strings.Replace(original, "product_version_cmd = ", "# ", 1))
+		goesOn("no version command", "product_version_cmd is gone from trial.toml")
+		put(trial, original)
+		before = evidence(t, out)
+		refused("the command is back", "demo-r1: 'tool 1.0' -> 'tool 2.0'", false, "run", trial, "--no-synthesis")
+		os.Remove(version)
+		goesOn("a version command that fails", "gives no version here: unavailable (exit 1)")
+		put(version, "tool 1.0\n")
+		put(trial, strings.Replace(original, "--unused", "--still-unused", 1))
+		goesOn("a sign-in nothing used", "")
+	}
+}
+
+// TestParityACellThatComesBackAndASharedFolder: runs that came between do not
+// change what an attempt was made with, and one output folder does not answer
+// for two trials.
+func TestParityACellThatComesBackAndASharedFolder(t *testing.T) {
+	const two = "\n[[cells]]\nid = \"two\"\nharness = \"console-demo\"\nmodel = \"m1\"\n"
+	for _, first := range []string{"py", "go"} {
+		base, trial, original, dirs := rerunFolder(t, first)
+		dir := filepath.Dir(trial)
+		out := filepath.Join(dir, "out")
+		put := func(path, text string) {
+			t.Helper()
+			if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		put(trial, original+two)
+		if r := runCLI(t, first, base, "run", trial, "--no-synthesis"); r.code != 0 {
+			t.Fatalf("%s: %d\n%s\n%s", first, r.code, r.stdout, r.stderr)
+		}
+		put(trial, original)
+		runCLI(t, first, base, "run", trial, "--dry-run")
+		forget := func() { // what an older ajx left: the plan knows the cells of the last run only
+			for _, name := range []string{"matrix-plan.json", "runs/two-r1/state.json", "runs/demo-r1/state.json"} {
+				data, _ := os.ReadFile(filepath.Join(out, name))
+				var v map[string]any
+				if err := json.Unmarshal(data, &v); err != nil {
+					t.Fatal(err)
+				}
+				delete(v, "cell_contract")
+				if c, ok := v["cells_contract"].(map[string]any); ok {
+					delete(c["cells"].(map[string]any), "two")
+				}
+				data, _ = json.Marshal(v)
+				put(filepath.Join(out, name), string(data))
+			}
+		}
+		for i, change := range []string{"model = \"m2\"", "model = \"m1\"\nargs = [\"--x\"]", "model = \"m1\"\neffort = \"high\"", "model = \"m2\""} {
+			if i == 3 {
+				forget()
+			}
+			put(trial, original+strings.Replace(two, "model = \"m1\"", change, 1))
+			py, gov := runCLI(t, "py", base, "run", trial, "--no-synthesis"), runCLI(t, "go", base, "run", trial, "--no-synthesis")
+			same(t, first+" then "+change, py, gov, dirs)
+			if gov.code != 2 || !strings.Contains(gov.stderr, "cell two ") {
+				t.Errorf("%s then %s: %d\n%s\n%s", first, change, gov.code, gov.stdout, gov.stderr)
+			}
+		}
+		// Another trial, with the same words in it, in the same output folder.
+		put(trial, original+two)
+		other := filepath.Join(base, "other")
+		copyTree(t, dir, other)
+		if err := os.RemoveAll(filepath.Join(other, "out")); err != nil {
+			t.Fatal(err)
+		}
+		runCLI(t, first, base, "run", trial, "--no-synthesis")
+		before := evidence(t, out)
+		shared := strings.Replace(original+two, "output_dir = \"out\"", "output_dir = \"../trial/out\"", 1)
+		for _, c := range [][2]string{{"", "holds the attempts of another trial"}, {"id = \"t\"", "holds the attempts of another trial"}} {
+			put(filepath.Join(other, "trial.toml"), strings.Replace(shared, c[0], strings.Replace(c[0], "t", "u", 1), 1))
+			py, gov := runCLI(t, "py", base, "run", filepath.Join(other, "trial.toml"), "--no-synthesis"), runCLI(t, "go", base, "run", filepath.Join(other, "trial.toml"), "--no-synthesis")
+			same(t, first+" then another trial", py, gov, dirs)
+			if gov.code != 2 || !strings.Contains(gov.stderr, c[1]) {
+				t.Errorf("%s then another trial: %d\n%s\n%s", first, gov.code, gov.stdout, gov.stderr)
+			}
+		}
+		if after := evidence(t, out); after != before {
+			diff(t, first+": another trial changed the folder", before, after)
+		}
+		// The trial moved, or copied with its reports, is the same trial.
+		moved := filepath.Join(base, "moved")
+		copyTree(t, dir, moved)
+		for _, which := range []string{"py", "go"} {
+			if r := runCLI(t, which, base, "run", filepath.Join(moved, "trial.toml"), "--no-synthesis"); r.code != 0 {
+				t.Errorf("%s then %s, a copy with its reports: %d\n%s\n%s", first, which, r.code, r.stdout, r.stderr)
+			}
+		}
+	}
+}

@@ -515,7 +515,8 @@ func Load(path string, o LoadOpts) (M, error) {
 		}
 		if err := need(savedPlan["trial_file"] == path && savedPlan["trial_id"] == trial["id"] &&
 			valuesEqual(savedPlan["product"], trial["product"]),
-			"saved profile contract belongs to a different trial"); err != nil {
+			"saved profile contract belongs to a different trial: the attempts are of id %s, product %s, made with %s",
+			Repr(savedPlan["trial_id"]), Repr(savedPlan["product"]), PyStr(savedPlan["trial_file"])); err != nil {
 			return nil, err
 		}
 	}

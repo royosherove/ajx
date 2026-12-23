@@ -463,6 +463,7 @@ func (r *Run) stagePrepare() error {
 		r.State["environment_contract_sha256"] = r.ContractSHA256
 	}
 	r.State["paths"] = paths
+	r.State["cell_contract"] = util.MapOr(CellsContract(r.Spec)["cells"])[util.Str(r.Cell["id"])]
 	owned := []any{}
 	r.State["owned_paths"] = owned
 	if err := r.save(); err != nil {
@@ -775,11 +776,16 @@ func (r *Run) productVersion(ctx *plugin.Ctx) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	return printedVersion(res), nil
+}
+
+// printedVersion is the version in the result of product_version_cmd.
+func printedVersion(res M) string {
 	text := strings.TrimSpace(util.OrStr(util.S(res["stdout"]), util.S(res["stderr"])))
 	if exitZero(res) && text != "" {
-		return firstLine(text, 160), nil
+		return firstLine(text, 160)
 	}
-	return fmt.Sprintf("unavailable (exit %s)", pyStr(res["exit_code"])), nil
+	return fmt.Sprintf("unavailable (exit %s)", pyStr(res["exit_code"]))
 }
 
 func (r *Run) harnessFacts(ctx *plugin.Ctx, refresh bool) (M, error) {

@@ -473,6 +473,8 @@ def cmd_doctor(args):
                 try:
                     if not problem:
                         runner.refuse_output(spec, doctor=True, piped=_piped())
+                        if not offline:
+                            runner.refuse_version(spec, lambda line: print(f"    NOTE {line}"))
                 except specmod.SpecError as exc:
                     problem = str(exc)   # the words with which the run would refuse
             if problem:
@@ -1049,6 +1051,8 @@ def cmd_status(args):
         print(_changed_line(inputfiles.listing(since.changed)))
     for line in since.unsure_lines() if since else []:
         print(line)
+    if versions := runner.version_line(trial) if trial else "":
+        print(versions)
     tail = getattr(args, "tail", None) or 0   # `run` calls cmd_status without the option
     if tail > 0:
         _status_tail(spec, states, tail)

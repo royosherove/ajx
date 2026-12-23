@@ -125,18 +125,20 @@ func TaskInputs(sp M) M {
 	return util.MapOr(spec.DatesAsText(out))
 }
 
-var contractCellKeys = []string{"harness", "model", "effort", "config", "auth", "args", "runner", "environment",
-	"agent_configuration", "shell_startup"}
-
 // CellsContract is what every attempt in one output folder must share: cell
 // definitions, the fixed reporter and the limits. New cells and repetitions may
 // be added; changing these means a new output folder.
-func CellsContract(spec M) M {
+func CellsContract(sp M) M {
 	cells := M{}
-	for _, c := range util.Maps(spec["cells"]) {
+	for _, c := range util.Maps(sp["cells"]) {
 		entry := M{}
-		for _, k := range contractCellKeys {
+		for _, k := range spec.ContractKeys {
 			entry[k] = c[k]
+		}
+		for _, k := range []string{"permission_mode", "permission_args"} { // an empty one is the default
+			if !util.Truthy(c[k]) {
+				entry[k] = nil
+			}
 		}
 		env := util.SortedKeys(util.MapOr(c["env"]))
 		envList := make([]any, len(env))
@@ -146,17 +148,75 @@ func CellsContract(spec M) M {
 		entry["env"] = envList
 		cells[util.Str(c["id"])] = entry
 	}
-	reporterSpec := util.MapOr(spec["reporter"])
+	reporterSpec := util.MapOr(sp["reporter"])
 	reporter := M{}
 	for _, k := range []string{"harness", "model", "effort", "auth"} {
 		reporter[k] = reporterSpec[k]
 	}
-	trial := util.MapOr(spec["trial"])
+	trial := util.MapOr(sp["trial"])
 	limits := M{}
 	for _, k := range []string{"timeout_seconds", "narrate_timeout_seconds", "max_budget_usd", "cache", "shell_startup"} {
 		limits[k] = trial[k]
 	}
-	return M{"cells": cells, "reporter": reporter, "limits": limits}
+	about := M{"id": trial["id"], "product": trial["product"], "product_version_cmd": nil}
+	if cmd := trial["product_version_cmd"]; util.Truthy(cmd) {
+		about["product_version_cmd"] = cmd
+	}
+	return M{"cells": cells, "reporter": reporter, "limits": limits, "trial": about}
+}
+
+// SavedContract is the recorded cells_contract; nil when there is none. Its
+// cells are what the attempts themselves were made with: each keeps that in its
+// state (an older ajx: the model and a few more), because the plan's own record
+// is written by every run. It is without the cells that no attempt was made
+// with: nothing depends on them.
+func SavedContract(out string, meta M) M {
+	saved := util.Map(meta["cells_contract"])
+	if len(saved) == 0 {
+		return nil
+	}
+	saved = util.Copy(saved)
+	planned, cells := util.MapOr(saved["cells"]), M{}
+	for _, a := range spec.Attempts(out) {
+		own := util.Map(a.State["cell_contract"])
+		if len(own) == 0 {
+			own = util.Copy(util.MapOr(planned[a.Cell]))
+			for k, v := range util.MapOr(util.Get(a.State, "execute", "requested")) {
+				own[k] = v
+			}
+		}
+		if _, ok := cells[a.Cell]; !ok || !PyEqual(own, planned[a.Cell]) {
+			cells[a.Cell] = own
+		}
+	}
+	saved["cells"] = cells
+	if len(util.Map(saved["trial"])) == 0 { // an older ajx recorded these two only, and beside the contract
+		about := M{}
+		for k, name := range map[string]string{"id": "trial_id", "product": "product"} {
+			if v := meta[name]; util.Truthy(v) {
+				about[k] = v
+			}
+		}
+		saved["trial"] = about
+	}
+	return saved
+}
+
+// otherTrial is the trial folder that uses this output folder already, when it
+// is another one that is still there; else "". A trial that was moved, or copied
+// together with its reports, is no other trial.
+func otherTrial(out string, meta, sp M) string {
+	before := util.S(meta["trial_file"])
+	if _, err := os.Stat(before); before == "" || meta["output_dir"] != out || err != nil {
+		return ""
+	}
+	folder := filepath.Dir(before)
+	a, errA := os.Stat(folder)
+	b, errB := os.Stat(filepath.Dir(util.S(sp["path"])))
+	if folder == filepath.Dir(util.S(sp["path"])) || errA == nil && errB == nil && os.SameFile(a, b) {
+		return ""
+	}
+	return folder
 }
 
 // ContractChanges lists readable differences that would mix configurations in
@@ -174,17 +234,21 @@ func ContractChanges(saved, current M) []string {
 			continue
 		}
 		after := util.MapOr(afterV)
-		for _, k := range orderedKeys(before, append(append([]string{}, contractCellKeys...), "env")) {
+		for _, k := range orderedKeys(before, append(append([]string{}, spec.ContractKeys...), "env")) {
 			if !PyEqual(before[k], after[k]) {
 				out = append(out, fmt.Sprintf("cell %s %s: %s -> %s", cid, k, PyRepr(before[k]), PyRepr(after[k])))
 			}
 		}
 	}
 	parts := map[string][]string{"reporter": {"harness", "model", "effort", "auth"},
-		"limits": {"timeout_seconds", "narrate_timeout_seconds", "max_budget_usd", "cache", "shell_startup"}}
-	for _, part := range []string{"reporter", "limits"} {
+		"limits": {"timeout_seconds", "narrate_timeout_seconds", "max_budget_usd", "cache", "shell_startup"},
+		"trial":  {"id", "product", "product_version_cmd"}}
+	for _, part := range []string{"reporter", "limits", "trial"} {
 		before, after := util.MapOr(saved[part]), util.MapOr(current[part])
 		for _, k := range orderedKeys(before, parts[part]) {
+			if k == "product_version_cmd" && after[k] == nil {
+				continue // the version is not known any more: RefuseVersion says so, and the run goes on
+			}
 			if !PyEqual(before[k], after[k]) {
 				out = append(out, fmt.Sprintf("%s %s: %s -> %s", part, k, PyRepr(before[k]), PyRepr(after[k])))
 			}

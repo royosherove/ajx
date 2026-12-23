@@ -834,7 +834,7 @@ func outputView(sp M, out string, runs []M) M {
 	if sp != nil && attempts {
 		currentProfiles := M{"schema_version": 1, "environments": util.MapOr(sp["environments"]),
 			"agent_configurations": util.MapOr(sp["agent_configurations"])}
-		savedContract := util.Map(meta["cells_contract"])
+		changes := runner.ContractChanges(runner.SavedContract(out, meta), runner.CellsContract(sp))
 		savedInputs, inputsRecorded := meta["task_inputs"]
 		since := inputsSince(sp, out)
 		unsure = since.UnsureLines()
@@ -848,8 +848,7 @@ func outputView(sp M, out string, runs []M) M {
 			kind = "changed"
 			blocker = "The environment or agent profiles changed after this output folder was started. " +
 				"Use a fresh output folder."
-		case len(savedContract) > 0 && len(runner.ContractChanges(savedContract, runner.CellsContract(sp))) > 0:
-			changes := runner.ContractChanges(savedContract, runner.CellsContract(sp))
+		case len(changes) > 0:
 			if len(changes) > 3 {
 				changes = changes[:3]
 			}

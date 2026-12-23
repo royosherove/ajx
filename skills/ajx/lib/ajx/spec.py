@@ -161,7 +161,8 @@ def _load(path, raw, cleanup_only, readiness):
         _need(saved_plan.get("trial_file") == str(path)
               and saved_plan.get("trial_id") == trial["id"]
               and saved_plan.get("product") == trial["product"],
-              "saved profile contract belongs to a different trial")
+              "saved profile contract belongs to a different trial: the attempts are of id "
+              f"{saved_plan.get('trial_id')!r}, product {saved_plan.get('product')!r}, made with {saved_plan.get('trial_file')}")
 
     task = dict(raw.get("task") or {})
     _need(task.get("prompt_file"), "task.prompt_file is required")

@@ -83,7 +83,7 @@ func contractGuard(trial, text string) error {
 	sp, _ := load(trial)
 	out := outputDir(trial, sp)
 	meta := readMap(filepath.Join(out, "matrix-plan.json"))
-	saved := util.Map(meta["cells_contract"])
+	saved := runner.SavedContract(out, meta)
 	if len(saved) == 0 || !anyStateFile(out) {
 		return nil
 	}

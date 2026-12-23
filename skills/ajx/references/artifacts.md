@@ -46,6 +46,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `run.json` | `constraints.spending_limit` | Requested task-worker budget in USD; not total trial cost |
 | `state.json` | `stages.<stage>.status` | Live stage state, such as `running`, `done`, or `error` |
 | `state.json` | `execute.requested` | Requested harness, model, effort, configuration, and auth profile |
+| `state.json` | `cell_contract` | The settings of the cell this attempt was made with: `ajx run` compares them with the trial file |
 | `state.json` | `execute.argv` | Recorded worker launch arguments, when supplied by the adapter |
 | `state.json` | `paths`, `archived` | Original per-run directories and their saved destinations; see below |
 | `run.json` | `changed_since_this_run` | When present, files or settings that changed after the run; the verdict is not about today's |
