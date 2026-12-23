@@ -205,6 +205,22 @@ class ArchiveSafetyTest(unittest.TestCase):
         self.assertFalse((self.run_dir / "workspace").is_symlink())
         self.check_archived_copy("after the link")
 
+    def test_an_earlier_copy_with_the_same_names_goes_only_when_its_contents_are_the_same(self):
+        # The report folder was removed during a run: two workers' results can meet under one name.
+        for stale, kept in (("top\n", False), ("TOP\n", True)):
+            with self.subTest(stale=stale):
+                shutil.rmtree(self.tmp / "ajx-reports", ignore_errors=True)
+                path = self.trial("echo top > top.txt; echo more > more.txt")
+                self.go(path, ["prepare", "execute", "verify", "teardown"])
+                (self.run_dir / "workspace").mkdir()
+                (self.run_dir / "workspace" / "top.txt").write_text(stale)
+                self.go(path, ["archive"])
+                self.assertEqual((self.run_dir / "workspace" / "top.txt").read_text(), "top\n")
+                aside = self.run_dir / "workspace.previous-1" / "top.txt"
+                self.assertEqual(aside.exists(), kept)
+                if kept:
+                    self.assertEqual(aside.read_text(), stale)
+
     def test_tree_covers_wants_the_same_kind_of_thing(self):
         a, b = self.tmp / "a", self.tmp / "b"
         for folder in (a, b):
@@ -228,16 +244,6 @@ class ArchiveSafetyTest(unittest.TestCase):
         self.assertEqual(state["stages"]["archive"]["status"], "done")
         self.assertFalse(os.path.lexists(state["paths"]["workspace"]))
         self.assertTrue((self.run_dir / "workspace").is_symlink())
-
-    def test_replaces_an_earlier_copy_that_holds_nothing_more(self):
-        path = self.trial("echo top > top.txt; echo more > more.txt")
-        self.go(path, STAGES[:-1])
-        earlier = self.run_dir / "workspace"
-        earlier.mkdir()
-        (earlier / "top.txt").write_text("stale\n")
-        self.go(path, ["archive"])
-        self.assertEqual((self.run_dir / "workspace" / "top.txt").read_text(), "top\n")
-        self.assertFalse((self.run_dir / "workspace.previous-1").exists())
 
 
 if __name__ == "__main__":

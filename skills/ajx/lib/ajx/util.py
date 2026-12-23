@@ -73,6 +73,16 @@ def read_json(path, default=None):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def file_id(path):
+    """The device and the inode number of the file or folder at path, as text; ("", "") when it is not
+    there. A copy never has those of its original."""
+    try:
+        info = os.stat(path)
+    except OSError:
+        return "", ""
+    return str(info.st_dev), str(info.st_ino)
+
+
 def write_json(path, data):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)

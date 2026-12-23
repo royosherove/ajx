@@ -230,7 +230,8 @@ def _load(path, raw, cleanup_only, readiness, starts):
         _need(saved_plan.get("trial_file") == str(path)
               and saved_plan.get("trial_id") == trial["id"]
               and saved_plan.get("product") == trial["product"],
-              "saved profile contract belongs to a different trial")
+              "saved profile contract belongs to a different trial: its attempts were made with "
+              f"{saved_plan.get('trial_file')}. Use that folder; when this one was only renamed, move it back")
 
     task = dict(raw.get("task") or {})
     _need(task.get("prompt_file"), "task.prompt_file is required")
