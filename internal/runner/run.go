@@ -1159,6 +1159,7 @@ func (r *Run) stageExecute() error {
 	}
 	exec["runner_stop"] = nil // tells an ajx that records a runner's container from an older one (util.OlderWorker)
 	r.State["execute"] = exec
+	r.State["agent_folders"] = spec.AgentFolders(r.Spec, r.Cell)
 	if err := r.save(); err != nil {
 		return err
 	}

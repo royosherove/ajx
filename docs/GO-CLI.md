@@ -386,7 +386,7 @@ changes the exit code.
 | `doctor --json` | `ready`, `exit_code`, `harnesses[]` (`name`, `checked`: host, environment, runner or container, `installed`, `version`, `verified_live`, `resume`, `reporter`, `clean`, `telemetry`), `reporter` (`harness`, `model`, `auth`, `problems[]`), `cells[]` (`auth`, `auth_identity`, `task_identity`, `default_aws_identity`, `aws_profile_source`, `configuration`, `shell_startup`, `aws_settings_sources`, `warnings[]`, `problems[]`, `runner`, or for environment profiles `backend`, `backend_prerequisites`, `mount_probe`), `command_environments[]` (`cells`, `task_identity`, `preflight[]`, `warnings[]`), `verify[]`, `codex_sign_ins[]` (`file`, `used_by[]`, `copied_for[]`), `unchecked[]`, `runner_warnings[]` (a runner prefix ajx cannot judge), `sign_ins_not_proven[]`, `lines[]`; with `--offline` also `offline`, `config_ok`, `skipped[]` (`scope`, `check`, `name`, `reason`) |
 | `status --json` | `ok`, `exit_code`, `output_dir`, `stages[]`, `runs[]` (`run_id`, `dir`, `stages` (stage to status), `marks[]`, `verified`, `worker_problem` (why the worker did not end well, or `null`), `output_lost` (what the disk did not take of the worker's output, or `null`), `checks_with_auth_errors[]`, `teardown_status`, `cleanup_confirmed`, `started` (false for a planned run with no stage yet), `abandoned` (`null`, or `stage`, `worker`: `runs`, `child_runs`, `ended`, `unknown` or `not_started`, `left[]`: what still runs, as `12 (node)`, `cleanup`: `not_run`, `cut` or `ran`, and `text`: the ajx that ran this attempt is gone in the middle of that stage), `stage_errors[]`, and `events[]` with `--tail N`), `cleanup_not_confirmed[]`, `changed_since[]` (what changed after the attempts were made; `null` when that is not known), `unsure_since[]` and, when recorded, `product_versions[]` and `images[]` (of the docker runner, with their ids) |
 | `results --json` | `ok`, `exit_code` (as `status`), `summary`, `output_dir`, `index`, `run_files[]` (report file names under `runs/<run_id>/`), `runs[]` (`run_id`, `state`: `finished`, `running`, `interrupted`, `error`, `unfinished` or `not_started`; `verified`, `cleanup`, `cleanup_confirmed`, `review_status`, `asks_total`, `asks[]`: the first three with `id`, `title`, `status`, `evidence[]`, `recheck`; `problems[]`, `missing_files[]` and `checks_with_auth_errors[]` only when not empty), `cleanup_not_confirmed[]`, `changed_since[]`, `unsure_since[]`, `product_versions[]` (what the product was when the attempts ran) and `images[]` only when not empty |
-| `compare --json` | `ok`, `exit_code`, `before` and `after` (`path`, `attempts`, `asks`: distinct asks, `null` when unknown; `runs[]`: `run_id`, `state`, `asks_known`, `asks`, `verified`, `verified_doubt` (what stands beside the outcome, or `null`), `harness`, `model`, `product_version`), `fair`, `differences[]` (`what`, `before[]`, `after[]`), `not_checked[]`, `warnings[]`, `asks` (`compared`, `counts.before`: `gone`, `still_there`, `may_be_same`; `counts.after`: `new`, `still_there`, `may_be_same`; `gone[]` and `new[]`: asks with `id`, `run_id`, `title`, `requested_behavior`, `recheck`, `attempts`, `seen_in[]`; `still_there[]` and `may_be_same[]`: pairs with `before`, `after`, `title_similarity`, `behavior_similarity`, `overall_similarity`, and for a doubtful pair `before_also_still_there`, `after_also_still_there`), `measured` (`attempts`, `verified`: per side `attempts`, `recorded`, `succeeded`; `metrics[]`: `name`, `before` and `after` with `values[]` and `median`, `change`), `caveats[]` |
+| `compare --json` | `ok`, `exit_code`, `before` and `after` (`path`, `attempts`, `asks`: distinct asks, `null` when unknown; `runs[]`: `run_id`, `state`, `asks_known`, `asks`, `verified`, `verified_doubt` (what stands beside the outcome, or `null`), `harness`, `model`, `product_version`), `fair`, `differences[]` (`what`, `before[]`, `after[]`), `not_checked[]`, `not_compared[]`, `warnings[]`, `asks` (`compared`, `counts.before`: `gone`, `still_there`, `may_be_same`; `counts.after`: `new`, `still_there`, `may_be_same`; `gone[]` and `new[]`: asks with `id`, `run_id`, `title`, `requested_behavior`, `recheck`, `attempts`, `seen_in[]`; `still_there[]` and `may_be_same[]`: pairs with `before`, `after`, `title_similarity`, `behavior_similarity`, `overall_similarity`, and for a doubtful pair `before_also_still_there`, `after_also_still_there`), `measured` (`attempts`, `verified`: per side `attempts`, `recorded`, `succeeded`; `metrics[]`: `name`, `before` and `after` with `values[]` and `median`, `change`), `caveats[]` |
 | `run --json` | `ok`, `exit_code`, `output_dir`, `matrix_report`, `markdown`, `order[]`, `status` (the `status --json` document); with `--dry-run`, `plan` (the matrix plan) and `warnings[]` (`cell`, `text`) |
 | `report --json` | `index`, `matrix_markdown`, `matrix_json`, `runs_rendered[]`, `synthesis`, `changed_since[]` |
 | `export --json` | `run_id`, `dest`, `files[]`, `replacements` (label to count), `replacement_order[]`, `warnings[]`, `changed_since[]` (as `status`; not with `--ask`); with `--ask ASK-001 --format issue` (one ask as `<dest>/ASK-001-issue.md`, a Markdown text for a tracker or a coding agent) also `ask_id`, `format`, `masked` (kind to count) and `masked_order[]`. That text is masked by pattern only (private keys, tokens and passwords, account and user names, home folders, e-mail addresses): the count goes to standard error. Every pattern can miss a secret, so the text says so at its top and must be read before it is pasted anywhere. What is hidden: the value that belongs to a name such as password, token, secret or key, however the two are written (`NAME=VALUE`, a flag, a "value" field beside a "name" field, the lines under a name, a table column, an XML element, a Kubernetes Secret, an SQL statement); a word that looks like a secret (letters and digits mixed) near such a name or in what a command that names one printed; common token shapes; the password argument of everyday tools (`mysql -pVALUE`, `redis-cli -a VALUE`, `vault login VALUE`); a value sent to a login command's input; and the same value again elsewhere in the text. This also hides some harmless words near such names. Not covered: a password made of letters alone, or that reads like words, in a sentence, or where it stands again with no name; a random value of lowercase letters and digits alone (`openssl rand -hex 32`) with no name near it; and a password that a tool AJX does not know takes without a name. AJX never files it |
@@ -467,11 +467,28 @@ each side is not proof; with more attempts the measured values are the middle
 value of each side and every ask says in how many attempts it was seen.
 
 When the sides differ in product, harness, harness version, model, agent
-settings, task text, checks or reporter, or in the share of attempts with each
+settings, tool permissions, skills and agent profile, time limit, runner, image, network, memory and other limits, mounted
+folders (by content), package caches, kind of machine ajx ran on, task text, checks or reporter, or in the share of attempts with each
 value, the first line says so (`fair` is `false`): such a pair is not a
 fair compare. So it does when the attempts of one side ran side by side
 (`parallel`) and those of the other did not: then the times have no `change`,
-because attempts that run at the same time can slow each other down. The text then names the conditions that are the same and the
+because attempts that run at the same time can slow each other down.
+The two output folders' records
+also tell whether the `[env]` values, the worker's command, `shell_startup` (not applied in an environment), the setup and task
+inputs and your own agent folders (`~/.kiro/skills`) were others; ajx says only that they
+differ. A runner's other settings (its `args`, for example) are `runner settings`: the setting
+is named, never its value. A `[runner]` image given by a name is compared by
+the id it had then (`runner.image.json`). When some attempt has no recorded id, `image` is
+`not_checked[]` when the names are the same, for a name can be given to another image, and when they cannot tell (a tag beside a digest).
+The same digest is the same image. A stopped attempt has no `run.json`: its tool permissions, skills and agent profile, time limit, runner, image, network, limits, mounted folders, package caches and kind of machine are then `not_checked[]`, and its product, harness, model, agent settings and task text count as different. The folders in a `[runner]`'s `mounts`, `-v`,
+`--mount` or `--env-file` are compared by path only, so `mounted folders` is then `not_checked[]` too. What `compare` never looks at is in `not_compared[]`, and on the
+line `Never compared:`. The pair is not fair either when the two output folders' records
+(`input-files.json`) differ in the files a check can read (every file of the trial
+folder) or in the starting files; then the text does not call the checks the same, and
+names each file with a short digest or `not there`. A folder without
+that record (an older ajx, a run folder copied out of its output folder), a saved output
+of ajx and a digest made with another key cannot be compared: `not_checked[]` then holds
+`files a check can read` or `starting files`. The text then names the conditions that are the same and the
 ones some run did not record (`not_checked[]`), and shows a hash by its first
 12 characters, or whole when two hashes start alike; the JSON holds it whole. A run that did not finish or did not pass its checks is named in
 `warnings[]`. Exit code 1 means a side cannot say what its asks were (no run,
@@ -921,18 +938,41 @@ prompt is different: the worker gets its bytes as you wrote them, Windows line
 ends included, and changing them is a changed prompt. The console saves both
 files with the kind of line end they had.
 
-Undo the change and the folder is usable again. `status`, `results`, `report`,
+Undo the change and the folder is usable again: put a changed or missing file back,
+move a new one, or a saved output that ajx does not know, out of the trial folder or
+delete it. `status`, `results`, `report`,
 `export` and the console say `CHANGED SINCE THESE RUNS` with the same names; their exit codes stay as
 they are, because the attempts themselves are what they were. A file whose time alone
 changed is no change.
 
 | ajx only names it, or does not see it | |
 |---|---|
-| a new file elsewhere (notes beside `trial.toml`, a saved output), a new or longer `*.log`, a file that the trial's own commands changed while they ran (after `kill -9`, one that changed within twice the longest command and 5 seconds, because ajx cannot know when the cut command ended), one that changed after the start and before the first check, and one that was different when a run ended and is put back since | one line, "ajx cannot tell whether these files matter"; the run goes on |
+| a new file elsewhere (notes beside `trial.toml`), a new or longer `*.log`, a file that held only what ajx printed when the attempts were made and that is deleted now, a file that the trial's own commands changed while they ran (after `kill -9`, one that changed within twice the longest command and 5 seconds, because ajx cannot know when the cut command ended), one that changed after the start and before the first check, an empty file made just before the command began (`| tee` makes one), and one that was different when a run ended and is put back since | one line, "ajx cannot tell whether these files matter"; the run goes on |
+| what ajx itself printed into a file (see below) | never a change |
 | ajx's own folders and files, `.git`, `__pycache__`, `.pytest_cache`, `.idea`, `.vscode`, editor backup files, another trial's `trial.toml` | never a change |
 | a file outside the trial folder and the fixture that no link there leads to; the product itself when it is installed elsewhere and the trial has no `product_version_cmd`; the caller's own variables behind a `${NAME}` | not seen: use a new output folder yourself |
 | a folder with more than 100000 files; the middle of a file over 64 MB | said in one line |
-| attempts made by an older ajx | said once, by the next run; compared from then on |
+| attempts made by an older ajx that kept no `input-files.json` | the commands that show these attempts or go on with them (`run`, `status`, `results`, `compare`, `ci`) say that it is not known whether a file or setting is what they had, `ajx ci` in its result files too; `doctor` says it when something has changed, and `validate` never. What changed since the first run of this ajx here is named with these words, and `run` and `ci` refuse it: put back what was there then, or use a new output folder. (One that kept that file, but no permissions and sign-in in it: the next run says so once, and they are compared from then on) |
+| your own agent folder, which the worker may load: `~/.kiro/skills`, `agents`, `steering`; `~/.agents/skills`; with `config = "user"` also `skills`, `commands`, `agents`, `prompts` and the memory file of Claude Code and Codex | one line, "your own ~/.kiro/skills (changed)"; the run goes on. Each attempt records one digest per folder as its worker starts, and no name from it. Not looked at in a container, behind a `prefix` that leads to another machine or user (`ssh`, `sudo -u`), sets a home folder (`env HOME=...`) or that ajx does not know, and for other agents (`compare` then lists `own agent folders` in `not_checked`). With an agent profile only the profile's skills count, and a change of them is refused |
+
+**Saved output.** You can save what ajx prints beside the trial, with `>`, `>>` or
+`| tee`: `ajx run trial.toml | tee logs/run.txt`, `ajx status trial.toml >> NOTES.md`.
+The lines that ajx printed count as nothing there, and every other line is compared: a
+file that was there before stays compared as if nothing had been added to it (one line
+says that ajx's output was added), and
+`ajx status trial.toml > expected.csv` is a changed `expected.csv`. A file that already held
+an output of ajx when the attempts were made is named when it holds another one now, and
+is a change when it holds anything else. ajx knows its own lines by short digests in
+`.ajx-console/printed.log` beside the trial file (no text is kept there; the oldest go when
+it passes 4 MB).
+
+| Not known as ajx's | What to do when the folder is refused for it |
+|---|---|
+| lines that another program changed on the way (`| ts`, `script`), a list that is gone (`git clean -fdx`, another checkout) | delete the log |
+| another program's lines above ajx's (`{ date; ajx run trial.toml; } > logs/run.txt`) | save it outside the trial folder, or name it `*.log`; a new output folder for the attempts that are there |
+| what `validate`, `doctor`, `status` or `run --dry-run` printed into a pipe before the first run (`| tee logs/plan.txt`), when the log holds other words later or is deleted | use `>`, `*.log` or a place outside the trial folder; a new output folder for the attempts that are there |
+| ajx's lines added to a file whose name says that it holds a secret (`tokens.md`) | take them out again |
+| ajx's lines in a fixture folder apart from the trial: the worker gets the whole file | take them out again |
 
 In the fixture, a log and a new file count like every other starting file, unless the
 trial itself is inside that fixture.

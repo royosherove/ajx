@@ -511,6 +511,9 @@ func (s *Session) run(ctx context.Context) int {
 		reasons = append(reasons, reason("inputs_changed", SevWarning,
 			"files or settings changed while the attempts were made: "+spec.InputList(since.Changed), nil))
 	}
+	for _, line := range since.UnsureLines() { // the result files are read without the log
+		reasons = append(reasons, reason("inputs_unsure", SevWarning, line, nil))
+	}
 	for _, note := range util.RenewalNotes() {
 		reasons = append(reasons, reason("sign_in_renewed", SevWarning, note, nil))
 	}

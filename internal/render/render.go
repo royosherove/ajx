@@ -1774,7 +1774,9 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 			fmt.Sprintf("%d run(s) across %d cell(s); ", len(rows), len(cells)) +
 			"order seed " + pyfmt.Str(ix(trial, "order_seed")) + wall + ".", "",
 	}
-	if o.ChangedSince != "" {
+	if strings.HasPrefix(o.ChangedSince, spec.NotKnown) {
+		md = append(md, "**"+ProfileMD(o.ChangedSince)+"**", "")
+	} else if o.ChangedSince != "" {
 		md = append(md, "**"+reportui.ChangedSince+"** "+ProfileMD(o.ChangedSince)+". "+reportui.ChangedSinceHelp, "")
 	}
 	if note := consistency["shared_home"]; note != nil {

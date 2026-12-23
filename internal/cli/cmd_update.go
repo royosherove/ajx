@@ -191,7 +191,16 @@ func runUpdateInstaller(release update.Release, options updateInstallOptions, st
 		args = append(args, "--replace")
 	}
 	command := exec.Command("/bin/bash", args...)
-	command.Stdout, command.Stderr = stdout, stderr
+	own := func(w io.Writer) io.Writer { // the installer writes to the terminal itself
+		switch w {
+		case util.Stdout:
+			return os.Stdout
+		case util.Stderr:
+			return os.Stderr
+		}
+		return w
+	}
+	command.Stdout, command.Stderr = own(stdout), own(stderr)
 	for _, value := range os.Environ() {
 		if !strings.HasPrefix(value, "BASH_ENV=") && !strings.HasPrefix(value, "ENV=") {
 			command.Env = append(command.Env, value)
