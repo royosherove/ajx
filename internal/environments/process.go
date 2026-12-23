@@ -96,7 +96,7 @@ func runTailProcess(ctx context.Context, argv []string, cwd string, timeout floa
 	cmd.Stdin = nil
 	cmd.Stdout, cmd.Stderr = outW, errW
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	startErr := cmd.Start()
+	group, startErr := util.StartGroup(cmd)
 	outW.Close()
 	errW.Close()
 	if startErr != nil {
@@ -147,6 +147,8 @@ func runTailProcess(ctx context.Context, argv []string, cwd string, timeout floa
 		interrupted = true
 	}
 	stopClock()
+	util.HoldIfEnding()
+	defer group.End()
 	// Even after a normal shell exit, do not leave local shell descendants. One
 	// in a group of its own stays then: a server that `timeout` or `setsid` runs
 	// for the worker and the checks.

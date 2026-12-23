@@ -109,7 +109,17 @@ var TaskInputKeys = []string{"materials", "fixture_dir", "human", "identity_cmd"
 // checks, lifecycle commands and task conditions. Recorded in matrix-plan.json
 // so resuming cannot attribute old evidence to different checks or commands.
 func TaskInputs(sp M) M {
-	out := M{"verify": sp["verify"], "setup": sp["setup"], "preflight": sp["preflight"],
+	// signs_in only tells doctor about a step: writing it later changes nothing an attempt did.
+	steps := func(key string) any {
+		out := []any{}
+		for _, cmd := range util.Maps(sp[key]) {
+			cmd = util.Copy(cmd)
+			delete(cmd, "signs_in")
+			out = append(out, cmd)
+		}
+		return out
+	}
+	out := M{"verify": sp["verify"], "setup": steps("setup"), "preflight": steps("preflight"),
 		"teardown": sp["teardown"]}
 	task := util.MapOr(sp["task"])
 	for _, k := range TaskInputKeys {

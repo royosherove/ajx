@@ -310,7 +310,8 @@ filesystem boundary; see [configuration inheritance](briefing.md#configuration-i
 When doctor could not check everything (`NOT CHECKED` lines, for example a sign-in that only
 a container can answer), the page does not say Ready: it lists what is open, first, and a start
 waits for the same tick, also for a task without an account.
-In `ajx console since`, `readiness.unchecked` is then `true`.
+In `ajx console since`, `readiness.unchecked` is then `true`. When doctor says READY and names what it could
+not prove (a sign-in that only the provider can confirm), the page says so beside Ready, and `readiness.note` holds it.
 
 ## Stop the console
 

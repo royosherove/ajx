@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import ssl
@@ -22,7 +23,7 @@ from pathlib import Path
 
 from .. import known_values
 from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args, empty_telemetry, env_refs, fill, plain_output,
-                    read_jsonl, resolve, version_of, which)
+                    probe_failure, read_jsonl, resolve, version_of, which)
 from ..environments import _run_docker
 from ..outsearch import ABSENT, NOTES, OutputSearch, names_cr, without_mark
 from ..plugins import names as plugin_names, register
@@ -466,6 +467,22 @@ class DockerRunner(Runner):
                 _, own, _ = _docker(env, 10, "container", "inspect", "--format", "{{.Image}}", cid)
                 write_json(record, {"image": image, "id": (own and image_id(env, own)[0]) or image_id(env, image)[0]})
         return ["docker", "start", "-a", "-i", cid]
+
+    def ask(self, env, ask):
+        """(problem, missing): why this runner cannot start a worker here: no docker, or a Docker that does not
+        answer. missing says that a run will pull the image. Starts no container and pulls nothing. env is the
+        worker's: ajx starts docker with it. ask(*argv) runs one bounded command."""
+        if not shutil.which("docker", path=env.get("PATH", "")):
+            return ("docker is not on the PATH" if not which("docker") else
+                    f"docker is not on the PATH that this trial gives the worker ({env.get('PATH', '')})"), ""
+        probe = ask("docker", "ps", "-q")
+        if not probe["ok"]:
+            said = " ".join(probe["output"].split())
+            return f"Docker does not answer ({probe_failure(probe)}): " + (said if len(said) <= 300 else said[:297] + "..."), ""
+        image = str(self.conf.get("image") or "")
+        if not ask("docker", "image", "inspect", image)["ok"]:
+            return "", f"Docker does not have the image {image} yet: `ajx run` pulls it. "
+        return "", ""
 
     def settle_worker(self, ctx, argv, err_path, proc, until):
         """Ask Docker what became of the worker's container once the docker client has ended: `docker start -a`

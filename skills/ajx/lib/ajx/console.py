@@ -911,7 +911,7 @@ def readiness(trial, current_plan=None):
 _PROBLEM = re.compile(r"NOT READY|FAILED|PROBLEMS|WARNING|trial file error|error:", re.IGNORECASE)
 
 
-DOCTOR_UNCHECKED = 4  # `ajx doctor`: no check failed, and it could not make them all
+DOCTOR_UNCHECKED = 4  # `ajx doctor`: nothing failed for good, and it could not settle every check
 
 
 def _step(ready):
@@ -979,9 +979,11 @@ def _check(trial, actor, plan, env, stop):
     warnings = sorted(warnings, key=lambda w: not w.startswith("NOT CHECKED "))[:12]  # those first: a start hangs on them
     problems = [line for line in lines if _PROBLEM.search(line) and not line.startswith("WARNING ")][:12]
     account = bool(spec and (spec["task"].get("identity_cmd") or spec["preflight"]))
+    left = next((line.partition(" Not checked: ")[2] for line in lines if line.startswith("READY: ")), "")
+    note = f"Not checked: {left}" if left else ""  # what READY did not prove
     result = {"status": "ready" if ok else "not_ready", "plan": plan, "checked_at": now(), "steps": steps,
               "problems": problems, "warnings": warnings, "needs_ack": bool(warnings) and (account or unchecked),
-              "unchecked": unchecked}
+              "unchecked": unchecked, "note": note}
     _write_private(_readiness_path(trial), result)
     record(trial, actor, "checked", plan=plan[:12], status=result["status"], **({"unchecked": True} if unchecked else {}))
     return result
@@ -1370,7 +1372,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
     execution = st.get("execute") or {}
     exec_mark = marks.get("execute") or {}
     exec_started = execution.get("started_at") or (exec_mark.get("at") if exec_mark.get("status") == "running" else None)
-    verify = read_json(d / "verify.json", None)
+    verify = None if envcheck.no_verdict(st) else read_json(d / "verify.json", None)
     run_json = read_json(d / "run.json", None) or {}
     teardown = (st.get("teardown") or {}).get("status")
     env_cleanup = st.get("environment_cleanup")
@@ -1453,6 +1455,8 @@ def _run_view(spec, out, rid, planned, feed_limit):
             ("journey_md", "journey.md")) if (d / name).is_file()},
         "kept_pages": kept_pages(d),
         "recovery": recovery, "abandoned": left,
+        "teardown_owed": (st.get("teardown") or {}).get("owed") or [],
+        "teardown_by_hand": bool((st.get("teardown") or {}).get("by_hand")),
     }
     return view
 
@@ -2026,7 +2030,7 @@ def since(trial, cursor=0, touch=True):
                       "problems": snap["readiness"].get("problems") or [],
                       "warnings": snap["readiness"].get("warnings") or [],
                       "warnings_need_acceptance": bool(snap["readiness"].get("needs_ack")),
-                      "unchecked": bool(snap["readiness"].get("unchecked"))},
+                      "unchecked": bool(snap["readiness"].get("unchecked")), "note": snap["readiness"].get("note") or ""},
         "process": {k: snap["process"].get(k) for k in ("state", "job", "pid", "since", "by", "command", "stale_lock")},
         "output": {k: snap["output"][k] for k in ("dir", "started", "planned", "complete", "blocker", "blocker_kind",
                                                    "index", "pending_reports", "unstarted", "to_start", "run_again")},

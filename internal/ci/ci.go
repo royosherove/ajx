@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -95,7 +96,7 @@ type Session struct {
 	sp             util.M
 	policy         Policy
 	plan           []spec.PlanItem
-	done           bool
+	done, aborted  bool
 }
 
 // New creates a session.
@@ -168,8 +169,10 @@ func (s *Session) finish(decision string, code int, reasons ...util.M) int {
 }
 
 // Abort records an interruption that outlived the grace period and writes
-// the result now; safe to call from a signal goroutine.
-func (s *Session) Abort(graceSeconds int) int {
+// the result now; safe to call from a signal goroutine. Then it waits for
+// settle, which ends what still runs and gives what may run on and what became
+// of each cleanup, and writes that down too. rerun is the command that goes on.
+func (s *Session) Abort(graceSeconds int, rerun string, settle func(out string) (running, cleanup []string)) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.done {
@@ -177,13 +180,33 @@ func (s *Session) Abort(graceSeconds int) int {
 	}
 	s.done = true
 	s.result["decision"] = Inconclusive
+	s.aborted = true
 	s.result["exit_code"] = ExitInterrupted
-	s.result["reasons"] = append(util.List(s.result["reasons"]),
-		reason("interrupted", SevInconclusive, fmt.Sprintf("cancelled; cleanup had not finished %ds after the signal, so ajx ci exited without waiting", graceSeconds), nil),
-		reason("cleanup_not_confirmed", SevInconclusive, "cleanup was still running when ajx ci exited; check the output folder, and finish it with the same ajx command and --allow-reuse", nil))
-	s.result["finished_at"] = util.Now()
-	s.writeLocked(ExitInterrupted)
+	before := util.List(s.result["reasons"])
+	write := func(running, cleanup []string) {
+		list := append([]any{}, before...)
+		list = append(list, reason("interrupted", SevInconclusive, fmt.Sprintf("cancelled; ajx ci had not finished %ds after the signal, so it ended what still ran and did not wait for more. "+
+			"To go on with this evaluation: `%s`", graceSeconds, rerun), nil))
+		for _, text := range running {
+			list = append(list, reason("still_running", SevInconclusive, text, nil))
+		}
+		for _, text := range cleanup {
+			list = append(list, reason("cleanup_not_confirmed", SevInconclusive, text, nil))
+		}
+		s.result["reasons"] = list
+		s.result["finished_at"] = util.Now()
+		s.writeLocked(ExitInterrupted)
+	}
+	write(nil, []string{"cleanup was still running when ajx ci stopped waiting"}) // first of all: a hard kill can come while we wait
+	write(settle(s.paths.out))
 	return ExitInterrupted
+}
+
+// Aborted reports that Abort wrote the result: its caller ends the process.
+func (s *Session) Aborted() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.aborted
 }
 
 func abs(p string) string {
@@ -408,7 +431,7 @@ func (s *Session) run(ctx context.Context) int {
 	if ctx.Err() != nil {
 		return s.finish(Inconclusive, ExitInterrupted, reason("interrupted", SevInconclusive, "cancelled before the run started", nil))
 	}
-	unchecked := err == nil && code == ExitInconclusive // every check doctor made passed, and it could not make them all
+	unchecked := err == nil && code == ExitInconclusive // doctor found nothing that must stop the run, and could not settle every check; a sign-in that was asked and failed is not among them, unless a step of the trial says that it makes that one
 	doctorFile := filepath.Join(out, "ci-doctor.txt")
 	if err := writeArtifact(doctorFile, []byte(strings.Join(dlines, "\n")+"\n"), ownDoctor); err != nil {
 		return s.finish(Inconclusive, ExitInconclusive, reason("artifact_write_error", SevInconclusive, err.Error(), nil))
@@ -426,8 +449,13 @@ func (s *Session) run(ctx context.Context) int {
 	} else if code != 0 {
 		if !o.SkipDoctor {
 			s.o.Say("ci: doctor reported problems; see " + doctorFile)
-			return s.finish(Inconclusive, ExitInconclusive, reason("not_ready", SevInconclusive,
-				"ajx doctor reported problems (harness, credentials, identity or preflight); nothing was run", util.M{"file": doctorFile}))
+			message := "ajx doctor reported problems (harness, credentials, identity or preflight); nothing was run"
+			for _, line := range dlines {
+				if strings.Contains(line, "`signs_in = ") {
+					message += ". " + line
+				}
+			}
+			return s.finish(Inconclusive, ExitInconclusive, reason("not_ready", SevInconclusive, message, util.M{"file": doctorFile}))
 		}
 		s.o.Say("ci: doctor reported problems (--skip-doctor: running anyway)")
 	} else {
@@ -464,6 +492,9 @@ func (s *Session) run(ctx context.Context) int {
 		s.o.Say("ci: WARNING " + line)
 	}
 	decision, code, reasons := s.evaluate()
+	if exitOverride == ExitInterrupted && slices.ContainsFunc(reasons, func(r util.M) bool { return r["code"] == "cleanup_not_confirmed" }) {
+		extra[0]["message"] = "the run was cancelled, and its cleanup is NOT confirmed: `ajx status` says what may be left"
+	}
 	for _, line := range hidden {
 		reasons = append(reasons, reason("check_errors_hidden", SevWarning, line, nil))
 	}
@@ -524,6 +555,7 @@ type RunRecord struct {
 	Rep            int
 	Dir            string
 	Outcome        string // passed | failed | error | missing | interrupted | untrusted | not_run | worker_failed | check_cut
+	OutputLost     string // the recording of the worker's output has a hole ("" = it is whole)
 	WorkerProblem  string // why the worker did not end well ("" = it did)
 	Verify         util.M
 	StageErrors    []util.M
@@ -570,7 +602,7 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 	}
 	// cleanup
 	switch {
-	case len(util.List(sp["teardown"])) == 0 && util.Get(st, "teardown", "still_running") == nil:
+	case render.TeardownRecord(st, sp)["status"] == "none defined":
 		r.Cleanup = "none defined"
 	case util.Truthy(st["teardown"]):
 		r.Cleanup = util.S(util.Get(st, "teardown", "status"))
@@ -609,7 +641,7 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 			verify["checks_with_auth_errors"], verify["checks"] = []any{}, []any{}
 		}
 	}
-	r.Verify, r.WorkerProblem = verify, envcheck.WorkerProblem(st)
+	r.Verify, r.WorkerProblem, r.OutputLost = verify, envcheck.WorkerProblem(st), envcheck.OutputLost(st)
 	outcome := util.S(verify["outcome"])
 	switch {
 	case verificationHasAuthErrors(verify):
@@ -618,6 +650,8 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 		util.Truthy(util.Get(st, "execute", "interrupted")) || util.S(util.Get(st, "execute", "stop_reason")) == "interrupted":
 		r.Outcome = "interrupted"
 	case util.S(util.Get(stages, "prepare", "status")) == "error" || util.S(util.Get(stages, "execute", "status")) == "error":
+		r.Outcome = "error"
+	case util.S(util.Get(stages, "verify", "status")) == "error": // verify.json, if any, is an earlier one
 		r.Outcome = "error"
 	case outcome == "worker_failed":
 		r.Outcome = "worker_failed"
@@ -775,6 +809,9 @@ func (s *Session) evaluate() (string, int, []util.M) {
 				msg += fmt.Sprintf(" (%s: %s)", util.Str(first["stage"]), util.OneLine(util.Str(first["error"]), 300))
 			}
 			reasons = append(reasons, reason(why[0], SevInconclusive, r.ID+": "+msg, util.M{"run_id": r.ID, "cell": r.Cell}))
+		}
+		if r.OutputLost != "" {
+			reasons = append(reasons, reason("transcript_incomplete", SevWarning, r.ID+": "+r.OutputLost, util.M{"run_id": r.ID, "cell": r.Cell}))
 		}
 		if r.CleanupOK {
 			inc("cleanup_confirmed")

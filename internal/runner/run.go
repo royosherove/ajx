@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -53,12 +54,16 @@ type Run struct {
 	explicitRelease bool
 	workerRan       bool // by this process
 	stopped         bool // this run was interrupted: what follows is clean-up
+	cleanedByHand   bool // MatrixOpts.CleanedByHand
+	owedInside      bool // a cleanup command that is still owed runs in the attempt's environment
 	goctx           context.Context
 	signInGone      func()           // ends holdsSignIn
 	gitAsked        bool             // whether git leaves the run folder out is settled
 	authCleaned     bool             // the auth plugin's own cleanup was called: once per copy
 	checkLeftovers  []*util.Leftover // what the checks left running
 	wanted          []string         // the stages of this call
+	hadRoom         bool             // disk space was set aside; when it is gone, the disk was full
+	unsaved         error            // why state.json is older than State; nil when it is not
 	changed         string           // recovery: what changed since the attempt, so its checks cannot be asked
 	pages           func()           // makes the report pages again, offline
 	extracted       bool             // this call got asks from the reporter
@@ -247,10 +252,11 @@ func nilIfEmpty(m M) any {
 
 func (r *Run) save() error {
 	if err := r.ownFolder(); err != nil {
+		r.unsaved = err
 		return err
 	}
-	if err := util.WriteJSON(r.StatePath, r.State); err != nil || r.gitAsked {
-		return err
+	if r.unsaved = util.WriteRecord(r.StatePath, r.State); r.unsaved != nil || r.gitAsked {
+		return r.unsaved
 	}
 	r.gitAsked = true // after the state: a folder with another file and no state is a damaged attempt
 	_, err := util.OwnFolder{Ours: true, Top: r.OutDir, Siblings: true}.Make(r.RunDir)
@@ -322,7 +328,7 @@ func (r *Run) syncRunRecord() error {
 	if render.ReviewStatus(r.RunDir, r.State) != "ready" { // only a report that is written again makes it ready
 		record["review_status"] = "incomplete"
 	}
-	return util.WriteJSON(path, record)
+	return util.WriteRecord(path, record)
 }
 
 func (r *Run) execState() M { return util.Map(r.State["execute"]) }
@@ -467,7 +473,56 @@ func (r *Run) readMap(name string) (M, error) {
 }
 
 func (r *Run) writeJSON(name string, data any) error {
-	return util.WriteJSON(filepath.Join(r.RunDir, name), data)
+	return util.WriteRecord(filepath.Join(r.RunDir, name), data)
+}
+
+const nothingToCheck = "A check has nothing to look at, so none is recorded as failed and the attempt gets no verdict"
+
+// filesGone is the error of a stage that needs the worker's files when they
+// are lost; nil when they are not.
+func (r *Run) filesGone(ctx *plugin.Ctx, so string) error {
+	if !r.lost(ctx.Workspace) {
+		return nil
+	}
+	return runtimeErr("the worker's files are gone: %s did not exist any more (a temporary folder that was emptied, a restart, "+
+		"or a command that removed it). %s. For a new attempt at the task, use a new output_dir", ctx.Workspace, so)
+}
+
+// lost reports whether the worker's folder is not there, or was not once: an
+// empty folder made in its place, for the teardown, does not bring the files
+// back. A folder that comes back with something in it does (a disk that was
+// not mounted), unless a teardown ran in it since.
+func (r *Run) lost(workspace string) bool {
+	entries, err := os.ReadDir(workspace)
+	switch {
+	case errors.Is(err, os.ErrNotExist) && r.State["files_gone"] == nil:
+		r.State["files_gone"] = "away"
+	case len(entries) > 0 && r.State["files_gone"] == "away":
+		delete(r.State, "files_gone")
+		if r.archived()["workspace"] == nil {
+			delete(r.stages(), "archive") // it had nothing to keep then
+		}
+	}
+	return r.State["files_gone"] != nil
+}
+
+// swept: the worker's folder is gone and so is its neighbour, which no worker
+// knows of: something emptied the place they are in.
+func (r *Run) swept(workspace string) bool {
+	beside := util.S(r.paths()["cache_dir"])
+	return !exists(workspace) && beside != "" && !exists(beside)
+}
+
+// teardownNotRun says it aloud when the [[teardown]] commands cannot be run
+// because nothing can be recorded: started anyway, a rerun would check the
+// result after what it needs was removed.
+func (r *Run) teardownNotRun(err error) error {
+	if err != nil && len(util.Maps(r.Spec["teardown"])) > 0 && !util.Interrupted(err) {
+		r.Log(fmt.Sprintf("[%s] TEARDOWN WAS NOT RUN: %s cannot be written (%v). Resources the task created may still exist. "+
+			"Once it can be written again, run the same command: it goes on where this run stopped, teardown included",
+			r.RunID, r.RunDir, err))
+	}
+	return err
 }
 
 // ------------------------------------------------------------------ stages
@@ -518,6 +573,85 @@ func binaryRepr(h plugin.Harness) string {
 		return pyStrRepr(b)
 	}
 	return "None"
+}
+
+// BrokenLink is a link among the starting files that leads nowhere; "" for
+// none. The copy follows links, so no attempt can start with it.
+func BrokenLink(sp M) (broken string) {
+	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
+	if fixture == "" {
+		return ""
+	}
+	leaveOut, err := spec.FixtureFilter(sp, filepath.Join(util.S(util.Get(sp, "trial", "workspace_root")), "attempt"))
+	if err != nil {
+		return ""
+	}
+	seen := map[string]bool{} // linked folders, so a link that leads back ends
+	var look func(dir string)
+	look = func(dir string) {
+		if real, err := filepath.EvalSymlinks(dir); err != nil || seen[real] {
+			return
+		} else {
+			seen[real] = true
+		}
+		entries, _ := os.ReadDir(dir)
+		for _, d := range entries {
+			p := filepath.Join(dir, d.Name())
+			if broken != "" || leaveOut(p) {
+				continue
+			}
+			st, err := os.Stat(p)
+			if err != nil && d.Type()&os.ModeSymlink != 0 {
+				broken, _ = filepath.Rel(fixture, p)
+			} else if err == nil && st.IsDir() {
+				look(p)
+			}
+		}
+	}
+	look(fixture)
+	return broken
+}
+
+// EnvironmentFixture is why the starting files cannot go into an environment:
+// a special file, or a link. A link to a file inside the starting files is fine:
+// the copy holds that file, as it does without an environment profile.
+func EnvironmentFixture(sp M, workspace string) error {
+	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
+	if fixture == "" {
+		return nil
+	}
+	leaveOut, err := spec.FixtureFilter(sp, workspace)
+	if err != nil {
+		return err
+	}
+	root, err := filepath.EvalSymlinks(fixture)
+	if err != nil {
+		return err
+	}
+	return filepath.WalkDir(fixture, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p == fixture {
+			return nil
+		}
+		if d.IsDir() && leaveOut(p) {
+			return filepath.SkipDir
+		}
+		if t := d.Type(); t.IsRegular() || t.IsDir() {
+			return nil
+		} else if t&os.ModeSymlink != 0 {
+			target, err := filepath.EvalSymlinks(p)
+			if err == nil && strings.HasPrefix(target, root+string(filepath.Separator)) {
+				if st, err := os.Stat(target); err == nil && st.Mode().IsRegular() {
+					return nil
+				}
+			}
+		}
+		rel, _ := filepath.Rel(fixture, p)
+		return runtimeErr("environment fixtures must contain only regular files and directories; "+
+			"symlinks must lead to a file among them, and special files are not copied: %s", rel)
+	})
 }
 
 func (r *Run) stagePrepare() error {
@@ -587,6 +721,7 @@ func (r *Run) stagePrepare() error {
 	// Ctx() prefers archived paths (this worker would land inside the report dir), and a done
 	// archive stage would leave these new dirs, and any copied credentials, in workspace_root.
 	delete(r.State, "archived")
+	delete(r.State, "files_gone")
 	delete(r.stages(), "archive")
 	r.State["run_token"] = randHex()
 	if err := r.save(); err != nil {
@@ -600,23 +735,7 @@ func (r *Run) stagePrepare() error {
 			return err
 		}
 		if r.EnvironmentProfile != nil {
-			err := filepath.WalkDir(fixture, func(p string, d os.DirEntry, err error) error {
-				if err != nil {
-					return err
-				}
-				if p == fixture {
-					return nil
-				}
-				if d.IsDir() && leaveOut(p) {
-					return filepath.SkipDir
-				}
-				if t := d.Type(); !(t.IsRegular() || t.IsDir()) {
-					return runtimeErr("environment fixtures must contain only regular files and directories; " +
-						"symlinks and special files are not copied")
-				}
-				return nil
-			})
-			if err != nil {
+			if err := EnvironmentFixture(r.Spec, workspace); err != nil {
 				return err
 			}
 		}
@@ -876,6 +995,13 @@ func (r *Run) stagePrepare() error {
 			r.Log(fmt.Sprintf("[%s] env warning: %s", r.RunID, warning))
 		}
 	}
+	if err := r.hasRoom(); err != nil { // the paid worker's transcript would be lost
+		if r.setupStarted() || r.EnvironmentProfile != nil {
+			return runtimeErr("the worker was not started: the disk that holds %s is full. This attempt cannot be prepared again: "+
+				"make room there, then use a new output_dir", r.RunDir)
+		}
+		return err
+	}
 	if ti := util.Map(checks["task_identity"]); len(ti) > 0 && !util.Truthy(ti["ok"]) {
 		r.Log(fmt.Sprintf("[%s] task identity check failed in the worker's tool shell: %s", r.RunID, pyStr(ti["output"])))
 	}
@@ -950,6 +1076,10 @@ func (r *Run) harnessFacts(ctx *plugin.Ctx, refresh bool) (M, error) {
 
 func (r *Run) stageExecute() error {
 	ctx := r.Ctx()
+	if err := r.filesGone(ctx, "The worker was not started"); err != nil {
+		r.State["worker_cleanup"] = M{"status": "not_started", "confirmed": true, "reason": "the workspace was gone before the worker started"}
+		return err
+	}
 	model := "harness default"
 	if util.Truthy(r.Cell["model"]) {
 		model = pyStr(r.Cell["model"])
@@ -1010,6 +1140,12 @@ func (r *Run) stageExecute() error {
 		delete(merged, "process_record")
 		r.State["worker_cleanup"] = M{"status": "not_started", "confirmed": true,
 			"reason": "harness returned without launching a tracked process"}
+	}
+	if executeErr == nil && !exists(ctx.Workspace) && !r.swept(ctx.Workspace) {
+		merged["removed_workspace"] = true // by the worker itself: nothing of its work holds
+	}
+	if lost := envcheck.OutputLost(r.State); lost != "" {
+		r.Log(fmt.Sprintf("[%s] %s", r.RunID, lost))
 	}
 	if err := r.save(); err != nil {
 		return err
@@ -1089,14 +1225,29 @@ func (r *Run) stageVerify() (err error) {
 		}
 		var res M
 		servers := len(r.checkLeftovers)
+		removed := unknown == "" && util.Truthy(r.execState()["removed_workspace"])
 		if unknown != "" {
 			res = M{"passed": false, "not_made": true, "detail": "could not check: " + unknown}
+		} else if removed {
+			res = M{"passed": false, "detail": "not run: the worker removed its workspace"}
 		} else if r.needsReleased(check) {
 			res = M{"passed": false, "not_made": true, "detail": "could not check: the attempt's environment is released"}
 		} else {
+			if err := r.filesGone(ctx, nothingToCheck); err != nil {
+				return err
+			}
 			res, err = runCheck(plug, check, ctx)
+			if util.Interrupted(err) || r.interrupted() {
+				return util.ErrInterrupted
+			}
+			unstarted := res["exit_code"] == nil && !util.Truthy(res["timed_out"])
+			if !util.Truthy(res["passed"]) && (unstarted || r.swept(ctx.Workspace)) {
+				if err := r.filesGone(ctx, nothingToCheck); err != nil { // they went before it could start, or while it ran
+					return err
+				}
+			}
 		}
-		if util.Interrupted(err) || r.interrupted() {
+		if r.interrupted() {
 			return util.ErrInterrupted
 		}
 		if err != nil {
@@ -1124,7 +1275,7 @@ func (r *Run) stageVerify() (err error) {
 		if !util.Truthy(check["allow_auth_errors"]) {
 			errs = envcheck.CheckAuthErrors(check, res)
 		}
-		if changed, cleaned := r.worldChanged(); changed && len(errs) == 0 && answersForNothing(check, res, cleaned) {
+		if changed, cleaned := r.worldChanged(); changed && !removed && len(errs) == 0 && answersForNothing(check, res, cleaned) {
 			said := "failed"
 			if util.Truthy(res["passed"]) {
 				said = "passed"
@@ -1202,20 +1353,92 @@ func (r *Run) teardownSettled() bool {
 		!cleanupConfirmed(r.State) || util.WorkerMayRun(r.State) {
 		return false
 	}
+	if util.Truthy(util.Get(r.State, "teardown", "by_hand")) {
+		return true
+	}
 	saved, err := ReadJSON(filepath.Join(r.RunDir, "teardown.json"), nil)
 	ran, commands := util.Maps(saved), util.Maps(r.Spec["teardown"])
-	if err != nil || len(ran) != len(commands) {
+	if err != nil {
 		return false
 	}
 	inside := len(commands) == 0
-	for i, cmd := range commands {
-		if spec.AsToday(r.Spec, ran[i]["cmd"]) != cmd["run"] || ran[i]["location"] != cmd["location"] || !util.Truthy(cmd["allow_auth_errors"]) &&
-			(util.Truthy(ran[i]["allowed_auth_errors"]) || len(util.AuthErrorsOf(ran[i], "stdout", "stderr")) > 0) {
+	for _, cmd := range commands { // the record can also hold commands that the trial no longer has
+		found := false
+		for _, rec := range ran {
+			if spec.AsToday(r.Spec, rec["cmd"]) != cmd["run"] || rec["location"] != cmd["location"] {
+				continue
+			}
+			found = true
+			if !util.Truthy(cmd["allow_auth_errors"]) &&
+				(util.Truthy(rec["allowed_auth_errors"]) || len(util.AuthErrorsOf(rec, "stdout", "stderr")) > 0) {
+				return false
+			}
+		}
+		if !found {
 			return false
 		}
 		inside = inside || util.S(cmd["location"]) == "environment"
 	}
 	return inside
+}
+
+// owedTeardown compares a cleanup that is not confirmed with the commands the
+// trial names now. The attempt's own commands, as recorded when it was made,
+// count: owed are those that did not end well yet and that the trial no longer
+// has. carry is what teardown.json holds about its commands that do not run now.
+func (r *Run) owedTeardown(now []M) (carry []M, owed []string) {
+	carry = []M{}
+	status := util.S(util.Get(r.State, "teardown", "status"))
+	if status == "ok" || status == "" && r.done("teardown") || r.ownCleanupDone() {
+		return carry, nil
+	}
+	key := func(run, location any) string {
+		run = spec.AsToday(r.Spec, run)
+		if r.EnvironmentProfile == nil { // every command runs on this machine, whatever it says
+			return util.S(run)
+		}
+		return util.S(run) + "\x00" + util.S(location)
+	}
+	runs := map[string]bool{}
+	for _, cmd := range now {
+		runs[key(cmd["run"], cmd["location"])] = true
+	}
+	saved, _ := ReadJSON(filepath.Join(r.RunDir, "teardown.json"), nil)
+	records := util.Maps(saved)
+	plan := util.ReadMap(filepath.Join(filepath.Dir(filepath.Dir(r.RunDir)), "matrix-plan.json"))
+	wrote := util.Maps(util.Get(plan, "task_inputs", "teardown"))
+	if _, known := plan["task_inputs"]; !known { // an older ajx made the attempt
+		for _, rec := range records {
+			wrote = append(wrote, M{"run": rec["cmd"], "location": rec["location"]})
+		}
+	}
+	for _, cmd := range wrote {
+		k := key(cmd["run"], cmd["location"])
+		if runs[k] {
+			continue
+		}
+		runs[k] = true // the same command twice counts once
+		well := false
+		for _, rec := range slices.Backward(records) {
+			if key(rec["cmd"], rec["location"]) == k {
+				carry = append(carry, rec)
+				well = exitZero(rec) && !util.Truthy(rec["timed_out"]) && !util.Truthy(rec["auth_errors"])
+				break
+			}
+		}
+		if !well {
+			owed = append(owed, util.S(cmd["run"]))
+			r.owedInside = r.owedInside || util.S(cmd["location"]) == "environment"
+		}
+	}
+	return carry, owed
+}
+
+// ownCleanupDone: the attempt's own commands had ended well once, or the person
+// said so. What later runs of other commands do is told, but nothing is owed.
+func (r *Run) ownCleanupDone() bool {
+	state := util.MapOr(r.State["teardown"])
+	return state["status"] == "ok" || util.Truthy(state["own_done"])
 }
 
 func (r *Run) stageTeardown() error {
@@ -1224,11 +1447,32 @@ func (r *Run) stageTeardown() error {
 		r.Log(fmt.Sprintf("[%s] teardown is confirmed and its environment is released; nothing is repeated", r.RunID))
 		return nil
 	}
-	results := []M{}
 	teardown := util.Maps(r.Spec["teardown"])
+	results, owed := r.owedTeardown(teardown)
+	before := util.OrStr(util.S(util.Get(r.State, "teardown", "status")), "skipped")
+	ownDone := r.ownCleanupDone()
 	retry := "teardown,render"
 	if r.EnvironmentProfile != nil {
 		retry = "teardown,release,render,archive"
+	}
+	if r.cleanedByHand {
+		if !isTerminal(r.Status("execute")) && r.done("prepare") {
+			return runtimeErr("the worker of this attempt has not run yet, so there is nothing to confirm")
+		}
+		if err := r.ensureWorkerStopped(); err != nil {
+			return err
+		}
+		r.State["teardown"] = M{"status": "ok", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}, "by_hand": util.Now()}
+		r.Log(fmt.Sprintf("[%s] cleanup is confirmed by hand (--cleaned-by-hand): no command ran", r.RunID))
+		return r.save()
+	}
+	note := func() {
+		if len(owed) > 0 {
+			util.MapOr(r.State["teardown"])["owed"] = anyList(owed)
+		}
+		if ownDone && util.Get(r.State, "teardown", "status") != "ok" {
+			util.MapOr(r.State["teardown"])["own_done"] = true
+		}
 	}
 	if len(teardown) > 0 {
 		// Until every command has finished, the cleanup is unfinished. A stop that cuts it
@@ -1236,13 +1480,14 @@ func (r *Run) stageTeardown() error {
 		// a rerun does not repeat a cleanup that a signal interrupted. (After a kill of ajx
 		// the stage is still "running", and a rerun does repeat it.)
 		r.State["teardown"] = M{"status": "unfinished", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}}
+		note()
 		if !exists(filepath.Join(r.RunDir, "teardown.json")) { // the notices link to it
 			if err := r.writeJSON("teardown.json", mapsList(results)); err != nil {
-				return err
+				return r.teardownNotRun(err)
 			}
 		}
 		if err := r.save(); err != nil {
-			return err
+			return r.teardownNotRun(err)
 		}
 	}
 	rerun := "does not repeat"
@@ -1264,15 +1509,22 @@ func (r *Run) stageTeardown() error {
 		return err
 	}
 	if err := r.ensureWorkerStopped(); err != nil {
+		var recovery *ProcessRecoveryError
+		if !errors.As(err, &recovery) {
+			_ = r.teardownNotRun(err)
+		}
 		return cut(err)
 	}
 	ctx := r.Ctx()
 	unrun := "" // why a command did not run after a stop: Docker gave no answer
 	ran := exists(ctx.Workspace)
+	if r.lost(ctx.Workspace) && ran {
+		r.State["files_gone"] = "for good" // what is in the folder from now on is not the worker's
+	}
 	if ran {
 		// the record of an earlier attempt is replaced only once this one really starts
 		if err := r.writeJSON("teardown.json", mapsList(results)); err != nil {
-			return err
+			return r.teardownNotRun(err)
 		}
 		for _, cmd := range teardown {
 			var res M
@@ -1298,17 +1550,17 @@ func (r *Run) stageTeardown() error {
 			}
 			rec["auth_errors"] = errs
 			results = append(results, rec)
-			// each finished command is on record before the next starts
-			if err := r.writeJSON("teardown.json", mapsList(results)); err != nil {
-				return err
-			}
+			// Each finished command is on record before the next starts. One that cannot
+			// be written does not hold up the rest: the write below decides.
+			_ = r.writeJSON("teardown.json", mapsList(results))
 		}
 	}
-	if err := r.writeJSON("teardown.json", mapsList(results)); err != nil {
-		return err
-	}
+	err := r.writeJSON("teardown.json", mapsList(results))
 	r.stopCheckLeftovers() // first: the answer below is about them too
 	summary := envcheck.TeardownSummary(results, len(teardown), ran)
+	if len(owed) > 0 && summary["status"] == "ok" {
+		summary["status"] = before
+	}
 	if left := r.strays(); len(left) > 0 {
 		// It can still make what the teardown was to remove.
 		if summary["still_running"] = left; summary["status"] == "ok" {
@@ -1316,13 +1568,22 @@ func (r *Run) stageTeardown() error {
 		}
 	}
 	r.State["teardown"] = summary
-	if err := r.save(); err != nil {
-		return err
+	note()
+	if err = errors.Join(err, r.save()); err != nil {
+		return runtimeErr("%d of %d teardown command(s) ran, but that could not be recorded (a rerun runs them again): %v", len(results), len(teardown), err)
 	}
-	if status := util.S(util.Get(r.State, "teardown", "status")); status != "ok" {
+	if status := util.S(util.Get(r.State, "teardown", "status")); status == "skipped" && !ran && r.EnvironmentProfile != nil {
+		r.Log(fmt.Sprintf("[%s] teardown skipped: its commands run in %s, and that folder is gone, so they cannot be run any more. "+
+			"Resources the task created may still exist: look for them and remove them yourself. Then `ajx run <trial> --runs %s --stages "+
+			"release,render,archive` gives up the environment", r.RunID, ctx.Workspace, r.RunID))
+	} else if status == "skipped" && !ran {
+		r.Log(fmt.Sprintf("[%s] teardown skipped: its commands run in %s, and that folder is gone. Resources the task created may still "+
+			"exist. If the files can come back (a disk that is not mounted), bring them back first. Else make the folder again (`mkdir -p %s`), then `ajx run <trial> --runs %s --stages %s`%s", r.RunID, ctx.Workspace,
+			util.ShellQuote(ctx.Workspace), r.RunID, retry, render.TeardownOwed(r.State)))
+	} else if status := util.S(util.Get(r.State, "teardown", "status")); status != "ok" {
 		r.Log(fmt.Sprintf("[%s] teardown %s: resources the task created may still exist; see teardown.json, "+
-			"then `ajx run <trial> --runs %s --stages %s`", r.RunID, pyStr(util.Get(r.State, "teardown", "status")),
-			r.RunID, retry))
+			"then `ajx run <trial> --runs %s --stages %s`%s", r.RunID, pyStr(util.Get(r.State, "teardown", "status")),
+			r.RunID, retry, render.TeardownOwed(r.State)))
 	}
 	if unrun != "" {
 		return runtimeErr("%s", unrun) // an error, not done: the container is named, and a rerun runs the teardown
@@ -1354,7 +1615,12 @@ func (r *Run) stageTeardown() error {
 			env["product_version_after"] = pv
 		}
 	}
-	return r.writeJSON("environment.json", env)
+	if err := r.writeJSON("environment.json", env); err != nil && !util.DiskFull(err) {
+		return err
+	} else if err != nil { // the teardown itself is done and on record
+		r.Log(fmt.Sprintf("[%s] the versions after the run are not on record: %v", r.RunID, err))
+	}
+	return nil
 }
 
 func (r *Run) stageNormalize() error {
@@ -1369,6 +1635,14 @@ func (r *Run) stageNormalize() error {
 	if out := evidence.AssignIDs(tel); out != nil {
 		tel = out
 	}
+	if lost := envcheck.OutputLost(r.State); lost != "" {
+		tel["limitations"] = append(append([]any{}, util.List(tel["limitations"])...), lost)
+		for _, count := range []string{"tool_status", "usage_status"} {
+			if tel[count] == "complete" {
+				tel[count] = "partial"
+			}
+		}
+	}
 	flags := evidence.IsolationScan(tel, r.Spec, r.State)
 	if flags == nil {
 		flags = []any{}
@@ -1379,7 +1653,7 @@ func (r *Run) stageNormalize() error {
 		tel["limitations"] = append(append([]any{}, lim...),
 			fmt.Sprintf("execute stage status %s: evidence may be partial", r.statusRepr("execute")))
 	}
-	if err := r.writeJSON("telemetry.execute.json", tel); err != nil {
+	if err := util.WriteJSON(filepath.Join(r.RunDir, "telemetry.execute.json"), tel); err != nil {
 		return err
 	}
 	var b strings.Builder
@@ -1506,7 +1780,7 @@ func (r *Run) stageNarrate() error {
 			if ntel == nil {
 				ntel = M{}
 			}
-			if err := r.writeJSON("telemetry.narrate.json", ntel); err != nil {
+			if err := util.WriteJSON(filepath.Join(r.RunDir, "telemetry.narrate.json"), ntel); err != nil {
 				return err
 			}
 			narrateTel = ntel
@@ -1645,6 +1919,9 @@ func (r *Run) teardownNeedsEnvironment() bool {
 }
 
 func (r *Run) teardownInEnvironment() bool {
+	if r.owedInside {
+		return true
+	}
 	for _, cmd := range util.Maps(r.Spec["teardown"]) {
 		if util.S(cmd["location"]) == "environment" {
 			return true
@@ -2117,6 +2394,9 @@ func (r *Run) stageArchive() error {
 	for _, pair := range [][2]string{{"workspace", "workspace"}, {"config_dir", "harness-config"}, {"home_dir", "agent-home"}} {
 		key, dest := pair[0], pair[1]
 		src := util.S(paths[key])
+		if key == "workspace" && src != "" && moved[key] == nil && !lexists(filepath.Join(r.RunDir, dest)) && r.lost(src) {
+			r.Log(fmt.Sprintf("[%s] archive: the worker's files are gone, nothing was kept: %s did not exist any more", r.RunID, src))
+		}
 		if src == "" || !r.ownedPath(src) || !exists(src) {
 			continue
 		}

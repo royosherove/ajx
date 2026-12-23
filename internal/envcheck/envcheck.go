@@ -509,6 +509,12 @@ func viewMap(view M, key string) map[string]string {
 // Effective is the env the worker's harness applies (view["effective"]).
 func Effective(view M) map[string]string { return viewMap(view, "effective") }
 
+// Intended are the variables that ajx itself gives the worker, without those of
+// the caller: all that a docker runner hands over.
+func Intended(view M) map[string]string {
+	return util.MergeEnv(viewMap(view, "intended"), viewMap(view, "launch"))
+}
+
 // ViewShell is the shell the agent's tool commands run in (view["shell"]).
 func ViewShell(view M) string { return util.Str(view["shell"]) }
 
@@ -1315,6 +1321,39 @@ func WorkerProblem(state M) string {
 		return "the worker ended without an exit code"
 	}
 	return ""
+}
+
+// NoVerdict says why the checks of a run gave no result: their stage ended in an
+// error. "" means that they did, or did not run. A verify.json beside it is the
+// answer of an earlier check.
+func NoVerdict(state M) string {
+	stage := util.MapOr(util.Get(state, "stages", "verify"))
+	if stage["status"] != "error" {
+		return ""
+	}
+	why := util.S(stage["error"])
+	if _, text, ok := strings.Cut(why, "Error: "); ok {
+		why = text
+	}
+	return "the checks gave no result: " + util.Clip(why, 600)
+}
+
+// OutputLost says that the recording of what the worker printed has a hole: the
+// disk did not take a part of it. "" means that it is whole.
+func OutputLost(state M) string {
+	lost := util.Map(util.Get(state, "execute", "output_lost"))
+	if lost == nil {
+		return ""
+	}
+	what := "the recording of the worker's output is not whole"
+	if n := util.Int(lost["stdout_lines"], 0); n > 0 {
+		what = fmt.Sprintf("%d line(s) of the worker's output were lost", n)
+	}
+	if n := util.Int(lost["stderr_lines"], 0); n > 0 {
+		what += fmt.Sprintf("; %d line(s) of its error output were lost", n)
+	}
+	return what + " (" + util.S(lost["error"]) + "): the transcript is incomplete, and what is counted from it (tool calls, " +
+		"failures, tokens) can be too low"
 }
 
 // ChecksProveNothing follows a WorkerProblem wherever a "worker_failed" outcome is explained.

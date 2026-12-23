@@ -152,14 +152,17 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 			return nil, err
 		}
 	}
-	if err := cmd.Start(); err != nil {
+	group, err := StartGroup(cmd)
+	if err != nil {
 		pr.Close()
 		pw.Close()
 		return nil, err
 	}
+	defer group.End()
 	pw.Close()
 	pid := cmd.Process.Pid
 
+	record := &recording{file: out}
 	readerDone := make(chan struct{})
 	go func() {
 		defer close(readerDone)
@@ -167,7 +170,7 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 		for {
 			line, err := r.ReadString('\n')
 			if len(line) > 0 {
-				_, _ = out.WriteString(Compact(M{"at": Now(), "line": trimNewline(line)}) + "\n")
+				_, _ = io.WriteString(record, Compact(M{"at": Now(), "line": trimNewline(line)})+"\n")
 			}
 			if err != nil {
 				return
@@ -260,6 +263,9 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 	timedMu.Unlock()
 	res := M{"exit_code": int64(ExitCode(cmd.ProcessState)), "timed_out": to, "pid": int64(pid),
 		"started_at": started, "stopped_at": Now()}
+	if lost := outputLost(record, nil); lost != nil {
+		res["output_lost"] = lost
+	}
 	if interrupted {
 		return res, ErrInterrupted
 	}
@@ -405,6 +411,7 @@ type Leftover struct {
 	mu    sync.Mutex
 	empty bool
 	over  bool
+	stuck []Stray // what killSession could not end
 	pipes []*os.File
 }
 
@@ -426,12 +433,15 @@ func (l *Leftover) kill() []Stray {
 	return nil
 }
 
-// end closes the output: a child in another session that still writes gets a
+// End closes the output: a child in another session that still writes gets a
 // broken pipe, and nothing is read for it.
-func (l *Leftover) end() {
+func (l *Leftover) End() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.over = true
+	ending.mu.Lock()
+	delete(ending.groups, l)
+	ending.mu.Unlock()
 	for _, f := range l.pipes {
 		_ = f.Close()
 	}
@@ -447,7 +457,7 @@ func (l *Leftover) watch() {
 			return
 		}
 		if !l.alive() {
-			l.end()
+			l.End()
 			return
 		}
 	}
@@ -468,7 +478,7 @@ func (l *Leftover) Stop() []Stray {
 	}
 	l.gone(2 * time.Second)
 	left := l.kill()
-	l.end()
+	l.End()
 	return left
 }
 
@@ -510,6 +520,7 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 		}
 	}
 	var err error
+	var rest *Leftover
 	for range tails {
 		var r, w *os.File
 		if r, w, err = os.Pipe(); err != nil {
@@ -519,7 +530,7 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 	}
 	if err == nil {
 		cmd.Stdout, cmd.Stderr = writes[0], writes[1]
-		err = cmd.Start()
+		rest, err = StartGroup(cmd)
 	}
 	closeAll(writes)
 	if err != nil {
@@ -544,7 +555,7 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 		}(tails[i], f)
 	}
 	go func() { readers.Wait(); close(closed) }()
-	rest := &Leftover{pid: cmd.Process.Pid, pipes: reads}
+	rest.pipes = reads
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	var interrupted, held bool
@@ -587,6 +598,7 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 		strays = EndSession(cmd.Process.Pid)
 		<-done
 	}
+	HoldIfEnding()
 	for _, s := range strays {
 		if o.Stray != nil {
 			o.Stray(s)
@@ -599,14 +611,14 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 		}
 	} else {
 		if held {
-			rest.end()
+			rest.End()
 		}
 		// Do not wait forever for a child in another session.
 		select {
 		case <-closed:
 		case <-time.After(5 * time.Second):
 		}
-		rest.end()
+		rest.End()
 	}
 	res["stdout"] = HideTail(tails[0].String(), 8000)
 	res["stderr"] = HideTail(tails[1].String(), 4000)
@@ -701,9 +713,12 @@ func Output(ctx context.Context, argv []string, timeout time.Duration, env map[s
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	err := Answered(cmd.Run())
-	if cmd.Process != nil {
+	group, err := StartGroup(cmd)
+	if err == nil {
+		err = Answered(cmd.Wait())
+		HoldIfEnding()
 		killpg(cmd.Process.Pid, syscall.SIGKILL) // what it left, as after every probe
+		group.End()
 	}
 	text := stdout.String()
 	if text == "" {
@@ -788,12 +803,17 @@ func writeProcessJSON(path string, value any) error {
 	if err != nil {
 		return err
 	}
+	return withRoom(path, func() error { return writeSynced(path, append(data, '\n')) })
+}
+
+// writeSynced writes a whole file or none, on disk before it counts.
+func writeSynced(path string, data []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".process-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	if _, err = f.Write(append(data, '\n')); err == nil {
+	if _, err = f.Write(data); err == nil {
 		err = f.Sync()
 	}
 	closeErr := f.Close()
@@ -1051,6 +1071,7 @@ func StopRecordedProcess(path string) error { return stopRecordedProcess(path, f
 
 // stopRecordedProcess: ask is the time from TERM to KILL.
 func stopRecordedProcess(path string, ask time.Duration) error {
+	defer lockRecord(path)()
 	rec, err := readLaunch(path)
 	if err != nil {
 		return fmt.Errorf("cannot read worker launch identity: %w", err)
@@ -1066,7 +1087,7 @@ func stopRecordedProcess(path string, ask time.Duration) error {
 	if lineTo(rec) == nil && rec.lastWord() {
 		rec.Stopped = true
 		if err := writeLaunch(path, rec); err != nil {
-			return err
+			return unlessFull(err)
 		}
 		removeProcessControl(rec)
 		return nil
@@ -1122,7 +1143,7 @@ func stopRecordedProcess(path string, ask time.Duration) error {
 				rec.Stopped, rec.Descendants = true, "unproven"
 				told := rec.lastWord()
 				if err := writeLaunch(path, rec); err != nil {
-					return err
+					return unlessFull(err)
 				}
 				if line := lineTo(rec); line != nil {
 					workerLines.Delete(rec.Socket)
@@ -1154,12 +1175,21 @@ func stopRecordedProcess(path string, ask time.Duration) error {
 				}
 			}
 			if left != nil {
-				return fmt.Errorf("worker process group did not stop; cleanup is unconfirmed (still running: pid %s)", strings.Join(left, ", "))
+				return &leftError{left}
 			}
 			return errors.New("worker process group did not stop; cleanup is unconfirmed")
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
+}
+
+// unlessFull: the worker has ended, and a full disk that takes no note of it does
+// not change that. Its owner's folder stays, so the next look finds the same.
+func unlessFull(err error) error {
+	if DiskFull(err) {
+		return nil
+	}
+	return err
 }
 
 func wayOut(path, when string) string {
@@ -1437,6 +1467,7 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 		os.Remove(dir)
 		return nil, err
 	}
+	NoteRecord(path)
 	launched, keepOwner := false, false
 	defer func() {
 		if !launched {
@@ -1544,11 +1575,12 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 		return result, err
 	}
 	// Read from the start: a worker can run and write although the answer to its start is late.
-	stdout, err := newCapture(pr, out, true)
+	outRecord, errRecord := &recording{file: out, room: filepath.Dir(path)}, &recording{file: errFile, room: filepath.Dir(path)}
+	stdout, err := newCapture(pr, outRecord, true)
 	if err != nil {
 		return result, err
 	}
-	stderr, err := newCapture(errRead, errFile, false)
+	stderr, err := newCapture(errRead, errRecord, false)
 	if err != nil {
 		return result, err
 	}
@@ -1630,10 +1662,14 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 	}
 	stdout.finish()
 	stderr.finish()
+	hole := outputLost(outRecord, errRecord)
 	if lost != nil {
 		return result, lost
 	}
 	result = M{"pid": int64(rec.PID), "worker_pid": int64(proc.PID), "exit_code": int64(proc.ExitCode), "timed_out": timedOut, "started_at": proc.StartedAt, "stopped_at": proc.StoppedAt, "process_record": path}
+	if hole != nil {
+		result["output_lost"] = hole
+	}
 	if interrupted || timedOut {
 		result["exit_code"] = int64(-int(syscall.SIGKILL))
 		result["started_at"] = startedAt

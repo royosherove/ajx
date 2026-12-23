@@ -49,7 +49,8 @@ from . import known_values, leftout, util, worker_owner
 from .base import TEXT_EVENT_MAX, probe_command
 from .builtin.generic import IMAGE_RECORD, DockerRunner, image_id
 from .util import (check_stop, child_env, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
-                   run_shell, seconds_between, sha256_bytes, skill_fingerprint, stop_requested, stop_waits, stray_runs, write_json)
+                   run_shell, seconds_between, sha256_bytes, skill_fingerprint, stop_requested, stop_waits, stray_runs, write_json,
+                   write_record)
 
 STAGES = ("prepare", "execute", "verify", "teardown", "normalize", "narrate", "release", "extract",
           "measure", "render", "archive")
@@ -59,7 +60,10 @@ PREREQS = {"execute": ("prepare",), "verify": ("execute",), "teardown": ("prepar
            "release": ("prepare",), "measure": ("normalize",), "render": ("measure",), "archive": ("teardown",)}
 TERMINAL = ("done", "error", "interrupted")
 NOT_REDOABLE = ("prepare", "execute")
+# NEED_ROOM do not start on a full disk: they would fail half way, a report call after it was paid. The others are
+# owed and need little room.
 # Post-processing that an interruption left half done; a resume redoes it (never prepare/execute/cleanup).
+NEED_ROOM = ("prepare", "normalize", "narrate", "extract", "measure", "render")
 REDO_WHEN_INTERRUPTED = ("verify", "normalize", "narrate", "extract", "measure", "render")
 NOT_REDOABLE_AFTER_ARCHIVE = ("narrate",)   # resume needs the original cwd and harness config
 CREDENTIAL_FILES = ("auth.json", ".credentials.json", "credentials.json", "credentials", "token.json", "tokens.json",
@@ -139,7 +143,9 @@ def task_inputs(spec):
     folder is relative to the trial folder, so moving both keeps it equal; values JSON cannot hold
     (TOML dates) are recorded as text."""
     task = spec["task"]
-    out = {"verify": spec["verify"], "setup": spec["setup"], "preflight": spec["preflight"],
+    # signs_in only tells doctor about a step: writing it later changes nothing an attempt did.
+    setup, preflight = ([{k: v for k, v in cmd.items() if k != "signs_in"} for cmd in spec[key]] for key in ("setup", "preflight"))
+    out = {"verify": spec["verify"], "setup": setup, "preflight": preflight,
            "teardown": spec["teardown"], **{k: task.get(k) for k in TASK_INPUT_KEYS}}
     if out.get("fixture_dir"):
         out["fixture_dir"] = os.path.relpath(out["fixture_dir"], Path(spec["path"]).parent)
@@ -1189,6 +1195,61 @@ def _archive_left_message(run_id, left, differs, unpruned=()):
     return " Also: ".join(parts)
 
 
+NO_VERDICT = "A check has nothing to look at, so none is recorded as failed and the attempt gets no verdict"
+
+
+def broken_link(spec):
+    """A link among the starting files that leads nowhere; None for none. The copy follows links, so no attempt
+    can start with it."""
+    fixture = spec["task"]["fixture_dir"]
+    if not fixture:
+        return None
+    leave_out = specmod.fixture_filter(spec, os.path.join(spec["trial"]["workspace_root"], "attempt"))
+    seen = set()  # linked folders, so a link that leads back ends
+
+    def look(folder):
+        real = os.path.realpath(folder)
+        if real in seen:
+            return None
+        seen.add(real)
+        try:
+            names = sorted(os.listdir(folder))
+        except OSError:
+            return None
+        for name in names:
+            path = os.path.join(folder, name)
+            if leave_out(folder, [name]):
+                continue
+            if os.path.islink(path) and not os.path.exists(path):
+                return os.path.relpath(path, fixture)
+            if os.path.isdir(path) and (found := look(path)):
+                return found
+        return None
+    return look(fixture)
+
+
+def environment_fixture(spec, workspace):
+    """Refuse starting files that cannot go into an environment: a special file, or a link. A link to a file
+    inside the starting files is fine: the copy holds that file, as it does without an environment profile."""
+    fixture = spec["task"]["fixture_dir"]
+    if not fixture:
+        return
+    leave_out, root = specmod.fixture_filter(spec, workspace), os.path.realpath(fixture)
+    for folder, names, files in os.walk(fixture):
+        # A link is looked at even when the copy would leave it out, as in the Go CLI.
+        names[:] = [n for n in names if os.path.islink(os.path.join(folder, n)) or not leave_out(folder, [n])]
+        for source in (os.path.join(folder, n) for n in sorted(names + files)):
+            mode = os.lstat(source).st_mode
+            if stat.S_ISREG(mode) or stat.S_ISDIR(mode):
+                continue
+            target = os.path.realpath(source)
+            if stat.S_ISLNK(mode) and target.startswith(root + os.sep) and os.path.isfile(target):
+                continue
+            raise RuntimeError("environment fixtures must contain only regular files and directories; "
+                               "symlinks must lead to a file among them, and special files are not copied: "
+                               + os.path.relpath(source, fixture))
+
+
 def _place_of(folder):
     """The place record of a folder. (realpath: before Python 3.13, resolve() raises on a link that leads to itself.)"""
     dev, ino = util.file_id(folder)
@@ -1243,6 +1304,10 @@ def made_elsewhere(run_dir, state):
 class Run:
     _check_leftovers = ()  # what the checks left running (util.Leftover)
     _wanted = STAGES  # the stages of this call
+    cleaned_by_hand = False  # see run_matrix
+    _owed_inside = False  # a cleanup command that is still owed runs in the attempt's environment
+    _had_room = False  # disk space was set aside; when it is gone, the disk was full
+    _unsaved = False  # state.json is older than self.state: the last write of it failed
     _changed = ""  # recovery: what changed since the attempt, so its checks cannot be asked
     _pages = staticmethod(lambda run: None)  # makes the report pages again, offline
     extracted = False  # this call got asks from the reporter
@@ -1400,10 +1465,12 @@ class Run:
         return not workspace.exists()
 
     def save(self):
+        self._unsaved = True
         if not self.copied:
             self.run_dir.mkdir(parents=True, exist_ok=True)
             self.state["place"] = _place_of(self.run_dir)
-        write_json(self.state_path, self.state)
+        write_record(self.state_path, self.state)
+        self._unsaved = False
         if not self._git_asked:   # after the state: a folder with another file and no state is a damaged attempt
             self._git_asked = True
             util.own_folder(self.run_dir, ours=True, top=self.out_dir, siblings=True)
@@ -1426,6 +1493,98 @@ class Run:
             # or prevent cleanup when the output pipe has gone away.
             pass
 
+    def _begin(self, stage):
+        """Mark a stage as running (Go Run.begin)."""
+        try:
+            self.mark(stage, "running")
+        except OSError as exc:
+            if stage == "teardown":
+                self._teardown_not_run(exc)
+            raise
+        try:
+            self._has_room()
+        except RuntimeError:
+            if stage in NEED_ROOM:
+                raise
+
+    def _mark_anyway(self, stage, status, **extra):
+        """Mark how a stage ended. A record that cannot be written must not end what is still owed:
+        _last_save tries again and says so."""
+        try:
+            self.mark(stage, status, **extra)
+        except OSError:
+            pass
+
+    def _has_room(self):
+        """Set disk space aside for the records of the clean-up."""
+        self._room_in(self.run_dir)
+        self._had_room = True
+
+    def _room_in(self, folder):
+        try:
+            worker_owner.keep_room(folder, self._had_room)
+        except OSError:
+            raise RuntimeError(f"not started: the disk that holds {folder} is full. Make room there, then run the same "
+                               "command again") from None
+
+    def _last_save(self):
+        """Write the state once more when an earlier write of it failed; give back the room kept for that."""
+        try:
+            if self._unsaved:
+                self.save()
+        except OSError as exc:
+            self.log(f"[{self.run_id}] the end of this run is not on record: {exc}. Once it can be written again, "
+                     "run the same command")
+            raise
+        finally:
+            worker_owner.drop_room(self.run_dir)
+
+    def _teardown_not_run(self, exc):
+        """Say it aloud when the [[teardown]] commands cannot be run because nothing can be recorded: started
+        anyway, a rerun would check the result after what it needs was removed."""
+        if self.spec["teardown"]:
+            self.log(f"[{self.run_id}] TEARDOWN WAS NOT RUN: {self.run_dir} cannot be written ({exc}). Resources the task "
+                     "created may still exist. Once it can be written again, run the same command: it goes on where "
+                     "this run stopped, teardown included")
+
+    def _files_gone(self, ctx, so):
+        """Raise when the worker's files are lost."""
+        if self._lost(ctx["workspace"]):
+            raise RuntimeError(f"the worker's files are gone: {ctx['workspace']} did not exist any more (a temporary "
+                               f"folder that was emptied, a restart, or a command that removed it). {so}. For a new "
+                               "attempt at the task, use a new output_dir")
+
+    def _lost(self, workspace):
+        """The worker's folder is not there, or was not once: an empty folder made in its place, for the teardown,
+        does not bring the files back. A folder that comes back with something in it does (a disk that was not
+        mounted), unless a teardown ran in it since."""
+        try:
+            filled = bool(os.listdir(workspace))
+        except FileNotFoundError:
+            self.state.setdefault("files_gone", "away")
+        except OSError:
+            pass
+        else:
+            if filled and self.state.get("files_gone") == "away":
+                del self.state["files_gone"]
+                if not (self.state.get("archived") or {}).get("workspace"):
+                    self.state["stages"].pop("archive", None)  # it had nothing to keep then
+        return "files_gone" in self.state
+
+    def _swept(self, workspace):
+        """The worker's folder is gone and so is its neighbour, which no worker knows of: something emptied the place
+        they are in."""
+        beside = (self.state.get("paths") or {}).get("cache_dir")
+        return not Path(workspace).exists() and bool(beside) and not Path(beside).exists()
+
+    def _files_left(self):
+        """Name the workspace that an archive did not get to."""
+        src = (self.state.get("paths") or {}).get("workspace")
+        if src and self.status("execute") and not self.done("archive") and Path(src).exists() and not self.state.get("files_gone") \
+                and src != (self.state.get("archived") or {}).get("workspace"):
+            self.log(f"[{self.run_id}] the worker's files are still in {src}; run the same command again to move them into "
+                     "the run folder")
+
     def _sync_run_record(self):
         # Update derived metadata after stage/cleanup work so a failed write
         # cannot prevent teardown or archival.
@@ -1444,7 +1603,7 @@ class Run:
                 ready = False
             if not ready:   # only a report that is written again makes it ready
                 record["review_status"] = "incomplete"
-            write_json(path, record)
+            write_record(path, record)
 
     def ctx(self):
         paths = self.state.get("paths", {})
@@ -1530,6 +1689,7 @@ class Run:
         # ctx() prefers archived paths (this worker would land inside the report dir), and a done
         # archive stage would leave these new dirs, and any copied credentials, in workspace_root.
         self.state.pop("archived", None)
+        self.state.pop("files_gone", None)
         self.state["stages"].pop("archive", None)
         self.state["run_token"] = _rand()
         self.save()
@@ -1537,14 +1697,7 @@ class Run:
             # ajx's own folders inside the fixture (reports, earlier workspaces) are not the person's files.
             leave_out = specmod.fixture_filter(self.spec, paths["workspace"])
             if self.environment_profile:
-                for folder, names, files in os.walk(self.spec["task"]["fixture_dir"]):
-                    # A link is refused below even when the copy would leave it out, as in the Go CLI.
-                    names[:] = [n for n in names if os.path.islink(os.path.join(folder, n)) or not leave_out(folder, [n])]
-                    for source in (Path(folder) / n for n in names + files):
-                        mode = source.lstat().st_mode
-                        if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
-                            raise RuntimeError("environment fixtures must contain only regular files and directories; "
-                                               "symlinks and special files are not copied")
+                environment_fixture(self.spec, paths["workspace"])
             shutil.copytree(self.spec["task"]["fixture_dir"], paths["workspace"], dirs_exist_ok=True, ignore=leave_out)
             owncopy.own_copy(self.spec, paths["workspace"])
             self.state["fixture_in_git"] = util.in_repository(self.spec["task"]["fixture_dir"])
@@ -1557,14 +1710,14 @@ class Run:
             self.save()  # Durable ownership intent precedes any backend side effect.
             ctx = self.ctx()
             self.state["environment_report"] = self.runner.prepare(ctx)
-            write_json(self.run_dir / "environment.json",
+            write_record(self.run_dir / "environment.json",
                        {"execution_environment": self.state["environment_report"],
                         "agent_configuration": self.state.get("agent_configuration")})
             self.save()
         if self.configuration_profile:
             manifest = agent_configuration.prepare(self.configuration_profile, ctx, self.harness)
             self.state["agent_configuration"] = manifest
-            write_json(self.run_dir / "agent-configuration.json", manifest)
+            write_record(self.run_dir / "agent-configuration.json", manifest)
             self.save()
             ctx = self.ctx()
         self._auth_cleaned = False
@@ -1575,7 +1728,7 @@ class Run:
             preflight = envcheck.run_preflight(self.spec["preflight"], ctx["workspace"], self._shell_env(ctx),
                                                stop_on_failure=True,
                                                executor=lambda cmd: (check_stop(), self._command(cmd, ctx))[1])
-            write_json(self.run_dir / "preflight.json", preflight)
+            write_record(self.run_dir / "preflight.json", preflight)
             failed = [c for c in preflight if not c["passed"]]
             if failed:
                 raise RuntimeError(f"preflight {failed[0]['name']!r} failed ({envcheck.preflight_failure(failed[0])}); "
@@ -1593,12 +1746,12 @@ class Run:
             res = self._command(cmd, ctx)
             setup_results.append({k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at",
                                                        "stopped_at", "stdout", "stderr", "location")})
-            write_json(self.run_dir / "setup.json", setup_results)
+            write_record(self.run_dir / "setup.json", setup_results)
             if res["exit_code"] != 0:
                 raise RuntimeError(f"setup command failed: {cmd['run']!r} exit={res['exit_code']}")
             if self.environment_profile and cmd["location"] == "host":
                 self.runner.restore_worker_ownership(ctx)
-        write_json(self.run_dir / "setup.json", setup_results)
+        write_record(self.run_dir / "setup.json", setup_results)
         if self.environment_profile:
             report = self.state.get("environment_report") or {}
             actual_platform = report.get("platform") or {}
@@ -1640,7 +1793,7 @@ class Run:
             "execution_environment": self.state.get("environment_report"),
             "agent_configuration": self.state.get("agent_configuration"),
         }
-        write_json(self.run_dir / "environment.json", snapshot)
+        write_record(self.run_dir / "environment.json", snapshot)
         if problems:
             self.log(f"[{self.run_id}] auth warnings: {problems}")
         for warning in envcheck.warnings(checks, self.auth, view) + [envcheck.default_identity_warning(checks)]:
@@ -1649,6 +1802,13 @@ class Run:
         if checks["task_identity"] and not checks["task_identity"]["ok"]:
             self.log(f"[{self.run_id}] task identity check failed in the worker's tool shell: "
                      f"{checks['task_identity']['output']}")
+        try:
+            self._has_room()  # the paid worker's transcript would be lost
+        except RuntimeError:
+            if self.state.get("setup_started") or self.environment_profile:
+                raise RuntimeError(f"the worker was not started: the disk that holds {self.run_dir} is full. This attempt "
+                                   "cannot be prepared again: make room there, then use a new output_dir") from None
+            raise
 
     def _prepare_auth(self, ctx):
         """Note the files that the auth profile puts into the attempt's folders: its own cleanup can fail."""
@@ -1707,6 +1867,12 @@ class Run:
 
     def stage_execute(self):
         ctx = self.ctx()
+        try:
+            self._files_gone(ctx, "The worker was not started")
+        except RuntimeError:
+            self.state["worker_cleanup"] = {"status": "not_started", "confirmed": True,
+                                            "reason": "the workspace was gone before the worker started"}
+            raise
         self.log(f"[{self.run_id}] executing task with {self.harness.name} model={self.cell.get('model') or 'harness default'}")
         # Record what we can before launching so a crash mid-run still leaves a findable session.
         planned = self.harness.plan(ctx) or {}
@@ -1720,7 +1886,10 @@ class Run:
             if problems:   # refuse_start let the attempt in, to clean up what it began
                 raise RuntimeError("; ".join(problems))
             proc = self.harness.execute({**self.ctx(), "process_record": self.process_record})
-        except BaseException:
+        except BaseException as exc:
+            if getattr(exc, "output_lost", None):
+                self.state["execute"]["output_lost"] = exc.output_lost
+                self.log(f"[{self.run_id}] {envcheck.output_lost(self.state)}")
             if not worker_owner.launched(self.process_record):
                 self._no_worker_started()
             if self.state["execute"].get("runner_problem"):
@@ -1733,6 +1902,10 @@ class Run:
             self.log(f"[{self.run_id}] {envcheck.worker_problem(self.state)}")
         if not worker_owner.launched(self.process_record):
             self._no_worker_started()
+        if not Path(ctx["workspace"]).exists() and not self._swept(ctx["workspace"]):
+            self.state["execute"]["removed_workspace"] = True  # by the worker itself: nothing of its work holds
+        if lost := envcheck.output_lost(self.state):
+            self.log(f"[{self.run_id}] {lost}")
         self.save()
 
     def _no_worker_started(self):
@@ -1801,15 +1974,24 @@ class Run:
             check_stop()
             plugin, servers = plugins.get("check", check["type"])(), len(self._check_leftovers)
             unknown = (self.state.get("execute") or {}).get("runner_problem")  # no end of the worker: nothing to judge
-            if not unknown and self._needs_released(check):
+            removed = not unknown and (self.state.get("execute") or {}).get("removed_workspace")
+            if not unknown and not removed and self._needs_released(check):
                 unknown = "the attempt's environment is released"
-            try:
-                res = ({"passed": False, "not_made": True, "detail": f"could not check: {unknown}"} if unknown
-                       else plugin.run(check, ctx))
-            except Exception as exc:  # noqa: BLE001
-                res = {"passed": False, "detail": f"check crashed: {known_values.error(exc)}"}
-                if self.environment_profile and isinstance(exc, (environments.EnvironmentError, ValueError)):
-                    res["error"] = known_values.message(exc)  # the environment did not start the command
+            if unknown:
+                res = {"passed": False, "not_made": True, "detail": f"could not check: {unknown}"}
+            elif removed:
+                res = {"passed": False, "detail": "not run: the worker removed its workspace"}
+            else:
+                self._files_gone(ctx, NO_VERDICT)
+                try:
+                    res = plugin.run(check, ctx)
+                except Exception as exc:  # noqa: BLE001
+                    res = {"passed": False, "detail": f"check crashed: {known_values.error(exc)}"}
+                    if self.environment_profile and isinstance(exc, (environments.EnvironmentError, ValueError)):
+                        res["error"] = known_values.message(exc)  # the environment did not start the command
+                unstarted = res.get("exit_code") is None and not res.get("timed_out")
+                if not res["passed"] and (unstarted or self._swept(ctx["workspace"])):
+                    self._files_gone(ctx, NO_VERDICT)  # they went before it could start, or while it ran
             if settled:  # asked only for the server it starts, which a later check may need
                 results.append(first[i])
                 continue
@@ -1826,7 +2008,7 @@ class Run:
             errors = [] if check.get("allow_auth_errors") else envcheck.check_auth_errors(check, res)
             res.pop(SEEN, None)
             changed, cleaned = self._world_changed()
-            if changed and not errors and _answers_for_nothing(check, res, cleaned):
+            if changed and not removed and not errors and _answers_for_nothing(check, res, cleaned):
                 res = {**res, "passed": False, "not_made": True, "detail":
                        "could not check: before it was asked, ajx had ended or cleaned up what the worker left, so it means "
                        f"nothing that it {'passed' if res['passed'] else 'failed'} ({res['detail']})"}
@@ -1838,7 +2020,7 @@ class Run:
         not_made = [r["name"] for r in results if r.get("not_made")]
         # "not_run" also when no check failed and not every one could be made
         outcome = "not_run" if total == 0 or not_made and passed + len(not_made) == total else "succeeded" if passed == total else "partial" if passed else "failed"
-        write_json(self.run_dir / "verify.json", {
+        write_record(self.run_dir / "verify.json", {
             "window": {"start": started, "end": now()}, "passed": passed, "total": total,
             "outcome": envcheck.checked_outcome(outcome, self.state), "worker_problem": envcheck.worker_problem(self.state),
             "note": "ajx reporter verification, run after the task agent stopped; not part of the task",
@@ -2026,12 +2208,53 @@ class Run:
                 self._worker_stopped(False, "the group of an attempt without a launch record has no live members; "
                                             "no signal sent")
 
+    def _owed_teardown(self):
+        """Compare a cleanup that is not confirmed with the commands the trial names now. The attempt's own commands, as
+        recorded when it was made, count: owed are those that did not end well yet and that the trial no longer has.
+        Also returned: what teardown.json holds about its commands that do not run now."""
+        status = (self.state.get("teardown") or {}).get("status")
+        if (not status and self.done("teardown")) or self._own_cleanup_done():
+            return [], []
+        # without an environment profile every command runs on this machine, whatever it says
+        key = lambda run, location: (specmod.as_today(self.spec, run), location if self.environment_profile else None)  # noqa: E731
+        runs = {key(c["run"], c.get("location")) for c in self.spec["teardown"]}
+        try:
+            saved = read_json(self.run_dir / "teardown.json", []) or []
+        except (OSError, ValueError):
+            saved = []
+        saved = [r for r in saved if isinstance(r, dict)]
+        plan = read_json(self.out_dir / "matrix-plan.json", {}) or {}
+        # without task_inputs an older ajx made the attempt
+        wrote = ((plan["task_inputs"] or {}).get("teardown") or [] if "task_inputs" in plan
+                 else [{"run": r.get("cmd"), "location": r.get("location")} for r in saved])
+        carry, owed = [], []
+        for cmd in wrote:
+            k = key(cmd["run"], cmd.get("location"))
+            if k in runs:
+                continue
+            runs.add(k)  # the same command twice counts once
+            same = [r for r in saved if key(r.get("cmd"), r.get("location")) == k][-1:]
+            carry += same
+            last = same[0] if same else {}
+            if last.get("exit_code") != 0 or last.get("timed_out") or last.get("auth_errors"):
+                owed.append(cmd)
+        self._owed_inside = any(c.get("location") == "environment" for c in owed)
+        return carry, [c["run"] for c in owed]
+
+    def _own_cleanup_done(self):
+        """The attempt's own commands had ended well once, or the person said so. What later runs of other commands do is
+        told, but nothing is owed."""
+        state = self.state.get("teardown") or {}
+        return state.get("status") == "ok" or bool(state.get("own_done"))
+
     def _teardown_commands(self, ctx, results):
         """Run each [[teardown]] command. False: no workspace."""
         ran = Path(ctx["workspace"]).exists()
+        if self._lost(ctx["workspace"]) and ran:
+            self.state["files_gone"] = "for good"  # what is in the folder from now on is not the worker's
         if ran:
             # the record of an earlier attempt is replaced only once this one really starts
-            write_json(self.run_dir / "teardown.json", results)
+            write_record(self.run_dir / "teardown.json", results)
             for cmd in self.spec["teardown"]:
                 try:
                     if not ctx["run_token"] and envcheck.RUN_TOKEN_VAR in cmd["run"]:
@@ -2055,7 +2278,10 @@ class Run:
                                                         "stdout", "stderr", "location")},
                                 "auth_errors": [] if allowed else errors,
                                 **({"allowed_auth_errors": errors} if allowed else {})})
-                write_json(self.run_dir / "teardown.json", results)  # each finished command is on record
+                try:
+                    write_record(self.run_dir / "teardown.json", results)  # each finished command is on record
+                except OSError:  # it does not hold up the rest: the write after the last command decides
+                    pass
         return ran
 
     def _teardown_settled(self):
@@ -2066,17 +2292,20 @@ class Run:
                 or (self.state.get("environment_cleanup") or {}).get("confirmed") is not True
                 or util.worker_may_run(self.state)):
             return False
+        if self.state["teardown"].get("by_hand"):
+            return True
         commands = self.spec["teardown"]
         try:
             ran = read_json(self.run_dir / "teardown.json", []) or []
         except (OSError, ValueError):
             return False
-        if not isinstance(ran, list) or len(ran) != len(commands):
+        if not isinstance(ran, list):
             return False
-        for saved, cmd in zip(ran, commands):
-            if (not isinstance(saved, dict) or (specmod.as_today(self.spec, saved.get("cmd")), saved.get("location")) != (cmd["run"], cmd.get("location"))
-                    or not cmd.get("allow_auth_errors")
-                    and (saved.get("allowed_auth_errors") or auth_errors_of(saved, "stdout", "stderr"))):
+        for cmd in commands:  # the record can also hold commands that the trial no longer has
+            saved = [r for r in ran if isinstance(r, dict)
+                     and (specmod.as_today(self.spec, r.get("cmd")), r.get("location")) == (cmd["run"], cmd.get("location"))]
+            if not saved or not cmd.get("allow_auth_errors") and any(
+                    r.get("allowed_auth_errors") or auth_errors_of(r, "stdout", "stderr") for r in saved):
                 return False
         return not commands or any(cmd.get("location") == "environment" for cmd in commands)
 
@@ -2091,7 +2320,16 @@ class Run:
             self.log(f"[{self.run_id}] teardown is confirmed and its environment is released; nothing is repeated")
             return
         ctx = self.ctx()
-        results = []
+        results, owed = self._owed_teardown()
+        extra = {**({"owed": owed} if owed else {}), **({"own_done": True} if self._own_cleanup_done() else {})}
+        if self.cleaned_by_hand:
+            if self.done("prepare") and self.status("execute") not in TERMINAL:
+                raise RuntimeError("the worker of this attempt has not run yet, so there is nothing to confirm")
+            self._ensure_worker_stopped()
+            self.state["teardown"] = {"status": "ok", "commands": 0, "failed": [], "auth_errors": [], "by_hand": now()}
+            self.log(f"[{self.run_id}] cleanup is confirmed by hand (--cleaned-by-hand): no command ran")
+            self.save()
+            return
         retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
         rerun = "repeats" if self._setup_cut() else "does not repeat"
         earlier = self.state.get("teardown")
@@ -2100,10 +2338,14 @@ class Run:
             # (a second Ctrl-C, a signal) leaves this record, so nothing reads it as confirmed:
             # a rerun does not repeat a cleanup that a signal interrupted. (After a kill of ajx
             # the stage is still "running", and a rerun does repeat it.)
-            self.state["teardown"] = {"status": "unfinished", "commands": 0, "failed": [], "auth_errors": []}
-            if not (self.run_dir / "teardown.json").exists():  # the notices link to it
-                write_json(self.run_dir / "teardown.json", results)
-            self.save()
+            self.state["teardown"] = {"status": "unfinished", "commands": 0, "failed": [], "auth_errors": [], **extra}
+            try:
+                if not (self.run_dir / "teardown.json").exists():  # the notices link to it
+                    write_record(self.run_dir / "teardown.json", results)
+                self.save()
+            except OSError as exc:
+                self._teardown_not_run(exc)
+                raise
         in_container = self._in_container() and self._teardown_in_environment()
         try:
             # A stop cuts a teardown in a container also in a parallel run: its container is removed next.
@@ -2120,6 +2362,10 @@ class Run:
                     self.save()
                     raise
                 ran = self._teardown_commands(ctx, results)
+        except OSError as exc:
+            if not results:  # the record comes first: no command was started
+                self._teardown_not_run(exc)
+            raise
         except KeyboardInterrupt:
             if in_container:
                 self.log(f"[{self.run_id}] teardown unfinished: it was interrupted. ajx now removes its container, so "
@@ -2130,20 +2376,47 @@ class Run:
                          f"it; resources the task created may still exist; finish it with "
                          f"`ajx run <trial> --runs {self.run_id} --stages {retry}`")
             raise
-        write_json(self.run_dir / "teardown.json", results)
         summary = envcheck.teardown_summary(results, len(self.spec["teardown"]), ran)
+        if owed and summary["status"] == "ok":
+            summary["status"] = (earlier or {}).get("status") or "skipped"
         self.state["teardown"] = summary  # before the wait below: a Ctrl-C in it does not undo what has passed
+        cut = None
         try:
             self._stop_check_leftovers()
-        finally:
-            if left := self._strays():  # it can still make what the teardown was to remove
-                summary["still_running"] = left
-                if summary["status"] == "ok":
-                    summary["status"] = "failed"
-            self.save()
+        except BaseException as exc:  # noqa: BLE001 - raised below, once the answer is on record
+            cut = exc
+        if left := self._strays():  # it can still make what the teardown was to remove
+            summary["still_running"] = left
+            if summary["status"] == "ok":
+                summary["status"] = "failed"
         if self.state["teardown"]["status"] != "ok":
+            self.state["teardown"].update(extra)
+        try:
+            write_record(self.run_dir / "teardown.json", results)
+            self.save()
+        except OSError as exc:
+            if cut:
+                raise cut
+            raise RuntimeError(f"{len(results)} of {len(self.spec['teardown'])} teardown command(s) ran, but that could not "
+                               f"be recorded (a rerun runs them again): {exc}") from exc
+        if cut:
+            raise cut
+        if self.state["teardown"]["status"] == "skipped" and not ran and self.environment_profile:
+            self.log(f"[{self.run_id}] teardown skipped: its commands run in {ctx['workspace']}, and that folder is gone, so "
+                     "they cannot be run any more. Resources the task created may still exist: look for them and remove "
+                     f"them yourself. Then `ajx run <trial> --runs {self.run_id} --stages release,render,archive` gives up "
+                     "the environment")
+        elif self.state["teardown"]["status"] == "skipped" and not ran:
+            folder = shlex.quote(str(ctx["workspace"]))
+            self.log(f"[{self.run_id}] teardown skipped: its commands run in {ctx['workspace']}, and that folder is gone. "
+                     f"Resources the task created may still exist. If the files can come back (a disk that is not mounted), bring "
+                     f"them back first. Else make the folder again (`mkdir -p {folder}`), then `ajx "
+                     f"run <trial> --runs {self.run_id} --stages {retry}`"
+                     + render.teardown_owed(self.state))
+        elif self.state["teardown"]["status"] != "ok":
             self.log(f"[{self.run_id}] teardown {self.state['teardown']['status']}: resources the task created may "
-                     f"still exist; see teardown.json, then `ajx run <trial> --runs {self.run_id} --stages {retry}`")
+                     f"still exist; see teardown.json, then `ajx run <trial> --runs {self.run_id} --stages {retry}`"
+                     + render.teardown_owed(self.state))
         env = read_json(self.run_dir / "environment.json", {})
         if self.environment_profile:
             try:
@@ -2154,11 +2427,22 @@ class Run:
             env["harness_version_after"] = self.harness.version()
         if self.worker_ran:   # a cleanup that comes later says nothing about the product the worker had
             env["product_version_after"] = self._product_version(ctx) if Path(ctx["workspace"]).exists() else None
-        write_json(self.run_dir / "environment.json", env)
+        try:
+            write_record(self.run_dir / "environment.json", env)
+        except OSError as exc:
+            if not worker_owner.disk_full(exc):
+                raise
+            # the teardown itself is done and on record
+            self.log(f"[{self.run_id}] the versions after the run are not on record: {exc}")
 
     def stage_normalize(self):
         ctx = self.ctx()
         tel = self.harness.normalize(ctx, "execute")
+        if lost := envcheck.output_lost(self.state):
+            tel["limitations"].append(lost)
+            for count in ("tool_status", "usage_status"):
+                if tel.get(count) == "complete":
+                    tel[count] = "partial"
         assign_ids(tel)
         tel["isolation_flags"] = isolation_scan(tel, self.spec, self.state)
         if self.status("execute") != "done":
@@ -2299,7 +2583,7 @@ class Run:
                 or (self.state.get("teardown") or {}).get("status") != "ok")
 
     def _teardown_in_environment(self):
-        return any(cmd.get("location") == "environment" for cmd in self.spec["teardown"])
+        return self._owed_inside or any(cmd.get("location") == "environment" for cmd in self.spec["teardown"])
 
     def _in_container(self):
         return bool(self.environment_profile) and self.environment_profile["backend"] == "container"
@@ -2336,7 +2620,10 @@ class Run:
             self.state["environment_cleanup"] = {
                 "status": "interrupted", "confirmed": False, "backend": "container",
                 "name": self.state["environment"].get("name"), "error": "stopped before the container was removed"}
-            self.save()
+            try:
+                self.save()
+            except OSError:  # the line below names it all the same
+                pass
         if self._released():
             self.log(f"[{self.run_id}] container {self.state['environment'].get('name')} is removed")
         elif left := render.left_container(self.state, self.run_id):
@@ -2371,7 +2658,7 @@ class Run:
             self.save()
             environment = read_json(self.run_dir / "environment.json", {})
             environment["environment_cleanup"] = result
-            write_json(self.run_dir / "environment.json", environment)
+            write_record(self.run_dir / "environment.json", environment)
         if result.get("confirmed") is not True:
             raise RuntimeError(f"environment cleanup was not confirmed: {result.get('status', 'unknown')}")
 
@@ -2569,6 +2856,8 @@ class Run:
         for key, dest in (("workspace", "workspace"), ("config_dir", "harness-config"), ("home_dir", "agent-home")):
             src = paths.get(key)
             owned = self.state.get("owned_paths")
+            if key == "workspace" and src and not moved.get(key) and not os.path.lexists(self.run_dir / dest) and self._lost(src):
+                self.log(f"[{self.run_id}] archive: the worker's files are gone, nothing was kept: {src} did not exist any more")
             if not src or not (owned is None or src in owned) or not Path(src).exists():
                 continue
             if key == "workspace" and stays:
@@ -2647,7 +2936,7 @@ class Run:
                         holder[key] = moved[root] + old[len(paths[root]):]
                         changed = True
             if changed:
-                write_json(self.run_dir / name, data)
+                write_record(self.run_dir / name, data)
         if left or differs or unpruned:
             raise RuntimeError(_archive_left_message(self.run_id, left, differs, unpruned))
 
@@ -2663,7 +2952,7 @@ class Run:
             tracked = name in STAGES and name != stage
             try:
                 if tracked:
-                    self.mark(name, "running")
+                    self._begin(name)
                 self._gate.open = name != "release"  # nothing cuts the removal
                 action()
                 self._gate.open = False
@@ -2676,10 +2965,15 @@ class Run:
             else:
                 result = {"status": "done"}
             cleanup["steps"][name] = result
-            if tracked:
-                self.mark(name, **result)
-            else:
-                self.save()
+            if name == "teardown" and result["status"] == "error":
+                self.log(f"[{self.run_id}] teardown failed: {result['error'].partition(': ')[2]}")
+            try:
+                if tracked:
+                    self.mark(name, **result)
+                else:
+                    self.save()
+            except OSError:  # the next step is owed all the same; _last_save tries again and says so
+                pass
 
         def released():
             return (not self.environment_profile or not self.state.get("environment")
@@ -2711,6 +3005,8 @@ class Run:
             if not self.done("archive"):
                 # Failed release and --keep-workspace retain evidence roots, never copied auth.
                 attempt("credentials", self._purge_credentials)
+            if not keep_workspace:
+                self._files_left()
 
     def _detect_interrupted(self):
         # A stage that still runs was cut by a kill: since when, and when that was found. A command of the trial may
@@ -2727,6 +3023,8 @@ class Run:
                                                      "owned paths and environment for cleanup without replay",
                       started_at=None)   # when it was cut is not known: see "cut"
             self.log(f"[{self.run_id}] prepare was interrupted; cleaning up the recorded attempt")
+        if self.status("teardown") == "running" and (self.state.get("teardown") or {}).get("status") == "ok":
+            self.mark("teardown", "done")  # every command had passed; only the mark of its end is missing
         if self.status("execute") == "running":
             self._end_worker(recovery=True)
             ex = self.state.get("execute") or {}
@@ -2753,7 +3051,7 @@ class Run:
             return True  # A failed owned attempt is evidence, not permission to allocate a replacement.
         if stage == "prepare" and st == "interrupted":
             return setup_may_have_run(self.spec, self.state)  # cut before any setup: as after a kill, it is prepared again
-        if st == "interrupted" and stage in REDO_WHEN_INTERRUPTED:
+        if st == "interrupted" and (stage in REDO_WHEN_INTERRUPTED or stage == "archive"):  # archive can always be repeated
             return False  # e.g. Stop during reporting: finish the report instead of leaving it half written
         if stage == "extract" and self._asks_owed() or stage == "narrate" and self._journey_owed():
             return False
@@ -2784,6 +3082,18 @@ class Run:
         stop, a further one cuts only a clean-up step that runs, never the removal of the container
         (_cleanup_interrupted opens the gate for a step). Elsewhere it is only noted: it must not end the clean-up.
         The raise itself does not close the gate: Python can drop it, in a __del__ for one."""
+        if not self.status("execute"):  # before anything is marked: the attempt can still start
+            try:
+                if self.done("prepare") and (not stages or "execute" in stages):
+                    self._has_room()
+                elif self.status("prepare") not in TERMINAL and (not stages or "prepare" in stages):
+                    # In the folder above: a run folder that holds something and no state is refused.
+                    try:
+                        self._room_in(self.out_dir)
+                    finally:
+                        worker_owner.drop_room(self.out_dir)
+            except RuntimeError as exc:
+                raise OSError(str(exc)) from None
         self._gate.open = True
         with noted_stops(self._gate):
             return self._go_recorded(stages, keep_workspace)
@@ -2799,8 +3109,13 @@ class Run:
                     self._sync_run_record()
                 except Exception as exc:  # preserve the original interruption/failure
                     self.log(f"[{self.run_id}] final run.json update failed: {known_values.message(exc)}")
+                try:
+                    self._last_save()
+                except OSError:
+                    pass
                 raise
             self._sync_run_record()
+            self._last_save()
             return state
         finally:
             try:
@@ -2902,6 +3217,7 @@ class Run:
         if keep_workspace and "archive" in wanted:
             wanted.remove("archive")
         self._wanted = wanted = self._in_order(wanted)
+        self.state["wanted"] = list(wanted)  # saved with the next mark: `ajx status` tells a pause from an end without a word
         redo = ()  # checks that were asked again: the report was made with the older ones
         # A plain rerun that tells the journey or extracts the asks again (they had failed) also does again
         # what is made from them: finished asks or a finished report would still show the failure.
@@ -2925,7 +3241,7 @@ class Run:
                 # Inside the try: an interruption while marking still takes the handled cleanup below.
                 if stage not in CLEANUP_STAGES:
                     check_stop()  # a parallel run was stopped: start nothing more, clean up
-                self.mark(stage, "running")
+                self._begin(stage)
                 # Never check, release or move files under a worker that may be live. The checks still see
                 # the servers it left; everything it started ends before the files move.
                 if stage == "verify":
@@ -2941,11 +3257,17 @@ class Run:
                         except ProcessRecoveryError as problem:
                             unstopped = problem
                     raise
+                if stage == "verify" and self.state.pop("no_verdict", None):  # so say the digest and the pages
+                    for late in ("normalize", "measure", "render"):
+                        if self.state["stages"].pop(late, None):
+                            wanted.append(late)
                 self.mark(stage, "done")
                 if stage == "verify" and (self.run_dir / "run.json").is_file():
                     redo = ("measure", "render")
             except Exception as exc:  # noqa: BLE001
-                self.mark(stage, "error", error=known_values.error(exc), trace=known_values.trace(exc)[-3000:])
+                if stage == "verify":
+                    self.state["no_verdict"] = True
+                self._mark_anyway(stage, "error", error=known_values.error(exc), trace=known_values.trace(exc)[-3000:])
                 self.log(f"[{self.run_id}] {stage} failed: {known_values.message(exc)}")
                 if unstopped:
                     # A lost owner is not a normal task failure: do not verify beside a worker that may run.
@@ -3069,7 +3391,7 @@ class Run:
         """Close an attempt whose prepare did not finish; a rerun repeats what is not confirmed yet."""
         steps = []
         if self._setup_cut() and (self.state.get("teardown") or {}).get("status") != "ok":
-            if not render.teardown_gone(self.state) and not self._teardown_cut():  # else they have nowhere to run
+            if self.cleaned_by_hand or not render.teardown_gone(self.state) and not self._teardown_cut():  # else they have nowhere to run
                 steps.append("teardown")
         elif self._setup_cut() and not self.done("teardown"):
             self.mark("teardown", "done")  # every command had passed; only what follows them was cut
@@ -3116,11 +3438,11 @@ class Run:
 
     def _safe(self, stage):
         try:
-            self.mark(stage, "running")
+            self._begin(stage)
             getattr(self, f"stage_{stage}")()
             self.mark(stage, "done")
         except Exception as exc:  # noqa: BLE001
-            self.mark(stage, "error", error=known_values.message(exc))
+            self._mark_anyway(stage, "error", error=known_values.message(exc))
 
 
 def _go_parallel(runs, parallel, stages, keep_workspace):
@@ -3288,7 +3610,8 @@ def unplanned(spec, out):
 
 
 def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=print, dry_run=False, synthesize=True,
-               only_runs=None):
+               only_runs=None, cleaned_by_hand=False):
+    """`cleaned_by_hand`: the person says the named attempts are cleaned up; teardown runs no command."""
     log = never_raising(log)
     recovery = bool(spec.get("_cleanup_only"))
     if recovery and not cleanup_only(stages):
@@ -3342,6 +3665,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 raise specmod.SpecError("no recorded attempts were found for cleanup")
             log("Recovering original attempts with cleanup and offline rendering only.")
         runs = [] if dry_run else [Run(spec, c, r, log) for c, r in plan]
+        for run in runs:
+            run.cleaned_by_hand = cleaned_by_hand
         for run in runs if recovery else ():
             run.refuse_place(stages)
         for run in runs if "verify" in (stages or ()) else ():  # before anything is done for the others
