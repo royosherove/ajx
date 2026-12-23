@@ -2485,6 +2485,11 @@ SPENT_TICKET = ("this link works once, for two minutes; it was used already or i
                 "Run `ajx console open <trial>` for a new one")
 
 
+# A console's key in a file: in its link, or in server.json and copies of it (quoted once more inside
+# JSON or HTML).
+_FILE_KEY = re.compile(rb"""(#token=|token(?:\\*"|&quot;|&#34;)\s*:\s*(?:\\*"|&quot;|&#34;))[A-Za-z0-9_-]{32}([^A-Za-z0-9_-]|$)""")
+
+
 def _handler(app):
     class Handler(http.server.BaseHTTPRequestHandler):
         server_version = "AJXConsole/1"  # HTTP/1.0: one request per connection, no unread-body reuse
@@ -2695,11 +2700,11 @@ def _handler(app):
                 raise ConsoleError("expected a JSON object")
             return data
 
-        def _send_file(self, target, data, ctype, extra=None):
-            # The cookie must not lead to a key: not to a console's own folder (it can be another trial's,
-            # made inside this one's output or workspace), and not to a file that holds this console's key.
-            if self._cookie_only and (".ajx-console" in map(str.lower, target.parts) or app.token.encode() in data):
-                return self._json(404, {"error": "not found"})
+        def _send_file(self, data, ctype, extra=None):
+            if self._cookie_only:
+                # It can hold this console's key or another one's (a trial made inside a workspace has its
+                # own), and the cookie must not lead to either.
+                data = _FILE_KEY.sub(rb"\1(key hidden)\2", data.replace(app.token.encode(), b"(key hidden)"))
             self._send(200, data, ctype, extra)
 
         def _send(self, status, data, ctype, extra=None):
@@ -2730,7 +2735,7 @@ def _handler(app):
                 return self._json(404, {"error": "not found"})
             # Reports quote worker output: run them as an opaque origin, without the console's cookie.
             extra = {"Content-Security-Policy": REPORT_CSP} if target.suffix in (".html", ".svg") else None
-            self._send_file(target, target.read_bytes(), CONTENT_TYPES[target.suffix], extra)
+            self._send_file(target.read_bytes(), CONTENT_TYPES[target.suffix], extra)
 
         def _workspace_file(self, rel):
             """A file the worker wrote, as plain text (or a download), from inside its workspace only."""
@@ -2753,13 +2758,13 @@ def _handler(app):
             except UnicodeDecodeError:
                 safe = urllib.parse.quote(target.name, safe="")  # the worker chose this name: percent-encode it
                 ctype, extra = "application/octet-stream", {"Content-Disposition": f"attachment; filename*=UTF-8''{safe}"}
-            self._send_file(target, data, ctype, extra)
+            self._send_file(data, ctype, extra)
 
         def _log(self, name):
             target = state_dir(app.trial) / "logs" / Path(urllib.parse.unquote(name)).name
             if not target.is_file():
                 return self._json(404, {"error": "not found"})
-            self._send_file(Path(target.name), target.read_bytes(), "text/plain; charset=utf-8")   # its folder is the console's own
+            self._send_file(target.read_bytes(), "text/plain; charset=utf-8")
 
     return Handler
 

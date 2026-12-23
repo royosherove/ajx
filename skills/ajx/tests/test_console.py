@@ -621,22 +621,25 @@ class ServerTest(ServerCase):
                 self.assertEqual(self.request("/api/" + path, token=False, headers=hdrs)[0], 403, path)
         self.assertEqual(self.request("/api/session", {"ticket": value}, token=False)[0], 410)
         self.assertEqual(self.trial.read_bytes(), before)
-        # A file that holds the key (server.json when the output folder is the trial's own, or a copy of
-        # it in a workspace) must not hand it to one who has only the cookie.
-        write_json(report.with_name("copy.json"), {"token": key})
-        # Nor to another console's: a trial made inside this one's output or in a worker's workspace.
+        # A file can hold a key: this console's anywhere, or another's in its record and its link (a trial
+        # made in a worker's workspace has a console of its own). The page's own links open it without the key.
+        other = "k" * 31 + "-"
         write_json(report.with_name("state.json"), {"paths": {"workspace": str(report.parent)}})
-        report.with_name("out.txt").write_text("done")
-        other, logs = report.with_name("t") / ".ajx-console", console.state_dir(self.trial) / "logs"
-        for folder in (other, logs):
-            folder.mkdir(parents=True, exist_ok=True)
-        write_json(other / "server.json", {"token": "another"})
-        (logs / "1.log").write_text("log")
-        for path, want in (("/files/runs/demo-r1/copy.json", 404), ("/workspace/demo-r1/copy.json", 404),
-                           ("/files/runs/demo-r1/t/.ajx-console/server.json", 404),
-                           ("/workspace/demo-r1/t/.ajx-console/server.json", 404),
-                           ("/workspace/demo-r1/out.txt", 200), ("/logs/1.log", 200)):
-            self.assertEqual(self.request(path, token=False, headers={"Cookie": cookie})[0], want, path)
+        folder, logs = report.with_name("t") / ".ajx-console", console.state_dir(self.trial) / "logs"
+        for d in (folder, logs):
+            d.mkdir(parents=True, exist_ok=True)
+        write_json(folder / "server.json", {"token": other, "url": f"http://127.0.0.1:1/#token={other}"})
+        report.with_name("copy.txt").write_text(f'x{key}x {{\\"token\\": \\"{other}\\"}} &quot;token&quot;: &quot;{other}&quot; '
+                                                f"#token={other}&tab=results #token={other}")
+        report.with_name("plain.txt").write_text(f'{{"token": "short", "x": "{other}"}} #token={other}{other}')
+        (logs / "1.log").write_text(f"AJX Console: http://127.0.0.1:1/#token={other}\n")
+        for path in ("/files/runs/demo-r1/t/.ajx-console/server.json", "/workspace/demo-r1/t/.ajx-console/server.json",
+                     "/files/runs/demo-r1/copy.txt", "/workspace/demo-r1/copy.txt", "/logs/1.log"):
+            status, _, raw = self.request(path, token=False, headers={"Cookie": cookie})
+            self.assertEqual((status, key.encode() in raw, other.encode() in raw, b"(key hidden)" in raw),
+                             (200, False, False, True), path)
+            self.assertNotIn(b"(key hidden)", self.request(path)[2], path)
+        self.assertNotIn(b"hidden", self.request("/workspace/demo-r1/plain.txt", token=False, headers={"Cookie": cookie})[2])
 
     def test_a_one_time_link_opens_the_page_once(self):
         key = self.info["token"]

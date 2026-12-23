@@ -59,31 +59,34 @@ func TestTheCookieOpensFilesAndNothingElse(t *testing.T) {
 	if after, _ := os.ReadFile(ts.trial); string(after) != string(before) {
 		t.Fatal("the trial changed")
 	}
-	// A file that holds the key (server.json when the output folder is the trial's own, or a copy of it
-	// in a workspace) must not hand it to one who has only the cookie.
-	put("copy.json", `{"token": "`+key+`"}`)
-	if status, _, _ := ts.request("/files/runs/demo-r1/copy.json", nil, false, map[string]string{"Cookie": cookie}); status != 404 {
-		t.Fatalf("a file with the key: %d", status)
-	}
-	// Nor to another console's: a trial made inside this one's output or in a worker's workspace.
-	put("state.json", `{"paths": {"workspace": "`+folder+`"}}`)
-	put("out.txt", "done")
+	// A file can hold a key: this console's anywhere, or another's in its record and its link (a trial
+	// made in a worker's workspace has a console of its own). The page's own links open it without the key.
+	other := strings.Repeat("k", 31) + "-"
 	logs := filepath.Join(StateDir(ts.trial), "logs")
 	for _, dir := range []string{logs, filepath.Join(folder, "t", ".ajx-console")} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	put("t/.ajx-console/server.json", `{"token": "another"}`)
-	if err := os.WriteFile(filepath.Join(logs, "1.log"), []byte("log"), 0o644); err != nil {
+	put("state.json", `{"paths": {"workspace": "`+folder+`"}}`)
+	put("t/.ajx-console/server.json", "{\n  \"token\": \""+other+"\",\n  \"url\": \"http://127.0.0.1:1/#token="+other+"\"\n}")
+	put("copy.txt", "x"+key+`x {\"token\": \"`+other+`\"} &quot;token&quot;: &quot;`+other+"&quot; #token="+other+"&tab=results #token="+other)
+	put("plain.txt", `{"token": "short", "x": "`+other+`"} #token=`+other+other)
+	if err := os.WriteFile(filepath.Join(logs, "1.log"), []byte("AJX Console: http://127.0.0.1:1/#token="+other+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for path, want := range map[string]int{"/files/runs/demo-r1/t/.ajx-console/server.json": 404,
-		"/workspace/demo-r1/t/.ajx-console/server.json": 404, "/workspace/demo-r1/copy.json": 404,
-		"/workspace/demo-r1/out.txt": 200, "/logs/1.log": 200} {
-		if status, _, _ := ts.request(path, nil, false, map[string]string{"Cookie": cookie}); status != want {
-			t.Errorf("%s with the cookie: %d, not %d", path, status, want)
+	for _, path := range []string{"/files/runs/demo-r1/t/.ajx-console/server.json", "/workspace/demo-r1/t/.ajx-console/server.json",
+		"/files/runs/demo-r1/copy.txt", "/workspace/demo-r1/copy.txt", "/logs/1.log"} {
+		status, _, body := ts.request(path, nil, false, map[string]string{"Cookie": cookie})
+		if status != 200 || strings.Contains(string(body), key) || strings.Contains(string(body), other) || !strings.Contains(string(body), "(key hidden)") {
+			t.Errorf("%s with the cookie: %d", path, status)
 		}
+		if _, _, body := ts.request(path, nil, true, nil); strings.Contains(string(body), "(key hidden)") {
+			t.Errorf("%s with the key is not the file itself", path)
+		}
+	}
+	if _, _, body := ts.request("/workspace/demo-r1/plain.txt", nil, false, map[string]string{"Cookie": cookie}); strings.Contains(string(body), "hidden") {
+		t.Errorf("no key in it, but changed: %s", body)
 	}
 }
 

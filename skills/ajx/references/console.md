@@ -55,7 +55,8 @@ again: until then its cookie still holds the key.
 
 The page sends the key itself, in a header. Its cookie, which a browser also sends to other servers
 on `127.0.0.1`, holds another value: that one opens reports, logs and the worker's files, and cannot
-save, check, start or stop anything.
+save, check, start or stop anything. A console key in such a file reads `(key hidden)` in the tab
+that the link opens.
 
 A console kept in the terminal is a console like any other. `ajx console list` shows it with its
 folder and link, whatever folder the terminal stood in, and `ajx console stop` and

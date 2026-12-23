@@ -194,25 +194,20 @@ func (a *app) dispatch(r *http.Request) (resp response) {
 	if method == "POST" && path == "/api/session" {
 		return a.session(r)
 	}
-	keyed := same(r.Header.Get("X-AJX-Token"), a.token)
-	if !keyed {
+	if !same(r.Header.Get("X-AJX-Token"), a.token) {
 		if !a.viewing(r, method, path) {
 			return jsonResponse(403, M{"error": needKey}, nil)
 		}
-		defer func() { // a file can hold the key (a copy of server.json, say): the cookie must not lead to it
-			if bytes.Contains(resp.body, []byte(a.token)) {
-				resp = notFound()
-			}
-		}()
+		defer func() { resp.body = a.hideKeys(resp.body) }()
 	}
 	if method == "GET" && strings.HasPrefix(path, "/files/") {
-		return a.file(path[len("/files/"):], keyed)
+		return a.file(path[len("/files/"):])
 	}
 	if method == "GET" && strings.HasPrefix(path, "/logs/") {
 		return a.log(path[len("/logs/"):])
 	}
 	if method == "GET" && strings.HasPrefix(path, "/workspace/") {
-		return a.workspaceFile(path[len("/workspace/"):], keyed)
+		return a.workspaceFile(path[len("/workspace/"):])
 	}
 	body, raw := M{}, []byte("{}")
 	if method == "POST" {
@@ -486,6 +481,17 @@ func (a *app) viewing(r *http.Request, method, path string) bool {
 	return method == "GET" && file && same(a.cookie(r), a.view)
 }
 
+// A console's key in a file: in its link, or in server.json and copies of it
+// (quoted once more inside JSON or HTML).
+var fileKey = regexp.MustCompile(`(#token=|token(?:\\*"|&quot;|&#34;)\s*:\s*(?:\\*"|&quot;|&#34;))[A-Za-z0-9_-]{32}([^A-Za-z0-9_-]|$)`)
+
+// hideKeys: a file can hold this console's key or another one's (a trial made
+// inside a workspace has its own), and the cookie must not lead to either.
+func (a *app) hideKeys(data []byte) []byte {
+	data = bytes.ReplaceAll(data, []byte(a.token), []byte("(key hidden)"))
+	return fileKey.ReplaceAll(data, []byte("${1}(key hidden)${2}"))
+}
+
 // newTicket is what the browser gets on its command line, where other users of
 // the machine can read it: worth the key once, for two minutes.
 func (a *app) newTicket() string {
@@ -571,18 +577,7 @@ func (a *app) static(name, ctype string, csp bool) response {
 
 func notFound() response { return jsonResponse(404, M{"error": "not found"}, nil) }
 
-// consoleState: target is in a console's own folder, where that console's key
-// is. It can be another trial's, made inside this one's output or workspace.
-func consoleState(target string) bool {
-	for _, part := range strings.Split(target, string(os.PathSeparator)) {
-		if strings.EqualFold(part, ".ajx-console") {
-			return true
-		}
-	}
-	return false
-}
-
-func (a *app) file(rel string, keyed bool) response {
+func (a *app) file(rel string) response {
 	sp, _ := load(a.trial)
 	root := resolvePath(outputDir(a.trial, sp))
 	name, err := url.PathUnescape(rel)
@@ -597,7 +592,7 @@ func (a *app) file(rel string, keyed bool) response {
 	}
 	inside := target == root || strings.HasPrefix(target, root+string(os.PathSeparator))
 	ctype, known := contentTypes[pySuffix(filepath.Base(target))]
-	if !inside || !isFile(target) || !known || !keyed && consoleState(target) {
+	if !inside || !isFile(target) || !known {
 		return notFound()
 	}
 	data, err := os.ReadFile(target)
@@ -614,7 +609,7 @@ func (a *app) file(rel string, keyed bool) response {
 
 // workspaceFile is a file the worker wrote, as plain text (or a download),
 // from inside its workspace only.
-func (a *app) workspaceFile(rel string, keyed bool) response {
+func (a *app) workspaceFile(rel string) response {
 	runID, inner, _ := strings.Cut(pyUnquote(rel), "/")
 	sp, _ := load(a.trial)
 	d := filepath.Join(outputDir(a.trial, sp), "runs", pyfmt.Name(runID))
@@ -627,7 +622,7 @@ func (a *app) workspaceFile(rel string, keyed bool) response {
 		target = inner // pathlib: an absolute part replaces the root
 	}
 	target, base := resolvePath(target), resolvePath(root)
-	if !(target == base || strings.HasPrefix(target, base+string(os.PathSeparator))) || !isFile(target) || !keyed && consoleState(target) {
+	if !(target == base || strings.HasPrefix(target, base+string(os.PathSeparator))) || !isFile(target) {
 		return notFound()
 	}
 	f, err := os.Open(target)
