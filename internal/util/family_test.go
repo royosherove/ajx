@@ -2,7 +2,9 @@ package util
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -448,5 +450,37 @@ func TestAProcessIsKnownByItsStart(t *testing.T) {
 	rec := ProcessRecord{PID: os.Getpid(), Started: other}
 	if active, err := rec.active(); active || err != nil {
 		t.Fatal(active, err)
+	}
+}
+
+// The result was said before ajx, frozen until then, looks at the time limit.
+func TestAResultThatWaitsOnTheLineCounts(t *testing.T) {
+	for i := 0; i < 50; i++ {
+		mine, its, err := socketPair()
+		if err != nil {
+			t.Fatal(err)
+		}
+		owner, err := net.FileConn(its)
+		its.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := ProcessRecord{PID: 4711, Token: "t", Socket: filepath.Join(t.TempDir(), "control.sock")}
+		_ = json.NewEncoder(owner).Encode(lineMessage{Result: &processResult{ExitCode: 7}})
+		go func() {
+			var asked map[string]string
+			_ = json.NewDecoder(owner).Decode(&asked)
+			_ = json.NewEncoder(owner).Encode(processReply{PID: 4711, N: asked["n"]})
+		}()
+		line := newWorkerLine(mine)
+		workerLines.Store(rec.Socket, line)
+		go line.read()
+		result, ok := line.endedBefore(rec)
+		workerLines.Delete(rec.Socket)
+		mine.Close()
+		owner.Close()
+		if !ok || result.ExitCode != 7 {
+			t.Fatalf("round %d: lost: %v %v", i, result, ok)
+		}
 	}
 }

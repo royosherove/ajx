@@ -900,6 +900,20 @@ func (l *workerLine) ask(message map[string]string, deadline time.Time) (reply p
 	}
 }
 
+// endedBefore gives the result of a worker that has ended by now. An ajx that
+// was frozen (Ctrl-Z, a laptop that slept) can see its time limit before the
+// result that waits on the line. What is said arrives in order: once the owner
+// has answered, all it said before is read.
+func (l *workerLine) endedBefore(rec ProcessRecord) (processResult, bool) {
+	_, _ = processCall(rec, "status")
+	select {
+	case result := <-l.result:
+		return result, true
+	default:
+		return processResult{}, false
+	}
+}
+
 // lineTo is this ajx's own line to the owner of rec, or nil.
 func lineTo(rec ProcessRecord) *workerLine {
 	line, _ := workerLines.Load(rec.Socket)
@@ -1470,10 +1484,8 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 			lost = errors.New("worker owner exited before reporting the task result")
 		}
 		if interrupted || timedOut || lost != nil {
-			select { // it had ended just before
-			case proc = <-line.result:
-				interrupted, timedOut, lost = false, false, nil
-			default:
+			if ended, ok := line.endedBefore(rec); ok {
+				proc, interrupted, timedOut, lost = ended, false, false, nil
 			}
 		}
 		if lost != nil {
