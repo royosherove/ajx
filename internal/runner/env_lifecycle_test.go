@@ -1144,7 +1144,7 @@ func TestFixtureSymlinkIsRejectedWithoutReadingTarget(t *testing.T) {
 }
 
 // The last removal of a sign-in copy: never through a link (it can lead to the
-// person's own sign-in), and one folder it cannot open does not keep the rest.
+// person's own sign-in), and also in a folder that was closed.
 func TestReporterCopyIsPurgedButNeverThroughALink(t *testing.T) {
 	root := resolvePath(t.TempDir())
 	at := func(name string) string { return filepath.Join(root, name) }
@@ -1153,7 +1153,7 @@ func TestReporterCopyIsPurgedButNeverThroughALink(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{"login/auth.json", "x.reporter/config/auth.json", "x.reporter/config/zzz/.credentials.json"} {
+	for _, name := range []string{"login/auth.json", "x.reporter/config/auth.json", "x.reporter/config/aaa/auth.json", "x.reporter/config/zzz/.credentials.json"} {
 		if err := os.WriteFile(at(name), []byte("{}"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -1175,8 +1175,11 @@ func TestReporterCopyIsPurgedButNeverThroughALink(t *testing.T) {
 	if exists(at("x.reporter/config/auth.json")) || exists(at("x.reporter/config/zzz/.credentials.json")) {
 		t.Error("a copy stayed")
 	}
-	if os.Geteuid() != 0 && (len(said) != 1 || !strings.Contains(said[0], "may still be in")) {
+	if len(said) != 0 { // the closed folder is the caller's own: it is opened and looked through
 		t.Errorf("said %q", said)
+	}
+	if err := os.Chmod(at("x.reporter/config/aaa"), 0o700); err != nil || exists(at("x.reporter/config/aaa/auth.json")) {
+		t.Errorf("a copy stayed in the closed folder (%v)", err)
 	}
 }
 

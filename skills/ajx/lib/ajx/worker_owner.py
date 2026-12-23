@@ -909,13 +909,14 @@ class _Owner:
             self.line = None
 
 
-def _call(record, action, deadline, ask=ASK_SECONDS, wait=2):
-    """One message to the owner. OSError or ValueError: not reached. WorkerStopError: it is not ours."""
+def _call(record, action, deadline, ask=ASK_SECONDS, wait=2, line=True):
+    """One message to the owner. OSError or ValueError: not reached. WorkerStopError: it is not ours. `line` False: not
+    through the attempt's own line, which only the thread of that attempt may use."""
     left = deadline - time.monotonic()
     if left <= 0:
         raise TimeoutError
     message = json.dumps({"token": record["token"], "action": action, "ask": str(ask)}).encode() + b"\n"
-    own = _OWNERS.get(record["socket"])
+    own = _OWNERS.get(record["socket"]) if line else None
     if own and own.line:
         try:
             own.line.settimeout(min(left, wait))

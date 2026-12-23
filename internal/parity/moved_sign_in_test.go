@@ -49,6 +49,8 @@ func TestParityMovedSignIn(t *testing.T) {
 		{name: "its folder and a new one in its place", act: `mv "$(dirname "$OWN")" dot; mkdir "$(dirname "$OWN")"`},
 		{name: "its folder by a report call", act: `mv "$(dirname "$OWN")" "$CODEX_HOME/dot"; mkdir "$(dirname "$OWN")"`, stage: "extract"},
 		{name: "a copy", act: `cp "$OWN" auth.json; cp "$CODEX_HOME/auth.json" b`, stays: true},
+		{name: "a copy in a closed folder", act: `mkdir shut; cp "$OWN" shut/x; chmod 0 shut/x shut`, stays: true},
+		{name: "a copy in a workspace that is closed", act: `cp "$OWN" x; echo hi > out.txt; chmod 0 x .`, stays: true},
 		{name: "a closed copy", act: `cp "$OWN" x; chmod 0 x`, stays: true},
 		{name: "a closed copy with two names", act: `cp "$OWN" x; ln x y; chmod 0 x`, stays: true, unread: true},
 		{name: "a renewed copy in a kept workspace", act: renew + `mkdir b; cp "$CODEX_HOME/auth.json" b/`, more: []string{"--keep-workspace"}, stays: true},
@@ -172,7 +174,7 @@ config = "clean"
 				look := func(when, out string, code int, ended bool) {
 					t.Helper()
 					_ = os.Chmod(at("home/.codex"), 0o755)
-					_ = exec.Command("chmod", "-R", "u+rwX", at("ws")).Run()
+					_ = exec.Command("chmod", "-R", "u+rwX", at("ws"), at("repo")).Run()
 					signIns, mine := 0, 0
 					_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 						if err != nil || !d.Type().IsRegular() || strings.HasPrefix(path, at("bin")) {
@@ -205,7 +207,7 @@ config = "clean"
 						t.Errorf("%s: the person's file in its place: %v", when, there)
 					}
 					if c.alike || c.unread && when == "the run" {
-						if _, err := os.Lstat(at("repo/t/ajx-reports/p/t/runs/c-r1/workspace")); err == nil || code != 0 && !c.kill || !strings.Contains(out, "could not rule out that a Codex sign-in is in it") {
+						if _, err := os.Lstat(at("repo/t/ajx-reports/p/t/runs/c-r1/workspace")); err == nil || code != 0 && !c.kill || !strings.Contains(out, "could not rule out that a Codex sign-in is in it") || c.unread && !strings.Contains(out, "To keep it after all: `chmod -R u+rwX "+at("ws")) {
 							t.Errorf("%s: exit %d, stored %v\n%s", when, code, err == nil, out)
 						}
 					} else if c.stays {

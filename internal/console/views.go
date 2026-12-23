@@ -383,7 +383,7 @@ func progressText(rid, stage, status, d string, st, mark, sp M) string {
 		if len(v) == 0 {
 			return rid + ": verification recorded no results"
 		}
-		outcome, doubt := envcheck.TaskOutcome(v["outcome"], st), envcheck.VerdictDoubt(v["outcome"], len(listOr(v["checks_with_auth_errors"])), st)
+		outcome, doubt := envcheck.TaskOutcome(v["outcome"], st), envcheck.VerdictDoubt(v["outcome"], len(listOr(v["checks_with_auth_errors"])), len(listOr(v["check_notes"])), st)
 		if doubt != "" {
 			doubt = "; " + doubt
 		}
@@ -566,7 +566,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 			authErrors, checks = []any{}, []any{} // the earlier checks do not count, nor does what they met
 		}
 		verifyView = M{"outcome": outcome, "passed": verify["passed"], "total": verify["total"], "auth_errors": authErrors, "checks": checks, "doubt": nil}
-		if doubt := envcheck.VerdictDoubt(outcome, len(authErrors), st); doubt != "" {
+		if doubt := envcheck.VerdictDoubt(outcome, len(authErrors), len(listOr(verify["check_notes"])), st); doubt != "" {
 			util.MapOr(verifyView)["doubt"] = doubt
 		}
 	}
