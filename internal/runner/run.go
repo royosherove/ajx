@@ -59,6 +59,8 @@ type Run struct {
 	authCleaned     bool             // the auth plugin's own cleanup was called: once per copy
 	checkLeftovers  []*util.Leftover // what the checks left running
 	wanted          []string         // the stages of this call
+	hadRoom         bool             // disk space was set aside; when it is gone, the disk was full
+	unsaved         error            // why state.json is older than State; nil when it is not
 	changed         string           // recovery: what changed since the attempt, so its checks cannot be asked
 	pages           func()           // makes the report pages again, offline
 	extracted       bool             // this call got asks from the reporter
@@ -247,10 +249,11 @@ func nilIfEmpty(m M) any {
 
 func (r *Run) save() error {
 	if err := r.ownFolder(); err != nil {
+		r.unsaved = err
 		return err
 	}
-	if err := util.WriteJSON(r.StatePath, r.State); err != nil || r.gitAsked {
-		return err
+	if r.unsaved = util.WriteRecord(r.StatePath, r.State); r.unsaved != nil || r.gitAsked {
+		return r.unsaved
 	}
 	r.gitAsked = true // after the state: a folder with another file and no state is a damaged attempt
 	_, err := util.OwnFolder{Ours: true, Top: r.OutDir, Siblings: true}.Make(r.RunDir)
@@ -322,7 +325,7 @@ func (r *Run) syncRunRecord() error {
 	if render.ReviewStatus(r.RunDir, r.State) != "ready" { // only a report that is written again makes it ready
 		record["review_status"] = "incomplete"
 	}
-	return util.WriteJSON(path, record)
+	return util.WriteRecord(path, record)
 }
 
 func (r *Run) execState() M { return util.Map(r.State["execute"]) }
@@ -466,7 +469,56 @@ func (r *Run) readMap(name string) (M, error) {
 }
 
 func (r *Run) writeJSON(name string, data any) error {
-	return util.WriteJSON(filepath.Join(r.RunDir, name), data)
+	return util.WriteRecord(filepath.Join(r.RunDir, name), data)
+}
+
+const nothingToCheck = "A check has nothing to look at, so none is recorded as failed and the attempt gets no verdict"
+
+// filesGone is the error of a stage that needs the worker's files when they
+// are lost; nil when they are not.
+func (r *Run) filesGone(ctx *plugin.Ctx, so string) error {
+	if !r.lost(ctx.Workspace) {
+		return nil
+	}
+	return runtimeErr("the worker's files are gone: %s did not exist any more (a temporary folder that was emptied, a restart, "+
+		"or a command that removed it). %s. For a new attempt at the task, use a new output_dir", ctx.Workspace, so)
+}
+
+// lost reports whether the worker's folder is not there, or was not once: an
+// empty folder made in its place, for the teardown, does not bring the files
+// back. A folder that comes back with something in it does (a disk that was
+// not mounted), unless a teardown ran in it since.
+func (r *Run) lost(workspace string) bool {
+	entries, err := os.ReadDir(workspace)
+	switch {
+	case errors.Is(err, os.ErrNotExist) && r.State["files_gone"] == nil:
+		r.State["files_gone"] = "away"
+	case len(entries) > 0 && r.State["files_gone"] == "away":
+		delete(r.State, "files_gone")
+		if r.archived()["workspace"] == nil {
+			delete(r.stages(), "archive") // it had nothing to keep then
+		}
+	}
+	return r.State["files_gone"] != nil
+}
+
+// swept: the worker's folder is gone and so is its neighbour, which no worker
+// knows of: something emptied the place they are in.
+func (r *Run) swept(workspace string) bool {
+	beside := util.S(r.paths()["cache_dir"])
+	return !exists(workspace) && beside != "" && !exists(beside)
+}
+
+// teardownNotRun says it aloud when the [[teardown]] commands cannot be run
+// because nothing can be recorded: started anyway, a rerun would check the
+// result after what it needs was removed.
+func (r *Run) teardownNotRun(err error) error {
+	if err != nil && len(util.Maps(r.Spec["teardown"])) > 0 && !util.Interrupted(err) {
+		r.Log(fmt.Sprintf("[%s] TEARDOWN WAS NOT RUN: %s cannot be written (%v). Resources the task created may still exist. "+
+			"Once it can be written again, run the same command: it goes on where this run stopped, teardown included",
+			r.RunID, r.RunDir, err))
+	}
+	return err
 }
 
 // ------------------------------------------------------------------ stages
@@ -586,6 +638,7 @@ func (r *Run) stagePrepare() error {
 	// Ctx() prefers archived paths (this worker would land inside the report dir), and a done
 	// archive stage would leave these new dirs, and any copied credentials, in workspace_root.
 	delete(r.State, "archived")
+	delete(r.State, "files_gone")
 	delete(r.stages(), "archive")
 	r.State["run_token"] = randHex()
 	if err := r.save(); err != nil {
@@ -875,6 +928,13 @@ func (r *Run) stagePrepare() error {
 			r.Log(fmt.Sprintf("[%s] env warning: %s", r.RunID, warning))
 		}
 	}
+	if err := r.hasRoom(); err != nil { // the paid worker's transcript would be lost
+		if r.setupStarted() || r.EnvironmentProfile != nil {
+			return runtimeErr("the worker was not started: the disk that holds %s is full. This attempt cannot be prepared again: "+
+				"make room there, then use a new output_dir", r.RunDir)
+		}
+		return err
+	}
 	if ti := util.Map(checks["task_identity"]); len(ti) > 0 && !util.Truthy(ti["ok"]) {
 		r.Log(fmt.Sprintf("[%s] task identity check failed in the worker's tool shell: %s", r.RunID, pyStr(ti["output"])))
 	}
@@ -949,6 +1009,10 @@ func (r *Run) harnessFacts(ctx *plugin.Ctx, refresh bool) (M, error) {
 
 func (r *Run) stageExecute() error {
 	ctx := r.Ctx()
+	if err := r.filesGone(ctx, "The worker was not started"); err != nil {
+		r.State["worker_cleanup"] = M{"status": "not_started", "confirmed": true, "reason": "the workspace was gone before the worker started"}
+		return err
+	}
 	model := "harness default"
 	if util.Truthy(r.Cell["model"]) {
 		model = pyStr(r.Cell["model"])
@@ -1010,6 +1074,12 @@ func (r *Run) stageExecute() error {
 		r.State["worker_cleanup"] = M{"status": "not_started", "confirmed": true,
 			"reason": "harness returned without launching a tracked process"}
 	}
+	if executeErr == nil && !exists(ctx.Workspace) && !r.swept(ctx.Workspace) {
+		merged["removed_workspace"] = true // by the worker itself: nothing of its work holds
+	}
+	if lost := envcheck.OutputLost(r.State); lost != "" {
+		r.Log(fmt.Sprintf("[%s] %s", r.RunID, lost))
+	}
 	if err := r.save(); err != nil {
 		return err
 	}
@@ -1065,14 +1135,29 @@ func (r *Run) stageVerify() (err error) {
 		}
 		var res M
 		servers := len(r.checkLeftovers)
+		removed := unknown == "" && util.Truthy(r.execState()["removed_workspace"])
 		if unknown != "" {
 			res = M{"passed": false, "not_made": true, "detail": "could not check: " + unknown}
+		} else if removed {
+			res = M{"passed": false, "detail": "not run: the worker removed its workspace"}
 		} else if r.needsReleased(check) {
 			res = M{"passed": false, "not_made": true, "detail": "could not check: the attempt's environment is released"}
 		} else {
+			if err := r.filesGone(ctx, nothingToCheck); err != nil {
+				return err
+			}
 			res, err = runCheck(plug, check, ctx)
+			if util.Interrupted(err) || r.interrupted() {
+				return util.ErrInterrupted
+			}
+			unstarted := res["exit_code"] == nil && !util.Truthy(res["timed_out"])
+			if !util.Truthy(res["passed"]) && (unstarted || r.swept(ctx.Workspace)) {
+				if err := r.filesGone(ctx, nothingToCheck); err != nil { // they went before it could start, or while it ran
+					return err
+				}
+			}
 		}
-		if util.Interrupted(err) || r.interrupted() {
+		if r.interrupted() {
 			return util.ErrInterrupted
 		}
 		if err != nil {
@@ -1093,13 +1178,14 @@ func (r *Run) stageVerify() (err error) {
 			r.Log(fmt.Sprintf("[%s] could not check %s: %s", r.RunID, PyRepr(check["name"]), why))
 		}
 		// A check that could not authenticate says nothing about the agent's work, pass or fail
-		// (`! aws ... | grep -q i-` passes when aws has no credentials). stderr only: stdout is
-		// often the product's own output (a 401 page, CloudTrail records, lint codes).
+		// (`! aws ... | grep -q i-` passes when aws has no credentials). stdout is often the
+		// product's own output (a 401 page, CloudTrail records, lint codes): it counts only
+		// where the command sends its errors there.
 		var errs []string
 		if !util.Truthy(check["allow_auth_errors"]) {
-			errs = util.CheckAuthErrorsOf(res, util.S(check["run"]))
+			errs = envcheck.CheckAuthErrors(check, res)
 		}
-		if changed, cleaned := r.worldChanged(); changed && len(errs) == 0 && answersForNothing(check, res, cleaned) {
+		if changed, cleaned := r.worldChanged(); changed && !removed && len(errs) == 0 && answersForNothing(check, res, cleaned) {
 			said := "failed"
 			if util.Truthy(res["passed"]) {
 				said = "passed"
@@ -1213,11 +1299,11 @@ func (r *Run) stageTeardown() error {
 		r.State["teardown"] = M{"status": "unfinished", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}}
 		if !exists(filepath.Join(r.RunDir, "teardown.json")) { // the notices link to it
 			if err := r.writeJSON("teardown.json", mapsList(results)); err != nil {
-				return err
+				return r.teardownNotRun(err)
 			}
 		}
 		if err := r.save(); err != nil {
-			return err
+			return r.teardownNotRun(err)
 		}
 	}
 	rerun := "does not repeat"
@@ -1239,15 +1325,22 @@ func (r *Run) stageTeardown() error {
 		return err
 	}
 	if err := r.ensureWorkerStopped(); err != nil {
+		var recovery *ProcessRecoveryError
+		if !errors.As(err, &recovery) {
+			_ = r.teardownNotRun(err)
+		}
 		return cut(err)
 	}
 	ctx := r.Ctx()
 	unrun := "" // why a command did not run after a stop: Docker gave no answer
 	ran := exists(ctx.Workspace)
+	if r.lost(ctx.Workspace) && ran {
+		r.State["files_gone"] = "for good" // what is in the folder from now on is not the worker's
+	}
 	if ran {
 		// the record of an earlier attempt is replaced only once this one really starts
 		if err := r.writeJSON("teardown.json", mapsList(results)); err != nil {
-			return err
+			return r.teardownNotRun(err)
 		}
 		for _, cmd := range teardown {
 			var res M
@@ -1273,20 +1366,25 @@ func (r *Run) stageTeardown() error {
 			}
 			rec["auth_errors"] = errs
 			results = append(results, rec)
-			// each finished command is on record before the next starts
-			if err := r.writeJSON("teardown.json", mapsList(results)); err != nil {
-				return err
-			}
+			// Each finished command is on record before the next starts. One that cannot
+			// be written does not hold up the rest: the write below decides.
+			_ = r.writeJSON("teardown.json", mapsList(results))
 		}
 	}
-	if err := r.writeJSON("teardown.json", mapsList(results)); err != nil {
-		return err
-	}
+	err := r.writeJSON("teardown.json", mapsList(results))
 	r.State["teardown"] = envcheck.TeardownSummary(results, len(teardown), ran)
-	if err := r.save(); err != nil {
-		return err
+	if err = errors.Join(err, r.save()); err != nil {
+		return runtimeErr("%d of %d teardown command(s) ran, but that could not be recorded (a rerun runs them again): %v", len(results), len(teardown), err)
 	}
-	if status := util.S(util.Get(r.State, "teardown", "status")); status != "ok" {
+	if status := util.S(util.Get(r.State, "teardown", "status")); status == "skipped" && r.EnvironmentProfile != nil {
+		r.Log(fmt.Sprintf("[%s] teardown skipped: its commands run in %s, and that folder is gone, so they cannot be run any more. "+
+			"Resources the task created may still exist: look for them and remove them yourself. Then `ajx run <trial> --runs %s --stages "+
+			"release,render,archive` gives up the environment", r.RunID, ctx.Workspace, r.RunID))
+	} else if status == "skipped" {
+		r.Log(fmt.Sprintf("[%s] teardown skipped: its commands run in %s, and that folder is gone. Resources the task created may still "+
+			"exist. If the files can come back (a disk that is not mounted), bring them back first. Else make the folder again (`mkdir -p %s`), then `ajx run <trial> --runs %s --stages %s`", r.RunID, ctx.Workspace,
+			util.ShellQuote(ctx.Workspace), r.RunID, retry))
+	} else if status := util.S(util.Get(r.State, "teardown", "status")); status != "ok" {
 		r.Log(fmt.Sprintf("[%s] teardown %s: resources the task created may still exist; see teardown.json, "+
 			"then `ajx run <trial> --runs %s --stages %s`", r.RunID, pyStr(util.Get(r.State, "teardown", "status")),
 			r.RunID, retry))
@@ -1321,7 +1419,12 @@ func (r *Run) stageTeardown() error {
 			env["product_version_after"] = pv
 		}
 	}
-	return r.writeJSON("environment.json", env)
+	if err := r.writeJSON("environment.json", env); err != nil && !util.DiskFull(err) {
+		return err
+	} else if err != nil { // the teardown itself is done and on record
+		r.Log(fmt.Sprintf("[%s] the versions after the run are not on record: %v", r.RunID, err))
+	}
+	return nil
 }
 
 func (r *Run) stageNormalize() error {
@@ -1336,6 +1439,14 @@ func (r *Run) stageNormalize() error {
 	if out := evidence.AssignIDs(tel); out != nil {
 		tel = out
 	}
+	if lost := envcheck.OutputLost(r.State); lost != "" {
+		tel["limitations"] = append(append([]any{}, util.List(tel["limitations"])...), lost)
+		for _, count := range []string{"tool_status", "usage_status"} {
+			if tel[count] == "complete" {
+				tel[count] = "partial"
+			}
+		}
+	}
 	flags := evidence.IsolationScan(tel, r.Spec, r.State)
 	if flags == nil {
 		flags = []any{}
@@ -1346,7 +1457,7 @@ func (r *Run) stageNormalize() error {
 		tel["limitations"] = append(append([]any{}, lim...),
 			fmt.Sprintf("execute stage status %s: evidence may be partial", r.statusRepr("execute")))
 	}
-	if err := r.writeJSON("telemetry.execute.json", tel); err != nil {
+	if err := util.WriteJSON(filepath.Join(r.RunDir, "telemetry.execute.json"), tel); err != nil {
 		return err
 	}
 	var b strings.Builder
@@ -1473,7 +1584,7 @@ func (r *Run) stageNarrate() error {
 			if ntel == nil {
 				ntel = M{}
 			}
-			if err := r.writeJSON("telemetry.narrate.json", ntel); err != nil {
+			if err := util.WriteJSON(filepath.Join(r.RunDir, "telemetry.narrate.json"), ntel); err != nil {
 				return err
 			}
 			narrateTel = ntel
@@ -2084,6 +2195,9 @@ func (r *Run) stageArchive() error {
 	for _, pair := range [][2]string{{"workspace", "workspace"}, {"config_dir", "harness-config"}, {"home_dir", "agent-home"}} {
 		key, dest := pair[0], pair[1]
 		src := util.S(paths[key])
+		if key == "workspace" && src != "" && moved[key] == nil && !lexists(filepath.Join(r.RunDir, dest)) && r.lost(src) {
+			r.Log(fmt.Sprintf("[%s] archive: the worker's files are gone, nothing was kept: %s did not exist any more", r.RunID, src))
+		}
 		if src == "" || !r.ownedPath(src) || !exists(src) {
 			continue
 		}

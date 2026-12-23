@@ -1016,9 +1016,9 @@ func valuesEqual(a, b any) bool {
 	return a == b
 }
 
-// SignsIn are the sign-ins that a [[setup]] or [[preflight]] step says it makes:
+// SignInsOf are the sign-ins that a [[setup]] or [[preflight]] step says it makes:
 // "task" for the account of [task] identity_cmd, else the name of an auth profile.
-func SignsIn(cmd M) (names []string) {
+func SignInsOf(cmd M) (names []string) {
 	list, isList := cmd["signs_in"].([]any)
 	if !isList {
 		list = []any{cmd["signs_in"]}
@@ -1102,7 +1102,7 @@ func loadCommands(raw M, key string) ([]any, error) {
 			return nil, err
 		}
 		if v, there := m["signs_in"]; there && (key == "setup" || key == "preflight") {
-			names := SignsIn(m)
+			names := SignInsOf(m)
 			if l, isList := v.([]any); len(names) == 0 || isList && len(l) != len(names) {
 				return nil, Errorf("%s[%d].signs_in must name what the step signs in: \"task\", an auth profile, or a list of them", key, i)
 			}

@@ -227,6 +227,10 @@ func (b *BaseHarness) Run(ctx *Ctx, argv []string, stage string, o RunOpts) (M, 
 		}
 		return proc, err
 	}
+	if lost := util.Map(proc["output_lost"]); lost != nil && stage != "execute" {
+		// The worker's evidence is kept with its hole. An answer with a hole is no answer.
+		return proc, fmt.Errorf("the disk did not take all of the agent's answer (%s); it is not used", util.S(lost["error"]))
+	}
 	if environment && managed && util.Truthy(proc["timed_out"]) {
 		// Killing a Docker client does not stop the process inside its container.
 		proc["environment_abort"] = mr.Abort(ctx)

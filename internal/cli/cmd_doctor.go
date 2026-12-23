@@ -537,7 +537,7 @@ func (r *report) signsInHint(sp util.M) string {
 	host := ""
 	for _, key := range []string{"preflight", "setup"} {
 		for _, cmd := range util.Maps(sp[key]) {
-			names = append(names, spec.SignsIn(cmd)...)
+			names = append(names, spec.SignInsOf(cmd)...)
 		}
 	}
 	mends := false
@@ -589,7 +589,7 @@ func signInFirst(sp util.M, name string, hostOnly bool) (first string, may bool)
 				continue
 			}
 			may = true
-			if first == "" && util.Contains(spec.SignsIn(cmd), name) {
+			if first == "" && util.Contains(spec.SignInsOf(cmd), name) {
 				first = "a run first does a [[" + key + "]] that makes this sign-in"
 			}
 		}
