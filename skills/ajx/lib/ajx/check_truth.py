@@ -75,16 +75,40 @@ def _listening(ip, port):
     return exact or wild
 
 
-def server_marks(port):
-    """What tells the servers on port from later ones: whose they are need not be known for that."""
+def _holders(sockets):
+    """The processes that hold these sockets (Linux); none when not every socket's can be seen."""
+    pids, seen = [], set()
+    for pid in _pids():
+        try:
+            opened = os.listdir(f"/proc/{pid}/fd")
+        except OSError:
+            continue  # another user's, or it ended
+        for fd in opened:
+            try:
+                link = os.readlink(f"/proc/{pid}/fd/{fd}")
+            except OSError:
+                continue
+            if link.startswith("socket:[") and link[8:-1] in sockets:
+                pids.append(pid)
+                seen.add(link[8:-1])
+                break
+    return pids if seen == sockets else []
+
+
+def server_marks(ip, port):
+    """What tells the servers on port from later ones: whose they are need not be known for that. `ip` None: any address."""
     if sys.platform.startswith("linux"):
-        return [f"socket {inode}" for inode in _listening(None, port)]
-    return [f"process {number}" for pid in listeners(port) if (number := _identity(pid)) is not None]
+        return [f"socket {inode}" for inode in _listening(_plain(ip) if ip else None, port)]
+    return [f"process {number}" for pid in _listeners(ip, port)[0] if (number := _identity(pid)) is not None]
 
 
-def server_names(port):
-    """The programs that listen on port, for a sentence."""
-    return ", ".join(f"pid {worker_owner._name(pid)}" for pid in listeners(port)) \
+def server_names(port, marks):
+    """The programs behind marks of server_marks, for a sentence."""
+    if sys.platform.startswith("linux"):
+        pids = _holders({mark.removeprefix("socket ") for mark in marks})
+    else:
+        pids = [pid for pid in listeners(port) if f"process {_identity(pid)}" in marks]
+    return ", ".join([f"pid {worker_owner._name(pid)}" for pid in pids[:3]] + [f"and {len(pids) - 3} more"] * (len(pids) > 3)) \
         or "a program that ajx cannot see, as a container's or another user's"
 
 
@@ -111,22 +135,7 @@ def _listeners(ip, port):
     exact = _listening(ip, port)
     if not exact:
         return [], False
-    pids, seen = [], set()
-    for pid in _pids():
-        try:
-            opened = os.listdir(f"/proc/{pid}/fd")
-        except OSError:
-            continue  # another user's, or it ended
-        for fd in opened:
-            try:
-                link = os.readlink(f"/proc/{pid}/fd/{fd}")
-            except OSError:
-                continue
-            if link.startswith("socket:[") and link[8:-1] in exact:
-                pids.append(pid)
-                seen.add(link[8:-1])
-                break
-    return (pids if seen == exact else []), True
+    return _holders(exact), True
 
 
 def _environ(pid):
@@ -183,7 +192,11 @@ def _run_of_folder(folder, run_dir):
     for path in [run_dir / "state.json", *run_dir.parent.glob("*/state.json")]:
         if _in_workspace(folder, path.parent):
             return path.parent.name
-    own = (_state(run_dir).get("paths") or {}).get("workspace")
+    state = _state(run_dir)
+    for path in ((state.get("paths") or {}).values(), [state.get("host_dir")]):  # its home, its cache
+        if any(one and (folder + os.sep).startswith(os.path.realpath(one) + os.sep) for one in path):
+            return run_dir.name
+    own = (state.get("paths") or {}).get("workspace")
     if own:
         root = os.path.realpath(os.path.dirname(own)).rstrip("/")
         if folder.startswith(root) and _OTHER_WORKSPACE.match(folder[len(root):]):

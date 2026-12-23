@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/netip"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -49,13 +50,24 @@ func listeners(ip netip.Addr, port int) (pids []int, listening bool) {
 }
 
 // ServerMarks tell the servers on port from later ones. lsof shows the person's own programs only.
-func ServerMarks(port int) (marks []string) {
-	for _, pid := range Listeners(port) {
+func ServerMarks(ip netip.Addr, port int) (marks []string) {
+	pids, _ := listeners(ip.Unmap(), port)
+	for _, pid := range pids {
 		if r, ok := relativeOf(pid); ok {
 			marks = append(marks, "process "+strconv.FormatUint(r.id, 10))
 		}
 	}
 	return marks
+}
+
+// markHolders are the processes behind marks of ServerMarks.
+func markHolders(port int, marks []string) (pids []int) {
+	for _, pid := range Listeners(port) {
+		if r, ok := relativeOf(pid); ok && slices.Contains(marks, "process "+strconv.FormatUint(r.id, 10)) {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
 }
 
 func processEnviron(pid int) string {

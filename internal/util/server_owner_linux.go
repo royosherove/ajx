@@ -47,9 +47,9 @@ func listening(ip netip.Addr, port int) map[string]bool {
 }
 
 // ServerMarks tell the servers on port from later ones: whose they are need not
-// be known for that.
-func ServerMarks(port int) (marks []string) {
-	for inode := range listening(netip.Addr{}, port) {
+// be known for that. The zero ip means any address of this machine.
+func ServerMarks(ip netip.Addr, port int) (marks []string) {
+	for inode := range listening(ip.Unmap(), port) {
 		marks = append(marks, "socket "+inode)
 	}
 	return marks
@@ -59,8 +59,23 @@ func ServerMarks(port int) (marks []string) {
 // not every one of them can be seen (another user's server, a container's).
 func listeners(ip netip.Addr, port int) (pids []int, found bool) {
 	exact := listening(ip, port)
+	return holders(exact), len(exact) > 0
+}
+
+// markHolders are the processes behind marks of ServerMarks.
+func markHolders(_ int, marks []string) []int {
+	sockets := map[string]bool{}
+	for _, mark := range marks {
+		sockets[strings.TrimPrefix(mark, "socket ")] = true
+	}
+	return holders(sockets)
+}
+
+// holders are the processes that hold these sockets; none when not every
+// socket's can be seen.
+func holders(exact map[string]bool) (pids []int) {
 	if len(exact) == 0 {
-		return nil, false
+		return nil
 	}
 	seen := map[string]bool{}
 	entries, _ := os.ReadDir("/proc")
@@ -81,9 +96,9 @@ func listeners(ip netip.Addr, port int) (pids []int, found bool) {
 		}
 	}
 	if len(seen) < len(exact) {
-		return nil, true
+		return nil
 	}
-	return pids, true
+	return pids
 }
 
 func processEnviron(pid int) string {

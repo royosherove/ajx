@@ -804,7 +804,7 @@ def _server_of(ctx, sock):
     found = PortServer()
     if ctx.get("run_dir") and (there[0] == here[0] or there[0].startswith("127.")):  # this machine
         found = server_owner(ctx["run_dir"], there[0], there[1])
-    return {"port": there[1], "owner": found.owner or None, "mine": found.mine, "sure": found.sure,
+    return {"address": there[0], "port": there[1], "owner": found.owner or None, "mine": found.mine, "sure": found.sure,
             "unknown": found.listening and not found.owner}
 
 

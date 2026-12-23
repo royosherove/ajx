@@ -184,17 +184,20 @@ func TestParityAServerThatWasThereBefore(t *testing.T) {
 		folder, worker, more string // where the server before works, "" for none
 		note                 string
 	}{
-		"a service of the person":         {"own", "true", "", "was in use before this attempt began, by pid "},
-		"one that a preflight names":      {"own", "true", "[[preflight]]\nrun = 'curl -s http://127.0.0.1:$PORT/'\n", ""},
-		"left by another trial":           {"ws/0123456789", "true", "", "the server of another ajx run held port "},
-		"left by an archived one":         {"other/runs/a-r1/workspace", "true", "", "the server of another ajx run held port "},
-		"the worker puts its own there":   {"own", `kill "$(cat "$DIR/pids")"; sleep 0.3; ` + own, "", ""},
-		"its own without a mark":          {"", own, "", ""},
+		"a service of the person":        {"own", "true", "", "was in use before this attempt began, by pid "},
+		"one that a preflight names":     {"own", "true", "[[preflight]]\nrun = 'curl -s http://127.0.0.1:$PORT/'\n", ""},
+		"left by another trial":          {"ws/0123456789", "true", "", "the server of another ajx run held port "},
+		"left by an archived one":        {"other/runs/a-r1/workspace", "true", "", "the server of another ajx run held port "},
+		"the worker puts its own there":  {"own", `kill "$(cat "$DIR/pids")"; sleep 0.3; ` + own, "", ""},
+		"its own without a mark":         {"", own, "", ""},
+		"a setup only names its address": {"own", "true", "[[setup]]\nrun = 'echo URL=http://localhost:$PORT > .env'\n", "was in use before this attempt began, by pid "},
+		"beside one on another address": {"own", `python3 -c 'import os, socket, time
+s = socket.create_server(("127.0.0.2", $PORT)); os.fork() and os._exit(0); os.setsid(); open("$DIR/new", "w").write(str(os.getpid())); time.sleep(600)' > /dev/null 2>&1`, "", "was in use before this attempt began, by "},
 		"a service that a setup looks at": {"own", "true", "[[setup]]\nrun = 'curl -s http://127.0.0.1:$PORT/ || exit 1'\n", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := exec.LookPath("curl"); err != nil {
-				t.Skip("needs curl")
+			if _, err := exec.LookPath("curl"); err != nil || name == "beside one on another address" && runtime.GOOS != "linux" {
+				t.Skip("needs curl, and for 127.0.0.2 Linux")
 			}
 			for _, which := range []string{"py", "go"} {
 				dir := realpath(t.TempDir())
@@ -254,6 +257,9 @@ harness = "quick"
 				notes, _ := verify["check_notes"].([]any)
 				if verify["outcome"] != "succeeded" || res.code != 0 {
 					t.Errorf("%s: exit %d, %v\n%s%s", which, res.code, verify["checks"], res.stdout, res.stderr)
+				}
+				if theirs := pidsIn(filepath.Join(dir, "new")); len(theirs) > 0 && strings.Contains(fmt.Sprint(notes), fmt.Sprintf("pid %d ", theirs[0])) {
+					t.Errorf("%s: the worker's own server is named as one from before: %q", which, notes)
 				}
 				if c.note == "" && len(notes) > 0 || c.note != "" && (len(notes) != 2 || strings.Count(fmt.Sprint(notes), c.note) != 2 || !strings.Contains(res.stdout, c.note)) {
 					t.Errorf("%s: notes %q, want %q twice", which, notes, c.note)

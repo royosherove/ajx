@@ -523,6 +523,7 @@ _GIT_REFUSED = re.compile(r"dubious ownership|fatal: .*[Pp]ermission denied|[Nn]
 # One git command that hides them, alone or as `test -z "$(git ...)"`.
 _HIDES_ERROR = re.compile(r"""^\s*(?:!\s*|(?:test|\[)\s+-z\s+"?\$\()?git\s+(?:status|diff|log|ls-files|diff-index)\b[^|;&()]*(?:2>|&>)[^|;()]*\)?"?\s*\]?\s*\Z""",
                           re.A)
+_ASKS_SERVICE = re.compile(r"(?:^|[^\w.-])(?:curl|wget)\s", re.A)
 _READS_GIT = re.compile(r"(?:^|[^\w.-])git\s+(?:status|diff|log|show|ls-files|diff-index|diff-files|rev-parse|branch|describe)\b", re.A)
 _OTHER_REPO = re.compile(r"safe\.directory|--no-index|\bGIT_DIR=")
 _NOT_USABLE = re.compile(r"permission denied|dubious ownership|operation not permitted|EACCES", re.I)
@@ -2240,20 +2241,23 @@ class Run(held_sign_in.Holder):
     def _note_ports(self):
         """Keep which servers held the checks' ports before the attempt began: before its worker, [[setup]] and [[preflight]]."""
         ports = {port for check in self.spec["verify"] for port in self._asked_ports(check)}
-        self.state["ports_held_before"] = {str(port): marks for port in sorted(ports) if (marks := check_truth.server_marks(port))}
+        self.state["ports_held_before"] = {str(port): marks for port in sorted(ports) if (marks := check_truth.server_marks(None, port))}
 
     def _meant(self, port):
-        """A [[setup]] or [[preflight]] names the port, so what answers there before the worker comes is there on purpose."""
-        return any(port in specmod.local_ports(command["run"]) for command in [*self.spec["setup"], *self.spec["preflight"]])
+        """A [[setup]] or [[preflight]] command asks the port with curl or wget, so what answers there before the worker comes
+        is there on purpose. One that only names it (`echo URL=http://localhost:3000 > .env`) says no such thing."""
+        return any(_ASKS_SERVICE.search(command["run"]) and port in specmod.local_ports(command["run"])
+                   for command in [*self.spec["setup"], *self.spec["preflight"]])
 
-    def _was_there(self, port):
-        """What to say of a server that held the port before the attempt began and still does, or ""."""
-        before, now_ = (self.state.get("ports_held_before") or {}).get(str(port)) or (), check_truth.server_marks(port)
-        if not now_ or not set(now_) <= set(before):
+    def _was_there(self, ip, port):
+        """What to say of a server that held the port before the attempt began and still does, or "". `ip` is the address that
+        a check reached; None when only the port is known, and then one old server on any address can have answered."""
+        before, now_ = set((self.state.get("ports_held_before") or {}).get(str(port)) or ()), set(check_truth.server_marks(ip, port))
+        if not now_ & before or ip and now_ - before:
             return ""
-        return (f"port {port} was in use before this attempt began, by {check_truth.server_names(port)}: that program can have "
-                "answered, and not what the worker made. If it is your own service, name its address in a [[preflight]] "
-                "command, and ajx does not say this again")
+        return (f"port {port} was in use before this attempt began, by {check_truth.server_names(port, now_ & before)}: that program can have "
+                "answered, and not what the worker made. If it is your own service, ask it in a [[preflight]] command "
+                f"(`curl -fs http://localhost:{port}/`), and ajx does not say this again")
 
     def _judge(self, check, res, before, ctx):
         """Look at a check's answer again; the note to it, or "". `before` is what listened on its ports when it began.
@@ -2280,7 +2284,7 @@ class Run(held_sign_in.Holder):
             if server["owner"]:
                 return perhaps_others(server["port"], server["owner"])
             if server["unknown"] and not self._meant(server["port"]):
-                if note := self._was_there(server["port"]):
+                if note := self._was_there(server.get("address"), server["port"]):
                     return note
                 if res["passed"] and together:
                     return cannot_tell(server["port"])
@@ -2297,7 +2301,7 @@ class Run(held_sign_in.Holder):
             if owner := was.owner or now_.owner:
                 return perhaps_others(port, owner)
             if (was.listening or now_.listening) and not self._meant(port):
-                if note := self._was_there(port):
+                if note := self._was_there(None, port):
                     return note
                 if res["passed"] and together:
                     return cannot_tell(port)

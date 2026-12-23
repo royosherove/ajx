@@ -1,6 +1,8 @@
 package util
 
 import (
+	"fmt"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -179,7 +181,13 @@ func runOfFolder(folder, runDir string) string {
 			return filepath.Base(filepath.Dir(path))
 		}
 	}
-	if own := S(Get(ReadMap(filepath.Join(runDir, "state.json")), "paths", "workspace")); own != "" {
+	state := ReadMap(filepath.Join(runDir, "state.json"))
+	for _, path := range append([]any{state["host_dir"]}, slices.Collect(maps.Values(Map(state["paths"])))...) { // its home, its cache
+		if real, err := filepath.EvalSymlinks(S(path)); err == nil && S(path) != "" && strings.HasPrefix(folder+"/", real+"/") {
+			return filepath.Base(runDir)
+		}
+	}
+	if own := S(Get(state, "paths", "workspace")); own != "" {
 		root, err := filepath.EvalSymlinks(filepath.Dir(own))
 		if rest, under := strings.CutPrefix(folder, strings.TrimSuffix(root, "/")); err == nil && under && otherWorkspace.MatchString(rest) {
 			return "*"
@@ -194,11 +202,15 @@ func runOfFolder(folder, runDir string) string {
 	return ""
 }
 
-// ServerNames are the programs that listen on port, for a sentence.
-func ServerNames(port int) string {
+// ServerNames are the programs behind marks of ServerMarks(port), for a sentence.
+func ServerNames(port int, marks []string) string {
 	var names []string
-	for _, pid := range Listeners(port) {
+	pids := markHolders(port, marks)
+	for _, pid := range pids[:min(len(pids), 3)] {
 		names = append(names, "pid "+processName(pid))
+	}
+	if more := len(pids) - 3; more > 0 {
+		names = append(names, fmt.Sprintf("and %d more", more))
 	}
 	if len(names) == 0 {
 		return "a program that ajx cannot see, as a container's or another user's"

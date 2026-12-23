@@ -49,7 +49,7 @@ func (r *Run) notePorts() {
 	held := M{}
 	for _, check := range util.Maps(r.Spec["verify"]) {
 		for _, port := range r.askedPorts(check) {
-			if marks := util.ServerMarks(port); len(marks) > 0 {
+			if marks := util.ServerMarks(netip.Addr{}, port); len(marks) > 0 {
 				held[fmt.Sprint(port)] = anyList(marks)
 			}
 		}
@@ -57,25 +57,33 @@ func (r *Run) notePorts() {
 	r.State["ports_held_before"] = held
 }
 
-// meant: a [[setup]] or [[preflight]] names the port, so what answers there
-// before the worker comes is there on purpose.
+var asksService = regexp.MustCompile(`(?:^|[^\w.-])(?:curl|wget)\s`)
+
+// meant: a [[setup]] or [[preflight]] command asks the port with curl or wget,
+// so what answers there before the worker comes is there on purpose. A command
+// that only names it (`echo URL=http://localhost:3000 > .env`) says no such thing.
 func (r *Run) meant(port int) bool {
 	for _, command := range append(util.Maps(r.Spec["setup"]), util.Maps(r.Spec["preflight"])...) {
-		if slices.Contains(spec.LocalPorts(util.S(command["run"])), port) {
+		if run := util.S(command["run"]); asksService.MatchString(run) && slices.Contains(spec.LocalPorts(run), port) {
 			return true
 		}
 	}
 	return false
 }
 
-// wasThere says what held the port before the attempt began and still does.
-func (r *Run) wasThere(port int) string {
-	before, now := util.Strings(util.Get(r.State, "ports_held_before", fmt.Sprint(port))), util.ServerMarks(port)
-	if len(now) == 0 || slices.ContainsFunc(now, func(mark string) bool { return !slices.Contains(before, mark) }) {
+// wasThere says what held the port before the attempt began and still does. ip
+// is the address that a check reached; the zero Addr means that only the port
+// is known, and then one old server on any address can have answered.
+func (r *Run) wasThere(ip netip.Addr, port int) string {
+	before, now := util.Strings(util.Get(r.State, "ports_held_before", fmt.Sprint(port))), util.ServerMarks(ip, port)
+	all := len(now)
+	old := slices.DeleteFunc(now, func(mark string) bool { return !slices.Contains(before, mark) })
+	if len(old) == 0 || ip.IsValid() && len(old) < all {
 		return ""
 	}
 	return fmt.Sprintf("port %d was in use before this attempt began, by %s: that program can have answered, and not what the worker made. "+
-		"If it is your own service, name its address in a [[preflight]] command, and ajx does not say this again", port, util.ServerNames(port))
+		"If it is your own service, ask it in a [[preflight]] command (`curl -fs http://localhost:%d/`), and ajx does not say this again",
+		port, util.ServerNames(port, old), port)
 }
 
 // checkServers are what the checks of ended attempts may have left while
@@ -148,6 +156,7 @@ func (r *Run) judge(check, res M, before map[int]util.PortServer, ctx *plugin.Ct
 	passed := util.Truthy(res["passed"])
 	if server := util.Map(res["server"]); check["type"] == "http" && server != nil {
 		port, owner := util.Int(server["port"], 0), util.S(server["owner"])
+		ip, _ := netip.ParseAddr(util.S(server["address"]))
 		switch {
 		case util.Truthy(server["mine"]):
 		case owner != "" && util.Truthy(server["sure"]):
@@ -156,8 +165,8 @@ func (r *Run) judge(check, res M, before map[int]util.PortServer, ctx *plugin.Ct
 		case owner != "":
 			return perhapsOthers(port, owner)
 		case !util.Truthy(server["unknown"]) || r.meant(port):
-		case r.wasThere(port) != "":
-			return r.wasThere(port)
+		case r.wasThere(ip, port) != "":
+			return r.wasThere(ip, port)
 		case passed && together:
 			return cannotTell(port)
 		}
@@ -178,8 +187,8 @@ func (r *Run) judge(check, res M, before map[int]util.PortServer, ctx *plugin.Ct
 			case owner != "":
 				return perhapsOthers(port, owner)
 			case !was.Listening && !is.Listening || r.meant(port):
-			case r.wasThere(port) != "":
-				return r.wasThere(port)
+			case r.wasThere(netip.Addr{}, port) != "":
+				return r.wasThere(netip.Addr{}, port)
 			case passed && together:
 				return cannotTell(port)
 			}
