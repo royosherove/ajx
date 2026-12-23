@@ -558,13 +558,13 @@ func ExportRun(runDir, dest string, o ExportOpts) (M, error) {
 		if !utf8.Valid(data) {
 			return nil, &Error{fmt.Sprintf("%s is not UTF-8 text: %s", pyfmt.CleanPath(runDir)+"/"+f[0], decodeError(data))}
 		}
-		text := RewritePaths(string(data), rules, counts)
+		text := RewritePaths(util.UnmarkPage(string(data)), rules, counts)
 		if strings.HasSuffix(f[1], ".md") {
 			text = RewriteMarkdownLinks(text)
 		} else {
 			text = RewriteHTMLLinks(text)
 		}
-		outputs = append(outputs, output{f[1], text})
+		outputs = append(outputs, output{f[1], util.MarkPage(text)})
 	}
 	if err := os.MkdirAll(dest, 0o777); err != nil {
 		return nil, err

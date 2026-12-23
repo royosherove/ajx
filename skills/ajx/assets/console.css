@@ -81,6 +81,10 @@ h3 { font-size: 15px; margin: 0 0 6px }
 .badge.dark { color: #fff; background: var(--rail) }
 .note { font-size: 13px; color: var(--muted); margin: 6px 0 0 }
 .warnbox { margin-top: 8px; padding: 8px 11px; border-radius: 8px; background: var(--amber-soft); color: var(--amber); font-size: 13px }
+.disk-choice { margin-top: 8px }
+.disk-choice button { color: var(--ink) }
+.warnbox + #text-actions, .warnbox + #prompt-actions { margin-top: 10px }
+.disk-choice textarea { margin: 8px 0 }
 .errbox { margin-top: 8px; padding: 8px 11px; border-radius: 8px; background: var(--red-soft); color: var(--red); font-size: 13px }
 .okbox { margin-top: 8px; padding: 8px 11px; border-radius: 8px; background: var(--green-soft); color: var(--green); font-size: 13px }
 .cmd { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; color: var(--muted); word-break: break-all }

@@ -309,7 +309,7 @@ func TestHomeDefaultsToTheCoordinatorsHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	asks, _ := os.ReadFile(filepath.Join(tmp, "share", "asks.md"))
-	if string(asks) != "trial dir ~/ajx/trials/demo and /workspace\n" {
+	if util.UnmarkPage(string(asks)) != "trial dir ~/ajx/trials/demo and /workspace\n" {
 		t.Fatalf("asks %q", asks)
 	}
 	if util.Int(util.MapOr(summary["replacements"])["~"], 0) < 1 {

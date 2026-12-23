@@ -84,9 +84,15 @@ def _string_end(line, i, delim):
 
 def string_lines(lines):
     """For each line, whether it begins inside a multi-line string (it is then neither a key nor a header)."""
-    inside, state = [], None
+    return _scan(lines)[0]
+
+
+def _scan(lines):
+    """(string_lines, the comment on each line or "")."""
+    inside, comments, state = [], [], None
     for line in lines:
         inside.append(state is not None)
+        comments.append("")
         i, n = 0, len(line)
         while i < n:
             if state:
@@ -97,6 +103,7 @@ def string_lines(lines):
                 continue
             ch = line[i]
             if ch == "#":
+                comments[-1] = line[i:].strip()
                 break
             if line.startswith('"""', i) or line.startswith("'''", i):
                 state, i = line[i:i + 3], i + 3
@@ -112,7 +119,7 @@ def string_lines(lines):
                 i = n if j < 0 else j + 1
                 continue
             i += 1
-    return inside
+    return inside, comments
 
 
 def sections(lines):
@@ -181,22 +188,26 @@ def _value_end(lines, start, end):
     return start + 1
 
 
+ARRAYS = ("cells", "setup", "preflight", "teardown", "verify")
+
+
 def set_value(text, table, name, new, index=0):
-    """Set (or with None, remove) `name` in `[table]`, or in the index-th `[[cells]]`, keeping the rest of
-    the file as written: the comment after the value stays on its line, also when the line is a
+    """Set (or with None, remove) `name` in `[table]`, or in the index-th `[[cells]]` (or other of ARRAYS), keeping
+    the rest of the file as written: the comment after the value stays on its line, also when the line is a
     commented-out example that gets a value or a value that is removed. The result is parsed and
     compared before it is returned."""
     lines = text.split("\n")
     quoted = string_lines(lines)
-    found = [s for s in sections(lines) if s[0] == table and s[1] == (table == "cells")]
+    array = table in ARRAYS
+    found = [s for s in sections(lines) if s[0] == table and s[1] == array]
     rendered = None if new is None else f"{key(name)} = {value(new)}"
 
     def eol(i):  # the "\r" of a file with Windows line ends, taken from line i
         return "\r" if 0 <= i < len(lines) and lines[i].endswith("\r") else ""
 
-    if table == "cells" and index >= len(found):
-        raise PlanError(f"cells[{index}] not found")
-    section = found[index if table == "cells" else 0] if found else None
+    if array and index >= len(found):
+        raise PlanError(f"{table}[{index}] not found")
+    section = found[index if array else 0] if found else None
     if section:
         start, end = section[2] + 1, section[3]
         live = re.compile(rf"^\s*{re.escape(key(name))}\s*=")
@@ -237,7 +248,13 @@ def set_value(text, table, name, new, index=0):
         parsed = tomllib.loads(result)
     except tomllib.TOMLDecodeError as exc:
         raise PlanError(f"could not update {table}.{name} safely ({exc}); edit trial.toml directly") from None
-    holder = (parsed.get("cells") or [{}])[index] if table == "cells" else (parsed.get(table) or {})
+    if array:
+        holder = (parsed.get(table) or [{}])[index]
+    else:
+        holder = parsed
+        for part in table.split("."):  # [verify.headers] belongs to the last [[verify]]
+            holder = holder.get(part) or {}
+            holder = holder[-1] if isinstance(holder, list) else holder
     if (new is None and name in holder) or (new is not None and holder.get(name) != new):
         raise PlanError(f"could not update {table}.{name} safely; edit trial.toml directly")
     return result
@@ -279,6 +296,156 @@ def replace_sections(text, belongs, new_lines):
             out.pop()
         out += [""] + new_lines
     return "\n".join(out).rstrip("\n") + "\n"
+
+
+def _pairs(olds, news, array):
+    """For each new entry the index of the old one it comes from, or None: the same entry, else the one with the
+    same label, else (in an array) one that was only renamed, or the one in the same place."""
+    def nameless(entry):
+        return {k: v for k, v in entry[1].items() if k not in ("name", "id")}
+
+    left, out = list(range(len(olds))), [None] * len(news)
+    for same in (lambda n, i: olds[i] == news[n], lambda n, i: news[n][0] and olds[i][0] == news[n][0],
+                 lambda n, i: array and nameless(olds[i]) == nameless(news[n]),
+                 lambda n, i: array and i == n and len(olds) <= len(news)):
+        for n in range(len(news)):
+            hit = next((i for i in left if same(n, i)), None) if out[n] is None else None
+            if hit is not None:
+                out[n] = hit
+                left.remove(hit)
+    return out
+
+
+def _target(raw, old, new):
+    """The table to write for an entry of the file (raw) that the edit changes from old to new: what the edit
+    does not change stays as the file has it."""
+    if old == new:
+        return raw
+    if old.get("type") != new.get("type"):
+        return new
+    kept = {k: v for k, v in raw.items() if k not in old or k in new}
+    return {**kept, **{k: v for k, v in new.items() if old.get(k) != v}}
+
+
+def _edit_table(text, table, old, new):
+    """The text with the first [table] changed from old to new, key by key."""
+    names = [s[0] for s in sections(text.split("\n"))]
+    for k in [*new, *(k for k in old if k not in new)]:
+        if k in new and k in old and old[k] == new[k]:
+            continue
+        if f"{table}.{k}" not in names:
+            text = set_value(text, table, k, new.get(k))
+        elif isinstance(old.get(k), dict) and isinstance(new.get(k), dict):
+            text = _edit_table(text, f"{table}.{k}", old[k], new[k])
+        else:
+            raise PlanError(f"{table}.{k} is a table of its own")
+    return text
+
+
+def _edit_entry(lines, header, old, new, array):
+    """The lines of one entry changed from old to new, with its comments."""
+    if old == new:
+        return lines
+    try:
+        return _edit_table("\n".join(lines), header, old, new).split("\n")
+    except PlanError:  # written anew; the comments stay, below its header
+        first, *rest = block(header, new, array)[:-1]
+        return [first, *(c for c in _scan(lines)[1] if c), *rest]
+
+
+def edit_entries(text, name, raws, olds, news, array):
+    """`text` with the entries of `name` changed from olds to news: the [[name]] tables, or (array false) the
+    [name.<label>] tables. Each is [(label, table)]; raws are the entries as the file has them, in file order.
+    Entries the edit does not touch keep their lines, and so their comments."""
+    result = _edit_in_place(text, name, raws, olds, news, array)
+    if result is None:  # an unusual layout: every entry is written anew, and the comments come first
+        lines, belongs = text.split("\n"), _group(name) if array else lambda n, a: n == name or n.startswith(name + ".")
+        comments = _scan(lines)[1]
+        kept = []
+        for section, _, start, end in sections(lines):
+            if section is not None and belongs(section, _):
+                last = _last_line(lines, start, end)
+                kept += [c for c in comments[start:last + 1] if c]
+        fresh = [line for label, entry in news for line in block(name if array else f"{name}.{label}", entry, array)]
+        result = replace_sections(text, belongs, kept + fresh)
+        if _read(result, name, array) != [(None if array else label, entry) for label, entry in news]:
+            raise PlanError(f"could not write {name} safely; edit trial.toml directly")
+    return result
+
+
+def _read(text, name, array):
+    """The entries of `name` in the text, without the labels of an array; None when it is not valid TOML."""
+    try:
+        found = tomllib.loads(text).get(name)
+    except tomllib.TOMLDecodeError:
+        return None
+    return [(None, x) for x in found or []] if array else list((found or {}).items())
+
+
+def _last_line(lines, start, end):
+    """The last line of a section that is not blank and not a comment."""
+    quoted, last = string_lines(lines), start
+    for i in range(start + 1, end):
+        if quoted[i] or (lines[i].strip() and not lines[i].lstrip().startswith("#")):
+            last = i
+    return last
+
+
+def _edit_in_place(text, name, raws, olds, news, array):
+    """edit_entries for the usual layout: one section for each entry, its subtables below it. None for another."""
+    lines, spans = text.split("\n"), []
+    for section, is_array, start, end in sections(lines):
+        if section is None or not (section == name or section.startswith(name + ".")):
+            continue
+        if array and section == name and is_array:
+            spans.append((None, start, start, end))
+        elif not array and section.count(".") == name.count(".") + 1 and section != name and not is_array:
+            spans.append((section[len(name) + 1:], start, start, end))
+        elif spans and spans[-1][3] == start:
+            spans[-1] = (*spans[-1][:2], start, end)
+        else:
+            return None
+    if not raws or len(spans) != len(raws) or len(olds) != len(raws) or (not array and [s[0] for s in spans] != [r[0] for r in raws]):
+        return None
+    pairs = _pairs(olds, news, array)
+    used = [p for p in pairs if p is not None]
+    moved = used != sorted(used)
+    stops = [_entry_end(lines, below, end) for _, _, below, end in spans]
+    leads = [start for _, start, _, _ in spans]
+    for i in used if moved else []:  # the comment right above an entry moves along with it
+        while leads[i] > (stops[i - 1] if i else 0) and lines[leads[i] - 1].lstrip().startswith("#"):
+            leads[i] -= 1
+    want, made = [], []  # each new entry as the file will have it, and its lines
+    slots, at = [[] for _ in spans], used[0] if used and not moved else 0  # which new entries go in the place of each old one
+    for n, ((label, table), p) in enumerate(zip(news, pairs)):
+        header = name if array else f"{name}.{label}"
+        if p is None:
+            want.append(table)
+            made.append(block(header, table, array)[:-1])
+        else:
+            start = spans[p][1]
+            want.append(_target(raws[p][1], olds[p][1], table))
+            made.append(lines[leads[p]:start] + _edit_entry(lines[start:stops[p]], header, raws[p][1], want[-1], array))
+            at = at if moved else p
+        slots[at].append(n)
+    out, done = [], 0
+    for i, slot in enumerate(slots):
+        out += lines[done:leads[i]] + [line for n in slot for line in ("", *made[n])][1:]
+        done = stops[i]
+        if not slot and done < spans[i][3] and not lines[done].strip():
+            done += 1  # an entry that goes takes its blank line along
+    result = "\n".join(out + lines[done:]).rstrip("\n") + "\n"
+    labels = [None if array else label for label, _ in news]
+    return result if _read(result, name, array) == list(zip(labels, want)) else None
+
+
+def _entry_end(lines, below, end):
+    """The line after an entry whose last section is lines[below:end]: with the comments right below it when a
+    blank line follows them, for otherwise they introduce what comes next."""
+    stop = after = _last_line(lines, below, end) + 1
+    while after < end and lines[after].lstrip().startswith("#"):
+        after += 1
+    return after if after == end or not lines[after].strip() else stop
 
 
 def _group(name):
@@ -848,11 +1015,11 @@ def _render(text, model, current):
     new_groups, new_envs = _groups(model, current), _env_tables(model, current)
     for name, entries in new_groups.items():
         if entries != now_groups[name]:
-            lines = [line for e in entries for line in block(name, e, array=True)]
-            text = replace_sections(text, _group(name), lines)
+            named = [[(e.get("name"), e) for e in x] for x in (raw.get(name) or [], now_groups[name], entries)]
+            text = edit_entries(text, name, *named, array=True)
     if now_envs != new_envs:
-        lines = [line for name, entry in new_envs.items() for line in block(f"environments.{name}", entry)]
-        text = replace_sections(text, lambda n, a: n == "environments" or n.startswith("environments."), lines)
+        text = edit_entries(text, "environments", *(list(x.items()) for x in (raw.get("environments") or {}, now_envs, new_envs)),
+                            array=False)
     configs = {k: dict(v) for k, v in (raw.get("agent_configurations") or {}).items()}
     profiles = raw.get("auth") or {}
     adapters = raw.get("adapters") or {}
@@ -861,8 +1028,8 @@ def _render(text, model, current):
     cells, wanted, added = _cells(model, configs, profiles, adapters, known=current, raw=raw)
     t = raw.get("trial") or {}
     if cells != now_cells:
-        lines = [line for c in cells for line in block("cells", c, array=True)]
-        text = replace_sections(text, _group("cells"), lines)
+        own = [(c.get("id"), c) for c in raw.get("cells") or []]
+        text = edit_entries(text, "cells", own, own, [(c["id"], c) for c in cells], array=True)
         for name in ("environment", "agent_configuration"):
             if t.get(name) is not None:
                 text = set_value(text, "trial", name, None)
@@ -872,18 +1039,14 @@ def _render(text, model, current):
         keep = dict(configs)
         keep.update(wanted)
         if keep != configs:
-            lines = [line for name, entry in keep.items() for line in block(f"agent_configurations.{name}", entry)]
-            text = replace_sections(text, lambda n, a: n == "agent_configurations"
-                                    or n.startswith("agent_configurations."), lines)
+            own = list(configs.items())
+            text = edit_entries(text, "agent_configurations", own, own, list(keep.items()), array=False)
     for name, harness in added:
         text = text.rstrip("\n") + "\n\n" + "\n".join(block(f"auth.{name}", AUTH_TEMPLATES[harness][name][2]))
     try:
-        parsed = tomllib.loads(text)
+        tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
         raise PlanError(f"the edit produced invalid TOML ({exc}); edit trial.toml directly") from None
-    for name, entries in new_groups.items():  # what was written reads back as intended
-        if entries != now_groups[name] and [dict(x) for x in parsed.get(name) or []] != entries:
-            raise PlanError(f"could not write [[{name}]] safely; edit trial.toml directly")
     prompt = model["task"].get("prompt")
     prompt = None if prompt is None else str(prompt).replace("\r\n", "\n")
     return text, prompt, [name for name, _ in added]

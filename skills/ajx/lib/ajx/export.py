@@ -23,7 +23,7 @@ import os
 import re
 from pathlib import Path
 
-from .util import read_json
+from .util import mark_page, read_json, unmark_page
 
 FILES = (("report.html", "report.html"), ("pretty-journey.html", "journey.html"), ("asks.md", "asks.md"))
 LABELS = {"workspace": "/workspace", "home_dir": "/agent-home",
@@ -190,9 +190,9 @@ def export_run(run_dir, dest, *, home=None):
             text = (run_dir / src).read_text(encoding="utf-8")
         except UnicodeDecodeError as exc:
             raise ExportError(f"{run_dir / src} is not UTF-8 text: {exc}") from exc
-        text = rewrite_paths(text, rules, counts)
+        text = rewrite_paths(unmark_page(text), rules, counts)
         text = rewrite_markdown_links(text) if dst.endswith(".md") else rewrite_html_links(text)
-        outputs.append((dst, text))
+        outputs.append((dst, mark_page(text)))
     dest.mkdir(parents=True, exist_ok=True)
     for dst, text in outputs:
         target = dest / dst
