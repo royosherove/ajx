@@ -187,6 +187,20 @@ def _alive(pid):
         return False
 
 
+def _suspended(pid):
+    """Whether a process was put to sleep (Ctrl-Z)."""
+    if not _alive(pid):
+        return False
+    row = _proc_row(pid)
+    if row or sys.platform.startswith("linux"):
+        return bool(row) and row[1] == "T"
+    try:
+        return subprocess.run(["/bin/ps", "-o", "stat=", "-p", str(int(pid))], capture_output=True, text=True,
+                              timeout=2).stdout.strip().startswith("T")
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def _ps_env():
     """Make `ps` print a path as it is: in the C locale (ssh, cron) it shows "?" for each byte of a
     letter outside ASCII, and the trial's folder is not found. (Older macOS has no C.UTF-8.)"""
@@ -1418,7 +1432,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
             "checks": [{"name": c.get("name"), "passed": c.get("passed"), "detail": _clip(c.get("detail"), 200),
                         "not_made": bool(c.get("not_made")), "location": c.get("location") or (c.get("definition") or {}).get("location")}
                        for c in ([] if envcheck.was_cut(st) else verify.get("checks") or [])]},
-        "teardown": teardown,
+        "teardown": teardown, "still_running": (st.get("teardown") or {}).get("still_running") or [],
         "teardown_commands": [{"cmd": _clip(c.get("cmd"), 200), "exit_code": c.get("exit_code"),
                                "timed_out": bool(c.get("timed_out")), "location": c.get("location"),
                                "auth_errors": bool(c.get("auth_errors"))}
@@ -1742,7 +1756,8 @@ def _process(trial, entries, job, out, ready):
                         and stop.get("job_n") == job.get("n"))
         view.update(state="stopping" if stopping else ("running" if job.get("job") in ("run", "stages") else "busy"),
                     job=job.get("job"), pid=job.get("pid"), since=job.get("at"), by=job.get("actor"),
-                    command=job.get("command"), outside=bool(job.get("outside")), runs=job.get("runs"))
+                    command=job.get("command"), outside=bool(job.get("outside")), runs=job.get("runs"),
+                    paused=_suspended(job.get("pid")))
         restart = _last(entries, "restart_requested")
         view["restarting"] = bool(restart and restart.get("job_n") == job.get("n"))
     elif ready.get("status") == "checking":
@@ -1956,6 +1971,9 @@ def _headline(snap):
         active = [f"{r['id']} at {r['current']}" for r in runs if r.get("current") and not r["abandoned"]]
         head = ("Stopping the run" if proc["state"] == "stopping" else "A run is in progress") + \
                (": " + ", ".join(active) if active else "")
+        if proc.get("paused"):
+            head += (". AJX itself is paused in its terminal (Ctrl-Z): the worker goes on, and its time limit does not end it "
+                     "until AJX goes on. Type fg there, or stop the run")
         if snap["trial"].get("error"):
             head += ". The trial file cannot be used now: " + snap["trial"]["error"]
     elif proc["state"] in ("checking", "starting"):
@@ -2539,10 +2557,16 @@ def stop(trial, actor, on_launch=None):
     pid = int(job["pid"])
     last = _last(entries, "stop_requested")
     if last and int(last.get("pid") or 0) == pid and last.get("job_n") == job.get("n"):
+        if _suspended(pid):  # Ctrl-Z again, in the middle of the cleanup: it only goes on
+            os.kill(pid, signal.SIGCONT)
+            return {"pid": pid}
         raise Conflict("already stopping: AJX is stopping the worker and cleaning up, and a second signal could cut "
                        "that cleanup short")
     # SIGINT takes the runner's handled interruption: stop every running worker, tear down, release, archive.
+    # A run suspended with Ctrl-Z is woken first, not after it: on macOS a Go program never sees a signal that came
+    # while it was suspended, and a second one could cut the cleanup short.
     try:
+        os.kill(pid, signal.SIGCONT)
         os.kill(pid, signal.SIGINT)
     except ProcessLookupError:
         raise ConsoleError("the run already ended") from None
@@ -3570,7 +3594,8 @@ def serve(trial, port=0, open_browser=False, idle=IDLE_SECONDS, announce=print, 
     main = threading.current_thread() is threading.main_thread()
     if main:   # before server.json says that this console is there: whoever reads that may stop it at once
         for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-            signal.signal(sig, shutdown)
+            if sig != signal.SIGHUP or signal.getsignal(sig) is not signal.SIG_IGN:  # nohup: it lives on when the terminal closes
+                signal.signal(sig, shutdown)
     lock = _inherited_lock(trial)
     try:
         httpd, app, info = make_server(trial, port, idle, foreground)

@@ -388,6 +388,7 @@ func (r *Run) Ctx() *plugin.Ctx {
 		CheckEnv:                  util.MergeEnv(env, envcheck.CheckVars(r.Spec, runToken)),
 		EnvironmentProfile:        r.EnvironmentProfile,
 		AgentConfigurationProfile: r.ConfigurationProfile,
+		Stray:                     r.noteStray,
 		Log:                       func(text string) { r.Log(fmt.Sprintf("[%s] %s", r.RunID, text)) },
 	}
 	if r.EnvironmentProfile == nil { // with the docker runner these run on the host
@@ -1180,9 +1181,32 @@ func (r *Run) stageExecute() error {
 // teardown command may still need it, nothing else.
 func (r *Run) stopCheckLeftovers() {
 	for _, left := range r.checkLeftovers {
-		left.Stop()
+		for _, s := range left.Stop() {
+			r.noteStray(s)
+		}
 	}
 	r.checkLeftovers = nil
+}
+
+// noteStray keeps what a stopped command left running, for the teardown's answer.
+func (r *Run) noteStray(s util.Stray) {
+	r.State["still_running"] = append(util.List(r.State["still_running"]), M{"pid": int64(s.PID), "id": s.ID, "name": s.Name})
+	r.Log(fmt.Sprintf("[%s] a command was stopped, but ajx could not end this process of it: %s. End it yourself", r.RunID, s.Name))
+}
+
+// strays names those of them that run now, and forgets the others.
+func (r *Run) strays() []any {
+	kept, names := []any{}, []any{}
+	for _, s := range util.Maps(r.State["still_running"]) {
+		if (util.Stray{PID: util.Int(s["pid"], 0), ID: util.S(s["id"])}).Runs() {
+			kept, names = append(kept, s), append(names, util.S(s["name"]))
+		}
+	}
+	delete(r.State, "still_running")
+	if len(kept) > 0 {
+		r.State["still_running"] = kept
+	}
+	return names
 }
 
 func (r *Run) stageVerify() (err error) {
@@ -1393,6 +1417,9 @@ func (r *Run) owedTeardown(now []M) (carry []M, owed []string) {
 		}
 		return util.S(run) + "\x00" + util.S(location)
 	}
+	// What ended well beside a stopped command that still ran proves nothing: that one could go on making things.
+	unsure := util.Truthy(util.Get(r.State, "teardown", "still_running")) || util.Truthy(r.State["still_running"])
+	owes := util.Strings(util.Get(r.State, "teardown", "owed"))
 	runs := map[string]bool{}
 	for _, cmd := range now {
 		runs[key(cmd["run"], cmd["location"])] = true
@@ -1416,7 +1443,7 @@ func (r *Run) owedTeardown(now []M) (carry []M, owed []string) {
 		for _, rec := range slices.Backward(records) {
 			if key(rec["cmd"], rec["location"]) == k {
 				carry = append(carry, rec)
-				well = exitZero(rec) && !util.Truthy(rec["timed_out"]) && !util.Truthy(rec["auth_errors"])
+				well = !unsure && !slices.Contains(owes, util.S(cmd["run"])) && exitZero(rec) && !util.Truthy(rec["timed_out"]) && !util.Truthy(rec["auth_errors"])
 				break
 			}
 		}
@@ -1456,10 +1483,21 @@ func (r *Run) stageTeardown() error {
 		if err := r.ensureWorkerStopped(); err != nil {
 			return err
 		}
+		if left := r.strays(); len(left) > 0 {
+			rec := util.MapOr(r.State["teardown"])
+			if status := util.S(rec["status"]); status == "" || status == "ok" || status == "skipped" {
+				rec = M{"status": "failed", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}}
+			}
+			rec["still_running"], r.State["teardown"] = left, rec
+			r.Log(fmt.Sprintf("[%s] cleanup is not confirmed: %s still runs, a command that ajx stopped, and can still make things. "+
+				"End it, look again at what it made, then repeat this", r.RunID, strings.Join(util.Strings(left), ", ")))
+			return r.save()
+		}
 		r.State["teardown"] = M{"status": "ok", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}, "by_hand": util.Now()}
 		r.Log(fmt.Sprintf("[%s] cleanup is confirmed by hand (--cleaned-by-hand): no command ran", r.RunID))
 		return r.save()
 	}
+	beside := r.strays() // the stopped commands that run beside this cleanup
 	note := func() {
 		if len(owed) > 0 {
 			util.MapOr(r.State["teardown"])["owed"] = anyList(owed)
@@ -1550,12 +1588,32 @@ func (r *Run) stageTeardown() error {
 		}
 	}
 	err := r.writeJSON("teardown.json", mapsList(results))
-	r.State["teardown"] = envcheck.TeardownSummary(results, len(teardown), ran)
-	if summary := util.MapOr(r.State["teardown"]); len(owed) > 0 && summary["status"] == "ok" {
+	summary := envcheck.TeardownSummary(results, len(teardown), ran)
+	if len(owed) > 0 && summary["status"] == "ok" {
 		summary["status"] = before
 	}
-	note()
-	if err = errors.Join(err, r.save()); err != nil {
+	r.State["teardown"] = summary
+	stillRuns := func() (more bool) { // it can still make what the teardown was to remove, and so could one that ended meanwhile
+		for _, name := range r.strays() {
+			if !util.Contains(util.Strings(beside), util.S(name)) {
+				beside, more = append(beside, name), true
+			}
+		}
+		if len(beside) > 0 {
+			if summary["still_running"] = beside; summary["status"] == "ok" {
+				summary["status"] = "failed"
+			}
+		}
+		note()
+		return more
+	}
+	stillRuns()
+	err = errors.Join(err, r.save()) // before the wait below: an end of ajx in it does not undo what has passed
+	r.stopCheckLeftovers()
+	if stillRuns() {
+		err = errors.Join(err, r.save())
+	}
+	if err != nil {
 		return runtimeErr("%d of %d teardown command(s) ran, but that could not be recorded (a rerun runs them again): %v", len(results), len(teardown), err)
 	}
 	if status := util.S(util.Get(r.State, "teardown", "status")); status == "skipped" && !ran && r.EnvironmentProfile != nil {

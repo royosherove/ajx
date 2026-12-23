@@ -298,7 +298,7 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
 
 TEARDOWN_PROBLEMS = {
     "auth_errors": "teardown printed credential or permission errors",
-    "failed": "a teardown command failed or timed out",
+    "failed": "a teardown command failed or timed out, or a command that ajx stopped still runs",
     "skipped": "teardown did not run (the workspace was missing, or the worker was not confirmed stopped)",
     "unfinished": "teardown was interrupted before it finished",
 }
@@ -321,6 +321,15 @@ def teardown_gone(record):
     return ((record or {}).get("environment_cleanup") or {}).get("teardown_repeatable") is False
 
 
+def _teardown_words(status, teardown):
+    left = teardown.get("still_running")
+    if not left:
+        return TEARDOWN_PROBLEMS[status]
+    text = (f"a command that ajx stopped still runs and can still make things: {', '.join(left)}; end it, "
+            "then run the teardown again")
+    return text if status == "failed" and not teardown.get("failed") else f"{TEARDOWN_PROBLEMS[status]}; {text}"
+
+
 def teardown_owed(state):
     """Names the cleanup commands that an unconfirmed cleanup still waits for and that the trial file no longer has;
     "" when there is none."""
@@ -332,7 +341,7 @@ def teardown_owed(state):
 
 
 def teardown_problem(status, state):
-    return TEARDOWN_PROBLEMS[status] + (f"; {_CONTAINER_GONE}" if teardown_gone(state) else teardown_owed(state))
+    return _teardown_words(status, state.get("teardown") or {}) + (f"; {_CONTAINER_GONE}" if teardown_gone(state) else teardown_owed(state))
 
 
 def _kept_container(name, environment, run_id):
@@ -377,14 +386,14 @@ def teardown_record(state, spec):
         return {"status": "unchecked" if stage == "done" else "unfinished" if stage == "interrupted" else "not run"}
     return ({k: summary.get(k) for k in ("status", "commands", "failed")}
             | {"auth_error_lines": len(summary.get("auth_errors") or [])}
-            | {k: summary[k] for k in ("owed", "by_hand") if summary.get(k)})
+            | {k: summary[k] for k in ("owed", "by_hand", "still_running") if summary.get(k)})
 
 
 def credential_limitations(env, verify, teardown, redo):
     """Limitations for anything that makes the recorded environment, verification or cleanup untrustworthy."""
     out = []
-    problem = TEARDOWN_PROBLEMS.get((teardown or {}).get("status"))
-    if problem:
+    if (teardown or {}).get("status") in TEARDOWN_PROBLEMS:
+        problem = _teardown_words(teardown["status"], teardown)
         redo = _CONTAINER_GONE if teardown_gone(env) else redo + teardown_owed({"teardown": teardown})
         out.append(f"cleanup: {problem}; resources the task created outside the workspace may still exist "
                    f"(see teardown.json; {redo})")

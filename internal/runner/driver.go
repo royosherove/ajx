@@ -20,7 +20,7 @@ import (
 // at a time while interruption cleanup runs (tests replace it).
 var interruptSignals = func() (<-chan os.Signal, func()) {
 	ch := make(chan os.Signal, 4)
-	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	signal.Notify(ch, util.StopSignals...)
 	return ch, func() { signal.Stop(ch) }
 }
 

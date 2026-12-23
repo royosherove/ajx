@@ -1297,6 +1297,8 @@ def _with_signals(fn, *args):
         # down, releases the environment and purges copied credentials.
         for sig, handler in ((signal.SIGINT, signal.default_int_handler), (signal.SIGTERM, _interrupt),
                              (signal.SIGHUP, _hangup)):
+            if sig == signal.SIGHUP and signal.getsignal(sig) is signal.SIG_IGN:
+                continue  # nohup: it is to live on when the terminal closes
             previous[sig] = signal.signal(sig, handler)
     try:
         return fn(*args)
@@ -2183,7 +2185,9 @@ def main(argv=None):
     except OSError as exc:  # a full disk, a folder that may not be written: no traceback, as in the Go CLI
         print(f"ajx: error: {exc}", file=sys.stderr)
         return 1
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as stop:
+        global _ctrl_c
+        _ctrl_c = not stop.args  # TERM and HUP bring their name along
         # (an attempt that is past them refuses prepare and execute; any other list is safe to type again)
         named = [s.strip() for s in (getattr(args, "stages", None) or "").split(",")]
         how = ("rerun the same command without --stages to finish the remaining stages, the reports and their model calls included."
@@ -2193,11 +2197,43 @@ def main(argv=None):
         return 130
 
 
+_ctrl_c = False
+
+
+def _at_terminal():
+    """ajx runs in the foreground of a terminal, where Ctrl-C reaches it."""
+    try:
+        tty = os.open("/dev/tty", os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        return os.tcgetpgrp(tty) == os.getpgrp()
+    except OSError:
+        return False
+    finally:
+        os.close(tty)
+
+
+def _exit(code):
+    """End ajx. After a Ctrl-C at a terminal (code 130) it ends by the signal itself: a shell goes on with its loop,
+    or with what follows a ";", when a program only exits with 130. The shell sees 130 either way. Without a
+    terminal it is always the plain code."""
+    ignored = signal.signal(signal.SIGINT, signal.SIG_IGN)  # all is done: one more Ctrl-C must not change the exit code
+    if code == 130 and _ctrl_c and ignored is not signal.SIG_IGN and _at_terminal():
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.flush()
+            except (OSError, ValueError, AttributeError):
+                pass
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        os.kill(os.getpid(), signal.SIGINT)
+    sys.exit(code)
+
+
 if __name__ == "__main__":
     try:
         code = main()
     except Exception as exc:  # noqa: BLE001 - as Python prints it, without a secret that ajx or a plugin's command held
         sys.stderr.write(known_values.trace(exc))
         code = 1
-    signal.signal(signal.SIGINT, signal.SIG_IGN)  # all is done: one more Ctrl-C must not change the exit code
-    sys.exit(code)
+    _exit(code)

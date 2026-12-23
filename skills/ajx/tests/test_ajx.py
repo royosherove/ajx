@@ -552,6 +552,55 @@ harness = "fake"
         run.go(**options)
         return run
 
+    def test_teardown_is_not_ok_while_a_stopped_command_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            spec = self._setup_trial(tmp, "exit 3", "true")
+            child = subprocess.Popen(["sleep", "60"])
+            self.addCleanup(child.wait)
+            self.addCleanup(child.kill)
+            logs = []
+            run = runner.Run(spec, spec["cells"][0], 1, logs.append)
+            run.ctx()["stray"]({"pid": child.pid, "id": "", "name": "7 (deploy)"})
+            run.go()
+            self.assertEqual((run.state["teardown"]["status"], run.state["teardown"]["still_running"]), ("failed", ["7 (deploy)"]))
+            self.assertIn("7 (deploy)", " ".join(logs))
+            record = render.teardown_record(run.state, {"teardown": []})  # also for a trial without a teardown
+            self.assertEqual(record["status"], "failed")
+            self.assertIn("7 (deploy)", render.credential_limitations({}, {}, record, "redo")[0])
+            code, out = _run_cli(["status", str(tmp / "trial.toml")])
+            self.assertEqual(code, 1)
+            self.assertIn("CLEANUP NOT CONFIRMED f-r1: a command that ajx stopped still runs and can still make things: 7 (deploy)", out)
+            by_hand = runner.Run(spec, spec["cells"][0], 1, logs.append)
+            by_hand.cleaned_by_hand = True
+            by_hand.go(["teardown"])
+            self.assertEqual((by_hand.state["teardown"]["status"], by_hand.state["teardown"]["still_running"]), ("failed", ["7 (deploy)"]))
+            child.kill()
+            child.wait()
+            for _ in range(2):  # it could go on after the command had ended well: that command is owed, also when it left the trial
+                other = runner.Run({**spec, "teardown": []}, spec["cells"][0], 1, logs.append)
+                other.go(["teardown"])
+                self.assertEqual((other.state["teardown"]["status"], other.state["teardown"]["owed"]), ("failed", ["true"]))
+            again = runner.Run(spec, spec["cells"][0], 1, logs.append)
+            again.go()
+            self.assertEqual(again.state["teardown"]["status"], "ok")
+            self.assertNotIn("still_running", again.state)
+
+    def test_a_stopped_command_that_ends_during_the_teardown_leaves_it_in_doubt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            child = subprocess.Popen(["sleep", "60"])
+            self.addCleanup(child.wait)
+            self.addCleanup(child.kill)
+            spec = self._setup_trial(Path(tmp), "exit 3", f"kill {child.pid} 2>/dev/null; sleep 0.3")
+            run = runner.Run(spec, spec["cells"][0], 1, [].append)
+            run.ctx()["stray"]({"pid": child.pid, "id": "", "name": "7 (deploy)"})
+            run.go()
+            self.assertEqual((run.state["teardown"]["status"], run.state["teardown"]["still_running"]), ("failed", ["7 (deploy)"]))
+            child.wait()
+            again = runner.Run(spec, spec["cells"][0], 1, [].append)
+            again.go(["teardown"])
+            self.assertEqual(again.state["teardown"]["status"], "ok")
+
     def test_failed_setup_is_torn_down_once_and_never_run_again(self):
         for label, second in (("fails", "exit 3"), ("hits its time limit", "sleep 30")):
             with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
@@ -1751,6 +1800,15 @@ class DoctorValidateTest(unittest.TestCase):
         self.assertEqual(cli._doctor_directory(str(self.tmp / "link" / "x")), f"{self.tmp}/link is a dangling link")
         self.assertIsNone(cli._doctor_directory(str(self.tmp / "not" / "yet" / "made")))
         self.assertEqual(os.listdir(self.tmp / "ws") if (self.tmp / "ws").exists() else [], [])  # the probe is gone
+
+    def test_probe_command_does_not_wait_for_a_child_that_holds_the_output(self):
+        began = time.monotonic()
+        answered = base.probe_command(["sh", "-c", "echo v1; sleep 60 &"], 30)
+        self.assertEqual((answered["ok"], answered["output"], answered["timed_out"]), (True, "v1", False))
+        silent = base.probe_command(["sh", "-c", "sleep 60 &"], 30)
+        self.assertEqual((silent["ok"], silent["timed_out"]), (False, False))
+        self.assertIn("printed nothing", base.probe_failure(silent))
+        self.assertLess(time.monotonic() - began, 15)
 
     def test_probe_command_keeps_the_time_limit_and_leaves_nothing_running(self):
         # A child that outlives the program and holds its output open must not hold doctor.

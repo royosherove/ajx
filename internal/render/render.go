@@ -109,6 +109,18 @@ func TeardownGone(record M) bool {
 	return rec(rec(record)["environment_cleanup"])["teardown_repeatable"] == false
 }
 
+func teardownWords(status string, teardown M) string {
+	left := util.Strings(teardown["still_running"])
+	if len(left) == 0 {
+		return TeardownProblems[status]
+	}
+	text := "a command that ajx stopped still runs and can still make things: " + strings.Join(left, ", ") + "; end it, then run the teardown again"
+	if status == "failed" && len(util.List(teardown["failed"])) == 0 {
+		return text
+	}
+	return TeardownProblems[status] + "; " + text
+}
+
 // TeardownOwed names the cleanup commands that an unconfirmed cleanup still
 // waits for and that the trial file no longer has; "" when there is none.
 func TeardownOwed(state M) string {
@@ -122,16 +134,17 @@ func TeardownOwed(state M) string {
 
 // TeardownProblem is the text of TeardownProblems for one attempt.
 func TeardownProblem(status string, state M) string {
+	problem := teardownWords(status, rec(state["teardown"]))
 	if TeardownGone(state) {
-		return TeardownProblems[status] + "; " + containerGone
+		return problem + "; " + containerGone
 	}
-	return TeardownProblems[status] + TeardownOwed(state)
+	return problem + TeardownOwed(state)
 }
 
 // TeardownProblems maps a teardown status to the problem it reports.
 var TeardownProblems = map[string]string{
 	"auth_errors": "teardown printed credential or permission errors",
-	"failed":      "a teardown command failed or timed out",
+	"failed":      "a teardown command failed or timed out, or a command that ajx stopped still runs",
 	"skipped":     "teardown did not run (the workspace was missing, or the worker was not confirmed stopped)",
 	"unfinished":  "teardown was interrupted before it finished",
 }
@@ -768,7 +781,7 @@ func TeardownRecord(state, sp M) M {
 	}
 	record := M{"status": summary["status"], "commands": summary["commands"], "failed": summary["failed"],
 		"auth_error_lines": int64(len(util.List(summary["auth_errors"])))}
-	for _, k := range []string{"owed", "by_hand"} {
+	for _, k := range []string{"owed", "by_hand", "still_running"} {
 		if util.Truthy(summary[k]) {
 			record[k] = summary[k]
 		}
@@ -780,7 +793,8 @@ func TeardownRecord(state, sp M) M {
 // environment, verification or cleanup untrustworthy.
 func CredentialLimitations(env, verify, teardown M, redo string) []string {
 	var out []string
-	if problem, ok := TeardownProblems[util.S(rec(teardown)["status"])]; ok {
+	if status := util.S(rec(teardown)["status"]); TeardownProblems[status] != "" {
+		problem := teardownWords(status, rec(teardown))
 		redo += TeardownOwed(M{"teardown": teardown})
 		if TeardownGone(env) {
 			redo = containerGone
