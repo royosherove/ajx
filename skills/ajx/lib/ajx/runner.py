@@ -233,8 +233,9 @@ def met(spec):
     except (OSError, ValueError):
         saved = {}
     versions, docker = set(inputfiles._texts(saved.get("versions"))), _docker_cells(spec)
-    images = {tuple(pair) for pair in saved.get("images") or [] if isinstance(pair, list) and len(inputfiles._texts(pair)) == 2}
-    gone = lambda key: {r for r in inputfiles._texts(saved.get(key)) if not (out / "runs" / r / "state.json").exists()}  # noqa: E731
+    pairs = saved.get("images") if isinstance(saved.get("images"), list) else []
+    images = {tuple(pair) for pair in pairs if isinstance(pair, list) and len(pair) == 2 and inputfiles._texts(pair) == pair}
+    gone = lambda key: {r for r in inputfiles._texts(saved.get(key)) if not os.path.exists(out / "runs" / r / "state.json")}  # noqa: E731
     cut_versions, cut_images = gone("cut_versions"), gone("cut_images")
     for cid, run, state in inputfiles._attempts(out, every=True):
         found = []

@@ -113,14 +113,16 @@ class ChangedSettingsTest(unittest.TestCase):
 
     def test_damaged_records_are_no_crash(self):
         self.run_matrix()
-        for name, key in (("runs/demo-r1/state.json", "cell_contract"), ("matrix-plan.json", "trial"), ("matrix-plan.json", "cells")):
+        for name, key in (("runs/demo-r1/state.json", "cell_contract"), ("matrix-plan.json", "trial"), ("matrix-plan.json", "cells"),
+                          ("matrix-plan.json", "images"), ("matrix-plan.json", "cut_images")):
             path = self.out / name
             saved = path.read_text()
-            for value in (None, [1], 3, "x", True):
+            for value in (None, [1], 3, "x", True, [["a", "b", {}]], [["a", ["b"]]], ["n" * 5000]):
                 record = json.loads(saved)
-                (record if key == "cell_contract" else record["cells_contract"])[key] = value
+                (record if key == "cell_contract" else record["met" if "images" in key else "cells_contract"])[key] = value
                 path.write_text(json.dumps(record))
                 self.since()
+                runner.met(specmod.load(self.trial, cleanup_only=True))
                 try:
                     self.said(dry_run=True)
                 except specmod.SpecError:
