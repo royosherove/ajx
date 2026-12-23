@@ -1,0 +1,208 @@
+"""What a check or a cleanup says is true: credential errors anywhere in an output, lines whatever ends them, the
+body of any answer, and a check that could not be made is not a failure."""
+
+import json
+import os
+import random
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+import _guard  # noqa: F401, E402  (no test starts a real agent program)
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+
+from ajx import auth_lines, envcheck, environments, outsearch, runner, spec, util  # noqa: E402
+from ajx.builtin.generic import FileExistsCheck, HttpCheck, ShellCheck  # noqa: E402
+
+FLOOD = "i=0; while [ $i -lt 9000 ]; do echo \"delete: s3://b/$i\"; i=$((i+1)); done"
+
+
+class AuthErrors(unittest.TestCase):
+    def test_a_scan_finds_what_the_lines_hold_however_they_are_written(self):
+        rng = random.Random(3)
+        words = ("An error occurred (AccessDenied) when calling X", "Error: ExpiredToken", "403 Forbidden", "ok", "",
+                 "delete: s3://b/k.json", "\x1b[31mAccessDenied\x1b[0m: no", "token refreshed", "é (ExpiredToken) é",
+                 "z" * 300 + " AADSTS700016")
+        for _ in range(300):
+            text = "".join(rng.choice(words) + rng.choice(("\n", "\r\n", "\r")) for _ in range(rng.randrange(30)))
+            text += rng.choice(words)
+            scan, rest = auth_lines.AuthScan(), text.encode()
+            while rest:
+                size = rng.randrange(1, len(rest) + 1)
+                scan.feed(rest[:size])
+                rest = rest[size:]
+            self.assertEqual(scan.lines(), envcheck.auth_error_lines(text, limit=1000), repr(text))
+
+    def test_both_clis_look_for_the_same_words(self):
+        source = Path(__file__).resolve().parents[3] / "internal" / "util" / "auth_lines.go"
+        if not source.exists():
+            self.skipTest("an installed skill has no Go source")
+        text = source.read_text().split("strings.Split(", 1)[1].split(', "|")', 1)[0]
+        words = "".join(part.split('"')[1] for part in text.splitlines()).split("|")
+        self.assertEqual([word.decode() for word in auth_lines.WORDS], words)
+
+    def test_little_is_kept_of_a_long_line(self):
+        scan = auth_lines.AuthScan()
+        for i in range(500):
+            scan.feed(b"x" * 9973 + (b" (AccessDenied) " if i == 200 else b""))
+        self.assertLessEqual(len(scan._rest), auth_lines.WINDOW)
+        self.assertIn(len(scan.lines()), (1, 2))
+
+    def test_an_error_far_from_the_end(self):
+        run = f"(echo 'An error occurred (AccessDenied): no'; {FLOOD})"
+        for how, shell in (("host", lambda cmd: util.run_shell(cmd, "/", timeout=60)),
+                           ("environment", lambda cmd: environments._tail_process(["/bin/sh", "-c", cmd], "/", 60,
+                                                                                  dict(os.environ)))):
+            for stream, to, other in (("stdout", "", "stderr"), ("stderr", " >&2", "stdout")):
+                with self.subTest(how=how, stream=stream):
+                    res = shell(run + to)
+                    self.assertNotIn("AccessDenied", res[stream])
+                    self.assertEqual(auth_lines.auth_errors_of(dict(res), other), [])
+                    self.assertEqual(auth_lines.auth_errors_of(res, "stdout", "stderr"),
+                                     ["An error occurred (AccessDenied): no"])
+                    self.assertNotIn(auth_lines.SEEN, res)
+        self.assertEqual(auth_lines.auth_errors_of({"stderr": "x\nBad credentials"}, "stderr"), ["Bad credentials"])
+
+    def test_a_preflight(self):
+        entry = {"name": "p", "run": f"echo 'token has expired'; {FLOOD}", "timeout": 60}
+        self.assertFalse(envcheck.run_preflight([entry], "/", dict(os.environ))[0]["passed"])
+        self.assertTrue(envcheck.run_preflight([{**entry, "allow_auth_errors": True}], "/", dict(os.environ))[0]["passed"])
+
+
+class Lines(unittest.TestCase):
+    def test_file_and_output_are_read_alike(self):
+        for text, pattern, want in (
+                (b"id,item,quantity\r\n1,pen,3\r\n", "^id,item,quantity$", True), (b"a\r\nid,item\r\n", "^id,item$", True),
+                (b"a\rb\rc", "^b$", True), (b"\xef\xbb\xbfid,item\r\n1,pen\r\n", "^id,item$", True),
+                (b"\xef\xbb\xbfid\n", "^\ufeffid$", True), (b"\xef\xbb\xbfid\n", r"^\ufeffid$", True),
+                (b"\xef\xbb\xbf\xef\xbb\xbfid\n", "^id$", False), (b"a\n\xef\xbb\xbfid\n", "^id$", False),
+                (b"\xef\xbb\xbf", "^$", True), (b"a\xffb\r\n", "^a.b$", True),
+                (b"x" * 3_000_000 + b"end\r\nlast", "end$", True), (b"id,item\n", "^item$", False)):
+            with self.subTest(text=text[:40], pattern=pattern), tempfile.TemporaryDirectory() as folder:
+                (Path(folder) / "out.csv").write_bytes(text)
+                ctx = {"workspace": folder, "env": {}, "check_env": {}, "unset_env": ()}
+                self.assertEqual(FileExistsCheck().run({"path": "out.csv", "contains": pattern}, ctx)["passed"], want)
+                res = ShellCheck().run({"run": "cat out.csv", "expect_stdout": pattern, "timeout": 30}, ctx)
+                self.assertEqual(res["passed"], want, res["detail"])
+
+    def test_a_long_file_is_read_in_pieces_up_to_the_limit(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(FileExistsCheck, "LIMIT", 3_000_000):
+            for name, text in (("a.log", b"x\n" * 1_400_000 + b"\nthe end"), ("b.log", b"x\n" * 1_600_000 + b"\nthe end")):
+                (Path(folder) / name).write_bytes(text)
+            for path, count, want, detail in (
+                    ("a.log", 1, True, "1 match(es): ['a.log']"), ("*.log", 1, True, "1 match(es): ['a.log']"),
+                    ("b.log", 1, False, "0 match(es): []; only the first 3 MB were looked at of ['b.log']")):
+                res = FileExistsCheck().run({"path": path, "contains": "^the end$", "min_count": count}, {"workspace": folder})
+                self.assertEqual((res["passed"], res["detail"]), (want, detail))
+            res = FileExistsCheck().run({"path": "a.log", "contains": "absent"}, {"workspace": folder})
+            self.assertEqual(res["detail"], "0 match(es): []")
+
+    def test_a_mark_in_the_first_piece_alone(self):
+        pieces = [b"\xef\xbb", b"\xbfid", b"\n", b""]
+        self.assertEqual(outsearch.search("^id$", lambda size: pieces.pop(0)), outsearch.FOUND)
+
+
+class Answer(BaseHTTPRequestHandler):
+    BIG = b"0123456789abcde\n" * (1 << 12)
+
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        big = self.BIG
+        status, body = {"/404": (404, b'{"error":"not found"}'), "/500": (500, b"oops: database"),
+                        "/late": (200, big * 2 + b"Order total 42"), "/mark": (200, b'\xef\xbb\xbf{"ok": true}'),
+                        "/huge": (200, bytes(HttpCheck.BODY) + b"Order total 42"), "/just": (200, bytes(HttpCheck.BODY)),
+                        "/cut": (200, big * 2), "/slow": (200, b"begin " + big), "/drip": (200, b"")}[self.path]
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body) + (500000 if self.path in ("/cut", "/slow", "/drip") else 0)))
+        self.end_headers()
+        try:
+            while self.path == "/drip" and not self.server.over.wait(0.2):
+                self.wfile.write(b"data: tick\n\n")
+            self.wfile.write(body)
+            self.wfile.flush()
+            if self.path == "/slow":
+                self.server.over.wait(20)
+        except OSError:
+            pass
+
+
+class Bodies(unittest.TestCase):
+    def test_expect_body_looks_at_the_whole_answer_of_any_status(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Answer)
+        server.over = threading.Event()
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.over.set)
+        none = "; expect_body not found"
+        for path, pattern, status, passed, detail in (
+                ("/404", "not found", 404, True, ""), ("/404", "absent", 404, False, none),
+                ("/404", "not found", 200, False, ""), ("/500", "^oops: data", 500, True, ""),
+                ("/late", "Order total 42", 200, True, ""), ("/late", "total 42$", 200, True, ""),
+                ("/late", "total 43", 200, False, none), ("/mark", r'^\{"ok"', 200, True, ""),
+                ("/huge", "Order total", 200, False, none + " in the first 10 MB; the answer is longer, and the rest was "
+                                                            "not looked at"),
+                ("/just", "Order total", 200, False, none), ("/cut", "Order total", 200, False, none + "; the answer broke off"),
+                ("/slow", "Order total", 200, False, none + "; the answer broke off: timed out"),
+                ("/slow", "begin", 200, True, ""), ("/drip", "tick", 200, True, ""), ("/drip", "", 200, True, ""),
+                ("/drip", "tock", 200, False, none + "; the answer broke off: timed out")):
+            with self.subTest(path=path, pattern=pattern):
+                began = time.monotonic()
+                res = HttpCheck().run({"url": f"http://127.0.0.1:{server.server_port}{path}", "expect_status": status,
+                                       "expect_body": pattern, "timeout": 3}, {"environment_profile": {"id": "x"}})
+                self.assertEqual(res["passed"], passed, res["detail"])
+                self.assertTrue(res["detail"].startswith(f"status={res['detail'][7:10]}{detail}"), res["detail"])
+                self.assertEqual(";" in res["detail"], bool(detail), res["detail"])
+                self.assertLess(time.monotonic() - began, 6)
+
+
+class NotMade(unittest.TestCase):
+    def attempt(self, folder, answers, ended):
+        attempt = runner.Run.__new__(runner.Run)
+        attempt.run_dir, attempt.state, attempt.run_id = Path(folder), {"stages": {}}, "a-r1"
+        attempt.environment_profile = {"backend": "container"}
+        attempt.runner = mock.Mock(ended=lambda ctx: ended)
+        attempt.ctx = lambda: {"workspace": folder}
+        attempt.spec = {"verify": [{"name": str(i), "type": "shell", "run": "x", "location": "environment", "timeout": 5}
+                                   for i in range(len(answers))]}
+        answers = iter(answers)
+
+        def answer(self, check, ctx):
+            res = next(answers)
+            if isinstance(res, Exception):
+                raise res
+            return {"exit_code": res, "timed_out": False, "passed": res == 0, "detail": f"exit={res}"}
+
+        with mock.patch.object(ShellCheck, "run", answer):
+            attempt._run_checks()
+        return json.loads((Path(folder) / "verify.json").read_text())
+
+    def test_a_check_cut_by_the_end_of_its_container(self):
+        gone, lost = "the container had ended (lifetime_seconds = 9)", environments.EnvironmentError("Environment lifetime expired")
+        for answers, ended, outcome, not_made in (
+                ((137,), gone, "not_run", ["0"]), ((0, lost), gone, "not_run", ["1"]), ((0, 0), gone, "succeeded", []),
+                ((1,), "", "failed", []), ((0, 137), "", "partial", [])):
+            with self.subTest(answers=answers), tempfile.TemporaryDirectory() as folder:
+                verify = self.attempt(folder, answers, ended)
+                self.assertEqual((verify["outcome"], verify["checks_not_made"]), (outcome, not_made))
+                for name in not_made:
+                    self.assertTrue(verify["checks"][int(name)]["detail"].startswith("could not check: "))
+
+    def test_a_lifetime_that_leaves_no_room_is_named(self):
+        cell = {"id": "a", "environment": "box"}
+        for life, want in ((3600, 1), (4499, 1), (4500, 0)):
+            conf = {"trial": {"timeout_seconds": 3600, "narrate_timeout_seconds": 900}, "cells": [cell],
+                    "environments": {"box": {"id": "box", "backend": "container", "limits": {"lifetime_seconds": life}}}}
+            self.assertEqual(len(spec.lifetime_warnings(conf, [(cell, 1), (cell, 2)])), want)
+
+
+if __name__ == "__main__":
+    unittest.main()

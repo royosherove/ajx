@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -17,6 +18,35 @@ func noVerdict(check M) bool {
 
 var signInFailed = regexp.MustCompile("(" + strings.Join(util.CredentialPatterns, ")|(") + ")")
 
+func (r *Run) cleanupBegan() bool {
+	return r.Status("teardown") != "" || util.Truthy(r.State["teardown"])
+}
+
+// workspaceAtHome gives an archived workspace its old path back, as a link,
+// while the checks run: what the worker made can hold that path (the programs
+// of a Python venv do). back takes the link away.
+func (r *Run) workspaceAtHome() (home string, back func(), err error) {
+	home, moved := util.S(r.paths()["workspace"]), util.S(r.archived()["workspace"])
+	if home == "" || moved == "" || home == moved || !r.ownedPath(home) {
+		return "", func() {}, nil
+	}
+	isOurs := func() bool {
+		to, err := os.Readlink(home)
+		return err == nil && to == moved
+	}
+	if err := os.MkdirAll(filepath.Dir(home), 0o755); err != nil {
+		return "", nil, err
+	}
+	if err := os.Symlink(moved, home); err != nil && !isOurs() {
+		return "", nil, runtimeErr("the checks need the workspace at its old place, and it cannot be put there: %v", err)
+	}
+	return home, func() {
+		if isOurs() {
+			_ = os.Remove(home)
+		}
+	}, nil
+}
+
 // checkAgain says whether the checks of this attempt can still be asked. They
 // judge the world the worker left, and the cleanup takes that away: servers
 // end, [[teardown]] removes what was made, the environment is released. So
@@ -27,11 +57,11 @@ var signInFailed = regexp.MustCompile("(" + strings.Join(util.CredentialPatterns
 // Without a first record (nil) every check is asked. refusal is why nothing
 // can be asked, with the way on. (Python: Run._check_again.)
 func (r *Run) checkAgain() (first []M, refusal string) {
-	if r.Status("teardown") == "" && !util.Truthy(r.State["teardown"]) {
+	if !r.cleanupBegan() {
 		return nil, ""
 	}
 	refuse := func(why string) ([]M, string) {
-		return nil, "the checks are not repeated: " + why + ", so they would judge a world that ajx has cleaned up, " +
+		return nil, "the checks are not run: " + why + "; they would now judge a world that ajx has cleaned up, " +
 			"not the worker's result. What is recorded stays. For another verdict make a new attempt: raise " +
 			"repetitions, or use a new output directory"
 	}
@@ -61,7 +91,7 @@ func (r *Run) checkAgain() (first []M, refusal string) {
 		open = open || noVerdict(check)
 	}
 	if !open || len(first) != len(util.List(r.Spec["verify"])) {
-		return refuse("each has its verdict, and ajx has ended what the worker left running")
+		return refuse("each has its verdict from before the cleanup")
 	}
 	return first, ""
 }

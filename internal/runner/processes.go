@@ -92,6 +92,9 @@ func (r *Run) ensureWorkerStopped() error {
 		return r.workerStopped(false, "there is no launch record, and ajx writes it before it starts a worker; no signal sent")
 	}
 	if util.S(ex["process_record"]) != "" {
+		if r.done("execute") && util.RecordedWorkerLeft(r.processRecordPath()) {
+			r.State["worker_left_running"] = true // a check that is asked later may miss it
+		}
 		// The run may have moved; the record lives beside its current state.
 		if err := util.StopRecordedProcess(r.processRecordPath()); err != nil {
 			return r.workerUnconfirmed(err.Error())

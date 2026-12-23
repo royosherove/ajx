@@ -46,16 +46,8 @@ var PermissionPatterns = []string{
 	`(?i)\b(401 Unauthorized|403 Forbidden|HTTP 40[13])\b`,
 }
 
-// AuthErrorPatterns are the compiled credential and permission patterns.
-var AuthErrorPatterns = compileAll(append(append([]string{}, CredentialPatterns...), PermissionPatterns...))
-
-func compileAll(patterns []string) []*regexp.Regexp {
-	out := make([]*regexp.Regexp, len(patterns))
-	for i, p := range patterns {
-		out[i] = regexp.MustCompile(p)
-	}
-	return out
-}
+// authErrorLine is all of them in one: a line is looked at once.
+var authErrorLine = regexp.MustCompile("(?:" + strings.Join(append(append([]string{}, CredentialPatterns...), PermissionPatterns...), ")|(?:") + ")")
 
 // SplitLines is Python's str.splitlines().
 func SplitLines(text string) []string {
@@ -95,11 +87,8 @@ func AuthErrorLinesN(limit int, texts ...string) []string {
 			if Contains(hits, clipped) {
 				continue
 			}
-			for _, p := range AuthErrorPatterns {
-				if p.MatchString(line) {
-					hits = append(hits, clipped)
-					break
-				}
+			if authErrorLine.MatchString(line) {
+				hits = append(hits, clipped)
 			}
 		}
 	}

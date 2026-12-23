@@ -3,6 +3,7 @@ package builtin
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -153,6 +154,23 @@ func ShellCheck(check M, ctx *plugin.Ctx) (M, error) {
 	return out, nil
 }
 
+// fileLimit is how much of a file, in bytes, contains is looked for in. The
+// Python CLI has the same limit; docs/ARCHITECTURE.md names it.
+var fileLimit = int64(1_000_000_000)
+
+// stoppable ends at a stop: a long file must not hold ajx.
+type stoppable struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (s stoppable) Read(p []byte) (int, error) {
+	if s.ctx.Err() != nil {
+		return 0, io.EOF
+	}
+	return s.r.Read(p)
+}
+
 // FileExistsCheck: path = "<glob relative to workspace>"; min_count
 // (default 1); contains = "<regex>" (optional). Every component beneath the
 // workspace is opened without following worker-created links.
@@ -177,12 +195,15 @@ func FileExistsCheck(check M, ctx *plugin.Ctx) (M, error) {
 		}
 		regex = re
 	}
-	var hits []string
+	var hits, long []string
 	if info, err := os.Lstat(workspace); err == nil && info.IsDir() {
 		if root, err := os.OpenRoot(workspace); err == nil {
 			for _, rel := range globRelative(workspace, pattern) {
-				if fileMatches(root, rel, regex) {
+				hit, cut := fileMatches(ctx, root, rel, regex)
+				if hit {
 					hits = append(hits, rel)
+				} else if cut {
+					long = append(long, rel)
 				}
 			}
 			root.Close()
@@ -192,46 +213,55 @@ func FileExistsCheck(check M, ctx *plugin.Ctx) (M, error) {
 	if len(shown) > 20 {
 		shown = shown[:20]
 	}
-	return M{"passed": len(hits) >= minCount, "detail": fmt.Sprintf("%d match(es): %s", len(hits), newScope().repr(anyList(shown))),
+	detail := fmt.Sprintf("%d match(es): %s", len(hits), newScope().repr(anyList(shown)))
+	if len(long) > 0 && len(hits) < minCount {
+		detail += fmt.Sprintf("; only the first %d MB were looked at of %s", fileLimit/1_000_000, newScope().repr(anyList(long[:min(len(long), 5)])))
+	}
+	return M{"passed": len(hits) >= minCount, "detail": detail,
 		"started_at": started, "stopped_at": util.Now()}, nil
 }
 
 // fileMatches opens rel beneath root refusing symlinks at every component and
-// anything but a regular file, then searches its text.
-func fileMatches(root *os.Root, rel string, regex *regexp.Regexp) bool {
+// anything but a regular file, then searches its text. cut: no match, and the
+// file is longer than what was looked at.
+func fileMatches(ctx *plugin.Ctx, root *os.Root, rel string, regex *regexp.Regexp) (hit, cut bool) {
 	parts := strings.Split(rel, "/")
 	if len(parts) == 0 {
-		return false
+		return false, false
 	}
 	for i := range parts {
 		if parts[i] == "" || parts[i] == "." || parts[i] == ".." {
-			return false
+			return false, false
 		}
 		info, err := root.Lstat(strings.Join(parts[:i+1], "/"))
 		if err != nil || info.Mode()&os.ModeSymlink != 0 {
-			return false
+			return false, false
 		}
 		if i < len(parts)-1 && !info.IsDir() {
-			return false
+			return false, false
 		}
 		if i == len(parts)-1 && !info.Mode().IsRegular() {
-			return false
+			return false, false
 		}
 	}
 	before, _ := root.Lstat(rel)
 	f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return false
+		return false, false
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() || before == nil || !os.SameFile(before, info) {
-		return false
+		return false, false
 	}
 	if regex == nil {
-		return true
+		return true, false
 	}
-	return matchText(regex, f)
+	text := &io.LimitedReader{R: stoppable{ctx.Context(), f}, N: fileLimit}
+	if matchText(regex, text) {
+		return true, false
+	}
+	return false, text.N <= 0 && info.Size() > fileLimit
 }
 
 // globRelative expands a pathlib-style glob beneath dir without following

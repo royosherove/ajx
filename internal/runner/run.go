@@ -892,6 +892,11 @@ func (r *Run) stageVerify() (err error) {
 	if refusal != "" {
 		return runtimeErr("%s", refusal)
 	}
+	home, back, err := r.workspaceAtHome()
+	if err != nil {
+		return err
+	}
+	defer back()
 	results := []M{}
 	started := util.Now()
 	for i, check := range util.Maps(r.Spec["verify"]) {
@@ -903,7 +908,12 @@ func (r *Run) stageVerify() (err error) {
 		if err != nil {
 			return err // Python: plugins.get raises outside the check's own error handling
 		}
-		res, err := runCheck(plug, check, ctx)
+		checkCtx := ctx
+		if home != "" && util.S(check["type"]) != "file_exists" { // that one follows no link
+			checkCtx = ctx.Clone()
+			checkCtx.Workspace, checkCtx.CheckEnv = home, util.MergeEnv(ctx.CheckEnv, map[string]string{"PWD": home})
+		}
+		res, err := runCheck(plug, check, checkCtx)
 		if util.Interrupted(err) || r.interrupted() {
 			return util.ErrInterrupted
 		}
@@ -922,6 +932,10 @@ func (r *Run) stageVerify() (err error) {
 		var errs []string
 		if !util.Truthy(check["allow_auth_errors"]) {
 			errs = util.AuthErrorsOf(res, "stderr")
+		}
+		if r.cleanupBegan() && util.Truthy(r.State["worker_left_running"]) && !util.Truthy(res["passed"]) && !util.Truthy(res["not_made"]) {
+			res["not_made"], res["detail"] = true, "could not check: ajx has ended what the worker left running, and without it this check "+
+				"failed ("+util.Str(res["detail"])+")"
 		}
 		definition := M{}
 		for k, v := range check {
