@@ -234,6 +234,8 @@ class Harness:
     can_report = False            # fresh reporting call with restricted tool permissions
     clean_supported = False       # can run with user skills/memory/MCP/instructions disabled
     enforces_budget = False       # stops a worker at [trial] max_budget_usd
+    takes = None                  # which of the cell keys model, effort, permission_mode and permission_args it
+                                  # passes on; None: it does not say (ajx then claims nothing about them)
     verified_live = False         # adapter validated against a real installed CLI by ajx tests
     default_auth = "inherit"
     strip_env = ()                # env vars (or 'PREFIX*') coupling a child to a parent agent session
@@ -569,6 +571,27 @@ class Check:
         raise NotImplementedError
 
 
+# Linux takes at most 128 KiB in one argument, its end mark included. ajx leaves room below that for what a
+# wrapper adds when it quotes the text for another shell.
+ARG_TEXT_BYTES = 100_000
+
+
+def prompt_args(text, *before):
+    """How a text reaches an agent that takes it as an argument or on standard input: (arguments, stdin).
+    An argument that starts with "-" is an option to most programs, and a long one cannot be passed at all,
+    so such a text goes on standard input. `before`: what stands before the text as an argument."""
+    # a wrapper that joins the command for a shell writes three more bytes for each '
+    if text.startswith("-") or len(text.encode("utf-8", "replace")) + 3 * text.count("'") > ARG_TEXT_BYTES:
+        return [], text
+    return [*before, text], None
+
+
+def permission_args(ctx, default):
+    """The cell's permission_args exactly as written, also an empty list; the adapter's default without them."""
+    args = ctx["cell"].get("permission_args")
+    return [default] if args is None else list(args)
+
+
 def auth_args(ctx):
     auth = ctx.get("auth")
     return auth.extra_args() if auth else []
@@ -579,5 +602,5 @@ def which(binary):
 
 
 __all__ = ["AWS_CREDENTIAL_ENV", "Harness", "Auth", "Runner", "Check", "Path", "auth_args", "excerpt", "empty_telemetry",
-           "fill", "finish_tool", "plain_output", "probe_command", "probe_failure", "read_jsonl", "resolve", "stream_records", "summarize_input", "text_event",
+           "fill", "finish_tool", "permission_args", "plain_output", "probe_command", "probe_failure", "prompt_args", "read_jsonl", "resolve", "stream_records", "summarize_input", "text_event",
            "tool_event", "unchecked_probe", "version_of", "which"]
