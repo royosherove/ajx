@@ -30,7 +30,7 @@ func cmdReport(ns *Namespace) (int, error) {
 }
 
 func reportCmd(ctx context.Context, ns *Namespace) (int, error) {
-	sp, err := spec.Load(ns.Str("trial"), spec.LoadOpts{})
+	sp, err := spec.Load(ns.Str("trial"), spec.LoadOpts{Reads: true})
 	if err != nil {
 		return 2, err
 	}

@@ -144,6 +144,9 @@ type LoadOpts struct {
 	// credentials (Python readiness=False: `ajx console` validates edits
 	// without the trial's secrets exported).
 	SkipReadiness bool
+	// Reads: the command starts no worker (`ajx report`), so a cell a run would
+	// refuse (cellProblem) does not keep finished results from being read.
+	Reads bool
 }
 
 // PlanItem is one (cell, repetition) of the run plan.
@@ -894,6 +897,11 @@ func load(path string, o LoadOpts, read func(string) string) (M, error) {
 			return nil, Errorf("%s", problem)
 		}
 		for _, cell := range util.Maps(cells) {
+			if !o.Reads {
+				if err := cellProblem(spec, cell); err != nil {
+					return nil, err
+				}
+			}
 			prefix, err := wrapperPrefix(spec, cell)
 			if err != nil {
 				return nil, err

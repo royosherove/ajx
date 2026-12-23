@@ -885,6 +885,9 @@ func (r *Run) stageExecute() error {
 	}
 	merged["stop_reason"] = stop
 	r.State["execute"] = merged
+	if util.Truthy(proc["argument_problem"]) {
+		r.Log(fmt.Sprintf("[%s] %s", r.RunID, envcheck.WorkerProblem(r.State)))
+	}
 	if !util.Launched(r.processRecordPath()) {
 		// The live call returned without entering the process launcher.
 		delete(merged, "process_record")
