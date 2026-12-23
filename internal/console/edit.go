@@ -42,6 +42,9 @@ var tmpSeq atomic.Int64
 func tmpTag() string { return fmt.Sprintf("%d-%d", os.Getpid(), tmpSeq.Add(1)) }
 
 func writeTrial(trial, text, baseSha, actor, kind string, fields M) (string, error) {
+	if exists(againPath(trial)) && alive(readMap(againPath(trial))["pid"]) {
+		return "", Conflict("a new attempt is being set up in this trial right now; wait until it started or was refused")
+	}
 	current, err := os.ReadFile(trial)
 	if err != nil {
 		return "", err
@@ -401,12 +404,21 @@ func freshOutput(trial, baseSha, actor string) (M, error) {
 	if err != nil {
 		return nil, err
 	}
-	sha, err := writeTrial(trial, text, baseSha, actor, "fresh_output", M{"output_dir": value})
+	// The new folder starts over with the attempts that were planned, without those run again added to the old one.
+	entries, _ := readEntries(trial, 0)
+	fields := M{"output_dir": value}
+	if reps := plannedReps(sp, entries); reps != repetitions(sp) {
+		if text, err = SetValue(text, "trial", "repetitions", int64(reps), 0); err != nil {
+			return nil, err
+		}
+		fields["attempts"] = reps
+	}
+	sha, err := writeTrial(trial, text, baseSha, actor, "fresh_output", fields)
 	if err != nil {
 		return nil, err
 	}
 	releaseAbandoned(current)
-	return M{"sha256": sha, "output_dir": value}, nil
+	return M{"sha256": sha, "output_dir": value, "attempts": fields["attempts"]}, nil
 }
 
 func addAttempt(trial, baseSha, actor string) (M, error) {
@@ -418,8 +430,8 @@ func addAttempt(trial, baseSha, actor string) (M, error) {
 	if loadErr != "" {
 		return nil, Errorf("%s", loadErr)
 	}
-	reps := util.Int(util.Get(sp, "trial", "repetitions"), 1)
-	return saveSettings(trial, M{"repetitions": int64(reps + 1)}, baseSha, actor)
+	reps, _ := againRuns(sp, outputDir(trial, sp), "same-folder", nil)
+	return saveSettings(trial, M{"repetitions": int64(reps)}, baseSha, actor)
 }
 
 func savePrompt(trial string, text any, baseSha any, actor string) (M, error) {

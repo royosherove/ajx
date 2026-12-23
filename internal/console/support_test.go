@@ -246,6 +246,8 @@ func fakeCLI(args []string) int {
 	}
 	switch args[0] {
 	case "validate":
+		for hold := os.Getenv("AJX_FAKE_HOLD"); hold != "" && isFile(hold); time.Sleep(20 * time.Millisecond) {
+		}
 		fmt.Println("trial file ok")
 		for _, line := range strings.Split(os.Getenv("AJX_FAKE_VALIDATE"), "|") {
 			if line != "" {
@@ -341,7 +343,7 @@ func fakeRun(args []string) int {
 		if only != "" && !strings.HasPrefix(rid, only+"-r") {
 			continue
 		}
-		if one := flagValue(args, "--runs"); one != "" && rid != one {
+		if some := flagValue(args, "--runs"); some != "" && !slices.Contains(strings.Split(some, ","), rid) {
 			continue
 		}
 		d := filepath.Join(out, "runs", rid)

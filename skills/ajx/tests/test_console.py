@@ -1214,7 +1214,8 @@ class RunAgainTest(ServerCase):
         self.assertEqual([r["id"] for r in snap["runs"] if r["complete"]], ["demo-r1", "demo-r2"])
         self.assertEqual(self.request("/api/again", {"mode": "fresh-folder", "plan": self.state()["plan"]["sha"]})[0], 202)
         snap = _until(lambda: (lambda s: s if s["output"]["dir"] != str(first) and s["process"]["state"] == "idle"
-                               and sum(r["complete"] for r in s["runs"]) == 2 else None)(self.state()), 180)
+                               and s["runs"] and all(r["complete"] for r in s["runs"]) else None)(self.state()), 180)
+        self.assertEqual([r["id"] for r in snap["runs"]], ["demo-r1"])   # as planned, without the attempt run again added
         self.assertTrue(all(r["verify"]["outcome"] == "succeeded" for r in snap["runs"]))
         kinds = self.kinds()
         self.assertEqual(kinds.count("run_again"), 2)
@@ -1380,6 +1381,106 @@ class RunAgainTest(ServerCase):
         self.assertEqual(status, 200)
         self.assertIn("ajx console open", json.loads(raw)["reopen"])
         _until(lambda: not self.thread.is_alive(), 10)
+
+
+class OneYesTest(ServerCase):
+    """One yes starts what it names: the counts, a refusal that leaves no trace, and a start that is dropped."""
+
+    def _again(self, mode):
+        out, before = self.out(), {p.name for p in self.out().glob("runs/*")}
+        entry = console.run_again(self.trial, actor="agent", via="chat", mode=mode, plan=self.plan(), on_launch=self.capture)
+        self.assertEqual(self.procs[-1].wait(120), 0, entry)
+        return sorted(p.name for p in self.out().glob("runs/*") if self.out() != out or p.name not in before)
+
+    def _start(self):
+        console.start(self.trial, actor="agent", via="chat", plan=self.plan(), on_launch=self.capture)
+        self.procs[-1].wait(120)
+
+    def _reps(self, n):
+        self.trial.write_text(console.set_value(self.trial.read_text(), "trial", "repetitions", n))
+
+    def test_run_again_starts_only_the_new_attempt_and_a_fresh_folder_what_was_planned(self):
+        self._start()
+        self.assertEqual(self._again("same-folder"), ["demo-r2"])
+        self.assertEqual(self._again("same-folder"), ["demo-r3"])
+        self.assertEqual(self._again("fresh-folder"), ["demo-r1"])
+        self._reps(3)   # raised by hand: two are left
+        self.assertEqual([len(x) for x in console.starts(self.trial)], [2, 1, 3, 0])
+        self.assertEqual(self._again("same-folder"), ["demo-r4"])
+        self.assertEqual(console.starts(self.trial)[0], ["demo-r2", "demo-r3"])
+        self._reps(1)   # lowered: a new attempt takes a number none has had
+        self.assertEqual(self._again("same-folder"), ["demo-r5"])
+
+    def test_a_refused_run_again_leaves_the_trial_as_it_was(self):
+        before = self.trial.read_text()
+        asks = {"status": "ready", "warnings": ["look"], "needs_ack": True}
+
+        def check(trial, actor):
+            found = {**asks, "plan": self.plan()}
+            console._write_private(console._readiness_path(trial), found)
+            return found
+        for mode in console.AGAIN_MODES:
+            for _ in range(2):
+                with mock.patch.object(console, "check", check), self.assertRaisesRegex(console.ConsoleError, "need your acceptance"):
+                    console.run_again(self.trial, actor="agent", via="chat", mode=mode, plan=self.plan(), on_launch=self.capture)
+                self.assertEqual(self.trial.read_text(), before)
+                self.assertFalse(console._again_path(self.trial).exists())
+        self.assertTrue(console.readiness(self.trial, self.plan())["current"])   # its warnings can be accepted
+        self.assertEqual(console.starts(self.trial)[1], ["demo-r2"])
+
+    def test_an_attempt_being_set_up_by_another_process_is_left_alone(self):
+        before = self.trial.read_text()
+        saved = {"pid": os.getppid(), "after": console.sha256_bytes(before.encode()), "text": before + "# as it was\n", "cursor": 0}
+        console._write_private(console._again_path(self.trial), saved)
+        self.assertFalse(console._undo_again(self.trial, "agent"))
+        with self.assertRaisesRegex(console.Conflict, "being set up"):
+            console.add_attempt(self.trial, None)
+        self.assertEqual(self.trial.read_text(), before)
+        console._write_private(console._again_path(self.trial), {**saved, "pid": self._dead_pid()})
+        self.assertTrue(console.reconcile(self.trial, console.read_entries(self.trial)[0]))
+        self.assertEqual(self.trial.read_text(), before + "# as it was\n")
+
+    def _dead_pid(self):
+        proc = subprocess.Popen(["/bin/sh", "-c", "exit 0"])
+        proc.wait()
+        return proc.pid
+
+    def test_a_start_that_died_with_its_console_is_told_later(self):
+        console.record(self.trial, "user", "start_requested", pid=self._dead_pid())
+        self.assertIn("A start was dropped: the console ended while the setup was still being checked, so nothing was started.",
+                      console.since(self.trial, touch=False)["headline"])
+        self.assertEqual(self.kinds().count("start_blocked"), 1)
+        console.record(self.trial, "user", "start_requested", pid=os.getpid())
+        self.assertIsNone(console.snapshot(self.trial)["start_dropped"])
+
+    def test_closing_the_console_drops_a_start_only_when_the_page_said_so(self):
+        before, go = self.trial.read_text(), threading.Event()
+
+        def check(trial, actor):
+            console.record(trial, actor, "check_started")
+            go.wait(30)
+            return {"status": "ready"}
+        with mock.patch.object(console, "check", check):
+            self.assertEqual(self.request("/api/again", {"mode": "same-folder", "plan": self.plan()})[0], 202)
+            _until(lambda: "check_started" in self.kinds(), 20)
+            self.assertTrue(self.state()["start_waits"])
+            self.assertEqual(self.request("/api/shutdown", {})[0], 409)
+            status, _, raw = self.request("/api/shutdown", {"drops_start": True})
+            self.assertEqual((status, json.loads(raw)["dropped"]), (200, True))
+            console._end_starts(self.trial, self.app)
+            go.set()
+            _until(lambda: not self.app.checking.is_set(), 30)
+        kinds = self.kinds()
+        self.assertEqual((kinds.count("job_started"), kinds.count("approved"), kinds.count("start_blocked")), (0, 0, 1))
+        self.assertEqual(self.trial.read_text(), before)
+
+    def test_an_approval_needs_words(self):
+        for quote, ok in {"": False, "  \t\n": False, "\u200b\u00a0": False, None: False, "ok": True, "\U0001f44d": True, "\u306f\u3044": True}.items():
+            with self.subTest(quote=quote):
+                if ok:
+                    console.check_quote(quote)
+                else:
+                    self.assertRaises(console.ConsoleError, console.check_quote, quote)
 
 
 class StopProofTest(DemoCase):

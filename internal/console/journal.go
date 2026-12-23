@@ -306,6 +306,21 @@ func finishJob(trial string, jobN, pid int, exitCode, job, log any) bool {
 func reconcile(trial string, entries []M, skip map[int]bool) bool {
 	started, finished := jobs(entries)
 	changed := false
+	if pid := readMap(againPath(trial))["pid"]; pid != nil && !alive(pid) {
+		changed = undoAgain(trial, "console")
+	}
+	// shortcut: a pid that another process has taken since hides a dropped start; keep the start time too if that is ever seen.
+	if req := droppedStart(entries); req != nil && !alive(req["pid"]) {
+		// Read again now that the process is gone: its last line may be the run it started.
+		if now, _ := readEntries(trial, 0); droppedStart(now) != nil {
+			how := "the console ended"
+			if req["actor"] != "user" {
+				how = "the command that asked for it ended"
+			}
+			recordDropped(trial, how)
+			changed = true
+		}
+	}
 	for _, e := range started {
 		pid, _ := intOf(e["pid"])
 		if finished[entryN(e)] || skip[pid] || jobAlive(e) {
@@ -425,7 +440,7 @@ func readiness(trial, currentPlan string) M {
 		return M{"status": "unknown", "current": false}
 	}
 	if r["status"] == "checking" && !alive(r["pid"]) {
-		r["status"] = "unknown"
+		r["status"], currentPlan = "unknown", "" // it never said anything about this plan
 	}
 	r["current"] = currentPlan != "" && util.S(r["plan"]) == currentPlan
 	return r

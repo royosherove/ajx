@@ -2,7 +2,7 @@ package console
 
 import (
 	"errors"
-	"maps"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -162,6 +162,11 @@ func startInner(trial string, o StartOpts, plan *string, again string) (*exec.Cm
 		return nil, nil, Errorf("the readiness check passed with warnings that need your acceptance before this task "+
 			"acts in an account: %s", strings.Join(shown, " | "))
 	}
+	leave, err := o.gate.enter()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer leave()
 	sp, _ := load(trial)
 	if planSha(trial, sp) != current {
 		return nil, nil, Conflict("the plan changed during the readiness check; review it and start again")
@@ -184,8 +189,12 @@ func startInner(trial string, o StartOpts, plan *string, again string) (*exec.Cm
 		}
 		record(trial, o.Actor, "approved", fields)
 	}
-	cmd, entry, err := launch(trial, "run", []string{"run", trial, "--expect-plan", current}, o.Actor,
-		M{"plan": util.Clip(current, 12), "via": o.Via})
+	args := []string{"run", trial, "--expect-plan", current}
+	if len(o.runs) > 0 {
+		args = append(args, "--runs", strings.Join(o.runs, ","))
+	}
+	cmd, entry, err := launch(trial, "run", args, o.Actor,
+		M{"plan": util.Clip(current, 12), "via": o.Via, "runs": namedOnly(o.runs)})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -193,9 +202,11 @@ func startInner(trial string, o StartOpts, plan *string, again string) (*exec.Cm
 }
 
 // RunAgain starts a new attempt of the same task: "same-folder" adds one
-// attempt to this output folder (the settings must be unchanged, so the
-// attempts stay comparable); "fresh-folder" points output_dir at a new, empty
-// folder. Finished and stopped attempts are kept, never run again.
+// attempt for each worker to this output folder (the settings must be
+// unchanged, so the attempts stay comparable) and starts only that; attempts
+// that were left stay left. "fresh-folder" points output_dir at a new, empty
+// folder. Finished and stopped attempts are kept, never run again. When the
+// new attempt does not start, the trial file is put back as it was.
 func RunAgain(trial string, o AgainOpts) (M, error) {
 	plan := o.Plan
 	return runAgain(trial, o, &plan, nil)
@@ -206,16 +217,30 @@ func runAgain(trial string, o AgainOpts, plan *string, launched onLaunch) (M, er
 	if err != nil {
 		return nil, err
 	}
-	next, err := prepareAgain(trial, o, plan)
+	leave, err := o.gate.enter()
 	if err != nil {
+		return nil, err
+	}
+	next, runs, err := prepareAgain(trial, o, plan)
+	leave()
+	if err != nil {
+		undoAgain(trial, o.Actor)
 		// A new attempt that was asked for and did not start leaves a line, as a refused Start does.
 		if _, ok := asConsoleError(err); ok {
 			record(trial, o.Actor, "start_blocked", M{"reason": clip(err.Error(), 1000)})
 		}
 		return nil, err
 	}
-	return start(trial, StartOpts{Actor: o.Actor, Via: o.Via, Quote: o.Quote, AcceptWarnings: o.AcceptWarnings},
-		&next, o.Mode, launched)
+	if o.left || o.Mode != "same-folder" {
+		runs = nil
+	}
+	entry, err := start(trial, StartOpts{Actor: o.Actor, Via: o.Via, Quote: o.Quote, AcceptWarnings: o.AcceptWarnings,
+		runs: runs, gate: o.gate}, &next, o.Mode, launched)
+	if errors.Is(err, errClosing) {
+		return nil, err // the closing console puts the file back
+	}
+	undoAgain(trial, o.Actor) // changes nothing once a run started
+	return entry, err
 }
 
 // againPreflight is what run again can check without changing anything: the
@@ -248,10 +273,8 @@ func againPreflight(trial, mode string, plan *string) (current, fileSha, rest st
 		if view["blocker_kind"] == "changed" {
 			return "", "", "", Errorf("%s", py(view["blocker"]))
 		}
-		next, trialTable := maps.Clone(sp), maps.Clone(util.Map(sp["trial"]))
-		trialTable["repetitions"] = util.Int(trialTable["repetitions"], 1) + 1 // the attempt that is asked for
-		next["trial"] = trialTable
-		if err := runner.OutputError(next); err != nil {
+		reps, _ := againRuns(sp, out, mode, nil)
+		if err := runner.OutputError(withReps(sp, reps)); err != nil { // with the attempt that is asked for
 			return "", "", "", Errorf("%s", err.Error())
 		}
 	}
@@ -263,14 +286,22 @@ func againPreflight(trial, mode string, plan *string) (current, fileSha, rest st
 // new id is the plan the caller named plus that edit and nothing else: the
 // file it edited is the one whose id matched, the file on disk afterwards is
 // the one it wrote, and everything else the id covers is unchanged.
-func prepareAgain(trial string, o AgainOpts, plan *string) (string, error) {
+func prepareAgain(trial string, o AgainOpts, plan *string) (string, []string, error) {
 	from, fileSha, rest, err := againPreflight(trial, o.Mode, plan)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	if _, err := ensureIdle(trial, nil); err != nil {
-		return "", err
+	sp, err := ensureIdle(trial, nil)
+	if err != nil {
+		return "", nil, err
 	}
+	before, err := os.ReadFile(trial)
+	if err != nil {
+		return "", nil, err
+	}
+	entries, cursor := readEntries(trial, 0)
+	planned := plannedReps(sp, entries)
+	reps, runs := againRuns(sp, outputDir(trial, sp), o.Mode, entries)
 	var saved M
 	if o.Mode == "same-folder" {
 		saved, err = addAttempt(trial, fileSha, o.Actor)
@@ -278,22 +309,31 @@ func prepareAgain(trial string, o AgainOpts, plan *string) (string, error) {
 		saved, err = freshOutput(trial, fileSha, o.Actor)
 	}
 	if err != nil {
-		return "", err
+		return "", nil, err
+	}
+	if err := writePrivate(againPath(trial), M{"pid": os.Getpid(), "mode": o.Mode, "cursor": cursor, "text": string(before),
+		"after": saved["sha256"], "plan": from, "repetitions": repetitions(sp), "planned": planned}); err != nil {
+		return "", nil, err
 	}
 	sp, loadErr := load(trial)
 	if loadErr != "" {
-		return "", Errorf("the trial file has an error: %s", loadErr)
+		return "", nil, Errorf("the trial file has an error: %s", loadErr)
 	}
 	info, fileNow, restNow, err := planParts(trial, sp)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if fileNow != util.S(saved["sha256"]) || restNow != rest {
-		return "", Conflict("the plan changed while the new attempt was being set up; nothing was started. " +
+		return "", nil, Conflict("the plan changed while the new attempt was being set up; nothing was started. " +
 			"Look at the plan, then run again.")
 	}
-	record(trial, o.Actor, "run_again", M{"mode": o.Mode, "from_plan": util.Clip(from, 12)})
-	return util.S(info["sha"]), nil
+	named := runs
+	if o.left {
+		named = append(util.Strings(outputView(sp, outputDir(trial, sp), runViews(sp, outputDir(trial, sp), 0))["to_start"]), []string{}...)
+	}
+	record(trial, o.Actor, "run_again", M{"mode": o.Mode, "from_plan": util.Clip(from, 12), "runs": named,
+		"repetitions": reps, "planned": planned, "pid": os.Getpid()})
+	return util.S(info["sha"]), runs, nil
 }
 
 // Stop sends SIGINT to the running `ajx run`: AJX stops the worker of every
