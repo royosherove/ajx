@@ -12,8 +12,8 @@ func TestACutCheckTakesTheOlderDoubtAlong(t *testing.T) {
 		"error":       {"check_cut", ""},
 	} {
 		state := M{"execute": M{"timed_out": true}, "stages": M{"verify": M{"status": status}}}
-		if got := TaskOutcome("failed", state); got != want[0] || VerdictDoubt("failed", 2, 1, state) != want[1] || WasCut(state) != (want[0] == "check_cut") {
-			t.Errorf("%s: %v (%s), want %q", status, got, VerdictDoubt("failed", 2, 1, state), want)
+		if got := TaskOutcome("failed", state); got != want[0] || VerdictDoubt("failed", 2, M{"check_notes": []any{"n"}}, state) != want[1] || WasCut(state) != (want[0] == "check_cut") {
+			t.Errorf("%s: %v (%s), want %q", status, got, VerdictDoubt("failed", 2, M{"check_notes": []any{"n"}}, state), want)
 		}
 	}
 }

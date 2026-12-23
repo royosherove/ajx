@@ -196,8 +196,8 @@ func cmdCI(ns *Namespace) (int, error) {
 	result := sess.Result()
 	say(ci.Summary(result))
 	for _, r := range util.Maps(result["reasons"]) {
-		// a failed attempt is named too: its worker may not have ended well
-		if util.S(r["severity"]) != ci.SevWarning || r["code"] == "verification_failed" {
+		// a failed attempt is named too: its worker may not have ended well, or its check found no program
+		if util.S(r["severity"]) != ci.SevWarning || r["code"] == "verification_failed" || r["code"] == "check_program_missing" {
 			say("ci:   " + util.S(r["code"]) + ": " + util.S(r["message"]))
 		}
 	}

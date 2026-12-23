@@ -349,6 +349,15 @@ that may need a sign-in (`! aws ... >/dev/null 2>&1`, `aws ... 2>&1 | grep -q x`
 AJX cannot see an expired sign-in there, and the check can pass for that reason
 alone. No such warning is given for local programs (`grep`, `test`, `git status`, `curl`,
 ...), for another program whose failure fails the check, or with `allow_auth_errors = true`.
+They warn too, as `doctor` and `run` do, of a command that hides a failure of its own. A plain
+shell goes on after a command that fails, and only the last result counts: a check of
+two lines passes when only its second line does. A pipe has the result of its last
+program (`pytest | tail -5`), a loop that of its last round. The cure is
+`|| exit 1` behind the command that the warning names, or `set -e` in the first line when
+no command of the rest ends with an error on purpose; for a `[[teardown]]`, an entry for
+each command. A last `|| echo ...` makes a check pass always, and is named too. A line that only sets a variable or prepares something gets no warning. And they
+name a check's program that is not on this machine's `PATH` now, unless a `[[setup]]`
+or `[[preflight]]` command may install it; a check inside an environment is not looked at.
 AJX reads the everyday shapes of a shell line, not every one: no warning is no proof.
 They also warn when `[trial] max_budget_usd` is set and the
 harness of a planned cell does not enforce it (only `claude-code` does): the
@@ -614,6 +623,14 @@ runners print those for a good product. What a check throws away
 nobody can see: `validate` warns about it, and `ajx ci` prints the warning and
 records it as `check_errors_hidden`.
 
+**A check whose program is not there is named.** It still counts as failed, for the
+worker may have been asked to install that program. But every place that shows the
+verdict says beside it that a program was not found, `verify.json` lists the check in
+`checks_without_program`, and `ajx ci` adds the warning `check_program_missing`. AJX sees
+it by the exit code (127, or 126 for a program that could not be started) and by the
+shell's own words in the error output (`sh: 1: jq: not found`), which can stand beside a
+check that passed (`! jq ...`).
+
 Each cell is judged separately, so a good average cannot hide a failing cell:
 
 - **failed**: the cell cannot reach the target even if every attempt without an
@@ -654,7 +671,7 @@ counts as success.
 | `plan` | `sha256` (the plan ID the AJX Console approves: trial file, task prompt, starting files and the trial's plugins; `null` when those files are too large to fingerprint, over 2000 files or 64 MB), `runs[]`, `cells[]`, `verify_checks`, `only_cells[]` |
 | `policy` | the effective policy and the file's `path` and `sha256` |
 | `validate`, `doctor` | their warnings and output lines; doctor's `ready` and `file` |
-| `runs[]` | per planned attempt: `run_id`, `cell`, `repetition`, `harness`, `model`, `outcome` (`passed`, `failed`, `missing`, `error`, `interrupted`, `untrusted`, `not_run`, `worker_failed`, `check_cut`), `worker_problem` (why the worker did not end well, or `null`), `stages`, `stage_errors[]`, `execute_seconds`, `verification` (`outcome`, `passed`, `total`, `checks[]`, `checks_with_auth_errors[]`), `cleanup` (`status`, `confirmed`), `report_complete`, `artifacts` (report, journey, asks, run/verify/state JSON, measurements) |
+| `runs[]` | per planned attempt: `run_id`, `cell`, `repetition`, `harness`, `model`, `outcome` (`passed`, `failed`, `missing`, `error`, `interrupted`, `untrusted`, `not_run`, `worker_failed`, `check_cut`), `worker_problem` (why the worker did not end well, or `null`), `stages`, `stage_errors[]`, `execute_seconds`, `verification` (`outcome`, `passed`, `total`, `checks[]`, `checks_with_auth_errors[]`, `checks_without_program[]`), `cleanup` (`status`, `confirmed`), `report_complete`, `artifacts` (report, journey, asks, run/verify/state JSON, measurements) |
 | `cells[]` | `cell`, `planned`, `passed`, `failed`, `unknown`, `success_rate`, `target`, `status` |
 | `coverage` | counts: `planned`, `recorded`, `verified`, `passed`, `failed`, `unknown`, `cleanup_confirmed`, `reports_complete` |
 | `artifacts` | `output_dir`, `matrix_report`, `matrix_json`, `matrix_markdown`, `result`, `junit`, `doctor` |
@@ -662,7 +679,8 @@ counts as success.
 Reason codes: `invalid_config`, `output_not_fresh`, `not_ready`, `locked`,
 `interrupted`, `run_error`, `incomplete`, `run_missing`, `stage_error`,
 `verification_missing`, `verification_cut`, `verification_untrusted`, `worker_failed`, `verification_failed`
-(warning), `check_errors_hidden` (warning), `success_rate_below_target`, `insufficient_evidence`,
+(warning), `check_errors_hidden` (warning), `check_failure_passed_over` (warning),
+`check_program_missing` (warning), `success_rate_below_target`, `insufficient_evidence`,
 `insufficient_repetitions`, `no_checks`, `cleanup_not_confirmed`, `still_running`,
 `reporting_incomplete`, `artifact_write_error`.
 
@@ -1181,7 +1199,8 @@ ajx completion fish | source           # fish
 ## Known differences from the Python CLI
 
 - **Python plugins are not executed.** The Go CLI cannot load `plugins/*.py`. A
-  trial whose harness, check or auth (of a cell or the reporter) comes from one
+  trial whose harness, runner, check or auth (of a cell or the reporter) comes from
+  one, also one that takes the name of a built-in one,
   fails `ajx validate`, `ajx run`, `ajx run --dry-run` and `ajx ci` (exit 2) with
   a message naming the plugin, before anything starts, and `ajx doctor` lists it
   as a problem. Run such a trial with the Python CLI (`ajx-python`). Declarative

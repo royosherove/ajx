@@ -83,7 +83,7 @@ class _Part:
         self.group = (before == ")" and not words) or (len(words) == 1 and words[0] in _CLOSES)
 
 
-def _parts(cmd):
+def command_parts(cmd):
     s = _QUOTED_SCRIPT.sub(lambda m: "( " + (m[1] or "") + _ESCAPED.sub(r"\1", m[2] or "") + " )", cmd.replace("\\\n", " "))
     s = _QUOTED_TEXT.sub("_", s).replace('"', " ")  # what is left in quotes has a command inside
     s = _INPUT.sub(" ", _COMMENT.sub(" ", _VARIABLE.sub("_", s))).replace("|&", " 2>&1 |")
@@ -114,7 +114,7 @@ def _parts(cmd):
 
 def signs_in(cmd):
     """The command runs a program that signs in to an account."""
-    return any(p.words and p.words[0] in SIGNS_IN and not _stays_local(p.words) for p in _parts(cmd))
+    return any(p.words and p.words[0] in SIGNS_IN and not _stays_local(p.words) for p in command_parts(cmd))
 
 
 def _pipe_shows(rest):
@@ -164,7 +164,7 @@ def error_output(cmd, expects_failure=False):
     """(merged, hidden). merged: some error output comes out as standard output (`2>&1`), so ajx looks for
     credential errors there too. hidden: the command whose error output nobody sees (`2>/dev/null`, a pipe
     into `grep -q`) although a failed sign-in in it would decide the check."""
-    parts, merged, hidden, start = _parts(cmd), False, "", 0
+    parts, merged, hidden, start = command_parts(cmd), False, "", 0
     # an echo or printf whose text comes out: it can be that of a captured command
     shows_text = any(p.words and p.words[0] in ("echo", "printf") and not p.captured and (p.after != "|" or _pipe_shows(parts[i + 1:]))
                      for i, p in enumerate(parts))
