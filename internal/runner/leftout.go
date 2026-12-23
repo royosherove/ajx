@@ -629,6 +629,7 @@ func leftOutListing(names []string) string {
 // need what is not kept with the reports.
 func (r *Run) stillNeeded() (waits []string) {
 	ran := isTerminal(r.Status("execute"))
+	// A check that is not asked again, because its cleanup ran, needs nothing.
 	if len(util.List(r.Spec["verify"])) > 0 && ran && r.Status("verify") != "done" && r.checksRefused() == "" {
 		waits = append(waits, "verify")
 	}
