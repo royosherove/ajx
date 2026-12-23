@@ -725,7 +725,7 @@ _LOCAL_PORT = re.compile(
     r"(?:\blocalhost|\b127\.\d+\.\d+\.\d+|\b0\.0\.0\.0|\[::1?\])(?::|\s+)(\d{1,5})\b"
     r"|/dev/tcp/(?:localhost|127\.\d+\.\d+\.\d+|::1)/(\d{1,5})\b"
     r"""|(https?)://(?:[^\s/@'"]*@)?(?:localhost|127\.\d+\.\d+\.\d+|\[::1\])(?:$|[^\w.:-])""", re.I | re.A)
-_PLAIN_ASK = re.compile(r"""^\s*(?:curl|wget)(?:\s+-{1,2}[\w-]+(?:[= ][\w./][\w./-]*)?)*\s+['"]?(https?://[^\s'"|;&<>()$`]+)['"]?\s*(?:\|[^|;&\n]+)*\s*\Z""",
+_PLAIN_ASK = re.compile(r"""^\s*(?:curl|wget)(?:\s+-[\w-]+(?:[= ](?:'[^']*'|[\w./][\w./-]*))?)*\s+['"]?((?:https?://)?[^\s'"|;&<>()$`]+)['"]?\s*(?:\|[^|;&\n]+)*\s*\Z""",
                         re.A)
 _ELSEWHERE = re.compile(r"\s-x|proxy|--resolve|--connect-to|--unix-socket")
 

@@ -94,6 +94,12 @@ func markedProcesses(mark string) (pids []int) {
 // signalMarked: the handle is taken first and the mark is read again after
 // that, so the signal can reach only a process that has the mark.
 func signalMarked(pids []int, mark string, kill bool) bool {
+	const pidfdOpen = 434 // Linux 5.3; without it Go signals by the bare number
+	fd, _, errno := syscall.Syscall(pidfdOpen, uintptr(os.Getpid()), 0, 0)
+	if errno != 0 {
+		return false
+	}
+	_ = syscall.Close(int(fd))
 	sig := syscall.SIGTERM
 	if kill {
 		sig = syscall.SIGKILL

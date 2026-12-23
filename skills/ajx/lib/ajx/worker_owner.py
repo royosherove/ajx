@@ -142,12 +142,13 @@ def _relative(pid):
     if sys.platform == "darwin":
         import ctypes
         if _libproc is None:
-            _libproc = ctypes.CDLL(None)
-            _libproc.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
-            _libproc.info = ctypes.create_string_buffer(56)  # struct proc_uniqidentifierinfo
-        if _libproc.proc_pidinfo(pid, 17, 0, _libproc.info, 56) != 56:
+            library = ctypes.CDLL(None)
+            library.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+            _libproc = library  # ready: another thread can use it from here on
+        info = ctypes.create_string_buffer(56)  # struct proc_uniqidentifierinfo
+        if _libproc.proc_pidinfo(pid, 17, 0, info, 56) != 56:
             return None
-        return struct.unpack_from("<16xQQ", _libproc.info)
+        return struct.unpack_from("<16xQQ", info)
     try:  # Linux, in tests only: start time and pid stand in for the unique number; see _relatives
         with open(f"/proc/{pid}/stat", "rb") as fh:
             fields = fh.read().rpartition(b")")[2].split()

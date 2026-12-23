@@ -93,12 +93,20 @@ func TestGitRulesKeepOnlyLFSOfTheStartingFiles(t *testing.T) {
 
 func TestGitConfigAloneSeesTheSettings(t *testing.T) {
 	for command, want := range map[string]bool{
-		`test "$(git config core.hooksPath)" = .husky`:          true,
-		"git config filter.lfs.clean | grep git-lfs":            true,
-		"git config user.name me && sh sc.sh":                   false,
-		`git config --get user.name; git -C "$(echo .)" status`: false,
-		`git config -l >/dev/null; git "status"`:                false,
-		"git status":                                            false,
+		`test "$(git config core.hooksPath)" = .husky`:                                        true,
+		"git config filter.lfs.clean | grep git-lfs":                                          true,
+		"git config user.name me && sh sc.sh":                                                 false,
+		`git config --get user.name; git -C "$(echo .)" status`:                               false,
+		`git config -l >/dev/null; git "status"`:                                              false,
+		"git config filter.nb.clean 2>&1 | grep -q nbstripout":                                true,
+		"git config --get filter.nb.clean | cut -d\" \" -f1 | grep -q nbstripout":             true,
+		"if [ \"$(git config filter.nb.clean)\" = nbstripout ]; then exit 0; else exit 1; fi": true,
+		"v=$(git config filter.nb.clean); test \"$v\" = nbstripout":                           true,
+		"git config -l >/dev/null && >out.log git status":                                     false,
+		"git config --get user.name\n> /dev/null git diff":                                    false,
+		"git config -l; if sh sc.sh; then true; fi":                                           false,
+		"X=1 sh sc.sh; git config -l":                                                         false,
+		"git status":                                                                          false,
 	} {
 		if got := readsSettingsOnly(command); got != want {
 			t.Errorf("%s: %v", command, got)

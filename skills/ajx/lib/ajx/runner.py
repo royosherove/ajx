@@ -1046,9 +1046,10 @@ class Run:
         """End the servers that checks left in a session of their own, and name what else of theirs still runs. While
         another attempt is at work that waits, for its checks can be using such a server."""
         ports = [port for check in self.spec["verify"] for port in self._asked_ports(check)]
+        token = self.state.get("run_token")
 
         def end():
-            if left := check_truth.end_marked(self.state.get("run_token"), ports):
+            if left := check_truth.end_marked(token, ports):
                 self.log(f"[{self.run_id}] a [[verify]] command left programs running that ajx does not end: "
                          f"{', '.join(left)}. End them yourself if you do not need them: one that holds a port can "
                          "answer the next attempt's checks")
@@ -1175,14 +1176,20 @@ class Run:
         owned, stderr = self._foreign_files(ctx["workspace"]), res.get("stderr") or ""
         if not owned:
             return ""
-        refused, git = False, os.path.join(ctx["workspace"], ".git")
+        refused, perhaps, git = False, False, os.path.join(ctx["workspace"], ".git")
         if _READS_GIT.search(run) and not _OTHER_REPO.search(run) and os.path.lexists(git):
-            refused = bool(_GIT_REFUSED.search(stderr))
-            if not refused and _HIDES_ERROR.search(run) and check_truth.foreign_owner(git) is not None:
-                refused = not check_truth.git_allows_foreign()  # git refuses such a repository, unless the person's settings allow it
+            perhaps = bool(_GIT_REFUSED.search(stderr))
+            if perhaps:
+                refused = "||" not in run  # else something else can have answered
+            elif ">" in run and check_truth.foreign_owner(git) is not None:
+                # Git refuses such a repository, unless the person's settings allow it.
+                perhaps = not check_truth.git_allows_foreign(ctx["workspace"])
+                refused = perhaps and bool(_HIDES_ERROR.search(run))
         if refused:
             res["passed"] = False
             return f"git refused to read the repository in the workspace, so this check saw nothing of it: {owned}"
+        if perhaps:
+            return f"git refuses to read the repository in the workspace, so what this check saw of it can be nothing: {owned}"
         if _NOT_USABLE.search(stderr):
             return f"the check was refused a file: {owned}"
         if not res["passed"]:
@@ -1915,7 +1922,7 @@ class Run:
         # that also names release must still retain the environment if that retry fails.
         self._explicit_release = bool(stages and "release" in stages and "teardown" not in stages)
         self._detect_interrupted()
-        self._checks_ran = bool(self.status("verify")) and self.status("teardown") != "done"  # a killed ajx could not end what its checks started
+        self._checks_ran = bool(self.status("verify"))  # a killed ajx could not end what its checks started
         if stages:
             unknown = [s for s in stages if s not in STAGES]
             if unknown:

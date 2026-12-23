@@ -116,6 +116,10 @@ func ownLFS(ctx context.Context, git string, env map[string]string, fixture stri
 		if key, filter := strings.CutPrefix(name, "filter.lfs."); strings.HasPrefix(name, "filter.") && (!filter || lfs[key] != value) {
 			return false
 		}
+		// Git LFS has settings of its own that name programs (lfs.extension.*).
+		if strings.HasPrefix(name, "lfs.") && name != "lfs.repositoryformatversion" && !strings.HasSuffix(name, ".access") {
+			return false
+		}
 	}
 	if _, err := os.Lstat(filepath.Join(fixture, ".git")); err != nil {
 		return false
@@ -131,8 +135,10 @@ var (
 )
 
 var (
+	redirects  = regexp.MustCompile(`\d*>>?\s*(?:&\d|[\w./-]+)`)
 	shellParts = regexp.MustCompile("[|;&()`\n]")
-	readsOnly  = regexp.MustCompile(`^[\s"'!$]*(?:git\s+(?:-[cC]\s+[\w./=-]+\s+)*config\s|(?:test|\[|grep|echo|cat|wc|head|tail|sort|true|false)(?:\s|$)|[=\]>-]|$)`)
+	readsOnly  = regexp.MustCompile(`^[\s"'!${]*(?:(?:if|then|else|elif)\s+)*[!\s]*(?:\w+=)?[\s"'$]*(?:git\s+(?:-[cC]\s+[\w./=-]+\s+)*config\s` +
+		`|(?:test|\[|grep|echo|printf|cat|wc|head|tail|sort|uniq|cut|tr|exit|fi|true|false)(?:\s|$)|[=\]}-]|$)`)
 )
 
 // gitSubcommands are the git commands that a shell line names, and whether it
@@ -148,8 +154,8 @@ func gitSubcommands(command string) (names []string, any bool) {
 // Then git starts nothing, and the settings are to be seen as they are.
 func readsSettingsOnly(command string) bool {
 	names, _ := gitSubcommands(command)
-	return slices.Contains(names, "config") &&
-		!slices.ContainsFunc(shellParts.Split(command, -1), func(part string) bool { return !readsOnly.MatchString(part) })
+	return slices.Contains(names, "config") && !slices.ContainsFunc(names, func(name string) bool { return name != "config" }) &&
+		!slices.ContainsFunc(shellParts.Split(redirects.ReplaceAllString(command, " "), -1), func(part string) bool { return !readsOnly.MatchString(part) })
 }
 
 // Env is env for one check. It fails when the command speaks of git and ajx

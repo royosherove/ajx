@@ -391,8 +391,11 @@ _GIT_ASKS = re.compile(r"(?:^|[^\w.-])git\s+(?:-[cC]\s+\S+\s+|-\S+\s+)*([a-z][a-
 _USES_HOOKS = {"commit", "push", "merge", "am", "rebase", "hook", "config", "checkout", "switch", "pull"}
 
 
+_REDIRECTS = re.compile(r"\d*>>?\s*(?:&\d|[\w./-]+)", re.A)
 _SHELL_PARTS = re.compile(r"[|;&()`\n]")
-_READS_ONLY = re.compile(r"""^[\s"'!$]*(?:git\s+(?:-[cC]\s+[\w./=-]+\s+)*config\s|(?:test|\[|grep|echo|cat|wc|head|tail|sort|true|false)(?:\s|$)|[=\]>-]|$)""", re.A)
+_READS_ONLY = re.compile(
+    r"""^[\s"'!${]*(?:(?:if|then|else|elif)\s+)*[!\s]*(?:\w+=)?[\s"'$]*(?:git\s+(?:-[cC]\s+[\w./=-]+\s+)*config\s"""
+    r"""|(?:test|\[|grep|echo|printf|cat|wc|head|tail|sort|uniq|cut|tr|exit|fi|true|false)(?:\s|$)|[=\]}-]|$)""", re.A)
 # What `git lfs install` writes. No other filter stays on: the text of a command does not show what of the workspace it
 # would run or read.
 _LFS = {"filter.lfs.clean": "git-lfs clean -- %f", "filter.lfs.smudge": "git-lfs smudge -- %f",
@@ -470,12 +473,16 @@ class GitRules:
         for name, _, value in (entry.partition("\n") for entry in entries):
             if name.startswith("filter.") and _LFS.get(name) != value:
                 return False
+            # Git LFS has settings of its own that name programs (lfs.extension.*).
+            if name.startswith("lfs.") and name != "lfs.repositoryformatversion" and not name.endswith(".access"):
+                return False
         return os.path.lexists(os.path.join(fixture, ".git")) and self._config(fixture) == entries
 
     @staticmethod
     def _reads_settings_only(command):
         """All that the line does is to look at git's settings. Then git starts nothing, and they are to be seen as they are."""
-        return "config" in _GIT_ASKS.findall(command) and all(_READS_ONLY.search(part) for part in _SHELL_PARTS.split(command))
+        return set(_GIT_ASKS.findall(command)) == {"config"} \
+            and all(_READS_ONLY.search(part) for part in _SHELL_PARTS.split(_REDIRECTS.sub(" ", command)))
 
     def env(self, command, env):
         """env for one check. Raises when the command speaks of git and ajx cannot know what git would start."""
@@ -494,14 +501,16 @@ class GitRules:
                 "something else about its files than in the repository itself; location = \"environment\" runs the check with it")
 
 
-def git_allows_foreign():
-    """The person's own git settings let git read a repository of another user, or git does not say."""
+def git_allows_foreign(folder):
+    """The person's own git settings let git read this repository of another user."""
     try:
         res = subprocess.run(["git", "-C", "/", "config", "--get-all", "safe.directory"], stdin=subprocess.DEVNULL,
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10, start_new_session=True)
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10, start_new_session=True)
     except (OSError, subprocess.SubprocessError):
         return True
-    return res.returncode == 0 or bool(res.stdout.strip())
+    folders = (str(folder), os.path.realpath(folder))
+    return any(line == "*" or line.rstrip("/") in folders or (line.endswith("/*") and any(f.startswith(line[:-1]) for f in folders))
+               for line in res.stdout.decode("utf-8", "replace").splitlines())
 
 
 def first_foreign(folder):

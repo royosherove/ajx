@@ -290,7 +290,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		}
 		return r.State, err
 	}
-	r.checksRan = r.Status("verify") != "" && r.Status("teardown") != "done" // a killed ajx could not end what its checks started
+	r.checksRan = r.Status("verify") != "" // a killed ajx could not end what its checks started
 	if len(stages) > 0 {
 		var unknown []string
 		for _, s := range stages {

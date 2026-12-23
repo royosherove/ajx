@@ -62,8 +62,9 @@ func (r *Run) endCheckServers() {
 	for _, check := range util.Maps(r.Spec["verify"]) {
 		ports = append(ports, r.askedPorts(check)...)
 	}
+	token := util.S(r.State["run_token"]) // now: another attempt's thread can run this later
 	end := func() {
-		if left := util.EndMarked(util.S(r.State["run_token"]), ports); len(left) > 0 {
+		if left := util.EndMarked(token, ports); len(left) > 0 {
 			r.Log(fmt.Sprintf("[%s] a [[verify]] command left programs running that ajx does not end: %s. End them yourself if "+
 				"you do not need them: one that holds a port can answer the next attempt's checks", r.RunID, strings.Join(left, ", ")))
 		}
@@ -156,25 +157,44 @@ func (r *Run) judge(check, res M, before map[int]util.PortServer, ctx *plugin.Ct
 		return ""
 	}
 	run, stderr := util.S(check["run"]), util.S(res["stderr"])
-	refused := false
+	refused, perhaps := false, false
 	if git := filepath.Join(ctx.Workspace, ".git"); readsGit.MatchString(run) && !otherRepo.MatchString(run) && lexists(git) {
-		if refused = gitRefused.MatchString(stderr); !refused && hidesError.MatchString(run) {
-			if _, theirs := util.ForeignOwner(git); theirs { // git refuses such a repository, unless the person's settings allow it
-				allowed, err := util.Output(ctx.Context(), []string{"git", "-C", "/", "config", "--get-all", "safe.directory"}, 10*time.Second, nil)
-				refused = err != nil && allowed == ""
-			}
+		_, theirs := util.ForeignOwner(git)
+		// Git refuses such a repository, unless the person's settings allow it.
+		if perhaps = gitRefused.MatchString(stderr); !perhaps && theirs && strings.Contains(run, ">") {
+			perhaps = !r.gitAllowsForeign(ctx)
+			refused = perhaps && hidesError.MatchString(run)
+		} else if perhaps {
+			refused = !strings.Contains(run, "||") // else something else can have answered
 		}
 	}
 	switch {
 	case refused:
 		res["passed"] = false
 		return "git refused to read the repository in the workspace, so this check saw nothing of it: " + owned
+	case perhaps:
+		return "git refuses to read the repository in the workspace, so what this check saw of it can be nothing: " + owned
 	case notUsable.MatchString(stderr):
 		return "the check was refused a file: " + owned
 	case !passed:
 		return "this can be a refused file and not the work: " + owned
 	}
 	return ""
+}
+
+// gitAllowsForeign: the person's own git settings let git read this repository
+// of another user.
+func (r *Run) gitAllowsForeign(ctx *plugin.Ctx) bool {
+	text, _ := util.Output(ctx.Context(), []string{"git", "-C", "/", "config", "--get-all", "safe.directory"}, 10*time.Second, nil)
+	folders := []string{ctx.Workspace, resolvePath(ctx.Workspace)}
+	for _, line := range strings.Split(text, "\n") {
+		under, all := strings.CutSuffix(line, "*")
+		if line == "*" || slices.Contains(folders, strings.TrimSuffix(line, "/")) ||
+			all && strings.HasSuffix(under, "/") && (strings.HasPrefix(folders[0], under) || strings.HasPrefix(folders[1], under)) {
+			return true
+		}
+	}
+	return false
 }
 
 func perhapsOthers(port int, owner string) string {

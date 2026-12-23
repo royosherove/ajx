@@ -84,6 +84,9 @@ class WhoseServer(Folder):
     def test_the_one_command_that_proves_what_it_asked(self):
         for command, want in (("curl -fsS http://localhost:3000/index.html | grep -q RIGHT", True),
                               ("curl -s --max-time 5 -o out.txt 'http://127.0.0.1:3000/a?b'", True),
+                              ("curl -s localhost:3000/page.txt | grep GOOD", True),
+                              ("curl -s -o /dev/null -w '%{http_code}' http://localhost:3000/ | grep 200", True),
+                              ("curl " + "--some-flag " * 30 + '"http://localhost:3000/$X"', False),
                               ("wget -q http://localhost:3000/", True),
                               ("curl http://localhost:3000/ || curl http://localhost:4000/", False),
                               ("grep -q 'curl http://localhost:3000/' README.md", False),
@@ -147,7 +150,16 @@ class SafeGit(Folder):
     def test_git_config_alone_sees_the_settings(self):
         for command, want in (('test "$(git config core.hooksPath)" = .husky', True), ("git config filter.lfs.clean | grep git-lfs", True),
                               ("git config user.name me && sh sc.sh", False), ('git config --get user.name; git -C "$(echo .)" status', False),
-                              ('git config -l >/dev/null; git "status"', False), ("git status", False)):
+                              ('git config -l >/dev/null; git "status"', False), ("git status", False),
+                              ('git config filter.nb.clean 2>&1 | grep -q nbstripout', True),
+                              ('git config --get filter.nb.clean | cut -d" " -f1 | grep -q nbstripout', True),
+                              ('if [ "$(git config filter.nb.clean)" = nbstripout ]; then exit 0; else exit 1; fi', True),
+                              ('v=$(git config filter.nb.clean); test "$v" = nbstripout', True),
+                              ('git config -l >/dev/null && >out.log git status', False),
+                              ('git config --get user.name\n> /dev/null git diff', False),
+                              ('git config -l; if sh sc.sh; then true; fi', False),
+                              ('X=1 sh sc.sh; git config -l', False),
+                              ):
             self.assertEqual(check_truth.GitRules._reads_settings_only(command), want, command)
 
 
