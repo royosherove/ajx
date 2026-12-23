@@ -1417,6 +1417,9 @@ func (r *Run) owedTeardown(now []M) (carry []M, owed []string) {
 		}
 		return util.S(run) + "\x00" + util.S(location)
 	}
+	// What ended well beside a stopped command that still ran proves nothing: that one could go on making things.
+	unsure := util.Truthy(util.Get(r.State, "teardown", "still_running")) || util.Truthy(r.State["still_running"])
+	owes := util.Strings(util.Get(r.State, "teardown", "owed"))
 	runs := map[string]bool{}
 	for _, cmd := range now {
 		runs[key(cmd["run"], cmd["location"])] = true
@@ -1440,7 +1443,7 @@ func (r *Run) owedTeardown(now []M) (carry []M, owed []string) {
 		for _, rec := range slices.Backward(records) {
 			if key(rec["cmd"], rec["location"]) == k {
 				carry = append(carry, rec)
-				well = exitZero(rec) && !util.Truthy(rec["timed_out"]) && !util.Truthy(rec["auth_errors"])
+				well = !unsure && !slices.Contains(owes, util.S(cmd["run"])) && exitZero(rec) && !util.Truthy(rec["timed_out"]) && !util.Truthy(rec["auth_errors"])
 				break
 			}
 		}
@@ -1479,6 +1482,9 @@ func (r *Run) stageTeardown() error {
 		}
 		if err := r.ensureWorkerStopped(); err != nil {
 			return err
+		}
+		if left := r.strays(); len(left) > 0 {
+			return runtimeErr("a command that ajx stopped still runs and can still make things: %s; end it, look again at what it made, then repeat this", strings.Join(util.Strings(left), ", "))
 		}
 		r.State["teardown"] = M{"status": "ok", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}, "by_hand": util.Now()}
 		r.Log(fmt.Sprintf("[%s] cleanup is confirmed by hand (--cleaned-by-hand): no command ran", r.RunID))
@@ -1574,20 +1580,23 @@ func (r *Run) stageTeardown() error {
 		}
 	}
 	err := r.writeJSON("teardown.json", mapsList(results))
-	r.stopCheckLeftovers() // first: the answer below is about them too
 	summary := envcheck.TeardownSummary(results, len(teardown), ran)
 	if len(owed) > 0 && summary["status"] == "ok" {
 		summary["status"] = before
 	}
+	r.State["teardown"] = summary
+	note()
+	err = errors.Join(err, r.save()) // before the wait below: an end of ajx in it does not undo what has passed
+	r.stopCheckLeftovers()
 	if left := r.strays(); len(left) > 0 {
 		// It can still make what the teardown was to remove.
 		if summary["still_running"] = left; summary["status"] == "ok" {
 			summary["status"] = "failed"
 		}
+		note()
+		err = errors.Join(err, r.save())
 	}
-	r.State["teardown"] = summary
-	note()
-	if err = errors.Join(err, r.save()); err != nil {
+	if err != nil {
 		return runtimeErr("%d of %d teardown command(s) ran, but that could not be recorded (a rerun runs them again): %v", len(results), len(teardown), err)
 	}
 	if status := util.S(util.Get(r.State, "teardown", "status")); status == "skipped" && !ran && r.EnvironmentProfile != nil {

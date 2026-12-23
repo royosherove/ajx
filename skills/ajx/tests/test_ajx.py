@@ -571,8 +571,16 @@ harness = "fake"
             code, out = _run_cli(["status", str(tmp / "trial.toml")])
             self.assertEqual(code, 1)
             self.assertIn("CLEANUP NOT CONFIRMED f-r1: a command that ajx stopped still runs and can still make things: 7 (deploy)", out)
+            by_hand = runner.Run(spec, spec["cells"][0], 1, logs.append)
+            by_hand.cleaned_by_hand = True
+            by_hand.go(["teardown"])
+            self.assertEqual((by_hand.state["teardown"]["status"], by_hand.status("teardown")), ("failed", "error"))
             child.kill()
             child.wait()
+            for _ in range(2):  # it could go on after the command had ended well: that command is owed, also when it left the trial
+                other = runner.Run({**spec, "teardown": []}, spec["cells"][0], 1, logs.append)
+                other.go(["teardown"])
+                self.assertEqual((other.state["teardown"]["status"], other.state["teardown"]["owed"]), ("failed", ["true"]))
             again = runner.Run(spec, spec["cells"][0], 1, logs.append)
             again.go()
             self.assertEqual(again.state["teardown"]["status"], "ok")

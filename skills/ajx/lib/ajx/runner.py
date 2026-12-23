@@ -2293,6 +2293,9 @@ class Run:
         # without task_inputs an older ajx made the attempt
         wrote = ((plan["task_inputs"] or {}).get("teardown") or [] if "task_inputs" in plan
                  else [{"run": r.get("cmd"), "location": r.get("location")} for r in saved])
+        # What ended well beside a stopped command that still ran proves nothing: that one could go on making things.
+        before = self.state.get("teardown") or {}
+        unsure, owes = before.get("still_running") or self.state.get("still_running"), before.get("owed") or []
         carry, owed = [], []
         for cmd in wrote:
             k = key(cmd["run"], cmd.get("location"))
@@ -2302,46 +2305,7 @@ class Run:
             same = [r for r in saved if key(r.get("cmd"), r.get("location")) == k][-1:]
             carry += same
             last = same[0] if same else {}
-            if last.get("exit_code") != 0 or last.get("timed_out") or last.get("auth_errors"):
-                owed.append(cmd)
-        self._owed_inside = any(c.get("location") == "environment" for c in owed)
-        return carry, [c["run"] for c in owed]
-
-    def _own_cleanup_done(self):
-        """The attempt's own commands had ended well once, or the person said so. What later runs of other commands do is
-        told, but nothing is owed."""
-        state = self.state.get("teardown") or {}
-        return state.get("status") == "ok" or bool(state.get("own_done"))
-
-    def _owed_teardown(self):
-        """Compare a cleanup that is not confirmed with the commands the trial names now. The attempt's own commands, as
-        recorded when it was made, count: owed are those that did not end well yet and that the trial no longer has.
-        Also returned: what teardown.json holds about its commands that do not run now."""
-        status = (self.state.get("teardown") or {}).get("status")
-        if (not status and self.done("teardown")) or self._own_cleanup_done():
-            return [], []
-        # without an environment profile every command runs on this machine, whatever it says
-        key = lambda run, location: (specmod.as_today(self.spec, run), location if self.environment_profile else None)  # noqa: E731
-        runs = {key(c["run"], c.get("location")) for c in self.spec["teardown"]}
-        try:
-            saved = read_json(self.run_dir / "teardown.json", []) or []
-        except (OSError, ValueError):
-            saved = []
-        saved = [r for r in saved if isinstance(r, dict)]
-        plan = read_json(self.out_dir / "matrix-plan.json", {}) or {}
-        # without task_inputs an older ajx made the attempt
-        wrote = ((plan["task_inputs"] or {}).get("teardown") or [] if "task_inputs" in plan
-                 else [{"run": r.get("cmd"), "location": r.get("location")} for r in saved])
-        carry, owed = [], []
-        for cmd in wrote:
-            k = key(cmd["run"], cmd.get("location"))
-            if k in runs:
-                continue
-            runs.add(k)  # the same command twice counts once
-            same = [r for r in saved if key(r.get("cmd"), r.get("location")) == k][-1:]
-            carry += same
-            last = same[0] if same else {}
-            if last.get("exit_code") != 0 or last.get("timed_out") or last.get("auth_errors"):
+            if unsure or cmd["run"] in owes or last.get("exit_code") != 0 or last.get("timed_out") or last.get("auth_errors"):
                 owed.append(cmd)
         self._owed_inside = any(c.get("location") == "environment" for c in owed)
         return carry, [c["run"] for c in owed]
@@ -2431,6 +2395,9 @@ class Run:
             if self.done("prepare") and self.status("execute") not in TERMINAL:
                 raise RuntimeError("the worker of this attempt has not run yet, so there is nothing to confirm")
             self._ensure_worker_stopped()
+            if left := self._strays():
+                raise RuntimeError(f"a command that ajx stopped still runs and can still make things: {', '.join(left)}; "
+                                   "end it, look again at what it made, then repeat this")
             self.state["teardown"] = {"status": "ok", "commands": 0, "failed": [], "auth_errors": [], "by_hand": now()}
             self.log(f"[{self.run_id}] cleanup is confirmed by hand (--cleaned-by-hand): no command ran")
             self.save()
@@ -2484,28 +2451,28 @@ class Run:
         summary = envcheck.teardown_summary(results, len(self.spec["teardown"]), ran)
         if owed and summary["status"] == "ok":
             summary["status"] = (earlier or {}).get("status") or "skipped"
-        self.state["teardown"] = summary  # before the wait below: a Ctrl-C in it does not undo what has passed
+        if summary["status"] != "ok":
+            summary.update(extra)
+        self.state["teardown"] = summary
+        try:
+            write_record(self.run_dir / "teardown.json", results)
+            self.save()  # before the wait below: a stop in it does not undo what has passed
+        except OSError as exc:
+            raise RuntimeError(f"{len(results)} of {len(self.spec['teardown'])} teardown command(s) ran, but that could not "
+                               f"be recorded (a rerun runs them again): {exc}") from exc
         cut = None
         try:
             self._stop_check_leftovers()
-        except BaseException as exc:  # noqa: BLE001 - raised below, once the answer is on record
+        except BaseException as exc:  # noqa: BLE001 - raised below, once the answer is said
             cut = exc
         if left := self._strays():  # it can still make what the teardown was to remove
             summary["still_running"] = left
             if summary["status"] == "ok":
-                summary["status"] = "failed"
-        if self.state["teardown"]["status"] != "ok":
-            self.state["teardown"].update(extra)
-        try:
-            write_record(self.run_dir / "teardown.json", results)
-            self.save()
-        except OSError as exc:
-            if cut:
-                raise cut
-            raise RuntimeError(f"{len(results)} of {len(self.spec['teardown'])} teardown command(s) ran, but that could not "
-                               f"be recorded (a rerun runs them again): {exc}") from exc
-        if cut:
-            raise cut
+                summary.update(extra, status="failed")
+            try:
+                self.save()
+            except OSError as exc:
+                cut = cut or RuntimeError(f"the cleanup's answer could not be recorded: {exc}")
         if self.state["teardown"]["status"] == "skipped" and not ran and self.environment_profile:
             self.log(f"[{self.run_id}] teardown skipped: its commands run in {ctx['workspace']}, and that folder is gone, so "
                      "they cannot be run any more. Resources the task created may still exist: look for them and remove "
@@ -2522,6 +2489,8 @@ class Run:
             self.log(f"[{self.run_id}] teardown {self.state['teardown']['status']}: resources the task created may "
                      f"still exist; see teardown.json, then `ajx run <trial> --runs {self.run_id} --stages {retry}`"
                      + render.teardown_owed(self.state))
+        if cut:
+            raise cut
         env = read_json(self.run_dir / "environment.json", {})
         if self.environment_profile:
             try:

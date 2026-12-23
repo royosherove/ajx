@@ -3313,13 +3313,13 @@
 
     function failedCommands(r) {  // which cleanup commands failed, when the server says
       const left = r.still_running || [];
-      if (left.length) return h("div", { class: "small", text: `A command that AJX stopped still runs: ${left.join(", ")}. End it, then retry the cleanup.` });
+      const alive = left.length ? h("div", { class: "small", text: `A command that AJX stopped still runs: ${left.join(", ")}. End it, then retry the cleanup.` }) : null;
       const bad = (r.teardown_commands || []).filter((c) => c.exit_code !== 0 || c.timed_out || c.auth_errors);
-      if (!bad.length) return null;
-      return h("ul", { class: "lv-cmds" }, bad.map((c) => h("li", {},
+      if (!bad.length) return alive;
+      return [alive, h("ul", { class: "lv-cmds" }, bad.map((c) => h("li", {},
         h("code", { text: c.cmd || "(command)" }), " ",
         c.timed_out ? "timed out" : c.auth_errors && c.exit_code === 0 ? "printed credential errors" : `exit ${c.exit_code}${c.auth_errors ? ", credential errors" : ""}`,
-        c.location ? ` · ran ${c.location === "environment" ? "inside the environment" : "on your machine"}` : "")));
+        c.location ? ` · ran ${c.location === "environment" ? "inside the environment" : "on your machine"}` : "")))];
     }
 
     function owedCommands(r) {  // the cleanup waits for a command that the trial file no longer has

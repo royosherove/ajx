@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"maps"
 	"os/exec"
 	"strings"
 	"testing"
@@ -31,8 +32,25 @@ func TestTeardownIsNotOkWhileAStoppedCommandRuns(t *testing.T) {
 	if td["status"] != "failed" || !strings.Contains(render.TeardownProblem("failed", r.State), "7 (deploy)") || !strings.Contains(strings.Join(logs, "\n"), "7 (deploy)") {
 		t.Errorf("teardown %v\n%s", td, strings.Join(logs, "\n"))
 	}
+	byHand := newRun(t, sp, nil)
+	byHand.cleanedByHand = true
+	_, _ = byHand.Go(context.Background(), []string{"teardown"}, true)
+	if td := util.MapOr(byHand.State["teardown"]); td["status"] != "failed" || byHand.Status("teardown") != "error" {
+		t.Errorf("by hand while it runs: %v %s", td, byHand.Status("teardown"))
+	}
 	_ = child.Process.Kill()
 	_ = child.Wait()
+	without := maps.Clone(sp)
+	without["teardown"] = []any{}
+	for range 2 { // it could go on after the command had ended well: that command is owed, also when it left the trial
+		other := newRun(t, without, nil)
+		if _, err := other.Go(context.Background(), []string{"teardown"}, true); err != nil {
+			t.Fatal(err)
+		}
+		if td := util.MapOr(other.State["teardown"]); td["status"] != "failed" || len(util.List(td["owed"])) != 1 {
+			t.Errorf("without its command: %v", td)
+		}
+	}
 	again := newRun(t, sp, nil)
 	if _, err := again.Go(context.Background(), []string{"teardown"}, true); err != nil {
 		t.Fatal(err)
