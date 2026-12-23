@@ -55,6 +55,7 @@ type Run struct {
 	explicitRelease bool
 	workerRan       bool // by this process
 	awayFor         error // why workspaceBack could not
+	wentHome        bool  // workspaceHome moved the files, in this process
 	homeCopied      bool  // workspaceHome made a new folder, on another disk
 	leftBehind      bool  // the archive failed: what is at the first path can be what it could not remove
 	stopped         bool // this run was interrupted: what follows is clean-up
@@ -1330,7 +1331,6 @@ func (r *Run) stageVerify() (err error) {
 		name := definition["name"]
 		delete(definition, "name")
 		changed, cleaned := r.worldChanged() // before it is asked: its own time limit can end the rest
-		changed = changed || r.homeCopied && asksContainer.MatchString(util.S(check["run"]))
 		var res M
 		var before map[int]util.PortServer
 		asked := false
@@ -1409,6 +1409,11 @@ func (r *Run) stageVerify() (err error) {
 			res["passed"], res["not_made"] = false, true
 			res["detail"] = "could not check: before it was asked, what the worker or its setup left had been ended or cleaned up (by ajx, or by a restart), " +
 				"so it means nothing that it " + said + " (" + util.Str(res["detail"]) + ")"
+		}
+		if r.homeCopied && asked && asksContainer.MatchString(util.S(check["run"])) && !util.Truthy(res["not_made"]) && len(errs) == 0 && answersForNothing(check, res, cleaned) {
+			res["detail"] = "could not check: the workspace was copied to another disk and back since the worker ended, so a container that has it mounted " +
+				"sees the old folder, without files (" + util.Str(res["detail"]) + ")"
+			res["passed"], res["not_made"] = false, true
 		}
 		rec := M{"type": check["type"], "scope": check["scope"]}
 		for k, v := range res {
@@ -2668,9 +2673,6 @@ func (r *Run) stageArchive() error {
 			moved[key] = src
 			continue
 		}
-		if key == "workspace" && r.isHere("workspace_first") {
-			continue
-		}
 		if keep, ok := keptFiles[key]; ok {
 			kept, err := prune(src, keep)
 			if err != nil {
@@ -2738,10 +2740,6 @@ func (r *Run) stageArchive() error {
 		if copied {
 			if !treeCovers(target, src, true) {
 				differs = append(differs, fmt.Sprintf("%s (copy: %s)", src, target))
-			} else if waits := r.stillNeeded(); key == "workspace" && len(waits) > 0 && !older {
-				r.State["workspace_first"] = resolvePath(r.RunDir) // see workspaceBack
-				r.Log(fmt.Sprintf("[%s] the workspace also stays at %s until its %s ended well: something that was started there can still use it",
-					r.RunID, src, strings.Join(waits, " and ")))
 			} else if err := os.RemoveAll(src); err != nil {
 				reason := err.Error()
 				if errors.Is(err, os.ErrPermission) {

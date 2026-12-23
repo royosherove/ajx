@@ -1281,7 +1281,7 @@ def _copy_tree(src, dst):
 
 
 _MOVED_AWAY = ".moved"
-# What a container has mounted of a folder that was copied since is the old one.
+# A container has the first folder mounted, not its copy.
 _ASKS_CONTAINER = re.compile(r"\b(docker|podman|nerdctl)\b")
 
 
@@ -1566,6 +1566,7 @@ class Run(held_sign_in.Holder):
         self.crowd = None  # the attempts of this call; None: this one runs outside run_matrix
         self._auth_cleaned = False  # the auth plugin's own cleanup was called: once per copy
         self._away_told = False     # _workspace_back could not, and said so
+        self._went_home = False     # _workspace_home moved the files, in this process
         self._home_copied = False   # _workspace_home made a new folder, on another disk
         self._left_behind = False   # the archive failed: what is at the first path can be what it could not remove
         self._git_asked = False     # whether git leaves the run folder out is settled
@@ -2426,6 +2427,11 @@ class Run(held_sign_in.Holder):
                 res = {**res, "passed": False, "not_made": True, "detail":
                        "could not check: before it was asked, what the worker or its setup left had been ended or cleaned up (by ajx, or by a restart), "
                        f"so it means nothing that it {'passed' if res['passed'] else 'failed'} ({res['detail']})"}
+            if self._home_copied and asked and _ASKS_CONTAINER.search(check.get("run") or "") and not res.get("not_made") and not errors \
+                    and _answers_for_nothing(check, res, cleaned):
+                res = {**res, "passed": False, "not_made": True, "detail":
+                       "could not check: the workspace was copied to another disk and back since the worker ended, so a container that has it mounted "
+                       f"sees the old folder, without files ({res['detail']})"}
             results.append({"name": name, "type": check["type"], "scope": check.get("scope"), "definition": definition,
                             **known_values.hide_all(res), "name": name, "definition": definition,
                             **({"auth_errors": errors} if errors else {})})
@@ -2584,10 +2590,6 @@ class Run(held_sign_in.Holder):
         To another disk the files are copied, and the saved ones stay: the first path is often in a temporary folder,
         which a restart empties."""
         home, kept = self._workspace_places()
-        if self._is_here("workspace_first") and os.path.exists(home):  # it never went
-            self.state["workspace_home"] = self.state.pop("workspace_first")
-            self.save()
-            return
         if self._at_home() or not home or not kept or home == kept \
                 or home not in (self.state.get("owned_paths") or [home]) or not os.path.exists(kept):
             return
@@ -2606,8 +2608,7 @@ class Run(held_sign_in.Holder):
             else:
                 try:
                     os.makedirs(os.path.dirname(home), exist_ok=True)
-                    self.state["workspace_home"] = os.path.realpath(self.run_dir)
-                    self.state.pop("workspace_first", None)
+                    self.state["workspace_home"], self._went_home = os.path.realpath(self.run_dir), True
                     self.save()
                     if self.copied:  # the first folder can want the path meanwhile, and its person clear it
                         _copy_whole(kept, home)
@@ -2615,6 +2616,7 @@ class Run(held_sign_in.Holder):
                         self._home_copied = _move_whole(kept, home)
                 except OSError as exc:
                     problem = _reason(exc)
+                    self._went_home = False
                     self.state.pop("workspace_home", None)
                     with suppress(OSError):
                         self.save()
@@ -2622,12 +2624,9 @@ class Run(held_sign_in.Holder):
             raise RuntimeError(f"the saved files cannot be put back to {home}, where the attempt worked ({problem})")
 
     def _at_home(self):
-        """The workspace of this run folder is at its first path."""
-        return self._is_here("workspace_home")
-
-    def _is_here(self, record):
-        """The record is of this run folder. A copy of the folder has it too, and the files at the first path are not its own."""
-        of = self.state.get(record)
+        """The workspace of this run folder is at its first path. A copy of the folder has the same record, and the files
+        there are not its own."""
+        of = self.state.get("workspace_home")
         return bool(of) and (not self.copied or of == os.path.realpath(self.run_dir))
 
     def _workspace_back(self):
@@ -2635,13 +2634,8 @@ class Run(held_sign_in.Holder):
         whole and goes whole, so what is there says how far it came: ".back" is whole and the newest, and then what is
         at the first path.
 
-        On another disk the first folder stays too while checks or a cleanup are owed ("workspace_first"): a container that
-        mounts it would see nothing in a new one."""
-        owed = bool(self._still_needed())
-        if self._is_here("workspace_first") and not owed:
-            self.state["workspace_home"] = self.state["workspace_first"]
-        if not owed or not self._is_here("workspace_first"):
-            self.state.pop("workspace_first", None)
+        When an earlier ajx left the files there, a saved file that is missing or another one there can also be the work of
+        whoever empties temporary folders, or of the person: then the saved copy is kept beside."""
         if not self._at_home():
             self.state.pop("workspace_home", None)
             return
@@ -2663,20 +2657,26 @@ class Run(held_sign_in.Holder):
             try:
                 if there(back):
                     if there(kept):
-                        old = _aside(kept)
-                        _rename_own_tree(kept, old)
+                        if not self._went_home and not _tree_covers(back, kept, same=True):
+                            beside = _free_name(kept + ".previous-")
+                            _rename_own_tree(kept, beside)
+                            self.state["archive_kept"] = [*(self.state.get("archive_kept") or []), beside]
+                            self.log(f"[{self.run_id}] the workspace at {home} lacks files of the saved copy, or has them otherwise, after an "
+                                     f"ajx that was cut; the saved copy is kept as {beside}")
+                        else:
+                            old = _aside(kept)
+                            _rename_own_tree(kept, old)
                     _rename_own_tree(back, kept)
                 if not there(kept):
                     return   # neither is there now: a disk that is not mounted
-                if os.path.exists(home) and owed and not self.copied:
-                    self.state["workspace_first"] = self.state["workspace_home"]
-                elif os.path.exists(home):
+                if os.path.exists(home):
                     _drop_whole(home)
                 for rest in (home + ".partial", home + _MOVED_AWAY, back + ".partial", old):
                     _remove_own_tree(rest)
             except OSError as exc:
                 self.log(f"[{self.run_id}] a second copy of files of the workspace could not be removed: {_reason(exc)}")
             if not there(back):
+                self._went_home = False
                 self.state.pop("workspace_home", None)
                 with suppress(OSError):
                     self.save()
@@ -3661,8 +3661,6 @@ class Run(held_sign_in.Holder):
             if key == "workspace" and stays:
                 moved[key] = src
                 continue
-            if key == "workspace" and self._is_here("workspace_first"):
-                continue
             if key in kept_files:
                 try:
                     fd = _open_directory_nofollow(src)
@@ -3717,10 +3715,6 @@ class Run(held_sign_in.Holder):
                 self.save()  # Keep moved evidence findable even if a later cleanup step fails.
             if copied and not _tree_covers(target, src, same=True):
                 differs.append(f"{src} (copy: {target})")
-            elif copied and key == "workspace" and not older_tried and (waits := self._still_needed()):
-                self.state["workspace_first"] = os.path.realpath(self.run_dir)  # see _workspace_back
-                self.log(f"[{self.run_id}] the workspace also stays at {src} until its {' and '.join(waits)} ended well: something that was "
-                         "started there can still use it")
             elif copied:
                 try:
                     if os.path.islink(src):

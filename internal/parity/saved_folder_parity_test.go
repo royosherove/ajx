@@ -108,7 +108,7 @@ func TestParityOwedCleanupInTheFirstFolder(t *testing.T) {
 					put(t, dir+"trial.toml", strings.Replace(string(data), dir+"ws", other, 1))
 				}
 				runCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis")
-				if projects(dir) != 1 || teardownStatus(dir) != "failed" || !here(saved+"/done.txt") || here(home()) != (disk == "other disk") {
+				if projects(dir) != 1 || teardownStatus(dir) != "failed" || !here(saved+"/done.txt") || here(home()) {
 					t.Fatalf("the first run: %d projects, %s", projects(dir), teardownStatus(dir))
 				}
 				put(t, dir+"online", "")
@@ -170,8 +170,8 @@ func TestParityOwedCleanupWithoutItsFolder(t *testing.T) {
 func TestParityOwedChecksInTheFirstFolder(t *testing.T) {
 	for _, order := range [][3]string{{"py", "go"}, {"go", "py"}, {"py", "go", "other disk"}, {"go", "py", "other disk"}} {
 		t.Run(strings.Join(order[:], " "), func(t *testing.T) {
-			// What a container has mounted is that folder, not another one of its name.
-			dir, saved, home := composeTrial(t, "HERE/compose ps && test \"$(ls -di .)\" = \"$(cat HERE/ino)\" && { test -e HERE/second || { touch HERE/at; sleep 30; }; }", "", "")
+			// What a container has mounted is that folder, not another one of its name: "docker" stands for one.
+			dir, saved, home := composeTrial(t, "HERE/compose ps && { test \"$(ls -di .)\" = \"$(cat HERE/ino)\" || ! echo docker; } && { test -e HERE/second || { touch HERE/at; sleep 30; }; }", "", "")
 			data, _ := os.ReadFile(dir + "trial.toml")
 			text := strings.Replace(string(data), "[[teardown]]\nrun = ''''''\n", "", 1)
 			if order[2] != "" {
@@ -188,7 +188,14 @@ func TestParityOwedChecksInTheFirstFolder(t *testing.T) {
 			_ = cmd.Wait()
 			put(t, dir+"second", "")
 			r := runCLI(t, order[1], dir, "run", "trial.toml", "--no-synthesis")
-			if got := util.S(readJSON(dir + "own/runs/a-r1/verify.json")["outcome"]); got != "succeeded" || !here(saved+"/done.txt") || here(home()) {
+			want := "succeeded"
+			if order[2] != "" {
+				want = "not_run"
+				if text, _ := os.ReadFile(dir + "own/runs/a-r1/verify.json"); !strings.Contains(string(text), "a container that has it mounted sees the old folder") {
+					t.Errorf("no word about containers: %s", text)
+				}
+			}
+			if got := util.S(readJSON(dir + "own/runs/a-r1/verify.json")["outcome"]); got != want || !here(saved+"/done.txt") || here(home()) {
 				t.Errorf("%s: %s%s", got, r.stdout, r.stderr)
 			}
 		})
@@ -198,7 +205,7 @@ func TestParityOwedChecksInTheFirstFolder(t *testing.T) {
 // TestParityKilledInAnOwedCleanup: the files are at their first path when ajx is
 // killed. The next command goes on from there.
 func TestParityKilledInAnOwedCleanup(t *testing.T) {
-	for _, order := range [][3]string{{"py", "go"}, {"go", "py"}, {"py", "go", "other disk"}, {"go", "py", "other disk"}, {"py", "go", "disk emptied"}, {"go", "py", "disk emptied"}} {
+	for _, order := range [][3]string{{"py", "go"}, {"go", "py"}, {"py", "go", "other disk"}, {"go", "py", "other disk"}, {"py", "go", "disk emptied"}, {"go", "py", "disk emptied"}, {"py", "go", "disk cleaned"}, {"go", "py", "disk cleaned"}} {
 		t.Run(strings.Join(order[:], " "), func(t *testing.T) {
 			dir, saved, home := composeTrial(t, "", "echo $PWD > made; test ! -e HERE/hang || { touch HERE/at; sleep 30; }; HERE/compose down", "")
 			other := ""
@@ -225,10 +232,18 @@ func TestParityKilledInAnOwedCleanup(t *testing.T) {
 			if order[2] == "disk emptied" {
 				_ = os.RemoveAll(other)
 			}
+			if order[2] == "disk cleaned" { // old files go, the folder stays
+				_ = os.Remove(home() + "/done.txt")
+				defer func() {
+					if !here(saved + ".previous-1/done.txt") {
+						t.Error("the saved copy of a file is lost")
+					}
+				}()
+			}
 			_ = os.Remove(dir + "hang")
 			put(t, dir+"online", "")
 			r := runCLI(t, order[1], dir, printedCleanup...)
-			if left, _ := filepath.Glob(saved + ".*"); projects(dir) != 0 || teardownStatus(dir) != "ok" || !here(saved+"/done.txt") || !here(saved+"/made") || here(home()) || len(left) > 0 {
+			if left, _ := filepath.Glob(saved + ".*"); projects(dir) != 0 || teardownStatus(dir) != "ok" || here(saved+"/done.txt") == (order[2] == "disk cleaned") || !here(saved+"/made") || here(home()) || (len(left) > 0) != (order[2] == "disk cleaned" || order[2] == "other disk") { // the cut cleanup had changed a file
 				t.Errorf("%d projects, %s: %s%s", projects(dir), teardownStatus(dir), r.stdout, r.stderr)
 			}
 		})
