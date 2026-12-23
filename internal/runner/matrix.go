@@ -282,16 +282,18 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			runs = append(runs, run)
 		}
 		var mu sync.Mutex
+		changed := ""
+		if recovery {
+			changed = spec.InputList(InputsSince(sp).Changed)
+		}
 		for _, run := range runs {
+			run.changed = changed
 			run.pages = func() {
 				mu.Lock()
 				defer mu.Unlock()
 				if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: true, KeptOnly: true, Log: func(string) {}, Ctx: ctx}); err != nil {
 					logf(fmt.Sprintf("[%s] the pages still show the verdict from before these checks: %v", run.RunID, err))
 				}
-			}
-			if recovery {
-				run.changed = spec.InputList(InputsSince(sp).Changed)
 			}
 		}
 	}
