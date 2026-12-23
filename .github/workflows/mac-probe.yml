@@ -24,7 +24,7 @@ jobs:
       - if: always()
         run: python3 -I -m unittest discover -s skills/ajx/tests -p 'test_*.py'
       - if: always()
-        run: go test -count=1 ./internal/parity/ -run 'Check'
+        run: go test -count=1 ./internal/parity/ -run 'Check|Order|AStop|ACleanup'
         env:
           GOFLAGS: -mod=vendor
           AJX_PARITY: "1"
