@@ -833,7 +833,11 @@ class DemoRunTest(ServerCase):
     def test_start_in_the_console_checks_approves_runs_and_reports(self):
         plan = self.state()["plan"]["sha"]
         self.assertEqual(self.request("/api/start", {"plan": plan})[0], 202)
-        snap = _until(lambda: (lambda s: s if s["process"]["state"] == "idle" and s["runs"][0]["complete"] else None)(self.state()), 120)
+        def ended():  # the command is gone a moment before its end is written down
+            s = self.state()
+            written = any(e["kind"] == "job_finished" for e in console.read_entries(self.trial)[0])
+            return s if s["process"]["state"] == "idle" and s["runs"][0]["complete"] and written else None
+        snap = _until(ended, 120)
         run = snap["runs"][0]
         self.assertEqual(run["verify"]["outcome"], "succeeded")
         self.assertEqual((run["asks"]["status"], run["asks"]["count"]), ("ready", 3))
