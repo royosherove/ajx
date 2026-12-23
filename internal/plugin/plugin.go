@@ -522,8 +522,9 @@ func PluginDirs(trialDir string) []string {
 // a module in front, name=, a constant of the file, a trailing comma. It starts
 // its line, so a comment and a string do not count; long strings are taken out.
 var (
-	pyRegister = regexp.MustCompile(`(?m)^[ \t]*(?:@\s*)?(?:[\w.]+\.)?(\w+)\(\s*(?:kind\s*=\s*)?["'](harness|auth|runner|check)["']\s*,\s*(?:name\s*=\s*)?(?:["']([^"']+)["']|([A-Za-z_]\w*))\s*,?\s*\)`)
+	pyRegister = regexp.MustCompile(`(?m)(?:^|;)[ \t]*(?:@\s*)?(?:[\w.]+\.)?(\w+)\(\s*(?:kind\s*=\s*)?["'](harness|auth|runner|check)["']\s*,\s*(?:name\s*=\s*)?(?:["']([^"']+)["']|([A-Za-z_]\w*))\s*,?\s*\)`)
 	pyLongText = regexp.MustCompile(`(?s)""".*?"""|\'\'\'.*?\'\'\'`)
+	pyAssigned = regexp.MustCompile(`(?m)^[ \t]*(\w+)\s*=\s*(?:\w+\.)*register[ \t]*(?:#.*)?$`)
 	pyText     = regexp.MustCompile(`["']([^"']+)["']`)
 	pyAlias    = regexp.MustCompile(`\bregister\s+as\s+(\w+)`)
 )
@@ -533,6 +534,9 @@ type pyRegistration struct{ kind, name string }
 func pyRegistrations(source string) []pyRegistration {
 	source = pyLongText.ReplaceAllString(source, "")
 	called := map[string]bool{"register": true}
+	for _, m := range pyAssigned.FindAllStringSubmatch(source, -1) {
+		called[m[1]] = true
+	}
 	for _, m := range pyAlias.FindAllStringSubmatch(source, -1) {
 		called[m[1]] = true
 	}

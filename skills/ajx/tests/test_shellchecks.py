@@ -13,18 +13,27 @@ from ajx import envcheck, shellchecks  # noqa: E402
 
 LOST = (
     ("test -f a\ntest -f b", "test -f a", "line"),
-    ("test -f a; test -f b", "test -f a; test -f b", "line"),
+    ("test -f a; test -f b", "test -f a", "line"),
     ("pytest -q\necho done", "pytest -q", "line"),
     ("cd app\ngrep -q x f\ntest -f g", "grep -q x f", "line"),
     ("test -f a && echo ok\ntest -f b && echo ok", "test -f a && echo ok", "line"),
-    ("python3 - <<'PY'\nassert 1\nPY\ntest -f b", "python3 - <<'PY'", "line"),
+    ("python3 - <<'PY'\nassert 1\nPY\ntest -f b", "python3 -", "line"),
     ("server & P=$!\nsleep 1\ncurl -sf localhost:3000\nkill $P", "curl -sf localhost:3000", "line"),
-    ("bash -c 'test -f a; test -f b'", "bash -c 'test -f a; test -f b'", "line"),
+    ("bash -c 'test -f a; test -f b'", "test -f a", "line"),
     ("if true; then\n test -f a\n test -f b\nfi", "test -f a", "line"),
-    ("for f in a b; do test -f $f; done", "for f in a b; do test -f $f; done", "loop"),
-    ("npm test 2>&1 | tee log.txt", "npm test 2>&1 | tee log.txt", "pipe"),
+    ("for f in a b; do test -f $f; done", "test -f $f", "loop"),
+    ("npm test 2>&1 | tee log.txt", "npm test | tee log.txt", "pipe"),
     ("set -e\n! grep -q TODO a\ntest -f b", "! grep -q TODO a", "kept"),
     ("set -e\ntest -f a && test -f b\ntest -f c", "test -f a && test -f b", "kept"),
+    ("set -e\nbash -c 'bad; good'", "bad", "line"),
+    ("ls | while read f; do test -s \"$f\"; done\ntest -f b", "test -s \"$f\"", "loop"),
+    ("ls | while read f; do test -s \"$f\" || exit 1; done\ntest -f b", "test -s \"$f\" || exit 1", "inner"),
+    ("(npm run build; npm test) || exit 1", "npm run build", "line"),
+    ("test -f a || { echo no; exit 1; }\nnpm run lint\nnpm test", "npm run lint", "line"),
+    ("# don't skip\nnpm run lint # it's\nnpm test", "npm run lint", "line"),
+    ("{ npm run lint; npm test; } 2>&1 | tee log", "{ ... } | tee log", "pipe"),
+    ("pytest && echo PASS || echo FAIL", "pytest && echo PASS || echo FAIL", "answer"),
+    ("curl -f https://bob:secret-word@h/x\ntest -f b", "curl -f https://bob:***@h/x", "line"),
 )
 NOT_LOST = (
     "test -f a", "test -f a # first\n", "set -e\ntest -f a\ntest -f b", "set -eu\npytest\ntest -f b", "cd x && pytest", "X=1\ntest -f $X",
@@ -35,6 +44,31 @@ NOT_LOST = (
     "cat a | grep -q x", "bash -ec 'test -f a; test -f b'", "bash -euo pipefail -c 'npm test | tee l'", "[ -f .env ] && . ./.env\nnpm test",
     "while ! curl -s x; do sleep 1; done\ntest -f a", "case $x in a) b;; esac\ntest -f b", ". .venv/bin/activate\npytest",
     "for f in a b; do test -s \"$f\" || exit 1; done",
+    "set -Eeuo pipefail\nnpm run lint\nnpm test",
+    "grep -q TODO a && (echo t; exit 1)\npytest",
+    "grep -q TODO a && { echo t; exit 1; }\npytest",
+    "fail() {\n echo \"F: ${1}\"\n exit 1\n}\ngrep -q TODO s && fail \"x\"\ntest -f a || fail \"no a\"\ntest -f b",
+    "ls | while read f; do test -s \"$f\" || exit 1; done || exit 1\ntest -f b",
+    "(npm run build || exit 1; npm test) || exit 1",
+    "bash -c 'diff <(sort a) <(sort b)'",
+    "node s.js & disown\ntest -f a",
+    "test \"$?\" = 0; test -f a",
+)
+
+MISSING = (
+    ("gone -q", 127, "/bin/sh: 1: gone: not found\n", "was not found (/bin/sh: 1: gone: not found). If the worker was to install it"),
+    ("gone", 127, "", "was not found (exit 127)"),
+    ("exit 127", 127, "some words\n", "was not found (exit 127)"),
+    ("./x", 126, "/bin/sh: line 0: ./x: Permission denied", "could not be started (/bin/sh"),
+    ("./build/app", 127, "/bin/sh: line 1: ./build/app: No such file or directory", "If the worker was to make it"),
+    ("! gone", 0, "/bin/sh: line 1: gone: command not found", "The check passed without it"),
+    ("! gone || exit 1", 0, "/bin/sh: line 1: gone: command not found", "The check passed without it"),
+    ("gone || grep x a", 0, "/bin/sh: 1: gone: not found", ""),
+    ("python3 t.py", 0, "sh: foo: not found", ""),
+    ("./chk.sh", 1, "./chk.sh: line 2: jqq: command not found", "was not found (./chk.sh"),
+    ("python3 -m pytest", 1, "/usr/bin/python3: No module named pytest", "was not found (/usr"),
+    ("gone", 1, "error: page not found", ""),
+    ("gone", 1, "", ""),
 )
 
 
@@ -55,7 +89,7 @@ class ShellChecksTest(unittest.TestCase):
         setup, verify, teardown = shellchecks.lost_failure_warnings({key: [{"name": "n", "run": two}] for key in ("setup", "verify", "teardown")})
         self.assertIn("the check 'n' can pass when 'one-tool x' fails", verify)
         self.assertIn("the worker starts all the same", setup)
-        self.assertIn("`set -e`", setup)
+        self.assertIn("Put `|| exit 1` behind it", setup)
         self.assertIn("what it should remove can stay", teardown)
         self.assertIn("a [[teardown]] of its own", teardown)
 
@@ -77,14 +111,9 @@ class ShellChecksTest(unittest.TestCase):
                     self.assertEqual(shellchecks.missing_program_warnings(spec, [folder]), [])
 
     def test_a_program_that_was_not_there(self):
-        for code, stderr, want in (
-                (127, "/bin/sh: 1: gone: not found\n", "was not found (/bin/sh: 1: gone: not found)"),
-                (127, "", "was not found (exit 127)"), (126, "sh: line 0: ./x: Permission denied", "could not be started ("),
-                (0, "/bin/sh: line 1: gone: command not found", "was not found ("),
-                (1, "/usr/bin/python3: No module named pytest", "was not found ("),
-                (1, "error: page not found", ""), (1, "", "")):
-            with self.subTest(code=code, stderr=stderr):
-                got = shellchecks.program_missing({"type": "shell", "run": "gone"}, {"exit_code": code, "stderr": stderr, "passed": code == 0})
+        for run, code, stderr, want in MISSING:
+            with self.subTest(run=run, code=code, stderr=stderr):
+                got = shellchecks.program_missing({"type": "shell", "run": run}, {"exit_code": code, "stderr": stderr, "passed": code == 0})
                 self.assertIn(want, got)
                 self.assertEqual(bool(want), bool(got))
         self.assertEqual("", shellchecks.program_missing({"type": "shell", "run": "gone", "expect_exit": 127}, {"exit_code": 127, "passed": True}))

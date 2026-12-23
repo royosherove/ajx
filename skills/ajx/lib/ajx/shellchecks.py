@@ -13,7 +13,7 @@ from . import erroroutput
 # Their failure says nothing about the work: they show, wait, set or tidy up.
 _SAYS_NOTHING = frozenset((
     "echo printf cd pwd export set unset local readonly declare typeset trap ulimit umask shift : true sleep wait kill pkill rm rmdir "
-    "cat ls head tail tee date env exit return break continue find du df ps stat . source exec read less wc clear").split())
+    "cat ls head tail tee date env exit return false break continue find du df ps stat . source exec read less wc clear disown jobs").split())
 # In a check these only prepare: when one fails, what follows it fails too.
 _PREPARES = frozenset("mkdir touch mv cp ln chmod chown sed awk sort tar unzip gunzip".split())
 _INSTALLERS = frozenset((
@@ -22,27 +22,35 @@ _INSTALLERS = frozenset((
 _INSTALLS = frozenset((
     "install ci i add sync restore update venv fetch mod get up down rm stop kill logs pull ps init create start clone checkout "
     "commit config log show enable switch stash branch").split())
-_GIT_SAYS = re.compile(r"(?:^| )(?:--exit-code|--quiet|-q|--error-unmatch|--check|grep|merge-base|show-ref|cat-file)(?: |$)")
+_GIT_SAYS = re.compile(r"(?:^| )(?:--exit-code|diff .*(?:--quiet|-q)|--error-unmatch|--check|grep|merge-base|show-ref|cat-file)(?: |$)")
 _SILENT_TESTS = ("test", "[", "[[", "cmp", "diff", "grep")  # they answer with their exit code alone
 _PASSES_ON = ("tee", "cat", "head", "tail", "sort", "sed", "awk", "tr", "cut", "uniq", "wc", "less", "nl", "column")
 _BUILTINS = _SAYS_NOTHING - frozenset("sleep kill pkill rm rmdir cat ls head tail tee date env find du df ps stat less wc clear".split()) | frozenset(
     "test [ [[ command type hash alias eval jobs fg bg getopts false times builtin let popd pushd shopt then else fi do done esac time "
-    "for case select function in ! if elif while until".split())
+    "for case select function in ! if elif while until mapfile readarray dirs enable caller compgen complete history bind coproc".split())
+_LEAVES = ("exit", "return", "false", "break", "continue")
+_ENDS_WELL = ("echo", "printf", "true", ":")
 
 _HERE_DOC = re.compile(r"""(?:^|[^<])<<-?[ \t]*['"\\]?([A-Za-z_][A-Za-z0-9_]*)""")
-_FUNCTION = re.compile(r"(?:^|[;\n])[ \t]*(?:function[ \t]+)?([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\([ \t]*\)[ \t\n]*\{[^}]*\}")
-_UNREADABLE = re.compile(r"\$\?|PIPESTATUS|;;|[A-Za-z0-9_-][ \t]*\([ \t]*\)[ \t\n]*[{(]|\btrap\b[^\n]*\bERR\b", re.A)
+_FUNCTION = re.compile(r"(?:^|[;\n])[ \t]*(?:function[ \t]+)?([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\([ \t]*\)[ \t\n]*\{(?:\$\{[^}]*\}|[^}])*\}")
+_COMMENT_LINE = re.compile(r"[ \t]*#")
+_BRACE_LINE = re.compile(r"([{}])[ \t]*\n")  # the operator takes one space with it, and must leave the new line
+_UNREADABLE = re.compile(r"=~|[<>]\(|;;|[A-Za-z0-9_-][ \t]*\([ \t]*\)[ \t\n]*[{(]|\btrap\b[^\n]*\bERR\b", re.A)
+_ASKS_RESULT = re.compile(r"\$\?|PIPESTATUS")
 _INNER_SHELL = re.compile(r"""(\b(?:ba|da|z)?sh((?:[ \t]+(?:-[A-Za-z]+|pipefail|errexit))*)[ \t]+-([A-Za-z]*)c[ \t]+['"])""", re.A)
-_ERREXIT = re.compile(r"(?:^| )-[a-z]*e|(?:^| )-[a-z]*o errexit")
-_NO_ERREXIT = re.compile(r"(?:^| )\+[a-z]*e")
+# a script in quotes, another quoted text, or a comment
+_QUOTED = re.compile(r"""(\b(?:(?:ba|da|z)?sh\s+(?:-\S+\s+(?:pipefail\s+)?)*?-[a-z]*c|eval)\s+(?:'[^']*'|"(?:[^"\\]|\\.)*"))|"""
+                     r"""'[^']*'|"(?:[^"$`\\]|\\.|\$[^("`])*"|(?:^|\s)#[^\n]*""", re.A | re.M)
+_ERREXIT = re.compile(r"(?:^| )-[A-Za-z]*e|(?:^| )-[A-Za-z]*o errexit")
+_NO_ERREXIT = re.compile(r"(?:^| )\+[A-Za-z]*e")
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9.+-]*(?:_[A-Za-z0-9.+_-]+)?")
 
 
 class _Group:
     """What stands in brackets, between `if` and `fi`, or between `do` and `done`."""
 
-    def __init__(self, loop=False, negated=False):
-        self.loop, self.negated, self.lists, self.condition, self.op = loop, negated, [[]], False, ";"
+    def __init__(self, kind="", loop=False, negated=False):
+        self.kind, self.loop, self.negated, self.lists, self.condition, self.op = kind, loop, negated, [[]], False, ";"
 
 
 class _Unreadable(Exception):
@@ -57,9 +65,11 @@ def _without_texts(cmd):
             if line.strip("\t") == ends[0]:
                 ends.pop(0)
             continue
+        if _COMMENT_LINE.match(line):
+            continue
         lines.append(line)
         ends = _HERE_DOC.findall(line)
-    text = "\n".join(lines)
+    text = _BRACE_LINE.sub(r"\1 \n", "\n".join(lines)).replace("\n{", "\n {").replace("\n}", "\n }")
     return _FUNCTION.sub("\n:", text), _FUNCTION.findall(text)
 
 
@@ -83,13 +93,12 @@ def _statements(cmd):
         frame.op = ";"
 
     def close(kind):
-        if len(stack) < 2 or getattr(stack[-1], "kind", "") != kind:
+        if len(stack) < 2 or stack[-1].kind not in kind:
             raise _Unreadable
         stack.pop()
 
     def begin(kind, loop, negated=False):
-        group = _Group(loop, negated)
-        group.kind = kind
+        group = _Group(kind, loop, negated)
         attach(group)
         stack.append(group)
         return group
@@ -99,9 +108,9 @@ def _statements(cmd):
         if part.captured:
             continue
         if part.before in ("(", "{"):
-            begin("(", False, opened)
+            begin(part.before, False, opened)
         elif part.before == ")":
-            close("(")
+            close(("(", "{"))
             continue
         elif part.before in ("|", "&&", "||"):
             stack[-1].op = part.before
@@ -121,7 +130,7 @@ def _statements(cmd):
                 stack[-1].condition, stack[-1].op = word == "elif", ";"
                 stack[-1].lists.append([])
             elif word in ("fi", "done"):
-                close("if" if word == "fi" else "do")
+                close(("if",) if word == "fi" else ("do",))
                 ends = True
             elif word == "!":
                 opened = True
@@ -139,73 +148,147 @@ def _says_nothing(node, key):
     words = node.words
     if not words or words[0] in _SAYS_NOTHING:
         return True
-    if words[0] == "git" and not _GIT_SAYS.search(" ".join(words)):
+    if key == "verify" and words[0] == "git" and not _GIT_SAYS.search(" ".join(words)):
         return True
     return key == "verify" and (words[0] in _PREPARES or words[0] in _INSTALLERS and (len(words) == 1 or bool(_INSTALLS & set(words[1:4]))))
 
 
-def _find(statements, own, stops, pipes, key, asked):
-    """(command, why) of the first failure that nobody sees, or None. own: why the last result is lost ("" when it
-    counts). stops: `set -e` holds. pipes: `pipefail` does. asked: the check looks at the output too."""
-    def tells(node):
-        return not isinstance(node, _Group) and not _says_nothing(node, key) and (not asked or node.words[0] in _SILENT_TESTS)
+def _commands(node):
+    """The commands in a command or a group."""
+    if not isinstance(node, _Group):
+        return [node]
+    return [c for inside in node.lists for chain, _ in inside for _, pipeline in chain for each in pipeline for c in _commands(each)]
 
-    for i, (chain, background) in enumerate(statements):
-        first = chain[0][1][0]
-        if not isinstance(first, _Group) and first.words[:1] == ["set"]:
-            options = " ".join(first.words[1:])
-            stops = (stops or bool(_ERREXIT.search(options))) and not _NO_ERREXIT.search(options)
-            pipes = pipes or "pipefail" in options
-            continue
-        if background:
-            continue
-        lost = own or ("line" if i < len(statements) - 1 else "")
-        start = max((j for j, (operator, _) in enumerate(chain) if operator == "||"), default=0)
-        judged, end = chain[start:], chain[-1][1][-1]
-        # `[ -f .env ] && . .env`: a condition, not a test
-        condition = (len(judged) > 1 and not isinstance(end, _Group) and end.words[:1] not in (["echo"], ["printf"])
-                     and _says_nothing(end, key))
-        for j, (_, pipeline) in enumerate(chain):
-            node, followed = pipeline[-1], j < len(chain) - 1
-            why = lost if j >= start and not condition and (not stops or followed or node.negated) else ""
-            if why and stops:
-                why = "kept"
-            if isinstance(node, _Group):
-                for inside in node.lists:
-                    found = _find(inside, "loop" if node.loop else why, stops and not followed and not node.negated, pipes, key, asked)
-                    if found:
-                        return found
-            elif why and tells(node) and (start == 0 or node.words[0] in _SILENT_TESTS):
-                return node, why
-            if len(pipeline) > 1 and not pipes and not asked and not isinstance(node, _Group) and node.words[:1] and node.words[0] in _PASSES_ON:
-                for before in pipeline[:-1]:
-                    if tells(before):
-                        return before, "pipe"
-    return None
+
+class _Finder:
+    """Looks for the first failure that nobody sees. key: the section of the trial. asked: the check looks at the
+    output too. functions: the script's own."""
+
+    def __init__(self, key, asked, functions):
+        self.key, self.asked, self.functions = key, asked, functions
+
+    def tells(self, node):
+        """The failure of this command says something."""
+        return (not isinstance(node, _Group) and not _says_nothing(node, self.key) and node.words[0] not in self.functions
+                and (not self.asked or node.words[0] in _SILENT_TESTS))
+
+    def condition(self, judged):
+        """`[ -f .env ] && . .env`, `grep -q TODO x && { echo no; exit 1; }`: a question, not a test."""
+        if len(judged) < 2:
+            return False
+        head, end = judged[0][1][-1], judged[-1][1][-1]
+        if isinstance(end, _Group):
+            return any(c.words[:1] and c.words[0] in _LEAVES for c in _commands(end))
+        if not end.words or end.words[0] in _LEAVES or end.words[0] in self.functions:
+            return True
+        return (_says_nothing(end, self.key) and end.words[0] not in _ENDS_WELL
+                and not isinstance(head, _Group) and head.words[:1] and head.words[0] in _SILENT_TESTS)
+
+    def find(self, statements, own, stops, pipes, inner):
+        """(command, why, the chain it stands in) or None. own: why the last result is lost ("" when it counts). stops: `set -e`
+        holds. pipes: `pipefail` does. inner: in brackets or a pipe, where `exit` leaves only these."""
+        for i, (chain, background) in enumerate(statements):
+            first = chain[0][1][0]
+            if not isinstance(first, _Group) and first.words[:1] == ["set"]:
+                options = " ".join(first.words[1:])
+                stops = (stops or bool(_ERREXIT.search(options))) and not _NO_ERREXIT.search(options)
+                pipes = (pipes or "pipefail" in options) and "+o pipefail" not in options
+                continue
+            if background:
+                continue
+            lost = own or ("line" if i < len(statements) - 1 else "")
+            start = max((j for j, (operator, _) in enumerate(chain) if operator == "||"), default=0)
+            condition = self.condition(chain[start:])
+            for j, (_, pipeline) in enumerate(chain):
+                node, followed = pipeline[-1], j < len(chain) - 1
+                why = lost if j >= start and not condition and (not stops or followed or node.negated) else ""
+                if why and stops:
+                    why = "kept"
+                if isinstance(node, _Group):
+                    if condition and not followed:
+                        continue
+                    own_shell = node.kind == "(" or len(pipeline) > 1
+                    for inside in node.lists:
+                        found = self.find(inside, "loop" if node.loop else why, stops and not followed and not node.negated, pipes,
+                                          (inner or own_shell) and bool(why))
+                        if found:
+                            return found
+                elif why and self.tells(node) and (start == 0 or node.words[0] in _SILENT_TESTS):
+                    return node, why, chain
+                elif inner and start and j == start and node.words[:1] == ["exit"] and any(self.tells(c) for _, p in chain[:start] for c in p[-1:]):
+                    return chain[0][1][-1], "inner", chain
+                if len(pipeline) > 1 and not pipes and not self.asked and not isinstance(node, _Group) and node.words[:1] and node.words[0] in _PASSES_ON:
+                    for before in (c for each in pipeline[:-1] for c in _commands(each)):
+                        if self.tells(before):
+                            return before, "pipe", chain
+        return None
+
+    def always_passes(self, statements):
+        """The one command that tests something, when `|| echo ...` behind it always ends well; else None."""
+        telling = [i for i, (chain, _) in enumerate(statements) for _, p in chain for c in _commands(p[-1]) if self.tells(c)]
+        chain = statements[-1][0] if statements else []
+        if (not telling or set(telling) != {len(statements) - 1} or len(chain) < 2 or chain[-1][0] != "||"
+                or isinstance(chain[-1][1][-1], _Group) or chain[-1][1][-1].words[:1] == [] or chain[-1][1][-1].words[0] not in _ENDS_WELL):
+            return None
+        return next((c for _, p in chain for c in _commands(p[-1]) if self.tells(c)), None)
 
 
 def lost_failure(cmd, key="verify", asked=False):
     """(command, why) of a command whose failure the whole `cmd` passes over, or None. why: "line" (others follow it),
-    "loop" (only the last round counts), "pipe" (only the pipe's last program does) or "kept" (`set -e` does not stop there)."""
-    text, _ = _without_texts(cmd)
+    "loop" (only the last round counts), "pipe" (only the pipe's last program does), "kept" (`set -e` does not stop
+    there), "inner" (`exit` leaves only the brackets or the pipe) or "answer" (`|| echo` always ends well)."""
+    text, functions = _without_texts(cmd)
+    texts = []
+    if _ASKS_RESULT.search(text):
+        return None
+
+    def keep(m):  # a quoted text can hold anything; a script for another shell is read, a comment is not
+        if m[0].lstrip().startswith("#"):
+            return m[0][:m[0].index("#")]
+        if m[1]:
+            return m[0]
+        texts.append(m[0])
+        return f"_{len(texts) - 1}_"
+
+    text = _QUOTED.sub(keep, text)
     if _UNREADABLE.search(text):
         return None
 
     def options(m):
         given = (m[2] or "") + " -" + m[3]
-        return m[1] + ("set -e; " if _ERREXIT.search(given) else "") + ("set -o pipefail; " if "pipefail" in given else "")
+        return m[1] + ("set -e; " if _ERREXIT.search(given) else "set +e; ") + ("set -o pipefail; " if "pipefail" in given else "set +o pipefail; ")
 
+    finder = _Finder(key, asked, functions)
     try:
-        found = _find(_statements(_INNER_SHELL.sub(options, text)), "", False, False, key, asked)
+        statements = _statements(_INNER_SHELL.sub(options, text))
     except _Unreadable:
         return None
+    found = finder.find(statements, "", False, False, False)
     if not found:
-        return None
-    for line in text.split("\n"):  # as it was typed
-        if any(" ".join(p.text.split()) == found[0].text for p in erroroutput.command_parts(line)):
-            line = line.strip()
-            return (line if len(line) <= 120 else line[:117] + "..."), found[1]
-    return found[0].text, found[1]
+        node = finder.always_passes(statements) if key == "verify" and not asked else None
+        if not node:
+            return None
+        found = node, "answer", statements[-1][0]
+    _, why, chain = found
+    shown = " ".join(filter(None, (word for operator, pipeline in chain for word in (operator, " | ".join(map(_typed, pipeline))))))
+    return _shown(_KEPT.sub(lambda m: texts[int(m[1])] if int(m[1]) < len(texts) else m[0], shown)), why
+
+
+def _typed(node):
+    """The command as it was typed, without its redirects; a group in short."""
+    if isinstance(node, _Group):
+        return {"(": "( ... )", "{": "{ ... }", "if": "if ... fi"}.get(node.kind, "the loop")
+    return _KEYWORD.sub("", node.text)
+
+
+_KEPT = re.compile(r"\b_([0-9]+)_", re.A)
+_KEYWORD = re.compile(r"^(?:(?:then|do|else) )+")
+_PASSWORD = re.compile(r"""(://[^/\s@:'"]*:)[^/\s@'"]+@""", re.A)
+
+
+def _shown(line):
+    line = _PASSWORD.sub(r"\1***@", line)
+    return line if len(line) <= 120 else line[:117] + "..."
 
 
 _WHY = {
@@ -213,12 +296,16 @@ _WHY = {
     "loop": "a loop goes on after it, and only the last round's result counts",
     "pipe": "a pipe has the result of its last program only",
     "kept": "`set -e` does not stop at `!` or at what stands before `&&`",
+    "inner": "`exit` leaves only the brackets or the pipe that it stands in, and the shell goes on after them",
+    "answer": "what stands behind `||` always ends well",
 }
 _CURE = {
-    "line": "Begin with `set -e`, or join the commands with `&&`",
-    "loop": "End the command in the loop with `|| exit 1`",
-    "pipe": "Leave the pipe out: ajx keeps the output",
-    "kept": "End that line with `|| exit 1`",
+    "line": "Put `|| exit 1` behind it",
+    "loop": "Put `|| exit 1` behind it, in the loop",
+    "pipe": "Write its output to a file first (`... > out.log || exit 1`), and read that file after it",
+    "kept": "Put `|| exit 1` behind it",
+    "inner": "Put `|| exit 1` behind the brackets or the pipe too",
+    "answer": "Leave that out, or end it with `exit 1`: `|| { echo ...; exit 1; }`",
 }
 
 
@@ -272,12 +359,12 @@ def on_path(name, path):
     return bool(shutil.which(name, path=path))
 
 
-_SETS_UP = re.compile(r"\b(?:install|ci|sync|add|setup|bootstrap|provision)\b", re.A)
+_SETS_UP = re.compile(r"\b(?:install|i|ci|sync|add|setup|bootstrap|provision|deps|bundle|enable|use|make|curl|wget|docker)\b|\.sh\b", re.A)
 
 
 def missing_program_warnings(spec, paths):
     """The programs of the checks on this machine that are not here now. paths: the PATH of each planned cell's checks."""
-    setup = "\n".join(str(c.get("run") or "") for c in spec["setup"])
+    setup = "\n".join(str(c.get("run") or "") for key in ("setup", "preflight") for c in spec.get(key) or [])
     if _SETS_UP.search(setup):
         return []  # it may bring them
     out = []
@@ -287,12 +374,17 @@ def missing_program_warnings(spec, paths):
         for name in programs(check["run"]):
             if name not in setup and not all(on_path(name, path) for path in paths):
                 out.append(f"the check {check['name']!r} starts {name}, and that program is not on this machine's PATH now. Unless the worker "
-                           "is asked to install it there, the check fails without a look at the work: install it, or name its full path")
+                           "is asked to install it there, that part of the check cannot run: install it, or name its full path")
     return out
 
 
-_NOT_FOUND = re.compile(
-    r"(?:(?:/\S*/)?(?:ba|da|a|z)?sh: (?:line )?(?:[0-9]+: )?.+: (?:command )?not found|\S*python[0-9.]*: No module named \S+)", re.A)
+# where: what the message begins with, name: what was not there, words: the shell's reason
+_NOT_THERE = re.compile(
+    r"(?:(?P<where>[^\s:]+): (?:line )?(?:[0-9]+: )?(?P<name>[^:]+): (?:command )?"
+    r"(?P<words>not found|No such file or directory|Permission denied|cannot execute.*|Exec format error|Is a directory)"
+    r"|\S*python[0-9.]*: No module named (?P<module>\S+))", re.A)
+_OR_EXIT = re.compile(r"\|\|[ \t]*(?:exit|false)\b", re.A)
+_OUR_SHELLS = ("/bin/sh", "sh", "bash", "/bin/bash", "dash", "zsh")
 
 
 def program_missing(check, res):
@@ -300,14 +392,30 @@ def program_missing(check, res):
     code = res.get("exit_code")
     if check["type"] != "shell" or res.get("timed_out") or code is None:
         return ""
-    lines = [line.strip() for line in str(res.get("stderr") or "").split("\n") if line.strip()]
-    if erroroutput.error_output(check["run"], bool(check.get("expect_exit")))[0]:
-        lines += [line.strip() for line in str(res.get("stdout") or "").split("\n") if line.strip()]
-    said = next((line for line in lines if _NOT_FOUND.fullmatch(line)), "")
-    could_not = code in (126, 127) and not res.get("passed")
+    run, passed, could_not = str(check["run"]), bool(res.get("passed")), code in (126, 127)
+    if passed and (could_not or "||" in _OR_EXIT.sub("", run)):
+        return ""  # that is what it asks for, or something else answered
+    text = str(res.get("stderr") or "")
+    if could_not and erroroutput.error_output(run, bool(check.get("expect_exit")))[0]:
+        text += "\n" + str(res.get("stdout") or "")
+    said = name = ""
+    for line in text.split("\n"):
+        line = line.strip()
+        m = _NOT_THERE.fullmatch(line)
+        if not m:
+            continue
+        name = m["name"] or m["module"]
+        # only the check's own shell or script, and what the check itself names: a product can print such lines too
+        ours = m["module"] or m["words"] == "not found" and (m["where"] in _OUR_SHELLS and name in run or m["where"] not in _OUR_SHELLS and m["where"] in run)
+        if could_not or ours:
+            said = line
+            break
     if not said and not could_not:
         return ""
-    said = (said or (lines[-1] if lines else f"exit {code}"))[:200]
-    what = "was there but could not be started" if code == 126 and could_not else "was not found"
-    return (f"a program it needs {what} ({said}). Unless the worker was to install it, this says nothing about the work: install it "
-            "and make a new attempt")
+    made = "/" in name if said else False
+    said = _PASSWORD.sub(r"\1***@", said)[:200] or f"exit {code}"
+    what = "was there but could not be started" if code == 126 else "was not found"
+    if passed:
+        return f"a program it needs {what} ({said}). The check passed without it, and did not judge the work: put it there and make a new attempt"
+    return (f"a program it needs {what} ({said}). If the worker was to {'make' if made else 'install'} it, that is its failure. "
+            "If not, the check did not judge the work: put it there and make a new attempt")

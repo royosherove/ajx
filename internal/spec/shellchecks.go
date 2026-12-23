@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/royosherove/ajx/internal/util"
@@ -22,31 +23,47 @@ import (
 var (
 	// saysNothing: their failure says nothing about the work. They show, wait, set or tidy up.
 	saysNothing = strings.Fields("echo printf cd pwd export set unset local readonly declare typeset trap ulimit umask shift : true sleep wait kill pkill rm rmdir " +
-		"cat ls head tail tee date env exit return break continue find du df ps stat . source exec read less wc clear")
+		"cat ls head tail tee date env exit return false break continue find du df ps stat . source exec read less wc clear disown jobs")
 	// prepares: in a check these only prepare. When one fails, what follows it fails too.
 	prepares   = strings.Fields("mkdir touch mv cp ln chmod chown sed awk sort tar unzip gunzip")
 	installers = strings.Fields("npm pnpm yarn bun pip pip3 uv poetry pipx gem bundle brew apt apt-get apk dnf yum composer go cargo docker podman docker-compose git " +
 		"python python3 corepack playwright")
 	installs = strings.Fields("install ci i add sync restore update venv fetch mod get up down rm stop kill logs pull ps init create start clone checkout " +
 		"commit config log show enable switch stash branch")
-	gitSays     = regexp.MustCompile(`(?:^| )(?:--exit-code|--quiet|-q|--error-unmatch|--check|grep|merge-base|show-ref|cat-file)(?: |$)`)
+	gitSays     = regexp.MustCompile(`(?:^| )(?:--exit-code|diff .*(?:--quiet|-q)|--error-unmatch|--check|grep|merge-base|show-ref|cat-file)(?: |$)`)
 	silentTests = []string{"test", "[", "[[", "cmp", "diff", "grep"} // they answer with their exit code alone
 	passesOn    = []string{"tee", "cat", "head", "tail", "sort", "sed", "awk", "tr", "cut", "uniq", "wc", "less", "nl", "column"}
 	// realPrograms are those of saysNothing that are no part of the shell.
 	realPrograms = strings.Fields("sleep kill pkill rm rmdir cat ls head tail tee date env find du df ps stat less wc clear")
 	shellsOwn    = strings.Fields("test [ [[ command type hash alias eval jobs fg bg getopts false times builtin let popd pushd shopt then else fi do done esac time " +
-		"for case select function in ! if elif while until")
+		"for case select function in ! if elif while until mapfile readarray dirs enable caller compgen complete history bind coproc")
+	leaves   = []string{"exit", "return", "false", "break", "continue"}
+	endsWell = []string{"echo", "printf", "true", ":"}
 
-	hereDoc      = regexp.MustCompile("(?:^|[^<])<<-?[ \\t]*['\"\\\\]?([A-Za-z_][A-Za-z0-9_]*)")
-	shellFunc    = regexp.MustCompile(`(?:^|[;\n])[ \t]*(?:function[ \t]+)?([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\([ \t]*\)[ \t\n]*\{[^}]*\}`)
-	unreadable   = regexp.MustCompile(`\$\?|PIPESTATUS|;;|[A-Za-z0-9_-][ \t]*\([ \t]*\)[ \t\n]*[{(]|\btrap\b[^\n]*\bERR\b`)
-	innerShell   = regexp.MustCompile(`(\b(?:ba|da|z)?sh((?:[ \t]+(?:-[A-Za-z]+|pipefail|errexit))*)[ \t]+-([A-Za-z]*)c[ \t]+['"])`)
-	errexitOn    = regexp.MustCompile(`(?:^| )-[a-z]*e|(?:^| )-[a-z]*o errexit`)
-	errexitOff   = regexp.MustCompile(`(?:^| )\+[a-z]*e`)
-	programName  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9.+-]*(?:_[A-Za-z0-9.+_-]+)?$`)
-	ownPlace     = regexp.MustCompile(`\bPATH=|(?:^|[;&|\n(])[ \t]*(?:\.|source)[ \t]|\balias\b|;;`)
-	setsUp       = regexp.MustCompile(`\b(?:install|ci|sync|add|setup|bootstrap|provision)\b`)
-	notFoundLine = regexp.MustCompile(`^(?:(?:/\S*/)?(?:ba|da|a|z)?sh: (?:line )?(?:[0-9]+: )?.+: (?:command )?not found|\S*python[0-9.]*: No module named \S+)$`)
+	hereDoc     = regexp.MustCompile("(?:^|[^<])<<-?[ \\t]*['\"\\\\]?([A-Za-z_][A-Za-z0-9_]*)")
+	shellFunc   = regexp.MustCompile(`(?:^|[;\n])[ \t]*(?:function[ \t]+)?([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\([ \t]*\)[ \t\n]*\{(?:\$\{[^}]*\}|[^}])*\}`)
+	commentLine = regexp.MustCompile(`^[ \t]*#`)
+	braceLine   = regexp.MustCompile(`([{}])[ \t]*\n`) // the operator takes one space with it, and must leave the new line
+	unreadable  = regexp.MustCompile(`=~|[<>]\(|;;|[A-Za-z0-9_-][ \t]*\([ \t]*\)[ \t\n]*[{(]|\btrap\b[^\n]*\bERR\b`)
+	asksResult  = regexp.MustCompile(`\$\?|PIPESTATUS`)
+	// a script in quotes, another quoted text, or a comment
+	quotedOrComment = regexp.MustCompile(`(?m)(\b(?:(?:ba|da|z)?sh\s+(?:-\S+\s+(?:pipefail\s+)?)*?-[a-z]*c|eval)\s+(?:'[^']*'|"(?:[^"\\]|\\.)*"))|` +
+		"'[^']*'|\"(?:[^\"$`\\\\]|\\\\.|\\$[^(\"`])*\"|(?:^|\\s)#[^\\n]*")
+	keptText    = regexp.MustCompile(`\b_([0-9]+)_`)
+	innerShell  = regexp.MustCompile(`(\b(?:ba|da|z)?sh((?:[ \t]+(?:-[A-Za-z]+|pipefail|errexit))*)[ \t]+-([A-Za-z]*)c[ \t]+['"])`)
+	errexitOn   = regexp.MustCompile(`(?:^| )-[A-Za-z]*e|(?:^| )-[A-Za-z]*o errexit`)
+	errexitOff  = regexp.MustCompile(`(?:^| )\+[A-Za-z]*e`)
+	programName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9.+-]*(?:_[A-Za-z0-9.+_-]+)?$`)
+	ownPlace    = regexp.MustCompile(`\bPATH=|(?:^|[;&|\n(])[ \t]*(?:\.|source)[ \t]|\balias\b|;;`)
+	setsUp      = regexp.MustCompile(`\b(?:install|i|ci|sync|add|setup|bootstrap|provision|deps|bundle|enable|use|make|curl|wget|docker)\b|\.sh\b`)
+	// where: what the message begins with, name: what was not there, words: the shell's reason, module: python's
+	notThere = regexp.MustCompile(`^(?:([^\s:]+): (?:line )?(?:[0-9]+: )?([^:]+): (?:command )?` +
+		`(not found|No such file or directory|Permission denied|cannot execute.*|Exec format error|Is a directory)` +
+		`|\S*python[0-9.]*: No module named (\S+))$`)
+	ourShells = []string{"/bin/sh", "sh", "bash", "/bin/bash", "dash", "zsh"}
+	orExit    = regexp.MustCompile(`\|\|[ \t]*(?:exit|false)\b`)
+	keyword   = regexp.MustCompile(`^(?:(?:then|do|else) )+`)
+	password  = regexp.MustCompile(`(://[^/\s@:'"]*:)[^/\s@'"]+@`)
 
 	errUnreadable = errors.New("not read")
 )
@@ -55,7 +72,7 @@ var (
 // and `fi`, or between `do` and `done`.
 type shellNode struct {
 	shellPart
-	kind      string // "" for a command, "(", "if" or "do"
+	kind      string // "" for a command, "(", "{", "if" or "do"
 	loop      bool
 	lists     [][]*shellStatement
 	condition bool   // inside the test of `if` or `while`, or the head of `for`
@@ -82,12 +99,16 @@ func withoutTexts(cmd string) (string, []string) {
 			}
 			continue
 		}
+		if commentLine.MatchString(line) {
+			continue
+		}
 		lines = append(lines, line)
 		for _, m := range hereDoc.FindAllStringSubmatch(line, -1) {
 			ends = append(ends, m[1])
 		}
 	}
-	text := strings.Join(lines, "\n")
+	text := braceLine.ReplaceAllString(strings.Join(lines, "\n"), "$1 \n")
+	text = strings.ReplaceAll(strings.ReplaceAll(text, "\n{", "\n {"), "\n}", "\n }")
 	for _, m := range shellFunc.FindAllStringSubmatch(text, -1) {
 		names = append(names, m[1])
 	}
@@ -116,8 +137,8 @@ func shellStatements(cmd string) ([]*shellStatement, error) {
 		}
 		frame.op = ";"
 	}
-	closing := func(kind string) bool {
-		if len(stack) < 2 || top().kind != kind {
+	closing := func(kinds ...string) bool {
+		if len(stack) < 2 || !slices.Contains(kinds, top().kind) {
 			return false
 		}
 		stack = stack[:len(stack)-1]
@@ -135,9 +156,9 @@ func shellStatements(cmd string) ([]*shellStatement, error) {
 		}
 		switch {
 		case p.before == "(" || p.before == "{":
-			begin("(", false, negated)
+			begin(p.before, false, negated)
 		case p.before == ")":
-			if !closing("(") {
+			if !closing("(", "{") {
 				return nil, errUnreadable
 			}
 			continue
@@ -194,31 +215,84 @@ func shellStatements(cmd string) ([]*shellStatement, error) {
 	return stack[0].lists[0], nil
 }
 
-// tells: the failure of this command says something.
-func (n *shellNode) tells(key string, asked bool) bool {
-	return n.kind == "" && !n.saysNothing(key) && (!asked || slices.Contains(silentTests, n.words[0]))
-}
-
 func (n *shellNode) saysNothing(key string) bool {
 	if len(n.words) == 0 || slices.Contains(saysNothing, n.words[0]) {
 		return true
 	}
-	if n.words[0] == "git" && !gitSays.MatchString(strings.Join(n.words, " ")) {
+	if key == "verify" && n.words[0] == "git" && !gitSays.MatchString(strings.Join(n.words, " ")) {
 		return true
 	}
 	return key == "verify" && (slices.Contains(prepares, n.words[0]) || slices.Contains(installers, n.words[0]) &&
 		(len(n.words) == 1 || slices.ContainsFunc(n.words[1:min(len(n.words), 4)], func(w string) bool { return slices.Contains(installs, w) })))
 }
 
-// findLost is the first command whose failure nobody sees, and why. own: why
-// the last result is lost ("" when it counts). stops: `set -e` holds. pipes:
-// `pipefail` does. asked: the check looks at the output too.
-func findLost(statements []*shellStatement, own string, stops, pipes bool, key string, asked bool) (*shellNode, string) {
+// commands are those in a command or a group.
+func (n *shellNode) commands() []*shellNode {
+	if n.kind == "" {
+		return []*shellNode{n}
+	}
+	var out []*shellNode
+	for _, inside := range n.lists {
+		for _, st := range inside {
+			for _, link := range st.chain {
+				for _, each := range link.pipeline {
+					out = append(out, each.commands()...)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func (n *shellNode) is(names []string) bool {
+	return n.kind == "" && len(n.words) > 0 && slices.Contains(names, n.words[0])
+}
+
+func (l shellLink) end() *shellNode { return l.pipeline[len(l.pipeline)-1] }
+
+// lostFinder looks for the first failure that nobody sees. key: the section of
+// the trial. asked: the check looks at the output too. functions: the script's own.
+type lostFinder struct {
+	key       string
+	asked     bool
+	functions []string
+}
+
+type lostCommand struct {
+	node  *shellNode
+	why   string
+	chain []shellLink
+}
+
+// tells: the failure of this command says something.
+func (f lostFinder) tells(n *shellNode) bool {
+	return n.kind == "" && !n.saysNothing(f.key) && !n.is(f.functions) && (!f.asked || n.is(silentTests))
+}
+
+// condition: `[ -f .env ] && . .env`, `grep -q TODO x && { echo no; exit 1; }`: a question, not a test.
+func (f lostFinder) condition(judged []shellLink) bool {
+	if len(judged) < 2 {
+		return false
+	}
+	head, end := judged[0].end(), judged[len(judged)-1].end()
+	if end.kind != "" {
+		return slices.ContainsFunc(end.commands(), func(c *shellNode) bool { return c.is(leaves) })
+	}
+	if len(end.words) == 0 || end.is(leaves) || end.is(f.functions) {
+		return true
+	}
+	return end.saysNothing(f.key) && !end.is(endsWell) && head.is(silentTests)
+}
+
+// find is the first lost command, nil when there is none. own: why the last
+// result is lost ("" when it counts). stops: `set -e` holds. pipes: `pipefail`
+// does. inner: in brackets or a pipe, where `exit` leaves only these.
+func (f lostFinder) find(statements []*shellStatement, own string, stops, pipes, inner bool) *lostCommand {
 	for i, st := range statements {
-		if first := st.chain[0].pipeline[0]; first.kind == "" && len(first.words) > 0 && first.words[0] == "set" {
+		if first := st.chain[0].pipeline[0]; first.is([]string{"set"}) {
 			options := strings.Join(first.words[1:], " ")
 			stops = (stops || errexitOn.MatchString(options)) && !errexitOff.MatchString(options)
-			pipes = pipes || strings.Contains(options, "pipefail")
+			pipes = (pipes || strings.Contains(options, "pipefail")) && !strings.Contains(options, "+o pipefail")
 			continue
 		}
 		if st.background {
@@ -234,11 +308,9 @@ func findLost(statements []*shellStatement, own string, stops, pipes bool, key s
 				start = j
 			}
 		}
-		// `[ -f .env ] && . .env`: a condition, not a test
-		end := st.chain[last].pipeline[len(st.chain[last].pipeline)-1]
-		condition := last > start && end.kind == "" && !(len(end.words) > 0 && (end.words[0] == "echo" || end.words[0] == "printf")) && end.saysNothing(key)
+		condition := f.condition(st.chain[start:])
 		for j, link := range st.chain {
-			node, followed, why := link.pipeline[len(link.pipeline)-1], j < last, ""
+			node, followed, why := link.end(), j < last, ""
 			if j >= start && !condition && (!stops || followed || node.negated) {
 				why = lost
 			}
@@ -246,80 +318,177 @@ func findLost(statements []*shellStatement, own string, stops, pipes bool, key s
 				why = "kept"
 			}
 			if node.kind != "" {
-				if node.loop {
-					why = "loop"
+				if condition && !followed {
+					continue
 				}
-				for _, inside := range node.lists {
-					if found, why := findLost(inside, why, stops && !followed && !node.negated, pipes, key, asked); found != nil {
-						return found, why
+				inside := why
+				if node.loop {
+					inside = "loop"
+				}
+				ownShell := node.kind == "(" || len(link.pipeline) > 1
+				for _, list := range node.lists {
+					if found := f.find(list, inside, stops && !followed && !node.negated, pipes, (inner || ownShell) && why != ""); found != nil {
+						return found
 					}
 				}
-			} else if why != "" && node.tells(key, asked) && (start == 0 || slices.Contains(silentTests, node.words[0])) {
-				return node, why
+			} else if why != "" && f.tells(node) && (start == 0 || node.is(silentTests)) {
+				return &lostCommand{node, why, st.chain}
+			} else if inner && start > 0 && j == start && node.is([]string{"exit"}) &&
+				slices.ContainsFunc(st.chain[:start], func(l shellLink) bool { return f.tells(l.end()) }) {
+				return &lostCommand{st.chain[0].end(), "inner", st.chain}
 			}
-			if len(link.pipeline) > 1 && !pipes && !asked && node.kind == "" && len(node.words) > 0 && slices.Contains(passesOn, node.words[0]) {
-				for _, before := range link.pipeline[:len(link.pipeline)-1] {
-					if before.tells(key, asked) {
-						return before, "pipe"
+			if len(link.pipeline) > 1 && !pipes && !f.asked && node.is(passesOn) {
+				for _, each := range link.pipeline[:len(link.pipeline)-1] {
+					for _, before := range each.commands() {
+						if f.tells(before) {
+							return &lostCommand{before, "pipe", st.chain}
+						}
 					}
 				}
 			}
 		}
 	}
-	return nil, ""
+	return nil
+}
+
+// alwaysPasses is the one command that tests something, when `|| echo ...`
+// behind it always ends well; else nil.
+func (f lostFinder) alwaysPasses(statements []*shellStatement) *shellNode {
+	var telling *shellNode
+	for i, st := range statements {
+		for _, link := range st.chain {
+			for _, c := range link.end().commands() {
+				if !f.tells(c) {
+					continue
+				}
+				if i < len(statements)-1 {
+					return nil
+				}
+				if telling == nil {
+					telling = c
+				}
+			}
+		}
+	}
+	if telling == nil {
+		return nil
+	}
+	chain := statements[len(statements)-1].chain
+	if behind := chain[len(chain)-1]; len(chain) < 2 || behind.op != "||" || !behind.end().is(endsWell) {
+		return nil
+	}
+	return telling
 }
 
 // LostFailure is a command whose failure the whole cmd passes over, "" when
 // there is none. why: "line" (others follow it), "loop" (only the last round
-// counts), "pipe" (only the pipe's last program does) or "kept" (`set -e` does
-// not stop there).
+// counts), "pipe" (only the pipe's last program does), "kept" (`set -e` does
+// not stop there), "inner" (`exit` leaves only the brackets or the pipe) or
+// "answer" (`|| echo` always ends well).
 func LostFailure(cmd, key string, asked bool) (command, why string) {
-	text, _ := withoutTexts(cmd)
+	text, functions := withoutTexts(cmd)
+	if asksResult.MatchString(text) {
+		return "", ""
+	}
+	var texts []string // a quoted text can hold anything; a script for another shell is read, a comment is not
+	text = quotedOrComment.ReplaceAllStringFunc(text, func(s string) string {
+		if at := strings.Index(s, "#"); at == 0 || at > 0 && strings.TrimSpace(s[:at]) == "" {
+			return s[:at]
+		}
+		if quotedOrComment.FindStringSubmatch(s)[1] != "" {
+			return s
+		}
+		texts = append(texts, s)
+		return fmt.Sprintf("_%d_", len(texts)-1)
+	})
 	if unreadable.MatchString(text) {
 		return "", ""
 	}
 	statements, err := shellStatements(innerShell.ReplaceAllStringFunc(text, func(s string) string {
 		m := innerShell.FindStringSubmatch(s)
-		given := m[2] + " -" + m[3]
+		given, stops, pipes := m[2]+" -"+m[3], "set +e; ", "set +o pipefail; "
 		if errexitOn.MatchString(given) {
-			s += "set -e; "
+			stops = "set -e; "
 		}
 		if strings.Contains(given, "pipefail") {
-			s += "set -o pipefail; "
+			pipes = "set -o pipefail; "
 		}
-		return s
+		return s + stops + pipes
 	}))
 	if err != nil {
 		return "", ""
 	}
-	found, why := findLost(statements, "", false, false, key, asked)
+	finder := lostFinder{key, asked, functions}
+	found := finder.find(statements, "", false, false, false)
+	if found == nil && key == "verify" && !asked {
+		if node := finder.alwaysPasses(statements); node != nil {
+			found = &lostCommand{node, "answer", statements[len(statements)-1].chain}
+		}
+	}
 	if found == nil {
 		return "", ""
 	}
-	for _, line := range strings.Split(text, "\n") { // as it was typed
-		if slices.ContainsFunc(shellParts(line), func(p shellPart) bool { return p.text == found.text }) {
-			line = strings.TrimSpace(line)
-			if r := []rune(line); len(r) > 120 {
-				line = string(r[:117]) + "..."
-			}
-			return line, why
+	var shown []string
+	for _, link := range found.chain {
+		var pipeline []string
+		for _, node := range link.pipeline {
+			pipeline = append(pipeline, node.typed())
+		}
+		if link.op != "" {
+			shown = append(shown, link.op)
+		}
+		if text := strings.Join(pipeline, " | "); text != "" {
+			shown = append(shown, text)
 		}
 	}
-	return found.text, why
+	return shownCommand(keptText.ReplaceAllStringFunc(strings.Join(shown, " "), func(s string) string {
+		n, err := strconv.Atoi(strings.Trim(s, "_"))
+		if err != nil || n >= len(texts) {
+			return s
+		}
+		return texts[n]
+	})), found.why
+}
+
+// typed is the command as it was typed, without its redirects; a group in short.
+func (n *shellNode) typed() string {
+	switch n.kind {
+	case "":
+		return keyword.ReplaceAllString(n.text, "")
+	case "(":
+		return "( ... )"
+	case "{":
+		return "{ ... }"
+	case "if":
+		return "if ... fi"
+	}
+	return "the loop"
+}
+
+func shownCommand(line string) string {
+	line = password.ReplaceAllString(line, "$1***@")
+	if r := []rune(line); len(r) > 120 {
+		line = string(r[:117]) + "..."
+	}
+	return line
 }
 
 var lostWhy = map[string]string{
-	"line": "the shell goes on after it, and only the last command's result counts",
-	"loop": "a loop goes on after it, and only the last round's result counts",
-	"pipe": "a pipe has the result of its last program only",
-	"kept": "`set -e` does not stop at `!` or at what stands before `&&`",
+	"line":   "the shell goes on after it, and only the last command's result counts",
+	"loop":   "a loop goes on after it, and only the last round's result counts",
+	"pipe":   "a pipe has the result of its last program only",
+	"kept":   "`set -e` does not stop at `!` or at what stands before `&&`",
+	"inner":  "`exit` leaves only the brackets or the pipe that it stands in, and the shell goes on after them",
+	"answer": "what stands behind `||` always ends well",
 }
 
 var lostCure = map[string]string{
-	"line": "Begin with `set -e`, or join the commands with `&&`",
-	"loop": "End the command in the loop with `|| exit 1`",
-	"pipe": "Leave the pipe out: ajx keeps the output",
-	"kept": "End that line with `|| exit 1`",
+	"line":   "Put `|| exit 1` behind it",
+	"loop":   "Put `|| exit 1` behind it, in the loop",
+	"pipe":   "Write its output to a file first (`... > out.log || exit 1`), and read that file after it",
+	"kept":   "Put `|| exit 1` behind it",
+	"inner":  "Put `|| exit 1` behind the brackets or the pipe too",
+	"answer": "Leave that out, or end it with `exit 1`: `|| { echo ...; exit 1; }`",
 }
 
 // LostFailureWarnings warns of each command of the trial, under these keys,
@@ -397,8 +566,10 @@ func onPath(name, path string) bool {
 // are not here now. An environment profile's checks use the PATH of ajx.
 func MissingProgramWarnings(sp util.M, plan []PlanItem) []string {
 	var setup []string
-	for _, c := range util.Maps(sp["setup"]) {
-		setup = append(setup, util.Str(c["run"]))
+	for _, key := range []string{"setup", "preflight"} {
+		for _, c := range util.Maps(sp[key]) {
+			setup = append(setup, util.Str(c["run"]))
+		}
 	}
 	installed := strings.Join(setup, "\n")
 	if setsUp.MatchString(installed) {
@@ -423,7 +594,7 @@ func MissingProgramWarnings(sp util.M, plan []PlanItem) []string {
 		for _, name := range Programs(util.S(check["run"])) {
 			if !strings.Contains(installed, name) && slices.ContainsFunc(paths, func(path string) bool { return !onPath(name, path) }) {
 				out = append(out, fmt.Sprintf("the check %s starts %s, and that program is not on this machine's PATH now. Unless the worker "+
-					"is asked to install it there, the check fails without a look at the work: install it, or name its full path", Repr(util.Str(check["name"])), name))
+					"is asked to install it there, that part of the check cannot run: install it, or name its full path", Repr(util.Str(check["name"])), name))
 			}
 		}
 	}
@@ -441,29 +612,52 @@ func ProgramMissing(check, res util.M) string {
 	if check["type"] != "shell" || util.Truthy(res["timed_out"]) || res["exit_code"] == nil {
 		return ""
 	}
-	code, run := util.Int(res["exit_code"], -1), util.S(check["run"])
-	text := util.S(res["stderr"])
-	if merged, _ := ErrorOutput(run, util.Truthy(check["expect_exit"])); merged {
-		text += "\n" + util.S(res["stdout"])
+	code, run, passed := util.Int(res["exit_code"], -1), util.S(check["run"]), util.Truthy(res["passed"])
+	couldNot := code == 126 || code == 127
+	if passed && (couldNot || strings.Contains(orExit.ReplaceAllString(run, ""), "||")) {
+		return "" // that is what it asks for, or something else answered
 	}
-	said, last := "", ""
+	text := util.S(res["stderr"])
+	if couldNot {
+		if merged, _ := ErrorOutput(run, util.Truthy(check["expect_exit"])); merged {
+			text += "\n" + util.S(res["stdout"])
+		}
+	}
+	said, name := "", ""
 	for _, line := range strings.Split(text, "\n") {
-		if line = strings.TrimSpace(line); line == "" {
+		line = strings.TrimSpace(line)
+		m := notThere.FindStringSubmatch(line)
+		if m == nil {
 			continue
 		}
-		if last = line; said == "" && notFoundLine.MatchString(line) {
+		name = util.OrStr(m[2], m[4])
+		// only the check's own shell or script, and what the check itself names: a product can print such lines too
+		ours := m[4] != ""
+		if m[3] == "not found" {
+			ours = strings.Contains(run, m[1])
+			if slices.Contains(ourShells, m[1]) {
+				ours = strings.Contains(run, name)
+			}
+		}
+		if couldNot || ours {
 			said = line
+			break
 		}
 	}
-	couldNot := (code == 126 || code == 127) && !util.Truthy(res["passed"])
 	if said == "" && !couldNot {
 		return ""
 	}
-	what := "was not found"
-	if code == 126 && couldNot {
+	what, verb := "was not found", "install"
+	if code == 126 {
 		what = "was there but could not be started"
 	}
-	said = util.Clip(util.OrStr(said, last, fmt.Sprintf("exit %d", code)), 200)
-	return fmt.Sprintf("a program it needs %s (%s). Unless the worker was to install it, this says nothing about the work: install it "+
-		"and make a new attempt", what, said)
+	if said != "" && strings.Contains(name, "/") {
+		verb = "make"
+	}
+	said = util.OrStr(util.Clip(password.ReplaceAllString(said, "$1***@"), 200), fmt.Sprintf("exit %d", code))
+	if passed {
+		return fmt.Sprintf("a program it needs %s (%s). The check passed without it, and did not judge the work: put it there and make a new attempt", what, said)
+	}
+	return fmt.Sprintf("a program it needs %s (%s). If the worker was to %s it, that is its failure. If not, the check did not judge the work: "+
+		"put it there and make a new attempt", what, said, verb)
 }

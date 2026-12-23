@@ -38,11 +38,11 @@ func TestParityACheckWhoseProgramIsNotThere(t *testing.T) {
 	}
 	base, trial, _ := verdictFolder(t, "true", "test -f a\ngone-tool | tail -5", "good", 60)
 	data, _ := os.ReadFile(trial)
-	os.WriteFile(trial, []byte(strings.Replace(string(data), "run = \"true\"", "run = \"rm-tool a; rm-tool b\"", 1)+"[[setup]]\nrun = \"make-tool a; make-tool b\"\n"), 0o644)
+	os.WriteFile(trial, []byte(strings.Replace(string(data), "run = \"true\"", "run = \"rm-tool a; rm-tool b\"", 1)+"[[setup]]\nrun = \"one-tool a; one-tool b\"\n"), 0o644)
 	for _, command := range []string{"validate", "doctor"} {
 		rp, rg := runCLI(t, "py", base, command, trial), runCLI(t, "go", base, command, trial)
-		for _, want := range []string{"the check 'outcome' can pass when 'test -f a' fails", "[[setup]] 1 counts as done when 'make-tool a; make-tool b' fails",
-			"[[teardown]] 1 counts as done when 'rm-tool a; rm-tool b' fails", "the check 'outcome' starts gone-tool"} {
+		for _, want := range []string{"the check 'outcome' can pass when 'test -f a' fails", "[[setup]] 1 counts as done when 'one-tool a' fails",
+			"[[teardown]] 1 counts as done when 'rm-tool a' fails", "the check 'outcome' starts gone-tool"} {
 			line := func(text string) string {
 				for _, l := range strings.Split(text, "\n") {
 					if strings.Contains(l, want) {

@@ -1432,8 +1432,8 @@ def _run_view(spec, out, rid, planned, feed_limit):
             # when a later check was cut, the earlier ones do not count, nor does what they met
             "auth_errors": [] if envcheck.was_cut(st) else verify.get("checks_with_auth_errors") or [],
             "doubt": envcheck.verdict_doubt(verify.get("outcome"), verify.get("checks_with_auth_errors"), st, verify) or None,
-            "without_program": verify.get("checks_without_program") or [], "worker_problem": envcheck.worker_problem(st) or "",
-            "checks": [{"name": c.get("name"), "passed": c.get("passed"), "detail": _clip(c.get("detail"), 200),
+            "without_program": [] if envcheck.was_cut(st) else verify.get("checks_without_program") or [], "worker_problem": envcheck.worker_problem(st) or "",
+            "checks": [{"name": c.get("name"), "passed": c.get("passed"), "detail": _clip(c.get("detail"), 400),
                         "not_made": bool(c.get("not_made")), "location": c.get("location") or (c.get("definition") or {}).get("location")}
                        for c in ([] if envcheck.was_cut(st) else verify.get("checks") or [])]},
         "teardown": teardown, "still_running": (st.get("teardown") or {}).get("still_running") or [],

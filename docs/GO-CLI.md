@@ -352,11 +352,12 @@ alone. No such warning is given for local programs (`grep`, `test`, `git status`
 They warn too, as `doctor` and `run` do, of a command that hides a failure of its own. A plain
 shell goes on after a command that fails, and only the last result counts: a check of
 two lines passes when only its second line does. A pipe has the result of its last
-program (`pytest | tail -5`), a loop that of its last round. The cure is `set -e` in the
-first line, or `&&` between the commands; for a `[[teardown]]`, an entry for each
-command. A line that only sets a variable or prepares something gets no warning. And they
+program (`pytest | tail -5`), a loop that of its last round. The cure is
+`|| exit 1` behind the command that the warning names, or `set -e` in the first line when
+no command of the rest ends with an error on purpose; for a `[[teardown]]`, an entry for
+each command. A last `|| echo ...` makes a check pass always, and is named too. A line that only sets a variable or prepares something gets no warning. And they
 name a check's program that is not on this machine's `PATH` now, unless a `[[setup]]`
-command may install it; a check inside an environment is not looked at.
+or `[[preflight]]` command may install it; a check inside an environment is not looked at.
 AJX reads the everyday shapes of a shell line, not every one: no warning is no proof.
 They also warn when `[trial] max_budget_usd` is set and the
 harness of a planned cell does not enforce it (only `claude-code` does): the

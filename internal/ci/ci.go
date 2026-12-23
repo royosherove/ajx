@@ -648,7 +648,7 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 	if len(verify) > 0 {
 		verify["outcome"] = envcheck.TaskOutcome(verify["outcome"], st)
 		if verify["outcome"] == "check_cut" { // nor does what the earlier checks met count
-			verify["checks_with_auth_errors"], verify["checks"] = []any{}, []any{}
+			verify["checks_with_auth_errors"], verify["checks_without_program"], verify["checks"] = []any{}, []any{}, []any{}
 		}
 	}
 	r.Verify, r.WorkerProblem, r.OutputLost = verify, envcheck.WorkerProblem(st), envcheck.OutputLost(st)
@@ -831,7 +831,7 @@ func (s *Session) evaluate() (string, int, []util.M) {
 			}
 			reasons = append(reasons, reason(why[0], SevInconclusive, r.ID+": "+msg, util.M{"run_id": r.ID, "cell": r.Cell}))
 		}
-		if names := util.Strings(r.Verify["checks_without_program"]); len(names) > 0 && r.Outcome != "check_cut" {
+		if names := util.Strings(r.Verify["checks_without_program"]); len(names) > 0 {
 			reasons = append(reasons, reason("check_program_missing", SevWarning, fmt.Sprintf("%s: %d check(s) did not find a program they need, so the "+
 				"verdict may say nothing about the work (%s): %s", r.ID, len(names), util.OneLine(strings.Join(names, "; "), 200), util.OneLine(withoutProgram(r.Verify["checks"]), 300)),
 				util.M{"run_id": r.ID, "cell": r.Cell}))

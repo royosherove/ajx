@@ -558,15 +558,16 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 			if !util.Truthy(location) {
 				location = util.Get(c, "definition", "location")
 			}
-			checks = append(checks, M{"name": c["name"], "passed": c["passed"], "detail": clip(c["detail"], 200),
+			checks = append(checks, M{"name": c["name"], "passed": c["passed"], "detail": clip(c["detail"], 400),
 				"not_made": util.Truthy(c["not_made"]), "location": location})
 		}
 		outcome, authErrors := envcheck.TaskOutcome(verify["outcome"], st), listOr(verify["checks_with_auth_errors"])
+		lacking := util.List(verify["checks_without_program"])
 		if outcome == "check_cut" {
-			authErrors, checks = []any{}, []any{} // the earlier checks do not count, nor does what they met
+			authErrors, checks, lacking = []any{}, []any{}, []any{} // the earlier checks do not count, nor does what they met
 		}
 		verifyView = M{"outcome": outcome, "passed": verify["passed"], "total": verify["total"], "auth_errors": authErrors, "checks": checks, "doubt": nil,
-			"without_program": util.List(verify["checks_without_program"]), "worker_problem": envcheck.WorkerProblem(st)}
+			"without_program": listOr(lacking), "worker_problem": envcheck.WorkerProblem(st)}
 		if doubt := envcheck.VerdictDoubt(outcome, len(authErrors), util.MapOr(verify), st); doubt != "" {
 			util.MapOr(verifyView)["doubt"] = doubt
 		}

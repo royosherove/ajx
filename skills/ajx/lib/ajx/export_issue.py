@@ -1032,7 +1032,8 @@ def ask_issue(run_dir, ask_id, *, home=None):
     run = _read_object(run_dir / "run.json") or {}
     verify = _read_object(run_dir / "verify.json") or {}
     if verify.get("outcome"):  # the checks can have run again since
-        run.update(task_outcome_verified=verify["outcome"], checks_with_auth_errors=verify.get("checks_with_auth_errors"))
+        run.update(task_outcome_verified=verify["outcome"], checks_with_auth_errors=verify.get("checks_with_auth_errors"),
+                   checks_without_program=verify.get("checks_without_program"))
     state = _read_object(run_dir / "state.json") or {}
     events = _read_events(run_dir / "events.jsonl")
 

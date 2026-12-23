@@ -88,6 +88,8 @@ test("shared verification badges retain every label, tone, and count", () => {
     const badge = ui.verificationBadge(verify(outcome));
     assert.equal(badge.className, "badge " + tone);
     assert.equal(badge.textContent, `${label} (1/2)`);
+    // a program that was not there stands beside the verdict, never in its place
+    assert.equal(ui.verificationBadge({ ...verify(outcome), without_program: ["a"] }).textContent, `${label} (1/2) · program not found`);
   }
   assert.equal(ui.verificationBadge({ outcome: "not_run", passed: 0, total: 0 }).textContent, "No checks (0/0)");
 });
