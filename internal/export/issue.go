@@ -855,7 +855,10 @@ func (w *writer) ask(askID string, ask M, name string, run, state M, events map[
 	if stop == "" {
 		stop = str(util.MapOr(state["execute"])["stop_reason"])
 	}
-	if stop != "" && stop != "completed" {
+	// "exit" is a worker that ended by itself with exit code 0; "completed" is what older demo reports hold.
+	if stop == "unknown" { // the program that ran the worker elsewhere could not say
+		w.add("Note: it is not known how the agent's run ended, so the evidence may be partial.\n")
+	} else if stop != "" && stop != "exit" && stop != "completed" {
 		w.add("Note: the agent's run did not complete (stop reason " + w.span(stop) + "), so the evidence may be partial.\n")
 	}
 	verified := str(envcheck.TaskOutcome(run["task_outcome_verified"], state))

@@ -1215,18 +1215,52 @@ class ReviewRegressionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / "task-prompt.md").write_text("x\n")
-            (tmp / "trial.toml").write_text(f'[trial]\nid = "t"\nproduct = "p"\nparallel = 2\nworkspace_root = "{tmp}/ws"\n[task]\nprompt_file = "task-prompt.md"\n[[cells]]\nid = "a"\nharness = "fake"\n[[cells]]\nid = "b"\nharness = "fake"\n')
+            # both attempts meet in their setup and in their check, so each task surely runs while the other is at work
+            meet = f"mktemp {tmp}/here.XXXXXX; i=0; while [ $(ls {tmp}/here.* | wc -l) -lt 2 ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done"
+            again = meet.replace("/here.", "/there.")
+            (tmp / "trial.toml").write_text(f'[trial]\nid = "t"\nproduct = "p"\nparallel = 2\nworkspace_root = "{tmp}/ws"\n[task]\nprompt_file = "task-prompt.md"\n[[setup]]\nrun = \'\'\'{meet}\'\'\'\n[[verify]]\nname = "meet again"\nrun = \'\'\'{again}\'\'\'\n[[cells]]\nid = "a"\nharness = "fake"\n[[cells]]\nid = "b"\nharness = "fake"\n')
             spec = specmod.load(tmp / "trial.toml")
-            orig = runner.Run.stage_extract
-            runner.Run.stage_extract = lambda self: write_json(self.run_dir / "asks.json", {"asks": [], "journey_errata": [], "strengths": [], "gates": [], "no_obstacles_observed": True, "extraction_status": "ok", "extractor": {}})
-            try:
+            def _ok_extract(self):
+                write_json(self.run_dir / "asks.json", {"asks": [], "journey_errata": [], "strengths": [], "gates": [], "no_obstacles_observed": True, "extraction_status": "ok", "extractor": {}})
+            with mock.patch.object(runner.Run, "stage_extract", _ok_extract):
                 runner.run_matrix(spec, log=lambda m: None, synthesize=False)
-            finally:
-                runner.Run.stage_extract = orig
             mx = read_json(tmp / "ajx-reports" / "p" / "t" / "matrix.json")
             self.assertEqual(sorted(r["run_id"] for r in mx["runs"]), ["a-r1", "b-r1"])
-            self.assertFalse(mx["plan"]["wall_clock_comparable"])
+            self.assertIs(mx["consistency"]["wall_clock_comparable"], False)
             self.assertFalse((tmp / "ajx-reports" / "p" / "t" / ".lock").exists())
+            # parallel = 1 later says nothing about the attempts that ran together, and the new ones run alone.
+            text = (tmp / "trial.toml").read_text().replace("parallel = 2\n", "parallel = 1\nrepetitions = 2\n")
+            (tmp / "trial.toml").write_text(text)
+            with mock.patch.object(runner.Run, "stage_extract", _ok_extract):
+                runner.run_matrix(specmod.load(tmp / "trial.toml"), log=lambda m: None, synthesize=False)
+            consistency = read_json(tmp / "ajx-reports" / "p" / "t" / "matrix.json")["consistency"]
+            self.assertEqual(consistency["attempts_at_once"], "2 (a-r1, b-r1); 1 (a-r2, b-r2)")
+            self.assertIs(consistency["wall_clock_comparable"], False)
+
+    def test_a_task_knows_how_many_attempts_were_at_work_beside_it(self):
+        """Whatever another attempt does in the call beside a task counts, whatever its records said before."""
+        crowd = runner._Crowd(3)
+        crowd.starts("a", "execute")
+        self.assertEqual(crowd.task_ended("a"), 1)
+        crowd.starts("a", "verify")
+        crowd.starts("b", "execute")  # beside a's checks
+        crowd.leaves("a")
+        self.assertEqual(crowd.task_ended("b"), 2)
+        crowd.leaves("b")
+        crowd.starts("a", "execute")
+        crowd.starts("b", "extract")  # a report that is redone, started during the task and over before it ends
+        crowd.leaves("b")
+        self.assertEqual(crowd.task_ended("a"), 2)
+
+    def test_a_task_that_was_cut_off_keeps_the_upper_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = specmod.load(_trial(tmp, ""))
+            run = runner.Run(spec, spec["cells"][0], 1, lambda m: None)
+            run.crowd = runner._Crowd(3)
+            Path(run.ctx()["workspace"]).mkdir(parents=True)
+            with mock.patch.object(run.harness, "execute", side_effect=RuntimeError("cut")), self.assertRaises(RuntimeError):
+                run.stage_execute()
+            self.assertEqual(run.state["execute"]["attempts_at_once"], 3)
 
 
 def _trial(tmp, body, cells='[[cells]]\nid = "f"\nharness = "fake"\n'):
