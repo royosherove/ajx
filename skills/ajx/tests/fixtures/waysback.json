@@ -1,5 +1,5 @@
 {
- "comment": "Used by the Go and the Python suite: which starting files are said to lead back to the person's own folder. @P@ is that folder, @OLD@ another one that is there, @FAR@ a library's. `stops` ones stop a workspace that holds them unchanged. active: VIRTUAL_ENV is @FAR@/venv, with an editable install of @P@/src.",
+ "comment": "Used by the Go and the Python suite: which starting files are said to lead back to the person's own folder. @P@ is that folder, @OLD@ another one that is there, @FAR@ a library's. `stops` ones stop a workspace that holds them unchanged. active: VIRTUAL_ENV is @FAR@/venv, with an editable install of @P@/src. newer: files changed after the others.",
  "cases": [
   {
    "name": "CMake build folder",
@@ -83,16 +83,69 @@
   {
    "name": "Meson",
    "files": {
-    "build/meson-info/meson-info.json": "{\"directories\": {\"source\": \"@P@\", \"build\": \"@P@/build\"}}"
+    "build/meson-info/meson-info.json": "{\"directories\": {\"source\": \"@P@\", \"build\": \"@P@/build\"}}",
+    "meson.build": "",
+    "a b/meson.build": "",
+    "build/build.ninja": "rule REGENERATE_BUILD\nbuild build.ninja: REGENERATE_BUILD ../meson.build ../a$ b/meson.build meson-private/coredata.dat\n"
+   },
+   "expect": [
+    {
+     "file": "build/meson-info/meson-info.json",
+     "stops": false,
+     "words": [
+      "is right until meson.build",
+      "run = \"rm -rf build && meson setup build .\""
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Meson, meson.build changed since the last build",
+   "files": {
+    "build/meson-info/meson-info.json": "{\"directories\": {\"source\": \"@P@\", \"build\": \"@P@/build\"}}",
+    "meson.build": "",
+    "a b/meson.build": "",
+    "build/build.ninja": "rule REGENERATE_BUILD\nbuild build.ninja: REGENERATE_BUILD ../meson.build ../a$ b/meson.build meson-private/coredata.dat\n"
    },
    "expect": [
     {
      "file": "build/meson-info/meson-info.json",
      "stops": true,
      "words": [
+      "may write into it",
       "\"rm -rf build && meson setup build .\""
      ]
     }
+   ],
+   "newer": [
+    "a b/meson.build"
+   ]
+  },
+  {
+   "name": "Meson, another file changed, set up again by setup",
+   "files": {
+    "build/meson-info/meson-info.json": "{\"directories\": {\"source\": \"@P@\", \"build\": \"@P@/build\"}}",
+    "meson.build": "",
+    "a b/meson.build": "",
+    "build/build.ninja": "rule REGENERATE_BUILD\nbuild build.ninja: REGENERATE_BUILD ../meson.build ../a$ b/meson.build meson-private/coredata.dat\n",
+    "README": ""
+   },
+   "expect": [
+    {
+     "file": "build/meson-info/meson-info.json",
+     "stops": false,
+     "words": [
+      "is right until meson.build",
+      "run = \"rm -rf build && meson setup build .\""
+     ],
+     "cured": true
+    }
+   ],
+   "newer": [
+    "README"
+   ],
+   "setup": [
+    "meson setup --wipe build"
    ]
   },
   {

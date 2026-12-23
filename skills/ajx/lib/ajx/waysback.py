@@ -18,14 +18,15 @@ from .spec import _inside
 
 # The build tools that write down, in full, where the source is and where the build folder was made: the file in the
 # build folder, the two patterns, a [[setup]] command that may set it up again, and the command to name: for a build
-# folder of its own, and for one that is the source folder too.
+# folder of its own, and for one that is the source folder too. The last, in build.ninja: the files that must change
+# before a build goes back to the source; None: each build does.
 BUILDS = (
     ("CMakeCache.txt", r"^CMAKE_HOME_DIRECTORY:INTERNAL=(.*?)\r?$", r"^CMAKE_CACHEFILE_DIR:INTERNAL=(.*?)\r?$", r"\bcmake\b",
-     "rm -rf {build} && cmake -S {source} -B {build}", "rm -rf CMakeCache.txt CMakeFiles && cmake ."),
+     "rm -rf {build} && cmake -S {source} -B {build}", "rm -rf CMakeCache.txt CMakeFiles && cmake .", None),
     ("meson-info/meson-info.json", r'"source": *"([^"]*)"', r'"build": *"([^"]*)"', r"\bmeson\b",
-     "rm -rf {build} && meson setup {build} {source}", ""),
+     "rm -rf {build} && meson setup {build} {source}", "", r"^build build\.ninja: REGENERATE_BUILD (.*)$"),
     ("config.status", r"^srcdir='?(.*?)'?$", r"^ac_pwd='?(.*?)'?$", r"\bconfigure\b",
-     "rm -rf {build} && mkdir {build} && cd {build} && {up}/configure", "./configure"),
+     "rm -rf {build} && mkdir {build} && cd {build} && {up}/configure", "./configure", None),
 )
 # They say where a tool takes source from.
 SOURCE_FILES = re.compile(r"(?:^|/)(?:go\.mod|go\.work|Cargo\.toml|\.cargo/config(?:\.toml)?|package\.json)\Z")
@@ -70,8 +71,8 @@ def starting_file_warnings(spec):
 
 
 def leads_back(spec, workspace):
-    """Why no worker may start in the prepared workspace, "" for none: what still leads to the person's own folder
-    after [[setup]]."""
+    """Why no worker may start in the prepared workspace, and why no check can judge it after the worker, "" for none:
+    what leads to the person's own folder."""
     fixture = spec["task"].get("fixture_dir")
     if not fixture:
         return ""
@@ -121,13 +122,20 @@ class _WaysBack:
     def build(self, folder, rel):
         if any(above == "." or rel.startswith(above + "/") for above in self.built):
             return  # a part of a build folder that is named already
-        for file, source, made, setup, again, again_here in BUILDS:
+        for file, source, made, setup, again, again_here, later in BUILDS:
             text = small_text(os.path.join(folder, file))
             source, at = re.search(source, text, re.M), re.search(made, text, re.M)
             if not source or not at:
                 continue
-            made, source = made_at(at[1], rel), source[1]
+            first = at[1]
+            if self.copied:   # where the person's was made: the copy may be set up again since
+                theirs = re.search(made, small_text(os.path.join(self.fixture, rel, file)), re.M)
+                first = theirs[1] if theirs else first
+            made, source = made_at(first, rel), source[1]
             if not self.persons(source, made):
+                continue
+            waits = later and at[1] == first and not _newer_than_build(folder, later)
+            if waits and self.copied:
                 continue
             self.built.append(rel)
             real = os.path.realpath(source)
@@ -135,7 +143,15 @@ class _WaysBack:
             command, drop = again_here, f"what {file} belongs to"
             if rel != ".":
                 command, drop = again.format(build=shlex.quote(rel), source=shlex.quote(start), up=shlex.quote(os.path.relpath(start, rel))), rel
-            self.add(os.path.normpath(f"{rel}/{file}"), setup,
+            file = os.path.normpath(f"{rel}/{file}")
+            if waits:
+                self.found.append(StartingFile(file, (
+                    f"starting files: {file} was made for {source}: a build in the copy is right until meson.build or an option changes, "
+                    "and then takes its source from that folder. ajx looks after the worker, and says \"could not check\" in place of a "
+                    "verdict when that happened. To be safe, set it up again in the copy, with the options you use: add a [[setup]] with "
+                    f"run = {json.dumps(command, ensure_ascii=False)}. Or remove {drop} from the starting files"), cured=self.cures(setup)))
+                return
+            self.add(file, setup,
                      f"was made for {source}: a build there takes its source from that folder and may write into it, so a check "
                      "would judge your source, not the worker's",
                      f"Set it up again in the copy, with the options you use: add a [[setup]] with run = {json.dumps(command, ensure_ascii=False)}. "
@@ -187,7 +203,21 @@ class _WaysBack:
         then = ("ajx looks again after [[setup]], and stops before the worker starts if it still leads there" if self.setup
                 else "ajx starts no worker with it")
         self.found.append(StartingFile(file, f"starting files: {file} {why}. {then}. {cure}", True,
-                                       any(re.search(cures, run) for run in self.setup)))
+                                       self.cures(cures)))
+
+    def cures(self, command):
+        return any(re.search(command, run) for run in self.setup)
+
+
+def _newer_than_build(folder, later):
+    """Whether ninja would first make build.ninja again: a file that its own rule needs is newer. later finds these files."""
+    build = os.path.join(folder, "build.ninja")
+    needs = re.search(later, small_text(build), re.M)
+    if not needs:
+        return False
+    made = os.stat(build).st_mtime_ns
+    names = [os.path.join(folder, name.replace("\0", " ")) for name in needs[1].replace("$ ", "\0").split()]
+    return any(os.path.exists(name) and os.stat(name).st_mtime_ns > made for name in names)
 
 
 def _editable_places(venv):

@@ -35,13 +35,14 @@ var builds = []struct {
 	source, made     *regexp.Regexp
 	setup            *regexp.Regexp // a [[setup]] command that may set it up again
 	again, againHere string         // the command: again takes the build folder and the source, againHere has both in one
+	later            *regexp.Regexp // in build.ninja: the files that must change before a build goes back to the source; nil: each build does
 }{
 	{"CMakeCache.txt", regexp.MustCompile(`(?m)^CMAKE_HOME_DIRECTORY:INTERNAL=(.*?)\r?$`), regexp.MustCompile(`(?m)^CMAKE_CACHEFILE_DIR:INTERNAL=(.*?)\r?$`),
-		regexp.MustCompile(`\bcmake\b`), "rm -rf %[1]s && cmake -S %[2]s -B %[1]s", "rm -rf CMakeCache.txt CMakeFiles && cmake ."},
+		regexp.MustCompile(`\bcmake\b`), "rm -rf %[1]s && cmake -S %[2]s -B %[1]s", "rm -rf CMakeCache.txt CMakeFiles && cmake .", nil},
 	{"meson-info/meson-info.json", regexp.MustCompile(`"source": *"([^"]*)"`), regexp.MustCompile(`"build": *"([^"]*)"`),
-		regexp.MustCompile(`\bmeson\b`), "rm -rf %[1]s && meson setup %[1]s %[2]s", ""},
+		regexp.MustCompile(`\bmeson\b`), "rm -rf %[1]s && meson setup %[1]s %[2]s", "", regexp.MustCompile(`(?m)^build build\.ninja: REGENERATE_BUILD (.*)$`)},
 	{"config.status", regexp.MustCompile(`(?m)^srcdir='?(.*?)'?$`), regexp.MustCompile(`(?m)^ac_pwd='?(.*?)'?$`),
-		regexp.MustCompile(`\bconfigure\b`), "rm -rf %[1]s && mkdir %[1]s && cd %[1]s && %[3]s/configure", "./configure"},
+		regexp.MustCompile(`\bconfigure\b`), "rm -rf %[1]s && mkdir %[1]s && cd %[1]s && %[3]s/configure", "./configure", nil},
 }
 
 var (
@@ -92,8 +93,8 @@ func StartingFileWarnings(sp M) []string {
 	return out
 }
 
-// LeadsBack is why no worker may start in the prepared workspace, "" for none:
-// what still leads to the person's own folder after [[setup]].
+// LeadsBack is why no worker may start in the prepared workspace, and why no
+// check can judge it after the worker, "" for none: what leads to the person's own folder.
 func LeadsBack(sp M, workspace string) string {
 	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
 	if fixture == "" {
@@ -209,8 +210,18 @@ func (b *waysBack) build(dir, rel string) {
 		if source == nil || at == nil {
 			continue
 		}
-		made := madeAt(at[1], rel)
+		first := at[1]
+		if b.copied { // where the person's was made: the copy may be set up again since
+			if theirs := tool.made.FindStringSubmatch(smallText(filepath.Join(b.fixture, rel, tool.file))); theirs != nil {
+				first = theirs[1]
+			}
+		}
+		made := madeAt(first, rel)
 		if !b.persons(source[1], made) {
+			continue
+		}
+		later := tool.later != nil && at[1] == first && !newerThanBuild(dir, tool.later)
+		if later && b.copied {
 			continue
 		}
 		b.built = append(b.built, rel)
@@ -231,7 +242,15 @@ func (b *waysBack) build(dir, rel string) {
 			}
 			command, drop = fmt.Sprintf(tool.again+"%.0[3]s", quoted, util.ShellQuote(from), util.ShellQuote(up)), rel
 		}
-		b.add(filepath.ToSlash(filepath.Join(rel, tool.file)), tool.setup, fmt.Sprintf("was made for %s: a build there takes its source from that folder and "+
+		file := filepath.ToSlash(filepath.Join(rel, tool.file))
+		if later {
+			b.found = append(b.found, StartingFile{File: file, Cured: b.cures(tool.setup), Text: fmt.Sprintf("starting files: %s was made for %s: a build in the copy is right "+
+				"until meson.build or an option changes, and then takes its source from that folder. ajx looks after the worker, and says \"could not check\" in place of "+
+				"a verdict when that happened. To be safe, set it up again in the copy, with the options you use: add a [[setup]] with run = %s. Or remove %s from the starting files",
+				file, source[1], tomlText(command), drop)})
+			return
+		}
+		b.add(file, tool.setup, fmt.Sprintf("was made for %s: a build there takes its source from that folder and "+
 			"may write into it, so a check would judge your source, not the worker's", source[1]),
 			fmt.Sprintf("Set it up again in the copy, with the options you use: add a [[setup]] with run = %s. Or remove %s from the starting files", tomlText(command), drop))
 		return
@@ -308,6 +327,35 @@ func editablePlaces(venv string) []string {
 	return out
 }
 
+func (b *waysBack) cures(command *regexp.Regexp) bool {
+	for _, run := range b.setup {
+		if command.MatchString(run) {
+			return true
+		}
+	}
+	return false
+}
+
+// newerThanBuild reports whether ninja would first make build.ninja again: a
+// file that its own rule needs is newer. later finds these files.
+func newerThanBuild(dir string, later *regexp.Regexp) bool {
+	build := filepath.Join(dir, "build.ninja")
+	st, err := os.Stat(build)
+	needs := later.FindStringSubmatch(smallText(build))
+	if err != nil || needs == nil {
+		return false
+	}
+	for _, name := range strings.Fields(strings.ReplaceAll(needs[1], "$ ", "\x00")) {
+		if name = strings.ReplaceAll(name, "\x00", " "); !filepath.IsAbs(name) {
+			name = filepath.Join(dir, name)
+		}
+		if need, err := os.Stat(name); err == nil && need.ModTime().After(st.ModTime()) {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *waysBack) add(file string, cures *regexp.Regexp, why, cure string) {
 	f := StartingFile{File: file, Stops: true}
 	if b.copied {
@@ -319,9 +367,7 @@ func (b *waysBack) add(file string, cures *regexp.Regexp, why, cure string) {
 	if len(b.setup) > 0 {
 		then = "ajx looks again after [[setup]], and stops before the worker starts if it still leads there"
 	}
-	for _, run := range b.setup {
-		f.Cured = f.Cured || cures.MatchString(run)
-	}
+	f.Cured = b.cures(cures)
 	f.Text = "starting files: " + file + " " + why + ". " + then + ". " + cure
 	b.found = append(b.found, f)
 }

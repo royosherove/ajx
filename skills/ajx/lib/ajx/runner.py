@@ -2152,6 +2152,7 @@ class Run(held_sign_in.Holder):
         first, refusal = self._check_again()
         if refusal:
             raise RuntimeError(refusal)
+        leads_back = waysback.leads_back(self.spec, ctx["workspace"])  # a Meson build folder does when meson.build changes
         for i, check in enumerate(self.spec["verify"]):
             settled = first and not _no_verdict(first[i])
             if settled and not first[i].get("left_running"):
@@ -2161,6 +2162,7 @@ class Run(held_sign_in.Holder):
             before, asked, note = {}, False, ""
             plugin, servers = plugins.get("check", check["type"])(), len(self._check_leftovers)
             unknown = (self.state.get("execute") or {}).get("runner_problem")  # no end of the worker: nothing to judge
+            unknown = unknown or leads_back
             removed = not unknown and (self.state.get("execute") or {}).get("removed_workspace")
             if not unknown and not removed and self._needs_released(check):
                 unknown = "the attempt's environment is released"

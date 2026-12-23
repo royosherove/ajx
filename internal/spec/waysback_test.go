@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -21,6 +22,7 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 			Name   string
 			Files  map[string]string
 			Setup  []string
+			Newer  []string
 			Active bool
 			Expect []struct {
 				File         string
@@ -47,6 +49,18 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 			for name, text := range c.Files {
 				write(filepath.Join(root, "proj", name), text)
 				write(filepath.Join(root, "ws", name), text)
+			}
+			past := time.Now().Add(-time.Hour)
+			for name := range c.Files {
+				at := past
+				if util.Contains(c.Newer, name) {
+					at = past.Add(time.Minute)
+				}
+				for _, tree := range []string{"proj", "ws"} {
+					if err := os.Chtimes(filepath.Join(root, tree, name), at, at); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
 			for _, dir := range []string{"old", "far", "proj/lib", "proj/src"} {
 				if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {

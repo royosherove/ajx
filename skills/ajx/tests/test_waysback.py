@@ -44,6 +44,8 @@ class WaysBackTests(unittest.TestCase):
                 for name, text in case["files"].items():
                     self.write(f"proj/{name}", text)
                     self.write(f"ws/{name}", text)
+                    for tree in ("proj", "ws"):
+                        os.utime(self.root / tree / name, (1e9 + 60 * (name in case.get("newer", ())),) * 2)
                 for folder in ("old", "far", "proj/lib", "proj/src"):
                     (self.root / folder).mkdir(parents=True, exist_ok=True)
                 env = {"VIRTUAL_ENV": "", "CONDA_PREFIX": ""}
@@ -95,6 +97,30 @@ class WaysBackTests(unittest.TestCase):
         self.write("trial/trial.toml", toml + '[[setup]]\nrun = "rm -rf build # and cmake -S . -B build"\n')
         self.assertIn("NOTE starting files: build/CMakeCache.txt", ajx("doctor")[1])
         self.assertRegex(ajx("run")[1], r"(?m)^a-r1 .*succeeded")
+
+    def test_a_meson_build_folder_that_went_back_gives_no_verdict(self):
+        """The shell worker changes meson.build, or ninja has already set the folder up again for the person's source."""
+        meson = '{"directories": {"source": "@P@", "build": "%s/build"}}'
+        self.write("proj/meson.build", "x\n")
+        self.write("proj/build/meson-info/meson-info.json", meson % "@P@")
+        self.write("proj/build/build.ninja", "build build.ninja: REGENERATE_BUILD ../meson.build\n")
+        os.utime(self.root / "proj/meson.build", (1e9, 1e9))
+        self.write("trial/task-prompt.md", "x\n")
+        again = 'sed "s#proj/build#ws/build#" build/meson-info/meson-info.json > m && mv m build/meson-info/meson-info.json'
+        for worker, outcome in (("touch other", "succeeded"), ("echo y >> meson.build", "not_run"), (again, "not_run")):
+            with self.subTest(worker):
+                self.write("trial/trial.toml", (
+                    '[trial]\nid = "t"\nproduct = "p"\nworkspace_root = "../ws"\n[task]\nprompt_file = "task-prompt.md"\nfixture_dir = "../proj"\n'
+                    '[[verify]]\nname = "c"\nrun = "true && test -e meson.build"\n[adapters.sh1]\nversion = ["true"]\n'
+                    f'execute = ["/bin/sh", "-c", \'\'\'{worker}\'\'\']\n[[cells]]\nid = "a"\nharness = "sh1"\n'))
+                done = subprocess.run([sys.executable, "-I", str(HERE.parent / "bin" / "ajx"), "run", str(self.root / "trial/trial.toml"),
+                                       "--stages", "prepare,execute,verify"], capture_output=True, text=True)
+                self.assertIn("WARNING starting files: build/meson-info/meson-info.json was made for", done.stdout + done.stderr)
+                verify = json.loads(next(self.root.glob("trial/ajx-reports/p/t/runs/*/verify.json")).read_text())
+                self.assertEqual(verify["outcome"], outcome, verify)
+                if outcome == "not_run":
+                    self.assertRegex(verify["checks"][0]["detail"], "could not check: build/meson-info/meson-info.json in the workspace")
+                shutil.rmtree(self.root / "trial/ajx-reports")
 
     def test_a_file_check_follows_the_links_of_the_starting_files(self):
         self.write("far/out.txt", "text")
