@@ -125,7 +125,8 @@ var (
 		`|token|tokens|secret|secrets|password|passwords|passphrase|provider|input|output|prompt|hash|hashes|scope|scopes|expiry|exists|mismatch|should|because|which|your` +
 		`|into|over|size|parser|stream|bucket|first|last|next|also|keys|side|where|would|could|cannot|flag|flags|option|options|argument|instead|without|good|fine|from` +
 		`|pass|fail|success|done|okay|opaque|page|form|link|reset|change|strength|length|hidden|blank|there|have|were|been|than|more|same|both|every|some|config|client|code|codes)`)
-	nameAloneRe = whole(`[ \t"'\x60*]*[^ \t"'\x60*$<>:=]{1,40}(?: [^ \t"'\x60*$<>:=]{1,20}){0,3}[ \t"'\x60*:=]*`)
+	nameAloneRe = whole(`[ \t"'\x60*]*[^ \t"'\x60*$<>:=,|\x03]{1,40}(?: [^ \t"'\x60*$<>:=,|\x03]{1,20}){0,3}[ \t"'\x60*:=]*`)
+	nameLastRe  = regexp.MustCompile(strongNames + `|^(?:keys?|value|hash|string|id|` + shortNames + `|[0-9]+|data)\z`)
 	headingRe   = whole(`[ \t"]*[a-z][a-z0-9_ -]{0,30}[ \t"]*`)
 	dateRe      = /* a date, a count, a version, a duration, the path of a file */ whole(`[0-9]{4}-[0-9]{2}-[0-9]{2}.*|[0-9]{1,3}|[0-9]+[ \t]+[-+]*|[<>=~^]{0,3}v?[0-9]+(?:[.][0-9]+)+[a-z0-9.+-]*|[0-9.]+(?:ms|s|m|h|d|w|%)|<<.*|[a-z0-9_./@-]*/[a-z0-9_.@-]*[.][a-z]{1,5}`)
 
@@ -172,7 +173,7 @@ var (
 	splitRe      = regexp.MustCompile(`[^/:]+`)
 	everydayRe   = whole(`[0-9a-f]+[.]{2,3}[0-9a-f]+|[$%][{]?[A-Za-z_].*|--?[A-Za-z].*|[Vv]?[0-9]+(?:[.][0-9]+)+.*|[0-9]{4}-[0-9]{2}.*|[0-9.,]+[A-Za-z%]{0,4}|0[xX][0-9A-Fa-f]{1,15}|[0-9A-Fa-f]{1,15}` +
 		`|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}|[a-z0-9-]+-[a-z0-9]{8,10}-[a-z0-9]{5}|[A-Za-z0-9_.@-]*[.][a-z]{1,5}[0-9]?` +
-		`|(?:sha|base|utf|oauth|aes|rsa|ed|ecdsa|x|md|http|ipv|python|node|win|arm|amd)[0-9]+[A-Za-z]*|[a-z]{2,}[0-9]{1,3}|[A-Z]{2,}[0-9]{1,3}|[0-9]{1,3}m[a-z-]+|[0-9a-f]{40}|[A-Za-z0-9_./-]+@[~^]?[0-9]+[.][0-9].*` +
+		`|(?:sha|base|utf|oauth|aes|rsa|ed|ecdsa|x|md|http|ipv|python|node|win|arm|amd)[0-9]+[A-Za-z]*|[a-z]{2,}[0-9]{1,3}|[A-Z]{2,}[0-9]{1,6}|[0-9]{1,3}m[a-z-]+|[0-9a-f]{40}|[A-Za-z0-9_./-]+@[~^]?[0-9]+[.][0-9].*` +
 		`|[A-Za-z]*[A-Za-z][0-9]{1,2}(?:[A-Z][a-z]{2,})+[0-9]{0,2}|[a-z]+(?:[A-Z][a-z]+)+[0-9]{1,2}|[A-Za-z_][A-Za-z0-9_]{0,24}(?:[.][A-Za-z_][A-Za-z0-9_]{0,24}){2,}`)
 	namePartRe = whole(`[A-Za-z]+[0-9]{1,3}`) // of a longer name, Login_WithToken_Returns401
 	noAnswerRe = whole(`[\[{(<#/.~].*|.*[:,;{(\[]|[vV]?[0-9]+(?:[.][0-9]+)+|[0-9]{4}-[0-9]{2}.*|[A-Za-z0-9_./@-]*(?:/|[.][a-z]{1,5}[0-9]?)[A-Za-z0-9_-]*`)
@@ -334,7 +335,14 @@ func cellsOf(line string) ([][2]int, *regexp.Regexp) {
 }
 
 // onlyName: a cell or line that is a name for a secret and nothing else.
-func onlyName(text string) bool { return nameAloneRe.MatchString(text) && nameRe.MatchString(text) }
+func onlyName(text string) bool {
+	if !nameAloneRe.MatchString(text) || !nameRe.MatchString(text) {
+		return false
+	}
+	text = strings.Trim(text, " \t\"'`*:=") // "API token", not "Token refresh"
+	last := strings.LastIndexByte(text, ' ')
+	return last < 0 || nameLastRe.MatchString(text[last+1:])
+}
 
 // oddWord: not an everyday word: it has a digit or a sign in it.
 func oddWord(word string) bool {
@@ -374,7 +382,7 @@ func (r *nameReader) line(i int) string { return r.low[r.lines[i][0]:r.lines[i][
 func (r *nameReader) valueFields() {
 	for _, m := range valueFieldRe.FindAllStringSubmatchIndex(r.low, -1) {
 		start, end := m[4], m[5]
-		if plainRe.MatchString(r.low[start:end]) {
+		if plainRe.MatchString(r.low[start:end]) || (r.low[m[2]:m[3]] == "default" && countRe.MatchString(r.low[start:end])) {
 			continue
 		}
 		begin := strings.LastIndexByte(r.low[:m[3]], '\n') + 1
@@ -527,6 +535,10 @@ func (r *nameReader) tables() {
 			continue
 		}
 		header = header && i >= done && !(parted == commaRe && strings.Contains(line, ", "))
+		if header && i > 0 {
+			_, above := cellsOf(r.line(i - 1))
+			header = above != parted
+		}
 		first := i + 1
 		ruled := first < len(r.lines) && isRule(r.line(first))
 		if ruled {
@@ -565,7 +577,10 @@ func (r *nameReader) tables() {
 			row := parted == barsRe && (oneOf(strings.TrimLeft(line, " \t"), 0, "|\x03") || !strings.Contains(strings.Trim(line[:cells[k][1]], " \t"), " ")) &&
 				(k == 0 || len(cells) == 2)
 			if k+1 < len(cells) && (row || (len(cells) == 2 && parted == wideRe)) && !onlyName(line[cells[k+1][0]:cells[k+1][1]]) {
-				r.cell(i, cells[k+1], "")
+				value := strings.Trim(line[cells[k+1][0]:cells[k+1][1]], " \t")
+				if parted != wideRe || !strings.Contains(value, " ") || !strings.HasPrefix(strings.Trim(line, " \t"), "-") { // not the help text of an option
+					r.cell(i, cells[k+1], line[cells[k][0]:cells[k][1]])
+				}
 			}
 		}
 	}
@@ -838,6 +853,7 @@ func nearby(text string, named bool) [][2]int {
 		begin := strings.LastIndexByte(low[:start], '\n') + 1
 		rest := strings.Trim(low[m[1]:max(m[1], lineEnd(low, start))], " \t.!;\"'")
 		if bare == "" || oneOf(bare, 0, "-$") || plainRe.MatchString(bare) || ordinaryRe.MatchString(bare) || dateRe.MatchString(bare) ||
+			(strings.Contains(low[m[0]:m[1]], "tokens") && countRe.MatchString(bare)) ||
 			beforeWordRe.MatchString(low[min(m[0], max(begin, m[0]-30)):m[0]]) {
 			continue
 		}

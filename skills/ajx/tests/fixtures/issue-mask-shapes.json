@@ -3414,7 +3414,7 @@
   ],
   [
    "name,password\nbob,{V}",
-   "name,password\n<secret removed>"
+   "name,password\nbob,<secret removed>"
   ],
   [
    "mysqladmin -u root password '{V}'",
@@ -4122,7 +4122,7 @@
   ],
   [
    "user,password\nu0,sunnydayq0k\nu1,sunnydayq1k\nu2,sunnydayq2k\nu3,sunnydayq3k\nu4,sunnydayq4k\nu5,sunnydayq5k\nu6,sunnydayq6k\nu7,sunnydayq7k\nu8,sunnydayq8k\nu9,sunnydayq9k\nu10,sunnydayq10k\nu11,sunnydayq11k\nu12,sunnydayq12k\nu13,sunnydayq13k\nu14,sunnydayq14k\nu15,sunnydayq15k\nu16,sunnydayq16k\nu17,sunnydayq17k\nu18,sunnydayq18k\nu19,sunnydayq19k\nu20,sunnydayq20k\nu21,sunnydayq21k\nu22,sunnydayq22k\nu23,sunnydayq23k\nu24,sunnydayq24k\nu25,sunnydayq25k\nu26,sunnydayq26k\nu27,sunnydayq27k\nu28,sunnydayq28k\nu29,sunnydayq29k\nu30,sunnydayq30k\nu31,sunnydayq31k\nu32,sunnydayq32k\nu33,sunnydayq33k\nu34,sunnydayq34k\nu35,sunnydayq35k\nu36,sunnydayq36k\nu37,sunnydayq37k\nu38,sunnydayq38k\nu39,sunnydayq39k\nu40,sunnydayq40k\nu41,sunnydayq41k\nu42,sunnydayq42k\nu43,sunnydayq43k\nu44,sunnydayq44k",
-   "user,password\n<secret removed>\nu1,<secret removed>\nu2,<secret removed>\nu3,<secret removed>\nu4,<secret removed>\nu5,<secret removed>\nu6,<secret removed>\nu7,<secret removed>\nu8,<secret removed>\nu9,<secret removed>\nu10,<secret removed>\nu11,<secret removed>\nu12,<secret removed>\nu13,<secret removed>\nu14,<secret removed>\nu15,<secret removed>\nu16,<secret removed>\nu17,<secret removed>\nu18,<secret removed>\nu19,<secret removed>\nu20,<secret removed>\nu21,<secret removed>\nu22,<secret removed>\nu23,<secret removed>\nu24,<secret removed>\nu25,<secret removed>\nu26,<secret removed>\nu27,<secret removed>\nu28,<secret removed>\nu29,<secret removed>\nu30,<secret removed>\nu31,<secret removed>\nu32,<secret removed>\nu33,<secret removed>\nu34,<secret removed>\nu35,<secret removed>\nu36,<secret removed>\nu37,<secret removed>\nu38,<secret removed>\nu39,<secret removed>\nu40,<secret removed>\nu41,<secret removed>\nu42,<secret removed>\nu43,<secret removed>\nu44,<secret removed>"
+   "user,password\nu0,<secret removed>\nu1,<secret removed>\nu2,<secret removed>\nu3,<secret removed>\nu4,<secret removed>\nu5,<secret removed>\nu6,<secret removed>\nu7,<secret removed>\nu8,<secret removed>\nu9,<secret removed>\nu10,<secret removed>\nu11,<secret removed>\nu12,<secret removed>\nu13,<secret removed>\nu14,<secret removed>\nu15,<secret removed>\nu16,<secret removed>\nu17,<secret removed>\nu18,<secret removed>\nu19,<secret removed>\nu20,<secret removed>\nu21,<secret removed>\nu22,<secret removed>\nu23,<secret removed>\nu24,<secret removed>\nu25,<secret removed>\nu26,<secret removed>\nu27,<secret removed>\nu28,<secret removed>\nu29,<secret removed>\nu30,<secret removed>\nu31,<secret removed>\nu32,<secret removed>\nu33,<secret removed>\nu34,<secret removed>\nu35,<secret removed>\nu36,<secret removed>\nu37,<secret removed>\nu38,<secret removed>\nu39,<secret removed>\nu40,<secret removed>\nu41,<secret removed>\nu42,<secret removed>\nu43,<secret removed>\nu44,<secret removed>"
   ],
   [
    "passwords:\n  - sunnydayq0k\n  - sunnydayq1k\n  - sunnydayq2k\n  - sunnydayq3k\n  - sunnydayq4k\n  - sunnydayq5k\n  - sunnydayq6k\n  - sunnydayq7k\n  - sunnydayq8k\n  - sunnydayq9k\n  - sunnydayq10k\n  - sunnydayq11k\n  - sunnydayq12k\n  - sunnydayq13k\n  - sunnydayq14k\n  - sunnydayq15k\n  - sunnydayq16k\n  - sunnydayq17k\n  - sunnydayq18k\n  - sunnydayq19k\n  - sunnydayq20k\n  - sunnydayq21k\n  - sunnydayq22k\n  - sunnydayq23k\n  - sunnydayq24k\n  - sunnydayq25k\n  - sunnydayq26k\n  - sunnydayq27k\n  - sunnydayq28k\n  - sunnydayq29k\n  - sunnydayq30k\n  - sunnydayq31k\n  - sunnydayq32k\n  - sunnydayq33k\n  - sunnydayq34k\n  - sunnydayq35k\n  - sunnydayq36k\n  - sunnydayq37k\n  - sunnydayq38k\n  - sunnydayq39k\n  - sunnydayq40k\n  - sunnydayq41k\n  - sunnydayq42k\n  - sunnydayq43k\n  - sunnydayq44k",
@@ -4317,6 +4317,12 @@
   "PASS src/auth/password.test.ts\nFAIL src/auth/token.test.ts\n  \u25cf token \u203a rejects an expired token\n\n    expect(received).toBe(expected) // Object.is equality\n\n    Expected: \"expired\"\n    Received: \"valid\"\n\n      40 |   const result = check(token);\n    > 41 |   expect(result).toBe(\"expired\");",
   "usage: 12431 input tokens, 2210 output tokens, 0 cached tokens",
   "Cookie policy: we set one session cookie. Tokens are kept for 30 days.",
+  "| Feature | Login | Token refresh |\n|---|---|---|\n| Chrome 121 | works | fails after 60m |\n| Firefox 122 | works | works |",
+  "| Step | Result |\n|---|---|\n| Enter password | OK |\n| Press Sign in | 500 error page |",
+  "Error: AADSTS50011: The redirect URI does not match.\nLogin failed.",
+  "  Input tokens     152340\n  Output tokens    20113",
+  "model,input_tokens,output_tokens\nsmall-v2,15234,2011\nlarge-v3,9876,1500",
+  "  TOKEN_FILE PATH   read the token from a file",
   "describe('token refresh', () => {\n  const res = client.call(1)\n  expect(res.status).toBe(200)\n})",
   "model      Input tokens  Output tokens\nsmall-v2   15320         2101\nsmall-v3   9120          88",
   "| AUTH_TOKEN_EXPIRED | The token expired, sign in again |",
