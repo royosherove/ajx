@@ -1763,6 +1763,8 @@ def _process(trial, entries, job, out, ready, restarting=None):
                     job=job.get("job"), pid=job.get("pid"), since=job.get("at"), by=job.get("actor"),
                     command=job.get("command"), outside=bool(job.get("outside")), runs=job.get("runs"),
                     paused=_suspended(job.get("pid")))
+        if view["state"] == "running":
+            view["unplaced"] = (_unplaced_job(trial, out, job) or {}).get("text")
         asked = _last(entries, "restart_requested", "start_blocked")
         view["restarting"] = bool(asked and asked["kind"] == "restart_requested" and asked.get("job_n") == job.get("n"))
     elif ready.get("status") == "checking":
@@ -2067,7 +2069,7 @@ def since(trial, cursor=0, touch=True):
                       "warnings": snap["readiness"].get("warnings") or [],
                       "warnings_need_acceptance": bool(snap["readiness"].get("needs_ack")),
                       "unchecked": bool(snap["readiness"].get("unchecked")), "note": snap["readiness"].get("note") or ""},
-        "process": {k: snap["process"].get(k) for k in ("state", "job", "pid", "since", "by", "command", "stale_lock")},
+        "process": {k: snap["process"].get(k) for k in ("state", "job", "pid", "since", "by", "command", "stale_lock", "unplaced")},
         "output": {k: snap["output"][k] for k in ("dir", "started", "planned", "complete", "blocker", "blocker_kind",
                                                    "index", "pending_reports", "unstarted", "to_start", "run_again")},
         "runs": [{"id": r["id"], "stage": r["current"], "complete": r["complete"], "model": r.get("model"),
@@ -2591,24 +2593,54 @@ class _Restart:
         return True
 
 
-def stop(trial, actor, on_launch=None):
+def _unplaced(run, what):
+    """What a person has to hear before a stop ends a run, or a left worker, whose records do not say which folder
+    it belongs to: an older ajx made them, and in a copy (`cp -r`) of its folder they are the same. Which of the two
+    folders this is cannot be told, so it is asked and not guessed. `run`: what the answer is for."""
+    return {"run": run, "text": f"An older ajx started {what} and did not write down for which folder. If this folder is a copy of "
+                                "another one, made while the run went on, the run belongs to that folder, and a stop here ends it "
+                                "there. If this folder is no copy, the run is its own."}
+
+
+def _unplaced_job(trial, out, job):
+    """_unplaced for the job of active_job; None: its folder is known."""
+    if job.get("journal_ino") is not None:   # see _own_job
+        return None
+    lock = _lock(out, specmod.output_name(trial, _output_name(trial))) or {}   # not that of a copy; the second lock names its folder in output
+    if lock.get("pid") == job["pid"] and (isinstance(lock.get("place"), dict) or lock.get("output")):
+        return None
+    return _unplaced(str(job["pid"]), f"this run (process {job['pid']})")
+
+
+def _ask_unplaced(ask, sure):
+    """Refuse a stop until the person was told; `sure` is the run they said yes to."""
+    if ask and sure != ask["run"]:
+        asked = Conflict("Nothing was stopped. " + ask["text"])
+        asked.extra = {"unplaced": ask}
+        raise asked
+
+
+def stop(trial, actor, on_launch=None, sure=None):
     """End the run in progress. When no ajx runs, end the workers that a killed one left."""
     trial = trial_file(trial, gone_ok=True)
     spec, _ = load(trial)
     entries, _ = read_entries(trial)
-    job = active_job(trial, entries, output_dir(trial, spec))
+    out = output_dir(trial, spec)
+    job = active_job(trial, entries, out)
     if not job:
-        return _stop_left(trial, actor, spec, entries, on_launch)
+        return _stop_left(trial, actor, spec, entries, on_launch, sure)
     if job.get("job") not in ("run", "stages"):
         raise ConsoleError("no run is in progress")
     pid = int(job["pid"])
     last = _last(entries, "stop_requested")
-    if last and int(last.get("pid") or 0) == pid and last.get("job_n") == job.get("n"):
-        if _suspended(pid):  # Ctrl-Z again, in the middle of the cleanup: it only goes on
-            os.kill(pid, signal.SIGCONT)
-            return {"pid": pid}
+    stopping = bool(last and int(last.get("pid") or 0) == pid and last.get("job_n") == job.get("n"))
+    if stopping and not _suspended(pid):
         raise Conflict("already stopping: AJX is stopping the worker and cleaning up, and a second signal could cut "
                        "that cleanup short")
+    _ask_unplaced(_unplaced_job(trial, out, job), sure)
+    if stopping:  # Ctrl-Z again, in the middle of the cleanup: it only goes on
+        os.kill(pid, signal.SIGCONT)
+        return {"pid": pid}
     # SIGINT takes the runner's handled interruption: stop every running worker, tear down, release, archive.
     # A run suspended with Ctrl-Z is woken first, not after it: on macOS a Go program never sees a signal that came
     # while it was suspended, and a second one could cut the cleanup short.
@@ -2621,7 +2653,7 @@ def stop(trial, actor, on_launch=None):
     return {"pid": pid}
 
 
-def _stop_left(trial, actor, spec, entries, on_launch):
+def _stop_left(trial, actor, spec, entries, on_launch, sure=None):
     """End the workers of attempts whose ajx is gone. The proof that a process is the worker's is the launch
     record's, as for every stop: nothing else is signalled. `ajx run` does it, for it also runs the cleanup.
     Of an attempt that the trial file cannot name any more, only the worker is ended."""
@@ -2629,13 +2661,17 @@ def _stop_left(trial, actor, spec, entries, on_launch):
     if ready.get("status") == "checking" or _pending_start(entries, ready):
         raise Conflict("a start is being checked; stop the run when it runs")
     runs = output_dir(trial, spec) / "runs"
-    lefts = {d.name: abandoned.look(d, _run_state(d)) for d in sorted(runs.iterdir()) if d.is_dir()} if runs.is_dir() else {}
+    states = {d.name: _run_state(d) for d in sorted(runs.iterdir()) if d.is_dir()} if runs.is_dir() else {}
+    lefts = {rid: abandoned.look(runs / rid, state) for rid, state in states.items()}
     lefts = {rid: left for rid, left in lefts.items() if abandoned.may_run(left)}
     # of an older ajx's worker there is no proof which process it is
     problems = {rid: f"{rid}: {left['older']}" for rid, left in lefts.items() if left["older"]}
     ids = [rid for rid in lefts if rid not in problems]
     if not lefts:
         raise ConsoleError("no run is in progress")
+    placed = lambda place: place == "here" or isinstance(place, dict) and place.get("ino")  # noqa: E731
+    asked = ", ".join(rid for rid in ids if not placed(states[rid].get("place")))
+    _ask_unplaced(_unplaced(asked, f"the worker of {asked}") if asked else None, sure)
     named = [rid for rid in ids if spec and _cell_for_run(spec, rid)]
     unnamed = [rid for rid in ids if rid not in named]
 
@@ -3276,15 +3312,17 @@ def _handler(app):
                 with app.lock:  # of two Stops at once the second is refused: its signal could cut the cleanup short
                     waits, problem, answer = app.restart is not None and not body.get("keep_restart"), None, None
                     try:
-                        answer = stop(t, "user", app.watch)
+                        answer = stop(t, "user", app.watch, body.get("unplaced_ok"))
                     except ConsoleError as exc:
+                        if "unplaced" in exc.extra:
+                            raise
                         problem = exc
                     # Whoever asks for a stop wants no new attempt. The run stops already, or it was paused and goes on
                     # stopping now.
                     if waits and app.take_back():
                         return 200, {"restart_taken_back": True}
                     if waits and problem:   # the new attempt began just now
-                        return 200, stop(t, "user", app.watch)
+                        return 200, stop(t, "user", app.watch, body.get("unplaced_ok"))
                     if problem:
                         raise problem
                     return 200, answer
@@ -3347,7 +3385,7 @@ def _handler(app):
                     if not job:
                         raise ConsoleError("nothing is running; use Run again")
                     _restart_preflight(t, spec, mode, plan)
-                    stop(t, "user")
+                    stop(t, "user", sure=body.get("unplaced_ok"))
                     record(t, "user", "restart_requested", mode=mode, job_n=job.get("n"), plan=str(plan or "")[:12],
                            pid=os.getpid())
                 else:

@@ -2230,7 +2230,9 @@ func (d *demo) terminalRun(trial string) (string, *exec.Cmd) {
 		d.t.Fatal(err)
 	}
 	_ = writePrivate(filepath.Join(out, "matrix-plan.json"), M{"trial_file": trial, "order": []any{"demo-r1"}})
-	_ = writePrivate(filepath.Join(out, ".lock"), M{"pid": sleeper.Process.Pid, "host": hostname(), "at": util.Now()})
+	dev, ino := util.FileID(out)
+	_ = writePrivate(filepath.Join(out, ".lock"), M{"pid": sleeper.Process.Pid, "host": hostname(), "at": util.Now(),
+		"place": M{"run_dir": out, "dev": dev, "ino": ino}})
 	return out, sleeper
 }
 

@@ -322,8 +322,8 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 		a.lock.Lock()
 		defer a.lock.Unlock()
 		waits := a.restart.Load() != nil
-		res, err := stopRun(t, "user", a.watch)
-		if _, ok := asConsoleError(err); err != nil && !ok || !waits || util.Truthy(body["keep_restart"]) {
+		res, err := stopRun(t, "user", a.watch, body["unplaced_ok"])
+		if ce, ok := asConsoleError(err); err != nil && (!ok || ce.Extra["unplaced"] != nil) || !waits || util.Truthy(body["keep_restart"]) {
 			return 200, res, err
 		}
 		// Whoever asks for a stop wants no new attempt. The run stops already, or it was paused and goes on stopping now.
@@ -331,7 +331,7 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 			return 200, M{"restart_taken_back": true}, nil
 		}
 		if err != nil { // the new attempt began just now
-			res, err = stopRun(t, "user", a.watch)
+			res, err = stopRun(t, "user", a.watch, body["unplaced_ok"])
 		}
 		return 200, res, err
 	case "/api/restart-back":
@@ -439,7 +439,7 @@ func (a *app) again(t, path string, body M) (int, any, error) {
 			if err := restartPreflight(t, sp, mode, plan); err != nil {
 				return err
 			}
-			if _, err := Stop(t, "user"); err != nil {
+			if _, err := stopRun(t, "user", nil, body["unplaced_ok"]); err != nil {
 				return err
 			}
 			record(t, "user", "restart_requested", M{"mode": mode, "job_n": job["n"], "plan": util.Clip(pstr(body["plan"]), 12), "pid": os.Getpid()})

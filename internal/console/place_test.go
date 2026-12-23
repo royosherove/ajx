@@ -98,12 +98,80 @@ func TestStopSaysWhatToDoAboutAnOlderWorker(t *testing.T) {
 	stopRecorded = func(record string) error { t.Errorf("asked to stop %s", record); return nil }
 	t.Cleanup(func() { stopRecorded = was })
 	started := false
-	_, err := stopRun(d.trial, "user", func(*exec.Cmd, M) { started = true })
+	_, err := stopRun(d.trial, "user", func(*exec.Cmd, M) { started = true }, nil)
 	if err == nil || !strings.Contains(err.Error(), "demo-r1: an older ajx started this worker") || started {
 		t.Fatalf("started a command: %v; %v", started, err)
 	}
 	if view := runView(sp, filepath.Dir(filepath.Dir(run)), "demo-r1", true, 0); util.Get(view, "abandoned", "may_run") != true ||
 		view["worker_may_run"] == nil || len(util.List(view["recovery"])) != 0 {
 		t.Fatalf("the page offers what a run would refuse: %v", view["recovery"])
+	}
+}
+
+// An older ajx wrote no folder into its records, so in a copy of that folder they are
+// the same: nothing is stopped before the person was told, and said yes to that run.
+func TestAStopAsksWhenTheRunMayBelongToAnotherFolder(t *testing.T) {
+	d := newDemo(t, "0")
+	out, sleeper := d.terminalRun(d.trial)
+	pid := fmt.Sprint(sleeper.Process.Pid)
+	asks := func(name string, want string, sure any) {
+		t.Helper()
+		_, err := stopRun(d.trial, "user", nil, sure)
+		ce, ok := asConsoleError(err)
+		if ask := util.Map(ce.Extra["unplaced"]); !ok || ce.Status != 409 || ask["run"] != want || !strings.Contains(ce.Msg, "the run belongs to that folder") {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if entries, _ := readEntries(d.trial, 0); last(entries, "stop_requested") != nil {
+			t.Fatalf("%s: a stop was sent", name)
+		}
+	}
+	if util.Map(d.snap()["process"])["unplaced"] != nil {
+		t.Fatal("the page doubts a run whose folder is known")
+	}
+	job := M{"job": "run", "pid": sleeper.Process.Pid, "host": hostname(), "at": util.Now()}
+	record(d.trial, "user", "job_started", job) // by the console of an older ajx, of a run that names its folder
+	entries, _ := readEntries(d.trial, 0)
+	if job := activeJob(d.trial, entries, out); job["outside"] != nil || unplacedJob(d.trial, out, job) != nil {
+		t.Fatal(job)
+	}
+	lock := readMap(filepath.Join(out, ".lock"))
+	delete(lock, "place")
+	writeJSONFile(t, filepath.Join(out, ".lock"), lock)
+	asks("the journal of an older ajx", pid, nil)
+	record(d.trial, "console", "job_finished", M{"job_n": last(entries, "job_started")["n"]})
+	asks("the lock of an older ajx", pid, nil)
+	asks("a yes to another run", pid, "1")
+	if said := util.S(util.Map(d.snap()["process"])["unplaced"]); !strings.Contains(said, "process "+pid) {
+		t.Fatalf("the page does not say it: %q", said)
+	}
+	if _, err := stopRun(d.trial, "user", nil, pid); err != nil {
+		t.Fatal(err)
+	}
+	_ = sleeper.Wait()
+
+	// Its ajx was killed, and the worker went on.
+	os.Remove(filepath.Join(out, ".lock"))
+	d = newDemo(t, "0")
+	run := filepath.Join(d.out(), "runs", "gone-r1") // not in the plan: the console ends the worker itself
+	if err := os.MkdirAll(run, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	at := "2026-01-01T00:00:00.000Z"
+	state := M{"execute": M{"started_at": at, "process_record": filepath.Join(run, "execute.process.json")},
+		"stages": M{"execute": M{"status": "running", "at": at}}}
+	writeJSONFile(t, filepath.Join(run, "execute.process.json"), M{})
+	var stopped []string
+	was := stopRecorded
+	stopRecorded = func(record string) error { stopped = append(stopped, record); return nil }
+	t.Cleanup(func() { stopRecorded = was })
+	for _, place := range []any{nil, M{"run_dir": "/elsewhere"}} { // the second: a later ajx looked at the copy
+		state["place"] = place
+		writeJSONFile(t, filepath.Join(run, "state.json"), state)
+		if asks("a left worker", "gone-r1", nil); len(stopped) > 0 {
+			t.Fatal(stopped)
+		}
+	}
+	if _, err := stopRun(d.trial, "user", nil, "gone-r1"); err != nil || len(stopped) != 1 {
+		t.Fatal(err, stopped)
 	}
 }

@@ -144,6 +144,16 @@
     }
   }
 
+  // A stop, asked once more when the console cannot say that the run is this folder's: an older ajx made its records.
+  async function actStop(path, body, okMsg) {
+    let ask = null;
+    const res = await act(path, body, okMsg, (e) => Boolean(ask = e.data && e.data.unplaced));
+    if (!ask) return res;
+    if (confirm(`${ask.text}\n\nStop it anyway?`)) return actStop(path, { ...body, unplaced_ok: ask.run }, okMsg);
+    toast("Nothing was stopped.");
+    return null;
+  }
+
   // ------------------------------------------------------------------ polling and rendering
   async function refresh(force) {
     try {
@@ -3521,10 +3531,10 @@
               p.state === "running" && p.job === "run" && !broken
                 ? h("button", { "data-key": "restart", title: "Stop this run, then start a new attempt of the same task. You choose where next.", onclick: () => { ui.restartOpen = !ui.restartOpen; renderTab("live", true); } }, "Restart\u2026") : null,
               h("button", { class: "danger", "data-key": "stop", disabled: p.state === "stopping" && !pausedStop ? true : null,
-                            onclick: () => { if (pausedStop || confirm(stop.ask)) act("/api/stop", pausedStop ? { keep_restart: true } : {}, "Stop requested. Cleanup runs before AJX exits."); } },
+                            onclick: () => { if (pausedStop || confirm(stop.ask)) actStop("/api/stop", pausedStop ? { keep_restart: true } : {}, "Stop requested. Cleanup runs before AJX exits."); } },
                 pausedStop ? (p.restarting ? "Go on stopping, then restart" : "Go on stopping") : p.state === "stopping" ? "Stopping\u2026" : stop.label))
           : gone.some((r) => !r.worker_may_run) ? h("button", { class: "danger", "data-key": "stop-left",
-              onclick: () => { if (confirm(`Stop ${onlyServers(gone) ? `what the worker of ${names} started` : `the worker of ${names}`}?\n\n${broken ? "AJX ends it and keeps the evidence captured so far. The trial file cannot be used now, so its cleanup does not run: repair the file, then resume." : "AJX ends it, runs the cleanup and keeps the evidence captured so far. No model is called. The report can be written later from the Plan tab."}`)) act("/api/stop", {}, "Stopping the worker, then cleaning up\u2026"); } }, "Stop it and clean up") : null),
+              onclick: () => { if (confirm(`Stop ${onlyServers(gone) ? `what the worker of ${names} started` : `the worker of ${names}`}?\n\n${broken ? "AJX ends it and keeps the evidence captured so far. The trial file cannot be used now, so its cleanup does not run: repair the file, then resume." : "AJX ends it, runs the cleanup and keeps the evidence captured so far. No model is called. The report can be written later from the Plan tab."}`)) actStop("/api/stop", {}, "Stopping the worker, then cleaning up\u2026"); } }, "Stop it and clean up") : null),
       p.paused && active ? h("div", { class: "warnbox", "data-key": "run-paused", style: "margin:8px 0" },
         p.state === "stopping" ? "AJX is paused in its terminal (Ctrl-Z), so the stop and the cleanup wait. \u201cGo on stopping" + (p.restarting ? ", then restart" : "") + "\u201d wakes it."
           : "AJX is paused in its terminal (Ctrl-Z). The worker goes on, and its time limit does not end it until AJX goes on. Type fg in that terminal, or press Stop: it wakes AJX, stops the worker and cleans up.") : null,
@@ -3537,6 +3547,7 @@
         p.state === "running" || p.state === "stopping" ? "The trial file cannot be used now. This run goes on with the settings it started with, and you can stop it here. A new start needs a trial file that works."
           : "The trial file cannot be used, so a run that writes to a folder AJX has not seen before would not show here.",
         h("div", { class: "tiny", text: broken })) : null,
+      p.unplaced ? h("div", { class: "notebox", "data-key": "run-unplaced", style: "margin:8px 0", text: p.unplaced }) : null,
       moved && active ? h("div", { class: "notebox", "data-key": "output-moved", style: "margin:8px 0" },
         `This run writes to ${s.output.dir}. The trial file was changed since and names ${s.trial.output_dir} now.`) : null,
       ui.restartOpen && p.state === "running" && !broken ? h("div", { class: "againbox" },
@@ -3554,8 +3565,8 @@
           h("input", { type: "checkbox", "data-key": "lv-accept", checked: ui.acceptWarnings ? true : null, onchange: (e) => { ui.acceptWarnings = e.target.checked; renderTab("live", true); } }),
           " I accept the setup check's warnings for the new attempt. They are on the Plan tab.") : null,
         h("div", { class: "row" },
-          h("button", { class: "primary", disabled: off || moved || (s.output.run_again && !againIds(s, "same_folder").length) || null, onclick: () => { ui.restartOpen = false; act("/api/restart", { mode: "same-folder", plan, accept_warnings: ui.acceptWarnings }, "Stopping, then starting a new attempt here\u2026"); } }, "Restart here (adds an attempt)"),
-          h("button", { disabled: off, onclick: () => { ui.restartOpen = false; act("/api/restart", { mode: "fresh-folder", plan, accept_warnings: ui.acceptWarnings }, "Stopping, then starting in a fresh folder\u2026"); } }, "Restart in a fresh folder"),
+          h("button", { class: "primary", disabled: off || moved || (s.output.run_again && !againIds(s, "same_folder").length) || null, onclick: () => { ui.restartOpen = false; actStop("/api/restart", { mode: "same-folder", plan, accept_warnings: ui.acceptWarnings }, "Stopping, then starting a new attempt here\u2026"); } }, "Restart here (adds an attempt)"),
+          h("button", { disabled: off, onclick: () => { ui.restartOpen = false; actStop("/api/restart", { mode: "fresh-folder", plan, accept_warnings: ui.acceptWarnings }, "Stopping, then starting in a fresh folder\u2026"); } }, "Restart in a fresh folder"),
           h("button", { class: "link", onclick: () => { ui.restartOpen = false; renderTab("live", true); } }, "Cancel"))) : null,
       p.restarting ? h("div", { class: "okbox row spread", "data-key": "restarting" },
         h("span", { style: "flex: 1 1 260px", text: p.state === "stopping" ? "Restarting: AJX is cleaning up this run. A new attempt starts when it ends, unless the plan changes first."
