@@ -141,16 +141,25 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 	}
 	r.EnvironmentProfile = spec.EnvironmentFor(sp, cell)
 	r.ConfigurationProfile = spec.AgentConfigurationFor(sp, cell)
-	contract := M{"environment": nilIfEmpty(r.EnvironmentProfile),
-		"agent_configuration": nilIfEmpty(agentconfig.ResumeContract(r.ConfigurationProfile)),
-		"cell":                cell, "prompt_sha256": util.Get(sp, "task", "prompt_sha256")}
+	contractOf := func(sp, cell M) M {
+		return M{"environment": nilIfEmpty(spec.EnvironmentFor(sp, cell)),
+			"agent_configuration": nilIfEmpty(agentconfig.ResumeContract(spec.AgentConfigurationFor(sp, cell))),
+			"cell":                cell, "prompt_sha256": util.Get(sp, "task", "prompt_sha256")}
+	}
+	contract := contractOf(sp, cell)
 	r.ContractSHA256 = util.Sha256Bytes([]byte(PyDumps(contract)))
 	if saved := util.S(r.State["environment_contract_sha256"]); saved != "" {
 		if !contractMatches(saved, contract) {
 			// Upgrade old fingerprints only when every original field still matches.
 			legacy := util.Copy(contract)
 			legacy["agent_configuration"] = nilIfEmpty(r.ConfigurationProfile)
-			if !contractMatches(saved, legacy) {
+			matches := contractMatches(saved, legacy)
+			if older := spec.Older(sp); older != nil && !matches {
+				for _, c := range util.Maps(older["cells"]) {
+					matches = matches || c["id"] == cell["id"] && contractMatches(saved, contractOf(older, c))
+				}
+			}
+			if !matches {
 				return nil, spec.Errorf("%s: environment, agent configuration, or task changed; "+
 					"use a new trial output directory for a new comparison", r.RunID)
 			}
@@ -987,7 +996,7 @@ func (r *Run) teardownSettled() bool {
 	}
 	inside := len(commands) == 0
 	for i, cmd := range commands {
-		if ran[i]["cmd"] != cmd["run"] || ran[i]["location"] != cmd["location"] || !util.Truthy(cmd["allow_auth_errors"]) &&
+		if spec.AsToday(r.Spec, ran[i]["cmd"]) != cmd["run"] || ran[i]["location"] != cmd["location"] || !util.Truthy(cmd["allow_auth_errors"]) &&
 			len(envcheck.AuthErrorLines(util.S(ran[i]["stdout"]), util.S(ran[i]["stderr"]))) > 0 {
 			return false
 		}

@@ -1076,8 +1076,10 @@ class EnvironmentRunner(Runner):
                     _fail("environment.ctx." + key, f"overlaps {other}; use separate per-attempt roots")
         return paths
 
-    def _profile_hash(self):
-        return hashlib.sha256(json.dumps(self.profile, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    older = None   # the profile as an older Go CLI read it; a plan it made is still this profile's
+
+    def _profile_hash(self, profile=None):
+        return hashlib.sha256(json.dumps(profile or self.profile, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
     def _docker_prefix(self, ctx=None, handle=None):
         if self._docker_binary is None:
@@ -1307,7 +1309,7 @@ class EnvironmentRunner(Runner):
             raise EnvironmentError("Persist the environment plan in state['environment'] before preparation or execution")
         if handle.get("backend") != self.backend:
             raise EnvironmentError("Persisted environment backend differs from the requested backend")
-        if not cleanup and (handle.get("profile_sha256") != self._profile_hash() or handle.get("paths") != self._paths(ctx)):
+        if not cleanup and (handle.get("profile_sha256") not in (self._profile_hash(), self._profile_hash(self.older)) or handle.get("paths") != self._paths(ctx)):
             raise EnvironmentError("Environment profile/paths changed; do not reuse or rerun the attempt")
         if self.backend == "container":
             if handle.get("name") != "ajx-" + handle["owner"]:

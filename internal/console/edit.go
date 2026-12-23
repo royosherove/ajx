@@ -18,6 +18,7 @@ import (
 	"github.com/royosherove/ajx/internal/modelcatalog"
 	"github.com/royosherove/ajx/internal/planedit"
 	"github.com/royosherove/ajx/internal/runner"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -101,7 +102,8 @@ func contractGuard(trial, text string) error {
 		return nil
 	}
 	tmp := filepath.Join(filepath.Dir(trial), fmt.Sprintf(".%s.contract-%d.tmp", filepath.Base(trial), os.Getpid()))
-	if err := os.WriteFile(tmp, []byte(text), 0o644); err != nil {
+	current, _ := os.ReadFile(trial)
+	if err := os.WriteFile(tmp, []byte(likeFile(text, current)), 0o644); err != nil {
 		return nil
 	}
 	newSpec, err := specLoad(tmp)
@@ -112,7 +114,7 @@ func contractGuard(trial, text string) error {
 	if util.S(util.Get(newSpec, "trial", "output_dir")) != out {
 		return nil // a new output folder starts a new set of attempts
 	}
-	changed := runner.ContractChanges(saved, runner.CellsContract(newSpec))
+	changed := runner.ContractChanges(util.MapOr(spec.AsToday(newSpec, saved)), runner.CellsContract(newSpec))
 	if len(changed) > 0 {
 		if len(changed) > 3 {
 			changed = changed[:3]

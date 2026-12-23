@@ -1299,20 +1299,20 @@ def _output(spec, out, runs):
             blocker = ("This output folder holds attempts of a different task prompt. Use a fresh output folder "
                        "to run the current task; the recorded attempts keep their original prompt.")
         elif meta.get("normalized_profiles") and \
-                runner._profile_contract(meta["normalized_profiles"]) != runner._profile_contract(current_profiles):
+                runner._profile_contract(specmod.as_today(spec, meta["normalized_profiles"])) != runner._profile_contract(current_profiles):
             kind = "changed"
             blocker = ("The environment or agent profiles changed after this output folder was started. "
                        "Use a fresh output folder.")
-        elif meta.get("cells_contract") and runner.contract_changes(meta["cells_contract"], runner.cells_contract(spec)):
+        elif meta.get("cells_contract") and runner.contract_changes(specmod.as_today(spec, meta["cells_contract"]), runner.cells_contract(spec)):
             kind = "changed"
             blocker = ("These attempts were recorded with other settings ("
-                       + "; ".join(runner.contract_changes(meta["cells_contract"], runner.cells_contract(spec))[:3])
+                       + "; ".join(runner.contract_changes(specmod.as_today(spec, meta["cells_contract"]), runner.cells_contract(spec))[:3])
                        + "). Run again in a fresh output folder so the results stay comparable.")
         elif "task_inputs" not in meta:
             kind = "changed"
             blocker = ("These attempts carry no record of the checks and task inputs they were made with, so no "
                        "attempt can be added to them. Use a fresh output folder.")
-        elif not runner.same_inputs(meta["task_inputs"], runner.task_inputs(spec)):
+        elif not runner.same_inputs(specmod.as_today(spec, meta["task_inputs"]), runner.task_inputs(spec)):
             kind = "changed"
             blocker = ("The success checks, the setup, preflight or cleanup commands, or the task inputs changed "
                        "after this output folder was started. Use a fresh output folder; the recorded attempts "
@@ -2116,7 +2116,7 @@ def _contract_guard(trial, text):
     if not meta.get("cells_contract") or not any((out / "runs").glob("*/state.json")):
         return
     tmp = Path(trial).with_name(f".{Path(trial).name}.contract-{os.getpid()}.tmp")
-    tmp.write_text(text, encoding="utf-8")
+    tmp.write_text(_like_file(text, Path(trial).read_bytes()), encoding="utf-8")
     try:
         new_spec = specmod.load(tmp, readiness=False)
     except Exception:  # noqa: BLE001 - the normal validation reports it
@@ -2125,7 +2125,7 @@ def _contract_guard(trial, text):
         tmp.unlink(missing_ok=True)
     if Path(new_spec["trial"]["output_dir"]) != out:
         return  # a new output folder starts a new set of attempts
-    changed = runner.contract_changes(meta["cells_contract"], runner.cells_contract(new_spec))
+    changed = runner.contract_changes(specmod.as_today(new_spec, meta["cells_contract"]), runner.cells_contract(new_spec))
     if changed:
         raise ConsoleError("not saved: this output folder holds attempts made with the current settings ("
                            + "; ".join(changed[:3]) + "). Change output_dir too, or use Run again in a fresh folder.")
@@ -2270,7 +2270,7 @@ def _validated(trial, text, prompt=None):
             tmp_prompt = Path(trial).with_name(f".task-prompt.{tag}.tmp")
             tmp_prompt.write_text(prompt, encoding="utf-8")
             text = plan_edit.set_value(text, "task", "prompt_file", tmp_prompt.name)
-        tmp.write_text(text, encoding="utf-8")
+        tmp.write_text(_like_file(text, Path(trial).read_bytes()), encoding="utf-8")
         return specmod.load(tmp, readiness=False), None
     except Exception as exc:  # noqa: BLE001 - report, never raise from a preview
         return None, str(exc)
@@ -2292,6 +2292,7 @@ def _folder_lock(trial, new_spec, before_text, text, prompt_bytes):
     profiles_of = lambda sp: {"schema_version": 1, "environments": sp.get("environments", {}),  # noqa: E731
                               "agent_configurations": sp.get("agent_configurations", {})}
     prompt_sha = meta.get("task_prompt_sha256") or (current["task"]["prompt_sha256"] if same else None)
+    meta = specmod.as_today(new_spec, meta)
     recorded = meta.get("normalized_profiles") or (profiles_of(current) if same else None)
     contract = meta.get("cells_contract") or (runner.cells_contract(current) if same else None)
     found = []

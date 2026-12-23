@@ -789,7 +789,7 @@ The same refusal, with the names of what changed, comes after a change to:
 Windows line ends in `trial.toml` or a CI policy mean what plain ones mean: a
 command in `"""` never gets a carriage return, and changing only the line ends
 is no change. An output folder that an older Go CLI made from such a file, with
-the carriage returns in its commands, stays usable; its recorded verdicts are what they were. The task
+the carriage returns in its commands, stays usable as long as the file keeps those line ends; its recorded verdicts are what they were. The task
 prompt is different: the worker gets its bytes as you wrote them, Windows line
 ends included, and changing them is a changed prompt. The console saves both
 files with the kind of line end they had.

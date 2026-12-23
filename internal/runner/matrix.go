@@ -64,8 +64,9 @@ func CheckFixture(sp M, o MatrixOpts) error {
 }
 
 // CheckStart refuses to start an attempt whose cell asks for something ajx
-// would drop, or mounts a folder that is not there. Attempts whose worker ran
-// are not asked: nothing starts for them. A folder that [[setup]] or [[preflight]] may
+// would drop, or mounts a folder that is not there. An attempt that began is
+// not asked: it is cleaned up first, and its worker is refused right before it
+// starts. A folder that [[setup]] or [[preflight]] may
 // still make is asked for right before the worker starts.
 func CheckStart(sp M, o MatrixOpts) error {
 	starts := len(o.Stages) == 0 || util.Contains(o.Stages, "execute") || util.Contains(o.Stages, "prepare")
@@ -83,7 +84,7 @@ func CheckStart(sp M, o MatrixOpts) error {
 	for _, it := range plan {
 		id := util.Str(it.Cell["id"])
 		state := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", fmt.Sprintf("%s-r%d", id, it.Rep), "state.json"))
-		if status := util.S(util.Get(state, "stages", "execute", "status")); isTerminal(status) || status == "running" {
+		if status := util.S(util.Get(state, "stages", "execute", "status")); isTerminal(status) || status == "running" || util.Truthy(state["setup_started"]) {
 			continue
 		}
 		problems := spec.SettingProblems(sp, it.Cell)
@@ -119,11 +120,11 @@ func InputsSince(sp M) *spec.InputCheck {
 		return c
 	}
 	meta := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "matrix-plan.json"))
-	if saved, ok := meta["task_inputs"]; ok && !SameInputs(saved, TaskInputs(sp)) {
+	if saved, ok := meta["task_inputs"]; ok && !PyEqual(spec.AsToday(sp, saved), TaskInputs(sp)) {
 		c.Changed = append([]string{"the checks, commands or task inputs in " + filepath.Base(util.S(sp["path"])) + " (changed)"}, c.Changed...)
 	}
 	if saved := util.Map(meta["cells_contract"]); len(saved) > 0 {
-		c.Changed = append(c.Changed, ContractChanges(saved, CellsContract(sp))...)
+		c.Changed = append(c.Changed, ContractChanges(util.MapOr(spec.AsToday(sp, saved)), CellsContract(sp))...)
 	}
 	return c
 }
@@ -180,21 +181,21 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 			return nil, spec.Errorf("the existing attempts have no recorded task-input contract; " +
 				"use a new output directory, or request only cleanup stages")
 		}
-		if !SameInputs(saved, TaskInputs(sp)) {
+		if !PyEqual(spec.AsToday(sp, saved), TaskInputs(sp)) {
 			return nil, spec.Errorf("verification, setup, preflight, teardown or task inputs changed; " +
 				"use a new output directory, or request only cleanup stages to recover the original attempts")
 		}
 	}
 	if !recovery && util.Truthy(meta["normalized_profiles"]) && hasStates {
 		// A subset run must not replace the only saved inputs for another cell's cleanup.
-		if ProfileContract(util.MapOr(meta["normalized_profiles"])) != ProfileContract(profiles) ||
+		if ProfileContract(util.MapOr(spec.AsToday(sp, meta["normalized_profiles"]))) != ProfileContract(profiles) ||
 			!PyEqual(meta["task_prompt_sha256"], util.Get(sp, "task", "prompt_sha256")) {
 			return nil, spec.Errorf("matrix profiles or task changed; use a new trial output directory " +
 				"or request only cleanup stages to recover the original attempts")
 		}
 	}
 	if !recovery && util.Truthy(meta["cells_contract"]) && hasStates {
-		if changed := ContractChanges(util.MapOr(meta["cells_contract"]), CellsContract(sp)); len(changed) > 0 {
+		if changed := ContractChanges(util.MapOr(spec.AsToday(sp, meta["cells_contract"])), CellsContract(sp)); len(changed) > 0 {
 			if len(changed) > 6 {
 				changed = changed[:6]
 			}

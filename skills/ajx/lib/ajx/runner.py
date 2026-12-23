@@ -90,33 +90,14 @@ def task_inputs(spec):
     return json.loads(json.dumps(out, default=str))
 
 
-def _plain_ends(value):
-    """An older Go ajx kept the carriage returns of a trial file with Windows line ends in its commands and wrote
-    them into matrix-plan.json. A line end is a line end on both sides of a comparison: that folder is no changed one."""
-    if isinstance(value, str):
-        return value.replace("\r\n", "\n")
-    if isinstance(value, dict):
-        out = {k: _plain_ends(v) for k, v in value.items()}
-        run = value.get("run")
-        # A command without a name is named after its first 60 characters, counted with the carriage returns.
-        if isinstance(run, str) and value.get("name") == run[:60]:
-            out["name"] = out["run"][:60]
-        return out
-    return [_plain_ends(v) for v in value] if isinstance(value, list) else value
-
-
 def same_inputs(saved, current):
     """== for JSON values, as the Go CLI compares them: 1 equals 1.0, true does not equal 1."""
-    return _same(_plain_ends(saved), _plain_ends(current))
-
-
-def _same(saved, current):
     if isinstance(saved, bool) or isinstance(current, bool):
         return isinstance(saved, bool) and isinstance(current, bool) and saved == current
     if isinstance(saved, dict) and isinstance(current, dict):
-        return saved.keys() == current.keys() and all(_same(v, current[k]) for k, v in saved.items())
+        return saved.keys() == current.keys() and all(same_inputs(v, current[k]) for k, v in saved.items())
     if isinstance(saved, list) and isinstance(current, list):
-        return len(saved) == len(current) and all(map(_same, saved, current))
+        return len(saved) == len(current) and all(map(same_inputs, saved, current))
     return saved == current
 
 
@@ -125,10 +106,10 @@ def inputs_since(spec):
     those the recorded attempts were made with (InputCheck)."""
     c = inputfiles.check(spec)
     meta = read_json(Path(spec["trial"]["output_dir"]) / "matrix-plan.json", {}) or {} if c.started else {}
-    if "task_inputs" in meta and not same_inputs(meta["task_inputs"], task_inputs(spec)):
+    if "task_inputs" in meta and not same_inputs(specmod.as_today(spec, meta["task_inputs"]), task_inputs(spec)):
         c.changed.insert(0, f"the checks, commands or task inputs in {Path(spec['path']).name} (changed)")
     if meta.get("cells_contract"):
-        c.changed += contract_changes(meta["cells_contract"], cells_contract(spec))
+        c.changed += contract_changes(specmod.as_today(spec, meta["cells_contract"]), cells_contract(spec))
     return c
 
 
@@ -181,13 +162,13 @@ def contract_changes(saved, current):
 
 def _profile_contract(profiles):
     """Ignore volatile source identities when comparing the matrix's saved inputs."""
-    return json.dumps(_plain_ends({
+    return json.dumps({
         "environments": profiles["environments"],
         "agent_configurations": {
             name: agent_configuration.resume_contract(profile)
             for name, profile in profiles["agent_configurations"].items()
         },
-    }), sort_keys=True)
+    }, sort_keys=True)
 
 
 class LockedError(RuntimeError):
@@ -619,16 +600,22 @@ class Run:
         self.runner = specmod.runner_for(spec, cell)
         self.environment_profile = specmod.environment_for(spec, cell)
         self.configuration_profile = specmod.agent_configuration_for(spec, cell)
-        contract = {"environment": self.environment_profile,
-                    "agent_configuration": agent_configuration.resume_contract(self.configuration_profile),
+
+        def contract_of(spec, cell):
+            configuration = specmod.agent_configuration_for(spec, cell)
+            return {"environment": specmod.environment_for(spec, cell),
+                    "agent_configuration": agent_configuration.resume_contract(configuration),
                     "cell": cell, "prompt_sha256": spec["task"]["prompt_sha256"]}
+        contract = contract_of(spec, cell)
         self.contract_sha256 = sha256_bytes(json.dumps(contract, sort_keys=True).encode())
         if self.state.get("environment_contract_sha256"):
             if self.state["environment_contract_sha256"] != self.contract_sha256:
                 # Upgrade old fingerprints only when every original field still matches.
                 legacy = {**contract, "agent_configuration": self.configuration_profile}
                 legacy_sha256 = sha256_bytes(json.dumps(legacy, sort_keys=True).encode())
-                if self.state["environment_contract_sha256"] != legacy_sha256:
+                older = [sha256_bytes(json.dumps(contract_of(spec["_older"], c), sort_keys=True).encode())
+                         for c in (spec.get("_older") or {}).get("cells", []) if c["id"] == cell["id"]]
+                if self.state["environment_contract_sha256"] not in (legacy_sha256, *older):
                     raise specmod.SpecError(f"{self.run_id}: environment, agent configuration, or task changed; "
                                             "use a new trial output directory for a new comparison")
                 if not read_only:
@@ -1104,7 +1091,7 @@ class Run:
         if not isinstance(ran, list) or len(ran) != len(commands):
             return False
         for saved, cmd in zip(ran, commands):
-            if (not isinstance(saved, dict) or (saved.get("cmd"), saved.get("location")) != (cmd["run"], cmd.get("location"))
+            if (not isinstance(saved, dict) or (specmod.as_today(self.spec, saved.get("cmd")), saved.get("location")) != (cmd["run"], cmd.get("location"))
                     or not cmd.get("allow_auth_errors")
                     and envcheck.auth_error_lines(saved.get("stdout") or "", saved.get("stderr") or "")):
                 return False
@@ -1906,7 +1893,8 @@ def _go_parallel(runs, parallel, stages, keep_workspace):
 
 def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
     """Raise when an attempt that would start has a cell that asks for something ajx would drop, or that mounts a folder
-    that is not there. Finished attempts are not asked: nothing starts for them. A folder that [[setup]] or [[preflight]]
+    that is not there. An attempt that began is not asked: it is cleaned up first, and its worker
+    is refused right before it starts. A folder that [[setup]] or [[preflight]]
     may still make is asked for right before the worker starts."""
     if spec.get("_cleanup_only") or stages and not {"prepare", "execute"} & set(stages):
         return
@@ -1915,10 +1903,11 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
         attempt = f"{cell['id']}-r{rep}"
         state = Path(spec["trial"]["output_dir"]) / "runs" / attempt / "state.json"
         try:
-            status = read_json(state, {})["stages"]["execute"]["status"]
-        except (OSError, ValueError, KeyError, TypeError):   # not started; a damaged record is refused by itself
-            status = None
-        if status in TERMINAL or status == "running" or only_runs is not None and attempt not in only_runs:
+            state = read_json(state, {}) or {}
+            began = bool(state.get("setup_started")) or state["stages"]["execute"]["status"] in (*TERMINAL, "running")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):   # not started; a damaged record is refused by itself
+            began = False
+        if began or only_runs is not None and attempt not in only_runs:
             continue
         problems = specmod.setting_problems(spec, cell)
         if not spec["setup"] and not spec["preflight"]:
@@ -1950,18 +1939,18 @@ def refuse_output(spec, plan=None, doctor=False, piped=False):
         if "task_inputs" not in meta:
             raise specmod.SpecError("the existing attempts have no recorded task-input contract; "
                                     "use a new output directory, or request only cleanup stages")
-        if not same_inputs(meta["task_inputs"], task_inputs(spec)):
+        if not same_inputs(specmod.as_today(spec, meta["task_inputs"]), task_inputs(spec)):
             raise specmod.SpecError("verification, setup, preflight, teardown or task inputs changed; "
                                     "use a new output directory, or request only cleanup stages to "
                                     "recover the original attempts")
     if meta.get("normalized_profiles") and any((out / "runs").glob("*/state.json")):
         # A subset run must not replace the only saved inputs for another cell's cleanup.
-        if (_profile_contract(meta["normalized_profiles"]) != _profile_contract(profiles)
+        if (_profile_contract(specmod.as_today(spec, meta["normalized_profiles"])) != _profile_contract(profiles)
                 or meta.get("task_prompt_sha256") != spec["task"]["prompt_sha256"]):
             raise specmod.SpecError("matrix profiles or task changed; use a new trial output directory "
                                     "or request only cleanup stages to recover the original attempts")
     if meta.get("cells_contract") and any((out / "runs").glob("*/state.json")):
-        changed = contract_changes(meta["cells_contract"], cells_contract(spec))
+        changed = contract_changes(specmod.as_today(spec, meta["cells_contract"]), cells_contract(spec))
         if changed:
             raise specmod.SpecError("this output folder holds attempts made with other settings ("
                                     + "; ".join(changed[:6]) + "); use a new trial output directory so the "

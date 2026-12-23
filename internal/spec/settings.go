@@ -95,29 +95,34 @@ func ownDocker(conf M) bool {
 	return conf["type"] == "docker" && plugin.Source("runner", "docker") == "builtin"
 }
 
-// misspelt: key is want but for its case, its separators or up to two letters
-// (one in a short name).
+// misspelt: key is want but for its case, its separators or up to two slips of
+// a letter (one in a short name).
 func misspelt(key, want string) bool {
 	if key == want {
 		return false
 	}
 	plain := strings.NewReplacer("_", "", "-", "", " ", "")
 	a, b := []rune(plain.Replace(strings.ToLower(key))), []rune(plain.Replace(want))
-	row := make([]int, len(b)+1)
-	for j := range row {
-		row[j] = j
+	rows := make([][]int, len(a)+1)
+	for i := range rows {
+		rows[i] = make([]int, len(b)+1)
+		rows[i][0] = i
+	}
+	for j := range b {
+		rows[0][j+1] = j + 1
 	}
 	for i := range a {
-		last := row[0]
-		row[0] = i + 1
 		for j := range b {
-			cost := last
+			cost := rows[i][j]
 			if a[i] != b[j] {
 				cost++
 			}
-			last = row[j+1]
-			row[j+1] = min(cost, row[j]+1, last+1)
+			cost = min(cost, rows[i+1][j]+1, rows[i][j+1]+1)
+			if i > 0 && j > 0 && a[i] == b[j-1] && a[i-1] == b[j] {
+				cost = min(cost, rows[i-1][j-1]+1) // two letters swapped
+			}
+			rows[i+1][j+1] = cost
 		}
 	}
-	return row[len(b)] <= min(2, len(b)/5)
+	return rows[len(a)][len(b)] <= min(2, len(b)/5)
 }

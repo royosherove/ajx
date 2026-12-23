@@ -101,13 +101,16 @@ func mountSource(m, base string) (source, path string, err error) {
 		source = filepath.Clean(source)
 		return source, source, nil
 	}
-	_, statErr := os.Stat(filepath.Join(base, source))
+	_, statErr := os.Lstat(filepath.Join(base, source))
 	if volumeName.MatchString(source) && statErr != nil {
 		return source, "", nil
 	}
 	if volumeName.MatchString(source) {
 		return "", "", fmt.Errorf(`the mount "%s" names a docker volume, and %s is also beside trial.toml: write "./%s" for that one, `+
 			`or args = ["-v", "%s"] for the volume`, m, source, m, m)
+	}
+	if strings.ContainsAny(source[:1], "$~") {
+		return "", "", fmt.Errorf(`the mount "%s" starts with something ajx does not fill in: write the path itself, or start it with ~/`, m)
 	}
 	return "", "", fmt.Errorf(`the mount "%s" names neither a docker volume nor a path that ajx reads: write "./%s" for a path beside `+
 		"trial.toml, or start it with ~/ or /", m, m)
@@ -118,7 +121,7 @@ func mountSource(m, base string) (source, path string, err error) {
 func MissingMounts(conf M, base string) []string {
 	var out []string
 	for m, path := range missingMounts(conf, base) {
-		out = append(out, fmt.Sprintf(`the mount "%s": %s does not exist`, m, path))
+		out = append(out, fmt.Sprintf(`the mount "%s": %s does not exist (a path that only docker knows goes into args = ["-v", "%s"])`, m, path, m))
 	}
 	sort.Strings(out)
 	return out

@@ -314,7 +314,13 @@ func Contains(list []string, s string) bool {
 // line end, also inside a multi-line string, where the decoder would keep the
 // carriage return in the value and a shell would read it as part of a word.
 // Python's tomllib does the same by itself.
-func TOMLText(text string) string { return strings.ReplaceAll(text, "\r\n", "\n") }
+// One more carriage return before it is no line end: it stays, and is refused.
+func TOMLText(text string) string {
+	if strings.Contains(text, "\r\r\n") {
+		return text
+	}
+	return strings.ReplaceAll(text, "\r\n", "\n")
+}
 
 // Clip truncates s to at most n characters (runes), like Python s[:n].
 func Clip(s string, n int) string {

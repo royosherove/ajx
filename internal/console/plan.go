@@ -13,6 +13,7 @@ import (
 	"github.com/royosherove/ajx/internal/render/pyfmt"
 	"github.com/royosherove/ajx/internal/reportui"
 	"github.com/royosherove/ajx/internal/runner"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -43,7 +44,8 @@ func validated(trial, text string, prompt *string) (M, string) {
 		}
 		text = t
 	}
-	if err := os.WriteFile(tmp, []byte(text), 0o644); err != nil {
+	current, _ := os.ReadFile(trial)
+	if err := os.WriteFile(tmp, []byte(likeFile(text, current)), 0o644); err != nil {
 		return nil, err.Error()
 	}
 	sp, err := specLoad(tmp)
@@ -79,8 +81,8 @@ func folderLock(trial string, newSpec M, beforeText, text string, promptBytes []
 			"agent_configurations": getOr(sp, "agent_configurations", M{})}
 	}
 	promptSha := meta["task_prompt_sha256"]
-	recorded := util.Map(meta["normalized_profiles"])
-	contract := util.Map(meta["cells_contract"])
+	recorded := util.Map(spec.AsToday(newSpec, meta["normalized_profiles"]))
+	contract := util.Map(spec.AsToday(newSpec, meta["cells_contract"]))
 	if same {
 		promptSha = util.Or(promptSha, util.Get(current, "task", "prompt_sha256"))
 		if len(recorded) == 0 {
@@ -100,15 +102,15 @@ func folderLock(trial string, newSpec M, beforeText, text string, promptBytes []
 	if len(contract) > 0 {
 		found = append(found, runner.ContractChanges(contract, runner.CellsContract(newSpec))...)
 	}
-	if inputs := util.Map(meta["task_inputs"]); len(inputs) > 0 { // recorded by `ajx run`: comparable for any folder
+	if inputs := util.Map(spec.AsToday(newSpec, meta["task_inputs"])); len(inputs) > 0 { // recorded by `ajx run`: comparable for any folder
 		now := jsonRoundTrip(runner.TaskInputs(newSpec))
 		for _, k := range lockedInputs {
-			if !runner.SameInputs(orEmptyList(inputs[k[0]]), orEmptyList(now[k[0]])) {
+			if !runner.PyEqual(orEmptyList(inputs[k[0]]), orEmptyList(now[k[0]])) {
 				found = append(found, k[1])
 			}
 		}
 		for _, key := range runner.TaskInputKeys {
-			if !runner.SameInputs(inputs[key], now[key]) {
+			if !runner.PyEqual(inputs[key], now[key]) {
 				found = append(found, "task "+strings.ReplaceAll(key, "_", " "))
 			}
 		}

@@ -127,7 +127,7 @@ func CheckWarnings(sp util.M) []string {
 func tokenWarning(sp, cell util.M) string {
 	const name = "AJX_RUN_TOKEN"
 	used := strings.Contains(util.S(util.Get(sp, "task", "prompt_text")), name)
-	for _, key := range []string{"setup", "verify", "teardown"} {
+	for _, key := range []string{"setup", "preflight", "verify", "teardown"} {
 		for _, cmd := range util.Maps(sp[key]) {
 			used = used || strings.Contains(util.S(cmd["run"]), name)
 		}

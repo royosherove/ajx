@@ -162,37 +162,6 @@ func CellsContract(sp M) M {
 	return M{"cells": cells, "reporter": reporter, "limits": limits}
 }
 
-// SameInputs compares a recorded value with today's. An older Go ajx kept the
-// carriage returns of a trial file with Windows line ends in its commands and
-// wrote them into matrix-plan.json, so a line end counts as a line end on both
-// sides: that folder is not a changed one.
-func SameInputs(saved, now any) bool { return PyEqual(plainEnds(saved), plainEnds(now)) }
-
-func plainEnds(v any) any {
-	switch t := v.(type) {
-	case string:
-		return util.TOMLText(t)
-	case M:
-		out := M{}
-		for k, x := range t {
-			out[k] = plainEnds(x)
-		}
-		// A command without a name is named after its first 60 characters, counted with the carriage returns.
-		if run, ok := t["run"].(string); ok && t["name"] == any(util.Clip(run, 60)) {
-			out["name"] = util.Clip(util.TOMLText(run), 60)
-		}
-		return out
-	}
-	if l := util.List(v); l != nil {
-		out := make([]any, len(l))
-		for i, x := range l {
-			out[i] = plainEnds(x)
-		}
-		return out
-	}
-	return v
-}
-
 // ContractChanges lists readable differences that would mix configurations in
 // one output folder (added cells are fine). Python iterates the saved dicts in
 // insertion order; Go reports keys in the Python key order for known parts and
@@ -212,7 +181,7 @@ func ContractChanges(saved, current M) []string {
 			out = append(out, fmt.Sprintf("cell %s mounts: an older ajx did not give docker the folders of ./ and ../, this one does", cid))
 		}
 		for _, k := range orderedKeys(before, append(append([]string{}, contractCellKeys...), "env")) {
-			if !SameInputs(before[k], after[k]) {
+			if !PyEqual(before[k], after[k]) {
 				out = append(out, fmt.Sprintf("cell %s %s: %s -> %s", cid, k, PyRepr(before[k]), PyRepr(after[k])))
 			}
 		}
@@ -222,7 +191,7 @@ func ContractChanges(saved, current M) []string {
 	for _, part := range []string{"reporter", "limits"} {
 		before, after := util.MapOr(saved[part]), util.MapOr(current[part])
 		for _, k := range orderedKeys(before, parts[part]) {
-			if !SameInputs(before[k], after[k]) {
+			if !PyEqual(before[k], after[k]) {
 				out = append(out, fmt.Sprintf("%s %s: %s -> %s", part, k, PyRepr(before[k]), PyRepr(after[k])))
 			}
 		}
@@ -259,7 +228,7 @@ func ProfileContract(profiles M) string {
 	for name, profile := range util.MapOr(profiles["agent_configurations"]) {
 		configs[name] = nilIfEmpty(agentconfig.ResumeContract(util.Map(profile)))
 	}
-	return CanonicalJSON(plainEnds(M{"environments": util.MapOr(profiles["environments"]), "agent_configurations": configs}), true)
+	return CanonicalJSON((M{"environments": util.MapOr(profiles["environments"]), "agent_configurations": configs}), true)
 }
 
 // ---------------------------------------------------------------- lock

@@ -4,12 +4,16 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/BurntSushi/toml"
 )
 
 // standInDocker: a "container" is the folder $FAKE_DOCKER. It writes down what
@@ -96,6 +100,9 @@ func TestParityWindowsLineEndsMeanTheSame(t *testing.T) {
 			}
 			answers[which+ends] = norm(answer, f.dirs)
 
+			if ends == "\n" {
+				continue
+			}
 			// A folder that an older Go CLI made: its commands kept the carriage returns.
 			plan := filepath.Join(filepath.Dir(filepath.Dir(f.run())), "matrix-plan.json")
 			text := readFile(plan)
@@ -160,7 +167,7 @@ func TestParityDockerMounts(t *testing.T) {
 		{"cache:/data", "cache", ""}, // a real volume keeps working
 		{"data:/data", "", `write "./data:/data" for that one`},
 		{"data/deep:/data", "", `write "./data/deep:/data"`},
-		{"$HOME/x:/data", "", "neither a docker volume nor a path"},
+		{"$HOME/x:/data", "", "write the path itself, or start it with ~/"},
 		{"/data", "", "must read FOLDER:/PATH/IN/THE/CONTAINER"},
 		{"./data:data", "", "must read FOLDER:/PATH/IN/THE/CONTAINER"},
 		{"./gone:/data", "", "DIR/gone does not exist"},
@@ -251,6 +258,8 @@ func TestParityDroppedSettings(t *testing.T) {
 		{"", `runner = { prefix = ["sudo", "-u", "x"] }`, `runner has prefix but no type`},
 		{"", `runner = { mounts = ["./x:/x"] }`, `runner has mounts but no type`},
 		{"", `runner = { type = "docker", image = "i", init = "true" }`, `write args = ["--init"]`},
+		{"", `rnuner = { type = "docker", image = "i" }`, "cell has no setting rnuner"},
+		{"", `environemnt = "e"`, "cell has no setting environemnt"},
 		{"", "[runer]\ntype = \"docker\"", "write [runner]"},
 	} {
 		var res [2][3]result
@@ -390,6 +399,32 @@ func TestParityOlderAttemptsWithoutTheMountedFolder(t *testing.T) {
 		os.WriteFile(filepath.Join(f.run(), "state.json"), nil, 0o644)
 		if res := again(); strings.Contains(res.stderr, "Traceback") {
 			t.Errorf("%s: %+v", which, res)
+		}
+	}
+}
+
+// Python rebuilds what an older Go CLI read from a file with Windows line ends
+// (its records hold that): the decoder's own answer for the same bytes.
+func TestParityTheOlderReadingOfWindowsLineEnds(t *testing.T) {
+	for _, text := range []string{
+		"a = \"\"\"\none\ntwo\"\"\"\n", "a = '''\none\ntwo\n'''\nb = 1\n", "a = '''one\ntwo'''\n", "a = \"\"\"\n\n\"\"\"\n",
+		"a = \"\"\"one \\\n   two\nthree\"\"\"\n", "a = '''one \\\n   two'''\n", "a = \"\"\"one\\\\\ntwo\"\"\"\n",
+		"a = [\"\"\"\none\n\"\"\",\n  \"x\\ny\"]\nb = \"x\\r\\ny\"\n", "[t]\nq = \"\"\"say \"\"hi\"\"\ntwo\"\"\"\"\"\n",
+		"a = 1 # \"\"\"\nb = '''\n# not a comment\n[x]\n'''\n", "a = \"x\\ny\"\n",
+	} {
+		windows := strings.ReplaceAll(text, "\n", "\r\n")
+		var old map[string]any
+		if _, err := toml.Decode(windows, &old); err != nil {
+			t.Fatal(err)
+		}
+		want, _ := json.Marshal(old)
+		cmd := exec.Command(python, "-I", "-c", `import json, sys
+sys.path.insert(0, sys.argv[1])
+from ajx import spec
+print(json.dumps(spec._older_raw(sys.argv[2])))`, filepath.Join(root, "skills", "ajx", "lib"), windows)
+		out, err := cmd.CombinedOutput()
+		if err != nil || canonJSON(string(out)) != canonJSON(string(want)) {
+			t.Errorf("%q: %v\npython %s\ngo     %s", windows, err, out, want)
 		}
 	}
 }

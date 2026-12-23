@@ -316,15 +316,6 @@ def _settings_record(spec, create, used=False):
             "cells": {cell: {name: tag(name, v) for name, v in values.items()} for cell, values in settings.items()}}, key
 
 
-def _windows_ends(value):
-    """`value` with every line end in its strings as Windows writes it."""
-    if isinstance(value, str):
-        return value.replace("\r\n", "\n").replace("\n", "\r\n")
-    if isinstance(value, dict):
-        return {k: _windows_ends(v) for k, v in value.items()}
-    return [_windows_ends(v) for v in value] if isinstance(value, list) else value
-
-
 def _compare_settings(c, spec):
     """Adds the settings that changed."""
     saved = _dict(c.record.get("settings"))
@@ -333,9 +324,7 @@ def _compare_settings(c, spec):
     today, unknown = _settings_record(spec, False)[0], False
     comparable = saved.get("key") is not None and saved["key"] == today["key"]
     cells = _dict(saved.get("cells"))
-    # the digests an older Go ajx made of a file with Windows line ends: it kept the carriage returns
-    windows = _settings_record({**spec, **{k: _windows_ends(spec.get(k)) for k in ("env", "adapters", "runner", "cells")}},
-                               False)[0]["cells"] if comparable else {}
+    older = _settings_record(spec["_older"], False)[0]["cells"] if comparable and spec.get("_older") else {}
     for name, words in SETTINGS:
         changed = []
         for cell in sorted(cells):
@@ -344,7 +333,7 @@ def _compare_settings(c, spec):
             was, is_ = _dict(cells[cell]).get(name), today["cells"][cell][name]
             if was is None and is_ is None:
                 continue
-            if was is None or is_ is None or comparable and was not in (is_, windows[cell][name]):
+            if was is None or is_ is None or comparable and was not in (is_, (older.get(cell) or {}).get(name)):
                 changed.append(cell)
             elif not comparable:
                 unknown = True

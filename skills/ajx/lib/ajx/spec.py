@@ -106,18 +106,82 @@ def load(path, *, cleanup_only=False, readiness=True):
     except OSError:   # a folder on the way may not be searched
         found = False
     _need(found, f"trial file not found: {path}")
-    text = _text(_read(path, "trial file"), path, "trial file")
+    text = _text(_read(path, "trial file"), path, "trial file").removeprefix("\ufeff")   # a byte order mark is not TOML
     try:
-        raw = tomllib.loads(text.removeprefix("\ufeff"))   # a byte order mark is not TOML; Go skips it too
+        raw = tomllib.loads(text)
     except (tomllib.TOMLDecodeError, RecursionError) as exc:
         raise SpecError(str(exc)) from None
     plugins.load(path.parent)
     try:
-        return _load(path, raw, cleanup_only, readiness)
+        spec = _load(path, raw, cleanup_only, readiness)
+        older = _older_raw(text)
+        if older not in (None, raw):
+            try:
+                spec["_older"] = _load(path, older, cleanup_only, readiness)
+            except (SpecError, AttributeError, TypeError, ValueError, OverflowError):
+                pass   # the older CLI refused the file, so it recorded nothing
+        return spec
     except SpecError:
         raise
     except (AttributeError, TypeError, ValueError, OverflowError) as exc:
         raise SpecError(str(exc)) from exc
+
+
+def _older_raw(text):
+    """The trial file as an older Go CLI read it, or None when that is no different. It kept the carriage returns of a
+    file with Windows line ends inside multi-line strings and recorded them: in matrix-plan.json, and in digests. That
+    reading is only compared with such records; nothing runs from it. internal/spec/older.go is the same."""
+    if "\r\n" not in text:
+        return None
+    from .plan_edit import string_lines
+    mark = next(c for c in map(chr, range(0xE000, 0xF8FF)) if c not in text)
+    lines = text.split("\n")
+    inside = string_lines(lines) + [False]
+    for i, line in enumerate(lines):
+        if line.endswith("\r"):
+            line = line[:-1]
+            opens = line.endswith(('"""', "'''"))                                # the first line end is not in the text
+            joined = (len(line) - len(line.rstrip("\\"))) % 2 and _basic(lines, i)   # nor one after a backslash
+            lines[i] = line + (mark if inside[i + 1] and not opens and not joined else "")
+    try:
+        raw = tomllib.loads("\n".join(lines))
+    except tomllib.TOMLDecodeError:
+        return None
+    return _map_texts(raw, lambda t: t.replace(mark + "\n", "\r\n"))
+
+
+def _basic(lines, i):
+    """Whether the multi-line string open at the end of line i is one in which a backslash means something."""
+    from .plan_edit import string_lines
+    probe = [line.removesuffix("\r") for line in lines[:i]] + [lines[i].removesuffix("\r"), "'''", ""]
+    return string_lines(probe)[-1]
+
+
+def _map_texts(value, change):
+    if isinstance(value, str):
+        return change(value)
+    if isinstance(value, dict):
+        return {k: _map_texts(v, change) for k, v in value.items()}
+    return [_map_texts(v, change) for v in value] if isinstance(value, list) else value
+
+
+def as_today(spec, saved):
+    """A recorded value with each text that an older Go CLI read differently as it is read today."""
+    texts = {}
+
+    def pair(old, now):
+        if isinstance(old, str) and isinstance(now, str) and old != now:
+            texts[old] = now
+        elif isinstance(old, dict) and isinstance(now, dict):
+            for k in old:
+                pair(old[k], now.get(k))
+        elif isinstance(old, list) and isinstance(now, list):
+            for a, b in zip(old, now):
+                pair(a, b)
+
+    if spec.get("_older"):
+        pair(spec["_older"], spec)
+    return _map_texts(saved, lambda t: texts.get(t, t)) if texts else saved
 
 
 def _load(path, raw, cleanup_only, readiness):
@@ -435,7 +499,10 @@ def runner_for(spec, cell):
     environment = environment_for(spec, cell)
     if environment:
         from .environments import EnvironmentRunner
-        return EnvironmentRunner(environment)
+        made = EnvironmentRunner(environment)
+        if spec.get("_older"):
+            made.older = environment_for(spec["_older"], cell)
+        return made
     conf = cell.get("runner") or spec.get("runner") or {"type": "local"}
     if isinstance(conf, str):
         conf = {"type": conf}
@@ -506,17 +573,18 @@ def _own_docker(conf):
 
 
 def _misspelt(key, want):
-    """`key` is `want` but for its case, its separators or up to two letters (one in a short name)."""
+    """`key` is `want` but for its case, its separators or up to two slips of a letter (one in a short name)."""
     if key == want:
         return False
     a, b = re.sub(r"[_\- ]", "", key.lower()), want.replace("_", "")
-    row = list(range(len(b) + 1))
+    rows = [[i + j for j in range(len(b) + 1)] for i in range(len(a) + 1)]
     for i, x in enumerate(a):
-        last, row[0] = row[0], i + 1
         for j, y in enumerate(b):
-            cost, last = last + (x != y), row[j + 1]
-            row[j + 1] = min(cost, row[j] + 1, last + 1)
-    return row[-1] <= min(2, len(b) // 5)
+            cost = min(rows[i][j] + (x != y), rows[i + 1][j] + 1, rows[i][j + 1] + 1)
+            if i and j and x == b[j - 1] and a[i - 1] == y:
+                cost = min(cost, rows[i - 1][j - 1] + 1)   # two letters swapped
+            rows[i + 1][j + 1] = cost
+    return rows[-1][-1] <= min(2, len(b) // 5)
 
 
 def wrapper_prefix(spec, cell):
@@ -532,7 +600,7 @@ def _token_warning(spec, cell):
     """The trial tags or cleans up with the run token, and nothing in the wrapper prefix carries it to where the worker
     runs."""
     name, conf = "AJX_RUN_TOKEN", cell.get("runner") or spec.get("runner")
-    texts = [spec["task"]["prompt_text"]] + [str(cmd.get("run") or "") for key in ("setup", "verify", "teardown") for cmd in spec[key]]
+    texts = [spec["task"]["prompt_text"]] + [str(cmd.get("run") or "") for key in ("setup", "preflight", "verify", "teardown") for cmd in spec[key]]
     prefix = conf.get("prefix") or []
     prefix = prefix if isinstance(prefix, str) else " ".join(map(str, prefix))
     if not any(name in text for text in texts) or "{run_token}" in prefix or name in prefix:

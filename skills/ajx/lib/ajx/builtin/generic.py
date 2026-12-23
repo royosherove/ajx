@@ -265,6 +265,10 @@ def _string_list(value):
     return value is None or isinstance(value, list) and all(isinstance(v, str) for v in value)
 
 
+def _list_of(value):
+    return [value] if isinstance(value, str) else list(value or [])
+
+
 def _mount_source(m, base):
     """(What docker gets for the left part of a mount, the path it is or None for a volume), read as docker compose
     reads it: ./x and ../x are beside trial.toml, ~ is the home folder, a bare name is a docker volume."""
@@ -278,18 +282,20 @@ def _mount_source(m, base):
         source = "/" + os.path.normpath(os.path.join(base, source)).lstrip("/")
         return source, source
     volume = _VOLUME_NAME.fullmatch(source)
-    if volume and not os.path.exists(os.path.join(base, source)):
+    if volume and not os.path.lexists(os.path.join(base, source)):
         return source, None
     if volume:
         raise ValueError(f'the mount "{m}" names a docker volume, and {source} is also beside trial.toml: write "./{m}" for '
                          f'that one, or args = ["-v", "{m}"] for the volume')
+    if source[0] in "$~":
+        raise ValueError(f'the mount "{m}" starts with something ajx does not fill in: write the path itself, or start it with ~/')
     raise ValueError(f'the mount "{m}" names neither a docker volume nor a path that ajx reads: write "./{m}" for a path '
                      "beside trial.toml, or start it with ~/ or /")
 
 
 def missing_mounts(conf, base):
     """The mounts whose folder is not there. docker would make an empty one in its place, owned by root."""
-    return sorted(f'the mount "{m}": {path} does not exist' for m, path in _missing_mounts(conf, base).items())
+    return sorted(f'the mount "{m}": {path} does not exist (a path that only docker knows goes into args = ["-v", "{m}"])' for m, path in _missing_mounts(conf, base).items())
 
 
 def _missing_mounts(conf, base):
@@ -357,20 +363,23 @@ class DockerRunner(Runner):
             if extra and Path(extra).exists():
                 out += ["-v", f"{extra}:{extra}"]
         base = Path(ctx["spec"]["path"]).parent if (ctx.get("spec") or {}).get("path") else Path(ws)
-        problems, missing = docker_problems(self.conf, base), _missing_mounts(self.conf, base)
-        # The worker tells its journey after [[teardown]], which may have removed a folder again: it goes on without it.
+        missing = _missing_mounts(self.conf, base)
+        # The worker tells its journey after [[teardown]], which may have removed a folder again, and also when an older
+        # ajx let it work with a setting that is refused today: it goes on without that mount.
         execute = ((ctx.get("state") or {}).get("stages") or {}).get("execute") or {}
-        if execute.get("status") not in ("done", "error", "interrupted"):
-            problems += missing_mounts(self.conf, base)
-        if problems:
+        problems = docker_problems(self.conf, base) + missing_mounts(self.conf, base)
+        if problems and execute.get("status") not in ("done", "error", "interrupted"):
             raise RuntimeError("; ".join(problems))
-        for m in self.conf.get("mounts") or []:
-            if m in missing:
+        for m in _list_of(self.conf.get("mounts")):
+            try:
+                source = _mount_source(m, base)[0]
+            except ValueError:
                 continue
-            out += ["-v", _mount_source(m, base)[0] + m[m.index(":"):]]
+            if m not in missing:
+                out += ["-v", source + m[m.index(":"):]]
         for name in sorted(env):
             out += ["-e", name]
-        out += list(self.conf.get("args") or []) + [self.conf["image"]]
+        out += _list_of(self.conf.get("args")) + [self.conf["image"]]
         return out + list(argv)
 
     def prepare_worker(self, ctx, argv, env):
