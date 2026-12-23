@@ -55,6 +55,7 @@ type Ctx struct {
 	StageName                 string
 	WatchStdout               io.Writer            // given all standard output of a ContextShell command; may be nil
 	LeftRunning               func(*util.Leftover) // given what a host command left running; nil leaves it alone
+	Log                       func(string)         // tells the person watching the run; may be nil
 	Extra                     M                    // anything else a plugin needs to stash
 }
 
@@ -70,6 +71,13 @@ func (c *Ctx) Context() context.Context {
 func (c *Ctx) Clone() *Ctx {
 	cp := *c
 	return &cp
+}
+
+// Say tells the person watching the run something, when anybody listens.
+func (c *Ctx) Say(text string) {
+	if c != nil && c.Log != nil {
+		c.Log(text)
+	}
 }
 
 // StageState is ctx["state"][stage] (Python Harness.stage_state).

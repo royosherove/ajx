@@ -296,6 +296,7 @@ func (r *Run) Ctx() *plugin.Ctx {
 		CheckEnv:                  util.MergeEnv(env, envcheck.CheckVars(r.Spec, runToken)),
 		EnvironmentProfile:        r.EnvironmentProfile,
 		AgentConfigurationProfile: r.ConfigurationProfile,
+		Log:                       func(text string) { r.Log(fmt.Sprintf("[%s] %s", r.RunID, text)) },
 	}
 	if r.EnvironmentProfile != nil && ctx.HomeDir != "" && len(archived) == 0 {
 		if mr, ok := r.Runner.(plugin.ManagedRunner); ok {
@@ -855,6 +856,9 @@ func (r *Run) stageExecute() error {
 	merged := util.Copy(r.execState())
 	for k, v := range proc {
 		merged[k] = v
+	}
+	if util.S(proc["runner_problem"]) != "" {
+		stop = "unknown"
 	}
 	merged["stop_reason"] = stop
 	r.State["execute"] = merged

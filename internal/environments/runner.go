@@ -52,6 +52,9 @@ type EnvironmentRunner struct {
 	shielded          bool    // from an interruption or the start of a removal: Docker commands get their own session
 	hurried           float64 // after an interruption: the most seconds one Docker command may take (0: no such limit)
 	dockerBinary      string
+	started           startedExec   // the last command that Wrap made
+	clockSkew         time.Duration // how far Docker's clock is ahead of this one
+	skewKnown         bool
 	coordinatorPath   string
 
 	docker   DockerFunc
@@ -1418,8 +1421,9 @@ func (r *EnvironmentRunner) Wrap(argv []string, ctx *plugin.Ctx, env map[string]
 		// container, with quoted names generated only from validated identifiers.
 		assignments[i] = `"` + key + "=${" + key + `}"`
 	}
+	r.started = startedExec{"ajx-env-" + uuidHex()[:16], util.S(data["Id"]), util.S(util.Get(data, "State", "StartedAt"))}
 	script := "umask 077; exec /usr/bin/env -i " + strings.Join(assignments, " ") + ` "$@"`
-	out = append(out, util.S(data["Id"]), "/bin/sh", "-c", script, "ajx-env")
+	out = append(out, util.S(data["Id"]), "/bin/sh", "-c", script, r.started.mark)
 	return append(out, args...), nil
 }
 
@@ -1450,6 +1454,7 @@ func (r *EnvironmentRunner) ShellChecked(command string, ctx *plugin.Ctx, timeou
 	if r.backend == "container" && r.hurried == silentDocker {
 		return nil, envError("Docker gave no answer since the stop, so the command was not started")
 	}
+	began := time.Now()
 	argv, err := r.self().Wrap([]string{"/bin/sh", "-c", command}, ctx, fullEnv)
 	var result util.M
 	if err == nil {
@@ -1459,6 +1464,23 @@ func (r *EnvironmentRunner) ShellChecked(command string, ctx *plugin.Ctx, timeou
 			cwd, watch = ctx.Workspace, ctx.WatchStdout
 		}
 		result, err = tailProcess(ctx.Context(), argv, cwd, timeout, fullEnv, watch)
+	}
+	if code, ended := result["exit_code"].(int64); err == nil && ended {
+		var note, problem string
+		var timedOut bool
+		code, note, problem, timedOut, err = r.settle(ctx, "the command", code, util.S(result["stderr"]), began.Add(time.Duration(timeout*float64(time.Second))))
+		result["exit_code"] = code
+		if note != "" {
+			result["docker_note"], result["stopped_at"] = note, util.Now()
+		}
+		if timedOut || problem != "" || err != nil {
+			result["exit_code"], result["timed_out"] = nil, timedOut
+		}
+		if problem != "" {
+			result["error"] = problem
+			result["stderr"] = strings.TrimLeft(util.S(result["stderr"])+"\najx: "+problem, "\n")
+			err = envError(problem)
+		}
 	}
 	if err != nil {
 		if util.Interrupted(err) || ctx.Context().Err() != nil {

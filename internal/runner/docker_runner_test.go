@@ -34,15 +34,23 @@ create)
     [ -n "$seen" ] && printf '%s\n' "$a" >> "$d/$id.argv"
     [ "$a" = "img:1" ] && seen=1
   done
+  echo '{"Status":"created","StartedAt":"0001-01-01T00:00:00Z"}' > "$d/$id.state"
   : > "$d/$id.alive"; echo "$id" ;;
 start)
   id=$4; set --
   while IFS= read -r line; do set -- "$@" "$line"; done < "$d/$id.argv"
-  "$@"; code=$?
-  rm -f "$d/$id.alive"; exit $code ;;
+  [ -e "$d/no-program" ] && { echo "Error response from daemon: exec: no such program in the image" >&2; exit 127; }
+  echo '{"Status":"running","Running":true,"StartedAt":"2026-01-01T00:00:00Z"}' > "$d/$id.state"
+  ran() { "$@"; echo "{\"Status\":\"exited\",\"ExitCode\":$?,\"StartedAt\":\"2026-01-01T00:00:00Z\"}" > "$d/$id.new"; mv "$d/$id.new" "$d/$id.state"; }
+  if [ -e "$d/cut" ]; then # the connection is lost, the container goes on
+    ran "$@" > /dev/null 2>&1 & sleep 0.3
+    echo "error waiting for container: unexpected EOF" >&2; exit 0
+  fi
+  ran "$@"; exit "$(sed 's/.*ExitCode":\([0-9]*\).*/\1/' "$d/$id.state")" ;;
 container)
   [ -e "$d/down" ] && down
-  [ -e "$d/$5.alive" ] && { echo "$5"; exit 0; }
+  [ -e "$d/lost" ] && [ "$4" != "{{.Id}}" ] && down
+  [ -e "$d/$5.alive" ] && { [ "$4" = "{{.Id}}" ] && echo "$5" || cat "$d/$5.state"; exit 0; }
   echo "Error response from daemon: No such container: $5" >&2; exit 1 ;;
 rm)
   [ -e "$d/down" ] && down
@@ -109,12 +117,12 @@ func TestDockerRunnerRunThatEndsByItselfLeavesNoContainer(t *testing.T) {
 		t.Fatal("the worker's output was not captured through the container")
 	}
 	calls := dockerCalls(t, dir)
-	if !strings.Contains(calls, "create --rm -i ") || !strings.Contains(calls, " --name mine img:1 sh -c ") ||
+	if !strings.Contains(calls, "create -i ") || !strings.Contains(calls, " --name mine img:1 sh -c ") ||
 		!strings.Contains(calls, "start -a -i ") {
 		t.Fatalf("the trial's own options must reach docker create:\n%s", calls)
 	}
-	if strings.Contains(calls, "\nrm ") || len(liveContainers(t, dir)) != 0 {
-		t.Fatalf("a container that ended needs no removal and leaves nothing:\n%s", calls)
+	if strings.Count(calls, "\nrm ") != 1 || len(liveContainers(t, dir)) != 0 {
+		t.Fatalf("a container that ended is removed once ajx knows how it ended:\n%s", calls)
 	}
 	if exists(filepath.Join(r.RunDir, "runner.container.json")) {
 		t.Fatal("the container record must go once the container is confirmed gone")

@@ -39,15 +39,23 @@ create)
     [ -n "$seen" ] && printf '%s\n' "$a" >> "$d/$id.argv"
     [ "$a" = "img:1" ] && seen=1
   done
+  echo '{"Status":"created","StartedAt":"0001-01-01T00:00:00Z"}' > "$d/$id.state"
   : > "$d/$id.alive"; echo "$id" ;;
 start)
   id=$4; set --
   while IFS= read -r line; do set -- "$@" "$line"; done < "$d/$id.argv"
-  "$@"; code=$?
-  rm -f "$d/$id.alive"; exit $code ;;
+  [ -e "$d/no-program" ] && { echo "Error response from daemon: exec: no such program in the image" >&2; exit 127; }
+  echo '{"Status":"running","Running":true,"StartedAt":"2026-01-01T00:00:00Z"}' > "$d/$id.state"
+  ran() { "$@"; echo "{\"Status\":\"exited\",\"ExitCode\":$?,\"StartedAt\":\"2026-01-01T00:00:00Z\"}" > "$d/$id.new"; mv "$d/$id.new" "$d/$id.state"; }
+  if [ -e "$d/cut" ]; then # the connection is lost, the container goes on
+    ran "$@" > /dev/null 2>&1 & sleep 0.3
+    echo "error waiting for container: unexpected EOF" >&2; exit 0
+  fi
+  ran "$@"; exit "$(sed 's/.*ExitCode":\([0-9]*\).*/\1/' "$d/$id.state")" ;;
 container)
   [ -e "$d/down" ] && down
-  [ -e "$d/$5.alive" ] && { echo "$5"; exit 0; }
+  [ -e "$d/lost" ] && [ "$4" != "{{.Id}}" ] && down
+  [ -e "$d/$5.alive" ] && { [ "$4" = "{{.Id}}" ] && echo "$5" || cat "$d/$5.state"; exit 0; }
   echo "Error response from daemon: No such container: $5" >&2; exit 1 ;;
 rm)
   [ -e "$d/down" ] && down
@@ -115,10 +123,10 @@ class DockerRunnerStopTest(StandInDockerCase):
         self.assertEqual(state["execute"]["stop_reason"], "exit")
         self.assertIn("fake-run", (run.run_dir / "execute.raw.jsonl").read_text())
         calls = self.calls()
-        self.assertIn("create --rm -i ", calls)
+        self.assertIn("create -i ", calls)
         self.assertIn(" --name mine img:1 sh -c ", calls)  # the trial's own options reach docker create
         self.assertIn("start -a -i ", calls)
-        self.assertNotIn("\nrm ", calls)
+        self.assertEqual(calls.count("\nrm "), 1)  # once ajx knows how it ended
         self.assertEqual(self.alive(), [])
         self.assertFalse((run.run_dir / "runner.container.json").exists())
 
