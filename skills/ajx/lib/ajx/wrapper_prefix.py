@@ -2,10 +2,14 @@
 
 Some programs keep their arguments apart (sudo, docker exec): they get the worker's words as they are.
 ssh joins its arguments with spaces and hands the line to a shell on the other side: it gets one quoted
-line, so nothing in the task text, an argument or a path is read as a command there.
+line, so nothing in the task text, an argument or a path is read as a command there. sudo -i and sudo -s make a
+line of the words again and spoil some: see _packed.
 """
+import os
 import re
 import shlex
+import shutil
+import stat
 
 from .util import _PLACEHOLDER
 
@@ -48,6 +52,23 @@ _TAKES_COMMAND = re.compile("-[A-Za-z]*c|-c[a-z]{1,2}|--run")
 _ONLY_OPTIONS = re.compile(_OPTIONS, re.A)
 # ssh's own options that take the next item as their value: `-p 22`, `-tp 22`
 _SSH_VALUE = re.compile("-[^BbcDEeFIiJLlmOoPpQRSWw-]*[BbcDEeFIiJLlmOoPpQRSWw]")
+# These change [env], or start the worker where it is not set.
+DROPS_ENV = {"sudo", "docker", "podman", "nerdctl", "kubectl", "oc", "devcontainer", "systemd-run"}
+# These run the worker on this machine as this user, but it may see other files or no network there.
+SANDBOXES = {"firejail", "bwrap", "sandbox-exec", "chroot", "unshare", "nsenter", "apptainer", "singularity", "distrobox", "toolbox"}
+# These only start the worker: same machine, same user, same variables.
+ONLY_STARTS = {"env", "nice", "ionice", "nohup", "setsid", "stdbuf", "timeout", "gtimeout", "time", "chrt", "taskset", "numactl",
+               "caffeinate", "arch", "strace", "xvfb-run", "exec", "command", "@", "*", "0"}
+_OPTION_LIKE = re.compile(r"-|\d|[A-Za-z_]\w*=", re.A)
+_KEEPS_ENV = re.compile("-[A-Za-z]*E|--preserve-env|--scope")
+# sudo's options: `-i`, `-Hiu x`; and those that take the next word as their value
+_SUDO_SHELL_FLAG = re.compile(r"-[^-ugpCDhRrtTU]*[is].*|--log(?:in?)?|--sh(?:e(?:ll?)?)?")
+_SUDO_VALUE_FLAG = re.compile("-[^-ugpCDhRrtTU]*[ugpCDhRrtTU]|--(?:user|group|chdir|chroot|close-from|command-timeout|host|prompt"
+                              "|role|type|other-user)")
+# a script that hands "$@" on to a shell, and signs that it quotes them itself
+_ALL_ARGUMENTS = re.compile(r"\$\{?[@*]")
+_QUOTES_ITSELF = re.compile(r"%q|@Q|\(q|:q|\bsed\b|quote|escape", re.A | re.I)
+_ARGS_TO_SHELL = re.compile(r"""[ \t\n\r\f]-[A-Za-z]*c[ \t\n\r\f]+["']?\$\{?[@*]""")
 _SPECIAL = re.compile(r"[^\w@%+=:,./ -]")
 
 
@@ -55,6 +76,7 @@ _SPECIAL = re.compile(r"[^\w@%+=:,./ -]")
 # braces (bash 3.2 of macOS expands {a,b} here), characters above U+FFFF (a tcsh cuts them to one byte: an emoji becomes
 # a backtick), bytes that are no UTF-8, and characters that are not ASCII among the last four, next to the quote.
 _HIDDEN = re.compile("""[\n!\\\\'"$`{}\udc80-\udcff\U00010000-\U0010ffff]|[^\x00-\x7f](?=(?s:.{0,3})\\Z)""")
+_HIDDEN_ASCII = re.compile("""[\n!\\\\'"$`{}]|[^\x00-\x7f]""")
 _NEAR_QUOTE = re.compile("[^\x00-\x7f].{0,3}'")   # there a quote can be taken as a part of the character
 
 
@@ -64,28 +86,71 @@ _PUT_BACK = ("""set -- "$(printf "\\012.")"; case ${LC_ALL:-${LC_CTYPE:-${LANG-}
              """*) set -- "$1" "${LC_ALL-}"; export LC_ALL=C;; esac; exec ${2+env} ${2+"LC_ALL=$2"} """)
 
 
-def _line(argv):
+def _line(argv, ascii_only=False):
     """argv as one line for a shell ajx does not know. Between single quotes csh still reads a line end and `!`, fish a
     backslash, and a bash in a Chinese or Japanese locale takes the last byte of a character and the quote after it as
     one character (GBK on macOS; with a digit between them GB18030 on Linux too). A line with one of these goes to sh,
-    as words that printf puts back: sh reads none of the text as code."""
+    as words that printf puts back: sh reads none of the text as code. ascii_only hides every character that is not ASCII."""
     line = shlex.join(argv)
     if not re.search(r"[\n!\\]|[^\x00-\x7f]", line) or "\0" in line:   # no program starts with a NUL in its arguments
         return line
     # env would take a=b/tool as an assignment; nice takes it as the program
     start = _PUT_BACK + ("${2+nice} ${2+-n} ${2+0} " if "=" in argv[0] else "")
-    return f"sh -c '{start}{' '.join(map(_printed, argv))}'"
+    return f"sh -c '{start}{' '.join(_printed(word, ascii_only) for word in argv)}'"
 
 
-def _printed(word):
+def _printed(word, ascii_only=False):
     """word for sh, in double quotes, with nothing in it that a shell reads. $(...) drops line ends: they follow as ${1%.}."""
     text = word.rstrip("\n")
     ends = "${1%.}" * (len(word) - len(text))
-    hidden = _HIDDEN.sub(lambda m: "".join(f"\\{byte:03o}" for byte in m[0].encode("utf-8", "surrogateescape")), text)
+    hidden = (_HIDDEN_ASCII if ascii_only else _HIDDEN).sub(lambda m: "".join(f"\\{byte:03o}" for byte in m[0].encode("utf-8", "surrogateescape")), text)
     if hidden != text:
         hidden = re.sub("^-", r"\\055", hidden)   # no option of printf
         hidden = f"""$(printf "{hidden.replace("%", "%%")}")"""
     return f'"{hidden}{ends}"'
+
+
+def _packed_script(argv):
+    """The command for a program that spoils some of its words. sudo -i and sudo -s put a backslash before each sign but
+    `$`, join the words and give them to a shell: a line end and an empty word are gone, $20 becomes 0, and in a GBK or
+    Big5 locale a character takes the backslash with it. systemd-run fills in ${NAME}. So sh gets the command as
+    printf text without any of these. "" when it has none of them: then it stays as it is."""
+    if all(word and word.isascii() and not re.search(r"[$\n!\\]", word) for word in argv):
+        return ""
+    hidden = re.sub("""[\x01-\x1f\x7f!\\\\'"$`{}]""", lambda m: f"\\{ord(m[0]):03o}", "exec " + _line(argv, True))
+    return f"""eval "`printf '{hidden.replace("%", "%%")}'`\""""
+
+
+def _packed(argv):
+    script = _packed_script(argv)
+    return ["sh", "-c", script] if script else list(argv)
+
+
+def _packed_line(argv):
+    """_packed as one line for a shell. Each sign has a backslash of its own, which every shell reads the same, and
+    sudo leaves alone."""
+    script = _packed_script(argv)
+    return "sh -c " + _backslashed(script) if script else shlex.join(argv)
+
+
+def _backslashed(text):
+    return re.sub("([^A-Za-z0-9_])", r"\\\1", text)
+
+
+def _spoils(words):
+    """Whether these words run sudo -i, sudo -s or systemd-run."""
+    for i, word in enumerate(words):
+        rest = words[i + 1:]
+        if _name(word) == "systemd-run" and "--scope" not in rest:
+            return True
+        if _name(word) not in ("sudo", "doas"):
+            continue
+        k = 0
+        while k < len(rest) and (rest[k].startswith("-") and rest[k] != "--" or re.match(r"[A-Za-z_]\w*=", rest[k], re.A)):
+            if _SUDO_SHELL_FLAG.fullmatch(rest[k]):
+                return True
+            k += 2 if _SUDO_VALUE_FLAG.fullmatch(rest[k]) else 1
+    return False
 
 
 def _name(word):
@@ -162,6 +227,10 @@ def _steps(text):
     return [[] if re.search("[<|]", part) else _command(_words(part)) for part in re.split(r"&&|\|\||[;\n]", text)]
 
 
+def _split(text):
+    return re.split(r"&&|\|\||[;\n]", _plain(text))
+
+
 def _is_shell(word):
     return _name(word) in SHELLS and "=" not in word
 
@@ -223,6 +292,8 @@ class Prefix:
         # `sh -c 'ssh host bash -lc "$@"' sh`: a shell behind the ssh in one item
         names = _words(self.items[self.at]) if self.at else []
         self.behind = any(_joins(w) and any(map(_is_shell, names[i + 1:])) for i, w in enumerate(names))
+        # the worker's words go through sudo -i or the like: see _packed
+        self.spoils = _spoils(self.items) or any(_spoils(_words(step)) for step in _split(" ".join(self.items)))
         self.joins = (self.operator or last.endswith("-c") or self.awaits or self.at == 0) if self.explicit is None else (
             self.explicit or (self.awaits and bool(self.at)))   # false: ssh is only a name, but `sh -c` still takes one line
 
@@ -250,6 +321,11 @@ class Prefix:
         if self.at == 0 and apart:
             return (f"runner.shell_join = false cannot be used with {self.program}: it joins its arguments into "
                     "one line for a shell, so words of the task text could run as commands. Leave shell_join out")
+        script_joins = self._script_joins() if self.explicit is None else ""
+        if script_joins:
+            return (f"runner.prefix runs a script that hands its arguments to {script_joins}, which makes one line of them for a "
+                    "shell: words of the task text would run as commands. Set runner.shell_join = true (ajx then quotes the "
+                    "worker's command once), or shell_join = false when the script quotes them itself")
         if self.at is None or self.operator or apart:
             return ""
         several = self.joiners > 1 or (self.behind and self.at == self.script)
@@ -266,6 +342,86 @@ class Prefix:
                     "that command once more. End it in a shell ajx knows (bash -lc) or in an operator, for example "
                     f"{RIGHT}")
         return ""
+
+    def _script_joins(self):
+        """The program to which a shell script in this prefix hands its arguments and which joins them for a shell
+        (`ssh host "$@"`), or "".
+        shortcut: only a script named by its full path, or a first program found on PATH, is read, and only steps that
+        name "$@" or $*; one that keeps them in a variable first gets the warning alone."""
+        if self.at is not None:
+            return ""
+        for i, item in enumerate(self.items):
+            path = item if i or "/" in item else shutil.which(item) or ""
+            try:
+                info = os.stat(path) if path.startswith("/") else None
+                if not info or not stat.S_ISREG(info.st_mode) or info.st_size > 65536:
+                    continue
+                with open(path, "rb") as f:
+                    text = f.read().decode("utf-8", "surrogateescape")
+            except (OSError, ValueError):
+                continue
+            first = text.split("\n", 1)[0]
+            if not first.startswith("#!") or "sh" not in first or _QUOTES_ITSELF.search(text):
+                continue
+            text = re.sub(r"(?m)^[ \t\n\r\f]*#.*$", "", text.replace("\\\n", " "))
+            for step in re.split(r"&&|\|\||[;\n]", text):
+                if not _ALL_ARGUMENTS.search(step):
+                    continue
+                words = _command(_words(step))
+                for k, word in enumerate(words):
+                    name = _name(word)
+                    if (name in SSH or name == "eval" or (_is_shell(word) and _ARGS_TO_SHELL.search(step))) and _runs(words, k):
+                        return name
+        return ""
+
+    def reach(self):
+        """What of ajx reaches the worker: (env, by, here). env: "yes", "no" or "" (ajx cannot tell) for the variables
+        that ajx sets; by is the program that keeps them back. here: the worker runs on this machine, as this user, with
+        the files and the network that ajx has."""
+        if self.at is not None and self.explicit is not False:
+            found = next((_name(w) for w in _words(self.items[self.at]) if _name(w) in SSH), "")
+            return ("no", found, False) if found else ("", self.program, False)
+        words = self.items
+        if self.script is not None:   # the steps of the script that start the worker
+            steps = [step for step in _split(self.items[self.script]) if _ALL_ARGUMENTS.search(step)]
+            if not steps:
+                return "", self.program, False
+            words = self.items[:self.script] + [w for step in steps for w in _command(_words(step))]
+        here = True
+        for i, word in enumerate(words):
+            name = _name(word)
+            if (word == "-i" and i and _name(words[i - 1]) == "env") or word in ("--ignore-environment", "--clearenv"):
+                return "no", _name(words[0]), False
+            if name in DROPS_ENV:
+                if any(map(_KEEPS_ENV.fullmatch, words[i + 1:])):
+                    return "yes", "", False
+                return "no", name, False
+            if name in SANDBOXES:
+                return ("no", name, False) if "--clearenv" in words else ("yes", "", False)
+            if not (name in ONLY_STARTS or _OPTION_LIKE.match(word) or (_is_shell(word) and name not in USER_SHELLS)):
+                return "", self.program, False
+        return "yes", self.program, here
+
+    def env_warning(self, groups):
+        """(text, names): which of the names that ajx sets for the worker do not get through this prefix. groups are
+        (what it is, name). A name that the prefix itself mentions is left out."""
+        env, by, _ = self.reach()
+        if env == "yes":
+            return "", []
+        own, missing = set(re.split("[^A-Za-z0-9_]+", " ".join(self.items))), {}
+        for what, name in groups:
+            if name not in own:
+                missing.setdefault(name, what)
+        if not missing:
+            return "", []
+        names = ", ".join(f"{name} ({what})" for name, what in missing.items())
+        rest = ("uses what its own side has. Set them on that side, or, for a value that is no secret, end runner.prefix "
+                "with env NAME=value")
+        if env == "no":
+            return (f"the worker does not get what ajx sets here: {names}. {by} in runner.prefix does not pass it on, so the "
+                    f"worker {rest}"), list(missing)
+        return (f"ajx cannot tell whether runner.prefix ({by} ...) passes on what ajx sets here: {names}. If it does not, the "
+                f"worker {rest}"), list(missing)
 
     def warning(self):
         """What ajx cannot know about this prefix, or ""."""
@@ -299,6 +455,9 @@ class Prefix:
         if problem:
             raise ValueError(problem)
         items = list(self.items)
+        if self.spoils and any(f"{{{name}}}" in "".join(items) and re.search(r"[$\n]", value) for name, value in values.items()):
+            raise ValueError(_bad_path(next(name for name in sorted(values) if f"{{{name}}}" in "".join(items)
+                                            and re.search(r"[$\n]", values[name]))))
         # From `start` on a shell reads the items as text: there a path is quoted too.
         start = len(items)
         if self.awaits and self.explicit is False:
@@ -316,13 +475,19 @@ class Prefix:
                         _PLACEHOLDER.sub(lambda m: values.get(m[1], m[0]), items[i]))
         if start < len(items):
             items[start:] = _fill_shell("\0".join(items[start:]), values, True).split("\0")
+        # ssh host bash -lc: the remote shell reads the line first, then bash does
+        twice = self.awaits and self.at is not None and self.explicit is not False
+        if self.spoils and self.joins:
+            line = _packed_line(argv)
+            return items + [_backslashed(line) if twice else line]
+        if self.spoils:
+            return items + _packed(argv)
         if not self.joins:
             return items + list(argv)
         # a local `bash -c` is a shell ajx knows; so is no shell at all (`tool -c`)
         plain = self.at is None and not self.operator and (self.posix or not self.awaits) and not self.explicit
         line = shlex.join(argv) if plain and all(map(str.isascii, argv)) else _line(argv)
-        if self.awaits and self.at is not None and self.explicit is not False:
-            # ssh host bash -lc: the remote shell reads the line first, then bash does
+        if twice:
             line = shlex.quote(line)
         return items + [line]
 

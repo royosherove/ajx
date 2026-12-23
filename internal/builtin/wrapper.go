@@ -3,6 +3,9 @@ package builtin
 import (
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -17,7 +20,8 @@ import (
 // Some programs keep their arguments apart (sudo, docker exec): they get the
 // worker's words as they are. ssh joins its arguments with spaces and hands
 // the line to a shell on the other side: it gets one quoted line, so nothing
-// in the task text, an argument or a path is read as a command there.
+// in the task text, an argument or a path is read as a command there. sudo -i
+// and sudo -s make a line of the words again and spoil some: see packed.
 
 func wordSet(words string) map[string]bool {
 	set := map[string]bool{}
@@ -44,6 +48,26 @@ var (
 	keepsApart = wordSet("sudo doas env nice ionice nohup setsid stdbuf timeout gtimeout time docker podman nerdctl " +
 		"kubectl oc devcontainer firejail bwrap sandbox-exec chroot unshare nsenter chrt taskset numactl systemd-run " +
 		"caffeinate arch strace xvfb-run")
+
+	// These change [env], or start the worker where it is not set.
+	dropsEnv = wordSet("sudo docker podman nerdctl kubectl oc devcontainer systemd-run")
+	// These run the worker on this machine as this user, but it may see other files or no network there.
+	sandboxes = wordSet("firejail bwrap sandbox-exec chroot unshare nsenter apptainer singularity distrobox toolbox")
+	// These only start the worker: same machine, same user, same variables.
+	onlyStarts = wordSet("env nice ionice nohup setsid stdbuf timeout gtimeout time chrt taskset numactl caffeinate arch strace " +
+		"xvfb-run exec command @ * 0")
+	keepsEnv = regexp.MustCompile(`^(?:-[A-Za-z]*E|--preserve-env|--scope)$`)
+	// sudo's options: `-i`, `-Hiu x`; and those that take the next word as their value
+	sudoShellFlag = regexp.MustCompile(`^(?:-[^-ugpCDhRrtTU]*[is].*|--log(?:in?)?|--sh(?:e(?:ll?)?)?)$`)
+	sudoValueFlag = regexp.MustCompile(`^(?:-[^-ugpCDhRrtTU]*[ugpCDhRrtTU]|--(?:user|group|chdir|chroot|close-from|` +
+		`command-timeout|host|prompt|role|type|other-user))$`)
+	// a script that hands "$@" on to a shell, and signs that it quotes them itself
+	allArguments = regexp.MustCompile(`\$\{?[@*]`)
+	quotesItself = regexp.MustCompile(`(?i)%q|@Q|\(q|:q|\bsed\b|quote|escape`)
+	argsToShell  = regexp.MustCompile(`\s-[A-Za-z]*c\s+["']?\$\{?[@*]`)
+	continued    = regexp.MustCompile(`\\\n`)
+	commentLine  = regexp.MustCompile(`(?m)^\s*#.*$`)
+	notPlain     = regexp.MustCompile(`[^A-Za-z0-9_]`)
 
 	shellBreaks = regexp.MustCompile("[\\s\\v\\x00;&|()<>'\"`$\\\\{}]+")
 	// A step that starts with a launcher (or one of keepsApart) runs the
@@ -98,14 +122,17 @@ const putBack = `set -- "$(printf "\012.")"; case ${LC_ALL:-${LC_CTYPE:-${LANG-}
 // the quote after it as one character (GBK on macOS; with a digit between
 // them GB18030 on Linux too). A line with one of these goes to sh, as words
 // that printf puts back: sh reads none of the text as code.
-func joinedLine(argv []string) string {
+func joinedLine(argv []string) string { return lineFor(argv, false) }
+
+// lineFor is joinedLine; ascii also hides every character that is not ASCII.
+func lineFor(argv []string, ascii bool) string {
 	line := util.ShellJoin(argv)
 	if !strings.ContainsAny(line, "\n!\\") && isASCII(line) || strings.Contains(line, "\x00") { // no program starts with a NUL in its arguments
 		return line
 	}
 	words := make([]string, len(argv))
 	for i, word := range argv {
-		words[i] = printedWord(word)
+		words[i] = printedWord(word, ascii)
 	}
 	start := putBack
 	if strings.Contains(argv[0], "=") { // env would take a=b/tool as an assignment; nice takes it as the program
@@ -121,14 +148,14 @@ func joinedLine(argv []string) string {
 // above U+FFFF (a tcsh cuts them to one byte: an emoji becomes a backtick),
 // bytes that are no UTF-8, and characters that are not ASCII among the last
 // four, next to the quote.
-func printedWord(word string) string {
+func printedWord(word string, ascii bool) string {
 	text := strings.TrimRight(word, "\n")
 	var out strings.Builder
 	left, hidden := utf8.RuneCountInString(text), false
 	for i, c := range text {
 		_, size := utf8.DecodeRuneInString(text[i:])
 		raw := text[i : i+size]
-		if hasWide(raw) || strings.Contains("\n!\\'\"$`{}", raw) || c > 0x7f && left <= 4 {
+		if hasWide(raw) || strings.Contains("\n!\\'\"$`{}", raw) || c > 0x7f && (ascii || left <= 4) {
 			hidden = true
 			for _, b := range []byte(raw) {
 				fmt.Fprintf(&out, `\%03o`, b)
@@ -147,6 +174,73 @@ func printedWord(word string) string {
 		octal = `\055` + octal[1:] // no option of printf
 	}
 	return `"$(printf "` + octal + `")` + ends + `"`
+}
+
+// packed is argv for a program that spoils some of its words. sudo -i and
+// sudo -s put a backslash before each sign but `$`, join the words and give
+// them to a shell: a line end and an empty word are gone, $20 becomes 0, and
+// in a GBK or Big5 locale a character takes the backslash with it. systemd-run
+// fills in ${NAME}. So sh gets the command as printf text without any of
+// these. A command that has none of them stays as it is.
+func packed(argv []string) []string {
+	if script := packedScript(argv); script != "" {
+		return []string{"sh", "-c", script}
+	}
+	return argv
+}
+
+func packedScript(argv []string) string {
+	plain := true
+	for _, word := range argv {
+		plain = plain && word != "" && isASCII(word) && !strings.ContainsAny(word, "$\n!\\")
+	}
+	if plain {
+		return ""
+	}
+	var text strings.Builder
+	for _, b := range []byte("exec " + lineFor(argv, true)) {
+		if b == '%' {
+			text.WriteString("%%")
+		} else if b > 0 && b < ' ' || b > '~' || strings.IndexByte("!\\'\"$`{}", b) >= 0 {
+			fmt.Fprintf(&text, `\%03o`, b)
+		} else {
+			text.WriteByte(b)
+		}
+	}
+	return "eval \"`printf '" + text.String() + "'`\""
+}
+
+// packedLine is packed as one line for a shell. Each sign has a backslash of
+// its own, which every shell reads the same, and sudo leaves alone.
+func packedLine(argv []string) string {
+	if script := packedScript(argv); script != "" {
+		return "sh -c " + backslashed(script)
+	}
+	return util.ShellJoin(argv)
+}
+
+func backslashed(text string) string { return notPlain.ReplaceAllString(text, `\$0`) }
+
+// spoils says whether these words run sudo -i, sudo -s or systemd-run.
+func spoils(words []string) bool {
+	for i, word := range words {
+		switch rest := words[i+1:]; programName(word) {
+		case "systemd-run":
+			if !util.Contains(rest, "--scope") {
+				return true
+			}
+		case "sudo", "doas":
+			for k := 0; k < len(rest) && (strings.HasPrefix(rest[k], "-") && rest[k] != "--" || assignment.MatchString(rest[k])); k++ {
+				if sudoShellFlag.MatchString(rest[k]) {
+					return true
+				}
+				if sudoValueFlag.MatchString(rest[k]) {
+					k++
+				}
+			}
+		}
+	}
+	return false
 }
 
 func isASCII(s string) bool { return !strings.ContainsFunc(s, func(c rune) bool { return c > 0x7f }) }
@@ -307,7 +401,8 @@ type WrapperPrefix struct {
 	unclear  bool   // ends in an option that takes a command, and ajx cannot tell whether a shell reads it
 	behind   bool   // the item at `at` names a shell after the joining program
 	joins    bool
-	script   int // the script of a shell further to the left (`sh -c '... "$@"' sh`), or -1
+	spoils   bool // the worker's words go through sudo -i or the like: see packed
+	script   int  // the script of a shell further to the left (`sh -c '... "$@"' sh`), or -1
 }
 
 // WrapperPrefixOf is the prefix of a built-in wrapper runner, else nil.
@@ -428,6 +523,10 @@ func (r *WrapperRunner) prefix() *WrapperPrefix {
 			seen = seen || isJoiner(w)
 		}
 	}
+	p.spoils = spoils(p.items)
+	for _, step := range shellSteps.Split(plainText(strings.Join(p.items, " ")), -1) {
+		p.spoils = p.spoils || spoils(shellWords(step))
+	}
 	p.joins = p.operator || strings.HasSuffix(last, "-c") || p.awaits || p.at == 0
 	if p.explicit != nil { // false: ssh is only a name, but `sh -c` still takes one line
 		p.joins = *p.explicit || (p.awaits && p.at > 0)
@@ -469,6 +568,10 @@ func (p *WrapperPrefix) Problem() string {
 		return fmt.Sprintf("runner.shell_join = false cannot be used with %s: it joins its arguments into "+
 			"one line for a shell, so words of the task text could run as commands. Leave shell_join out",
 			p.program)
+	case p.explicit == nil && p.scriptJoins() != "":
+		return fmt.Sprintf("runner.prefix runs a script that hands its arguments to %s, which makes one line of them for a "+
+			"shell: words of the task text would run as commands. Set runner.shell_join = true (ajx then quotes the "+
+			"worker's command once), or shell_join = false when the script quotes them itself", p.scriptJoins())
 	case p.at < 0 || p.operator || apart:
 		return ""
 	case several && (p.at == 0 || p.explicit != nil):
@@ -490,6 +593,142 @@ func (p *WrapperPrefix) Problem() string {
 			"that command once more. End it in a shell ajx knows (bash -lc) or in an operator, for example " + rightPrefix
 	}
 	return ""
+}
+
+// scriptJoins is the program to which a shell script in this prefix hands its
+// arguments and which joins them for a shell (`ssh host "$@"`), or "".
+// shortcut: only a script named by its full path, or a first program found on
+// PATH, is read, and only steps that name "$@" or $*; one that keeps them in a
+// variable first gets the warning alone.
+func (p *WrapperPrefix) scriptJoins() string {
+	if p.at >= 0 {
+		return ""
+	}
+	for i, item := range p.items {
+		path := item
+		if i == 0 && !strings.Contains(item, "/") {
+			path, _ = exec.LookPath(item)
+		}
+		if !filepath.IsAbs(path) {
+			continue
+		}
+		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() || info.Size() > 65536 {
+			continue
+		}
+		data, err := os.ReadFile(path)
+		text := string(data)
+		first, _, _ := strings.Cut(text, "\n")
+		if err != nil || !strings.HasPrefix(first, "#!") || !strings.Contains(first, "sh") || quotesItself.MatchString(text) {
+			continue
+		}
+		text = commentLine.ReplaceAllString(continued.ReplaceAllString(text, " "), "")
+		for _, step := range shellSteps.Split(text, -1) {
+			if !allArguments.MatchString(step) {
+				continue
+			}
+			words := commandWords(shellWords(step))
+			for k, word := range words {
+				name := programName(word)
+				if (sshPrograms[name] || name == "eval" || isShell(word) && argsToShell.MatchString(step)) && runsWord(words, k) {
+					return name
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// Reach says what of ajx reaches the worker. env: "yes", "no" or "" (ajx
+// cannot tell) for the variables that ajx sets; by is the program that keeps
+// them back. here: the worker runs on this machine, as this user, with the
+// files and the network that ajx has.
+func (p *WrapperPrefix) Reach() (env, by string, here bool) {
+	if p.at >= 0 && (p.explicit == nil || *p.explicit) {
+		for _, w := range shellWords(p.items[p.at]) {
+			if sshPrograms[programName(w)] {
+				return "no", programName(w), false
+			}
+		}
+		return "", p.program, false
+	}
+	words := p.items
+	if p.script >= 0 { // the steps of the script that start the worker
+		words = append([]string{}, p.items[:p.script]...)
+		found := false
+		for _, step := range shellSteps.Split(plainText(p.items[p.script]), -1) {
+			if allArguments.MatchString(step) {
+				words, found = append(words, commandWords(shellWords(step))...), true
+			}
+		}
+		if !found {
+			return "", p.program, false
+		}
+	}
+	env, here = "yes", true
+	for i, w := range words {
+		name := programName(w)
+		switch {
+		case w == "-i" && i > 0 && programName(words[i-1]) == "env", w == "--ignore-environment", w == "--clearenv":
+			return "no", programName(words[0]), false
+		case dropsEnv[name]:
+			here = false
+			if !slicesContain(words[i+1:], keepsEnv) {
+				return "no", name, false
+			}
+			return env, "", false
+		case sandboxes[name]:
+			if util.Contains(words, "--clearenv") {
+				return "no", name, false
+			}
+			return env, "", false
+		case !onlyStarts[name] && !optionLike.MatchString(w) && !(isShell(w) && !userShells[name]):
+			env, here = "", false
+		}
+		if env == "" {
+			break
+		}
+	}
+	return env, p.program, here
+}
+
+func slicesContain(words []string, pattern *regexp.Regexp) bool {
+	for _, w := range words {
+		if pattern.MatchString(w) {
+			return true
+		}
+	}
+	return false
+}
+
+// EnvWarning says which of the names that ajx sets for the worker do not get
+// through this prefix; groups are {what it is, name}. missing is the names.
+// A name that the prefix itself mentions is left out.
+func (p *WrapperPrefix) EnvWarning(groups [][2]string) (text string, missing []string) {
+	env, by, _ := p.Reach()
+	if env == "yes" {
+		return "", nil
+	}
+	own := strings.FieldsFunc(strings.Join(p.items, " "), func(c rune) bool {
+		return !(c == '_' || c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z')
+	})
+	var parts []string
+	for _, g := range groups {
+		if !util.Contains(own, g[1]) && !util.Contains(missing, g[1]) {
+			missing = append(missing, g[1])
+			parts = append(parts, g[1]+" ("+g[0]+")")
+		}
+	}
+	if len(missing) == 0 {
+		return "", nil
+	}
+	names := strings.Join(parts, ", ")
+	const rest = "uses what its own side has. Set them on that side, or, for a value that is no secret, end runner.prefix with env NAME=value"
+	if env == "no" {
+		return fmt.Sprintf("the worker does not get what ajx sets here: %s. %s in runner.prefix does not pass it on, so the worker %s",
+			names, by, rest), missing
+	}
+	return fmt.Sprintf("ajx cannot tell whether runner.prefix (%s ...) passes on what ajx sets here: %s. If it does not, the "+
+		"worker %s", by, names, rest), missing
 }
 
 // Warning says what ajx cannot know about this prefix, or "".
@@ -533,6 +772,13 @@ func (p *WrapperPrefix) Command(argv []string, values map[string]string) ([]stri
 		return nil, errors.New(problem)
 	}
 	items := append([]string{}, p.items...)
+	if p.spoils {
+		for _, name := range util.SortedKeys(values) {
+			if strings.Contains(strings.Join(items, ""), "{"+name+"}") && strings.ContainsAny(values[name], "$\n") {
+				return nil, badPath(name)
+			}
+		}
+	}
 	// From start on a shell reads the items as text: there a path is quoted too.
 	start := len(items)
 	onlyNamed := p.explicit != nil && !*p.explicit // what looks like ssh is not run
@@ -566,6 +812,16 @@ func (p *WrapperPrefix) Command(argv []string, values map[string]string) ([]stri
 		}
 		items = append(items[:start], strings.Split(filled, "\x00")...)
 	}
+	twice := p.awaits && p.at >= 0 && !onlyNamed // ssh host bash -lc: the remote shell reads the line first, then bash does
+	if p.spoils && !p.joins {
+		return append(items, packed(argv)...), nil
+	} else if p.spoils {
+		line := packedLine(argv)
+		if twice {
+			line = backslashed(line)
+		}
+		return append(items, line), nil
+	}
 	if !p.joins {
 		return append(items, argv...), nil
 	}
@@ -574,7 +830,7 @@ func (p *WrapperPrefix) Command(argv []string, values map[string]string) ([]stri
 	if p.at < 0 && !p.operator && (p.posix || !p.awaits) && (p.explicit == nil || !*p.explicit) && isASCII(strings.Join(argv, "")) {
 		line = util.ShellJoin(argv)
 	}
-	if p.awaits && p.at >= 0 && !onlyNamed { // ssh host bash -lc: the remote shell reads the line first, then bash does
+	if twice {
 		line = util.ShellQuote(line)
 	}
 	return append(items, line), nil

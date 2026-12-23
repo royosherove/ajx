@@ -1971,6 +1971,10 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 raise specmod.SpecError("no recorded attempts were found for cleanup")
             log("Recovering original attempts with cleanup and offline rendering only.")
         runs = [] if dry_run else [Run(spec, c, r, log) for c, r in plan]
+        if not stages or "execute" in stages:   # said before a worker starts, as in validate and doctor
+            starts = [item for item, run in zip(plan, runs) if run.status("execute") not in TERMINAL]
+            for warning in specmod.runner_warnings(spec, starts):
+                log(f"WARNING {warning}")
         if not recovery:
             meta.update({
                 "trial_id": spec["trial"]["id"], "product": spec["trial"]["product"], "trial_file": spec["path"],

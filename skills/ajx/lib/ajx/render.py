@@ -162,6 +162,11 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
     limitations += report_ui.profile_limitations(profiles)
     if report_ui.cleanup_problem(profiles.get("environment_cleanup")):
         limitations.append("environment cleanup not confirmed; owned resources may still exist (see run.json)")
+    # A worker behind ssh or sudo loads what its own side has.
+    unknown_config = ((env.get("env_checks") or {}).get("configuration") or {}).get("known_where_worker_runs") is False
+    if unknown_config:
+        limitations.append("the worker ran behind runner.prefix: ajx cannot know which harness configuration it "
+                           "loaded there, nor whether that was clean")
     if profiles.get("agent_configuration"):
         prior_context = ("fresh session; pinned agent profile in isolated directories; "
                          "managed/built-in discovery and observed use are recorded separately")
@@ -170,6 +175,7 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
                          "adapter; no explicit agent configuration profile selected")
     else:
         prior_context = "fresh session; no AJX material; unnamed workspace; " + (
+            "harness config of the worker's own side, not known to ajx" if unknown_config else
             "isolated harness config" if ex.get("config_isolated") else "harness user config loaded")
     run = {
         "schema_version": 1,
@@ -190,7 +196,9 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
             "model_requested": (ex.get("requested") or {}).get("model", cell.get("model")), "model_version": None,
             "harness_name": harness.name, "harness_version": env.get("harness", {}).get("version_before"),
             "harness_version_after": env.get("harness_version_after"),
-            "settings": {k: v for k, v in {"effort": cell.get("effort"), "config": cell["config"],
+            "settings": {k: v for k, v in {"effort": cell.get("effort"),
+                                           "config": "clean asked for, not known" if unknown_config and cell["config"] == "clean"
+                                                     else cell["config"],
                                            "permission_mode": tel.get("harness_reported", {}).get("permission_mode"),
                                            "args": cell.get("args")}.items() if v},
         },
