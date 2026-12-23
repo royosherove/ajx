@@ -641,7 +641,7 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 	keys := make([]string, 0, len(was)+len(r.now))
 	for key := range was {
 		keys = append(keys, key)
-		for d := dirOf(key); d != "" && !held[d] && !opened[key]; d = dirOf(d) {
+		for d := dirOf(key); d != "" && !held[d]; d = dirOf(d) {
 			held[d] = true
 		}
 	}
