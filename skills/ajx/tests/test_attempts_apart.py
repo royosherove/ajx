@@ -92,6 +92,8 @@ class WhoseServer(Folder):
                               ("DB=x psql postgres://u@localhost:3000/db -c 'select 1'", True),
                               ("if curl -s localhost:3000; then true; fi", True),
                               ("curl -s http://localhost:3000/ || true", True),
+                              ("if ! curl -sf http://localhost:3000/; then exit 1; fi", True),
+                              ("python3 - <<E\nopen('http://localhost:3000')\nE", True),
                               ("echo URL=http://localhost:3000 > .env", False),
                               ("export URL=http://localhost:3000", False),
                               ("URL=http://localhost:3000", False),

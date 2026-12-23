@@ -326,18 +326,20 @@ func OnlyAsks(command string, port int) bool {
 
 var (
 	commandParts = regexp.MustCompile(`&&|\|\||[;|\n]`)
-	partStart    = regexp.MustCompile(`^\s*(?:(?:(?:if|then|else|elif|do|time|exec)\s|[({]|(?:while|until)\s+!?)\s*|\w+=(?:'[^']*'|"[^"]*"|[^\s'"])*(?:\s+|$))*`)
+	partStart    = regexp.MustCompile(`^\s*(?:(?:(?:then|else|do|time|exec)\s|[({]|(?:if|elif|while|until)\s+!?)\s*|\w+=(?:'[^']*'|"[^"]*"|[^\s'"])*(?:\s+|$))*`)
 	onlyWrites   = regexp.MustCompile(`^(?:!|(?:echo|printf|export|set|cat|tee|sed)(?:\s|$))`)
 	oneAddress   = regexp.MustCompile(`127\.\d+\.\d+\.\d+|::1`)
 )
 
 // AsksPort reports whether a command looks for what answers on this port of
-// this machine (`pg_isready`, `curl`, `until nc -z ...`). One that only writes
-// the address down (`echo URL=http://localhost:3000 > .env`, a here-document),
+// this machine (`nc -z`, `curl`, `if ! curl ...`). One that only writes
+// the address down (`echo URL=http://localhost:3000 > .env`, `cat > .env <<E`),
 // or wants nobody there (`! curl ...`), does not.
 func AsksPort(command string, port int) bool {
-	if strings.Contains(command, "<<") {
-		return false
+	if head, _, here := strings.Cut(command, "<<"); here { // `cat > .env <<E` writes, `python3 - <<E` can ask
+		parts := commandParts.Split(head, -1)
+		last := parts[len(parts)-1]
+		return !onlyWrites.MatchString(last[len(partStart.FindString(last)):]) && containsInt(LocalPorts(command), port)
 	}
 	for _, part := range commandParts.Split(command, -1) {
 		rest := part[len(partStart.FindString(part)):]

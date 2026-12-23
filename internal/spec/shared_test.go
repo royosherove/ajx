@@ -33,6 +33,8 @@ func TestAsksPort(t *testing.T) {
 		"DB=x psql postgres://u@localhost:3000/db -c 'select 1'":   true,
 		"if curl -s localhost:3000; then true; fi":                 true,
 		"curl -s http://localhost:3000/ || true":                   true,
+		"if ! curl -sf http://localhost:3000/; then exit 1; fi":    true,
+		"python3 - <<E\nopen('http://localhost:3000')\nE":          true,
 		"echo URL=http://localhost:3000 > .env":                    false,
 		"export URL=http://localhost:3000":                         false,
 		"URL=http://localhost:3000":                                false,

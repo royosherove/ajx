@@ -1129,17 +1129,19 @@ def only_asks(command, port):
 
 
 _COMMAND_PARTS = re.compile(r"&&|\|\||[;|\n]")
-_PART_START = re.compile(r"""\s*(?:(?:(?:if|then|else|elif|do|time|exec)\s|[({]|(?:while|until)\s+!?)\s*|\w+=(?:'[^']*'|"[^"]*"|[^\s'"])*(?:\s+|$))*""", re.A)
+_PART_START = re.compile(r"""\s*(?:(?:(?:then|else|do|time|exec)\s|[({]|(?:if|elif|while|until)\s+!?)\s*|\w+=(?:'[^']*'|"[^"]*"|[^\s'"])*(?:\s+|$))*""", re.A)
 _ONLY_WRITES = re.compile(r"!|(?:echo|printf|export|set|cat|tee|sed)(?:\s|$)", re.A)
 _ONE_ADDRESS = re.compile(r"127\.\d+\.\d+\.\d+|::1", re.A)
 
 
 def asks_port(command, port):
-    """Whether a command looks for what answers on this port of this machine (`pg_isready`, `curl`, `until nc -z ...`). One
-    that only writes the address down (`echo URL=http://localhost:3000 > .env`, a here-document), or wants nobody there
+    """Whether a command looks for what answers on this port of this machine (`nc -z`, `curl`, `if ! curl ...`). One
+    that only writes the address down (`echo URL=http://localhost:3000 > .env`, `cat > .env <<E`), or wants nobody there
     (`! curl ...`), does not."""
-    if "<<" in command:
-        return False
+    head, here, _ = command.partition("<<")
+    if here:  # `cat > .env <<E` writes, `python3 - <<E` can ask
+        last = _COMMAND_PARTS.split(head)[-1]
+        return not _ONLY_WRITES.match(last[_PART_START.match(last).end():]) and port in local_ports(command)
     for part in _COMMAND_PARTS.split(command):
         rest = part[_PART_START.match(part).end():]
         if port in local_ports(rest) and (not _ONLY_WRITES.match(rest) or "/dev/tcp/" in rest):
