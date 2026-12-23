@@ -453,6 +453,9 @@ func (s *Session) run(ctx context.Context) int {
 		reasons = append(reasons, reason("inputs_changed", SevWarning,
 			"files or settings changed while the attempts were made: "+spec.InputList(since.Changed), nil))
 	}
+	for _, line := range since.UnsureLines() { // the result files are read without the log
+		reasons = append(reasons, reason("inputs_unsure", SevWarning, line, nil))
+	}
 	reasons = append(extra, reasons...)
 	if unchecked {
 		reasons = append(reasons, reason("doctor_unchecked", SevWarning,

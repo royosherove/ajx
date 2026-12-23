@@ -81,8 +81,13 @@ class InputCheck:
         secret = any(_secret_file(name) for files in self.now["files"].values() for name in files or {})
         keyed = _dict(_dict(self.record).get("settings")).get("key")   # by a cell that is out of the plan today
         settings, key = _settings_record(spec, True, secret or bool(keyed))
-        record = {**self.now, "settings": settings}
+        record = {**self.now, "settings": settings, "agent_folders": _agent_folder_marks(spec)}
+        if self.record is None and self.started:
+            record["adopted_at"] = record["recorded_at"]
         if self.record is not None:
+            if self.record.get("adopted_at") is not None:
+                record["adopted_at"] = self.record["adopted_at"]
+            record["agent_folders"].update(_dict(self.record.get("agent_folders")))
             record.update({name: self.record.get(name) for name in ("files", "opened", "saved", "doctor_said", "recorded_at", "preflights", "during", "ended_at")})
             before = _dict(self.record.get("settings"))
             cells = _dict(before.get("cells"))
@@ -450,9 +455,86 @@ def check(spec):
                 saved.append(f"{label}/{key}")   # an earlier command's output
     if c.record is not None:
         _compare_settings(c, spec)
+        _adopted(c)
+        _compare_agent_folders(c, spec)
+    elif c.started:
+        c.unknown = _OLDER_ATTEMPTS
     c.now = {"schema_version": 1, "recorded_at": began, "files": files, "opened": opened, "saved": saved, "doctor_said": said,
              "ajx_files": sorted(_key(os.path.relpath(p, base)) for p in own)}
     return c
+
+
+_OLDER_ATTEMPTS = ("an older ajx made the attempts in this output folder and recorded none of their files, [env] values "
+                   "or worker commands; to be sure, run in a new output folder")
+
+
+def _adopted(c):
+    """The attempts are older than their record, which was made by the first later run. Whether a file is still what
+    they had is not known, and stays so: also a change since then may have put back what they had."""
+    if not c.record.get("adopted_at"):
+        return
+    c.unsure += [f"{name.removesuffix(')')} since ajx first recorded this folder)" for name in c.changed]
+    c.changed, c.ended = [], {}
+    c.unknown = (f"{c.unknown}; " if c.unknown else "") + _OLDER_ATTEMPTS
+
+
+# A skill or a memory file in the person's own agent folder (~/.kiro/skills) belongs to no trial, but the worker may
+# load it. A run records one digest per such folder, never a name or a text from it, and a change is named later.
+# (path, the variable that sets the folder in place of the first part of path, only read with config = "user")
+_AGENT_FOLDERS = {
+    "codex": (("~/.agents/skills", "", False), ("~/.codex/skills", "CODEX_HOME", True), ("~/.codex/prompts", "CODEX_HOME", True),
+              ("~/.codex/AGENTS.md", "CODEX_HOME", True)),
+    "claude-code": (("~/.claude/skills", "CLAUDE_CONFIG_DIR", True), ("~/.claude/commands", "CLAUDE_CONFIG_DIR", True),
+                    ("~/.claude/agents", "CLAUDE_CONFIG_DIR", True), ("~/.claude/CLAUDE.md", "CLAUDE_CONFIG_DIR", True)),
+    "kiro-cli": (("~/.kiro/skills", "", False), ("~/.kiro/agents", "", False), ("~/.kiro/steering", "", False)),
+}
+
+
+def _agent_folder_marks(spec):
+    """The digests of today: "none" where nothing is, None for a folder with too many files."""
+    out = {}
+    for cell in spec["cells"]:
+        if cell.get("agent_configuration", spec["trial"].get("agent_configuration")):
+            continue   # a profile names its skills, and the run copies them
+        environment = specmod.environment_for(spec, cell)
+        conf = cell.get("runner") or spec.get("runner")
+        if environment and environment.get("backend") != "local" \
+                or conf and conf != "local" and not (isinstance(conf, dict) and conf.get("type") == "local"):
+            continue
+        env = {**os.environ, **{k: str(v) for k, v in {**spec["env"], **(cell.get("env") or {})}.items() if v != ""}}
+        for path, variable, user in _AGENT_FOLDERS.get(cell["harness"], ()):
+            if user and cell.get("config") != "user":
+                continue
+            real = os.path.join(env.get("HOME", ""), path[2:])
+            if variable and env.get(variable):
+                real = os.path.join(env[variable], os.path.basename(path))
+            out[path] = _folder_mark(spec, real)
+    return out
+
+
+def _folder_mark(spec, path):
+    try:
+        info = os.stat(path)
+    except OSError:
+        return "none"
+    path = os.path.realpath(path)
+    if not stat.S_ISDIR(info.st_mode):
+        return hashlib.sha256(_mark(path, info, info.st_size <= MAX_WHOLE).encode()).hexdigest()
+    files = _tree(spec, path, lambda real, info: False)[0]
+    if files is None:
+        return None
+    text = "".join(f"{name}\0{files[name]}\n" for name in sorted(files, key=lambda name: name.encode("utf-8", "surrogatepass")))
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest() if files else "none"
+
+
+def _compare_agent_folders(c, spec):
+    """Names the folders that hold something else now."""
+    was = c.record.get("agent_folders")
+    if not isinstance(was, dict):
+        return   # recorded by an ajx that did not look at them
+    for folder, mark in sorted(_agent_folder_marks(spec).items()):
+        if was.get(folder) is not None and mark is not None and was[folder] != mark:
+            c.unsure.append(f"your own {folder} (changed)")
 
 
 def _since_start(info):

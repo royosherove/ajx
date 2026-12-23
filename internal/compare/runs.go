@@ -27,6 +27,7 @@ type Run struct {
 	Product, ProductVersion                string
 	Harness, Model, Task, Checks, Reporter string
 	HarnessVersion, Settings               string
+	Profile, TimeLimit                     string
 	// ToolsPartial: the harness recorded its tool calls only in part, so the counts are a lower bound.
 	ToolsPartial                    bool
 	Elapsed, ToolCalls, FailedCalls *float64
@@ -67,6 +68,10 @@ func ReadRun(dir string) Run {
 	r.Model = condition(util.Get(run, "agent", "model_id"))
 	r.HarnessVersion = condition(util.Get(run, "agent", "harness_version"))
 	r.Settings = condition(util.Get(run, "agent", "settings"))
+	if manifest, recorded := run["agent_configuration"]; recorded {
+		r.Profile = "s:" + profile(util.MapOr(manifest))
+	}
+	r.TimeLimit = condition(util.Get(run, "constraints", "time_limit_seconds"))
 	r.Task = condition(util.Get(run, "task_prompt", "sha256"))
 	r.Reporter = condition(run["reporter"])
 	if checks, ok := util.ReadMap(filepath.Join(dir, "verify.json"))["checks"].([]any); ok {
@@ -92,6 +97,29 @@ func ReadRun(dir string) Run {
 		r.FailedCalls = number(summary["failed_tool_calls"])
 	}
 	return r
+}
+
+// profile is the skills, plugins and hooks that ajx gave the worker, each with
+// the digest of its content.
+func profile(manifest util.M) string {
+	if len(manifest) == 0 {
+		return "no agent profile"
+	}
+	out := []string{}
+	for _, kind := range []string{"skills", "plugins", "hooks"} {
+		part := util.MapOr(manifest[kind])
+		line := kind + " " + util.OrStr(text(part["mode"]), "unknown")
+		for _, e := range util.Maps(part["entries"]) {
+			line += " " + util.OrStr(text(e["name"]), text(e["id"])) + " " + util.OrStr(text(e["sha256"]), "(no digest)")
+			for _, key := range []string{"enabled", "automatic_invocation", "user_invocable"} {
+				if e[key] == false {
+					line += " " + key + "=false"
+				}
+			}
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "; ")
 }
 
 // text is a saved string; any other value is "not recorded".
@@ -152,6 +180,9 @@ type Difference struct {
 // NotRecorded stands for a run that did not record a condition.
 const NotRecorded = "(not recorded)"
 
+// SkillsAndProfile: agent settings with another skill in them are not the same settings.
+const SkillsAndProfile = "skills and agent profile"
+
 var conditions = []struct {
 	what string
 	get  func(Run) string
@@ -161,6 +192,8 @@ var conditions = []struct {
 	{"harness version", func(r Run) string { return r.HarnessVersion }},
 	{"model", func(r Run) string { return r.Model }},
 	{"agent settings", func(r Run) string { return r.Settings }},
+	{SkillsAndProfile, func(r Run) string { return r.Profile }},
+	{"time limit", func(r Run) string { return r.TimeLimit }},
 	{"task text", func(r Run) string { return r.Task }},
 	{"checks", func(r Run) string { return r.Checks }},
 	{"reporter", func(r Run) string { return r.Reporter }},

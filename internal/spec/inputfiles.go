@@ -524,6 +524,10 @@ func CheckInputs(sp M) *InputCheck {
 	}
 	if c.Record != nil {
 		c.compareSettings(sp)
+		c.adopted()
+		c.compareAgentFolders(sp)
+	} else if c.Started {
+		c.Unknown = olderAttempts
 	}
 	paths := []string{}
 	for real := range own {
@@ -534,6 +538,23 @@ func CheckInputs(sp M) *InputCheck {
 	sort.Strings(paths)
 	c.now = M{"schema_version": int64(1), "recorded_at": began, "files": files, "opened": opened, "saved": saved, "doctor_said": anyList(said), "ajx_files": anyList(paths)}
 	return c
+}
+
+const olderAttempts = "an older ajx made the attempts in this output folder and recorded none of their files, [env] values or worker commands; to be sure, run in a new output folder"
+
+// adopted: the attempts are older than their record, which was made by the first
+// later run. Whether a file is still what they had is not known, and stays so:
+// also a change since then may have put back what they had.
+func (c *InputCheck) adopted() {
+	at := util.S(c.Record["adopted_at"])
+	if at == "" {
+		return
+	}
+	for _, name := range c.Changed {
+		c.Unsure = append(c.Unsure, strings.TrimSuffix(name, ")")+" since ajx first recorded this folder)")
+	}
+	c.Changed, c.ended = nil, nil
+	c.Unknown = strings.TrimPrefix(c.Unknown+"; ", "; ") + olderAttempts
 }
 
 // keepPrinted notes what this command prints, for a trial whose files a record is there to compare with.
@@ -855,8 +876,18 @@ func (c *InputCheck) Save(sp M) error {
 	}
 	keyed := util.MapOr(util.MapOr(c.Record)["settings"])["key"] != nil // by a cell that is out of the plan today
 	settings, key := settingsRecord(sp, true, secret || keyed)
-	record["settings"] = settings
+	record["settings"], record["agent_folders"] = settings, agentFolderMarks(sp)
+	if c.Record == nil && c.Started {
+		record["adopted_at"] = record["recorded_at"]
+	}
 	if c.Record != nil {
+		if at := c.Record["adopted_at"]; at != nil {
+			record["adopted_at"] = at
+		}
+		folders := util.MapOr(record["agent_folders"])
+		for folder, mark := range util.MapOr(c.Record["agent_folders"]) {
+			folders[folder] = mark
+		}
 		today := util.MapOr(record["files"])
 		for _, name := range []string{"files", "opened", "saved", "doctor_said", "recorded_at", "preflights", "during", "ended_at"} {
 			record[name] = c.Record[name]

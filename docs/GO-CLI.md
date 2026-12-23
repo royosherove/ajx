@@ -421,9 +421,12 @@ each side is not proof; with more attempts the measured values are the middle
 value of each side and every ask says in how many attempts it was seen.
 
 When the sides differ in product, harness, harness version, model, agent
-settings, task text, checks or reporter, or in the share of attempts with each
+settings, skills and agent profile, time limit, task text, checks or reporter, or in the share of attempts with each
 value, the first line says so (`fair` is `false`): such a pair is not a
-fair compare. The same holds when the two output folders' records
+fair compare. The two output folders' records
+also tell whether the `[env]` values, the worker's command, `[runner]`, the setup and task
+inputs and your own agent folders (`~/.kiro/skills`) were others; ajx says only that they
+differ. The same holds when the two output folders' records
 (`input-files.json`) differ in the files a check can read (every file of the trial
 folder) or in the starting files; then the text does not call the checks the same, and
 names each file with a short digest or `not there`. A folder without
@@ -806,7 +809,8 @@ changed is no change.
 | ajx's own folders and files, `.git`, `__pycache__`, `.pytest_cache`, `.idea`, `.vscode`, editor backup files, another trial's `trial.toml` | never a change |
 | a file outside the trial folder and the fixture that no link there leads to; the product itself when it is installed elsewhere; an `[auth]` table | not seen: use a new output folder yourself |
 | a folder with more than 100000 files; the middle of a file over 64 MB | said in one line |
-| attempts made by an older ajx | said once, by the next run; compared from then on |
+| attempts made by an older ajx | every command says that it is not known whether a file or setting is what they had, `ajx ci` in its result files too. What changed since the first run of this ajx is named, not refused: it may be what they had |
+| your own agent folder, which the worker may load: `~/.kiro/skills`, `agents`, `steering`; `~/.agents/skills`; with `config = "user"` also `skills`, `commands`, `agents`, `prompts` and the memory file of Claude Code and Codex | one line, "your own ~/.kiro/skills (changed)"; the run goes on. The record holds one digest per folder and no name from it. With an agent profile only the profile's skills count, and a change of them is refused |
 
 **Saved output.** You can save what ajx prints beside the trial, with `>`, `>>` or
 `| tee`: `ajx run trial.toml | tee logs/run.txt`, `ajx status trial.toml >> NOTES.md`.

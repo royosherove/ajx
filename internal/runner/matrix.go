@@ -351,7 +351,8 @@ func recordInputs(sp M, checked *matrixInspection, log func(string)) error {
 	if c.Started {
 		if c.Record == nil {
 			log("This output folder has no record of the files and settings its attempts were made with (an older ajx made it), so " +
-				"ajx cannot tell whether a file, an [env] value or the worker's command changed since. From now on it can.")
+				"ajx cannot tell whether a file, an [env] value or the worker's command changed since. The commands go on saying so; " +
+				"changes from now on are named.")
 		}
 	}
 	return c.Save(sp)

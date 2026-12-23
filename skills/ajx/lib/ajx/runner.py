@@ -119,7 +119,7 @@ def _record_inputs(c, spec, log):
         if c.record is None:
             log("This output folder has no record of the files and settings its attempts were made with (an older ajx "
                 "made it), so ajx cannot tell whether a file, an [env] value or the worker's command changed since. "
-                "From now on it can.")
+                "The commands go on saying so; changes from now on are named.")
     c.save(spec)
 
 

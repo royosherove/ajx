@@ -39,11 +39,96 @@ func CompareInputs(before, after string) (checked, starting InputDiff) {
 	return checked, starting
 }
 
+// SettingsDiff is what the records say about settings that no run keeps.
+type SettingsDiff struct{ Differ, Unknown []string }
+
+// The names of these settings in a compare. Their values are secret or long: only that they differ is said.
+const (
+	EnvValues     = "[env] values"
+	WorkerCommand = "worker command"
+	RunnerSetting = "runner"
+	OwnFolders    = "own agent folders"
+	OtherInputs   = "setup and task inputs"
+)
+
+// CompareSettings compares the settings that two output folders' attempts were
+// made with: for the cells that both have, and the person's own agent folders.
+func CompareSettings(before, after string) (d SettingsDiff) {
+	add := func(what string, known, same bool) {
+		if !known {
+			d.Unknown = append(d.Unknown, what)
+		} else if !same {
+			d.Differ = append(d.Differ, what)
+		}
+	}
+	read := func(out string) M {
+		if out == "" {
+			return M{}
+		}
+		if record := readInputs(out); record["adopted_at"] == nil {
+			return record
+		}
+		return M{}
+	}
+	b, a := read(before), read(after)
+	bs, as := util.MapOr(b["settings"]), util.MapOr(a["settings"])
+	bc, okB := bs["cells"].(M)
+	ac, okA := as["cells"].(M)
+	sameKey := bs["key"] != nil && bs["key"] == as["key"]
+	for _, setting := range [][2]string{{"env", EnvValues}, {"worker", WorkerCommand}, {"runner", RunnerSetting}} {
+		known, same := okB && okA, true
+		for cell := range bc {
+			if _, both := ac[cell]; !both {
+				continue
+			}
+			was, is := util.MapOr(bc[cell])[setting[0]], util.MapOr(ac[cell])[setting[0]]
+			switch {
+			case was == nil && is == nil:
+			case was == nil || is == nil:
+				same = false
+			case !sameKey || was == "set" || is == "set":
+				known = known && bs["trial_sha256"] != nil && bs["trial_sha256"] == as["trial_sha256"]
+			default:
+				same = same && was == is
+			}
+		}
+		add(setting[1], known || !same, same)
+	}
+	bf, okB := b["agent_folders"].(M)
+	af, okA := a["agent_folders"].(M)
+	known, same := okB && okA, true
+	for folder, was := range bf {
+		if is, both := af[folder]; both && (was == nil || is == nil) {
+			known = false
+		} else if both && was != is {
+			same = false
+		}
+	}
+	add(OwnFolders, known || !same, same)
+	inputs := func(out string) (M, bool) {
+		all, ok := util.ReadMap(filepath.Join(out, "matrix-plan.json"))["task_inputs"].(M)
+		rest := M{}
+		for key, value := range all {
+			if key != "verify" && key != "fixture_dir" { // compared by themselves
+				rest[key] = value
+			}
+		}
+		return rest, ok && out != ""
+	}
+	bi, okB := inputs(before)
+	ai, okA := inputs(after)
+	add(OtherInputs, okB && okA, util.Compact(bi) == util.Compact(ai))
+	return d
+}
+
 func readSide(out string) inputSide {
 	if out == "" {
 		return inputSide{}
 	}
 	record := readInputs(out)
+	if record["adopted_at"] != nil { // made after the attempts: it says nothing about them
+		return inputSide{}
+	}
 	files := util.MapOr(record["files"])
 	inputs, ok := util.ReadMap(filepath.Join(out, "matrix-plan.json"))["task_inputs"].(M)
 	s := inputSide{key: util.MapOr(record["settings"])["key"], during: util.MapOr(record["during"])}

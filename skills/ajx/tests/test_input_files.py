@@ -436,16 +436,59 @@ class InputFilesTest(unittest.TestCase):
             path.write_text(text)
             self.assertEqual(self.since().changed, [])
 
-    def test_a_folder_of_an_older_ajx_is_said_once_and_compared_from_then_on(self):
+    def test_what_an_older_ajx_did_not_record_stays_not_known(self):
         self.run_matrix()
+        expected = self.root / "expected.csv"
+        text = expected.read_text()
         (self.out / inputfiles.INPUTS_FILE).unlink()
+        expected.write_text("corrected\n")   # after the attempts, before the first run of this ajx
+        self.assertIn("an older ajx made the attempts", self.since().unknown)
         said = []
         for _ in range(2):
-            spec = specmod.load(self.trial)
-            runner.run_matrix(spec, stages=None, log=said.append, synthesize=False)
+            runner.run_matrix(specmod.load(self.trial), stages=None, log=said.append, synthesize=False)
+            self.assertIn("an older ajx made the attempts", self.since().unknown)
         self.assertEqual(len([line for line in said if "cannot tell whether a file, an [env]" in line]), 1)
-        (self.root / "expected.csv").write_text("NEVER\n")
-        self.assertEqual(self.since().changed, ["expected.csv (changed)"])
+        self.assertEqual((self.since().changed, self.since().unsure), ([], []))
+        expected.write_text(text)   # as the attempts had it: ajx cannot know that, and does not call it changed
+        for _ in range(2):
+            self.assertEqual((self.since().changed, self.since().unsure),
+                             ([], ["expected.csv (changed since ajx first recorded this folder)"]))
+            self.run_matrix()
+
+    def test_a_skill_in_the_persons_own_folder_is_named_when_it_changes(self):
+        home = self.root.parent / "own-home"
+        skill = home / ".kiro" / "skills" / "private-name" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("one\n")
+        spec = {"cells": [{"id": "a", "harness": "kiro-cli", "config": "clean"}], "trial": {}, "env": {}}
+
+        real = inputfiles._agent_folder_marks
+
+        def marks(**cell):
+            return real({**specmod.load(self.trial), "cells": [{**spec["cells"][0], **cell}]})
+
+        with mock.patch.dict(os.environ, {"HOME": str(home)}):
+            self.run_matrix()
+            before = marks()
+            self.assertEqual({k: v == "none" for k, v in before.items()},
+                             {"~/.kiro/skills": False, "~/.kiro/agents": True, "~/.kiro/steering": True})
+            path = self.out / inputfiles.INPUTS_FILE
+            record = json.loads(path.read_text())
+            self.assertEqual(record["agent_folders"], {})   # the simulated agent has none
+            path.write_text(json.dumps({**record, "agent_folders": before}))
+            self.assertNotIn("private-name", path.read_text())
+            with mock.patch.object(inputfiles, "_agent_folder_marks", lambda _: marks()):
+                self.assertEqual(self.since().unsure, [])
+                skill.write_text("two\n")
+                since = self.since()
+                self.assertEqual((since.changed, since.unsure), ([], ["your own ~/.kiro/skills (changed)"]))
+            for cell in ({"agent_configuration": "x"}, {"runner": {"type": "docker"}}, {"harness": "claude-code"}):
+                self.assertEqual(marks(**cell), {})
+            other = self.root.parent / "codex-home"
+            (other / "skills" / "s").mkdir(parents=True)
+            (other / "skills" / "s" / "SKILL.md").write_text("x")
+            found = marks(harness="codex", config="user", env={"CODEX_HOME": str(other)})
+            self.assertEqual([k for k, v in found.items() if v != "none"], ["~/.codex/skills"])
 
     def test_a_folder_too_big_to_compare_is_said(self):
         with mock.patch.object(inputfiles, "MAX_FILES", 2):
