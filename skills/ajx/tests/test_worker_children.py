@@ -439,6 +439,28 @@ class FamilyTest(unittest.TestCase):
         self.assertEqual((result["exit_code"], result["timed_out"]), (-9, True))
         self.assertTrue((self.tmp / "saved").exists())
 
+    def test_a_left_server_can_say_much_while_it_is_ended_after_its_ajx_has_gone(self):
+        server = ("import os,signal,sys,time\n"
+                  "def end(*_):\n"
+                  "    for _ in range(300): os.write(1, b'x' * 1000)\n"
+                  "    open('saved', 'w').close(); os._exit(0)\n"
+                  "signal.signal(15, end); open('pid', 'w').write(str(os.getpid()))\n"
+                  "while True: time.sleep(1)\n")
+        (self.tmp / "server.py").write_text(server)
+        first = ("import sys; sys.path.insert(0, sys.argv[1]); from ajx.util import run_streaming\n"
+                 "run_streaming(['sh', '-c', f'{sys.executable} server.py & while ! test -s pid; do sleep 0.05; done'], '.', 'o', 'e', 60,\n"
+                 "              record='y.json', grace=0.3, reap_after_exit=False)")
+        self.addCleanup(_stop_own_file, self.tmp / "pid")
+        self.records.append(self.tmp / "y.json")
+        subprocess.run([sys.executable, "-c", first, str(Path(worker_owner.__file__).parents[1])], cwd=self.tmp, check=True, timeout=60)
+        worker_owner.stop_recorded(self.tmp / "y.json")
+        self.assertEqual(_gone(_pids(self.tmp / "pid"), 1), [])
+        self.assertTrue((self.tmp / "saved").exists(), "it was killed in the middle of its own end")
+
+    def test_the_owner_needs_no_thread(self):
+        """At a container's process limit none can be started, and the owner must still end the worker."""
+        self.assertNotIn("import threading", Path(worker_owner.__file__).read_text())
+
     def test_the_launch_is_like_a_plain_one(self):
         record = self.tmp / "l.json"
         self.records.append(record)
@@ -787,7 +809,7 @@ class SignalTest(unittest.TestCase):
                 family = worker_owner._Family()
                 family.whole, family.blind, family.forks = False, False, None
                 family.members, family.versions = {200}, {worker: 200}
-            everyone = {pid: worker_owner._Relative(row) for pid, row in {**base, **rows}.items()}
+            everyone = {pid: worker_owner._Relative(*row) for pid, row in {**base, **rows}.items()}
             with mock.patch.object(worker_owner, "_relatives", return_value=everyone):
                 return sorted(family.look()), family
 

@@ -51,6 +51,7 @@ type Run struct {
 	Override map[string]StageFunc
 
 	explicitRelease bool
+	stopped         bool // this run was interrupted: what follows is clean-up
 	goctx           context.Context
 	signInGone      func()           // ends holdsSignIn
 	authCleaned     bool             // the auth plugin's own cleanup was called: once per copy
@@ -63,6 +64,21 @@ func NewRun(sp, cell M, rep int, log func(string)) (*Run, error) {
 	return loadRun(sp, cell, rep, log, false)
 }
 
+// stateMissing refuses a nonempty attempt folder without state.json. A missing
+// state file is not permission to replay a partially recorded attempt, or to
+// write over files ajx did not make. Asked before anything is created.
+func stateMissing(dir, id string) error {
+	if entries, err := os.ReadDir(dir); err == nil && len(entries) > 0 {
+		if _, err := os.Stat(filepath.Join(dir, "state.json")); errors.Is(err, os.ErrNotExist) {
+			return spec.Errorf("%s: state.json is missing from a nonempty run directory; "+
+				"preserve this evidence and use a new output directory", id)
+		}
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // loadRun also supports input validation without creating directories,
 // constructing plugins, or persisting a legacy fingerprint upgrade.
 func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error) {
@@ -73,14 +89,7 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 	r.RunID = fmt.Sprintf("%s-r%d", util.Str(cell["id"]), rep)
 	r.OutDir = util.S(util.Get(sp, "trial", "output_dir"))
 	r.RunDir = filepath.Join(r.OutDir, "runs", r.RunID)
-	// A missing state file is not permission to replay a partially recorded
-	// attempt. Inspect before creating anything or replacing its evidence.
-	if entries, err := os.ReadDir(r.RunDir); err == nil && len(entries) > 0 {
-		if _, err := os.Stat(filepath.Join(r.RunDir, "state.json")); errors.Is(err, os.ErrNotExist) {
-			return nil, spec.Errorf("%s: state.json is missing from a nonempty run directory; "+
-				"preserve this evidence and use a new output directory", r.RunID)
-		}
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := stateMissing(r.RunDir, r.RunID); err != nil {
 		return nil, err
 	}
 	if !readOnly {
@@ -90,10 +99,11 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 	}
 	r.StatePath = filepath.Join(r.RunDir, "state.json")
 	st, err := ReadJSON(r.StatePath, nil)
-	if err != nil {
-		return nil, err
+	var file *os.PathError
+	if errors.As(err, &file) {
+		return nil, spec.Errorf("cannot read %s: %v", r.StatePath, file.Err)
 	}
-	if st == nil {
+	if err != nil || st == nil {
 		if exists(r.StatePath) {
 			return nil, spec.Errorf("%s: state.json contains no run state; preserve the evidence and use a new output directory", r.RunID)
 		}
@@ -101,7 +111,7 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 	}
 	state, ok := st.(M)
 	if !ok {
-		return nil, runtimeErr("%s: state.json is not an object", r.RunID)
+		return nil, spec.Errorf("%s: state.json contains no run state; preserve the evidence and use a new output directory", r.RunID)
 	}
 	stages := util.Map(state["stages"])
 	if stages == nil {
@@ -957,8 +967,38 @@ func runCheck(plug plugin.Check, check M, ctx *plugin.Ctx) (res M, err error) {
 	return plug.Run(check, ctx)
 }
 
+// teardownSettled: every [[teardown]] command the trial has now ran and passed,
+// and the environment it ran in is released (such an attempt is prepared only
+// once). It cannot be repeated, and trying would turn a confirmed cleanup into
+// a failed one. A command added or changed since is not settled; host commands
+// can be repeated.
+func (r *Run) teardownSettled() bool {
+	if r.EnvironmentProfile == nil || util.S(util.Get(r.State, "teardown", "status")) != "ok" ||
+		!cleanupConfirmed(r.State) || util.WorkerMayRun(r.State) {
+		return false
+	}
+	saved, err := ReadJSON(filepath.Join(r.RunDir, "teardown.json"), nil)
+	ran, commands := util.Maps(saved), util.Maps(r.Spec["teardown"])
+	if err != nil || len(ran) != len(commands) {
+		return false
+	}
+	inside := len(commands) == 0
+	for i, cmd := range commands {
+		if ran[i]["cmd"] != cmd["run"] || ran[i]["location"] != cmd["location"] || !util.Truthy(cmd["allow_auth_errors"]) &&
+			len(envcheck.AuthErrorLines(util.S(ran[i]["stdout"]), util.S(ran[i]["stderr"]))) > 0 {
+			return false
+		}
+		inside = inside || util.S(cmd["location"]) == "environment"
+	}
+	return inside
+}
+
 func (r *Run) stageTeardown() error {
 	defer r.stopCheckLeftovers() // also when it is cut: the archive moves the workspace next
+	if r.teardownSettled() {
+		r.Log(fmt.Sprintf("[%s] teardown is confirmed and its environment is released; nothing is repeated", r.RunID))
+		return nil
+	}
 	results := []M{}
 	teardown := util.Maps(r.Spec["teardown"])
 	retry := "teardown,render"
@@ -1002,6 +1042,7 @@ func (r *Run) stageTeardown() error {
 		return cut(err)
 	}
 	ctx := r.Ctx()
+	unrun := "" // why a command did not run after a stop: Docker gave no answer
 	ran := exists(ctx.Workspace)
 	if ran {
 		// the record of an earlier attempt is replaced only once this one really starts
@@ -1012,6 +1053,9 @@ func (r *Run) stageTeardown() error {
 			res, err := r.command(cmd, ctx, "environment")
 			if err != nil {
 				return cut(err)
+			}
+			if r.stopped && unrun == "" { // go on: a command on this machine can still run
+				unrun = util.S(res["error"])
 			}
 			rec := pick(res, "cmd", "exit_code", "timed_out", "started_at", "stopped_at", "stdout", "stderr", "location")
 			if util.Truthy(cmd["allow_auth_errors"]) {
@@ -1037,6 +1081,9 @@ func (r *Run) stageTeardown() error {
 		r.Log(fmt.Sprintf("[%s] teardown %s: resources the task created may still exist; see teardown.json, "+
 			"then `ajx run <trial> --runs %s --stages %s`", r.RunID, pyStr(util.Get(r.State, "teardown", "status")),
 			r.RunID, retry))
+	}
+	if unrun != "" {
+		return runtimeErr("%s", unrun) // an error, not done: the container is named, and a rerun runs the teardown
 	}
 	env, err := r.readMap("environment.json")
 	if err != nil {
@@ -1598,6 +1645,9 @@ func purgeOldSynthesisCopy(sp M, out string, log func(string)) {
 	limit := util.Int(util.Get(sp, "trial", "narrate_timeout_seconds"), 0)
 	if limit == 0 {
 		limit = 900
+	}
+	if st, err := os.Lstat(filepath.Join(out, "synthesis")); err != nil || !st.IsDir() {
+		return // a link leads to a person's folder; the run refuses it next
 	}
 	for _, dir := range reporterFolders(filepath.Join(out, "synthesis")) {
 		info, err := os.Stat(filepath.Join(dir, "config")) // the copy's own time is that of the original

@@ -93,17 +93,49 @@ func (r *EnvironmentRunner) realDocker(args []string, handle util.M, timeout flo
 	if timeout <= 0 {
 		timeout = 30
 	}
-	if r.hurried > 0 {
-		timeout = min(timeout, r.hurried)
+	limit := r.hurried
+	if limit > 0 && args[0] == "container" && (args[1] == "inspect" || args[1] == "ls") {
+		limit = min(limit, answerDocker) // only a removal has work to do
 	}
-	result, err := runManagement(r.stop, argv, env, timeout, args[0], r.shielded)
-	for tries := 1; tries < 3 && err == nil && r.shielded && cutByTerminal(result.Code); tries++ {
-		result, err = runManagement(r.stop, argv, env, timeout, args[0], r.shielded)
+	if limit > 0 {
+		timeout = min(timeout, limit)
 	}
-	if err != nil && r.hurried > 0 && timeout >= r.hurried { // not a command with a shorter limit of its own
+	stop, cancel := r.stop, func() {}
+	making := r.making && args[0] == "run" // a cut one leaves open what Docker still makes: let it end, also at a terminal's Ctrl-C
+	if making && stop != nil {
+		stop, cancel = after(stop, createGrace)
+	}
+	defer cancel()
+	begin := time.Now()
+	shielded := r.shielded || making
+	result, err := runManagement(stop, argv, env, timeout, args[0], shielded)
+	for tries := 1; tries < 3 && err == nil && shielded && cutByTerminal(result.Code); tries++ {
+		result, err = runManagement(stop, argv, env, timeout, args[0], shielded)
+	}
+	if err != nil && limit > 0 && timeout >= limit { // not a command with a shorter limit of its own
 		r.hurried = silentDocker
+	} else if util.Interrupted(err) && time.Since(begin) >= silentDocker*time.Second {
+		r.hurried = silentDocker // it gave no answer before the stop either
 	}
 	return result, err
+}
+
+// after is done some time after stop is.
+func after(stop context.Context, grace time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	forget := context.AfterFunc(stop, func() { time.AfterFunc(grace, cancel) })
+	return ctx, func() { forget(); cancel() }
+}
+
+// stopWith lets a stop of ctx end the Docker command that r waits for, until
+// the returned function is called or the clean-up begins (Hurry, Release).
+func (r *EnvironmentRunner) stopWith(ctx *plugin.Ctx) func() {
+	if ctx == nil || r.shielded {
+		return func() {}
+	}
+	before := r.stop
+	r.stop = ctx.Go
+	return func() { r.stop = before }
 }
 
 // Someone waits for an interrupted run to end: each Docker command gets
@@ -111,6 +143,10 @@ func (r *EnvironmentRunner) realDocker(args []string, handle util.M, timeout flo
 const (
 	hurriedDocker = 10
 	silentDocker  = 2
+	// For a question, and for everything while the environment is being made:
+	answerDocker = 3
+	createGrace  = 3 * time.Second // what a stop leaves the command that makes the container
+	lateCreate   = 30              // the seconds in which a rerun looks for a container that Docker may still make
 )
 
 // cutByTerminal: a terminal's Ctrl-C can hit the new process before that has
@@ -136,6 +172,9 @@ func runManagement(stop context.Context, argv []string, env map[string]string, t
 	if ctx.Err() == context.DeadlineExceeded {
 		return DockerResult{}, envError("Docker " + verb + " unavailable (TimeoutExpired); " +
 			"check the local daemon; ownership/cleanup is unconfirmed")
+	}
+	if err != nil && ctx.Err() != nil {
+		return DockerResult{}, util.ErrInterrupted
 	}
 	var exitErr *exec.ExitError
 	if err != nil && !errors.As(err, &exitErr) {

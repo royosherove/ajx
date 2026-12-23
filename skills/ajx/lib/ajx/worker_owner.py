@@ -33,8 +33,8 @@ import struct
 import subprocess
 import sys
 import tempfile
-import threading
 import time
+from collections import namedtuple
 from pathlib import Path
 
 ASK_SECONDS = 1.0    # from TERM to KILL; ends as soon as nothing is left
@@ -137,14 +137,14 @@ def _ps_table():
 _libproc = None
 
 
-class _Relative(tuple):
+class _Relative(namedtuple("_Relative", "id version starter ended")):
     """What the system says about one process: (id, version, starter, ended).
 
     `id` is never given twice and never changes. `version` is new at each start of a program (exec), and is
     never given twice either in one run of the system. `starter` is the version the parent had when it made
     this process: it stays when the parent ends and when this process starts another program (macOS 15.4 and
     later). `ended`: and not collected yet."""
-    id, version, starter, ended = (property(lambda self, n=n: self[n]) for n in range(4))
+    __slots__ = ()
 
     def started_by(self, parent):
         return parent.version != 0 and self.starter == parent.version and self.id > parent.id
@@ -182,13 +182,13 @@ def _relative(pid):
         calls = _calls()
         for ended in (0, 1):  # 1: also one that ended and is not collected
             if calls.proc_pidinfo(pid, 17, ended, calls.info, 56) == 56:
-                return _Relative((*struct.unpack_from("<16xQ8xII", calls.info), bool(ended)))
+                return _Relative(*struct.unpack_from("<16xQ8xII", calls.info), bool(ended))
         return None
     found = _stat(pid)
     if not found:
         return None
     own, parent, ended = found
-    return _Relative((own, own, (_stat(parent) or (0,))[0], ended))
+    return _Relative(own, own, (_stat(parent) or (0,))[0], ended)
 
 
 def _stat(pid):
@@ -202,13 +202,14 @@ def _stat(pid):
         return None
 
 
-def _relatives():
-    """{pid: _Relative} of all processes but 0 and 1, or None where that cannot be known."""
+def _relatives(known=()):
+    """{pid: _Relative} of all processes but 0 and 1, or None where that cannot be known. `known`: the ones that
+    need not be asked about again."""
     if sys.platform == "darwin":
         pids = _all_pids()
     else:
         pids = None if _proc_table() is None else [int(name) for name in os.listdir("/proc") if name.isdigit() and int(name) > 1]
-    return None if pids is None else {pid: found for pid in pids if (found := _relative(pid))} or None
+    return None if pids is None else {pid: found for pid in pids if (found := known[pid] if pid in known else _relative(pid))} or None
 
 
 def _group_members(group):
@@ -311,6 +312,7 @@ class _Family:
         self.worker = None      # pid of the worker until it is collected
         self.code = None        # its exit code after that
         self.left = []          # what the last stop could not end
+        self.pipes = []         # what a left server writes to, handed over by ajx
         self.running = []       # without a subreaper: what still runs outside the owner's group, by name
         self.force_group = False  # the group is to get KILL, the owner with it, once its last word is said
         self.above, self.above_groups = _above(os.getppid())  # ajx, the shell it runs in, and so on
@@ -321,6 +323,8 @@ class _Family:
         # The numbers are trusted only when they name what is known: our parent. Else no way to look either.
         self.blind = not self.whole and not (me and parent and _relatives() and me.started_by(parent))
         self.self = me
+        self.rows = {}          # what the last look read
+        self.full = 0.0         # when a full look is due
         self.forks = None
         self.watched = set()
         self.unseen = False     # a new watch was set after the last look: what it forked before is not seen yet
@@ -328,6 +332,15 @@ class _Family:
         self.spare, self.last_look = 0.0, time.monotonic()
         if not self.blind and not self.whole and hasattr(select, "kqueue"):
             self.forks = select.kqueue()
+
+    def drain(self, ready):
+        self.pipes = [fd for fd in self.pipes if fd not in ready or not _drained(fd)]
+
+    def pause(self, seconds):
+        """Sleep, but read on: a server that is told to end can have much to say before it does."""
+        end = time.monotonic() + seconds
+        while (left := end - time.monotonic()) > 0:
+            self.drain(select.select(self.pipes, [], [], left)[0])
 
     def _collected(self, pid, status):
         if pid == self.worker:
@@ -430,19 +443,22 @@ class _Family:
                 return []
             if time.monotonic() >= begun + ask + FORCE_SECONDS:
                 return sorted(filter(self._uncollected, self._children())) or [0]  # 0: one we cannot see
-            time.sleep(0.002 if force else 0.01)
+            self.pause(0.002 if force else 0.01)
 
     # -------------------------------------------------- without one
 
-    def look(self):
+    def look(self, quick=False):
         """Bring `members` up to date and return {pid: unique number} of the live ones.
 
         Only one thing makes a member: its starter is a version that a member had. No session, no group, no
         pid, no name. On 2026-12-22 "is in the owner's session" took the kernel (pid 0) for family, and so
         every process of a Mac. One whose parent was never seen is not a member: ajx says that it can miss some."""
-        everyone = _relatives()
+        # A shell that starts a server lives for some milliseconds, and most processes are known strangers: a quick
+        # look asks about the others only. (A stranger's pid that changed hands is found at the next full look.)
+        everyone = _relatives({pid: row for pid, row in self.rows.items() if row.id not in self.members} if quick else ())
         if not everyone:
             raise OSError("no process list")
+        self.rows = everyone
         if any(len({row[n] for row in everyone.values()}) != len(everyone) for n in (0, 1)):
             raise OSError("two processes with one number")
         found = True
@@ -483,13 +499,20 @@ class _Family:
                 self.blind = True
 
     def follow(self, forked):
-        """One look when a known process forked, or when the last one is old."""
+        """One look when one of the `forked` processes made another or started a program, or when the last is old."""
         if self.whole or self.blind or time.monotonic() < self.next_look and not forked:
             return
+        for pid in forked:  # before the list: a shell can be gone in a moment, and its version with it
+            row = _relative(pid)
+            if row and row.id in self.members:
+                self.versions.setdefault(row.version, row.id)
         began = time.monotonic()
         try:
             for _ in range(4):
-                self.look()
+                quick = began < self.full
+                self.look(quick)
+                if not quick:
+                    self.full = began + 2
                 if not self.unseen:
                     break
         except OSError:
@@ -506,7 +529,7 @@ class _Family:
         """End the owner's own group; look who else of the family still runs, and signal nobody else."""
         begun, others = time.monotonic(), {}
         try:
-            self.follow(True)  # first of all: a member is best known while its parent lives
+            self.follow([self.worker] if self.worker else [self.me])  # first of all: a member is best known while its parent lives
         except OSError:
             pass
         self.signal(self.me, signal.SIGTERM, group=True)
@@ -528,7 +551,7 @@ class _Family:
                 others = {}
             if inside == 0 or time.monotonic() >= begun + ask:
                 break
-            time.sleep(0.02)
+            self.pause(0.02)
         named = {pid: _name(pid) for pid in sorted(others)}  # and still the same one after that
         self.running = [name for pid, name in named.items() if (row := _relative(pid)) and row.id == others[pid] and not row.ended]
         self.force_group = inside != 0
@@ -551,38 +574,34 @@ class _Family:
         return not self.left
 
 
-def _read_on(hand):
-    """The end of a worker's output that ajx hands over when the stage is over: read until no writer is
-    left, and keep nothing. So a server the worker left can go on writing, also when that ajx is gone."""
+def _take_over(hand):
+    """The end of a worker's output that ajx hands over when the stage is over, or None when that ajx is gone.
+    The owner reads it until no writer is left, and keeps nothing: so a server the worker left can go on
+    writing, also when that ajx is gone."""
     try:
         got, fds, _, _ = socket.recv_fds(hand, 1, 1)
     except OSError:
-        got, fds = b"", []
+        return None
+    if not got:
+        return None
+    try:
+        hand.sendall(b"k")
+    except OSError:  # that ajx went away meanwhile; the pipe is here
+        pass
+    return fds
 
-    def read(fd):
-        ready = select.poll()  # ajx made it non-blocking, for itself and so for us
-        ready.register(fd, select.POLLIN)
-        try:
-            while ready.poll():
-                try:
-                    if not os.read(fd, 65536):
-                        return
-                except BlockingIOError:  # ajx took it
-                    pass
-        except OSError:
-            pass
-        finally:
-            os.close(fd)
 
-    readers = [threading.Thread(target=read, args=(fd,), daemon=True) for fd in fds]
-    for reader in readers:
-        reader.start()
-    if got:
-        try:
-            hand.sendall(b"k")
-        except OSError:
-            pass
-    return bool(got), readers
+def _drained(fd):
+    """Read what is there. True when no writer is left, and then fd is closed."""
+    try:
+        if os.read(fd, 65536):
+            return False
+    except BlockingIOError:  # ajx, which reads too, took it
+        return False
+    except OSError:
+        pass
+    os.close(fd)
+    return True
 
 
 def _serve(spec, line, lines, hand):
@@ -612,7 +631,7 @@ def _serve(spec, line, lines, hand):
     server.listen(8)
     line.sendall(json.dumps({"pid": family.me}).encode() + b"\n")
     started_at, proc, result, began = None, None, None, time.monotonic()
-    parent, next_check, readers = os.getppid(), 0.0, []
+    parent, next_check = os.getppid(), 0.0
 
     def close_books():
         last = {"descendants": "none" if family.whole else "unproven", "left": family.running,
@@ -631,7 +650,7 @@ def _serve(spec, line, lines, hand):
         return {"started_at": started_at, "stopped_at": _stamp(), "worker_pid": 0, **fields}
 
     while True:
-        watch = [server, wake_read] + ([line] if line else []) + ([hand] if hand else []) + ([family.forks] if family.forks is not None else [])
+        watch = [server, wake_read] + ([line] if line else []) + ([hand] if hand else []) + family.pipes + ([family.forks] if family.forks is not None else [])
         ready = select.select(watch, [], [], 0.2)[0]
         if wake_read in ready:
             try:
@@ -639,22 +658,23 @@ def _serve(spec, line, lines, hand):
             except BlockingIOError:
                 pass
         if hand in ready:
-            open_, more = _read_on(hand)
-            readers += more
-            if not open_:
+            more = _take_over(hand)
+            if more is None:
                 hand.close()
                 hand = None
+            family.pipes += more or []
+        family.drain(ready)
         if proc is not None:
             family.collect()
             if family.code is not None and result is None:
                 result = ended(exit_code=family.code, worker_pid=proc.pid)
-            family.follow(family.forks is not None and family.forks in ready and bool(family.forks.control(None, 64, 0)))
+            family.follow([event.ident for event in family.forks.control(None, 64, 0)] if family.forks in ready else [])
         elif started_at is None and time.monotonic() > began + IDLE_SECONDS:
             return  # ajx went away before it let the worker start
         if result and os.getppid() != parent and time.monotonic() > next_check:
             next_check = time.monotonic() + 1
             # Without a subreaper one that still writes can be one the owner did not see.
-            if family.empty() and (family.whole or not any(r.is_alive() for r in readers)):  # ajx is gone and so is everything it could ask for
+            if family.empty() and (family.whole or not family.pipes):  # ajx is gone and so is everything it could ask for
                 close_books()
                 return
         if line in ready:
@@ -689,7 +709,7 @@ def _serve(spec, line, lines, hand):
         if action == "start" and started_at is None:
             started_at = _stamp()
             try:
-                # (No other thread runs here yet, so preexec_fn is safe: _read_on starts some, after the stage.)
+                # (No other thread runs here, so preexec_fn is safe.)
                 proc = subprocess.Popen(argv, env=env, preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, mask))
                 family.worker = proc.pid
                 family.check_worker()
@@ -997,15 +1017,17 @@ class OwnedWorker:
         """Give the read ends of `outputs` to the owner too: it reads on when this ajx is gone."""
         with self.hand:
             self.hand.settimeout(2)
-            for output in outputs:
-                try:
+            try:
+                sent = 0
+                for output in outputs:
                     with output.recording:
-                        if output.fd < 0:
-                            continue
-                        socket.send_fds(self.hand, [b"r"], [output.fd])
+                        if output.fd >= 0:
+                            socket.send_fds(self.hand, [b"r"], [output.fd])
+                            sent += 1
+                for _ in range(sent):
                     self.hand.recv(1)  # the owner holds it now, so this ajx may go
-                except OSError:  # the owner is gone; this ajx reads on
-                    return
+            except OSError:  # the owner is gone, or very slow; this ajx reads on
+                pass
 
     def stop(self, ask=ASK_SECONDS):
         self.hand.close()

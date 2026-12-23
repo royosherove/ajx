@@ -638,9 +638,41 @@ def _own_clusters(data):
     return isinstance(value.get("clusters"), list) and isinstance(value.get("reporter"), dict)
 
 
+def _own_capture(data):
+    """A harness call's output as ajx saves it: each line with its arrival time."""
+    value = _json_map(data.strip().split(b"\n", 1)[0])
+    return len(value) == 2 and isinstance(value.get("line"), str) and isinstance(value.get("at"), str) and value["at"] != ""
+
+
+def _foreign_synthesis(out):
+    """What the reporter call for the synthesis would write over or through in out, and ajx did not make."""
+    folder = out / "synthesis"
+    for path in (folder, folder / "synthesize.reporter"):
+        if path.is_symlink() or (path.exists() and not path.is_dir()):
+            return [path]   # a link leads out of the output folder
+    found, capture = [], folder / "synthesize.raw.jsonl"
+    if _foreign(folder / "clusters.json", _own_clusters):
+        found.append(folder / "clusters.json")
+    own = os.path.lexists(capture) and not _foreign(capture, _own_capture)
+    if os.path.lexists(capture) and not own:
+        found.append(capture)
+    # The error text has no mark of its own: it is ajx's when the capture beside it is, or, when that is
+    # gone, when the output folder is ajx's.
+    if not os.path.lexists(capture) and (out / "matrix-plan.json").is_file():
+        own = not _foreign(out / "matrix-plan.json", _own_plan)
+    if _foreign(folder / "synthesize.stderr.txt", lambda data: own):
+        found.append(folder / "synthesize.stderr.txt")
+    return found
+
+
 def _foreign_reports(out):
+    """What a matrix report would replace in out and ajx did not write."""
+    return _foreign_pages(out) + _foreign_synthesis(out)
+
+
+def _foreign_pages(out):
     return [out / name for name, own in (("index.html", _own_index), ("matrix.md", _own_matrix_md),
-                                         ("matrix.json", _own_matrix_json), ("synthesis/clusters.json", _own_clusters))
+                                         ("matrix.json", _own_matrix_json))
             if _foreign(out / name, own)]
 
 
@@ -748,7 +780,7 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since):
     matrix = {"schema_version": 1, "trial": {k: spec["trial"][k] for k in ("id", "product", "repetitions", "parallel", "order_seed")},
               "plan": plan, "consistency": consistency, "runs": rows, "cells": cells, "clusters": clusters, "generated_at": now()}
     # Asked again: the reporter call takes a while, and another step may have written here meanwhile.
-    found = _foreign_reports(out)
+    found = _foreign_pages(out)
     if found:
         raise ForeignFileError(found)
     write_json(out / "matrix.json", matrix)
@@ -917,6 +949,8 @@ def synthesize_clusters(spec, out, rows, log, fresh=False):
             raise ValueError("reporter returned an invalid clustering response")
         clusters = _number_clusters(res["structured"] or {}, known)
         try:
+            if _foreign(syn_dir / "clusters.json", _own_clusters):   # written there during the call
+                raise OSError(f"ajx did not write {syn_dir / 'clusters.json'}")
             write_json(syn_dir / "clusters.json", {"clusters": clusters, "reporter": res["proc"], "inputs_sha256": inputs})
         except OSError as exc:
             log(f"synthesis: the new answer is shown but could not be kept: {exc}")

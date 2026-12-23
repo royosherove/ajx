@@ -39,11 +39,16 @@ func allPids() ([]int32, bool) {
 	return slices.DeleteFunc(pids, func(pid int32) bool { return pid <= 1 }), whole
 }
 
-func relatives() ([]relative, bool) {
+// relatives reads all but the known ones.
+func relatives(known map[int]relative) ([]relative, bool) {
 	pids, ok := allPids()
 	var out []relative
 	for _, pid := range pids {
-		if r, there := relativeOf(int(pid)); there {
+		r, there := known[int(pid)]
+		if !there {
+			r, there = relativeOf(int(pid))
+		}
+		if there {
 			out = append(out, r)
 		}
 	}
@@ -118,11 +123,16 @@ func (w *forkWatch) add(pid int) bool {
 	return err == nil
 }
 
-// wait returns when a watched process forked, or after d.
-func (w *forkWatch) wait(d time.Duration) {
-	timeout := syscall.NsecToTimespec(int64(d))
-	n, err := syscall.Kevent(w.queue, nil, make([]syscall.Kevent_t, 64), &timeout)
+// wait returns when watched processes forked or started a program, and which,
+// or after d.
+func (w *forkWatch) wait(d time.Duration) (pids []int) {
+	timeout, events := syscall.NsecToTimespec(int64(d)), make([]syscall.Kevent_t, 64)
+	n, err := syscall.Kevent(w.queue, nil, events, &timeout)
 	if n < 1 && err != nil {
 		time.Sleep(50 * time.Millisecond)
 	}
+	for _, one := range events[:max(n, 0)] {
+		pids = append(pids, int(one.Ident))
+	}
+	return pids
 }

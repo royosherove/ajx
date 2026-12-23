@@ -13,7 +13,9 @@ import (
 	ajx "github.com/royosherove/ajx"
 	"github.com/royosherove/ajx/internal/ci"
 	"github.com/royosherove/ajx/internal/envcheck"
+	"github.com/royosherove/ajx/internal/environments"
 	"github.com/royosherove/ajx/internal/plugin"
+	"github.com/royosherove/ajx/internal/runner"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -22,6 +24,7 @@ import (
 type report struct {
 	json       bool
 	showBanner bool
+	ci         bool            // asked by ajx ci
 	ctx        context.Context // once a stop cancelled it, nothing more is printed (nil: no stop)
 	lines      []string
 	doc        util.M
@@ -78,6 +81,7 @@ func cmdDoctor(ns *Namespace) (int, error) {
 // cancelled ctx stops it, with the programs it started: util.ErrInterrupted.
 func Doctor(ctx context.Context, trial string, json bool) (int, []string, util.M, error) {
 	r := newReport("doctor", json)
+	r.ci = true // ajx ci has asked this of its own output folder, which --output can move
 	r.ctx = ctx
 	code, err := doctor(trial, r, false)
 	return code, r.lines, r.doc, err
@@ -252,6 +256,16 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 		for _, key := range []string{"workspace_root", "output_dir"} {
 			path := util.S(util.Get(sp, "trial", key))
 			problem := doctorDirectory(path)
+			if problem == "" && key == "output_dir" && !r.ci {
+				err := runner.LockError(path)
+				if err == nil {
+					st, statErr := os.Stdout.Stat()
+					err = runner.DoctorOutputError(sp, statErr == nil && st.Mode()&os.ModeNamedPipe != 0)
+				}
+				if err != nil {
+					problem = err.Error() // the words with which the run would refuse
+				}
+			}
 			r.list("paths", util.M{"field": "trial." + key, "path": path,
 				"ready": problem == "", "problem": nilIfEmpty(problem)})
 			if problem != "" {
@@ -395,13 +409,75 @@ type cmdGroup struct {
 const (
 	whyContainer = "Only the container can answer, and doctor does not start it. The run does not ask it either: " +
 		"add a [[preflight]] that asks it, and no worker starts when it fails"
-	whyContainerPreflight = "It runs inside the container, which doctor does not start. `ajx run` runs it in prepare, " +
+	whyContainerRuns = "It runs inside the container, which doctor does not start. `ajx run` runs it in prepare, " +
 		"and starts no worker when it fails"
 	whyLater = "`ajx run` asks again in prepare, when that is done, and writes the answer to environment.json; " +
 		"the worker starts either way"
 	whyElsewhere = "Only the place where the worker runs can answer. The run does not ask it either: " +
 		"ask it there by hand"
+	whyReport = "The run does not ask it again: without this sign-in the workers run and the report fails"
 )
+
+// signInFirst is firstInARun for a sign-in on this machine, outside every
+// environment: only a step that runs there can make it.
+func signInFirst(sp util.M) string {
+	plain := false
+	for _, cell := range util.Maps(sp["cells"]) {
+		plain = plain || spec.EnvironmentFor(sp, cell) == nil
+	}
+	count := func(steps any) (n int) {
+		for _, cmd := range util.Maps(steps) {
+			if plain || util.S(cmd["location"]) == "host" {
+				n++
+			}
+		}
+		return n
+	}
+	return firstInARun(false, count(sp["preflight"]), count(sp["setup"]))
+}
+
+// onlySavedSignInMissing: Problems is about a file that a sign-in writes, not
+// about the configuration.
+func onlySavedSignInMissing(auth plugin.Auth) bool {
+	return auth.Base().StagesSignIn && len(auth.Base().Problems(nil)) == 0
+}
+
+// doctorTools asks the declared starting tools of an environment profile as
+// prepare does, before anything else runs there: without a required one the
+// run stops. Only the container can answer for its own. Cells that share an
+// environment here share the answers in asked: each run asks once in a fresh one.
+func doctorTools(ctx context.Context, r *report, id string, profile util.M, managed plugin.ManagedRunner, pctx *plugin.Ctx, offline bool, asked map[string]util.M) (problems []string, err error) {
+	for _, tool := range util.Maps(profile["tools"]) {
+		name, required := util.Str(tool["name"]), util.Truthy(tool["required"])
+		switch {
+		case offline:
+			r.skip(id, "tool", "tool "+name, name)
+		case util.S(profile["backend"]) != "local":
+			if required {
+				r.uncheck(id, "tool", "tool "+name, name, whyContainerRuns)
+			}
+		default:
+			key := pctx.Workspace + "\x00" + name
+			res := asked[key]
+			if res == nil {
+				if res, err = environments.AskTool(ctx, util.Strings(tool["argv"]), pctx.Workspace, managed.ChildEnv(pctx.Env, pctx.UnsetEnv)); err != nil {
+					return nil, err
+				}
+				asked[key] = res
+			}
+			code, isNum := util.Num(res["exit_code"])
+			if !util.Truthy(res["timed_out"]) && isNum && code == 0 {
+				r.line("    tool %s: ok", name)
+			} else if !required {
+				r.line("    tool %s: unavailable (%s), not required", name, why(res))
+			} else {
+				r.line("    FAILED required tool %s: %s", name, why(res))
+				problems = append(problems, "required tool "+name+" failed: "+why(res))
+			}
+		}
+	}
+	return problems, nil
+}
 
 // firstInARun is what a run does before it asks who is signed in and doctor
 // does not do; "" when a failed answer here is the run's answer too.
@@ -442,7 +518,7 @@ func pythonAuthProblems(auth plugin.Auth) []string {
 func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 	ctx := r.ctx
 	ok := true
-	memo := map[string]any{}
+	memo, toolAnswers := map[string]any{}, map[string]util.M{}
 	once := func(key string, fn func() any) any {
 		if v, seen := memo[key]; seen {
 			return v
@@ -477,7 +553,14 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		reporterProblems = reporterAuth.Problems(nil)
 		reporterProbe = probeAuth(reporterAuth, util.ChildEnv(reporterAuth.Env(), reporterAuth.Unset()))
 	}
-	if failure := authProbeFailure(reporterProbe); failure != "" {
+	first := signInFirst(sp)
+	if len(reporterProblems) > 0 && first != "" && onlySavedSignInMissing(reporterAuth) && !offline {
+		r.uncheck("reporter", "sign_in", "saved sign-in", nil, failedHere(strings.Join(reporterProblems, "; "), "", first)+". "+whyReport)
+		reporterProblems = nil
+	}
+	if failure := authProbeFailure(reporterProbe); failure != "" && first != "" {
+		r.uncheck("reporter", "model_identity", "model sign-in", nil, failedHere(failure, reporterProbe.Output, first)+". "+whyReport)
+	} else if failure != "" {
 		reporterProblems = append(reporterProblems, "model identity check failed: "+failure)
 	}
 	if len(reporterProblems) > 0 {
@@ -577,6 +660,11 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			r.line("    Profile schema and adapter controls validated. Runtime inventory and permissions " +
 				"are checked during prepare.")
 			r.line("    Setup/teardown use their declared location; verification defaults to the host.")
+			missing, err := doctorTools(ctx, r, id, profile, managed, pctx, offline, toolAnswers)
+			if err != nil {
+				return false, err
+			}
+			cellProblems, ok = append(cellProblems, missing...), ok && len(missing) == 0
 			cellDoc["environment"] = util.OrStr(util.S(cell["environment"]), "ajx-local")
 			cellDoc["backend"] = profile["backend"]
 			cellDoc["agent_configuration"] = cell["agent_configuration"]
@@ -654,11 +742,10 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		if authProbe.Checked {
 			authOK = authProbe.OK
 		}
-		first := ""
-		if profile != nil {
-			first = firstInARun(unsigned, len(preflight), setup)
-		} else if unsigned {
-			first = firstInARun(true, 0, 0)
+		first := firstInARun(unsigned, len(preflight), setup)
+		if len(probs) > 0 && first != "" && onlySavedSignInMissing(auth) && !unsigned && !offline {
+			r.uncheck(id, "sign_in", "saved sign-in", nil, failedHere(strings.Join(probs, "; "), "", first)+". The worker starts either way")
+			probs = nil
 		}
 		if failure := authProbeFailure(authProbe); failure != "" && first != "" {
 			authOK = nil
@@ -800,7 +887,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		if identCmd != "" && !g.container {
 			res := envcheck.IdentityResult(ctx, identCmd, ws, g.env, "")
 			gdoc["task_identity"] = identityDoc(res)
-			if first := firstInARun(g.unsigned, len(preflight), setup); !util.Truthy(res["ok"]) && g.ctx != nil && first != "" {
+			if first := firstInARun(g.unsigned, len(preflight), setup); !util.Truthy(res["ok"]) && first != "" {
 				r.uncheck(scope, "command_task_identity", "task identity in the verify/teardown shell", nil,
 					failedHere(why(res), util.Str(res["output"]), first)+". The run does not ask it in this shell: a [[preflight]] can")
 			} else if !util.Truthy(res["ok"]) {
@@ -830,7 +917,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 				here = nil
 				for _, cmd := range preflight {
 					if inside(cmd) {
-						r.uncheck(scope, "preflight", "preflight "+util.Str(cmd["name"]), cmd["name"], whyContainerPreflight)
+						r.uncheck(scope, "preflight", "preflight "+util.Str(cmd["name"]), cmd["name"], whyContainerRuns)
 						after = "an earlier preflight runs inside the container first"
 					} else {
 						if after != "" {

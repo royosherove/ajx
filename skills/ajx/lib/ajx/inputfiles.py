@@ -40,6 +40,7 @@ class InputCheck:
     """What a comparison of the record with today's files found."""
 
     def __init__(self):
+        self.fresh = []       # of changed: a new file or an old answer of doctor, written since this command began, as by `| tee doctor.txt`
         self.changed = []     # the verdicts are older than these: "expected.csv (changed)"
         self.unsure = []      # "notes.md (new)", or a file the trial's own commands may have written
         self.unknown = ""     # why (some of) the files cannot be compared
@@ -79,7 +80,7 @@ class InputCheck:
         settings, key = _settings_record(spec, True, secret or bool(keyed))
         record = {**self.now, "settings": settings}
         if self.record is not None:
-            record.update({name: self.record.get(name) for name in ("files", "opened", "recorded_at", "preflights", "during", "ended_at")})
+            record.update({name: self.record.get(name) for name in ("files", "opened", "doctor_said", "recorded_at", "preflights", "during", "ended_at")})
             before = _dict(self.record.get("settings"))
             cells = _dict(before.get("cells"))
             if before.get("key") != settings["key"]:
@@ -355,8 +356,33 @@ def _saved_outputs():
     return out
 
 
-def check(spec):
-    """Compare today's files with the record in the trial's output folder. Writes nothing."""
+_BANNER = "   ░███        ░█████ ░██    ░██".encode()
+_VERDICT = re.compile(rb"(READY: |NOT READY|NOT FULLY CHECKED: |CONFIG OK, SIGN-IN NOT CHECKED: )")
+
+
+def _doctor_said(path, info):
+    """Whether a file holds the whole answer of one `ajx doctor`, from the banner to the verdict, or its --json
+    document. The name proves nothing, and a file with anything after the answer is the person's."""
+    if not 100 <= info.st_size <= 4 << 20:
+        return False
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(len(_BANNER))
+            if head[:1] != b"{" and head != _BANNER:
+                return False
+            rest = fh.read()
+        if head[:1] == b"{":
+            said = json.loads(head + rest)
+            return said.get("command") == "doctor" and None not in (said.get("schema_version"), said.get("exit_code"))
+    except (OSError, ValueError, RecursionError):
+        return False
+    return bool(_VERDICT.match(rest.rstrip(b"\n").rpartition(b"\n")[2]))
+
+
+def check(spec, doctor=False):
+    """Compare today's files with the record in the trial's output folder. Writes nothing.
+    `doctor`: a file that the attempts knew and that the command's own output goes to is a changed one
+    (`ajx doctor t.toml > expected.csv`), never ajx's."""
     out = Path(spec["trial"]["output_dir"])
     c = InputCheck()
     record = _read(out / INPUTS_FILE)
@@ -372,7 +398,7 @@ def check(spec):
         def skip(real, info):
             if real in (folder, trial_file) or real in own:
                 return True
-            if any(os.path.samestat(o, info) for o in outputs):
+            if not doctor and any(os.path.samestat(o, info) for o in outputs):   # doctor's: see _compare_files
                 own.add(real)
                 c.saved.append(real)
                 return True
@@ -386,28 +412,34 @@ def check(spec):
         if not specmod._inside(fixture, base):
             roots.append(("fixture", fixture, base))
     files, opened, times, began = {}, [], None, now()
+    said = []   # files that hold an answer of doctor
     for label, root, other in roots:
         files[label], seen = _tree(spec, root, skip_but(other))
         if c.record is not None:
             times = times or _CommandTimes(out, c.record)
-            _compare_files(c, label, root, files[label], seen, base, fixture, own, times)
+            _compare_files(c, label, root, files[label], seen, base, fixture, own, times, outputs, doctor)
             continue
         for key, (path, info) in sorted(seen.items()):
             if _other_trial(path) and not _only_starting(path, base, fixture):
                 del files[label][key]   # never compared, and its digest could be of an [env] value
+            elif label == "trial" and not (fixture and specmod._inside(path, fixture)) and _doctor_said(path, info):
+                said.append(key)   # the next answer has other words: see _compare_files
             # Written since this command began, or made for it (`ajx run | tee run.txt`): the output of this very
             # command, or of the one before it in a pipe.
-            elif label == "trial" and "/" not in key and (info.st_mtime > _STARTED
-                                                          or not info.st_size and info.st_mtime > _STARTED - 2):
+            elif label == "trial" and "/" not in key and _since_start(info):
                 opened.append(key)
     if c.record is not None:
         _compare_settings(c, spec)
-    c.now = {"schema_version": 1, "recorded_at": began, "files": files, "opened": opened,
+    c.now = {"schema_version": 1, "recorded_at": began, "files": files, "opened": opened, "doctor_said": said,
              "ajx_files": sorted(_key(os.path.relpath(p, base)) for p in own)}
     return c
 
 
-def _compare_files(c, label, root, today, seen, base, fixture, own, times):
+def _since_start(info):
+    return info.st_mtime > _STARTED or not info.st_size and info.st_mtime > _STARTED - 2
+
+
+def _compare_files(c, label, root, today, seen, base, fixture, own, times, outputs, doctor):
     where = _key(os.path.relpath(root, base))
     was = c.record["files"].get(label)
     if not isinstance(was, dict):
@@ -426,13 +458,16 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times):
     secret = _settings_key(os.path.join(base, "x"), False)
     if not secret or _dict(c.record.get("settings")).get("key") != _keyed_digest(secret, "key"):
         secret = ""
-    opened = set(_texts(c.record.get("opened")))
+    opened, said = set(_texts(c.record.get("opened"))), set(_texts(c.record.get("doctor_said")))
     during = _dict(c.record.get("during"))
     other = {key.removeprefix(f"{label}/") for key in during if key.startswith(f"{label}/")}
+    known = set()   # a file has more names when links lead to it: known or refused by one is no file of doctor's
     for key in sorted(was.keys() | today.keys() | other):
         then, there = key in was, key in today
         old, mark = str(was.get(key) or ""), today.get(key, "")
         name = os.path.normpath(os.path.join(where, key))
+        if then and there and any(os.path.samestat(o, seen[key][1]) for o in outputs):
+            known.add(seen[key][0])
         if there and old.startswith("keyed"):
             if not secret or old == "keyed":
                 c.unsure.append(f"{name} (its key is gone from .ajx-console)")
@@ -457,6 +492,16 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times):
         real, info = seen.get(key, (path, None))
         if not there and os.path.realpath(path) in own or there and not only and _other_trial(real):
             continue   # ajx writes there now, or it belongs to another trial
+        # Where doctor's answer may lie: beside the trial, not in a starting file, also not behind a link.
+        beside = there and not starting and label == "trial" and not (fixture and specmod._inside(real, fixture))
+        answer = then and key in said   # it held one when the attempts were made
+        new = not then and not ended   # a command of the attempts did not write it either
+        to_it = there and any(os.path.samestat(o, info) for o in outputs)
+        if beside and ((new or answer) and _doctor_said(real, info) or answer and doctor and to_it):
+            continue
+        if beside and new and to_it:
+            c.saved.append(real)   # new, and no starting file: only what this command says
+            continue
         at = _changed_at(info) if there else _folder_time(path)
         content = not then or not there or old.removesuffix(" x") != mark.removesuffix(" x")
         by_command = content and times.during(at)
@@ -480,8 +525,13 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times):
         elif then or only or not log and _in_held_folder(key, held):
             c.ended[f"{label}/{key}"] = [*end, "changed"]
             c.changed.append(f"{name} ({what})")
+            if to_it:
+                known.add(real)   # refused under this name: not doctor's under another
+            if beside and (new or answer) and _since_start(info):
+                c.fresh.append(f"{name} ({what})")
         else:
             c.unsure.append(f"{name} ({what})")
+    c.saved = [real for real in c.saved if real not in known]
 
 
 def _texts(value):

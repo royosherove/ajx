@@ -46,6 +46,8 @@ type EnvironmentRunner struct {
 	preparing         bool
 	preparationFailed bool
 	creationFailure   util.M
+	making            bool // Prepare is at work: a stop gives Docker less time
+	unanswered        bool // Docker never answered the request to make the container: it may still make it
 	released          bool
 	shielded          bool    // from an interruption or the start of a removal: Docker commands get their own session
 	hurried           float64 // after an interruption: the most seconds one Docker command may take (0: no such limit)
@@ -53,7 +55,7 @@ type EnvironmentRunner struct {
 	coordinatorPath   string
 
 	docker   DockerFunc
-	stop     context.Context // Doctor's: a stop ends the docker client it waits for (nil: only the time limit)
+	stop     context.Context // a stop ends the docker client that r waits for (nil: only the time limit)
 	reportFn func(ctx *plugin.Ctx, handle util.M, fresh bool) (util.M, error)
 }
 
@@ -581,6 +583,7 @@ func (r *EnvironmentRunner) Plan(ctx *plugin.Ctx) (util.M, error) {
 	if r.initErr != nil {
 		return nil, r.initErr
 	}
+	defer r.stopWith(ctx)()
 	state := ctxState(ctx)
 	if existing, ok := state["environment"]; ok {
 		if _, err := r.handle(ctx, false); err != nil {
@@ -1203,6 +1206,7 @@ func (r *EnvironmentRunner) RestoreWorkerOwnership(ctx *plugin.Ctx) (util.M, err
 // fresh plan can create its container, once; recovered instances never
 // create, restart, or replay a missing or expired attempt.
 func (r *EnvironmentRunner) Prepare(ctx *plugin.Ctx) (util.M, error) {
+	defer r.stopWith(ctx)()
 	handle, err := r.handle(ctx, false)
 	if err != nil {
 		return nil, err
@@ -1223,12 +1227,18 @@ func (r *EnvironmentRunner) Prepare(ctx *plugin.Ctx) (util.M, error) {
 	}
 	owner := util.Str(handle["owner"])
 	fresh := r.freshOwner == owner
+	r.making = true
+	defer func() { r.making = false }()
 	report, err := r.prepareAttempt(ctx, handle, owner, &fresh)
 	if err != nil {
+		if ctx.Context().Err() != nil {
+			r.Hurry()
+		}
 		r.preparing = false
 		r.preparationFailed = true
 		// Only clean our own attempted create. A collision must never remove someone else's resource.
-		if r.backend == "container" && r.createdOwner == owner {
+		// After a stop a silent Docker is asked once, by the caller's own Release.
+		if r.backend == "container" && r.createdOwner == owner && r.hurried != silentDocker {
 			cleanup, _ := r.self().Release(ctx)
 			if e, ok := asError(err); ok {
 				e.AddNote("Environment preparation cleanup: " + pyDumps(cleanup, false))
@@ -1270,6 +1280,7 @@ func (r *EnvironmentRunner) prepareAttempt(ctx *plugin.Ctx, handle util.M, owner
 			}
 			created, err := r.docker(argv, handle, math.Min(30, math.Max(1, expires-timeNow())))
 			if err != nil {
+				r.unanswered = true
 				return nil, err
 			}
 			if created.Code != 0 {
@@ -1376,6 +1387,7 @@ func (r *EnvironmentRunner) Wrap(argv []string, ctx *plugin.Ctx, env map[string]
 	if r.released {
 		return nil, envError("Environment was released")
 	}
+	defer r.stopWith(ctx)()
 	fullEnv, err := r.WorkerEnv(ctx, env)
 	if err != nil {
 		return nil, err
@@ -1413,8 +1425,10 @@ func (r *EnvironmentRunner) Wrap(argv []string, ctx *plugin.Ctx, env map[string]
 
 // Hurry keeps every later Docker command short: the run was interrupted.
 func (r *EnvironmentRunner) Hurry() {
-	r.shielded = true
-	if r.hurried == 0 {
+	r.shielded, r.stop = true, nil
+	if r.hurried == 0 && r.making {
+		r.hurried = answerDocker
+	} else if r.hurried == 0 {
 		r.hurried = hurriedDocker
 	}
 }
@@ -1433,6 +1447,9 @@ func (r *EnvironmentRunner) ShellChecked(command string, ctx *plugin.Ctx, timeou
 	if err != nil {
 		return nil, err
 	}
+	if r.backend == "container" && r.hurried == silentDocker {
+		return nil, envError("Docker gave no answer since the stop, so the command was not started")
+	}
 	argv, err := r.self().Wrap([]string{"/bin/sh", "-c", command}, ctx, fullEnv)
 	var result util.M
 	if err == nil {
@@ -1447,7 +1464,7 @@ func (r *EnvironmentRunner) ShellChecked(command string, ctx *plugin.Ctx, timeou
 		if util.Interrupted(err) || ctx.Context().Err() != nil {
 			r.Hurry()
 		}
-		if r.backend == "container" {
+		if r.backend == "container" && !(r.making && r.stop == nil) { // a stopped Prepare removes the container instead
 			r.self().Abort(ctx)
 		}
 		return result, err
@@ -1714,7 +1731,7 @@ func (r *EnvironmentRunner) report(ctx *plugin.Ctx, handle util.M, fresh bool) (
 	if fresh {
 		for _, tool := range util.Maps(r.profile["tools"]) {
 			argv := util.Strings(tool["argv"])
-			result, err := r.ShellChecked(util.ShellJoin(argv), ctx, 15, nil)
+			result, err := r.ShellChecked(util.ShellJoin(argv), ctx, toolSeconds, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -1784,7 +1801,23 @@ func (r *EnvironmentRunner) Abort(ctx *plugin.Ctx) util.M {
 			"limitations": []any{"The caller must reap local process groups; abort keeps the prepared " +
 				"environment available for cleanup until final release."}}
 	}
+	if ctx.Context().Err() != nil {
+		r.Hurry()
+	}
+	restore := r.stopWith(ctx)
 	data, handle, err := r.stopWorkers(ctx)
+	restore()
+	if util.Interrupted(err) { // a stop came while it waited: ask again, shortly
+		r.Hurry()
+		data, handle, err = r.stopWorkers(ctx)
+	} else if err != nil && ctx.Context().Err() != nil {
+		r.Hurry()
+	}
+	if err != nil && r.hurried == silentDocker {
+		// The caller's own Release asks once more. Here the teardown may still need the container.
+		return util.M{"status": "failed", "confirmed": false, "backend": r.backend, "error": pyStrErr(err),
+			"environment_retained": true, "cancellation_error": pyStrErr(err)}
+	}
 	if err != nil {
 		cleanup, rerr := r.self().Release(ctx)
 		if cleanup == nil {
@@ -1800,6 +1833,9 @@ func (r *EnvironmentRunner) Abort(ctx *plugin.Ctx) util.M {
 }
 
 func (r *EnvironmentRunner) stopWorkers(ctx *plugin.Ctx) (util.M, util.M, error) {
+	shielded := r.shielded
+	r.shielded = true // a terminal's Ctrl-C reaches ajx only
+	defer func() { r.shielded = shielded }()
 	handle, err := r.handle(ctx, true)
 	if err != nil {
 		return nil, nil, err
@@ -1817,9 +1853,12 @@ func (r *EnvironmentRunner) stopWorkers(ctx *plugin.Ctx) (util.M, util.M, error)
 		return nil, nil, err
 	}
 	user := util.S(handle["worker_user"])
+	stop := r.stop // cut, its script would go on in the container and end the next one too; it has 5 seconds
+	r.stop = nil
 	stopped, err := r.docker([]string{"exec", "--user", user, "--workdir", "/", util.S(data["Id"]),
 		"/usr/bin/env", "-i", "PATH=" + containerPath, "HOME=/nonexistent",
 		"/bin/sh", "-c", StopWorkers, "ajx-stop-workers", strings.SplitN(user, ":", 2)[0]}, handle, 5)
+	r.stop = stop
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1850,6 +1889,9 @@ func (r *EnvironmentRunner) Release(ctx *plugin.Ctx) (util.M, error) {
 			return nil, err
 		}
 		record = util.M{"status": "failed", "confirmed": false, "backend": r.backend, "error": pyStrErr(err)}
+		if r.unanswered { // for a rerun, which looks longer
+			record["unanswered_at"] = timeNow()
+		}
 	}
 	if r.creationFailure != nil {
 		// The one absence whose cause is known: persist the engine's exit code/stderr with the cleanup record.
@@ -1863,7 +1905,8 @@ func (r *EnvironmentRunner) release(ctx *plugin.Ctx) (util.M, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.freshOwner, r.shielded = "", true
+	never := r.hurried > 0 && r.freshOwner == util.Str(handle["owner"])
+	r.freshOwner, r.shielded, r.stop = "", true, nil
 	if r.backend == "local" {
 		if _, err := os.Stat(r.markerPath(ctx, handle)); err == nil {
 			if err := r.writeMarker(ctx, handle, "released", false); err != nil {
@@ -1876,10 +1919,36 @@ func (r *EnvironmentRunner) release(ctx *plugin.Ctx) (util.M, error) {
 			"limitations": []any{"No local sandbox or independent process-lifetime guarantee; " +
 				"caller must reap harness process groups before archiving."}}, nil
 	}
+	if never { // stopped before that: a Docker that may be silent has nothing to answer
+		r.released = true
+		return util.M{"status": "already_absent", "confirmed": true, "backend": "container",
+			"name": handle["name"], "reason": "stopped before Docker was asked to make the container"}, nil
+	}
 	data, err := r.find(handle, "")
 	if err != nil {
 		return nil, err
 	}
+	if data == nil {
+		// Docker never answered the request to make it, to this run or to one that was stopped a moment ago.
+		asked, before := util.Num(util.Get(ctxState(ctx), "environment_cleanup", "unanswered_at"))
+		if asked = math.Min(asked, timeNow()); !before { // a clock that was set back must not make this wait long
+			asked = timeNow()
+		}
+		for before && !r.unanswered && r.hurried == 0 && data == nil && timeNow() < asked+lateCreate && ctx.Context().Err() == nil {
+			select {
+			case <-ctx.Context().Done():
+			case <-time.After(time.Second):
+				if data, err = r.find(handle, ""); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if data == nil && (r.unanswered || before && timeNow() < asked+lateCreate) {
+			return util.M{"status": "failed", "confirmed": false, "backend": "container", "name": handle["name"], "unanswered_at": asked,
+				"error": "Docker did not answer the request to make the container; it is not there now, but Docker may still make it"}, nil
+		}
+	}
+	r.unanswered = false // it was made
 	if data == nil {
 		r.released = true
 		reason := "not present; expiry/startup failure cannot be distinguished"
