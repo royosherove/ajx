@@ -177,6 +177,7 @@ type runRow struct {
 	teardown string
 	bad      bool
 	note     string // why it is bad, when no mark says so
+	older    bool   // a worker that an older ajx started may still run
 	redo     bool   // its cleanup problem can be redone with --stages teardown
 	liveness string
 	started  bool              // a stage has a status, or the state records an attempt
@@ -238,18 +239,29 @@ func runStateOf(d string) (util.M, error) {
 }
 
 func readRun(d string) (runRow, []string, error) {
-	row := runRow{dir: d}
-	state, err := runStateOf(d)
+	row, out := runRow{dir: d}, filepath.Dir(filepath.Dir(d))
+	inputs := util.MapOr(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["task_inputs"])
+	read := func() (util.M, error) {
+		state, err := runStateOf(d)
+		if err == nil && util.OlderSetupBegan(state, inputs, d) {
+			state["setup_started"] = true
+		}
+		return state, err
+	}
+	state, err := read()
 	if err != nil {
 		return row, nil, err
 	}
 	row.state = state
 	if row.left = runner.AbandonedAttempt(d, state); row.left == nil {
-		if again, err := runStateOf(d); err == nil { // it can have ended since
+		if again, err := read(); err == nil { // it can have ended since
 			row.state = again
 			state = again
 		}
 	}
+	row.liveness = util.S(statusRunner(out, nil)["state"])
+	stopped := row.left != nil || nobodys(d, state, row.liveness) // asked of the state as it was read
+	older := util.NoteOlderWorker(state, d, runner.LockError(out) != nil)
 	// a state that records anything, or evidence beside it, is an attempt
 	row.started = len(state) > 1 || len(util.Map(state["stages"])) > 0
 	entries, _ := os.ReadDir(d)
@@ -258,8 +270,9 @@ func readRun(d string) (runRow, []string, error) {
 	}
 	stages := util.MapOr(row.state["stages"])
 	row.stages = util.M{}
-	out := filepath.Dir(filepath.Dir(d))
-	row.liveness = util.S(statusRunner(out, nil)["state"])
+	if older != "" { // not noted while an ajx is at work: a stage that "runs" was cut
+		row.liveness = "stale"
+	}
 	var cleanup []string
 	td := util.S(util.Get(row.state, "teardown", "status"))
 	row.teardown = td
@@ -291,7 +304,7 @@ func readRun(d string) (runRow, []string, error) {
 			row.bad = true
 		}
 	}
-	if owed := cleanupOwed(out, state); owed != "" && (row.left != nil || nobodys(d, state, row.liveness)) {
+	if owed := cleanupOwed(out, state); owed != "" && stopped {
 		row.owed = true
 		how := ""
 		if row.left == nil { // else its own line has the command
@@ -307,6 +320,12 @@ func readRun(d string) (runRow, []string, error) {
 	if !row.bad && reportCut(row) {
 		row.bad = true
 		row.note = filepath.Base(d) + ": stopped before its report was written; finish it with `ajx run <trial> --runs " + filepath.Base(d) + "`"
+	}
+	if older != "" { // one advice: what else is not confirmed follows from it
+		row.older, row.bad, row.redo, row.note, cleanup = true, true, false, "", nil
+		if row.left == nil { // else that line says it
+			cleanup = []string{filepath.Base(d) + ": " + older}
+		}
 	}
 	if left := render.LeftContainer(row.state, filepath.Base(d)); left != "" {
 		row.redo = false // one advice: this line has the command
@@ -388,7 +407,7 @@ func cleanupOwed(out string, state util.M) string {
 func countBad(rows []runRow) int {
 	n := 0
 	for _, r := range rows {
-		if r.note != "" || r.owed {
+		if r.note != "" || r.owed || r.older {
 			n++
 		}
 		for i, s := range runner.Stages {
@@ -427,7 +446,7 @@ func repair(left *runner.Abandoned, path, out, runID string, sp util.M) string {
 		util.MapOr(full["trial"])["output_dir"] = abs(out)
 		err = runner.DoctorOutputError(full)
 	}
-	return left.Repair(sp, abs(path), abs(out), runID, own, err != nil)
+	return left.Repair(sp, abs(path), abs(out), runID, own, runner.TrialRefused(err))
 }
 
 func clip7(s string) string { return util.Clip(s, 7) }

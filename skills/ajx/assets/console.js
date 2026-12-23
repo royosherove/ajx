@@ -962,7 +962,7 @@
   function runAgainBox(s) {
     const out = s.output, t = s.trial;
     if (!out.attempts_exist || ACTIVE.includes(s.process.state)) return null;
-    const changed = out.blocker_kind === "changed";
+    const worker = out.blocker_kind === "worker", changed = worker || out.blocker_kind === "changed";
     const held = planHeld(s), same = againIds(s, "same_folder"), fresh = againIds(s, "fresh_folder"), left = toStart(s);
     const blocked = Boolean(s.trial.error) || !s.plan.complete || held || !s.output.run_again || (s.readiness.current && s.readiness.needs_ack && (s.readiness.warnings || []).length && !ui.acceptWarnings);
     const edits = anyDirty(s), why = edits ? "Save or discard your changes first." : held ? "The plan changed since you looked at it. Read what changed first." : null;
@@ -982,7 +982,7 @@
         : "This console was started by another version of AJX. Close it and open it again to run again from here."),
       h("div", { class: "row" },
         h("button", { class: "primary", disabled: changed || blocked || full || edits ? true : null, "data-clean": "", "data-base-off": changed || blocked || full ? "1" : null,
-                      title: why || (full ? "This output folder has as many attempts as it can hold; run again in a fresh folder." : changed ? "The settings changed since these attempts; run again in a fresh folder." : null),
+                      title: why || (full ? "This output folder has as many attempts as it can hold; run again in a fresh folder." : worker ? out.blocker : changed ? "The settings changed since these attempts; run again in a fresh folder." : null),
                       onclick: () => { if (confirm(hereAsks)) go("same-folder", "Run again: checking readiness, then starting\u2026"); } },
           "Run again here"),
         h("button", { disabled: blocked || edits ? true : null, "data-clean": "", "data-base-off": blocked ? "1" : null, title: why,
@@ -3320,12 +3320,22 @@
         c.location ? ` · ran ${c.location === "environment" ? "inside the environment" : "on your machine"}` : "")));
     }
 
+    function owedCommands(r) {  // the cleanup waits for a command that the trial file no longer has
+      if (!(r.teardown_owed || []).length || r.teardown === "ok") return null;
+      const retry = r.recovery.find((x) => x.stages.startsWith("teardown"));
+      return h("div", { class: "errbox small" },
+        "Still owed, as it was when the attempt ran, and no longer in the trial file:",
+        h("ul", { class: "lv-cmds" }, r.teardown_owed.map((c) => h("li", {}, h("code", { text: c })))),
+        "Put it back into the trial file, then retry.",
+        retry ? [" Or clean up by hand and say so in a terminal: ", h("code", { text: `${retry.command} --cleaned-by-hand` })] : null);
+    }
+
     function cleanupSection(s, r, e) {
       const td = r.teardown, tds = stageStatus(r, "teardown"), rel = stageStatus(r, "release"), arc = stageStatus(r, "archive"), env = r.environment_cleanup;
       const n = "teardown_commands" in r && tds === "done" ? r.teardown_commands.length : ((s.plan_model.account || {}).teardown || []).length;
       const crashed = stale(r) ? `AJX stopped during ${r.current}` : "";
       const task = tds === "running" && cur(r) === "teardown" ? step("now", "Task cleanup", "running…")
-        : td === "ok" ? step("ok", "Task cleanup", n ? `ran ${C.plural(n, "command")}: ok` : "nothing to clean up (no cleanup commands)")
+        : td === "ok" ? step("ok", "Task cleanup", r.teardown_by_hand ? "confirmed by hand: no command ran" : n ? `ran ${C.plural(n, "command")}: ok` : "nothing to clean up (no cleanup commands)")
           : td === "failed" ? step("bad", "Task cleanup", "failed: not confirmed. Resources the task created may still exist.", failedCommands(r))
             : td === "auth_errors" ? step("bad", "Task cleanup", "hit credential errors: not confirmed. Resources the task created may still exist.", failedCommands(r))
               : td === "skipped" ? step("warn", "Task cleanup", "did not run: not confirmed. Resources the task created may still exist.")
@@ -3353,6 +3363,7 @@
       const archive = local ? null : step(arc === "done" ? "ok" : cur(r) === "archive" ? "now" : stageTone(arc), "Evidence", arc === "done" ? "archived; any copied sign-in files removed"
         : cur(r) === "archive" ? "archiving…" : arc === "error" ? "archiving failed" : "archived last");
       return h("div", { class: "mini" }, h("h3", { text: "Cleanup" }), h("ul", { class: "lv-steps" }, task, place, archive),
+        owedCommands(r),
         r.recovery.filter((x) => x.stages !== "extract,measure,render").map((x) => recoveryBox(s, r, x)));
     }
 
@@ -3481,17 +3492,19 @@
     const active = ACTIVE.includes(p.state), stop = stopWords(s);
     const broken = s.trial && s.trial.error;
     const moved = !broken && p.job === "run" && s.trial && s.trial.output_dir && s.output.dir && s.trial.output_dir !== s.output.dir;
+    const worker = !active && s.output.blocker_kind === "worker" ? s.output.blocker : null;
     const dead = active ? [] : s.runs.filter((r) => r.abandoned), gone = active ? [] : leftRunning(s);
     const jobs = s.journal.entries.filter((e) => e.kind === "job_finished" || e.kind === "job_started").slice(-2);
     const tried = gone.length && jobs.length === 2 && jobs[1].kind === "job_finished" && jobs[0].text.startsWith("Started: Stop the worker") ? jobs[1].text : "";
     const names = gone.map((r) => r.id).join(", ");
-    const text = gone.length ? `AJX is gone and left ${leftWords(gone)}: ${names}.` : { idle: broken || dead.length ? "AJX sees no run in progress." : "Nothing is running.", running: "AJX is running the trial.", stopping: "Stopping. AJX stops what is running, cleans up and keeps the evidence.",
+    const text = gone.length ? `AJX is gone and left ${leftWords(gone)}: ${names}.` : { idle: broken || worker || dead.length ? "AJX sees no run in progress." : "Nothing is running.", running: "AJX is running the trial.", stopping: "Stopping. AJX stops what is running, cleans up and keeps the evidence.",
                    checking: "Checking readiness.", starting: "Checking readiness, then starting.", busy: "Rebuilding the reports." }[p.state] || p.state;
     const lines = p.log_tail || [];
     const plan = restartPlan(s), failed = restartFailed(s);
     const running = new Set(s.runs.filter((r) => r.current).map((r) => r.id)), left = toStart(s).filter((id) => !running.has(id));
     const off = !plan || (mustAccept(s.readiness) && !ui.acceptWarnings) ? true : null;
     return h("div", { class: "card" + (p.state === "stopping" ? " attn" : "") },
+      worker ? h("div", { class: "warnbox", style: "white-space: pre-line; margin-bottom: 10px", text: worker }) : null,
       h("div", { class: "row spread" },
         h("div", {}, h("h2", { text: text }),
           p.command && active ? h("p", { class: "small muted", style: "margin:0", text: `Started ${byText(p.by)} at ${clock(p.since)}.` }) : null),
@@ -3502,7 +3515,7 @@
               h("button", { class: "danger", "data-key": "stop", disabled: p.state === "stopping" ? true : null,
                             onclick: () => { if (confirm(stop.ask)) act("/api/stop", {}, "Stop requested. Cleanup runs before AJX exits."); } },
                 p.state === "stopping" ? "Stopping\u2026" : stop.label))
-          : gone.length ? h("button", { class: "danger", "data-key": "stop-left",
+          : gone.some((r) => !r.worker_may_run) ? h("button", { class: "danger", "data-key": "stop-left",
               onclick: () => { if (confirm(`Stop ${onlyServers(gone) ? `what the worker of ${names} started` : `the worker of ${names}`}?\n\n${broken ? "AJX ends it and keeps the evidence captured so far. The trial file cannot be used now, so its cleanup does not run: repair the file, then resume." : "AJX ends it, runs the cleanup and keeps the evidence captured so far. No model is called. The report can be written later from the Plan tab."}`)) act("/api/stop", {}, "Stopping the worker, then cleaning up\u2026"); } }, "Stop it and clean up") : null),
       gone.length ? h("div", { class: "warnbox", "data-key": "left-running", style: "margin:8px 0" },
         "The ajx that ran it was killed or crashed. " + (onlyServers(gone) ? "The worker itself has ended, and what it started runs on until the cleanup."
@@ -3566,7 +3579,7 @@
   function cleanupText(r) {
     const td = r.teardown, env = r.environment_cleanup;
     const parts = [];
-    if (td === "ok") parts.push(h("span", { class: "badge good", text: "task cleanup ok" }));
+    if (td === "ok") parts.push(h("span", { class: "badge good", text: r.teardown_by_hand ? "cleaned up by hand" : "task cleanup ok" }));
     else if (td === "failed") parts.push(h("span", { class: "badge bad", text: "task cleanup failed" }));
     else if (td === "auth_errors") parts.push(h("span", { class: "badge bad", text: "cleanup hit credential errors" }));
     else if (td === "skipped") parts.push(h("span", { class: "badge warn", text: "cleanup did not run" }));
@@ -3632,8 +3645,8 @@
   // self_narration_rejected) gets the outcome-first view with the journey timeline. An older one
   // keeps the classic cards.
   function renderResults(s) {
-    const changed = s.output.blocker_kind === "changed" ? s.output.blocker : null, unsure = s.output.unsure || [];
-    return [...(changed ? [h("div", { class: "warnbox", text: changed })] : []),
+    const changed = ["changed", "worker"].includes(s.output.blocker_kind) ? s.output.blocker : null, unsure = s.output.unsure || [];
+    return [...(changed ? [h("div", { class: "warnbox", style: "white-space: pre-line; margin-bottom: 10px", text: changed })] : []),
       ...unsure.map((text) => h("p", { class: "small muted", text })),
       ...(Results.supported(s) ? Results.render(s) : renderResultsClassic(s))];
   }

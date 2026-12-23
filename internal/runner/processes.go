@@ -87,6 +87,9 @@ func (r *Run) ensureWorkerStopped() error {
 	if ex == nil && r.Status("execute") == "" {
 		return nil // The task was never attempted.
 	}
+	if reason := util.OlderWorker(r.State, r.RunDir); reason != "" { // the run refused before it came here
+		return r.workerUnconfirmed(reason)
+	}
 	if util.S(ex["process_record"]) != "" && !util.Launched(r.processRecordPath()) {
 		return r.workerStopped(false, "there is no launch record, and ajx writes it before it starts a worker; no signal sent")
 	}
@@ -101,18 +104,8 @@ func (r *Run) ensureWorkerStopped() error {
 		if err := util.StopRecordedProcess(r.processRecordPath()); err != nil {
 			return r.workerUnconfirmed(err.Error())
 		}
-		if r.EnvironmentProfile != nil && util.S(r.EnvironmentProfile["backend"]) != "local" {
-			// A docker client exiting does not stop docker-exec. The managed
-			// backend authenticates its saved container identity before acting.
-			mr, err := r.needManaged()
-			if err != nil {
-				return r.workerUnconfirmed(err.Error())
-			}
-			result := mr.Abort(r.Ctx())
-			ex["environment_abort"] = result
-			if result["confirmed"] != true {
-				return r.workerUnconfirmed("the environment did not confirm that its workers stopped")
-			}
+		if err := r.stopEnvironmentWorker(ex); err != nil {
+			return err
 		}
 		if reason := r.stopRunnerWorker(); reason != "" {
 			return r.workerUnconfirmed(reason)
@@ -125,15 +118,49 @@ func (r *Run) ensureWorkerStopped() error {
 		}
 		return r.workerStopped(false, util.UnprovenReason(r.processRecordPath()))
 	}
-	// Old records cannot authorize a signal. An absent recorded group can
-	// establish termination, but a live/reused PID must be left alone.
-	if pid := util.Int(ex["pid"], 0); pid > 1 {
-		active, err := util.ProcessGroupActive(pid)
-		if err == nil && !active {
-			return r.workerStopped(false, "the group of an attempt without a launch record has no live members; no signal sent")
+	if len(ex) == 0 {
+		return r.workerStopped(false, "no launch is on record, and ajx records one before it starts a worker; no signal sent")
+	}
+	// An older ajx. Its records cannot authorize a signal. An absent recorded
+	// group can establish termination, but a live/reused PID must be left alone.
+	if pid := util.Int(ex["pid"], 0); pid > 1 && ex["reaped"] != true && !util.OlderWorkerEnded(r.RunDir) {
+		if active, err := util.ProcessGroupActive(pid); err != nil || active {
+			return r.workerUnconfirmed(fmt.Sprintf("launch identity is missing; the original worker cannot be safely identified, "+
+				"and process group %d still runs. End it if it is the worker (`ps -o pid,lstart,args -g %d`); if it is another "+
+				"program, %s", pid, pid, util.OlderWayOut(r.RunDir)))
+		}
+		return r.workerStopped(false, "the group of an attempt without a launch record has no live members; no signal sent")
+	}
+	if !cleanupConfirmed(r.State) {
+		if err := r.stopEnvironmentWorker(ex); err != nil {
+			return err
+		}
+		if util.Truthy(util.Get(ex, "environment_abort", "confirmed")) {
+			return r.workerStopped(false, util.OlderStopped)
 		}
 	}
-	return r.workerUnconfirmed("launch identity is missing; the original worker cannot be safely identified")
+	return r.workerStopped(false, util.OlderEnded)
+}
+
+// stopEnvironmentWorker ends the worker inside an environment profile's
+// container: a docker client that ends does not stop docker-exec. The managed
+// backend authenticates its saved container identity before acting.
+func (r *Run) stopEnvironmentWorker(ex M) error {
+	if r.EnvironmentProfile == nil || util.S(r.EnvironmentProfile["backend"]) == "local" {
+		return nil
+	}
+	mr, err := r.needManaged()
+	if err != nil {
+		return r.workerUnconfirmed(err.Error())
+	}
+	result := mr.Abort(r.Ctx())
+	if ex != nil {
+		ex["environment_abort"] = result
+	}
+	if result["confirmed"] != true {
+		return r.workerUnconfirmed("the environment did not confirm that its workers stopped")
+	}
+	return nil
 }
 
 func (r *Run) setupStarted() bool {
@@ -142,7 +169,7 @@ func (r *Run) setupStarted() bool {
 
 func (r *Run) cleanupFailedPrepare(keep bool) error {
 	if r.setupStarted() && util.Get(r.State, "teardown", "status") != "ok" {
-		if !render.TeardownGone(r.State) && !r.teardownCut() { // else its commands have nowhere to run
+		if r.cleanedByHand || !render.TeardownGone(r.State) && !r.teardownCut() { // else its commands have nowhere to run
 			if err := r.safeOrInterrupt("teardown", keep); err != nil {
 				return err
 			}
@@ -208,6 +235,9 @@ func (r *Run) logNotStarted(stages []string) {
 	or := ""
 	if r.done("archive") {
 		or = " or delete " + r.RunDir
+	}
+	if util.Truthy(r.State["setup_by_older"]) {
+		or += ". An older ajx may have run setup more than once here; what its earlier tries made is not on record: look for it by hand"
 	}
 	if util.S(util.Get(r.stages(), "prepare", "error")) == cleanedUpFirst {
 		r.Log(fmt.Sprintf("[%s] the worker was not started: %s. "+

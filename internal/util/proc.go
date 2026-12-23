@@ -152,11 +152,13 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 			return nil, err
 		}
 	}
-	if err := cmd.Start(); err != nil {
+	group, err := StartGroup(cmd)
+	if err != nil {
 		pr.Close()
 		pw.Close()
 		return nil, err
 	}
+	defer group.End()
 	pw.Close()
 	pid := cmd.Process.Pid
 
@@ -418,12 +420,15 @@ func (l *Leftover) signal(sig syscall.Signal) {
 	}
 }
 
-// end closes the output: a child in another session that still writes gets a
+// End closes the output: a child in another session that still writes gets a
 // broken pipe, and nothing is read for it.
-func (l *Leftover) end() {
+func (l *Leftover) End() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.over = true
+	ending.mu.Lock()
+	delete(ending.groups, l)
+	ending.mu.Unlock()
 	for _, f := range l.pipes {
 		_ = f.Close()
 	}
@@ -439,7 +444,7 @@ func (l *Leftover) watch() {
 			return
 		}
 		if !l.alive() {
-			l.end()
+			l.End()
 			return
 		}
 	}
@@ -459,7 +464,7 @@ func (l *Leftover) Stop() {
 		l.signal(syscall.SIGKILL)
 		l.gone(time.Second)
 	}
-	l.end()
+	l.End()
 }
 
 // RunShell runs `<shell> -c cmd` non-interactively (stdin /dev/null) in its
@@ -500,6 +505,7 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 		}
 	}
 	var err error
+	var rest *Leftover
 	for range tails {
 		var r, w *os.File
 		if r, w, err = os.Pipe(); err != nil {
@@ -509,7 +515,7 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 	}
 	if err == nil {
 		cmd.Stdout, cmd.Stderr = writes[0], writes[1]
-		err = cmd.Start()
+		rest, err = StartGroup(cmd)
 	}
 	closeAll(writes)
 	if err != nil {
@@ -534,7 +540,7 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 		}(tails[i], f)
 	}
 	go func() { readers.Wait(); close(closed) }()
-	rest := &Leftover{pid: cmd.Process.Pid, pipes: reads}
+	rest.pipes = reads
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	var interrupted, held bool
@@ -578,6 +584,7 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 		killpg(cmd.Process.Pid, syscall.SIGKILL)
 		<-done
 	}
+	HoldIfEnding()
 	if !interrupted && res["timed_out"] == false && (held || o.Left != nil) && rest.alive() {
 		go rest.watch()
 		if o.Left != nil {
@@ -585,14 +592,14 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 		}
 	} else {
 		if held {
-			rest.end()
+			rest.End()
 		}
 		// Do not wait forever for a child in another session.
 		select {
 		case <-closed:
 		case <-time.After(5 * time.Second):
 		}
-		rest.end()
+		rest.End()
 	}
 	res["stdout"] = HideTail(tails[0].String(), 8000)
 	res["stderr"] = HideTail(tails[1].String(), 4000)
@@ -676,7 +683,12 @@ func Output(ctx context.Context, argv []string, timeout time.Duration, env map[s
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	err := cmd.Run()
+	group, err := StartGroup(cmd)
+	if err == nil {
+		err = cmd.Wait()
+		HoldIfEnding()
+		group.End()
+	}
 	text := stdout.String()
 	if text == "" {
 		text = stderr.String()
@@ -1028,6 +1040,7 @@ func StopRecordedProcess(path string) error { return stopRecordedProcess(path, f
 
 // stopRecordedProcess: ask is the time from TERM to KILL.
 func stopRecordedProcess(path string, ask time.Duration) error {
+	defer lockRecord(path)()
 	rec, err := readLaunch(path)
 	if err != nil {
 		return fmt.Errorf("cannot read worker launch identity: %w", err)
@@ -1131,7 +1144,7 @@ func stopRecordedProcess(path string, ask time.Duration) error {
 				}
 			}
 			if left != nil {
-				return fmt.Errorf("worker process group did not stop; cleanup is unconfirmed (still running: pid %s)", strings.Join(left, ", "))
+				return &leftError{left}
 			}
 			return errors.New("worker process group did not stop; cleanup is unconfirmed")
 		}
@@ -1423,6 +1436,7 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 		os.Remove(dir)
 		return nil, err
 	}
+	NoteRecord(path)
 	launched, keepOwner := false, false
 	defer func() {
 		if !launched {
