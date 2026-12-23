@@ -990,7 +990,8 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only):
           f"order seed {spec['trial']['order_seed']}; attempts at once: {_profile_md(at_once)}"
           + {True: "", False: " (**concurrent runs: wall clock not comparable**)",
              None: " (**wall clock may not be comparable**)" if report_ui.timed(rows) > 1 else ""}[comparable] + ".", "",
-          *([f"**{inputfiles.CHANGED_SINCE}** {_profile_md(changed_since)}. {inputfiles.CHANGED_SINCE_HELP}", ""]
+          *([f"**{_profile_md(changed_since)}**", ""] if changed_since.startswith(inputfiles.NOT_KNOWN) else
+            [f"**{inputfiles.CHANGED_SINCE}** {_profile_md(changed_since)}. {inputfiles.CHANGED_SINCE_HELP}", ""]
             if changed_since else []),
           *([f"**Same home folder.** {consistency['shared_home']}", ""] if "shared_home" in consistency else []),
           "## Runs", "",
