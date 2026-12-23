@@ -481,9 +481,9 @@ func (a *app) viewing(r *http.Request, method, path string) bool {
 	return method == "GET" && file && same(a.cookie(r), a.view)
 }
 
-// A console's key in a file: in its link, or in server.json and copies of it
-// (quoted once more inside JSON or HTML).
-var fileKey = regexp.MustCompile(`(#token=|token(?:\\*"|&quot;|&#34;)\s*:\s*(?:\\*"|&quot;|&#34;))[A-Za-z0-9_-]{32}([^A-Za-z0-9_-]|$)`)
+// A console's key in a file: in its link, in its header, or in server.json and
+// copies of it (quoted again inside JSON or HTML, or printed by Python).
+var fileKey = regexp.MustCompile(`(#token=|X-AJX-Token: ?|token\\*(?:"|'|&quot;|&#34;|&#39;|&#x27;)[ \t\r\n]*:[ \t\r\n]*\\*(?:"|'|&quot;|&#34;|&#39;|&#x27;))[A-Za-z0-9_-]{32}(_?(?:[^A-Za-z0-9_-]|$))`)
 
 // hideKeys: a file can hold this console's key or another one's (a trial made
 // inside a workspace has its own), and the cookie must not lead to either.

@@ -70,7 +70,8 @@ func TestTheCookieOpensFilesAndNothingElse(t *testing.T) {
 	}
 	put("state.json", `{"paths": {"workspace": "`+folder+`"}}`)
 	put("t/.ajx-console/server.json", "{\n  \"token\": \""+other+"\",\n  \"url\": \"http://127.0.0.1:1/#token="+other+"\"\n}")
-	put("copy.txt", "x"+key+`x {\"token\": \"`+other+`\"} &quot;token&quot;: &quot;`+other+"&quot; #token="+other+"&tab=results #token="+other)
+	put("copy.txt", "x"+key+`x {\"token\": \"`+other+`\"} &quot;token&quot;: &quot;`+other+"&quot; #token="+other+"&tab=results"+
+		`\&quot;token\&quot;: \&quot;`+other+`\&quot; {'token': '`+other+`'} &#x27;token&#x27;: &#x27;`+other+"&#x27; X-AJX-Token: "+other+" _http://x/#token="+other+"_ #token="+other)
 	put("plain.txt", `{"token": "short", "x": "`+other+`"} #token=`+other+other)
 	if err := os.WriteFile(filepath.Join(logs, "1.log"), []byte("AJX Console: http://127.0.0.1:1/#token="+other+"\n"), 0o644); err != nil {
 		t.Fatal(err)

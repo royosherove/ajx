@@ -2485,9 +2485,10 @@ SPENT_TICKET = ("this link works once, for two minutes; it was used already or i
                 "Run `ajx console open <trial>` for a new one")
 
 
-# A console's key in a file: in its link, or in server.json and copies of it (quoted once more inside
-# JSON or HTML).
-_FILE_KEY = re.compile(rb"""(#token=|token(?:\\*"|&quot;|&#34;)\s*:\s*(?:\\*"|&quot;|&#34;))[A-Za-z0-9_-]{32}([^A-Za-z0-9_-]|$)""")
+# A console's key in a file: in its link, in its header, or in server.json and copies of it (quoted
+# again inside JSON or HTML, or printed by Python).
+_FILE_KEY = re.compile(
+    rb"""(#token=|X-AJX-Token: ?|token\\*(?:"|'|&quot;|&#34;|&#39;|&#x27;)[ \t\r\n]*:[ \t\r\n]*\\*(?:"|'|&quot;|&#34;|&#39;|&#x27;))[A-Za-z0-9_-]{32}(_?(?:[^A-Za-z0-9_-]|$))""")
 
 
 def _handler(app):

@@ -630,7 +630,9 @@ class ServerTest(ServerCase):
             d.mkdir(parents=True, exist_ok=True)
         write_json(folder / "server.json", {"token": other, "url": f"http://127.0.0.1:1/#token={other}"})
         report.with_name("copy.txt").write_text(f'x{key}x {{\\"token\\": \\"{other}\\"}} &quot;token&quot;: &quot;{other}&quot; '
-                                                f"#token={other}&tab=results #token={other}")
+                                                f"#token={other}&tab=results \\&quot;token\\&quot;: \\&quot;{other}\\&quot; {{'token': '{other}'}} "
+                                                f"&#x27;token&#x27;: &#x27;{other}&#x27; X-AJX-Token: {other} _http://x/#token={other}_ "
+                                                f"#token={other}")
         report.with_name("plain.txt").write_text(f'{{"token": "short", "x": "{other}"}} #token={other}{other}')
         (logs / "1.log").write_text(f"AJX Console: http://127.0.0.1:1/#token={other}\n")
         for path in ("/files/runs/demo-r1/t/.ajx-console/server.json", "/workspace/demo-r1/t/.ajx-console/server.json",
