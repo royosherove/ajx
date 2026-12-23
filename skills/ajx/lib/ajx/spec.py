@@ -10,7 +10,7 @@ import tomllib
 from pathlib import Path
 
 from . import plugins
-from .util import read_json, sha256_bytes, sha256_file
+from .util import codex_home, read_json, sha256_bytes, sha256_file
 
 CONFIGS = ("clean", "user")
 SHELL_STARTUP = ("inherit", "skip")
@@ -105,9 +105,11 @@ def _candidate(path):
     return named if named.parent == path.parent / ".ajx-console" and named.name.endswith("-" + path.name) else path
 
 
-def load(path, *, cleanup_only=False, readiness=True):
+def load(path, *, cleanup_only=False, readiness=True, starts=True):
     """Parse and validate a trial file. `readiness=False` skips only the checks that resolve the
     caller's credentials (`ajx console` validates edits without the trial's secrets exported).
+    `starts=False`: for a command that starts no worker (`ajx report`), so a cell a run would refuse
+    (cell_problem) does not keep finished results from being read.
     A file that is no TOML, and a value of the wrong kind that the checks trip over, are the
     user's to fix, not a crash: both are a SpecError. A plugin that fails to load is not."""
     path = Path(path).resolve()
@@ -123,11 +125,11 @@ def load(path, *, cleanup_only=False, readiness=True):
         raise SpecError(str(exc)) from None
     plugins.load(path.parent)
     try:
-        spec = _load(path, raw, cleanup_only, readiness)
+        spec = _load(path, raw, cleanup_only, readiness, starts)
         older = _older_raw(text)
         if older not in (None, raw):
             try:
-                spec["_older"] = _load(path, older, cleanup_only, readiness)
+                spec["_older"] = _load(path, older, cleanup_only, readiness, starts)
             except (SpecError, AttributeError, TypeError, ValueError, OverflowError):
                 pass   # the older CLI refused the file, so it recorded nothing
         return spec
@@ -197,7 +199,7 @@ def as_today(spec, saved):
     return _map_texts(saved, lambda t: texts.get(t, t)) if texts else saved
 
 
-def _load(path, raw, cleanup_only, readiness):
+def _load(path, raw, cleanup_only, readiness, starts):
     base = path.parent
 
     trial = dict(raw.get("trial") or {})
@@ -413,6 +415,8 @@ def _load(path, raw, cleanup_only, readiness):
         problem = fixture_problem(spec)
         _need(not problem, problem)
         for cell in spec["cells"]:
+            problem = starts and cell_problem(spec, cell)
+            _need(not problem, f"cell {cell['id']}: {problem}")
             prefix = wrapper_prefix(spec, cell)
             if prefix:
                 try:   # the workspace is a new folder under workspace_root
@@ -497,6 +501,14 @@ def auth_for(spec, cell, override=None):
         cls, conf = plugins.get("auth", ref), {}
     _need("*" in cls.harnesses or cell["harness"] in cls.harnesses or cell["harness"] in (spec.get("adapters") or {}),
           f"cell {cell['id']}: auth type {cls.plugin_name!r} is for {cls.harnesses}, not {cell['harness']}")
+    if cls.plugin_name == "codex-chatgpt":   # worker, reporter and doctor: one account
+        try:
+            home = codex_home(conf.get("codex_home"), *((holder.get("env") or {}).get("CODEX_HOME") for holder in (conf, cell, spec)),
+                              "" if "CODEX_HOME" in (conf.get("unset") or ()) else None)   # the person's own does not count
+        except ValueError as exc:
+            raise SpecError(f"cell {cell['id']}: {exc}") from None
+        if home:
+            conf = {**conf, "codex_home": home}
     auth = cls(conf)
     auth.profile = ref
     auth.harness = cell["harness"]
@@ -710,6 +722,147 @@ def budget_warnings(spec, plan):
                    "timeout_seconds is what limits a run there" if shipped[name] else
                    f"ajx cannot tell whether {name} enforces max_budget_usd, so the worker spend of {where} may have "
                    "no cap: count on timeout_seconds to limit a run there")
+    return out
+
+
+# The keys of a [[cells]] table that ajx reads. `group` is ajx's own, for a `models` list.
+CELL_KEYS = ("id", "harness", "model", "models", "effort", "config", "args", "env", "auth", "runner", "environment",
+             "agent_configuration", "shell_startup", "permission_mode", "permission_args", "group")
+
+
+# Where a misspelt key is refused: the worker would start with other rights or signed in otherwise. The keys that
+# say where it runs are setting_problems' own.
+LIMIT_KEYS = ("permission_mode", "permission_args", "auth", "config")
+
+
+def _near_key(key):
+    """The cell key that `key` looks like a misspelling of, or ""."""
+    def distance(a, b):   # Levenshtein
+        row = list(range(len(b) + 1))
+        for i, x in enumerate(a, 1):
+            last, row[0] = row[0], i
+            for j, y in enumerate(b, 1):
+                last, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, last + (x != y))
+        return row[-1]
+
+    plain = key.lower().replace("-", "_")
+    found = [(d, i, k) for i, k in enumerate(CELL_KEYS) if k != "group"
+             for d in [distance(plain, k)] if d <= (1 if len(k) < 6 else 2)]
+    return min(found)[2] if found else ""
+
+
+def _shipped(spec, name):
+    """Whether ajx knows how this agent is started: a built-in one, or one declared in the trial."""
+    return (name in (spec.get("adapters") or {})
+            or type(harness_for(spec, name)).__module__.startswith("ajx.builtin."))
+
+
+def said_takes(harness):
+    """`takes` as this agent's own class says it (a class, or an agent made from one). A plugin that builds on a
+    built-in agent may read more of the cell than that one, so it does not inherit the answer."""
+    cls = harness if isinstance(harness, type) else type(harness)
+    return getattr(harness, "__dict__", {}).get("takes", vars(cls).get("takes"))
+
+
+def takes(spec, cell, key, harness=None):
+    """Whether the worker's command depends on this cell key (model, effort, permission_mode, permission_args).
+    True also where ajx cannot tell: an agent added by a plugin."""
+    try:
+        known = said_takes(harness or harness_for(spec, cell["harness"]))
+    except KeyError:   # a saved run whose plugin is gone
+        return True
+    return known is None or key in known or any("{" + key + "}" in a for a in cell.get("args") or []
+                                                if cell.get("harness") in (spec.get("adapters") or {}))
+
+
+def cell_problem(spec, cell):
+    """Why a run of this cell must not start, or "": a key that limits the worker and would do nothing, a
+    misspelt key, or a task text that cannot be passed. A finished folder can still be read."""
+    name = cell["harness"]
+    if _shipped(spec, name):
+        for key in sorted(set(cell) - set(CELL_KEYS)):
+            near = _near_key(key)
+            if near in LIMIT_KEYS:
+                return f"{key!r} is not a cell key, so it would do nothing; did you mean {near!r}?"
+    mode, args = cell.get("permission_mode"), cell.get("permission_args")
+    _need(mode is None or isinstance(mode, str), f"cell {cell['id']}: permission_mode must be a string")
+    _need(args is None or isinstance(args, list) and all(isinstance(a, str) for a in args),
+          f"cell {cell['id']}: permission_args must be a list of strings")
+    for key, value in (("permission_mode", mode), ("permission_args", args)):
+        if value in (None, "", "bypassPermissions") or takes(spec, cell, key):   # full approval is what it gets
+            continue
+        if name in (spec.get("adapters") or {}):
+            return (f"[adapters.{name}] has no place for {key}, so it would not limit the worker; put the options "
+                    "in execute or in the cell's args")
+        other, example = (("permission_mode", 'for example "plan"') if key == "permission_args" else
+                          ("permission_args", "a list of its own options"))
+        return (f"{name} does not take {key}, so the worker would get full approval; for {name} set {other} "
+                f"({example}), or remove the key")
+    asked = getattr(harness_for(spec, name), "prompt_argument", None)
+    problem = asked and asked(spec["task"]["prompt_text"], cell["args"])
+    if problem and problem[0] == "long":
+        return f'{problem[1]}; set prompt_via = "stdin" or use {{prompt_file}} in [adapters.{name}]'
+    return ""
+
+
+def _worker_command(spec, cell):
+    """What decides the command a cell's worker is started with, without what its agent does not take."""
+    harness = harness_for(spec, cell["harness"])
+    def given(key, default=None):
+        value = cell.get(key) if takes(spec, cell, key) else None
+        return default if value is None or value == "" else value
+    runner = cell.get("runner") or spec.get("runner") or "local"
+    clean = environment_for(spec, cell) or getattr(harness, "clean_supported", False)
+    return json.dumps([cell["harness"], given("model"), given("effort"), given("permission_mode", "bypassPermissions"),
+                       given("permission_args"), cell["config"] if clean else None, cell["args"],
+                       {**spec["env"], **{k: str(v) for k, v in (cell.get("env") or {}).items()}},
+                       cell.get("auth") or harness.default_auth, {"type": runner} if isinstance(runner, str) else runner,
+                       cell["environment"], cell["agent_configuration"], cell["shell_startup"],
+                       # an agent of a plugin may read keys of its own
+                       None if _shipped(spec, cell["harness"]) else {k: v for k, v in cell.items() if k not in CELL_KEYS}],
+                      sort_keys=True, default=str)
+
+
+def cell_warnings(spec, plan):
+    """Cell settings that change nothing: a key the agent does not take, an unknown key, cells that start the
+    same command, and a task text that a declared agent may read as an option."""
+    planned = {c["id"] for c, _ in plan}
+    cells, out = [c for c in spec["cells"] if c["id"] in planned], []
+
+    def named(ids):
+        return f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}"
+
+    ignored, unknown, options, same = {}, {}, {}, {}
+    for c in cells:
+        name = c["harness"]
+        for key in ("model", "effort"):
+            if c.get(key) and not takes(spec, c, key):
+                ignored.setdefault((key, name), []).append(c["id"])
+        if _shipped(spec, name):
+            for key in sorted(k for k in set(c) - set(CELL_KEYS)
+                              if not any(_misspelt(k, want) for want in ("environment", "agent_configuration", "runner"))):
+                unknown.setdefault(key, []).append(c["id"])
+        asked = getattr(harness_for(spec, name), "prompt_argument", None)
+        problem = asked and asked(spec["task"]["prompt_text"], c["args"])
+        if problem and problem[0] == "option":
+            options.setdefault((name, problem[1]), []).append(c["id"])
+        same.setdefault(_worker_command(spec, c), []).append(c)
+    for (key, name), ids in ignored.items():
+        why = f"[adapters.{name}] has no {key}_args" if name in (spec.get("adapters") or {}) else f"{name} takes no {key} setting"
+        out.append(f"{key} has no effect in {named(ids)}: {why}")
+    for key, ids in unknown.items():
+        near = _near_key(key)
+        out.append(f"{key!r} in {named(ids)} is not a cell key that ajx knows, so it has no effect"
+                   + (f"; did you mean {near!r}?" if near else ""))
+    for (name, problem), ids in options.items():
+        out.append(f'{named(ids)}: {problem}; give it the text another way in [adapters.{name}]: prompt_via = "stdin" without '
+                   "{prompt}, or {prompt_file}")
+    for group in same.values():
+        if len(group) > 1:
+            keys = [k for k in ("model", "effort", "config") if len({str(c.get(k) or "") for c in group}) > 1]
+            why = f" ({' and '.join(keys)} {'differ' if len(keys) > 1 else 'differs'}, and {group[0]['harness']} does not take that)" if keys else ""
+            out.append(f"{named([c['id'] for c in group])} start the same command{why}: a difference between their "
+                       "results is chance, not a setting")
     return out
 
 

@@ -2377,6 +2377,9 @@ class ConsoleScanTest(DemoCase):
             own = console._SPAWNED[pid]
             self.addCleanup(lambda: own.poll() is None and own.kill())
             os.kill(pid, signal.SIGSTOP)
+            # On a busy machine it still answers for a moment after the signal, and an open then rightly reuses it.
+            _until(lambda: subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
+                                          text=True).stdout.startswith("T"))
             return own
         # A frozen console answers no ping: the test need not wait for that.
         ping = console._ping_identity
