@@ -835,11 +835,21 @@ class SignalTest(unittest.TestCase):
         with self.assertRaises(OSError):
             look({401: (401, worker, launchd, False)})
 
+    def test_the_kill_line_is_only_for_numbers_the_owner_gave_a_moment_ago(self):
+        record, now = Path(self.enterContext(tempfile.TemporaryDirectory())) / "r.json", int(time.time())
+        for at, command in ((now, True), (now - 3600, False), (now + 3600, False), (None, False)):
+            with self.subTest(at=at):
+                write_json(record, {"stopped": True, "left": ["123 (my prog)", "456"], "left_at": at})
+                text = worker_owner.unproven_reason(record)
+                self.assertEqual(("`ps -p 123,456`" in text, "`kill 123 456`" in text), (command, command), text)
+                self.assertIn("123 (my prog), 456. ", text)
+                self.assertEqual("UTC" in text, at is not None)
+
     def test_the_mac_reader_only_reads(self):
         """On a Mac the same library also sends signals to processes."""
         text = Path(worker_owner.__file__).read_text()
         self.assertEqual(sorted(re.findall(r"\bproc_[a-z_]+", re.sub("struct proc_[a-z]+", "", text))),
-                         ["proc_listallpids", "proc_pidinfo", "proc_pidinfo", "proc_pidinfo"])
+                         ["proc_listpids", "proc_pidinfo", "proc_pidinfo", "proc_pidinfo"])
         self.assertNotIn("syscall", text)
 
     def test_the_program_name(self):

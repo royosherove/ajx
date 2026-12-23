@@ -886,11 +886,11 @@ the run before cleanup.
 On a Mac, a program that starts a session of its own can outlive the run: an
 agent's shell tool does that for each command, so a server the agent left in the
 background can stay. AJX ends only the worker's own process group there. It names
-what it knows to be still running and gives the command that ends it ("may still
-run: 123 (node) ... end them yourself: kill 123"). It never names a process that is
+what it knows to be still running, with the time, and gives the commands to look
+at it (`ps -p 123`) and to end it (`kill 123`). It never names a process that is
 not the worker's, but it can miss some, says so, and never records the end as
-confirmed. Run that command, or end such a program in `[[teardown]]`. Names need
-macOS 15.4 or later. On Linux AJX ends them all. See
+confirmed. Use the commands soon: a number can belong to another program later. Or
+end such a program in `[[teardown]]`. Names need macOS 15.4 or later. On Linux AJX ends them all. See
 [Ending a worker](ARCHITECTURE.md#ending-a-worker).
 
 A further signal during cleanup interrupts only the cleanup step in

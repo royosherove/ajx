@@ -355,11 +355,30 @@ func TestOnlyAMembersVersionMakesAMember(t *testing.T) {
 	}
 }
 
+// The kill line is only for numbers the owner gave a moment ago.
+func TestTheWayToEndWhatIsLeft(t *testing.T) {
+	record := filepath.Join(t.TempDir(), "r.json")
+	now := time.Now().Unix()
+	for _, c := range []struct {
+		at      int64
+		command bool
+	}{{now, true}, {now - 3600, false}, {now + 3600, false}, {0, false}} {
+		if err := writeProcessJSON(record, ProcessRecord{Version: 1, Stopped: true, Left: []string{"123 (my prog)", "456"}, LeftAt: c.at}); err != nil {
+			t.Fatal(err)
+		}
+		text := UnprovenReason(record)
+		if strings.Contains(text, "`ps -p 123,456`") != c.command || strings.Contains(text, "`kill 123 456`") != c.command ||
+			!strings.Contains(text, "123 (my prog), 456. ") || strings.Contains(text, "UTC") != (c.at > 0) {
+			t.Errorf("at %d: %s", c.at-now, text)
+		}
+	}
+}
+
 // On a Mac the system call that reads about processes also sends signals, with
 // another first number. Only 1 (list) and 2 (tell) may ever be used.
 func TestTheMacReaderOnlyReads(t *testing.T) {
 	text := readText("family_darwin.go")
-	for _, one := range []string{"const listPids, everyone = 1, 1\n", "syscall.Syscall6(syscall.SYS_PROC_INFO, listPids, everyone, 0, 0, ",
+	for _, one := range []string{"const listPids = 1\n", "syscall.Syscall6(syscall.SYS_PROC_INFO, listPids, uintptr(kind), uintptr(number), 0, ",
 		"const pidInfo = 2\n", "syscall.Syscall6(syscall.SYS_PROC_INFO, pidInfo, uintptr(pid), flavor, argument,\n"} {
 		if strings.Count(text, one) != 1 {
 			t.Errorf("want once: %s", one)

@@ -16,23 +16,28 @@ func uncollected(int) bool { return false }
 func childEnded(int) bool  { return false }
 func childless() bool      { return false }
 
-// allPids lists every process, ended ones too. The kernel, pid 0, is the
-// oldest and so the last: with it the list was not cut off.
-func allPids() ([]int32, bool) {
-	const listPids, everyone = 1, 1
+// list gives the pids of a kind, 1: all, 2: the ones in group number; one
+// moment, ended ones too.
+func list(kind, number int) []int32 {
+	const listPids = 1
 	pids := make([]int32, 8192)
 	for {
 		size := uintptr(len(pids)) * 4
-		n, _, errno := syscall.Syscall6(syscall.SYS_PROC_INFO, listPids, everyone, 0, 0, uintptr(unsafe.Pointer(&pids[0])), size)
+		n, _, errno := syscall.Syscall6(syscall.SYS_PROC_INFO, listPids, uintptr(kind), uintptr(number), 0, uintptr(unsafe.Pointer(&pids[0])), size)
 		if errno != 0 {
-			return nil, false
+			return nil
 		}
 		if n < size {
-			pids = pids[:n/4]
-			break
+			return pids[:n/4]
 		}
 		pids = make([]int32, 2*len(pids))
 	}
+}
+
+// allPids lists every process. The kernel, pid 0, is the oldest and so the
+// last: with it the list was not cut off.
+func allPids() ([]int32, bool) {
+	pids := list(1, 0)
 	// Nothing here may ever take 0 or 1 for a process of the worker: the calls
 	// that take a pid read 0 as "myself".
 	whole := slices.Contains(pids, 0)
@@ -55,20 +60,22 @@ func relatives(known map[int]relative) ([]relative, bool) {
 	return out, ok && len(out) > 0
 }
 
-// groupMembers counts the living processes in a group, its leader left out.
+// groupMembers counts the living processes in a group, its living leader left
+// out.
 func groupMembers(group int) (n int, known bool) {
-	pids, ok := allPids()
-	for _, pid := range pids {
-		if number, err := syscall.Getpgid(int(pid)); err == nil && number == group && int(pid) != group {
+	for _, pid := range list(2, group) {
+		if int(pid) == group {
+			known = true
+		} else if r, ok := relativeOf(int(pid)); ok && !r.ended {
 			n++
 		}
 	}
-	return n, ok
+	return n, known
 }
 
 // tell reads one struct about a process. The same system call with another
-// first number sends signals: here it is 2, "tell about a process", in allPids
-// 1, "list", and nothing else (a test holds that).
+// first number sends signals: here it is 2, "tell about a process", in list 1,
+// and nothing else (a test holds that).
 func tell(pid int, flavor, argument uintptr, info []byte) bool {
 	const pidInfo = 2
 	n, _, errno := syscall.Syscall6(syscall.SYS_PROC_INFO, pidInfo, uintptr(pid), flavor, argument,

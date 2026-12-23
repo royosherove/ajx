@@ -288,7 +288,7 @@ func (f *family) watch(childEnded <-chan os.Signal, alone func()) {
 					}
 				}
 				f.mu.Unlock()
-				spare = min(most, spare+began.Sub(last).Seconds()/10) - time.Since(began).Seconds()
+				spare = max(-most, min(most, spare+began.Sub(last).Seconds()/10)-time.Since(began).Seconds())
 				last = began
 				if f.forks == nil {
 					time.Sleep(500 * time.Millisecond)
@@ -333,7 +333,7 @@ func (f *family) closeBooks(control, token string) {
 	if f.whole {
 		proof = "none"
 	}
-	_ = writeProcessJSON(filepath.Join(control, "ended.json"), M{"descendants": proof, "token": token, "left": f.running})
+	_ = writeProcessJSON(filepath.Join(control, "ended.json"), M{"descendants": proof, "token": token, "left": f.running, "left_at": time.Now().Unix()})
 	if f.forceGroup {
 		f.signal(f.me, true, syscall.SIGKILL)
 	}
@@ -558,8 +558,10 @@ func (f *family) endGroup(ask time.Duration) {
 	for {
 		f.collect()
 		inside, known := groupMembers(f.me)
+		looked := f.blind
 		if !f.blind {
 			if live, err := f.look(false); err == nil {
+				looked = true
 				others = map[int]uint64{}
 				for pid, id := range live {
 					if group, err := syscall.Getpgid(pid); err == nil && group != f.me {
@@ -571,7 +573,7 @@ func (f *family) endGroup(ask time.Duration) {
 		if f.blind {
 			others = nil
 		}
-		if known && inside == 0 || time.Since(begun) >= ask {
+		if known && inside == 0 && looked || time.Since(begun) >= ask {
 			f.forceGroup = !known || inside != 0
 			break
 		}
@@ -603,14 +605,25 @@ func processName(pid int) string {
 }
 
 // UnprovenReason is what to say when the end of the whole family is not proven.
+// The command that ends what is left is given only just after the owner said
+// so: this is also read from a record of last week, and then the numbers can
+// belong to anybody.
 func UnprovenReason(record string) string {
 	var rec ProcessRecord
-	if readProcessJSON(record, &rec) == nil && len(rec.Left) > 0 {
-		return "the worker's process group has ended, but these processes that it started may still run: " +
-			strings.Join(rec.Left, ", ") + ". ajx does not end them on this system. If you do not need them, end them yourself: kill " +
-			strings.Join(pidsOf(rec.Left), " ") + ". There may be others that ajx did not see"
+	if readProcessJSON(record, &rec) != nil || len(rec.Left) == 0 {
+		return "the worker's process group has ended; ajx saw no other process of the worker, and cannot prove that there is none"
 	}
-	return "the worker's process group has ended; ajx saw no other process of the worker, and cannot prove that there is none"
+	when, way := "", "If you do not need them, look for them by name: the numbers can belong to other programs now."
+	if rec.LeftAt > 0 {
+		when = time.Unix(rec.LeftAt, 0).UTC().Format(" at 2006-01-02 15:04:05 UTC")
+	}
+	if age := time.Now().Unix() - rec.LeftAt; age >= 0 && age < 60 {
+		pids := pidsOf(rec.Left)
+		way = "If you do not need them, look first with `ps -p " + strings.Join(pids, ",") + "` (a number can belong to another program " +
+			"later), then end them yourself with `kill " + strings.Join(pids, " ") + "`."
+	}
+	return "the worker's process group has ended, but these processes that it started were still running" + when + ": " +
+		strings.Join(rec.Left, ", ") + ". ajx does not end them on this system. " + way + " There may be others that ajx did not see"
 }
 
 // pidsOf takes the numbers out of "12 (node)".
@@ -636,11 +649,12 @@ func (rec *ProcessRecord) lastWord() bool {
 	var ended struct {
 		Descendants, Token string
 		Left               []string
+		LeftAt             int64 `json:"left_at"`
 	}
 	if readProcessJSON(filepath.Join(filepath.Dir(rec.Socket), "ended.json"), &ended) != nil || ended.Token != rec.Token {
 		return false
 	}
-	rec.Descendants, rec.Left = "unproven", ended.Left
+	rec.Descendants, rec.Left, rec.LeftAt = "unproven", ended.Left, ended.LeftAt
 	if ended.Descendants == "none" {
 		rec.Descendants = "none"
 	}

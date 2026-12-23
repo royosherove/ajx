@@ -151,19 +151,23 @@ class _Relative(namedtuple("_Relative", "id version starter ended")):
         return parent.version != 0 and self.starter == parent.version and self.id > parent.id
 
 
-def _all_pids():
-    """Every process of macOS, ended ones too; None when the list was cut off. The kernel, pid 0, is the
-    oldest and so the last. Nothing may ever take 0 or 1 for a process of the worker: the calls that take a
-    pid read 0 as "myself"."""
+def _listed(kind, number):
+    """macOS: the pids of a kind, 1: all, 2: the ones in group `number`; one moment, ended ones too."""
     import ctypes
     size = 8192
     while True:
         pids = (ctypes.c_int * size)()
-        count = _calls().proc_listallpids(pids, ctypes.sizeof(pids))
+        count = _calls().proc_listpids(kind, number, pids, ctypes.sizeof(pids)) // ctypes.sizeof(ctypes.c_int)
         if count < size:
-            break
+            return pids[:max(count, 0)]
         size *= 2
-    pids = pids[:max(count, 0)]
+
+
+def _all_pids():
+    """Every process of macOS, ended ones too; None when the list was cut off. The kernel, pid 0, is the
+    oldest and so the last. Nothing may ever take 0 or 1 for a process of the worker: the calls that take a
+    pid read 0 as "myself"."""
+    pids = _listed(1, 0)
     return [pid for pid in pids if pid > 1] if 0 in pids else None
 
 
@@ -214,18 +218,12 @@ def _relatives(known=()):
 
 
 def _group_members(group):
-    """How many living processes are in a group, its leader left out; None when that cannot be known."""
+    """How many living processes are in a group, its living leader left out; None when that cannot be known."""
     if sys.platform == "darwin":
-        pids = _all_pids()
-        if pids is None:
+        pids = _listed(2, group)
+        if group not in pids:
             return None
-        members = 0
-        for pid in pids:
-            try:
-                members += pid != group and os.getpgid(pid) == group
-            except OSError:
-                pass  # it ended meanwhile
-        return members
+        return sum(pid != group and bool(row := _relative(pid)) and not row.ended for pid in pids)
     table = _proc_table()
     return None if table is None else sum(pid != group and row[1] == group and row[2] not in "ZX" for pid, row in table.items())
 
@@ -522,7 +520,7 @@ class _Family:
         self.next_look = now + (2.0 if self.forks is not None else 0.5)
         # In a fork storm (a build) looking may use a tenth of the time that passes, and more for a moment: what
         # starts a server is gone in milliseconds.
-        self.spare = min(SPARE, self.spare + (began - self.last_look) / 10) - (now - began)
+        self.spare = max(-SPARE, min(SPARE, self.spare + (began - self.last_look) / 10) - (now - began))
         self.last_look = began
         if self.spare < 0:
             time.sleep(min(0.05, -10 * self.spare))
@@ -537,10 +535,10 @@ class _Family:
         self.signal(self.me, signal.SIGTERM, group=True)
         while True:
             self.collect()
-            inside = _group_members(self.me)
+            inside, looked = _group_members(self.me), self.blind
             if not self.blind:
                 try:
-                    live, others = self.look(), {}
+                    live, others, looked = self.look(), {}, True
                     for pid, own in live.items():
                         try:
                             if os.getpgid(pid) != self.me:
@@ -551,7 +549,7 @@ class _Family:
                     pass
             if self.blind:
                 others = {}
-            if inside == 0 or time.monotonic() >= begun + ask:
+            if inside == 0 and looked or time.monotonic() >= begun + ask:
                 break
             self.pause(0.02)
         named = {pid: _name(pid) for pid in sorted(others)}  # and still the same one after that
@@ -636,7 +634,7 @@ def _serve(spec, line, lines, hand):
     parent, next_check = os.getppid(), 0.0
 
     def close_books():
-        last = {"descendants": "none" if family.whole else "unproven", "left": family.running,
+        last = {"descendants": "none" if family.whole else "unproven", "left": family.running, "left_at": int(time.time()),
                 "token": spec["token"]}
         try:
             if line:
@@ -835,22 +833,31 @@ def _last_word(record):
 def _close_record(record, ended):
     left = ended.get("left")
     record.update(stopped=True, descendants="none" if ended.get("descendants") == "none" else "unproven",
-                  left=[str(one) for one in left] if isinstance(left, list) else [])
+                  left=[str(one) for one in left] if isinstance(left, list) else [], left_at=ended.get("left_at"))
 
 
 def unproven_reason(path):
-    """What to say when the end of the whole family is not proven."""
+    """What to say when the end of the whole family is not proven. The command that ends what is left is given only
+    just after the owner said so: it can also be read from a record of last week, and then the numbers can belong
+    to anybody."""
     try:
-        left = json.loads(Path(path).read_text(encoding="utf-8")).get("left") or []
+        record = json.loads(Path(path).read_text(encoding="utf-8"))
+        left, at = record.get("left") or [], record.get("left_at")
     except (OSError, ValueError, AttributeError):
-        left = []
-    if left:
-        return ("the worker's process group has ended, but these processes that it started may still run: "
-                f"{', '.join(left)}. ajx does not end them on this system. If you do not need them, end them yourself: "
-                f"kill {' '.join(name.partition(' ')[0] for name in left)}. "
-                "There may be others that ajx did not see")
-    return ("the worker's process group has ended; ajx saw no other process of the worker, and cannot prove that "
-            "there is none")
+        left, at = [], None
+    if not left:
+        return ("the worker's process group has ended; ajx saw no other process of the worker, and cannot prove that "
+                "there is none")
+    pids = [name.partition(" ")[0] for name in left]
+    known = isinstance(at, int) and at > 0
+    when = time.strftime(" at %Y-%m-%d %H:%M:%S UTC", time.gmtime(at)) if known else ""
+    if known and 0 <= time.time() - at < 60:
+        way = (f"If you do not need them, look first with `ps -p {','.join(pids)}` (a number can belong to another program "
+               f"later), then end them yourself with `kill {' '.join(pids)}`.")
+    else:
+        way = "If you do not need them, look for them by name: the numbers can belong to other programs now."
+    return (f"the worker's process group has ended, but these processes that it started were still running{when}: "
+            f"{', '.join(left)}. ajx does not end them on this system. {way} There may be others that ajx did not see")
 
 
 def _way_out(path, when):

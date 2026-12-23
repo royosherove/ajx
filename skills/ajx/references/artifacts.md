@@ -189,7 +189,7 @@ The cleanup records answer different questions:
   no process of the worker is left. `status: "stopped_unproven"` means that the
   worker's own process group has ended and nothing more can be proven (always so
   on macOS); `reason` names the processes AJX knows to be still running, with the
-  command that ends them, and the attempt goes on. `status: "unconfirmed"` means one may still run.
+  time and, just after the run, the command that ends them; the attempt goes on. `status: "unconfirmed"` means one may still run.
 - `teardown.status` summarizes the configured commands that clean up task
   resources; details are in `teardown.json`.
 - `environment_cleanup.confirmed` records explicit backend release
