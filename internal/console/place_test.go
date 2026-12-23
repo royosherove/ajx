@@ -58,7 +58,7 @@ func TestThePageNamesTheRunWhoseReportsLinkWasRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Another process holds the second lock: what runner.AcquireMatrixLock leaves in /tmp.
-	path := fmt.Sprintf("/tmp/.ajx-lock-%d-%s", os.Geteuid(), util.Sha256Bytes([]byte(named))[:16])
+	path := fmt.Sprintf("/tmp/.ajx-lock-%d-%s", os.Geteuid(), util.Sha256Bytes([]byte(lockName(d.trial)))[:16])
 	writeJSONFile(t, path, M{"pid": sleeper.Process.Pid, "host": hostname(), "at": util.Now(), "output": real})
 	t.Cleanup(func() { _ = os.Remove(path) })
 	held, err := os.Open(path)

@@ -471,7 +471,7 @@ func load(trial string) (M, string) {
 // folder, and with a file that cannot be read the last run's.
 func outputDir(trial string, sp M) string {
 	out := configuredOutput(trial, sp)
-	if lock := lockInfo(out, outputName(trial)); util.Truthy(lock["alive"]) {
+	if lock := lockInfo(out, lockName(trial)); util.Truthy(lock["alive"]) {
 		if at := util.S(lock["output"]); isDir(at) { // a link that led there was changed under the run
 			return at
 		}
@@ -565,6 +565,8 @@ func configuredOutput(trial string, sp M) string {
 	}
 	return resolvePath(outputName(trial))
 }
+
+func lockName(trial string) string { return spec.OutputName(trial, outputName(trial)) }
 
 // outputName is the path that the trial file names, before its links are followed.
 func outputName(trial string) string {

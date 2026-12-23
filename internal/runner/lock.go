@@ -40,9 +40,9 @@ func OwnOutput(output string) (string, error) {
 	return util.OwnFolder{Ours: filepath.Base(place) == "ajx-reports" && !lexists(filepath.Join(place, ".git")), Siblings: true}.Make(output)
 }
 
-// AcquireMatrixLock locks an output folder. named is the path that led to it,
-// where the caller has it: a link on that path can be removed or changed during
-// the run, and a start that finds another folder there must still be refused.
+// AcquireMatrixLock locks an output folder. named is spec.OutputName: a link on
+// the path as written can be removed or changed during the run, and a start of the
+// same trial that finds another folder there must still be refused.
 func AcquireMatrixLock(output string, named ...string) (*MatrixLock, error) {
 	names := outputNames(output, named)
 	output = resolvePath(output)
@@ -172,8 +172,9 @@ func lockCopied(path string, record M) bool {
 // The .lock goes when someone removes the folder during a run (`git clean -fdx`,
 // `rm -rf ajx-reports`), and a second run in the new folder would then end the
 // first one's worker. /tmp, not TMPDIR: every start must look in one place.
-// One file for the folder and one for the path as written: when a link that led
-// there is removed or changed, a start comes to another folder, with a free .lock.
+// One file for the folder and one for the trial and its output path as written:
+// when a link that led there is removed or changed, a start comes to another
+// folder, with a free .lock.
 // shortcut: per user and per /tmp, and none where /tmp cannot be written.
 type besideLock struct {
 	path string
@@ -188,16 +189,10 @@ func besidePath(name string) string {
 	return filepath.Join(besideDir, fmt.Sprintf(".ajx-lock-%d-%s", os.Geteuid(), util.Sha256Bytes([]byte(name))[:16]))
 }
 
-// outputNames are the folder itself and the path as written, sorted: two starts
-// take their locks in one order, so that one of them wins. A name in the middle
-// of a chain of links is left out: a copy of the trial can share it, and is not this run.
+// outputNames are the names of an output folder's second lock: the folder itself
+// and named. Sorted: two starts take them in one order, so that one of them wins.
 func outputNames(output string, named []string) []string {
-	names := []string{resolvePath(output)}
-	for _, path := range append([]string{output}, named...) {
-		if abs, err := filepath.Abs(path); err == nil && path != "" {
-			names = append(names, abs)
-		}
-	}
+	names := append([]string{resolvePath(output)}, named...)
 	slices.Sort(names)
 	return slices.Compact(names)
 }

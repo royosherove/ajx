@@ -237,6 +237,13 @@ func OutputDirProblem(trialFile, promptPath, outputDir string) string {
 	return ""
 }
 
+// OutputName is the name under which a run of the trial file at path is found by
+// the output path as written, also when a link in it leads elsewhere now. With
+// the trial file in it: another trial may write by the same link.
+func OutputName(path, written string) string {
+	return filepath.Clean(written) + "\x00" + path
+}
+
 func joinBase(base, p string) string {
 	if filepath.IsAbs(p) {
 		return p
@@ -481,8 +488,8 @@ func load(path string, o LoadOpts, read func(string) string) (M, error) {
 	if err != nil {
 		return nil, err
 	}
-	outputName := joinBase(base, od)
-	outputDir := Resolve(outputName)
+	written := joinBase(base, od)
+	outputDir := Resolve(written)
 	trial["output_dir"] = outputDir
 	wr, ok := trial["workspace_root"].(string)
 	if !ok {
@@ -749,7 +756,7 @@ func load(path string, o LoadOpts, read func(string) string) (M, error) {
 		"environments": profiles["environments"], "agent_configurations": profiles["agent_configurations"],
 		"_configuration_environment": util.Map(local["ajx-local"]),
 		"_cleanup_only":              cleanupOnly,
-		"_output_name":               outputName, // before its links are followed: runner.AcquireMatrixLock
+		"_output_name":               OutputName(path, written),
 		"_misspelt_tables":           misspeltTables(raw),
 	}
 

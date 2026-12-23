@@ -81,6 +81,12 @@ def default_output_dir(base, product, trial_id):
     return Path(os.path.normpath(base / "ajx-reports" / inside))
 
 
+def output_name(path, written):
+    """The name under which a run of the trial file at path is found by the output path as written, also when a link
+    in it leads elsewhere now. With the trial file in it: another trial may write by the same link."""
+    return "/" + os.path.normpath(written).lstrip("/") + "\0" + str(path)
+
+
 def output_dir_problem(trial_file, prompt_path, output_dir):
     """Why a run must not write into output_dir, or "". A run saves the plan, the reports and a copy of
     the prompt (task-prompt.md) there, so the folder must be neither the trial's own nor one where
@@ -216,8 +222,8 @@ def _load(path, raw, cleanup_only, readiness, starts):
     _need(trial["repetitions"] >= 1, "trial.repetitions must be >= 1")
     _need(trial["parallel"] >= 1, "trial.parallel must be >= 1")
     _need(trial["timeout_seconds"] >= 1 and trial["narrate_timeout_seconds"] >= 1, "timeouts must be >= 1 second")
-    output_name = base / trial["output_dir"]
-    trial["output_dir"] = os.path.realpath(output_name)   # resolve() of Python 3.11 breaks on a link that leads to itself
+    written = base / trial["output_dir"]
+    trial["output_dir"] = os.path.realpath(written)   # resolve() of Python 3.11 breaks on a link that leads to itself
     trial["workspace_root"] = str(Path(trial["workspace_root"]).expanduser().resolve())
 
     saved_plan = (read_json(Path(trial["output_dir"]) / "matrix-plan.json", {}) or {}) if cleanup_only else {}
@@ -336,7 +342,7 @@ def _load(path, raw, cleanup_only, readiness, starts):
         "_configuration_environment": environments.normalize_profiles(
             {"ajx-local": {"backend": "local"}}, base)["ajx-local"],
         "_cleanup_only": cleanup_only,
-        "_output_name": str(output_name),   # before its links are followed: runner.acquire_lock
+        "_output_name": output_name(path, written),
     }
 
     seen = set()

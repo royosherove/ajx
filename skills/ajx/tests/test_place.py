@@ -212,12 +212,35 @@ class PlaceTest(unittest.TestCase):
                     self.go(self.first, STAGES)
                     self.assertFalse((self.tmp / "ws").exists() and any((self.tmp / "ws").iterdir()))
 
-    def test_the_names_of_an_output_folder(self):
-        (self.tmp / "real/in").mkdir(parents=True)
-        (self.tmp / "link").symlink_to("real/in")
-        for written, names in ((f"/{self.tmp}/link/a", ["link/a", "real/in/a"]), (f"{self.tmp}/real/../b", ["b", "real/../b"]),
-                               (f"{self.tmp}/link/../b", ["link/../b", "real/b"])):   # not b: another trial's folder
-            self.assertEqual(runner._output_names(os.path.realpath(written), written), [f"{self.tmp}/{n}" for n in names])
+    def test_the_lock_needs_no_current_folder(self):
+        gone = self.tmp / "gone"
+        gone.mkdir()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(gone)
+        gone.rmdir()
+        self.assertEqual(runner.lock_problem(self.tmp / "out", specmod.output_name("/t", self.tmp / "out")), "")
+
+    def test_a_link_that_two_trials_share_holds_nobody_up(self):
+        # When the link is changed, the second trial comes to a folder of its own. It is not held up, and never shown
+        # the run of the first one, which its page could stop.
+        for name in ("one", "two"):
+            (self.tmp / name).mkdir()
+        link = self.tmp / "current"
+        link.symlink_to("one")
+        self.trial()
+        path = self.first / "trial.toml"
+        path.write_text(path.read_text().replace('id = "t"', f'id = "t"\noutput_dir = "{link}"'))
+        shutil.copytree(self.first, self.second)
+        spec = specmod.load(path)
+        lock = runner.acquire_lock(spec["trial"]["output_dir"], spec["_output_name"])
+        self.addCleanup(runner.release_lock, lock)
+        link.unlink()
+        link.symlink_to("two")
+        spec = specmod.load(self.second / "trial.toml")
+        with unittest.mock.patch.object(console, "_is_ajx", lambda *_: True):
+            self.assertIsNone(console.active_job(str(self.second / "trial.toml"), [], spec["trial"]["output_dir"]))
+            self.assertEqual(console.active_job(str(path), [], spec["trial"]["output_dir"])["pid"], os.getpid())
+        self.go(self.second, STAGES)
 
     def test_a_link_that_a_copy_shares_holds_nobody_up(self):
         # `cp -r first second`: both lead by the same middle link. When that one is changed, the copy comes to a folder

@@ -232,8 +232,8 @@ def acquire_lock(out_dir, named=None):
     archive workspaces still in use. The same steps as AcquireMatrixLock in internal/runner/lock.go:
     a kernel lock is held on .lock until release, a stale record is replaced in place, and the
     file is never removed while acquiring, so no coordinator can remove another one's lock.
-    named: the path that led to out_dir, where the caller has it. A link on that path can be removed or changed
-    during the run, and a start that finds another folder there must still be refused."""
+    named: spec.output_name. A link on the path as written can be removed or changed during the run, and a start of
+    the same trial that finds another folder there must still be refused."""
     path = Path(out_dir) / ".lock"
     names = _output_names(out_dir, named)
     if fcntl is None:
@@ -312,8 +312,8 @@ def lock_copied(path, info):
 # A second lock on the same output folder, kept outside of it. The .lock goes when someone removes the folder
 # during a run (`git clean -fdx`, `rm -rf ajx-reports`), and a second run in the new folder would then end the first
 # one's worker. /tmp, not TMPDIR: every start must look in one place. The same file as in internal/runner/lock.go.
-# One file for the folder and one for the path as written: when a link that led there is removed or changed, a start
-# comes to another folder, with a free .lock.
+# One file for the folder and one for the trial and its output path as written: when a link that led there is removed or
+# changed, a start comes to another folder, with a free .lock.
 # shortcut: per user and per /tmp, and none where /tmp cannot be written.
 _BESIDE_DIR = "/tmp"
 
@@ -323,16 +323,9 @@ def _beside_path(name):
 
 
 def _output_names(out, named=None):
-    """The folder itself and the path as written, sorted: two starts take their locks in one order, so that one of them
-    wins. A name in the middle of a chain of links is left out: a copy of the trial can share it, and is not this run."""
-    real, names = os.path.realpath(out), set()
-    for path in (out, named or out):
-        written = "/" + os.path.join(os.getcwd(), path).lstrip("/")
-        clean = os.path.normpath(written)
-        names.add(clean if ".." not in written.split("/") else written)
-        if os.path.realpath(clean) == real:   # `link/../x` is not x: that can be the folder of another trial
-            names.add(clean)
-    return sorted({real, *names}, key=os.fsencode)
+    """The names of an output folder's second lock: the folder itself and `named`. Sorted: two starts take them in one
+    order, so that one of them wins."""
+    return sorted({os.path.realpath(out), named or os.path.realpath(out)}, key=os.fsencode)
 
 
 def beside_record(out, named=None):

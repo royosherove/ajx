@@ -341,7 +341,7 @@ def output_dir(trial, spec=None):
     """Where this trial's runs write. The file can be edited, broken or deleted after a run started: while the
     run goes on that is the run's own folder, and with a file that cannot be read the last run's."""
     out = _configured_output(trial, spec)
-    lock = _lock(out, _output_name(trial)) or {}
+    lock = _lock(out, specmod.output_name(trial, _output_name(trial))) or {}
     if lock.get("alive"):
         at = lock.get("output")   # set when a link that led there was changed under the run
         return Path(at) if at and Path(at).is_dir() else out
@@ -756,7 +756,7 @@ def active_job(trial, entries, out):
     for e in reversed(started):
         if e["n"] not in finished and _own_job(trial, e) and _job_alive(e):
             return e
-    lock = _lock(out, _output_name(trial))
+    lock = _lock(out, specmod.output_name(trial, _output_name(trial)))
     if lock and lock["alive"]:
         return {"job": "run", "pid": lock["pid"], "at": lock.get("at"), "actor": "outside",
                 "command": "ajx run (started outside the console)", "outside": True}
@@ -1531,7 +1531,7 @@ def _pending_start(entries, ready):
 
 
 def _process(trial, entries, job, out, ready):
-    lock = _lock(out, _output_name(trial))
+    lock = _lock(out, specmod.output_name(trial, _output_name(trial)))
     last_job = _last(entries, "job_started")
     view = {"state": "idle", "stale_lock": bool(lock and lock["same_host"] and not lock["alive"]),
             "log": (job or last_job or {}).get("log"), "log_tail": _log_tail(trial, (job or last_job or {}).get("log"))}
