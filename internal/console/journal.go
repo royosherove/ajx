@@ -491,8 +491,8 @@ func readiness(trial, currentPlan string) M {
 
 var problemRe = regexp.MustCompile(`(?i)NOT READY|FAILED|PROBLEMS|WARNING|trial file error|error:`)
 
-// doctorUnchecked is the exit code of `ajx doctor` when no check failed and it
-// could not make them all.
+// doctorUnchecked is the exit code of `ajx doctor` when nothing
+// failed for good and it could not settle every check.
 const doctorUnchecked = 4
 
 // checksRunning counts the checks of this process: a console waits for their end.

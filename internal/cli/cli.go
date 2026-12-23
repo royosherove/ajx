@@ -146,6 +146,7 @@ func BuildParser() *Parser {
 	s = on(sub.Add("doctor", ""), cmdDoctor)
 	s.OptPos("trial", "")
 	jsonFlag(s, "the readiness report")
+	s.Opt("--cells", "A,B", "ask only for these cells or model groups, as `ajx run --cells` runs them")
 	s.Flag("--offline", "check configuration only: skip sign-in, identity, preflight and container checks, and list each one skipped")
 
 	s = on(sub.Add("validate", ""), cmdValidate)

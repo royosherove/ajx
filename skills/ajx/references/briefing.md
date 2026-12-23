@@ -56,7 +56,8 @@ that variable too, with the same value) and tear down by that tag. Let cleanup e
 fail; do not hide them with `true`.
 Let a check print its errors too: with
 `>/dev/null 2>&1` or `2>&1 | grep -q`, `! aws ...` passes on an expired sign-in and AJX cannot see it. A check intentionally testing access denial
-can set `allow_auth_errors = true`. See `examples/aws-cloud/`.
+can set `allow_auth_errors = true`. A step that itself makes a sign-in names it in
+[`signs_in`](environments.md#what-doctor-checks), or `doctor` stops on that sign-in. See `examples/aws-cloud/`.
 
 A shell `[[verify]]` check runs in the run's workspace (where the agent worked)
 on the machine running ajx, or inside a declared `[environments.*]` environment

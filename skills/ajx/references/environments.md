@@ -192,8 +192,11 @@ run = "my-cli whoami"
 ```
 
 With a local profile, or with none, a sign-in that fails here is also only `NOT CHECKED` when
-the run does something first that may sign in: it copies the sign-in of the
-auth profile (`codex-chatgpt`), or it runs `[[preflight]]` or `[[setup]]`. So is a
+a `[[preflight]]` or `[[setup]]` of the trial says that it makes that sign-in: `signs_in = "task"`
+for the task's account, or the name of the auth profile, or a list. Without that it is `NOT READY`.
+An `identity_cmd` for the sign-in that `codex-chatgpt` copies is asked where that lies now; a step
+comes after the copy, so none can mend it. An auth plugin that copies a sign-in of its own is asked
+only in the run, and `NOT CHECKED` here. Also only `NOT CHECKED` is a
 sign-in whose program is not on the `PATH` of the environment, and a failing preflight
 of a cell with an `agent_configuration`: the run installs that before the preflight.
 

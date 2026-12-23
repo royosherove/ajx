@@ -101,7 +101,7 @@ func cmdCI(ns *Namespace) (int, error) {
 	}, ci.Hooks{
 		Validate: Validate,
 		Doctor: func(trial string) (int, []string, error) {
-			code, lines, _, err := Doctor(ctx, trial, true)
+			code, lines, _, err := Doctor(ctx, trial, true, splitList(ns.Str("cells"))...)
 			return code, lines, err
 		},
 		Run: runner.RunMatrixLocked,

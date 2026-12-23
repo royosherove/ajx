@@ -89,11 +89,11 @@ So AJX cannot answer for a worker on another machine or of another user:
 | What | With `ssh`, `sudo -u x`, `docker exec` or a program AJX does not know |
 |---|---|
 | `[env]`, the sign-in variables, the config folder | They do not get there (`ssh`, `sudo` without `-E`, `docker exec`), or AJX cannot tell. `validate`, `doctor` and `run` name them. Set them on that side. A value that is no secret can go at the end of the prefix: `env AWS_PROFILE=sandbox`; anyone on both machines can read it in the process list |
-| Sign-in, task identity | `doctor` says `NOT CHECKED`, also when it fails here. An auth profile without `identity_cmd` has nothing to ask: its line says `n/a` |
+| Sign-in, task identity | `doctor` does not ask them on this machine, where another sign-in would answer, and says `NOT CHECKED`. An auth profile without `identity_cmd` has nothing to ask: its line says `n/a` |
 | `[[preflight]]` | It runs on this machine, in `doctor` and in the run. One that fails stops the run. One that passes is `NOT CHECKED` for the worker, unless you write `location = "host"`: then it is about this machine, or reaches the other side itself (`run = "ssh user@host aws sts get-caller-identity"`) |
 | Clean configuration | `config_isolated` in `state.json` is `null`, and `run.json` and the report say `clean asked for, not known` |
 
-`nice`, `timeout`, `env` and the like only start the worker here, so none of this applies to them, except that `doctor` still lists a sign-in it can ask as `NOT CHECKED`.
+`nice`, `timeout`, `env` and the like only start the worker here, so none of this applies to them, except that `doctor` still lists the sign-in and the task identity as `NOT CHECKED`: such a prefix can change them (`env HOME=...`).
 
 ## Environment and agent profiles
 

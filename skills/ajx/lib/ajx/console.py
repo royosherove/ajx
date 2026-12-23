@@ -897,7 +897,7 @@ def readiness(trial, current_plan=None):
 _PROBLEM = re.compile(r"NOT READY|FAILED|PROBLEMS|WARNING|trial file error|error:", re.IGNORECASE)
 
 
-DOCTOR_UNCHECKED = 4  # `ajx doctor`: no check failed, and it could not make them all
+DOCTOR_UNCHECKED = 4  # `ajx doctor`: nothing failed for good, and it could not settle every check
 
 
 def _step(ready):
