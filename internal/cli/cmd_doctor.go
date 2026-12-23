@@ -142,6 +142,7 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			return 2, err
 		}
 		plugin.Load(filepath.Dir(util.S(sp["path"])))
+		spec.NoteSecrets(sp)
 		r.doc["trial"] = sp["path"]
 	} else {
 		plugin.Load("")

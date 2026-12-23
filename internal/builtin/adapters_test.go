@@ -461,12 +461,16 @@ func TestHTTPCheckNamesItsURLAsWritten(t *testing.T) {
 		}
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/first" {
+			http.Redirect(w, r, "http://"+r.Host+"/second", http.StatusFound)
+			return
+		}
 		user, password, _ := r.BasicAuth()
 		w.Write([]byte(user + " sent " + password))
 	}))
 	defer server.Close()
 	t.Setenv("AJX_T_URL", "CANARY%2Fp%40ss")
-	found := runCheck(t, "http", M{"url": strings.Replace(server.URL, "http://", "http://me:${AJX_T_URL}@", 1), "timeout": int64(5)}, ctx)
+	found := runCheck(t, "http", M{"url": strings.Replace(server.URL, "http://", "http://me:${AJX_T_URL}@", 1) + "/first", "timeout": int64(5)}, ctx)
 	if found["passed"] != true || found["stdout"] != "me sent <redacted>" {
 		t.Error(found)
 	}

@@ -41,7 +41,8 @@ const beforeWord, afterWord = " \t\r\n\"'`=:,;([{<>&@", " \t\r\n\"'`,;)]}<>&@\\"
 var known struct {
 	sync.Mutex
 	values map[string]bool
-	long   *strings.Replacer // made when first needed
+	long   *strings.Replacer // made when first needed, as are the two below
+	forms  []string
 	short  []string
 }
 
@@ -74,7 +75,8 @@ func MayShow(name string) bool {
 // characters. A region or a profile name is no secret, and neither is the path
 // of something that is there.
 func NoteSecret(name, value string, least int) {
-	if RuneLen(value) < least || strings.TrimSpace(value) == "" || MayShow(name) {
+	if RuneLen(value) < least || strings.TrimSpace(value) == "" || MayShow(name) ||
+		Contains(everydayWords, strings.ToLower(value)) {
 		return
 	}
 	if strings.HasPrefix(value, "/") {
@@ -82,14 +84,21 @@ func NoteSecret(name, value string, least int) {
 			return
 		}
 	}
+	if RuneLen(value) < LongSecret && !NamesASecret(name) && !strings.HasSuffix(strings.ToUpper(name), "PIN") &&
+		everydayShort.MatchString(value) {
+		return
+	}
 	known.Lock()
 	defer known.Unlock()
-	if !known.values[value] {
-		if known.values == nil {
-			known.values = map[string]bool{}
+	if known.values == nil {
+		known.values = map[string]bool{}
+	}
+	// A command prints it without its line end, a reader makes "\r\n" one, and bytes that are no text become a mark.
+	for _, seen := range []string{value, strings.TrimSpace(value), strings.ReplaceAll(value, "\r\n", "\n"), toValidUTF8(value)} {
+		if !known.values[seen] {
+			known.values[seen] = true
+			known.long, known.short = nil, nil
 		}
-		known.values[value] = true
-		known.long, known.short = nil, nil
 	}
 }
 
@@ -180,13 +189,19 @@ func secretForms(value string) []string {
 	return kept
 }
 
+// everydayWords can stand in a variable: hiding them blanks ordinary output and
+// protects nothing.
+var everydayShort = regexp.MustCompile("^([a-z]+|[0-9]+)$") // CI=1, STAGE=test, PORT=8080
+
+var everydayWords = []string{"true", "false", "null", "none", "localhost", "default", "production", "staging", "development"}
+
 func longestFirst(items map[string]bool) []string {
 	list := SortedKeys(items)
 	sort.SliceStable(list, func(i, j int) bool { return RuneLen(list[i]) > RuneLen(list[j]) })
 	return list
 }
 
-func knownSecrets() (*strings.Replacer, []string) {
+func knownSecrets() (*strings.Replacer, []string, []string) {
 	known.Lock()
 	defer known.Unlock()
 	if known.long == nil {
@@ -200,13 +215,14 @@ func knownSecrets() (*strings.Replacer, []string) {
 				long[f] = true
 			}
 		}
+		known.forms = longestFirst(long)
 		pairs := make([]string, 0, 2*len(long))
-		for _, f := range longestFirst(long) {
+		for _, f := range known.forms {
 			pairs = append(pairs, f, Redacted)
 		}
 		known.long, known.short = strings.NewReplacer(pairs...), longestFirst(short)
 	}
-	return known.long, known.short
+	return known.long, known.short, known.forms
 }
 
 // Hide is text without the noted values.
@@ -218,7 +234,7 @@ func Hide(text string) string {
 	if text == "" {
 		return text
 	}
-	long, short := knownSecrets()
+	long, short, _ := knownSecrets()
 	text = long.Replace(text)
 	for _, value := range short {
 		tiny := RuneLen(value) < 4
@@ -247,6 +263,36 @@ func Hide(text string) string {
 		}
 	}
 	return text
+}
+
+// HideTail is Hide for the last keep characters of an output that is stored
+// only from some point on: the value that was cut there is gone too. The cut
+// comes first, so that what is hidden cannot bring back what was dropped.
+func HideTail(text string, keep int) string {
+	cut := len(text) >= keep
+	text = Tail(text, keep)
+	if cut {
+		rest := strings.TrimLeft(text, "\ufffd") // a character that was cut
+		most := 0
+		_, _, forms := knownSecrets()
+		if len(rest) >= 4 {
+			for _, form := range forms {
+				for at := 1; at < len(form); at++ {
+					next := strings.Index(form[at:], rest[:4])
+					if next < 0 {
+						break
+					}
+					if at += next; strings.HasPrefix(rest, form[at:]) {
+						most = max(most, len(form)-at)
+					}
+				}
+			}
+		}
+		if most > 0 {
+			text = Redacted + rest[most:]
+		}
+	}
+	return Hide(text)
 }
 
 // HideAll is Hide for every text in a JSON-like value.

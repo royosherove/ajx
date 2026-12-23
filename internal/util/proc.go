@@ -568,9 +568,8 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 		}
 		rest.end()
 	}
-	// Hidden before the cut: half a value would not be known any more.
-	res["stdout"] = Tail(Hide(tails[0].String()), 8000)
-	res["stderr"] = Tail(Hide(tails[1].String()), 4000)
+	res["stdout"] = HideTail(tails[0].String(), 8000)
+	res["stderr"] = HideTail(tails[1].String(), 4000)
 	res["stopped_at"] = Now()
 	if interrupted {
 		res["interrupted"] = true

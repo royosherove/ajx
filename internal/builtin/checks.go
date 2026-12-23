@@ -428,7 +428,16 @@ func HTTPCheck(check M, ctx *plugin.Ctx) (M, error) {
 	if f, ok := util.Num(check["timeout"]); ok && f > 0 {
 		timeout = time.Duration(f * float64(time.Second))
 	}
-	client := &http.Client{Transport: transport, Timeout: timeout}
+	client := &http.Client{Transport: transport, Timeout: timeout, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		// A redirect to the same scheme, host and port keeps the url's sign-in; another one does not get it.
+		if from := via[len(via)-1].URL; req.URL.User == nil && req.URL.Scheme == from.Scheme && req.URL.Host == from.Host {
+			req.URL.User = from.User
+		}
+		return nil
+	}}
 	written := util.S(check["url"])
 	NoteURL(written)
 	target := plugin.Resolve(written)

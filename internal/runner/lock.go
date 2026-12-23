@@ -8,6 +8,7 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -183,6 +184,7 @@ func RunMatrixLocked(ctx context.Context, sp M, o MatrixOpts, l *MatrixLock) (M,
 		log = func(string) {}
 	}
 	util.NoteOriginals(sp)
+	spec.NoteSecrets(sp)
 	purgeOldSynthesisCopy(sp, output, log)
 	return runMatrixLocked(ctx, sp, o)
 }

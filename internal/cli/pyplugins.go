@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/royosherove/ajx/internal/plugin"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -28,6 +29,11 @@ func pythonPluginProblems(sp util.M, cell util.M) []string {
 		// Doctor asks the auth plugin itself about its cell.
 		for _, c := range append(util.Maps(sp["cells"]), util.MapOr(sp["reporter"])) {
 			name := util.S(c["auth"])
+			if name == "" {
+				if h, err := spec.HarnessFor(sp, util.S(c["harness"])); err == nil {
+					name = h.Base().DefaultAuthName()
+				}
+			}
 			if profile := util.Map(util.MapOr(sp["auth"])[name]); len(profile) > 0 {
 				name = util.S(profile["type"])
 			}

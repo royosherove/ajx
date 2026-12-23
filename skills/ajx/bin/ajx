@@ -433,6 +433,8 @@ def cmd_doctor(args):
     skipped, unchecked = [], []
     spec = specmod.load(args.trial) if args.trial else None
     plugins.load(Path(spec["path"]).parent if spec else None)
+    if spec:
+        specmod.note_secrets(spec)
     print(banner(), end="")
     print(f"python {sys.version.split()[0]}")
     names = specmod.harness_names(spec) if spec else plugins.names("harness")
@@ -841,6 +843,7 @@ def _trial_warnings(spec, plan):
 
 def cmd_validate(args):
     spec = specmod.load(args.trial)
+    specmod.note_secrets(spec)
     plan = specmod.run_plan(spec, _cells(args))
     print(f"trial {spec['trial']['id']} product={spec['trial']['product']} trial_sha256={spec['sha256'][:16]}")
     print(f"prompt {spec['task']['prompt_path']} sha256={spec['task']['prompt_sha256']}")
@@ -1164,7 +1167,7 @@ def _status_tail(spec, states, limit):
         try:
             events = list(progress(d, "execute", limit) or [])[-limit:]
         except Exception as exc:  # noqa: BLE001 - a status feed must never take status down
-            print(f"  (progress unavailable: {type(exc).__name__}: {exc})")
+            print(f"  (progress unavailable: {known_values.error(exc)})")
             continue
         if not events:
             print("  (no worker events recorded)")
@@ -1655,10 +1658,10 @@ def main(argv=None):
     try:
         return args.fn(args)
     except specmod.SpecError as exc:
-        print(f"trial file error: {exc}", file=sys.stderr)
+        print(f"trial file error: {known_values.message(exc)}", file=sys.stderr)
         return 2
     except consolemod.ConsoleError as exc:
-        print(f"console: {exc}", file=sys.stderr)
+        print(f"console: {known_values.message(exc)}", file=sys.stderr)
         return 2
     except runner.LockedError as exc:
         print(f"locked: {exc}", file=sys.stderr)
@@ -1670,12 +1673,13 @@ def main(argv=None):
         print("ajx: interrupted. Captured evidence is kept; rerun the same command to finish the remaining "
               "stages. A rerun repeats an interrupted cleanup only when the worker never started: `ajx status` shows it.", file=sys.stderr)
         return 130
-    except Exception as exc:  # noqa: BLE001 - as Python prints it, without a secret that ajx or a plugin's command held
-        sys.stderr.write(known_values.trace(exc))
-        return 1
 
 
 if __name__ == "__main__":
-    code = main()
+    try:
+        code = main()
+    except Exception as exc:  # noqa: BLE001 - as Python prints it, without a secret that ajx or a plugin's command held
+        sys.stderr.write(known_values.trace(exc))
+        code = 1
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # all is done: one more Ctrl-C must not change the exit code
     sys.exit(code)

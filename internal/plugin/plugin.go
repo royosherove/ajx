@@ -270,6 +270,10 @@ func ContextShell(cmd string, ctx *Ctx, timeout int, location string) M {
 	return res
 }
 
+func hideOutput(res M) {
+	res["stdout"], res["stderr"] = util.HideTail(util.S(res["stdout"]), 8000), util.HideTail(util.S(res["stderr"]), 4000)
+}
+
 // ContextShellChecked is ContextShell returning the error a managed
 // environment raises (an invalid or released environment, unsafe host-check
 // variables) instead of running the command, as Python's context_shell does.
@@ -291,6 +295,7 @@ func ContextShellChecked(cmd string, ctx *Ctx, timeout int, location string) (M,
 			var err error
 			if res, err = checked.ShellChecked(cmd, ctx, float64(timeout), extra); err != nil {
 				if res != nil {
+					hideOutput(res)
 					res["location"] = "environment"
 				}
 				return res, err
@@ -298,6 +303,7 @@ func ContextShellChecked(cmd string, ctx *Ctx, timeout int, location string) (M,
 		} else {
 			res = mr.Shell(cmd, ctx, timeout, extra)
 		}
+		hideOutput(res)
 		res["location"] = "environment"
 		return res, nil
 	}
@@ -538,7 +544,7 @@ func Load(trialDir string) []string {
 				if NativeEquivalents[filepath.Base(f)] && Has(kind, name) {
 					continue
 				}
-				if Has(kind, name) && Source(kind, name) != "python:"+f {
+				if kind != "auth" && Has(kind, name) && Source(kind, name) != "python:"+f { // without its sign-in no agent may start
 					notes = append(notes, fmt.Sprintf("%s plugin %q in %s overrides a built-in in the Python CLI; the Go CLI keeps its built-in", kind, name, f))
 					continue
 				}
@@ -603,6 +609,9 @@ type pythonAuth struct {
 	*AuthBase
 	err error
 }
+
+// Prepare keeps an agent from starting without the sign-in, whoever asks for it (`ajx report` too).
+func (a *pythonAuth) Prepare(*Ctx) error { return a.err }
 
 func (a *pythonAuth) Problems(env map[string]string) []string { return []string{a.err.Error()} }
 

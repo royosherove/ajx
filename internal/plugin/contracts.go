@@ -263,12 +263,17 @@ func AuthEnv(auth Auth) map[string]string {
 			names = append(names, name)
 		}
 	}
-	typed := util.List(b.Conf["args"])
-	for _, v := range util.Map(b.Conf["env"]) {
-		typed = append(typed, v)
-	}
-	for _, v := range typed {
+	for _, v := range util.List(b.Conf["args"]) {
 		names = append(names, EnvRefs(util.S(v))...)
+	}
+	for key, v := range util.Map(b.Conf["env"]) {
+		for _, ref := range EnvRefs(util.S(v)) {
+			if util.NamesASecret(key) {
+				util.NoteSecret(key, os.Getenv(ref), 1)
+			} else {
+				names = append(names, ref)
+			}
+		}
 	}
 	for _, name := range names {
 		util.NoteSecret(name, os.Getenv(name), 1)

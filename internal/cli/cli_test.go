@@ -747,6 +747,15 @@ func TestAPythonAuthPluginIsRefused(t *testing.T) {
 			}
 		}
 	}
+	// One that takes the place of a built-in type, for the whole test process (no other test uses this one).
+	os.WriteFile(filepath.Join(dir, "plugins", "mine.py"), []byte("from ajx.plugins import register\n@register(\"auth\", \"cursor-api\")\nclass A: pass\n"), 0o644)
+	other := filepath.Join(t.TempDir(), "trial")
+	os.CopyFS(other, os.DirFS(dir))
+	os.WriteFile(filepath.Join(other, "trial.toml"), []byte("[trial]\nid = \"t\"\nproduct = \"p\"\n[task]\nprompt_file = \"task-prompt.md\"\n"+
+		"[adapters.quick]\nexecute = [\"/usr/bin/touch\", \""+started+"\"]\n[reporter]\nharness = \"claude-code\"\n[[cells]]\nid = \"c\"\nharness = \"quick\"\nauth = \"cursor-api\"\n"), 0o644)
+	if code, _, errText := run(t, "run", filepath.Join(other, "trial.toml")); code != 2 || !strings.Contains(errText, `auth plugin "cursor-api" is a Python plugin`) {
+		t.Errorf("a plugin in the place of a built-in auth: %d %s", code, errText)
+	}
 	if _, err := os.Stat(started); err == nil {
 		t.Error("the worker was started")
 	}

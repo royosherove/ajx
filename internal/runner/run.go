@@ -1617,7 +1617,7 @@ func (r *Run) purgeCredentials(again bool) error {
 // remove the copy in good order; this is for all the ways past them.
 func (r *Run) leaveNoSignIn() {
 	if err := r.purgeCredentials(r.authCleaned || util.Truthy(r.State["archived"])); err != nil {
-		r.Log(fmt.Sprintf("[%s] a copy of the sign-in may still be in %s; delete it there: %v", r.RunID, util.S(r.paths()["config_dir"]), err))
+		r.Log(fmt.Sprintf("[%s] a copy of the sign-in may still be in %s; delete it there: %s", r.RunID, util.S(r.paths()["config_dir"]), pyMessage(err)))
 	}
 	// A killed ajx left it; this run holds the lock.
 	for _, dir := range reporterFolders(r.RunDir) {

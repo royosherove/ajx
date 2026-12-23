@@ -491,9 +491,19 @@ class HttpCheck(Check):
     The url may hold ${VAR} references and a sign-in (`https://user:${PASSWORD}@host/`), sent as basic
     authentication. A record names the url as it is written in the trial file."""
 
+    class _SameHost(urllib.request.HTTPRedirectHandler):
+        """A redirect to the same scheme, host and port keeps the sign-in; another one does not get it."""
+
+        def redirect_request(self, req, *args):
+            new = super().redirect_request(req, *args)
+            signin = req.unredirected_hdrs.get("Authorization")
+            if new and signin and (new.type, new.host) == (req.type, req.host):
+                new.add_unredirected_header("Authorization", signin)
+            return new
+
     @staticmethod
     def _request(url):
-        """A Request; the sign-in in the url goes only to this host, not to one it redirects to (as in the Go CLI)."""
+        """A Request, with the sign-in that the url may hold."""
         parts = urllib.parse.urlsplit(url)
         signin, at, host = parts.netloc.rpartition("@")
         if not at:
@@ -532,10 +542,12 @@ class HttpCheck(Check):
         proxy_policy = "disabled" if isolated else "urllib_default"
         # A fresh opener avoids both ambient proxy discovery and any global opener
         # another coordinator component installed. Never mutate urllib's global state.
-        open_url = (urllib.request.build_opener(urllib.request.ProxyHandler({})).open
-                    if isolated else urllib.request.urlopen)
         try:
-            with open_url(self._request(resolve(check["url"])), timeout=check["timeout"]) as resp:
+            request = self._request(resolve(check["url"]))
+            open_url = (urllib.request.build_opener(urllib.request.ProxyHandler({}), self._SameHost()).open if isolated
+                        else urllib.request.build_opener(self._SameHost()).open if request.unredirected_hdrs
+                        else urllib.request.urlopen)
+            with open_url(request, timeout=check["timeout"]) as resp:
                 status, body = resp.status, resp.read(65536).decode(errors="replace")
         except urllib.error.HTTPError as exc:
             status, body = exc.code, ""

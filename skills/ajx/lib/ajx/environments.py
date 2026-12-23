@@ -116,7 +116,6 @@ import time
 import uuid
 from pathlib import Path, PurePosixPath
 
-from . import known_values
 from .base import Runner
 from .util import PIPE_BYTES, _Tail, check_stop, env_name_matches, noted_stops, now, stop_pressed
 from .worker_owner import collect
@@ -832,7 +831,6 @@ def _tail_noted(argv, cwd, timeout, env, watch, raise_noted):
     if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or not math.isfinite(timeout) or timeout <= 0:
         _fail("environment.timeout", "expected a finite positive number of seconds")
     tails = [bytearray(), bytearray()]
-    more = 4000   # read beyond what is kept: a secret at the cut is then whole, and hidden
     try:
         proc = subprocess.Popen(argv, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
@@ -852,8 +850,8 @@ def _tail_noted(argv, cwd, timeout, env, watch, raise_noted):
             pass
 
     piece = _Tail(0, watch)  # for its account of how long `watch` keeps the command waiting
-    readers = [threading.Thread(target=read, args=(proc.stdout, tails[0], 8000 + more, watch), daemon=True),
-               threading.Thread(target=read, args=(proc.stderr, tails[1], 4000 + more), daemon=True)]
+    readers = [threading.Thread(target=read, args=(proc.stdout, tails[0], 8000, watch), daemon=True),
+               threading.Thread(target=read, args=(proc.stderr, tails[1], 4000), daemon=True)]
     for thread in readers:
         thread.start()
     left_of = piece.clock(timeout)
@@ -880,8 +878,8 @@ def _tail_noted(argv, cwd, timeout, env, watch, raise_noted):
                 thread.join(0.1)
                 if result["exit_code"] is not None:
                     raise_noted()  # the search can take long
-    result.update(stdout=known_values.hide(bytes(tails[0]).decode(errors="replace"))[-8000:],
-                  stderr=known_values.hide(bytes(tails[1]).decode(errors="replace"))[-4000:], stopped_at=now())
+    result.update(stdout=bytes(tails[0]).decode(errors="replace"),
+                  stderr=bytes(tails[1]).decode(errors="replace"), stopped_at=now())
     return result
 
 

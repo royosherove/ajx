@@ -384,27 +384,48 @@ def auth_env(auth):
     conf = getattr(auth, "conf", None)   # a plugin's own Auth may keep no conf, or its own kind
     conf = conf if isinstance(conf, dict) else {}
     typed = conf.get("args") if isinstance(conf.get("args"), list) else []
-    values = conf["env"].values() if isinstance(conf.get("env"), dict) else ()
-    for name in (*(ref for raw in (*typed, *values) for ref in env_refs(raw)), *(auth.required_env or ()),
-                 *(n for n in auth.model_env or () if known_values.names_a_secret(n))):
-        known_values.note(name, os.environ.get(name))
+    for key, raw in [("", a) for a in typed] + list(conf["env"].items() if isinstance(conf.get("env"), dict) else ()):
+        for ref in env_refs(raw):
+            known_values.note(key if known_values.names_a_secret(key) else ref, os.environ.get(ref))
+    listed = [n for names in (auth.required_env, auth.model_env) if isinstance(names, (tuple, list)) for n in names]
+    for name in listed:
+        if name in auth.required_env or known_values.names_a_secret(name):
+            known_values.note(name, os.environ.get(name))
     if not type(auth).__module__.startswith("ajx."):   # a plugin can put a value of its own into an argument
-        for arg in auth.extra_args():
-            if arg not in typed:
-                known_values.note("", arg.partition("=")[2] if str(arg).startswith("-") else arg, known_values.LONG)
+        try:
+            for arg in auth.extra_args():
+                if arg not in typed:
+                    known_values.note("", arg.partition("=")[2] if str(arg).startswith("-") else arg, known_values.LONG)
+        except Exception:  # noqa: BLE001 - it may need what prepare() makes; the launch asks again and says so
+            pass
     return env
+
+
+def note_typed(spec, env):
+    """known_values gets what the trial file itself names: the secrets of `env`, and those in a check's url."""
+    for name, value in env.items():
+        if known_values.names_a_secret(name):   # typed into the trial file: "true" or "none" is none
+            known_values.note(name, str(value), 6)
+    for check in spec.get("verify") or []:
+        if check.get("type") == "http":
+            note_url(check.get("url"))
+
+
+def note_secrets(spec):
+    """Before the first command: one cell's command can print what another cell or the reporter signs in with."""
+    for cell in (*spec["cells"], {**spec["reporter"], "id": "reporter"}):
+        note_typed(spec, {**spec["env"], **(cell.get("env") or {})})
+        try:
+            auth_env(auth_for(spec, cell))
+        except Exception:  # noqa: BLE001 - a plugin's; the stage that needs it says so
+            pass
 
 
 def worker_env(spec, cell, auth):
     """Variables ajx sets for a worker: trial [env], then the cell's env, then the auth profile's."""
     env = dict(spec["env"])
     env.update({k: str(v) for k, v in (cell.get("env") or {}).items()})
-    for name, value in env.items():
-        if known_values.names_a_secret(name):   # typed into the trial file: "true" or "none" is none
-            known_values.note(name, value, 6)
-    for check in spec.get("verify") or []:
-        if check.get("type") == "http":
-            note_url(check.get("url"))
+    note_typed(spec, env)
     env.update(auth_env(auth))
     if environment_for(spec, cell):
         # Selecting an auth profile authorizes its explicitly required variables,

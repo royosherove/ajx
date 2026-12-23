@@ -55,6 +55,10 @@ class Own(Auth):
         {prepare}
     def cleanup(self, ctx):
         {cleanup}
+    def env(self):
+        if {env}:
+            subprocess.run(["false", "--word", "CAN" + "ARY-argument-1"], check=True)
+        return {{}}
 '''
 
 
@@ -77,6 +81,25 @@ class KnownValuesTest(unittest.TestCase):
             known_values.note(name, value)
         self.assertEqual(known_values.hide('--pin 4711ab x4711ab 4711abc "pin":"4711ab" --t=c4n c4n exit=1 1'),
                          '--pin <redacted> x4711ab 4711abc "pin":"<redacted>" --t=<redacted> c4n exit=1 1')
+
+    def test_a_value_cut_at_the_front_does_not_come_back(self):
+        long = "CANARY" + "".join(f"{i:04x}" for i in range(280))
+        known_values.note("K", long)
+        for text in (f"try {long}\n" * 60, base64.b64encode(long.encode()).decode() * 40):
+            for cut in (1, 3, 500, 1100):
+                got = known_values.hide_tail(text[cut:], 8000)
+                self.assertLessEqual(len(got), 8000)
+                self.assertNotRegex(got, "[0-9a-f]{12}|[A-Za-z0-9+/]{12}", cut)
+        self.assertEqual(known_values.hide_tail("0117 is a number", 8000), "0117 is a number")
+
+    def test_an_everyday_word_is_no_secret(self):
+        known_values.note("DEBUG", "true")
+        known_values.note("API_KEY", "localhost")
+        known_values.note("PORT", "8080")
+        known_values.note("STAGE", "test")
+        known_values.note("DB_PASSWORD", "4711")
+        self.assertEqual(known_values.hide("4711 test on 8080"), "<redacted> test on 8080")
+        self.assertEqual(known_values.hide('{"ready": true} on localhost'), '{"ready": true} on localhost')
 
     def test_a_region_or_a_path_is_no_secret(self):
         known_values.note("AWS_REGION", "us-north-77")
@@ -114,30 +137,36 @@ class KnownValuesTest(unittest.TestCase):
             self.assertTrue(found["detail"].startswith("request failed: " + why), found)
             self.assertIn(f"(url as written: {url})", found["detail"])
 
-    def test_an_http_check_signs_in_with_the_url_and_not_after_a_redirect(self):
+    def test_an_http_check_signs_in_with_the_url_and_not_at_another_place(self):
         seen = []
+
+        def serve(handler):
+            server = http.server.HTTPServer(("127.0.0.1", 0), handler)
+            self.addCleanup(server.server_close)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.shutdown)
+            return server.server_port
 
         class Server(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 seen.append(self.headers.get("Authorization"))
-                self.send_response(302 if self.path == "/first" else 200)
-                if self.path == "/first":
-                    self.send_header("Location", "/second")
+                to = {"/first": "/second", "/second": f"http://127.0.0.1:{other}/last"}.get(self.path)
+                self.send_response(302 if to else 200)
+                if to:
+                    self.send_header("Location", to)
                 self.end_headers()
-                if self.path != "/first":
+                if not to:
                     self.wfile.write(f"got {seen[0]} {VALUE}".encode())
 
             def log_message(self, *_):
                 pass
-        server = http.server.HTTPServer(("127.0.0.1", 0), Server)
-        self.addCleanup(server.server_close)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.shutdown)
+        other = serve(Server)
+        port = serve(Server)
         with mock.patch.dict(os.environ, {"AJX_T_URL": urllib.parse.quote(VALUE, safe="")}):
-            found = HttpCheck().run({"url": f"http://me:${{AJX_T_URL}}@127.0.0.1:{server.server_port}/first", "timeout": 5},
+            found = HttpCheck().run({"url": f"http://me:${{AJX_T_URL}}@127.0.0.1:{port}/first", "timeout": 5},
                                     {"environment_profile": {"id": "x"}})
         self.assertTrue(found["passed"], found)
-        self.assertEqual(seen, ["Basic " + base64.b64encode(b"me:" + VALUE.encode()).decode(), None])
+        self.assertEqual(seen, ["Basic " + base64.b64encode(b"me:" + VALUE.encode()).decode()] * 2 + [None])
         self.assertNotIn("CANARY", found["stdout"])
         self.assertIn("<redacted>", found["stdout"])
 
@@ -149,7 +178,7 @@ class KnownValuesTest(unittest.TestCase):
         (root / "trial.toml").write_text(TRIAL.format(root=root, more=more, cell=cell))
         shutil.copytree(Path(__file__).resolve().parents[1] / "examples" / "console-demo" / "plugins", root / "plugins")
         if plugin:
-            (root / "plugins" / "own.py").write_text(PLUGIN.format(**plugin))
+            (root / "plugins" / "own.py").write_text(PLUGIN.format(**{"env": "False", **plugin}))
         return root
 
     def ajx(self, root, *args, **env):
@@ -176,6 +205,18 @@ class KnownValuesTest(unittest.TestCase):
                 if kind == "preflight":
                     self.assertIn("<redacted> <redacted>", text)
 
+    def test_what_another_cell_or_the_reporter_signs_in_with_is_hidden_too(self):
+        loud = 'printf \'%s \' \\"$AJX_T_KEY\\" \\"$AJX_T_TWO\\" >&2; exit 3'
+        root = self.trial('auth = "rp"\n[auth.rp]\ntype = "env"\nenv = { A_KEY = "${AJX_T_KEY}" }\n[auth.oth]\ntype = "env"\n'
+                          f'required_env = ["AJX_T_TWO"]\n[[preflight]]\nname = "loud"\nrun = "{loud}"\n',
+                          '[[cells]]\nid = "d"\nharness = "quick"\nauth = "oth"')
+        env = {"AJX_T_KEY": VALUE + "\r\n", "AJX_T_TWO": "CANARY-two-1"}
+        for args in (["doctor"], ["run", "--no-synthesis", "--cells", "c"]):
+            text = self.ajx(root, *args, **env)[1]
+            self.assertNotIn("CANARY", text)
+            self.assertIn("<redacted>", text)
+        self.assertEqual(self.held(root), [])
+
     def test_a_failed_auth_hook_leaves_no_key_and_says_so(self):
         fail = 'subprocess.run(["false", "--word", "CAN" + "ARY-argument-1"], check=True)'
         for prepare, cleanup in ((fail, "pass"), ("pass", fail), (fail, fail)):
@@ -191,6 +232,15 @@ class KnownValuesTest(unittest.TestCase):
                         self.assertIn("ajx removed what prepare() had made: config", text)
                     else:
                         self.assertEqual([p for p in self.held(root) if not p.endswith("own-key.json")], [])
+
+    def test_an_auth_whose_env_fails_leaves_no_key_and_no_argument(self):
+        # It works until the worker has run, as a sign-in that expires.
+        root = self.trial('[[verify]]\nrun = "touch \\"$AJX_TRIAL_DIR/expired\\""\n', 'auth = "own"',
+                          {"prepare": "pass", "cleanup": "pass", "env": 'Path(__file__).parent.with_name("expired").exists()'})
+        text = "".join(self.ajx(root, *args)[1] for args in (["run", "--no-synthesis"], ["run", "--no-synthesis"], ["doctor"], ["validate"]))
+        self.assertNotIn("CANARY", text)
+        self.assertIn("auth cleanup failed: Command", text)
+        self.assertEqual(self.held(root), [])
 
     def test_the_contract_in_the_output_folder_cannot_be_guessed(self):
         root = self.trial('[environments.dev]\nbackend = "local"\n[auth.none]\ntype = "env"\n',

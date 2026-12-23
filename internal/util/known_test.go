@@ -4,8 +4,10 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"html"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -42,6 +44,26 @@ func TestHideEveryCommonForm(t *testing.T) {
 	NoteSecret("FLAG", "1", 1)
 	if got := Hide(`--pin 4711ab x4711ab 4711abc "pin":"4711ab" --t=c4n c4n exit=1 1`); got !=
 		`--pin <redacted> x4711ab 4711abc "pin":"<redacted>" --t=<redacted> c4n exit=1 1` {
+		t.Error(got)
+	}
+}
+
+func TestHideTailOfAValueCutAtTheFront(t *testing.T) {
+	forgetSecrets(t)
+	long := "CANARY"
+	for i := range 280 {
+		long += fmt.Sprintf("%04x", i)
+	}
+	NoteSecret("K", long, 1)
+	for _, text := range []string{strings.Repeat("try "+long+"\n", 60), strings.Repeat(base64.StdEncoding.EncodeToString([]byte(long)), 40)} {
+		for _, cut := range []int{1, 3, 500, 1100} {
+			if got := HideTail(text[cut:], 8000); len(got) > 8000 || regexp.MustCompile(`[0-9a-f]{12}|[A-Za-z0-9+/]{12}`).MatchString(got) {
+				t.Errorf("cut %d: %.200q", cut, got)
+			}
+		}
+	}
+	NoteSecret("DEBUG", "true", 1)
+	if got := HideTail(`0117 is true`, 8000); got != `0117 is true` {
 		t.Error(got)
 	}
 }

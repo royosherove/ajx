@@ -83,6 +83,7 @@ func validate(trial string, cells []string, r *report) (int, error) {
 	if err != nil {
 		return 2, err
 	}
+	spec.NoteSecrets(sp)
 	plan, err := spec.RunPlan(sp, cells)
 	if err != nil {
 		return 2, err

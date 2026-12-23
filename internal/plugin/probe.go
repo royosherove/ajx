@@ -45,7 +45,7 @@ type probeBuffer struct{ data []byte }
 
 func (b *probeBuffer) Write(p []byte) (int, error) {
 	n := len(p)
-	const limit = 12000 // 8000 are kept: a secret at the cut is then whole, and hidden
+	const limit = 8000
 	if len(p) >= limit {
 		b.data = append(b.data[:0], p[len(p)-limit:]...)
 	} else {
@@ -101,7 +101,7 @@ func probeCommand(ctx context.Context, argv []string, timeout time.Duration, env
 	if len(bytes.TrimSpace(text)) == 0 {
 		text = stderr.data
 	}
-	p.Output = strings.TrimSpace(util.Tail(util.Hide(string(bytes.ToValidUTF8(text, []byte("�")))), 8000))
+	p.Output = strings.TrimSpace(util.HideTail(string(bytes.ToValidUTF8(text, []byte("�"))), 8000))
 	return p
 }
 

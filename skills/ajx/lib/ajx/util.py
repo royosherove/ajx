@@ -892,8 +892,8 @@ def _run_shell(cmd, cwd, timeout, env, shell, check, watch, left, keep, raw):
                 if reader.ident:
                     reader.join(1)
     out, err = (_shell_text(bytes(tail.data), timed_out) for tail in tails)
-    if not raw:   # before the cut: half a value would not be known any more
-        out, err = known_values.hide(out), known_values.hide(err)
+    if not raw:
+        out, err = known_values.hide_tail(out, keep), known_values.hide_tail(err, 4000)
     # Said only when it happened: 5 seconds after the command ended, its standard output was still open.
     late = {"output_held_open": True} if cut_off else {}
     return {"cmd": cmd, "exit_code": code, "timed_out": timed_out, "stdout": out[-keep:],
@@ -922,7 +922,8 @@ def context_shell(cmd, ctx, timeout=600, location="host"):
     extra = dict(ctx.get("check_env") or ctx.get("env") or {})
     if managed and location == "environment":
         result = runner.shell(cmd, ctx, timeout, env=extra)
-        return {**result, "location": "environment"}
+        return {**result, "stdout": known_values.hide_tail(result["stdout"], 8000),
+                "stderr": known_values.hide_tail(result["stderr"], 4000), "location": "environment"}
     env = (runner.host_env(ctx, extra, ctx.get("unset_env") or ()) if managed else
            child_env(extra, ctx.get("unset_env") or ()))
     return {**run_shell(cmd, ctx["workspace"], timeout=timeout, env=env, watch=ctx.get("watch_stdout"),

@@ -116,8 +116,8 @@ def probe_command(argv, timeout, env=None):
             _close_pipes(proc)
     probe["exit_code"] = proc.returncode
     probe["ok"] = proc.returncode == 0 and not probe["timed_out"]
-    text = known_values.hide((out if out.strip() else err)[-12000:].decode(errors="replace"))
-    probe["output"] = text[-8000:].strip()
+    text = out[-8000:] if out.strip() else err[-8000:]
+    probe["output"] = known_values.hide_tail(text.decode(errors="replace"), 8000).strip()
     return probe
 
 

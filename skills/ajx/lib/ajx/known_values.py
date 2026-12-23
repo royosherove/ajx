@@ -30,7 +30,9 @@ LONG = 8      # hidden wherever it stands; a shorter value only as a word of its
 _BEFORE, _AFTER = " \t\r\n\"'`=:,;([{<>&@", " \t\r\n\"'`,;)]}<>&@\\"
 _lock = threading.Lock()
 _values = set()
-_ready = None   # (pattern of the long values' forms, the short values), made when first needed
+_ready = None   # (pattern of the long values' forms, the short values, these forms), made when first needed
+# Everyday words that a variable can hold: hiding them blanks ordinary output and protects nothing.
+_WORDS = ("true", "false", "null", "none", "localhost", "default", "production", "staging", "development")
 
 
 def names_a_secret(name):
@@ -48,11 +50,16 @@ def note(name, value, least=1):
     global _ready
     if not isinstance(value, str) or len(value) < least or not value.strip() or may_show(name):
         return
+    if value.lower() in _WORDS or len(value) < LONG and not (names_a_secret(name) or name.upper().endswith("PIN")) \
+            and re.fullmatch("[a-z]+|[0-9]+", value):   # CI=1, STAGE=test, PORT=8080
+        return
     if value.startswith("/") and "\0" not in value and os.path.exists(value):
         return
+    # A command prints it without its line end, a reader makes "\r\n" one, and bytes that are no text become a mark.
+    seen = {value, value.strip(), value.replace("\r\n", "\n"), os.fsencode(value).decode(errors="replace")}
     with _lock:
-        if value not in _values:
-            _values.add(value)
+        if not seen <= _values:
+            _values.update(seen)
             _ready = None
 
 
@@ -91,7 +98,7 @@ def _compiled():
             found = {f for v in _values if len(v) >= LONG for f in forms(v)}
             order = lambda items: sorted(items, key=lambda v: (-len(v), v))  # noqa: E731  (the longest first)
             _ready = (re.compile("|".join(map(re.escape, order(found)))) if found else None,
-                      order(v for v in _values if len(v) < LONG))
+                      order(v for v in _values if len(v) < LONG), found)
         return _ready
 
 
@@ -103,7 +110,7 @@ def hide(text):
     inside longer words matter."""
     if not isinstance(text, str) or not text:
         return text
-    pattern, short = _compiled()
+    pattern, short, _ = _compiled()
     if pattern:
         text = pattern.sub(REDACTED, text)
     for value in short:
@@ -116,6 +123,25 @@ def hide(text):
                 text, end = text[:at] + REDACTED + text[end:], at + len(REDACTED)
             at = end
     return text
+
+
+def hide_tail(text, keep):
+    """`hide` for the last `keep` characters of an output that is stored only from some point on: the value that
+    was cut there is gone too. The cut comes first, so that what is hidden cannot bring back what was dropped."""
+    cut = len(text.encode("utf-8", "replace")) >= keep
+    text = text[-keep:]
+    if cut:
+        start = len(text) - len(text.lstrip("\ufffd"))   # a character that was cut
+        head, most = text[start:start + 4], 0
+        for form in _compiled()[2] if len(head) == 4 else ():
+            at = form.find(head, 1)
+            while at > 0:
+                if text.startswith(form[at:], start):
+                    most = max(most, len(form) - at)
+                at = form.find(head, at + 1)
+        if most:
+            text = REDACTED + text[start + most:]
+    return hide(text)
 
 
 def hide_all(value):

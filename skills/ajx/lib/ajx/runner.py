@@ -1423,10 +1423,10 @@ class Run:
                 # the opportunity to redirect those paths during unconfirmed release.
                 if confirmed and "config_dir" in roots and not errors and not again:
                     self._auth_cleaned = True
-                    ctx = self.ctx()
-                    ctx["config_dir"] = roots["config_dir"][0]
-                    ctx["home_dir"] = roots["home_dir"][0] if "home_dir" in roots else ""
                     try:
+                        ctx = self.ctx()   # asks the plugin's env(), which can fail too
+                        ctx["config_dir"] = roots["config_dir"][0]
+                        ctx["home_dir"] = roots["home_dir"][0] if "home_dir" in roots else ""
                         self.auth.cleanup(ctx)
                     except BaseException as exc:
                         errors += [f"{path} may still hold a sign-in; delete it there" for path in
@@ -1451,7 +1451,7 @@ class Run:
             self._purge_credentials(again=self._auth_cleaned or bool(self.state.get("archived")))
         except Exception as exc:  # noqa: BLE001
             self.log(f"[{self.run_id}] a copy of the sign-in may still be in "
-                     f"{(self.state.get('paths') or {}).get('config_dir')}; delete it there: {exc}")
+                     f"{(self.state.get('paths') or {}).get('config_dir')}; delete it there: {known_values.message(exc)}")
         for scratch in _reporter_folders(self.run_dir):  # a killed ajx left it; this run holds the lock
             _purge_reporter_copy(scratch, lambda line: self.log(f"[{self.run_id}] {line}"))
 
@@ -2017,6 +2017,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
     lock = acquire_lock(out)
     try:
         util.note_originals(spec)
+        specmod.note_secrets(spec)
         _purge_old_synthesis_copy(spec, out, log)
         # Cleanup of recorded attempts is not held up by a report file or a change.
         inputs = None if recovery else refuse_output(spec, plan)

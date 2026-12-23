@@ -33,8 +33,9 @@ The same values are hidden in what the trial's own commands print (`[[preflight]
 printed in a common encoding (base64, percent, JSON, HTML, shell quotes, hex). So are the variables of
 `required_env`, a `${VAR}` in the `url` of an `http` check, and an `[env]` or cell `env` value of 6 or more
 characters whose name says that it is a secret (`KEY`, `TOKEN`, `PASSWORD` and the like). The limits: a value of
-4 to 7 characters is hidden only as a word of its own, a shorter one only after `=`; a region, a profile or
-project name and the path of something that exists stay readable; and ajx cannot hide a secret that it was
+4 to 7 characters is hidden only as a word of its own (and not when it is all small letters or all digits, unless the
+variable's name says that it is a secret), a shorter one only after `=`; a region, a profile or
+project name, the path of something that exists and an everyday word (`true`, `none`, `localhost`, `production`) stay readable; and ajx cannot hide a secret that it was
 never given, such as one that a command reads from a file.
 
 An `http` check that cannot make its request names the url as the trial file has it. When an auth plugin's own
