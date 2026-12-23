@@ -387,8 +387,8 @@ func againInner(trial string, o AgainOpts, plan *string) (*exec.Cmd, M, error) {
 	return cmd, entry, nil
 }
 
-// Stop sends SIGINT to the running `ajx run`: AJX stops the worker of every
-// running attempt, runs task cleanup, releases the environment and archives the
+// Stop sends SIGINT to the running `ajx run`: AJX, woken when it is
+// suspended (Ctrl-Z), stops the worker of every running attempt, runs task cleanup, releases the environment and archives the
 // evidence; an attempt that waits its turn never starts. Returns M{pid}.
 // When no ajx runs, it ends the workers that a killed one left.
 func Stop(trial, actor string) (M, error) { return stopRun(trial, actor, nil) }
@@ -410,11 +410,18 @@ func stopRun(trial, actor string, launched onLaunch) (M, error) {
 	pid, _ := intOf(job["pid"])
 	if l := last(entries, "stop_requested"); l != nil {
 		if lp, _ := intOf(l["pid"]); lp == pid && eq(l["job_n"], job["n"]) {
+			if util.Suspended(pid) { // Ctrl-Z again, in the middle of the cleanup: it only goes on
+				_ = syscall.Kill(pid, syscall.SIGCONT)
+				return M{"pid": pid}, nil
+			}
 			return nil, Conflict("already stopping: AJX is stopping the worker and cleaning up, and a second signal could cut " +
 				"that cleanup short")
 		}
 	}
 	// SIGINT takes the runner's handled interruption: stop every running worker, tear down, release, archive.
+	// A run suspended with Ctrl-Z is woken first, not after it: on macOS a Go program never sees a signal that
+	// came while it was suspended, and a second one could cut the cleanup short.
+	_ = syscall.Kill(pid, syscall.SIGCONT)
 	if err := syscall.Kill(pid, syscall.SIGINT); err != nil {
 		if errors.Is(err, syscall.ESRCH) {
 			return nil, Errorf("the run already ended")

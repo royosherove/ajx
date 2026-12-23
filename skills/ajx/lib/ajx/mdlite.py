@@ -25,7 +25,7 @@ def inline(text):
         codes.append("<code>" + html.escape(match.group(1)) + "</code>")
         return f"\x00{len(codes) - 1}\x00"
 
-    text = _INLINE_CODE.sub(stash, text)
+    text = _INLINE_CODE.sub(stash, text.replace("\0", "\ufffd"))   # NUL marks a stashed code below
     text = html.escape(text, quote=False)
 
     def link(match):

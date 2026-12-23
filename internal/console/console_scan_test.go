@@ -378,3 +378,39 @@ func TestAForegroundConsoleIsListedAndStoppedAsAnyOther(t *testing.T) {
 		t.Fatalf("it ended with %v", cmd.ProcessState)
 	}
 }
+
+// A console is there for others as soon as server.json is: a stop that comes at once ends it in order. A stop sends
+// its signal twice, and the second one can come when the console has cleaned up and only exits.
+func TestAStopAtTheFirstAndAtTheLastMomentEndsAConsoleInOrder(t *testing.T) {
+	d := newDemo(t, "0")
+	argv := ForegroundArgv(d.trial, 0, false)
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env = append(os.Environ(), "AJX_FAKE_LINGER=1s")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(done) }()
+	t.Cleanup(func() { _ = cmd.Process.Kill(); <-done })
+	ended := func() bool {
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	}
+	for end := time.Now().Add(15 * time.Second); !exists(serverPath(d.trial)) && !ended() && time.Now().Before(end); {
+	}
+	_ = cmd.Process.Signal(syscall.SIGTERM)
+	until(t, 15*time.Second, func() bool {
+		k := d.kinds()
+		return ended() || !exists(serverPath(d.trial)) && len(k) > 0 && k[len(k)-1] == "console_stopped"
+	})
+	time.Sleep(100 * time.Millisecond) // Serve has returned
+	_ = cmd.Process.Signal(syscall.SIGTERM)
+	<-done
+	if !cmd.ProcessState.Success() {
+		t.Fatalf("it ended with %v; server.json left: %v; journal %v", cmd.ProcessState, exists(serverPath(d.trial)), d.kinds())
+	}
+}

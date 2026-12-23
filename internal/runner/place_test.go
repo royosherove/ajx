@@ -484,6 +484,38 @@ func TestALinkThatTwoTrialsShareHoldsNobodyUp(t *testing.T) {
 	second.Close()
 }
 
+// `ajx status <folder>` knows no trial, so it has no second name to ask by. All
+// that have none must not share one lock: each was told of the others' runs.
+func TestWithoutATrialsNameOnlyTheFolderCounts(t *testing.T) {
+	was := besideDir
+	besideDir = t.TempDir() // the runs of other tests on this machine are not asked about
+	t.Cleanup(func() { besideDir = was })
+	tmp := resolvePath(t.TempDir())
+	one, two := filepath.Join(tmp, "one"), filepath.Join(tmp, "two")
+	first, err := AcquireMatrixLock(one, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	if record, _ := LockRecord(two, ""); record != nil {
+		t.Errorf("the run of another folder is shown: %v", record)
+	}
+	if err := LockError(two, ""); err != nil {
+		t.Errorf("a start would be refused: %v", err)
+	}
+	if second, err := AcquireMatrixLock(two, ""); err != nil {
+		t.Errorf("a start was refused: %v", err)
+	} else {
+		second.Close()
+	}
+	if err := os.RemoveAll(one); err != nil {
+		t.Fatal(err)
+	}
+	if record, _ := LockRecord(one, ""); record == nil || LockError(one, "") == nil {
+		t.Error("the folder's own run is no longer found after the folder was removed")
+	}
+}
+
 // The path as written goes from the trial file to the lock, and a refused start
 // makes no folder where the link was.
 func TestARunIsRefusedAfterItsReportsLinkWasRemoved(t *testing.T) {

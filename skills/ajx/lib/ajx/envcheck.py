@@ -19,15 +19,17 @@ never authenticated.
 import hashlib
 import inspect
 import json
+import os
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
 from . import erroroutput, known_values, owncopy, plugins, spec as specmod
 from .auth_lines import ANSI, PASSED_TEST, auth_errors_of, auth_lines_seen, check_auth_errors_of
-from .base import AWS_CREDENTIAL_ENV, Auth, excerpt, probe_failure, unchecked_probe
+from .base import AWS_CREDENTIAL_ENV, Auth, excerpt, for_agent, probe_failure, unchecked_probe
 from .util import child_env, env_name_matches, run_shell
 
 # Heuristic. Phrases that cloud/SaaS CLIs and SDKs print when they cannot authenticate...
@@ -245,7 +247,9 @@ def worker_view(spec, harness, auth, ctx):
     except Exception as exc:  # noqa: BLE001 - a plugin's clean_env must not break doctor or prepare
         extra, errors = {}, [f"{harness.name}.clean_env failed: {known_values.error(exc)}"]
     make_env = ctx["runner"].child_env if ctx.get("environment_profile") else child_env
-    process = make_env({**ctx["env"], **extra}, tuple(harness.strip_env) + tuple(ctx.get("unset_env", auth.unset())))
+    drop = tuple(harness.strip_env) + tuple(ctx.get("unset_env", auth.unset()))
+    extra = {**extra, **for_agent(auth, {**ctx["env"], **extra}, drop)}
+    process = make_env({**ctx["env"], **extra}, drop)
     layers = harness.settings_env(process, ctx["workspace"])
     effective, source = dict(process), {}
     for label, values in layers:
@@ -501,7 +505,9 @@ def _set_for_worker(spec, cell, auth, ctx, view):
     """What ajx sets for the worker as (what it is, name): the trial's [env], the sign-in and the config folder. Names only."""
     out = [("[env]", name) for table in (spec["env"], cell.get("env") or {}) for name in sorted(table)]
     if auth is not None:
-        out += [("sign-in", name) for name in sorted([*auth.env(), *auth.required_env])]
+        out += [("sign-in", name) for name in sorted([*auth.env(), *auth.required_env,
+                                                       *for_agent(auth, ctx["env"], ctx.get("unset_env") or ()),
+                                                       *getattr(auth, "folder_names", lambda _: ())(ctx)])]
     folder = str(ctx.get("config_dir") or "")
     return out + [("config folder", name) for name, value in sorted(view["launch"].items()) if folder and str(value) == folder]
 
@@ -568,6 +574,38 @@ def warnings(report, auth, view):
     if report["local_runner"] and not report["tool_shell_probed"]:
         out.append(f"could not probe the agent's tool shell ({view['shell']} -c); [env] overrides are unchecked")
     return out
+
+
+def root_image_warning(spec, cell):
+    """Before the run: a container of the docker runner works as root. On Linux its files then belong to root, and a
+    check, which runs as the caller, can be refused them. None when the image has another user, when Docker does not
+    say, and on macOS, where they belong to the caller."""
+    conf = cell.get("runner") or spec.get("runner")
+    if (not sys.platform.startswith("linux") or os.geteuid() == 0 or specmod.environment_for(spec, cell)
+            or not isinstance(conf, dict) or conf.get("type") != "docker"):
+        return None
+
+    def ask(*args):
+        try:
+            res = subprocess.run(["docker", *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 timeout=10, start_new_session=True)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return res.stdout.decode("utf-8", "replace").strip() if res.returncode == 0 else None
+
+    image = str(conf.get("image") or "")
+    user = specmod.docker_user([str(arg) for arg in conf.get("args") or []])
+    if not user:
+        user = ask("image", "inspect", "--format", "{{.Config.User}}", image)
+        if user is None:
+            return None  # not here yet, or no Docker: others say that
+    if user.partition(":")[0] not in ("", "root", "0"):
+        return None
+    if "rootless" in (ask("info", "--format", "{{.SecurityOptions}}") or ""):
+        return None  # root in there is the caller out here
+    return (f"the worker in image {image} runs as root, so its files belong to root: a check that writes there or asks git "
+            f"can be refused, and right work then counts as failed. Put {specmod.run_as_you()} under [runner], if its agent "
+            "can work as that user")
 
 
 def default_identity_warning(report):
@@ -719,15 +757,16 @@ def checked_outcome(outcome, state):
     return "worker_failed" if outcome == "succeeded" and worker_problem(state) else outcome
 
 
-def verdict_doubt(outcome, checks_with_auth_errors, state):
+def verdict_doubt(outcome, checks_with_auth_errors, state, notes=()):
     """What must stand beside a verified outcome wherever it is shown: checks that hit credential errors
     measured ajx's access, and checks that failed after a worker that did not end well judged only what it
-    left. "" when the outcome needs no such words. The native CLI's envcheck.VerdictDoubt is the same rule."""
+    left. notes: of the checks whose answer can say something else than it seems to. "" when the outcome needs no such words. The native CLI's envcheck.VerdictDoubt is the same rule."""
     if was_cut(state):
         return ""  # nor does what the earlier checks met
     count = len(checks_with_auth_errors or [])
     problem = worker_problem(state) if outcome in ("failed", "partial") else None
-    return "; ".join(([f"{count} check(s) hit credential errors"] if count else []) + ([problem] if problem else []))
+    return "; ".join(([f"{count} check(s) hit credential errors"] if count else [])
+                     + ([f"{len(notes)} check(s) have a note on what they saw"] if notes else []) + ([problem] if problem else []))
 
 
 def teardown_summary(results, defined, ran):

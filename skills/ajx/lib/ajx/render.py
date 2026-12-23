@@ -17,7 +17,7 @@ try:
 except ImportError:  # no kernel file lock on this platform
     fcntl = None
 
-from . import __version__, envcheck, evidence, inputfiles, known_values, mdlite, older, plugins, report_ui
+from . import __version__, envcheck, evidence, inputfiles, known_values, mdlite, older, plugins, report_ui, spec as specmod
 from .base import auth_redactor
 from .evidence import FINAL_MESSAGE_FILE, final_message
 from .spec import SpecError, takes
@@ -168,7 +168,7 @@ def declare(run, run_dir, tel):
         return
     run["task_outcome_declared"] = shown or None
     run.pop("final_message", None)
-    (Path(run_dir) / FINAL_MESSAGE_FILE).write_text(whole + "\n" if whole else "", encoding="utf-8", errors="replace")
+    (Path(run_dir) / FINAL_MESSAGE_FILE).write_text(whole + "\n" if whole else "", encoding="utf-8")
     if shown != whole or before:
         run["final_message"] = {"characters": len(whole), "file": FINAL_MESSAGE_FILE if shown != whole else None,
                                 "earlier_lines": before}
@@ -298,7 +298,7 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
 
 TEARDOWN_PROBLEMS = {
     "auth_errors": "teardown printed credential or permission errors",
-    "failed": "a teardown command failed or timed out",
+    "failed": "a teardown command failed or timed out, or a command that ajx stopped still runs",
     "skipped": "teardown did not run (the workspace was missing, or the worker was not confirmed stopped)",
     "unfinished": "teardown was interrupted before it finished",
 }
@@ -321,6 +321,15 @@ def teardown_gone(record):
     return ((record or {}).get("environment_cleanup") or {}).get("teardown_repeatable") is False
 
 
+def _teardown_words(status, teardown):
+    left = teardown.get("still_running")
+    if not left:
+        return TEARDOWN_PROBLEMS[status]
+    text = (f"a command that ajx stopped still runs and can still make things: {', '.join(left)}; end it, "
+            "then run the teardown again")
+    return text if status == "failed" and not teardown.get("failed") else f"{TEARDOWN_PROBLEMS[status]}; {text}"
+
+
 def teardown_owed(state):
     """Names the cleanup commands that an unconfirmed cleanup still waits for and that the trial file no longer has;
     "" when there is none."""
@@ -332,7 +341,7 @@ def teardown_owed(state):
 
 
 def teardown_problem(status, state):
-    return TEARDOWN_PROBLEMS[status] + (f"; {_CONTAINER_GONE}" if teardown_gone(state) else teardown_owed(state))
+    return _teardown_words(status, state.get("teardown") or {}) + (f"; {_CONTAINER_GONE}" if teardown_gone(state) else teardown_owed(state))
 
 
 def _kept_container(name, environment, run_id):
@@ -377,19 +386,20 @@ def teardown_record(state, spec):
         return {"status": "unchecked" if stage == "done" else "unfinished" if stage == "interrupted" else "not run"}
     return ({k: summary.get(k) for k in ("status", "commands", "failed")}
             | {"auth_error_lines": len(summary.get("auth_errors") or [])}
-            | {k: summary[k] for k in ("owed", "by_hand") if summary.get(k)})
+            | {k: summary[k] for k in ("owed", "by_hand", "still_running") if summary.get(k)})
 
 
 def credential_limitations(env, verify, teardown, redo):
     """Limitations for anything that makes the recorded environment, verification or cleanup untrustworthy."""
     out = []
-    problem = TEARDOWN_PROBLEMS.get((teardown or {}).get("status"))
-    if problem:
+    if (teardown or {}).get("status") in TEARDOWN_PROBLEMS:
+        problem = _teardown_words(teardown["status"], teardown)
         redo = _CONTAINER_GONE if teardown_gone(env) else redo + teardown_owed({"teardown": teardown})
         out.append(f"cleanup: {problem}; resources the task created outside the workspace may still exist "
                    f"(see teardown.json; {redo})")
     if text := _verify_limitation(verify):
         out.append(text)
+    out += [f"verify: {note}" for note in verify.get("check_notes") or []]
     out += [f"env: {note}" for note in envcheck.recorded_notes(env)]
     ident = env.get("task_identity")
     if ident and not ident.get("ok"):
@@ -420,7 +430,7 @@ def _verification_scope(verify, state):
     if not verify.get("checks"):
         return "no checks defined"
     doubts = [envcheck.CHECK_CUT] if envcheck.was_cut(state) else [
-        envcheck.worker_problem(state), envcheck.verdict_doubt(None, verify.get("checks_with_auth_errors"), state)]
+        envcheck.worker_problem(state), envcheck.verdict_doubt(None, verify.get("checks_with_auth_errors"), state, verify.get("check_notes"))]
     left = f", {len(verify['checks_not_made'])} could not be made" if verify.get("checks_not_made") and not envcheck.was_cut(state) else ""
     return "; ".join([*filter(None, doubts), f"{verify.get('passed', 0)}/{verify.get('total', 0)} ajx checks passed{left}",
                       "; ".join(c["name"] for c in verify["checks"])])
@@ -693,10 +703,11 @@ def _cell_row(run_dir):
     s = meas.get("task_summary", {})
     hr = s.get("harness_reported") or {}
     verified = envcheck.task_outcome(run.get("task_outcome_verified"), state)
+    verify = read_json(run_dir / "verify.json", {})
     # Without a register nobody knows what the run asked for: that is not 0 asks.
     execute = state.get("execute") if isinstance(state.get("execute"), dict) else {}
     unread = not asks.get("asks") and asks.get("extraction_status") != "ok"
-    auth_errors = _auth_error_checks(read_json(run_dir / "verify.json", {}), state)
+    auth_errors = _auth_error_checks(verify, state)
     return {
         "run_id": run.get("run_id") or run_dir.name, "dir": run_dir.name,
         "harness": run.get("agent", {}).get("harness_name"),
@@ -706,7 +717,7 @@ def _cell_row(run_dir):
         "runner": run.get("runner"),
         "product_version": run.get("product", {}).get("version"),
         "declared": _short_text(run.get("task_outcome_declared") or "", 160), "verified": verified,
-        "verified_doubt": envcheck.verdict_doubt(verified, auth_errors, state) or None,
+        "verified_doubt": envcheck.verdict_doubt(verified, auth_errors, state, verify.get("check_notes")) or None,
         "worker_problem": envcheck.worker_problem(state) if verified in ("worker_failed", "failed", "partial") else None,
         "stop_reason": run.get("task_stop_reason") or execute.get("stop_reason"),
         "elapsed_seconds": s.get("elapsed_seconds"),
@@ -957,6 +968,9 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only):
     }
     if changed_since:
         consistency["changed_since_these_runs"] = changed_since
+    sharing = {c["id"] for c in spec.get("cells") or [] if specmod.shares_home(spec, c)}
+    if sum(r["run_id"].rpartition("-r")[0] in sharing for r in rows) > 1:
+        consistency["shared_home"] = specmod.SHARED_HOME_RESULT
     clusters = None
     if synthesize and (len(rows) > 1 or fresh):
         try:
@@ -978,6 +992,7 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only):
              None: " (**wall clock may not be comparable**)" if report_ui.timed(rows) > 1 else ""}[comparable] + ".", "",
           *([f"**{inputfiles.CHANGED_SINCE}** {_profile_md(changed_since)}. {inputfiles.CHANGED_SINCE_HELP}", ""]
             if changed_since else []),
+          *([f"**Same home folder.** {consistency['shared_home']}", ""] if "shared_home" in consistency else []),
           "## Runs", "",
           "| Run | Harness | Model (observed) | Config | Environment / backend | Agent profile / skills / plugins / hooks (declared) | Environment cleanup | Verified | Declared (excerpt) | Stop | Wall clock | Tool calls | Failed | Retries | Output tokens | Asks (defects) | Gates | Journey | Report |",
           "|" + "---|" * 19]

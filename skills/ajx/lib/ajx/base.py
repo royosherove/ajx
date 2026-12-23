@@ -29,7 +29,7 @@ import time
 from pathlib import Path
 
 from . import known_values
-from .util import child_env, fill, now, read_jsonl, run_streaming
+from .util import check_stop, child_env, end_session, fill, loads, now, read_jsonl, run_streaming
 
 
 # --------------------------------------------------------------------------- helpers
@@ -58,7 +58,7 @@ def probe_command(argv, timeout, env=None, folder=None):
         return probe
     # The program gets a session of its own, so a stop sent to ajx's group does not reach it: from
     # before it starts, a plain TERM or HUP ends ajx through the finally below, which takes it along.
-    stops, proc, out, err = {}, None, b"", b""
+    stops, proc, out, err, ended = {}, None, b"", b"", False
     stop = {"held": True, "signal": None}
 
     def stopped(signum, frame):
@@ -89,13 +89,30 @@ def probe_command(argv, timeout, env=None, folder=None):
             raise SystemExit(128 + stop["signal"])
         if proc is None:
             return probe
-        try:
-            out, err = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            probe["timed_out"] = True
+        end, over = time.monotonic() + timeout, None
+        while True:
+            try:
+                out, err = proc.communicate(timeout=max(0, min(0.2, end - time.monotonic())))
+                ended = True
+                break
+            except subprocess.TimeoutExpired as exc:
+                check_stop()  # one that is passed on to this pool thread
+                if over is None and proc.poll() is not None:
+                    over = time.monotonic()
+                if over is not None and time.monotonic() > over + 0.5:
+                    out, err = exc.output or b"", exc.stderr or b""  # it ended; a child it left holds the output
+                    if not (out.strip() or err.strip()):  # without an answer nothing is checked
+                        probe["error"] = "it printed nothing, and a process it left still holds its output"
+                    ended = True
+                    break
+                if over is None and time.monotonic() >= end:
+                    probe["timed_out"] = True
+                    break
     finally:
         stop["held"] = True
         if proc:
+            if not ended:  # stopped or out of time: all of it, also what `timeout` put in a group of its own
+                end_session(proc.pid)
             try:  # the whole group: a probe must not leave descendants, and one may hold the pipes open
                 os.killpg(proc.pid, signal.SIGKILL)
             except OSError:
@@ -118,7 +135,7 @@ def probe_command(argv, timeout, env=None, folder=None):
         finally:
             _close_pipes(proc)
     probe["exit_code"] = proc.returncode
-    probe["ok"] = proc.returncode == 0 and not probe["timed_out"]
+    probe["ok"] = proc.returncode == 0 and not probe["timed_out"] and not probe["error"]
     text = out[-8000:] if out.strip() else err[-8000:]
     probe["output"] = known_values.hide_tail(text.decode(errors="replace"), 8000).strip()
     return probe
@@ -180,7 +197,7 @@ def stream_records(raw_path):
     for rec in read_jsonl(raw_path):
         line = rec.get("line", "")
         try:
-            parsed = json.loads(line)
+            parsed = loads(line)
         except (json.JSONDecodeError, TypeError):
             parsed = None
         yield rec.get("at"), parsed, line
@@ -286,6 +303,7 @@ class Harness:
         env = dict(ctx["env"])
         env.update(extra_env or {})
         drop = tuple(self.strip_env) + tuple(ctx.get("unset_env") or ())
+        env.update(for_agent(ctx.get("auth"), env, drop))
         environment = bool(ctx.get("environment_profile"))
         full_env = ctx["runner"].child_env(env, drop) if environment else child_env(env, drop)
         if environment and ctx.get("auth"):
@@ -434,6 +452,15 @@ class Auth:
         """Env vars to set for the worker. Default: conf['env'] with ${VAR} resolution."""
         return {k: resolve(v) for k, v in (self.conf.get("env") or {}).items()}
 
+    def for_agent(self, env, drop):
+        """What the agent's own program gets beside its environment env, and no setup, check or cleanup command.
+        drop: the caller's variables that the launch takes away."""
+        return {}
+
+    def unrecorded(self):
+        """Further values that stay out of the record of a command line."""
+        return []
+
     def extra_args(self):
         """Harness CLI args this profile needs (e.g. codex -c model_provider=...)."""
         return [resolve(a) for a in (self.conf.get("args") or [])]
@@ -513,6 +540,11 @@ def env_refs(value):
 REDACTED = known_values.REDACTED
 
 
+def for_agent(auth, env, drop):
+    give = getattr(auth, "for_agent", None)   # a plugin's own Auth may not have it
+    return give(env, drop) if give else {}
+
+
 def auth_redactor(auth):
     """A function that hides the auth profile's values in one argument.
 
@@ -526,6 +558,7 @@ def auth_redactor(auth):
     if not auth:
         return lambda arg: arg
     values = {v for v in auth.env().values() if isinstance(v, str) and len(v) >= 8}
+    values.update(getattr(auth, "unrecorded", list)())
     whole = {a for a in auth.extra_args() if not a.startswith("-")}
     conf = getattr(auth, "conf", None)   # a plugin's own Auth may keep no conf, or its own kind
     conf = conf if isinstance(conf, dict) else {}
@@ -640,5 +673,5 @@ def which(binary):
 
 
 __all__ = ["AWS_CREDENTIAL_ENV", "Harness", "Auth", "Runner", "Check", "Path", "auth_args", "env_refs", "excerpt", "empty_telemetry",
-           "fill", "finish_tool", "permission_args", "plain_output", "probe_command", "probe_failure", "prompt_args", "read_jsonl", "resolve", "stream_records", "summarize_input", "text_event",
+           "fill", "finish_tool", "for_agent", "permission_args", "plain_output", "probe_command", "probe_failure", "prompt_args", "read_jsonl", "resolve", "stream_records", "summarize_input", "text_event",
            "tool_event", "unchecked_probe", "version_of", "which"]

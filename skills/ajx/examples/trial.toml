@@ -67,7 +67,7 @@ type = "claude-bedrock"
 env = { AWS_PROFILE = "sandbox", AWS_REGION = "us-east-1" }
 identity_cmd = ["aws", "sts", "get-caller-identity", "--profile", "sandbox"]
 
-[auth.openai]
+[auth.openai]                        # Codex with an API key: ajx also hands it over as CODEX_API_KEY, which Codex reads today
 type = "openai-api"
 env = { OPENAI_API_KEY = "${OPENAI_API_KEY}" }
 
@@ -127,3 +127,5 @@ harness = "opencode"
 # id = "cc-in-docker"
 # harness = "claude-code"
 # runner = { type = "docker", image = "my/agent-sandbox:latest", mounts = ["~/.claude:/root/.claude"] }
+# On Linux an image that runs as root leaves files your checks cannot change: args = ["--user", "1000:1000"] (your
+# own `id -u`:`id -g`), if the agent in it can work as that user

@@ -356,12 +356,19 @@ func readRun(d string) (runRow, []string, error) {
 	if row.outcome != "check_cut" { // the earlier checks do not count, nor does what they met
 		row.authErrs = util.Strings(verify["checks_with_auth_errors"])
 	}
-	row.doubt = envcheck.VerdictDoubt(row.outcome, len(row.authErrs), state)
-	if beside := envcheck.VerdictDoubt(judged, len(row.authErrs), state); beside != "" {
+	notes := util.Strings(verify["check_notes"])
+	row.doubt = envcheck.VerdictDoubt(row.outcome, len(row.authErrs), len(notes), state)
+	if beside := envcheck.VerdictDoubt(judged, len(row.authErrs), 0, state); beside != "" {
 		row.verified += " (" + beside + ")"
 	}
 	if n := len(util.List(verify["checks_not_made"])); n > 0 && row.outcome != "check_cut" {
 		row.verified += fmt.Sprintf(" (%d check(s) could not be made)", n)
+	}
+	if len(notes) > 0 && row.outcome != "check_cut" {
+		row.verified += "; check " + util.Clip(notes[0], 400)
+		if len(notes) > 1 {
+			row.verified += fmt.Sprintf(" (and %d more: verify.json)", len(notes)-1)
+		}
 	}
 	return row, cleanup, nil
 }
@@ -442,10 +449,11 @@ func repair(left *runner.Abandoned, path, out, runID string, sp util.M) string {
 	}
 	own := realDir(util.S(util.Get(sp, "trial", "output_dir"))) == realDir(out)
 	full, err := spec.Load(path, spec.LoadOpts{})
-	if err == nil {
-		util.MapOr(full["trial"])["output_dir"] = abs(out)
-		err = runner.DoctorOutputError(full)
+	if err != nil { // no change of the trial: the file, or what it needs here, has to be put right first
+		return err.Error() + ". " + left.Repair(nil, abs(path), abs(out), runID, own, false)
 	}
+	util.MapOr(full["trial"])["output_dir"] = abs(out)
+	err = runner.DoctorOutputError(full)
 	return left.Repair(sp, abs(path), abs(out), runID, own, runner.TrialRefused(err))
 }
 

@@ -202,6 +202,11 @@ func TestParityWithPythonNormalizers(t *testing.T) {
 {"type":"sessionUpdate","data":{"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"three"}}}}
 {"type":"metadata","data":{"meteringUsage":[{"value":0.1},{"value":0.1},{"value":0.1}],"contextUsagePercentage":12.5}}
 `},
+		{name: "claude odd text", harness: "claude-code", cell: ccCell(), state: isolated(ccSID), stage: "execute",
+			raw: `{"type":"result","subtype":"success","result":"half \ud83d end","usage":{"output_tokens":5}}` + "\n",
+			transcript: `{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"id":"a1","model":"m","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"x \ud83d"}}]}}
+{"type":"user","timestamp":"2026-01-01T00:00:02Z","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"` + "a\u2028b\u2029c\u0085d \xff\xe2\x82 " + `\u0000 Error: deploy failed","is_error":true}]}}
+`, sid: ccSID},
 		{name: "codex", harness: "codex", cell: M{"id": "x", "harness": "codex", "config": "clean"}, state: M{}, stage: "execute",
 			raw: `{"type":"thread.started","thread_id":"th-1"}
 {"type":"item.started","item":{"id":"i1","type":"command_execution","command":"bash -lc ls","status":"in_progress"}}
@@ -264,10 +269,8 @@ func TestParityWithPythonNormalizers(t *testing.T) {
 	}
 }
 
-// TestJSONLRecordsAreSplitOnNewlinesOnly is a deliberate divergence: Python's
-// str.splitlines also splits on U+2028/U+2029/U+0085, which are legal raw
-// characters inside JSON strings (Claude Code transcripts contain them raw),
-// so the Python adapter drops such a record. The Go port keeps it.
+// TestJSONLRecordsAreSplitOnNewlinesOnly: U+2028, U+2029 and U+0085 are legal
+// raw characters inside JSON strings, and Claude Code transcripts contain them.
 func TestJSONLRecordsAreSplitOnNewlinesOnly(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "t.jsonl")
 	os.WriteFile(path, []byte("{\"text\": \"a\u2028b\u0085c\"}\n{\"n\": 1}\r\n"), 0o644)

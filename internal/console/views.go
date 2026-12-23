@@ -383,7 +383,7 @@ func progressText(rid, stage, status, d string, st, mark, sp M) string {
 		if len(v) == 0 {
 			return rid + ": verification recorded no results"
 		}
-		outcome, doubt := envcheck.TaskOutcome(v["outcome"], st), envcheck.VerdictDoubt(v["outcome"], len(listOr(v["checks_with_auth_errors"])), st)
+		outcome, doubt := envcheck.TaskOutcome(v["outcome"], st), envcheck.VerdictDoubt(v["outcome"], len(listOr(v["checks_with_auth_errors"])), len(listOr(v["check_notes"])), st)
 		if doubt != "" {
 			doubt = "; " + doubt
 		}
@@ -566,7 +566,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 			authErrors, checks = []any{}, []any{} // the earlier checks do not count, nor does what they met
 		}
 		verifyView = M{"outcome": outcome, "passed": verify["passed"], "total": verify["total"], "auth_errors": authErrors, "checks": checks, "doubt": nil}
-		if doubt := envcheck.VerdictDoubt(outcome, len(authErrors), st); doubt != "" {
+		if doubt := envcheck.VerdictDoubt(outcome, len(authErrors), len(listOr(verify["check_notes"])), st); doubt != "" {
 			util.MapOr(verifyView)["doubt"] = doubt
 		}
 	}
@@ -654,6 +654,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 			"stop_reason": execution_["stop_reason"], "interrupted": util.Truthy(execution_["interrupted"])},
 		"verify":              verifyView,
 		"teardown":            teardown,
+		"still_running":       util.List(util.Get(st, "teardown", "still_running")),
 		"teardown_commands":   teardownCommands,
 		"environment_cleanup": envView,
 		"cell":                util.MapOr(cell)["id"],
@@ -1324,6 +1325,7 @@ func processView(trial string, entries []M, job M, out string, ready M) M {
 		}
 		view["state"], view["job"], view["pid"], view["since"], view["by"] = state, job["job"], job["pid"], job["at"], job["actor"]
 		view["command"], view["outside"], view["runs"] = job["command"], util.Truthy(job["outside"]), job["runs"]
+		view["paused"] = util.Suspended(jobPid)
 		restart := last(entries, "restart_requested")
 		view["restarting"] = restart != nil && eq(restart["job_n"], job["n"])
 	} else if ready["status"] == "checking" {

@@ -232,6 +232,9 @@ says it is not enforced, so the time limit is what limits a run; for a plugin
 harness the comment says that ajx cannot tell. `--timeout` and
 `--max-budget-usd` each override their default. Trial files that omit these
 keys keep the loader's defaults (1800 seconds, no cap).
+A `max_budget_usd` that is no finite positive number (`0`, `-1`, `nan`, `inf`, a
+text) is refused before a start; `status`, `report` and a cleanup still read a
+trial that already ran with one.
 
 An explicit `--task` is the complete prompt. `--material` records allowed
 materials in the trial metadata and does not append them to that prompt;
@@ -354,6 +357,14 @@ or loaded as a plugin it says that ajx cannot tell. The text dry run prints thes
 warnings on stderr, so stdout stays the plan. `init --check` gives the
 warning about a check that can never fail too: as a note on stderr, and
 in `warnings[]` with `--json`.
+`validate`, `run --dry-run` and `doctor` also say what attempts share:
+
+| Line | When | Way out |
+|---|---|---|
+| `NOTE ... use the same home folder` | two or more attempts without an environment profile | an `[environments.<name>]` profile gives each attempt a home of its own |
+| `WARNING parallel = N, and the check ...` | attempts run at once, and a check asks an address of this machine | `parallel = 1` |
+| `WARNING the worker in image ... runs as root` (`doctor` and the run) | `[runner] type = "docker"` on Linux, and neither the image nor `args` names a user | `"--user", "<your uid>:<your gid>"` in `args` |
+
 `validate` also gives the console page's "Best result" checklist: `advice[]`
 holds all ten items with stable ids, and the text output ends with the items
 still to do (`ADVICE`, then one `TODO <id>: ...` line each). Advice never
@@ -362,7 +373,7 @@ changes the exit code.
 | Command | Main fields |
 |---|---|
 | `docs --json` | `topics[]` (`topic`, `path`), `source`, `quickstart`; with a topic: `topic`, `source`, `content` |
-| `validate --json` | `ok`, `trial` (`id`, `product`, `path`, `sha256`), `prompt` (`path`, `sha256`), `runs[]` (`run_id`, `cell`, `repetition`, `harness`, `model`, `config`, `auth`, `environment`, `agent_configuration`, `backend`), `verify_checks`, `setup`, `teardown`, `preflight`, `identity_cmd_set`, `output_dir`, `warnings[]` (`cell`, `text`), `profiles[]`, `advice[]` (`id`, `state`: `done` or `todo`, `title`, `text`, `fix`: null, or the `file` to edit and the `change` to make), `lines[]` |
+| `validate --json` | `ok`, `trial` (`id`, `product`, `path`, `sha256`), `prompt` (`path`, `sha256`), `runs[]` (`run_id`, `cell`, `repetition`, `harness`, `model`, `config`, `auth`, `environment`, `agent_configuration`, `backend`), `verify_checks`, `setup`, `teardown`, `preflight`, `identity_cmd_set`, `output_dir`, `warnings[]` (`cell`, `text`), `notes[]` (to know, nothing to accept), `profiles[]`, `advice[]` (`id`, `state`: `done` or `todo`, `title`, `text`, `fix`: null, or the `file` to edit and the `change` to make), `lines[]` |
 | `doctor --json` | `ready`, `exit_code`, `harnesses[]` (`name`, `checked`: host, environment, runner or container, `installed`, `version`, `verified_live`, `resume`, `reporter`, `clean`, `telemetry`), `reporter` (`harness`, `model`, `auth`, `problems[]`), `cells[]` (`auth`, `auth_identity`, `task_identity`, `default_aws_identity`, `aws_profile_source`, `configuration`, `shell_startup`, `aws_settings_sources`, `warnings[]`, `problems[]`, `runner`, or for environment profiles `backend`, `backend_prerequisites`, `mount_probe`), `command_environments[]` (`cells`, `task_identity`, `preflight[]`, `warnings[]`), `verify[]`, `codex_sign_ins[]` (`file`, `used_by[]`, `copied_for[]`), `unchecked[]`, `runner_warnings[]` (a runner prefix ajx cannot judge), `sign_ins_not_proven[]`, `lines[]`; with `--offline` also `offline`, `config_ok`, `skipped[]` (`scope`, `check`, `name`, `reason`) |
 | `status --json` | `ok`, `exit_code`, `output_dir`, `stages[]`, `runs[]` (`run_id`, `dir`, `stages` (stage to status), `marks[]`, `verified`, `worker_problem` (why the worker did not end well, or `null`), `output_lost` (what the disk did not take of the worker's output, or `null`), `checks_with_auth_errors[]`, `teardown_status`, `cleanup_confirmed`, `started` (false for a planned run with no stage yet), `abandoned` (`null`, or `stage`, `worker`: `runs`, `child_runs`, `ended`, `unknown` or `not_started`, `left[]`: what still runs, as `12 (node)`, `cleanup`: `not_run`, `cut` or `ran`, and `text`: the ajx that ran this attempt is gone in the middle of that stage), `stage_errors[]`, and `events[]` with `--tail N`), `cleanup_not_confirmed[]`, `changed_since[]` (what changed after the attempts were made; `null` when that is not known), `unsure_since[]` and, when recorded, `product_versions[]` and `images[]` (of the docker runner, with their ids) |
 | `results --json` | `ok`, `exit_code` (as `status`), `summary`, `output_dir`, `index`, `run_files[]` (report file names under `runs/<run_id>/`), `runs[]` (`run_id`, `state`: `finished`, `running`, `interrupted`, `error`, `unfinished` or `not_started`; `verified`, `cleanup`, `cleanup_confirmed`, `review_status`, `asks_total`, `asks[]`: the first three with `id`, `title`, `status`, `evidence[]`, `recheck`; `problems[]`, `missing_files[]` and `checks_with_auth_errors[]` only when not empty), `cleanup_not_confirmed[]`, `changed_since[]`, `unsure_since[]`, `product_versions[]` (what the product was when the attempts ran) and `images[]` only when not empty |
@@ -1078,7 +1089,7 @@ name `reporter.model`, or use `--new-synthesis`. Two reports of one folder wait
 for each other, so the second one uses what the first one paid for. `ajx report`
 says on standard error whether it calls the model; standard output is only the
 path of `index.html`, or the `--json` document. SIGINT, SIGTERM and SIGHUP end
-`ajx report` and its reporter call with exit code 130, also under `nohup`.
+`ajx report` and its reporter call with exit code 130.
 
 ## Interruption
 
@@ -1091,7 +1102,13 @@ This is separate from the restrictions of the worker's configured environment.
 `ajx run` and `ajx ci` treat SIGINT, SIGTERM and SIGHUP alike: the worker is
 stopped, teardown runs, the environment is released and copied credentials are
 purged before the command exits with 130. A launcher that left SIGINT ignored,
-such as a background job of a non-interactive shell, does not prevent this.
+such as a background job of a non-interactive shell, does not prevent this. A
+SIGHUP that was ignored at the start stays ignored: `nohup ajx run trial.toml &`
+lives on when its terminal closes.
+After a Ctrl-C at a terminal, ajx ends by SIGINT itself once the cleanup is done:
+the shell still shows 130, and it stops there as after any program that Ctrl-C
+ends, also in a loop over trials. (The bash 3.2 of macOS goes on after a `;`,
+whatever the program was; its loops stop.) Without a terminal (CI, a service) the exit code is a plain 130.
 After SIGHUP, output goes to `/dev/null` so cleanup cannot fail on a closed
 terminal, and a closed pipe on stdout (`ajx run trial.toml | head`) does not end
 the run before cleanup.

@@ -32,6 +32,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -477,6 +478,7 @@ func WorkerView(sp M, h plugin.Harness, auth plugin.Auth, ctx *plugin.Ctx) M {
 		unset = auth.Unset()
 	}
 	drop := append(append([]string{}, h.Base().StripEnv...), unset...)
+	extra = util.MergeEnv(extra, plugin.ForAgent(auth, util.MergeEnv(ctx.Env, extra), drop))
 	merged := util.MergeEnv(ctx.Env, extra)
 	var process map[string]string
 	if mr, ok := ctx.Runner.(plugin.ManagedRunner); ok && ctx.EnvironmentProfile != nil {
@@ -566,7 +568,7 @@ func ShellEnv(ctx context.Context, shell string, env map[string]string, cwd stri
 		cmd.Stdout = &stdout
 		cmd.Stderr = io.Discard
 		cmd.WaitDelay = time.Second
-		err := cmd.Run()
+		err := util.Answered(cmd.Run())
 		timedOut := cctx.Err() != nil
 		cancel()
 		if timedOut {
@@ -989,6 +991,10 @@ func setForWorker(sp, cell M, auth plugin.Auth, ctx *plugin.Ctx, view M) (out []
 	add("[env]", util.SortedKeys(util.MapOr(cell["env"])))
 	if auth != nil {
 		names := append(util.SortedKeys(auth.Env()), auth.Base().RequiredEnv...)
+		names = append(names, util.SortedKeys(plugin.ForAgent(auth, ctx.Env, ctx.UnsetEnv))...)
+		if a, ok := auth.(*builtin.OpenAIAPI); ok {
+			names = append(names, a.FolderNames(ctx)...)
+		}
 		sort.Strings(names)
 		add("sign-in", names)
 	}
@@ -1395,15 +1401,20 @@ func CheckedOutcome(outcome any, state M) any {
 
 // VerdictDoubt is what must stand beside a verified outcome wherever it is
 // shown: checks that hit credential errors measured ajx's access, and checks
-// that failed after a worker that did not end well judged only what it left.
+// that failed after a worker that did not end well judged only what it left,
+// and notes counts the checks whose answer can say something else than it
+// seems to (verify.json check_notes).
 // "" when the outcome needs no such words.
-func VerdictDoubt(outcome any, checksWithAuthErrors int, state M) string {
+func VerdictDoubt(outcome any, checksWithAuthErrors, notes int, state M) string {
 	if WasCut(state) {
 		return "" // nor does what the earlier checks met
 	}
 	var parts []string
 	if checksWithAuthErrors > 0 {
 		parts = append(parts, fmt.Sprintf("%d check(s) hit credential errors", checksWithAuthErrors))
+	}
+	if notes > 0 {
+		parts = append(parts, fmt.Sprintf("%d check(s) have a note on what they saw", notes))
 	}
 	if outcome == "failed" || outcome == "partial" {
 		if problem := WorkerProblem(state); problem != "" {
@@ -1421,4 +1432,36 @@ func errTypeName(err error) string {
 		return named.TypeName()
 	}
 	return "Exception"
+}
+
+// RootImageWarning says before the run that a container of the docker runner
+// works as root. On Linux its files then belong to root, and a check, which
+// runs as the caller, can be refused them. "" when the image has another user,
+// when Docker does not say, and on macOS, where they belong to the caller.
+func RootImageWarning(ctx context.Context, sp, cell M) string {
+	conf := util.Map(util.Or(cell["runner"], sp["runner"]))
+	if runtime.GOOS != "linux" || os.Geteuid() == 0 || spec.EnvironmentFor(sp, cell) != nil || util.S(conf["type"]) != "docker" {
+		return ""
+	}
+	image := util.S(conf["image"])
+	ask := func(args ...string) (string, bool) {
+		out, err := util.Output(ctx, append([]string{"docker"}, args...), 10*time.Second, nil)
+		return strings.TrimSpace(out), err == nil
+	}
+	user := spec.DockerUser(util.Strings(conf["args"]))
+	if user == "" {
+		var ok bool
+		if user, ok = ask("image", "inspect", "--format", "{{.Config.User}}", image); !ok {
+			return "" // not here yet, or no Docker: others say that
+		}
+	}
+	if name, _, _ := strings.Cut(user, ":"); name != "" && name != "root" && name != "0" {
+		return ""
+	}
+	if security, ok := ask("info", "--format", "{{.SecurityOptions}}"); ok && strings.Contains(security, "rootless") {
+		return "" // root in there is the caller out here
+	}
+	return fmt.Sprintf("the worker in image %s runs as root, so its files belong to root: a check that writes there or asks git "+
+		"can be refused, and right work then counts as failed. Put %s under [runner], if its agent can work as that user",
+		image, spec.RunAsYou())
 }

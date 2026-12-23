@@ -119,7 +119,8 @@ from pathlib import Path, PurePosixPath
 
 from . import auth_lines, known_values
 from .base import Runner
-from .util import PIPE_BYTES, _Tail, check_stop, env_name_matches, docker_client_words, end_of, noted_stops, now, one_line, say, stop_pressed
+from .util import (PIPE_BYTES, _killpg, _Tail, check_stop, docker_client_words, end_of, end_session, env_name_matches, noted_stops, now,
+                   one_line, say, stop_pressed)
 from .worker_owner import collect
 
 
@@ -807,7 +808,8 @@ def _run_docker(argv, *, timeout, grace, watch, **kwargs):
                     pass
                 raise
             finally:
-                proc.kill()
+                if proc.poll() is None:  # `docker` can be a script, and has helpers of its own
+                    end_session(proc.pid)
                 collect(proc)
     except KeyboardInterrupt as stop:
         stop.answered = proc is not None and proc.returncode is not None and proc.returncode >= 0
@@ -824,15 +826,15 @@ def ask_tool(argv, cwd, env):
 _TOOL_SECONDS = 15
 
 
-def _tail_process(argv, cwd, timeout, env, watch=None):
-    """Process-group timeout plus bounded in-memory output (never shell=True). A stop is raised between two
+def _tail_process(argv, cwd, timeout, env, watch=None, stray=None):
+    """Process-session timeout plus bounded in-memory output (never shell=True). A stop is raised between two
     waits only: inside Popen it would lose the process, inside wait() its lock, and the next wait() would hang.
-    `watch` is called with every piece of the standard output."""
+    `watch` is called with every piece of the standard output, `stray` with what a stop could not end."""
     with noted_stops() as raise_noted:
-        return _tail_noted(argv, cwd, timeout, env, watch, raise_noted)
+        return _tail_noted(argv, cwd, timeout, env, watch, raise_noted, stray)
 
 
-def _tail_noted(argv, cwd, timeout, env, watch, raise_noted):
+def _tail_noted(argv, cwd, timeout, env, watch, raise_noted, stray):
     started = now()
     result = {"exit_code": None, "timed_out": False, "stdout": "", "stderr": "",
               "started_at": started, "stopped_at": None}
@@ -875,10 +877,13 @@ def _tail_noted(argv, cwd, timeout, env, watch, raise_noted):
     finally:
         # Even after a normal shell exit, do not leave local shell descendants.
         # This kills the Docker client only; the runner separately stops container workers.
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+        # One in a group of its own stays then: a server that `timeout` or `setsid` runs for the worker and the checks.
+        if result["exit_code"] is None:
+            for one in end_session(proc.pid):
+                if stray:
+                    stray(one)
+        else:
+            _killpg(proc.pid, signal.SIGKILL)
         collect(proc)
         for thread in readers:
             # Stopped or out of time: do not wait for the search as well.
@@ -2027,7 +2032,8 @@ class EnvironmentRunner(Runner):
         try:
             result = _tail_process(self.wrap(["/bin/sh", "-c", command], ctx, full_env),
                                    ctx["workspace"], timeout, full_env,
-                                   **({"watch": ctx["watch_stdout"]} if ctx.get("watch_stdout") else {}))
+                                   **({"watch": ctx["watch_stdout"]} if ctx.get("watch_stdout") else {}),
+                                   **({"stray": ctx["stray"]} if ctx.get("stray") and self.backend == "local" else {}))
             if self.backend == "container" and result["exit_code"] is not None:
                 end = self._settle(ctx, "the command", result["exit_code"], result["stderr"], began + timeout)
                 if end["problem"]:

@@ -20,7 +20,7 @@ import (
 // at a time while interruption cleanup runs (tests replace it).
 var interruptSignals = func() (<-chan os.Signal, func()) {
 	ch := make(chan os.Signal, 4)
-	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	signal.Notify(ch, util.StopSignals...)
 	return ch, func() { signal.Stop(ch) }
 }
 
@@ -334,14 +334,11 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			r.leaveNoSignIn()
 		} else if len(util.Map(r.State["archived"])) == 0 { // the process of the next stages would not know it
 			r.noteRenewal(r.liveRoot("config_dir"))
-			for _, key := range []string{"config_dir", "home_dir"} {
-				if dir := r.liveRoot(key); dir != "" {
-					util.KeepOriginal(dir)
-				}
-			}
 		}
+		r.signInsChecked()
 		r.signInGone()
 	}()
+	r.takeUpSignIns()
 	r.holdsSignIn()
 	defer func() {
 		if saveErr := r.lastSave(); saveErr != nil && err == nil {
@@ -378,6 +375,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		}
 		return r.State, err
 	}
+	r.checksRan = r.Status("verify") != "" // a killed ajx could not end what its checks started
 	if len(stages) > 0 {
 		var unknown []string
 		for _, s := range stages {

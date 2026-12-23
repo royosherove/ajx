@@ -556,7 +556,8 @@ func TestAProcessIsKnownByItsStart(t *testing.T) {
 	if SameProcess(pid, since, now) {
 		t.Fatal("a collected process still counts")
 	}
-	if PidAlive(1<<31) || PidAlive(1<<62) {
+	past, far := int64(1)<<31, int64(1)<<62 // no constants: they do not fit an int of 32 bits
+	if PidAlive(int(past)) || PidAlive(int(far)) {
 		t.Fatal("a number that no system gives counts as alive")
 	}
 	// The owner's number belongs to a stranger: its whole group has ended.

@@ -66,7 +66,7 @@ func CheckFixture(sp M, o MatrixOpts) error {
 }
 
 // CheckStart refuses to start an attempt whose cell asks for something ajx
-// would drop, or mounts a folder that is not there. An attempt whose worker,
+// would drop, lacks its OpenAI key, or mounts a folder that is not there. An attempt whose worker,
 // setup or environment profile began is not asked: a rerun only cleans it up. One
 // whose worker would still start is. A folder that [[setup]] or [[preflight]] may
 // still make is asked for right before the worker starts.
@@ -91,7 +91,7 @@ func CheckStart(sp M, o MatrixOpts) error {
 			(util.Truthy(state["setup_started"]) || util.Truthy(state["environment_contract_sha256"])) {
 			continue
 		}
-		problems := spec.SettingProblems(sp, it.Cell)
+		problems := append(spec.SettingProblems(sp, it.Cell), spec.MissingKeys(sp, it.Cell, o.Stages)...)
 		if prepare == "done" || len(util.List(sp["setup"]))+len(util.List(sp["preflight"])) == 0 {
 			problems = append(problems, spec.MissingMounts(sp, it.Cell)...)
 		}
@@ -616,6 +616,7 @@ func recordInputs(sp M, checked *matrixInspection, log func(string)) error {
 // starting; started ones clean up and finish. The first error in plan order is
 // returned, an interruption first.
 func runAll(ctx context.Context, runs []*Run, parallel int, stages []string, keep bool) error {
+	defer endOwedCheckServers()
 	if parallel <= 1 {
 		for _, run := range runs {
 			if ctx.Err() != nil {

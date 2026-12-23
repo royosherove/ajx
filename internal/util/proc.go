@@ -249,6 +249,12 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 	} else {
 		join(o.Grace)
 	}
+	if o.ReapAfterExit && !interrupted {
+		// It got TERM above. A child that ignores it and holds no output ends here too.
+		rest := &Leftover{pid: pid}
+		rest.gone(time.Second)
+		rest.kill()
+	}
 	pr.Close()
 	lastWrite(readerDone)
 
@@ -290,9 +296,12 @@ type ShellOpts struct {
 	// Watch is given every piece of the standard output (the result holds
 	// only its end). It must not fail.
 	Watch io.Writer
-	// Left is given what the command left running in its process group, for
+	// Left is given what the command left running in its session, for
 	// the caller to stop. Without it that is not signalled.
 	Left func(*Leftover)
+	// Stray is given each process of a command stopped here that ajx could
+	// not end, another user's say (sudo).
+	Stray func(Stray)
 }
 
 // tailWriter keeps enough bytes for the last chars characters of an output.
@@ -390,10 +399,11 @@ func (t *tailWriter) String() string {
 	return toValidUTF8(string(t.data))
 }
 
-// Leftover is what an ended command left running in the process group ajx
-// made for it. The shell is collected, so its pid, the group's id, is the
-// command's only while the group has a member. This looks five times a second,
-// and an empty group is never signalled again. As long as it runs, its output
+// Leftover is what an ended command left running in the session ajx made for
+// it, its process group and those that `timeout` and others make. The shell is
+// collected, so its pid, the number of both, is the command's only while they
+// have a member. This looks five times a second,
+// and an empty one is never signalled again. As long as it runs, its output
 // is read (a server that logs must not end with a broken pipe); only a tail
 // is kept.
 type Leftover struct {
@@ -401,6 +411,7 @@ type Leftover struct {
 	mu    sync.Mutex
 	empty bool
 	over  bool
+	stuck []Stray // what killSession could not end
 	pipes []*os.File
 }
 
@@ -408,16 +419,18 @@ func (l *Leftover) alive() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	// EPERM: macOS says this of a group whose processes have all ended.
-	if !l.empty && errors.Is(syscall.Kill(-l.pid, 0), syscall.ESRCH) {
+	if !l.empty && errors.Is(syscall.Kill(-l.pid, 0), syscall.ESRCH) && !sessionActive(l.pid) {
 		l.empty = true
 	}
 	return !l.empty
 }
 
-func (l *Leftover) signal(sig syscall.Signal) {
+// kill ends all of it at once.
+func (l *Leftover) kill() []Stray {
 	if l.alive() {
-		killpg(l.pid, sig)
+		return EndSession(l.pid)
 	}
+	return nil
 }
 
 // End closes the output: a child in another session that still writes gets a
@@ -456,21 +469,23 @@ func (l *Leftover) gone(within time.Duration) {
 	}
 }
 
-// Stop ends the group: TERM, and KILL for what is left after two seconds.
-func (l *Leftover) Stop() {
-	l.signal(syscall.SIGTERM)
-	l.gone(2 * time.Second)
+// Stop ends all of it: TERM, and KILL for what is left after two seconds. It
+// returns what it could not end.
+func (l *Leftover) Stop() []Stray {
 	if l.alive() {
-		l.signal(syscall.SIGKILL)
-		l.gone(time.Second)
+		killpg(l.pid, syscall.SIGTERM)
+		askSession(l.pid)
 	}
+	l.gone(2 * time.Second)
+	left := l.kill()
 	l.End()
+	return left
 }
 
 // RunShell runs `<shell> -c cmd` non-interactively (stdin /dev/null) in its
-// own process group, keeping output tails (stdout 8000, stderr 4000 chars).
+// own session, keeping output tails (stdout 8000, stderr 4000 chars).
 // The values that NoteSecret has are taken out of both.
-// A timeout kills the group and records exit_code nil and timed_out true.
+// A timeout or a stop kills all of it (session.go) and records exit_code nil and timed_out true.
 // Otherwise the answer is the command's own exit code: a background child that
 // keeps the output open holds it for at most 5 seconds, and stays (see
 // ShellOpts.Left).
@@ -544,6 +559,7 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	var interrupted, held bool
+	var strays []Stray
 	timeUp, stopClock := tails[0].also.After(timeout, 0)
 	defer stopClock()
 	select {
@@ -569,22 +585,25 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 				}
 			case <-ctx.Done():
 				interrupted, waiting = true, false
-				rest.signal(syscall.SIGTERM)
-				rest.signal(syscall.SIGKILL)
+				strays = rest.kill()
 			}
 		}
 		tick.Stop()
 	case <-timeUp:
-		killpg(cmd.Process.Pid, syscall.SIGKILL)
+		strays = EndSession(cmd.Process.Pid)
 		<-done
 		res["timed_out"] = true
 	case <-ctx.Done():
 		interrupted = true
-		killpg(cmd.Process.Pid, syscall.SIGTERM)
-		killpg(cmd.Process.Pid, syscall.SIGKILL)
+		strays = EndSession(cmd.Process.Pid)
 		<-done
 	}
 	HoldIfEnding()
+	for _, s := range strays {
+		if o.Stray != nil {
+			o.Stray(s)
+		}
+	}
 	if !interrupted && res["timed_out"] == false && (held || o.Left != nil) && rest.alive() {
 		go rest.watch()
 		if o.Left != nil {
@@ -650,17 +669,28 @@ func WhichIn(binary string, env map[string]string) string {
 
 // OwnGroup starts cmd (from exec.CommandContext) in a session of its own, as
 // RunShell does (a background group of our terminal would hang on /dev/tty),
-// and makes its context, a stop or a time limit, end that whole group:
-// the program's children go with it.
+// and makes its context, a stop or a time limit, end that whole session:
+// the program's children go with it. A child in another session can still hold
+// its output: WaitDelay bounds the wait for that.
 func OwnGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Cancel = func() error {
-		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		if err == syscall.ESRCH {
+		if syscall.Kill(-cmd.Process.Pid, 0) == syscall.ESRCH {
 			return os.ErrProcessDone
 		}
-		return err
+		EndSession(cmd.Process.Pid)
+		return nil
 	}
+	cmd.WaitDelay = time.Second
+}
+
+// Answered is err, or nil when the program answered and ended well and only a
+// child it left still holds its output (WaitDelay ended that wait).
+func Answered(err error) error {
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return nil
+	}
+	return err
 }
 
 // Output runs argv with a timeout and returns combined stdout (or stderr when
@@ -685,8 +715,9 @@ func Output(ctx context.Context, argv []string, timeout time.Duration, env map[s
 	cmd.Stderr = &stderr
 	group, err := StartGroup(cmd)
 	if err == nil {
-		err = cmd.Wait()
+		err = Answered(cmd.Wait())
 		HoldIfEnding()
+		killpg(cmd.Process.Pid, syscall.SIGKILL) // what it left, as after every probe
 		group.End()
 	}
 	text := stdout.String()

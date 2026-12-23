@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -77,7 +77,6 @@ func EndNow() (wait func(limit time.Duration) []string) {
 	}
 	ending.mu.Unlock()
 	for _, l := range groups {
-		l.signal(syscall.SIGKILL)
 		l.killSession()
 	}
 	for path, answer := range left {
@@ -110,45 +109,40 @@ func EndNow() (wait func(limit time.Duration) []string) {
 	}
 }
 
-// killSession sends KILL to what still runs in the session that the command
-// leads: a `timeout` in it or a job of `set -m` has a process group of its own.
-// It gives their numbers. The session's number belongs to nobody else as long
-// as it has a member. EndNow and its wait ask within moments of each other: a
-// number given anew meanwhile would have to go round all others first.
+// killSession sends KILL to what still runs of the command (session.go says how
+// that is found) and gives their numbers. The session's number belongs to nobody
+// else as long as it has a member. EndNow and its wait ask within moments of each
+// other: a number given anew meanwhile would have to go round all others first.
 func (l *Leftover) killSession() (left []string) {
-	l.mu.Lock()
-	over := l.over
-	l.mu.Unlock()
-	if over || l.pid <= 1 {
-		return nil
-	}
-	rows, err := procTable()
-	if err != nil && runtime.GOOS != "linux" { // ps would show another pid namespace
-		rows, err = psTable()
-	}
-	if err != nil {
+	if _, err := sessionTable(); err != nil { // only the group is known then
 		if l.alive() {
-			l.signal(syscall.SIGKILL)
+			killpg(l.pid, syscall.SIGKILL)
 			return []string{"-" + strconv.Itoa(l.pid)}
 		}
 		return nil
 	}
-	for _, r := range rows {
-		if r.pid > 1 && !r.ended() && sessionOf(r.pid) == l.pid {
-			_ = syscall.Kill(r.pid, syscall.SIGKILL)
-			left = append(left, strconv.Itoa(r.pid))
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.over || l.pid <= 1 {
+		return nil
+	}
+	members, refused := sessionMembers(l.pid, true)
+	for pid, m := range members {
+		_ = m.send(syscall.SIGKILL)
+		m.release()
+		left = append(left, strconv.Itoa(pid))
+	}
+	for _, pid := range refused { // another user's: once its parent is gone, only this still knows it
+		if !slices.ContainsFunc(l.stuck, func(s Stray) bool { return s.PID == pid }) {
+			l.stuck = append(l.stuck, strayOf(pid))
+		}
+	}
+	for _, s := range l.stuck {
+		if s.Runs() {
+			left = append(left, strconv.Itoa(s.PID))
 		}
 	}
 	return left
-}
-
-// sessionOf is 0 when the system does not say. Never ask it about pid 0: the answer is the caller's own.
-func sessionOf(pid int) int {
-	sid, _, errno := syscall.RawSyscall(syscall.SYS_GETSID, uintptr(pid), 0, 0)
-	if errno != 0 {
-		return 0
-	}
-	return int(sid)
 }
 
 // workerLeft says what may still run of the worker with this record; "" for nothing.
