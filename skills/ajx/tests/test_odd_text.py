@@ -2,6 +2,8 @@
 the Go CLI's, which has U+FFFD for each half and each such byte."""
 
 import json
+import random
+import re
 import sys
 import tempfile
 import unittest
@@ -11,7 +13,7 @@ import _guard  # noqa: F401, E402  (no test starts a real agent program)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import console, evidence, plugins, render, reporter, util  # noqa: E402
+from ajx import console, evidence, mdlite, plugins, render, reporter, util  # noqa: E402
 
 BAD = "\ufffd"
 SEPARATORS = "a\u2028b\u2029c\u0085d"
@@ -31,6 +33,17 @@ class OddTextTest(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(util.loads(text), want)
 
+    def test_whole_pairs_stay_and_only_halves_go(self):
+        rng, parts = random.Random(7), [r"\ud83d", r"\ude00", r"\uD83D", r"\\", "ud83d", r"\u0041", r"\n", "a", "\U0001f600"]
+        for _ in range(5000):
+            text = '"' + "".join(rng.choices(parts, k=rng.randrange(9))) + '"'
+            self.assertEqual(util.loads(text), re.sub("[\ud800-\udfff]", BAD, json.loads(text)), text)
+
+    def test_nul_and_digits_do_not_stop_a_page(self):
+        """A failed `tail -n 5` in /proc/<pid>/cmdline; NUL is the renderer's own mark."""
+        self.assertEqual(mdlite.render("ran `x` tail\0-n\x005\0-f \x000\0"),
+                         f"<p>ran <code>x</code> tail{BAD}-n{BAD}5{BAD}-f {BAD}0{BAD}</p>")
+
     def test_each_byte_that_is_no_utf8_becomes_one(self):
         self.assertEqual(util.decode(b"a\xffb\xe2\x82c\xed\xa0\xbdd\xc3\xa9"), "a" + BAD + "b" + BAD * 2 + "c" + BAD * 3 + "d\u00e9")
 
@@ -42,6 +55,24 @@ class OddTextTest(unittest.TestCase):
     def test_a_file_name_that_is_no_utf8_does_not_stop_a_record(self):
         util.write_json(self.dir / "verify.json", {"detail": "made x\udcff.txt"})   # as os.listdir() gives it
         self.assertEqual(util.read_json(self.dir / "verify.json"), {"detail": "made x" + BAD + ".txt"})
+
+    def test_a_check_names_such_a_file_as_the_go_cli_does(self):
+        try:
+            open(bytes(self.dir) + b"/odd\xff.txt", "wb").close()
+        except OSError:
+            self.skipTest("this file system takes no such name")
+        got = plugins.get("check", "file_exists")().run({"path": "odd*"}, {"workspace": str(self.dir)})
+        self.assertEqual((got["passed"], got["detail"]), (True, "1 match(es): ['odd" + BAD + ".txt']"))
+
+    def test_the_console_takes_such_a_note(self):
+        trial = self.dir / "trial.toml"
+        trial.write_text("", encoding="utf-8")
+        entry = console.record(trial, "agent", "note", text="half \ud83d byte \udcff")
+        self.assertEqual((entry["text"], entry["n"]), (f"half {BAD} byte {BAD}", 1))
+        self.assertEqual(console.read_entries(trial)[0], [entry])
+
+    def test_a_plugin_that_parses_by_itself_is_cleaned(self):
+        self.assertEqual(util.clean({"events": [{"text": "a \ud83d"}], "n": 1.0}), {"events": [{"text": "a " + BAD}], "n": 1.0})
 
     def test_the_capture_has_the_same_text(self):
         lines = r"b'one \xff\xe2\x82 two\n' + b'cut \xf0\x9f' + b'\x98\x80 \x00 ' + '\u2028\u0085'.encode() + b'\nlast \xf0\x9f'"

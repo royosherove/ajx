@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import plugins
 from .evidence import both_ends
-from .util import SKILL_ROOT, loads, note_originals, read_json, write_json
+from .util import SKILL_ROOT, clean, loads, note_originals, read_json, write_json
 
 PROMPTS = SKILL_ROOT / "prompts"
 SCHEMAS = SKILL_ROOT / "schemas"
@@ -76,6 +76,7 @@ def _reporter_call(spec, run_dir, stage, prompt, schema=None):
     finally:
         if os.path.realpath(ctx["config_dir"]) == place:  # else the agent put a link on the way: not ajx's folder
             ctx["auth"].cleanup(ctx)
+    result.update(clean({k: result.get(k) for k in ("text", "structured")}))   # a plugin can parse by itself
     proc = result["proc"]
     proc.update(role="reporter", harness=harness.name)
     proc["is_error"] = bool(proc.get("is_error") or proc.get("timed_out")

@@ -39,7 +39,7 @@ from pathlib import Path
 from . import base, envcheck, inputfiles, plan_edit, plugins, runner, spec as specmod
 from . import model_catalog, worker_owner
 from .report_ui import LABELS, STATUSES
-from .util import SKILL_ROOT, decode, loads, now, parse_ts, sha256_bytes
+from .util import SKILL_ROOT, clean, decode, loads, now, parse_ts, sha256_bytes, whole
 
 # This program's own launcher. A release package keeps it as bin/ajx-python; bin/ajx is the native program there.
 AJX_BIN = SKILL_ROOT / "bin" / "ajx-python"
@@ -534,7 +534,7 @@ def _journal(trial):
 def record(trial, actor, kind, **fields):
     """Append one action and return it with its line number `n`. A single O_APPEND write keeps lines
     whole across processes."""
-    entry = {"at": now(), "actor": actor, "kind": kind, **{k: v for k, v in fields.items() if v is not None}}
+    entry = clean({"at": now(), "actor": actor, "kind": kind, **{k: v for k, v in fields.items() if v is not None}})
     raw = json.dumps(entry, ensure_ascii=False, sort_keys=True).encode("utf-8")
     path = _journal(trial)
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
@@ -1109,7 +1109,7 @@ def _outputs(d, st, limit=200, budget=4000, fixture=None):
                 continue
             if stat.S_ISREG(info.st_mode):
                 # A name that is not UTF-8 (possible on Linux) must not break the JSON of every poll.
-                rel = str(path.relative_to(root)).encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+                rel = whole(str(path.relative_to(root)))
                 found.append({"path": rel, "size": info.st_size, "mtime": info.st_mtime,
                               "starting_file": _same_file(path, info, Path(fixture) / rel) if fixture else False})
     return found, False
@@ -2666,7 +2666,7 @@ def _handler(app):
             if not 0 <= length <= 2_000_000:
                 raise ConsoleError("request too large or malformed")
             try:
-                data = json.loads(self.rfile.read(length) or b"{}")
+                data = loads(self.rfile.read(length).decode("utf-8") or "{}")
             except ValueError:
                 raise ConsoleError("the request body is not valid JSON") from None
             if not isinstance(data, dict):

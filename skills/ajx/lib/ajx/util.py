@@ -63,17 +63,19 @@ def skill_fingerprint():
     return "sha256:" + digest.hexdigest()[:16]
 
 
-def _whole(text):
+def whole(text):
     """The text with half of a surrogate pair, which no file and no pipe takes, as U+FFFD."""
-    return re.sub("[\ud800-\udfff]", "\ufffd", text)
+    return text if text.isascii() else re.sub("[\ud800-\udfff]", "\ufffd", text)
 
 
 def decode(data):
     """An agent's bytes as the Go CLI reads them: each byte that is no UTF-8 becomes one U+FFFD."""
-    return _whole(data.decode("utf-8", "surrogateescape"))
+    return whole(data.decode("utf-8", "surrogateescape"))
 
 
-_HALF = re.compile(r"\\u[dD][89a-fA-F]")
+# A half that may stand alone. A whole pair is common and does not match; two backslashes before it are looked at closely.
+_HALF = re.compile(r"\\u[dD][89abAB]..(?!\\u[dD][c-fC-F])|(?<!\\u[dD][89abAB]..)\\u[dD][c-fC-F]|\\\\u[dD][89a-fA-F]", re.S)
+# A pair and any other escape stay, also a written-out backslash before "ud83d"; group 1 is a half.
 _ESCAPE = re.compile(r"\\(?:u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}|(u[dD][89a-fA-F][0-9a-fA-F]{2})|.)", re.S)
 
 
@@ -82,7 +84,12 @@ def loads(text, **options):
     it (\\ud83d alone), which Python keeps and then cannot write; it becomes U+FFFD here, as in the Go CLI."""
     if _HALF.search(text):
         text = _ESCAPE.sub(lambda m: "\\ufffd" if m[1] else m[0], text)
-    return json.loads(_whole(text), **options)
+    return json.loads(whole(text), **options)
+
+
+def clean(value):
+    """A JSON value from a plugin or a person, with the same rule."""
+    return loads(json.dumps(value))
 
 
 def read_json(path, default=None):
@@ -95,7 +102,7 @@ def read_json(path, default=None):
 def write_json(path, data):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    text = _whole(json.dumps(data, indent=2, ensure_ascii=False)) + "\n"   # a file an agent named can be no UTF-8 either
+    text = whole(json.dumps(data, indent=2, ensure_ascii=False)) + "\n"   # a file an agent named can be no UTF-8 either
     # Always a new file: what already holds the name <path>.tmp, a person's file or a link, is neither
     # written over nor followed.
     tmp = path.with_suffix(path.suffix + ".tmp")
@@ -414,7 +421,7 @@ class _Output:
             chunk = b""
         if not self.over:
             if self.lines:
-                *lines, self.rest = (self.rest + _whole(self.decoder.decode(chunk, final=not chunk))).split("\n")
+                *lines, self.rest = (self.rest + whole(self.decoder.decode(chunk, final=not chunk))).split("\n")
                 self._write(lines + ([self.rest] if self.rest and not chunk else []))
                 self.rest = self.rest if chunk else ""
             else:

@@ -17,7 +17,7 @@ from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args,
                     resolve, version_of, which)
 from ..outsearch import OutputSearch
 from ..plugins import names as plugin_names, register
-from ..util import child_env, context_shell, fill_all, run_shell
+from ..util import child_env, context_shell, fill_all, run_shell, whole
 from ..wrapper_prefix import Prefix
 
 
@@ -472,7 +472,7 @@ class FileExistsCheck(Check):
         except OSError:
             pass  # Missing, replaced, or inaccessible workspaces cannot supply file evidence.
         passed = len(hits) >= int(check.get("min_count", 1))
-        rel = [str(p.relative_to(workspace)) for p in hits[:20]]
+        rel = [whole(str(p.relative_to(workspace))) for p in hits[:20]]
         return {"passed": passed, "detail": f"{len(hits)} match(es): {rel}", "started_at": started,
                 "stopped_at": now()}
 

@@ -47,7 +47,7 @@ from . import agent_configuration, envcheck, inputfiles, plugins, reporter, rend
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import util, worker_owner
 from .base import TEXT_EVENT_MAX, probe_command
-from .util import (check_stop, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
+from .util import (check_stop, clean, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
                    run_shell, sha256_bytes, skill_fingerprint, stop_requested, stop_waits, write_json)
 
 STAGES = ("prepare", "execute", "verify", "teardown", "normalize", "narrate", "release", "extract",
@@ -1154,7 +1154,7 @@ class Run:
 
     def stage_normalize(self):
         ctx = self.ctx()
-        tel = self.harness.normalize(ctx, "execute")
+        tel = clean(self.harness.normalize(ctx, "execute"))   # a plugin can parse by itself
         assign_ids(tel)
         tel["isolation_flags"] = isolation_scan(tel, self.spec, self.state)
         if self.status("execute") != "done":
@@ -1206,7 +1206,7 @@ class Run:
             if proc:
                 self.state["narrate"] = proc
                 self.save()
-                ntel = self.harness.normalize(ctx, "narrate", exclude_message_ids=tel.get("message_ids") or [])
+                ntel = clean(self.harness.normalize(ctx, "narrate", exclude_message_ids=tel.get("message_ids") or []))
                 write_json(self.run_dir / "telemetry.narrate.json", ntel)
                 text = (ntel.get("final_text") or "").strip()
         rejected = narration_rejection(text, ntel) if proc else None
