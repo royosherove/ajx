@@ -135,7 +135,7 @@ class HeldSignInTest(unittest.TestCase):
         shutil.rmtree(self.file.parent)
         self.assertEqual(held_sign_in.watch({}), ([], ""))
         (self.work / "a").write_text(sign_in(1))
-        self.assertEqual((held_sign_in.away([]), held_sign_in.copies_in(self.work, [])), ("", []))
+        self.assertEqual((held_sign_in.away([]), held_sign_in.copies_in(self.work, [])), ("", ([str(self.work / "a")], [])))
 
     def test_copies(self):
         places, _ = held_sign_in.watch({})
@@ -143,26 +143,59 @@ class HeldSignInTest(unittest.TestCase):
         shutil.copyfile(self.file, self.work / "deep" / "notes.txt")
         os.link(self.file, self.work / "second")
         (self.work / "link").symlink_to(self.file)
-        (self.work / "other").write_text(sign_in(2, "OTHER"))
+        (self.work / "other").write_text('{"tokens": {"input_tokens": 12}, "OPENAI_API_KEY": null}')
         (self.work / "deep").chmod(0o500)
-        copies = held_sign_in.copies_in(self.work, places)
+        copies, _ = held_sign_in.copies_in(self.work, places)
         held_sign_in.remove_copies(copies)
         self.assertEqual(sorted(copies), [str(self.work / "deep" / "notes.txt"), str(self.work / "second")])
         self.assertEqual((self.file.read_text(), sorted(p.name for p in self.work.iterdir())), (sign_in(2), ["deep", "link", "other"]))
         (self.root / "way").symlink_to(self.file.parent)
         for folder in (self.root / "way", self.file.parent):   # never the original
-            self.assertEqual(held_sign_in.copies_in(folder, places), [])
+            self.assertEqual(held_sign_in.copies_in(folder, places), ([], []))
         self.assertTrue(self.file.exists())
         self.file.write_text(sign_in(5))   # renewed: a copy of what it held before is a copy too, and one of ajx's own that was renewed
         (self.work / "before").write_text(sign_in(2))
         (self.work / "renewed").write_text(sign_in(6))
         (self.root / "ajx-copy").write_text(sign_in(6))
-        self.assertEqual(sorted(held_sign_in.copies_in(self.work, places, held_sign_in.content(self.root / "ajx-copy"))), [str(self.work / "before"), str(self.work / "renewed")])
+        self.assertEqual(sorted(held_sign_in.copies_in(self.work, places, held_sign_in.content(self.root / "ajx-copy"))[0]), [str(self.work / "before"), str(self.work / "renewed")])
         held_sign_in._SUMS.clear()
         self.file.write_text("{}")   # it says nothing: a file of the product can hold the same
         places, _ = held_sign_in.watch({})
         (self.work / "package.json").write_text("{}")
-        self.assertEqual(held_sign_in.copies_in(self.work, places), [])
+        for name in ("before", "renewed"):
+            (self.work / name).unlink()
+        self.assertEqual(held_sign_in.copies_in(self.work, places), ([], []))
+
+    def test_what_looks_like_a_sign_in(self):
+        """What a copy held as an agent made it can be known no more."""
+        fixture = self.root / "fixture"
+        fixture.mkdir()
+        for folder in (fixture, self.work):
+            (folder / "example.json").write_text(sign_in(1, "EXAMPLE"))
+            (folder / "changed.json").write_text(sign_in(1, folder.name))
+        (self.work / "bom.json").write_bytes(b"\xef\xbb\xbf" + sign_in(4).encode())
+        (self.work / "key.json").write_text('{"OPENAI_API_KEY": "MADE-UP-KEY"}')
+        for name, text in {"list": '["access_token"]', "null": '{"tokens": {"access_token": null}}', "text": 'x["access_token"]' * 3, "cut": sign_in(4)[:-1]}.items():
+            (self.work / name).write_text(text)
+        copies, _ = held_sign_in.copies_in(self.work, [], fixture=str(fixture))
+        self.assertEqual([os.path.basename(path) for path in copies], ["bom.json", "changed.json", "key.json"])
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read all")
+    def test_what_it_cannot_look_into(self):
+        places, _ = held_sign_in.watch({})
+        (self.work / "shut").mkdir()
+        for path in (self.work / "shut" / "x", self.work / "two", self.work / "small"):
+            path.write_text(sign_in(1) if path.name != "small" else "{}")
+            path.chmod(0)
+        os.link(self.work / "two", self.root / "elsewhere")   # that can be a file of the person: its rights stay
+        (self.work / "shut").chmod(0)
+        self.assertEqual(held_sign_in.copies_in(self.work, places), ([str(self.work / "shut" / "x")], [str(self.work / "two")]))
+        self.assertEqual([oct((self.work / name).stat().st_mode & 0o777) for name in ("shut", "two")], ["0o0", "0o0"])
+        (self.work / "shut").chmod(0o700)
+        self.assertEqual((self.work / "shut" / "x").stat().st_mode & 0o777, 0)
+        self.assertIn(str(self.work / "two"), held_sign_in.take_copies_out(self.work, places))
+        self.assertFalse((self.work / "shut" / "x").exists())
+        self.assertEqual(held_sign_in.take_copies_out(self.work, []), "", "without a sign-in there is nothing to miss")
 
     def test_the_folders_of_a_report_call(self):
         scratch, private = self.root / "out" / "extract.reporter", self.root / "ws" / "private"
@@ -170,7 +203,7 @@ class HeldSignInTest(unittest.TestCase):
             folder.mkdir(parents=True)
             (folder / "x").write_text("mine")
         spec = {"trial": {"workspace_root": str(self.root / "ws"), "output_dir": str(self.root / "out")}}
-        self.assertIn("moved or changed", str(held_sign_in.hold_call(spec, str(scratch), str(private), "why")))
+        self.assertIn("moved, changed or copied", str(held_sign_in.hold_call(spec, str(scratch), str(private), "why")))
         [kept] = (self.root / "ws").iterdir()
         self.assertEqual(sorted(str(p.relative_to(kept)) for p in kept.rglob("x")), ["call/x", "config/x"])
         self.assertFalse(scratch.exists())

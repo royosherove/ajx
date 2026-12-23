@@ -642,7 +642,7 @@ func (r *Run) stillNeeded() (waits []string) {
 // leaveOut takes out of the workspace what is not kept with the reports, and
 // says so once. stays: that could not be done, so the whole workspace stays
 // where it is, outside the reports.
-func (r *Run) leaveOut(copies []string) (stays bool, err error) {
+func (r *Run) leaveOut(copies, unread []string) (stays bool, err error) {
 	workspace := util.S(r.paths()["workspace"])
 	delete(r.State, "workspace_waits")
 	if st, err := os.Lstat(workspace); workspace == "" || err != nil || !st.IsDir() || !r.ownedPath(workspace) {
@@ -666,10 +666,13 @@ func (r *Run) leaveOut(copies []string) (stays bool, err error) {
 		skip = spec.FixtureLeavesOut(r.Spec)
 	}
 	names, err := leftOut(ctx, workspace, origins, skip)
-	for _, path := range copies {
-		if !slices.ContainsFunc(names, func(name string) bool {
+	goes := func(path string) bool {
+		return slices.ContainsFunc(names, func(name string) bool {
 			return path == name || strings.HasPrefix(path, strings.TrimSuffix(name, "/")+"/")
-		}) {
+		})
+	}
+	for _, path := range copies {
+		if !goes(path) {
 			names = append(names, path)
 		}
 	}
@@ -682,6 +685,11 @@ func (r *Run) leaveOut(copies []string) (stays bool, err error) {
 			"workspace stays at %s until then. Run the trial again with `--runs %s --stages %s,render`",
 			strings.Join(waits, " and "), leftOutListing(names), workspace, r.RunID, strings.Join(waits, ","))
 	}
+	not := "take out what your git ignores"
+	if i := slices.IndexFunc(unread, func(path string) bool { return !goes(path) }); err == nil && i >= 0 {
+		not = "look for a copy of your Codex sign-in in all of it"
+		err = &fs.PathError{Path: filepath.Join(workspace, unread[i]), Err: errors.New("cannot be read")}
+	}
 	for _, name := range names {
 		if err == nil {
 			err = drop(filepath.Join(workspace, name))
@@ -693,8 +701,8 @@ func (r *Run) leaveOut(copies []string) (stays bool, err error) {
 		if errors.As(err, &pe) {
 			why = pe.Path + ": " + pe.Err.Error()
 		}
-		r.Log(fmt.Sprintf("[%s] the workspace is not kept with the reports, because ajx could not take out what your git ignores (%s). "+
-			"It stays at %s and can hold secrets; delete it when you do not need it", r.RunID, why, workspace))
+		r.Log(fmt.Sprintf("[%s] the workspace is not kept with the reports, because ajx could not %s (%s). "+
+			"It stays at %s and can hold secrets; delete it when you do not need it", r.RunID, not, why, workspace))
 		return true, nil
 	}
 	if err != nil {

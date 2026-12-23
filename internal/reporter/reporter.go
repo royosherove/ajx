@@ -200,7 +200,7 @@ func markAtWork(path string, record M) (*os.File, error) {
 }
 
 // ErrHeld: see HoldCall.
-var ErrHeld = errors.New("your Codex sign-in was moved or changed")
+var ErrHeld = errors.New("your Codex sign-in may have been moved, changed or copied")
 
 // mkdirExist is Path.mkdir(exist_ok=True): the parent must exist.
 func mkdirExist(path string) error {
@@ -255,12 +255,9 @@ func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, sch
 		held := func() error {
 			why := util.SignInAway(places, "", "")
 			if why == "" {
-				copies := util.CopiesIn(ctx.Workspace, places, util.SignInContent(filepath.Join(ctx.ConfigDir, "auth.json")))
-				if err := util.RemoveCopies(copies); err != nil {
-					util.TellSignIn(err.Error())
-				} else if len(copies) > 0 {
-					util.TellSignIn("An agent copied your Codex sign-in into the folder of a report call. ajx took the copy out: " + strings.Join(copies, ", ") + ".")
-				}
+				why = util.TakeCopiesOut(ctx.Workspace, places, util.SignInContent(filepath.Join(ctx.ConfigDir, "auth.json")))
+			}
+			if why == "" {
 				return os.Remove(filepath.Join(ctx.Workspace, AtWork))
 			}
 			config := ""

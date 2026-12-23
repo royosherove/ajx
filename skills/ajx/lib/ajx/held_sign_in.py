@@ -207,25 +207,109 @@ def content(file):
         return b""
 
 
-def copies_in(folder, places, *contents):
-    """The files in folder with one of contents, or with what a sign-in had while this process looked. It follows no link,
-    and leaves out the sign-in in its place."""
+def copies_in(folder, places, *contents, fixture=""):
+    """(copies, unread). copies: the files in folder that hold one of contents, or what a sign-in had while this process
+    looked, or that have the form of one: what a copy held as an agent made it can be known no more. It follows no link, and
+    leaves out the sign-in in its place, and a file that fixture, the person's folder that this one was made from, has too.
+    unread: what it could not look into."""
     with _LOCK:
         sums = set(_SUMS)
     copies, own = [], {place.real for place in places} | {os.path.realpath(place.path) for place in places}
-    if os.path.islink(folder):   # an agent put it there: it can lead to the person's own folder
-        return copies
     for data in [*contents, *(content(place.path) for place in places if not place.number)]:
         if len(data) >= 20:   # "{}" is not known by its content
             sums.add(_sum(data))
-    for at, _, names in os.walk(folder) if sums else ():
-        for name in names:
-            path = os.path.join(at, name)
+
+    def visit(path, data):
+        known = _sum(data) in sums
+        if (known or _looks_like_sign_in(data)) and os.path.realpath(path) not in own \
+                and (known or not fixture or content(os.path.join(fixture, os.path.relpath(path, folder))) != data):
+            copies.append(path)
+    unread = _each_file(str(folder), visit)
+    return sorted(copies), sorted(unread)
+
+
+def _looks_like_sign_in(data):
+    """data has the form of a Codex sign-in."""
+    if b'_token"' not in data and b'"OPENAI_API_KEY"' not in data:
+        return False
+    try:
+        form = json.loads(data.decode("utf-8-sig", "replace"))
+    except (ValueError, RecursionError):
+        return False
+    tokens = form.get("tokens") if isinstance(form, dict) else None
+    tokens = tokens if isinstance(tokens, dict) else {}
+    values = [form.get("OPENAI_API_KEY") if isinstance(form, dict) else "", *map(tokens.get, ("access_token", "refresh_token", "id_token"))]
+    return any(value and isinstance(value, str) for value in values)
+
+
+def _each_file(folder, visit):
+    """Call visit(path, data) for the files below folder that can be a sign-in by their size. Returns what it could not look
+    into. What is the caller's own and closed to them is opened for that time."""
+    unread, closed, folders = [], [], [folder]
+
+    def opened(path, info):
+        if not stat.S_ISDIR(info.st_mode) and info.st_nlink > 1:   # the other name can be the person's file elsewhere
+            return False
+        try:
+            os.chmod(path, stat.S_IMODE(info.st_mode) | 0o500)
+        except OSError:
+            return False
+        closed.append((path, stat.S_IMODE(info.st_mode)))
+        return True
+
+    def read(path, info):
+        try:
+            return _read(path)
+        except PermissionError:
+            if not opened(path, info):
+                raise
+            return _read(path)
+    try:
+        while folders:
+            at, names = folders.pop(), []
+            try:
+                info = os.lstat(at)
+                if not stat.S_ISDIR(info.st_mode):   # a link can lead to the person's own folder
+                    continue
+                if info.st_mode & 0o500 != 0o500:
+                    opened(at, info)
+                names = os.listdir(at)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                unread.append(at)
+            for name in names:
+                path = os.path.join(at, name)
+                try:
+                    info = os.lstat(path)
+                    if stat.S_ISDIR(info.st_mode):
+                        folders.append(path)
+                    elif stat.S_ISREG(info.st_mode) and 20 <= info.st_size <= 1 << 20:
+                        visit(path, read(path, info))
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    unread.append(path)
+    finally:
+        for path, mode in reversed(closed):
             with suppress(OSError):
-                info = os.lstat(path)
-                if stat.S_ISREG(info.st_mode) and 20 <= info.st_size <= 1 << 20 and _sum(_read(path)) in sums and os.path.realpath(path) not in own:
-                    copies.append(path)
-    return copies
+                os.chmod(path, mode)
+    return unread
+
+
+UNREAD_CALL = "ajx cannot look into or clean "   # begins what take_copies_out says of what it could not look into
+
+
+def take_copies_out(folder, places, *contents):
+    """Take the copies of a sign-in out of the folder of a report call, and say so. Returns why one can still be there."""
+    copies, unread = copies_in(folder, places, *contents)
+    try:
+        remove_copies(copies)
+    except (OSError, RuntimeError):
+        return UNREAD_CALL + ", ".join(copies)
+    if copies:
+        util.tell_sign_in("An agent copied your Codex sign-in into the folder of a report call. ajx took the copy out: " + ", ".join(copies) + ".")
+    return UNREAD_CALL + ", ".join(unread) if unread and places else ""
 
 
 def remove_copies(copies):
@@ -258,8 +342,11 @@ def hold_call(spec, scratch, config, why):
     """Move the folders of a report call out of the output folder, whole."""
     from .runner import _move_tree, _remove_own_tree
     beside = os.path.dirname(scratch)
-    util.tell_sign_in(f"Your Codex sign-in was moved or changed while the agent of a report call ran: {why}. ajx does not know where it is now. "
-                      f"Look in {beside} too: that agent could write there.")
+    if why.startswith(UNREAD_CALL):
+        util.tell_sign_in(f"The agent of a report call can have left a copy of your Codex sign-in: {why}.")
+    else:
+        util.tell_sign_in(f"Your Codex sign-in was moved or changed while the agent of a report call ran: {why}. ajx does not know where it is now. "
+                          f"Look in {beside} too: that agent could write there.")
     kept = ""
     try:
         try:
@@ -276,7 +363,7 @@ def hold_call(spec, scratch, config, why):
     except OSError as exc:
         util.tell_sign_in(f"ajx could not take the folders of that report call out of the reports ({exc}): look for your sign-in in {scratch}, {config} and {kept}.")
     tell_held_calls(beside)
-    return SignInHeldError(f"your Codex sign-in was moved or changed: {why}")
+    return SignInHeldError(f"your Codex sign-in may have been moved, changed or copied: {why}")
 
 
 def held_calls(folder):
@@ -291,7 +378,7 @@ def held_calls(folder):
 
 def tell_held_calls(folder):
     for path in held_calls(folder):
-        util.tell_sign_in(f"The folders of a report call, whose agent may have moved your Codex sign-in, are in {path}. ajx took them out of the reports, whole, "
+        util.tell_sign_in(f"The folders of a report call, whose agent may have moved or copied your Codex sign-in, are in {path}. ajx took them out of the reports, whole, "
                           "and deleted nothing. Look for your sign-in there, and delete that folder when you are done.")
 
 
@@ -327,7 +414,8 @@ def hold_left_call(spec, scratch):
     try:
         config = str(left[-1].path) if left else ""
         copy_of = str(recorded.get("copy_of") or "") if config else ""   # a restart can empty that folder
-        why = away(places_from(recorded.get("places")), copy_of, os.path.join(config, "auth.json"))
+        places, copied = places_from(recorded.get("places")), os.path.join(config, "auth.json")
+        why = away(places, copy_of, copied) or take_copies_out(scratch, places, content(copied))
         if why:
             hold_call(spec, str(scratch), config, why)
             return True
@@ -394,11 +482,21 @@ class Holder:
 
     def _sign_ins_checked(self):
         """Write down at the end of a process that all is as it was."""
-        if "sign_in_places" in self.state and self.state.get("sign_ins_checked") is not True and not util.worker_may_run(self.state):
+        if not util.worker_may_run(self.state):
             with suppress(SignInHeldError):
                 self._refuse_when_held()
-                self.state["sign_ins_checked"] = True
-                self.save()
+                self._look_for_copies()
+
+    def _look_for_copies(self):
+        """Called when all is as it was, before ajx's own copy goes. Only now is it known what a copy in the workspace holds:
+        a later ajx can archive that workspace long after a new sign-in."""
+        if "sign_in_places" not in self.state or self.state.get("sign_ins_checked") is True or not self.state.get("paths") or self.done("archive"):
+            return
+        self._sign_in_copies(content(os.path.join(self._live_root("config_dir"), "auth.json")))
+        if not util.worker_may_run(self.state):
+            self.state["sign_ins_checked"] = True   # before the copy goes: a later ajx must not miss it
+        with suppress(OSError):   # the copy goes also when the disk is full
+            self.save()
 
     def _refuse_when_held(self):
         """Raises SignInHeldError when nothing of this attempt may go."""
@@ -461,21 +559,29 @@ class Holder:
         return away(places_from(recorded), copy_of, copied)
 
     def _sign_in_copies(self, copied):
-        """The copies in the workspace, as paths below it, of the sign-in that is in its place and of what ajx's own copy
-        held (copied). _leave_out takes them out. When a sign-in that was there is gone, such a copy can be the last one."""
+        """(names, unread). names: the copies in the workspace, as paths below it, of the sign-in that is in its place and of
+        what ajx's own copy held (copied). _leave_out takes them out. When a sign-in that was there is gone, such a copy can be
+        the last one. unread: what it could not look into, when an agent could reach a sign-in."""
         places = self._sign_ins if self._sign_ins is not None else places_from(self.state.get("sign_in_places"))
         workspace = self._live_root("workspace")
-        copies = copies_in(workspace, places, copied) if workspace and not self.copied else []
+        if not workspace or self.copied:
+            return [], []
+        copies, unread = copies_in(workspace, places, copied, fixture=self.spec["task"]["fixture_dir"] or "")
+        if not self.state.get("sign_in_copy_of") and (not places or self.runner.name == "docker" or self._in_container()):
+            unread = []
         for path in self.state.get("sign_ins_gone") or () if copies else ():
             if not os.path.lexists(path):
                 self._hold(f"{path} is gone, and a copy of a sign-in is in the workspace")
         copy_of = str(self.state.get("sign_in_copy_of") or "")
         if copies and copied and copy_of and other_content(copy_of, copied):
             self._hold(f"{copy_of} does not hold any more what it held, and a copy of that is in the workspace")
-        # Found by an archive that waited: what they hold may be known no more.
-        names = [name for name in self.state.get("sign_in_copies") or [] if os.path.lexists(os.path.join(workspace, name))]
+        # Found by an earlier look: what they hold may be known no more.
+        told = self.state.get("sign_in_copies") or []
+        names = [name for name in told if os.path.lexists(os.path.join(workspace, name))]
         names = list(dict.fromkeys([*names, *(os.path.relpath(path, workspace) for path in copies)]))
+        if set(names) - set(told):
+            self.log(f"[{self.run_id}] copies of your Codex sign-in in the workspace, or files that look like one, which stay out of the reports: "
+                     f"{leftout.listing(names)}")
         if names:
-            self.log(f"[{self.run_id}] copies of your Codex sign-in in the workspace, which stay out of the reports: {leftout.listing(names)}")
             self.state["sign_in_copies"] = [name for name in names if name.isprintable()]   # state.json holds no broken text
-        return names
+        return names, [os.path.relpath(path, workspace) for path in unread]

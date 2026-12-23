@@ -2782,10 +2782,7 @@ class Run(held_sign_in.Holder):
         """Purge known files through owned directory fds; defer hooks until confirmed release.
         `again`: do not call the auth plugin's own cleanup a second time."""
         self._refuse_when_held()
-        if "sign_in_places" in self.state and self.state.get("sign_ins_checked") is not True and not util.worker_may_run(self.state):
-            self.state["sign_ins_checked"] = True   # before the copy goes: a later ajx must not miss it
-            with suppress(OSError):   # the copy goes also when the disk is full
-                self.save()
+        self._look_for_copies()
         paths = self.state.get("paths", {})
         archived = self.state.get("archived") or {}
         owned = self.state.get("owned_paths")
@@ -2889,7 +2886,7 @@ class Run(held_sign_in.Holder):
             waits.append("teardown")
         return waits
 
-    def _leave_out(self, copies=()):
+    def _leave_out(self, copies=(), unread=()):
         """Take out of the workspace what is not kept with the reports (leftout.py), and say so once. True: that
         could not be done, so the whole workspace stays where it is, outside the reports."""
         paths = self.state.get("paths") or {}
@@ -2904,10 +2901,14 @@ class Run(held_sign_in.Holder):
         fixture = self.spec["task"]["fixture_dir"]
         if fixture and (os.path.isdir(fixture) or self.state.get("fixture_in_git") is not False):   # gone, it had no git to ask
             origins[""] = fixture
+        problem = "take out what your git ignores"
         try:
             leaves_out = specmod.fixture_leaves_out(self.spec) if "" in origins else lambda folder, names: ()
             names = leftout.left_out(workspace, origins, lambda folder, name: bool(leaves_out(folder, [name])))
-            names = [*names, *(path for path in copies if not any(path == name or path.startswith(name.rstrip("/") + "/") for name in names))]
+
+            def goes(path):
+                return any(path == name or path.startswith(name.rstrip("/") + "/") for name in names)
+            names = [*names, *(path for path in copies if not goes(path))]
             waits = self._still_needed() if names else []
             if waits:
                 self.state["workspace_waits"] = True
@@ -2916,12 +2917,16 @@ class Run(held_sign_in.Holder):
                     f"{' and '.join(waits)} did not finish well and may need files that are not kept with the reports "
                     f"({leftout.listing(names)}), so the workspace stays at {workspace} until then. Run the trial again with "
                     f"`--runs {self.run_id} --stages {','.join(waits)},render`")
+            for path in unread:
+                if not goes(path):
+                    problem = "look for a copy of your Codex sign-in in all of it"
+                    raise OSError(0, "cannot be read", os.path.join(workspace, path))
             for name in names:
                 _drop(os.path.join(workspace, name))
         except (leftout.GitSilent, OSError) as exc:
             reason = f"{exc.filename}: {exc.strerror}" if isinstance(exc, OSError) else exc
-            self.log(f"[{self.run_id}] the workspace is not kept with the reports, because ajx could not take out what your git "
-                     f"ignores ({reason}). It stays at {workspace} and can hold secrets; delete it when you do not need it")
+            self.log(f"[{self.run_id}] the workspace is not kept with the reports, because ajx could not {problem} ({reason}). "
+                     f"It stays at {workspace} and can hold secrets; delete it when you do not need it")
             return True
         if names:
             shown = [os.fsencode(name).decode("utf-8", "replace") for name in names]   # state.json holds no broken text
@@ -2980,7 +2985,7 @@ class Run(held_sign_in.Holder):
         kept_files = self._kept_files()
         old_copy = str(self.run_dir / "workspace")   # stays as it is; what changed in the original since is told, not taken out
         stays = not (older_tried and moved.get("workspace") == old_copy) \
-            and not holds(old_copy, paths.get("workspace") or "") and self._leave_out(self._sign_in_copies(copied))
+            and not holds(old_copy, paths.get("workspace") or "") and self._leave_out(*self._sign_in_copies(copied))
         for key, dest in (("workspace", "workspace"), ("config_dir", "harness-config"), ("home_dir", "agent-home")):
             src = paths.get(key)
             owned = self.state.get("owned_paths")
