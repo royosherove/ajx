@@ -30,6 +30,7 @@ case " $* " in *" --ignore-user-config "*) own=;; esac
 for a in "$@"; do case "$a" in *made-up-*) echo "A KEY ON THE COMMAND LINE" >> "$here/who";; openai_base_url=*) [ "$minor" -ge 115 ] && to=$(echo "${a#*=}" | tr -d '"');; esac
   [ "$prev" = --output-last-message ] && { response=$a; stage=$(basename "$a" .response.txt); }; prev=$a; done
 cat > /dev/null
+[ "$to" = https://api.openai.com/v1 ] && to=openai.com
 echo "$as at $to" >> "$here/who"
 [ "$as" = none ] && { echo "401 Unauthorized" >&2; exit 1; }
 echo '{"type":"thread.started","thread_id":"th-1"}'
@@ -124,12 +125,17 @@ func TestParityOpenAIKeyReachesCodex(t *testing.T) {
 			more: "[runner]\ntype = \"wrapper\"\nprefix = [\"env\", \"-uCODEX_HOME\", \"-uCODEX_API_KEY\"]\n", doctor: 4},
 		{name: "a gateway and a prefix that brings another key", version: "180", auth: strings.Replace(profile, " }", ", OPENAI_BASE_URL = \"https://gateway.example/v1\" }", 1),
 			more: "[runner]\ntype = \"wrapper\"\nprefix = [\"bash\", \"-c\", \". @DIR@/keys; exec \\\"$@\\\"\", \"bash\"]\n", doctor: 4, who: "openai at https://gateway.example/v1"},
+		{name: "a prefix that brings another key and address", version: "100",
+			more:   "[runner]\ntype = \"wrapper\"\nprefix = [\"bash\", \"-c\", \". @DIR@/keys; export OPENAI_BASE_URL=https://other.example; exec \\\"$@\\\"\", \"bash\"]\n",
+			doctor: 1, says: "OPENAI_BASE_URL"},
+		{name: "a prefix that brings another key and address unseen", version: "100",
+			more: "[runner]\ntype = \"wrapper\"\nprefix = [\"bash\", \"-c\", \". @DIR@/keys2; exec \\\"$@\\\"\", \"bash\"]\n", doctor: 4, who: "openai at openai.com"},
 		{name: "a gateway and a Codex that reads no key, behind a prefix", version: "40", auth: strings.Replace(profile, " }", ", OPENAI_BASE_URL = \"https://gateway.example/v1\" }", 1),
 			more: "[runner]\ntype = \"wrapper\"\nprefix = [\"nice\"]\n", doctor: -1},
 		{name: "a gateway and a prefix that passes all on", version: "180", auth: strings.Replace(profile, " }", ", OPENAI_BASE_URL = \"https://gateway.example/v1\" }", 1), more: "[runner]\ntype = \"wrapper\"\nprefix = [\"nice\", \"-n\", \"1\"]\n",
 			doctor: 4, who: "openai at https://gateway.example/v1"},
 		{name: "a person's own settings and OpenAI's own address", version: "180", cell: "config = \"user\"\n", saved: true, env: []string{"OPENAI_BASE_URL=https://api.openai.com/v1"},
-			who: "openai at https://api.openai.com/v1"},
+			who: "openai at openai.com"},
 		{name: "an old Codex and a key of the profile's own", version: "30", who: "codex at https://gateway.example/v1",
 			auth: strings.Replace(profile, " }", ", OPENAI_BASE_URL = \"https://gateway.example/v1\", CODEX_API_KEY = \"made-up-codex\" }", 1)},
 		{name: "a Codex that reads no key", version: "40", doctor: 1, says: "This Codex is older than 0.44.0, the first that reads CODEX_API_KEY: update it"},
@@ -147,6 +153,7 @@ func TestParityOpenAIKeyReachesCodex(t *testing.T) {
 				}
 				seen := `run = '[ -z "$CODEX_API_KEY" ] || [ "$CODEX_API_KEY" = made-up-codex ] || echo "a check got it" >> "$AJX_TRIAL_DIR/who"'` + "\n"
 				files := map[string]string{"bin/codex": codexByVersion, "version": c.version, "task-prompt.md": "x\n", "keys": "export CODEX_API_KEY=made-up-codex OPENAI_API_KEY=made-up-codex\n",
+					"keys2": "export CODEX_API_KEY=made-up-codex OPENAI_BASE_URL=https://other.example\n",
 					"trial.toml": "[trial]\nid = \"t\"\nproduct = \"p\"\nworkspace_root = \"" + at("ws") + "\"\n[task]\nprompt_file = \"task-prompt.md\"\n" +
 						"[reporter]\nharness = \"codex\"\nauth = \"a\"\n" + auth + strings.ReplaceAll(c.more, "@DIR@", dir) + "[[setup]]\n" + seen + "[[verify]]\n" + seen + "[[teardown]]\n" + seen +
 						"[[cells]]\nid = \"c\"\nharness = \"codex\"\nauth = \"a\"\n" + strings.ReplaceAll(c.cell, "@DIR@", dir)}

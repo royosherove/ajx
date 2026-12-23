@@ -526,8 +526,8 @@ func (a *OpenAIAPI) baseArgs(ctx *plugin.Ctx) ([]string, error) {
 	if why != "" {
 		return nil, errors.New(why)
 	}
-	if base == "" || a.folderAddress(ctx) != "" {
-		return nil, nil
+	if folder, err := a.folderAddress(ctx); err != nil || base == "" || folder != "" {
+		return nil, err
 	}
 	return []string{"-c", `openai_base_url="` + base + `"`}, nil
 }
@@ -536,14 +536,22 @@ func (a *OpenAIAPI) baseArgs(ctx *plugin.Ctx) ([]string, error) {
 // not onto its command line: behind a prefix, in a docker runner or with a
 // runner plugin the command line always gets there, but CODEX_HOME and the key
 // may not. Then Codex would send the sign-in of that side to this address.
-func (a *OpenAIAPI) folderAddress(ctx *plugin.Ctx) string {
+// OpenAI's own is written there too: a login shell on the way can bring another
+// address or key.
+func (a *OpenAIAPI) folderAddress(ctx *plugin.Ctx) (string, error) {
 	_, base, _ := a.route(ctx.Env, ctx.UnsetEnv)
 	_, local := ctx.Runner.(*LocalRunner)
 	_, managed := ctx.Runner.(plugin.ManagedRunner)
-	if ctx.Runner == nil || local || managed || !a.Codex || openaiAddress.MatchString(base) {
-		return ""
+	if ctx.Runner == nil || local || managed || !a.Codex || a.OwnFolder {
+		return "", nil
 	}
-	return base
+	if util.Contains(append(cellList(ctx, "args"), permissionArgs(ctx, "")...), "--ignore-user-config") {
+		if base != "" && !openaiAddress.MatchString(base) {
+			return "", errors.New("the cell gives Codex --ignore-user-config, and behind this runner ajx tells it OPENAI_BASE_URL in that file: take it out")
+		}
+		return "", nil
+	}
+	return util.OrStr(base, "https://api.openai.com/v1"), nil
 }
 
 // putProviderInFolder: while Codex runs, its own folder says where the key goes
@@ -552,18 +560,17 @@ func (a *OpenAIAPI) folderAddress(ctx *plugin.Ctx) string {
 func putProviderInFolder(ctx *plugin.Ctx) (key map[string]string, takeOut func(), err error) {
 	base := ""
 	if a, ok := ctx.Auth.(*OpenAIAPI); ok {
-		base = a.folderAddress(ctx)
+		if base, err = a.folderAddress(ctx); err != nil {
+			return nil, nil, err
+		}
 		key = map[string]string{"AJX_OPENAI_API_KEY": a.ForAgent(ctx.Env, ctx.UnsetEnv)[codexKey]}
 	}
 	if base == "" {
 		return nil, func() {}, nil
 	}
-	if util.Contains(cellList(ctx, "args"), "--ignore-user-config") {
-		return nil, nil, errors.New("args has --ignore-user-config, and behind this runner ajx tells Codex OPENAI_BASE_URL in that file: take it out")
-	}
 	file := filepath.Join(ctx.ConfigDir, "config.toml")
 	line := "model_provider = \"ajx\"\n" +
-		`model_providers.ajx = { name = "ajx", base_url = "` + base + `", env_key = "AJX_OPENAI_API_KEY", wire_api = "responses" }` + "\n"
+		`model_providers.ajx = { name = "OpenAI", base_url = "` + base + `", env_key = "AJX_OPENAI_API_KEY", wire_api = "responses" }` + "\n"
 	put := func(first string) error {
 		if at, err := os.Lstat(ctx.ConfigDir); err != nil || !at.IsDir() {
 			return errors.New("a link stands in place of the agent's Codex folder")

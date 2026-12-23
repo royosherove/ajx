@@ -214,11 +214,9 @@ def _provider_in_folder(ctx):
     if not base:
         yield {}
         return
-    if "--ignore-user-config" in (ctx["cell"].get("args") or []):
-        raise RuntimeError("args has --ignore-user-config, and behind this runner ajx tells Codex OPENAI_BASE_URL in that file: take it out")
     file = folder / "config.toml"
     line = ('model_provider = "ajx"\n'
-            f'model_providers.ajx = {{ name = "ajx", base_url = "{base}", env_key = "AJX_OPENAI_API_KEY", wire_api = "responses" }}\n')
+            f'model_providers.ajx = {{ name = "OpenAI", base_url = "{base}", env_key = "AJX_OPENAI_API_KEY", wire_api = "responses" }}\n')
 
     def put(first):
         if folder.is_symlink():
@@ -337,12 +335,19 @@ class OpenAIApi(Auth):
     def folder_address(self, ctx):
         """The address when it goes into the worker's own Codex folder, not onto its command line: behind a prefix, in a docker
         runner or with a runner plugin the command line always gets there, but CODEX_HOME and the key may not. Then Codex would
-        send the sign-in of that side to this address."""
+        send the sign-in of that side to this address. OpenAI's own is written there too: a login shell on the way can bring
+        another address or key."""
         from ..environments import EnvironmentRunner
         from .generic import LocalRunner
         base = self._route(ctx["env"], tuple(ctx.get("unset_env") or ()))[1]
-        direct = type(ctx.get("runner")) in (LocalRunner, EnvironmentRunner, type(None))
-        return "" if direct or not self.codex or _OPENAI_ITSELF.fullmatch(base) else base
+        if not self.codex or self.own_folder or type(ctx.get("runner")) in (LocalRunner, EnvironmentRunner, type(None)):
+            return ""
+        if "--ignore-user-config" in [*(ctx["cell"].get("args") or []), *permission_args(ctx, "")]:
+            if base and not _OPENAI_ITSELF.fullmatch(base):
+                raise RuntimeError("the cell gives Codex --ignore-user-config, and behind this runner ajx tells it OPENAI_BASE_URL in "
+                                   "that file: take it out")
+            return ""
+        return base or "https://api.openai.com/v1"
 
     def unrecorded(self):
         """The caller's own address stays out of the records."""
