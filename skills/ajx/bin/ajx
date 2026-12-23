@@ -998,6 +998,9 @@ def _with_signals(fn, *args):
 
 @_tells_sign_in
 def _run(args):
+    for option, name in (("stages", "stage"), ("cells", "cell")):
+        if getattr(args, option) == "":   # a script's unset variable: refused, never everything
+            raise specmod.SpecError(f"--{option} names no {name}; give a name, or leave the option out")
     stages = [s.strip() for s in args.stages.split(",")] if args.stages else None
     spec = specmod.load(args.trial, cleanup_only=runner.cleanup_only(stages),
                         starts=not stages or bool({"prepare", "execute"} & set(stages)))
@@ -1077,8 +1080,8 @@ def cmd_status(args):
                 cleanup.append(f"{d.name}: {render.teardown_problem(td, st)}; see {d / 'teardown.json'}")
                 redo = redo or not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
             marks.append(mark)
-            # an interrupted prepare: the worker never ran
-            bad += v == "error" or (s, v) == ("prepare", "interrupted") or (s == "teardown" and mark in TEARDOWN_MARKS.values())
+            # an interrupted prepare: the worker never ran; an interrupted report: what is shown is of before, or nothing
+            bad += v == "error" or v == "interrupted" and s in ("prepare", "narrate", "extract") or (s == "teardown" and mark in TEARDOWN_MARKS.values())
         # an interruption was cleaned up, and the report still waits for a run
         stages = {name: (rec or {}).get("status") for name, rec in st["stages"].items()}
         waits = (st.get("interruption_cleanup") and stages.get("execute") and stages.get("render") != "done"
@@ -1104,7 +1107,7 @@ def cmd_status(args):
             print(f"  {active['stage']}: started {active['started_at'] or 'unknown'}; elapsed {elapsed}"
                   " (stage marker age; process liveness unverified)")
         if waits:
-            print(f"  {d.name}: stopped before its report was written; run the trial again to finish it")
+            print(f"  {d.name}: stopped before its report was written; finish it with `ajx run <trial> --runs {d.name}`")
     for line in cleanup:
         print(f"CLEANUP NOT CONFIRMED {line}")
     if cleanup and not redo:

@@ -410,7 +410,10 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if ctx.Err() != nil {
 		return meta, &interruptError{}
 	}
-	if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: o.Synthesize && !recovery, Log: log, Ctx: ctx,
+	// Named stages start what they name: the asks are grouped again only when one of them extracted asks.
+	extracted := slices.ContainsFunc(runs, func(r *Run) bool { return r.extracted })
+	if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: o.Synthesize && !recovery,
+		KeptOnly: len(o.Stages) > 0 && !extracted, Log: log, Ctx: ctx,
 		ChangedSince: spec.InputList(since.Changed)}); err != nil {
 		if util.Interrupted(err) || ctx.Err() != nil {
 			return meta, &interruptError{}

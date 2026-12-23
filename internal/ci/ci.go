@@ -180,7 +180,7 @@ func (s *Session) Abort(graceSeconds int) int {
 	s.result["exit_code"] = ExitInterrupted
 	s.result["reasons"] = append(util.List(s.result["reasons"]),
 		reason("interrupted", SevInconclusive, fmt.Sprintf("cancelled; cleanup had not finished %ds after the signal, so ajx ci exited without waiting", graceSeconds), nil),
-		reason("cleanup_not_confirmed", SevInconclusive, "cleanup was still running when ajx ci exited; check the output folder and rerun the same ajx command to finish it", nil))
+		reason("cleanup_not_confirmed", SevInconclusive, "cleanup was still running when ajx ci exited; check the output folder, and finish it with the same ajx command and --allow-reuse", nil))
 	s.result["finished_at"] = util.Now()
 	s.writeLocked(ExitInterrupted)
 	return ExitInterrupted

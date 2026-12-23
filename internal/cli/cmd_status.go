@@ -276,7 +276,7 @@ func readRun(d string) (runRow, []string, error) {
 	}
 	if !row.bad && reportCut(row) {
 		row.bad = true
-		row.note = filepath.Base(d) + ": stopped before its report was written; run the trial again to finish it"
+		row.note = filepath.Base(d) + ": stopped before its report was written; finish it with `ajx run <trial> --runs " + filepath.Base(d) + "`"
 	}
 	if left := render.LeftContainer(row.state, filepath.Base(d)); left != "" {
 		row.redo = false // one advice: this line has the command

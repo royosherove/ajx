@@ -150,7 +150,8 @@ func asksView(asks M, marks M) M {
 			"requested_behavior": clip(a["requested_behavior"], 400), "consequence": clip(a["consequence"], 300)})
 	}
 	return M{"status": "ready", "count": len(listOr(asks["asks"])), "no_obstacles_observed": util.Truthy(asks["no_obstacles_observed"]),
-		"strengths": len(listOr(asks["strengths"])), "gates": len(listOr(asks["gates"])), "top": top}
+		"strengths": len(listOr(asks["strengths"])), "gates": len(listOr(asks["gates"])), "top": top,
+		"earlier": util.Truthy(asks["later_extraction"]) && util.Get(marks, "extract", "status") != "running"}
 }
 
 // recovery lists the commands the page offers for one attempt. Each acts on
