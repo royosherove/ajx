@@ -1511,6 +1511,10 @@ def _repair(left, path, out, run_id, spec):
     if path.is_file():
         try:
             full = specmod.load(path)
+        except (specmod.SpecError, OSError, ValueError) as exc:
+            # no change of the trial: the file, or what it needs here, has to be put right first
+            return f"{exc}. {abandoned.repair(left, None, os.path.abspath(path), os.path.abspath(out), run_id, own, cli=consolemod.CLI)}"
+        try:
             full["trial"]["output_dir"] = os.path.abspath(out)
             runner.refuse_output(full, doctor=True)
         except runner.ProcessRecoveryError:
