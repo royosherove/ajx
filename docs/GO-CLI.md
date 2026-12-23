@@ -829,8 +829,10 @@ The record is `input-files.json` in the output folder: a digest per file, and no
 setting's value. The digests of the settings, and of files whose name says that they
 hold a secret (`.env`, `*.pem`, `token.txt`), are made with a random key that stays in
 `.ajx-console/settings.key` beside the trial file, so nobody can test guesses against
-them in a shared output folder. (`matrix-plan.json` holds a digest of the whole trial
-file, as before.) When that key is gone (`git clean`, another
+them in a shared output folder. The digest in `state.json` of the conditions of an
+attempt in a named environment is made with the same key when its cell sets `env`
+values; that of an older ajx is replaced by the next run. (`matrix-plan.json` holds
+a digest of the whole trial file, as before.) When that key is gone (`git clean`, another
 checkout) and the trial file changed as well, the settings cannot be compared and the
 folder is refused; with the same trial file it is not needed.
 
@@ -946,10 +948,12 @@ ajx completion fish | source           # fish
 ## Known differences from the Python CLI
 
 - **Python plugins are not executed.** The Go CLI cannot load `plugins/*.py`. A
-  trial whose harness or check comes from one fails `ajx validate` and `ajx run`
-  (exit 2) with a message naming the plugin, and `ajx doctor` lists it as a
-  problem. Declarative `[adapters.*]` harnesses and `[auth.*]` profiles work in
-  both CLIs. The console demo's simulated worker is built in.
+  trial whose harness, check or auth (of a cell or the reporter) comes from one
+  fails `ajx validate`, `ajx run`, `ajx run --dry-run` and `ajx ci` (exit 2) with
+  a message naming the plugin, before anything starts, and `ajx doctor` lists it
+  as a problem. Run such a trial with the Python CLI (`ajx-python`). Declarative
+  `[adapters.*]` harnesses and `[auth.*]` profiles work in both CLIs. The console
+  demo's simulated worker is built in.
 - An `[auth.*] identity_cmd` or an adapter `version` that is not a list of
   strings: the Go CLI refuses the trial file (exit 2); the Python CLI loads it
   and `ajx doctor` fails that check when a cell or the reporter uses it and the
