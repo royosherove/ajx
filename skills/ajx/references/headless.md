@@ -40,11 +40,13 @@ check, lists each one as `SKIPPED (--offline)` (`skipped[]` with `--json`) and,
 when the configuration is sound, ends with `CONFIG OK, SIGN-IN NOT CHECKED` and
 exits 0. Run plain `ajx doctor` before a run.
 
-Exit code 4 (`NOT FULLY CHECKED`) means that no check failed and that one is left
-which `doctor` cannot make, for example a sign-in inside a container: read its
+Exit code 4 (`NOT FULLY CHECKED`) means that a check is left which `doctor` cannot
+settle, for example a sign-in inside a container, and that no other failed: read its
 `WARNING NOT CHECKED` lines. In the `set -e` script above it ends the job; accept
 it on purpose with `ajx doctor ... || [ $? -eq 4 ]`. `ajx ci` goes on by itself and
-records the warning `doctor_unchecked`.
+records the warning `doctor_unchecked`. A sign-in that was asked and failed stops both
+(`NOT READY`), unless a `[[setup]]` or `[[preflight]]` that makes the sign-in says so with
+`signs_in = true`.
 
 For [environment profiles](environments.md#what-doctor-checks), `doctor` checks
 prerequisites and what can be asked on this machine; `prepare` checks the actual

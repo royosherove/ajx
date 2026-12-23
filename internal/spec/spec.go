@@ -1051,6 +1051,11 @@ func loadCommands(raw M, key string) ([]any, error) {
 		if err := validateCheckPatterns(entry, fmt.Sprintf("%s[%d]", key, i)); err != nil {
 			return nil, err
 		}
+		if v, there := m["signs_in"]; there && (key == "setup" || key == "preflight") {
+			if _, isBool := v.(bool); !isBool {
+				return nil, Errorf("%s[%d].signs_in must be true or false", key, i)
+			}
+		}
 		if key == "verify" {
 			setDefault(entry, "location", "host")
 		} else {

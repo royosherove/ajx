@@ -397,7 +397,7 @@ func (s *Session) run(ctx context.Context) int {
 	if ctx.Err() != nil {
 		return s.finish(Inconclusive, ExitInterrupted, reason("interrupted", SevInconclusive, "cancelled before the run started", nil))
 	}
-	unchecked := err == nil && code == ExitInconclusive // every check doctor made passed, and it could not make them all
+	unchecked := err == nil && code == ExitInconclusive // doctor found nothing that must stop the run, and could not settle every check; a sign-in that was asked and failed is not among them, unless a step of the trial says that it signs in
 	doctorFile := filepath.Join(out, "ci-doctor.txt")
 	if err := writeArtifact(doctorFile, []byte(strings.Join(dlines, "\n")+"\n"), ownDoctor); err != nil {
 		return s.finish(Inconclusive, ExitInconclusive, reason("artifact_write_error", SevInconclusive, err.Error(), nil))
@@ -415,8 +415,13 @@ func (s *Session) run(ctx context.Context) int {
 	} else if code != 0 {
 		if !o.SkipDoctor {
 			s.o.Say("ci: doctor reported problems; see " + doctorFile)
-			return s.finish(Inconclusive, ExitInconclusive, reason("not_ready", SevInconclusive,
-				"ajx doctor reported problems (harness, credentials, identity or preflight); nothing was run", util.M{"file": doctorFile}))
+			message := "ajx doctor reported problems (harness, credentials, identity or preflight); nothing was run"
+			for _, line := range dlines {
+				if strings.Contains(line, "`signs_in = true`") {
+					message += ". " + line
+				}
+			}
+			return s.finish(Inconclusive, ExitInconclusive, reason("not_ready", SevInconclusive, message, util.M{"file": doctorFile}))
 		}
 		s.o.Say("ci: doctor reported problems (--skip-doctor: running anyway)")
 	} else {

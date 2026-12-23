@@ -276,7 +276,7 @@ same:
 |---|---|---|---|
 | `READY` | 0 | `true` | every check passed |
 | `NOT READY` | 1 | `false` | a check failed |
-| `NOT FULLY CHECKED` | 4 | `null` | no check failed, but `doctor` could not make one of them here. Each has a `WARNING NOT CHECKED` line (`unchecked[]` in JSON: `scope`, `check`, `name`, `reason`) that says what is open and what checks it |
+| `NOT FULLY CHECKED` | 4 | `null` | `doctor` could not settle a check here, and no other failed. The verdict line names each; it has a `WARNING NOT CHECKED` line (`unchecked[]` in JSON: `scope`, `check`, `name`, `reason`) that says what is open and what checks it |
 
 Readiness covers the checked prerequisites,
 not authorization or a guarantee that the task will succeed.
@@ -287,9 +287,10 @@ answer within its time limit, whatever it printed. An identity command or a
 preflight that exits 0 but prints only a credential error fails too (a
 preflight with `allow_auth_errors` aside). With Bedrock selected and no `aws`
 on `PATH` the model sign-in is not asked and shows as `n/a`. The reporter's sign-in is checked like a
-cell's. When a sign-in or task identity fails and the trial has a `[[setup]]` or `[[preflight]]`,
-which the run does first and which may sign in, that is `NOT CHECKED`, not a fault: the line
-says what failed here. For a cell with an environment profile see
+cell's. A sign-in or task identity that fails is `NOT READY`, also when the trial has a
+`[[setup]]` or `[[preflight]]`: most of those only prepare files. When one of them does make the
+sign-in, write `signs_in = true` in it. The failed sign-in is then `NOT CHECKED`, not a fault:
+the line says what failed here. For a cell with an environment profile see
 [what doctor checks](../skills/ajx/references/environments.md#what-doctor-checks).
 A stop (Ctrl-C, `TERM`, `HUP`) ends `doctor` without a verdict, together with the
 program it was waiting for. `trial.workspace_root` and `trial.output_dir`
@@ -459,7 +460,10 @@ It performs these steps, in order:
    no attempt could show the task was done, so nothing is started.
 4. Runs the same checks as `ajx doctor` and saves them in `ci-doctor.txt`. When
    doctor reports a problem, it stops before any worker starts (reason
-   `not_ready`), unless `--skip-doctor`. When doctor could not check everything
+   `not_ready`), unless `--skip-doctor`. A sign-in that was asked and failed is
+   such a problem, so an expired login costs no agent call; a trial whose own
+   step signs in says so with `signs_in = true` in that `[[setup]]` or
+   `[[preflight]]`. When doctor could not check everything
    (its exit code 4), the run goes on, and the result has `doctor.ready` `null`
    and the warning `doctor_unchecked`: read `NOT CHECKED` in that file.
 5. Runs the planned matrix like `ajx run`, with the same lifecycle, cleanup and

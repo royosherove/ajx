@@ -277,6 +277,12 @@ func (a *CodexChatGPT) source() string {
 	return filepath.Join(home, "auth.json")
 }
 
+// SavedSignInEnv points a command at the person's own sign-in, the one that
+// Prepare copies: before that the agent's folder holds none.
+func (a *CodexChatGPT) SavedSignInEnv() map[string]string {
+	return map[string]string{"CODEX_HOME": filepath.Dir(a.source())}
+}
+
 func (a *CodexChatGPT) Prepare(ctx *plugin.Ctx) error {
 	src := a.source()
 	if _, err := os.Stat(src); err != nil || ctx.ConfigDir == "" {

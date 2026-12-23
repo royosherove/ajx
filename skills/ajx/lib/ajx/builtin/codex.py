@@ -151,6 +151,11 @@ class CodexChatGPT(Auth):
     def _own(self):
         return Path(self.conf.get("codex_home") or Path.home() / ".codex") / "auth.json"
 
+    def saved_sign_in_env(self):
+        """Points a command at the person's own sign-in, the one that prepare copies: before that the
+        agent's folder holds none."""
+        return {"CODEX_HOME": str(self._own().parent)}
+
     def prepare(self, ctx):
         src = self._own()
         if src.exists() and ctx.get("config_dir"):
