@@ -790,6 +790,14 @@ The same refusal, with the names of what changed, comes after a change to:
   starting file, and a new file in a folder that held files before (`cases/new.json`);
 - an `[env]` value, the worker's command in `[adapters]`, or `[runner]`.
 
+Windows line ends in `trial.toml` or a CI policy mean what plain ones mean: a
+command in `"""` never gets a carriage return, and changing only the line ends
+is no change. An output folder that an older Go CLI made from such a file, with
+the carriage returns in its commands, stays usable as long as the file keeps those line ends; its recorded verdicts are what they were. The task
+prompt is different: the worker gets its bytes as you wrote them, Windows line
+ends included, and changing them is a changed prompt. The console saves both
+files with the kind of line end they had.
+
 Undo the change and the folder is usable again. `status`, `results`, `report`,
 `export` and the console say `CHANGED SINCE THESE RUNS` with the same names; their exit codes stay as
 they are, because the attempts themselves are what they were. A file whose time alone
@@ -871,8 +879,9 @@ start. The checks run in the saved folder.
 An answer that the cleanup may have caused is not taken as a verdict: when ajx has ended
 something that the worker left running, removed its container, or started a
 `[[teardown]]` command, a check that fails then counts as one that could not be made, and
-so does one that wants something gone (a `!` before a command, or another
-`expect_exit` than 0). A `file_exists` check always counts: the saved files are as the worker left them.
+so does one that wants something gone (a `!` before a command, `test -z`, or another
+`expect_exit` than 0). A `file_exists` check counts as long as no `[[teardown]]` command was
+started: the saved files are as the worker left them.
 
 If a sign-in may expire during a long task, run `--stages prepare,execute,verify`
 first, look, and then the rest with a plain `ajx run`.

@@ -35,18 +35,22 @@ def without_mark(text, pattern):
     return text[1:] if text.startswith("\ufeff") and not re.search(r"(?i)feff|\ufeff", pattern) else text
 
 
-def newlines(pattern):
-    """How a text is read for `pattern`: every line end as "\\n" (None), or as it is when the pattern names a "\\r"."""
-    return "" if re.search(r"\r|\\r|\\x0[dD]", pattern) else None
+def names_cr(pattern):
+    """How a file is read for a pattern that names a carriage return: (as it is too, only as it is). `[^\\r]\\n`
+    asks for a line end without one; `[^\\r\\n]` and `[^\\r]*` are just the rest of a line."""
+    for part in ("\\\\", r"[^\r\n]", r"[^\n\r]"):
+        pattern = pattern.replace(part, "")
+    return re.search(r"\r|\\r|\\x0[dD]", pattern) is not None, \
+        re.search(r"\[\^\\r\]($|[^*+{])|\\A\[\^\\r\][*+]\\[Zz]", pattern) is not None
 
 
 def search(pattern, read, hold=HOLD, lines=True):
     """Search the text that `read(size)` gives as bytes, b"" at its end, for a multi-line `pattern`. Without
-    `lines` it is one text, not lines, and must be shorter than 2 * `hold`."""
+    `lines` it is one text, not lines, and must be shorter than 2 * `hold`; with "raw" the line ends stay as they are."""
     regex = re.compile(pattern, re.M if lines else 0)
     looks_ahead = re.search(r"\\Z|\(\?[=!]", pattern) is not None  # right only when the end is known
     at_edge = re.search(r"\$|\\[bB]", pattern) is not None         # right only when the next character is known
-    decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")("replace"), translate=lines and newlines(pattern) is None)
+    decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")("replace"), translate=lines is True)
     text, start, cut, begun = "", 0, False, False
     while True:
         chunk = read(1 << 20)

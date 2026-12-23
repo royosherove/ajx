@@ -63,12 +63,13 @@ func (r *Run) worldChanged() (changed, cleaned bool) {
 
 // answersForNothing: in a changed world a failed check does not show that the
 // worker failed, and one that wants something gone does not show that the
-// worker left it so. A file is what it was.
+// worker left it so. A file is what it was, unless a cleanup command was
+// started.
 // shortcut: that is a "!" before a command, or any "!" once a cleanup command
 // was started (test ! -e x); read the command as a shell does if that marks
 // too many checks.
 func answersForNothing(check, res M, cleaned bool) bool {
-	if util.S(check["type"]) == "file_exists" || util.Truthy(res["not_made"]) {
+	if util.S(check["type"]) == "file_exists" && !cleaned || util.Truthy(res["not_made"]) {
 		return false
 	}
 	return !util.Truthy(res["passed"]) || negated.MatchString(util.S(check["run"])) || cleaned && strings.Contains(util.S(check["run"]), "!") || util.Int(check["expect_exit"], 0) != 0
@@ -137,7 +138,7 @@ func (r *Run) needsReleased(check M) bool {
 	return r.EnvironmentProfile != nil && util.S(check["location"]) == "environment" && util.Truthy(r.State["environment_cleanup"])
 }
 
-var negated = regexp.MustCompile(`(^|[;&|({\n]|\b(if|while|until|then|do|else)\b)\s*!\s`)
+var negated = regexp.MustCompile(`(^|[;&|({\n]|\b(if|while|until|then|do|else)\b)\s*!\s|\btest\s+-z\s|\[\s+-z\s`)
 
 // couldNotCheck says why a check inside a managed environment was not made at
 // all, or was cut by the end of the container; "" for a check that gave an

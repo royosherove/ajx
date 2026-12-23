@@ -39,6 +39,7 @@ var (
 type EnvironmentRunner struct {
 	plugin.RunnerBase
 	profile util.M
+	Older   util.M // the profile as an older Go CLI read it (spec.Older); a plan it made is still this profile's
 	backend string
 	initErr error
 
@@ -536,8 +537,10 @@ func (r *EnvironmentRunner) paths(ctx *plugin.Ctx) (map[string]string, error) {
 	return paths, nil
 }
 
-func (r *EnvironmentRunner) profileHash() string {
-	sum := sha256.Sum256([]byte(pyDumps(r.profile, true)))
+func (r *EnvironmentRunner) profileHash() string { return profileHashOf(r.profile) }
+
+func profileHashOf(profile util.M) string {
+	sum := sha256.Sum256([]byte(pyDumps(profile, true)))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -788,7 +791,7 @@ func (r *EnvironmentRunner) handle(ctx *plugin.Ctx, cleanup bool) (util.M, error
 		return nil, envError("Persisted environment backend differs from the requested backend")
 	}
 	if !cleanup {
-		if handle["profile_sha256"] != r.profileHash() {
+		if handle["profile_sha256"] != r.profileHash() && (r.Older == nil || handle["profile_sha256"] != profileHashOf(r.Older)) {
 			return nil, envError("Environment profile/paths changed; do not reuse or rerun the attempt")
 		}
 		paths, err := r.paths(ctx)

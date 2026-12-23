@@ -29,8 +29,9 @@ func TestFileAndOutputLinesAreReadAlike(t *testing.T) {
 		{"a\xffb\r\n", "^a.b$", true},
 		{strings.Repeat("x", 3_000_000) + "end\r\nlast", "end$", true},
 		{"id,item\n", "^item$", false},
-		{"a\r\nb\r\n", `a\r\nb`, true},
-		{"a\nb\n", `\r`, false},
+		{"id,total\r\n7,42\r\n", `^7,[^\r\n]+$`, true},
+		{"path=C:\\reports\r\n", `^path=C:\\reports$`, true},
+		{"a\r\nb\r\n", `a\r?\nb$`, true},
 	} {
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, "out.csv"), []byte(c.text), 0o644); err != nil {
@@ -41,6 +42,25 @@ func TestFileAndOutputLinesAreReadAlike(t *testing.T) {
 		shell := runCheck(t, "shell", M{"run": "cat out.csv", "expect_stdout": c.pattern, "timeout": int64(30)}, ctx)
 		if file["passed"] != c.want || shell["passed"] != c.want {
 			t.Errorf("%.40q with %q: file %v, output %v, want %v", c.text, c.pattern, file["passed"], shell["passed"], c.want)
+		}
+	}
+}
+
+func TestAFileCanBeAskedForItsLineEnds(t *testing.T) {
+	dir := t.TempDir()
+	for name, text := range map[string]string{"dos": "a\r\nb\r\nend", "unix": "a\nb\nend"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		pattern   string
+		dos, unix bool
+	}{{`a\r\nb`, true, false}, {"b\r\n", true, false}, {`[^\r]\nend`, false, true}, {`^b[^\r\n]*$`, true, true}, {`^b[^\r]*$`, true, true}, {`\A[^\r]*\z`, false, true}} {
+		for name, want := range map[string]bool{"dos": c.dos, "unix": c.unix} {
+			if res := runCheck(t, "file_exists", M{"path": name, "contains": c.pattern}, &plugin.Ctx{Workspace: dir}); res["passed"] != want {
+				t.Errorf("%s with %q: %v", name, c.pattern, res["passed"])
+			}
 		}
 	}
 }

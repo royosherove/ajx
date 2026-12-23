@@ -9,6 +9,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/royosherove/ajx/internal/render/pyfmt"
+	"github.com/royosherove/ajx/internal/util"
 )
 
 // ---------------------------------------------------------------- ordered TOML
@@ -19,7 +20,7 @@ import (
 // key list (every key in document order).
 func ParseTOML(text string) (*Dict, error) {
 	raw := map[string]any{}
-	md, err := toml.Decode(text, &raw)
+	md, err := toml.Decode(util.TOMLText(text), &raw)
 	if err != nil {
 		return nil, err
 	}
@@ -33,7 +34,7 @@ func ParseTOML(text string) (*Dict, error) {
 
 func validTOML(text string) bool {
 	var raw map[string]any
-	_, err := toml.Decode(text, &raw)
+	_, err := toml.Decode(util.TOMLText(text), &raw)
 	return err == nil
 }
 

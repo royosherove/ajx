@@ -624,6 +624,10 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			probs = auth.Problems(nil)
 		}
 		probs = append(probs, pythonPluginProblems(sp, cell)...)
+		dropped, lateMounts := spec.SettingProblems(sp, cell), spec.MissingMounts(sp, cell)
+		if setup+len(preflight) == 0 {
+			dropped, lateMounts = append(dropped, lateMounts...), nil
+		}
 		profile := spec.EnvironmentFor(sp, cell)
 		model := util.OrStr(util.S(cell["model"]), "harness default")
 		id := util.Str(cell["id"])
@@ -710,6 +714,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 					r.uncheck(id, "task_identity", "task identity", nil, whyContainer)
 				}
 			}
+			probs = append(probs, dropped...)
 			if len(probs) > 0 {
 				r.line("    PROBLEMS: %s", spec.ReprList(probs))
 				ok = false
@@ -831,12 +836,20 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		for _, w := range ws2 {
 			r.line("    WARNING %s", w)
 		}
+		probs = append(probs, dropped...)
 		if len(probs) > 0 {
 			r.line("    PROBLEMS: %s", spec.ReprList(probs))
 			ok = false
 		}
 		if profile == nil {
 			r.line("    runner=%s %s", rn.Name(), spec.Repr(rn.Describe()))
+			for _, line := range spec.MountLines(sp, cell) {
+				r.line("    %s", line)
+			}
+			if len(lateMounts) > 0 {
+				r.uncheck(id, "mounts", "mounts", nil, strings.Join(lateMounts, "; ")+". A run first does [[setup]] or "+
+					"[[preflight]], which may make it; without it no worker starts")
+			}
 		}
 		ti, _ := checks["task_identity"].(util.M)
 		if profile != nil {

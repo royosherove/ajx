@@ -191,6 +191,25 @@ func HTTPCheckWarnings(sp util.M, plan []PlanItem) []string {
 	return out
 }
 
+// tokenWarning: the trial tags or cleans up with the run token, and nothing in
+// the wrapper prefix carries it to where the worker runs.
+func tokenWarning(sp, cell util.M) string {
+	const name = "AJX_RUN_TOKEN"
+	used := strings.Contains(util.S(util.Get(sp, "task", "prompt_text")), name)
+	for _, key := range []string{"setup", "preflight", "verify", "teardown"} {
+		for _, cmd := range util.Maps(sp[key]) {
+			used = used || strings.Contains(util.S(cmd["run"]), name)
+		}
+	}
+	conf := util.Or(cell["runner"], sp["runner"])
+	if prefix := strings.Join(util.Strings(util.Get(conf, "prefix")), " "); !used || strings.Contains(prefix, "{run_token}") || strings.Contains(prefix, name) {
+		return ""
+	}
+	return "the trial uses $" + name + ", and a wrapper passes it to the worker only if its program passes variables on, which ssh " +
+		"and sudo do not. What the worker tags would have an empty tag, and the cleanup would not find it: put {run_token} into " +
+		`the prefix, as in ["ssh", "me@host", "cd {workspace} && env ` + name + `={run_token}"] or ["sudo", "-u", "agent", "env", "` + name + `={run_token}"]`
+}
+
 // RunnerWarnings names the planned cells whose wrapper prefix passes the
 // worker's command on in a way ajx cannot tell.
 func RunnerWarnings(sp util.M, plan []PlanItem) []string {
@@ -205,7 +224,10 @@ func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 		if err != nil || prefix == nil || !planned[util.Str(c["id"])] {
 			continue
 		}
-		if text := prefix.Warning(); text != "" {
+		for _, text := range []string{prefix.Warning(), tokenWarning(sp, c)} {
+			if text == "" {
+				continue
+			}
 			if cells[text] == nil {
 				order = append(order, text)
 			}

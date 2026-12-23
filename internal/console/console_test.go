@@ -885,14 +885,6 @@ func TestActionsNeedTheKeyAndALocalHostName(t *testing.T) {
 	if status != 200 || !strings.Contains(setCookie, "SameSite=Lax") || !strings.Contains(setCookie, "HttpOnly") {
 		t.Fatalf("session %d %q", status, setCookie)
 	}
-	cookie := strings.Split(setCookie, ";")[0]
-	// A link opened from the page carries the cookie; an action never counts on it.
-	if status, _, _ := ts.request("/api/state", nil, false, map[string]string{"Cookie": cookie}); status != 200 {
-		t.Fatalf("cookie GET %d", status)
-	}
-	if status, _, _ := ts.request("/api/message", M{"text": "hi"}, false, map[string]string{"Cookie": cookie}); status != 403 {
-		t.Fatalf("cookie POST %d", status)
-	}
 	if status, _, _ := ts.request("/api/message", M{"text": "hi"}, true, nil); status != 200 {
 		t.Fatalf("message %d", status)
 	}

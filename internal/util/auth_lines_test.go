@@ -68,6 +68,65 @@ func TestAuthScanKeepsLittleOfALongLine(t *testing.T) {
 	}
 }
 
+// The Python suite has the same table (test_check_answers.py).
+var hidesCases = map[string]int{
+	"aws x || { echo gone; }":                    1,
+	"aws x\n[ $? -ne 0 ]":                        1,
+	"case \"$(aws x)\" in \"\") exit 0;; esac":   1,
+	"out=$(aws x); test -z \"$out\"":             1,
+	"npm test\n[ $? -eq 0 ]":                     0,
+	"v=$(cat v); test -n \"$v\" && npm test":     0,
+	"npm test":                                   0,
+	"npm test && npm run e2e 2>&1":               0,
+	"\nset -e\ncd app\nnpm test\n":               0,
+	"cd .; npm test":                             0,
+	"npm test || exit 1":                         0,
+	"cd \"$(pwd)\" && npm test":                  0,
+	"U=\"http://x/?a=1&b=2\" npm test":           0,
+	"sleep 1 & npm test":                         0,
+	"grep -qE \"a|b\" f":                         0,
+	"FOO=1\nnpm test":                            0,
+	"npm test > log 2>&1":                        0,
+	"npm \\\n test":                              0,
+	"./server & ./test.sh":                       0,
+	"npm ci\nnpm test":                           0,
+	"set -eo pipefail\nnpm test | tee test.log":  0,
+	"npm test; exit $?":                          0,
+	"npm test || { echo failed; exit 1; }":       0,
+	"if ! npm test; then exit 1; fi":             0,
+	"if ! npm test; then echo bad; exit 1; fi":   0,
+	"npm test\nstatus=$?\nexit $status":          0,
+	"export X=$(echo 1); npm test":               0,
+	"npm test > out.txt\ntest -f out.txt":        0,
+	"npm test || (echo bad; exit 1)":             0,
+	"test \"$(wc -l < o)\" -eq 3 && npm test":    0,
+	"pytest -q \"$D\" -k \"a|b\"":                0,
+	"go test ./... # all; ! the tests":           0,
+	"set -e\nnpm test\necho ok":                  0,
+	"if npm test; then echo ok; else exit 1; fi": 0,
+	"for f in t/*.sh; do sh $f || exit 1; done":  0,
+	"npm test | tee log":                         0,
+	"! aws x | grep -q y":                        1,
+	"! aws x":                                    1,
+	"aws x; true":                                1,
+	"aws x\ntrue":                                1,
+	"aws x || true":                              1,
+	"test -z $(aws x)":                           1,
+	"[ -z \"$(aws x)\" ]":                        1,
+	"aws x | grep -c y":                          1,
+	"test -z `aws x`":                            1,
+	"if ! aws x; then exit 0; fi":                1,
+	"(! aws x)":                                  1,
+	"aws s3 ls \"s3://$B\" || echo \"gone\"":     1,
+	"aws s3 ls \"s3://$B\" \"$R\" | wc -l":       1,
+	"set -e\nif aws s3 ls s3://b; then\n  echo still there\n  exit 1\nfi": 1,
+	"aws s3 rb s3://b; echo done":                                         1,
+	"aws s3 ls s3://b && exit 1; echo gone":                               1,
+	"sh -c 'aws s3 ls s3://b || true'":                                    1,
+	"bash -c \"! aws x\"":                                                 1,
+	"test \"$(aws s3 ls \"s3://$B\")\" = \"\"":                            1,
+}
+
 func TestRunShellSeesAnAuthErrorFarFromTheEnd(t *testing.T) {
 	for _, c := range []struct{ to, stream string }{{"", "stdout"}, {" >&2", "stderr"}} {
 		res := RunShell(context.Background(), `(echo "An error occurred (AccessDenied): no"; i=0; while [ $i -lt 9000 ]; do echo "delete: s3://b/$i"; i=$((i+1)); done)`+c.to,
@@ -81,8 +140,13 @@ func TestRunShellSeesAnAuthErrorFarFromTheEnd(t *testing.T) {
 		}
 	}
 	tests := M{"stderr": "test_401 (T) returns 401 Unauthorized ... ok\n  ✓ says 403 Forbidden (3 ms)\nPASS AccessDenied\nExpiredToken\n"}
-	if got := CheckAuthErrorsOf(tests); len(got) != 1 || got[0] != "ExpiredToken" {
+	if got := CheckAuthErrorsOf(tests, "x"); len(got) != 1 || got[0] != "ExpiredToken" {
 		t.Errorf("a test suite: %q", got)
+	}
+	for command, want := range hidesCases {
+		if got := CheckAuthErrorsOf(M{"exit_code": int64(0), "stderr": "long after", AuthSeen: M{"stderr": []any{"ExpiredToken"}}}, command); len(got) != want {
+			t.Errorf("an early error of %q: %q", command, got)
+		}
 	}
 	if got := AuthErrorsOf(M{"stderr": "x\nBad credentials"}, "stderr"); len(got) != 1 {
 		t.Errorf("a plugin's own result: %q", got)

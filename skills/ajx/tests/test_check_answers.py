@@ -73,8 +73,40 @@ class AuthErrors(unittest.TestCase):
     def test_a_passed_test_is_no_error_of_a_check(self):
         res = util.run_shell("printf 'test_401 (T.test) returns 401 Unauthorized ... ok\\n  \\342\\234\\223 says 403 Forbidden (3 ms)\\n"
                              "PASS AccessDenied\\nExpiredToken\\n' >&2", "/")
-        self.assertEqual(auth_lines.auth_errors_of(dict(res), "stderr", tests=True), ["ExpiredToken"])
+        self.assertEqual(auth_lines.check_auth_errors_of(dict(res), "x"), ["ExpiredToken"])
         self.assertEqual(len(auth_lines.auth_errors_of(res, "stderr")), 4)
+
+    def test_an_early_error_of_a_plain_command_that_worked(self):
+        plain = ("npm test\n[ $? -eq 0 ]", "v=$(cat v); test -n \"$v\" && npm test",
+                 "npm test", "npm test && npm run e2e 2>&1", "\nset -e\ncd app\nnpm test\n", "cd .; npm test",
+                 "npm test || exit 1", "cd \"$(pwd)\" && npm test", "U=\"http://x/?a=1&b=2\" npm test",
+                 "sleep 1 & npm test", "grep -qE \"a|b\" f", "FOO=1\nnpm test", "npm test > log 2>&1", "npm \\\n test",
+                 "./server & ./test.sh", "npm ci\nnpm test", "set -eo pipefail\nnpm test | tee test.log",
+                 "npm test; exit $?", "npm test || { echo failed; exit 1; }", "if ! npm test; then exit 1; fi",
+                 "if ! npm test; then echo bad; exit 1; fi", "npm test\nstatus=$?\nexit $status",
+                 "export X=$(echo 1); npm test", "npm test > out.txt\ntest -f out.txt", "npm test || (echo bad; exit 1)",
+                 "test \"$(wc -l < o)\" -eq 3 && npm test", "pytest -q \"$D\" -k \"a|b\"",
+                 "go test ./... # all; ! the tests", "set -e\nnpm test\necho ok",
+                 "if npm test; then echo ok; else exit 1; fi", "for f in t/*.sh; do sh $f || exit 1; done",
+                 "npm test | tee log")
+        hiding = ("aws x || { echo gone; }", "aws x\n[ $? -ne 0 ]", "case \"$(aws x)\" in \"\") exit 0;; esac", "out=$(aws x); test -z \"$out\"",
+                  "! aws x | grep -q y", "! aws x", "aws x; true", "aws x\ntrue", "aws x || true", "test -z $(aws x)",
+                  "[ -z \"$(aws x)\" ]", "aws x | grep -c y", "test -z `aws x`", "if ! aws x; then exit 0; fi",
+                  "(! aws x)", "aws s3 ls \"s3://$B\" || echo \"gone\"", "aws s3 ls \"s3://$B\" \"$R\" | wc -l",
+                  "set -e\nif aws s3 ls s3://b; then\n  echo still there\n  exit 1\nfi", "aws s3 rb s3://b; echo done",
+                  "aws s3 ls s3://b && exit 1; echo gone", "sh -c 'aws s3 ls s3://b || true'", "bash -c \"! aws x\"",
+                  "test \"$(aws s3 ls \"s3://$B\")\" = \"\"")
+        for command, code, want in (*((c, 0, []) for c in plain), *((c, 0, ["ExpiredToken"]) for c in hiding),
+                                    ("npm test", 1, ["ExpiredToken"])):
+            with self.subTest(command=command):
+                res = {"exit_code": code, "stderr": "long after", auth_lines.SEEN: {"stderr": ["ExpiredToken"]}}
+                self.assertEqual(auth_lines.check_auth_errors_of(res, command), want)
+
+    def test_many_passed_tests_do_not_hide_an_error(self):
+        scan = auth_lines.AuthScan()
+        scan.feed(b"".join(b"test_%d returns 401 Unauthorized ... ok\n" % i for i in range(3000)) + b"Unable to locate credentials\n")
+        self.assertEqual(scan.lines()[-1], "Unable to locate credentials")
+        self.assertEqual(len(scan.lines()), 6)
 
     def test_a_preflight(self):
         entry = {"name": "p", "run": f"echo 'token has expired'; {FLOOD}", "timeout": 60}
@@ -91,13 +123,23 @@ class Lines(unittest.TestCase):
                 (b"\xef\xbb\xbf\xef\xbb\xbfid\n", "^id$", False), (b"a\n\xef\xbb\xbfid\n", "^id$", False),
                 (b"\xef\xbb\xbf", "^$", True), (b"a\xffb\r\n", "^a.b$", True),
                 (b"x" * 3_000_000 + b"end\r\nlast", "end$", True), (b"id,item\n", "^item$", False),
-                (b"a\r\nb\r\n", r"a\r\nb", True), (b"a\nb\n", r"\r", False)):
+                (b"id,total\r\n7,42\r\n", r"^7,[^\r\n]+$", True), (b"path=C:\\reports\r\n", r"^path=C:\\reports$", True),
+                (b"a\r\nb\r\n", r"a\r?\nb$", True)):
             with self.subTest(text=text[:40], pattern=pattern), tempfile.TemporaryDirectory() as folder:
                 (Path(folder) / "out.csv").write_bytes(text)
                 ctx = {"workspace": folder, "env": {}, "check_env": {}, "unset_env": ()}
                 self.assertEqual(FileExistsCheck().run({"path": "out.csv", "contains": pattern}, ctx)["passed"], want)
                 res = ShellCheck().run({"run": "cat out.csv", "expect_stdout": pattern, "timeout": 30}, ctx)
                 self.assertEqual(res["passed"], want, res["detail"])
+
+    def test_a_file_can_be_asked_for_its_line_ends(self):
+        for big in (b"", b"x\n" * 700_000):
+            for pattern, dos, unix in ((r"a\r\nb", True, False), ("b\r\n", True, False), (r"[^\r]\nend", False, True), (r"^b[^\r\n]*$", True, True),
+                                       (r"^b[^\r]*$", True, True)):
+                for text, want in ((b"a\r\nb\r\nend", dos), (b"a\nb\nend", unix)):
+                    with self.subTest(big=len(big), pattern=pattern, text=text), tempfile.TemporaryDirectory() as folder:
+                        (Path(folder) / "f").write_bytes(big + text)
+                        self.assertEqual(FileExistsCheck().run({"path": "f", "contains": pattern}, {"workspace": folder})["passed"], want)
 
     def test_a_long_file_is_read_in_pieces_up_to_the_limit(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(FileExistsCheck, "LIMIT", 3_000_000):

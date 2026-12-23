@@ -739,7 +739,7 @@ human = "unavailable"             # headless: a required human action is recorde
 # type = "file_exists"            # shell | file_exists | http (plugins can add more)
 # path = "*/package.json"
 
-# [[teardown]]                    # always runs; $AJX_RUN_TOKEN is available for tagging/finding resources
+# [[teardown]]                    # always runs; delete here what the task text asked to tag with $AJX_RUN_TOKEN
 # run = "true"
 
 [reporter]                        # fixed across cells so report quality is not a confounder
