@@ -23,7 +23,7 @@ func TestCIWritesAMarkdownSummaryAndAppendsItToTheStepSummary(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit=%d\n%s\n%s", code, text, stderr)
 	}
-	path := filepath.Join(out, "ci-summary.md")
+	path, _ := filepath.EvalSymlinks(filepath.Join(out, "ci-summary.md")) // ci follows the links once, at its start
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

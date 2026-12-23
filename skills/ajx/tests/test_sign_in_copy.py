@@ -6,6 +6,7 @@ error of ajx's own, and with --keep-workspace. The sign-in and the agent here ar
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -29,6 +30,10 @@ cat > /dev/null
 echo '{"type":"thread.started","thread_id":"th-1"}'
 [ -e "$CODEX_HOME/auth.json" ] && touch "$HERE/had-sign-in"
 [ "$SLOW" = execute ] && { touch "$HERE/started"; exec sleep 300; }
+# an answer that serves as a journey and as an empty register: a reporter without one is an error of the run
+cat <<'ANSWER'
+{"type":"item.completed","item":{"id":"i-1","type":"agent_message","text":"{\"asks\": [], \"journey_errata\": [], \"strengths\": [], \"gates\": [], \"no_obstacles_observed\": true}"}}
+ANSWER
 echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}'
 '''
 
@@ -190,6 +195,7 @@ auth = "a"
         spec = specmod.load(root / "trial.toml")
         runner.run_matrix(spec, log=lambda _: None, synthesize=False)
         out = root / "ajx-reports" / "p" / "t"
+        shutil.rmtree(out / "runs" / "c-r1" / "extract.reporter")
         (out / "runs" / "c-r1" / "extract.reporter").symlink_to(root / "login")
         runner.run_matrix(spec, log=lambda _: None, synthesize=False)
         (out / "synthesis").mkdir(exist_ok=True)

@@ -32,6 +32,7 @@ type Run struct {
 	// Where the worker ran. ImageOpen: only the image's name is recorded, and a name can be given to another image.
 	Runner, Image, Network, Limits, Mounts, Caches, Machine string
 	ImageOpen                                               bool
+	imageRan                                                string // the id of the image that the [runner]'s name led to then
 	// MountsOpen: the content of a mounted folder or volume is not recorded.
 	MountsOpen bool
 	// RunnerRest are the runner's other settings, each as compact JSON; nil: not recorded.
@@ -164,12 +165,37 @@ func (r *Run) readRunner(run util.M) {
 	default:
 		r.Image = notSet
 	}
+	if kind == "docker" {
+		if ran := util.ReadMap(filepath.Join(r.Dir, "runner.image.json")); text(ran["image"]) == text(runner["image"]) {
+			r.imageRan = condition(ran["id"])
+		}
+	}
 	r.RunnerRest = map[string]string{}
 	for key, value := range runner {
 		// false is the default of what docker and wrapper know; a plugin's default is its own.
 		off := value == false && (kind == "docker" || kind == "wrapper")
 		if value = listed(value); !util.Contains(own, key) && set(value) && !off {
 			r.RunnerRest[key] = util.Compact(value)
+		}
+	}
+}
+
+// SettleImages puts the recorded ids in the place of the images' names. When some
+// attempt has none (an older ajx made it), all keep their names: a name and an
+// id do not tell two images apart.
+func SettleImages(sides ...[]Run) {
+	for _, runs := range sides {
+		for _, r := range runs {
+			if r.ImageOpen && r.imageRan == "" {
+				return
+			}
+		}
+	}
+	for _, runs := range sides {
+		for i := range runs {
+			if runs[i].imageRan != "" {
+				runs[i].Image, runs[i].ImageOpen = runs[i].imageRan, false
+			}
 		}
 	}
 }

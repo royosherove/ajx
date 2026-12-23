@@ -107,6 +107,8 @@ func JUnit(result util.M) string {
 			mark := "FAILED"
 			if util.Truthy(c["passed"]) {
 				mark = "passed"
+			} else if util.Truthy(c["not_made"]) {
+				mark = "could not be made"
 			}
 			outLines = append(outLines, fmt.Sprintf("check %s: %s", util.Str(c["name"]), mark))
 		}
@@ -127,7 +129,7 @@ func JUnit(result util.M) string {
 		switch util.S(r["outcome"]) {
 		case "passed":
 		case "failed":
-			tc.failure = [2]string{"verification_failed", fmt.Sprintf("%s of %s check(s) passed%s", util.Str(ver["passed"]), util.Str(ver["total"]), after(util.S(r["worker_problem"])))}
+			tc.failure = [2]string{"verification_failed", fmt.Sprintf("%s of %s check(s) passed%s", util.Str(ver["passed"]), util.Str(ver["total"]), left(util.S(r["worker_problem"])))}
 		case "worker_failed":
 			tc.errorTag = [2]string{"worker_failed", util.S(r["worker_problem"]) + "; " + unknownReason["worker_failed"][1]}
 		case "missing":
@@ -135,7 +137,9 @@ func JUnit(result util.M) string {
 		case "untrusted":
 			tc.errorTag = [2]string{"verification_untrusted", "the checks printed credential or permission errors; their outcome is not trustworthy"}
 		case "not_run":
-			tc.errorTag = [2]string{"verification_missing", "no verification checks ran"}
+			tc.errorTag = [2]string{"verification_missing", util.OrStr(notMade(ver["checks"]), "no verification checks ran")}
+		case "check_cut":
+			tc.errorTag = [2]string{"verification_cut", unknownReason["check_cut"][1]}
 		default:
 			msg := "the attempt did not produce a verified outcome"
 			for _, e := range util.Maps(r["stage_errors"]) {

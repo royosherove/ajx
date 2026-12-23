@@ -92,7 +92,7 @@ func TestCompareJSONContract(t *testing.T) {
 		t.Errorf("sides: %v %v", side, doc["after"])
 	}
 	r := util.Maps(side["runs"])[0]
-	if got := keys(r); got != "asks asks_known harness model product_version run_id state verified" {
+	if got := keys(r); got != "asks asks_known harness model product_version run_id state verified verified_doubt" {
 		t.Errorf("run keys: %s", got)
 	}
 	if r["run_id"] != "baseline-codex-r1" || r["state"] != "finished" || r["asks_known"] != true || util.Int(r["asks"], 0) != 3 ||
@@ -282,7 +282,7 @@ func TestCompareWarnsWhenARunDidNotFinishOrFailed(t *testing.T) {
 	editJSON(t, filepath.Join(after, "verify.json"), func(doc util.M) { doc["outcome"] = "failed" })
 	doc := compareJSON(t, 0, before, after)
 	warnings := strings.Join(util.Strings(doc["warnings"]), "\n")
-	for _, want := range []string{"after: revised-codex-r1 is interrupted", "after: revised-codex-r1 did not pass its checks (failed)"} {
+	for _, want := range []string{"after: revised-codex-r1 is interrupted", "after: revised-codex-r1 did not pass its checks (failed; the worker was interrupted)"} {
 		if !strings.Contains(warnings, want) {
 			t.Errorf("warnings lack %q: %s", want, warnings)
 		}
@@ -961,6 +961,11 @@ func TestCompareSeesAnotherRunnerOrEnvironment(t *testing.T) {
 	docker := func(image string, args ...any) util.M {
 		return util.M{"runner": util.M{"type": "docker", "image": image, "args": args}}
 	}
+	ran := func(image string, id any) util.M {
+		run := docker(image)
+		run["ran"] = util.M{"image": image, "id": id}
+		return run
+	}
 	with := func(run util.M, key string, value any) util.M {
 		util.MapOr(run["runner"])[key] = value
 		return run
@@ -974,6 +979,13 @@ func TestCompareSeesAnotherRunnerOrEnvironment(t *testing.T) {
 		differ, notChecked string
 		text               string
 	}{
+		"the same tag, both ids known": {ran("img:latest", id("a")), ran("img:latest", id("a")), "", "", "runner, image,"},
+		"the same tag, another image":  {ran("img:latest", id("a")), ran("img:latest", id("b")), "image", "", "\n  image: sha256:aaaaaaaaaaaa -> sha256:bbbbbbbbbbbb\n"},
+		"another tag, the same image":  {ran("img:1", id("a")), ran("img:2", id("a")), "", "", ""},
+		"one id not known":             {ran("img:latest", id("a")), docker("img:latest"), "", "image", "Not known, see below: image."},
+		"an id docker did not say":     {ran("img:latest", id("a")), ran("img:latest", nil), "", "image", ""},
+		"an id and a tag":              {docker(id("a")), ran("img:latest", id("a")), "", "", ""},
+
 		"the same":      {same, same, "", "", "agent profile, runner, image, network, memory and other limits, mounted folders, package caches, kind of machine ajx ran on, task text, checks, runner settings."},
 		"image":         {same, env(func(r, e util.M) { r["image"], e["image"] = id("b"), util.M{"id": id("b")} }), "image", "", "\n  image: sha256:aaaaaaaaaaaa -> sha256:bbbbbbbbbbbb\n"},
 		"network":       {same, env(func(r, _ util.M) { r["network"] = "bridge" }), "network", "", "\n  network: none -> bridge\n"},
@@ -1003,6 +1015,13 @@ func TestCompareSeesAnotherRunnerOrEnvironment(t *testing.T) {
 		"environment, none":        {same, util.M{"runner": util.M{"type": "local"}}, "runner+image+network+memory and other limits+mounted folders+runner settings", "", "container environment -> local"},
 	} {
 		for dir, change := range map[string]util.M{before: c.b, after: c.a} {
+			record := filepath.Join(dir, "runner.image.json")
+			os.Remove(record)
+			if change["ran"] != nil {
+				if err := util.WriteJSON(record, change["ran"]); err != nil {
+					t.Fatal(err)
+				}
+			}
 			editJSON(t, filepath.Join(dir, "run.json"), func(run util.M) {
 				run["execution_environment"], run["starting_conditions"] = nil, util.M{"os": "Linux 6.1 aarch64", "cache_state": "cold"}
 				for k, v := range change {

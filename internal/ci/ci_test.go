@@ -249,7 +249,7 @@ func TestStopsEarlyAndMapsExitCodes(t *testing.T) {
 	if code != ExitInconclusive || called || !strings.Contains(codes(res), "not_ready") {
 		t.Fatalf("doctor: %d %v %s", code, called, codes(res))
 	}
-	// Exit 4: no check failed, and doctor could not make them all. That is no reason to stop, and it is said.
+	// Exit 4: nothing failed for good, and doctor could not settle every check. That is no reason to stop, and it is said.
 	passed := map[string]attempt{"a-r1": {outcome: "succeeded", teardown: "ok"}, "b-r1": {outcome: "succeeded", teardown: "ok"}}
 	code, res, _ = evaluate(t, Options{Trial: trial}, hooks(ExitInconclusive, fakeRun(passed, nil)))
 	if code != ExitPassed || !strings.Contains(codes(res), "doctor_unchecked/warning") || util.Get(res, "doctor", "ready") != nil {
@@ -570,5 +570,44 @@ func TestAWorkerThatFailedIsNeverPassed(t *testing.T) {
 	code, _, junit := evaluate(t, Options{Trial: writeTrial(t, 1, oneCheck)}, hooks(0, fakeRun(attempts, nil)))
 	if code != ExitFailed || !strings.Contains(junit, "check(s) passed; the worker exited with an error (exit 1)") {
 		t.Fatalf("a failed check after a failed worker: exit %d\n%s", code, junit)
+	}
+}
+
+// TestACheckThatHidesItsErrorsDoesNotPassInSilence: an expired sign-in in it
+// would look like a pass.
+func TestACheckThatHidesItsErrorsDoesNotPassInSilence(t *testing.T) {
+	trial := writeTrial(t, 1, "[[verify]]\nname = \"gone\"\ntype = \"shell\"\nrun = \"! ./gone.sh >/dev/null 2>&1\"\n")
+	good, said := attempt{outcome: "succeeded", teardown: "ok"}, ""
+	say := func(line string) { said += line + "\n" }
+	code, result, _ := evaluate(t, Options{Trial: trial, Say: say}, hooks(0, fakeRun(map[string]attempt{"a-r1": good, "b-r1": good}, nil)))
+	if code != ExitPassed || !strings.Contains(codes(result), "check_errors_hidden/warning") || !strings.Contains(said, "WARNING the check 'gone' throws away the error output of '! ./gone.sh'") ||
+		!strings.Contains(SummaryMarkdown(result), "throws away the error output") {
+		t.Fatalf("exit %d, reasons %s\n%s", code, codes(result), said)
+	}
+}
+
+// TestALeftWorkerIsNoConfirmedCleanup: also without a [[teardown]], and also
+// when the trial no longer plans the attempt.
+func TestALeftWorkerIsNoConfirmedCleanup(t *testing.T) {
+	good := attempt{outcome: "succeeded", teardown: "ok"}
+	trial := writeTrial(t, 1, "[[verify]]\nname = \"ok\"\nrun = \"true\"\n")
+	for _, left := range []bool{false, true} {
+		inner := fakeRun(map[string]attempt{"a-r1": good, "b-r1": good}, nil)
+		run := func(ctx context.Context, sp util.M, o runner.MatrixOpts, l *runner.MatrixLock) (util.M, error) {
+			if left {
+				dir := filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", "a-r9")
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					return nil, err
+				}
+				if err := util.WriteJSON(filepath.Join(dir, "state.json"), util.M{"stages": util.M{"execute": util.M{"status": "running", "at": "2020-01-01T00:00:00.000Z"}}}); err != nil {
+					return nil, err
+				}
+			}
+			return inner(ctx, sp, o, l)
+		}
+		code, result, _ := evaluate(t, Options{Trial: trial, RequireCleanup: true}, hooks(0, run))
+		if want := map[bool]int{false: ExitPassed, true: ExitFailed}[left]; code != want || strings.Contains(codes(result), "cleanup_not_confirmed/failure") != left {
+			t.Errorf("left worker %v: exit %d, reasons %s", left, code, codes(result))
+		}
 	}
 }
