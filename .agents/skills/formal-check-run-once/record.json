@@ -5,7 +5,7 @@
     "url": "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar",
     "sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
   },
-  "sync_commit": "5b1ccb38d1e94786a11c0f2583b923d365c802b3",
+  "sync_commit": "45d357ec34831228f1881a06d7c398897513f8a6",
   "checks": [
     {
       "id": "go",
@@ -473,7 +473,7 @@
     {
       "file": "internal/runner/matrix.go",
       "function": "runMatrixLocked",
-      "sha256": "6c55cbf31cf90593eed2a25a6f833c40d3cda144cb425acd99f0635d4690a39f"
+      "sha256": "d4546813b4ed1f0255e87d4c75f60df5258c674bfb169452d23b0d0ffa4e20a3"
     },
     {
       "file": "internal/runner/matrix.go",
@@ -518,7 +518,7 @@
     {
       "file": "internal/runner/run.go",
       "function": "Run.stageExecute",
-      "sha256": "6ce480305496f100043d26f41bb79848d5928ce9c52574fb057a34a49b177f84"
+      "sha256": "b1be5400d33853afd31c74d9e9e214a24c42b8581ea32fc5314db337944795bb"
     },
     {
       "file": "internal/runner/processes.go",
@@ -593,17 +593,17 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "run_matrix",
-      "sha256": "f129e201c14a9b07ebc18c54a3870c1c386bef6e0ca2dd0e8a20154f9d2e8c09"
+      "sha256": "2723c5cd5c0e7b8ad8c11195d6cd46ee8b95b272c949acab6e345f598346e7db"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "refuse_output",
-      "sha256": "d1ecd06740095c62016042e1f3db53a3a5c37ff1c09e341b5f65eb35aaa41684"
+      "sha256": "ae3e18765adfe0e4e6f81c92213d12ef3eddbf58d754af9ec0c65cd65cbd6cf5"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run.__init__",
-      "sha256": "935c7c8dcea4436734d153c2323a9cd4b18970ab5d380acd69220256b43eca22"
+      "sha256": "46fced1dde779393b9a9bae15a487617d301f50bed13462d196747ed3a6bf1af"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
@@ -643,7 +643,7 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run.stage_execute",
-      "sha256": "8dd1ea527e26739b88bf4fba05f956e8a02844fec41c38ab1b0494bab98cfdbe"
+      "sha256": "c7de4d5b6bdfe309c8582c4a7a905e41cda2153fabbbbd3155a9f86285665bf5"
     },
     {
       "file": "skills/ajx/lib/ajx/util.py",
@@ -663,7 +663,7 @@
     {
       "file": "internal/runner/matrix.go",
       "function": "inspectMatrix",
-      "sha256": "0eac51cbd084e3e83e654dfc10740ee4383de7d98275eb897591f376b43d1a22"
+      "sha256": "191a2b4340ed8ff49ddb7aebd8ec0c228174bf2c76384bd86628408d2fd51eba"
     },
     {
       "file": "internal/ci/output.go",
