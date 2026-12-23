@@ -47,7 +47,11 @@ func attemptWorker(runDir string, state M) (string, int) {
 	if util.WorkerSettled(state) {
 		return util.WorkerHasEnded, 0
 	}
-	worker, pid := util.RecordedWorker(filepath.Join(runDir, "execute.process.json"))
+	record := filepath.Join(runDir, "execute.process.json")
+	worker, pid := util.RecordedWorker(record)
+	if util.Get(state, "stages", "execute", "status") != "running" && !isFile(record) { // it came back, and no launch is on record
+		worker = util.WorkerHasEnded
+	}
 	backend := util.S(util.Get(state, "environment", "backend"))
 	contained := util.Get(util.ReadMap(filepath.Join(runDir, "environment.json")), "runner", "type") == "docker" ||
 		backend != "" && backend != "local"
