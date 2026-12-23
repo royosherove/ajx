@@ -298,6 +298,9 @@ func (r *Run) Ctx() *plugin.Ctx {
 		EnvironmentProfile:        r.EnvironmentProfile,
 		AgentConfigurationProfile: r.ConfigurationProfile,
 	}
+	if r.EnvironmentProfile == nil { // with the docker runner these run on the host
+		spec.OwnEnv(r.Spec, workspace, ctx.CheckEnv, true)
+	}
 	if r.EnvironmentProfile != nil && ctx.HomeDir != "" && len(archived) == 0 {
 		if mr, ok := r.Runner.(plugin.ManagedRunner); ok {
 			declared, hasPath := env["PATH"]

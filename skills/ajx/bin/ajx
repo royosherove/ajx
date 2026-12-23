@@ -46,7 +46,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, inputfiles, plugins, render, runner, spec as specmod  # noqa: E402,E501
+from ajx import __version__, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, inputfiles, owncopy, plugins, render, runner, spec as specmod  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_failure, unchecked_probe  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
@@ -749,7 +749,9 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
         if profile:
             add_group(rn.child_env(ctx["check_env"], ctx["unset_env"]), cell, checks["task_identity"], ctx, False, unsigned)
         else:
-            add_group(envcheck.command_env(specmod.worker_env(spec, cell, auth), auth.unset(), "doctor", spec), cell,
+            env = specmod.worker_env(spec, cell, auth)
+            owncopy.own_env(spec, ws, env, True)
+            add_group(envcheck.command_env(env, auth.unset(), "doctor", spec), cell,
                       checks["task_identity"])
     if not (ident_cmd or spec["preflight"]):
         return ok

@@ -52,7 +52,7 @@ class OwnWorkspaceTests(unittest.TestCase):
             f'[trial]\nid = "t"\nproduct = "p"\nworkspace_root = "{self.root / case.get("workspace_root", "ws")}"\n'
             f'[task]\nprompt_file = "task-prompt.md"\nfixture_dir = "../{case["fixture"]}"\n'
             '[[setup]]\nrun = "sh \\"$AJX_TRIAL_DIR/work.sh\\""\n'
-            '[[cells]]\nid = "f"\nharness = "own-workspace-idle"\n')
+            f'{case.get("trial", "")}[[cells]]\nid = "f"\nharness = "own-workspace-idle"\n')
         return specmod.load(folder / "trial.toml")
 
     def test_the_worker_never_reaches_the_persons_own(self):
@@ -76,6 +76,23 @@ class OwnWorkspaceTests(unittest.TestCase):
                 self.assertEqual([s["exit_code"] for s in setup], [0], setup)
                 self.assertEqual(self.sh(snapshot).stdout, before)
                 self.doCleanups()
+
+    def test_doctors_commands_use_the_copy(self):
+        case = next(c for c in CASES["cases"] if c["name"] == "active Python environment")
+        self.assertEqual(self.sh(self.fill(case["make"])).returncode, 0)
+        self.trial(case)
+        path = self.root / "trial" / "trial.toml"
+        path.write_text(path.read_text().replace("own-workspace-idle", "idle").replace("[[setup]]", "[[preflight]]")
+                        + '[reporter]\nharness = "idle"\n')
+        (path.parent / "plugins").mkdir()
+        (path.parent / "plugins" / "idle.py").write_text(
+            "from ajx.base import Harness\nfrom ajx.plugins import register\n\n\n@register('harness', 'idle')\n"
+            "class Idle(Harness):\n    plugin_name = 'idle'\n    binary = 'true'\n    clean_supported = can_report = True\n")
+        env = {**os.environ, **{k: self.fill(v) for k, v in case["env"].items()}}
+        done = subprocess.run([sys.executable, "-I", str(HERE.parent / "bin" / "ajx"), "doctor", str(path)], env=env,
+                              capture_output=True, text=True)
+        self.assertRegex(done.stdout, r"preflight .*: ok", done.stdout + done.stderr)
+        self.assertEqual(list((self.root / "proj/.venv").glob("changed-by-*")), [])
 
     @unittest.skipIf(os.geteuid() == 0, "root reads everything")
     def test_a_repository_that_cannot_be_copied_stops_the_run_before_the_worker(self):

@@ -142,10 +142,13 @@ to a folder that holds it.
 A workspace stands alone. A git worktree or submodule in the fixture becomes a
 repository of the workspace's own, with the same branch, history and staged
 files, so the worker's `git commit`, `reset`, `checkout` or `stash` never
-changes the user's; if AJX cannot make that copy, the attempt stops before the
-worker starts. A Python environment in the fixture (`.venv`) gets its programs
-and `activate` pointed at the copy; a package installed there in editable mode
-(`pip install -e .`) is still read from the user's folder. In a workspace that
+changes the user's. Worktrees of a copied clone that are outside the fixture are
+not in the copy's list. A Python environment in the fixture (`.venv`) gets its
+programs and `activate` pointed at the copy, and one that is on the user's
+`PATH` is the copy for the worker, the checks and doctor. Two parts still name
+the user's folder: a package installed in editable mode (`pip install -e .`)
+and one-file programs over 1 MB. If AJX cannot make such a copy, the attempt
+stops before the worker starts. In a workspace that
 has no repository, git finds none, also when `trial.workspace_root` is inside
 one. That last part is a variable (`GIT_CEILING_DIRECTORIES`): with a wrapper
 runner that drops variables (`sudo`, `ssh`), keep `trial.workspace_root`

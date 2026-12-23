@@ -19,10 +19,10 @@ import (
 type ownWorkspaceCases struct {
 	Snapshot string
 	Cases    []struct {
-		Name, Make, Fixture, Work string
-		WorkspaceRoot             string `json:"workspace_root"`
-		Persons                   []string
-		Env                       map[string]string
+		Name, Make, Fixture, Work, Trial string
+		WorkspaceRoot                    string `json:"workspace_root"`
+		Persons                          []string
+		Env                              map[string]string
 	}
 }
 
@@ -41,8 +41,6 @@ func TestTheWorkerNeverReachesThePersonsOwn(t *testing.T) {
 	if err := json.Unmarshal(data, &shared); err != nil {
 		t.Fatal(err)
 	}
-	StageOverrides["extract"] = noModelExtract
-	defer delete(StageOverrides, "extract")
 	for _, c := range shared.Cases {
 		t.Run(c.Name, func(t *testing.T) {
 			root := resolvePath(t.TempDir())
@@ -69,8 +67,8 @@ func TestTheWorkerNeverReachesThePersonsOwn(t *testing.T) {
 			before, _ := sh(shared.Snapshot)
 			trial := filepath.Join(root, "trial")
 			toml := fmt.Sprintf("[trial]\nid = \"t\"\nproduct = \"p\"\nworkspace_root = %q\n[task]\nprompt_file = \"task-prompt.md\"\n"+
-				"fixture_dir = %q\n[[setup]]\nrun = 'sh \"$AJX_TRIAL_DIR/work.sh\"'\n[[cells]]\nid = \"f\"\nharness = \"fake\"\n",
-				filepath.Join(root, util.OrStr(c.WorkspaceRoot, "ws")), "../"+c.Fixture)
+				"fixture_dir = %q\n[[setup]]\nrun = 'sh \"$AJX_TRIAL_DIR/work.sh\"'\n%s[[cells]]\nid = \"f\"\nharness = \"fake\"\n",
+				filepath.Join(root, util.OrStr(c.WorkspaceRoot, "ws")), "../"+c.Fixture, c.Trial)
 			if err := os.Mkdir(trial, 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -83,7 +81,8 @@ func TestTheWorkerNeverReachesThePersonsOwn(t *testing.T) {
 				t.Setenv(name, fill(value))
 			}
 			sp := loadSpec(t, filepath.Join(trial, "trial.toml"))
-			if _, err := RunMatrix(context.Background(), sp, MatrixOpts{Log: func(string) {}}); err != nil {
+			if _, err := RunMatrix(context.Background(), sp, MatrixOpts{Log: func(string) {},
+				Stages: []string{"prepare", "teardown", "release", "archive"}}); err != nil {
 				t.Fatal(err)
 			}
 			run := filepath.Join(trial, "ajx-reports", "p", "t", "runs", "f-r1")

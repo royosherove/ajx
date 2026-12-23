@@ -41,13 +41,12 @@ class _OwnCopy:
         todo = [(self.fixture, self.workspace)]
         while todo:
             src, dst = todo.pop()
-            if os.path.isfile(f"{dst}/pyvenv.cfg") or os.path.isdir(f"{dst}/conda-meta"):
+            if _is_venv(dst):
                 try:
                     self.venv(src, dst)
                 except (OSError, shutil.Error) as exc:
                     raise RuntimeError(f"the starting files hold a Python environment ({src}) that ajx cannot give "
                                        f"the workspace a copy of its own of: {exc}") from exc
-                continue
             for entry in sorted(os.scandir(dst), key=lambda e: e.name):
                 source = os.path.join(src, entry.name)
                 if entry.name == ".git":
@@ -88,16 +87,14 @@ class _OwnCopy:
             common = _resolve_from(gitdir, _read(f"{gitdir}/commondir").strip())
         os.remove(file)
         if common == gitdir:  # a submodule, or `git init --separate-git-dir`
-            _copy_into(gitdir, file, lambda rel: rel == "worktrees")
+            _copy_repo(gitdir, None, file, file, lambda rel: rel == "worktrees")
             self.settle_git(gitdir, file, "..", moved=True)
             return
         base, worktree = file, ".."
         if os.path.isdir(f"{common}/reftable"):
             # Branches and each worktree's HEAD are in binary tables that cannot be merged: keep both, as git does.
             base, worktree = os.path.join(file, "common"), "../.."
-        _copy_into(common, base, lambda rel: rel.split("/")[0] not in GIT_SHARED or rel in GIT_PRIVATE)
-        # A submodule of the worktree is copied where it is checked out.
-        _copy_into(gitdir, file, lambda rel: rel in ("commondir", "gitdir", "locked", "modules"))
+        _copy_repo(common, gitdir, base, file, lambda rel: rel.split("/")[0] not in GIT_SHARED or rel in GIT_PRIVATE)
         if base != file:
             Path(file, "commondir").write_text("common\n")
             self.settle_git(gitdir, file, "..", moved=True)  # its own config.worktree
@@ -121,17 +118,30 @@ class _OwnCopy:
             path = os.path.join(dst, name)
             if not os.path.exists(path):
                 continue
-            text, add = _read(path), ""
-            for value in _WORKTREE_KEY.findall(text):
-                value = value.strip().strip('"')
+            text = _read(path)
+
+            def change(key, value):
+                if key == "bare":
+                    return "false" if moved and value.lower() != "false" else None
+                value = value.strip('"')
                 place = os.path.normpath(os.path.join(dst, value))
                 if (place != os.path.normpath(os.path.join(dst, worktree)) and (moved or not _inside(place, self.workspace))
                         or any(c in value for c in '\\"#;')):
-                    add = f"\tworktree = {worktree}\n"
-            if moved and any(value.strip().lower() != "false" for value in _BARE_KEY.findall(text)):
-                add += "\tbare = false\n"
-            if add:  # the last value of a setting counts
-                _rewrite(path, f"{text}\n[core]\n{add}")
+                    return worktree
+                return None
+            settled = _settle_core(text, change)
+            if settled != text:
+                _rewrite(path, settled)
+        # A worktree that is not in the workspace is the person's: `git worktree repair` would take it over.
+        trees = os.path.join(dst, "worktrees")
+        for name in os.listdir(trees) if os.path.isdir(trees) else ():
+            back = os.path.join(src, "worktrees", name, "gitdir")
+            if os.path.isfile(back):
+                back = _read(back).strip()
+                place = os.path.dirname(_resolve_from(os.path.join(src, "worktrees", name), back))
+                if _inside(place, self.fixture) and os.path.isfile(self.workspace + place[len(self.fixture):] + "/.git"):
+                    continue
+            shutil.rmtree(f"{trees}/{name}")
         path = os.path.join(dst, "objects", "info", "alternates")
         if os.path.exists(path):
             text = _read(path)
@@ -151,19 +161,28 @@ class _OwnCopy:
         folder = os.path.join(dst, "bin")
         if not os.path.isdir(folder):
             return
+        mode = stat.S_IMODE(os.stat(folder).st_mode)
+        os.chmod(folder, mode | 0o700)
+        try:
+            self.venv_bin(src, dst, folder)
+        finally:
+            os.chmod(folder, mode)
+
+    def venv_bin(self, src, dst, folder):
         rel = os.path.relpath(dst, self.workspace)
+        mark = "# ajx: the environment of workspace " + os.path.basename(self.workspace)
         roots = {src, os.path.join(self.fixture, rel)}  # the names the scripts have for the environment they were made for
         texts = {}
         for name in sorted(os.listdir(folder)):
             path, source = os.path.join(folder, name), os.path.join(src, "bin", name)
-            if name.startswith("python") and os.path.islink(source):
+            if name.startswith("python") and os.path.islink(source) and not os.path.isdir(path):
                 # The interpreter as a link again, as the environment has it: a copied one does not always find
                 # its library.
                 link = os.readlink(source)
                 if os.path.basename(link) != link:
                     link = os.path.join(_resolve_from(f"{src}/bin", os.path.dirname(link)), os.path.basename(link))
                     if _inside(link, self.fixture):
-                        link = self.workspace + link[len(self.fixture):]
+                        link = os.path.relpath(self.workspace + link[len(self.fixture):], folder)
                 os.remove(path)
                 os.symlink(link, path)
                 continue
@@ -176,18 +195,34 @@ class _OwnCopy:
             made_for = {value for _, value in _VENV_ASSIGN.findall(text) if os.path.isabs(value)}
             if name == "activate" and made_for:
                 roots |= made_for
-                text = ("# Written by ajx: this copy does not lead to the environment it was copied from.\n"
-                        f"_ajx_venv={_quoted(dst)}; _ajx_dir=$PWD\n"
-                        'while [ ! -f "$_ajx_venv/bin/activate" ] && [ -n "$_ajx_dir" ]; do '
-                        f"_ajx_venv=$_ajx_dir/{_quoted(rel)}; _ajx_dir=${{_ajx_dir%/*}}; done\n"
-                        + _VENV_ASSIGN.sub(lambda m: m[1] + '"$_ajx_venv"', text))
+                text = (mark + r"""
+if [ -n "${BASH_SOURCE:-}" ]; then _ajx_venv=$(CDPATH= cd -- "$(dirname -- "$BASH_SOURCE")/.." && pwd)
+elif [ -n "${ZSH_VERSION:-}" ]; then eval '_ajx_venv=${(%):-%x}'; _ajx_venv=$(CDPATH= cd -- "$(dirname -- "$_ajx_venv")/.." && pwd)
+else
+    _ajx_venv=""" + _quoted(dst) + """; _ajx_dir=$PWD
+    while ! grep -qsF """ + _quoted(mark) + """ "$_ajx_venv/bin/activate"; do
+        if [ -z "$_ajx_dir" ]; then echo "activate: change to the workspace of this environment first" >&2; return 1; fi
+        _ajx_venv=$_ajx_dir/""" + _quoted(rel) + """; _ajx_dir=${_ajx_dir%/*}
+    done
+fi
+""" + _VENV_ASSIGN.sub(lambda m: m[1] + '"$_ajx_venv"', text))
             m, rest = _VENV_SHEBANG.match(text), ' "$0" "$@"\n\' \'\'\'\n'
+            text_first = m and _VENV_TEXT_FIRST.match(text, m.end())
             if not m:
                 m, rest = _VENV_EXEC.match(text), "\n"
-            if m and (os.path.isfile(f"{m[1]}/pyvenv.cfg") or os.path.isdir(f"{m[1]}/conda-meta")):
-                roots.add(m[1])
-                python = m[2] if os.path.isfile(os.path.join(folder, m[2])) else "python"
-                text = _VENV_BESIDE + python + m[3] + rest + text[m.end():]
+            if m and _is_venv(m[1]):
+                own, made = os.path.join(self.fixture, rel) if rel != "." else self.fixture, os.path.realpath(m[1])
+                if made == src or os.path.normpath(m[1]) == own:
+                    roots.add(m[1])
+                    made = own
+                if _inside(made, self.fixture):  # else a program of an environment elsewhere, as pipx makes
+                    theirs = self.workspace + made[len(self.fixture):] + "/bin/"
+                    python = theirs + (m[2] if os.path.isfile(theirs + m[2]) else "python")
+                    if text_first and " " not in python and len(os.fsencode(python)) < 250:
+                        # shortcut: such a program stops working when the workspace is archived.
+                        text = f"#!{python}{m[3]}\n" + text[m.end():]
+                    else:
+                        text = _VENV_BESIDE + os.path.relpath(python, folder) + m[3] + rest + text[m.end():]
             texts[path] = (old, text)
         names = re.compile("(?:" + "|".join(re.escape(r) for r in sorted(roots, key=len, reverse=True)) + r")(?=[^\w.-]|\Z)",
                            re.ASCII)
@@ -198,12 +233,32 @@ class _OwnCopy:
                 _rewrite(path, text)
 
 
-_WORKTREE_KEY = re.compile(r"^[^#;\n]*\bworktree[ \t]*=([^\n]*)$", re.I | re.M | re.A)
-_BARE_KEY = re.compile(r"^[^#;\n]*\bbare\b[ \t]*(?:=([^\n]*))?$", re.I | re.M | re.A)
+def _is_venv(folder):
+    return os.path.isfile(f"{folder}/pyvenv.cfg") or os.path.isdir(f"{folder}/conda-meta")
+
+
+_SECTION = re.compile(r"^[ \t]*\[([^\]\n]*)\]", re.M)
+_CORE = re.compile(r"^([ \t]*(?:\[[^\]\n]*\][ \t]*)?)(worktree|bare)[ \t]*(?:=((?:\\\r?\n|\\.|[^\\\n])*))?$",
+                   re.I | re.M | re.A)
+
+
+def _settle_core(text, change):
+    """Gives core.worktree and core.bare in the text of a git config the values that change(key, value)
+    returns; None leaves one as it is."""
+    def settle(m):
+        sections = _SECTION.findall(text[:m.end(1)])
+        key = m[2].lower()
+        value = change(key, (m[3] or "").strip()) if sections and sections[-1].strip().lower() == "core" else None
+        return m[0] if value is None else f"{m[1]}{key} = {value}"
+    return _CORE.sub(settle, text)
+
+
 # The two first lines pip and uv write into a program in bin/; the second kind is for a long path.
 _VENV_SHEBANG = re.compile(r"#!(/[^\n]*?)/bin/(python[\w.]*)([^\n]*)\n", re.A)
 _VENV_EXEC = re.compile(r"#!/bin/sh\n'''exec' \"?(/[^\n\"]*?)/bin/(python[\w.]*)\"?([^\n]*)\n", re.A)
 _VENV_BESIDE = "#!/bin/sh\n'''exec' \"$(dirname -- \"$(realpath -- \"$0\")\")\"/"
+# A program that needs its first line or its docstring where it is: _VENV_BESIDE is a text to Python.
+_VENV_TEXT_FIRST = re.compile(r"""(?:[ \t\f]*#[^\n]*coding[:=]|(?:[ \t\f]*(?:#[^\n]*)?\r?\n)*[rRuU]?["'])""")
 # VIRTUAL_ENV in the activate script of venv, virtualenv and uv.
 _VENV_ASSIGN = re.compile(r"""^([ \t]*(?:export[ \t]+)?VIRTUAL_ENV=)["']?(.*?)["']?[ \t]*$""", re.M)
 
@@ -231,6 +286,25 @@ def _resolve_from(folder, path):
     return os.path.realpath(os.path.join(folder, path))
 
 
+def _copy_repo(common, gitdir, base, file, leave_out):
+    """Copies the repository common to base and, for a worktree, its own part gitdir to file. The person may
+    commit meanwhile, so what names objects is copied before the objects, and a file that went away (a
+    repack) means one more try."""
+    def passing(rel):  # files of a git command that is at work
+        name = rel.split("/")[-1]
+        return name.startswith("tmp_obj_") or name.endswith(".lock")
+    for left in (2, 1, 0):
+        try:
+            _copy_into(common, base, lambda rel: rel == "objects" or passing(rel) or leave_out(rel))
+            if gitdir:  # a submodule of the worktree is copied where it is checked out
+                _copy_into(gitdir, file, lambda rel: rel in ("commondir", "gitdir", "locked", "modules") or passing(rel))
+            _copy_into(f"{common}/objects", f"{base}/objects", passing)
+            return
+        except (OSError, shutil.Error):
+            if not left:
+                raise
+
+
 def _copy_into(src, dst, leave_out):
     """Adds the files of src to dst. leave_out takes a path below src. A socket or a pipe (git's file monitor
     keeps one) is not copied."""
@@ -238,8 +312,11 @@ def _copy_into(src, dst, leave_out):
         rel = os.path.relpath(folder, src)
         out = []
         for name in names:
+            if leave_out(name if rel == "." else f"{rel}/{name}"):
+                out.append(name)
+                continue
             mode = os.stat(os.path.join(folder, name)).st_mode
-            if leave_out(name if rel == "." else f"{rel}/{name}") or not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+            if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
                 out.append(name)
         return out
 
@@ -255,24 +332,32 @@ def _copy_into(src, dst, leave_out):
 def own_env(spec, workspace, env, inherits):
     """Adds to env, the variables of a command that works in workspace, what keeps git and pip there. Git does
     not look for a repository above the workspace: with a workspace_root inside a repository it would take the
-    person's. A Python environment that is active for the person and was copied along is the copy; `inherits`
-    says that the command gets the person's variables."""
+    person's. A Python environment on the PATH that was copied along is the copy; `inherits` says that the
+    command gets the person's variables."""
     def value(name):
         return env.get(name, os.environ.get(name, "") if inherits else "")
     workspace = str(workspace)
     above = os.path.dirname(workspace)
-    more = value("GIT_CEILING_DIRECTORIES")
-    env["GIT_CEILING_DIRECTORIES"] = ":".join([above, os.path.dirname(above), *([more] if more else [])])
-    fixture, venv = spec["task"].get("fixture_dir"), value("VIRTUAL_ENV")
-    if not fixture or not os.path.isabs(venv) or "VIRTUAL_ENV" in env:
+    ceilings, more = f"{above}:{os.path.dirname(above)}", value("GIT_CEILING_DIRECTORIES")
+    env["GIT_CEILING_DIRECTORIES"] = ceilings if more in ("", ceilings) else f"{ceilings}:{more}"
+    fixture = spec["task"].get("fixture_dir")
+    if not fixture:
         return
-    # The environment itself may be a link: the copy follows it.
-    venv = os.path.normpath(venv)
-    place = os.path.join(os.path.realpath(os.path.dirname(venv)), os.path.basename(venv))
     fixture = os.path.realpath(fixture)
-    copied = workspace + place[len(fixture):]
-    if not _inside(place, fixture) or not os.path.isfile(f"{copied}/pyvenv.cfg"):
-        return
-    folder = os.path.realpath(f"{venv}/bin")
-    env["PATH"] = ":".join(f"{copied}/bin" if d and os.path.realpath(d) == folder else d for d in value("PATH").split(":"))
-    env["VIRTUAL_ENV"] = copied
+
+    def copied(venv):
+        """The workspace's copy of an environment in the fixture, None for any other folder. The environment
+        itself may be a link: the copy follows it."""
+        if not os.path.isabs(venv):
+            return None
+        venv = os.path.normpath(venv)
+        place = os.path.join(os.path.realpath(os.path.dirname(venv)), os.path.basename(venv)).rstrip("/")
+        own = workspace + place[len(fixture):]
+        return own if _inside(place, fixture) and _is_venv(own) else None
+    for name in ("VIRTUAL_ENV", "CONDA_PREFIX"):
+        if own := copied(value(name)):
+            env[name] = own
+    dirs = value("PATH").split(":")
+    own = [copied(d.rstrip("/")[:-4]) if d.rstrip("/").endswith("/bin") else None for d in dirs]
+    if any(own):
+        env["PATH"] = ":".join(f"{to}/bin" if to else d for d, to in zip(dirs, own))

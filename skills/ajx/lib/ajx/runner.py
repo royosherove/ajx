@@ -699,6 +699,8 @@ class Run:
             "environment_profile": self.environment_profile,
             "agent_configuration_profile": self.configuration_profile,
         }
+        if not self.environment_profile:  # with the docker runner these run on the host
+            owncopy.own_env(self.spec, workspace, ctx["check_env"], True)
         if self.environment_profile and ctx["home_dir"] and not archived:
             declared_path = env.get("PATH")
             env.update(self.runner.environment_env(ctx))
