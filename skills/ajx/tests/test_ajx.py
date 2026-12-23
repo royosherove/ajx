@@ -51,6 +51,16 @@ def _run_cli(argv):
     return code, out.getvalue()
 
 
+def _signed_in_agents(tmp):
+    """A folder of fakes for PATH: doctor asks each agent whether it is signed in, and a docker whether it answers."""
+    agents = tmp / "signed-in"
+    agents.mkdir()
+    for name, answer in (("claude", 'echo \'{"loggedIn": true}\''), ("codex", "echo Logged in using ChatGPT"), ("docker", "true")):
+        (agents / name).write_text(f'#!/bin/sh\n[ "$1" = --version ] && echo "codex 2.1.330 (Claude Code)" || {answer}\n')
+        (agents / name).chmod(0o755)
+    return agents
+
+
 def _fake_shell(tmp, name="zsh", exports="export AJX_T_SHELLVAR=from-rc"):
     """A shell whose startup file sets a variable, like a ~/.zshenv export, then behaves as sh."""
     path = Path(tmp) / "bin" / name
@@ -482,7 +492,8 @@ harness = "fake"
             run = runner.Run(spec, spec["cells"][0], 1, lambda m: None)
             run.go(stages=["prepare"])
             # simulate ajx dying mid-execute: planned session recorded, stage left "running"
-            run.state["execute"] = {"session_id": "fake-sid", "started_at": now(), "stopped_at": None, "stop_reason": "running"}
+            run.state["execute"] = {"session_id": "fake-sid", "started_at": now(), "stopped_at": None, "stop_reason": "running",
+                                    "process_record": str(run.process_record)}
             run.mark("execute", "running")
             (run.run_dir / "execute.raw.jsonl").write_text(json.dumps({"at": now(), "line": "partial"}) + "\n")
             run2 = runner.Run(spec, spec["cells"][0], 1, lambda m: None)
@@ -540,6 +551,55 @@ harness = "fake"
         run.harness.execute = mock.Mock(side_effect=AssertionError("the worker must not start"))
         run.go(**options)
         return run
+
+    def test_teardown_is_not_ok_while_a_stopped_command_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            spec = self._setup_trial(tmp, "exit 3", "true")
+            child = subprocess.Popen(["sleep", "60"])
+            self.addCleanup(child.wait)
+            self.addCleanup(child.kill)
+            logs = []
+            run = runner.Run(spec, spec["cells"][0], 1, logs.append)
+            run.ctx()["stray"]({"pid": child.pid, "id": "", "name": "7 (deploy)"})
+            run.go()
+            self.assertEqual((run.state["teardown"]["status"], run.state["teardown"]["still_running"]), ("failed", ["7 (deploy)"]))
+            self.assertIn("7 (deploy)", " ".join(logs))
+            record = render.teardown_record(run.state, {"teardown": []})  # also for a trial without a teardown
+            self.assertEqual(record["status"], "failed")
+            self.assertIn("7 (deploy)", render.credential_limitations({}, {}, record, "redo")[0])
+            code, out = _run_cli(["status", str(tmp / "trial.toml")])
+            self.assertEqual(code, 1)
+            self.assertIn("CLEANUP NOT CONFIRMED f-r1: a command that ajx stopped still runs and can still make things: 7 (deploy)", out)
+            by_hand = runner.Run(spec, spec["cells"][0], 1, logs.append)
+            by_hand.cleaned_by_hand = True
+            by_hand.go(["teardown"])
+            self.assertEqual((by_hand.state["teardown"]["status"], by_hand.state["teardown"]["still_running"]), ("failed", ["7 (deploy)"]))
+            child.kill()
+            child.wait()
+            for _ in range(2):  # it could go on after the command had ended well: that command is owed, also when it left the trial
+                other = runner.Run({**spec, "teardown": []}, spec["cells"][0], 1, logs.append)
+                other.go(["teardown"])
+                self.assertEqual((other.state["teardown"]["status"], other.state["teardown"]["owed"]), ("failed", ["true"]))
+            again = runner.Run(spec, spec["cells"][0], 1, logs.append)
+            again.go()
+            self.assertEqual(again.state["teardown"]["status"], "ok")
+            self.assertNotIn("still_running", again.state)
+
+    def test_a_stopped_command_that_ends_during_the_teardown_leaves_it_in_doubt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            child = subprocess.Popen(["sleep", "60"])
+            self.addCleanup(child.wait)
+            self.addCleanup(child.kill)
+            spec = self._setup_trial(Path(tmp), "exit 3", f"kill {child.pid} 2>/dev/null; sleep 0.3")
+            run = runner.Run(spec, spec["cells"][0], 1, [].append)
+            run.ctx()["stray"]({"pid": child.pid, "id": "", "name": "7 (deploy)"})
+            run.go()
+            self.assertEqual((run.state["teardown"]["status"], run.state["teardown"]["still_running"]), ("failed", ["7 (deploy)"]))
+            child.wait()
+            again = runner.Run(spec, spec["cells"][0], 1, [].append)
+            again.go(["teardown"])
+            self.assertEqual(again.state["teardown"]["status"], "ok")
 
     def test_failed_setup_is_torn_down_once_and_never_run_again(self):
         for label, second in (("fails", "exit 3"), ("hits its time limit", "sleep 30")):
@@ -1204,18 +1264,52 @@ class ReviewRegressionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / "task-prompt.md").write_text("x\n")
-            (tmp / "trial.toml").write_text(f'[trial]\nid = "t"\nproduct = "p"\nparallel = 2\nworkspace_root = "{tmp}/ws"\n[task]\nprompt_file = "task-prompt.md"\n[[cells]]\nid = "a"\nharness = "fake"\n[[cells]]\nid = "b"\nharness = "fake"\n')
+            # both attempts meet in their setup and in their check, so each task surely runs while the other is at work
+            meet = f"mktemp {tmp}/here.XXXXXX; i=0; while [ $(ls {tmp}/here.* | wc -l) -lt 2 ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done"
+            again = meet.replace("/here.", "/there.")
+            (tmp / "trial.toml").write_text(f'[trial]\nid = "t"\nproduct = "p"\nparallel = 2\nworkspace_root = "{tmp}/ws"\n[task]\nprompt_file = "task-prompt.md"\n[[setup]]\nrun = \'\'\'{meet}\'\'\'\n[[verify]]\nname = "meet again"\nrun = \'\'\'{again}\'\'\'\n[[cells]]\nid = "a"\nharness = "fake"\n[[cells]]\nid = "b"\nharness = "fake"\n')
             spec = specmod.load(tmp / "trial.toml")
-            orig = runner.Run.stage_extract
-            runner.Run.stage_extract = lambda self: write_json(self.run_dir / "asks.json", {"asks": [], "journey_errata": [], "strengths": [], "gates": [], "no_obstacles_observed": True, "extraction_status": "ok", "extractor": {}})
-            try:
+            def _ok_extract(self):
+                write_json(self.run_dir / "asks.json", {"asks": [], "journey_errata": [], "strengths": [], "gates": [], "no_obstacles_observed": True, "extraction_status": "ok", "extractor": {}})
+            with mock.patch.object(runner.Run, "stage_extract", _ok_extract):
                 runner.run_matrix(spec, log=lambda m: None, synthesize=False)
-            finally:
-                runner.Run.stage_extract = orig
             mx = read_json(tmp / "ajx-reports" / "p" / "t" / "matrix.json")
             self.assertEqual(sorted(r["run_id"] for r in mx["runs"]), ["a-r1", "b-r1"])
-            self.assertFalse(mx["plan"]["wall_clock_comparable"])
+            self.assertIs(mx["consistency"]["wall_clock_comparable"], False)
             self.assertFalse((tmp / "ajx-reports" / "p" / "t" / ".lock").exists())
+            # parallel = 1 later says nothing about the attempts that ran together, and the new ones run alone.
+            text = (tmp / "trial.toml").read_text().replace("parallel = 2\n", "parallel = 1\nrepetitions = 2\n")
+            (tmp / "trial.toml").write_text(text)
+            with mock.patch.object(runner.Run, "stage_extract", _ok_extract):
+                runner.run_matrix(specmod.load(tmp / "trial.toml"), log=lambda m: None, synthesize=False)
+            consistency = read_json(tmp / "ajx-reports" / "p" / "t" / "matrix.json")["consistency"]
+            self.assertEqual(consistency["attempts_at_once"], "2 (a-r1, b-r1); 1 (a-r2, b-r2)")
+            self.assertIs(consistency["wall_clock_comparable"], False)
+
+    def test_a_task_knows_how_many_attempts_were_at_work_beside_it(self):
+        """Whatever another attempt does in the call beside a task counts, whatever its records said before."""
+        crowd = runner._Crowd(3)
+        crowd.starts("a", "execute")
+        self.assertEqual(crowd.task_ended("a"), 1)
+        crowd.starts("a", "verify")
+        crowd.starts("b", "execute")  # beside a's checks
+        crowd.leaves("a")
+        self.assertEqual(crowd.task_ended("b"), 2)
+        crowd.leaves("b")
+        crowd.starts("a", "execute")
+        crowd.starts("b", "extract")  # a report that is redone, started during the task and over before it ends
+        crowd.leaves("b")
+        self.assertEqual(crowd.task_ended("a"), 2)
+
+    def test_a_task_that_was_cut_off_keeps_the_upper_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = specmod.load(_trial(tmp, ""))
+            run = runner.Run(spec, spec["cells"][0], 1, lambda m: None)
+            run.crowd = runner._Crowd(3)
+            Path(run.ctx()["workspace"]).mkdir(parents=True)
+            with mock.patch.object(run.harness, "execute", side_effect=RuntimeError("cut")), self.assertRaises(RuntimeError):
+                run.stage_execute()
+            self.assertEqual(run.state["execute"]["attempts_at_once"], 3)
 
 
 def _trial(tmp, body, cells='[[cells]]\nid = "f"\nharness = "fake"\n'):
@@ -1488,7 +1582,7 @@ class EnvCheckTest(unittest.TestCase):
                 calls.unlink()
                 code, out = _run_cli(["doctor", str(_trial(self.tmp, '[env]\nDISABLE_AUTOUPDATER = "1"\n' + adapter, cells))])
                 # three calls: the reporter's sign-in, the claude-code cell's, and the default identity
-                self.assertEqual((out.count(line + "acct-synthetic"), out.count(line + "n/a"), count()), (1, 1, 3), out)
+                self.assertEqual((out.count(line + "acct-synthetic"), out.count(line + "n/a"), count()), (2, 1, 3), out)
 
     def test_task_identity_in_tool_shell_and_check_shell(self):
         checks, _, _ = self._inspect('identity_cmd = "echo acct-$AJX_T_SHELLVAR"\n[env]\nAJX_T_SHELLVAR = "trial"\n',
@@ -1543,9 +1637,10 @@ class DoctorValidateTest(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
         cc = plugins.get("harness", "claude-code")  # the reporter harness is always checked; keep it offline
+        agents = self.agents = _signed_in_agents(self.tmp)
         for p in (mock.patch.object(cc, "available", lambda self: True),
                   mock.patch.object(cc, "version_probe", lambda self: unchecked_probe("x")),
-                  mock.patch.dict(os.environ, {"SHELL": _fake_shell(self.tmp, "sh")})):
+                  mock.patch.dict(os.environ, {"SHELL": _fake_shell(self.tmp, "sh"), "PATH": f"{agents}:{os.environ['PATH']}"})):
             p.start()
             self.addCleanup(p.stop)
 
@@ -1656,10 +1751,26 @@ class DoctorValidateTest(unittest.TestCase):
         class Vault(CodexChatGPT):
             def prepare(self, ctx):
                 pass
-        cli = _cli()
-        env, says_where = cli._saved_sign_in_env(CodexChatGPT({"codex_home": "/x"}), {})
+        from ajx.sign_in import saved_env
+        env, says_where = saved_env(CodexChatGPT({"codex_home": "/x"}), {})
         self.assertEqual((env, says_where), ({"CODEX_HOME": "/x"}, True))
-        self.assertEqual(cli._saved_sign_in_env(Vault(), {}), ({}, False))
+        self.assertEqual(saved_env(Vault(), {}), ({}, False))
+
+    def test_a_signed_out_agent_is_no_fault_when_an_auth_plugin_may_sign_it_in(self):
+        from ajx import sign_in
+        from ajx.builtin.claude_code import ClaudeSubscription
+
+        class Mine(ClaudeSubscription):
+            plugin_name = "mine"
+
+        def run(folder, env, *argv):
+            said = '{"loggedIn": false}' if argv[1:] == ("auth", "status") else "2.1.330 (Claude Code)"
+            code = int(argv[1] == "auth")
+            return {**unchecked_probe(said), "checked": True, "ok": not code, "exit_code": code}
+        claude = plugins.get("harness", "claude-code")()
+        for auth, want in ((ClaudeSubscription(), sign_in.OUT), (Mine(), sign_in.OPEN)):
+            state, _ = sign_in.sign_in_of(sign_in.Query(claude, auth, True, {}, [], "claude", self.tmp, run))
+            self.assertEqual(state, want)
 
     def test_doctor_is_not_ready_when_the_version_command_fails(self):
         for script, failure in (("exit 3", "exit 3"), ("echo broken >&2; exit 1", "exit 1")):
@@ -1689,6 +1800,15 @@ class DoctorValidateTest(unittest.TestCase):
         self.assertEqual(cli._doctor_directory(str(self.tmp / "link" / "x")), f"{self.tmp}/link is a dangling link")
         self.assertIsNone(cli._doctor_directory(str(self.tmp / "not" / "yet" / "made")))
         self.assertEqual(os.listdir(self.tmp / "ws") if (self.tmp / "ws").exists() else [], [])  # the probe is gone
+
+    def test_probe_command_does_not_wait_for_a_child_that_holds_the_output(self):
+        began = time.monotonic()
+        answered = base.probe_command(["sh", "-c", "echo v1; sleep 60 &"], 30)
+        self.assertEqual((answered["ok"], answered["output"], answered["timed_out"]), (True, "v1", False))
+        silent = base.probe_command(["sh", "-c", "sleep 60 &"], 30)
+        self.assertEqual((silent["ok"], silent["timed_out"]), (False, False))
+        self.assertIn("printed nothing", base.probe_failure(silent))
+        self.assertLess(time.monotonic() - began, 15)
 
     def test_probe_command_keeps_the_time_limit_and_leaves_nothing_running(self):
         # A child that outlives the program and holds its output open must not hold doctor.
@@ -1798,8 +1918,9 @@ class DoctorValidateTest(unittest.TestCase):
             self.assertNotIn("\nREADY", out)
             self.assertFalse(mark.exists(), "the answer here may differ from the one in the container")
             code, out = self._doctor_with(image + '[auth.m]\ntype = "env"\n', self.PROFILE_CELL)
-            self.assertEqual(code, 0, out)  # nothing is left open
-            self.assertIn("harness auth identity (model credentials): n/a\n", out)
+            self.assertEqual(code, 4, out)  # nobody asked the container, so a sign-in without identity_cmd is open too
+            self.assertIn("could not settle 2 check(s) here: agent program (p); model sign-in (p).", out)
+            self.assertIn("    WARNING NOT CHECKED p: model sign-in. Only the container can answer", out)
 
             # A host preflight that fails here may need what one in the container makes first.
             code, out = self._doctor_with('[[preflight]]\nname = "inside"\nrun = "touch made"\n[[preflight]]\nname = "outside"\n'
@@ -1875,6 +1996,7 @@ class DoctorValidateTest(unittest.TestCase):
         signs = '[[setup]]\nrun = "true"\nsigns_in = "m"\n'
         cell = '[[cells]]\nid = "c"\nharness = "codex"\nauth = "m"\nconfig = "%s"\n'
         codex = plugins.get("harness", "codex")
+        (self.agents / "codex").write_text('#!/bin/sh\n[ "$1" = --version ] && echo "codex 2.1.330" || { echo Not logged in; exit 1; }\n')
         with mock.patch.object(codex, "available", lambda self: True), \
                 mock.patch.object(codex, "version_probe", lambda self: unchecked_probe("x")):
             for setup, env, config, want in ((signs, "", "user", 4), ("", "", "user", 1),
@@ -1890,7 +2012,9 @@ class DoctorValidateTest(unittest.TestCase):
                                       'identity_cmd = ["echo", "me"]\n')
         self.assertEqual(code, 4, out)
         self.assertIn("    WARNING NOT CHECKED f: model sign-in where the worker runs. ", out)
-        with mock.patch("ajx.builtin.generic.which", lambda name: None), mock.patch.dict(os.environ, {"CLAUDE_CODE_USE_BEDROCK": "1"}):
+        (self.agents / "aws").write_text("#!/bin/sh\necho acct\n")  # the reporter's
+        (self.agents / "aws").chmod(0o755)
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_USE_BEDROCK": "1"}):
             code, out = self._doctor_with('[runner]\ntype = "docker"\nimage = "example/none:1"\n',
                                           '[[cells]]\nid = "f"\nharness = "claude-code"\n')
         self.assertEqual(code, 4, out)  # no aws here is no answer from the container
@@ -2224,7 +2348,8 @@ class ReviewFindingsTest(unittest.TestCase):
         ws_harness = type("WsHarness", (FakeHarness,), {"clean_env": lambda self, ctx: {"AJX_T_WS": str(ctx["workspace"])}})
         plugins.register("harness", "fake-ws")(ws_harness)
         trial = _trial(self.tmp, "", '[[cells]]\nid = "f"\nharness = "fake-ws"\nauth = "old-style"\n')
-        code, out = _run_cli(["doctor", str(trial)])
+        with mock.patch.dict(os.environ, {"PATH": f"{_signed_in_agents(self.tmp)}:{os.environ['PATH']}"}):
+            code, out = _run_cli(["doctor", str(trial)])
         self.assertEqual(code, 0, out)
         self.assertIn("harness auth identity (model credentials): old-style-identity", out)
         spec = specmod.load(trial)

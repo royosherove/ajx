@@ -56,6 +56,7 @@ type Ctx struct {
 	WatchStdout               io.Writer            // given all standard output of a ContextShell command; may be nil
 	LeftRunning               func(*util.Leftover) // given what a host command left running; nil leaves it alone
 	Git                       *util.GitRules       // for host commands of an environment profile after the worker; may be nil
+	Stray                     func(util.Stray)     // given what is left of a host command that was stopped; may be nil
 	Log                       func(string)         // tells the person watching the run; may be nil
 	Extra                     M                    // anything else a plugin needs to stash
 }
@@ -335,7 +336,7 @@ func ContextShellChecked(cmd string, ctx *Ctx, timeout int, location string) (M,
 			return nil, err
 		}
 	}
-	res := util.RunShell(ctx.Context(), cmd, ctx.Workspace, time.Duration(timeout)*time.Second, util.ShellOpts{Env: env, Watch: ctx.WatchStdout, Left: ctx.LeftRunning})
+	res := util.RunShell(ctx.Context(), cmd, ctx.Workspace, time.Duration(timeout)*time.Second, util.ShellOpts{Env: env, Watch: ctx.WatchStdout, Left: ctx.LeftRunning, Stray: ctx.Stray})
 	res["location"] = "host"
 	return res, nil
 }

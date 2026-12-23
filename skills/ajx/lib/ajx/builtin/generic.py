@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import ssl
@@ -22,11 +23,12 @@ from pathlib import Path
 
 from .. import known_values
 from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args, empty_telemetry, env_refs, fill, plain_output,
-                    read_jsonl, resolve, version_of, which)
+                    probe_failure, read_jsonl, resolve, version_of, which)
+from ..environments import _run_docker
 from ..outsearch import ABSENT, NOTES, OutputSearch, names_cr, without_mark
 from ..plugins import names as plugin_names, register
 from .codex import codex_account
-from ..util import check_stop, child_env, context_shell, fill_all, docker_client_words, end_of, now, one_line, run_shell, say, write_json
+from ..util import check_stop, child_env, context_shell, fill_all, docker_client_words, end_of, now, one_line, run_shell, say, whole, write_json
 from ..wrapper_prefix import Prefix
 
 
@@ -441,7 +443,7 @@ class DockerRunner(Runner):
         if not image_id(env, image)[0]:
             # Pull first, where a cancel can end the docker client and leave nothing behind.
             # A failed pull is reported by create below.
-            _docker(env, ctx.get("timeout") or 3600, "pull", image)
+            _pull(env, ctx.get("timeout") or 3600, image)
         # Not cancelled part way: a docker client killed while the daemon creates the container
         # would leave one that nothing knows about.
         with _signals_held():
@@ -465,6 +467,22 @@ class DockerRunner(Runner):
                 _, own, _ = _docker(env, 10, "container", "inspect", "--format", "{{.Image}}", cid)
                 write_json(record, {"image": image, "id": (own and image_id(env, own)[0]) or image_id(env, image)[0]})
         return ["docker", "start", "-a", "-i", cid]
+
+    def ask(self, env, ask):
+        """(problem, missing): why this runner cannot start a worker here: no docker, or a Docker that does not
+        answer. missing says that a run will pull the image. Starts no container and pulls nothing. env is the
+        worker's: ajx starts docker with it. ask(*argv) runs one bounded command."""
+        if not shutil.which("docker", path=env.get("PATH", "")):
+            return ("docker is not on the PATH" if not which("docker") else
+                    f"docker is not on the PATH that this trial gives the worker ({env.get('PATH', '')})"), ""
+        probe = ask("docker", "ps", "-q")
+        if not probe["ok"]:
+            said = " ".join(probe["output"].split())
+            return f"Docker does not answer ({probe_failure(probe)}): " + (said if len(said) <= 300 else said[:297] + "..."), ""
+        image = str(self.conf.get("image") or "")
+        if not ask("docker", "image", "inspect", image)["ok"]:
+            return "", f"Docker does not have the image {image} yet: `ajx run` pulls it. "
+        return "", ""
 
     def settle_worker(self, ctx, argv, err_path, proc, until):
         """Ask Docker what became of the worker's container once the docker client has ended: `docker start -a`
@@ -615,6 +633,14 @@ def _docker(env, limit, *args):
     return proc.returncode, proc.stdout.strip(), proc.stderr.strip()[-600:]
 
 
+def _pull(env, limit, image):
+    """`docker pull`, ended at once by a stop, also one that is passed on to a pool thread (`parallel` above 1)."""
+    try:
+        _run_docker(["docker", "pull", image], env=env, timeout=limit, grace=0, watch=True)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
 @contextmanager
 def _signals_held():
     """Hold SIGINT, SIGTERM and SIGHUP back until the block ends; they are then delivered."""
@@ -758,10 +784,10 @@ class FileExistsCheck(Check):
         except OSError:
             pass  # Missing, replaced, or inaccessible workspaces cannot supply file evidence.
         passed = len(hits) >= int(check.get("min_count", 1))
-        rel = [str(p.relative_to(workspace)) for p in hits[:20]]
+        rel = [whole(str(p.relative_to(workspace))) for p in hits[:20]]
         detail = f"{len(hits)} match(es): {rel}"
         for note in dict.fromkeys(note for note, _ in notes if not passed):
-            detail += f"; {note} of {[name for other, name in notes if other == note][:5]}"
+            detail += f"; {note} of {[whole(name) for other, name in notes if other == note][:5]}"
         return {"passed": passed, "detail": detail, "started_at": started,
                 "stopped_at": now()}
 

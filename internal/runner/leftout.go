@@ -642,7 +642,7 @@ func (r *Run) stillNeeded() (waits []string) {
 // leaveOut takes out of the workspace what is not kept with the reports, and
 // says so once. stays: that could not be done, so the whole workspace stays
 // where it is, outside the reports.
-func (r *Run) leaveOut() (stays bool, err error) {
+func (r *Run) leaveOut(copies []string) (stays bool, err error) {
 	workspace := util.S(r.paths()["workspace"])
 	delete(r.State, "workspace_waits")
 	if st, err := os.Lstat(workspace); workspace == "" || err != nil || !st.IsDir() || !r.ownedPath(workspace) {
@@ -668,6 +668,13 @@ func (r *Run) leaveOut() (stays bool, err error) {
 	names, err := leftOut(ctx, workspace, origins, skip)
 	if errors.Is(err, os.ErrPermission) && unlockTree(workspace) { // perhaps a file the worker itself closed to everybody
 		names, err = leftOut(ctx, workspace, origins, skip)
+	}
+	for _, path := range copies {
+		if !slices.ContainsFunc(names, func(name string) bool {
+			return path == name || strings.HasPrefix(path, strings.TrimSuffix(name, "/")+"/")
+		}) {
+			names = append(names, path)
+		}
 	}
 	if waits := r.stillNeeded(); err == nil && len(names) > 0 && len(waits) > 0 {
 		r.State["workspace_waits"] = true

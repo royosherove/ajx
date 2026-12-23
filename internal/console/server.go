@@ -897,7 +897,7 @@ func Serve(trial string, o ServeOpts) error {
 		return err
 	}
 	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGHUP, os.Interrupt)
+	signal.Notify(sigs, util.StopSignals...)
 	defer signal.Stop(sigs)
 	done := make(chan struct{})
 	defer close(done)

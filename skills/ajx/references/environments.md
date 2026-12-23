@@ -63,7 +63,8 @@ variables and the selected auth profile's required variables. Other caller
 credentials, proxies and startup variables are not inherited. Declare any extra
 provider or task variables in the trial or auth profile. An explicit `PATH` can
 select additional local tools; otherwise the environment uses its own install
-paths and a small system path.
+paths and a small system path. An agent installed in `~/.local/bin` is not on that
+path: `doctor` says so, and prints the `PATH` line that cures it.
 
 Authentication must work with these fresh directories even when no agent skill
 profile is selected. AJX rejects auth profiles that depend on the caller's home
@@ -170,12 +171,13 @@ while a trial runs.
 
 ### What doctor checks
 
-`ajx doctor` does not say `READY` while a declared sign-in check, required tool or preflight is open.
-A cell whose auth profile has no `identity_cmd` has nothing to ask: its line says `n/a`.
+`ajx doctor` does not say `READY` while the agent's program, its sign-in, a required tool or a preflight is open.
 
 | Check | `backend = "local"` | `backend = "container"` |
 |---|---|---|
-| model sign-in (`[auth.*] identity_cmd`) | asked in the profile's environment, with a fresh home | `NOT CHECKED`: only the container can answer |
+| the agent's program | looked for as `prepare` does: on the `PATH` of the environment, or on yours with an `agent_configuration` | `NOT CHECKED`: `prepare` looks in the image, and starts no worker without it |
+| model sign-in | asked in the profile's environment, with a fresh home | `NOT CHECKED`: only the container can answer. A key that is passed in is named |
+| starting files | a link that leads out of them, or to a folder, is `NOT READY` | the same |
 | task identity (`[task] identity_cmd`) | asked the same way | `NOT CHECKED` |
 | a required tool (`tools`) | run first, as `prepare` does; a missing one is `NOT READY` | `NOT CHECKED`: `prepare` runs it before the worker starts |
 | `[[preflight]]`, `location = "environment"` | run the same way | `NOT CHECKED`: `prepare` runs it before the worker starts |
@@ -199,6 +201,26 @@ comes after the copy, so none can mend it. An auth plugin that copies a sign-in 
 only in the run, and `NOT CHECKED` here. Also only `NOT CHECKED` is a
 sign-in whose program is not on the `PATH` of the environment, and a failing preflight
 of a cell with an `agent_configuration`: the run installs that before the preflight.
+
+### How doctor asks a sign-in
+
+An `identity_cmd` in the auth profile is asked when there is one. Else a built-in agent is asked by itself.
+No model is called, and no secret is read or printed.
+
+| Agent | What doctor asks | When it cannot tell (`NOT CHECKED`) |
+|---|---|---|
+| Claude Code | `claude auth status`; with Bedrock `aws sts get-caller-identity` | before version 2.1.325, where asking is not safe; Vertex AI and Foundry without a key; Bedrock without `aws`, or with `awsCredentialExport` or `awsAuthRefresh` in its settings |
+| Codex | `codex login status`, for `codex-chatgpt` where the saved sign-in lies | a `codex-provider` without a key; `OPENAI_API_KEY` alone, which newer versions do not read |
+| Kiro CLI | `kiro-cli whoami` | |
+| Cursor Agent | `cursor-agent status` | |
+| Gemini CLI | whether `~/.gemini` is there at all | always, when it is |
+| Copilot CLI | nothing | without a token in the environment |
+
+An agent that says it is signed out, or whose sign-in has ended, is `NOT READY`. A sign-in that is there, or a
+key that is set, is `READY`: whether the provider accepts it shows only in a model call, so the `READY` line says
+that this was not checked. An agent from `[adapters.*]` or a plugin is named there too: AJX has no way to ask it.
+The sign-in of a worker that a docker or wrapper runner starts is not asked on this machine, but for the saved one that
+a docker runner gets a copy of. It is `NOT CHECKED`, also when AJX has no way to ask it, unless a key is passed in.
 
 ## Select skills without changing your installation
 
@@ -494,8 +516,29 @@ output folder and outside any git repository, so that neither an upload of the r
 takes it: in a private folder under `trial.workspace_root`, or, when that lies in one of the two, under
 `/tmp`, `TMPDIR` or `/var/tmp`. If none of them will do, the run says so and stops. The copy is removed
 when the attempt or the call ends. After a hard kill (`kill -9`) it stays there until the next `ajx run`
-of the same trial. If an agent moved your own sign-in into that folder, AJX keeps it, and a `SIGN-IN:` line
-at the end of the command says where. Versions up to 1.2.3 made the copy of a report call inside the output folder: if you
+of the same trial.
+
+An agent that runs on your machine can move or change your own Codex sign-in. AJX notes where it is before
+an attempt or a report call begins, and looks again before it archives or removes anything. When the file or
+its folder is not as it was (missing, another file, or other content without a later renewal date), AJX does not search for it: it takes nothing of that attempt into the reports,
+deletes nothing, and an `ajx run` that should finish it ends with exit code 1. A `SIGN-IN:` line and the file `SIGN-IN-MOVED.txt` in the
+attempt's folder name the folders to look in. Put back all that was moved, also the rest of
+`~/.codex`. If you sign in again instead, still take every old sign-in and every file of yours out of those
+folders: what stays there goes into the reports or is deleted. Then delete `SIGN-IN-MOVED.txt`: the next
+`ajx run` finishes the attempt. As nobody can
+tell whose agent it was, attempts that ran at the same time are held too, and no new one begins while the
+sign-in is away. The folders of a report call lie in the output folder, so they are moved out of it, whole;
+`SIGN-IN-MOVED-REPORT-CALLS.txt` beside them says where to, and each run says it again until you delete that folder.
+The trial's own `[[teardown]]` runs also while an attempt is held, and can delete files in the workspace. A
+`CODEX_HOME` that only the trial names, and that its own setup made or its own teardown removes, may go. When a setup or teardown makes a link that was there
+lead elsewhere, AJX cannot tell that from an agent's doing, so it holds the attempt.
+A renewal of the sign-in in its place, or a new `codex login`, is no change; a new API key during a run is.
+While your sign-in is in its place, exact copies of it are left out of the reports.
+AJX cannot tell a changed file from yours after a hard kill when it had made no copy, notices nothing when
+the sign-in was away already as `ajx` began, does not notice when only another file of `~/.codex` was moved,
+and does not find a copy that was edited, packed, committed or made unreadable.
+
+Versions up to 1.2.3 made the copy of a report call inside the output folder: if you
 committed or uploaded that folder while a run was at work, or after a hard kill, look for an `auth.json`
 in it, and sign out and in again if there is one.
 

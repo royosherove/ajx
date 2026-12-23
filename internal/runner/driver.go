@@ -20,7 +20,7 @@ import (
 // at a time while interruption cleanup runs (tests replace it).
 var interruptSignals = func() (<-chan os.Signal, func()) {
 	ch := make(chan os.Signal, 4)
-	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	signal.Notify(ch, util.StopSignals...)
 	return ch, func() { signal.Stop(ch) }
 }
 
@@ -177,6 +177,22 @@ func (r *Run) cleanupInterrupted(stage string, keepWorkspace bool) error {
 }
 
 func (r *Run) detectInterrupted() error {
+	if ex := r.execState(); len(ex) > 0 && util.OlderWorker(r.State, r.RunDir) == "" {
+		if _, known := ex["runner_stop"]; !known { // from here on this ajx records the containers of an older one's attempt
+			ex["runner_stop"] = nil
+		}
+	}
+	// Every ajx since v1.2.3 writes archive_tried when it begins to archive. An
+	// archive that failed without it was the older ajx's: what is left of the
+	// original can be less than its copy.
+	// An older one that prepared again after this ajx kept its keys, but made a
+	// new run_token.
+	if !util.OlderKeyKnown(r.State, "archive_tried") && r.Status("archive") != "" && r.Status("archive") != "done" {
+		r.State["archive_tried"], r.State["archive_error"] = true, util.Get(r.stages(), "archive", "error")
+	}
+	if token := util.S(r.State["run_token"]); token != "" {
+		r.State["prepare_token"] = token
+	}
 	// A stage that still runs was cut by a kill: since when, and when that was found. A command of the
 	// trial may have written a file in that time (spec.commandTimes), whatever becomes of the stage's mark.
 	cut := util.List(r.State["cut"])
@@ -294,6 +310,9 @@ func (r *Run) hasJourney() bool {
 // is an interruption: the worker is stopped, cleanup runs, and the returned
 // error satisfies util.Interrupted.
 func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (state M, err error) {
+	if r.crowd != nil {
+		defer r.crowd.leaves(r)
+	}
 	if r.Status("execute") == "" && !isTerminal(r.Status("prepare")) && (len(stages) == 0 || util.Contains(stages, "prepare")) {
 		// Before anything is marked: a prepare that failed cannot always be repeated. In the folder
 		// above: a run folder that holds something and no state is refused.
@@ -315,14 +334,11 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			r.leaveNoSignIn()
 		} else if len(util.Map(r.State["archived"])) == 0 { // the process of the next stages would not know it
 			r.noteRenewal(r.liveRoot("config_dir"))
-			for _, key := range []string{"config_dir", "home_dir"} {
-				if dir := r.liveRoot(key); dir != "" {
-					util.KeepOriginal(dir)
-				}
-			}
 		}
+		r.signInsChecked()
 		r.signInGone()
 	}()
+	r.takeUpSignIns()
 	r.holdsSignIn()
 	defer func() {
 		if saveErr := r.lastSave(); saveErr != nil && err == nil {
@@ -343,6 +359,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		ctx = context.Background()
 	}
 	r.goctx = ctx
+	if !r.copied && exists(r.processRecordPath()) {
+		util.NoteRecord(r.processRecordPath()) // what an earlier ajx left of the worker ends with this one too
+	}
 	if util.Truthy(r.Spec["_cleanup_only"]) && !CleanupOnly(stages) {
 		return r.State, spec.Errorf("saved cleanup profiles allow only teardown, release, render and archive")
 	}

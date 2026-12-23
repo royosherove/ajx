@@ -29,7 +29,7 @@ func TestReadinessProbePreservesProcessFailure(t *testing.T) {
 		{"missing interpreter", []string{broken}, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := probeCommand(nil, tc.argv, time.Second, nil)
+			p := ProbeCommand(nil, tc.argv, time.Second, nil)
 			if !p.Checked || p.OK != tc.ok || p.TimedOut {
 				t.Fatalf("probe: %+v", p)
 			}
@@ -48,14 +48,18 @@ func intPtr(n int) *int { return &n }
 func TestReadinessProbeTimeoutAndRetainedPipeAreBounded(t *testing.T) {
 	t.Setenv("PATH", "/usr/bin:/bin")
 	start := time.Now()
-	p := probeCommand(nil, []string{"/bin/sh", "-c", "sleep 30"}, 30*time.Millisecond, nil)
+	p := ProbeCommand(nil, []string{"/bin/sh", "-c", "sleep 30"}, 30*time.Millisecond, nil)
 	if !p.TimedOut || p.OK || time.Since(start) > 3*time.Second {
 		t.Fatalf("timeout probe: %+v", p)
 	}
 	start = time.Now()
-	p = probeCommand(nil, []string{"/bin/sh", "-c", "sleep 30 &"}, time.Second, nil)
+	p = ProbeCommand(nil, []string{"/bin/sh", "-c", "sleep 30 &"}, time.Second, nil)
 	if p.OK || p.Failure() == "" || time.Since(start) > 3*time.Second {
 		t.Fatalf("retained pipe probe: %+v", p)
+	}
+	p = ProbeCommand(nil, []string{"/bin/sh", "-c", "echo v1; sleep 30 &"}, 10*time.Second, nil)
+	if !p.OK || p.Output != "v1" {
+		t.Fatalf("it answered, and only a child holds the pipe: %+v", p)
 	}
 }
 

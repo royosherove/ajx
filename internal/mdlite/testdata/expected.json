@@ -68,8 +68,8 @@
   "inline": "* star item\n+ plus item\n\n<em>not list</em>"
  },
  {
-  "render": "<p><code>a</code> <code>b</code> `<code> </code>x` \u0000 1 \u0000</p>",
-  "inline": "<code>a</code> <code>b</code> `<code> </code>x` \u0000 1 \u0000"
+  "render": "<p><code>a</code> <code>b</code> `<code> </code>x` � 1 �</p>",
+  "inline": "<code>a</code> <code>b</code> `<code> </code>x` � 1 �"
  },
  {
   "render": "<p>line nbsp em</p>",

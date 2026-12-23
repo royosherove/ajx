@@ -180,7 +180,8 @@ func TestParityRenewedSignInIsSaid(t *testing.T) {
 					"home/.codex/auth.json": own,
 					"task-prompt.md":        "TASK\n",
 					"bin/codex": `#!/bin/sh
-[ "$1" = --version ] && { echo "codex-cli 0.0.0 (fake)"; exit 0; }
+[ "$1" = --version ] && { echo "codex-cli 0.170.0 (fake)"; exit 0; }
+[ "$1" = login ] && { echo "Logged in using ChatGPT"; exit 0; }
 stage=; response=
 for a in "$@"; do
   [ "$prev" = --output-last-message ] && { response=$a; stage=$(basename "$a" .response.txt); }
@@ -324,7 +325,8 @@ func TestParityOneCodexAccount(t *testing.T) {
 						"home/work/auth.json":   `{"who":"home/work","last_refresh":"` + now + `"}`,
 						"task-prompt.md":        "x\n",
 						"bin/codex": `#!/bin/sh
-[ "$1" = --version ] && { echo "codex-cli 0.0.0 (fake)"; exit 0; }
+[ "$1" = --version ] && { echo "codex-cli 0.170.0 (fake)"; exit 0; }
+[ "$1" = login ] && { echo "Logged in using ChatGPT"; exit 0; }
 cat > /dev/null
 echo "$(sed 's/^{"who":"\([^"]*\)".*/\1/' "${CODEX_HOME:-$HOME/.codex}/auth.json")" >> "` + at("who") + `"
 echo '{"type":"thread.started","thread_id":"th-1"}'

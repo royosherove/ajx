@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -57,10 +58,15 @@ func (b *probeBuffer) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-// probeCommand is headless and bounded, including when descendants retain
+// ProbeCommand is headless and bounded, including when descendants retain
 // stdout after the initial process exits. A cancelled ctx (nil: none) ends the
 // program and its children at once.
-func probeCommand(ctx context.Context, argv []string, timeout time.Duration, env map[string]string) CommandProbe {
+func ProbeCommand(ctx context.Context, argv []string, timeout time.Duration, env map[string]string) CommandProbe {
+	return ProbeCommandIn(ctx, "", argv, timeout, env)
+}
+
+// ProbeCommandIn is ProbeCommand in the folder dir; "" for ajx's own.
+func ProbeCommandIn(ctx context.Context, dir string, argv []string, timeout time.Duration, env map[string]string) CommandProbe {
 	if len(argv) == 0 {
 		return CommandProbe{}
 	}
@@ -75,7 +81,11 @@ func probeCommand(ctx context.Context, argv []string, timeout time.Duration, env
 		p.Error = NoProgram + argv[0]
 		return p
 	}
+	if abs, err := filepath.Abs(binary); err == nil {
+		binary = abs // dir is not where it was found
+	}
 	cmd := exec.CommandContext(ctx, binary, argv[1:]...)
+	cmd.Dir = dir
 	if env != nil {
 		cmd.Env = util.EnvList(env)
 	}
@@ -84,6 +94,9 @@ func probeCommand(ctx context.Context, argv []string, timeout time.Duration, env
 	var stdout, stderr probeBuffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
+	if len(bytes.TrimSpace(stdout.data))+len(bytes.TrimSpace(stderr.data)) > 0 { // without an answer nothing is checked
+		err = util.Answered(err)
+	}
 	if cmd.Process != nil {
 		// Version/identity commands must not leave background descendants.
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
@@ -112,7 +125,7 @@ func ProbeHarnessVersion(h Harness) CommandProbe {
 	if len(h.Base().VersionArgv) == 0 {
 		return CommandProbe{Output: h.Version()}
 	}
-	p := probeCommand(h.Base().Stop, h.Base().VersionArgv, 20*time.Second, nil)
+	p := ProbeCommand(h.Base().Stop, h.Base().VersionArgv, 20*time.Second, nil)
 	p.Output = util.Clip(strings.SplitN(p.Output, "\n", 2)[0], 120)
 	return p
 }

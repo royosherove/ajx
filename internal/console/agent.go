@@ -35,6 +35,9 @@ func headline(snap M) string {
 		if len(active) > 0 {
 			head += ": " + strings.Join(active, ", ")
 		}
+		if util.Truthy(proc["paused"]) {
+			head += ". AJX itself is paused in its terminal (Ctrl-Z): the worker goes on, and its time limit does not end it until AJX goes on. Type fg there, or stop the run"
+		}
 		if e := util.Get(snap, "trial", "error"); util.Truthy(e) {
 			head += ". The trial file cannot be used now: " + util.S(e)
 		}
@@ -140,6 +143,8 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 				Agents(util.Strings(util.Get(output, "run_again", "same_folder"))), Agents(util.Strings(util.Get(output, "run_again", "fresh_folder")))))
 		case "changed":
 			doNot = append(doNot, "start in this output folder: the task, its files or profiles changed. Offer a fresh output folder")
+		case "worker":
+			doNot = append(doNot, "start in this output folder or say that its worker has ended: only the user can look. Show them the blocker")
 		}
 	}
 	if util.Truthy(output["started"]) && kind != "changed" {
@@ -203,7 +208,7 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 		"plan": M{"sha": short, "complete": plan["complete"], "approval": plan["approval"],
 			"ready_to_start": plan["ready_to_start"], "not_ready": plan["not_ready"]},
 		"readiness": M{"status": ready["status"], "current": ready["current"], "problems": problems, "warnings": warnings,
-			"warnings_need_acceptance": util.Truthy(ready["needs_ack"]), "unchecked": util.Truthy(ready["unchecked"])},
+			"warnings_need_acceptance": util.Truthy(ready["needs_ack"]), "unchecked": util.Truthy(ready["unchecked"]), "note": util.S(ready["note"])},
 		"process": pick(process, "state", "job", "pid", "since", "by", "command", "stale_lock"),
 		"output": pick(output, "dir", "started", "planned", "complete", "blocker", "blocker_kind", "index",
 			"pending_reports", "unstarted", "to_start", "run_again"),

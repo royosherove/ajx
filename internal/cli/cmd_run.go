@@ -35,7 +35,8 @@ func (s stopSignal) Error() string { return "stopped by " + s.sig.String() }
 
 // WithSignals runs fn with a context that SIGINT, SIGTERM or SIGHUP cancels.
 // A launcher that left SIGINT ignored (a background job of a non-interactive
-// shell) does not defeat it: subscribing re-enables the signal. Later
+// shell) does not defeat it: subscribing re-enables the signal. An ignored
+// SIGHUP (nohup) stays ignored. Later
 // signals are left to the runner, which uses them to cut one cleanup step
 // short, and never kill the process before cleanup finishes.
 func WithSignals(fn func(ctx context.Context) (int, error)) (int, error) {
@@ -43,12 +44,13 @@ func WithSignals(fn func(ctx context.Context) (int, error)) (int, error) {
 	defer cancel(nil)
 	survivePipe()
 	ch := make(chan os.Signal, 4)
-	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	signal.Notify(ch, util.StopSignals...)
 	done := make(chan struct{})
 	go func() {
 		for {
 			select {
 			case sig := <-ch:
+				util.NoteStop(sig)
 				if sig == syscall.SIGHUP {
 					hangupOutput()
 				}
@@ -82,6 +84,8 @@ var survivePipe = sync.OnceFunc(func() {
 
 // runMatrix is replaceable in tests.
 var runMatrix = runner.RunMatrix
+
+const cleanedByHandHelp = "with --runs and --stages teardown,render: you removed what these attempts created yourself; run no cleanup command and record the cleanup as confirmed by hand"
 
 // tellSignIn ends a command that gave an agent a copy of the sign-in.
 func tellSignIn() {
@@ -146,8 +150,12 @@ func runCmd(ctx context.Context, ns *Namespace) (int, error) {
 	if ns.Has("runs") { // given but empty names no attempt: refused, never the whole matrix
 		onlyRuns = append([]string{}, splitList(ns.Str("runs"))...)
 	}
+	if ns.Bool("cleaned_by_hand") && (len(onlyRuns) == 0 || !runner.CleanupOnly(stages) || !util.Contains(stages, "teardown")) {
+		return 2, spec.Errorf("--cleaned-by-hand needs --runs with the attempts you cleaned up, and --stages teardown,render " +
+			"(with an environment profile: --stages teardown,release,render,archive)")
+	}
 	meta, err := runMatrix(ctx, sp, runner.MatrixOpts{OnlyCells: splitList(ns.Str("cells")), OnlyRuns: onlyRuns, Stages: stages,
-		KeepWorkspace: ns.Bool("keep_workspace"), DryRun: ns.Bool("dry_run"), Synthesize: !ns.Bool("no_synthesis"), Log: log})
+		KeepWorkspace: ns.Bool("keep_workspace"), CleanedByHand: ns.Bool("cleaned_by_hand"), DryRun: ns.Bool("dry_run"), Synthesize: !ns.Bool("no_synthesis"), Log: log})
 	if err != nil {
 		return 1, err
 	}

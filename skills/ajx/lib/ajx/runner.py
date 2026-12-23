@@ -38,18 +38,19 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as wait_futures
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
+from datetime import date, time as clock
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import agent_configuration, envcheck, environments, inputfiles, owncopy, plugins, reporter, render, spec as specmod
+from . import agent_configuration, envcheck, environments, inputfiles, older, owncopy, plugins, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
-from . import check_truth, known_values, leftout, util, worker_owner
+from . import check_truth, held_sign_in, known_values, leftout, util, worker_owner
 from .base import TEXT_EVENT_MAX, probe_command, resolve
 from .builtin.generic import IMAGE_RECORD, DockerRunner, image_id
-from .util import (check_stop, child_env, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
-                   run_shell, seconds_between, sha256_bytes, skill_fingerprint, stop_requested, stop_waits, write_json,
+from .util import (check_stop, child_env, clean, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
+                   run_shell, seconds_between, sha256_bytes, skill_fingerprint, stop_requested, stop_waits, stray_runs, write_json,
                    write_record)
 
 STAGES = ("prepare", "execute", "verify", "teardown", "normalize", "narrate", "release", "extract",
@@ -84,7 +85,7 @@ CLEANED_UP_FIRST = "this attempt was cleaned up before its worker started, so no
 def setup_may_have_run(spec, state):
     """A [[setup]] command of this attempt was started. An ajx that did not record that cannot say; then a trial
     with [[setup]] may have run it. Such an attempt is never prepared again."""
-    if "setup_started" in state:
+    if older.key_known(state, "setup_started"):
         return bool(state["setup_started"])
     return bool((spec or {}).get("setup"))
 
@@ -163,12 +164,38 @@ def same_inputs(saved, current):
     return saved == current
 
 
+def _same_check(then, now, check):
+    """A date has no JSON form of its own: the Go CLI of v1.2.3 wrote another one. A check plugin of the person's own
+    could write into its definition and give the result another name, before ajx took the definition first."""
+    dates = {k for k, v in check.items() if isinstance(v, (date, clock))}
+    if not plugins.is_builtin("check", check["type"]):
+        then = {k: v for k, v in then.items() if k in now} | {"name": now["name"]}
+    return same_inputs({k: v for k, v in then.items() if k not in dates}, {k: v for k, v in now.items() if k not in dates})
+
+
+def checked_otherwise(spec):
+    """The attempts that were checked with other checks than the trial has now. Each keeps the full definition of
+    its checks in verify.json, so this holds also where matrix-plan.json was written anew: the Python CLI of v1.2.3
+    did that after a changed check."""
+    found, checks, now = [], spec["verify"], task_inputs(spec)["verify"] or []
+    for path in sorted(Path(spec["trial"]["output_dir"]).glob("runs/*/verify.json")):
+        try:
+            saved = read_json(path, {})["checks"]
+            then = specmod.as_today(spec, [{**check["definition"], "name": check["name"]} for check in saved])
+        except (OSError, ValueError, RecursionError, KeyError, TypeError):
+            continue  # damaged, or without definitions: nothing to compare
+        if len(then) != len(now) or not all(map(_same_check, then, now, checks)):
+            found.append(path.parent.name)
+    return found
+
+
 def inputs_since(spec):
     """Compares the files a check can read, and what the trial file says about checks and conditions, with
     those the recorded attempts were made with (InputCheck)."""
     c = inputfiles.check(spec)
     meta = read_json(Path(spec["trial"]["output_dir"]) / "matrix-plan.json", {}) or {} if c.started else {}
-    if "task_inputs" in meta and not same_inputs(specmod.as_today(spec, meta["task_inputs"]), task_inputs(spec)):
+    if "task_inputs" in meta and not same_inputs(specmod.as_today(spec, meta["task_inputs"]), task_inputs(spec)) \
+            or c.started and checked_otherwise(spec):
         c.changed.insert(0, f"the checks, commands or task inputs in {Path(spec['path']).name} (changed)")
     if other := other_trial(spec["trial"]["output_dir"], meta, spec):
         c.changed.append(f"the trial folder: {other!r} -> {os.path.dirname(spec['path'])!r}")
@@ -1065,6 +1092,8 @@ def _note_reporter_renewal(spec, config):
 
 def purge_left_reporter_folders(spec, scratch, log=lambda line: None):
     """Remove the private folders that a killed ajx left of the report call whose own folder is scratch."""
+    if held_sign_in.hold_left_call(spec, scratch):
+        return
     for left in util.ReporterFolder.left(spec, scratch):
         _note_reporter_renewal(spec, left.path)
         _purge_reporter_copy(left.path, log)
@@ -1091,7 +1120,10 @@ def _purge_old_synthesis_copy(spec, out, log):
     if (out / "synthesis").is_symlink():
         return   # it leads to a person's folder; the run refuses it next
     limit = int(spec["trial"].get("narrate_timeout_seconds") or 900) + 60
+    held_sign_in.tell_held_calls(out / "synthesis")
     for scratch in _reporter_folders(out / "synthesis"):
+        if held_sign_in.hold_left_call(spec, scratch):
+            continue
         purge_left_reporter_folders(spec, scratch, log)
         try:   # up to version 1.2.3 the copy lay in the output folder
             made = (scratch / "config").stat().st_mtime  # the copy's own time is that of the original
@@ -1114,6 +1146,8 @@ def _holds_nothing(path):
 def _unlock_tree(root):
     """Let the caller read what is theirs in the tree and was closed to them too. Whether it changed something."""
     changed = False
+    if os.path.islink(root):  # os.walk would follow it, perhaps to the person's own files
+        return changed
 
     def unlock(path):
         nonlocal changed
@@ -1249,7 +1283,7 @@ def _free_name(prefix):
     return f"{prefix}{n}"
 
 
-def _archive_left_message(run_id, left, differs, unpruned=()):
+def _archive_left_message(run_id, left, differs, unpruned=(), older_tried=False):
     """What a finished copy left behind (Go runner.archiveLeftMessage)."""
     parts = []
     if unpruned:
@@ -1259,9 +1293,14 @@ def _archive_left_message(run_id, left, differs, unpruned=()):
             "Take out what is yours; then remove it, or make it removable (files made by another user, such as root in a "
             f"container, need that user) and run `ajx run <trial> --runs {run_id} --stages archive`.")
     if left:
+        has = (f"a complete copy is in the run folder, but the original could not be removed: {', '.join(left)}. "
+               "Nothing is lost.")
+        if older_tried:
+            has = ("the copy in the run folder holds all that is left of the original, which could not be removed: "
+                   f"{', '.join(left)}. An older ajx tried to archive it before: if it tried more than once, files may be "
+                   "missing in both.")
         parts.append(
-            "a complete copy is in the run folder, but the original could not be removed: "
-            f"{', '.join(left)}. Nothing is lost. To finish, make the original removable (`chmod -R u+w` for "
+            f"{has} To finish, make the original removable (`chmod -R u+w` for "
             "read-only folders; files made by another user, such as root in a container, need that user) and run "
             f"`ajx run <trial> --runs {run_id} --stages archive`: ajx compares the original with the copy first and removes it only "
             "when the copy holds all of it. That run is always safe to repeat.")
@@ -1275,6 +1314,58 @@ def _archive_left_message(run_id, left, differs, unpruned=()):
 
 
 NO_VERDICT = "A check has nothing to look at, so none is recorded as failed and the attempt gets no verdict"
+
+
+def broken_link(spec):
+    """A link among the starting files that leads nowhere; None for none. The copy follows links, so no attempt
+    can start with it."""
+    fixture = spec["task"]["fixture_dir"]
+    if not fixture:
+        return None
+    leave_out = specmod.fixture_filter(spec, os.path.join(spec["trial"]["workspace_root"], "attempt"))
+    seen = set()  # linked folders, so a link that leads back ends
+
+    def look(folder):
+        real = os.path.realpath(folder)
+        if real in seen:
+            return None
+        seen.add(real)
+        try:
+            names = sorted(os.listdir(folder))
+        except OSError:
+            return None
+        for name in names:
+            path = os.path.join(folder, name)
+            if leave_out(folder, [name]):
+                continue
+            if os.path.islink(path) and not os.path.exists(path):
+                return os.path.relpath(path, fixture)
+            if os.path.isdir(path) and (found := look(path)):
+                return found
+        return None
+    return look(fixture)
+
+
+def environment_fixture(spec, workspace):
+    """Refuse starting files that cannot go into an environment: a special file, or a link. A link to a file
+    inside the starting files is fine: the copy holds that file, as it does without an environment profile."""
+    fixture = spec["task"]["fixture_dir"]
+    if not fixture:
+        return
+    leave_out, root = specmod.fixture_filter(spec, workspace), os.path.realpath(fixture)
+    for folder, names, files in os.walk(fixture):
+        # A link is looked at even when the copy would leave it out, as in the Go CLI.
+        names[:] = [n for n in names if os.path.islink(os.path.join(folder, n)) or not leave_out(folder, [n])]
+        for source in (os.path.join(folder, n) for n in sorted(names + files)):
+            mode = os.lstat(source).st_mode
+            if stat.S_ISREG(mode) or stat.S_ISDIR(mode):
+                continue
+            target = os.path.realpath(source)
+            if stat.S_ISLNK(mode) and target.startswith(root + os.sep) and os.path.isfile(target):
+                continue
+            raise RuntimeError("environment fixtures must contain only regular files and directories; "
+                               "symlinks must lead to a file among them, and special files are not copied: "
+                               + os.path.relpath(source, fixture))
 
 
 def _place_of(folder):
@@ -1328,10 +1419,12 @@ def made_elsewhere(run_dir, state):
     return _locate(run_dir, state)[1]
 
 
-class Run:
+class Run(held_sign_in.Holder):
     _check_leftovers = ()  # what the checks left running (util.Leftover)
     _checks_ran = False    # checks of this attempt ran since their processes were last ended
     _wanted = STAGES  # the stages of this call
+    cleaned_by_hand = False  # see run_matrix
+    _owed_inside = False  # a cleanup command that is still owed runs in the attempt's environment
     _had_room = False  # disk space was set aside; when it is gone, the disk was full
     _unsaved = False  # state.json is older than self.state: the last write of it failed
     _changed = ""  # recovery: what changed since the attempt, so its checks cannot be asked
@@ -1345,6 +1438,7 @@ class Run:
         self.spec, self.cell, self.rep, self.log = spec, cell, rep, never_raising(log)
         self.run_id = f"{cell['id']}-r{rep}"
         self._gate = SimpleNamespace(open=True)  # see go()
+        self.crowd = None  # the attempts of this call; None: this one runs outside run_matrix
         self._auth_cleaned = False  # the auth plugin's own cleanup was called: once per copy
         self._git_asked = False     # whether git leaves the run folder out is settled
         self.out_dir = Path(spec["trial"]["output_dir"])
@@ -1363,6 +1457,9 @@ class Run:
         if not isinstance(self.state, dict):
             raise specmod.SpecError(f"{self.run_id}: state.json contains no run state; preserve the evidence and use a "
                                     "new output directory")
+        if older.setup_began(self.state, spec, self.run_dir):
+            self.state["setup_started"] = self.state["setup_by_older"] = True
+            older.drop_teardown(self.state, self.run_dir)
         marks = self.state.get("stages")
         if not isinstance(marks, dict):
             raise specmod.SpecError(f"{self.run_id}: state.json has no valid stages object; refusing to treat it as an "
@@ -1390,10 +1487,10 @@ class Run:
         if saved:
             if saved != self.contract_sha256:
                 # Upgrade old fingerprints only when every original field still matches.
-                older = [contract_of(spec["_older"], c) for c in (spec.get("_older") or {}).get("cells", [])
-                         if c["id"] == cell["id"]]
+                older_read = [contract_of(spec["_older"], c) for c in (spec.get("_older") or {}).get("cells", [])
+                              if c["id"] == cell["id"]]
                 if not any(contract_matches(saved, c, key) for c in
-                           (contract, {**contract, "agent_configuration": self.configuration_profile}, *older)):
+                           (contract, {**contract, "agent_configuration": self.configuration_profile}, *older_read)):
                     raise specmod.SpecError(f"{self.run_id}: environment, agent configuration, or task changed; "
                                             "use a new trial output directory for a new comparison")
                 if not read_only and not self.contract_sha256.startswith("names "):
@@ -1508,6 +1605,8 @@ class Run:
         return self.status(stage) == "done"
 
     def mark(self, stage, status, **extra):
+        if status == "running" and self.crowd:
+            self.crowd.starts(self, stage)
         before = self.state["stages"].get(stage) or {}
         started = {"started_at": before.get("at")} if before.get("status") == "running" else {}
         self.state["stages"][stage] = {"status": status, "at": now(), **started, **extra}
@@ -1659,7 +1758,7 @@ class Run:
             "unset_env": unset, "runner": self.runner, "auth": self.auth,
             "check_env": {**env, **envcheck.check_vars(self.spec, self.state.get("run_token", ""))},
             "environment_profile": self.environment_profile, "log": lambda text: self.log(f"[{self.run_id}] {text}"),
-            "agent_configuration_profile": self.configuration_profile,
+            "agent_configuration_profile": self.configuration_profile, "stray": self._note_stray,
         }
         if not self.environment_profile:  # with the docker runner these run on the host
             owncopy.own_env(self.spec, workspace, ctx["check_env"], True)
@@ -1690,7 +1789,9 @@ class Run:
         root = Path(self.spec["trial"]["workspace_root"])
         util.agent_folders(root, [])
         if self.state.get("paths"):  # ajx was killed in an earlier prepare: its folders are about to be forgotten
+            self._refuse_when_held()
             self._leave_no_sign_in()
+        self._watch_sign_ins()
         self.state.setdefault("setup_started", False)  # on record: until it is true, this attempt can be prepared again
         # Unnamed random dirs: nothing in the path reveals an evaluation, a cell, or a sibling run.
         # The two folders that a copy of the sign-in can lie in have a root of their own.
@@ -1717,20 +1818,15 @@ class Run:
         self.state.pop("archived", None)
         self.state.pop("files_gone", None)
         self.state["stages"].pop("archive", None)
-        self.state["run_token"] = _rand()
+        self.state["archive_tried"] = False
+        self.state.setdefault("setup_started", False)   # its absence marks an older ajx (older.setup_began)
+        self.state["run_token"] = self.state["prepare_token"] = _rand()   # see older.key_known
         self.save()
         if self.spec["task"]["fixture_dir"]:
             # ajx's own folders inside the fixture (reports, earlier workspaces) are not the person's files.
             leave_out = specmod.fixture_filter(self.spec, paths["workspace"])
             if self.environment_profile:
-                for folder, names, files in os.walk(self.spec["task"]["fixture_dir"]):
-                    # A link is refused below even when the copy would leave it out, as in the Go CLI.
-                    names[:] = [n for n in names if os.path.islink(os.path.join(folder, n)) or not leave_out(folder, [n])]
-                    for source in (Path(folder) / n for n in names + files):
-                        mode = source.lstat().st_mode
-                        if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
-                            raise RuntimeError("environment fixtures must contain only regular files and directories; "
-                                               "symlinks and special files are not copied")
+                environment_fixture(self.spec, paths["workspace"])
             shutil.copytree(self.spec["task"]["fixture_dir"], paths["workspace"], dirs_exist_ok=True, ignore=leave_out)
             owncopy.own_copy(self.spec, paths["workspace"])
             self.state["fixture_in_git"] = util.in_repository(self.spec["task"]["fixture_dir"])
@@ -1760,6 +1856,8 @@ class Run:
         before = _files_in(folders)
         self._prepare_auth(ctx)
         self.state["sign_in_copied"] = _files_in(folders) > before
+        if hasattr(self.auth, "sign_in_source") and os.path.lexists(os.path.join(paths["config_dir"], "auth.json")):
+            self.state["sign_in_copy_of"] = str(self.auth.sign_in_source())
         if self.environment_profile:
             self.runner.restore_worker_ownership(ctx)
         ctx["check_env"] = {**(ctx.get("check_env") or {}), check_truth.CHECK_MARK: check_truth.SETUP_MARK}
@@ -1777,19 +1875,25 @@ class Run:
             self.state["stages"].pop("teardown", None)
             self.save()
         setup_results = []
-        for cmd in self.spec["setup"]:
-            check_stop()  # a parallel run was stopped: start no further command
-            if not self.state.get("setup_started"):
-                self.state["setup_started"] = True  # on disk first: a command can make something and then fail
-                self.save()
-            res = self._command(cmd, ctx)
-            setup_results.append({k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at",
-                                                       "stopped_at", "stdout", "stderr", "location")})
-            write_record(self.run_dir / "setup.json", setup_results)
-            if res["exit_code"] != 0:
-                raise RuntimeError(f"setup command failed: {cmd['run']!r} exit={res['exit_code']}")
-            if self.environment_profile and cmd["location"] == "host":
-                self.runner.restore_worker_ownership(ctx)
+        try:
+            with self._trial_commands():
+                for cmd in self.spec["setup"]:
+                    check_stop()  # a parallel run was stopped: start no further command
+                    if not self.state.get("setup_started"):
+                        self.state["setup_started"] = True  # on disk first: a command can make something and then fail
+                        self.save()
+                    res = self._command(cmd, ctx)
+                    setup_results.append({k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at",
+                                                               "stopped_at", "stdout", "stderr", "location")})
+                    write_record(self.run_dir / "setup.json", setup_results)
+                    if res["exit_code"] != 0:
+                        raise RuntimeError(f"setup command failed: {cmd['run']!r} exit={res['exit_code']}")
+                    if self.environment_profile and cmd["location"] == "host":
+                        self.runner.restore_worker_ownership(ctx)
+        finally:   # also when one fails
+            places, missing = held_sign_in.watch(self.spec)
+            if not missing:
+                self._note_sign_ins(places)
         write_record(self.run_dir / "setup.json", setup_results)
         if self.environment_profile:
             report = self.state.get("environment_report") or {}
@@ -1919,7 +2023,10 @@ class Run:
         self.worker_ran = True
         requested = {k: self.cell.get(k) for k in ("harness", "model", "effort", "config", "auth")}
         self.state["execute"] = {**planned, "requested": requested, "started_at": now(), "stopped_at": None,
-                                 "stop_reason": "running", "process_record": str(self.process_record)}
+                                 "stop_reason": "running", "process_record": str(self.process_record),
+                                 **({"attempts_at_once": self.crowd.limit} if self.crowd else {}),  # until the task ends
+                                 # tells an ajx that records a runner's container from an older one (older.worker)
+                                 "runner_stop": None}
         self.save()
         problems = specmod.setting_problems(self.spec, self.cell)
         try:
@@ -1937,7 +2044,8 @@ class Run:
                          "attempt raise repetitions, or use a new output_dir")
             raise
         stop = "timeout" if proc["timed_out"] else ("exit" if proc["exit_code"] == 0 else f"exit_{proc['exit_code']}")
-        self.state["execute"] = {**self.state["execute"], **proc, "stop_reason": stop}
+        self.state["execute"] = {**self.state["execute"], **proc, "stop_reason": stop,
+                                 **({"attempts_at_once": self.crowd.task_ended(self)} if self.crowd else {})}
         if proc.get("argument_problem"):
             self.log(f"[{self.run_id}] {envcheck.worker_problem(self.state)}")
         if not worker_owner.launched(self.process_record):
@@ -1961,10 +2069,12 @@ class Run:
         leftovers, self._check_leftovers = self._check_leftovers, []
         try:
             for left in leftovers:
-                left.stop()
+                for stray in left.stop():
+                    self._note_stray(stray)
         except BaseException:  # another Ctrl-C: no more waiting, but none stays
             for left in leftovers:
-                left.kill()
+                for stray in left.kill():
+                    self._note_stray(stray)
             raise
         finally:
             if self._checks_ran:
@@ -1990,6 +2100,19 @@ class Run:
         else:
             end()
             end_owed_check_servers()
+
+    def _note_stray(self, stray):
+        """Keep what a stopped command left running, for the teardown's answer."""
+        self.state.setdefault("still_running", []).append(stray)
+        self.log(f"[{self.run_id}] a command was stopped, but ajx could not end this process of it: {stray['name']}. "
+                 "End it yourself")
+
+    def _strays(self):
+        """The names of those of them that run now; the others are forgotten."""
+        kept = [stray for stray in self.state.pop("still_running", ()) if stray_runs(stray)]
+        if kept:
+            self.state["still_running"] = kept
+        return [stray["name"] for stray in kept]
 
     def stage_verify(self):
         follows = True  # an interruption runs the teardown itself
@@ -2035,6 +2158,8 @@ class Run:
             removed = not unknown and (self.state.get("execute") or {}).get("removed_workspace")
             if not unknown and not removed and self._needs_released(check):
                 unknown = "the attempt's environment is released"
+            definition = json.loads(json.dumps(check, default=str))  # as task_inputs, and before the plugin could change it
+            name = definition.pop("name")
             if unknown:
                 res = {"passed": False, "not_made": True, "detail": f"could not check: {unknown}"}
             elif removed:
@@ -2078,8 +2203,8 @@ class Run:
                 res = {**res, "passed": False, "not_made": True, "detail":
                        "could not check: before it was asked, ajx had ended or cleaned up what the worker left, so it means "
                        f"nothing that it {'passed' if res['passed'] else 'failed'} ({res['detail']})"}
-            results.append({"name": check["name"], "type": check["type"], "scope": check.get("scope"),
-                            "definition": {k: v for k, v in check.items() if k != "name"}, **known_values.hide_all(res),
+            results.append({"name": name, "type": check["type"], "scope": check.get("scope"), "definition": definition,
+                            **known_values.hide_all(res), "name": name, "definition": definition,
                             **({"auth_errors": errors} if errors else {})})
         passed = sum(1 for r in results if r["passed"])
         total = len(results)
@@ -2357,25 +2482,87 @@ class Run:
                     proven = worker_owner.stop_recorded(self.process_record)
                 except worker_owner.WorkerStopError as exc:
                     self._worker_unconfirmed(str(exc))
-                if recovery and self.environment_profile and self.environment_profile["backend"] != "local":
-                    # The docker client ended; the process inside the container did not.
-                    ex["environment_abort"] = self.runner.abort(self.ctx())
-                    if ex["environment_abort"].get("confirmed") is not True:
-                        self._worker_unconfirmed("the environment did not confirm that its workers stopped")
+                if recovery:
+                    self._stop_environment_worker(ex)
                 if proven:
                     self.state.setdefault("worker_left_running", False)
                 self._worker_stopped(proven, util.ENDED if proven else
                                      worker_owner.unproven_reason(self.process_record))
-            elif ex.get("pid") and not ex.get("reaped"):  # an attempt of an older ajx
-                try:
-                    active = worker_owner.group_active(int(ex["pid"]))
-                except (worker_owner.WorkerStopError, ValueError, TypeError):
-                    active = True
-                if active:
-                    self._worker_unconfirmed("launch identity is missing; the original worker cannot be safely "
-                                             "identified")
-                self._worker_stopped(False, "the group of an attempt without a launch record has no live members; "
-                                            "no signal sent")
+            elif ex:
+                self._end_older_worker(ex)
+
+    def _end_older_worker(self, ex):
+        """An older ajx kept no launch record: its worker is never signalled."""
+        reason = older.worker(self.state, self.run_dir)
+        if reason:   # the run refused before it came here
+            self._worker_unconfirmed(reason)
+        if ex.get("pid") and not ex.get("reaped") and not older.ended(self.run_dir):
+            pid = ex["pid"]
+            try:
+                active = worker_owner.group_active(int(pid))
+            except (worker_owner.WorkerStopError, ValueError, TypeError):
+                active = True
+            if active:
+                self._worker_unconfirmed(
+                    "launch identity is missing; the original worker cannot be safely identified, and process group "
+                    f"{pid} still runs. End it if it is the worker (`ps -o pid,lstart,args -g {pid}`); if it is another "
+                    f"program, {older.way_out(self.run_dir)}")
+            self._worker_stopped(False, "the group of an attempt without a launch record has no live members; "
+                                        "no signal sent")
+            return
+        if not self._released():
+            self._stop_environment_worker(ex)
+        stopped = (ex.get("environment_abort") or {}).get("confirmed") is True
+        self._worker_stopped(False, older.STOPPED if stopped else older.ENDED)
+
+    def _stop_environment_worker(self, ex):
+        """The docker client ended; the process inside an environment profile's container did not."""
+        if self.environment_profile and self.environment_profile["backend"] != "local":
+            ex["environment_abort"] = self.runner.abort(self.ctx())
+            if ex["environment_abort"].get("confirmed") is not True:
+                self._worker_unconfirmed("the environment did not confirm that its workers stopped")
+
+    def _owed_teardown(self):
+        """Compare a cleanup that is not confirmed with the commands the trial names now. The attempt's own commands, as
+        recorded when it was made, count: owed are those that did not end well yet and that the trial no longer has.
+        Also returned: what teardown.json holds about its commands that do not run now."""
+        status = (self.state.get("teardown") or {}).get("status")
+        if (not status and self.done("teardown")) or self._own_cleanup_done():
+            return [], []
+        # without an environment profile every command runs on this machine, whatever it says
+        key = lambda run, location: (specmod.as_today(self.spec, run), location if self.environment_profile else None)  # noqa: E731
+        runs = {key(c["run"], c.get("location")) for c in self.spec["teardown"]}
+        try:
+            saved = read_json(self.run_dir / "teardown.json", []) or []
+        except (OSError, ValueError):
+            saved = []
+        saved = [r for r in saved if isinstance(r, dict)]
+        plan = read_json(self.out_dir / "matrix-plan.json", {}) or {}
+        # without task_inputs an older ajx made the attempt
+        wrote = ((plan["task_inputs"] or {}).get("teardown") or [] if "task_inputs" in plan
+                 else [{"run": r.get("cmd"), "location": r.get("location")} for r in saved])
+        # What ended well beside a stopped command that still ran proves nothing: that one could go on making things.
+        before = self.state.get("teardown") or {}
+        unsure, owes = before.get("still_running") or self.state.get("still_running"), before.get("owed") or []
+        carry, owed = [], []
+        for cmd in wrote:
+            k = key(cmd["run"], cmd.get("location"))
+            if k in runs:
+                continue
+            runs.add(k)  # the same command twice counts once
+            same = [r for r in saved if key(r.get("cmd"), r.get("location")) == k][-1:]
+            carry += same
+            last = same[0] if same else {}
+            if unsure or cmd["run"] in owes or last.get("exit_code") != 0 or last.get("timed_out") or last.get("auth_errors"):
+                owed.append(cmd)
+        self._owed_inside = any(c.get("location") == "environment" for c in owed)
+        return carry, [c["run"] for c in owed]
+
+    def _own_cleanup_done(self):
+        """The attempt's own commands had ended well once, or the person said so. What later runs of other commands do is
+        told, but nothing is owed."""
+        state = self.state.get("teardown") or {}
+        return state.get("status") == "ok" or bool(state.get("own_done"))
 
     def _teardown_commands(self, ctx, results):
         """Run each [[teardown]] command. False: no workspace."""
@@ -2422,17 +2609,20 @@ class Run:
                 or (self.state.get("environment_cleanup") or {}).get("confirmed") is not True
                 or util.worker_may_run(self.state)):
             return False
+        if self.state["teardown"].get("by_hand"):
+            return True
         commands = self.spec["teardown"]
         try:
             ran = read_json(self.run_dir / "teardown.json", []) or []
         except (OSError, ValueError):
             return False
-        if not isinstance(ran, list) or len(ran) != len(commands):
+        if not isinstance(ran, list):
             return False
-        for saved, cmd in zip(ran, commands):
-            if (not isinstance(saved, dict) or (specmod.as_today(self.spec, saved.get("cmd")), saved.get("location")) != (cmd["run"], cmd.get("location"))
-                    or not cmd.get("allow_auth_errors")
-                    and (saved.get("allowed_auth_errors") or auth_errors_of(saved, "stdout", "stderr"))):
+        for cmd in commands:  # the record can also hold commands that the trial no longer has
+            saved = [r for r in ran if isinstance(r, dict)
+                     and (specmod.as_today(self.spec, r.get("cmd")), r.get("location")) == (cmd["run"], cmd.get("location"))]
+            if not saved or not cmd.get("allow_auth_errors") and any(
+                    r.get("allowed_auth_errors") or auth_errors_of(r, "stdout", "stderr") for r in saved):
                 return False
         return not commands or any(cmd.get("location") == "environment" for cmd in commands)
 
@@ -2447,16 +2637,35 @@ class Run:
             self.log(f"[{self.run_id}] teardown is confirmed and its environment is released; nothing is repeated")
             return
         ctx = self.ctx()
-        results = []
+        results, owed = self._owed_teardown()
+        extra = {**({"owed": owed} if owed else {}), **({"own_done": True} if self._own_cleanup_done() else {})}
+        if self.cleaned_by_hand:
+            if self.done("prepare") and self.status("execute") not in TERMINAL:
+                raise RuntimeError("the worker of this attempt has not run yet, so there is nothing to confirm")
+            self._ensure_worker_stopped()
+            if left := self._strays():
+                record = self.state.get("teardown") or {}
+                if record.get("status") in (None, "ok", "skipped"):
+                    record = {"status": "failed", "commands": 0, "failed": [], "auth_errors": []}
+                self.state["teardown"] = {**record, "still_running": left}
+                self.log(f"[{self.run_id}] cleanup is not confirmed: {', '.join(left)} still runs, a command that ajx stopped, "
+                         "and can still make things. End it, look again at what it made, then repeat this")
+                self.save()
+                return
+            self.state["teardown"] = {"status": "ok", "commands": 0, "failed": [], "auth_errors": [], "by_hand": now()}
+            self.log(f"[{self.run_id}] cleanup is confirmed by hand (--cleaned-by-hand): no command ran")
+            self.save()
+            return
         retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
         rerun = "repeats" if self._setup_cut() else "does not repeat"
         earlier = self.state.get("teardown")
+        beside = self._strays()  # the stopped commands that run beside this cleanup
         if self.spec["teardown"]:
             # Until every command has finished, the cleanup is unfinished. A stop that cuts it
             # (a second Ctrl-C, a signal) leaves this record, so nothing reads it as confirmed:
             # a rerun does not repeat a cleanup that a signal interrupted. (After a kill of ajx
             # the stage is still "running", and a rerun does repeat it.)
-            self.state["teardown"] = {"status": "unfinished", "commands": 0, "failed": [], "auth_errors": []}
+            self.state["teardown"] = {"status": "unfinished", "commands": 0, "failed": [], "auth_errors": [], **extra}
             try:
                 if not (self.run_dir / "teardown.json").exists():  # the notices link to it
                     write_record(self.run_dir / "teardown.json", results)
@@ -2479,7 +2688,11 @@ class Run:
                                                          "reason": "worker termination is unconfirmed"}
                     self.save()
                     raise
-                ran = self._teardown_commands(ctx, results)
+                if self.spec["teardown"]:
+                    with suppress(held_sign_in.SignInHeldError):   # before these commands: what they change is no agent's doing
+                        self._refuse_when_held()
+                with self._trial_commands():
+                    ran = self._teardown_commands(ctx, results)
         except OSError as exc:
             if not results:  # the record comes first: no command was started
                 self._teardown_not_run(exc)
@@ -2494,27 +2707,57 @@ class Run:
                          f"it; resources the task created may still exist; finish it with "
                          f"`ajx run <trial> --runs {self.run_id} --stages {retry}`")
             raise
-        self.state["teardown"] = envcheck.teardown_summary(results, len(self.spec["teardown"]), ran)
+        summary = envcheck.teardown_summary(results, len(self.spec["teardown"]), ran)
+        if owed and summary["status"] == "ok":
+            summary["status"] = (earlier or {}).get("status") or "skipped"
+        self.state["teardown"] = summary
+
+        def still_runs():  # it can still make what the teardown was to remove, and so could one that ended meanwhile
+            more = [name for name in self._strays() if name not in beside]
+            beside.extend(more)
+            if beside:
+                summary["still_running"] = beside
+                if summary["status"] == "ok":
+                    summary["status"] = "failed"
+            if summary["status"] != "ok":
+                summary.update(extra)
+            return more
+
+        still_runs()
         try:
             write_record(self.run_dir / "teardown.json", results)
-            self.save()
+            self.save()  # before the wait below: a stop in it does not undo what has passed
         except OSError as exc:
             raise RuntimeError(f"{len(results)} of {len(self.spec['teardown'])} teardown command(s) ran, but that could not "
                                f"be recorded (a rerun runs them again): {exc}") from exc
-        if self.state["teardown"]["status"] == "skipped" and self.environment_profile:
+        cut = None
+        try:
+            self._stop_check_leftovers()
+        except BaseException as exc:  # noqa: BLE001 - raised below, once the answer is said
+            cut = exc
+        if still_runs():
+            try:
+                self.save()
+            except OSError as exc:
+                cut = cut or RuntimeError(f"the cleanup's answer could not be recorded: {exc}")
+        if self.state["teardown"]["status"] == "skipped" and not ran and self.environment_profile:
             self.log(f"[{self.run_id}] teardown skipped: its commands run in {ctx['workspace']}, and that folder is gone, so "
                      "they cannot be run any more. Resources the task created may still exist: look for them and remove "
                      f"them yourself. Then `ajx run <trial> --runs {self.run_id} --stages release,render,archive` gives up "
                      "the environment")
-        elif self.state["teardown"]["status"] == "skipped":
+        elif self.state["teardown"]["status"] == "skipped" and not ran:
             folder = shlex.quote(str(ctx["workspace"]))
             self.log(f"[{self.run_id}] teardown skipped: its commands run in {ctx['workspace']}, and that folder is gone. "
                      f"Resources the task created may still exist. If the files can come back (a disk that is not mounted), bring "
                      f"them back first. Else make the folder again (`mkdir -p {folder}`), then `ajx "
-                     f"run <trial> --runs {self.run_id} --stages {retry}`")
+                     f"run <trial> --runs {self.run_id} --stages {retry}`"
+                     + render.teardown_owed(self.state))
         elif self.state["teardown"]["status"] != "ok":
             self.log(f"[{self.run_id}] teardown {self.state['teardown']['status']}: resources the task created may "
-                     f"still exist; see teardown.json, then `ajx run <trial> --runs {self.run_id} --stages {retry}`")
+                     f"still exist; see teardown.json, then `ajx run <trial> --runs {self.run_id} --stages {retry}`"
+                     + render.teardown_owed(self.state))
+        if cut:
+            raise cut
         env = read_json(self.run_dir / "environment.json", {})
         if self.environment_profile:
             try:
@@ -2535,7 +2778,7 @@ class Run:
 
     def stage_normalize(self):
         ctx = self.ctx()
-        tel = self.harness.normalize(ctx, "execute")
+        tel = clean(self.harness.normalize(ctx, "execute"))   # a plugin can parse by itself
         if lost := envcheck.output_lost(self.state):
             tel["limitations"].append(lost)
             for count in ("tool_status", "usage_status"):
@@ -2609,7 +2852,7 @@ class Run:
             if proc:
                 self.state["narrate"] = proc
                 self.save()
-                ntel = self.harness.normalize(ctx, "narrate", exclude_message_ids=tel.get("message_ids") or [])
+                ntel = clean(self.harness.normalize(ctx, "narrate", exclude_message_ids=tel.get("message_ids") or []))
                 write_json(self.run_dir / "telemetry.narrate.json", ntel)
                 text = (ntel.get("final_text") or "").strip()
         rejected = narration_rejection(text, ntel) if proc else None
@@ -2681,7 +2924,7 @@ class Run:
                 or (self.state.get("teardown") or {}).get("status") != "ok")
 
     def _teardown_in_environment(self):
-        return any(cmd.get("location") == "environment" for cmd in self.spec["teardown"])
+        return self._owed_inside or any(cmd.get("location") == "environment" for cmd in self.spec["teardown"])
 
     def _in_container(self):
         return bool(self.environment_profile) and self.environment_profile["backend"] == "container"
@@ -2771,6 +3014,11 @@ class Run:
     def _purge_credentials(self, again=False):
         """Purge known files through owned directory fds; defer hooks until confirmed release.
         `again`: do not call the auth plugin's own cleanup a second time."""
+        self._refuse_when_held()
+        if "sign_in_places" in self.state and self.state.get("sign_ins_checked") is not True and not util.worker_may_run(self.state):
+            self.state["sign_ins_checked"] = True   # before the copy goes: a later ajx must not miss it
+            with suppress(OSError):   # the copy goes also when the disk is full
+                self.save()
         paths = self.state.get("paths", {})
         archived = self.state.get("archived") or {}
         owned = self.state.get("owned_paths")
@@ -2822,8 +3070,6 @@ class Run:
                         errors.append(f"{key}: {type(exc).__name__}")
                         if isinstance(exc, PermissionError):
                             blocked.append(root)
-                    if confirmed and not archived.get(key):  # before the archive takes the folder into the output folder
-                        util.keep_original(roots[key][0])
             if blocked:
                 more = [error for error in errors if not error.endswith(": PermissionError")]
                 raise RuntimeError(
@@ -2843,23 +3089,29 @@ class Run:
     def _leave_no_sign_in(self):
         """The last act of a run, however it ends: also after an error of ajx's own, a failed archive, or with
         --keep-workspace. The stages remove the copy in good order; this is for all the ways past them."""
+        held = False
         try:
             self._purge_credentials(again=self._auth_cleaned or bool(self.state.get("archived")))
+        except held_sign_in.SignInHeldError:
+            held = True
         except Exception as exc:  # noqa: BLE001
             if self.state.get("sign_in_copied") is not False:
                 self.log(f"[{self.run_id}] a copy of the sign-in may still be in "
                          f"{(self.state.get('paths') or {}).get('config_dir')}; delete it there: {known_values.message(exc)}")
             elif self.status("archive") != "error":  # that one has said it
                 self.log(f"[{self.run_id}] ajx copied no sign-in, but could not look for one that the worker may have left: {known_values.message(exc)}")
-        if (self.state.get("teardown") or {}).get("status") == "ok" or self.done("teardown") and not self.spec["teardown"]:
+        if not held and ((self.state.get("teardown") or {}).get("status") == "ok" or self.done("teardown") and not self.spec["teardown"]):
             try:
                 self._remove_host_context()  # with --keep-workspace no archive does it; a failed teardown needs it again
             except (OSError, RuntimeError) as exc:
                 self.log(f"[{self.run_id}] a sign-in made by a host command may still be in "
                          f"{self.state.get('host_dir') or self.run_dir / 'host-environment'}; delete it there: {exc}")
+        held_sign_in.tell_held_calls(self.run_dir)
         for scratch in _reporter_folders(self.run_dir):  # a killed ajx left it; this run holds the lock
             def log(line):
                 self.log(f"[{self.run_id}] {line}")
+            if held_sign_in.hold_left_call(self.spec, scratch):
+                continue
             _note_reporter_renewal(self.spec, scratch / "config")
             _purge_reporter_copy(scratch, log)
             purge_left_reporter_folders(self.spec, scratch, log)
@@ -2888,7 +3140,7 @@ class Run:
             waits.append("teardown")
         return waits
 
-    def _leave_out(self):
+    def _leave_out(self, copies=()):
         """Take out of the workspace what is not kept with the reports (leftout.py), and say so once. True: that
         could not be done, so the whole workspace stays where it is, outside the reports."""
         paths = self.state.get("paths") or {}
@@ -2913,6 +3165,7 @@ class Run:
                 if not isinstance(exc, PermissionError) or not _unlock_tree(workspace):
                     raise
                 names = look()
+            names = [*names, *(path for path in copies if not any(path == name or path.startswith(name.rstrip("/") + "/") for name in names))]
             waits = self._still_needed() if names else []
             if waits:
                 self.state["workspace_waits"] = True
@@ -2931,7 +3184,8 @@ class Run:
                         f"`--runs {self.run_id} --stages archive,render`" if isinstance(exc, PermissionError) else ""))
             return True
         if names:
-            self.state["left_out"] = sorted({*(self.state.get("left_out") or []), *names})
+            shown = [os.fsencode(name).decode("utf-8", "replace") for name in names]   # state.json holds no broken text
+            self.state["left_out"] = sorted({*(self.state.get("left_out") or []), *shown})
             self.save()
             self.log(f"[{self.run_id}] not kept with the reports, as it can hold secrets: {leftout.listing(names)}. The worker "
                      "and the checks had all of it; --keep-workspace keeps it, outside the reports")
@@ -2974,16 +3228,32 @@ class Run:
             except BaseException as cleanup_exc:
                 exc.add_note(f"Credential purge also failed: {type(cleanup_exc).__name__}")
             raise
+        copied = held_sign_in.content(os.path.join(self._live_root("config_dir"), "auth.json"))   # Codex can have renewed it
         self._purge_credentials()
+        older_tried = self.state.setdefault("archive_tried", False)   # see _take_over_older
+
+        def holds(target, src):
+            """The older ajx copied first and then removed the original piece by piece."""
+            return older_tried and _tree_covers(target, src, same=True)
+
         left, differs, unpruned = [], [], []
         kept_files = self._kept_files()
-        stays = self._leave_out()
+        old_copy = str(self.run_dir / "workspace")   # stays as it is; what changed in the original since is told, not taken out
+        stays = not (older_tried and moved.get("workspace") == old_copy) \
+            and not holds(old_copy, paths.get("workspace") or "") and self._leave_out(self._sign_in_copies(copied))
         for key, dest in (("workspace", "workspace"), ("config_dir", "harness-config"), ("home_dir", "agent-home")):
             src = paths.get(key)
             owned = self.state.get("owned_paths")
             if key == "workspace" and src and not moved.get(key) and not os.path.lexists(self.run_dir / dest) and self._lost(src):
                 self.log(f"[{self.run_id}] archive: the worker's files are gone, nothing was kept: {src} did not exist any more")
-            if not src or not (owned is None or src in owned) or not Path(src).exists():
+            if not src or not (owned is None or src in owned):
+                continue
+            target = str(self.run_dir / dest)
+            if not Path(src).exists():
+                if older_tried and not moved.get(key) and os.path.isdir(target) and not os.path.islink(target) \
+                        and older.copied(self.state.get("archive_error"), src, self.run_dir):
+                    moved[key] = target   # the person removed what the older ajx could not
+                    self.log(f"[{self.run_id}] archive: {src} is gone; the copy that an older ajx made of it is in {target}")
                 continue
             if key == "workspace" and stays:
                 moved[key] = src
@@ -3001,11 +3271,13 @@ class Run:
                 except OSError as exc:
                     unpruned.append(f"{src} ({f'{exc.filename}: ' if exc.filename else ''}{exc.strerror or exc})")
                     continue
-            target = str(self.run_dir / dest)
             # A recorded copy is complete: an earlier archive made it and then could not
             # remove the original. What is left of that original must never replace it.
             # (prepare clears the record, so it always belongs to these originals.)
             copied = bool(moved.get(key)) and os.path.isdir(target) and not os.path.islink(target)
+            if not copied and holds(target, src):
+                copied = True
+                self.log(f"[{self.run_id}] archive: {target} holds all that is left in {src}; kept it")
             if not copied:
                 if os.path.lexists(target):
                     # A copy the state does not know. Remove it only when nothing is in it
@@ -3032,7 +3304,7 @@ class Run:
                     if isinstance(exc, PermissionError) or "Permission denied" in str(exc):
                         message += f" To finish: `{self._take_back(src)}`, then run the trial again."
                     if left or differs or unpruned:
-                        message += " Also: " + _archive_left_message(self.run_id, left, differs, unpruned)
+                        message += " Also: " + _archive_left_message(self.run_id, left, differs, unpruned, older_tried)
                     raise RuntimeError(message) from exc
             if moved.get(key) != target:
                 moved[key] = target
@@ -3073,7 +3345,7 @@ class Run:
             if changed:
                 write_record(self.run_dir / name, data)
         if left or differs or unpruned:
-            raise RuntimeError(_archive_left_message(self.run_id, left, differs, unpruned))
+            raise RuntimeError(_archive_left_message(self.run_id, left, differs, unpruned, older_tried))
 
     # ------------------------------------------------------------------ driver
 
@@ -3143,9 +3415,24 @@ class Run:
             if not keep_workspace:
                 self._files_left()
 
+    def _take_over_older(self):
+        """From here on this ajx records the containers of an attempt that an older one began."""
+        ex = self.state.get("execute")
+        if isinstance(ex, dict) and ex and not older.worker(self.state, self.run_dir):
+            ex.setdefault("runner_stop", None)
+        # Every ajx since v1.2.3 writes archive_tried when it begins to archive. An archive that failed without it was
+        # the older ajx's: what is left of the original can be less than its copy.
+        # An older one that prepared again after this ajx kept its keys, but made a new run_token.
+        if not older.key_known(self.state, "archive_tried") and self.status("archive") not in (None, "done"):
+            self.state["archive_tried"] = True
+            self.state["archive_error"] = self.state["stages"]["archive"].get("error")
+        if self.state.get("run_token"):
+            self.state["prepare_token"] = self.state["run_token"]
+
     def _detect_interrupted(self):
         # A stage that still runs was cut by a kill: since when, and when that was found. A command of the trial may
         # have written a file in that time (inputfiles._CommandTimes), whatever becomes of the stage's mark.
+        self._take_over_older()
         before = self.state["cut"] if isinstance(self.state.get("cut"), list) else []
         known = [c[0] for c in before if isinstance(c, list) and len(c) == 2]   # a cleanup leaves a cut verify as it was
         cut = [[self.state["stages"][stage].get("at"), now()] for stage in ("prepare", "verify", "teardown")
@@ -3174,6 +3461,10 @@ class Run:
             pass
         elif self.status("execute") in TERMINAL and not util.worker_settled(self.state):
             self._end_worker()  # ajx was killed before teardown, or could not confirm the stop
+            try:
+                self._stop_runner_worker()   # a container that is still on record, also when no stage is left to run
+            except RuntimeError as exc:
+                raise ProcessRecoveryError(self.run_id, exc) from None
 
     def _ready(self, stage):
         if stage == "execute":
@@ -3230,11 +3521,16 @@ class Run:
             except RuntimeError as exc:
                 raise OSError(str(exc)) from None
         self._gate.open = True
-        with noted_stops(self._gate):
-            return self._go_recorded(stages, keep_workspace)
+        try:
+            with noted_stops(self._gate):
+                return self._go_recorded(stages, keep_workspace)
+        finally:
+            if self.crowd:
+                self.crowd.leaves(self)
 
     def _go_recorded(self, stages, keep_workspace):
         ended = False
+        self._take_up_sign_ins()
         try:
             try:
                 state = self._go(stages, keep_workspace)
@@ -3263,11 +3559,7 @@ class Run:
                         self._leave_no_sign_in()
                     elif not self.state.get("archived"):   # the process of the next stages would not know it
                         self._note_renewal((self.state.get("paths") or {}).get("config_dir") or "")
-                        owned = self.state.get("owned_paths")
-                        for key in ("config_dir", "home_dir"):
-                            folder = (self.state.get("paths") or {}).get(key)
-                            if folder and (owned is None or folder in owned):
-                                util.keep_original(folder)
+                    self._sign_ins_checked()
 
     def _go(self, stages=None, keep_workspace=False):
         if self.spec.get("_cleanup_only") and not cleanup_only(stages):
@@ -3293,7 +3585,9 @@ class Run:
                 why = CLEANED_UP_FIRST if cleaned_up_first else ("an earlier run stopped after [[setup]] had begun, and ajx "
                                                                  "never runs setup twice in one attempt")
                 self.log(f"[{self.run_id}] the worker was not started: {why}. For a fresh attempt, use a new output_dir"
-                         + (f" or delete {self.run_dir}" if self.done("archive") else ""))
+                         + (f" or delete {self.run_dir}" if self.done("archive") else "")
+                         + (". An older ajx may have run setup more than once here; what its earlier tries made is not on "
+                            "record: look for it by hand" if self.state.get("setup_by_older") else ""))
             return self.state
         if self.environment_profile and self.status("prepare") == "interrupted":
             # As with failed preparation, release before archiving and purging credentials.
@@ -3527,7 +3821,7 @@ class Run:
         """Close an attempt whose prepare did not finish; a rerun repeats what is not confirmed yet."""
         steps = []
         if self._setup_cut() and (self.state.get("teardown") or {}).get("status") != "ok":
-            if not render.teardown_gone(self.state) and not self._teardown_cut():  # else they have nowhere to run
+            if self.cleaned_by_hand or not render.teardown_gone(self.state) and not self._teardown_cut():  # else they have nowhere to run
                 steps.append("teardown")
         elif self._setup_cut() and not self.done("teardown"):
             self.mark("teardown", "done")  # every command had passed; only what follows them was cut
@@ -3579,6 +3873,38 @@ class Run:
             self.mark(stage, "done")
         except Exception as exc:  # noqa: BLE001
             self._mark_anyway(stage, "error", error=known_values.message(exc))
+
+
+class _Crowd:
+    """Counts the attempts of one call that are at work at the same time. An attempt is at work from its first stage
+    in the call until it is through: its checks, its report and its clean-up slow the task of another one down too.
+    The same as crowd in internal/runner/crowd.go."""
+
+    def __init__(self, limit):
+        self.limit = max(1, limit)  # no more than this many can be at work
+        # One at a time runs in the main thread, where a stop is raised: Python 3.14 can raise it with the lock just
+        # taken, and nobody would ever give it back. Alone, it needs none.
+        self._lock = threading.Lock() if self.limit > 1 else nullcontext()
+        self._working = set()
+        self._tasks = {}  # running tasks, each with the most attempts at work since it started
+
+    def starts(self, run, stage):
+        with self._lock:
+            self._working.add(run)
+            if stage == "execute":
+                self._tasks[run] = 0
+            for task, most in self._tasks.items():
+                self._tasks[task] = max(most, len(self._working))
+
+    def task_ended(self, run):
+        """The most attempts that were at work while run did its task."""
+        with self._lock:
+            return max(1, self._tasks.pop(run, 0))
+
+    def leaves(self, run):
+        with self._lock:
+            self._working.discard(run)
+            self._tasks.pop(run, None)
 
 
 def _go_parallel(runs, parallel, stages, keep_workspace):
@@ -3682,6 +4008,10 @@ def refuse_output(spec, plan=None, doctor=False, piped=False, stages=None):
             raise specmod.SpecError("verification, setup, preflight, teardown or task inputs changed; "
                                     "use a new output directory, or request only cleanup stages to "
                                     "recover the original attempts")
+        if found := checked_otherwise(spec):
+            raise specmod.SpecError(f"verification changed: {inputfiles.listing(found)} had other checks (see verify.json "
+                                    "there), so the recorded results do not answer today's checks; use a new output "
+                                    "directory, or request only cleanup stages to recover the original attempts")
     if meta.get("normalized_profiles") and any((out / "runs").glob("*/state.json")):
         # A subset run must not replace the only saved inputs for another cell's cleanup.
         if (_profile_contract(specmod.as_today(spec, meta["normalized_profiles"])) != _profile_contract(profiles)
@@ -3710,7 +4040,21 @@ def refuse_output(spec, plan=None, doctor=False, piped=False, stages=None):
             "stages to recover the original attempts")
     for cell, rep in specmod.run_plan(spec) if plan is None else plan:
         Run(spec, cell, rep, None, read_only=True).refuse_place(stages)
+    refuse_older_workers(spec, plan)
     return inputs
+
+
+def refuse_older_workers(spec, plan=None):
+    """A worker that may still run is asked about before anything is written or started."""
+    found = {}
+    for cell, rep in specmod.run_plan(spec) if plan is None else plan:
+        run_dir = Path(spec["trial"]["output_dir"]) / "runs" / f"{cell['id']}-r{rep}"
+        state = older.read(run_dir / "state.json")
+        if (reason := older.worker(state, run_dir)) and not _locate(run_dir, state, spec)[1]:   # a copy's worker is not its own
+            found[run_dir.name] = reason
+    if found:
+        first, *rest = found
+        raise ProcessRecoveryError(first, "\n".join([found[first], *(f"{name}: {found[name]}" for name in rest)]))
 
 
 def place_problem(spec):
@@ -3746,7 +4090,8 @@ def unplanned(spec, out):
 
 
 def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=print, dry_run=False, synthesize=True,
-               only_runs=None):
+               only_runs=None, cleaned_by_hand=False):
+    """`cleaned_by_hand`: the person says the named attempts are cleaned up; teardown runs no command."""
     log = never_raising(log)
     recovery = bool(spec.get("_cleanup_only"))
     if recovery and not cleanup_only(stages):
@@ -3800,8 +4145,12 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 raise specmod.SpecError("no recorded attempts were found for cleanup")
             log("Recovering original attempts with cleanup and offline rendering only.")
         runs = [] if dry_run else [Run(spec, c, r, log) for c, r in plan]
+        for run in runs:
+            run.cleaned_by_hand = cleaned_by_hand
         for run in runs if recovery else ():
             run.refuse_place(stages)
+        if recovery:
+            refuse_older_workers(spec, plan)   # after the place: a copy's worker belongs to another folder
         for run in runs if "verify" in (stages or ()) else ():  # before anything is done for the others
             replay = any(s in NOT_REDOABLE and run.status(s) in TERMINAL for s in stages)  # passes over this attempt
             refusal = "" if replay else run._check_again()[1]
@@ -3842,7 +4191,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                          or [f"{c['id']}-r{r}" for c, r in plan],
                 "parallel": parallel,
                 "met": met(spec), "cells_contract": contract, "task_inputs": task_inputs(spec),
-                "wall_clock_comparable": parallel == 1, "planned_at": now(),
+                "planned_at": now(),
                 "normalized_profiles": profiles,
                 "configurations": [{
                     "cell": c["id"], "environment": c.get("environment"),
@@ -3855,6 +4204,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                         if specmod.agent_configuration_for(spec, c) else None,
                 } for c in spec["cells"]],
             })
+            meta.pop("wall_clock_comparable", None)  # an older ajx's word for the whole folder; each attempt keeps its own
             write_json(out / "matrix-plan.json", meta)
             if not dry_run:
                 _record_inputs(inputs, spec, log)
@@ -3875,6 +4225,9 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                                         f"{exc.strerror or exc}") from None
         if dry_run:
             return meta
+        together = _Crowd(min(parallel, len(runs)))
+        for run in runs:
+            run.crowd = together
         try:
             if parallel == 1:
                 for run in runs:

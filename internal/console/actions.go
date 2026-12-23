@@ -287,7 +287,10 @@ func againPreflight(trial, mode string, plan *string) (current, fileSha, rest st
 		if reps > maxAttempts {
 			return "", "", "", tooMany()
 		}
-		if err := runner.OutputError(withReps(sp, reps)); err != nil { // with the attempt that is asked for
+		// A restart asks while the run still works. How that run ends its worker is seen afterwards, by the start.
+		var worker *runner.ProcessRecoveryError
+		if err := runner.OutputError(withReps(sp, reps)); err != nil && // with the attempt that is asked for
+			!(errors.As(err, &worker) && runner.LockError(out) != nil) {
 			return "", "", "", Errorf("%s", err.Error())
 		}
 	}
@@ -384,8 +387,8 @@ func againInner(trial string, o AgainOpts, plan *string) (*exec.Cmd, M, error) {
 	return cmd, entry, nil
 }
 
-// Stop sends SIGINT to the running `ajx run`: AJX stops the worker of every
-// running attempt, runs task cleanup, releases the environment and archives the
+// Stop sends SIGINT to the running `ajx run`: AJX, woken when it is
+// suspended (Ctrl-Z), stops the worker of every running attempt, runs task cleanup, releases the environment and archives the
 // evidence; an attempt that waits its turn never starts. Returns M{pid}.
 // When no ajx runs, it ends the workers that a killed one left.
 func Stop(trial, actor string) (M, error) { return stopRun(trial, actor, nil) }
@@ -407,11 +410,18 @@ func stopRun(trial, actor string, launched onLaunch) (M, error) {
 	pid, _ := intOf(job["pid"])
 	if l := last(entries, "stop_requested"); l != nil {
 		if lp, _ := intOf(l["pid"]); lp == pid && eq(l["job_n"], job["n"]) {
+			if util.Suspended(pid) { // Ctrl-Z again, in the middle of the cleanup: it only goes on
+				_ = syscall.Kill(pid, syscall.SIGCONT)
+				return M{"pid": pid}, nil
+			}
 			return nil, Conflict("already stopping: AJX is stopping the worker and cleaning up, and a second signal could cut " +
 				"that cleanup short")
 		}
 	}
 	// SIGINT takes the runner's handled interruption: stop every running worker, tear down, release, archive.
+	// A run suspended with Ctrl-Z is woken first, not after it: on macOS a Go program never sees a signal that
+	// came while it was suspended, and a second one could cut the cleanup short.
+	_ = syscall.Kill(pid, syscall.SIGCONT)
 	if err := syscall.Kill(pid, syscall.SIGINT); err != nil {
 		if errors.Is(err, syscall.ESRCH) {
 			return nil, Errorf("the run already ended")
@@ -431,10 +441,15 @@ func stopLeft(trial, actor string, sp M, entries []M, launched onLaunch) (M, err
 		return nil, Conflict("a start is being checked; stop the run when it runs")
 	}
 	out := outputDir(trial, sp)
-	var named, unnamed []string
+	var named, unnamed, failed []string
 	for _, rid := range runDirs(out) {
 		d := filepath.Join(out, "runs", rid)
-		if !runner.AbandonedAttempt(d, readMap(filepath.Join(d, "state.json"))).MayRun() {
+		left := runner.AbandonedAttempt(d, readMap(filepath.Join(d, "state.json")))
+		if !left.MayRun() {
+			continue
+		}
+		if left.Older != "" { // ajx has no proof of which process it is
+			failed = append(failed, rid+": "+left.Older)
 			continue
 		}
 		if cellForRun(sp, rid) != nil {
@@ -443,7 +458,7 @@ func stopLeft(trial, actor string, sp M, entries []M, launched onLaunch) (M, err
 			unnamed = append(unnamed, rid)
 		}
 	}
-	if len(named)+len(unnamed) == 0 {
+	if len(named)+len(unnamed)+len(failed) == 0 {
 		return nil, Errorf("no run is in progress")
 	}
 	answer := M{"stopped": util.List(unnamed)}
@@ -457,7 +472,7 @@ func stopLeft(trial, actor string, sp M, entries []M, launched onLaunch) (M, err
 		}()
 	}
 	wg.Wait()
-	var ended, failed []string
+	var ended []string
 	for i, err := range problems {
 		if err != nil {
 			failed = append(failed, unnamed[i]+": "+err.Error())

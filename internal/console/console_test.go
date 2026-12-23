@@ -1257,6 +1257,20 @@ func TestACheckWithWarningsOnAnAccountTaskNeedsAcceptance(t *testing.T) {
 	}
 }
 
+// What READY did not prove is said beside it, and holds no start back.
+func TestReadySaysWhatItDidNotProve(t *testing.T) {
+	d := newDemo(t, "0")
+	t.Setenv("AJX_FAKE_DOCTOR", "READY: the checked prerequisites passed. Not checked: whether the provider accepts the sign-in of codex.")
+	res, err := check(nil, d.trial, "user")
+	if err != nil || res["status"] != "ready" || res["needs_ack"] != false {
+		t.Fatalf("%v %v", res, err)
+	}
+	view, _ := Since(d.trial, 0, true)
+	if note := util.Get(view, "readiness", "note"); note != "Not checked: whether the provider accepts the sign-in of codex." {
+		t.Fatalf("note %q", note)
+	}
+}
+
 // What doctor could not check is never "Ready", on no account and with no
 // task account, and a start waits until a person accepts it.
 func TestACheckThatCouldNotCheckEverythingNeedsAcceptance(t *testing.T) {
@@ -2088,6 +2102,12 @@ func TestARunIsSeenAndStoppedWhateverTheTrialFileSays(t *testing.T) {
 				if since, err := Since(d.trial, 0, false); err != nil || !strings.HasPrefix(util.S(since["headline"]), "A run is in progress") {
 					t.Errorf("%s: since %v %v", name, since["headline"], err)
 				}
+			}
+			// Ctrl-Z in the run's terminal: the page says it, and Stop wakes the run.
+			_ = sleeper.Process.Signal(syscall.SIGSTOP)
+			until(t, 10*time.Second, func() bool { return util.Get(d.snap(), "process", "paused") == true })
+			if since, err := Since(d.trial, 0, false); err != nil || !strings.Contains(util.S(since["headline"]), "time limit does not end it") {
+				t.Errorf("paused: %v %v", since["headline"], err)
 			}
 			_ = os.Remove(d.trial)
 			if _, err := Stop(d.trial, "user"); err != nil {

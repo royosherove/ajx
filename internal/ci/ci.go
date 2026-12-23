@@ -96,7 +96,7 @@ type Session struct {
 	sp             util.M
 	policy         Policy
 	plan           []spec.PlanItem
-	done           bool
+	done, aborted  bool
 }
 
 // New creates a session.
@@ -169,8 +169,10 @@ func (s *Session) finish(decision string, code int, reasons ...util.M) int {
 }
 
 // Abort records an interruption that outlived the grace period and writes
-// the result now; safe to call from a signal goroutine.
-func (s *Session) Abort(graceSeconds int) int {
+// the result now; safe to call from a signal goroutine. Then it waits for
+// settle, which ends what still runs and gives what may run on and what became
+// of each cleanup, and writes that down too. rerun is the command that goes on.
+func (s *Session) Abort(graceSeconds int, rerun string, settle func(out string) (running, cleanup []string)) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.done {
@@ -178,13 +180,33 @@ func (s *Session) Abort(graceSeconds int) int {
 	}
 	s.done = true
 	s.result["decision"] = Inconclusive
+	s.aborted = true
 	s.result["exit_code"] = ExitInterrupted
-	s.result["reasons"] = append(util.List(s.result["reasons"]),
-		reason("interrupted", SevInconclusive, fmt.Sprintf("cancelled; cleanup had not finished %ds after the signal, so ajx ci exited without waiting", graceSeconds), nil),
-		reason("cleanup_not_confirmed", SevInconclusive, "cleanup was still running when ajx ci exited; check the output folder, and finish it with the same ajx command and --allow-reuse", nil))
-	s.result["finished_at"] = util.Now()
-	s.writeLocked(ExitInterrupted)
+	before := util.List(s.result["reasons"])
+	write := func(running, cleanup []string) {
+		list := append([]any{}, before...)
+		list = append(list, reason("interrupted", SevInconclusive, fmt.Sprintf("cancelled; ajx ci had not finished %ds after the signal, so it ended what still ran and did not wait for more. "+
+			"To go on with this evaluation: `%s`", graceSeconds, rerun), nil))
+		for _, text := range running {
+			list = append(list, reason("still_running", SevInconclusive, text, nil))
+		}
+		for _, text := range cleanup {
+			list = append(list, reason("cleanup_not_confirmed", SevInconclusive, text, nil))
+		}
+		s.result["reasons"] = list
+		s.result["finished_at"] = util.Now()
+		s.writeLocked(ExitInterrupted)
+	}
+	write(nil, []string{"cleanup was still running when ajx ci stopped waiting"}) // first of all: a hard kill can come while we wait
+	write(settle(s.paths.out))
 	return ExitInterrupted
+}
+
+// Aborted reports that Abort wrote the result: its caller ends the process.
+func (s *Session) Aborted() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.aborted
 }
 
 func abs(p string) string {
@@ -362,7 +384,9 @@ func (s *Session) run(ctx context.Context) int {
 	matrixOpts := runner.MatrixOpts{OnlyCells: o.Cells, Synthesize: !o.NoSynthesis, Log: o.Log}
 	// Refuse incompatible or damaged saved attempts before publishing anything.
 	// The same held lock covers this read-only check, execution and final writes.
-	if err := runner.ValidateMatrixLocked(sp, matrixOpts, s.lock); err != nil {
+	// A worker that may still run is no fault of the settings: the run below says it, and the result names it.
+	var worker *runner.ProcessRecoveryError
+	if err := runner.ValidateMatrixLocked(sp, matrixOpts, s.lock); err != nil && !errors.As(err, &worker) {
 		return s.refuseOutput(err)
 	}
 	if err := runner.RefuseToday(ctx, sp, func(line string) { s.o.Say("ci: " + line) }); err != nil && !util.Interrupted(err) {
@@ -562,6 +586,7 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 		return r
 	}
 	st := util.ReadMap(stPath)
+	util.NoteOlderWorker(st, dir, false)
 	stages := util.MapOr(st["stages"])
 	interrupted := false
 	for _, name := range runner.Stages {
@@ -580,7 +605,7 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 	}
 	// cleanup
 	switch {
-	case len(util.List(sp["teardown"])) == 0:
+	case render.TeardownRecord(st, sp)["status"] == "none defined":
 		r.Cleanup = "none defined"
 	case util.Truthy(st["teardown"]):
 		r.Cleanup = util.S(util.Get(st, "teardown", "status"))
@@ -597,6 +622,10 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 	if _, present := st["worker_cleanup"]; present && !util.WorkerSettled(st) {
 		r.CleanupOK = false
 		r.Cleanup += "; worker termination not confirmed"
+	}
+	if left := util.Maps(st["still_running"]); len(left) > 0 { // also when no teardown ran, after a preflight say
+		r.CleanupOK = false
+		r.Cleanup += "; a stopped command may still run: " + util.S(left[0]["name"])
 	}
 	if util.Truthy(st["environment"]) && !util.Truthy(util.Get(st, "environment_cleanup", "confirmed")) {
 		r.CleanupOK = false

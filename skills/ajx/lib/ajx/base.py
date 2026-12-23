@@ -29,7 +29,7 @@ import time
 from pathlib import Path
 
 from . import known_values
-from .util import child_env, fill, now, read_jsonl, run_streaming
+from .util import check_stop, child_env, end_session, fill, loads, now, read_jsonl, run_streaming
 
 
 # --------------------------------------------------------------------------- helpers
@@ -46,9 +46,10 @@ AWS_CREDENTIAL_ENV = ("AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_REGION", "AWS_D
 NO_PROGRAM = "executable not found: "  # starts the error of a probe whose program is not on the PATH: nothing was asked
 
 
-def probe_command(argv, timeout, env=None):
+def probe_command(argv, timeout, env=None, folder=None):
     """Run a version or identity command, headless and bounded, and keep how it ended apart from what
-    it printed: output alone is no evidence that the command worked. Holds neither argv nor env values."""
+    it printed: output alone is no evidence that the command worked. Holds neither argv nor env values.
+    folder: where it runs; None for ajx's own."""
     probe = {"checked": True, "ok": False, "exit_code": None, "timed_out": False, "output": "", "error": None}
     argv = list(argv) if isinstance(argv, (list, tuple)) else [argv]  # a bare value names the program
     binary = isinstance(argv[0], str) and shutil.which(argv[0], path=None if env is None else env.get("PATH", ""))
@@ -57,7 +58,7 @@ def probe_command(argv, timeout, env=None):
         return probe
     # The program gets a session of its own, so a stop sent to ajx's group does not reach it: from
     # before it starts, a plain TERM or HUP ends ajx through the finally below, which takes it along.
-    stops, proc, out, err = {}, None, b"", b""
+    stops, proc, out, err, ended = {}, None, b"", b"", False
     stop = {"held": True, "signal": None}
 
     def stopped(signum, frame):
@@ -78,7 +79,7 @@ def probe_command(argv, timeout, env=None):
                 signal.signal(s, stopped)
     try:
         try:
-            proc = subprocess.Popen([binary, *argv[1:]], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+            proc = subprocess.Popen([os.path.abspath(binary), *argv[1:]], cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
                                     stdin=subprocess.DEVNULL, start_new_session=True)
         except (OSError, TypeError, ValueError) as exc:  # cannot start, or an argv that is no list of text
             probe["error"] = f"{type(exc).__name__}: {getattr(exc, 'strerror', None) or exc}"
@@ -88,13 +89,30 @@ def probe_command(argv, timeout, env=None):
             raise SystemExit(128 + stop["signal"])
         if proc is None:
             return probe
-        try:
-            out, err = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            probe["timed_out"] = True
+        end, over = time.monotonic() + timeout, None
+        while True:
+            try:
+                out, err = proc.communicate(timeout=max(0, min(0.2, end - time.monotonic())))
+                ended = True
+                break
+            except subprocess.TimeoutExpired as exc:
+                check_stop()  # one that is passed on to this pool thread
+                if over is None and proc.poll() is not None:
+                    over = time.monotonic()
+                if over is not None and time.monotonic() > over + 0.5:
+                    out, err = exc.output or b"", exc.stderr or b""  # it ended; a child it left holds the output
+                    if not (out.strip() or err.strip()):  # without an answer nothing is checked
+                        probe["error"] = "it printed nothing, and a process it left still holds its output"
+                    ended = True
+                    break
+                if over is None and time.monotonic() >= end:
+                    probe["timed_out"] = True
+                    break
     finally:
         stop["held"] = True
         if proc:
+            if not ended:  # stopped or out of time: all of it, also what `timeout` put in a group of its own
+                end_session(proc.pid)
             try:  # the whole group: a probe must not leave descendants, and one may hold the pipes open
                 os.killpg(proc.pid, signal.SIGKILL)
             except OSError:
@@ -117,7 +135,7 @@ def probe_command(argv, timeout, env=None):
         finally:
             _close_pipes(proc)
     probe["exit_code"] = proc.returncode
-    probe["ok"] = proc.returncode == 0 and not probe["timed_out"]
+    probe["ok"] = proc.returncode == 0 and not probe["timed_out"] and not probe["error"]
     text = out[-8000:] if out.strip() else err[-8000:]
     probe["output"] = known_values.hide_tail(text.decode(errors="replace"), 8000).strip()
     return probe
@@ -179,7 +197,7 @@ def stream_records(raw_path):
     for rec in read_jsonl(raw_path):
         line = rec.get("line", "")
         try:
-            parsed = json.loads(line)
+            parsed = loads(line)
         except (json.JSONDecodeError, TypeError):
             parsed = None
         yield rec.get("at"), parsed, line

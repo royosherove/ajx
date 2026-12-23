@@ -196,7 +196,7 @@ def placeholder_ctx(spec, cell, auth, runner, tmp):
         quiet.mkdir(parents=True, exist_ok=True)
         env.update(specmod.SHELL_STARTUP_SKIP_ENV, ZDOTDIR=str(quiet))
         unset += list(specmod.SHELL_STARTUP_DROP)
-    owncopy.own_env(spec, tmp / "workspace", env, not specmod.environment_for(spec, cell) and runner.name != "docker")
+    owncopy.own_env(spec, tmp / "workspace", env, not specmod.environment_for(spec, cell) and runner is not None and runner.name != "docker")
     return {"spec": spec, "cell": cell, "run_dir": tmp, "workspace": tmp / "workspace",
             "config_dir": str(tmp / "harness-config"),
             "cache_dir": str(tmp / "cache"), "run_token": "doctor", "timeout": int(spec["trial"]["timeout_seconds"]),

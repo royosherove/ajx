@@ -18,7 +18,7 @@ import (
 )
 
 // exit is replaceable in tests.
-var exit = os.Exit
+var exit = util.Exit
 
 // stepSummary appends the evaluation's Markdown summary to the file that
 // GitHub Actions names in GITHUB_STEP_SUMMARY, when it is set. It writes
@@ -73,6 +73,23 @@ func stepSummary(sess *ci.Session) error {
 	return f.Close()
 }
 
+// endLimit bounds the wait for the agents and commands that --timeout-grace
+// ends. An agent gets a second from TERM to KILL, five when it had just reached its time limit.
+const endLimit = 6 * time.Second
+
+// rerunCI is the command that goes on with this evaluation: this one, with
+// --allow-reuse, because the output folder now holds attempts.
+func rerunCI() string {
+	if len(os.Args) < 3 || os.Args[1] != "ci" { // a test
+		return "ajx ci <trial> --allow-reuse"
+	}
+	args := os.Args[2:]
+	if !util.Contains(args, "--allow-reuse") {
+		args = append([]string{"--allow-reuse"}, args...)
+	}
+	return "ajx ci " + util.ShellJoin(args)
+}
+
 func cmdCI(ns *Namespace) (int, error) {
 	defer tellSignIn()
 	var rate *float64
@@ -118,7 +135,7 @@ func cmdCI(ns *Namespace) (int, error) {
 
 	survivePipe()
 	ch := make(chan os.Signal, 4)
-	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	signal.Notify(ch, util.StopSignals...)
 	done := make(chan struct{})
 	go func() {
 		first := true
@@ -126,6 +143,7 @@ func cmdCI(ns *Namespace) (int, error) {
 		for {
 			select {
 			case sig := <-ch:
+				util.NoteStop(sig)
 				if sig == syscall.SIGHUP {
 					hangupOutput()
 				}
@@ -138,13 +156,20 @@ func cmdCI(ns *Namespace) (int, error) {
 							return
 						default:
 						}
-						code := sess.Abort(g)
+						settle := runner.EndNow()
+						code := sess.Abort(g, rerunCI(), func(out string) ([]string, []string) {
+							runner.PurgeSignInsNow() // before the wait too: a hard kill can come
+							return settle(out, endLimit)
+						})
 						if code != ci.ExitInterrupted {
 							return
 						}
 						fmt.Fprintln(Stderr, ci.Summary(sess.Result()))
 						if p, _ := sess.Paths(); p != "" {
 							fmt.Fprintln(Stderr, "ci: result "+p)
+						}
+						for _, r := range util.Maps(sess.Result()["reasons"]) {
+							fmt.Fprintln(Stderr, "ci:   "+util.S(r["code"])+": "+util.S(r["message"]))
 						}
 						appendStep(func(m string) { fmt.Fprintln(Stderr, m) })
 						runner.PurgeSignInsNow()
@@ -162,6 +187,9 @@ func cmdCI(ns *Namespace) (int, error) {
 		}
 	}()
 	code := sess.Run(ctx)
+	if sess.Aborted() {
+		select {} // the signal's goroutine says the result and exits
+	}
 	close(done)
 	signal.Stop(ch)
 
@@ -191,7 +219,7 @@ func cmdCI(ns *Namespace) (int, error) {
 	}
 	appendStep(say)
 	if code == ci.ExitInterrupted {
-		fmt.Fprintln(Stderr, "ajx: interrupted. Captured evidence is kept; rerun the same command with --allow-reuse to finish the remaining stages. A rerun repeats an interrupted cleanup only when the worker never started: `ajx status` shows it.")
+		fmt.Fprintln(Stderr, "ajx: interrupted. Captured evidence is kept; `"+rerunCI()+"` finishes the remaining stages. A rerun repeats an interrupted cleanup only when the worker never started: `ajx status` shows it.")
 	}
 	return code, nil
 }

@@ -14,7 +14,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _guard  # noqa: E402,F401
 
-from ajx import console, runner, spec as specmod, util  # noqa: E402
+from ajx import held_sign_in, console, runner, spec as specmod, util  # noqa: E402
 
 TRIAL = '''[trial]
 id = "t"
@@ -85,26 +85,28 @@ class ReportFolderSecretsTest(unittest.TestCase):
         run.go(["archive"])
         self.assertEqual(self.files(run.run_dir / "harness-config"), ["history.jsonl"])
 
-    def test_the_persons_own_sign_in_is_not_removed_when_an_agent_moved_it_here(self):
+    def test_an_attempt_is_held_when_an_agent_moved_the_persons_own_sign_in(self):
         for whole in (False, True):
             with self.subTest(whole_folder=whole), mock.patch.dict(util._ORIGINAL_FILES, clear=True), \
                     mock.patch.dict(util._ORIGINAL_FOLDERS, clear=True):
-                shutil.rmtree(self.root / "ws", ignore_errors=True)
-                shutil.rmtree(self.root / "ajx-reports", ignore_errors=True)
+                for folder in ("ws", "own", "ajx-reports"):
+                    subprocess.run(["chmod", "-R", "u+rwX", str(self.root / folder)], stderr=subprocess.DEVNULL)
+                    shutil.rmtree(self.root / folder, ignore_errors=True)
                 run = self.attempt()
                 own = self.root / "own"
                 own.mkdir()
                 (own / "auth.json").write_text("{}")
-                util.note_original(own / "auth.json")
+                self.enterContext(mock.patch.object(util, "sign_in_files", return_value=[str(own / "auth.json")]))
+                run._note_sign_ins(held_sign_in.watch({})[0])
                 if whole:
                     own.rename(self.config / "moved")
                 else:
                     (own / "auth.json").rename(self.config / "sign-in")
                     own.rmdir()
                 run.go(["archive"])
-                kept = self.config.with_name("kept-sign-in-config_dir")   # util.keep_original
-                self.assertTrue((kept / ("moved/auth.json" if whole else "sign-in")).exists())
+                self.assertTrue((self.config / ("moved/auth.json" if whole else "sign-in")).exists())
                 self.assertFalse((run.run_dir / "harness-config").exists())
+                self.assertIn(str(self.config), (run.run_dir / held_sign_in.HELD_FILE).read_text())
 
     def git(self, *args):
         return subprocess.run(["git", "-c", "user.name=n", "-c", "user.email=n@example.com", *args], cwd=self.root, check=True,

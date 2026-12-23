@@ -90,33 +90,6 @@ func TestReporterFolders(t *testing.T) {
 	left(mine.Path)[0].RemoveLeft()
 	left()
 
-	// The person's own sign-in, moved in as an agent can do, under any names.
-	for name, move := range map[string]func(string) error{
-		"one name":  func(to string) error { return os.Rename(at("own/auth.json"), to+"/auth.json") },
-		"two names": func(to string) error { must(os.Rename(at("own/auth.json"), to+"/a")); return os.Link(to+"/a", to+"/b") },
-		"a closed folder": func(to string) error {
-			must(os.Mkdir(to+"/shut", 0o700))
-			must(os.Rename(at("own/auth.json"), to+"/shut/x"))
-			must(os.Chmod(to+"/shut", 0))
-			return os.Chmod(to, 0)
-		},
-		"a folder": func(to string) error { return os.Rename(at("own"), to+"/dot") },
-	} {
-		must(os.MkdirAll(at("own"), 0o755))
-		must(os.WriteFile(at("own/auth.json"), []byte(name), 0o600))
-		NoteOriginal(at("own/auth.json"))
-		f := make(scratch)
-		must(move(f.Path))
-		f.Remove()
-		kept := strings.Replace(f.Path, "ajx-reporter-", "kept-sign-in-", 1)
-		if entries, err := os.ReadDir(kept); err != nil || len(entries) == 0 {
-			t.Errorf("%s: the person's own sign-in is gone: %v", name, err)
-		}
-		if !strings.Contains(strings.Join(SignInNotes(), "\n"), kept) {
-			t.Errorf("%s: the person is not told where it is", name)
-		}
-		left()
-	}
 	// A further name of a file that is still in its place goes with the folder.
 	must(os.MkdirAll(at("own"), 0o755))
 	must(os.WriteFile(at("own/auth.json"), nil, 0o600))

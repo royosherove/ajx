@@ -452,3 +452,11 @@ func SortedMapKeys(m M) []string {
 	sort.Strings(keys)
 	return keys
 }
+
+// GlobIn is filepath.Glob for a pattern under dir, whatever signs dir's own
+// name holds: `out[1]` is a folder, not a pattern.
+func GlobIn(dir, pattern string) []string {
+	quoted := strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`).Replace(dir)
+	found, _ := filepath.Glob(filepath.Join(quoted, pattern))
+	return found
+}

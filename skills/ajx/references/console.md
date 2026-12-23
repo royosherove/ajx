@@ -262,7 +262,8 @@ not copied, so they are not part of the plan and do not count toward its limit o
   output folder with attempts. You can still change the number of attempts and the output folder,
   and add workers to the existing environments. To change anything else, switch to a fresh output
   folder first. While a run or command is in progress, the Plan tab is read only.
-- **Stop.** Stop sends SIGINT to `ajx run`. AJX stops the worker, runs task cleanup, releases the
+- **Stop.** Stop sends SIGINT to `ajx run`, and wakes it first when it is paused (Ctrl-Z in its terminal; the page
+  says so, and that the worker's time limit does not hold meanwhile). AJX stops the worker, runs task cleanup, releases the
   environment and archives the evidence. When the worker already finished, the button reads **Stop
   reporting**: stopping then leaves the report for **Finish the report**. A second Stop is refused
   while cleanup runs. `ajx run` treats SIGTERM and SIGHUP the same way. With `parallel` above 1,
@@ -309,7 +310,8 @@ filesystem boundary; see [configuration inheritance](briefing.md#configuration-i
 When doctor could not check everything (`NOT CHECKED` lines, for example a sign-in that only
 a container can answer), the page does not say Ready: it lists what is open, first, and a start
 waits for the same tick, also for a task without an account.
-In `ajx console since`, `readiness.unchecked` is then `true`.
+In `ajx console since`, `readiness.unchecked` is then `true`. When doctor says READY and names what it could
+not prove (a sign-in that only the provider can confirm), the page says so beside Ready, and `readiness.note` holds it.
 
 ## Stop the console
 

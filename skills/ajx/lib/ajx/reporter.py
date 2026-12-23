@@ -10,11 +10,11 @@ import os
 import re
 from pathlib import Path
 
-from . import known_values, plugins
+from . import held_sign_in, known_values, plugins
 from .envcheck import stages_sign_in
 from .evidence import both_ends
-from .util import (SKILL_ROOT, ReporterFolder, files_in, files_made, note_originals, note_renewal, read_json, remove_files,
-                   write_json)
+from .util import (SKILL_ROOT, ReporterFolder, clean, files_in, files_made, loads, note_originals, note_renewal, read_json, remove_files,
+                   tell_sign_in, write_json)
 
 PROMPTS = SKILL_ROOT / "prompts"
 SCHEMAS = SKILL_ROOT / "schemas"
@@ -25,7 +25,7 @@ def _prompt(name, **values):
     text = (PROMPTS / name).read_text(encoding="utf-8")
     for k, v in values.items():
         text = text.replace("{{" + k + "}}", str(v))
-    return text
+    return text.replace("\0", "\ufffd")   # an agent can print it, and no command line takes it
 
 
 def narrate_prompt(spec, cell, run_id, digest):
@@ -44,6 +44,8 @@ def _reporter_ctx(spec, run_dir, stage):
     auth = specmod.auth_for(spec, cell)
     runner = plugins.get("runner", "local")()
     scratch = Path(run_dir) / f"{stage}.reporter"
+    from .runner import purge_left_reporter_folders
+    purge_left_reporter_folders(spec, scratch)   # before a new folder is made: it can move the old one away
     for folder in (scratch, scratch / "config"):
         if folder.is_symlink():  # an agent of an earlier call put it there: only the link goes
             folder.unlink()
@@ -53,8 +55,6 @@ def _reporter_ctx(spec, run_dir, stage):
         if os.listdir(config):  # what a killed ajx up to version 1.2.3 left there; the next run looks again
             with contextlib.suppress(Exception):
                 auth.cleanup({"spec": spec, "cell": cell, "config_dir": config})
-        from .runner import purge_left_reporter_folders
-        purge_left_reporter_folders(spec, scratch)
         private = ReporterFolder.new(spec, scratch)
         config = str(private.path)
     return {"spec": spec, "cell": cell, "run_dir": Path(run_dir), "workspace": scratch,
@@ -73,10 +73,58 @@ def full_prompt(prompt, schema=None):
     return prompt
 
 
+def _end_call(spec, ctx, private, places, place, made, failed=None):
+    """Remove the copy of the sign-in. When the person's own is not as it was, nothing goes (held_sign_in)."""
+    why = held_sign_in.away(places)
+    if why:
+        try:
+            held = held_sign_in.hold_call(spec, str(ctx["workspace"]), str(private.path) if private else "", why)
+        finally:
+            if private:
+                private.close()
+        if failed is None or isinstance(failed, Exception):   # an interruption stays one
+            raise held
+        return
+    try:
+        copies = held_sign_in.copies_in(ctx["workspace"], places, held_sign_in.content(os.path.join(ctx["config_dir"], "auth.json")))
+        held_sign_in.remove_copies(copies)
+        if copies:
+            tell_sign_in("An agent copied your Codex sign-in into the folder of a report call. ajx took the copy out: " + ", ".join(copies) + ".")
+    except RuntimeError as exc:
+        tell_sign_in(str(exc))
+    with contextlib.suppress(OSError):
+        (ctx["workspace"] / held_sign_in.AT_WORK).unlink()
+    if os.path.realpath(ctx["config_dir"]) == place:  # else the agent put a link on the way: not ajx's folder
+        try:
+            try:
+                note_renewal(ctx["auth"], place)  # the command says it when it ends
+            finally:
+                ctx["auth"].cleanup(ctx)
+        except Exception as exc:
+            removed, left = [], []
+            for folder, names in made.items():
+                gone, stay = remove_files(folder, names)
+                removed += [f"config/{name}" if private and folder == place else name for name in gone]
+                left += [os.path.join(folder, name) for name in stay]
+            raise RuntimeError(f"auth cleanup failed: {known_values.message(exc)}"
+                               + (f"; ajx removed what prepare() had made: {', '.join(removed)}" if removed else "")
+                               + (f"; delete these, they may hold a sign-in: {', '.join(left)}" if left else "")) from exc
+        except BaseException:   # a stop: what prepare() made must not stay in the reports either
+            for folder, names in made.items():
+                remove_files(folder, names)
+            raise
+        finally:
+            if private:
+                private.remove()
+
+
 def _reporter_call(spec, run_dir, stage, prompt, schema=None):
     """Run the reporter harness once; return dict(proc, text, structured, output_tokens)."""
     from .spec import harness_for
     note_originals(spec)
+    places, missing = held_sign_in.watch(spec)
+    if missing:
+        raise RuntimeError(f"no report call was started: your Codex sign-in was there when ajx started, and is not now: {missing}")
     harness = harness_for(spec, spec["reporter"]["harness"])
     ctx, private = _reporter_ctx(spec, run_dir, stage)
     prompt = full_prompt(prompt, schema)
@@ -89,30 +137,16 @@ def _reporter_call(spec, run_dir, stage, prompt, schema=None):
             ctx["auth"].prepare(ctx)
         finally:
             made = {folder: files_made(folder, known) for folder, known in before.items()}
-        result = harness.report(ctx, prompt, schema)
-    finally:
-        if os.path.realpath(ctx["config_dir"]) == place:  # else the agent put a link on the way: not ajx's folder
-            try:
-                try:
-                    note_renewal(ctx["auth"], place)  # the command says it when it ends
-                finally:
-                    ctx["auth"].cleanup(ctx)
-            except Exception as exc:
-                removed, left = [], []
-                for folder, names in made.items():
-                    gone, stay = remove_files(folder, names)
-                    removed += [f"config/{name}" if private and folder == place else name for name in gone]
-                    left += [os.path.join(folder, name) for name in stay]
-                raise RuntimeError(f"auth cleanup failed: {known_values.message(exc)}"
-                                   + (f"; ajx removed what prepare() had made: {', '.join(removed)}" if removed else "")
-                                   + (f"; delete these, they may hold a sign-in: {', '.join(left)}" if left else "")) from exc
-            except BaseException:   # a stop: what prepare() made must not stay in the reports either
-                for folder, names in made.items():
-                    remove_files(folder, names)
-                raise
-            finally:
-                if private:
-                    private.remove()
+        recorded = {"places": held_sign_in.record(places)}
+        if private and hasattr(ctx["auth"], "sign_in_source") and os.path.lexists(private.path / "auth.json"):
+            recorded["copy_of"] = str(ctx["auth"].sign_in_source())
+        with held_sign_in.mark_at_work(ctx["workspace"] / held_sign_in.AT_WORK, recorded):
+            result = harness.report(ctx, prompt, schema)
+    except BaseException as exc:
+        _end_call(spec, ctx, private, places, place, made, exc)
+        raise
+    _end_call(spec, ctx, private, places, place, made)
+    result.update(clean({k: result.get(k) for k in (("text", "structured") if schema else ("text",))}))   # a plugin can parse by itself
     proc = result["proc"]
     proc.update(role="reporter", harness=harness.name)
     proc["is_error"] = bool(proc.get("is_error") or proc.get("timed_out")
@@ -123,7 +157,7 @@ def _reporter_call(spec, run_dir, stage, prompt, schema=None):
             text = (result.get("text") or "").strip()
             fenced = re.fullmatch(r"```(?:json)?\s*\n(.*?)\n```", text, re.DOTALL)
             try:
-                data = json.loads(fenced.group(1) if fenced else text)
+                data = loads(fenced.group(1) if fenced else text)
             except (ValueError, TypeError):
                 data = None
         if not schema_valid(data, schema):
@@ -256,7 +290,7 @@ def extract(spec, run_dir):
     data = res["structured"] or {}
     if not data and res["text"] and not res["proc"].get("is_error"):
         try:
-            data = json.loads(res["text"])
+            data = loads(res["text"])
         except json.JSONDecodeError:
             data = {}
     extractor = {"model_ids": res["proc"].get("model_ids"), "output_tokens": res["proc"].get("output_tokens")}
