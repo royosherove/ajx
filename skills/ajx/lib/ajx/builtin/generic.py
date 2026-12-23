@@ -16,7 +16,7 @@ from pathlib import Path
 
 from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args, empty_telemetry, fill, plain_output, read_jsonl,
                     resolve, version_of, which)
-from ..outsearch import ABSENT, NOTES, OutputSearch, without_mark
+from ..outsearch import ABSENT, NOTES, OutputSearch, names_cr, without_mark
 from ..plugins import names as plugin_names, register
 from ..util import check_stop, child_env, context_shell, fill_all, run_shell
 from ..wrapper_prefix import Prefix
@@ -434,19 +434,21 @@ class FileExistsCheck(Check):
     @classmethod
     def _search(cls, fd, regex):
         """(found, what to tell the person): in pieces when the file is long, by the search of expect_stdout."""
+        too, only = names_cr(regex.pattern)
         if os.fstat(fd).st_size <= 1 << 20:
             with os.fdopen(fd, encoding="utf-8", errors="replace", closefd=False, newline="") as stream:
                 text = without_mark(stream.read(), regex.pattern)
-            # As it is only when the pattern may ask for the line ends themselves.
-            return any(regex.search(form) for form in (re.sub("\r\n?", "\n", text), *([text] if "\\r" in regex.pattern else ()))), ""
-        with OutputSearch(regex.pattern, 60) as search:
-            left = cls.LIMIT
-            while left > 0 and (chunk := os.read(fd, min(left, 1 << 20))):
-                search.feed(chunk)
-                left -= len(chunk)
-            found, note = search.found()
-        if found:
-            return True, ""
+            return bool(not only and regex.search(re.sub("\r\n?", "\n", text)) or too and regex.search(text)), ""
+        for lines in (*(() if only else (True,)), *(("raw",) if too else ())):
+            os.lseek(fd, 0, os.SEEK_SET)
+            with OutputSearch(regex.pattern, 60, lines=lines) as search:
+                left = cls.LIMIT
+                while left > 0 and (chunk := os.read(fd, min(left, 1 << 20))):
+                    search.feed(chunk)
+                    left -= len(chunk)
+                found, note = search.found()
+            if found:
+                return True, ""
         if left <= 0 and os.fstat(fd).st_size > cls.LIMIT:
             return False, f"only the first {cls.LIMIT // 1_000_000} MB were looked at"
         return False, "" if note == NOTES[ABSENT] else note.replace("expect_stdout", "contains")

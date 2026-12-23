@@ -77,11 +77,16 @@ class AuthErrors(unittest.TestCase):
         self.assertEqual(len(auth_lines.auth_errors_of(res, "stderr")), 4)
 
     def test_an_early_error_of_a_plain_command_that_worked(self):
-        for command, code, want in (("npm test", 0, []), ("npm test && npm run e2e 2>&1", 0, []), ("npm test", 1, ["ExpiredToken"]),
-                                    ("! aws x | grep -q y", 0, ["ExpiredToken"]), ("aws x; true", 0, ["ExpiredToken"]),
-                                    ("aws x &", 0, ["ExpiredToken"]), ("test -z $(aws x)", 0, ["ExpiredToken"])):
-            res = {"exit_code": code, "stderr": "long after", auth_lines.SEEN: {"stderr": ["ExpiredToken"]}}
-            self.assertEqual(auth_lines.check_auth_errors_of(res, command), want, command)
+        plain = ("npm test", "npm test && npm run e2e 2>&1", "\nset -e\ncd app\nnpm test\n", "cd .; npm test", "npm test || exit 1",
+                 'cd "$(pwd)" && npm test', 'U="http://x/?a=1&b=2" npm test', "sleep 1 & npm test", 'grep -qE "a|b" f',
+                 "FOO=1\nnpm test", "npm test > log 2>&1", "npm \\\n test", "./server & ./test.sh")
+        hiding = ("! aws x | grep -q y", "! aws x", "aws x; true", "aws x\ntrue", "aws x || true", "test -z $(aws x)",
+                  '[ -z "$(aws x)" ]', "aws x | tee log", "test -z `aws x`", "if ! aws x; then exit 0; fi", "(! aws x)")
+        for command, code, want in (*((c, 0, []) for c in plain), *((c, 0, ["ExpiredToken"]) for c in hiding),
+                                    ("npm test", 1, ["ExpiredToken"])):
+            with self.subTest(command=command):
+                res = {"exit_code": code, "stderr": "long after", auth_lines.SEEN: {"stderr": ["ExpiredToken"]}}
+                self.assertEqual(auth_lines.check_auth_errors_of(res, command), want)
 
     def test_many_passed_tests_do_not_hide_an_error(self):
         scan = auth_lines.AuthScan()
@@ -114,10 +119,12 @@ class Lines(unittest.TestCase):
                 self.assertEqual(res["passed"], want, res["detail"])
 
     def test_a_file_can_be_asked_for_its_line_ends(self):
-        for text, want in ((b"a\r\nb\r\n", True), (b"a\nb\n", False)):
-            with tempfile.TemporaryDirectory() as folder:
-                (Path(folder) / "f").write_bytes(text)
-                self.assertEqual(FileExistsCheck().run({"path": "f", "contains": r"a\r\nb"}, {"workspace": folder})["passed"], want)
+        for big in (b"", b"x\n" * 700_000):
+            for pattern, dos, unix in ((r"a\r\nb", True, False), ("b\r\n", True, False), (r"[^\r]\nend", False, True), (r"^b[^\r\n]*$", True, True)):
+                for text, want in ((b"a\r\nb\r\nend", dos), (b"a\nb\nend", unix)):
+                    with self.subTest(big=len(big), pattern=pattern, text=text), tempfile.TemporaryDirectory() as folder:
+                        (Path(folder) / "f").write_bytes(big + text)
+                        self.assertEqual(FileExistsCheck().run({"path": "f", "contains": pattern}, {"workspace": folder})["passed"], want)
 
     def test_a_long_file_is_read_in_pieces_up_to_the_limit(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(FileExistsCheck, "LIMIT", 3_000_000):

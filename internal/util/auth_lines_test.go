@@ -68,6 +68,15 @@ func TestAuthScanKeepsLittleOfALongLine(t *testing.T) {
 	}
 }
 
+// The Python suite has the same table (test_check_answers.py).
+var hidesCases = map[string]int{
+	"npm test": 0, "npm test && npm run e2e 2>&1": 0, "\nset -e\ncd app\nnpm test\n": 0, "cd .; npm test": 0, "npm test || exit 1": 0,
+	`cd "$(pwd)" && npm test`: 0, `U="http://x/?a=1&b=2" npm test`: 0, "sleep 1 & npm test": 0, `grep -qE "a|b" f`: 0, "FOO=1\nnpm test": 0,
+	"npm test > log 2>&1": 0, "npm \\\n test": 0, "./server & ./test.sh": 0,
+	"! aws x | grep -q y": 1, "! aws x": 1, "aws x; true": 1, "aws x\ntrue": 1, "aws x || true": 1, "test -z $(aws x)": 1,
+	`[ -z "$(aws x)" ]`: 1, "aws x | tee log": 1, "test -z `aws x`": 1, "if ! aws x; then exit 0; fi": 1, "(! aws x)": 1,
+}
+
 func TestRunShellSeesAnAuthErrorFarFromTheEnd(t *testing.T) {
 	for _, c := range []struct{ to, stream string }{{"", "stdout"}, {" >&2", "stderr"}} {
 		res := RunShell(context.Background(), `(echo "An error occurred (AccessDenied): no"; i=0; while [ $i -lt 9000 ]; do echo "delete: s3://b/$i"; i=$((i+1)); done)`+c.to,
@@ -84,7 +93,7 @@ func TestRunShellSeesAnAuthErrorFarFromTheEnd(t *testing.T) {
 	if got := CheckAuthErrorsOf(tests, "x"); len(got) != 1 || got[0] != "ExpiredToken" {
 		t.Errorf("a test suite: %q", got)
 	}
-	for command, want := range map[string]int{"npm test": 0, "npm test && npm run e2e 2>&1": 0, "! aws x | grep -q y": 1, "aws x; true": 1, "aws x &": 1, "test -z $(aws x)": 1} {
+	for command, want := range hidesCases {
 		if got := CheckAuthErrorsOf(M{"exit_code": int64(0), "stderr": "long after", AuthSeen: M{"stderr": []any{"ExpiredToken"}}}, command); len(got) != want {
 			t.Errorf("an early error of %q: %q", command, got)
 		}

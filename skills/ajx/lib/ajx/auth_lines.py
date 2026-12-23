@@ -108,14 +108,32 @@ def note(result, stdout, stderr):
     return result
 
 
-_HIDES_EXIT_CODE = re.compile(r"[!|;`\n]|\$\(|[^&>]&($|[^&>])")
+_QUOTED = re.compile(r"""'[^']*'|"[^"$`]*\"""")
+_SAYS_OTHERWISE = re.compile(r'\|\|\s*(exit\s+[1-9]\d*|false)\b|\bcd\s+"?\$\([^)]*\)"?|&&|\d?>&\d?-?|&>', re.A)
+_HIDING_SIGN = re.compile(r"(^|[\s(;&|{])!\s|[|`]|\$\(", re.A)
+_STOPS_AT_ERROR = re.compile(r"(^|[\n;])\s*set\s+-[a-z]*e", re.A)
+_NO_PROGRAM = re.compile(r"\s*($|#|(set|cd|export|unset|sleep|mkdir|echo|printf|source|trap|\.)\b|\.\s|[A-Za-z_]\w*=\S*\s*$)", re.A)
+
+
+def _hides_exit_code(command):
+    """Whether a program in the shell command can fail and the command end with 0 all the same: "!", a pipe,
+    "|| true", $(...), or a program with another one after it.
+    shortcut: read by signs, not as a shell does; a script that hides it inside (sh check.sh) is not seen."""
+    text = _SAYS_OTHERWISE.sub(" ", _QUOTED.sub("q", command.replace("\\\n", " ")))
+    if _HIDING_SIGN.search(text):
+        return True
+    if _STOPS_AT_ERROR.search(text):
+        return False
+    # What runs in the background is not what is judged.
+    return sum(not _NO_PROGRAM.match(part.rpartition("&")[2]) for part in re.split(r"[;\n]", text)) > 1
 
 
 def check_auth_errors_of(result, command):
     """auth_errors_of for the error output of a check, where a test suite can report: the line of a passed test
     ("returns 401 Unauthorized ... ok") is no error. An error before the stored end of the output counts unless the
-    command is a plain one that ended with 0: its own exit code says that it worked, whatever a test in it logged."""
-    if result.get("exit_code") == 0 and not _HIDES_EXIT_CODE.search(command.strip()):
+    command ended with 0 and does not hide the exit code of a program in it: then that code says that it worked,
+    whatever a test logged."""
+    if result.get("exit_code") == 0 and not _hides_exit_code(command):
         result.pop(SEEN, None)
     return auth_errors_of(result, "stderr", tests=True)
 

@@ -258,16 +258,17 @@ func fileMatches(ctx *plugin.Ctx, root *os.Root, rel string, regex *regexp.Regex
 		return true, false
 	}
 	text := &io.LimitedReader{R: stoppable{ctx.Context(), f}, N: fileLimit}
-	if matchText(regex, text) {
+	too, only := namesCR(regex)
+	if !only && matchText(regex, text) {
 		return true, false
 	}
-	if strings.Contains(regex.String(), `\r`) { // it may ask for the line ends themselves
+	if too { // it may ask for the line ends themselves
 		if _, err := f.Seek(0, io.SeekStart); err == nil &&
 			regex.MatchReader(bufio.NewReaderSize(io.LimitReader(stoppable{ctx.Context(), f}, fileLimit), 1<<16)) {
 			return true, false
 		}
 	}
-	return false, text.N <= 0 && info.Size() > fileLimit
+	return false, info.Size() > fileLimit
 }
 
 // globRelative expands a pathlib-style glob beneath dir without following
