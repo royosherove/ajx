@@ -59,7 +59,7 @@ def _holds_one(data, words):
 
 class AuthScan:
     def __init__(self):
-        self._busy, self._rest, self._lines = threading.Lock(), b"", []
+        self._busy, self._rest, self._lines, self._passed = threading.Lock(), b"", [], 0
 
     def feed(self, chunk):
         with self._busy:
@@ -87,7 +87,11 @@ class AuthScan:
     def _add(self, line):
         from .envcheck import auth_error_lines
         if len(self._lines) < KEPT and _holds_one(line, PHRASES):
-            self._lines += [found for found in auth_error_lines(line.decode(errors="replace")) if found not in self._lines]
+            for found in auth_error_lines(line.decode(errors="replace")):
+                passed = bool(_PASSED_TEST.search(found))  # a long list of them must not fill the place of an error
+                if found not in self._lines and not (passed and self._passed >= 5):
+                    self._lines.append(found)
+                    self._passed += passed
 
     def lines(self):
         """What was found up to now, a last line without an end included."""
@@ -104,12 +108,41 @@ def note(result, stdout, stderr):
     return result
 
 
+_QUOTED = re.compile(r"""'[^']*'|"[^"$`]*\"""")
+_SAYS_OTHERWISE = re.compile(r'\|\|\s*(exit\s+[1-9]\d*|false)\b|\bcd\s+"?\$\([^)]*\)"?|&&|\d?>&\d?-?|&>', re.A)
+_HIDING_SIGN = re.compile(r"(^|[\s(;&|{])!\s|[|`]|\$\(", re.A)
+_STOPS_AT_ERROR = re.compile(r"(^|[\n;])\s*set\s+-[a-z]*e", re.A)
+_NO_PROGRAM = re.compile(r"\s*($|#|(set|cd|export|unset|sleep|mkdir|echo|printf|source|trap|\.)\b|\.\s|[A-Za-z_]\w*=\S*\s*$)", re.A)
+
+
+def _hides_exit_code(command):
+    """Whether a program in the shell command can fail and the command end with 0 all the same: "!", a pipe,
+    "|| true", $(...), or a program with another one after it.
+    shortcut: read by signs, not as a shell does; a script that hides it inside (sh check.sh) is not seen."""
+    text = _SAYS_OTHERWISE.sub(" ", _QUOTED.sub("q", command.replace("\\\n", " ")))
+    if _HIDING_SIGN.search(text):
+        return True
+    if _STOPS_AT_ERROR.search(text):
+        return False
+    # What runs in the background is not what is judged.
+    return sum(not _NO_PROGRAM.match(part.rpartition("&")[2]) for part in re.split(r"[;\n]", text)) > 1
+
+
+def check_auth_errors_of(result, command):
+    """auth_errors_of for the error output of a check, where a test suite can report: the line of a passed test
+    ("returns 401 Unauthorized ... ok") is no error. An error before the stored end of the output counts unless the
+    command ended with 0 and does not hide the exit code of a program in it: then that code says that it worked,
+    whatever a test logged."""
+    if result.get("exit_code") == 0 and not _hides_exit_code(command):
+        result.pop(SEEN, None)
+    return auth_errors_of(result, "stderr", tests=True)
+
+
 def auth_errors_of(result, *streams, tests=False):
     """The credential and permission errors in the named outputs of a command, at most 5, wherever they stood in
     them. For a result that was not made by run_shell or an environment (a check plugin's own) the stored text
     is looked at. What `note` put there is taken out: it is not for a record.
-    `tests`: a test suite can report there, and the line of a passed test ("returns 401 Unauthorized ... ok") is no
-    error."""
+    `tests`: leave out the lines of passed tests."""
     from .envcheck import auth_error_lines
     seen = result.pop(SEEN, None) or {}
     lines = [line for stream in streams for line in seen.get(stream) or auth_error_lines(result.get(stream))]

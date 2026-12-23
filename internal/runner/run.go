@@ -940,7 +940,7 @@ func (r *Run) stageVerify() (err error) {
 		if len(r.checkLeftovers) > servers {
 			res["left_running"] = true
 		}
-		if why := r.couldNotCheck(check, res, ctx); why != "" {
+		if why := r.couldNotCheck(check, res, ctx); why != "" && !util.Truthy(res["not_made"]) {
 			res["passed"], res["not_made"], res["detail"] = false, true, "could not check: "+why
 		}
 		// A check that could not authenticate says nothing about the agent's work, pass or fail
@@ -948,7 +948,7 @@ func (r *Run) stageVerify() (err error) {
 		// often the product's own output (a 401 page, CloudTrail records, lint codes).
 		var errs []string
 		if !util.Truthy(check["allow_auth_errors"]) {
-			errs = util.CheckAuthErrorsOf(res)
+			errs = util.CheckAuthErrorsOf(res, util.S(check["run"]))
 		}
 		if changed, cleaned := r.worldChanged(); changed && len(errs) == 0 && answersForNothing(check, res, cleaned) {
 			said := "failed"

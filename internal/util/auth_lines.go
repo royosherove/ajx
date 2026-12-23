@@ -147,9 +147,10 @@ const (
 // and keeps only those lines. The Python CLI does the same in
 // lib/ajx/auth_lines.py.
 type AuthScan struct {
-	mu    sync.Mutex
-	rest  []byte // the start of a line that has no end yet
-	lines []string
+	mu     sync.Mutex
+	rest   []byte // the start of a line that has no end yet
+	lines  []string
+	passed int
 }
 
 func (s *AuthScan) Write(p []byte) (int, error) {
@@ -202,7 +203,10 @@ func (s *AuthScan) add(line []byte) {
 		return
 	}
 	for _, found := range AuthErrorLines(toValidUTF8(string(line))) {
-		if !Contains(s.lines, found) {
+		if !Contains(s.lines, found) && !(passedTest.MatchString(found) && s.passed >= 5) {
+			if passedTest.MatchString(found) {
+				s.passed++ // a long list of them must not fill the place of an error
+			}
 			s.lines = append(s.lines, found)
 		}
 	}
@@ -246,8 +250,47 @@ var passedTest = regexp.MustCompile(`^\s*([✓✔√]|ok \d|(--- )?PASS(ED)?\b)|
 
 // CheckAuthErrorsOf is AuthErrorsOf for the error output of a check, where a
 // test suite can report. The line of a passed test ("returns 401 Unauthorized
-// ... ok") is no error.
-func CheckAuthErrorsOf(res M) []string { return authErrorsOf(res, true, "stderr") }
+// ... ok") is no error. An error before the stored end of the output counts
+// unless the command ended with 0 and does not hide the exit code of a program
+// in it: then that code says that it worked, whatever a test logged.
+func CheckAuthErrorsOf(res M, command string) []string {
+	if code, ok := Num(res["exit_code"]); ok && code == 0 && !hidesExitCode(command) {
+		delete(res, AuthSeen)
+	}
+	return authErrorsOf(res, true, "stderr")
+}
+
+var (
+	quotedText    = regexp.MustCompile(`'[^']*'|"[^"$` + "`" + `]*"`)
+	saysOtherwise = regexp.MustCompile(`\|\|\s*(exit\s+[1-9]\d*|false)\b|\bcd\s+"?\$\([^)]*\)"?|&&|\d?>&\d?-?|&>`)
+	hidingSign    = regexp.MustCompile("(^|[\\s(;&|{])!\\s|[|`]|\\$\\(")
+	stopsAtError  = regexp.MustCompile(`(^|[\n;])\s*set\s+-[a-z]*e`)
+	commandEnd    = regexp.MustCompile(`[;\n]`)
+	noProgram     = regexp.MustCompile(`^\s*($|#|(set|cd|export|unset|sleep|mkdir|echo|printf|source|trap|\.)\b|\.\s|[A-Za-z_]\w*=\S*\s*$)`)
+)
+
+// hidesExitCode reports whether a program in the shell command can fail and
+// the command end with 0 all the same: "!", a pipe, "|| true", $(...), or a
+// program with another one after it.
+// shortcut: read by signs, not as a shell does; a script that hides it inside
+// (sh check.sh) is not seen.
+func hidesExitCode(command string) bool {
+	text := saysOtherwise.ReplaceAllString(quotedText.ReplaceAllString(strings.ReplaceAll(command, "\\\n", " "), "q"), " ")
+	if hidingSign.MatchString(text) {
+		return true
+	}
+	if stopsAtError.MatchString(text) {
+		return false
+	}
+	programs := 0
+	for _, part := range commandEnd.Split(text, -1) {
+		part = part[strings.LastIndex(part, "&")+1:] // what runs in the background is not what is judged
+		if !noProgram.MatchString(part) {
+			programs++
+		}
+	}
+	return programs > 1
+}
 
 func authErrorsOf(res M, tests bool, streams ...string) []string {
 	out := []string{}
