@@ -310,6 +310,14 @@ func TestSudoWithAShellGivesTheWorkerTheExactText(t *testing.T) {
 	if tested == 0 {
 		t.Fatal("no shell")
 	}
+	// A long Chinese text still fits into one argument of 128 KB where the locale is UTF-8.
+	t.Setenv("LC_ALL", "C.UTF-8")
+	long := strings.Repeat("中文字", 6000) + "\n"
+	if got, err := wrapWith(t, M{"prefix": []any{"sudo", "-i"}}, "/ws", []string{tool, long}); err != nil || len(backslashed(got[4])) > 131000 {
+		t.Error("too long for one argument", err)
+	} else if out, err := asSudo("sh", got[2:]).Output(); err != nil || string(out) != long+"\x00" {
+		t.Error("a long text is changed", err)
+	}
 	// What sudo leaves alone stays readable, and a path it would change is refused.
 	if got, err := wrapWith(t, M{"prefix": []any{"sudo", "-i"}}, "/ws", []string{"claude", "-p", "it's"}); err != nil || len(got) != 5 || got[4] != "it's" {
 		t.Error(got, err)
@@ -331,6 +339,16 @@ func TestAScriptThatHandsTheTextToAShellIsRefused(t *testing.T) {
 		"#!/bin/sh\nssh h true && exec \"$@\"\n":                                                          "",
 		"#!/bin/bash\neval set -- \"$(getopt -o +x -- \"$@\")\"\n[ \"$1\" = -- ] && shift\nexec \"$@\"\n": "",
 		"#!/bin/sh\ncat <<EOF\n  ssh host \"$@\"\nEOF\nexec \"$@\"\n":                                     "",
+		"#!/bin/sh\nssh host \"cd /tmp && $*\"\n":                                                         "ssh",
+		"#!/bin/sh\nsu - bob -c \"cd /x && $*\"\n":                                                        "su",
+		"#!/bin/sh\n# quote it\nif ssh h \"$@\"; then exit 0; fi\n":                                       "ssh",
+		"#!/bin/sh\nrun() { ssh h \"$@\"; }; run \"$@\"\n":                                                "ssh",
+		"#!/bin/sh\nretry 3 ssh h \"$@\"\n":                                                               "ssh",
+		"#!/bin/sh\nssh -fN bastion & exec \"$@\"\n":                                                      "",
+		"#!/bin/sh\nssh h true # for \"$@\"\nexec \"$@\"\n":                                               "",
+		"#!/bin/sh\necho ssh \"$@\"; exec \"$@\"\n":                                                       "",
+		"#!/bin/sh\nexec bwrap --ro-bind /etc/ssh /etc/ssh \"$@\"\n":                                      "",
+		"#!/bin/sh\nexec sh -c 'cd /x && exec \"$@\"' _ \"$@\"\n":                                         "",
 		"#!/usr/bin/env python3\nssh \"$@\"\n":                                                            "",
 		"ssh h \"$@\"\n":                                                                                  "",
 	} {

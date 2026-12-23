@@ -75,7 +75,7 @@ _SUDO_VALUE_FLAG = re.compile("-[^-ugpCDhRrtTU]*[ugpCDhRrtTU]|--(?:user|group|ch
 # a script that hands "$@" on to a shell, and signs that it quotes them itself
 _ALL_ARGUMENTS = re.compile(r"\$\{?[@*]")
 _QUOTES_ITSELF = re.compile(r"%q|@Q|\(q|:q|\bsed\b|quote|escape", re.A | re.I)
-_ARGS_TO_SHELL = re.compile(r"""[ \t\n\r\f]-[A-Za-z]*c[ \t\n\r\f]+["']?\$\{?[@*]""")
+_ARGS_TO_SHELL = re.compile(r"""[ \t\n\r\f]-[A-Za-z]*c[ \t\n\r\f]+(?:"[^"]*)?\$\{?[@*]""")
 _SPECIAL = re.compile(r"[^\w@%+=:,./ -]")
 
 
@@ -122,9 +122,24 @@ def _packed_script(argv):
     `$`, join the words and give them to a shell: a line end and an empty word are gone, $20 becomes 0, and in a GBK or
     Big5 locale a character takes the backslash with it. systemd-run fills in ${NAME}. So sh gets the command as
     printf text without any of these. "" when it has none of them: then it stays as it is."""
+    script = _packed_text(argv, True)
+    # A long text that is not ASCII would be too long for one argument (128 KB on Linux). Its characters go as they are
+    # then, which is right in UTF-8.
+    if len(os.fsencode(_backslashed(script))) > 120000 and _charset_is_plain():
+        return _packed_text(argv, False)
+    return script
+
+
+def _charset_is_plain():
+    """The locale of this machine is UTF-8 or none, so a backslash is never taken as a part of a character."""
+    name = os.environ.get("LC_ALL") or os.environ.get("LC_CTYPE") or os.environ.get("LANG") or ""
+    return name in ("", "C", "POSIX") or "UTF" in name.upper()
+
+
+def _packed_text(argv, ascii_only):
     if all(word and word.isascii() and not re.search(r"[$\n!\\]", word) for word in argv):
         return ""
-    hidden = re.sub("""[\x01-\x1f\x7f!\\\\'"$`{}]""", lambda m: f"\\{ord(m[0]):03o}", "exec " + _line(argv, True))
+    hidden = re.sub("""[\x01-\x1f\x7f!\\\\'"$`{}]""", lambda m: f"\\{ord(m[0]):03o}", "exec " + _line(argv, ascii_only))
     return f"""eval "`printf '{hidden.replace("%", "%%")}'`\""""
 
 
@@ -242,6 +257,34 @@ def _split(text):
 def _takes_next(starter, option):
     """This option of a program that only starts the worker takes the next word as its value."""
     return option in STARTER_LONG_VALUE or (len(option) == 2 and option[0] == "-" and option[1] in STARTER_VALUES.get(starter, ""))
+
+
+def _plain_steps(text):
+    """A script without comments, in which only what ends a step looks like it: `ssh h "cd /x && $*"` is one step,
+    `ssh h & "$@"` is two."""
+    out, inside, i = [], "", 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and inside != "'" and i + 1 < len(text):
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        if inside:
+            if c == inside:
+                inside = ""
+            elif c in "&|;\n":
+                c = " "
+        elif c in "'\"":
+            inside = c
+        elif c == "#" and (i == 0 or text[i - 1] in " \t\n;&|("):
+            end = text.find("\n", i)
+            i = len(text) if end < 0 else end
+            continue
+        elif c == "&" and not (i and text[i - 1] in "&><") and text[i + 1:i + 2] not in ("&", ">"):
+            c = ";"
+        out.append(c)
+        i += 1
+    return "".join(out)
 
 
 def _without_here_documents(text):
@@ -387,15 +430,20 @@ class Prefix:
             except (OSError, ValueError):
                 continue
             first = text.split("\n", 1)[0]
-            if not first.startswith("#!") or "sh" not in first or _QUOTES_ITSELF.search(text):
+            if not first.startswith("#!") or "sh" not in first:
                 continue
-            for step in _split(re.sub(r"(?m)^[ \t\n\r\f]*#.*$", "", _without_here_documents(text))):
+            text = _plain_steps(_without_here_documents(text))
+            for step in [] if _QUOTES_ITSELF.search(text) else _split(text):
                 if not _ALL_ARGUMENTS.search(step):
                     continue
                 words = _command(_words(step))
+                if not words or words[0] in NAMES_ONLY - {"eval", "if"}:
+                    continue
                 for k, word in enumerate(words):
                     name = _name(word)
-                    if (name in SSH or name == "eval" or (_is_shell(word) and _ARGS_TO_SHELL.search(step))) and _runs(words, k):
+                    # also `if ssh h "$@"`, `retry 3 ssh h "$@"`
+                    if (_joins(word) and name in SSH and (word == name or (_runs(words, k) and "/" not in "".join(words[:k]) and not (k and words[k - 1].startswith("-"))))) or (
+                            (name == "eval" or (_is_shell(word) and _ARGS_TO_SHELL.search(step))) and _runs(words, k)):
                         return name
         return ""
 

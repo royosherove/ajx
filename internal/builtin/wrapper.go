@@ -69,10 +69,9 @@ var (
 	// a script that hands "$@" on to a shell, and signs that it quotes them itself
 	allArguments = regexp.MustCompile(`\$\{?[@*]`)
 	quotesItself = regexp.MustCompile(`(?i)%q|@Q|\(q|:q|\bsed\b|quote|escape`)
-	argsToShell  = regexp.MustCompile(`\s-[A-Za-z]*c\s+["']?\$\{?[@*]`)
+	argsToShell  = regexp.MustCompile(`\s-[A-Za-z]*c\s+(?:"[^"]*)?\$\{?[@*]`)
 	hereDocument = regexp.MustCompile("(?:^|[^<])<<-?[ \\t]*[\"'\\\\]?([A-Za-z_][A-Za-z0-9_]*)")
 	continued    = regexp.MustCompile(`\\\n`)
-	commentLine  = regexp.MustCompile(`(?m)^\s*#.*$`)
 	notPlain     = regexp.MustCompile(`[^A-Za-z0-9_]`)
 
 	shellBreaks = regexp.MustCompile("[\\s\\v\\x00;&|()<>'\"`$\\\\{}]+")
@@ -196,6 +195,23 @@ func packed(argv []string) []string {
 }
 
 func packedScript(argv []string) string {
+	script := packedText(argv, true)
+	// A long text that is not ASCII would be too long for one argument (128 KB
+	// on Linux). Its characters go as they are then, which is right in UTF-8.
+	if len(backslashed(script)) > 120000 && charsetIsPlain() {
+		return packedText(argv, false)
+	}
+	return script
+}
+
+// charsetIsPlain: the locale of this machine is UTF-8 or none, so a backslash
+// is never taken as a part of a character.
+func charsetIsPlain() bool {
+	name := util.OrStr(os.Getenv("LC_ALL"), os.Getenv("LC_CTYPE"), os.Getenv("LANG"))
+	return name == "" || name == "C" || name == "POSIX" || strings.Contains(strings.ToUpper(name), "UTF")
+}
+
+func packedText(argv []string, ascii bool) string {
 	plain := true
 	for _, word := range argv {
 		plain = plain && word != "" && isASCII(word) && !strings.ContainsAny(word, "$\n!\\")
@@ -204,10 +220,10 @@ func packedScript(argv []string) string {
 		return ""
 	}
 	var text strings.Builder
-	for _, b := range []byte("exec " + lineFor(argv, true)) {
+	for _, b := range []byte("exec " + lineFor(argv, ascii)) {
 		if b == '%' {
 			text.WriteString("%%")
-		} else if b > 0 && b < ' ' || b > '~' || strings.IndexByte("!\\'\"$`{}", b) >= 0 {
+		} else if b > 0 && b < ' ' || b == 0x7f || b > 0x7f && ascii || strings.IndexByte("!\\'\"$`{}", b) >= 0 {
 			fmt.Fprintf(&text, `\%03o`, b)
 		} else {
 			text.WriteByte(b)
@@ -601,6 +617,39 @@ func (p *WrapperPrefix) Problem() string {
 	return ""
 }
 
+// plainSteps is a script without comments, in which only what ends a step
+// looks like it: `ssh h "cd /x && $*"` is one step, `ssh h & "$@"` is two.
+func plainSteps(text string) string {
+	var out strings.Builder
+	inside := byte(0)
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		switch {
+		case c == '\\' && inside != '\'' && i+1 < len(text):
+			out.WriteString(text[i : i+2])
+			i++
+			continue
+		case inside != 0:
+			if c == inside {
+				inside = 0
+			} else if strings.IndexByte("&|;\n", c) >= 0 {
+				c = ' '
+			}
+		case c == '\'' || c == '"':
+			inside = c
+		case c == '#' && (i == 0 || strings.IndexByte(" \t\n;&|(", text[i-1]) >= 0):
+			for i+1 < len(text) && text[i+1] != '\n' {
+				i++
+			}
+			continue
+		case c == '&' && !(i > 0 && strings.IndexByte("&><", text[i-1]) >= 0) && !(i+1 < len(text) && strings.IndexByte("&>", text[i+1]) >= 0):
+			c = ';'
+		}
+		out.WriteByte(c)
+	}
+	return out.String()
+}
+
 // withoutHereDocuments drops the text between `<<EOF` and `EOF`.
 func withoutHereDocuments(text string) string {
 	var out []string
@@ -643,17 +692,24 @@ func (p *WrapperPrefix) scriptJoins() string {
 		data, err := os.ReadFile(path)
 		text := string(data)
 		first, _, _ := strings.Cut(text, "\n")
-		if err != nil || !strings.HasPrefix(first, "#!") || !strings.Contains(first, "sh") || quotesItself.MatchString(text) {
+		if err != nil || !strings.HasPrefix(first, "#!") || !strings.Contains(first, "sh") {
 			continue
 		}
-		for _, step := range splitSteps(commentLine.ReplaceAllString(withoutHereDocuments(text), "")) {
+		if text = plainSteps(withoutHereDocuments(text)); quotesItself.MatchString(text) {
+			continue
+		}
+		for _, step := range splitSteps(text) {
 			if !allArguments.MatchString(step) {
 				continue
 			}
 			words := commandWords(shellWords(step))
+			if len(words) == 0 || namesOnly[words[0]] && words[0] != "eval" && words[0] != "if" {
+				continue
+			}
 			for k, word := range words {
 				name := programName(word)
-				if (sshPrograms[name] || name == "eval" || isShell(word) && argsToShell.MatchString(step)) && runsWord(words, k) {
+				if isJoiner(word) && sshPrograms[name] && (word == name || runsWord(words, k) && !strings.Contains(strings.Join(words[:k], " "), "/") && !(k > 0 && strings.HasPrefix(words[k-1], "-"))) || // also `if ssh h "$@"`, `retry 3 ssh h "$@"`
+					(name == "eval" || isShell(word) && argsToShell.MatchString(step)) && runsWord(words, k) {
 					return name
 				}
 			}

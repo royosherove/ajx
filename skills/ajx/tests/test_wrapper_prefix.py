@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import _guard  # noqa: F401, E402  (no test starts a real agent program)
 
@@ -166,6 +167,11 @@ class WrapperPrefixTest(unittest.TestCase):
                             done = as_sudo(shell, full[2:])
                             self.assertEqual(done.stdout, b"".join(os.fsencode(a) + b"\0" for a in text), done.stderr)
                             self.assertEqual(list(tmp.rglob("RAN")), [])
+            # a long Chinese text still fits into one argument of 128 KB where the locale is UTF-8
+            text = "中文字" * 6000 + "\n"
+            with mock.patch.dict(os.environ, {"LC_ALL": "C.UTF-8"}):
+                full = wrap(["sudo", "-i"], [str(tool), text])
+            self.assertEqual(as_sudo("sh", full[2:]).stdout.decode(), text + "\0")
         self.assertEqual(wrap(["sudo", "-i"], ["claude", "-p", "it's"]), ["sudo", "-i", "claude", "-p", "it's"])
         with self.assertRaises(ValueError):   # sudo would change the path
             wrap({"prefix": ["sudo", "-i", "env", "-C", "{workspace}"], "workspace": "/a$b"})
@@ -178,6 +184,16 @@ class WrapperPrefixTest(unittest.TestCase):
                                ('#!/bin/sh\n# ssh h "$@"\nexec "$@"\n', ""), ('#!/bin/bash\nssh h "$(printf \'%q \' "$@")"\n', ""),
                                ('#!/bin/bash\neval set -- "$(getopt -o +x -- "$@")"\n[ "$1" = -- ] && shift\nexec "$@"\n', ""),
                                ('#!/bin/sh\ncat <<EOF\n  ssh host "$@"\nEOF\nexec "$@"\n', ""),
+                               ('#!/bin/sh\nssh host "cd /tmp && $*"\n', 'ssh'),
+                               ('#!/bin/sh\nsu - bob -c "cd /x && $*"\n', 'su'),
+                               ('#!/bin/sh\n# quote it\nif ssh h "$@"; then exit 0; fi\n', 'ssh'),
+                               ('#!/bin/sh\nrun() { ssh h "$@"; }; run "$@"\n', 'ssh'),
+                               ('#!/bin/sh\nretry 3 ssh h "$@"\n', 'ssh'),
+                               ('#!/bin/sh\nssh -fN bastion & exec "$@"\n', ''),
+                               ('#!/bin/sh\nssh h true # for "$@"\nexec "$@"\n', ''),
+                               ('#!/bin/sh\necho ssh "$@"; exec "$@"\n', ''),
+                               ('#!/bin/sh\nexec bwrap --ro-bind /etc/ssh /etc/ssh "$@"\n', ''),
+                               ('#!/bin/sh\nexec sh -c \'cd /x && exec "$@"\' _ "$@"\n', ''),
                                ('#!/bin/sh\nssh h true && exec "$@"\n', ""), ('#!/usr/bin/env python3\nssh "$@"\n', ""), ('ssh h "$@"\n', "")):
                 script.write_text(text)
                 for prefix in ([str(script)], ["nice", str(script), "x"]):
