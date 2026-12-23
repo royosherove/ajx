@@ -162,6 +162,11 @@ func TestParityAnAttemptThatIsNoLongerPlannedStillOwesItsCleanup(t *testing.T) {
 		if err := os.Rename(run, gone); err != nil {
 			t.Fatal(err)
 		}
+		state := filepath.Join(gone, "state.json") // it says which cell it was made with
+		data, _ := os.ReadFile(state)
+		if err := os.WriteFile(state, bytes.ReplaceAll(data, []byte(`"slow"`), []byte(`"good"`)), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		runCLI(t, impl, base, "run", trial, "--no-synthesis", "--cells", "b")
 		rp, rg := runCLI(t, "py", base, "status", trial), runCLI(t, "go", base, "status", trial)
 		command := " run '" + trial + "' --runs b-r2 --stages teardown,release,archive\n"
