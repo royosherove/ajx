@@ -497,6 +497,37 @@ func ToolInputEvidence(events []any) []string {
 	return lines
 }
 
+// FinalMessageMax bounds the final message in the digest and in the report;
+// FinalMessageFile holds the whole of it.
+const (
+	FinalMessageMax  = 6000
+	FinalMessageFile = "final-message.txt"
+)
+
+// BothEnds is the text, or when it is longer than limit characters or
+// maxLines lines its beginning and its end, with a line between them that says
+// how much is left out and, in whole, where the rest is.
+func BothEnds(text string, limit, maxLines int, whole string) string {
+	size := utf8.RuneCountInString(text)
+	if size <= limit && strings.Count(text, "\n") < maxLines {
+		return text
+	}
+	first := strings.Split(util.Clip(text, limit/2), "\n")
+	head := strings.Join(first[:min(len(first), maxLines/2)], "\n")
+	last := strings.Split(util.Tail(text, limit/2), "\n")
+	tail := strings.Join(last[max(len(last)-maxLines/2, 0):], "\n")
+	left := size - utf8.RuneCountInString(head) - utf8.RuneCountInString(tail)
+	return fmt.Sprintf("%s\n\n(... %d characters left out here by ajx%s ...)\n\n%s", head, left, whole, tail)
+}
+
+// FinalMessage is the agent's last words as a digest or a report shows them,
+// the whole text, and the number of lines printed before it.
+func FinalMessage(tel M) (shown, whole string, before int) {
+	whole = pyStrip(util.S(tel["final_text"]))
+	return BothEnds(whole, FinalMessageMax, 200, "; the whole text is in "+FinalMessageFile), whole,
+		util.Int(tel["final_text_lines_before"], 0)
+}
+
 func fence(text string) string {
 	longest := 0
 	for _, m := range backticks.FindAllString(text, -1) {
@@ -581,7 +612,7 @@ func BuildDigest(sp, cell, state, tel, verify, environment M, o DigestOpts) stri
 	if hr := util.MapOr(s["harness_reported"]); len(hr) > 0 {
 		var parts []string
 		for _, k := range util.SortedKeys(hr) {
-			if !emptyValue(hr[k]) {
+			if !emptyValue(hr[k]) && k != "final_text_concatenated" {
 				parts = append(parts, k+"="+number(hr[k]))
 			}
 		}
@@ -631,10 +662,23 @@ func BuildDigest(sp, cell, state, tel, verify, environment M, o DigestOpts) stri
 			break
 		}
 	}
-	final := util.Str(util.Or(tel["final_text"], "(none captured)"))
-	final = util.Clip(pyStrip(final), 6000)
+	final, whole, before := FinalMessage(tel)
+	what := "verbatim declared outcome"
+	var cut []string
+	if final != whole {
+		cut = append(cut, "its beginning and its end only")
+	}
+	if before > 0 {
+		cut = append(cut, fmt.Sprintf("the end of what the agent printed; %d earlier lines are only in execute.raw.jsonl", before))
+	}
+	if len(cut) > 0 {
+		what = strings.Join(cut, "; ")
+	}
+	if final == "" {
+		final = "(none captured)"
+	}
 	f := fence(final)
-	lines = append(lines, "", "## Final message at the stopping point (verbatim declared outcome)", "", f+"text", final, f, "")
+	lines = append(lines, "", "## Final message at the stopping point ("+what+")", "", f+"text", final, f, "")
 	if includeVerification {
 		lines = append(lines, "## Reporter verification (run by ajx AFTER the task agent stopped; not done by the task agent)", "")
 		if checks := util.Maps(verify["checks"]); len(checks) > 0 {
