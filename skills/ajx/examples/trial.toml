@@ -116,7 +116,8 @@ harness = "opencode"
 # per-cell runner example (docker image must contain the harness and its login/credentials via env)
 # AJX creates the container, and removes it by its id when the worker ends, at timeout_seconds and on a
 # cancel. With type = "wrapper" (a prefix such as ssh) AJX stops only the local prefix process: a remote
-# worker ends only if the prefix program ends it, so timeout_seconds does not bound it.
+# worker ends only if the prefix program ends it, so timeout_seconds does not bound it. [env] and the
+# sign-in do not get there by themselves: `ajx validate` names what is missing.
 # A worker on another machine that sees the workspace at the same path, a shared disk (ajx quotes the worker's command for the remote shell):
 # runner = { type = "wrapper", prefix = ["ssh", "user@host", "cd {workspace} &&"] }
 # mounts reads a path as docker compose does: "./data:/data" and "../x:/x" are beside this file, "~/x:/x" and "/x:/x"

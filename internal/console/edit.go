@@ -17,7 +17,6 @@ import (
 	"github.com/royosherove/ajx/internal/modelcatalog"
 	"github.com/royosherove/ajx/internal/planedit"
 	"github.com/royosherove/ajx/internal/runner"
-	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -96,7 +95,7 @@ func contractGuard(trial, text string) error {
 	sp, _ := load(trial)
 	out := outputDir(trial, sp)
 	meta := readMap(filepath.Join(out, "matrix-plan.json"))
-	saved := runner.SavedContract(meta, out)
+	saved := util.Map(meta["cells_contract"])
 	if len(saved) == 0 || !anyStateFile(out) {
 		return nil
 	}
@@ -113,7 +112,7 @@ func contractGuard(trial, text string) error {
 	if util.S(util.Get(newSpec, "trial", "output_dir")) != out {
 		return nil // a new output folder starts a new set of attempts
 	}
-	changed := runner.ContractChanges(util.MapOr(spec.AsToday(newSpec, saved)), runner.CellsContract(newSpec))
+	changed := runner.ContractChanges(runner.SavedContract(out, meta, newSpec), runner.CellsContract(newSpec))
 	if len(changed) > 0 {
 		if len(changed) > 3 {
 			changed = changed[:3]
