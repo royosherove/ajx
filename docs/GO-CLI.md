@@ -821,13 +821,13 @@ says that ajx's output was added), and
 an output of ajx when the attempts were made is named when it holds another one now, and
 is a change when it holds anything else. ajx knows its own lines by short digests in
 `.ajx-console/printed.log` beside the trial file (no text is kept there; the oldest go when
-it passes 4 MB). The list starts with the first run, or with the first command whose output
-goes straight into a file.
+it passes 4 MB).
 
 | Not known as ajx's | What to do when the folder is refused for it |
 |---|---|
 | lines that another program changed on the way (`| ts`, `script`), a list that is gone (`git clean -fdx`, another checkout) | delete the log |
 | another program's lines above ajx's (`{ date; ajx run trial.toml; } > logs/run.txt`) | save it outside the trial folder, or name it `*.log`; a new output folder for the attempts that are there |
+| what `validate`, `doctor`, `status` or `run --dry-run` printed into a pipe before the first run (`| tee logs/plan.txt`), when the log holds other words later or is deleted | use `>`, `*.log` or a place outside the trial folder; a new output folder for the attempts that are there |
 | ajx's lines added to a file whose name says that it holds a secret (`tokens.md`) | take them out again |
 | ajx's lines in a fixture folder apart from the trial: the worker gets the whole file | take them out again |
 

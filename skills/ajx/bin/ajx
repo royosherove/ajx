@@ -912,6 +912,17 @@ def _outlive_the_reader():
         setattr(sys, f"__{name}__", lenient)  # Python flushes this one as it exits
 
 
+def _keep_output(args):
+    """Note what a command printed into a file before the first run (`ajx validate trial.toml > logs/plan.txt`): the
+    run then knows whose words these are. Later commands are noted when they load the trial, also in a pipe; here a
+    pipe is not enough, because these commands leave nothing in the folder."""
+    if printed.into_a_file() and (args.cmd in ("validate", "doctor", "status") or args.cmd == "run" and args.dry_run):
+        path = Path(args.trial or ".")
+        path = path / "trial.toml" if args.cmd == "status" and path.is_dir() and not (path / "runs").is_dir() else path
+        if args.trial and path.is_file():
+            printed.keep(path.resolve().parent / ".ajx-console")
+
+
 def _with_signals(fn, *args):
     if not getattr(args[0], "dry_run", False):  # its plan is the result: a plan cut short must not look whole
         _outlive_the_reader()
@@ -1640,7 +1651,10 @@ def main(argv=None):
                 stop_parser.error(f"argument --all: write it in full; {typed} is not accepted")
     args = p.parse_args(argv)
     try:
-        return args.fn(args)
+        try:
+            return args.fn(args)
+        finally:
+            _keep_output(args)
     except specmod.SpecError as exc:
         print(f"trial file error: {exc}", file=sys.stderr)
         return 2
