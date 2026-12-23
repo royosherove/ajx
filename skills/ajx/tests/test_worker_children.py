@@ -490,6 +490,7 @@ class FamilyTest(unittest.TestCase):
                 worker_owner.stop_recorded(record)
             self.assertEqual(worker_owner.stop_recorded(record), LINUX)
         self.assertEqual(said, ["status", "stop"], "the second try asks nothing: the next word is the owner's last one")
+        self.assertIsInstance(read_json(record)["left_at"], int, "only the owner's last word has it")
         self.check(pids, record)
 
     def test_a_worker_that_empties_the_temporary_folder_is_still_known_and_ended(self):
