@@ -884,7 +884,7 @@ def check(trial, actor="user", plan=None, env=None):
             ok = False
             break
     lines = [line.strip() for s in steps for line in s["output"].splitlines()]
-    warnings = [line[len("WARNING "):] for line in lines if line.startswith("WARNING ")]
+    warnings = list(dict.fromkeys(line[len("WARNING "):] for line in lines if line.startswith("WARNING ")))  # validate and doctor can say the same
     warnings = sorted(warnings, key=lambda w: not w.startswith("NOT CHECKED "))[:12]  # those first: a start hangs on them
     problems = [line for line in lines if _PROBLEM.search(line) and not line.startswith("WARNING ")][:12]
     account = bool(spec and (spec["task"].get("identity_cmd") or spec["preflight"]))
@@ -965,7 +965,9 @@ def _recovery(run_dir, marks, teardown, env_cleanup):
             and teardown in ("failed", "auth_errors", "skipped", "unfinished"):
         stages = "teardown,release,render,archive" if cleanup.get("status") == "deferred_teardown" else "teardown,render"
         out.append({"stages": stages, "label": STAGE_SETS[stages], "command": command(stages),
-                    "why": "Cleanup was not confirmed; resources the task created may still exist."})
+                    "why": "Cleanup was not confirmed; resources the task created may still exist."
+                    + (f" Container {cleanup['name']} was left running for it." if stages != "teardown,render"
+                       and cleanup.get("name") else "")})
     elif left:
         name = cleanup.get("name")
         out.append({"stages": "release,render", "label": STAGE_SETS["release,render"], "command": command("release,render"),

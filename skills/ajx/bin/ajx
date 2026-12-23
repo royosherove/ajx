@@ -464,6 +464,8 @@ def cmd_doctor(args):
     if spec:
         for warning in envcheck.shell_syntax_warnings(spec) + specmod.cell_warnings(spec, specmod.run_plan(spec)):
             print(f"    WARNING {warning}")
+        for warning in specmod.http_check_warnings(spec, specmod.run_plan(spec)):
+            print(f"    WARNING {warning}")
         with _doctor_scratch(spec) as tmp:
             ok &= _doctor_cells(spec, Path(tmp), skipped if offline else None, unchecked)
         if not offline:
@@ -879,7 +881,7 @@ def _trial_warnings(spec, plan):
     """The warnings about the trial as a whole, in the order validate and the dry run print them."""
     return (_task_warnings(spec) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
             + specmod.runner_warnings(spec, plan) + specmod.cell_warnings(spec, plan)
-            + specmod.lifetime_warnings(spec, plan))
+            + specmod.lifetime_warnings(spec, plan) + specmod.http_check_warnings(spec, plan))
 
 
 def cmd_validate(args):

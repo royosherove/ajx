@@ -1238,6 +1238,8 @@ func WorkerProblem(state M) string {
 	stop, status := util.S(ex["stop_reason"]), util.S(stage["status"])
 	code, hasCode := util.Num(ex["exit_code"])
 	switch {
+	case util.S(ex["runner_problem"]) != "":
+		return util.S(ex["runner_problem"])
 	case util.Truthy(ex["timed_out"]) || stop == "timeout":
 		return "the worker reached the time limit"
 	case util.Truthy(ex["interrupted"]) || stop == "interrupted" || status == "interrupted":

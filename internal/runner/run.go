@@ -373,6 +373,7 @@ func (r *Run) Ctx() *plugin.Ctx {
 		CheckEnv:                  util.MergeEnv(env, envcheck.CheckVars(r.Spec, runToken)),
 		EnvironmentProfile:        r.EnvironmentProfile,
 		AgentConfigurationProfile: r.ConfigurationProfile,
+		Log:                       func(text string) { r.Log(fmt.Sprintf("[%s] %s", r.RunID, text)) },
 	}
 	if r.EnvironmentProfile == nil { // with the docker runner these run on the host
 		spec.OwnEnv(r.Spec, workspace, ctx.CheckEnv, true)
@@ -743,7 +744,11 @@ func (r *Run) stagePrepare() error {
 			return err
 		}
 		if !exitZero(res) {
-			return runtimeErr("setup command failed: %s exit=%s", PyRepr(cmd["run"]), pyStr(res["exit_code"]))
+			why := "exit=" + pyStr(res["exit_code"])
+			if problem := util.S(res["error"]); problem != "" {
+				why = problem
+			}
+			return runtimeErr("setup command failed: %s %s", PyRepr(cmd["run"]), why)
 		}
 		if r.EnvironmentProfile != nil && util.S(cmd["location"]) == "host" {
 			if _, err := r.managed().RestoreWorkerOwnership(ctx); err != nil {
@@ -971,6 +976,9 @@ func (r *Run) stageExecute() error {
 	for k, v := range proc {
 		merged[k] = v
 	}
+	if util.S(proc["runner_problem"]) != "" {
+		stop = "unknown"
+	}
 	merged["stop_reason"] = stop
 	r.State["execute"] = merged
 	if util.Truthy(proc["argument_problem"]) {
@@ -984,6 +992,10 @@ func (r *Run) stageExecute() error {
 	}
 	if err := r.save(); err != nil {
 		return err
+	}
+	if util.S(merged["runner_problem"]) != "" {
+		r.Log(fmt.Sprintf("[%s] this attempt has no end of the worker, so its checks are not made. For a new attempt raise "+
+			"repetitions, or use a new output_dir", r.RunID))
 	}
 	return executeErr
 }
@@ -1020,6 +1032,7 @@ func (r *Run) stageVerify() (err error) {
 	defer back()
 	results := []M{}
 	started := util.Now()
+	unknown := util.S(util.Get(r.State, "execute", "runner_problem")) // no end of the worker: nothing to judge
 	for i, check := range util.Maps(r.Spec["verify"]) {
 		settled := len(first) > 0 && !noVerdict(first[i])
 		if settled && !util.Truthy(first[i]["left_running"]) {
@@ -1032,7 +1045,9 @@ func (r *Run) stageVerify() (err error) {
 		}
 		var res M
 		servers := len(r.checkLeftovers)
-		if r.needsReleased(check) {
+		if unknown != "" {
+			res = M{"passed": false, "not_made": true, "detail": "could not check: " + unknown}
+		} else if r.needsReleased(check) {
 			res = M{"passed": false, "not_made": true, "detail": "could not check: the attempt's environment is released"}
 		} else {
 			res, err = runCheck(plug, check, ctx)
@@ -1055,6 +1070,7 @@ func (r *Run) stageVerify() (err error) {
 		}
 		if why := r.couldNotCheck(check, res, ctx); why != "" && !util.Truthy(res["not_made"]) {
 			res["passed"], res["not_made"], res["detail"] = false, true, "could not check: "+why
+			r.Log(fmt.Sprintf("[%s] could not check %s: %s", r.RunID, PyRepr(check["name"]), why))
 		}
 		// A check that could not authenticate says nothing about the agent's work, pass or fail
 		// (`! aws ... | grep -q i-` passes when aws has no credentials). stdout is often the
@@ -1652,12 +1668,16 @@ func (r *Run) stageRelease() error {
 	needed := r.teardownNeedsEnvironment()
 	// Someone stopped the teardown: a container kept for a retry would only idle until its lifetime ends.
 	cut := r.inContainer() && r.Status("teardown") == "interrupted"
-	if needed && !cut && !r.explicitRelease {
+	asker, _ := r.Runner.(interface{ Gone(*plugin.Ctx) bool })
+	if needed && !cut && !r.explicitRelease && !(asker != nil && asker.Gone(r.Ctx())) { // nothing to keep when it is gone
 		result = M{
 			"status": "deferred_teardown", "confirmed": false, "backend": r.EnvironmentProfile["backend"],
 			"reason": "Task teardown needs its original environment. Retry teardown,release,render,archive; " +
 				"explicit release,render,archive discards the environment without confirming task cleanup.",
 			"expires_at": util.Get(r.State, "environment", "expires_at"),
+		}
+		if r.inContainer() {
+			result["name"] = util.Get(r.State, "environment", "name")
 		}
 	} else {
 		mr, err := r.needManaged()

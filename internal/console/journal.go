@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -518,9 +519,9 @@ func checkPlan(trial, actor, plan string, env ...string) (M, error) {
 	for _, line := range lines {
 		if strings.HasPrefix(line, "WARNING NOT CHECKED ") { // these come first: a start hangs on them
 			open = append(open, line[len("WARNING "):])
-		} else if strings.HasPrefix(line, "WARNING ") {
+		} else if strings.HasPrefix(line, "WARNING ") && !slices.Contains(warnings, any(line[len("WARNING "):])) { // validate and doctor can say the same
 			warnings = append(warnings, line[len("WARNING "):])
-		} else if problemRe.MatchString(line) && len(problems) < 12 {
+		} else if !strings.HasPrefix(line, "WARNING ") && problemRe.MatchString(line) && len(problems) < 12 {
 			problems = append(problems, line)
 		}
 	}

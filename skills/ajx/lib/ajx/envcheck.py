@@ -619,6 +619,8 @@ def worker_problem(state):
 
     ex, stage = record(state.get("execute")), record(record(state.get("stages")).get("execute"))
     stop, status, code = str(ex.get("stop_reason") or ""), stage.get("status"), ex.get("exit_code")
+    if ex.get("runner_problem"):
+        return str(ex["runner_problem"])
     if ex.get("timed_out") or stop == "timeout":
         return "the worker reached the time limit"
     if ex.get("interrupted") or "interrupted" in (stop, status):

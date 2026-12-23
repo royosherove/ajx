@@ -1202,7 +1202,7 @@ class Run:
             "prompt_text": self.spec["task"]["prompt_text"], "state": self.state, "env": env,
             "unset_env": unset, "runner": self.runner, "auth": self.auth,
             "check_env": {**env, **envcheck.check_vars(self.spec, self.state.get("run_token", ""))},
-            "environment_profile": self.environment_profile,
+            "environment_profile": self.environment_profile, "log": lambda text: self.log(f"[{self.run_id}] {text}"),
             "agent_configuration_profile": self.configuration_profile,
         }
         if not self.environment_profile:  # with the docker runner these run on the host
@@ -1455,6 +1455,9 @@ class Run:
         except BaseException:
             if not worker_owner.launched(self.process_record):
                 self._no_worker_started()
+            if self.state["execute"].get("runner_problem"):
+                self.log(f"[{self.run_id}] this attempt has no end of the worker, so its checks are not made. For a new "
+                         "attempt raise repetitions, or use a new output_dir")
             raise
         stop = "timeout" if proc["timed_out"] else ("exit" if proc["exit_code"] == 0 else f"exit_{proc['exit_code']}")
         self.state["execute"] = {**self.state["execute"], **proc, "stop_reason": stop}
@@ -1514,9 +1517,12 @@ class Run:
                 continue
             check_stop()
             plugin, servers = plugins.get("check", check["type"])(), len(self._check_leftovers)
+            unknown = (self.state.get("execute") or {}).get("runner_problem")  # no end of the worker: nothing to judge
+            if not unknown and self._needs_released(check):
+                unknown = "the attempt's environment is released"
             try:
-                res = ({"passed": False, "not_made": True, "detail": "could not check: the attempt's environment is released"}
-                       if self._needs_released(check) else plugin.run(check, ctx))
+                res = ({"passed": False, "not_made": True, "detail": f"could not check: {unknown}"} if unknown
+                       else plugin.run(check, ctx))
             except Exception as exc:  # noqa: BLE001
                 res = {"passed": False, "detail": f"check crashed: {known_values.error(exc)}"}
                 if self.environment_profile and isinstance(exc, (environments.EnvironmentError, ValueError)):
@@ -1529,6 +1535,7 @@ class Run:
             why = self._could_not_check(check, res, ctx)
             if why and not res.get("not_made"):
                 res = {**res, "passed": False, "not_made": True, "detail": f"could not check: {why}"}
+                self.log(f"[{self.run_id}] could not check {check['name']!r}: {why}")
             # A check that could not authenticate says nothing about the agent's work, pass or fail
             # (`! aws ... | grep -q i-` passes when aws has no credentials). stdout is often the product's
             # own output (a 401 page, CloudTrail records, lint codes): it counts only where the command sends
@@ -1650,11 +1657,12 @@ class Run:
     def _could_not_check(self, check, res, ctx):
         """Why a check inside a managed environment was not made at all, or was cut by the end of the container;
         "" for a check that gave an answer. That is no failure of the worker's result."""
-        if (not self.environment_profile or check.get("location") != "environment"
-                or res.get("exit_code") == 0 or res.get("timed_out")):
+        if not self.environment_profile or check.get("location") != "environment":
             return ""
         if res.get("error"):
             return res["error"]
+        if res.get("exit_code") == 0 or res.get("timed_out"):
+            return ""
         ended = getattr(self.runner, "ended", None)
         return ended(ctx) if ended else ""
 
@@ -1750,7 +1758,11 @@ class Run:
                                "so it could only delete by a wrong tag", "location": cmd["location"]}
                     else:
                         res = self._command(cmd, ctx)
-                except ValueError as exc:  # the environment refuses the attempt's paths, as once it is archived
+                except (ValueError, environments.EnvironmentError) as exc:
+                    # The environment refuses the attempt's paths, as once it is archived, or its container is gone.
+                    gone = getattr(self.runner, "gone", None)
+                    if not isinstance(exc, ValueError) and not (gone and gone(ctx)):
+                        raise
                     at = now()
                     res = {"cmd": cmd["run"], "exit_code": None, "timed_out": False, "started_at": at, "stopped_at": at,
                            "stdout": "", "stderr": known_values.error(exc), "location": "environment"}
@@ -2048,12 +2060,14 @@ class Run:
         # Someone stopped the teardown: a container kept for a retry would only idle until its lifetime ends.
         cut = self._in_container() and self.status("teardown") == "interrupted"
         with noted_stops():  # a further signal does not cut the removal; it is raised once the result is saved
-            if needed and not cut and not getattr(self, "_explicit_release", False):
+            gone = getattr(self.runner, "gone", None)  # nothing to keep then
+            if needed and not cut and not getattr(self, "_explicit_release", False) and not (gone and gone(self.ctx())):
                 result = {
                     "status": "deferred_teardown", "confirmed": False, "backend": self.environment_profile["backend"],
                     "reason": "Task teardown needs its original environment. Retry teardown,release,render,archive; "
                               "explicit release,render,archive discards the environment without confirming task cleanup.",
                     "expires_at": self.state["environment"].get("expires_at"),
+                    **({"name": self.state["environment"].get("name")} if self._in_container() else {}),
                 }
             else:
                 result = self.runner.release(self.ctx())
@@ -2643,6 +2657,7 @@ class Run:
                 self.log(f"[{self.run_id}] {stage} failed: {known_values.message(exc)}")
                 if unstopped:
                     # A lost owner is not a normal task failure: do not verify beside a worker that may run.
+                    self._log_container()
                     raise unstopped from exc
                 if stage == "release":
                     self._log_container()
