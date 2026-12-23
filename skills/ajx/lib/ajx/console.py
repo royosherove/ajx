@@ -850,7 +850,7 @@ def _asks_view(asks, marks):
                      "event_refs": a.get("event_refs") or [], "evidence_status": a.get("evidence_status"),
                      "requested_behavior": _clip(a.get("requested_behavior"), 400),
                      "consequence": _clip(a.get("consequence"), 300)} for a in items[:8]],
-            "earlier": bool(asks.get("later_extraction"))}
+            "earlier": bool(asks.get("later_extraction")) and (marks.get("extract") or {}).get("status") != "running"}
 
 
 def _analysis_confirm(rid, attempts):

@@ -251,7 +251,9 @@ func (r *Run) syncRunRecord() error {
 	// The cleanup result can change after the last render (a redo that was cut, a redo
 	// without render): `ajx report` and the pages it rebuilds read it from here.
 	record["teardown"] = render.TeardownRecord(r.State, r.Spec)
-	record["review_status"] = render.ReviewStatus(r.RunDir, r.State)
+	if render.ReviewStatus(r.RunDir, r.State) != "ready" { // only a report that is written again makes it ready
+		record["review_status"] = "incomplete"
+	}
 	return util.WriteJSON(path, record)
 }
 

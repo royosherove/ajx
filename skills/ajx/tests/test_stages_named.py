@@ -109,8 +109,7 @@ harness = "claude-code"
                                                     "report-schema synthesis/synthesize.reporter"] if "extract" in stages else [],
                                      f"{stages}\n{res.stdout}{res.stderr}")
                     if stages in ("prepare", "execute"):
-                        self.assertEqual(res.returncode, 2)
-                        self.assertIn(f"refusing to redo ['{stages}']", res.stderr)
+                        self.assertIn(f"refusing to redo ['{stages}']", res.stdout)
                 self.assertEqual(sorted((self.tmp / "ws").iterdir()), kept)
 
     def test_narrate_again_in_a_kept_workspace(self):
@@ -219,6 +218,13 @@ harness = "claude-code"
         refused = self.cli("export", self.trial, "--run", "c-r1")
         self.assertIn("its task has not run to an end", refused.stdout + refused.stderr)
         self.assertNotIn("ajx run", refused.stdout + refused.stderr)
+
+    def test_a_damaged_asks_file_stops_no_other_attempt(self):
+        self.make()
+        self.run_cli("--runs", "a-r1")
+        (self.out / "runs" / "a-r1" / "asks.json").write_text('{"asks": [')
+        self.run_cli("--runs", "a-r1,b-r1")
+        self.assertEqual(self.status("b-r1", "render"), "done")
 
     def test_an_empty_selector_is_refused(self):
         self.make()

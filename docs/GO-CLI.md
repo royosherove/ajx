@@ -836,7 +836,7 @@ recorded, and `--dry-run` prints that recorded order.
 
 `--stages S` starts only what S names. A stage that cannot be done again is
 refused and does nothing: `prepare` and `execute` of an attempt that had them
-(exit code 2, nothing runs), and `narrate` after the workspace was archived or
+(in Go the whole request, with exit code 2; in Python that attempt), and `narrate` after the workspace was archived or
 the environment released. An option that is given but empty (`--cells ""`,
 `--stages ""`, `--runs ""`; for `ajx ci` also `--policy ""` and
 `--min-success-rate ""`), as a script's unset variable makes it, is refused with

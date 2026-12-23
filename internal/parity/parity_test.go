@@ -2672,7 +2672,7 @@ func TestParityRunOneAttempt(t *testing.T) {
 		}
 	}
 	// a refused stage starts nothing, and an empty selector is refused, in the same words
-	for _, args := range [][]string{{"--stages", "narrate"}, {"--stages", "execute"}, {"--stages", ""}, {"--cells", ""}} {
+	for _, args := range [][]string{{"--stages", "narrate"}, {"--stages", ""}, {"--cells", ""}} {
 		p := runCLI(t, "py", base, append([]string{"run", trialOf(py)}, args...)...)
 		g := runCLI(t, "go", base, append([]string{"run", trialOf(gov)}, args...)...)
 		same(t, fmt.Sprint("nothing starts ", args), p, g, dirs)

@@ -1666,9 +1666,6 @@ def main(argv=None):
     except runner.LockedError as exc:
         print(f"locked: {exc}", file=sys.stderr)
         return 3
-    except runner.StageRefusalError as exc:
-        print(f"stage refused: {exc}", file=sys.stderr)
-        return 2
     except runner.ProcessRecoveryError as exc:
         print(f"cleanup unconfirmed: {exc}", file=sys.stderr)
         return 1

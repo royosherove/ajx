@@ -180,10 +180,6 @@ def never_raising(log):
     return said
 
 
-class StageRefusalError(RuntimeError):
-    """A named stage that never runs twice in one attempt."""
-
-
 class ProcessRecoveryError(RuntimeError):
     """The attempt stays as it is: its worker is not confirmed stopped, so nothing may verify or archive it."""
 
@@ -676,7 +672,12 @@ class Run:
             # The cleanup result can change after the last render (a redo that was cut, a redo
             # without render): `ajx report` and the pages it rebuilds read it from here.
             record["teardown"] = render.teardown_record(self.state, self.spec)
-            record["review_status"] = render.review_status(self.run_dir, self.state)
+            try:
+                ready = render.review_status(self.run_dir, self.state) == "ready"
+            except (OSError, ValueError, TypeError, AttributeError, RecursionError):   # a damaged asks.json
+                ready = False
+            if not ready:   # only a report that is written again makes it ready
+                record["review_status"] = "incomplete"
             write_json(path, record)
 
     def ctx(self):
@@ -2045,11 +2046,6 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 raise specmod.SpecError("no recorded attempts were found for cleanup")
             log("Recovering original attempts with cleanup and offline rendering only.")
         runs = [] if dry_run else [Run(spec, c, r, log) for c, r in plan]
-        for run in runs:  # refuse the whole request before anything starts, as the Go CLI does
-            blocked = [s for s in stages or () if s in NOT_REDOABLE and run.status(s) in TERMINAL and not run._setup_cut()]
-            if blocked:
-                raise StageRefusalError(f"{run.run_id}: refusing to redo {blocked}: a task runs once per repetition; "
-                                        "use a new repetition or output directory")
         if not recovery:
             meta.update({
                 "trial_id": spec["trial"]["id"], "product": spec["trial"]["product"], "trial_file": spec["path"],
