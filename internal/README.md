@@ -21,7 +21,7 @@ go vet ./... && go test ./...
 | `util.py` | `internal/util` | JSON-shaped values (`util.M`), accessors, time, hashing, processes |
 | `base.py`, `plugins.py` | `internal/plugin` | Harness/Auth/Runner/Check contracts, run context `plugin.Ctx`, registry |
 | skill resources | `internal/res` | prompts, schemas, assets, examples; fingerprint |
-| `spec.py` | `internal/spec` | trial loading, validation, plugin resolution, run plan |
+| `spec.py`, `owncopy.py` | `internal/spec` | trial loading, validation, plugin resolution, run plan |
 | `envcheck.py` | `internal/envcheck` | the three credential environments, warnings, preflight |
 | `evidence.py`, `measure.py` | `internal/evidence`, `internal/measure` | |
 | `cloud_auth.py`, `builtin/*.py` | `internal/cloudauth`, `internal/builtin` | adapters register in `init()` |

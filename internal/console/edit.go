@@ -369,7 +369,7 @@ var stopRecorded = util.StopRecordedProcess
 // worker's owner process and its control folder in the temporary folder.
 // Only a later start in the same folder would resume, and so release, such
 // an attempt; a fresh output folder never does. An attempt counts when its
-// own state says it launched a worker; its owner is reached through the
+// own state says it launched a worker, here and not in a folder this one is a copy of; its owner is reached through the
 // launch record beside that state and proves itself with the record's token.
 // One that cannot be reached is left. The attempts are released side by
 // side: an unreachable owner takes seconds to give up on.
@@ -378,7 +378,7 @@ func releaseAbandoned(out string) {
 	var wg sync.WaitGroup
 	for _, record := range records {
 		state := readMap(filepath.Join(filepath.Dir(record), "state.json"))
-		if util.S(util.Get(state, "execute", "process_record")) == "" {
+		if util.S(util.Get(state, "execute", "process_record")) == "" || runner.MadeElsewhere(filepath.Dir(record), state) {
 			continue
 		}
 		wg.Add(1)

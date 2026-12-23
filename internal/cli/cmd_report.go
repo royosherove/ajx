@@ -261,7 +261,7 @@ func exportAskIssue(ns *Namespace, id, runDir, dest string, failJ func(string) (
 	for _, kind := range util.Strings(summary["masked_order"]) {
 		maskedParts = append(maskedParts, fmt.Sprintf("%s x %s", util.Str(masked[kind]), kind))
 	}
-	maskedLine := "masked by pattern: nothing matched"
+	maskedLine := "masked by pattern: 0 values (this does not mean that the text holds no secret)"
 	if len(maskedParts) > 0 {
 		maskedLine = "masked by pattern: " + strings.Join(maskedParts, ", ")
 	}

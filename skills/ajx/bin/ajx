@@ -47,7 +47,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, inputfiles, plugins, render, runner, spec as specmod, util  # noqa: E402,E501
+from ajx import __version__, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, inputfiles, owncopy, plugins, render, runner, spec as specmod, util  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_failure, unchecked_probe  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
@@ -779,7 +779,9 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
         if profile:
             add_group(rn.child_env(ctx["check_env"], ctx["unset_env"]), cell, checks["task_identity"], ctx, False, unsigned)
         else:
-            add_group(envcheck.command_env(specmod.worker_env(spec, cell, auth), auth.unset(), "doctor", spec), cell,
+            env = specmod.worker_env(spec, cell, auth)
+            owncopy.own_env(spec, ws, env, True)
+            add_group(envcheck.command_env(env, auth.unset(), "doctor", spec), cell,
                       checks["task_identity"])
     if not (ident_cmd or spec["preflight"]):
         return ok
@@ -1038,7 +1040,11 @@ def cmd_status(args):
             raise specmod.SpecError(f"cannot read matrix runs in {out}: open {out / 'runs'}: "
                                     f"{(exc.strerror or str(exc)).lower()}") from None
     print(f"{'run':20s} " + " ".join(f"{s[:7]:>7s}" for s in runner.STAGES) + "  verified")
-    if not runs and spec:
+    live = None if runs else runner.live_record(out)
+    if live:
+        print(f"No runs recorded here, but ajx (pid {live['pid']}) is running this matrix now: it has just started, or its "
+              "output folder was removed or replaced while it ran. Stop it or wait before you start another.")
+    elif not runs and spec:
         trial = os.path.abspath(path)   # absolute, so the commands paste from any folder
         print(f"No runs yet. Check the plan with: {consolemod.CLI} validate {_quoted(trial)}\n"
               f"When ready and authorized, start with: {consolemod.CLI} run {_quoted(trial)}")
@@ -1315,7 +1321,7 @@ def _export_ask_issue(args, run_dir, dest, note_export):
     note_export(summary)
     name = summary["files"][0]
     masked = ", ".join(f"{n} x {kind}" for kind, n in summary["masked"].items())
-    print("masked by pattern: " + (masked or "nothing matched"), file=sys.stderr)
+    print("masked by pattern: " + (masked or "0 values (this does not mean that the text holds no secret)"), file=sys.stderr)
     print(f"Read {name} before you paste it anywhere: AJX masks by pattern only (private keys, tokens and "
           "passwords, account and user names, home folders, e-mail addresses). It can miss a secret, and the rest of "
           "the command output stays as recorded.", file=sys.stderr)

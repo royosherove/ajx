@@ -531,7 +531,8 @@ func load(path string, o LoadOpts, read func(string) string) (M, error) {
 		}
 		if err := need(savedPlan["trial_file"] == path && savedPlan["trial_id"] == trial["id"] &&
 			valuesEqual(savedPlan["product"], trial["product"]),
-			"saved profile contract belongs to a different trial"); err != nil {
+			"saved profile contract belongs to a different trial: its attempts were made with %s. "+
+				"Use that folder; when this one was only renamed, move it back", util.Str(savedPlan["trial_file"])); err != nil {
 			return nil, err
 		}
 	}
