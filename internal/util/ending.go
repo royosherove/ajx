@@ -113,7 +113,8 @@ func EndNow() (wait func(limit time.Duration) []string) {
 // killSession sends KILL to what still runs in the session that the command
 // leads: a `timeout` in it or a job of `set -m` has a process group of its own.
 // It gives their numbers. The session's number belongs to nobody else as long
-// as it has a member; once it was seen empty it is left alone.
+// as it has a member. EndNow and its wait ask within moments of each other: a
+// number given anew meanwhile would have to go round all others first.
 func (l *Leftover) killSession() (left []string) {
 	l.mu.Lock()
 	over := l.over
