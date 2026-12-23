@@ -97,8 +97,9 @@ var signsNowhereIn = []string{"test", "[", "[[", "command", "type", "which", "ha
 func staysLocal(words []string) bool {
 	second := ""
 	for i, w := range words[1:] {
-		if i > 0 && words[0] == "git" && (words[i] == "-C" || words[i] == "-c") {
-			continue // its value
+		if option := words[i]; i > 0 && !strings.HasPrefix(w, "-") && strings.HasPrefix(option, "-") && !strings.Contains(option, "=") &&
+			(words[0] != "git" || option == "-C" || option == "-c") {
+			continue // its value, or that of a flag that takes none: then a warning too many
 		}
 		if second = w; w == "--version" || w == "--help" || w == "-h" || !strings.HasPrefix(w, "-") {
 			break

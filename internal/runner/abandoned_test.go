@@ -16,6 +16,7 @@ func TestAbandonedAttempt(t *testing.T) {
 	record := func(host string, pid int, at string) string {
 		return fmt.Sprintf(`{"host": %q, "pid": %d, "at": %q}`, host, pid, at)
 	}
+	plan := M{"cells": []any{M{"id": "a", "harness": "h"}}, "trial": M{"order_seed": int64(0), "repetitions": int64(1)}}
 	here, dead := hostname(), 1<<22+7 // above the highest pid of either system
 	for _, c := range []struct {
 		what, lock string
@@ -48,7 +49,7 @@ func TestAbandonedAttempt(t *testing.T) {
 		if (found != nil) != c.gone {
 			t.Errorf("%s: %+v, want gone=%v", c.what, found, c.gone)
 		}
-		if found != nil && (found.Worker != util.WorkerNotCertain || !strings.Contains(found.Text("a-r1", found.Repair(nil, "t", out, "a-r1", true, false)), "cannot tell whether its worker still runs; its cleanup did not run. Repair it with: ajx run 't' --runs a-r1")) {
+		if found != nil && (found.Worker != util.WorkerNotCertain || !strings.Contains(found.Text("a-r1", found.Repair(plan, "t", out, "a-r1", true, false)), "cannot tell whether its worker still runs; its cleanup did not run. Repair it with: ajx run 't' --runs a-r1")) {
 			t.Errorf("%s: %+v", c.what, found)
 		}
 		// it finished between the two reads

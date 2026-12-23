@@ -20,6 +20,7 @@ class AbandonedTest(unittest.TestCase):
         def lock(host, pid, at):
             return json.dumps({"host": host, "pid": pid, "at": at})
 
+        plan = {"cells": [{"id": "a", "harness": "h"}], "trial": {"order_seed": 0, "repetitions": 1}}
         here, dead = socket.gethostname(), (1 << 22) + 7  # above the highest pid of either system
         for what, text, gone in (
                 ("no lock", None, True),
@@ -42,7 +43,7 @@ class AbandonedTest(unittest.TestCase):
                 self.assertEqual(bool(found), gone)
                 if found:
                     self.assertIn("cannot tell whether its worker still runs; its cleanup did not run. Repair it with: "
-                                  "ajx run 't' --runs a-r1", abandoned.text(found, "a-r1", abandoned.repair(found, None, "t", temp, "a-r1", True)))
+                                  "ajx run 't' --runs a-r1", abandoned.text(found, "a-r1", abandoned.repair(found, plan, "t", temp, "a-r1", True)))
                 write_json(run / "state.json", {"stages": {"execute": {"status": "done"}}})
                 self.assertIsNone(abandoned.look(run, state), "it finished between the two reads")
 

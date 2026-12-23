@@ -131,8 +131,10 @@ def _stays_local(words):
     """This call of a program that can sign in, or run anything, does not."""
     second = ""
     for i, second in enumerate(words[1:]):
-        if i and words[0] == "git" and words[i] in ("-C", "-c"):
-            continue  # its value
+        option = words[i]
+        if (i and not second.startswith("-") and option.startswith("-") and "=" not in option
+                and (words[0] != "git" or option in ("-C", "-c"))):
+            continue  # its value, or that of a flag that takes none: then a warning too many
         if second in ("--version", "--help", "-h") or not second.startswith("-"):
             break
     if words[0] in SIGNS_NOWHERE_IN:

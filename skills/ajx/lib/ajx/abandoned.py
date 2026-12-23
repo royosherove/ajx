@@ -111,7 +111,9 @@ def repair(found, spec, trial, out, run_id, own, refused=False, cli="ajx"):
         does = "Its setup had begun, so its worker never starts; finish its cleanup with: "
     if not trial:
         return f"{does}{cli} run <trial> --runs {run_id}"
-    cell = next((c for c, r in (runner.unplanned(spec, out) if spec else ()) if f"{c['id']}-r{r}" == run_id), None)
+    if spec is None:  # which folder is its own is not known then
+        return f"The trial file cannot be used now: repair it, then ask again with: {cli} status {quoted(out)}"
+    cell = next((c for c, r in (runner.unplanned(spec, out)) if f"{c['id']}-r{r}" == run_id), None)
     if refused:
         again = "The trial changed since, so it cannot be finished: " if own else "The trial changed since: undo that, then "
     elif cell:

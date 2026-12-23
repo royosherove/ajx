@@ -103,6 +103,8 @@ func TestParityStopEndsTheWorkerOfAKilledRun(t *testing.T) {
 			}
 			if headline, _ := since(t, impl, base, trial); broken && !strings.Contains(headline, "its worker has ended; its cleanup did not run") {
 				t.Errorf("%s: a broken trial file, after Stop: %s", impl, headline)
+			} else if broken && (!strings.Contains(headline, "repair it, then ask again with: ") || strings.Contains(headline, "--runs a-r1")) {
+				t.Errorf("%s: a broken trial file: a command that cannot work: %s", impl, headline)
 			}
 			if got := fmt.Sprint(util.Get(state(), "teardown", "status")); !broken && got != "ok" {
 				t.Errorf("%s: the cleanup after Stop: %s", impl, got)

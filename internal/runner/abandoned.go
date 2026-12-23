@@ -136,6 +136,9 @@ func (a *Abandoned) Repair(sp M, trial, out, runID string, own, refused bool) st
 	if trial == "" {
 		return does + "ajx run <trial> --runs " + runID
 	}
+	if sp == nil { // which folder is its own is not known then
+		return "The trial file cannot be used now: repair it, then ask again with: ajx status " + quote(out)
+	}
 	planned := true
 	if refused {
 		planned, again = false, "The trial changed since, so it cannot be finished: "

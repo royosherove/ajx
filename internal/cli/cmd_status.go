@@ -349,7 +349,7 @@ func repair(left *runner.Abandoned, path, out, runID string, sp util.M) string {
 		}
 		return p
 	}
-	own := sp == nil || realDir(util.S(util.Get(sp, "trial", "output_dir"))) == realDir(out)
+	own := realDir(util.S(util.Get(sp, "trial", "output_dir"))) == realDir(out)
 	full, err := spec.Load(path, spec.LoadOpts{})
 	if err == nil {
 		util.MapOr(full["trial"])["output_dir"] = abs(out)

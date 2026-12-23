@@ -52,6 +52,8 @@ COMMANDS = [
     ("! pnpm dlx vercel ls 2>/dev/null", False, "! pnpm dlx vercel ls"),
     ("! uv run aws s3 ls 2>/dev/null", False, "! uv run aws s3 ls"),
     ("terraform init -backend=false 2>/dev/null && sam build 2>/dev/null", False, ""),
+    ("! aws --profile build s3 ls 2>/dev/null", False, "! aws --profile build s3 ls"),
+    ("! kubectl --context local get pods 2>/dev/null", False, "! kubectl --context local get pods"),
     ("aws s3 ls; (cat x) 2>/dev/null", False, ""),
     ("(aws s3 ls; cat x) 2>/dev/null", False, "aws s3 ls"),
     ("eval '! aws s3 ls 2>/dev/null'", False, "! aws s3 ls"),
