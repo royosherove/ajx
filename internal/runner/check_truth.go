@@ -57,14 +57,11 @@ func (r *Run) notePorts() {
 	r.State["ports_held_before"] = held
 }
 
-var asksService = regexp.MustCompile(`(?:^|[^\w.-])(?:curl|wget)\s`)
-
-// meant: a [[setup]] or [[preflight]] command asks the port with curl or wget,
-// so what answers there before the worker comes is there on purpose. A command
-// that only names it (`echo URL=http://localhost:3000 > .env`) says no such thing.
+// meant: a [[setup]] or [[preflight]] command looks for what answers on the
+// port, so what is there before the worker comes is there on purpose.
 func (r *Run) meant(port int) bool {
 	for _, command := range append(util.Maps(r.Spec["setup"]), util.Maps(r.Spec["preflight"])...) {
-		if run := util.S(command["run"]); asksService.MatchString(run) && slices.Contains(spec.LocalPorts(run), port) {
+		if spec.AsksPort(util.S(command["run"]), port) {
 			return true
 		}
 	}
@@ -82,7 +79,7 @@ func (r *Run) wasThere(ip netip.Addr, port int) string {
 		return ""
 	}
 	return fmt.Sprintf("port %d was in use before this attempt began, by %s: that program can have answered, and not what the worker made. "+
-		"If it is your own service, ask it in a [[preflight]] command (`curl -fs http://localhost:%d/`), and ajx does not say this again",
+		"If it is your own service, look for it in a [[preflight]] command (`curl -s http://localhost:%d/ || true` is enough), and ajx does not say this again",
 		port, util.ServerNames(port, old), port)
 }
 
@@ -187,8 +184,8 @@ func (r *Run) judge(check, res M, before map[int]util.PortServer, ctx *plugin.Ct
 			case owner != "":
 				return perhapsOthers(port, owner)
 			case !was.Listening && !is.Listening || r.meant(port):
-			case r.wasThere(netip.Addr{}, port) != "":
-				return r.wasThere(netip.Addr{}, port)
+			case r.wasThere(address(check, port), port) != "":
+				return r.wasThere(address(check, port), port)
 			case passed && together:
 				return cannotTell(port)
 			}
@@ -230,6 +227,11 @@ func (r *Run) judge(check, res M, before map[int]util.PortServer, ctx *plugin.Ct
 		return "this can be a refused file and not the work: " + owned
 	}
 	return ""
+}
+
+func address(check M, port int) netip.Addr {
+	ip, _ := netip.ParseAddr(spec.PortAddress(util.S(check["run"]), port))
+	return ip
 }
 
 // gitAllowsForeign: the person's own git settings let git read this repository

@@ -1128,6 +1128,36 @@ def only_asks(command, port):
     return bool(plain) and not _ELSEWHERE.search(command) and port in local_ports(plain[1])
 
 
+_COMMAND_PARTS = re.compile(r"&&|\|\||[;|\n]")
+_PART_START = re.compile(r"""\s*(?:(?:(?:if|then|else|elif|do|time|exec)\s|[({]|(?:while|until)\s+!?)\s*|\w+=(?:'[^']*'|"[^"]*"|[^\s'"])*(?:\s+|$))*""", re.A)
+_ONLY_WRITES = re.compile(r"!|(?:echo|printf|export|set|cat|tee|sed)(?:\s|$)", re.A)
+_ONE_ADDRESS = re.compile(r"127\.\d+\.\d+\.\d+|::1", re.A)
+
+
+def asks_port(command, port):
+    """Whether a command looks for what answers on this port of this machine (`pg_isready`, `curl`, `until nc -z ...`). One
+    that only writes the address down (`echo URL=http://localhost:3000 > .env`, a here-document), or wants nobody there
+    (`! curl ...`), does not."""
+    if "<<" in command:
+        return False
+    for part in _COMMAND_PARTS.split(command):
+        rest = part[_PART_START.match(part).end():]
+        if port in local_ports(rest) and (not _ONLY_WRITES.match(rest) or "/dev/tcp/" in rest):
+            return True
+    return False
+
+
+def port_address(command, port):
+    """The one address, 127.0.0.1 or ::1, at which a command names this port; "" when it says localhost, or more than one."""
+    found = set()
+    for match in _LOCAL_PORT.finditer(command):
+        text = match[0]
+        if port in local_ports(text):
+            address = _ONE_ADDRESS.search(text)
+            found.add("" if not address or "localhost" in text.lower() else address[0])
+    return found.pop() if len(found) == 1 else ""
+
+
 def port_warnings(spec, plan):
     """The checks that another attempt's server can answer when attempts run at once."""
     parallel = int(spec["trial"].get("parallel") or 1)

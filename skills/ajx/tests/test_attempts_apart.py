@@ -82,6 +82,33 @@ class WhoseServer(Folder):
                               ("curl https://localhost.example.com http://localhost/2024/x", [80])):
             self.assertEqual(spec.local_ports(command), want, command)
 
+    def test_who_looks_for_a_port_and_who_only_writes_it(self):
+        for command, want in (("curl -fs http://localhost:3000/", True),
+                              ("pg_isready -h localhost -p 5432 || nc -z localhost 3000", True),
+                              ("until curl -s localhost:3000; do sleep 1; done", True),
+                              ("while ! nc -z localhost 3000; do sleep 1; done", True),
+                              ("bash -c 'exec 3<>/dev/tcp/localhost/3000'", True),
+                              ("echo > /dev/tcp/localhost/3000", True),
+                              ("DB=x psql postgres://u@localhost:3000/db -c 'select 1'", True),
+                              ("if curl -s localhost:3000; then true; fi", True),
+                              ("curl -s http://localhost:3000/ || true", True),
+                              ("echo URL=http://localhost:3000 > .env", False),
+                              ("export URL=http://localhost:3000", False),
+                              ("URL=http://localhost:3000", False),
+                              ("command -v curl && echo URL=http://localhost:3000 > .env", False),
+                              ("! curl -s http://localhost:3000/", False),
+                              ("cat > .env <<E\nURL=http://localhost:3000\nE", False),
+                              ("sed -i s,@,http://localhost:3000, .env", False),
+                              ("curl http://localhost:3001", False)):
+            self.assertEqual(spec.asks_port(command, 3000), want, command)
+        for command, want in (("curl -s http://127.0.0.1:3000/x | grep a", "127.0.0.1"),
+                              ("curl http://[::1]:3000/", "::1"),
+                              ("curl http://localhost:3000/", ""),
+                              ("curl http://127.0.0.1:3000 http://[::1]:3000", ""),
+                              ("curl http://127.0.0.1:3000 http://localhost:4000", "127.0.0.1"),
+                              ("nc -z 0.0.0.0 3000", "")):
+            self.assertEqual(spec.port_address(command, 3000), want, command)
+
     def test_the_one_command_that_proves_what_it_asked(self):
         for command, want in (("curl -fsS http://localhost:3000/index.html | grep -q RIGHT", True),
                               ("curl -s --max-time 5 -o out.txt 'http://127.0.0.1:3000/a?b'", True),

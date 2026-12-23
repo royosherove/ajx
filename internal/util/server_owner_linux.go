@@ -12,7 +12,7 @@ import (
 
 // listening gives the sockets that listen on port, by their numbers.
 func listening(ip netip.Addr, port int) map[string]bool {
-	exact, wild := map[string]bool{}, map[string]bool{}
+	exact, wild, wild6 := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, name := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
 		data, _ := os.ReadFile(name)
 		for _, line := range strings.Split(string(data), "\n") {
@@ -35,13 +35,18 @@ func listening(ip netip.Addr, port int) map[string]bool {
 			addr = addr.Unmap()
 			if !ip.IsValid() || addr == ip {
 				exact[f[9]] = true
-			} else if addr.IsUnspecified() && (addr.Is4() == ip.Is4() || addr.Is6()) {
+			} else if addr.IsUnspecified() && addr.Is4() == ip.Is4() {
 				wild[f[9]] = true
+			} else if addr.IsUnspecified() && addr.Is6() {
+				wild6[f[9]] = true
 			}
 		}
 	}
 	if len(exact) == 0 {
 		exact = wild
+	}
+	if len(exact) == 0 { // one on 0.0.0.0 answers before one on [::]
+		exact = wild6
 	}
 	return exact
 }

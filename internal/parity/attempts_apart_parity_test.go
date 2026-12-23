@@ -184,19 +184,20 @@ func TestParityAServerThatWasThereBefore(t *testing.T) {
 		folder, worker, more string // where the server before works, "" for none
 		note                 string
 	}{
-		"a service of the person":        {"own", "true", "", "was in use before this attempt began, by pid "},
-		"one that a preflight names":     {"own", "true", "[[preflight]]\nrun = 'curl -s http://127.0.0.1:$PORT/'\n", ""},
-		"left by another trial":          {"ws/0123456789", "true", "", "the server of another ajx run held port "},
-		"left by an archived one":        {"other/runs/a-r1/workspace", "true", "", "the server of another ajx run held port "},
-		"the worker puts its own there":  {"own", `kill "$(cat "$DIR/pids")"; sleep 0.3; ` + own, "", ""},
-		"its own without a mark":         {"", own, "", ""},
-		"a setup only names its address": {"own", "true", "[[setup]]\nrun = 'echo URL=http://localhost:$PORT > .env'\n", "was in use before this attempt began, by pid "},
+		"a service of the person":             {"own", "true", "", "was in use before this attempt began, by pid "},
+		"one that a preflight names":          {"own", "true", "[[preflight]]\nrun = 'curl -s http://127.0.0.1:$PORT/'\n", ""},
+		"left by another trial":               {"ws/0123456789", "true", "", "the server of another ajx run held port "},
+		"left by an archived one":             {"other/runs/a-r1/workspace", "true", "", "the server of another ajx run held port "},
+		"the worker puts its own there":       {"own", `kill "$(cat "$DIR/pids")"; sleep 0.3; ` + own, "", ""},
+		"its own without a mark":              {"", own, "", ""},
+		"an unrelated one on another address": {"other", `echo GOOD > page.txt; env -i PATH="$PATH" python3 "$DIR/server.py" $PORT "$DIR/new" detach >/dev/null 2>&1; sleep 1`, "", ""},
+		"a setup only names its address":      {"own", "true", "[[setup]]\nrun = 'echo URL=http://localhost:$PORT > .env'\n", "was in use before this attempt began, by pid "},
 		"beside one on another address": {"own", `python3 -c 'import os, socket, time
 s = socket.create_server(("127.0.0.2", $PORT)); os.fork() and os._exit(0); os.setsid(); open("$DIR/new", "w").write(str(os.getpid())); time.sleep(600)' > /dev/null 2>&1`, "", "was in use before this attempt began, by "},
 		"a service that a setup looks at": {"own", "true", "[[setup]]\nrun = 'curl -s http://127.0.0.1:$PORT/ || exit 1'\n", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := exec.LookPath("curl"); err != nil || name == "beside one on another address" && runtime.GOOS != "linux" {
+			if _, err := exec.LookPath("curl"); err != nil || strings.HasSuffix(name, "on another address") && runtime.GOOS != "linux" {
 				t.Skip("needs curl, and for 127.0.0.2 Linux")
 			}
 			for _, which := range []string{"py", "go"} {
@@ -235,7 +236,12 @@ harness = "quick"
 `))
 				if c.folder != "" {
 					write(c.folder+"/page.txt", "GOOD\n")
-					before := exec.Command(python, filepath.Join(dir, "server.py"), port, filepath.Join(dir, "pids"))
+					server := filepath.Join(dir, "server.py")
+					if strings.HasPrefix(name, "an unrelated") {
+						write("other.py", strings.Replace(apartServer, `S(("127.0.0.1"`, `S(("127.0.0.2"`, 1))
+						server = filepath.Join(dir, "other.py")
+					}
+					before := exec.Command(python, server, port, filepath.Join(dir, "pids"))
 					before.Dir, before.Env = filepath.Join(dir, c.folder), []string{"PATH=" + os.Getenv("PATH")}
 					if err := before.Start(); err != nil {
 						t.Fatal(err)

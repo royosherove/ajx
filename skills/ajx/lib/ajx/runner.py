@@ -523,7 +523,6 @@ _GIT_REFUSED = re.compile(r"dubious ownership|fatal: .*[Pp]ermission denied|[Nn]
 # One git command that hides them, alone or as `test -z "$(git ...)"`.
 _HIDES_ERROR = re.compile(r"""^\s*(?:!\s*|(?:test|\[)\s+-z\s+"?\$\()?git\s+(?:status|diff|log|ls-files|diff-index)\b[^|;&()]*(?:2>|&>)[^|;()]*\)?"?\s*\]?\s*\Z""",
                           re.A)
-_ASKS_SERVICE = re.compile(r"(?:^|[^\w.-])(?:curl|wget)\s", re.A)
 _READS_GIT = re.compile(r"(?:^|[^\w.-])git\s+(?:status|diff|log|show|ls-files|diff-index|diff-files|rev-parse|branch|describe)\b", re.A)
 _OTHER_REPO = re.compile(r"safe\.directory|--no-index|\bGIT_DIR=")
 _NOT_USABLE = re.compile(r"permission denied|dubious ownership|operation not permitted|EACCES", re.I)
@@ -2245,10 +2244,9 @@ class Run(held_sign_in.Holder):
         self.state["ports_held_before"] = {str(port): marks for port in sorted(ports) if (marks := check_truth.server_marks(None, port))}
 
     def _meant(self, port):
-        """A [[setup]] or [[preflight]] command asks the port with curl or wget, so what answers there before the worker comes
-        is there on purpose. One that only names it (`echo URL=http://localhost:3000 > .env`) says no such thing."""
-        return any(_ASKS_SERVICE.search(command["run"]) and port in specmod.local_ports(command["run"])
-                   for command in [*self.spec["setup"], *self.spec["preflight"]])
+        """A [[setup]] or [[preflight]] command looks for what answers on the port, so what is there before the worker comes is
+        there on purpose."""
+        return any(specmod.asks_port(command["run"], port) for command in [*self.spec["setup"], *self.spec["preflight"]])
 
     def _was_there(self, ip, port):
         """What to say of a server that held the port before the attempt began and still does, or "". `ip` is the address that
@@ -2257,8 +2255,8 @@ class Run(held_sign_in.Holder):
         if not now_ & before or ip and now_ - before:
             return ""
         return (f"port {port} was in use before this attempt began, by {check_truth.server_names(port, now_ & before)}: that program can have "
-                "answered, and not what the worker made. If it is your own service, ask it in a [[preflight]] command "
-                f"(`curl -fs http://localhost:{port}/`), and ajx does not say this again")
+                "answered, and not what the worker made. If it is your own service, look for it in a [[preflight]] "
+                f"command (`curl -s http://localhost:{port}/ || true` is enough), and ajx does not say this again")
 
     def _judge(self, check, res, before, ctx):
         """Look at a check's answer again; the note to it, or "". `before` is what listened on its ports when it began.
@@ -2302,7 +2300,7 @@ class Run(held_sign_in.Holder):
             if owner := was.owner or now_.owner:
                 return perhaps_others(port, owner)
             if (was.listening or now_.listening) and not self._meant(port):
-                if note := self._was_there(None, port):
+                if note := self._was_there(specmod.port_address(check["run"], port) or None, port):
                     return note
                 if res["passed"] and together:
                     return cannot_tell(port)

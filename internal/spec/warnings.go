@@ -324,6 +324,47 @@ func OnlyAsks(command string, port int) bool {
 	return m != nil && !elsewhere.MatchString(command) && containsInt(LocalPorts(m[1]), port)
 }
 
+var (
+	commandParts = regexp.MustCompile(`&&|\|\||[;|\n]`)
+	partStart    = regexp.MustCompile(`^\s*(?:(?:(?:if|then|else|elif|do|time|exec)\s|[({]|(?:while|until)\s+!?)\s*|\w+=(?:'[^']*'|"[^"]*"|[^\s'"])*(?:\s+|$))*`)
+	onlyWrites   = regexp.MustCompile(`^(?:!|(?:echo|printf|export|set|cat|tee|sed)(?:\s|$))`)
+	oneAddress   = regexp.MustCompile(`127\.\d+\.\d+\.\d+|::1`)
+)
+
+// AsksPort reports whether a command looks for what answers on this port of
+// this machine (`pg_isready`, `curl`, `until nc -z ...`). One that only writes
+// the address down (`echo URL=http://localhost:3000 > .env`, a here-document),
+// or wants nobody there (`! curl ...`), does not.
+func AsksPort(command string, port int) bool {
+	if strings.Contains(command, "<<") {
+		return false
+	}
+	for _, part := range commandParts.Split(command, -1) {
+		rest := part[len(partStart.FindString(part)):]
+		if containsInt(LocalPorts(rest), port) && (!onlyWrites.MatchString(rest) || strings.Contains(rest, "/dev/tcp/")) {
+			return true
+		}
+	}
+	return false
+}
+
+// PortAddress is the one address, 127.0.0.1 or ::1, at which a command names
+// this port; "" when it says localhost, or more than one.
+func PortAddress(command string, port int) string {
+	found := ""
+	for _, text := range localPort.FindAllString(command, -1) {
+		if !containsInt(LocalPorts(text), port) {
+			continue
+		}
+		address := oneAddress.FindString(text)
+		if address == "" || found != "" && found != address || strings.Contains(strings.ToLower(text), "localhost") {
+			return ""
+		}
+		found = address
+	}
+	return found
+}
+
 func containsInt(list []int, n int) bool {
 	for _, v := range list {
 		if v == n {

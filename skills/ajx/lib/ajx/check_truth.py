@@ -52,7 +52,7 @@ def _plain(ip):
 
 def _listening(ip, port):
     """The sockets that listen on port, by their numbers (Linux)."""
-    exact, wild = set(), set()
+    exact, wild, wild6 = set(), set(), set()
     for name in ("/proc/net/tcp", "/proc/net/tcp6"):
         try:
             rows = Path(name).read_text().splitlines()
@@ -71,8 +71,8 @@ def _listening(ip, port):
             if ip is None or addr == ip:
                 exact.add(fields[9])
             elif addr.is_unspecified and (addr.version == ip.version or addr.version == 6):
-                wild.add(fields[9])
-    return exact or wild
+                (wild if addr.version == ip.version else wild6).add(fields[9])
+    return exact or wild or wild6  # one on 0.0.0.0 answers before one on [::]
 
 
 def _holders(sockets):
