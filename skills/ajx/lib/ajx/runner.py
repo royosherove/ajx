@@ -43,7 +43,7 @@ from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import agent_configuration, envcheck, inputfiles, plugins, reporter, render, spec as specmod
+from . import agent_configuration, envcheck, inputfiles, owncopy, plugins, reporter, render, spec as specmod
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import leftout, util, worker_owner
 from .base import TEXT_EVENT_MAX, probe_command
@@ -1096,6 +1096,7 @@ class Run:
         if self.spec["trial"]["cache"] == "isolated" and paths.get("cache_dir"):
             env.update({v: str(Path(paths["cache_dir"]) / v.lower()) for v in specmod.CACHE_VARS})
         workspace = archived.get("workspace") or paths.get("workspace") or str(self.run_dir / "workspace")
+        owncopy.own_env(self.spec, workspace, env, not self.environment_profile and self.runner.name != "docker")
         config_dir = archived.get("config_dir") or paths.get("config_dir", "")
         ctx = {
             "spec": self.spec, "cell": self.cell, "run_dir": self.run_dir, "workspace": Path(workspace),
@@ -1110,6 +1111,8 @@ class Run:
             "environment_profile": self.environment_profile,
             "agent_configuration_profile": self.configuration_profile,
         }
+        if not self.environment_profile:  # with the docker runner these run on the host
+            owncopy.own_env(self.spec, workspace, ctx["check_env"], True)
         if self.environment_profile and ctx["home_dir"] and not archived:
             declared_path = env.get("PATH")
             env.update(self.runner.environment_env(ctx))
@@ -1176,6 +1179,7 @@ class Run:
                             raise RuntimeError("environment fixtures must contain only regular files and directories; "
                                                "symlinks and special files are not copied")
             shutil.copytree(self.spec["task"]["fixture_dir"], paths["workspace"], dirs_exist_ok=True, ignore=leave_out)
+            owncopy.own_copy(self.spec, paths["workspace"])
             self.state["fixture_in_git"] = util.in_repository(self.spec["task"]["fixture_dir"])
         ctx = self.ctx()
         problems = self.auth.problems()

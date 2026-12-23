@@ -306,6 +306,7 @@ func (r *Run) Ctx() *plugin.Ctx {
 		}
 	}
 	workspace := util.OrStr(util.S(archived["workspace"]), util.S(paths["workspace"]), filepath.Join(r.RunDir, "workspace"))
+	spec.OwnEnv(r.Spec, workspace, env, r.EnvironmentProfile == nil && r.Runner.Name() != "docker")
 	configDir := util.OrStr(util.S(archived["config_dir"]), util.S(paths["config_dir"]))
 	runToken := util.S(r.State["run_token"])
 	if runToken != "" { // what the worker tags with it, a teardown finds by it
@@ -322,6 +323,9 @@ func (r *Run) Ctx() *plugin.Ctx {
 		CheckEnv:                  util.MergeEnv(env, envcheck.CheckVars(r.Spec, runToken)),
 		EnvironmentProfile:        r.EnvironmentProfile,
 		AgentConfigurationProfile: r.ConfigurationProfile,
+	}
+	if r.EnvironmentProfile == nil { // with the docker runner these run on the host
+		spec.OwnEnv(r.Spec, workspace, ctx.CheckEnv, true)
 	}
 	if r.EnvironmentProfile != nil && ctx.HomeDir != "" && len(archived) == 0 {
 		if mr, ok := r.Runner.(plugin.ManagedRunner); ok {
@@ -560,6 +564,9 @@ func (r *Run) stagePrepare() error {
 			}
 		}
 		if err := copyTree(fixture, workspace, leaveOut); err != nil {
+			return err
+		}
+		if err := spec.OwnCopy(r.Spec, workspace); err != nil {
 			return err
 		}
 		r.State["fixture_in_git"] = util.InRepository(fixture)

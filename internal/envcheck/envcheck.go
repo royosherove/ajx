@@ -286,6 +286,9 @@ func ScratchWorkspace(sp M, tmp string) (string, error) {
 		if err := CopyTree(fixture, ws, leaveOut); err != nil {
 			return ws, err
 		}
+		if err := spec.OwnCopy(sp, ws); err != nil {
+			return ws, err
+		}
 	}
 	if err := os.Mkdir(ws, 0o755); err != nil && !os.IsExist(err) {
 		return ws, err
@@ -379,8 +382,10 @@ func PlaceholderCtx(sp, cell M, auth plugin.Auth, runner plugin.Runner, tmp stri
 	if unset == nil {
 		unset = []string{}
 	}
+	workspace := filepath.Join(tmp, "workspace")
+	spec.OwnEnv(sp, workspace, env, spec.EnvironmentFor(sp, cell) == nil && runner != nil && runner.Name() != "docker")
 	return &plugin.Ctx{
-		Spec: sp, Cell: cell, RunDir: tmp, Workspace: filepath.Join(tmp, "workspace"),
+		Spec: sp, Cell: cell, RunDir: tmp, Workspace: workspace,
 		ConfigDir: filepath.Join(tmp, "harness-config"), CacheDir: filepath.Join(tmp, "cache"),
 		RunToken: "doctor", Timeout: util.Int(util.Get(sp, "trial", "timeout_seconds"), 1800),
 		NarrateTimeout: util.Int(util.Get(sp, "trial", "narrate_timeout_seconds"), 900),

@@ -219,10 +219,16 @@ def env_name_matches(name, patterns):
                for pattern in patterns)
 
 
+# Variables that make git work on another repository than the one of its folder. Git sets them for a hook,
+# so an ajx started by a hook has them.
+GIT_ELSEWHERE = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                 "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX", "GIT_QUARANTINE_PATH")
+
+
 def child_env(extra=None, drop=()):
-    """Inherit the caller's environment (credentials are the auth profile's concern), minus
+    """Inherit the caller's environment (credentials are the auth profile's concern), minus GIT_ELSEWHERE and
     variables an adapter or auth profile declares. Entries in `drop` ending in '*' are prefixes."""
-    drop = tuple(drop)
+    drop = (*drop, *GIT_ELSEWHERE)
     env = {k: v for k, v in os.environ.items() if not env_name_matches(k, drop)}
     env.update(extra or {})
     return env
