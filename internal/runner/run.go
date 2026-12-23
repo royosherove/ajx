@@ -142,16 +142,25 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 	}
 	r.EnvironmentProfile = spec.EnvironmentFor(sp, cell)
 	r.ConfigurationProfile = spec.AgentConfigurationFor(sp, cell)
-	contract := M{"environment": nilIfEmpty(r.EnvironmentProfile),
-		"agent_configuration": nilIfEmpty(agentconfig.ResumeContract(r.ConfigurationProfile)),
-		"cell":                cell, "prompt_sha256": util.Get(sp, "task", "prompt_sha256")}
+	contractOf := func(sp, cell M) M {
+		return M{"environment": nilIfEmpty(spec.EnvironmentFor(sp, cell)),
+			"agent_configuration": nilIfEmpty(agentconfig.ResumeContract(spec.AgentConfigurationFor(sp, cell))),
+			"cell":                cell, "prompt_sha256": util.Get(sp, "task", "prompt_sha256")}
+	}
+	contract := contractOf(sp, cell)
 	r.ContractSHA256 = util.Sha256Bytes([]byte(PyDumps(contract)))
 	if saved := util.S(r.State["environment_contract_sha256"]); saved != "" {
 		if !contractMatches(saved, contract) {
 			// Upgrade old fingerprints only when every original field still matches.
 			legacy := util.Copy(contract)
 			legacy["agent_configuration"] = nilIfEmpty(r.ConfigurationProfile)
-			if !contractMatches(saved, legacy) {
+			matches := contractMatches(saved, legacy)
+			if older := spec.Older(sp); older != nil && !matches {
+				for _, c := range util.Maps(older["cells"]) {
+					matches = matches || c["id"] == cell["id"] && contractMatches(saved, contractOf(older, c))
+				}
+			}
+			if !matches {
 				return nil, spec.Errorf("%s: environment, agent configuration, or task changed; "+
 					"use a new trial output directory for a new comparison", r.RunID)
 			}
@@ -293,6 +302,9 @@ func (r *Run) Ctx() *plugin.Ctx {
 	workspace := util.OrStr(util.S(archived["workspace"]), util.S(paths["workspace"]), filepath.Join(r.RunDir, "workspace"))
 	configDir := util.OrStr(util.S(archived["config_dir"]), util.S(paths["config_dir"]))
 	runToken := util.S(r.State["run_token"])
+	if runToken != "" { // what the worker tags with it, a teardown finds by it
+		env[envcheck.RunTokenVar] = runToken
+	}
 	ctx := &plugin.Ctx{
 		Go: r.goctx, Spec: r.Spec, Cell: r.Cell, RunDir: r.RunDir, Workspace: workspace,
 		ConfigDir: configDir, CacheDir: util.S(paths["cache_dir"]),
@@ -856,7 +868,13 @@ func (r *Run) stageExecute() error {
 	}
 	ctx = r.Ctx()
 	ctx.Go = util.WithProcessRecord(ctx.Context(), r.processRecordPath())
-	proc, executeErr := r.Harness.Execute(ctx)
+	var proc M
+	var executeErr error
+	if problems := spec.SettingProblems(r.Spec, r.Cell); len(problems) > 0 {
+		executeErr = runtimeErr("%s", strings.Join(problems, "; ")) // CheckStart let the attempt in, to clean up what it began
+	} else {
+		proc, executeErr = r.Harness.Execute(ctx)
+	}
 	if proc == nil {
 		proc = M{}
 	}
@@ -998,7 +1016,7 @@ func (r *Run) teardownSettled() bool {
 	}
 	inside := len(commands) == 0
 	for i, cmd := range commands {
-		if ran[i]["cmd"] != cmd["run"] || ran[i]["location"] != cmd["location"] || !util.Truthy(cmd["allow_auth_errors"]) &&
+		if spec.AsToday(r.Spec, ran[i]["cmd"]) != cmd["run"] || ran[i]["location"] != cmd["location"] || !util.Truthy(cmd["allow_auth_errors"]) &&
 			len(envcheck.AuthErrorLines(util.S(ran[i]["stdout"]), util.S(ran[i]["stderr"]))) > 0 {
 			return false
 		}
@@ -1064,8 +1082,14 @@ func (r *Run) stageTeardown() error {
 			return err
 		}
 		for _, cmd := range teardown {
-			res, err := r.command(cmd, ctx, "environment")
-			if err != nil {
+			var res M
+			var err error
+			if ctx.RunToken == "" && strings.Contains(util.S(cmd["run"]), envcheck.RunTokenVar) {
+				at := util.Now()
+				res = M{"cmd": cmd["run"], "exit_code": nil, "timed_out": false, "started_at": at, "stopped_at": at, "stdout": "",
+					"stderr":   "ajx did not run this command: the attempt has no run token on record, so it could only delete by a wrong tag",
+					"location": cmd["location"]}
+			} else if res, err = r.command(cmd, ctx, "environment"); err != nil {
 				return cut(err)
 			}
 			if r.stopped && unrun == "" { // go on: a command on this machine can still run
