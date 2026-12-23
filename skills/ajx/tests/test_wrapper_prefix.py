@@ -176,6 +176,8 @@ class WrapperPrefixTest(unittest.TestCase):
             for text, name in (('#!/bin/sh\nexec ssh me@host "$@"\n', "ssh"), ('#!/bin/bash\nHOST=h\ntimeout 60 /usr/bin/ssh \\\n  -t "$HOST" $* # x\n', "ssh"),
                                ('#!/bin/sh\ncd /x && eval "$@"\n', "eval"), ('#!/bin/sh\ndocker exec c bash -lc "$*"\n', "bash"),
                                ('#!/bin/sh\n# ssh h "$@"\nexec "$@"\n', ""), ('#!/bin/bash\nssh h "$(printf \'%q \' "$@")"\n', ""),
+                               ('#!/bin/bash\neval set -- "$(getopt -o +x -- "$@")"\n[ "$1" = -- ] && shift\nexec "$@"\n', ""),
+                               ('#!/bin/sh\ncat <<EOF\n  ssh host "$@"\nEOF\nexec "$@"\n', ""),
                                ('#!/bin/sh\nssh h true && exec "$@"\n', ""), ('#!/usr/bin/env python3\nssh "$@"\n', ""), ('ssh h "$@"\n', "")):
                 script.write_text(text)
                 for prefix in ([str(script)], ["nice", str(script), "x"]):

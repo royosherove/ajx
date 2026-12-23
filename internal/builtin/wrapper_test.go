@@ -322,15 +322,17 @@ func TestSudoWithAShellGivesTheWorkerTheExactText(t *testing.T) {
 func TestAScriptThatHandsTheTextToAShellIsRefused(t *testing.T) {
 	dir := t.TempDir()
 	for text, want := range map[string]string{
-		"#!/bin/sh\nexec ssh me@host \"$@\"\n":                                     "ssh",
-		"#!/bin/bash\nHOST=h\ntimeout 60 /usr/bin/ssh \\\n  -t \"$HOST\" $* # x\n": "ssh",
-		"#!/bin/sh\ncd /x && eval \"$@\"\n":                                        "eval",
-		"#!/bin/sh\ndocker exec c bash -lc \"$*\"\n":                               "bash",
-		"#!/bin/sh\n# ssh h \"$@\"\nexec \"$@\"\n":                                 "",
-		"#!/bin/bash\nssh h \"$(printf '%q ' \"$@\")\"\n":                          "",
-		"#!/bin/sh\nssh h true && exec \"$@\"\n":                                   "",
-		"#!/usr/bin/env python3\nssh \"$@\"\n":                                     "",
-		"ssh h \"$@\"\n":                                                           "",
+		"#!/bin/sh\nexec ssh me@host \"$@\"\n":                                                            "ssh",
+		"#!/bin/bash\nHOST=h\ntimeout 60 /usr/bin/ssh \\\n  -t \"$HOST\" $* # x\n":                        "ssh",
+		"#!/bin/sh\ncd /x && eval \"$@\"\n":                                                               "eval",
+		"#!/bin/sh\ndocker exec c bash -lc \"$*\"\n":                                                      "bash",
+		"#!/bin/sh\n# ssh h \"$@\"\nexec \"$@\"\n":                                                        "",
+		"#!/bin/bash\nssh h \"$(printf '%q ' \"$@\")\"\n":                                                 "",
+		"#!/bin/sh\nssh h true && exec \"$@\"\n":                                                          "",
+		"#!/bin/bash\neval set -- \"$(getopt -o +x -- \"$@\")\"\n[ \"$1\" = -- ] && shift\nexec \"$@\"\n": "",
+		"#!/bin/sh\ncat <<EOF\n  ssh host \"$@\"\nEOF\nexec \"$@\"\n":                                     "",
+		"#!/usr/bin/env python3\nssh \"$@\"\n":                                                            "",
+		"ssh h \"$@\"\n":                                                                                  "",
 	} {
 		script := filepath.Join(dir, "box")
 		if err := os.WriteFile(script, []byte(text), 0o755); err != nil {

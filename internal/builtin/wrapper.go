@@ -56,7 +56,12 @@ var (
 	// These only start the worker: same machine, same user, same variables.
 	onlyStarts = wordSet("env nice ionice nohup setsid stdbuf timeout gtimeout time chrt taskset numactl caffeinate arch strace " +
 		"xvfb-run exec command @ * 0")
-	keepsEnv = regexp.MustCompile(`^(?:-[A-Za-z]*E|--preserve-env|--scope)$`)
+	starterValues = map[string]string{"env": "uC", "nice": "n", "timeout": "sk", "gtimeout": "sk", "ionice": "cn", "stdbuf": "ioe",
+		"strace": "oes", "time": "of", "xvfb-run": "nsefwp", "taskset": "c", "sudo": "ugpCDhRrtTU"}
+	starterLongValue = wordSet("--signal --kill-after --unset --chdir --adjustment --class --output --format --server-args --server-num --user --group")
+	clearsEnv        = wordSet("--ignore-environment --clearenv --cleanenv")
+	envClears        = regexp.MustCompile(`^-(?:[A-Za-z]*i[A-Za-z]*)?$`)
+	keepsEnv         = regexp.MustCompile(`^(?:-[A-Za-z]*E|--preserve-env|--scope)$`)
 	// sudo's options: `-i`, `-Hiu x`; and those that take the next word as their value
 	sudoShellFlag = regexp.MustCompile(`^(?:-[^-ugpCDhRrtTU]*[is].*|--log(?:in?)?|--sh(?:e(?:ll?)?)?)$`)
 	sudoValueFlag = regexp.MustCompile(`^(?:-[^-ugpCDhRrtTU]*[ugpCDhRrtTU]|--(?:user|group|chdir|chroot|close-from|` +
@@ -65,6 +70,7 @@ var (
 	allArguments = regexp.MustCompile(`\$\{?[@*]`)
 	quotesItself = regexp.MustCompile(`(?i)%q|@Q|\(q|:q|\bsed\b|quote|escape`)
 	argsToShell  = regexp.MustCompile(`\s-[A-Za-z]*c\s+["']?\$\{?[@*]`)
+	hereDocument = regexp.MustCompile("(?:^|[^<])<<-?[ \\t]*[\"'\\\\]?([A-Za-z_][A-Za-z0-9_]*)")
 	continued    = regexp.MustCompile(`\\\n`)
 	commentLine  = regexp.MustCompile(`(?m)^\s*#.*$`)
 	notPlain     = regexp.MustCompile(`[^A-Za-z0-9_]`)
@@ -524,7 +530,7 @@ func (r *WrapperRunner) prefix() *WrapperPrefix {
 		}
 	}
 	p.spoils = spoils(p.items)
-	for _, step := range shellSteps.Split(plainText(strings.Join(p.items, " ")), -1) {
+	for _, step := range splitSteps(strings.Join(p.items, " ")) {
 		p.spoils = p.spoils || spoils(shellWords(step))
 	}
 	p.joins = p.operator || strings.HasSuffix(last, "-c") || p.awaits || p.at == 0
@@ -595,6 +601,25 @@ func (p *WrapperPrefix) Problem() string {
 	return ""
 }
 
+// withoutHereDocuments drops the text between `<<EOF` and `EOF`.
+func withoutHereDocuments(text string) string {
+	var out []string
+	end := ""
+	for _, line := range strings.Split(text, "\n") {
+		if end != "" {
+			if strings.TrimLeft(line, "\t") == end {
+				end = ""
+			}
+			continue
+		}
+		if m := hereDocument.FindStringSubmatch(line); m != nil {
+			end = m[1]
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
+}
+
 // scriptJoins is the program to which a shell script in this prefix hands its
 // arguments and which joins them for a shell (`ssh host "$@"`), or "".
 // shortcut: only a script named by its full path, or a first program found on
@@ -621,8 +646,7 @@ func (p *WrapperPrefix) scriptJoins() string {
 		if err != nil || !strings.HasPrefix(first, "#!") || !strings.Contains(first, "sh") || quotesItself.MatchString(text) {
 			continue
 		}
-		text = commentLine.ReplaceAllString(continued.ReplaceAllString(text, " "), "")
-		for _, step := range shellSteps.Split(text, -1) {
+		for _, step := range splitSteps(commentLine.ReplaceAllString(withoutHereDocuments(text), "")) {
 			if !allArguments.MatchString(step) {
 				continue
 			}
@@ -651,44 +675,58 @@ func (p *WrapperPrefix) Reach() (env, by string, here bool) {
 		}
 		return "", p.program, false
 	}
-	words := p.items
+	words, hidden := p.items, false
 	if p.script >= 0 { // the steps of the script that start the worker
 		words = append([]string{}, p.items[:p.script]...)
 		found := false
-		for _, step := range shellSteps.Split(plainText(p.items[p.script]), -1) {
+		for _, step := range splitSteps(p.items[p.script]) {
+			own := commandWords(shellWords(step))
 			if allArguments.MatchString(step) {
-				words, found = append(words, commandWords(shellWords(step))...), true
+				words, found = append(words, own...), true
+				continue
+			}
+			for _, w := range own { // `a=("$@"); sudo -u x "${a[@]}"`: this step may be what starts it
+				hidden = hidden || dropsEnv[programName(w)] || sshPrograms[programName(w)]
 			}
 		}
-		if !found {
+		if !found || hidden {
 			return "", p.program, false
 		}
 	}
-	env, here = "yes", true
+	here = true
+	boxed, starter := false, "" // behind a sandbox: the rest can be its paths; starter: whose options we read
 	for i, w := range words {
 		name := programName(w)
 		switch {
-		case w == "-i" && i > 0 && programName(words[i-1]) == "env", w == "--ignore-environment", w == "--clearenv":
-			return "no", programName(words[0]), false
+		case clearsEnv[w], starter == "env" && envClears.MatchString(w), (starter == "apptainer" || starter == "singularity") && w == "-e":
+			return "no", util.OrStr(starter, programName(words[0])), false
 		case dropsEnv[name]:
-			here = false
-			if !slicesContain(words[i+1:], keepsEnv) {
+			if here, starter = false, name; !slicesContain(words[i+1:], keepsEnv) {
 				return "no", name, false
 			}
-			return env, "", false
 		case sandboxes[name]:
-			if util.Contains(words, "--clearenv") {
-				return "no", name, false
+			here, boxed, starter = false, true, name
+		case onlyStarts[name]:
+			if !boxed || name == "env" { // `apptainer exec img`: apptainer's own word
+				starter = name
 			}
-			return env, "", false
-		case !onlyStarts[name] && !optionLike.MatchString(w) && !(isShell(w) && !userShells[name]):
-			env, here = "", false
-		}
-		if env == "" {
-			break
+		case i > 0 && takesNext(starter, words[i-1]) || starter == "taskset" && words[i-1] == "taskset":
+		case !boxed && !optionLike.MatchString(w) && !(isShell(w) && !userShells[name]):
+			return "", p.program, false
 		}
 	}
-	return env, p.program, here
+	return "yes", p.program, here
+}
+
+// takesNext: this option of a program that only starts the worker takes the
+// next word as its value.
+func takesNext(starter, option string) bool {
+	return len(option) == 2 && option[0] == '-' && strings.IndexByte(starterValues[starter], option[1]) >= 0 || starterLongValue[option]
+}
+
+// splitSteps is the steps of a shell text, without `$(...)`.
+func splitSteps(text string) []string {
+	return shellSteps.Split(plainText(continued.ReplaceAllString(text, " ")), -1)
 }
 
 func slicesContain(words []string, pattern *regexp.Regexp) bool {
