@@ -343,6 +343,8 @@ def lock_record(out, read=read_json):
 
 
 def _beside_held(info):
+    if not info:  # it ended just now, or is only looked at
+        return "another ajx is running this matrix or has just ended; try again"
     return (f"another ajx (pid {info.get('pid')}) is still running this matrix: its output folder was removed "
             "or replaced while it ran; stop it or wait")
 
@@ -361,7 +363,7 @@ def _lock_beside(lock):
                 if attempt < 5:
                     time.sleep(0.02)  # status or a page can be looking at it
                     continue
-                raise LockedError(_beside_held(beside_record(lock.parent) or {})) from None
+                raise LockedError(_beside_held(beside_record(lock.parent))) from None
             if not os.path.samestat(os.fstat(fd), os.stat(path)):
                 continue  # its holder removed the name when it ended
             # The record only words a refusal: the kernel lock decides.

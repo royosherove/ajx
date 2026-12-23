@@ -195,6 +195,9 @@ func openBeside(path string, flags int) *os.File {
 }
 
 func besideHeld(record M) error {
+	if record == nil { // it ended just now, or is only looked at
+		return &LockedError{"another ajx is running this matrix or has just ended; try again"}
+	}
 	return &LockedError{fmt.Sprintf("another ajx (pid %s) is still running this matrix: its output folder was removed "+
 		"or replaced while it ran; stop it or wait", pyStr(record["pid"]))}
 }
