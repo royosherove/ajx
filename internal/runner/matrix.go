@@ -377,7 +377,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		var mu sync.Mutex
 		changed := ""
 		if recovery {
-			if changed = spec.InputList(InputsSince(sp).Changed); changed != "" {
+			if changed = spec.InputList(InputsSince(sp).Refused()); changed != "" {
 				changed = "these changed since the attempt was made: " + changed
 			}
 		}

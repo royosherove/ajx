@@ -3592,7 +3592,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 except Exception as exc:  # noqa: BLE001 - the checks matter more
                     log(f"[{run.run_id}] the pages still show the verdict from before these checks: {exc}")
 
-        changed = inputfiles.listing(inputs_since(spec).changed) if recovery else ""
+        changed = inputfiles.listing(inputs_since(spec).refused()) if recovery else ""
         if changed:
             changed = f"these changed since the attempt was made: {changed}"
         for run in runs:

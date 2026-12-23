@@ -23,12 +23,14 @@ import re
 import secrets
 import socket
 import stat
+import sys
 import time
 import tomllib
 import unicodedata
+from contextlib import suppress
 from pathlib import Path
 
-from . import printed, spec as specmod
+from . import plugins, printed, spec as specmod
 from .util import child_env, now, own_folder, parse_ts, read_json, same_process, write_json
 
 INPUTS_FILE = "input-files.json"
@@ -67,6 +69,11 @@ class InputCheck:
                                   "ended_at": self.now["recorded_at"]})
         except (OSError, ValueError, TypeError):
             pass   # without the note, one more file is refused or one fewer named
+
+    def refused(self):
+        """What a new run refuses: what changed since the attempts, and in the folder of an older ajx what changed since
+        this one first saw it."""
+        return self.changed + self.doubt
 
     def since(self):
         """The text for the pages and for `ajx report` and `ajx export`: what changed since the attempts, or that
@@ -490,6 +497,9 @@ def _printed_after(notes, path, info, was, mark):
 
 def check(spec):
     """Compare today's files with the record in the trial's output folder. Writes nothing there."""
+    for stream in (sys.stdout, sys.stderr):   # what is said so far may go into one of the files
+        with suppress(OSError, ValueError, AttributeError):
+            stream.flush()
     out = Path(spec["trial"]["output_dir"])
     c = InputCheck()
     record = _read(out / INPUTS_FILE)
@@ -587,7 +597,7 @@ _AGENT_FOLDERS = {
 
 def _agent_folder_marks(spec, cell, seen):
     """The digests of today for one cell: "none" where nothing is, None for a folder with too many files. None for a
-    cell whose worker reads folders that ajx does not know: another agent, a container."""
+    cell whose worker reads folders that ajx does not know: another agent, a container, a machine behind ssh."""
     if cell.get("agent_configuration", spec["trial"].get("agent_configuration")):
         return {}   # a profile names its skills, and the run copies them
     environment = specmod.environment_for(spec, cell)
@@ -599,6 +609,10 @@ def _agent_folder_marks(spec, cell, seen):
     if kind not in ("local", "wrapper") or folders is None:
         return None
     try:
+        if kind == "wrapper":   # ssh, sudo: on another machine or as another user are other folders
+            made = specmod.runner_for(spec, cell)
+            if isinstance(made, plugins.get("runner", "wrapper")) and not made.prefix().reach()[2]:
+                return None
         auth = specmod.auth_for(spec, cell)
         env = child_env(specmod.worker_env(spec, cell, auth), auth.unset())
     except (specmod.SpecError, KeyError, ValueError):

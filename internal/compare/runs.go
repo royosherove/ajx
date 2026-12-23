@@ -181,12 +181,12 @@ func (r *Run) readRunner(run util.M) {
 }
 
 // SettleImages puts the recorded ids in the place of the images' names. When some
-// attempt has none (an older ajx made it), all keep their names: a name and an
-// id do not tell two images apart.
+// attempt has none (an older ajx made it), all keep their names: a name, also one
+// with a digest, and an id do not tell two images apart.
 func SettleImages(sides ...[]Run) {
 	for _, runs := range sides {
 		for _, r := range runs {
-			if r.ImageOpen && r.imageRan == "" {
+			if r.Image != "" && r.Image != notSet && r.imageRan == "" && !strings.HasPrefix(r.Image, "s:sha256:") {
 				return
 			}
 		}

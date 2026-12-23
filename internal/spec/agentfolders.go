@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/royosherove/ajx/internal/builtin"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -29,7 +30,7 @@ var agentFolders = map[string][]struct {
 
 // agentFolderMarks are the digests of today for one cell: "none" where nothing
 // is, nil for a folder with too many files. nil for a cell whose worker reads
-// folders that ajx does not know: another agent, a container.
+// folders that ajx does not know: another agent, a container, a machine behind ssh.
 func agentFolderMarks(sp, cell M, seen M) M {
 	if util.Truthy(cellOrTrial(sp, cell, "agent_configuration")) { // a profile names its skills, and the run copies them
 		return M{}
@@ -48,6 +49,17 @@ func agentFolderMarks(sp, cell M, seen M) M {
 	folders, known := agentFolders[util.S(cell["harness"])]
 	if kind = util.OrStr(kind, "local"); kind != "local" && kind != "wrapper" || !known {
 		return nil
+	}
+	if kind == "wrapper" { // ssh, sudo: on another machine or as another user are other folders
+		made, err := RunnerFor(sp, cell)
+		if err != nil {
+			return nil
+		}
+		if prefix := builtin.WrapperPrefixOf(made); prefix != nil {
+			if _, _, here := prefix.Reach(); !here {
+				return nil
+			}
+		}
 	}
 	auth, err := AuthFor(sp, cell, "")
 	if err != nil {

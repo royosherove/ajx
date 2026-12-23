@@ -984,6 +984,7 @@ func TestCompareSeesAnotherRunnerOrEnvironment(t *testing.T) {
 		"another tag, the same image":  {ran("img:1", id("a")), ran("img:2", id("a")), "", "", ""},
 		"one id not known":             {ran("img:latest", id("a")), docker("img:latest"), "", "image", "Not known, see below: image."},
 		"an id docker did not say":     {ran("img:latest", id("a")), ran("img:latest", nil), "", "image", ""},
+		"a digest, one id not known":   {docker("repo@" + id("a")), ran("repo@"+id("a"), id("b")), "", "", ""},
 		"an id and a tag":              {docker(id("a")), ran("img:latest", id("a")), "", "", ""},
 
 		"the same":      {same, same, "", "", "agent profile, runner, image, network, memory and other limits, mounted folders, package caches, kind of machine ajx ran on, task text, checks, runner settings."},

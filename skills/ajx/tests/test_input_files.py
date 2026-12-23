@@ -514,7 +514,9 @@ class InputFilesTest(unittest.TestCase):
                              {"~/.kiro/skills": False, "~/.kiro/agents": True, "~/.kiro/steering": True})
             self.assertEqual(marks(agent_configuration="x"), {})
             self.assertEqual(marks(runner={"type": "wrapper"}), marks())
-            for cell in ({"runner": {"type": "docker"}}, {"harness": "another"}):
+            self.assertEqual(marks(runner={"type": "wrapper", "prefix": ["nice", "-n", "5"]}), marks())
+            for cell in ({"runner": {"type": "docker"}}, {"harness": "another"}, {"runner": {"type": "wrapper", "prefix": ["ssh", "host"]}},
+                         {"runner": {"type": "wrapper", "prefix": ["sudo", "-u", "other"]}}):
                 self.assertIsNone(marks(**cell))
             other = self.root.parent / "codex-home"
             (other / "skills" / "s").mkdir(parents=True)

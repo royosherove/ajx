@@ -1376,6 +1376,10 @@ func (t *commandTimes) beforeChecks(at time.Time) bool {
 // NotKnown begins the text that Since gives for attempts of an older ajx.
 const NotKnown = "It is not known whether"
 
+// Refused is what a new run refuses: what changed since the attempts, and in the
+// folder of an older ajx what changed since this one first saw it.
+func (c *InputCheck) Refused() []string { return append(slices.Clone(c.Changed), c.Doubt...) }
+
 // Since is the text for the pages and for `ajx report` and `ajx export`: what
 // changed since the attempts, or that this is not known. "" for nothing.
 func (c *InputCheck) Since() string {

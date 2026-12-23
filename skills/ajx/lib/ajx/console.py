@@ -1537,9 +1537,9 @@ def _output(spec, out, runs):
             blocker = ("The success checks, the setup, preflight or cleanup commands, or the task inputs changed "
                        "after this output folder was started. Use a fresh output folder; the recorded attempts "
                        "keep their original checks.")
-        elif since.changed:
+        elif since.refused():
             kind = "changed"
-            blocker = (f"This changed after this output folder was started: {inputfiles.listing(since.changed)}. The worker or a "
+            blocker = (f"This changed after this output folder was started: {inputfiles.listing(since.refused())}. The worker or a "
                        "check may depend on it, so the recorded results are not today's. Use a fresh output folder, or "
                        "undo the change.")
         elif planned and len(done) == len(planned):

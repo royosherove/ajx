@@ -935,9 +935,9 @@ func outputView(sp M, out string, runs []M) M {
 			blocker = "The success checks, the setup, preflight or cleanup commands, or the task inputs changed " +
 				"after this output folder was started. Use a fresh output folder; the recorded attempts " +
 				"keep their original checks."
-		case len(since.Changed) > 0:
+		case len(since.Refused()) > 0:
 			kind = "changed"
-			blocker = "This changed after this output folder was started: " + spec.InputList(since.Changed) +
+			blocker = "This changed after this output folder was started: " + spec.InputList(since.Refused()) +
 				". The worker or a check may depend on it, so the recorded results are not today's. Use a fresh output folder, or undo the change."
 		case len(planned) > 0 && len(done) == len(planned):
 			kind = "complete"
