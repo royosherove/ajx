@@ -1,0 +1,775 @@
+package export
+
+import (
+	"regexp"
+	"slices"
+	"strings"
+	"unicode/utf8"
+)
+
+// Names lead: find the value that belongs to a name such as password, token,
+// secret or key, however the two are written, for the issue text (see
+// issue.go). lib/ajx/issue_names.py gives the same bytes.
+//
+// Two readers over the text as a whole, both give spans to hide:
+//
+//   - structures: a value that the layout ties to a name, whatever the value
+//     is: a "value" field beside a "name" field, the lines under a name, a
+//     table column, an XML element, a Kubernetes Secret, an SQL statement;
+//   - nearby: a word that looks like a secret (letters and digits mixed; no
+//     version, file name or id) on a line that names one, or just under it, or
+//     in what a command that names one printed; and a word that is random on
+//     its face, wherever it stands.
+//
+// They hide too much rather than too little. The patterns have no lookaround
+// and only explicit ASCII classes, so Go's and Python's engines give the same
+// matches; what is looked at around a name is bounded, so a long text stays
+// fast.
+//
+// Both read an ASCII copy of the text, one byte for each character, so that an
+// offset counts characters as in Python. Few other characters mean something
+// here; each has a byte of its own.
+const (
+	otherChar = '\x01'
+	arrowChar = '\x02' // U+2192, behind the number of a line in a listing
+	barChar   = '\x03' // U+2502, U+2551
+	ruleChar  = '\x04' // the rest of U+2500 to U+257F
+)
+
+const (
+	strongNames = `(?:passw|passphrase|passcode|secret|token|credential|(?:api|access|private|signing|encryption|auth|account|master|database|client|storage` +
+		`|shared|service_role|unseal)[ _.-]?key|cookie|session[_-]?id|contrase|mot de passe|requirepass|masterauth|securestring)`
+	// These name a secret only as a word of their own: DB_PASS, x.pwd.
+	shortNames = `pass|pwd|pw|pword|pin|pat|psk|dsn|creds?|otp|hmac|jwt|salt|privkey`
+	notLetter  = `(?:\z|[^a-z])`
+	lineIndent = `[ \t\x02]*`
+	aQuoted    = `(?:"(?:[^"\\\n]|\\[^\n])*"|'(?:[^'\\\n]|\\[^\n])*'|\x60[^\x60\n]*\x60|\\{1,8}"[^"\\\n]*\\{1,8}")`
+	aValue     = `(?:` + aQuoted + `|[^ \t\n"'\x60,;(){}<>|\x03\[\]\\][^ \t\n"'\x60,;(){}<>|\x03\[\]]*)`
+	fieldSep   = `\\{0,8}["']?[ \t]*(?:=>|:=|[:=])[ \t]*`
+	mostLines  = 30 // how far the lines under a name are followed
+)
+
+func ownWord(words string) string { return `(?:^|[^a-z])(?:` + words + `)` + notLetter }
+
+func whole(pattern string) *regexp.Regexp { return regexp.MustCompile(`^(?:` + pattern + `)\z`) }
+
+func atStart(pattern string) *regexp.Regexp { return regexp.MustCompile(`^(?:` + pattern + `)`) }
+
+var (
+	nameRe = regexp.MustCompile(strongNames + `|` + ownWord(shortNames) + `|[a-z0-9][ _-]key` + notLetter)
+	// Near these a word that looks like a secret is taken for one.
+	nearRe = regexp.MustCompile(strongNames + `|` + ownWord(shortNames+`|auth|login|logging in|keys?|bearer|basic|seeds?|seeded|mnemonic|nonce|unseal|sid|sig|signature|identified by|b?crypt`+
+		`|get[a-z]*connection|[a-z]*connect|netrc|pgpass|webhooks?|obscure|encrypt|decrypt|admin|authinfo|fernet`) + `|basicauth|superuser|rootpw|sshpass`)
+	camelKeyRe = regexp.MustCompile(`[a-z0-9]Keys?` + notLetter)
+	// A command that names a secret: what it prints may be one.
+	showsRe = regexp.MustCompile(strongNames + `|netrc|pgpass|id_rsa|id_ed25519|kubeconfig|config view|` + ownWord(shortNames+`|env|key|auth[.]json`))
+
+	// What a tool puts in front of a line: a diff, `grep -n`, a numbered listing. It is read as blanks.
+	linePrefixRe   = regexp.MustCompile(`(^|\n)([+]|[A-Za-z0-9_./-]{1,200}:[0-9]{1,7}:|[ \t]*[0-9]{1,7}\x02)`)
+	diffRe         = regexp.MustCompile(`(?:^|\n)(?:[+]|@@ )`)
+	removedRe      = regexp.MustCompile(`(^|\n)-`)
+	removedAloneRe = regexp.MustCompile(`(^|\n)-([A-Za-z]{2})`)
+
+	valueFieldRe = regexp.MustCompile(`(?:^|[^a-z0-9])((?:parameter|string|new |field|env)?[_-]?value|default|secretstring|secretbinary|plaintext|result)` +
+		fieldSep + `(?:\n` + lineIndent + `)?(` + aValue + `)`)
+	nameFieldRe = regexp.MustCompile(`(?:^|[^a-z0-9])(?:[a-z]{0,20}[_-]?name|parameterkey|key|variable|field)` + fieldSep)
+	// Values and keys that say what a secret is, not what it holds.
+	plainRe = whole(`["'\\ ]*(?:true|false|null|none|nil|undefined|string|number|boolean|object|array|integer|required|optional|[0-9]{1,3}|[{\[(|>]?[-+]?)["'\\ ,]*`)
+	aboutRe = whole(`["' ]*(?:type|description|name|format|title|kind|sensitive|required|enabled|id|file|external|driver|path|[$]ref|secretname|secretkeyref|valuefrom|key` +
+		`|namespace|labels|annotations|metadata|in|example|minlength|maxlength|[a-z]{0,20}(?:name|path|file|id|url|type))["' ]*`)
+	key1Re      = atStart(`["' ]*key[0-9]*["' ,]`)
+	blankLineRe = regexp.MustCompile(`\n[ \t]*\n`)
+	nextEntryRe = regexp.MustCompile(`\n[ \t]*(?:-[ \t]|\n)|[}]`)
+
+	blockRe = whole(`(` + lineIndent + `)(-[ \t]+)?[^\n:=]{0,80}?(?:` + strongNames + `|` + ownWord(shortNames) +
+		`)[^\n:=]{0,40}(?:=>|:=|[:=])[ \t]*(?:([|>])[-+0-9]{0,3}|([(\[{]))?[ \t]*`)
+	statementRe = atStart(`[ \t\x02]*(?:if|elif|for|while|def|class|with|switch|case|fn|func|function|else|try|return)[ \t(]`)
+	entryRe     = whole(`(` + lineIndent + `(?:-[ \t]+)?)(?:(["']?[a-z0-9_.$ /-]{1,60}["']?)[ \t]*(?:=>|[:=])(?:[ \t]+|\z))?([^\n]*)`)
+	flagNextRe  = regexp.MustCompile(`(?:^|[ \t\n"'])--?[a-z0-9-]{0,40}(?:` + strongNames + `|pass|pwd|pw)[a-z0-9-]{0,40}["']?[ \t]*(?:\\\n` +
+		lineIndent + `([^ \t\n]+)|\n` + lineIndent + `-[ \t]+([^- \t\n][^\n]*))`)
+
+	secretKindRe = regexp.MustCompile(`kind["']?[ \t]*:[ \t]*["']?secret` + notLetter)
+	dataRe       = whole(`(` + lineIndent + `)["']?(?:string)?data["']?[ \t]*:[ \t]*[{]?[ \t]*`)
+	dataInlineRe = regexp.MustCompile(`["'](?:string)?data["'][ \t]*:[ \t]*([{][^{}\n]*[}])`)
+	fieldRe      = regexp.MustCompile(`:[ \t]*(` + aQuoted + `|[^ \t\n,"'{}]+)`)
+
+	elementRe     = regexp.MustCompile(`<([^<>\n]{1,200})>([^<>]+)</`)
+	nextElementRe = atStart(`</[^<>\n]{1,60}>[ \t\n]*<[^<>/\n][^<>\n]{0,60}>([^<>]+)</`)
+
+	barsRe  = regexp.MustCompile(`[|\x03]+`)
+	commaRe = regexp.MustCompile(`,`)
+	wideRe  = regexp.MustCompile(`[ \t]{2,}|\t`)
+	ruleRe  = whole(`[-=+| \t:\x03\x04]*[-=\x03\x04]{2}[-=+| \t:\x03\x04]*`)
+
+	ordinaryRe = whole(`[a-z]+(?:ed|ing|ion|ions|able|ly|less|ment)|[a-z]{1,3}|(?:with|that|this|must|will|does|when|file|files|name|names|type|types|value|values|field|fields|store|manager` +
+		`|error|errors|failure|invalid|valid|wrong|incorrect|empty|again|limit|limits|usage|count|counts|refresh|auth|login|user|users|username|found|only|here|below|above` +
+		`|true|false|null|none|string|bytes|text|data|list|create|update|show|help|rotate|then|before|after|policy|server|service|request|response|header|headers|cookie` +
+		`|token|tokens|secret|secrets|password|passwords|passphrase|provider|input|output|prompt|hash|hashes|scope|scopes|expiry|exists|mismatch|should|because|which|your` +
+		`|into|over|size|parser|stream|bucket|first|last|next|also|keys|side|where|would|could|cannot|flag|flags|option|options|argument|instead|without|good|fine|from` +
+		`|pass|fail|success|done|okay|opaque|page|form|link|reset|change|strength|length|hidden|blank|there|have|were|been|than|more|same|both|every|some|config|client|code|codes)`)
+	nameAloneRe = whole(`[ \t"'\x60*]*[^ \t"'\x60*$<>:=]{1,40}(?: [^ \t"'\x60*$<>:=]{1,20}){0,3}[ \t"'\x60*:=]*`)
+	headingRe   = whole(`[ \t"]*[a-z][a-z0-9_ -]{0,30}[ \t"]*`)
+	dateRe      = whole(`[0-9]{4}-[0-9]{2}-[0-9]{2}.*|[0-9]{1,3}|[0-9]+[ \t]+[-+]*`)
+
+	wholeValueRe = whole(`([ \t]*` + aQuoted + `)[ \t,;)}\]]*`)
+	sqlRe        = regexp.MustCompile(`insert[ \t\n]+into[^;]*|update[ \t\n]+[^;\n]{0,200}[ \t]set[ \t][^;\n]{0,300}|set[ \t]+password[^;\n]{0,200}`)
+	identifiedRe = regexp.MustCompile(`identified[ \t]+(?:with[ \t]+[^ \t\n]{1,60}[ \t]+)?(?:by|as)[ \t]+(?:password[ \t]+)?(` + aQuoted + `|\\{0,8}'[^'\n]*'|[^ \t\n;]+)`)
+	literalRe    = regexp.MustCompile(`'(?:[^'\\\n]|\\[^'\n]|'')*'|"[^"\\\n]*"`)
+
+	// NAME VALUE with no sign between them: requirepass V, WITH PASSWORD 'V', ENV API_TOKEN V, the password is V.
+	besideRe = regexp.MustCompile(`(?:` + strongNames + `[a-z0-9_.-]{0,40}|(?:^|[^a-z0-9.-])(?:auth|pwd|pass|pw))["'\x60]?((?:[ \t]+(?:is|was|as|to|set to|changed to|=>|->|==)[ \t]*:?)?)` +
+		`(?:[ \t]*[(,][ \t]*|[ \t]+)(` + aValue + `)`)
+	beforeWordRe = regexp.MustCompile(`(?:unexpected|unknown|invalid|illegal|near|expected|stray|no such)[ \t"'\x60]*(?:[a-z]+[ \t]+)?\z`)
+	lineOfNameRe = whole(`[ \t]*(?:env|setenv|set|export|machine|set[ \t]+-[a-z]+)[ \t].*`)
+
+	// The value stands in a place of its own: htpasswd -b FILE USER V, vault login V.
+	placeRe = regexp.MustCompile(`(?:^|[^a-z0-9_-])(?:htpasswd[ \t]+(?:-[a-z0-9]+[ \t]+(?:[0-9]+[ \t]+)?){0,5}?-[a-z]*(?:n[a-z]*b|b[a-z]*n)[a-z]*[ \t]+(?:-[a-z0-9]+[ \t]+(?:[0-9]+[ \t]+)?){0,4}[^- \t\n][^ \t\n]*[ \t]+` +
+		`|(?:htpasswd|mosquitto_passwd)[ \t]+(?:-[a-z0-9]+[ \t]+(?:[0-9]+[ \t]+)?){0,5}?-[a-z]*b[a-z]*[ \t]+(?:-[a-z0-9]+[ \t]+(?:[0-9]+[ \t]+)?){0,4}[^- \t\n][^ \t\n]*[ \t]+[^ \t\n]+[ \t]+` +
+		`|vault[ \t]+login[ \t]+(?:-[^ \t\n]+[ \t]+){0,6}|vault[ \t]+operator[ \t]+unseal[ \t]+|rabbitmqctl[ \t]+(?:add_user|change_password)[ \t]+[^ \t\n]+[ \t]+` +
+		`|net[ \t]+user[ \t]+[^ \t\n/]+[ \t]+|mc[ \t]+alias[ \t]+set[ \t]+[^ \t\n]+[ \t]+[^ \t\n]+[ \t]+[^ \t\n]+[ \t]+)([^- \t\n/|<>;&][^ \t\n]*)`)
+	// user:password@host with no scheme in front, a Go data source name, and Oracle's user/password@db.
+	signInRe     = regexp.MustCompile(`(?:^|[ \t\n"'\x60=(,])([a-z0-9_.-]{1,64})([:/])([^ \t\n"'\x60@/][^ \t\n"'\x60@]{0,200})@([a-z(\[0-9/]|\z)`)
+	oracleRe     = regexp.MustCompile(`sqlplus|sqlldr|sqlcl|expdp|impdp|rman|oracle|userid|conn(?:ect)?[ \t]`)
+	noUser       = []string{"npm", "file", "workspace", "git", "github", "mailto", "link", "portal", "patch", "http", "https", "ssh", "to", "from", "cc"}
+	pgpassRe     = whole(`[ \t]*[^ \t\n:]{1,200}:(?:[0-9]{1,5}|[*]):[^ \t\n:]{1,100}:[^ \t\n:]{1,100}:([^ \t\n]+)[ \t]*`)
+	longSignInRe = regexp.MustCompile(`://[^/ \t\n@:]{0,100}:([^/ \t\n@]+)@`)
+	hashRe       = regexp.MustCompile(`[$](?:apr1|argon2[a-z]{0,2}|2[abxy]|y|[156])([$][a-z0-9./$=,+*-]{8,})`) // of a password
+	awsRowRe     = regexp.MustCompile(`(?:akia|asia)[a-z0-9]{12,}`)
+	longWordRe   = regexp.MustCompile(`[A-Za-z0-9/+=]{12,}`)
+	aLongWordRe  = whole(`[A-Za-z0-9/+=]{12,}`)
+	keyEndRe     = regexp.MustCompile(`-----end [a-z0-9 ]{0,40}private key`)
+	keyLineRe    = whole(`[ \t]*[a-z0-9+/=]{8,}[ \t]*`)
+
+	gluedRe = regexp.MustCompile(`[ \t]-p([^ \t\n"'\x60<]+)`) // mysql -pV, when a query before it is hard to read
+	mysqlRe = regexp.MustCompile(`(?:^|[^a-z0-9_])(?:mysql|mariadb)(?:-?(?:dump|admin|import|check|show|sh|pump|slap|binlog))?[ \t][^\n|;&]*\z`)
+	// What is left of a value behind its marker: 'it'\''s', and a quoted value over two lines.
+	restRe       = regexp.MustCompile(`<secret removed>(?:((?:\\{0,8}["']){1,6}[A-Za-z0-9!@#$%^&*+~?_-][^ \t\n,;)\]}"']*)|\n[ \t]*([^ \t\n"'\x60=:,]{4,200})["'](?:[ \t\n]|\z))`)
+	noBlanksRe   = regexp.MustCompile(`[^ \t\n]+`)
+	onlyPortsRe  = whole(`[0-9.:]*:[0-9:]*`)
+	secretWordRe = regexp.MustCompile(`[^ \t\n"'\x60,;(){}<>|=\[\]\\\x02\x03]+`)
+	runsRe       = regexp.MustCompile(`[A-Z]?[a-z]+|[A-Z]+|[0-9]+`)
+	joinsRe      = regexp.MustCompile(`[-_.]+`)
+	splitRe      = regexp.MustCompile(`[^/:]+`)
+	everydayRe   = whole(`[0-9a-f]+[.]{2,3}[0-9a-f]+|[$%][{]?[A-Za-z_].*|--?[A-Za-z].*|[Vv]?[0-9]+(?:[.][0-9]+)+.*|[0-9]{4}-[0-9]{2}.*|[0-9.,]+[A-Za-z%]{0,4}|0[xX][0-9A-Fa-f]{1,15}|[0-9A-Fa-f]{1,15}` +
+		`|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}|[a-z0-9-]+-[a-z0-9]{8,10}-[a-z0-9]{5}|[A-Za-z0-9_.@-]*[.][a-z]{1,5}[0-9]?` +
+		`|(?:sha|base|utf|oauth|aes|rsa|ed|ecdsa|x|md|http|ipv|python|node|win|arm|amd)[0-9]+[A-Za-z]*|[A-Za-z]{2,}[0-9]{1,3}|[0-9]{1,3}m[a-z-]+`)
+	algorithmRe = whole(`h1|(?:sha|md|blake)[0-9a-z]{1,4}`)
+	prefixedRe  = whole(`(?:[A-Za-z][A-Za-z0-9]{1,11}[_-](?:[a-z]{2,4}_)?|SK|v1[.]0-)[0-9a-f]{32,}(?:_[0-9a-f]+)?`)
+	digestRe    = whole(`(?:sha|md|blake|commit|rev|tree|image|layer)[0-9a-z]*[_-].*`)
+)
+
+// asciiCopy is the text with one byte for each character, and where each
+// character starts in the text (nil when that is the same offset).
+func asciiCopy(text string) (string, []int) {
+	plain := true
+	for i := 0; i < len(text) && plain; i++ {
+		plain = text[i] < utf8.RuneSelf && text[i] >= '\t'
+	}
+	if plain {
+		return text, nil
+	}
+	out, starts := make([]byte, 0, len(text)), make([]int, 0, len(text)+1)
+	for i, r := range text {
+		b := byte(otherChar)
+		switch {
+		case r == 0x2192:
+			b = arrowChar
+		case r == 0x2502 || r == 0x2551:
+			b = barChar
+		case r >= 0x2500 && r <= 0x257f:
+			b = ruleChar
+		case r >= '\t' && r < utf8.RuneSelf:
+			b = byte(r)
+		}
+		out, starts = append(out, b), append(starts, i)
+	}
+	return string(out), append(starts, len(text))
+}
+
+func inText(spans [][2]int, starts []int) [][2]int {
+	if starts != nil {
+		for i, s := range spans {
+			spans[i] = [2]int{starts[s[0]], starts[s[1]]}
+		}
+	}
+	return spans
+}
+
+func lowerASCII(text string) string {
+	b := []byte(text)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + 32
+		}
+	}
+	return string(b)
+}
+
+// letterRuns: letters and digits both, how many characters of them, in how many runs.
+func letterRuns(word string) (mixed bool, size, runs int) {
+	digits := 0
+	for _, r := range runsRe.FindAllString(word, -1) {
+		if r[0] <= '9' {
+			digits++
+		}
+		size += len(r)
+		runs++
+	}
+	return 0 < digits && digits < runs, size, runs
+}
+
+// randomWord: random on its face: hidden with no name near it.
+func randomWord(word string) bool {
+	if len(word) < 12 || digestRe.MatchString(lowerASCII(word)) {
+		return false
+	}
+	if prefixedRe.MatchString(word) {
+		return true
+	}
+	mixed, size, runs := letterRuns(word)
+	if !mixed || everydayRe.MatchString(word) || lowerASCII(word) == word || !strings.ContainsFunc(word, func(r rune) bool { return r >= 'a' && r <= 'z' }) {
+		return false
+	}
+	return size*10 <= runs*17 || (size >= 20 && runs > 5 && size*10 <= runs*27 &&
+		slices.ContainsFunc(joinsRe.Split(word, -1), func(p string) bool { return len(p) >= 16 }))
+}
+
+// looksSecret: looks like a secret beside a name for one: letters and digits
+// mixed, and no version, file name, date, unit, id, or everyday word with a
+// number.
+func looksSecret(word string) bool {
+	word = strings.Trim(word, ".!?*~")
+	if len(word) < 8 || everydayRe.MatchString(word) {
+		return false
+	}
+	mixed, size, runs := letterRuns(word)
+	if !mixed {
+		return false
+	}
+	return strings.ContainsAny(word, "!@#$%^&*~+?") || (size >= 10 && size*10 <= runs*17) ||
+		slices.ContainsFunc(joinsRe.Split(word, -1), func(p string) bool {
+			mixed, _, _ := letterRuns(p)
+			return len(p) >= 8 && mixed && !everydayRe.MatchString(p)
+		})
+}
+
+// namesSecret: the command names a secret, so what it prints may be one.
+func namesSecret(command string) bool {
+	command, _ = asciiCopy(command)
+	return showsRe.MatchString(lowerASCII(command))
+}
+
+// linesAlone is the text with what a tool puts in front of its lines blanked,
+// at the same length.
+func linesAlone(text string) string {
+	if diffRe.MatchString(text) {
+		text = removedRe.ReplaceAllString(text, "${1} ")
+	} else {
+		text = removedAloneRe.ReplaceAllString(text, "${1} ${2}")
+	}
+	out := []byte(text)
+	for _, m := range linePrefixRe.FindAllStringSubmatchIndex(text, -1) {
+		for i := m[4]; i < m[5]; i++ {
+			if out[i] != arrowChar {
+				out[i] = ' '
+			}
+		}
+	}
+	return string(out)
+}
+
+func indentOf(line string) int { return len(line) - len(strings.TrimLeft(line, " \t\x02")) }
+
+// cellsOf are the cells of a table row, and how they are parted.
+func cellsOf(line string) ([][2]int, *regexp.Regexp) {
+	for _, parted := range []*regexp.Regexp{barsRe, commaRe, wideRe} {
+		var cells [][2]int
+		at := 0
+		add := func(end int) {
+			if parted == commaRe || strings.Trim(line[at:end], " \t") != "" {
+				cells = append(cells, [2]int{at, end})
+			}
+		}
+		for _, m := range parted.FindAllStringIndex(line, -1) {
+			add(m[0])
+			at = m[1]
+		}
+		add(len(line))
+		if len(cells) > 1 {
+			return cells, parted
+		}
+	}
+	return nil, nil
+}
+
+// onlyName: a cell or line that is a name for a secret and nothing else.
+func onlyName(text string) bool { return nameAloneRe.MatchString(text) && nameRe.MatchString(text) }
+
+// oddWord: not an everyday word: it has a digit or a sign in it.
+func oddWord(word string) bool {
+	return len(word) >= 5 && strings.ContainsAny(word[1:], "0123456789!@#$%^&*~+?") && !hasAnyPrefix(word, "$", "-", "/", ".", "~/", "http", "@")
+}
+
+func hasAnyPrefix(text string, prefixes ...string) bool {
+	return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(text, p) })
+}
+
+func endsWithAny(text, set string) bool { return text != "" && oneOf(text, len(text)-1, set) }
+
+type nameReader struct {
+	text, view, low string
+	lines, spans    [][2]int
+}
+
+func (r *nameReader) add(start, end int) {
+	for start < end && oneOf(r.low, start, " \t\n") {
+		start++
+	}
+	for end > start && oneOf(r.low, end-1, " \t\n,;") {
+		end--
+	}
+	if start < end {
+		r.spans = append(r.spans, [2]int{start, end})
+	}
+}
+
+func (r *nameReader) line(i int) string { return r.low[r.lines[i][0]:r.lines[i][1]] }
+
+// valueFields: "name": "DB_PASSWORD", "value": V, in one order or the other,
+// or "db_password": { ... "value": V.
+func (r *nameReader) valueFields() {
+	for _, m := range valueFieldRe.FindAllStringSubmatchIndex(r.low, -1) {
+		start, end := m[4], m[5]
+		if plainRe.MatchString(r.low[start:end]) {
+			continue
+		}
+		begin := strings.LastIndexByte(r.low[:m[3]], '\n') + 1
+		if !oneOf(r.low, start, "\"'`\\") && strings.Trim(r.low[begin:max(begin, m[2])], " \t-\x02") == "" {
+			end = lineEnd(r.low, end) // a YAML value goes to the end of its line
+		}
+		if strings.HasPrefix(r.low[m[2]:m[3]], "secret") || r.namedField(m[2], end) {
+			r.add(start, end)
+		}
+	}
+}
+
+func (r *nameReader) namedField(at, end int) bool {
+	start := max(0, at-600)
+	if gaps := blankLineRe.FindAllStringIndex(r.low[start:at], -1); gaps != nil {
+		start += gaps[len(gaps)-1][1]
+	}
+	before := r.low[start:at]
+	if fields := nameFieldRe.FindAllStringIndex(before, -1); fields != nil {
+		named := fields[len(fields)-1][1]
+		if name := before[named:]; strings.Count(name, "\n") <= 8 {
+			return nameRe.MatchString(name) || camelKeyRe.MatchString(r.view[start+named:at]) || key1Re.MatchString(name)
+		}
+	}
+	after := r.low[end:min(len(r.low), end+200)]
+	if stop := nextEntryRe.FindStringIndex(after); stop != nil {
+		after = after[:stop[0]]
+	}
+	if field := nameFieldRe.FindStringIndex(after); field != nil && nameRe.MatchString(after[field[1]:]) {
+		return true
+	}
+	parent := before[strings.LastIndexByte(before, '}')+1:]
+	return strings.Count(parent, "\n") <= 8 && nameRe.MatchString(parent)
+}
+
+// entry is the value of a line under a name: of "key: value" the value, else
+// the line.
+func (r *nameReader) entry(i int) {
+	at, line := r.lines[i][0], r.line(i)
+	m := entryRe.FindStringSubmatchIndex(line)
+	if !(m[4] >= 0 && aboutRe.MatchString(line[m[4]:m[5]])) && !plainRe.MatchString(line[m[6]:m[7]]) {
+		r.add(at+m[6], at+m[7])
+	}
+}
+
+// blocks: password: |, tokens: [, credentials: and the lines under it.
+func (r *nameReader) blocks() {
+	for i := range r.lines {
+		line := r.line(i)
+		if len(line) >= 300 {
+			continue
+		}
+		m := blockRe.FindStringSubmatchIndex(line)
+		if m == nil || statementRe.MatchString(line) {
+			continue
+		}
+		base := m[3]
+		for j := i + 1; j < min(len(r.lines), i+1+mostLines); j++ {
+			below := r.line(j)
+			word := strings.Trim(below, " \t\x02")
+			if m[8] >= 0 {
+				if oneOf(word, 0, ")]}") {
+					break
+				}
+				r.entry(j)
+			} else if word != "" && indentOf(below) <= base && !(strings.HasPrefix(word, "- ") && indentOf(below) == base && m[4] < 0) {
+				break
+			} else if m[6] >= 0 {
+				r.add(r.lines[j][0], r.lines[j][1])
+			} else {
+				r.entry(j)
+			}
+		}
+	}
+}
+
+// secretKind: Kubernetes: everything under data of a kind: Secret.
+func (r *nameReader) secretKind() {
+	if !secretKindRe.MatchString(r.low) {
+		return
+	}
+	for i := range r.lines {
+		m := dataRe.FindStringSubmatchIndex(r.line(i))
+		if m == nil {
+			continue
+		}
+		for j := i + 1; j < len(r.lines); j++ {
+			below, at := r.line(j), r.lines[j][0]
+			if indentOf(below) <= m[3] && strings.Trim(below, " \t\x02") != "" {
+				break
+			}
+			if field := fieldRe.FindStringSubmatchIndex(below); field != nil {
+				r.add(at+field[2], at+field[3])
+			} else if !endsWithAny(strings.TrimRight(below, " \t"), ":|>{") {
+				r.add(at, r.lines[j][1])
+			}
+		}
+	}
+	for _, data := range dataInlineRe.FindAllStringSubmatchIndex(r.low, -1) {
+		for _, field := range fieldRe.FindAllStringSubmatchIndex(r.low[data[2]:data[3]], -1) {
+			r.add(data[2]+field[2], data[2]+field[3])
+		}
+	}
+}
+
+// elements: <password>V</password>, <key>ApiToken</key><string>V</string>.
+func (r *nameReader) elements() {
+	for _, m := range elementRe.FindAllStringSubmatchIndex(r.low, -1) {
+		tag, content := r.low[m[2]:m[3]], r.low[m[4]:m[5]]
+		if nameRe.MatchString(tag) && (!strings.Contains(strings.Trim(content, " \t\n"), " ") || tag[0] != 'a') {
+			r.add(m[4], m[5])
+		} else if onlyName(content) || camelKeyRe.MatchString(r.view[m[4]:m[5]]) {
+			if next := nextElementRe.FindStringSubmatchIndex(r.low[m[5]:]); next != nil {
+				r.add(m[5]+next[2], m[5]+next[3])
+			}
+		}
+	}
+}
+
+// tables: a column under the name of a secret, and NAME | V in one row.
+func (r *nameReader) tables() {
+	for i := range r.lines {
+		line := r.line(i)
+		if len(line) > 2000 || !nameRe.MatchString(line) {
+			continue
+		}
+		cells, parted := cellsOf(line)
+		var named []int
+		header := true
+		for k, c := range cells {
+			if onlyName(line[c[0]:c[1]]) {
+				named = append(named, k)
+			}
+			header = header && headingRe.MatchString(line[c[0]:c[1]])
+		}
+		if named == nil {
+			continue
+		}
+		first := i + 1
+		ruled := first < len(r.lines) && ruleRe.MatchString(r.line(first))
+		if ruled {
+			first++
+			header = true
+		}
+		rows := 0
+		for j := first; header && j < min(len(r.lines), first+mostLines); j++ {
+			row := r.line(j)
+			if rows == 0 && ruleRe.MatchString(row) {
+				continue
+			}
+			below, how := cellsOf(row)
+			if how != parted || (parted != wideRe && len(below) != len(cells)) {
+				break
+			}
+			rows++
+			for _, k := range named {
+				if len(below) == len(cells) {
+					r.cell(j, below[k])
+					continue
+				}
+				for _, c := range below { // an empty cell: go by where the column stands
+					if cells[k][0] <= c[0] && (k+1 == len(cells) || c[0] < cells[k+1][0]) {
+						r.cell(j, c)
+					}
+				}
+			}
+		}
+		if parted == commaRe || (rows > 0 && (ruled || len(cells) > 2)) {
+			continue
+		}
+		for _, k := range named {
+			// a shell pipe is no row: cat token.txt | wc -c
+			row := parted == barsRe && (oneOf(strings.TrimLeft(line, " \t"), 0, "|\x03") || !strings.Contains(strings.Trim(line[:cells[k][1]], " \t"), " ")) &&
+				(k == 0 || len(cells) == 2)
+			if k+1 < len(cells) && (row || (len(cells) == 2 && parted == wideRe)) && !onlyName(line[cells[k+1][0]:cells[k+1][1]]) {
+				r.cell(i, cells[k+1])
+			}
+		}
+	}
+}
+
+func (r *nameReader) cell(i int, c [2]int) {
+	text := strings.Trim(r.line(i)[c[0]:c[1]], " \t\"'`")
+	if !dateRe.MatchString(text) && !plainRe.MatchString(text) && !ordinaryRe.MatchString(text) {
+		r.add(r.lines[i][0]+c[0], r.lines[i][0]+c[1])
+	}
+}
+
+// nextLines: the name on a line of its own, or in a sentence that ends in
+// ":", and the value on the next line.
+func (r *nameReader) nextLines() {
+	for i := range len(r.lines) - 1 {
+		line := strings.TrimRight(r.line(i), " \t")
+		if len(line) > 300 || !nameRe.MatchString(line) {
+			continue
+		}
+		opens := endsWithAny(line, ":=?")
+		if !opens && !onlyName(line) {
+			continue
+		}
+		j := i + 1
+		for j < min(i+4, len(r.lines)) && (strings.Trim(r.line(j), " \t") == "" || ruleRe.MatchString(r.line(j))) {
+			j++
+		}
+		if j == len(r.lines) {
+			continue
+		}
+		word := strings.Trim(r.line(j), " \t")
+		if word == "" || strings.ContainsAny(word, " \t") || ordinaryRe.MatchString(word) || strings.Trim(word, "`*-_=.#>~") != word ||
+			endsWithAny(word, ":{[(,") || !(opens || oddWord(word)) {
+			continue
+		}
+		end := len(r.line(j))
+		if m := wholeValueRe.FindStringSubmatchIndex(r.line(j)); m != nil {
+			end = m[3]
+		}
+		r.add(r.lines[j][0], r.lines[j][0]+end)
+	}
+}
+
+func (r *nameReader) statements() {
+	for _, m := range identifiedRe.FindAllStringSubmatchIndex(r.low, -1) {
+		r.add(m[2], m[3])
+	}
+	for _, m := range sqlRe.FindAllStringIndex(r.low, -1) {
+		if nameRe.MatchString(r.low[m[0]:m[1]]) {
+			for _, literal := range literalRe.FindAllStringIndex(r.low[m[0]:m[1]], -1) {
+				r.add(m[0]+literal[0], m[0]+literal[1])
+			}
+		}
+	}
+}
+
+func (r *nameReader) places() {
+	for _, m := range flagNextRe.FindAllStringSubmatchIndex(r.low, -1) {
+		if m[2] >= 0 {
+			r.add(m[2], m[3])
+		} else {
+			r.add(m[4], m[5])
+		}
+	}
+	for _, m := range placeRe.FindAllStringSubmatchIndex(r.low, -1) {
+		r.add(m[2], m[3])
+	}
+	for _, m := range signInRe.FindAllStringSubmatchIndex(r.low, -1) {
+		user, value, host := r.low[m[2]:m[3]], r.low[m[6]:m[7]], r.low[m[8]:m[9]]
+		if r.low[m[4]] == '/' {
+			from := max(strings.LastIndexByte(r.low[:m[0]], '\n')+1, m[0]-200)
+			if !oracleRe.MatchString(r.low[from:max(from, m[2])]) {
+				continue
+			}
+		} else if slices.Contains(noUser, user) || strings.HasPrefix(value, "sha256") || host == "" || (oneOf(host, 0, "0123456789") && !oddWord(value)) {
+			continue
+		}
+		r.add(m[6], m[7])
+	}
+	for _, re := range []*regexp.Regexp{longSignInRe, hashRe} {
+		for _, m := range re.FindAllStringSubmatchIndex(r.low, -1) {
+			r.add(m[2], m[3])
+		}
+	}
+	for i, l := range r.lines {
+		at, line := l[0], r.line(i)
+		if m := pgpassRe.FindStringSubmatchIndex(lowerASCII(r.text[at:l[1]])); m != nil {
+			r.add(at+m[2], at+m[3])
+		}
+		if strings.Contains(line, "\t") {
+			if row := awsRowRe.FindStringIndex(line); row != nil {
+				for _, word := range longWordRe.FindAllStringIndex(r.view[at+row[1]:l[1]], -1) {
+					r.add(at+row[1]+word[0], at+row[1]+word[1])
+				}
+			}
+		}
+		if strings.Contains(line, "-----end") && keyEndRe.MatchString(line) && !strings.Contains(r.low[:at], "-----begin") {
+			j := i
+			for j > 0 && keyLineRe.MatchString(r.line(j-1)) {
+				j--
+			}
+			r.add(r.lines[j][0], at)
+		}
+	}
+}
+
+// structures are the spans of the values that the layout ties to a name.
+func structures(text string) [][2]int {
+	text, starts := asciiCopy(text)
+	r := &nameReader{text: text, view: linesAlone(text)}
+	r.low = lowerASCII(r.view)
+	at := 0
+	for _, line := range strings.Split(r.low, "\n") {
+		r.lines = append(r.lines, [2]int{at, at + len(line)})
+		at += len(line) + 1
+	}
+	r.valueFields()
+	r.blocks()
+	r.secretKind()
+	r.elements()
+	r.tables()
+	r.nextLines()
+	r.statements()
+	r.places()
+	return inText(r.spans, starts)
+}
+
+func wordsLikeSecrets(text string, start, end int, near bool, spans [][2]int) [][2]int {
+	for _, m := range secretWordRe.FindAllStringIndex(text[start:end], -1) {
+		at, word := start+m[0], text[start+m[0]:start+m[1]]
+		if len(word) < 8 {
+			continue
+		}
+		slashes := strings.Count(word, "/")
+		path := slashes > 1 || oneOf(word, 0, "/.~") || (slashes > 0 && strings.Contains(word, "."))
+		if slashes > 0 && near && len(word) >= 40 && aLongWordRe.MatchString(word) && randomWord(strings.NewReplacer("/", "", "+", "").Replace(word)) {
+			spans = append(spans, [2]int{at, at + len(word)})
+			continue
+		}
+		before := ""
+		for _, p := range splitRe.FindAllStringIndex(word, -1) {
+			if algorithmRe.MatchString(lowerASCII(before)) {
+				break // go.sum and image digests: h1:..., sha256:...
+			}
+			before = word[p[0]:p[1]]
+			if randomWord(before) || (near && !path && looksSecret(before)) {
+				spans = append(spans, [2]int{at + p[0], at + p[1]})
+			}
+		}
+	}
+	return spans
+}
+
+// nearby are the spans of the words that look like a secret: near a name for
+// one, all over the text when the command named one, and anywhere when they
+// are random on their face.
+func nearby(text string, named bool) [][2]int {
+	text, starts := asciiCopy(text)
+	low := lowerASCII(markerRe.ReplaceAllStringFunc(text, func(m string) string { return strings.Repeat("<", len(m)) }))
+	var spans, near [][2]int
+	if named {
+		near = append(near, [2]int{0, len(text)})
+		alone := strings.Trim(text, " \t\n")
+		if len(alone) > 3 && !strings.ContainsAny(alone, " \t\n") && !ordinaryRe.MatchString(lowerASCII(alone)) && !everydayRe.MatchString(alone) {
+			start := strings.Index(text, alone)
+			spans = append(spans, [2]int{start, start + len(alone)})
+		}
+	} else {
+		var names []int
+		for _, m := range nearRe.FindAllStringIndex(low, -1) {
+			names = append(names, m[0])
+		}
+		for _, m := range camelKeyRe.FindAllStringIndex(text, -1) {
+			names = append(names, m[0])
+		}
+		slices.Sort(names)
+		last := 0
+		for _, at := range names {
+			from := max(0, at-100)
+			start := max(last, from)
+			if i := strings.LastIndexByte(low[from:at], '\n'); i >= 0 {
+				start = max(start, from+i+1)
+			}
+			end := lineEnd(low, min(len(low), at+1))
+			if end < at+300 { // and the next line that is not blank
+				for oneOf(low, end, " \t\n") {
+					end++
+				}
+				end = min(lineEnd(low, end), end+300)
+			} else {
+				end = at + 300
+			}
+			if end > last {
+				near = append(near, [2]int{start, end})
+				last = end
+			}
+		}
+	}
+	last := 0
+	for _, n := range near {
+		spans = wordsLikeSecrets(text, last, n[0], false, spans)
+		spans = wordsLikeSecrets(text, n[0], n[1], true, spans)
+		last = n[1]
+	}
+	spans = wordsLikeSecrets(text, last, len(text), false, spans)
+	for _, m := range besideRe.FindAllStringSubmatchIndex(low, -1) {
+		value, start := low[m[4]:m[5]], m[4]
+		bare := strings.Trim(value, "\\\"'`.!?:*")
+		quoted, linked := bare != value && oneOf(value, 0, "\"'`\\"), m[3] > m[2]
+		passes := hasAnyPrefix(strings.TrimLeft(low[m[0]:m[1]], "\n \t\"'(,"), "passw", "passphrase", "requirepass", "masterauth")
+		begin := strings.LastIndexByte(low[:start], '\n') + 1
+		rest := strings.Trim(low[m[1]:max(m[1], lineEnd(low, start))], " \t.!;\"'")
+		if bare == "" || oneOf(bare, 0, "-$") || plainRe.MatchString(bare) || ordinaryRe.MatchString(bare) ||
+			beforeWordRe.MatchString(low[min(m[0], max(begin, m[0]-30)):m[0]]) {
+			continue
+		}
+		if oddWord(bare) || (passes && quoted) || (rest == "" && passes && (linked || len(noBlanksRe.FindAllString(low[begin:start], -1)) < 3)) ||
+			(rest == "" && lineOfNameRe.MatchString(low[begin:start])) {
+			spans = append(spans, [2]int{start, m[1]})
+		}
+	}
+	for _, m := range restRe.FindAllStringSubmatchIndex(text, -1) {
+		if m[2] >= 0 {
+			spans = append(spans, [2]int{m[2], m[3]})
+		} else {
+			spans = append(spans, [2]int{m[4], m[5]})
+		}
+	}
+	for _, m := range gluedRe.FindAllStringSubmatchIndex(low, -1) {
+		if value := low[m[2]:m[3]]; !hasAnyPrefix(value, "$", "ort") && !onlyPortsRe.MatchString(value) && mysqlRe.MatchString(low[max(0, m[0]-400):m[0]+1]) {
+			spans = append(spans, [2]int{m[2], m[3]})
+		}
+	}
+	return inText(spans, starts)
+}
+
+// secretWordsOf are the words of a hidden value that look like a secret on
+// their own.
+func secretWordsOf(value string) (words []string) {
+	text, starts := asciiCopy(value)
+	var spans [][2]int
+	for _, m := range secretWordRe.FindAllStringIndex(text, -1) {
+		spans = append(spans, [2]int{m[0], m[1]})
+		for _, p := range splitRe.FindAllStringIndex(text[m[0]:m[1]], -1) {
+			spans = append(spans, [2]int{m[0] + p[0], m[0] + p[1]})
+		}
+	}
+	spans = slices.DeleteFunc(spans, func(s [2]int) bool {
+		return strings.Contains(text[s[0]:s[1]], "://") || !looksSecret(text[s[0]:s[1]])
+	})
+	for _, s := range inText(spans, starts) {
+		words = append(words, value[s[0]:s[1]])
+	}
+	return words
+}

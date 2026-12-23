@@ -1263,7 +1263,7 @@ def _export_ask_issue(args, run_dir, dest, note_export):
     note_export(summary)
     name = summary["files"][0]
     masked = ", ".join(f"{n} x {kind}" for kind, n in summary["masked"].items())
-    print("masked by pattern: " + (masked or "nothing matched"), file=sys.stderr)
+    print("masked by pattern: " + (masked or "0 values (this does not mean that the text holds no secret)"), file=sys.stderr)
     print(f"Read {name} before you paste it anywhere: AJX masks by pattern only (private keys, tokens and "
           "passwords, account and user names, home folders, e-mail addresses). It can miss a secret, and the rest of "
           "the command output stays as recorded.", file=sys.stderr)

@@ -2903,6 +2903,1074 @@
   [
    "command: [redis-cli, \"-a\", \"{V}\", ping]",
    "command: [redis-cli, \"-a\", <secret removed>, ping]"
+  ],
+  [
+   "kubectl get deploy api -o yaml\n    spec:\n      containers:\n      - env:\n        - name: DB_PASSWORD\n          value: {V}\n        - name: PORT\n          value: \"8080\"",
+   "kubectl get deploy api -o yaml\n    spec:\n      containers:\n      - env:\n        - name: DB_PASSWORD\n          value: <secret removed>\n        - name: PORT\n          value: \"8080\""
+  ],
+  [
+   "aws ssm get-parameter --name /prod/db/password --with-decryption\n{\n    \"Parameter\": {\n        \"Name\": \"/prod/db/password\",\n        \"Type\": \"SecureString\",\n        \"Value\": \"{V}\",\n        \"Version\": 1\n    }\n}",
+   "aws ssm get-parameter --name /prod/db/password --with-decryption\n{\n    \"Parameter\": {\n        \"Name\": \"/prod/db/password\",\n        \"Type\": <secret removed>,\n        \"Value\": <secret removed>,\n        \"Version\": 1\n    }\n}"
+  ],
+  [
+   "terraform output -json\n{\n  \"db_password\": {\n    \"sensitive\": true,\n    \"type\": \"string\",\n    \"value\": \"{V}\"\n  }\n}",
+   "terraform output -json\n{\n  \"db_password\": <secret removed>\n    \"sensitive\": true,\n    \"type\": \"string\",\n    \"value\": <secret removed>\n  }\n}"
+  ],
+  [
+   "cat variables.tf\nvariable \"db_password\" {\n  type    = string\n  default = \"{V}\"\n}",
+   "cat variables.tf\nvariable \"db_password\" {\n  type    = string\n  default = <secret removed>\n}"
+  ],
+  [
+   "aws cloudformation create-stack --stack-name s --parameters ParameterKey=DBPassword,ParameterValue={V}",
+   "aws cloudformation create-stack --stack-name s --parameters ParameterKey=DBPassword,ParameterValue=<secret removed>"
+  ],
+  [
+   "go run .\nmain.go:12: open db: dial \"root:{V}@tcp(127.0.0.1:3306)/app\": connection refused",
+   "go run .\nmain.go:12: open db: dial \"root:<secret removed>@tcp(127.0.0.1:3306)/app\": connection refused"
+  ],
+  [
+   "psql -U postgres -c \"ALTER USER app WITH PASSWORD '{V}'\"\nERROR:  role \"app\" does not exist",
+   "psql -U postgres -c \"ALTER USER app WITH PASSWORD <secret removed>\"\nERROR:  role \"app\" does not exist"
+  ],
+  [
+   "mysql -e \"CREATE USER 'app'@'%' IDENTIFIED BY '{V}'\"\nERROR 1396",
+   "mysql -e \"CREATE USER 'app'@'%' IDENTIFIED BY <secret removed>\"\nERROR 1396"
+  ],
+  [
+   "cat ~/.netrc\nmachine api.example.com\n  login bob\n  password {V}",
+   "cat ~/.netrc\nmachine api.example.com\n  login bob\n  password <secret removed>"
+  ],
+  [
+   "cat ~/.pgpass\nlocalhost:5432:app:bob:{V}",
+   "cat ~/.pgpass\nlocalhost:5432:app:bob:<secret removed>"
+  ],
+  [
+   "cat ~/.m2/settings.xml\n<server>\n  <id>nexus</id>\n  <username>bob</username>\n  <password>{V}</password>\n</server>",
+   "cat ~/.m2/settings.xml\n<server>\n  <id>nexus</id>\n  <username>bob</username>\n  <password><secret removed></password>\n</server>"
+  ],
+  [
+   "cat Dockerfile\nFROM postgres:16\nENV POSTGRES_PASSWORD {V}",
+   "cat Dockerfile\nFROM postgres:16\nENV POSTGRES_PASSWORD <secret removed>"
+  ],
+  [
+   "az storage account keys list -n a\n[\n  {\n    \"keyName\": \"key1\",\n    \"permissions\": \"FULL\",\n    \"value\": \"{V}\"\n  }\n]",
+   "az storage account keys list -n a\n[\n  {\n    \"keyName\": \"key1\",\n    \"permissions\": \"FULL\",\n    \"value\": <secret removed>\n  }\n]"
+  ],
+  [
+   "cat Db.java\nConnection c = DriverManager.getConnection(url, \"root\", \"{V}\");",
+   "cat Db.java\nConnection c = DriverManager.getConnection(url, \"root\", \"<secret removed>\");"
+  ],
+  [
+   "grep requirepass redis.conf\nrequirepass {V}",
+   "grep requirepass <secret removed>\nrequirepass <secret removed>"
+  ],
+  [
+   "echo $DB_PASSWORD\n{V}",
+   "echo $DB_PASSWORD\n<secret removed>"
+  ],
+  [
+   "npm run seed\nAdmin user created with password {V}",
+   "npm run seed\nAdmin user created with password <secret removed>"
+  ],
+  [
+   "git diff\n+db:\n+  password: |\n+    {V}",
+   "git diff\n+db:\n+  password: <secret removed>\n+    <secret removed>"
+  ],
+  [
+   "cat docker-compose.yml\n    command: >\n      mysql\n      -uroot\n      -p{V}",
+   "cat docker-compose.yml\n    command: >\n      mysql\n      -uroot\n      -p<secret removed>"
+  ],
+  [
+   "cat Db.cs\nProcess.Start(\"sqlcmd\", \"-S h -U sa -P {V}\");",
+   "cat Db.cs\nProcess.Start(\"sqlcmd\", \"-S h -U sa -P <secret removed>\");"
+  ],
+  [
+   "cat mcp.json\n{\"args\": [\"-uroot\", \"-p{V}\"], \"command\": \"mysql\"}",
+   "cat mcp.json\n{\"args\": [\"-uroot\", \"-p<secret removed>\"], \"command\": \"mysql\"}"
+  ],
+  [
+   "cat main.rs\nCommand::new(\"mysql\").arg(\"-uroot\").arg(\"-p{V}\")",
+   "cat main.rs\nCommand::new(\"mysql\").arg(\"-uroot\").arg(\"-p<secret removed>\")"
+  ],
+  [
+   "python3 up.py\nsubprocess.CalledProcessError: Command 'sshpass -p \\'a\\'\"\\'\"\\'b{V}\\' ssh h' returned non-zero exit status 5.",
+   "python3 up.py\nsubprocess.CalledProcessError: Command 'sshpass -p <secret removed><secret removed>' ssh h' returned non-zero exit status 5."
+  ],
+  [
+   "mysql -uroot -p'ab\n{V}'",
+   "mysql -uroot -p<secret removed>\n<secret removed>'"
+  ],
+  [
+   "git diff\n-echo {V} | docker login --password-stdin",
+   "git diff\n-echo <secret removed> | docker login --password-stdin"
+  ],
+  [
+   "mysqlsh --uri root:{V}@h",
+   "mysqlsh --uri root:<secret removed>@h"
+  ],
+  [
+   "vault login {V}",
+   "vault login <secret removed>"
+  ],
+  [
+   "htpasswd -nbB admin {V}",
+   "htpasswd -nbB admin <secret removed>"
+  ],
+  [
+   "sqlplus -s app/{V}@db @q.sql",
+   "sqlplus -s app/<secret removed>@db @q.sql"
+  ],
+  [
+   "mysql -e 'insert into t values ('\"$A\"','\"$B\"')' -uroot -p{V}",
+   "mysql -e 'insert into t values ('\"$A\"','\"$B\"')' -uroot -p<secret removed>"
+  ],
+  [
+   "cat docker-compose.yml\n      test: [CMD, redis-cli, -a, {V}, ping]",
+   "cat docker-compose.yml\n      test: [CMD, redis-cli, -a, <secret removed>, ping]"
+  ],
+  [
+   "cat deploy.yaml\n        command:\n        - mysql\n        args:\n        - -uroot\n        - -p{V}",
+   "cat deploy.yaml\n        command:\n        - mysql\n        args:\n        - -uroot\n        - -p<secret removed>"
+  ],
+  [
+   "command: >\n  mysql\n  -uroot\n  -p{V}\n  app",
+   "command: >\n  mysql\n  -uroot\n  -p<secret removed>\n  app"
+  ],
+  [
+   "Process.Start(\"sqlcmd\", \"-S h -U sa -P {V}\");",
+   "Process.Start(\"sqlcmd\", \"-S h -U sa -P <secret removed>\");"
+  ],
+  [
+   "{\"args\": [\"-uroot\", \"-p{V}\"], \"command\": \"mysql\"}",
+   "{\"args\": [\"-uroot\", \"-p<secret removed>\"], \"command\": \"mysql\"}"
+  ],
+  [
+   "Command::new(\"mysql\").arg(\"-uroot\").arg(\"-p{V}\")",
+   "Command::new(\"mysql\").arg(\"-uroot\").arg(\"-p<secret removed>\")"
+  ],
+  [
+   "-echo {V} | docker login --password-stdin",
+   "-echo <secret removed> | docker login --password-stdin"
+  ],
+  [
+   "htpasswd -b f u {V}",
+   "htpasswd -b f u <secret removed>"
+  ],
+  [
+   "sqlplus u/{V}@db",
+   "sqlplus u/<secret removed>@db"
+  ],
+  [
+   "sqlplus -s system/{V}@//localhost:1521/XE @q.sql",
+   "sqlplus -s system/<secret removed>@//localhost:1521/XE @q.sql"
+  ],
+  [
+   "test: [CMD, redis-cli, -a, {V}, ping]",
+   "test: [CMD, redis-cli, -a, <secret removed>, ping]"
+  ],
+  [
+   "command:\n- redis-cli\nargs:\n- -a\n- {V}\n- ping",
+   "command:\n- redis-cli\nargs:\n- -a\n- <secret removed>\n- ping"
+  ],
+  [
+   "        command:\n          - mysql\n        args:\n          - -uroot\n          - -p{V}",
+   "        command:\n          - mysql\n        args:\n          - -uroot\n          - -p<secret removed>"
+  ],
+  [
+   "set -gx API_TOKEN {V}",
+   "set -gx API_TOKEN <secret removed>"
+  ],
+  [
+   "setenv API_TOKEN {V}",
+   "setenv API_TOKEN <secret removed>"
+  ],
+  [
+   "ENV API_TOKEN {V}",
+   "ENV API_TOKEN <secret removed>"
+  ],
+  [
+   "ENV POSTGRES_PASSWORD {V}",
+   "ENV POSTGRES_PASSWORD <secret removed>"
+  ],
+  [
+   "DB_CREDENTIALS={V}",
+   "DB_CREDENTIALS=<secret removed>"
+  ],
+  [
+   "AUTH_SALT={V}",
+   "AUTH_SALT=<secret removed>"
+  ],
+  [
+   "JWT={V}",
+   "JWT=<secret removed>"
+  ],
+  [
+   "PIN={V}",
+   "PIN=<secret removed>"
+  ],
+  [
+   "GITHUB_PAT={V}",
+   "GITHUB_PAT=<secret removed>"
+  ],
+  [
+   "ADO_PAT={V}",
+   "ADO_PAT=<secret removed>"
+  ],
+  [
+   "NEXUS_CREDS=bob:{V}",
+   "NEXUS_CREDS=bob:<secret removed>"
+  ],
+  [
+   "algolia_key={V}",
+   "algolia_key=<secret removed>"
+  ],
+  [
+   "openai_key: {V}",
+   "openai_key: <secret removed>"
+  ],
+  [
+   "\"mapboxKey\": \"{V}\"",
+   "\"mapboxKey\": \"<secret removed>\""
+  ],
+  [
+   "client_key={V}",
+   "client_key=<secret removed>"
+  ],
+  [
+   "\"key\": \"{V}\"",
+   "\"key\": \"<secret removed>\""
+  ],
+  [
+   "hmac_key = {V}",
+   "hmac_key = <secret removed>"
+  ],
+  [
+   "|  SecretAccessKey |  {V}  |",
+   "|  SecretAccessKey |  <secret removed>  |"
+  ],
+  [
+   "secret_key     ****************{V} shared-credentials-file",
+   "secret_key     <secret removed>"
+  ],
+  [
+   "{\n    \"Parameter\": {\n        \"Name\": \"/prod/db/password\",\n        \"Type\": \"SecureString\",\n        \"Value\": \"{V}\",\n        \"Version\": 1\n    }\n}",
+   "{\n    \"Parameter\": {\n        \"Name\": \"/prod/db/password\",\n        \"Type\": <secret removed>,\n        \"Value\": <secret removed>,\n        \"Version\": 1\n    }\n}"
+  ],
+  [
+   "{\"Parameter\": {\"Name\": \"/prod/db/url\", \"Type\": \"SecureString\", \"Value\": \"{V}\"}}",
+   "{\"Parameter\": {\"Name\": \"/prod/db/url\", \"Type\": \"SecureString\", \"Value\": <secret removed>}}"
+  ],
+  [
+   "aws cloudformation create-stack --parameters ParameterKey=DBPassword,ParameterValue={V}",
+   "aws cloudformation create-stack --parameters ParameterKey=DBPassword,ParameterValue=<secret removed>"
+  ],
+  [
+   "{\"value\": \"{V}\", \"name\": \"DB_PASSWORD\"}",
+   "{\"value\": <secret removed>, \"name\": \"DB_PASSWORD\"}"
+  ],
+  [
+   "- name: DB_PASSWORD\n  value: {V}",
+   "- name: DB_PASSWORD\n  value: <secret removed>"
+  ],
+  [
+   "aws ecr get-login-password\n{V}",
+   "aws ecr get-login-password\n<secret removed>"
+  ],
+  [
+   "env:\n- name: DB_PASSWORD\n  value: {V}\n- name: X\n  value: y",
+   "env:\n- name: DB_PASSWORD\n  value: <secret removed>\n- name: X\n  value: y"
+  ],
+  [
+   "        env:\n          - name: API_TOKEN\n            value: \"{V}\"",
+   "        env:\n          - name: API_TOKEN\n            value: <secret removed>"
+  ],
+  [
+   "- value: {V}\n  name: DB_PASSWORD",
+   "- value: <secret removed>\n  name: DB_PASSWORD"
+  ],
+  [
+   "{\n  \"db_password\": {\n    \"sensitive\": true,\n    \"type\": \"string\",\n    \"value\": \"{V}\"\n  }\n}",
+   "{\n  \"db_password\": <secret removed>\n    \"sensitive\": true,\n    \"type\": \"string\",\n    \"value\": <secret removed>\n  }\n}"
+  ],
+  [
+   "variable \"db_password\" {\n  type    = string\n  default = \"{V}\"\n}",
+   "variable \"db_password\" {\n  type    = string\n  default = <secret removed>\n}"
+  ],
+  [
+   "variable \"db_password\" {\n  default = \"{V}\"\n}",
+   "variable \"db_password\" {\n  default = <secret removed>\n}"
+  ],
+  [
+   "\"type\": \"random_password\",\n\"attributes\": {\n \"result\": \"{V}\"",
+   "\"type\": \"random_password\",\n\"attributes\": <secret removed>\n \"result\": <secret removed>"
+  ],
+  [
+   "set {\n  name  = \"auth.password\"\n  value = \"{V}\"\n}",
+   "set {\n  name  = \"auth.password\"\n  value = <secret removed>\n}"
+  ],
+  [
+   "environment = [{ name = \"DB_PASSWORD\", value = \"{V}\" }]",
+   "environment = [{ name = \"DB_PASSWORD\", value = <secret removed> }]"
+  ],
+  [
+   "pulumi config set --secret dbPassword {V}",
+   "pulumi config set --secret <secret removed> <secret removed>"
+  ],
+  [
+   "pulumi config set dbPassword {V} --secret",
+   "pulumi config set dbPassword <secret removed> --secret"
+  ],
+  [
+   "jdbc:oracle:thin:scott/{V}@//h:1521/x",
+   "jdbc:<secret removed>@//h:1521/x"
+  ],
+  [
+   "sql.Open(\"mysql\", \"root:{V}@tcp(127.0.0.1:3306)/app\")",
+   "sql.Open(\"mysql\", \"root:<secret removed>@tcp(127.0.0.1:3306)/app\")"
+  ],
+  [
+   "DB_DSN=root:{V}@tcp(db:3306)/app?parseTime=true",
+   "DB_DSN=root:<secret removed>@tcp(db:3306)/app?parseTime=true"
+  ],
+  [
+   "connect.sid=s%3A{V}",
+   "connect.sid=<secret removed>"
+  ],
+  [
+   "h\tFALSE\t/\tTRUE\t0\tsessionid\t{V}",
+   "h\tFALSE\t/\tTRUE\t0\tsessionid\t<secret removed>"
+  ],
+  [
+   "https://h/x?key={V}",
+   "https://h/x?key=<secret removed>"
+  ],
+  [
+   "a = HTTPBasicAuth('bob', '{V}')",
+   "a = HTTPBasicAuth('bob', '<secret removed>')"
+  ],
+  [
+   "machine h login bob password {V}",
+   "machine h login bob password <secret removed>"
+  ],
+  [
+   "localhost:5432:app:bob:{V}",
+   "localhost:5432:app:bob:<secret removed>"
+  ],
+  [
+   "<add key=\"ClearTextPassword\" value=\"{V}\" />",
+   "<add key=\"ClearTextPassword\" value=<secret removed> />"
+  ],
+  [
+   "<server>\n  <username>bob</username>\n  <password>{V}</password>\n</server>",
+   "<server>\n  <username>bob</username>\n  <password><secret removed></password>\n</server>"
+  ],
+  [
+   "<password>{V}</password>",
+   "<password><secret removed></password>"
+  ],
+  [
+   "<add key=\"ApiKey\" value=\"{V}\" />",
+   "<add key=\"ApiKey\" value=<secret removed> />"
+  ],
+  [
+   "<add key=\"JwtSecret\" value=\"{V}\"/>",
+   "<add key=\"JwtSecret\" value=<secret removed>/>"
+  ],
+  [
+   "<string name=\"api_key\">{V}</string>",
+   "<string name=\"api_key\"><secret removed></string>"
+  ],
+  [
+   "<key>ApiToken</key>\n<string>{V}</string>",
+   "<key>ApiToken</key>\n<string><secret removed></string>"
+  ],
+  [
+   "<property name=\"password\" value=\"{V}\"/>",
+   "<property name=\"password\" value=<secret removed>/>"
+  ],
+  [
+   "\"Jwt\": { \"Key\": \"{V}\" }",
+   "\"Jwt\": { \"Key\": \"<secret removed>\" }"
+  ],
+  [
+   "$ cat config/master.key\n{V}",
+   "$ cat config/master.key\n<secret removed>"
+  ],
+  [
+   "define('NONCE_SALT',       '{V}');",
+   "define('NONCE_SALT',       '<secret removed>');"
+  ],
+  [
+   "mysqli_connect('localhost', 'root', '{V}', 'app');",
+   "mysqli_connect('localhost', 'root', '<secret removed>', 'app');"
+  ],
+  [
+   "new PDO($dsn, 'root', '{V}');",
+   "new PDO($dsn, 'root', '<secret removed>');"
+  ],
+  [
+   "DriverManager.getConnection(url, \"root\", \"{V}\");",
+   "DriverManager.getConnection(url, \"root\", \"<secret removed>\");"
+  ],
+  [
+   "smtp.login(\"bob\", \"{V}\")",
+   "smtp.login(\"bob\", \"<secret removed>\")"
+  ],
+  [
+   "client.username_pw_set('u', '{V}')",
+   "client.username_pw_set('u', '<secret removed>')"
+  ],
+  [
+   "requirepass {V}",
+   "requirepass <secret removed>"
+  ],
+  [
+   "masterauth {V}",
+   "masterauth <secret removed>"
+  ],
+  [
+   "127.0.0.1:6379> AUTH {V}",
+   "127.0.0.1:6379> AUTH <secret removed>"
+  ],
+  [
+   "psk=\"{V}\"",
+   "psk=\"<secret removed>\""
+  ],
+  [
+   "vault_pass.txt:\n{V}",
+   "vault_pass.txt:\n<secret removed>"
+  ],
+  [
+   "\"api_keys\": [\n  \"{V}\"\n]",
+   "\"api_keys\": <secret removed>\n  <secret removed>\n]"
+  ],
+  [
+   "tokens:\n  - {V}\n  - {V}",
+   "tokens:<secret removed>\n  - <secret removed>"
+  ],
+  [
+   "\"tokens\": {\n  \"bob\": \"{V}\"\n}",
+   "\"tokens\": <secret removed>\n  \"bob\": <secret removed>\n}"
+  ],
+  [
+   "credentials:\n  bob: {V}",
+   "credentials:\n  bob: <secret removed>"
+  ],
+  [
+   "root:$6$ab${V}:19000:0:::",
+   "root:$6<secret removed>:19000:0:::"
+  ],
+  [
+   "password = 'ab' + '{V}'",
+   "password = <secret removed> + '<secret removed>'"
+  ],
+  [
+   "assertEquals(password, '{V}')",
+   "assertEquals(password, <secret removed>)"
+  ],
+  [
+   "password = (\n    \"{V}\"\n)",
+   "password = <secret removed>\n    <secret removed>\n)"
+  ],
+  [
+   "CREATE USER 'bob'@'%' IDENTIFIED BY '{V}';",
+   "CREATE USER 'bob'@'%' IDENTIFIED BY <secret removed>;"
+  ],
+  [
+   "ALTER USER postgres PASSWORD '{V}';",
+   "ALTER USER postgres PASSWORD <secret removed>;"
+  ],
+  [
+   "ALTER USER postgres WITH PASSWORD '{V}';",
+   "ALTER USER postgres WITH PASSWORD <secret removed>;"
+  ],
+  [
+   "psql -c \"CREATE ROLE app LOGIN PASSWORD '{V}'\"",
+   "psql -c \"CREATE ROLE app LOGIN PASSWORD <secret removed>\""
+  ],
+  [
+   "SET PASSWORD FOR 'root' = '{V}';",
+   "SET PASSWORD FOR <secret removed> = <secret removed>;"
+  ],
+  [
+   "ALTER USER 'root'@'localhost' IDENTIFIED WITH mysql_native_password BY '{V}';",
+   "ALTER USER 'root'@'localhost' IDENTIFIED WITH mysql_native_password BY <secret removed>;"
+  ],
+  [
+   "INSERT INTO users (email,password) VALUES ('a','{V}');",
+   "INSERT INTO users (email,password) VALUES (<secret removed>,<secret removed>);"
+  ],
+  [
+   " id | email | api_token\n----+---+---\n 1 | a | {V}",
+   " id | email | api_token\n----+---+---\n 1 | a | <secret removed>"
+  ],
+  [
+   "api_token | {V}",
+   "api_token | <secret removed>"
+  ],
+  [
+   "| password | {V} |",
+   "| password | <secret removed> |"
+  ],
+  [
+   "name,password\nbob,{V}",
+   "name,password\n<secret removed>"
+  ],
+  [
+   "mysqladmin -u root password '{V}'",
+   "mysqladmin -u root password <secret removed>"
+  ],
+  [
+   "[\n  {\n    \"keyName\": \"key1\",\n    \"permissions\": \"FULL\",\n    \"value\": \"{V}\"\n  }\n]",
+   "[\n  {\n    \"keyName\": \"key1\",\n    \"permissions\": \"FULL\",\n    \"value\": <secret removed>\n  }\n]"
+  ],
+  [
+   "{\n  \"key1\": \"{V}\",\n  \"key2\": \"{V}\"\n}",
+   "{\n  \"key1\": \"<secret removed>\",\n  \"key2\": \"<secret removed>\"\n}"
+  ],
+  [
+   "\"primaryKey\": \"{V}\"",
+   "\"primaryKey\": \"<secret removed>\""
+  ],
+  [
+   "{\n  \"id\": \"https://v.vault.azure.net/secrets/db/1\",\n  \"name\": \"db-password\",\n  \"tags\": {},\n  \"value\": \"{V}\"\n}",
+   "{\n  \"id\": \"https://v.vault.azure.net/secrets/db/1\",\n  \"name\": \"db-password\",\n  \"tags\": <secret removed>\n  \"value\": <secret removed>\n}"
+  ],
+  [
+   "Unseal Key 1: {V}",
+   "Unseal Key 1: <secret removed>"
+  ],
+  [
+   "vault operator unseal {V}",
+   "vault operator unseal <secret removed>"
+  ],
+  [
+   "\u2502 DB_PASSWORD \u2502 {V} \u2502",
+   "\u2502 DB_PASSWORD \u2502 <secret removed> \u2502"
+  ],
+  [
+   "| DB_PASSWORD | {V} |",
+   "| DB_PASSWORD | <secret removed> |"
+  ],
+  [
+   "op read op://v/i/password\n{V}",
+   "op read op://v/i/password\n<secret removed>"
+  ],
+  [
+   "service_role key: {V}",
+   "service_role key: <secret removed>"
+  ],
+  [
+   "\u2502 Secret      \u2502 sb_secret_{V} \u2502",
+   "\u2502 Secret      \u2502 <secret removed> \u2502"
+  ],
+  [
+   "\u2551 POSTGRES_PASSWORD \u2502 {V} \u2551",
+   "\u2551 POSTGRES_PASSWORD \u2502 <secret removed> \u2551"
+  ],
+  [
+   "NETLIFY_AUTH_TOKEN {V}",
+   "NETLIFY_AUTH_TOKEN <secret removed>"
+  ],
+  [
+   "Please use the following password to proceed to installation:\n\n{V}\n\nThis may also be found at",
+   "Please use the following password to proceed to installation:\n\n<secret removed>\n\nThis may also be found at"
+  ],
+  [
+   "A temporary password is generated for root@localhost: {V}",
+   "A temporary password is generated for root@localhost: <secret removed>"
+  ],
+  [
+   "Password for the elastic user (reset with bin):\n  {V}",
+   "Password for the elastic user (reset with bin):\n  <secret removed>"
+  ],
+  [
+   "PASSWORD elastic = {V}",
+   "PASSWORD elastic = <secret removed>"
+  ],
+  [
+   "Password for the [elastic] user successfully reset.\nNew value: {V}",
+   "Password for the [elastic] user successfully reset.\nNew value: <secret removed>"
+  ],
+  [
+   "The admin password is {V}",
+   "The admin password is <secret removed>"
+  ],
+  [
+   "I set the password to `{V}`",
+   "I set the password to <secret removed>"
+  ],
+  [
+   "using token {V}",
+   "using token <secret removed>"
+  ],
+  [
+   "login with admin / {V}",
+   "login with admin / <secret removed>"
+  ],
+  [
+   "Created API key {V}",
+   "Created API key <secret removed>"
+  ],
+  [
+   "API key: {V}",
+   "API key: <secret removed>"
+  ],
+  [
+   "Secret Key: {V}",
+   "Secret Key: <secret removed>"
+  ],
+  [
+   "mc alias set m http://h:9000 admin {V}",
+   "mc alias set m http://h:9000 admin <secret removed>"
+  ],
+  [
+   "mc alias set m https://h admin {V}",
+   "mc alias set m https://h admin <secret removed>"
+  ],
+  [
+   "ngrok authtoken {V}",
+   "ngrok authtoken <secret removed>"
+  ],
+  [
+   "rclone config create x s3 secret_access_key {V}",
+   "rclone config create x s3 secret_access_key <secret removed>"
+  ],
+  [
+   "rclone obscure {V}",
+   "rclone obscure <secret removed>"
+  ],
+  [
+   "echo {V} | npx vercel env add API_KEY production",
+   "echo <secret removed> | npx vercel env add API_KEY production"
+  ],
+  [
+   "net user bob {V} /add",
+   "net user bob <secret removed> /add"
+  ],
+  [
+   "expect \"password:\"\nsend \"{V}\\r\"",
+   "expect \"password:<secret removed>\nsend \"<secret removed>\\r\""
+  ],
+  [
+   "wandb login {V}",
+   "wandb login <secret removed>"
+  ],
+  [
+   "snyk auth {V}",
+   "snyk auth <secret removed>"
+  ],
+  [
+   "influx auth create\n{V}",
+   "influx auth create\n<secret removed>"
+  ],
+  [
+   "rabbitmqctl add_user bob {V}",
+   "rabbitmqctl add_user bob <secret removed>"
+  ],
+  [
+   "rabbitmqctl change_password bob {V}",
+   "rabbitmqctl change_password bob <secret removed>"
+  ],
+  [
+   "mosquitto_passwd -b f bob {V}",
+   "mosquitto_passwd -b f bob <secret removed>"
+  ],
+  [
+   "(echo {V}; echo {V}) | smbpasswd -a bob",
+   "(echo <secret removed>; echo <secret removed> | smbpasswd -a bob"
+  ],
+  [
+   "openssl passwd -6 {V}",
+   "openssl passwd -6 <secret removed>"
+  ],
+  [
+   "gcloud secrets versions access latest --secret=x\n{V}",
+   "gcloud secrets versions access latest --secret=<secret removed>\n<secret removed>"
+  ],
+  [
+   "AGE-SECRET-KEY-1{V}",
+   "<secret removed>"
+  ],
+  [
+   "--sse-c-key {V}",
+   "--sse-c-key <secret removed>"
+  ],
+  [
+   "\u001b[31mpassword\u001b[0m=\u001b[32m{V}\u001b[0m",
+   "\u001b[<secret removed>[0m=\u001b[<secret removed>[0m"
+  ],
+  [
+   "\u001b[01;31m\u001b[Kpassword\u001b[m\u001b[K={V}",
+   "\u001b[01;31m\u001b[Kpassword\u001b[m\u001b[K=<secret removed>"
+  ],
+  [
+   "pass\u200bword={V}",
+   "pass\u200bword=<secret removed>"
+  ],
+  [
+   "password\u200b={V}",
+   "password\u200b=<secret removed>"
+  ],
+  [
+   "password\u00a0=\u00a0{V}",
+   "password\u00a0=<secret removed>"
+  ],
+  [
+   "Passwort: {V}",
+   "Passwort: <secret removed>"
+  ],
+  [
+   "contrase\u00f1a: {V}",
+   "contrase\u00f1a: <secret removed>"
+  ],
+  [
+   "mot de passe : {V}",
+   "mot de passe : <secret removed>"
+  ],
+  [
+   "**Password**: {V}",
+   "**Password**: <secret removed>"
+  ],
+  [
+   "`password`: `{V}`",
+   "`password`: `<secret removed>`"
+  ],
+  [
+   "| Password | `{V}` |",
+   "| Password | <secret removed> |"
+  ],
+  [
+   "<td>Password</td><td>{V}</td>",
+   "<td>Password</td><td><secret removed></td>"
+  ],
+  [
+   "<input type=\"password\" value=\"{V}\">",
+   "<input type=\"password\" value=<secret removed>>"
+  ],
+  [
+   "<input name=\"csrf_token\" value=\"{V}\">",
+   "<input name=\"csrf_token\" value=<secret removed>>"
+  ],
+  [
+   "passcode: {V}",
+   "passcode: <secret removed>"
+  ],
+  [
+   "credential: {V}",
+   "credential: <secret removed>"
+  ],
+  [
+   "creds={V}",
+   "creds=<secret removed>"
+  ],
+  [
+   "page.getByLabel('Password').fill('{V}')",
+   "page.getByLabel('Password').fill('<secret removed>')"
+  ],
+  [
+   "cy.get('#password').type('{V}')",
+   "cy.get('#password').type('<secret removed>')"
+  ],
+  [
+   "     1\u2192- name: DB_PASSWORD\n     2\u2192  value: {V}",
+   "     1\u2192- name: DB_PASSWORD\n     2\u2192  value: <secret removed>"
+  ],
+  [
+   "     1\u2192password = (\n     2\u2192  '{V}'\n     3\u2192)",
+   "     1\u2192password = <secret removed>\n     2\u2192  <secret removed>\n     3\u2192)"
+  ],
+  [
+   "     1\u2192- --password\n     2\u2192- {V}",
+   "     1\u2192- --password\n     2\u2192- <secret removed>"
+  ],
+  [
+   "     1\u2192docker login \\\n     2\u2192  -u bob \\\n     3\u2192  --password \\\n     4\u2192  {V}",
+   "     1\u2192docker login \\\n     2\u2192  -u bob \\\n     3\u2192  --password <secret removed>  <secret removed>"
+  ],
+  [
+   "     1\u2192{\n     2\u2192  \"name\": \"DB_PASSWORD\",\n     3\u2192  \"value\": \"{V}\"\n     4\u2192}",
+   "     1\u2192{\n     2\u2192  \"name\": \"DB_PASSWORD\",\n     3\u2192  \"value\": <secret removed>\n     4\u2192}"
+  ],
+  [
+   "src/a.yml:1:db:\nsrc/a.yml:2:  password: |\nsrc/a.yml:3:    {V}\nsrc/a.yml:4:  x: y",
+   "src/a.yml:1:db:\nsrc/a.yml:2:  password: <secret removed>\nsrc/a.yml:3:    <secret removed>\nsrc/a.yml:4:  x: y"
+  ],
+  [
+   "src/a.yml:1:db:\nsrc/a.yml:2:  password: >-\nsrc/a.yml:3:    {V}",
+   "src/a.yml:1:db:\nsrc/a.yml:2:  password: <secret removed>\nsrc/a.yml:3:    <secret removed>"
+  ],
+  [
+   "src/a.yml:1:- name: DB_PASSWORD\nsrc/a.yml:2:  value: {V}",
+   "src/a.yml:1:- name: DB_PASSWORD\nsrc/a.yml:2:  value: <secret removed>"
+  ],
+  [
+   "src/a.yml:1:password = (\nsrc/a.yml:2:  '{V}'\nsrc/a.yml:3:)",
+   "src/a.yml:1:password = <secret removed>\nsrc/a.yml:2:  <secret removed>\nsrc/a.yml:3:)"
+  ],
+  [
+   "src/a.yml:1:- --password\nsrc/a.yml:2:- {V}",
+   "src/a.yml:1:- --password\nsrc/a.yml:2:- <secret removed>"
+  ],
+  [
+   "src/a.yml:1:docker login \\\nsrc/a.yml:2:  -u bob \\\nsrc/a.yml:3:  --password \\\nsrc/a.yml:4:  {V}",
+   "src/a.yml:1:docker login \\\nsrc/a.yml:2:  -u bob \\\nsrc/a.yml:3:  --password <secret removed>  <secret removed>"
+  ],
+  [
+   "src/a.yml:1:{\nsrc/a.yml:2:  \"name\": \"DB_PASSWORD\",\nsrc/a.yml:3:  \"value\": \"{V}\"\nsrc/a.yml:4:}",
+   "src/a.yml:1:{\nsrc/a.yml:2:  \"name\": \"DB_PASSWORD\",\nsrc/a.yml:3:  \"value\": <secret removed>\nsrc/a.yml:4:}"
+  ],
+  [
+   "+db:\n+  password: |\n+    {V}\n+  x: y",
+   "+db:\n+  password: <secret removed>\n+    <secret removed>\n+  x: y"
+  ],
+  [
+   "+db:\n+  password: >-\n+    {V}",
+   "+db:\n+  password: <secret removed>\n+    <secret removed>"
+  ],
+  [
+   "+- name: DB_PASSWORD\n+  value: {V}",
+   "+- name: DB_PASSWORD\n+  value: <secret removed>"
+  ],
+  [
+   "+password = (\n+  '{V}'\n+)",
+   "+password = <secret removed>\n+  <secret removed>\n+)"
+  ],
+  [
+   "+- --password\n+- {V}",
+   "+- --password\n+- <secret removed>"
+  ],
+  [
+   "+docker login \\\n+  -u bob \\\n+  --password \\\n+  {V}",
+   "+docker login \\\n+  -u bob \\\n+  --password <secret removed>  <secret removed>"
+  ],
+  [
+   "+{\n+  \"name\": \"DB_PASSWORD\",\n+  \"value\": \"{V}\"\n+}",
+   "+{\n+  \"name\": \"DB_PASSWORD\",\n+  \"value\": <secret removed>\n+}"
+  ],
+  [
+   "echo {V} > ~/.vault-token",
+   "echo <secret removed> > ~/.vault-token"
+  ],
+  [
+   "echo '{V}' > db_password.txt",
+   "echo '<secret removed>' > db_password.txt"
+  ],
+  [
+   "cat token.txt\n{V}",
+   "cat token.txt\n<secret removed>"
+  ],
+  [
+   "{\"Parameters\":[{\"Name\":\"/a/token\",\"Type\":\"SecureString\",\"Value\":\"{V}\"}]}",
+   "{\"Parameters\":[{\"Name\":\"/a/token\",\"Type\":<secret removed>,\"Value\":<secret removed>}]}"
+  ],
+  [
+   "PARAMETER\tarn:x\t/db/password\tSecureString\t{V}\t1",
+   "PARAMETER\tarn:x\t/db/password\tSecureString\t<secret removed>\t1"
+  ],
+  [
+   "||  Name    |  /db/password  ||\n||  Value   |  {V}  ||",
+   "||  Name    |  /db/password  ||\n||  Value   |  <secret removed>  ||"
+  ],
+  [
+   "terraform output -raw db_password\n{V}",
+   "terraform output -raw db_password\n<secret removed>"
+  ],
+  [
+   "- {name: DB_PASSWORD, value: \"{V}\"}",
+   "- {name: DB_PASSWORD, value: <secret removed>}"
+  ],
+  [
+   "extraEnv:\n  - name: SECRET_KEY\n    value: '{V}'",
+   "extraEnv:\n  - name: SECRET_KEY\n    value: <secret removed>"
+  ],
+  [
+   "secrets:\n  db:\n    environment: {V}",
+   "secrets:<secret removed>\n    environment: <secret removed>"
+  ],
+  [
+   "read -s PW <<< '{V}'",
+   "read -s PW <<< '<secret removed>'"
+  ],
+  [
+   "Enter password for bob: {V}",
+   "Enter password for bob: <secret removed>"
+  ],
+  [
+   "[sudo] password for bob: {V}",
+   "[sudo] password for bob: <secret removed>"
+  ],
+  [
+   "redis-cli AUTH {V}",
+   "redis-cli AUTH <secret removed>"
+  ],
+  [
+   "redis-cli CONFIG SET requirepass {V}",
+   "redis-cli CONFIG SET requirepass <secret removed>"
+  ],
+  [
+   "db.auth('bob', '{V}')",
+   "db.auth('bob', '<secret removed>')"
+  ],
+  [
+   "bcrypt('{V}')",
+   "bcrypt('<secret removed>')"
+  ],
+  [
+   "generate_password_hash('{V}')",
+   "generate_password_hash(<secret removed>)"
+  ],
+  [
+   "user.set_password('{V}')",
+   "user.set_password(<secret removed>)"
+  ],
+  [
+   "new NetworkCredential(\"bob\", \"{V}\")",
+   "new NetworkCredential(\"bob\", \"<secret removed>\")"
+  ],
+  [
+   "ConvertTo-SecureString \"{V}\" -AsPlainText -Force",
+   "ConvertTo-SecureString <secret removed> -AsPlainText -Force"
+  ],
+  [
+   "storePassword \"{V}\"",
+   "storePassword <secret removed>"
+  ],
+  [
+   "keyPassword \"{V}\"",
+   "keyPassword <secret removed>"
+  ],
+  [
+   "password \"{V}\"",
+   "password <secret removed>"
+  ],
+  [
+   "req.SetBasicAuth(\"bob\", \"{V}\")",
+   "req.SetBasicAuth(\"bob\", \"<secret removed>\")"
+  ],
+  [
+   "Credentials.basic(\"bob\", \"{V}\")",
+   "Credentials.basic(\"bob\", \"<secret removed>\")"
+  ],
+  [
+   "client.login(\"a\", \"{V}\")",
+   "client.login(\"a\", \"<secret removed>\")"
+  ],
+  [
+   "driver.find_element(By.ID, 'password').send_keys('{V}')",
+   "driver.find_element(By.ID, 'password').send_keys('<secret removed>')"
+  ],
+  [
+   "Logging in with bob/{V}",
+   "Logging in with bob/<secret removed>"
+  ],
+  [
+   "credentials: bob:{V}",
+   "credentials: bob:<secret removed>"
+  ],
+  [
+   "Seeded admin user admin@example.com / {V}",
+   "Seeded admin user <email removed> / <secret removed>"
+  ],
+  [
+   "Admin user created with password {V}",
+   "Admin user created with password <secret removed>"
+  ],
+  [
+   "Generated random password {V} for user bob",
+   "Generated random password <secret removed> for user bob"
+  ],
+  [
+   "Simple auth manager | Password for user 'admin': {V}",
+   "Simple auth manager | Password for user 'admin': <secret removed>"
+  ],
+  [
+   "kubectl get secret grafana -o jsonpath='{.data.admin-password}' | base64 --decode\n{V}",
+   "kubectl get secret grafana -o jsonpath='{.data.admin-password}' | base64 --decode\n<secret removed>"
+  ],
+  [
+   "token {V}",
+   "token <secret removed>"
+  ],
+  [
+   "bob:$apr1$ab${V}",
+   "bob:$apr1<secret removed>"
+  ],
+  [
+   "olcRootPW: {V}",
+   "olcRootPW: <secret removed>"
+  ],
+  [
+   "AuthInfo={V}",
+   "AuthInfo=<secret removed>"
+  ],
+  [
+   "relayhost pw: {V}",
+   "relayhost pw: <secret removed>"
+  ],
+  [
+   "'password' '{V}'",
+   "'password' <secret removed>"
+  ],
+  [
+   "Access key ID,Secret access key\nAK,{V}",
+   "Access key ID,Secret access key\nAK,<secret removed>"
+  ],
+  [
+   "data={'user':'a','pw':'{V}'}",
+   "data={'user':<account removed>,'pw':'<secret removed>'}"
+  ],
+  [
+   "pw: {V}",
+   "pw: <secret removed>"
+  ],
+  [
+   "passw: {V}",
+   "passw: <secret removed>"
+  ],
+  [
+   "\"passwrd\":\"{V}\"",
+   "\"passwrd\":\"<secret removed>\""
+  ],
+  [
+   "PASS_DB={V}",
+   "PASS_DB=<secret removed>"
+  ],
+  [
+   "\"jwt\": \"{V}\"",
+   "\"jwt\": \"<secret removed>\""
+  ],
+  [
+   "\"seed\": \"{V}\"",
+   "\"seed\": \"<secret removed>\""
+  ],
+  [
+   "mnemonic: {V} word word",
+   "mnemonic: <secret removed> word word"
+  ],
+  [
+   "privkey: {V}",
+   "privkey: <secret removed>"
+  ],
+  [
+   "SEED_PHRASE={V}",
+   "SEED_PHRASE=<secret removed>"
+  ],
+  [
+   "Fernet(b'{V}')",
+   "Fernet(b'<secret removed>')"
+  ],
+  [
+   "jwt.sign(p, '{V}')",
+   "jwt.sign(p, '<secret removed>')"
+  ],
+  [
+   "jwt.encode(p, '{V}', algorithm='HS256')",
+   "jwt.encode(p, '<secret removed>', algorithm='HS256')"
+  ],
+  [
+   "cookieParser('{V}')",
+   "cookieParser(<secret removed>)"
   ]
  ],
  "kept": [
@@ -3014,6 +4082,32 @@
   "Use mysql, -p is the password flag and -P the port.",
   "run(\"mysql -uroot -p\")",
   "{\"command\":\"mysql -uroot -p\"}",
-  "sh -c \"mysql -uroot -p\" x"
+  "sh -c \"mysql -uroot -p\" x",
+  "SyntaxError: Unexpected token '<', \"<!DOCTYPE \"... is not valid JSON\n    at JSON.parse (<anonymous>)\n    at /srv/app/node_modules/express/lib/router/layer.js:95:5",
+  "bash: syntax error near unexpected token `done'",
+  "psql: error: connection to server at \"db\" (10.0.0.5), port 5432 failed: FATAL:  password authentication failed for user \"app\"",
+  "Error: password must be at least 12 characters and contain a digit",
+  "fatal: could not read Username for 'https://github.com': terminal prompts disabled\nfatal: Authentication failed for 'https://github.com/acme/tool.git/'",
+  "{\"error\":{\"code\":401,\"message\":\"Invalid API key provided\",\"type\":\"invalid_request_error\"}}",
+  "HTTP/2 403\ncontent-type: application/json\nx-request-id: 7f3a9c21-e5b8-4d10-9a77-0c5f2b1d8e90\n\n{\"message\":\"The security token included in the request is expired\"}",
+  "NAME                          READY   STATUS             RESTARTS   AGE\napi-6d5f7c9b8-x2x7q           0/1     CrashLoopBackOff   5          4m\ntoken-service-7c9d8b6f5-k8s2m 1/1     Running            0          9m\npostgres-0                    1/1     Running            0          9m",
+  "Warning  FailedMount  12s (x5 over 40s)  kubelet  MountVolume.SetUp failed for volume \"creds\" : secret \"db-credentials\" not found",
+  "commit 28fb6ac5947595b6550f32bd231881ac121b6eb5\nAuthor: Dev\nDate:   Tue Dec 22 10:00:00 2026 +0000\n\n    Refresh the token before it expires (#1234)\n\n src/auth/token.ts      | 12 ++++++------\n src/auth/token.test.ts | 30 ++++++++++++++++++++++++++++++",
+  "3f2a9bc Fix token refresh in v2.1.0\nb81cc02 Add password reset page\n0d9e8f1 docs: how to rotate a secret",
+  "Error: Missing required environment variable: STRIPE_SECRET_KEY\nSet it in .env or export it before you run the server.",
+  "#12 [builder 4/7] RUN npm ci\n#12 sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 done\n#12 naming to docker.io/library/app:1.4 done",
+  "| Option       | Default | Description                    |\n|--------------|---------|--------------------------------|\n| `--token`    | none    | The API token                  |\n| `--timeout`  | 30s     | How long to wait for a login   |\n| `--key-file` | ~/.ssh  | Where the key files are read   |",
+  "The CLI says \"invalid token\" when the token has expired. It should say that the token expired and name `tool login` as the next step.",
+  "Add a --json flag to `tool secrets list` so that an agent can read the names without parsing the table.",
+  "The agent could not find out that `tool init` needs an API key before the first deploy; the docs only name it on the third page.",
+  "curl: (22) The requested URL returned error: 401",
+  "key: value pairs are read from config.yml; the first key wins",
+  "Traceback (most recent call last):\n  File \"/usr/lib/python3.12/site-packages/tool/auth.py\", line 88, in _login\n    raise AuthError(f\"no credentials found in {path}\")\ntool.auth.AuthError: no credentials found in ~/.config/tool/credentials.json",
+  "  Name:  build-artifacts\n  Key:   linux-x64-node20-npm-9f8e7d\n  Cache hit: true, saved 124.5MB in 3.2s",
+  "SELECT id, email FROM users WHERE token_expires_at < now();\n id | email | created\n----+-------+------------\n  1 | a     | 2026-12-01\n(1 row)",
+  "make: *** [Makefile:12: login] Error 1",
+  "PASS src/auth/password.test.ts\nFAIL src/auth/token.test.ts\n  \u25cf token \u203a rejects an expired token\n\n    expect(received).toBe(expected) // Object.is equality\n\n    Expected: \"expired\"\n    Received: \"valid\"\n\n      40 |   const result = check(token);\n    > 41 |   expect(result).toBe(\"expired\");",
+  "usage: 12431 input tokens, 2210 output tokens, 0 cached tokens",
+  "Cookie policy: we set one session cookie. Tokens are kept for 30 days."
  ]
 }

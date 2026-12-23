@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // toolTable is the table of everyday tools that take a password as an
@@ -142,6 +143,7 @@ const (
 	// A word of more pieces than this is read to the end of its line, so that
 	// overlapping words stay cheap.
 	mostSteps = 40
+	longest   = 300 // how far the end of a string like '\'' is looked for
 )
 
 var (
@@ -156,15 +158,14 @@ var (
 	betweenRe        = regexp.MustCompile("^(?:[ \\t]|[\\\\`^]\\n|(?:\\\\{3}|\\\\{6})(?:r\\\\{1,2})?n)*")
 	betweenWrittenRe = regexp.MustCompile("^(?:[ \\t]|[\\\\`^]\\n|(?:\\\\{3}|\\\\{6}|[`^]\\\\{1,2})(?:r\\\\{1,2})?n|\\\\{1,8}t)*")
 	// From one item of a list to the next. "command": "redis-cli", "args": ["-a", "value"] is one list too.
-	toItemRe      = regexp.MustCompile(`^` + itemGap + `(?:[,:]` + itemGap + `(?:` + keyName + `\[` + itemGap + `\]` + itemGap + `,` + itemGap + `){0,9}(?:` + keyName + `)?|\]` + itemGap + `,` + itemGap + keyName + `|\][ \t]*\n[ \t]*args:[ \t]*)(?:\[` + itemGap + `)?`)
-	toYAMLItemRe  = regexp.MustCompile(`^[ \t]*(?:\n|\\{1,8}n)[ \t]*-[ \t]+`)
-	yamlItemRe    = regexp.MustCompile(`^(?:[^ \t\n\\]|\\+[^n\n\\])+(?:[ \t]+(?:[^ \t\n\\]|\\+[^n\n\\])+)*`)
-	opensRe       = regexp.MustCompile(`^[A-Za-z$]{0,2}(\\{0,8})(["'])`) // with a prefix, as in f"..." and b'...'
-	closesRe      = regexp.MustCompile(`^(?:\\{0,8}["'])+`)
-	nextFieldRe   = regexp.MustCompile(`^[)\]} \t]*[,:]`)
-	doubleRe      = regexp.MustCompile(`^"(?:[^"\\\n]|\\[^\n])*"`)
-	singleRe      = regexp.MustCompile(`^'(?:[^'\\\n]|\\[^\n])*'`)
-	shellSingleRe = regexp.MustCompile(`^'[^'\n]*'(?:\\{1,8}''[^'\n]*'){0,20}`) // 'it'\''s' is one word
+	toItemRe     = regexp.MustCompile(`^` + itemGap + `(?:[,:]` + itemGap + `(?:` + keyName + `\[` + itemGap + `\]` + itemGap + `,` + itemGap + `){0,9}(?:` + keyName + `)?|\]` + itemGap + `,` + itemGap + keyName + `|\][ \t]*\n[ \t]*args:[ \t]*|\)[ \t\n]*\.args?\([ \t\n&]*)(?:\[` + itemGap + `)?`)
+	toYAMLItemRe = regexp.MustCompile(`^[ \t]*(?:\n|\\{1,8}n)(?:[ \t]*args:[ \t]*\n)?[ \t]*-[ \t]+`)                                                                                    // Kubernetes: command: and args: are one list
+	foldedRe     = regexp.MustCompile(`(:[ \t]*>[-+0-9]{0,2}[ \t]*\n)([ \t]+[^\n]*(?:\n[ \t]+[^\n]*)*)`)                                                                                // YAML: the lines under "command: >" are one
+	argsFirstRe  = regexp.MustCompile(`["']args["'][ \t\n]*:[ \t\n]*\[[ \t\n]*([^\[\]]*)\][ \t\n]*,[ \t\n]*["']command["'][ \t\n]*:[ \t\n]*["'](?:[^"' \t\n]*/)?([A-Za-z0-9_.-]+)["']`) // {"args": [...], "command": "mysql"}
+	yamlItemRe   = regexp.MustCompile(`^(?:[^ \t\n\\]|\\+[^n\n\\])+(?:[ \t]+(?:[^ \t\n\\]|\\+[^n\n\\])+)*`)
+	opensRe      = regexp.MustCompile(`^[A-Za-z$]{0,2}(\\{0,8})(["'])`) // with a prefix, as in f"..." and b'...'
+	closesRe     = regexp.MustCompile(`^(?:\\{0,8}["'])+`)
+	nextFieldRe  = regexp.MustCompile(`^[)\]} \t]*[,:]`)
 	// A single quote written inside single quotes: '\'' and '"'"', which open
 	// and close a string of the inner command.
 	innerQuoteRe   = regexp.MustCompile(`^(?:'\\{1,8}''|'\\{0,8}"'\\{0,8}"')`)
@@ -193,20 +194,47 @@ func lineEnd(text string, at int) int {
 
 // oneOf: the byte at i is one of set; false at the end of the text.
 func oneOf(text string, i int, set string) bool {
-	return i < len(text) && strings.IndexByte(set, text[i]) >= 0
+	return i >= 0 && i < len(text) && strings.IndexByte(set, text[i]) >= 0
 }
 
 // stringEnd is where the string that opens at at ends, on the same line; -1
 // when it stays open. Its quotes may be escaped, as in a JSON text: then it
 // ends at the next quote with as many backslashes.
-func stringEnd(text string, at, slashes int, quote byte, single *regexp.Regexp) int {
-	if slashes == 0 {
-		re := single
-		if quote == '"' {
-			re = doubleRe
+// shell: a backslash means nothing between single quotes.
+func stringEnd(text string, at, slashes int, quote byte, shell bool) int {
+	if slashes == 0 && shell && quote == '\'' {
+		closing := func(from int) int {
+			if i := strings.IndexAny(text[from:], "'\n"); i >= 0 && text[from+i] == '\'' {
+				return from + i + 1
+			}
+			return -1
 		}
-		if m := re.FindStringIndex(text[at:]); m != nil {
-			return at + m[1]
+		end := closing(at + 1)
+		for more := 0; more < 20 && oneOf(text, end, `\`); more++ { // 'it'\''s' is one word
+			next := end
+			for oneOf(text, next, `\`) {
+				next++
+			}
+			if next-end > 8 || !strings.HasPrefix(text[next:], "''") {
+				break
+			}
+			if next = closing(next + 2); next < 0 {
+				break
+			}
+			end = next
+		}
+		return end
+	}
+	if slashes == 0 {
+		for i := at + 1; i < len(text) && text[i] != '\n'; i++ {
+			if text[i] == quote {
+				return i + 1
+			}
+			if text[i] == '\\' {
+				if i++; oneOf(text, i, "\n") {
+					return -1
+				}
+			}
 		}
 		return -1
 	}
@@ -318,7 +346,7 @@ scan:
 		if m := innerQuoteRe.FindStringIndex(text[i:min(i+30, len(text))]); m != nil {
 			after = i + m[1]
 			end := max(after, end)
-			if j := strings.Index(text[after:end], text[i:after]); j >= 0 {
+			if j := strings.Index(text[after:min(end, forward(text, after, longest))], text[i:after]); j >= 0 {
 				i = after + j + m[1]
 			} else if starts {
 				i = end
@@ -342,7 +370,7 @@ scan:
 				break
 			}
 		}
-		end := stringEnd(text, i, slashes, text[after-1], shellSingleRe)
+		end := stringEnd(text, i, slashes, text[after-1], true)
 		if end < 0 && starts && slashes == 0 {
 			long := longSingleRe
 			if text[i] == '"' {
@@ -398,7 +426,7 @@ func listItem(text string, at int) aWord {
 			i++
 		}
 		if m := opensRe.FindStringSubmatchIndex(text[i:]); m != nil {
-			i = stringEnd(text, i+m[2], m[3]-m[2], text[i+m[4]], singleRe)
+			i = stringEnd(text, i+m[2], m[3]-m[2], text[i+m[4]], false)
 			if i < 0 {
 				return aWord{lineEnd(text, at), -1}
 			}
@@ -582,9 +610,11 @@ func (s *toolScan) readWords(tool *passwordTool, from reading) (more []reading) 
 		plain, before = plain && !strings.HasPrefix(word, "-"), word
 		if flag == nil {
 			inner := strings.TrimLeft(word, " \t")
-			if at.form == shellForm && start > foundAt.at && !runsStringRe.MatchString(last) &&
+			if at.form != yamlForm && start > foundAt.at && !runsStringRe.MatchString(last) &&
 				(len(inner) < len(word) || strings.Contains(word, " -") || (strings.HasPrefix(word, "-") && strings.Contains(word, " "))) {
 				foundAt.at = stop - len(inner)
+				foundAt.inside = foundAt.inside || foundAt.form == listForm
+				foundAt.form = shellForm
 				more = append(more, reading{foundAt, met})
 			}
 			continue
@@ -619,9 +649,25 @@ func (s *toolScan) readWords(tool *passwordTool, from reading) (more []reading) 
 // command line, in a command inside a string and in a list of arguments. Every
 // name is read on its own, so a value read too far never hides the next
 // command.
-func maskTools(text string, counts map[string]int) string {
+func (k *masker) maskTools(text string) string {
+	folded := text
+	if strings.Contains(text, ">") {
+		b := []byte(text)
+		for _, m := range foldedRe.FindAllStringSubmatchIndex(text, -1) {
+			for i := m[4]; i < m[5]; i++ {
+				if b[i] == '\n' {
+					b[i] = ' '
+				}
+			}
+		}
+		folded = string(b)
+	}
+	return k.hide(text, toolSpans(folded), secretMarker)
+}
+
+func toolSpans(text string) [][2]int {
 	s := toolScan{text: text, words: map[wordKey]aWord{}, seen: map[visitKey]bool{}}
-	end, quote := -1, -1 // of the line, and its first quote
+	start, end, quote := 0, -1, -1 // of the line, and its first quote
 	for _, run := range runRe.FindAllStringIndex(text, -1) {
 		if !oneOf(text, run[1], " \t\n\\\"'`^,") {
 			continue
@@ -640,7 +686,7 @@ func maskTools(text string, counts map[string]int) string {
 		}
 		if run[0] > end {
 			end = lineEnd(text, run[1])
-			start := strings.LastIndexByte(text[:run[0]], '\n') + 1
+			start = strings.LastIndexByte(text[:run[0]], '\n') + 1
 			quote = end
 			if i := strings.IndexAny(text[start:end], `"'`); i >= 0 {
 				quote = start + i
@@ -654,7 +700,7 @@ func maskTools(text string, counts map[string]int) string {
 				at.at += gap[1]
 			}
 		}
-		if m := plainItemsRe.FindStringIndex(text[at.at:]); m != nil && run[0] > 0 && text[run[0]-1] == '[' {
+		if m := plainItemsRe.FindStringIndex(text[at.at:]); m != nil && inList(text[max(start, backward(text, run[0], 200)):run[0]]) {
 			at.form = listForm // [redis-cli, -a, value]
 			at.at += m[1]
 		}
@@ -673,21 +719,51 @@ func maskTools(text string, counts map[string]int) string {
 			s.command(tool, at)
 		}
 	}
-	slices.SortFunc(s.spans, func(a, b [2]int) int { return a[0] - b[0] })
+	for _, m := range argsFirstRe.FindAllStringSubmatchIndex(text, -1) {
+		for _, tool := range passwordTools[strings.ToLower(text[m[4]:m[5]])] {
+			s.command(tool, wordKey{form: listForm, inside: true, at: m[2]})
+		}
+	}
+	return s.spans
+}
+
+func inList(text string) bool {
+	return strings.LastIndexByte(text, '[') > strings.LastIndexByte(text, ']')
+}
+
+// forward and backward: n characters from at.
+func forward(text string, at, n int) int {
+	for ; n > 0 && at < len(text); n-- {
+		_, size := utf8.DecodeRuneInString(text[at:])
+		at += size
+	}
+	return at
+}
+
+func backward(text string, at, n int) int {
+	for ; n > 0 && at > 0; n-- {
+		_, size := utf8.DecodeLastRuneInString(text[:at])
+		at -= size
+	}
+	return at
+}
+
+// hide puts a marker for each span; overlapping spans get one. What is a
+// marker already stays.
+func (k *masker) hide(text string, spans [][2]int, marker string) string {
+	slices.SortFunc(spans, func(a, b [2]int) int { return a[0] - b[0] })
 	var b strings.Builder
 	last := 0
-	for i := 0; i < len(s.spans); {
-		start, stop := s.spans[i][0], s.spans[i][1]
-		for ; i < len(s.spans) && s.spans[i][0] <= stop; i++ {
-			stop = max(stop, s.spans[i][1])
+	for i := 0; i < len(spans); {
+		start, stop := spans[i][0], spans[i][1]
+		for ; i < len(spans) && spans[i][0] <= stop; i++ {
+			stop = max(stop, spans[i][1])
 		}
 		if start == stop || maskedAlreadyRe.MatchString(text[start:stop]) {
 			continue
 		}
-		if counts != nil {
-			counts["secret"]++
-		}
-		b.WriteString(text[last:start] + secretMarker)
+		k.found = append(k.found, text[start:stop])
+		b.WriteString(text[last:start] + marker)
 		last = stop
 	}
 	b.WriteString(text[last:])

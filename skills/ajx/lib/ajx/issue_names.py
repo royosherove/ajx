@@ -1,0 +1,515 @@
+"""Names lead: find the value that belongs to a name such as password, token, secret or key, however the two
+are written, for the issue text (see export_issue.py). internal/export/issue_names.go gives the same bytes.
+
+Two readers over the text as a whole, both give spans to hide:
+
+- `structures`: a value that the layout ties to a name, whatever the value is: a "value" field beside a "name"
+  field, the lines under a name, a table column, an XML element, a Kubernetes Secret, an SQL statement;
+- `nearby`: a word that looks like a secret (letters and digits mixed; no version, file name or id) on a line
+  that names one, or just under it, or in what a command that names one printed; and a word that is random on
+  its face, wherever it stands.
+
+They hide too much rather than too little. The patterns have no lookaround and only explicit ASCII classes, so
+Python's and Go's engines give the same matches; what is looked at around a name is bounded, so a long text
+stays fast.
+"""
+
+import re
+
+_LOWER = {c: c + 32 for c in range(65, 91)}   # A-Z only: the text keeps its length
+_END = "\\Z"
+
+_STRONG = ("(?:passw|passphrase|passcode|secret|token|credential|(?:api|access|private|signing|encryption|auth|account|master|database|client|storage"
+           "|shared|service_role|unseal)[ _.-]?key|cookie|session[_-]?id|contrase|mot de passe|requirepass|masterauth|securestring)")
+# These name a secret only as a word of their own: DB_PASS, x.pwd.
+_SHORT = "pass|pwd|pw|pword|pin|pat|psk|dsn|creds?|otp|hmac|jwt|salt|privkey"
+_OWN = "(?:^|[^a-z])(?:%s)(?:" + _END + "|[^a-z])"
+_NAME = re.compile(_STRONG + "|" + _OWN % _SHORT + "|[a-z0-9][ _-]key(?:" + _END + "|[^a-z])")
+# Near these a word that looks like a secret is taken for one.
+_NEAR = re.compile(_STRONG + "|" + _OWN % (_SHORT + "|auth|login|logging in|keys?|bearer|basic|seeds?|seeded|mnemonic|nonce|unseal|sid|sig|signature|identified by|b?crypt"
+                                           "|get[a-z]*connection|[a-z]*connect|netrc|pgpass|webhooks?|obscure|encrypt|decrypt|admin|authinfo|fernet") + "|basicauth|superuser|rootpw|sshpass")
+_CAMEL_KEY = re.compile("[a-z0-9]Keys?(?:" + _END + "|[^a-z])")
+# A command that names a secret: what it prints may be one.
+_SHOWS = re.compile(_STRONG + "|netrc|pgpass|id_rsa|id_ed25519|kubeconfig|config view|" + _OWN % (_SHORT + "|env|key|auth[.]json"))
+
+# What a tool puts in front of a line: a diff, `grep -n`, a numbered listing. It is read as blanks.
+_INDENT = "[ \t\u2192]*"
+_PREFIX = re.compile("(^|\n)([+]|[A-Za-z0-9_./-]{1,200}:[0-9]{1,7}:|[ \t]*[0-9]{1,7}\u2192)")
+_DIFF = re.compile("(?:^|\n)(?:[+]|@@ )")
+_REMOVED = re.compile("(^|\n)-")
+_REMOVED_ALONE = re.compile("(^|\n)-([A-Za-z]{2})")
+
+_QUOTED = "(?:\"(?:[^\"\\\\\n]|\\\\[^\n])*\"|'(?:[^'\\\\\n]|\\\\[^\n])*'|`[^`\n]*`|\\\\{1,8}\"[^\"\\\\\n]*\\\\{1,8}\")"
+_VALUE = "(?:" + _QUOTED + "|[^ \t\n\"'`,;(){}<>|\u2502\u2551\\[\\]\\\\][^ \t\n\"'`,;(){}<>|\u2502\u2551\\[\\]]*)"
+_SEP = "\\\\{0,8}[\"']?[ \t]*(?:=>|:=|[:=])[ \t]*"
+_VALUE_FIELD = re.compile("(?:^|[^a-z0-9])((?:parameter|string|new |field|env)?[_-]?value|default|secretstring|secretbinary|plaintext|result)"
+                          + _SEP + "(?:\n" + _INDENT + ")?(" + _VALUE + ")")
+_NAME_FIELD = re.compile("(?:^|[^a-z0-9])(?:[a-z]{0,20}[_-]?name|parameterkey|key|variable|field)" + _SEP)
+# Values and keys that say what a secret is, not what it holds.
+_PLAIN = re.compile("[\"'\\\\ ]*(?:true|false|null|none|nil|undefined|string|number|boolean|object|array|integer|required|optional|[0-9]{1,3}|[{\\[(|>]?[-+]?)[\"'\\\\ ,]*")
+_ABOUT = re.compile("[\"' ]*(?:type|description|name|format|title|kind|sensitive|required|enabled|id|file|external|driver|path|[$]ref|secretname|secretkeyref|valuefrom|key"
+                    "|namespace|labels|annotations|metadata|in|example|minlength|maxlength|[a-z]{0,20}(?:name|path|file|id|url|type))[\"' ]*")
+_KEY_1 = re.compile("[\"' ]*key[0-9]*[\"' ,]")
+_BLANK_LINE = re.compile("\n[ \t]*\n")
+_NEXT_ENTRY = re.compile("\n[ \t]*(?:-[ \t]|\n)|[}]")
+
+_BLOCK = re.compile("(" + _INDENT + ")(-[ \t]+)?[^\n:=]{0,80}?(?:" + _STRONG + "|" + _OWN % _SHORT + ")[^\n:=]{0,40}(?:=>|:=|[:=])[ \t]*(?:([|>])[-+0-9]{0,3}|([(\\[{]))?[ \t]*")
+_STATEMENT = re.compile("[ \t\u2192]*(?:if|elif|for|while|def|class|with|switch|case|fn|func|function|else|try|return)[ \t(]")
+_ENTRY = re.compile("(" + _INDENT + "(?:-[ \t]+)?)(?:([\"']?[a-z0-9_.$ /-]{1,60}[\"']?)[ \t]*(?:=>|[:=])(?:[ \t]+|" + _END + "))?([^\n]*)")
+_FLAG_NEXT = re.compile("(?:^|[ \t\n\"'])--?[a-z0-9-]{0,40}(?:" + _STRONG + "|pass|pwd|pw)[a-z0-9-]{0,40}[\"']?[ \t]*(?:\\\\\n" + _INDENT + "([^ \t\n]+)|\n" + _INDENT + "-[ \t]+([^- \t\n][^\n]*))")
+
+_SECRET_KIND = re.compile("kind[\"']?[ \t]*:[ \t]*[\"']?secret(?:" + _END + "|[^a-z])")
+_DATA = re.compile("(" + _INDENT + ")[\"']?(?:string)?data[\"']?[ \t]*:[ \t]*[{]?[ \t]*")
+_DATA_INLINE = re.compile("[\"'](?:string)?data[\"'][ \t]*:[ \t]*([{][^{}\n]*[}])")
+_FIELD = re.compile(":[ \t]*(" + _QUOTED + "|[^ \t\n,\"'{}]+)")
+
+_ELEMENT = re.compile("<([^<>\n]{1,200})>([^<>]+)</")
+_NEXT_ELEMENT = re.compile("</[^<>\n]{1,60}>[ \t\n]*<[^<>/\n][^<>\n]{0,60}>([^<>]+)</")
+
+_BARS = re.compile("[|\u2502\u2551]+")
+_COMMA = re.compile(",")
+_WIDE = re.compile("[ \t]{2,}|\t")
+_RULE = re.compile("[-=+| \t:\u2500-\u257f]*[-=\u2500-\u257f]{2}[-=+| \t:\u2500-\u257f]*")
+
+_ORDINARY = re.compile(
+    "[a-z]+(?:ed|ing|ion|ions|able|ly|less|ment)|[a-z]{1,3}|(?:with|that|this|must|will|does|when|file|files|name|names|type|types|value|values|field|fields|store|manager"
+    "|error|errors|failure|invalid|valid|wrong|incorrect|empty|again|limit|limits|usage|count|counts|refresh|auth|login|user|users|username|found|only|here|below|above"
+    "|true|false|null|none|string|bytes|text|data|list|create|update|show|help|rotate|then|before|after|policy|server|service|request|response|header|headers|cookie"
+    "|token|tokens|secret|secrets|password|passwords|passphrase|provider|input|output|prompt|hash|hashes|scope|scopes|expiry|exists|mismatch|should|because|which|your"
+    "|into|over|size|parser|stream|bucket|first|last|next|also|keys|side|where|would|could|cannot|flag|flags|option|options|argument|instead|without|good|fine|from"
+    "|pass|fail|success|done|okay|opaque|page|form|link|reset|change|strength|length|hidden|blank|there|have|were|been|than|more|same|both|every|some|config|client|code|codes)")
+_NAME_ALONE = re.compile("[ \t\"'`*]*[^ \t\"'`*$<>:=]{1,40}(?: [^ \t\"'`*$<>:=]{1,20}){0,3}[ \t\"'`*:=]*")
+_HEADING = re.compile("[ \t\"]*[a-z][a-z0-9_ -]{0,30}[ \t\"]*")
+_MOST_LINES = 30   # how far the lines under a name are followed
+_DATE = re.compile("[0-9]{4}-[0-9]{2}-[0-9]{2}.*|[0-9]{1,3}|[0-9]+[ \t]+[-+]*")
+
+_WHOLE = re.compile("([ \t]*" + _QUOTED + ")[ \t,;)}\\]]*")
+_SQL = re.compile("insert[ \t\n]+into[^;]*|update[ \t\n]+[^;\n]{0,200}[ \t]set[ \t][^;\n]{0,300}|set[ \t]+password[^;\n]{0,200}")
+_IDENTIFIED = re.compile("identified[ \t]+(?:with[ \t]+[^ \t\n]{1,60}[ \t]+)?(?:by|as)[ \t]+(?:password[ \t]+)?(" + _QUOTED + "|\\\\{0,8}'[^'\n]*'|[^ \t\n;]+)")
+_LITERAL = re.compile("'(?:[^'\\\\\n]|\\\\[^'\n]|'')*'|\"[^\"\\\\\n]*\"")
+
+# NAME VALUE with no sign between them: requirepass V, WITH PASSWORD 'V', ENV API_TOKEN V, the password is V.
+_BESIDE = re.compile("(?:" + _STRONG + "[a-z0-9_.-]{0,40}|(?:^|[^a-z0-9.-])(?:auth|pwd|pass|pw))[\"'`]?((?:[ \t]+(?:is|was|as|to|set to|changed to|=>|->|==)[ \t]*:?)?)"
+                     "(?:[ \t]*[(,][ \t]*|[ \t]+)(" + _VALUE + ")")
+_BEFORE_WORD = re.compile("(?:unexpected|unknown|invalid|illegal|near|expected|stray|no such)[ \t\"'`]*(?:[a-z]+[ \t]+)?" + _END)
+_LINE_OF_NAME = re.compile("[ \t]*(?:env|setenv|set|export|machine|set[ \t]+-[a-z]+)[ \t].*")
+
+# The value stands in a place of its own: htpasswd -b FILE USER V, vault login V.
+_PLACE = re.compile("(?:^|[^a-z0-9_-])(?:htpasswd[ \t]+(?:-[a-z0-9]+[ \t]+(?:[0-9]+[ \t]+)?){0,5}?-[a-z]*(?:n[a-z]*b|b[a-z]*n)[a-z]*[ \t]+(?:-[a-z0-9]+[ \t]+(?:[0-9]+[ \t]+)?){0,4}[^- \t\n][^ \t\n]*[ \t]+"
+                    "|(?:htpasswd|mosquitto_passwd)[ \t]+(?:-[a-z0-9]+[ \t]+(?:[0-9]+[ \t]+)?){0,5}?-[a-z]*b[a-z]*[ \t]+(?:-[a-z0-9]+[ \t]+(?:[0-9]+[ \t]+)?){0,4}[^- \t\n][^ \t\n]*[ \t]+[^ \t\n]+[ \t]+"
+                    "|vault[ \t]+login[ \t]+(?:-[^ \t\n]+[ \t]+){0,6}|vault[ \t]+operator[ \t]+unseal[ \t]+|rabbitmqctl[ \t]+(?:add_user|change_password)[ \t]+[^ \t\n]+[ \t]+"
+                    "|net[ \t]+user[ \t]+[^ \t\n/]+[ \t]+|mc[ \t]+alias[ \t]+set[ \t]+[^ \t\n]+[ \t]+[^ \t\n]+[ \t]+[^ \t\n]+[ \t]+)([^- \t\n/|<>;&][^ \t\n]*)")
+# user:password@host with no scheme in front, a Go data source name, and Oracle's user/password@db.
+_SIGN_IN = re.compile("(?:^|[ \t\n\"'`=(,])([a-z0-9_.-]{1,64})([:/])([^ \t\n\"'`@/][^ \t\n\"'`@]{0,200})@([a-z(\\[0-9/]|" + _END + ")")
+_ORACLE = re.compile("sqlplus|sqlldr|sqlcl|expdp|impdp|rman|oracle|userid|conn(?:ect)?[ \t]")
+_NO_USER = ("npm", "file", "workspace", "git", "github", "mailto", "link", "portal", "patch", "http", "https", "ssh", "to", "from", "cc")
+_PGPASS = re.compile("[ \t]*[^ \t\n:]{1,200}:(?:[0-9]{1,5}|[*]):[^ \t\n:]{1,100}:[^ \t\n:]{1,100}:([^ \t\n]+)[ \t]*")
+_LONG_SIGN_IN = re.compile("://[^/ \t\n@:]{0,100}:([^/ \t\n@]+)@")
+_HASH = re.compile("[$](?:apr1|argon2[a-z]{0,2}|2[abxy]|y|[156])([$][a-z0-9./$=,+*-]{8,})")   # of a password
+_MARKER = re.compile("<(?:private key|secret|account|user|email) removed>")
+_AWS_ROW = re.compile("(?:akia|asia)[a-z0-9]{12,}")
+_LONG_WORD = re.compile("[A-Za-z0-9/+=]{12,}")
+_KEY_END = re.compile("-----end [a-z0-9 ]{0,40}private key")
+_KEY_LINE = re.compile("[ \t]*[a-z0-9+/=]{8,}[ \t]*")
+
+_GLUED = re.compile("[ \t]-p([^ \t\n\"'`<]+)")   # mysql -pV, when a query before it is hard to read
+_MYSQL = re.compile("(?:^|[^a-z0-9_])(?:mysql|mariadb)(?:-?(?:dump|admin|import|check|show|sh|pump|slap|binlog))?[ \t][^\n|;&]*" + _END)
+# What is left of a value behind its marker: 'it'\''s', and a quoted value over two lines.
+_REST = re.compile("<secret removed>(?:((?:\\\\{0,8}[\"']){1,6}[A-Za-z0-9!@#$%^&*+~?_-][^ \t\n,;)\\]}\"']*)|\n[ \t]*([^ \t\n\"'`=:,]{4,200})[\"'](?:[ \t\n]|" + _END + "))")
+_BLANKS = re.compile("[^ \t\n]+")
+_PORTS = re.compile("[0-9.:]*:[0-9:]*")
+_WORD = re.compile("[^ \t\n\"'`,;(){}<>|=\\[\\]\\\\\u2502\u2551\u2192]+")
+_RUNS = re.compile("[A-Z]?[a-z]+|[A-Z]+|[0-9]+")
+_LOWER_CASE, _UPPER_CASE = re.compile("[a-z]"), re.compile("[A-Z]")
+_JOINS = re.compile("[-_.]+")
+_SPLIT = re.compile("[^/:]+")
+_EVERYDAY = re.compile(
+    "[0-9a-f]+[.]{2,3}[0-9a-f]+|[$%][{]?[A-Za-z_].*|--?[A-Za-z].*|[Vv]?[0-9]+(?:[.][0-9]+)+.*|[0-9]{4}-[0-9]{2}.*|[0-9.,]+[A-Za-z%]{0,4}|0[xX][0-9A-Fa-f]{1,15}|[0-9A-Fa-f]{1,15}"
+    "|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}|[a-z0-9-]+-[a-z0-9]{8,10}-[a-z0-9]{5}|[A-Za-z0-9_.@-]*[.][a-z]{1,5}[0-9]?"
+    "|(?:sha|base|utf|oauth|aes|rsa|ed|ecdsa|x|md|http|ipv|python|node|win|arm|amd)[0-9]+[A-Za-z]*|[A-Za-z]{2,}[0-9]{1,3}|[0-9]{1,3}m[a-z-]+")
+_ALGORITHM = re.compile("h1|(?:sha|md|blake)[0-9a-z]{1,4}")
+_PREFIXED = re.compile("(?:[A-Za-z][A-Za-z0-9]{1,11}[_-](?:[a-z]{2,4}_)?|SK|v1[.]0-)[0-9a-f]{32,}(?:_[0-9a-f]+)?")
+_DIGEST = re.compile("(?:sha|md|blake|commit|rev|tree|image|layer)[0-9a-z]*[_-].*")
+
+
+def lower(text):
+    return text.translate(_LOWER)
+
+
+def _runs(word):
+    """(letters and digits both, how many characters of them, in how many runs)"""
+    runs = _RUNS.findall(word)
+    digits = sum(r[0] <= "9" for r in runs)
+    return 0 < digits < len(runs), sum(map(len, runs)), len(runs)
+
+
+def random_word(word):
+    """Random on its face: hidden with no name near it."""
+    if len(word) < 12 or _DIGEST.fullmatch(lower(word)):
+        return False
+    if _PREFIXED.fullmatch(word):
+        return True
+    mixed, size, runs = _runs(word)
+    if not mixed or _EVERYDAY.fullmatch(word) or not _LOWER_CASE.search(word) or not _UPPER_CASE.search(word):
+        return False
+    return size * 10 <= runs * 17 or (size >= 20 and runs > 5 and size * 10 <= runs * 27 and any(len(p) >= 16 for p in _JOINS.split(word)))
+
+
+def looks_secret(word):
+    """Looks like a secret beside a name for one: letters and digits mixed, and no version, file name, date,
+    unit, id, or everyday word with a number."""
+    word = word.strip(".!?*~")
+    if len(word) < 8 or _EVERYDAY.fullmatch(word):
+        return False
+    mixed, size, runs = _runs(word)
+    if not mixed:
+        return False
+    return any(c in "!@#$%^&*~+?" for c in word) or (size >= 10 and size * 10 <= runs * 17) or any(
+        len(p) >= 8 and _runs(p)[0] and not _EVERYDAY.fullmatch(p) for p in _JOINS.split(word))
+
+
+def names_secret(command):
+    return bool(_SHOWS.search(lower(command)))
+
+
+def _view(text):
+    """The text with what a tool puts in front of its lines blanked, at the same length."""
+    def blank(match):
+        prefix = match.group(2)
+        return match.group(1) + (" " * (len(prefix) - 1) + "\u2192" if prefix[-1] == "\u2192" else " " * len(prefix))
+    text = _REMOVED.sub("\\1 ", text) if _DIFF.search(text) else _REMOVED_ALONE.sub("\\1 \\2", text)
+    return _PREFIX.sub(blank, text)
+
+
+def _indent(line):
+    return len(line) - len(line.lstrip(" \t\u2192"))
+
+
+def _cells(line):
+    """[(start, end)] of the cells of a table row, trimmed, and how they are parted."""
+    for parted in (_BARS, _COMMA, _WIDE):
+        cells, at = [], 0
+        for match in parted.finditer(line):
+            cells.append((at, match.start()))
+            at = match.end()
+        cells.append((at, len(line)))
+        if parted is _BARS or parted is _WIDE:
+            cells = [(a, b) for a, b in cells if line[a:b].strip(" \t")]
+        if len(cells) > 1:
+            return cells, parted
+    return [], None
+
+
+def _only_name(text):
+    """A cell or line that is a name for a secret and nothing else."""
+    return bool(_NAME_ALONE.fullmatch(text)) and bool(_NAME.search(text))
+
+
+def _odd(word):
+    """Not an everyday word: it has a digit or a sign in it."""
+    return len(word) >= 5 and any(c in "0123456789!@#$%^&*~+?" for c in word[1:]) and not word.startswith(("$", "-", "/", ".", "~/", "http", "@"))
+
+
+class _Reader:
+    def __init__(self, text):
+        self.text, self.view = text, _view(text)
+        self.low = lower(self.view)
+        self.lines, at = [], 0
+        for line in self.low.split("\n"):
+            self.lines.append((at, at + len(line)))
+            at += len(line) + 1
+        self.spans = []
+
+    def add(self, start, end):
+        while start < end and self.low[start] in " \t\n":
+            start += 1
+        while end > start and self.low[end - 1] in " \t\n,;":
+            end -= 1
+        if start < end:
+            self.spans.append((start, end))
+
+    def line(self, i):
+        return self.low[self.lines[i][0]:self.lines[i][1]]
+
+    def value_fields(self):
+        """"name": "DB_PASSWORD", "value": V, in one order or the other, or "db_password": { ... "value": V."""
+        for match in _VALUE_FIELD.finditer(self.low):
+            start, end = match.span(2)
+            if _PLAIN.fullmatch(match.group(2)):
+                continue
+            begin = self.low.rfind("\n", 0, match.end(1)) + 1
+            if self.low[start] not in "\"'`\\" and not self.low[begin:match.start(1)].strip(" \t-\u2192"):
+                stop = self.low.find("\n", end)
+                end = len(self.low) if stop < 0 else stop   # a YAML value goes to the end of its line
+            if match.group(1).startswith("secret") or self.named_field(match.start(1), end):
+                self.add(start, end)
+
+    def named_field(self, at, end):
+        start = max(0, at - 600)
+        before = self.low[start:at]
+        gap = None
+        for gap in _BLANK_LINE.finditer(before):
+            pass
+        if gap:
+            start += gap.end()
+            before = self.low[start:at]
+        named = None
+        for named in _NAME_FIELD.finditer(before):
+            pass
+        if named and before.count("\n", named.end()) <= 8:
+            name = before[named.end():]
+            return bool(_NAME.search(name) or _CAMEL_KEY.search(self.view[start + named.end():at]) or _KEY_1.match(name))
+        after = self.low[end:end + 200]
+        stop = _NEXT_ENTRY.search(after)
+        after = after[:stop.start()] if stop else after
+        field = _NAME_FIELD.search(after)
+        if field and _NAME.search(after[field.end():]):
+            return True
+        parent = before[before.rfind("}") + 1:]
+        return parent.count("\n") <= 8 and bool(_NAME.search(parent))
+
+    def entry(self, i):
+        """The value of a line under a name: of "key: value" the value, else the line."""
+        at = self.lines[i][0]
+        match = _ENTRY.fullmatch(self.line(i))
+        if not (match.group(2) and _ABOUT.fullmatch(match.group(2))) and not _PLAIN.fullmatch(match.group(3)):
+            self.add(at + match.start(3), at + match.end(3))
+
+    def blocks(self):
+        """password: |, tokens: [, credentials: and the lines under it."""
+        for i in range(len(self.lines)):
+            line = self.line(i)
+            match = _BLOCK.fullmatch(line) if len(line) < 300 else None
+            if not match or _STATEMENT.match(line):
+                continue
+            base, opener = len(match.group(1)), match.group(4)
+            for j in range(i + 1, min(len(self.lines), i + 1 + _MOST_LINES)):
+                below = self.line(j)
+                word = below.strip(" \t\u2192")
+                if opener:
+                    if word[:1] in (")", "]", "}"):
+                        break
+                    self.entry(j)
+                elif word and _indent(below) <= base and not (word.startswith("- ") and _indent(below) == base and not match.group(2)):
+                    break
+                elif match.group(3):
+                    self.add(*self.lines[j])
+                else:
+                    self.entry(j)
+
+    def secret_kind(self):
+        """Kubernetes: everything under data of a kind: Secret."""
+        if not _SECRET_KIND.search(self.low):
+            return
+        for i in range(len(self.lines)):
+            match = _DATA.fullmatch(self.line(i))
+            for j in range(i + 1, len(self.lines)) if match else ():
+                below = self.line(j)
+                if _indent(below) <= len(match.group(1)) and below.strip(" \t\u2192"):
+                    break
+                field = _FIELD.search(below)
+                if field:
+                    self.add(self.lines[j][0] + field.start(1), self.lines[j][0] + field.end(1))
+                elif not below.rstrip(" \t").endswith((":", "|", ">", "{")):
+                    self.add(*self.lines[j])
+        for data in _DATA_INLINE.finditer(self.low):
+            for field in _FIELD.finditer(data.group(1)):
+                self.add(data.start(1) + field.start(1), data.start(1) + field.end(1))
+
+    def elements(self):
+        """<password>V</password>, <key>ApiToken</key><string>V</string>."""
+        for match in _ELEMENT.finditer(self.low):
+            tag, content = match.groups()
+            if _NAME.search(tag) and (" " not in content.strip(" \t\n") or tag[:1] != "a"):
+                self.add(match.start(2), match.end(2))
+            elif _only_name(content) or _CAMEL_KEY.search(self.view[match.start(2):match.end(2)]):
+                following = _NEXT_ELEMENT.match(self.low, match.end(2))
+                if following:
+                    self.add(following.start(1), following.end(1))
+
+    def tables(self):
+        """A column under the name of a secret, and NAME | V in one row."""
+        for i, (at, end) in enumerate(self.lines):
+            line = self.line(i)
+            if end - at > 2000 or not _NAME.search(line):
+                continue
+            cells, parted = _cells(line)
+            named = [k for k, (a, b) in enumerate(cells) if _only_name(line[a:b])]
+            if not named:
+                continue
+            j = i + 1
+            ruled = j < len(self.lines) and _RULE.fullmatch(self.line(j))
+            j += 1 if ruled else 0
+            header = ruled or all(_HEADING.fullmatch(line[a:b]) for a, b in cells)
+            rows = 0
+            for j in range(j, min(len(self.lines), j + _MOST_LINES)) if header else ():
+                row = self.line(j)
+                if _RULE.fullmatch(row) and rows == 0:
+                    continue
+                below, how = _cells(row)
+                if how is not parted or (parted is not _WIDE and len(below) != len(cells)):
+                    break
+                rows += 1
+                for k in named:
+                    if parted is not _WIDE or len(below) == len(cells):
+                        a, b = below[k]
+                        self.cell(j, a, b)
+                    else:   # an empty cell: go by where the column stands
+                        for a, b in below:
+                            if cells[k][0] <= a < (cells[k + 1][0] if k + 1 < len(cells) else a + 1):
+                                self.cell(j, a, b)
+            if parted is not _COMMA and (not rows or (len(cells) == 2 and not ruled)):
+                for k in named:
+                    # a shell pipe is no row: cat token.txt | wc -c
+                    row = parted is _BARS and (line.lstrip(" \t").startswith(("|", "\u2502", "\u2551")) or " " not in line[:cells[k][1]].strip(" \t")) and (k == 0 or len(cells) == 2)
+                    if k + 1 < len(cells) and (row or len(cells) == 2 and parted is _WIDE) and not _only_name(line[slice(*cells[k + 1])]):
+                        self.cell(i, *cells[k + 1])
+
+    def cell(self, i, start, end):
+        text = self.line(i)[start:end].strip(" \t\"'`")
+        if not _DATE.fullmatch(text) and not _PLAIN.fullmatch(text) and not _ORDINARY.fullmatch(text):
+            self.add(self.lines[i][0] + start, self.lines[i][0] + end)
+
+    def next_lines(self):
+        """The name on a line of its own, or in a sentence that ends in ":", and the value on the next line."""
+        for i in range(len(self.lines) - 1):
+            line = self.line(i).rstrip(" \t")
+            if len(line) > 300 or not _NAME.search(line):
+                continue
+            opens = line.endswith((":", "=", "?"))
+            if not opens and not _only_name(line):
+                continue
+            j = i + 1
+            while j < min(i + 4, len(self.lines)) and (not self.line(j).strip(" \t") or _RULE.fullmatch(self.line(j))):
+                j += 1
+            if j < len(self.lines):
+                word = self.line(j).strip(" \t")
+                if word and " " not in word and "\t" not in word and not _ORDINARY.fullmatch(word) and word.strip("`*-_=.#>~") == word and not word.endswith((":", "{", "[", "(", ",")) and (opens or _odd(word)):
+                    whole = _WHOLE.fullmatch(self.line(j))
+                    self.add(self.lines[j][0], self.lines[j][0] + (whole.end(1) if whole else len(self.line(j))))
+
+    def statements(self):
+        for match in _IDENTIFIED.finditer(self.low):
+            self.add(*match.span(1))
+        for match in _SQL.finditer(self.low):
+            if _NAME.search(match.group()):
+                for literal in _LITERAL.finditer(match.group()):
+                    self.add(match.start() + literal.start(), match.start() + literal.end())
+
+    def places(self):
+        for match in _FLAG_NEXT.finditer(self.low):
+            self.add(*match.span(1 if match.group(1) else 2))
+        for match in _PLACE.finditer(self.low):
+            self.add(*match.span(1))
+        for match in _SIGN_IN.finditer(self.low):
+            user, sign, value, host = match.groups()
+            if sign == "/":
+                if not _ORACLE.search(self.low, max(self.low.rfind("\n", 0, match.start()) + 1, match.start() - 200), match.start(1)):
+                    continue
+            elif user in _NO_USER or value.startswith("sha256") or (host in "0123456789" and not _odd(value)) or not host:
+                continue
+            self.add(*match.span(3))
+        for pattern in (_LONG_SIGN_IN, _HASH):
+            for match in pattern.finditer(self.low):
+                self.add(*match.span(1))
+        for i, (at, end) in enumerate(self.lines):
+            line = self.line(i)
+            match = _PGPASS.fullmatch(lower(self.text[at:end]))
+            if match:
+                self.add(at + match.start(1), at + match.end(1))
+            row = _AWS_ROW.search(line) if "\t" in line else None
+            if row:
+                for word in _LONG_WORD.finditer(self.view[at:end], row.end()):
+                    self.add(at + word.start(), at + word.end())
+            if "-----end" in line and _KEY_END.search(line) and "-----begin" not in self.low[:at]:
+                j = i
+                while j > 0 and _KEY_LINE.fullmatch(self.line(j - 1)):
+                    j -= 1
+                self.add(self.lines[j][0], at)
+
+
+def structures(text):
+    """Spans of the values that the layout ties to a name."""
+    reader = _Reader(text)
+    for read in (reader.value_fields, reader.blocks, reader.secret_kind, reader.elements, reader.tables, reader.next_lines, reader.statements, reader.places):
+        read()
+    return reader.spans
+
+
+def _words(text, start, end, near, spans):
+    for match in _WORD.finditer(text, start, end):
+        at, word = match.start(), match.group()
+        if len(word) < 8:
+            continue
+        slashes = word.count("/")
+        path = slashes > 1 or word[0] in "/.~" or (slashes and "." in word)
+        if slashes and near and len(word) >= 40 and _LONG_WORD.fullmatch(word) and random_word(word.replace("/", "").replace("+", "")):
+            spans.append((at, at + len(word)))
+            continue
+        before = ""
+        for piece in _SPLIT.finditer(word):
+            digest, before = _ALGORITHM.fullmatch(lower(before)), piece.group()
+            if digest:
+                break   # go.sum and image digests: h1:..., sha256:...
+            if random_word(piece.group()) or (near and not path and looks_secret(piece.group())):
+                spans.append((at + piece.start(), at + piece.end()))
+
+
+def nearby(text, named):
+    """Spans of the words that look like a secret: near a name for one, all over the text when the command named
+    one, and anywhere when they are random on their face."""
+    low, spans, near = lower(_MARKER.sub(lambda m: "<" * len(m.group()), text)), [], []
+    if named:
+        near.append((0, len(text)))
+        alone = text.strip(" \t\n")
+        if len(alone) > 3 and not any(c in alone for c in " \t\n") and not _ORDINARY.fullmatch(lower(alone)) and not _EVERYDAY.fullmatch(alone):
+            start = text.index(alone)
+            spans.append((start, start + len(alone)))
+    else:
+        starts = sorted([m.start() for m in _NEAR.finditer(low)] + [m.start() for m in _CAMEL_KEY.finditer(text)])
+        last = 0
+        for at in starts:
+            start = max(last, low.rfind("\n", max(0, at - 100), at) + 1, at - 100)
+            end = low.find("\n", at + 1)
+            end = len(low) if end < 0 else end
+            if end < at + 300:   # and the next line that is not blank
+                while end < len(low) and low[end] in " \t\n":
+                    end += 1
+                stop = low.find("\n", end)
+                end = min(len(low) if stop < 0 else stop, end + 300)
+            else:
+                end = at + 300
+            if end > last:
+                near.append((start, end))
+                last = end
+    last = 0
+    for start, end in near:
+        _words(text, last, start, False, spans)
+        _words(text, start, end, True, spans)
+        last = end
+    _words(text, last, len(text), False, spans)
+    for match in _BESIDE.finditer(low):
+        value, start = match.group(2), match.start(2)
+        bare = value.strip("\\\"'`.!?:*")
+        quoted, linked = bare != value and value[0] in "\"'`\\", match.group(1)
+        passes = match.group().lstrip("\n \t\"'(,").startswith(("passw", "passphrase", "requirepass", "masterauth"))
+        begin = low.rfind("\n", 0, start) + 1
+        stop = low.find("\n", start)
+        rest = low[match.end():len(low) if stop < 0 else stop].strip(" \t.!;\"'")
+        if not bare or bare[0] in "-$" or _PLAIN.fullmatch(bare) or _ORDINARY.fullmatch(bare) or _BEFORE_WORD.search(low[max(begin, match.start() - 30):match.start()]):
+            continue
+        if _odd(bare) or (passes and quoted) or (not rest and passes and (linked or len(_BLANKS.findall(low[begin:start])) < 3)) or (
+                not rest and _LINE_OF_NAME.fullmatch(low[begin:start])):
+            spans.append((start, match.end()))
+    for match in _REST.finditer(text):
+        spans.append(match.span(1) if match.group(1) else match.span(2))
+    for match in _GLUED.finditer(low):
+        start = match.start()
+        if not match.group(1).startswith(("$", "ort")) and not _PORTS.fullmatch(match.group(1)) and _MYSQL.search(low[max(0, start - 400):start + 1]):
+            spans.append(match.span(1))
+    return spans
+
+
+def secret_words(value):
+    """The words of a hidden value that look like a secret on their own."""
+    return [piece for word in _WORD.findall(value) for piece in [word, *_SPLIT.findall(word)] if "://" not in piece and looks_secret(piece)]
