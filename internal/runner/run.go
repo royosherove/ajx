@@ -2282,21 +2282,25 @@ func (r *Run) purgeCredentials(again bool) error {
 	return nil
 }
 
+// holdsForeign: something in this folder belongs to somebody else.
+func holdsForeign(folder string) (foreign bool) {
+	_ = filepath.WalkDir(folder, func(path string, _ fs.DirEntry, _ error) error {
+		if _, theirs := util.ForeignOwner(path); theirs {
+			foreign = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return foreign
+}
+
 // takeBack is the command that lets the caller change and remove these folders.
 func (r *Run) takeBack(paths ...string) string {
 	quoted := []string{}
-	foreign := false
 	for _, p := range paths {
 		quoted = append(quoted, util.ShellQuote(p))
-		_ = filepath.WalkDir(p, func(path string, _ fs.DirEntry, _ error) error {
-			if _, theirs := util.ForeignOwner(path); theirs {
-				foreign = true
-				return filepath.SkipAll
-			}
-			return nil
-		})
 	}
-	if !foreign {
+	if !slices.ContainsFunc(paths, holdsForeign) {
 		return "chmod -R u+rwX " + strings.Join(quoted, " ")
 	}
 	if r.Runner.Name() == "docker" { // whoever can use Docker can do this without sudo
