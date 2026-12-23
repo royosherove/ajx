@@ -4,6 +4,8 @@ Each process gets a part of the tests. It has a home folder, stand-in programs,
 signals and a temporary folder of its own, so tests that share those within one
 process never meet another part's.
 Fails when a part failed, or when a listed test did not say how it ended.
+A temporary folder that cannot be removed, and a process of the tests that
+still runs, are printed: they do not change the result.
 
     python3 -I .github/scripts/run_parity.py [--parts 4] [--timeout 25m]
 """
@@ -11,6 +13,7 @@ import argparse
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -62,6 +65,38 @@ def run(folder, parts, timeout, go="go", cwd=PACKAGE):
     return int(bool(failed or missing))
 
 
+def users(folder):
+    """The processes that work in the folder, or have it in their command or environment (not printed); None where
+    there is no /proc to ask."""
+    proc, found = Path("/proc"), []
+    if not Path(proc, "self", "cmdline").exists():
+        return None
+    for process in sorted((p for p in proc.iterdir() if p.name.isdigit() and int(p.name) != os.getpid()), key=lambda p: int(p.name)):
+        try:
+            command = (process / "cmdline").read_bytes()
+            if (os.fsencode(folder) in command + (process / "environ").read_bytes()
+                    or Path(os.readlink(process / "cwd")).is_relative_to(folder)):
+                found.append(f"{process.name}: {' '.join(command.replace(bytes(1), b' ').decode(errors='replace').split())[:500]}")
+        except OSError:  # it has ended, or belongs to someone else
+            continue
+    return found
+
+
+def tidy(folder):
+    """Remove the folder and say what stays: the tests alone decide the result."""
+    running = users(folder)
+    if running:
+        print("STILL RUNS after its test, with this run's temporary folder:" + "".join(f"\n  {line}" for line in running), flush=True)
+    shutil.rmtree(folder, ignore_errors=True)
+    if not os.path.lexists(folder):
+        return
+    left = sorted(os.path.join(top, name) for top, folders, files in os.walk(folder) for name in folders + files)
+    print(f"NOT REMOVED: {folder}, with {len(left)} files and folders in it when looked at" + "".join(f"\n  {path}" for path in left[:20]))
+    writers = users(folder)
+    print("who writes there:" + (" not known, there is no /proc here" if writers is None else
+                                 "".join(f"\n  {line}" for line in writers) or " no running process was found"), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--parts", type=int, default=4)
@@ -69,8 +104,14 @@ def main():
     args = parser.parse_args()
     if args.parts < 1:
         parser.error("--parts must be at least 1")
-    with tempfile.TemporaryDirectory(prefix="ajx-parity-parts-") as folder:
+    folder = tempfile.mkdtemp(prefix="ajx-parity-parts-")
+    try:
         return run(folder, args.parts, args.timeout)
+    finally:
+        try:
+            tidy(folder)
+        except (OSError, ValueError) as exc:
+            print(f"could not look at what is left in {folder}: {exc}")
 
 
 if __name__ == "__main__":
