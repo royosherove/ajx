@@ -533,11 +533,6 @@ The trial's own `[[teardown]]` runs also while an attempt is held, and can delet
 `CODEX_HOME` that only the trial names, and that its own setup made or its own teardown removes, may go. When a setup or teardown makes a link that was there
 lead elsewhere, AJX cannot tell that from an agent's doing, so it holds the attempt.
 A renewal of the sign-in in its place, or a new `codex login`, is no change; a new API key during a run is.
-
-An exact copy that an agent put into its workspace stays out of the reports, and the run names it. AJX looks before its own
-copy goes, so this holds for a workspace that `--keep-workspace` kept too. When it cannot read a file or a folder there (one
-that root made in a container, say), the workspace stays where it is, outside the reports. The run names it, and the command
-that lets AJX look; after that, what has the form of a Codex sign-in in there stays out as well.
 While your sign-in is in its place, exact copies of it are left out of the reports.
 AJX cannot tell a changed file from yours after a hard kill when it had made no copy, notices nothing when
 the sign-in was away already as `ajx` began, does not notice when only another file of `~/.codex` was moved,
