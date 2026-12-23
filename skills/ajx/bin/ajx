@@ -939,7 +939,8 @@ def _with_signals(fn, *args):
 
 def _run(args):
     stages = [s.strip() for s in args.stages.split(",")] if args.stages else None
-    spec = specmod.load(args.trial, cleanup_only=runner.cleanup_only(stages))
+    spec = specmod.load(args.trial, cleanup_only=runner.cleanup_only(stages),
+                        starts=not stages or bool({"prepare", "execute"} & set(stages)))
     expected = getattr(args, "expect_plan", None)
     if expected == "":   # a script's unset variable: refused, never a run without the check
         raise specmod.SpecError("--expect-plan names no plan; give the approved plan id, or leave the option out")

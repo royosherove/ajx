@@ -89,7 +89,8 @@ func cmdRun(ns *Namespace) (int, error) {
 
 func runCmd(ctx context.Context, ns *Namespace) (int, error) {
 	stages := splitList(ns.Str("stages"))
-	sp, err := spec.Load(ns.Str("trial"), spec.LoadOpts{CleanupOnly: runner.CleanupOnly(stages)})
+	sp, err := spec.Load(ns.Str("trial"), spec.LoadOpts{CleanupOnly: runner.CleanupOnly(stages),
+		Reads: len(stages) > 0 && !util.Contains(stages, "prepare") && !util.Contains(stages, "execute")})
 	if err != nil {
 		return 2, err
 	}

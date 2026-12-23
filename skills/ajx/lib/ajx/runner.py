@@ -142,11 +142,14 @@ def cells_contract(spec):
 
 
 def _reported(out):
-    """Whether a recorded attempt holds something the reporter made: its asks, or a journey in the agent's place."""
+    """Whether a recorded attempt holds something the reporter made: its asks, or a journey in the agent's place.
+    A damaged record cannot say no."""
     for path in (Path(out) / "runs").glob("*/state.json"):
-        state = read_json(path, {}) or {}
-        asks = read_json(path.parent / "asks.json", {}) or {}
-        if (state.get("narrate") or {}).get("reconstruction") or asks.get("extraction_status") == "ok":
+        try:
+            state, asks = read_json(path, {}), read_json(path.parent / "asks.json", {})
+            if (state.get("narrate") or {}).get("reconstruction") or asks.get("extraction_status") == "ok":
+                return True
+        except (OSError, ValueError, AttributeError):
             return True
     return False
 

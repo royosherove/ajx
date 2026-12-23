@@ -115,8 +115,9 @@ elif "resume" in words or "--resume" in seen or "--resume-id" in seen:
     text = "# Journey\n\n" + "I made the file, as the task asked. " * 20
 else:
     text = "Done."
-    with open("made.txt", "w", encoding="utf-8") as made:
-        made.write("made\n")
+    if "made.txt" in prompt:   # a wrong task does not pass
+        with open("made.txt", "w", encoding="utf-8") as made:
+            made.write("made\n")
 if NAME == "kiro-cli":
     emit(type="start", data={"sessionId": "s-1"})
     if not reports:

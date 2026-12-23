@@ -78,7 +78,7 @@ harness = "{reporter}"
 
     def test_a_text_that_starts_with_a_dash_reaches_every_agent(self):
         for name in ("kiro-cli", "gemini-cli", "cursor-agent", "copilot-cli", "codex"):
-            for kind, text in (("bullets", BULLETS), ("front", FRONT), ("long", "- " + "word " * 40_000)):
+            for kind, text in (("bullets", BULLETS), ("front", FRONT), ("long", "- made.txt " + "word " * 40_000)):
                 with self.subTest(agent=name, text=kind):
                     trial = self.trial(f'[[cells]]\nid = "c"\nharness = "{name}"\n', text, name=f"{name}-{kind}")
                     code, said = self.ajx("run", trial, "--stages", "prepare,execute,verify,teardown")
@@ -94,6 +94,24 @@ harness = "{reporter}"
             worker = self.calls()[0]
             at = worker["argv"].index("<prompt>")
             self.assertEqual((worker["stdin"], worker["argv"][at - len(flag):at]), (False, flag), name)
+
+    def test_the_cells_own_args_can_end_the_options(self):
+        for prompt, extra in ((BULLETS, ""), ("Create made.txt\n", 'permission_args = ["--trust-tools=fs_read"]')):
+            trial = self.trial(f'[[cells]]\nid = "c"\nharness = "kiro-cli"\nargs = ["--"]\n{extra}\n', prompt, name="d" + str(len(extra)))
+            self.ajx("run", trial, "--stages", "prepare,execute")
+            self.assertEqual(self.calls()[0]["prompt"].strip(), prompt.strip())
+
+    def test_a_plugin_that_builds_on_an_agent_answers_for_itself(self):
+        cell = '[[cells]]\nid = "{0}"\nharness = "team"\nauth = "inherit"\npermission_mode = "plan"\neffort = "{0}"\n'
+        trial = self.trial(cell.format("low") + cell.format("high"))
+        (trial.parent / "plugins").mkdir()
+        (trial.parent / "plugins" / "team.py").write_text(
+            "from ajx.builtin.gemini_cli import GeminiCli\nfrom ajx.plugins import register\n"
+            "@register('harness', 'team')\nclass Team(GeminiCli):\n    pass\n")
+        code, said = self.ajx("validate", trial)
+        self.assertEqual(code, 0, said)
+        self.assertNotIn("has no effect", said)
+        self.assertNotIn("same command", said)
 
     def test_a_long_kiro_run_ends_with_its_asks(self):
         trial = self.trial('[[cells]]\nid = "c"\nharness = "kiro-cli"\n')
@@ -176,10 +194,11 @@ harness = "{reporter}"
                 specmod.load(trial, starts=False)
 
     def test_a_key_ajx_does_not_know_is_named(self):
-        trial = self.trial('[[cells]]\nid = "c"\nharness = "kiro-cli"\nretries = 3\n')
+        trial = self.trial('[[cells]]\nid = "c"\nharness = "kiro-cli"\nretries = 3\nmode = "fast"\n')
         code, said = self.ajx("validate", trial)
         self.assertEqual(code, 0, said)
-        self.assertIn("'retries' in cell c is not a cell key that ajx knows, so it has no effect", said)
+        self.assertIn("'retries' in cell c is not a cell key that ajx knows, so it has no effect\n", said)
+        self.assertIn("'mode' in cell c is not a cell key that ajx knows, so it has no effect; did you mean 'model'?", said)
 
     def test_a_declared_agent_that_gets_the_text_as_an_argument(self):
         cells = '[[cells]]\nid = "c"\nharness = "other"\n'

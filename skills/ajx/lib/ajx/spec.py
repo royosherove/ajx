@@ -550,6 +550,10 @@ CELL_KEYS = ("id", "harness", "model", "models", "effort", "config", "args", "en
              "agent_configuration", "shell_startup", "permission_mode", "permission_args", "group")
 
 
+# Where a misspelt key is refused: the worker would start with other rights, in another place or signed in otherwise.
+LIMIT_KEYS = ("permission_mode", "permission_args", "environment", "runner", "agent_configuration", "auth", "config")
+
+
 def _near_key(key):
     """The cell key that `key` looks like a misspelling of, or ""."""
     def distance(a, b):   # Levenshtein
@@ -572,10 +576,17 @@ def _shipped(spec, name):
             or type(harness_for(spec, name)).__module__.startswith("ajx.builtin."))
 
 
+def said_takes(harness):
+    """`takes` as this agent's own class says it (a class, or an agent made from one). A plugin that builds on a
+    built-in agent may read more of the cell than that one, so it does not inherit the answer."""
+    cls = harness if isinstance(harness, type) else type(harness)
+    return getattr(harness, "__dict__", {}).get("takes", vars(cls).get("takes"))
+
+
 def takes(spec, cell, key, harness=None):
     """Whether the worker's command depends on this cell key (model, effort, permission_mode, permission_args).
     True also where ajx cannot tell: an agent added by a plugin."""
-    known = getattr(harness or harness_for(spec, cell["harness"]), "takes", None)
+    known = said_takes(harness or harness_for(spec, cell["harness"]))
     return known is None or key in known or any("{" + key + "}" in a for a in cell.get("args") or []
                                                 if cell.get("harness") in (spec.get("adapters") or {}))
 
@@ -587,14 +598,14 @@ def cell_problem(spec, cell):
     if _shipped(spec, name):
         for key in sorted(set(cell) - set(CELL_KEYS)):
             near = _near_key(key)
-            if near:
+            if near in LIMIT_KEYS:
                 return f"{key!r} is not a cell key, so it would do nothing; did you mean {near!r}?"
     mode, args = cell.get("permission_mode"), cell.get("permission_args")
     _need(mode is None or isinstance(mode, str), f"cell {cell['id']}: permission_mode must be a string")
     _need(args is None or isinstance(args, list) and all(isinstance(a, str) for a in args),
           f"cell {cell['id']}: permission_args must be a list of strings")
     for key, value in (("permission_mode", mode), ("permission_args", args)):
-        if value is None or takes(spec, cell, key):
+        if value in (None, "", "bypassPermissions") or takes(spec, cell, key):   # full approval is what it gets
             continue
         if name in (spec.get("adapters") or {}):
             return (f"[adapters.{name}] has no place for {key}, so it would not limit the worker; put the options "
@@ -604,7 +615,7 @@ def cell_problem(spec, cell):
         return (f"{name} does not take {key}, so the worker would get full approval; for {name} set {other} "
                 f"({example}), or remove the key")
     asked = getattr(harness_for(spec, name), "prompt_argument", None)
-    problem = asked and asked(spec["task"]["prompt_text"])
+    problem = asked and asked(spec["task"]["prompt_text"], cell["args"])
     if problem and problem[0] == "long":
         return f'{problem[1]}; set prompt_via = "stdin" or use {{prompt_file}} in [adapters.{name}]'
     return ""
@@ -622,7 +633,10 @@ def _worker_command(spec, cell):
                        given("permission_args"), cell["config"] if clean else None, cell["args"],
                        {**spec["env"], **{k: str(v) for k, v in (cell.get("env") or {}).items()}},
                        cell.get("auth") or harness.default_auth, {"type": runner} if isinstance(runner, str) else runner,
-                       cell["environment"], cell["agent_configuration"], cell["shell_startup"]], sort_keys=True, default=str)
+                       cell["environment"], cell["agent_configuration"], cell["shell_startup"],
+                       # an agent of a plugin may read keys of its own
+                       None if _shipped(spec, cell["harness"]) else {k: v for k, v in cell.items() if k not in CELL_KEYS}],
+                      sort_keys=True, default=str)
 
 
 def cell_warnings(spec, plan):
@@ -644,7 +658,7 @@ def cell_warnings(spec, plan):
             for key in sorted(set(c) - set(CELL_KEYS)):
                 unknown.setdefault(key, []).append(c["id"])
         asked = getattr(harness_for(spec, name), "prompt_argument", None)
-        problem = asked and asked(spec["task"]["prompt_text"])
+        problem = asked and asked(spec["task"]["prompt_text"], c["args"])
         if problem and problem[0] == "option":
             options.setdefault((name, problem[1]), []).append(c["id"])
         same.setdefault(_worker_command(spec, c), []).append(c)
@@ -652,7 +666,9 @@ def cell_warnings(spec, plan):
         why = f"[adapters.{name}] has no {key}_args" if name in (spec.get("adapters") or {}) else f"{name} takes no {key} setting"
         out.append(f"{key} has no effect in {named(ids)}: {why}")
     for key, ids in unknown.items():
-        out.append(f"{key!r} in {named(ids)} is not a cell key that ajx knows, so it has no effect")
+        near = _near_key(key)
+        out.append(f"{key!r} in {named(ids)} is not a cell key that ajx knows, so it has no effect"
+                   + (f"; did you mean {near!r}?" if near else ""))
     for (name, problem), ids in options.items():
         out.append(f'{named(ids)}: {problem}; put "--" before "{{prompt}}" in [adapters.{name}] if the program takes '
                    'that, set prompt_via = "stdin", or use {prompt_file}')

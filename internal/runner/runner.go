@@ -160,12 +160,16 @@ func CellsContract(spec M) M {
 }
 
 // reported: a recorded attempt holds something the reporter made: its asks, or
-// a journey in the agent's place.
+// a journey in the agent's place. A damaged record cannot say no.
 func reported(out string) bool {
 	states, _ := filepath.Glob(filepath.Join(out, "runs", "*", "state.json"))
 	for _, path := range states {
-		if util.Truthy(util.Get(util.ReadMap(path), "narrate", "reconstruction")) ||
-			util.ReadMap(filepath.Join(filepath.Dir(path), "asks.json"))["extraction_status"] == "ok" {
+		state, stateErr := ReadJSON(path, M{})
+		asks, asksErr := ReadJSON(filepath.Join(filepath.Dir(path), "asks.json"), M{})
+		saved, isMap := state.(M)
+		register, isRegister := asks.(M)
+		if stateErr != nil || asksErr != nil || !isMap || !isRegister ||
+			util.Truthy(util.Get(saved, "narrate", "reconstruction")) || register["extraction_status"] == "ok" {
 			return true
 		}
 	}

@@ -1167,10 +1167,17 @@
     // An environment difference brings its own sign-in and starting setup, and another agent its own
     // models, sign-in and effort: those follow from the one thing compared.
     const ABSORBS = { env: ["auth", "config"], cli: ["model", "auth", "effort"] };
+    const EXTRA_KEYS = ["args", "env", "runner", "shell_startup", "permission_mode", "permission_args"];
     function wdiffs(m, H = harness) {
       const f = m.workers[0], d = new Set();
-      // a setting the worker's agent does not take is no difference
-      const used = (k, get, w) => ((H(w.cli).ignores || []).includes(k) || (k === "config" && cannotClean(m, w, H)) ? "" : get(w));
+      // a setting the worker's agent does not take is no difference, nor is a key that ajx does not know
+      const inArgs = (w, k) => ((w.extra || {}).args || []).some((a) => String(a).includes(`{${k}}`));
+      const read = (w) => Object.fromEntries(Object.entries(w.extra || {}).filter(([k]) => EXTRA_KEYS.includes(k)));
+      const used = (k, get, w) => {
+        const ignores = H(w.cli).ignores;   // null or absent: the agent does not say what it takes
+        if (ignores && k === "extra") return stable(read(w));
+        return ((ignores || []).includes(k) && !inArgs(w, k)) || (k === "config" && cannotClean(m, w, H)) ? "" : get(w);
+      };
       for (const w of m.workers.slice(1)) for (const [k, , get] of ASPECTS) if (used(k, get, f) !== used(k, get, w)) d.add(k);
       for (const [k, gone] of Object.entries(ABSORBS)) if (d.has(k)) for (const g of gone) d.delete(g);
       return [...d];
@@ -1883,7 +1890,7 @@
           F("Name", renameInput(p("id"), w.id, (v) => m.workers.some((o) => o.id === v), (x, v) => { x.workers[i].id = v; return "worker-" + v; }, "Worker")),
           F("Compare models (one run per model)", chips(p("models"), "add a model to compare", { list, label: "Added a model to compare", check: (v) => (/\s/.test(v) ? "Model names cannot contain spaces." : null) }),
             mods.length ? `${plural(mods.length, "run")} per attempt, one per model; “Model” above is not used.` : "Each model becomes its own result, with everything else the same.", { div: 1 }),
-          hh.effort ? F("Effort", sel(p("effort"), (O().efforts || ["", "low", "medium", "high"]).map((x) => [x, x || "Agent default"]), { label: "Changed the effort" })) : null,
+          hh.effort || w.effort ? F("Effort", sel(p("effort"), (O().efforts || ["", "low", "medium", "high"]).map((x) => [x, x || "Agent default"]), { label: "Changed the effort" })) : null,
           k === "folder" && !hh.clean && !w.profile
             ? F("Starting setup", h("div", { class: "cp-static", text: `Your own setup: ${hh.label} cannot start clean on your machine, so it loads your skills, settings and MCP servers. A fresh profile or a container gives it a fresh home.` }), null, { div: 1 })
             : k === "folder"

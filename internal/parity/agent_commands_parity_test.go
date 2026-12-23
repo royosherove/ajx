@@ -145,7 +145,7 @@ func TestParityTaskTextReachesTheAgent(t *testing.T) {
 	c := newAgentCase(t)
 	for _, harness := range []string{"kiro-cli", "gemini-cli", "cursor-agent", "copilot-cli", "codex"} {
 		for _, text := range []string{"Create made.txt\n", "- Create made.txt\n- Then stop\n", "---\ntitle: a\n---\nCreate made.txt\n",
-			"--model x\n", "word " + strings.Repeat("é ", 70_000)} {
+			"--model x made.txt\n", "made.txt " + strings.Repeat("é ", 70_000)} {
 			c.text, c.cells = text, fmt.Sprintf("[[cells]]\nid = \"c\"\nharness = %q\n", harness)
 			what := harness + " " + text[:5]
 			for _, which := range []string{"py", "go"} {
@@ -243,6 +243,9 @@ func TestParityCellSettings(t *testing.T) {
 		"same by default":   {cell("a", "claude-code", `permission_mode = "bypassPermissions"`) + cell("b", "claude-code", ""), "", "", "cells a, b start the same command: "},
 		"adapter keys":      {cell("a", "other", `model = "x"`) + cell("b", "other", `model = "y"`), "", "", "[adapters.other] has no model_args"},
 		"adapter place":     {cell("a", "other", "model = \"x\"\nargs = [\"--model={model}\"]") + cell("b", "other", "model = \"y\"\nargs = [\"--model={model}\"]"), "", "", "-"},
+		"dash in args":      {cell("c", "other", `args = ["{prompt}"]`), bullets, "", "cell c: the task text starts with"},
+		"near, no limit":    {cell("c", "kiro-cli", `mode = "fast"`), "", "", "so it has no effect; did you mean 'model'?"},
+		"asked for all":     {cell("c", "codex", `permission_mode = "bypassPermissions"`), "", "", "-"},
 		"dash for adapter":  {cell("c", "other", ""), bullets, "", "cell c: the task text starts with"},
 		"real differences":  {cell("a", "kiro-cli", `effort = "low"`) + cell("b", "kiro-cli", `effort = "high"`), "", "", "-"},
 	} {

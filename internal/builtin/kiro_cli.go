@@ -4,6 +4,7 @@ package builtin
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/royosherove/ajx/internal/plugin"
@@ -60,7 +61,7 @@ func (h *KiroCli) CleanEnv(ctx *plugin.Ctx) map[string]string { return envOr(h.c
 func withPrompt(argv []string, text string, headless bool) ([]string, *string) {
 	args, stdin := promptArgs(text)
 	if (headless || stdin != nil) && !util.Contains(argv, "--no-interactive") && !util.Contains(argv, "--non-interactive") {
-		argv = append(argv, "--no-interactive")
+		argv = slices.Insert(slices.Clone(argv), 2, "--no-interactive") // before the cell's own args: they can hold "--"
 	}
 	return append(argv, args...), stdin
 }

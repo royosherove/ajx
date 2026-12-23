@@ -49,7 +49,8 @@ const argTextBytes = 100_000
 // all, so such a text goes on standard input. before is what stands before the
 // text as an argument.
 func promptArgs(text string, before ...string) ([]string, *string) {
-	if strings.HasPrefix(text, "-") || len(text) > argTextBytes {
+	// a wrapper that joins the command for a shell writes three more bytes for each '
+	if strings.HasPrefix(text, "-") || len(text)+3*strings.Count(text, "'") > argTextBytes {
 		return nil, strp(text)
 	}
 	return append(before, text), nil

@@ -438,11 +438,15 @@ func authClass(conf any) plugin.Auth {
 	return a
 }
 
-// ignores lists which of model and effort an agent does not take; nil takes: it does not say.
-func ignores(takes []string) []any {
+// ignores lists which of model and effort an agent does not take; nil: it does
+// not say, and may read keys of its own.
+func ignores(takes []string) any {
+	if takes == nil {
+		return nil
+	}
 	out := []any{}
 	for _, key := range []string{"model", "effort"} {
-		if takes != nil && !util.Contains(takes, key) {
+		if !util.Contains(takes, key) {
 			out = append(out, key)
 		}
 	}

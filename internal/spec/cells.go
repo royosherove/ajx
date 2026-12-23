@@ -15,6 +15,10 @@ import (
 var cellKeys = []string{"id", "harness", "model", "models", "effort", "config", "args", "env", "auth", "runner", "environment",
 	"agent_configuration", "shell_startup", "permission_mode", "permission_args", "group"}
 
+// limitKeys: where a misspelt key is refused, because the worker would start
+// with other rights, in another place or signed in otherwise.
+var limitKeys = []string{"permission_mode", "permission_args", "environment", "runner", "agent_configuration", "auth", "config"}
+
 func levenshtein(a, b []rune) int {
 	row := make([]int, len(b)+1)
 	for j := range row {
@@ -92,9 +96,9 @@ func promptArgument(sp, cell M) (kind, problem string) {
 		return "", ""
 	}
 	if asked, ok := h.(interface {
-		PromptArgument(string) (string, string)
+		PromptArgument(string, []string) (string, string)
 	}); ok {
-		return asked.PromptArgument(util.S(util.Get(sp, "task", "prompt_text")))
+		return asked.PromptArgument(util.S(util.Get(sp, "task", "prompt_text")), util.Strings(cell["args"]))
 	}
 	return "", ""
 }
@@ -106,7 +110,7 @@ func cellProblem(sp, cell M) error {
 	id, name := PyStr(cell["id"]), util.S(cell["harness"])
 	if shipped(sp, name) {
 		for _, key := range unknownKeys(cell) {
-			if near := nearKey(key); near != "" {
+			if near := nearKey(key); util.Contains(limitKeys, near) {
 				return Errorf("cell %s: %s is not a cell key, so it would do nothing; did you mean %s?", id, Repr(key), Repr(near))
 			}
 		}
@@ -127,7 +131,7 @@ func cellProblem(sp, cell M) error {
 		}
 	}
 	for _, key := range []string{"permission_mode", "permission_args"} {
-		if cell[key] == nil || Takes(sp, cell, key) {
+		if v := cell[key]; v == nil || v == "" || v == "bypassPermissions" || Takes(sp, cell, key) { // full approval is what it gets
 			continue
 		}
 		if declared(sp, name) {
@@ -251,7 +255,12 @@ func CellWarnings(sp M, plan []PlanItem) []string {
 		out = append(out, strings.Replace(text, "%s", namedCells(ignored.cells[text]), 1))
 	}
 	for _, key := range unknown.order {
-		out = append(out, fmt.Sprintf("%s in %s is not a cell key that ajx knows, so it has no effect", Repr(key), namedCells(unknown.cells[key])))
+		hint := ""
+		if near := nearKey(key); near != "" {
+			hint = "; did you mean " + Repr(near) + "?"
+		}
+		out = append(out, fmt.Sprintf("%s in %s is not a cell key that ajx knows, so it has no effect%s", Repr(key),
+			namedCells(unknown.cells[key]), hint))
 	}
 	for _, text := range options.order {
 		out = append(out, namedCells(options.cells[text])+": "+text)

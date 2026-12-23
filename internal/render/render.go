@@ -471,6 +471,10 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 		mode = "ci"
 	}
 	settings := M{}
+	modelRequested := getd(rec(ex["requested"]), "model", cellM["model"])
+	if !spec.Takes(sp, cellM, "model") {
+		modelRequested = nil
+	}
 	effort := cellM["effort"]
 	if !spec.Takes(sp, cellM, "effort") {
 		effort = nil
@@ -573,7 +577,7 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 		"product": M{"name": pyfmt.Index(trial, "product"), "version": env["product_version_before"],
 			"version_after": env["product_version_after"]},
 		"agent": M{
-			"model_id": modelID, "model_requested": getd(rec(ex["requested"]), "model", cellM["model"]), "model_version": nil,
+			"model_id": modelID, "model_requested": modelRequested, "model_version": nil,
 			"harness_name": harnessName, "harness_version": rec(getd(env, "harness", M{}))["version_before"],
 			"harness_version_after": env["harness_version_after"], "settings": settings,
 		},

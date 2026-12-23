@@ -557,7 +557,8 @@ def prompt_args(text, *before):
     """How a text reaches an agent that takes it as an argument or on standard input: (arguments, stdin).
     An argument that starts with "-" is an option to most programs, and a long one cannot be passed at all,
     so such a text goes on standard input. `before`: what stands before the text as an argument."""
-    if text.startswith("-") or len(text.encode("utf-8", "replace")) > ARG_TEXT_BYTES:
+    # a wrapper that joins the command for a shell writes three more bytes for each '
+    if text.startswith("-") or len(text.encode("utf-8", "replace")) + 3 * text.count("'") > ARG_TEXT_BYTES:
         return [], text
     return [*before, text], None
 

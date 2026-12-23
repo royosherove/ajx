@@ -22,6 +22,7 @@ from pathlib import Path
 
 from . import plugins
 from . import model_catalog
+from .spec import said_takes
 from .spec import _ID as SLUG  # the same short-lowercase-slug rule spec.load applies to every name
 
 FOLDER_ENV = "@local"  # the implicit "fresh folder on your machine"; '@' can never be a profile name
@@ -432,8 +433,8 @@ def _isolates(name, profiles):
 
 
 def _ignores(takes):
-    """Which of model and effort an agent does not take; None: it does not say."""
-    return [key for key in ("model", "effort") if takes is not None and key not in takes]
+    """Which of model and effort an agent does not take; None: it does not say, and may read keys of its own."""
+    return None if takes is None else [key for key in ("model", "effort") if key not in takes]
 
 
 def options(trial, model):
@@ -454,8 +455,8 @@ def options(trial, model):
                           "verified": bool(getattr(cls, "verified_live", False)),
                           "reporter": bool(getattr(cls, "can_report", False)),
                           "clean": bool(getattr(cls, "clean_supported", False)),
-                          "default_auth": getattr(cls, "default_auth", "inherit"), "effort": "effort" in (getattr(cls, "takes", None) or ()),
-                          "ignores": _ignores(getattr(cls, "takes", None)),
+                          "default_auth": getattr(cls, "default_auth", "inherit"), "effort": "effort" in (said_takes(cls) or ()),
+                          "ignores": _ignores(said_takes(cls)),
                           "models": KNOWN_MODELS.get(name, []), "model_hint": model_catalog.hint(name)})
     for adapter, conf in (raw.get("adapters") or {}).items():
         # As the adapter itself answers (builtin/generic.py Declarative): clean when it declares how.

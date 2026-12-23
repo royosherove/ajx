@@ -27,7 +27,7 @@ def _with_prompt(argv, text, headless=False):
     (https://kiro.dev/docs/cli/headless/). A second --no-interactive would be an error."""
     args, stdin = prompt_args(text)
     if (headless or stdin is not None) and not {"--no-interactive", "--non-interactive"} & set(argv):
-        argv = argv + ["--no-interactive"]
+        argv = [*argv[:2], "--no-interactive", *argv[2:]]   # before the cell's own args: they can hold "--"
     return argv + args, stdin
 
 
