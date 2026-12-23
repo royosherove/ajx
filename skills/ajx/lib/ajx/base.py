@@ -96,7 +96,9 @@ def probe_command(argv, timeout, env=None):
                 if over is None and proc.poll() is not None:
                     over = time.monotonic()
                 if over is not None and time.monotonic() > over + 0.5:
-                    out, err = exc.output or b"", exc.stderr or b""  # it answered; a child it left holds the output
+                    out, err = exc.output or b"", exc.stderr or b""  # it ended; a child it left holds the output
+                    if not (out.strip() or err.strip()):  # without an answer nothing is checked
+                        probe["error"] = "it printed nothing, and a process it left still holds its output"
                     break
                 if over is None and time.monotonic() >= end:
                     probe["timed_out"] = True
@@ -126,7 +128,7 @@ def probe_command(argv, timeout, env=None):
         finally:
             _close_pipes(proc)
     probe["exit_code"] = proc.returncode
-    probe["ok"] = proc.returncode == 0 and not probe["timed_out"]
+    probe["ok"] = proc.returncode == 0 and not probe["timed_out"] and not probe["error"]
     text = out[-8000:] if out.strip() else err[-8000:]
     probe["output"] = text.decode(errors="replace").strip()
     return probe

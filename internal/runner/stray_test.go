@@ -24,6 +24,9 @@ func TestTeardownIsNotOkWhileAStoppedCommandRuns(t *testing.T) {
 	if _, err := r.Go(context.Background(), []string{"prepare", "execute", "teardown"}, true); err != nil {
 		t.Fatal(err)
 	}
+	if rec := render.TeardownRecord(r.State, M{}); rec["status"] != "failed" || len(render.CredentialLimitations(M{}, M{}, rec)) != 1 {
+		t.Errorf("a trial without a teardown: %v", rec)
+	}
 	td := util.MapOr(r.State["teardown"])
 	if td["status"] != "failed" || !strings.Contains(render.TeardownProblem("failed", r.State), "7 (deploy)") || !strings.Contains(strings.Join(logs, "\n"), "7 (deploy)") {
 		t.Errorf("teardown %v\n%s", td, strings.Join(logs, "\n"))

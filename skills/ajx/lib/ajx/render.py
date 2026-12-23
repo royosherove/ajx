@@ -257,12 +257,17 @@ def teardown_gone(record):
     return ((record or {}).get("environment_cleanup") or {}).get("teardown_repeatable") is False
 
 
+def _teardown_words(status, teardown):
+    left = teardown.get("still_running")
+    if not left:
+        return TEARDOWN_PROBLEMS[status]
+    text = (f"a command that ajx stopped still runs and can still make things: {', '.join(left)}; end it, "
+            "then run the teardown again")
+    return text if status == "failed" and not teardown.get("failed") else f"{TEARDOWN_PROBLEMS[status]}; {text}"
+
+
 def teardown_problem(status, state):
-    problem = TEARDOWN_PROBLEMS[status]
-    if left := (state.get("teardown") or {}).get("still_running"):
-        problem = (f"a command that ajx stopped still runs and can still make things: {', '.join(left)}; end it, "
-                   "then run the teardown again")
-    return problem + (f"; {_CONTAINER_GONE}" if teardown_gone(state) else "")
+    return _teardown_words(status, state.get("teardown") or {}) + (f"; {_CONTAINER_GONE}" if teardown_gone(state) else "")
 
 
 def left_container(state, run_id):
@@ -283,21 +288,23 @@ def left_container(state, run_id):
 
 
 def teardown_record(state, spec):
-    if not spec["teardown"]:
-        return {"status": "none defined"}
     summary = state.get("teardown")
+    left = (summary or {}).get("still_running")
+    if not spec["teardown"] and not left:
+        return {"status": "none defined"}
     if not summary:  # never ran, or ran before ajx recorded a teardown summary
         stage = (state.get("stages", {}).get("teardown") or {}).get("status")
         # "interrupted": cut by an ajx that did not record "unfinished" yet
         return {"status": "unchecked" if stage == "done" else "unfinished" if stage == "interrupted" else "not run"}
-    return {k: summary.get(k) for k in ("status", "commands", "failed")} | {"auth_error_lines": len(summary.get("auth_errors") or [])}
+    return {k: summary.get(k) for k in ("status", "commands", "failed")} | {
+        "auth_error_lines": len(summary.get("auth_errors") or [])} | ({"still_running": left} if left else {})
 
 
 def credential_limitations(env, verify, teardown):
     """Limitations for anything that makes the recorded environment, verification or cleanup untrustworthy."""
     out = []
-    problem = TEARDOWN_PROBLEMS.get((teardown or {}).get("status"))
-    if problem:
+    if (teardown or {}).get("status") in TEARDOWN_PROBLEMS:
+        problem = _teardown_words(teardown["status"], teardown)
         redo = _CONTAINER_GONE if teardown_gone(env) else "redo with --stages teardown,render"
         out.append(f"cleanup: {problem}; resources the task created outside the workspace may still exist "
                    f"(see teardown.json; {redo})")

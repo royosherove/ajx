@@ -926,7 +926,8 @@ class Run:
                     self._note_stray(stray)
         except BaseException:  # another Ctrl-C: no more waiting, but none stays
             for left in leftovers:
-                left.kill()
+                for stray in left.kill():
+                    self._note_stray(stray)
             raise
 
     def _note_stray(self, stray):
@@ -1143,14 +1144,16 @@ class Run:
                          f"`ajx run <trial> --runs {self.run_id} --stages {retry}`")
             raise
         write_json(self.run_dir / "teardown.json", results)
-        self._stop_check_leftovers()  # first: the answer below is about them too
         summary = envcheck.teardown_summary(results, len(self.spec["teardown"]), ran)
-        if left := self._strays():  # it can still make what the teardown was to remove
-            summary["still_running"] = left
-            if summary["status"] == "ok":
-                summary["status"] = "failed"
-        self.state["teardown"] = summary
-        self.save()
+        self.state["teardown"] = summary  # before the wait below: a Ctrl-C in it does not undo what has passed
+        try:
+            self._stop_check_leftovers()
+        finally:
+            if left := self._strays():  # it can still make what the teardown was to remove
+                summary["still_running"] = left
+                if summary["status"] == "ok":
+                    summary["status"] = "failed"
+            self.save()
         if self.state["teardown"]["status"] != "ok":
             self.log(f"[{self.run_id}] teardown {self.state['teardown']['status']}: resources the task created may "
                      f"still exist; see teardown.json, then `ajx run <trial> --runs {self.run_id} --stages {retry}`")

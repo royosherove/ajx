@@ -2988,6 +2988,8 @@
     }
 
     function failedCommands(r) {  // which cleanup commands failed, when the server says
+      const left = r.still_running || [];
+      if (left.length) return h("div", { class: "small", text: `A command that AJX stopped still runs: ${left.join(", ")}. End it, then retry the cleanup.` });
       const bad = (r.teardown_commands || []).filter((c) => c.exit_code !== 0 || c.timed_out || c.auth_errors);
       if (!bad.length) return null;
       return h("ul", { class: "lv-cmds" }, bad.map((c) => h("li", {},

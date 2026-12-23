@@ -1077,10 +1077,7 @@ func runLocal(parent context.Context, argv []string, cwd string, env map[string]
 	cmd.Env = util.EnvList(env)
 	var stdout, stderr strings.Builder
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
-	if errors.Is(err, exec.ErrWaitDelay) { // it answered and ended well; a child it left holds the output
-		err = nil
-	}
+	err := util.Answered(cmd.Run())
 	if parent.Err() != nil {
 		return "", -1, util.ErrInterrupted
 	}

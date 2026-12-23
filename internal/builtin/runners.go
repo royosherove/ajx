@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/royosherove/ajx/internal/plugin"
@@ -136,8 +135,7 @@ func dockerCall(c context.Context, limit time.Duration, env map[string]string, a
 	defer cancel()
 	cmd := exec.CommandContext(c, "docker", args...)
 	cmd.Env = util.EnvList(env)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	cmd.WaitDelay = time.Second
+	util.OwnGroup(cmd) // `docker` can be a script, and has helpers of its own
 	var o, e bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &o, &e
 	if err = cmd.Run(); err != nil && e.Len() == 0 {

@@ -799,7 +799,8 @@ def _run_docker(argv, *, timeout, grace, watch, **kwargs):
                     pass
                 raise
             finally:
-                proc.kill()
+                if proc.poll() is None:  # `docker` can be a script, and has helpers of its own
+                    end_session(proc.pid)
                 collect(proc)
     except KeyboardInterrupt as stop:
         stop.answered = proc is not None and proc.returncode is not None and proc.returncode >= 0

@@ -552,6 +552,9 @@ harness = "fake"
             run.go()
             self.assertEqual((run.state["teardown"]["status"], run.state["teardown"]["still_running"]), ("failed", ["7 (deploy)"]))
             self.assertIn("7 (deploy)", " ".join(logs))
+            record = render.teardown_record(run.state, {"teardown": []})  # also for a trial without a teardown
+            self.assertEqual(record["status"], "failed")
+            self.assertIn("7 (deploy)", render.credential_limitations({}, {}, record)[0])
             code, out = _run_cli(["status", str(tmp / "trial.toml")])
             self.assertEqual(code, 1)
             self.assertIn("CLEANUP NOT CONFIRMED f-r1: a command that ajx stopped still runs and can still make things: 7 (deploy)", out)
@@ -1655,6 +1658,15 @@ class DoctorValidateTest(unittest.TestCase):
         self.assertEqual(cli._doctor_directory(str(self.tmp / "link" / "x")), f"{self.tmp}/link is a dangling link")
         self.assertIsNone(cli._doctor_directory(str(self.tmp / "not" / "yet" / "made")))
         self.assertEqual(os.listdir(self.tmp / "ws") if (self.tmp / "ws").exists() else [], [])  # the probe is gone
+
+    def test_probe_command_does_not_wait_for_a_child_that_holds_the_output(self):
+        began = time.monotonic()
+        answered = base.probe_command(["sh", "-c", "echo v1; sleep 60 &"], 30)
+        self.assertEqual((answered["ok"], answered["output"], answered["timed_out"]), (True, "v1", False))
+        silent = base.probe_command(["sh", "-c", "sleep 60 &"], 30)
+        self.assertEqual((silent["ok"], silent["timed_out"]), (False, False))
+        self.assertIn("printed nothing", base.probe_failure(silent))
+        self.assertLess(time.monotonic() - began, 15)
 
     def test_probe_command_keeps_the_time_limit_and_leaves_nothing_running(self):
         # A child that outlives the program and holds its output open must not hold doctor.

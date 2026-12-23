@@ -65,12 +65,21 @@ func TeardownGone(record M) bool {
 	return rec(rec(record)["environment_cleanup"])["teardown_repeatable"] == false
 }
 
+func teardownWords(status string, teardown M) string {
+	left := util.Strings(teardown["still_running"])
+	if len(left) == 0 {
+		return TeardownProblems[status]
+	}
+	text := "a command that ajx stopped still runs and can still make things: " + strings.Join(left, ", ") + "; end it, then run the teardown again"
+	if status == "failed" && len(util.List(teardown["failed"])) == 0 {
+		return text
+	}
+	return TeardownProblems[status] + "; " + text
+}
+
 // TeardownProblem is the text of TeardownProblems for one attempt.
 func TeardownProblem(status string, state M) string {
-	problem := TeardownProblems[status]
-	if left := util.Strings(rec(state["teardown"])["still_running"]); len(left) > 0 {
-		problem = "a command that ajx stopped still runs and can still make things: " + strings.Join(left, ", ") + "; end it, then run the teardown again"
-	}
+	problem := teardownWords(status, rec(state["teardown"]))
 	if TeardownGone(state) {
 		return problem + "; " + containerGone
 	}
@@ -606,7 +615,7 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 
 // TeardownRecord summarizes the task teardown for run.json.
 func TeardownRecord(state, sp M) M {
-	if !util.Truthy(sp["teardown"]) {
+	if !util.Truthy(sp["teardown"]) && !util.Truthy(rec(state["teardown"])["still_running"]) {
 		return M{"status": "none defined"}
 	}
 	summary := rec(state["teardown"])
@@ -620,15 +629,20 @@ func TeardownRecord(state, sp M) M {
 		}
 		return M{"status": "not run"}
 	}
-	return M{"status": summary["status"], "commands": summary["commands"], "failed": summary["failed"],
+	out := M{"status": summary["status"], "commands": summary["commands"], "failed": summary["failed"],
 		"auth_error_lines": int64(len(util.List(summary["auth_errors"])))}
+	if util.Truthy(summary["still_running"]) {
+		out["still_running"] = summary["still_running"]
+	}
+	return out
 }
 
 // CredentialLimitations are limitations for anything that makes the recorded
 // environment, verification or cleanup untrustworthy.
 func CredentialLimitations(env, verify, teardown M) []string {
 	var out []string
-	if problem, ok := TeardownProblems[util.S(rec(teardown)["status"])]; ok {
+	if status := util.S(rec(teardown)["status"]); TeardownProblems[status] != "" {
+		problem := teardownWords(status, rec(teardown))
 		redo := "redo with --stages teardown,render"
 		if TeardownGone(env) {
 			redo = containerGone

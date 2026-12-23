@@ -648,6 +648,15 @@ func OwnGroup(cmd *exec.Cmd) {
 	cmd.WaitDelay = time.Second
 }
 
+// Answered is err, or nil when the program answered and ended well and only a
+// child it left still holds its output (WaitDelay ended that wait).
+func Answered(err error) error {
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return nil
+	}
+	return err
+}
+
 // Output runs argv with a timeout and returns combined stdout (or stderr when
 // stdout is empty), trimmed, and the error. A cancelled ctx ends the program
 // and its children (nil: only the time limit does).
@@ -668,10 +677,7 @@ func Output(ctx context.Context, argv []string, timeout time.Duration, env map[s
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	err := cmd.Run()
-	if errors.Is(err, exec.ErrWaitDelay) { // it answered and ended well; a child it left holds the output
-		err = nil
-	}
+	err := Answered(cmd.Run())
 	if cmd.Process != nil {
 		killpg(cmd.Process.Pid, syscall.SIGKILL) // what it left, as after every probe
 	}

@@ -549,7 +549,7 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 	}
 	// cleanup
 	switch {
-	case len(util.List(sp["teardown"])) == 0:
+	case len(util.List(sp["teardown"])) == 0 && util.Get(st, "teardown", "still_running") == nil:
 		r.Cleanup = "none defined"
 	case util.Truthy(st["teardown"]):
 		r.Cleanup = util.S(util.Get(st, "teardown", "status"))

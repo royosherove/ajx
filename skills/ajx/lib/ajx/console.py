@@ -1233,7 +1233,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
             "checks": [{"name": c.get("name"), "passed": c.get("passed"), "detail": _clip(c.get("detail"), 200),
                         "location": c.get("location") or (c.get("definition") or {}).get("location")}
                        for c in verify.get("checks") or []]},
-        "teardown": teardown,
+        "teardown": teardown, "still_running": (st.get("teardown") or {}).get("still_running") or [],
         "teardown_commands": [{"cmd": _clip(c.get("cmd"), 200), "exit_code": c.get("exit_code"),
                                "timed_out": bool(c.get("timed_out")), "location": c.get("location"),
                                "auth_errors": bool(c.get("auth_errors"))}
