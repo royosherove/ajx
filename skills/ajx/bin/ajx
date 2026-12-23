@@ -1129,18 +1129,17 @@ def _cleanup_owed(out, state):
     """What a run that did not get to its end may have left: the trial has [[teardown]] commands with no recorded end,
     or the attempt has a container. "" when neither. A pause (--stages prepare,execute) is no such run."""
     status = {name: (mark or {}).get("status") for name, mark in state["stages"].items()}
-    wanted = state.get("wanted") or ()   # what the last run of this attempt set out to do; an older ajx did not say
-    if not {"running", "interrupted", "error"} & set(status.values()) and not {"teardown", "release"} & set(wanted):
-        return ""
+    # `wanted`: what the last run of this attempt set out to do; an older ajx did not say
+    due = ("teardown", "release") if {"running", "interrupted", "error"} & set(status.values()) else state.get("wanted") or ()
     try:
         commands = (read_json(out / "matrix-plan.json", {}).get("task_inputs") or {}).get("teardown")
     except (OSError, ValueError, AttributeError):
         commands = None
     owed, teardown = [], status.get("teardown")
     finished = teardown in ("done", "interrupted") or (state.get("teardown") or {}).get("status") == "ok"
-    if commands and not finished and (status.get("prepare") == "done" or state.get("setup_started")):
+    if commands and not finished and "teardown" in due and (status.get("prepare") == "done" or state.get("setup_started")):
         owed.append("no finished teardown is on record")
-    if (state.get("environment") or {}).get("name") and not state.get("environment_cleanup"):
+    if (state.get("environment") or {}).get("name") and not state.get("environment_cleanup") and "release" in due:
         owed.append(f"its container {state['environment']['name']} may still run")
     return ", and ".join(owed)
 

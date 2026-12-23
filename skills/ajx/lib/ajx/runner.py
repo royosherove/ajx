@@ -1292,7 +1292,8 @@ class Run:
         elif self.state["teardown"]["status"] == "skipped":
             folder = shlex.quote(str(ctx["workspace"]))
             self.log(f"[{self.run_id}] teardown skipped: its commands run in {ctx['workspace']}, and that folder is gone. "
-                     f"Resources the task created may still exist. Make the folder again (`mkdir -p {folder}`), then `ajx "
+                     f"Resources the task created may still exist. If the files can come back (a disk that is not mounted), bring "
+                     f"them back first. Else make the folder again (`mkdir -p {folder}`), then `ajx "
                      f"run <trial> --runs {self.run_id} --stages {retry}`")
         elif self.state["teardown"]["status"] != "ok":
             self.log(f"[{self.run_id}] teardown {self.state['teardown']['status']}: resources the task created may "
@@ -1905,7 +1906,7 @@ class Run:
                 self.log(f"[{self.run_id}] skip {stage}: prerequisites {PREREQS.get(stage)} not reached")
                 continue
             self._gate.open = True  # no stop is being answered here
-            unstopped = None
+            unstopped, again = None, stage == "verify" and self.status(stage) == "error"
             try:
                 # Inside the try: an interruption while marking still takes the handled cleanup below.
                 if stage not in CLEANUP_STAGES:
@@ -1926,6 +1927,9 @@ class Run:
                         except ProcessRecoveryError as problem:
                             unstopped = problem
                     raise
+                for late in ("normalize", "measure", "render") if again else ():
+                    if late in wanted:  # the digest and the pages say that there is no verdict
+                        self.state["stages"].pop(late, None)
                 self.mark(stage, "done")
             except Exception as exc:  # noqa: BLE001
                 self._mark_anyway(stage, "error", error=f"{type(exc).__name__}: {exc}", trace=traceback.format_exc()[-3000:])

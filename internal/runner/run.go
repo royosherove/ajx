@@ -1173,7 +1173,7 @@ func (r *Run) stageTeardown() error {
 			"release,render,archive` gives up the environment", r.RunID, ctx.Workspace, r.RunID))
 	} else if status == "skipped" {
 		r.Log(fmt.Sprintf("[%s] teardown skipped: its commands run in %s, and that folder is gone. Resources the task created may still "+
-			"exist. Make the folder again (`mkdir -p %s`), then `ajx run <trial> --runs %s --stages %s`", r.RunID, ctx.Workspace,
+			"exist. If the files can come back (a disk that is not mounted), bring them back first. Else make the folder again (`mkdir -p %s`), then `ajx run <trial> --runs %s --stages %s`", r.RunID, ctx.Workspace,
 			util.ShellQuote(ctx.Workspace), r.RunID, retry))
 	} else if status := util.S(util.Get(r.State, "teardown", "status")); status != "ok" {
 		r.Log(fmt.Sprintf("[%s] teardown %s: resources the task created may still exist; see teardown.json, "+

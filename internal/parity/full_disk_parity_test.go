@@ -95,6 +95,12 @@ func TestParityFilesThatComeBackAreJudged(t *testing.T) {
 		if v := readJSON(filepath.Join(dir, attempt, "verify.json")); v["outcome"] != "succeeded" {
 			t.Errorf("verdict: %v", v["outcome"])
 		}
+		if v := readJSON(filepath.Join(dir, attempt, "run.json")); v["task_outcome_verified"] != "succeeded" {
+			t.Errorf("run.json, which the pages are made from: %v", v["task_outcome_verified"])
+		}
+		if data, _ := os.ReadFile(filepath.Join(dir, attempt, "digest.md")); strings.Contains(string(data), "No verdict") {
+			t.Error("the digest still says that there is no verdict")
+		}
 		if _, err := os.Stat(filepath.Join(dir, attempt, "workspace", "result.txt")); err != nil {
 			t.Error("the result is not in the run folder: ", err)
 		}

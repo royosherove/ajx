@@ -74,8 +74,8 @@ def write_json(path, data):
     write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
 
-def write_text(path, text):
-    """A whole file or none: a page that a full disk cut would be refused later as a file that is not ajx's."""
+def write_text(path, text, mode=None):
+    """A whole file or none."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     # Always a new file: what already holds the name <path>.tmp, a person's file or a link, is neither
@@ -89,11 +89,26 @@ def write_text(path, text):
             tmp = path.with_suffix(f"{path.suffix}.{secrets.token_hex(4)}.tmp")
     try:
         with handle:
+            if mode is not None:
+                os.chmod(tmp, mode)
             handle.write(text)
         tmp.replace(path)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+
+def write_page(path, text):
+    """write_text for a page: one that a full disk cut would be refused later as a file that is not ajx's. What the
+    person made of the file stays: its mode; and a link, a second name or a write protection is met as before."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return write_text(path, text)
+    if not stat.S_ISREG(info.st_mode) or not info.st_mode & stat.S_IWUSR or info.st_nlink > 1:
+        Path(path).write_text(text, encoding="utf-8")
+        return
+    write_text(path, text, stat.S_IMODE(info.st_mode))
 
 
 def write_record(path, data):

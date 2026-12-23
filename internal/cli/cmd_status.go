@@ -348,19 +348,18 @@ func cleanupOwed(out string, state util.M) string {
 		status := util.S(util.Get(s, "status"))
 		trouble = trouble || status == "running" || status == "interrupted" || status == "error"
 	}
-	wanted := util.Strings(state["wanted"]) // what the last run of this attempt set out to do; an older ajx did not say
-	if !trouble && !util.Contains(wanted, "teardown") && !util.Contains(wanted, "release") {
-		return ""
+	due := func(stage string) bool { // `wanted`: what the last run of this attempt set out to do; an older ajx did not say
+		return trouble || util.Contains(util.Strings(state["wanted"]), stage)
 	}
 	var owed []string
 	commands := util.List(util.Get(util.ReadMap(filepath.Join(out, "matrix-plan.json")), "task_inputs", "teardown"))
 	started := util.Get(state, "stages", "prepare", "status") == "done" || util.Truthy(state["setup_started"])
 	teardown := util.S(util.Get(state, "stages", "teardown", "status"))
 	finished := teardown == "done" || teardown == "interrupted" || util.Get(state, "teardown", "status") == "ok"
-	if len(commands) > 0 && started && !finished {
+	if len(commands) > 0 && started && !finished && due("teardown") {
 		owed = append(owed, "no finished teardown is on record")
 	}
-	if name := util.S(util.Get(state, "environment", "name")); name != "" && len(util.MapOr(state["environment_cleanup"])) == 0 {
+	if name := util.S(util.Get(state, "environment", "name")); name != "" && len(util.MapOr(state["environment_cleanup"])) == 0 && due("release") {
 		owed = append(owed, "its container "+name+" may still run")
 	}
 	return strings.Join(owed, ", and ")
@@ -369,7 +368,7 @@ func cleanupOwed(out string, state util.M) string {
 func countBad(rows []runRow) int {
 	n := 0
 	for _, r := range rows {
-		if r.note != "" {
+		if r.note != "" || r.owed {
 			n++
 		}
 		for i, s := range runner.Stages {

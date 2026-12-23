@@ -432,6 +432,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			r.Log(fmt.Sprintf("[%s] skip %s: prerequisites %s not reached", r.RunID, stage, pyTuple(Prereqs[stage])))
 			continue
 		}
+		again := stage == "verify" && r.Status(stage) == "error"
 		var err error
 		if r.interrupted() {
 			// The interruption landed between stages: Python marks the next stage interrupted.
@@ -439,6 +440,13 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		} else if err = r.begin(stage); err == nil {
 			err = r.callStage(stage)
 			if err == nil && !r.interrupted() {
+				if again { // the digest and the pages say that there is no verdict
+					for _, s := range []string{"normalize", "measure", "render"} {
+						if util.Contains(wanted, s) {
+							delete(r.stages(), s)
+						}
+					}
+				}
 				err = r.mark(stage, "done", nil)
 			}
 		}
