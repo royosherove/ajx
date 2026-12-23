@@ -219,25 +219,8 @@ func LockRecord(output string, named ...string) (M, error) {
 // Its record names that run, which is not at work here. Another machine can see
 // other numbers for the same folder: its lock always counts.
 func lockCopied(path string, record M) bool {
-	if util.S(record["host"]) != hostname() {
-		return false
-	}
-	if place := util.Map(record["place"]); place != nil {
-		return copyOf(place, filepath.Dir(path))
-	}
-	// The lock of an older ajx does not say its folder. An attempt here that was made in another one, where the
-	// same lock lies, does.
-	out := resolvePath(filepath.Dir(path))
-	runs, _ := os.ReadDir(filepath.Join(out, "runs"))
-	for _, run := range runs {
-		dir := filepath.Join(out, "runs", run.Name())
-		made := madeIn(dir, util.ReadMap(filepath.Join(dir, "state.json")), nil)
-		if first := filepath.Dir(filepath.Dir(made)); made != "" && !sameFolder(first, out) &&
-			util.PyJSON(util.ReadMap(filepath.Join(first, ".lock"))) == util.PyJSON(record) {
-			return true
-		}
-	}
-	return false
+	place := util.Map(record["place"])
+	return place != nil && util.S(record["host"]) == hostname() && copyOf(place, filepath.Dir(path))
 }
 
 // besideLock is a second lock on the same output folder, kept outside of it.

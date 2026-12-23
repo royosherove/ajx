@@ -56,19 +56,6 @@ func madeIn(runDir string, state, sp M) string {
 	return resolvePath(filepath.Join(filepath.Dir(was), rel))
 }
 
-// sameAttempt: first is another folder than runDir (not the same one under
-// another path) and holds the attempt of state, told by its token.
-func sameAttempt(first, runDir string, state M) bool {
-	return !sameFolder(first, runDir) && util.S(state["run_token"]) != "" &&
-		util.S(util.ReadMap(filepath.Join(first, "state.json"))["run_token"]) == util.S(state["run_token"])
-}
-
-func sameFolder(a, b string) bool {
-	one, err1 := os.Stat(a)
-	two, err2 := os.Stat(b)
-	return err1 == nil && err2 == nil && os.SameFile(one, two)
-}
-
 // locate compares a run folder with the one its state was made in. from is that
 // folder, "" when it is this one; copied: this is not that folder, renamed or moved,
 // but a copy of it.
@@ -101,8 +88,8 @@ func MadeElsewhere(runDir string, state M) bool {
 // other folder, which may be healthy: nobody may be told to end that.
 func CopiedAttempt(runDir string, state M) string {
 	from, copied := locate(runDir, state, nil)
-	if !copied || util.S(util.Get(state, "place", "ino")) == "" && !sameAttempt(from, runDir, state) {
-		return "" // an older ajx kept only the path: without the attempt there, this folder was renamed or moved
+	if !copied || util.S(util.Get(state, "place", "ino")) == "" {
+		return "" // an older ajx kept only the path, which does not tell a copy from a folder that was renamed
 	}
 	here := resolvePath(runDir)
 	mine := "Its worker and what its setup made belong to that folder, so there is nothing to stop or clean up here."

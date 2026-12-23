@@ -65,23 +65,10 @@ func TestParityStatusAlwaysAnswers(t *testing.T) {
 				t.Errorf("%s: the copy says %q\n%s", impl, words, res.stdout)
 			}
 		}
-		// An older ajx kept neither the folder's place in the state nor in the lock. A renamed folder is no copy.
+		// An older ajx kept no place. It is told as before: a path alone does not tell a copy from a renamed folder.
 		delete(state, "place")
-		host, _ := os.Hostname()
-		started, _ := util.ProcessStart(os.Getpid())
-		live := util.M{"host": host, "pid": os.Getpid(), "started": started, "at": "2020-01-01T00:00:00.000Z"}
-		for _, dir := range []string{first, second} {
-			for name, data := range map[string]util.M{"runs/a-r1/state.json": state, ".lock": live} {
-				if err := util.WriteJSON(filepath.Join(dir, "out", name), data); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
-		if res := runCLI(t, impl, base, "status", out); strings.Contains(res.stdout, "is a copy") || strings.Contains(res.stdout, "abandoned") {
-			t.Errorf("%s: the older ajx still runs it\n%s", impl, res.stdout)
-		}
-		if res := runCLI(t, impl, base, "status", filepath.Join(second, "out")); !strings.Contains(res.stdout, "a-r1 is a copy") {
-			t.Errorf("%s: a copy of an older ajx's folder\n%s", impl, res.stdout)
+		if err := util.WriteJSON(file, state); err != nil {
+			t.Fatal(err)
 		}
 		os.Remove(lock)
 		renamed := filepath.Join(base, "renamed")
@@ -90,18 +77,6 @@ func TestParityStatusAlwaysAnswers(t *testing.T) {
 		}
 		if res := runCLI(t, impl, base, "status", filepath.Join(renamed, "out")); !strings.Contains(res.stdout, "a-r1 was abandoned during execute") {
 			t.Errorf("%s: a renamed folder of an older ajx\n%s", impl, res.stdout)
-		}
-		// Nor when a new folder with another attempt has the old name now.
-		other := util.Copy(state)
-		other["run_token"] = "another"
-		if err := util.WriteJSON(file, other); err != nil {
-			t.Fatal(err)
-		}
-		if res := runCLI(t, impl, base, "status", filepath.Join(renamed, "out")); !strings.Contains(res.stdout, "a-r1 was abandoned during execute") {
-			t.Errorf("%s: a renamed folder of an older ajx beside a new one of its old name\n%s", impl, res.stdout)
-		}
-		if err := os.RemoveAll(first); err != nil {
-			t.Fatal(err)
 		}
 		if err := os.Rename(renamed, first); err != nil {
 			t.Fatal(err)

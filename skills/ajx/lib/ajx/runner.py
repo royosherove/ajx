@@ -662,27 +662,8 @@ _LOCK_FDS = {}  # lock path -> the open handle that carries the kernel lock
 def lock_copied(path, info):
     """The lock file came along in a copy of a folder whose run went on. Its record names that run, which is
     not at work here. Another machine can see other numbers for the same folder: its lock always counts."""
-    if info.get("host") != socket.gethostname():
-        return False
-    if isinstance(info.get("place"), dict):
-        return _copy_of(info["place"], Path(path).parent)
-    # The lock of an older ajx does not say its folder. An attempt here that was made in another one, where the same
-    # lock lies, does.
-    out = Path(os.path.realpath(Path(path).parent))
-    try:
-        runs = sorted((out / "runs").iterdir())
-    except OSError:
-        return False
-    for run in runs:
-        try:
-            state = read_json(run / "state.json", {})
-            made = _made_in(run, state) if isinstance(state, dict) else ""
-        except (OSError, ValueError, AttributeError, TypeError):
-            continue
-        first = Path(made).parent.parent if made else out
-        if not _same_folder(first, out) and _lock_record(first / ".lock") == info:
-            return True
-    return False
+    place = info.get("place")
+    return isinstance(place, dict) and info.get("host") == socket.gethostname() and _copy_of(place, Path(path).parent)
 
 
 # A second lock on the same output folder, kept outside of it. The .lock goes when someone removes the folder
@@ -1464,23 +1445,6 @@ def _made_in(run_dir, state, spec=None):
     return os.path.realpath(Path(was).parent / here.relative_to(Path(spec["path"]).parent))
 
 
-def _same_attempt(first, run_dir, state):
-    """`first` is another folder than run_dir (not the same one under another path) and holds the attempt of `state`,
-    told by its token."""
-    try:
-        return bool(state.get("run_token")) and not _same_folder(first, run_dir) \
-            and read_json(Path(first) / "state.json", {}).get("run_token") == state["run_token"]
-    except (OSError, ValueError, AttributeError):
-        return False
-
-
-def _same_folder(one, two):
-    try:
-        return os.path.samefile(one, two)
-    except OSError:
-        return False
-
-
 def _locate(run_dir, state, spec=None):
     """Compare a run folder with the one its state was made in: (that folder, "" when it is this one; whether
     this is a copy of it and not the folder itself, renamed or moved)."""
@@ -1503,8 +1467,8 @@ def copied_attempt(run_dir, state):
     Its records name the worker of the other folder, which may be healthy: nobody may be told to end that."""
     made, copied = _locate(run_dir, state)
     place = state.get("place")
-    if not copied or not (isinstance(place, dict) and place.get("ino")) and not _same_attempt(made, run_dir, state):
-        return ""  # an older ajx kept only the path: without the attempt there, this folder was renamed or moved
+    if not copied or not (isinstance(place, dict) and place.get("ino")):
+        return ""  # an older ajx kept only the path, which does not tell a copy from a folder that was renamed
     here, where = os.path.realpath(run_dir), made
     mine = "Its worker and what its setup made belong to that folder, so there is nothing to stop or clean up here."
     next_ = "How it goes there: ajx status '" + str(Path(made).parent.parent).replace("'", "'\"'\"'") + "'"
