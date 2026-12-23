@@ -174,7 +174,10 @@ def _claude(query):
         return found
     if not here:
         return OPEN, ""
-    if not _at_least(query.ask(query.binary, "--version")["output"], CLAUDE_VERSION, CLAUDE_STATUS_SINCE):
+    version = query.ask(query.binary, "--version")
+    if not version["ok"]:
+        return OPEN, f"`claude --version` gave no answer ({probe_failure(version)})"
+    if not _at_least(version["output"], CLAUDE_VERSION, CLAUDE_STATUS_SINCE):
         return OPEN, ("`claude auth status` can say it, but this Claude Code is older than 2.1.325, where asking is safe: "
                       "update it")
     probe = query.ask(query.binary, "auth", "status")
@@ -228,7 +231,10 @@ def _codex(query):
         return OPEN, ""
     if saved and query.clean:  # ajx copies the file from there
         query = query._replace(env=there)
-    if not _at_least(query.ask(query.binary, "--version")["output"], CODEX_VERSION, CODEX_STATUS_SINCE):
+    version = query.ask(query.binary, "--version")
+    if not version["ok"]:
+        return OPEN, f"`codex --version` gave no answer ({probe_failure(version)})"
+    if not _at_least(version["output"], CODEX_VERSION, CODEX_STATUS_SINCE):
         return OPEN, "`codex login status` can say it, but this Codex is older than 0.30.0, where asking is safe: update it"
     state, text = _status(query, query.binary, "login", "status")
     if state == OUT:

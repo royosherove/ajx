@@ -29,6 +29,7 @@ Public quickstart: https://ajx.dev/agents/
 """
 
 import argparse
+import contextlib
 from decimal import Decimal
 import hashlib
 import io
@@ -460,25 +461,44 @@ def _ask_sign_in(query, ready, identity):
     return probe, sign_in.sign_in_of(query)
 
 
-def _agent_missing(binary, where, path):
+def _agent_missing(binary, where, path, under):
     """Where the program is not, and the line that cures it."""
     text = f"{binary} is not on {where} ({path})"
     found = which(binary)
     if found and "/" not in binary:
         found = os.path.abspath(found)
-        return f'{text}. Yours is {found}: add PATH = "{os.path.dirname(found)}:{path}" under [env]'
-    return text + ". Install it, or add its folder to PATH under [env]"
+        return f'{text}. Yours is {found}: add PATH = "{os.path.dirname(found)}:{path}" {under}'
+    return text + ". Install it, or add its folder to PATH " + under
 
 
-def _agent_off_path(binary, path):
-    """Why a worker without an environment profile cannot start: ajx finds the program on its own PATH, but
-    the worker gets the PATH of [env]."""
-    if not binary or "/" in binary or not which(binary) or shutil.which(binary, path=path):
-        return None
-    return _agent_missing(binary, "the PATH that this trial gives the worker", path)
+def _path_setting(cell, auth):
+    """Where the PATH of a cell is written: the later one wins."""
+    if "PATH" in auth.env():
+        return f"in the env of [auth.{auth.profile}]"
+    return "in the env of this cell" if "PATH" in (cell.get("env") or {}) else "under [env]"
 
 
-def _doctor_agent(spec, cell, harness, rn, ctx, may_install):
+def _plain_agent(harness, env, ws, under, run):
+    """Why a worker without an environment profile cannot start. ajx finds the program from its own folder and
+    PATH, but the worker starts in its workspace, with the PATH of the trial."""
+    binary, path = harness.binary, env.get("PATH", "")
+    if not binary or not which(binary) or os.path.isabs(binary):
+        return ""  # the line of the agent above says it
+    if "/" in binary:
+        return "" if os.path.exists(os.path.join(ws, binary)) else (
+            f"{binary} is not among the starting files: the worker looks for it from its own folder. Write its full path")
+    found = shutil.which(binary, path=path)
+    if not found:
+        return _agent_missing(binary, "the PATH that this trial gives the worker", path, under)
+    if harness.version_argv and harness.version_argv[0] == binary and path != os.environ.get("PATH", ""):
+        probe = run(ws, env, *harness.version_argv)
+        if not probe["ok"]:
+            return (f"{found} is there and does not start with the PATH that this trial gives the worker "
+                    f"({probe_failure(probe)}: {_one_line(probe['output'])})")
+    return ""
+
+
+def _doctor_agent(spec, cell, harness, rn, ctx, under, may_install):
     """(path, before, problem): the agent's program where prepare will look for it: with an agent configuration
     on the caller's PATH, and else on the PATH of the environment. A step before that may install it."""
     if specmod.agent_configuration_for(spec, cell):
@@ -491,9 +511,9 @@ def _doctor_agent(spec, cell, harness, rn, ctx, may_install):
     if res["exit_code"] != 0:
         # The folders of the environment that hold more than what a run puts there.
         own = [d for d in env.get("PATH", "").split(":") if d and not d.startswith(ctx["home_dir"] + "/")]
-        return "", may_install, _agent_missing(binary, "the PATH that this environment gives the worker", ":".join(own))
+        return "", may_install, _agent_missing(binary, "the PATH that this environment gives the worker", ":".join(own), under)
     path = res["stdout"].strip()
-    if harness.version_argv:
+    if harness.version_argv and harness.version_argv[0] == binary:  # another program says nothing about this one
         res = ask_tool([binary, *harness.version_argv[1:]], ctx["workspace"], env)
         if res["exit_code"] != 0 or res["timed_out"]:
             said = _one_line(res["stderr"] or res["stdout"])
@@ -589,8 +609,12 @@ def cmd_doctor(args):
     if spec:
         for warning in envcheck.shell_syntax_warnings(spec):
             print(f"    WARNING {warning}")
-        with _doctor_scratch(spec) as tmp:
-            ok &= _doctor_cells(spec, Path(tmp), skipped if offline else None, unchecked, failed_sign_ins, late_sign_ins, not_proven)
+        link = runner.broken_link(spec)
+        if link:  # no copy of the starting files can be made, here or in a run
+            print(f"    FAILED starting files: {link} is a link that leads nowhere")
+            ok = False
+        with contextlib.nullcontext() if link else _doctor_scratch(spec) as tmp:
+            ok &= not link and _doctor_cells(spec, Path(tmp), skipped if offline else None, unchecked, failed_sign_ins, late_sign_ins, not_proven)
         for cmd in spec["verify"]:
             print(f"verify  {cmd['type']:10s} {cmd['name']}")
         print(f"workspace_root={spec['trial']['workspace_root']} output_dir={spec['trial']['output_dir']}")
@@ -825,7 +849,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
                 uncheck(cell["id"], "agent program", f"Only the image can tell whether it holds {agent}. `ajx run` looks for "
                         "it in prepare, and starts no worker without it")
             else:
-                path, before, problem = _doctor_agent(spec, cell, harness, rn, ctx, may_install)
+                path, before, problem = _doctor_agent(spec, cell, harness, rn, ctx, _path_setting(cell, auth), may_install)
                 if not problem:
                     agent = path
                     print(f"    agent program in this environment: {path}")
@@ -874,6 +898,8 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
                 probs = []  # it runs with the person's own configuration, which has a sign-in in another place
             auth_probe, (state, text) = _ask_sign_in(query, not probs, lambda: once(
                 ("auth", auth.profile, auth.harness, sig(ask_env)), lambda: envcheck.probe_auth_identity(auth, ask_env)))
+            if not here and (auth_probe["error"] or "").startswith(NO_PROGRAM):
+                auth_probe = unchecked_probe()  # nothing was asked: the program is where the worker runs
         if not offline and not here and state != sign_in.OUT and not envcheck.auth_probe_failure(auth_probe):
             # A docker runner hands over the variables that ajx gives, and no others.
             state, text = _sign_in_there(query._replace(env={**view["intended"], **view["launch"]} if rn.name == "docker" else eff))
@@ -931,14 +957,21 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
             ok = False
             late_sign_ins.append(auth.profile) if unsigned else sign_in_failed(auth.profile)
         if not profile and here:
-            problem = _agent_off_path(agent, view["process"].get("PATH", ""))
-            if problem:
+            problem = _plain_agent(harness, view["process"], ws, _path_setting(cell, auth), run)
+            if problem and may_install:
+                uncheck(cell["id"], "agent program", _failed_here(problem, "", may_install))
+            elif problem:
                 print(f"    FAILED agent program: {problem}")
                 ok = False
         elif not profile:
-            problem, missing = rn.ask(eff) if rn.name == "docker" and not offline and hasattr(rn, "ask") else ("", "")
+            problem, missing, prefix = "", "", (getattr(rn, "conf", None) or {}).get("prefix")
+            if rn.name == "docker" and not offline and hasattr(rn, "ask"):
+                problem, missing = rn.ask(eff, lambda *argv: once(("docker", argv, sig(eff)), lambda: probe_command(argv, 10, eff)))
+            elif rn.name == "wrapper" and prefix and not set("{/ ") & set(str(prefix[0])) and not shutil.which(
+                    str(prefix[0]), path=eff.get("PATH", "")):
+                problem = f"{prefix[0]} is not on the PATH that starts it ({eff.get('PATH', '')})"
             if problem:
-                print(f"    FAILED docker runner: {problem}")
+                print(f"    FAILED {rn.name} runner: {problem}")
                 ok = False
             uncheck(cell["id"], "agent program", f"{missing}Only the place where the worker runs can tell whether it has {agent}. "
                     "`ajx run` does not look: without it the worker fails at its start")

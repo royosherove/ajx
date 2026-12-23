@@ -328,12 +328,22 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			r.line("    WARNING %s", w)
 		}
 		r.doc["shell_syntax_warnings"] = strs(warnings)
-		tmp, err := doctorScratch(sp)
+		tmp, err := "", error(nil)
+		if runner.BrokenLink(sp) == "" {
+			tmp, err = doctorScratch(sp)
+		}
 		if err != nil {
 			return 1, err
 		}
-		cellsOK, err := doctorCells(sp, tmp, r, offline)
-		removeScratch(tmp)
+		cellsOK := false
+		if link := runner.BrokenLink(sp); link != "" { // no copy of the starting files can be made, here or in a run
+			r.line("    FAILED starting files: %s is a link that leads nowhere", link)
+		} else {
+			cellsOK, err = doctorCells(sp, tmp, r, offline)
+		}
+		if tmp != "" {
+			removeScratch(tmp)
+		}
 		if err != nil {
 			return 1, err
 		}
@@ -711,7 +721,7 @@ func (q signInAsk) ask(ready bool) (plugin.CommandProbe, builtin.SignIn) {
 // doctorAgent looks for the agent's program where prepare will look for it: with
 // an agent configuration on the caller's PATH, and else on the PATH of the
 // environment. A step before that may install it: before names the step.
-func doctorAgent(ctx context.Context, sp, cell util.M, h plugin.Harness, managed plugin.ManagedRunner, pctx *plugin.Ctx, mayInstall string) (path, before, problem string, err error) {
+func doctorAgent(ctx context.Context, sp, cell util.M, h plugin.Harness, managed plugin.ManagedRunner, pctx *plugin.Ctx, under, mayInstall string) (path, before, problem string, err error) {
 	binary := h.Base().BinaryName
 	if spec.AgentConfigurationFor(sp, cell) != nil {
 		path, _, err := agentconfig.Check(pctx, h, util.S(util.Get(sp, "trial", "workspace_root")), util.S(util.Get(sp, "task", "fixture_dir")))
@@ -735,11 +745,11 @@ func doctorAgent(ctx context.Context, sp, cell util.M, h plugin.Harness, managed
 				own = append(own, dir)
 			}
 		}
-		problem = agentMissing(binary, "the PATH that this environment gives the worker", strings.Join(own, ":"))
+		problem = agentMissing(binary, "the PATH that this environment gives the worker", strings.Join(own, ":"), under)
 		return "", mayInstall, problem, nil
 	}
 	path = strings.TrimSpace(util.S(res["stdout"]))
-	if argv := h.Base().VersionArgv; len(argv) > 0 {
+	if argv := h.Base().VersionArgv; len(argv) > 0 && argv[0] == binary { // another program says nothing about this one
 		res, err := ask(append([]string{binary}, argv[1:]...)...)
 		if err != nil {
 			return "", "", "", err
@@ -753,29 +763,51 @@ func doctorAgent(ctx context.Context, sp, cell util.M, h plugin.Harness, managed
 }
 
 // agentMissing says where the program is not, and the line that cures it.
-func agentMissing(binary, where, path string) string {
+func agentMissing(binary, where, path, under string) string {
 	text := fmt.Sprintf("%s is not on %s (%s)", binary, where, path)
 	if found := util.Which(binary); found != "" && !strings.Contains(binary, "/") {
 		if found, err := filepath.Abs(found); err == nil {
-			return fmt.Sprintf("%s. Yours is %s: add PATH = \"%s:%s\" under [env]", text, found, filepath.Dir(found), path)
+			return fmt.Sprintf("%s. Yours is %s: add PATH = \"%s:%s\" %s", text, found, filepath.Dir(found), path, under)
 		}
 	}
-	return text + ". Install it, or add its folder to PATH under [env]"
+	return text + ". Install it, or add its folder to PATH " + under
 }
 
-func viewPath(view util.M) string {
-	env, _ := view["process"].(map[string]string)
-	return env["PATH"]
+// pathSetting is where the PATH of a cell is written: the later one wins.
+func pathSetting(cell util.M, auth plugin.Auth) string {
+	if _, set := auth.Env()["PATH"]; set {
+		return "in the env of [auth." + auth.Base().Profile + "]"
+	}
+	if _, set := util.MapOr(cell["env"])["PATH"]; set {
+		return "in the env of this cell"
+	}
+	return "under [env]"
 }
 
-// agentOffPath is why a worker without an environment profile cannot start: ajx
-// finds the program on its own PATH, but the worker gets the PATH of [env].
-func agentOffPath(binary, path string) string {
-	if binary == "" || strings.Contains(binary, "/") || util.Which(binary) == "" ||
-		util.WhichIn(binary, map[string]string{"PATH": path}) != "" {
+// plainAgent is why a worker without an environment profile cannot start. ajx
+// finds the program from its own folder and PATH, but the worker starts in its
+// workspace, with the PATH of the trial.
+func plainAgent(h plugin.Harness, env map[string]string, ws, under string, run func(dir string, env map[string]string, argv ...string) plugin.CommandProbe) string {
+	binary := h.Base().BinaryName
+	if binary == "" || util.Which(binary) == "" || filepath.IsAbs(binary) {
+		return "" // the line of the agent above says it
+	}
+	if strings.Contains(binary, "/") {
+		if _, err := os.Stat(filepath.Join(ws, binary)); err != nil {
+			return binary + " is not among the starting files: the worker looks for it from its own folder. Write its full path"
+		}
 		return ""
 	}
-	return agentMissing(binary, "the PATH that this trial gives the worker", path)
+	found := util.WhichIn(binary, env)
+	if found == "" {
+		return agentMissing(binary, "the PATH that this trial gives the worker", env["PATH"], under)
+	}
+	if argv := h.Base().VersionArgv; len(argv) > 0 && argv[0] == binary && env["PATH"] != os.Getenv("PATH") {
+		if p := run(ws, env, argv...); !p.OK {
+			return fmt.Sprintf("%s is there and does not start with the PATH that this trial gives the worker (%s: %s)", found, p.Failure(), util.OneLine(p.Output, 200))
+		}
+	}
+	return ""
 }
 
 // failedHere words an answer that a run may not get: how it failed, what it
@@ -1012,7 +1044,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 				r.uncheck(id, "harness", "agent program", agentPath, "Only the image can tell whether it holds "+agentPath+
 					". `ajx run` looks for it in prepare, and starts no worker without it")
 			} else {
-				path, before, problem, err := doctorAgent(ctx, sp, cell, harness, managed, pctx, mayInstall)
+				path, before, problem, err := doctorAgent(ctx, sp, cell, harness, managed, pctx, pathSetting(cell, auth), mayInstall)
 				if err != nil {
 					return false, err
 				}
@@ -1102,6 +1134,9 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			}
 			authProbe, signIn = ask.ask(len(probs) == 0)
 			asksCopy = unsigned && !asked
+			if !util.Truthy(checks["local_runner"]) && strings.HasPrefix(authProbe.Error, plugin.NoProgram) {
+				authProbe = plugin.CommandProbe{} // nothing was asked: the program is where the worker runs
+			}
 		}
 		if !offline && !here && signIn.State != builtin.SignInOut && authProbeFailure(authProbe) == "" {
 			authProbe = plugin.CommandProbe{}
@@ -1187,17 +1222,29 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			}
 		}
 		if profile == nil && here {
-			if problem := agentOffPath(agentPath, viewPath(view)); problem != "" {
+			process, _ := view["process"].(map[string]string)
+			if problem := plainAgent(harness, process, ws, pathSetting(cell, auth), run); problem != "" && mayInstall != "" {
+				r.uncheck(id, "harness", "agent program", agentPath, failedHere(problem, "", mayInstall))
+			} else if problem != "" {
 				noAgent(problem)
 			}
 		} else if profile == nil {
 			missing := ""
 			if rn.Name() == "docker" && !offline {
 				problem := ""
-				if problem, missing = builtin.AskDocker(pctx, eff); problem != "" {
+				if problem, missing = builtin.AskDocker(rn, eff, func(argv ...string) plugin.CommandProbe {
+					return once("docker\x00"+strings.Join(argv, "\x00")+"\x00"+envSig(eff), func() any {
+						return plugin.ProbeCommand(ctx, argv, 10*time.Second, eff)
+					}).(plugin.CommandProbe)
+				}); problem != "" {
 					r.line("    FAILED docker runner: %s", problem)
 					cellProblems, ok = append(cellProblems, "docker runner: "+problem), false
 				}
+			} else if prefix := util.Strings(rn.Base().Conf["prefix"]); rn.Name() == "wrapper" && len(prefix) > 0 &&
+				!strings.ContainsAny(prefix[0], "{/ ") && util.WhichIn(prefix[0], eff) == "" {
+				problem := prefix[0] + " is not on the PATH that starts it (" + eff["PATH"] + ")"
+				r.line("    FAILED wrapper runner: %s", problem)
+				cellProblems, ok = append(cellProblems, "wrapper runner: "+problem), false
 			}
 			r.uncheck(id, "harness", "agent program", agentPath, missing+"Only the place where the worker runs can tell whether it has "+
 				agentPath+". `ajx run` does not look: without it the worker fails at its start")

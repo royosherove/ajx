@@ -414,11 +414,26 @@ func doctorCases() []doctorCase {
 			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED boxed: agent program. It failed here (claude is not on the PATH"},
 		{check: "agent program", way: "the trial's own PATH leaves it out", cells: strings.Replace(claudeCells, "id = \"cc\"", "id = \"cc\"\nenv = { PATH = \"/usr/bin:/bin\" }", 1), bins: ok,
 			want: "NOT READY", code: 1, says: "FAILED agent program: claude is not on the PATH that this trial gives the worker (/usr/bin:/bin). Yours is <dir>/bin/claude"},
+		{check: "agent program", way: "the cell's own PATH leaves it out", cells: strings.Replace(claudeCells, "id = \"cc\"", "id = \"cc\"\nenv = { PATH = \"/usr/bin:/bin\" }", 1), bins: ok,
+			want: "NOT READY", code: 1, says: "FAILED agent program: claude is not on the PATH that this trial gives the worker (/usr/bin:/bin). " +
+				"Yours is <dir>/bin/claude: add PATH = \"<dir>/bin:/usr/bin:/bin\" in the env of this cell\n"},
+		{check: "agent program", way: "the PATH of the trial lacks what it needs", cells: strings.Replace(claudeCells, "id = \"cc\"", "id = \"cc\"\nenv = { PATH = \"@DIR@/bin/only:/usr/bin:/bin\" }", 1),
+			bins: with("only/claude", "#!/usr/bin/env no-such-node\n"), want: "NOT READY", code: 1,
+			says: "FAILED agent program: <dir>/bin/only/claude is there and does not start with the PATH that this trial gives the worker (exit 127: "},
+		{check: "agent program", way: "a setup may put it on the PATH of the trial", cells: strings.Replace(strings.Replace(claudeCells, "\"model-who\"", "\"/bin/echo\", \"me\"", 1), "id = \"cc\"", "id = \"cc\"\nenv = { PATH = \"/usr/bin:/bin\" }", 1),
+			task: plainSetup, bins: ok, want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED cc: agent program. It failed here (claude is not on the PATH"},
+		{check: "agent program", way: "its version comes from another program", cells: strings.Replace(profileCells, "[[cells]]\nid = \"boxed\"\nharness = \"claude-code\"",
+			"[adapters.odd]\nexecute = [\"sh\", \"-c\", \"true\"]\nversion = [\"task-who\"]\n[[cells]]\nid = \"boxed\"\nharness = \"odd\"", 1), bins: ok,
+			want: "READY", says: "agent program in this environment: "},
+		{check: "agent program", way: "no program for the wrapper", cells: "[runner]\nprefix = [\"no-such-wrapper\"]\ntype = \"wrapper\"\n" + claudeCells, bins: ok,
+			want: "NOT READY", code: 1, says: "FAILED wrapper runner: no-such-wrapper is not on the PATH that starts it ("},
+		{check: "starting files", way: "a link that leads nowhere", cells: claudeCells, task: "fixture_dir = \"fx\"\n", bins: ok, links: map[string]string{"fx/bin/run": "gone"},
+			want: "NOT READY", code: 1, says: "FAILED starting files: bin/run is a link that leads nowhere\n"},
 		{check: "agent program", way: "it is only where a runner puts the worker", cells: "[runner]\nprefix = [\"env\"]\ntype = \"wrapper\"\n[adapters.far]\nexecute = [\"far-agent\"]\n" +
 			"[reporter]\nharness = \"claude-code\"\n[[cells]]\nid = \"f\"\nharness = \"far\"\n", bins: ok, want: "NOT FULLY CHECKED", code: 4,
 			says: "WARNING NOT CHECKED f: agent program. Only the place where the worker runs can tell"},
 		{check: "agent program", way: "no docker for the docker runner", cells: "[runner]\nimage = \"x:1\"\ntype = \"docker\"\n" + claudeCells, bins: with("docker", standInText("Cannot connect to the Docker daemon", 1)),
-			want: "NOT READY", code: 1, says: "FAILED docker runner: Docker does not answer: Cannot connect to the Docker daemon\n"},
+			want: "NOT READY", code: 1, says: "FAILED docker runner: Docker does not answer (exit 1): Cannot connect to the Docker daemon\n"},
 		{check: "agent program", way: "the docker runner's image is not here", cells: "[runner]\nimage = \"x:1\"\ntype = \"docker\"\n" + claudeCells,
 			bins: with("docker", "#!/bin/sh\n[ \"$1\" = ps ] && exit 0\necho 'Error: No such image: x:1' >&2; exit 1\n"), want: "NOT FULLY CHECKED", code: 4,
 			says: "WARNING NOT CHECKED cc: agent program. Docker does not have the image x:1 yet: `ajx run` pulls it. Only the place"},
@@ -464,6 +479,9 @@ func doctorCases() []doctorCase {
 			task: plainSetup, bins: ok, want: "NOT READY", code: 1, says: "PROBLEMS: ['missing env var AJX_NOT_SET']\n"},
 		{check: "copied sign-in", way: "it has ended, for a worker elsewhere", cells: "[runner]\nprefix = [\"env\"]\ntype = \"wrapper\"\n" + strings.Replace(copiedCells, "echo me", "exit 3; echo", 1),
 			bins: codex, want: "NOT READY", code: 1, says: "FAILED model identity check: exit 3\n"},
+		{check: "copied sign-in", way: "only the worker's place has the program that asks it", cells: "[runner]\nprefix = [\"env\"]\ntype = \"wrapper\"\n" +
+			strings.Replace(copiedCells, "[\"sh\", \"-c\", \"test -f $CODEX_HOME/auth.json && echo me from $CODEX_HOME\"]", "[\"codex-far\"]", 1),
+			bins: codex, want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED cx: model sign-in where the worker runs. "},
 		{check: "plain step", way: "the sign-in of a worker elsewhere is not asked here", cells: "[runner]\nprefix = [\"env\"]\ntype = \"wrapper\"\n" +
 			strings.Replace(claudeCells, "auth = \"mine\"\n", "", 1), task: plainSetup, bins: with("model-who", standInSilent),
 			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED cc: model sign-in where the worker runs. "},
@@ -567,6 +585,7 @@ func runDoctorCase(c doctorCase, which, dir string) (result, error) {
 	}
 	// Python lists a runner's settings as written, Go by name.
 	text = strings.ReplaceAll(text, "{'type': 'wrapper', 'prefix': ['env']}", "{'prefix': ['env'], 'type': 'wrapper'}")
+	text = strings.ReplaceAll(text, "{'type': 'wrapper', 'prefix': ['no-such-wrapper']}", "{'prefix': ['no-such-wrapper'], 'type': 'wrapper'}")
 	text = strings.ReplaceAll(text, "{'type': 'docker', 'image': 'x:1'}", "{'image': 'x:1', 'type': 'docker'}")
 	return result{code, strings.ReplaceAll(text, dir, "<dir>"), errb.String()}, nil
 }

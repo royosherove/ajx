@@ -227,7 +227,9 @@ func claudeSignIn(q SignInQuery) SignIn {
 	if !here {
 		return SignIn{State: SignInOpen}
 	}
-	if !atLeast(q.run(q.Binary, "--version").Output, claudeVersion, claudeStatusSince) {
+	if p := q.run(q.Binary, "--version"); !p.OK {
+		return SignIn{SignInOpen, "`claude --version` gave no answer (" + p.Failure() + ")"}
+	} else if !atLeast(p.Output, claudeVersion, claudeStatusSince) {
 		return SignIn{SignInOpen, "`claude auth status` can say it, but this Claude Code is older than 2.1.325, where asking is safe: update it"}
 	}
 	p := q.run(q.Binary, "auth", "status")
@@ -286,7 +288,9 @@ func codexSignIn(q SignInQuery) SignIn {
 	if saved != nil && q.Clean { // ajx copies the file from there
 		q.Env = util.MergeEnv(q.Env, saved.SavedSignInEnv())
 	}
-	if !atLeast(q.run(q.Binary, "--version").Output, codexVersion, codexStatusSince) {
+	if p := q.run(q.Binary, "--version"); !p.OK {
+		return SignIn{SignInOpen, "`codex --version` gave no answer (" + p.Failure() + ")"}
+	} else if !atLeast(p.Output, codexVersion, codexStatusSince) {
 		return SignIn{SignInOpen, "`codex login status` can say it, but this Codex is older than 0.30.0, where asking is safe: update it"}
 	}
 	in := statusSignIn(q, q.Binary, "login", "status")
@@ -331,16 +335,20 @@ func geminiSignIn(q SignInQuery) SignIn {
 
 // AskDocker is why the docker runner cannot start a worker here: no docker, or
 // a Docker that does not answer. missing says that a run will pull the image.
-// It starts no container and pulls nothing.
-func AskDocker(ctx *plugin.Ctx, env map[string]string) (problem, missing string) {
+// It starts no container and pulls nothing. env is the worker's: ajx starts
+// docker with it, and looks for docker on its own PATH too.
+func AskDocker(rn plugin.Runner, env map[string]string, ask func(argv ...string) plugin.CommandProbe) (problem, missing string) {
 	if util.Which("docker") == "" {
 		return "docker is not on the PATH", ""
 	}
-	if _, errText, err := dockerCall(ctx.Context(), 10*time.Second, env, "ps", "-q"); err != nil {
-		return "Docker does not answer: " + util.OneLine(errText, 300), ""
+	if util.WhichIn("docker", env) == "" {
+		return "docker is not on the PATH that this trial gives the worker (" + env["PATH"] + ")", ""
 	}
-	image := util.Str(ctx.Runner.Base().Conf["image"])
-	if _, _, err := dockerCall(ctx.Context(), 10*time.Second, env, "image", "inspect", image); err != nil {
+	if p := ask("docker", "ps", "-q"); !p.OK {
+		return "Docker does not answer (" + p.Failure() + "): " + util.OneLine(p.Output, 300), ""
+	}
+	image := util.Str(rn.Base().Conf["image"])
+	if !ask("docker", "image", "inspect", image).OK {
 		return "", "Docker does not have the image " + image + " yet: `ajx run` pulls it. "
 	}
 	return "", ""

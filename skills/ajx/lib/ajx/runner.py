@@ -560,6 +560,22 @@ def _archive_left_message(left, differs):
     return " Also: ".join(parts)
 
 
+def broken_link(spec):
+    """A link among the starting files that leads nowhere; None for none. The copy follows links, so no attempt
+    can start with it."""
+    fixture = spec["task"]["fixture_dir"]
+    if not fixture:
+        return None
+    leave_out = specmod.fixture_filter(spec, os.path.join(spec["trial"]["workspace_root"], "attempt"))
+    for folder, names, files in os.walk(fixture):
+        names[:] = [n for n in names if not leave_out(folder, [n])]
+        for name in sorted(names + files):
+            path = os.path.join(folder, name)
+            if os.path.islink(path) and not os.path.exists(path) and not leave_out(folder, [name]):
+                return os.path.relpath(path, fixture)
+    return None
+
+
 def environment_fixture(spec, workspace):
     """Refuse starting files that cannot go into an environment: a special file, or a link. A link to a file
     inside the starting files is fine: the copy holds that file, as it does without an environment profile."""

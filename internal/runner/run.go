@@ -437,6 +437,38 @@ func binaryRepr(h plugin.Harness) string {
 	return "None"
 }
 
+// BrokenLink is a link among the starting files that leads nowhere; "" for
+// none. The copy follows links, so no attempt can start with it.
+func BrokenLink(sp M) (broken string) {
+	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
+	if fixture == "" {
+		return ""
+	}
+	leaveOut, err := spec.FixtureFilter(sp, filepath.Join(util.S(util.Get(sp, "trial", "workspace_root")), "attempt"))
+	if err != nil {
+		return ""
+	}
+	_ = filepath.WalkDir(fixture, func(p string, d os.DirEntry, err error) error {
+		if err != nil || p == fixture {
+			return nil
+		}
+		if leaveOut(p) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			if _, err := os.Stat(p); err != nil {
+				broken, _ = filepath.Rel(fixture, p)
+				return filepath.SkipAll
+			}
+		}
+		return nil
+	})
+	return broken
+}
+
 // EnvironmentFixture is why the starting files cannot go into an environment:
 // a special file, or a link. A link to a file inside the starting files is fine:
 // the copy holds that file, as it does without an environment profile.
