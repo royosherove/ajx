@@ -73,7 +73,7 @@ func taskWarnings(sp util.M) []string {
 // validate and the dry run print them.
 func trialWarnings(sp util.M, plan []spec.PlanItem) []string {
 	warnings := append(append(taskWarnings(sp), spec.CheckWarnings(sp)...), spec.BudgetWarnings(sp, plan)...)
-	return append(warnings, spec.RunnerWarnings(sp, plan)...)
+	return append(append(warnings, spec.RunnerWarnings(sp, plan)...), spec.LifetimeWarnings(sp, plan)...)
 }
 
 func runID(cell util.M, rep int) string { return fmt.Sprintf("%s-r%d", util.Str(cell["id"]), rep) }

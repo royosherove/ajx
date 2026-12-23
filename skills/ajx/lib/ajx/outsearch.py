@@ -30,16 +30,24 @@ NOTES = {
 }
 
 
-def search(pattern, read, hold=HOLD):
-    """Search the text that `read(size)` gives as bytes, b"" at its end, for a multi-line `pattern`."""
-    regex = re.compile(pattern, re.M)
+def without_mark(text, pattern):
+    """Text without the byte order mark that Excel and PowerShell put in front, unless the pattern names it."""
+    return text[1:] if text.startswith("\ufeff") and not re.search(r"(?i)feff|\ufeff", pattern) else text
+
+
+def search(pattern, read, hold=HOLD, lines=True):
+    """Search the text that `read(size)` gives as bytes, b"" at its end, for a multi-line `pattern`. Without
+    `lines` it is one text, not lines, and must be shorter than 2 * `hold`."""
+    regex = re.compile(pattern, re.M if lines else 0)
     looks_ahead = re.search(r"\\Z|\(\?[=!]", pattern) is not None  # right only when the end is known
     at_edge = re.search(r"\$|\\[bB]", pattern) is not None         # right only when the next character is known
-    decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")("replace"), translate=True)
-    text, start, cut = "", 0, False
+    decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")("replace"), translate=lines)
+    text, start, cut, begun = "", 0, False, False
     while True:
         chunk = read(1 << 20)
         text += decoder.decode(chunk, final=not chunk)
+        if text and not begun:
+            text, begun = without_mark(text, pattern), True
         if not chunk:
             break
         if len(text) < 2 * hold:
@@ -64,8 +72,8 @@ class OutputSearch:
     A search that kept the command waiting for `seconds`, or needs `seconds` after its end, is given up.
     Then `tail`, the stored end of the output, is searched alone, and a miss says that this was not all."""
 
-    def __init__(self, pattern, seconds):
-        re.compile(pattern, re.M)  # a bad pattern is an error before the command runs
+    def __init__(self, pattern, seconds, lines=True):
+        re.compile(pattern)  # a bad pattern is an error before the command runs
         self.pattern, self.seconds, self.waited, self.problem = pattern, seconds, 0.0, ""
         self.busy, self.closed, self.child = threading.Lock(), False, None
         try:
@@ -74,7 +82,7 @@ class OutputSearch:
             os.set_blocking(self.child.stdin.fileno(), False)
         except (OSError, ValueError) as exc:
             self.problem = f"{type(exc).__name__}: {exc}"
-        self.feed(json.dumps([pattern, seconds]).encode() + b"\n")
+        self.feed(json.dumps([pattern, seconds, lines]).encode() + b"\n")
 
     def feed(self, chunk):
         with self.busy:
@@ -155,7 +163,7 @@ class OutputSearch:
 
 
 if __name__ == "__main__":
-    pattern, seconds = json.loads(sys.stdin.buffer.readline())
+    pattern, seconds, lines = json.loads(sys.stdin.buffer.readline())
 
     def read(size):
         signal.alarm(0)  # a command may be silent for long
@@ -163,4 +171,4 @@ if __name__ == "__main__":
         signal.alarm(int(seconds) + 5)  # ends a search whose ajx was killed; ajx itself gives up before
         return chunk
 
-    sys.stdout.write(search(pattern, read))
+    sys.stdout.write(search(pattern, read, lines=lines))

@@ -501,20 +501,21 @@ func Render(o Options, trialDir string) (string, string, error) {
 	}
 	if o.Environment == "container" {
 		t = replaceLine(t, "# environment = \"developer\"", "environment = \"container\"            # [environments.container] above", false)
-		block := containerProfile(o.Image)
+		block := containerProfile(o.Image, o.Timeout)
 		t = strings.Replace(t, "\n[reporter]", "\n"+block+"\n[reporter]", 1)
 	}
 	return t, renderPrompt(o), nil
 }
 
-func containerProfile(image string) string {
+func containerProfile(image string, timeout int) string {
+	lifetime := min(max(3600, timeout+1800), 86400) // checks, cleanup and narration come after the worker's limit
 	return "[environments.container]          # the worker runs in a local Docker container (see references/environments.md)\n" +
 		"backend = \"container\"\n" +
 		"image = " + tomlString(image) + "\n" +
 		"network = \"bridge\"\n" +
 		"required = [\"filesystem_isolation\", \"non_root\", \"resource_limits\", \"lifetime\"]\n" +
 		"permissions = { filesystem = \"isolated\", root = \"forbid\", package_install = \"user\" }\n" +
-		"limits = { cpus = 1, memory_mb = 1024, pids = 256, tmpfs_mb = 64, lifetime_seconds = 3600 }\n"
+		"limits = { cpus = 1, memory_mb = 1024, pids = 256, tmpfs_mb = 64, lifetime_seconds = " + strconv.Itoa(lifetime) + " }\n"
 }
 
 func renderPrompt(o Options) string {

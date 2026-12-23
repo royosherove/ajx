@@ -1,0 +1,91 @@
+"""Find credential and permission errors in all of a command's output while it is written, and keep only those lines.
+
+What such a line looks like is envcheck's word (AUTH_ERROR_PATTERNS). The Go CLI does the same in
+internal/util/auth_lines.go.
+"""
+
+import re
+import threading
+
+KEPT = 100      # different lines that are kept: who asks may leave some out
+WINDOW = 8000   # bytes of a line that are looked at in one piece
+OVERLAP = 1000  # of them again with the next piece
+SEEN = "auth_lines_seen"  # where a command's result holds {stream: lines}, only when something was found
+
+# The colour codes of a terminal: in front of a name they would hide where the name begins.
+ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_ANSI_BYTES = re.compile(ANSI.pattern.encode())
+
+# A line that fits one of the patterns holds one of these, in any case. They are looked for first, because the
+# patterns are slow and an output can be long.
+WORDS = tuple(word.encode() for word in (
+    "credential|expired|invalidclienttokenid|unrecognizedclientexception|"
+    "invalidaccesskeyid|signaturedoesnotmatch|authfailure|invalididentitytoken|invalidauthenticationtoken|"
+    "unauthenticated|eneedauth|config profile|unable to resolve aws account|security token included|sso session|"
+    "authentication failed|authentication required|active account|login|aws configure|gcloud auth|logged in|"
+    "signed in|code e401|aadsts|accessdenied|unauthorizedoperation|authorizationerror|authorizationfailed|"
+    "permission_denied|not authorized to perform|401 unauthorized|403 forbidden|http 40").split("|"))
+
+
+def _may_hold(data):
+    if b"\x1b" in data:
+        data = _ANSI_BYTES.sub(b"", data)
+    data = data.lower()
+    return any(word in data for word in WORDS)
+
+
+class AuthScan:
+    def __init__(self):
+        self._busy, self._rest, self._lines = threading.Lock(), b"", []
+
+    def feed(self, chunk):
+        with self._busy:
+            for at in range(0, len(chunk), 1 << 16):
+                if len(self._lines) >= KEPT:
+                    return
+                data = self._rest + chunk[at:at + (1 << 16)]
+                end = max(data.rfind(b"\n"), data.rfind(b"\r")) + 1
+                self._look(data[:end])
+                rest = data[end:]
+                while len(rest) > WINDOW:
+                    self._look(rest[:WINDOW])
+                    rest = rest[WINDOW - OVERLAP:]
+                self._rest = rest
+
+    def _look(self, data):
+        if not _may_hold(data):
+            return
+        for line in re.split(rb"[\r\n]", data):
+            while len(line) > WINDOW:
+                self._add(line[:WINDOW])
+                line = line[WINDOW - OVERLAP:]
+            self._add(line)
+
+    def _add(self, line):
+        from .envcheck import auth_error_lines
+        if len(self._lines) < KEPT and _may_hold(line):
+            self._lines += [found for found in auth_error_lines(line.decode(errors="replace")) if found not in self._lines]
+
+    def lines(self):
+        """What was found up to now, a last line without an end included."""
+        with self._busy:
+            self._look(self._rest)
+            return list(self._lines)
+
+
+def note(result, stdout, stderr):
+    """Put what the two scans found into a command's result."""
+    seen = {name: lines for name, scan in (("stdout", stdout), ("stderr", stderr)) if (lines := scan.lines())}
+    if seen:
+        result[SEEN] = seen
+    return result
+
+
+def auth_errors_of(result, *streams):
+    """The credential and permission errors in the named outputs of a command, at most 5, wherever they stood in
+    them. For a result that was not made by run_shell or an environment (a check plugin's own) the stored text
+    is looked at. What `note` put there is taken out: it is not for a record."""
+    from .envcheck import auth_error_lines
+    seen = result.pop(SEEN, None) or {}
+    lines = [line for stream in streams for line in seen.get(stream) or auth_error_lines(result.get(stream))]
+    return list(dict.fromkeys(lines))[:5]

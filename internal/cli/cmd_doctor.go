@@ -997,7 +997,7 @@ func authProbeFailure(p plugin.CommandProbe) string {
 	if p.Checked && !p.OK {
 		return p.Failure()
 	}
-	if len(envcheck.AuthErrorLines(p.Output)) > 0 {
+	if len(util.AuthErrorLines(p.Output)) > 0 {
 		return "credential errors in identity output"
 	}
 	return ""
