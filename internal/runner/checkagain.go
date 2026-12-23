@@ -49,30 +49,29 @@ func (r *Run) dropWorkspaceLink() {
 }
 
 // worldChanged reports whether ajx may have ended or removed something since
-// the worker stopped, that a check asked now would look for.
-func (r *Run) worldChanged() bool {
+// the worker stopped, that a check asked now would look for;
+// cleaned: a [[teardown]] command was started too.
+func (r *Run) worldChanged() (changed, cleaned bool) {
 	left, known := r.State["worker_left_running"]
-	if left == true {
-		return true
+	if r.cleanupBegan() {
+		ran, _ := ReadJSON(filepath.Join(r.RunDir, "teardown.json"), nil)
+		cleaned = len(util.List(ran)) > 0
 	}
-	if !r.cleanupBegan() {
-		return false
-	}
-	cleaned, _ := ReadJSON(filepath.Join(r.RunDir, "teardown.json"), nil)
-	return len(util.List(cleaned)) > 0 || util.Truthy(r.State["environment_cleanup"]) && util.S(r.EnvironmentProfile["backend"]) != "local" ||
-		!known && r.done("execute") && util.S(util.Get(r.State, "worker_cleanup", "status")) != "not_started"
+	return cleaned || left == true || r.cleanupBegan() && (util.Truthy(r.State["environment_cleanup"]) && util.S(r.EnvironmentProfile["backend"]) != "local" ||
+		!known && r.done("execute") && util.S(util.Get(r.State, "worker_cleanup", "status")) != "not_started"), cleaned
 }
 
 // answersForNothing: in a changed world a failed check does not show that the
 // worker failed, and one that wants something gone does not show that the
 // worker left it so. A file is what it was.
-// shortcut: any "!" in the command counts as "wants something gone"; read the
-// command as a shell does if that marks too many checks.
-func answersForNothing(check, res M) bool {
+// shortcut: that is a "!" before a command, or any "!" once a cleanup command
+// was started (test ! -e x); read the command as a shell does if that marks
+// too many checks.
+func answersForNothing(check, res M, cleaned bool) bool {
 	if util.S(check["type"]) == "file_exists" || util.Truthy(res["not_made"]) {
 		return false
 	}
-	return !util.Truthy(res["passed"]) || strings.Contains(util.S(check["run"]), "!") || util.Int(check["expect_exit"], 0) != 0
+	return !util.Truthy(res["passed"]) || negated.MatchString(util.S(check["run"])) || cleaned && strings.Contains(util.S(check["run"]), "!") || util.Int(check["expect_exit"], 0) != 0
 }
 
 // checkAgain says whether the checks of this attempt can still be asked. They
@@ -137,6 +136,8 @@ func (r *Run) checkAgain() (first []M, refusal string) {
 func (r *Run) needsReleased(check M) bool {
 	return r.EnvironmentProfile != nil && util.S(check["location"]) == "environment" && util.Truthy(r.State["environment_cleanup"])
 }
+
+var negated = regexp.MustCompile(`(^|[;&|({\n]|\b(if|while|until|then|do|else)\b)\s*!\s`)
 
 // couldNotCheck says why a check inside a managed environment was not made at
 // all, or was cut by the end of the container; "" for a check that gave an

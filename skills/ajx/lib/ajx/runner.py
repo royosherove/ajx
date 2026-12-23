@@ -74,14 +74,18 @@ def _no_verdict(check):
     return bool(check.get("auth_errors") or check.get("not_made"))
 
 
-def _answers_for_nothing(check, res):
+_NEGATED = re.compile(r"(^|[;&|({\n]|\b(if|while|until|then|do|else)\b)\s*!\s", re.A)
+
+
+def _answers_for_nothing(check, res, cleaned):
     """In a changed world a failed check does not show that the worker failed, and one that wants something gone does
     not show that the worker left it so. A file is what it was.
-    shortcut: any "!" in the command counts as "wants something gone"; read the command as a shell does if that marks
-    too many checks."""
+    shortcut: that is a "!" before a command, or any "!" once a cleanup command was started (test ! -e x); read the
+    command as a shell does if that marks too many checks."""
     if check["type"] == "file_exists" or res.get("not_made"):
         return False
-    return not res["passed"] or "!" in str(check.get("run") or "") or int(check.get("expect_exit") or 0) != 0
+    run = str(check.get("run") or "")
+    return not res["passed"] or bool(_NEGATED.search(run)) or cleaned and "!" in run or int(check.get("expect_exit") or 0) != 0
 
 
 def _narration_failure_summary(message):
@@ -992,7 +996,8 @@ class Run:
             # often the product's own output (a 401 page, CloudTrail records, lint codes).
             errors = [] if check.get("allow_auth_errors") else auth_errors_of(res, "stderr", tests=True)
             res.pop(SEEN, None)
-            if not errors and self._world_changed() and _answers_for_nothing(check, res):
+            changed, cleaned = self._world_changed()
+            if changed and not errors and _answers_for_nothing(check, res, cleaned):
                 res = {**res, "passed": False, "not_made": True, "detail":
                        "could not check: before it was asked, ajx had ended or cleaned up what the worker left, so it means "
                        f"nothing that it {'passed' if res['passed'] else 'failed'} ({res['detail']})"}
@@ -1043,20 +1048,16 @@ class Run:
             os.unlink(home)
 
     def _world_changed(self):
-        """Whether ajx may have ended or removed something since the worker stopped, that a check asked now would
-        look for."""
-        left = self.state.get("worker_left_running")
-        if left:
-            return True
-        if not self._cleanup_began():
-            return False
+        """(changed, cleaned): whether ajx may have ended or removed something since the worker stopped, that a check
+        asked now would look for, and whether a [[teardown]] command was started."""
+        left, began = self.state.get("worker_left_running"), self._cleanup_began()
         try:
-            cleaned = read_json(self.run_dir / "teardown.json", [])
+            cleaned = began and bool(read_json(self.run_dir / "teardown.json", []))
         except (OSError, ValueError):
-            cleaned = None
-        return bool(cleaned or self.state.get("environment_cleanup") and self.environment_profile["backend"] != "local"
+            cleaned = False
+        return bool(cleaned or left or began and (self.state.get("environment_cleanup") and self.environment_profile["backend"] != "local"
                     or left is None and self.done("execute")
-                    and (self.state.get("worker_cleanup") or {}).get("status") != "not_started")
+                    and (self.state.get("worker_cleanup") or {}).get("status") != "not_started")), cleaned
 
     def _needs_released(self, check):
         """The check runs inside an environment that is gone."""

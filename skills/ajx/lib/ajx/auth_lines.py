@@ -76,7 +76,7 @@ class AuthScan:
                 self._rest = rest
 
     def _look(self, data):
-        if not _holds_one(data, WORDS):
+        if not _holds_one(data, WORDS) or not _holds_one(data, PHRASES):
             return
         for line in re.split(rb"[\r\n]", data):
             while len(line) > WINDOW:

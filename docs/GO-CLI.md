@@ -871,8 +871,8 @@ start. The checks run in the saved folder.
 An answer that the cleanup may have caused is not taken as a verdict: when ajx has ended
 something that the worker left running, removed its container, or started a
 `[[teardown]]` command, a check that fails then counts as one that could not be made, and
-so does one that wants something gone (a `!` in its command, or another `expect_exit`
-than 0). A `file_exists` check always counts: the saved files are as the worker left them.
+so does one that wants something gone (a `!` before a command, or another
+`expect_exit` than 0). A `file_exists` check always counts: the saved files are as the worker left them.
 
 If a sign-in may expire during a long task, run `--stages prepare,execute,verify`
 first, look, and then the rest with a plain `ajx run`.

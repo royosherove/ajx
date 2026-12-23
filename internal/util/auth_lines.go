@@ -173,7 +173,7 @@ func (s *AuthScan) Write(p []byte) (int, error) {
 }
 
 func (s *AuthScan) look(text []byte) {
-	if !holdsOne(text, authWords) {
+	if !holdsOne(text, authWords) || !holdsOne(text, authPhrases) {
 		return
 	}
 	for _, line := range bytes.FieldsFunc(text, func(c rune) bool { return c == '\n' || c == '\r' }) {

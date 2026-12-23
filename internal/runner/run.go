@@ -942,7 +942,7 @@ func (r *Run) stageVerify() (err error) {
 		if !util.Truthy(check["allow_auth_errors"]) {
 			errs = util.CheckAuthErrorsOf(res)
 		}
-		if r.worldChanged() && len(errs) == 0 && answersForNothing(check, res) {
+		if changed, cleaned := r.worldChanged(); changed && len(errs) == 0 && answersForNothing(check, res, cleaned) {
 			said := "failed"
 			if util.Truthy(res["passed"]) {
 				said = "passed"
