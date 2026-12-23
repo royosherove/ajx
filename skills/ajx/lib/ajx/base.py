@@ -43,9 +43,10 @@ AWS_CREDENTIAL_ENV = ("AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_REGION", "AWS_D
 NO_PROGRAM = "executable not found: "  # starts the error of a probe whose program is not on the PATH: nothing was asked
 
 
-def probe_command(argv, timeout, env=None):
+def probe_command(argv, timeout, env=None, folder=None):
     """Run a version or identity command, headless and bounded, and keep how it ended apart from what
-    it printed: output alone is no evidence that the command worked. Holds neither argv nor env values."""
+    it printed: output alone is no evidence that the command worked. Holds neither argv nor env values.
+    folder: where it runs; None for ajx's own."""
     probe = {"checked": True, "ok": False, "exit_code": None, "timed_out": False, "output": "", "error": None}
     argv = list(argv) if isinstance(argv, (list, tuple)) else [argv]  # a bare value names the program
     binary = isinstance(argv[0], str) and shutil.which(argv[0], path=None if env is None else env.get("PATH", ""))
@@ -75,7 +76,7 @@ def probe_command(argv, timeout, env=None):
                 signal.signal(s, stopped)
     try:
         try:
-            proc = subprocess.Popen([binary, *argv[1:]], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+            proc = subprocess.Popen([os.path.abspath(binary), *argv[1:]], cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
                                     stdin=subprocess.DEVNULL, start_new_session=True)
         except (OSError, TypeError, ValueError) as exc:  # cannot start, or an argv that is no list of text
             probe["error"] = f"{type(exc).__name__}: {getattr(exc, 'strerror', None) or exc}"

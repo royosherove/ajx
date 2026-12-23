@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -61,6 +62,11 @@ func (b *probeBuffer) Write(p []byte) (int, error) {
 // stdout after the initial process exits. A cancelled ctx (nil: none) ends the
 // program and its children at once.
 func ProbeCommand(ctx context.Context, argv []string, timeout time.Duration, env map[string]string) CommandProbe {
+	return ProbeCommandIn(ctx, "", argv, timeout, env)
+}
+
+// ProbeCommandIn is ProbeCommand in the folder dir; "" for ajx's own.
+func ProbeCommandIn(ctx context.Context, dir string, argv []string, timeout time.Duration, env map[string]string) CommandProbe {
 	if len(argv) == 0 {
 		return CommandProbe{}
 	}
@@ -75,7 +81,11 @@ func ProbeCommand(ctx context.Context, argv []string, timeout time.Duration, env
 		p.Error = NoProgram + argv[0]
 		return p
 	}
+	if abs, err := filepath.Abs(binary); err == nil {
+		binary = abs // dir is not where it was found
+	}
 	cmd := exec.CommandContext(ctx, binary, argv[1:]...)
+	cmd.Dir = dir
 	if env != nil {
 		cmd.Env = util.EnvList(env)
 	}

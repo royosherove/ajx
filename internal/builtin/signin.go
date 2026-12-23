@@ -48,11 +48,13 @@ func AsksOwnStatus(auth plugin.Auth) bool {
 var (
 	claudeStatusSince = [3]int{2, 1, 325}
 	codexStatusSince  = [3]int{0, 30, 0}
-	semver            = regexp.MustCompile(`(\d{1,9})\.(\d{1,9})\.(\d{1,9})`)
+	// The agent's own words only: a wrapper may print the version of another program first.
+	claudeVersion = regexp.MustCompile(`(\d{1,9})\.(\d{1,9})\.(\d{1,9}) \(Claude Code\)`)
+	codexVersion  = regexp.MustCompile(`codex(?:-cli)? v?(\d{1,9})\.(\d{1,9})\.(\d{1,9})`)
 )
 
-func atLeast(version string, since [3]int) bool {
-	m := semver.FindStringSubmatch(version)
+func atLeast(version string, words *regexp.Regexp, since [3]int) bool {
+	m := words.FindStringSubmatch(version)
 	if m == nil {
 		return false
 	}
@@ -75,8 +77,11 @@ func isSet(env map[string]string, names ...string) string {
 
 func given(name string) SignIn { return SignIn{SignInGiven, name + " is set"} }
 
-// credentialRefs are the variables with which a profile of type env or
-// codex-provider hands a sign-in over, as far as they have a value.
+var credentialName = regexp.MustCompile(`(?i)key|token|secret|password|credential`)
+
+// credentialRefs is the variable with which a profile of type env or
+// codex-provider hands a sign-in over, as far as it has a value. An address, a
+// region or a PATH is no sign-in.
 func credentialRefs(auth plugin.Auth, env map[string]string) string {
 	names := append([]string{}, auth.Base().RequiredEnv...)
 	conf := util.Map(auth.Base().Conf["env"])
@@ -85,43 +90,74 @@ func credentialRefs(auth plugin.Auth, env map[string]string) string {
 			names = append(names, key)
 		}
 	}
-	return isSet(env, names...)
+	for _, name := range names {
+		if credentialName.MatchString(name) && env[name] != "" {
+			return name
+		}
+	}
+	return ""
 }
 
-// SignInOf says what is known about the sign-in that h gets from auth in env,
-// the agent's own environment. clean: it runs with a fresh configuration folder.
-// run starts one free command there; nil when the agent works elsewhere.
-func SignInOf(h plugin.Harness, auth plugin.Auth, clean bool, env map[string]string, binary string, run func(env map[string]string, argv ...string) plugin.CommandProbe) SignIn {
-	name := h.Name()
+// SignInQuery is what an answer depends on.
+type SignInQuery struct {
+	Harness plugin.Harness
+	Auth    plugin.Auth
+	Clean   bool              // it runs with a fresh configuration folder
+	Env     map[string]string // the agent's own environment
+	Args    []string          // what the cell adds to its command line
+	Binary  string
+	Dir     string // the folder it works in: its settings files count
+	// Run starts one free command there; nil when the agent works elsewhere.
+	Run func(dir string, env map[string]string, argv ...string) plugin.CommandProbe
+}
+
+func (q SignInQuery) run(argv ...string) plugin.CommandProbe { return q.Run(q.Dir, q.Env, argv...) }
+
+// passes reports whether the agent's command line has one of words, as a word
+// or as the start of a value.
+func (q SignInQuery) passes(words ...string) bool {
+	for _, arg := range append(append([]string{}, q.Auth.ExtraArgs()...), q.Args...) {
+		for _, word := range words {
+			if strings.HasPrefix(arg, word) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// SignInOf says what is known about the sign-in of an agent.
+func SignInOf(q SignInQuery) SignIn {
+	name, env := q.Harness.Name(), q.Env
 	if name == "console-demo" {
 		return SignIn{State: SignInNone}
 	}
 	if plugin.Source("harness", name) != "builtin" {
 		return SignIn{State: SignInUnknown}
 	}
-	typ := auth.Name()
+	typ := q.Auth.Name()
 	if typ == "env" || typ == "codex-provider" {
-		if v := credentialRefs(auth, env); v != "" {
+		if v := credentialRefs(q.Auth, env); v != "" {
 			return given(v)
 		}
 	}
 	switch name {
 	case "claude-code":
-		return claudeSignIn(env, binary, run)
+		return claudeSignIn(q)
 	case "codex":
-		return codexSignIn(auth, clean, env, binary, run)
+		return codexSignIn(q)
 	case "kiro-cli":
 		if v := isSet(env, "KIRO_API_KEY"); v != "" {
 			return given(v)
 		}
-		return statusSignIn(env, run, "kiro-cli", "whoami")
+		return statusSignIn(q, "kiro-cli", "whoami")
 	case "cursor-agent":
 		if v := isSet(env, "CURSOR_API_KEY"); v != "" {
 			return given(v)
 		}
-		return statusSignIn(env, run, binary, "status")
+		return statusSignIn(q, q.Binary, "status")
 	case "gemini-cli":
-		return geminiSignIn(env, run != nil)
+		return geminiSignIn(q)
 	case "copilot-cli":
 		if v := isSet(env, "COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"); v != "" {
 			return given(v)
@@ -131,42 +167,54 @@ func SignInOf(h plugin.Harness, auth plugin.Auth, clean bool, env map[string]str
 	return SignIn{State: SignInUnknown}
 }
 
-func statusSignIn(env map[string]string, run func(map[string]string, ...string) plugin.CommandProbe, argv ...string) SignIn {
-	if run == nil {
+func statusSignIn(q SignInQuery, argv ...string) SignIn {
+	if q.Run == nil {
 		return SignIn{State: SignInOpen}
 	}
 	asked := "`" + filepath.Base(argv[0]) + " " + strings.Join(argv[1:], " ") + "`"
-	p := run(env, argv...)
-	if p.OK && !notSignedIn.MatchString(p.Output) {
-		return SignIn{SignInGiven, "signed in, says " + asked}
-	}
-	if notSignedIn.MatchString(p.Output) {
+	p := q.run(argv...)
+	if SaysSignedOut(p.Output) {
 		return SignIn{SignInOut, "not signed in, says " + asked}
+	}
+	if p.OK {
+		return SignIn{SignInGiven, "signed in, says " + asked}
 	}
 	return SignIn{SignInOpen, asked + " gave no answer (" + p.Failure() + ")"}
 }
 
-var notSignedIn = regexp.MustCompile(`(?i)\bnot (currently )?(logged|signed) in\b|\bnot authenticated\b`)
+// SaysSignedOut reports whether the text of a status command says so.
+func SaysSignedOut(text string) bool { return signedOut.MatchString(text) }
 
-func claudeSignIn(env map[string]string, binary string, run func(map[string]string, ...string) plugin.CommandProbe) SignIn {
+var (
+	signedOut = regexp.MustCompile(`(?i)\bnot (currently )?(logged|signed) in\b|\bnot authenticated\b`)
+	// A question that did not get through says nothing about the sign-in.
+	notReached = regexp.MustCompile(`(?i)could not connect|connect(ion)? (timeout|refused|reset|was closed)|timed out|read timeout|name resolution|endpoint url`)
+)
+
+func claudeSignIn(q SignInQuery) SignIn {
+	env, here := q.Env, q.Run != nil
 	switch {
 	case env["CLAUDE_CODE_USE_BEDROCK"] != "":
 		if v := isSet(env, "AWS_BEARER_TOKEN_BEDROCK", "CLAUDE_CODE_SKIP_BEDROCK_AUTH"); v != "" {
 			return given(v)
 		}
-		if run != nil && util.WhichIn("aws", env) != "" {
-			p := run(env, "aws", "sts", "get-caller-identity", "--output", "text")
-			if p.OK {
-				return SignIn{SignInShown, util.OneLine(p.Output, 200)}
+		if here && util.WhichIn("aws", env) != "" {
+			p := q.run("aws", "sts", "get-caller-identity", "--output", "text")
+			switch said := util.OneLine(p.Output, 200); {
+			case p.OK:
+				return SignIn{SignInShown, said}
+			case p.TimedOut || p.ExitCode == nil || notReached.MatchString(p.Output):
+				return SignIn{SignInOpen, "`aws sts get-caller-identity` gave no answer (" + p.Failure() + "): " + said}
+			default:
+				return SignIn{SignInOut, "`aws sts get-caller-identity` failed (" + p.Failure() + "): " + said}
 			}
-			return SignIn{SignInOut, "`aws sts get-caller-identity` failed (" + p.Failure() + "): " + util.OneLine(p.Output, 200)}
 		}
 		if env["AWS_ACCESS_KEY_ID"] != "" && env["AWS_SECRET_ACCESS_KEY"] != "" {
 			return given("AWS_ACCESS_KEY_ID")
 		}
 		return SignIn{SignInOpen, "Claude Code signs in to Amazon Bedrock with the AWS sign-in, and there is no `aws` program to ask"}
 	case env["CLAUDE_CODE_USE_VERTEX"] != "":
-		return googleSignIn(env, run != nil)
+		return googleSignIn(env, here)
 	case env["CLAUDE_CODE_USE_FOUNDRY"] != "":
 		if v := isSet(env, "ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_AUTH_TOKEN", "AZURE_CLIENT_SECRET"); v != "" {
 			return given(v)
@@ -176,60 +224,74 @@ func claudeSignIn(env map[string]string, binary string, run func(map[string]stri
 	if v := isSet(env, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"); v != "" {
 		return given(v)
 	}
-	if run == nil {
+	if !here {
 		return SignIn{State: SignInOpen}
 	}
-	if v := run(env, binary, "--version").Output; !atLeast(v, claudeStatusSince) {
+	if !atLeast(q.run(q.Binary, "--version").Output, claudeVersion, claudeStatusSince) {
 		return SignIn{SignInOpen, "`claude auth status` can say it, but this Claude Code is older than 2.1.325, where asking is safe: update it"}
 	}
-	p := run(env, binary, "auth", "status")
-	var status struct {
-		LoggedIn *bool   `json:"loggedIn"`
-		Method   string  `json:"authMethod"`
-		Ends     *string `json:"loginExpiresAt"`
+	p := q.run(q.Binary, "auth", "status")
+	var status M
+	if json.Unmarshal([]byte(p.Output), &status) != nil {
+		status = nil
 	}
-	if json.Unmarshal([]byte(p.Output), &status) != nil || status.LoggedIn == nil {
+	in, isBool := status["loggedIn"].(bool)
+	if !isBool {
 		return SignIn{SignInOpen, "`claude auth status` gave no answer (" + util.OrStr(p.Failure(), "no JSON") + ")"}
 	}
-	if !*status.LoggedIn {
-		return SignIn{SignInOut, "not signed in, says `claude auth status`. Sign in with `claude auth login`"}
+	if !in {
+		const said = "not signed in, says `claude auth status`"
+		if env["ANTHROPIC_BASE_URL"] != "" || q.passes("--settings", "--setting-sources") || anyFile(q.Dir, ".claude/settings.json", ".claude/settings.local.json") {
+			return SignIn{SignInOpen, said + "; the settings or the gateway of this trial may sign it in"}
+		}
+		return SignIn{SignInOut, said + ". Sign in with `claude auth login`"}
 	}
-	if status.Ends != nil {
-		if ends, err := time.Parse(time.RFC3339, *status.Ends); err == nil && ends.Before(time.Now()) {
+	if text, _ := status["loginExpiresAt"].(string); text != "" {
+		if ends, err := time.Parse(time.RFC3339, text); err == nil && ends.Before(time.Now()) {
 			return SignIn{SignInOut, "the saved sign-in ended on " + ends.UTC().Format("2006-01-02") + ", says `claude auth status`. Sign in with `claude auth login`"}
 		}
 	}
-	method := ""
-	if plainWord.MatchString(status.Method) {
-		method = " (" + status.Method + ")"
+	method, _ := status["authMethod"].(string)
+	if method = " (" + method + ")"; !plainWord.MatchString(method) {
+		method = ""
 	}
 	return SignIn{SignInGiven, "signed in, says `claude auth status`" + method}
 }
 
-var plainWord = regexp.MustCompile(`^[a-z_.]{1,30}$`)
+// anyFile reports whether dir has one of the files.
+func anyFile(dir string, names ...string) bool {
+	for _, name := range names {
+		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			return true
+		}
+	}
+	return false
+}
 
-func codexSignIn(auth plugin.Auth, clean bool, env map[string]string, binary string, run func(map[string]string, ...string) plugin.CommandProbe) SignIn {
-	saved, _ := auth.(*CodexChatGPT)
-	if auth.Name() == "codex-provider" {
+var plainWord = regexp.MustCompile(`^ \([a-z_.]{1,30}\)$`)
+
+func codexSignIn(q SignInQuery) SignIn {
+	saved, _ := q.Auth.(*CodexChatGPT)
+	if q.Auth.Name() == "codex-provider" || q.passes("model_provider", "--config=model_provider", "-cmodel_provider", "--oss", "--profile") {
 		return SignIn{SignInOpen, "AJX does not know whether this model provider needs a sign-in, and has nothing to ask"}
 	}
 	if saved == nil {
-		if v := isSet(env, "CODEX_API_KEY", "OPENAI_API_KEY"); v != "" {
+		if v := isSet(q.Env, "CODEX_API_KEY", "OPENAI_API_KEY"); v != "" {
 			return given(v)
 		}
 	}
-	if run == nil {
+	if q.Run == nil {
 		return SignIn{State: SignInOpen}
 	}
-	if saved != nil && clean { // ajx copies the file from there
-		env = util.MergeEnv(env, map[string]string{"CODEX_HOME": filepath.Dir(saved.source())})
+	if saved != nil && q.Clean { // ajx copies the file from there
+		q.Env = util.MergeEnv(q.Env, saved.SavedSignInEnv())
 	}
-	if v := run(env, binary, "--version").Output; !atLeast(v, codexStatusSince) {
+	if !atLeast(q.run(q.Binary, "--version").Output, codexVersion, codexStatusSince) {
 		return SignIn{SignInOpen, "`codex login status` can say it, but this Codex is older than 0.30.0, where asking is safe: update it"}
 	}
-	in := statusSignIn(env, run, binary, "login", "status")
+	in := statusSignIn(q, q.Binary, "login", "status")
 	if in.State == SignInOut {
-		if saved == nil && !clean {
+		if saved == nil && !q.Clean {
 			return SignIn{SignInOpen, in.Text + "; a model provider in your Codex configuration may not need it"}
 		}
 		in.Text += ". Sign in with `codex login`"
@@ -251,20 +313,18 @@ func googleSignIn(env map[string]string, here bool) SignIn {
 	return SignIn{SignInOpen, "Vertex AI signs in with Google's Application Default Credentials, which AJX does not ask"}
 }
 
-func geminiSignIn(env map[string]string, here bool) SignIn {
+func geminiSignIn(q SignInQuery) SignIn {
+	env, here := q.Env, q.Run != nil
 	if env["GOOGLE_GENAI_USE_VERTEXAI"] != "" {
 		return googleSignIn(env, here)
 	}
 	if v := isSet(env, "GEMINI_API_KEY"); v != "" {
 		return given(v)
 	}
-	// Every Gemini CLI sign-in leaves this folder; these variables sign in without it.
+	// Every Gemini CLI sign-in leaves this folder; these variables, and a .env file, sign in without it.
 	home := util.OrStr(env["GEMINI_CLI_HOME"], env["HOME"])
-	if here && home != "" && isSet(env, "GOOGLE_GENAI_USE_GCA", "CLOUD_SHELL") == "" {
-		folder := filepath.Join(home, ".gemini")
-		if _, err := os.Stat(folder); os.IsNotExist(err) {
-			return SignIn{SignInOut, fmt.Sprintf("Gemini CLI was never signed in: there is no %s. Start `gemini` once and sign in", folder)}
-		}
+	if here && home != "" && isSet(env, "GOOGLE_GENAI_USE_GCA", "CLOUD_SHELL") == "" && !anyFile(home, ".gemini", ".env") && !anyFile(q.Dir, ".gemini", ".env") {
+		return SignIn{SignInOut, fmt.Sprintf("Gemini CLI was never signed in: there is no %s. Start `gemini` once and sign in", filepath.Join(home, ".gemini"))}
 	}
 	return SignIn{SignInOpen, "Gemini CLI has no command that says whether it is signed in"}
 }

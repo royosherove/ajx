@@ -293,10 +293,11 @@ another runner not on this machine at all. The reporter's sign-in is checked lik
 cell's. A sign-in or task identity that fails is `NOT READY`, also when the trial has a
 `[[setup]]` or `[[preflight]]`: most of those only prepare files. When one of them does make the
 sign-in, name it there: `signs_in = "task"` for the account of `[task] identity_cmd`, or the auth
-profile that `doctor` prints (`auth=`), or a list. The reporter works on this machine: when every
-cell has an environment profile, only a step with `location = "host"` makes its sign-in. That sign-in is then `NOT CHECKED`, not a
-fault: the line says what failed here. The sign-in of a worker that a runner starts elsewhere is not
-asked on this machine. For a cell with an environment profile see
+profile that `doctor` prints (`auth=`), or a list. That sign-in is then `NOT CHECKED`, not a
+fault: the line says what failed here. The reporter works on this machine: when every cell has an
+environment profile, only a step with `location = "host"` makes its sign-in. The sign-in of a worker
+that a runner starts elsewhere is not asked on this machine, unless it is a saved one that the run
+copies from here. For a cell with an environment profile see
 [what doctor checks](../skills/ajx/references/environments.md#what-doctor-checks).
 `doctor --cells A,B` asks only for those cells or model groups, and `ajx ci --cells` asks doctor the same.
 A stop (Ctrl-C, `TERM`, `HUP`) ends `doctor` without a verdict, together with the

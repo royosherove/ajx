@@ -556,7 +556,7 @@ func (r *report) signsInHint(sp util.M) string {
 		value = "[" + value + "]"
 	}
 	return "A sign-in failed here, and this trial has a [[setup]] or [[preflight]]. If that step makes the sign-in, " +
-		"write `signs_in = " + value + "` in it: doctor then calls the sign-in NOT CHECKED, and `ajx ci` goes on." + host
+		"write `signs_in = " + value + "` in it: doctor then calls that sign-in NOT CHECKED, and `ajx ci` goes on when nothing else failed." + host
 }
 
 // failedSignIn is a sign-in that failed: its name for signs_in, and whether
@@ -593,7 +593,9 @@ const taskSignIn = "task"
 // signInFailed notes a failed sign-in: the verdict names the way out when the
 // trial has a step that may make it.
 func (r *report) signInFailed(sp util.M, name string, hostOnly bool) {
-	if first, may := signInFirst(sp, name, hostOnly); may && first == "" {
+	if first, may := signInFirst(sp, name, hostOnly); !may && hostOnly {
+		r.lateSignIns = append(r.lateSignIns, name) // no step here can make it for the reporter
+	} else if may && first == "" {
 		r.failedSignIns = append(r.failedSignIns, failedSignIn{name, hostOnly})
 	}
 }
@@ -661,23 +663,20 @@ func doctorTools(ctx context.Context, r *report, id string, profile util.M, mana
 	return problems, nil
 }
 
-// signInAsk is one question: who h signs in as with auth in env.
+// signInAsk is one question: who an agent signs in as.
 type signInAsk struct {
-	h                plugin.Harness
-	auth             plugin.Auth
-	clean            bool
-	env, identityEnv map[string]string
-	binary           string
-	run              func(env map[string]string, argv ...string) plugin.CommandProbe
-	identity         func(plugin.Auth, map[string]string) plugin.CommandProbe
+	builtin.SignInQuery
+	identityEnv map[string]string
+	identity    func(plugin.Auth, map[string]string) plugin.CommandProbe
 }
 
 // there is the answer for a worker that runs elsewhere: nothing is asked on
 // this machine, whose own sign-in says nothing about that place, good or bad.
 func (q signInAsk) there() builtin.SignIn {
-	own := builtin.AsksOwnStatus(q.auth)
-	in := builtin.SignInOf(q.h, q.auth, q.clean, q.env, q.binary, nil)
-	if plugin.AsksIdentity(q.auth, q.env) && !(own && in.State == builtin.SignInGiven) {
+	own := builtin.AsksOwnStatus(q.Auth)
+	q.Run = nil
+	in := builtin.SignInOf(q.SignInQuery)
+	if plugin.AsksIdentity(q.Auth, q.Env) && !(own && in.State == builtin.SignInGiven) {
 		return builtin.SignIn{State: builtin.SignInOpen}
 	}
 	return in
@@ -687,14 +686,18 @@ func (q signInAsk) there() builtin.SignIn {
 // says what AJX knows about the agent's own sign-in. ready is false when the
 // profile already reports a problem: then that is the answer.
 func (q signInAsk) ask(ready bool) (plugin.CommandProbe, builtin.SignIn) {
-	own := builtin.AsksOwnStatus(q.auth)
+	own := builtin.AsksOwnStatus(q.Auth)
 	if own {
-		if in := builtin.SignInOf(q.h, q.auth, q.clean, q.env, q.binary, nil); in.State == builtin.SignInGiven {
+		known := q.SignInQuery
+		known.Run = nil
+		if in := builtin.SignInOf(known); in.State == builtin.SignInGiven {
 			return plugin.CommandProbe{}, in // a key: the status command knows only the saved sign-in
 		}
 	}
-	probe := q.identity(q.auth, q.identityEnv)
+	probe := q.identity(q.Auth, q.identityEnv)
 	switch {
+	case probe.Checked && own && builtin.SaysSignedOut(probe.Output):
+		return plugin.CommandProbe{}, builtin.SignIn{State: builtin.SignInOut, Text: "not signed in, says its own status command"}
 	case probe.Checked && own && authProbeFailure(probe) == "":
 		return probe, builtin.SignIn{State: builtin.SignInGiven, Text: "signed in, says its own status command"}
 	case probe.Checked:
@@ -702,18 +705,7 @@ func (q signInAsk) ask(ready bool) (plugin.CommandProbe, builtin.SignIn) {
 	case !ready:
 		return probe, builtin.SignIn{State: builtin.SignInNone}
 	}
-	return probe, builtin.SignInOf(q.h, q.auth, q.clean, q.env, q.binary, q.run)
-}
-
-// signInsElsewhere: the problems are about a sign-in alone, and not about the
-// trial file. The place where the worker runs may have what this machine lacks.
-func signInsElsewhere(problems []string) bool {
-	for _, p := range problems {
-		if !strings.HasPrefix(p, "missing env var ") && !strings.HasPrefix(p, "no codex login found") && !strings.HasPrefix(p, "none of ") {
-			return false
-		}
-	}
-	return true
+	return probe, builtin.SignInOf(q.SignInQuery)
 }
 
 // doctorAgent looks for the agent's program where prepare will look for it: with
@@ -826,9 +818,9 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			return plugin.ProbeAuthIdentity(auth, env)
 		}).(plugin.CommandProbe)
 	}
-	run := func(env map[string]string, argv ...string) plugin.CommandProbe {
-		return once("run\x00"+strings.Join(argv, "\x00")+"\x00"+envSig(env), func() any {
-			return plugin.ProbeCommand(ctx, argv, 30*time.Second, env)
+	run := func(dir string, env map[string]string, argv ...string) plugin.CommandProbe {
+		return once("run\x00"+dir+"\x00"+strings.Join(argv, "\x00")+"\x00"+envSig(env), func() any {
+			return plugin.ProbeCommandIn(ctx, dir, argv, 30*time.Second, env)
 		}).(plugin.CommandProbe)
 	}
 	var groupOrder []string
@@ -859,8 +851,11 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		bare := util.Copy(sp)
 		delete(bare, "env")
 		at := envcheck.PlaceholderCtx(bare, util.M{"config": "clean"}, reporterAuth, nil, filepath.Join(tmp, "reporter"))
-		ask := signInAsk{h: h, auth: reporterAuth, clean: true, env: envcheck.Effective(envcheck.WorkerView(bare, h, reporterAuth, at)),
-			identityEnv: env, binary: h.Base().BinaryName, run: run, identity: probeAuth}
+		if err := os.MkdirAll(filepath.Join(tmp, "reporter"), 0o700); err != nil {
+			return false, err
+		}
+		ask := signInAsk{SignInQuery: builtin.SignInQuery{Harness: h, Auth: reporterAuth, Clean: true, Env: envcheck.Effective(envcheck.WorkerView(bare, h, reporterAuth, at)),
+			Binary: h.Base().BinaryName, Dir: filepath.Join(tmp, "reporter"), Run: run}, identityEnv: env, identity: probeAuth}
 		reporterProbe, reporterSignIn = ask.ask(len(reporterProblems) == 0)
 		r.prove("reporter", h.Name(), reporterSignIn)
 	}
@@ -1060,7 +1055,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 				}
 			} else {
 				inside := managed.ChildEnv(pctx.Env, pctx.UnsetEnv)
-				ask := signInAsk{h: harness, auth: auth, clean: true, env: inside}
+				ask := signInAsk{SignInQuery: builtin.SignInQuery{Harness: harness, Auth: auth, Clean: true, Env: inside, Args: util.Strings(cell["args"])}}
 				if in := ask.there(); in.State == builtin.SignInOpen {
 					r.uncheck(id, "model_identity", "model sign-in", nil, whyContainer)
 				} else {
@@ -1074,6 +1069,9 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			if len(probs) > 0 {
 				r.line("    PROBLEMS: %s", spec.ReprList(probs))
 				ok = false
+				if onlySavedSignInMissing(auth) {
+					r.lateSignIns = append(r.lateSignIns, auth.Base().Profile)
+				}
 			}
 			addGroup(env, cell, nil, pctx, true, unsigned)
 			cellDoc["problems"] = strs(append(cellProblems, probs...))
@@ -1089,26 +1087,33 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		asksCopy := unsigned // the answer needs the copy that only a run makes
 		here := util.Truthy(checks["local_runner"])
 		var signIn builtin.SignIn
-		ask := signInAsk{h: harness, auth: auth, clean: util.S(cell["config"]) == "clean", env: eff, identityEnv: eff,
-			binary: agentPath, run: run, identity: probeAuth}
-		if !offline && !here {
-			signIn = ask.there()
-			if rn.Name() != "docker" && signIn.State == builtin.SignInGiven { // a prefix may leave the variables behind
-				signIn = builtin.SignIn{State: builtin.SignInOpen}
-			}
-			r.prove(id, harness.Name(), signIn)
-		} else if !offline {
-			asked := false
-			if unsigned {
-				ask.identityEnv, asked = savedSignInEnv(auth, eff)
-			}
-			asksCopy = unsigned && !asked
-			if len(probs) > 0 && onlySavedSignInMissing(auth) && !unsigned && builtin.SignInOf(harness, auth, false, eff, agentPath, run).State == builtin.SignInGiven {
-				probs = nil // it runs with the person's own configuration, which has a sign-in in another place
+		ask := signInAsk{SignInQuery: builtin.SignInQuery{Harness: harness, Auth: auth, Clean: util.S(cell["config"]) == "clean", Env: eff,
+			Args: util.Strings(cell["args"]), Binary: agentPath, Dir: ws, Run: run}, identityEnv: eff, identity: probeAuth}
+		asked := false
+		if unsigned {
+			ask.identityEnv, asked = savedSignInEnv(auth, eff)
+		}
+		if !offline && (here || asked) { // elsewhere another sign-in answers, but for a copied one
+			if own := ask.SignInQuery; len(probs) > 0 && onlySavedSignInMissing(auth) && !unsigned {
+				own.Clean = false
+				if builtin.SignInOf(own).State == builtin.SignInGiven {
+					probs = nil // it runs with the person's own configuration, which has a sign-in in another place
+				}
 			}
 			authProbe, signIn = ask.ask(len(probs) == 0)
-			r.prove(id, harness.Name(), signIn)
+			asksCopy = unsigned && !asked
 		}
+		if !offline && !here && signIn.State != builtin.SignInOut && authProbeFailure(authProbe) == "" {
+			authProbe = plugin.CommandProbe{}
+			far := ask
+			if rn.Name() == "docker" { // it hands over these variables, and no others
+				far.Env = util.MergeEnv(envcheck.Intended(view))
+			}
+			if signIn = far.there(); rn.Name() != "docker" && signIn.State == builtin.SignInGiven { // a prefix may leave the variables behind
+				signIn = builtin.SignIn{State: builtin.SignInOpen}
+			}
+		}
+		r.prove(id, harness.Name(), signIn)
 		checks["auth_identity"] = authProbe.Output
 		if profile == nil {
 			r.line("cell %-16s harness=%s model=%s config=%s", id, util.Str(cell["harness"]), model, util.Str(cell["config"]))
@@ -1142,7 +1147,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		} else if unsigned { // the copy is made before every step
 			first = ""
 		}
-		if len(probs) > 0 && signInsElsewhere(probs) && !util.Truthy(checks["local_runner"]) && !unsigned && !offline {
+		if len(probs) > 0 && onlySavedSignInMissing(auth) && !util.Truthy(checks["local_runner"]) && !unsigned && !offline {
 			r.uncheck(id, "sign_in", "saved sign-in where the worker runs", nil, "Not on this machine ("+strings.Join(probs, "; ")+"). "+whyElsewhere)
 			probs, signIn = nil, builtin.SignIn{}
 		} else if len(probs) > 0 && first != "" && onlySavedSignInMissing(auth) && !unsigned && !offline {
