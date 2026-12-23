@@ -25,6 +25,7 @@ import (
 	"github.com/royosherove/ajx/internal/reporter"
 	"github.com/royosherove/ajx/internal/reportui"
 	"github.com/royosherove/ajx/internal/res"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -375,6 +376,32 @@ func harnessFacts(h plugin.Harness) (string, bool) {
 	return h.Name(), h.Base().CleanSupported
 }
 
+// fullApproval is what each built-in agent is started with when the cell limits nothing.
+var fullApproval = []string{"bypassPermissions", "--dangerously-bypass-approvals-and-sandbox", "--trust-all-tools", "--yolo",
+	"--force", "--allow-all-tools"}
+
+// authorizedOperations is what the worker was allowed to do, as the cell says
+// it. The recorded command decides: an older ajx could leave the cell's keys out.
+func authorizedOperations(cell M, auth plugin.Auth, argv []string) string {
+	given := util.Strings(cell["permission_args"])
+	for _, a := range argv {
+		if util.Contains(fullApproval, a) && !util.Contains(given, a) {
+			return "all tool calls auto-approved in an unnamed workspace"
+		}
+	}
+	if cell["permission_args"] != nil {
+		redact, args := plugin.AuthRedactor(auth), []any{}
+		for _, a := range util.Strings(cell["permission_args"]) {
+			args = append(args, redact(a))
+		}
+		return "tool permissions set by the cell's permission_args: " + pyfmt.Dumps(args, pyfmt.DumpOpts{})
+	}
+	if mode := util.S(cell["permission_mode"]); mode != "" && mode != "bypassPermissions" {
+		return "tool permissions set by the cell's permission_mode: " + mode
+	}
+	return "all tool calls auto-approved in an unnamed workspace"
+}
+
 // declare puts the agent's last words on the run's record, and the whole of
 // them in a file of their own.
 func declare(run M, runDir string, tel M) error {
@@ -440,6 +467,11 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 	if !cleanSupported && pyfmt.Equal(pyfmt.Index(cellM, "config"), "clean") && !util.Truthy(state["agent_configuration"]) {
 		limitations = append(limitations, harnessName+" cannot disable user config; 'clean' here means only no AJX material was supplied")
 	}
+	for _, key := range []string{"model", "effort"} {
+		if util.Truthy(cellM[key]) && !spec.Takes(sp, cellM, key) {
+			limitations = append(limitations, fmt.Sprintf("%s was set for this cell, and %s does not take it: the worker ran without it", key, harnessName))
+		}
+	}
 	if util.Truthy(rec(state["extract"])["journey_cut"]) {
 		limitations = append(limitations, "the journey is very long: the asks were extracted from its beginning and its end only")
 	}
@@ -494,7 +526,15 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 		mode = "ci"
 	}
 	settings := M{}
-	candidates := M{"effort": cellM["effort"], "config": pyfmt.Index(cellM, "config"),
+	modelRequested := getd(rec(ex["requested"]), "model", cellM["model"])
+	if !spec.Takes(sp, cellM, "model") {
+		modelRequested = nil
+	}
+	effort := cellM["effort"]
+	if !spec.Takes(sp, cellM, "effort") {
+		effort = nil
+	}
+	candidates := M{"effort": effort, "config": pyfmt.Index(cellM, "config"),
 		"permission_mode": hr["permission_mode"], "args": cellM["args"]}
 	for k, v := range candidates {
 		if util.Truthy(v) {
@@ -588,7 +628,7 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 		"product": M{"name": pyfmt.Index(trial, "product"), "version": env["product_version_before"],
 			"version_after": env["product_version_after"]},
 		"agent": M{
-			"model_id": modelID, "model_requested": getd(rec(ex["requested"]), "model", cellM["model"]), "model_version": nil,
+			"model_id": modelID, "model_requested": modelRequested, "model_version": nil,
 			"harness_name": harnessName, "harness_version": rec(getd(env, "harness", M{}))["version_before"],
 			"harness_version_after": env["harness_version_after"], "settings": settings,
 		},
@@ -607,7 +647,7 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 		"constraints": M{"human_available": !pyfmt.Equal(task["human"], "unavailable"),
 			"time_limit_seconds":    pyfmt.Index(trial, "timeout_seconds"),
 			"spending_limit":        trial["max_budget_usd"],
-			"authorized_operations": []any{"all tool calls auto-approved in an unnamed workspace"}},
+			"authorized_operations": []any{authorizedOperations(cellM, auth, util.Strings(ex["argv"]))}},
 		"task_started_at": ex["started_at"], "task_stopped_at": ex["stopped_at"],
 		"task_stop_reason":      ex["stop_reason"],
 		"task_outcome_declared": nil,

@@ -31,6 +31,7 @@ from ajx import environments as envmod, plugins, spec as specmod  # noqa: E402
 from ajx.base import unchecked_probe  # noqa: E402
 from ajx.builtin.codex import Codex  # noqa: E402
 from ajx.environments import EnvironmentError, EnvironmentRunner, normalize_profiles  # noqa: E402
+from ajx.util import now  # noqa: E402
 from test_environments import IMAGE, FakeDocker, FakeRunner, context, persist, profile  # noqa: E402
 
 # What a VM-based engine (Colima, Docker Desktop) prints for a workspace root it does not share.
@@ -282,7 +283,7 @@ class DoctorCommandTest(DiagnosticsTest):
         super().setUp()
         login = self.root / "login"
         login.mkdir()
-        (login / "auth.json").write_text('{"synthetic": "not-a-real-credential"}\n', encoding="utf-8")
+        (login / "auth.json").write_text(json.dumps({"synthetic": "not-a-real-credential", "last_refresh": now()}), encoding="utf-8")
         (login / "auth.json").chmod(0o600)
         (self.base / "task.md").write_text("Create the synthetic result file.\n", encoding="utf-8")
         self.workspace_root = self.root / "workspaces"

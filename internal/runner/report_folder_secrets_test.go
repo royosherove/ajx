@@ -107,11 +107,8 @@ func TestArchiveLeavesThePersonsOwnSignIn(t *testing.T) {
 			_ = os.Rename(own, filepath.Join(config, "moved"))
 		}
 		_, _ = r.Go(context.Background(), []string{"archive"}, false)
-		if !exists(filepath.Join(config, moved)) || exists(filepath.Join(r.RunDir, "harness-config")) || exists(filepath.Join(config, "gh")) {
-			t.Errorf("%s: left %q, in the reports %q", moved, filesIn(config), filesIn(filepath.Join(r.RunDir, "harness-config")))
-		}
-		if message := util.S(util.Get(r.State, "stages", "archive", "error")); !strings.Contains(message, "your own sign-in lies there") {
-			t.Errorf("%s: archive says %q", moved, message)
+		if !exists(filepath.Join(root, "ws", "kept-sign-in-config_dir", moved)) || exists(filepath.Join(r.RunDir, "harness-config")) { // util.KeepOriginal
+			t.Errorf("%s: left %q, in the reports %q", moved, filesIn(filepath.Join(root, "ws")), filesIn(filepath.Join(r.RunDir, "harness-config")))
 		}
 	}
 }

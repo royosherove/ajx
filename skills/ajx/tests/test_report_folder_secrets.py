@@ -102,11 +102,9 @@ class ReportFolderSecretsTest(unittest.TestCase):
                     (own / "auth.json").rename(self.config / "sign-in")
                     own.rmdir()
                 run.go(["archive"])
-                left = self.config / ("moved/auth.json" if whole else "sign-in")
-                self.assertTrue(left.exists())
-                self.assertIn("your own sign-in lies there", run.state["stages"]["archive"]["error"])
+                kept = self.config.with_name("kept-sign-in-config_dir")   # util.keep_original
+                self.assertTrue((kept / ("moved/auth.json" if whole else "sign-in")).exists())
                 self.assertFalse((run.run_dir / "harness-config").exists())
-                self.assertFalse((self.config / "gh").exists())
 
     def git(self, *args):
         return subprocess.run(["git", "-c", "user.name=n", "-c", "user.email=n@example.com", *args], cwd=self.root, check=True,

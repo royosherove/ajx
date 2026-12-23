@@ -82,7 +82,7 @@ func folderLock(trial string, newSpec M, beforeText, text string, promptBytes []
 	}
 	promptSha := meta["task_prompt_sha256"]
 	recorded := util.Map(spec.AsToday(newSpec, meta["normalized_profiles"]))
-	contract := util.Map(spec.AsToday(newSpec, meta["cells_contract"]))
+	contract := util.Map(spec.AsToday(newSpec, runner.SavedContract(meta, out)))
 	if same {
 		promptSha = util.Or(promptSha, util.Get(current, "task", "prompt_sha256"))
 		if len(recorded) == 0 {
@@ -329,9 +329,19 @@ func savePlan(trial string, model any, baseSha, promptSha any, actor string, dry
 var skipOutputs = map[string]bool{".git": true, "node_modules": true, "__pycache__": true, ".venv": true, "venv": true,
 	".mypy_cache": true, ".pytest_cache": true}
 
-// workspaceDir is the run's workspace: the archived copy, the live folder, or <run>/workspace.
+// workspaceDir is the run's workspace: the archived copy (always in the run folder), the live folder, or <run>/workspace.
 func workspaceDir(d string, st M) string {
-	for _, c := range []any{util.Get(st, "archived", "workspace"), util.Get(st, "paths", "workspace"), filepath.Join(d, "workspace")} {
+	here := filepath.Join(d, "workspace")
+	if util.Truthy(util.Get(st, "archived", "workspace")) {
+		if isDir(here) {
+			return here
+		}
+		return ""
+	}
+	if runner.MadeElsewhere(d, st) {
+		return "" // the live folder is that of the folder this one is a copy of
+	}
+	for _, c := range []any{util.Get(st, "paths", "workspace"), here} {
 		if s, ok := c.(string); ok && s != "" && isDir(s) {
 			return s
 		}

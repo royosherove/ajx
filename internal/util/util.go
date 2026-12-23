@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -256,4 +257,18 @@ func ShortPath(p string) string {
 		}
 	}
 	return p
+}
+
+// FileID is the device and the inode number of the file or folder at path, as
+// text; "" when it is not there. A copy never has those of its original.
+func FileID(path string) (dev, ino string) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", ""
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return "", ""
+	}
+	return fmt.Sprint(st.Dev), fmt.Sprint(st.Ino)
 }

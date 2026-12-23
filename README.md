@@ -161,7 +161,8 @@ worker blocks or times out, AJX preserves the available evidence. Incomplete
 reporting stays labeled; an empty asks list is not proof of success.
 
 On a Mac, a program the agent started in a session of its own, such as a
-background server, can outlive the run. AJX says so, and names the ones it saw, often not all; see
+background server, can outlive the run. AJX says so, names the ones it knows
+of, and gives the command that ends them; see
 [Ending a worker](docs/ARCHITECTURE.md#ending-a-worker).
 
 ## What you get back

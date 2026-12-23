@@ -355,6 +355,12 @@ git config user.name n`)
 					if _, err := os.Stat(workspace); err == nil || !strings.Contains(said, "It stays at "+dir+"/ws/") {
 						t.Errorf("a workspace ajx could not look through is in the reports, or nothing says where it is:\n%s", said)
 					}
+					run() // the next ajx finds it where it is
+					state := readJSON(filepath.Join(runDir, "state.json"))
+					paths, _ := state["paths"].(map[string]any)
+					if archived, _ := state["archived"].(map[string]any); archived["workspace"] != paths["workspace"] {
+						t.Errorf("the workspace is at %v, ajx looks for it at %v", paths["workspace"], archived["workspace"])
+					}
 					return
 				case strings.Contains(c.teardown, "fixed"):
 					if _, err := os.Stat(workspace); err == nil || !strings.Contains(string(mustRead(t, filepath.Join(runDir, "state.json"))), "teardown did not finish well and may need files") {

@@ -413,8 +413,15 @@ func TestArchiveRerunDoesNotTrustALinkWhereTheCopyWas(t *testing.T) {
 	}
 }
 
-// A stale copy that holds nothing the new one lacks is replaced, as before.
+// A stale copy that holds nothing the new one lacks is replaced. One with the
+// same names and other contents is the result of another worker: it is kept.
 func TestArchiveReplacesAnEarlierCopyThatHoldsNothingMore(t *testing.T) {
+	for _, stale := range []string{"top\n", "TOP\n"} {
+		archiveOverAnEarlierCopy(t, stale)
+	}
+}
+
+func archiveOverAnEarlierCopy(t *testing.T, stale string) {
 	tmp := resolvePath(t.TempDir())
 	path := archiveTrial(t, tmp, filepath.Join(tmp, "ws"), "echo top > top.txt; echo more > more.txt")
 	goMatrix(t, path, []string{"prepare", "execute", "verify", "teardown"})
@@ -423,14 +430,17 @@ func TestArchiveReplacesAnEarlierCopyThatHoldsNothingMore(t *testing.T) {
 	if err := os.MkdirAll(earlier, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(earlier, "top.txt"), []byte("stale\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(earlier, "top.txt"), []byte(stale), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	goMatrix(t, path, []string{"archive"})
 	if data, _ := os.ReadFile(filepath.Join(runDir, "workspace", "top.txt")); string(data) != "top\n" {
 		t.Fatalf("the stale copy was kept: %q", data)
 	}
-	if exists(filepath.Join(runDir, "workspace.previous-1")) {
+	kept, _ := os.ReadFile(filepath.Join(runDir, "workspace.previous-1", "top.txt"))
+	if stale == "top\n" && kept != nil {
 		t.Fatal("a covered copy was set aside")
+	} else if stale != "top\n" && string(kept) != stale {
+		t.Fatalf("another worker's result with the same name was deleted: %v", names(runDir))
 	}
 }

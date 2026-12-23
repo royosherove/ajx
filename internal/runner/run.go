@@ -58,6 +58,8 @@ type Run struct {
 	authCleaned     bool             // the auth plugin's own cleanup was called: once per copy
 	checkLeftovers  []*util.Leftover // what the checks left running
 	wanted          []string         // the stages of this call
+	madeIn          string           // the run folder the attempt was made in, when it is not this one now (place.go)
+	copied          bool             // this folder is a copy: the worker, folders and resources belong to madeIn
 }
 
 // NewRun loads (or starts) the state of one attempt.
@@ -129,6 +131,7 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 		return nil, spec.Errorf("%s: state.json is missing stage history for an existing attempt; refusing to replay it", r.RunID)
 	}
 	r.State = state
+	r.settlePlace()
 	if !readOnly {
 		if r.Harness, err = spec.HarnessFor(sp, util.S(cell["harness"])); err != nil {
 			return nil, err
@@ -195,6 +198,9 @@ func nilIfEmpty(m M) any {
 // ------------------------------------------------------------------ state
 
 func (r *Run) save() error {
+	if err := r.ownFolder(); err != nil {
+		return err
+	}
 	if err := util.WriteJSON(r.StatePath, r.State); err != nil || r.gitAsked {
 		return err
 	}
@@ -465,29 +471,41 @@ func (r *Run) stagePrepare() error {
 		return runtimeErr("harness binary %s not found on PATH", binaryRepr(r.Harness))
 	}
 	root := util.S(util.Get(r.Spec, "trial", "workspace_root"))
+	if err := util.AgentFolders(root, nil); err != nil {
+		return err
+	}
 	if util.Truthy(r.State["paths"]) { // ajx was killed in an earlier prepare: its folders are about to be forgotten
 		r.leaveNoSignIn()
 	}
 	// Unnamed random dirs: nothing in the path reveals an evaluation, a cell, or a sibling run.
 	keys := []string{"workspace", "config_dir", "cache_dir"}
+	signInRoot := root // of the two folders that a copy of the sign-in can lie in
+	if r.Auth != nil && r.Auth.Base().StagesSignIn {
+		var err error
+		if signInRoot, err = util.SignInRoot(r.Spec); err != nil {
+			return err
+		}
+	}
 	paths := M{}
 	for _, k := range keys {
 		paths[k] = resolvePath(filepath.Join(root, randHex()))
 	}
+	paths["config_dir"] = resolvePath(filepath.Join(signInRoot, randHex()))
 	if r.EnvironmentProfile != nil {
 		keys = append(keys, "home_dir")
-		paths["home_dir"] = resolvePath(filepath.Join(root, randHex()))
+		paths["home_dir"] = resolvePath(filepath.Join(signInRoot, randHex()))
 		r.State["environment_contract_sha256"] = r.ContractSHA256
 	}
 	var agents []string
 	for _, k := range keys[1:] {
 		agents = append(agents, util.S(paths[k]))
 	}
-	r.State["host_dir"] = resolvePath(filepath.Join(root, randHex())) // made when a host command first needs it
+	r.State["host_dir"] = resolvePath(filepath.Join(signInRoot, randHex())) // made when a host command first needs it
 	if err := util.AgentFolders(root, append(agents, util.S(r.State["host_dir"]))); err != nil {
 		return err
 	}
 	r.State["paths"] = paths
+	r.madeIn, r.copied = "", false // a new attempt, made here
 	owned := []any{}
 	r.State["owned_paths"] = owned
 	if err := r.save(); err != nil {
@@ -890,7 +908,10 @@ func (r *Run) stageExecute() error {
 	}
 	merged["stop_reason"] = stop
 	r.State["execute"] = merged
-	if !exists(r.processRecordPath()) {
+	if util.Truthy(proc["argument_problem"]) {
+		r.Log(fmt.Sprintf("[%s] %s", r.RunID, envcheck.WorkerProblem(r.State)))
+	}
+	if !util.Launched(r.processRecordPath()) {
 		// The live call returned without entering the process launcher.
 		delete(merged, "process_record")
 		r.State["worker_cleanup"] = M{"status": "not_started", "confirmed": true,
@@ -1569,6 +1590,9 @@ func (r *Run) purgeCredentials(again bool) error {
 		}
 		roots[key] = rootRec{root, dir}
 	}
+	if cfg, ok := roots["config_dir"]; ok {
+		r.noteRenewal(cfg.path)
+	}
 	var hookErr error
 	// Hooks take filesystem paths, not fds. Never give a still-active worker
 	// the opportunity to redirect those paths during unconfirmed release.
@@ -1598,6 +1622,9 @@ func (r *Run) purgeCredentials(again bool) error {
 		if err := purgeCredentialTree(rr.dir.root); err != nil {
 			errs = append(errs, key+": "+pyTypeName(err))
 		}
+		if confirmed && util.S(archived[key]) == "" { // before the archive takes the folder into the output folder
+			util.KeepOriginal(rr.path)
+		}
 	}
 	if hookErr != nil {
 		return hookErr
@@ -1624,7 +1651,10 @@ func (r *Run) leaveNoSignIn() {
 	}
 	// A killed ajx left it; this run holds the lock.
 	for _, dir := range reporterFolders(r.RunDir) {
-		purgeReporterCopy(dir, func(m string) { r.Log(fmt.Sprintf("[%s] %s", r.RunID, m)) })
+		log := func(m string) { r.Log(fmt.Sprintf("[%s] %s", r.RunID, m)) }
+		noteReporterRenewal(r.Spec, filepath.Join(dir, "config"))
+		purgeReporterCopy(dir, log)
+		purgeLeftReporterFolders(r.Spec, dir, log)
 	}
 }
 
@@ -1646,6 +1676,7 @@ func (r *Run) liveRoot(key string) string {
 // PurgeSignInsNow is for an end of the process that waits for nothing: it
 // removes the copies of the sign-in that runs and reporter calls still hold.
 func PurgeSignInsNow() {
+	util.NoteRenewalsNow()
 	for _, path := range util.SignInRoots() { // resolved when they were noted: a link on the way now is not ajx's
 		if pinned, err := openDirectoryNofollow(path); err == nil {
 			_ = purgeCredentialTree(pinned.root)
@@ -1662,6 +1693,35 @@ func reporterFolders(folder string) []string {
 		found = append(found, filepath.Join(folder, stage+".reporter"))
 	}
 	return found
+}
+
+// noteRenewal says it at once when Codex renewed the sign-in in the worker's copy.
+func (r *Run) noteRenewal(configDir string) {
+	if note := plugin.NoteRenewal(r.Auth, configDir); note != "" {
+		r.Log(fmt.Sprintf("[%s] SIGN-IN: %s", r.RunID, note))
+	}
+}
+
+// noteReporterRenewal: Codex may have renewed the copy a killed ajx left there.
+func noteReporterRenewal(sp M, config string) {
+	rep := util.MapOr(sp["reporter"])
+	if auth, err := spec.AuthFor(sp, M{"id": "reporter", "harness": rep["harness"], "auth": rep["auth"]}, ""); err == nil {
+		plugin.NoteRenewal(auth, config)
+	}
+}
+
+func init() {
+	reporter.PurgeLeft = func(sp M, scratch string) { purgeLeftReporterFolders(sp, scratch, func(string) {}) }
+}
+
+// purgeLeftReporterFolders removes the private folders that a killed ajx left
+// of the report call whose own folder is scratch.
+func purgeLeftReporterFolders(sp M, scratch string, log func(string)) {
+	for _, left := range util.LeftReporterFolders(sp, scratch) {
+		noteReporterRenewal(sp, left.Path)
+		purgeReporterCopy(left.Path, log)
+		left.RemoveLeft()
+	}
 }
 
 // purgeReporterCopy: a link in its place is not ajx's folder. What it leads to
@@ -1684,19 +1744,22 @@ func purgeReporterCopy(dir string, log func(string)) {
 }
 
 // purgeOldSynthesisCopy: a killed ajx can leave the reporter's sign-in copy in
-// <out>/synthesis. `ajx report` holds no lock, so only a copy older than any
-// call may last is taken away.
+// <out>/synthesis. `ajx report` holds no lock on the output folder, so of the
+// copies in it only one older than any call may last is taken away.
 func purgeOldSynthesisCopy(sp M, out string, log func(string)) {
 	limit := util.Int(util.Get(sp, "trial", "narrate_timeout_seconds"), 0)
 	if limit == 0 {
 		limit = 900
 	}
-	if st, err := os.Lstat(filepath.Join(out, "synthesis")); err != nil || !st.IsDir() {
+	if st, err := os.Lstat(filepath.Join(out, "synthesis")); err == nil && !st.IsDir() {
 		return // a link leads to a person's folder; the run refuses it next
 	}
 	for _, dir := range reporterFolders(filepath.Join(out, "synthesis")) {
+		purgeLeftReporterFolders(sp, dir, log)
+		// Up to version 1.2.3 the copy lay in the output folder.
 		info, err := os.Stat(filepath.Join(dir, "config")) // the copy's own time is that of the original
 		if err == nil && time.Since(info.ModTime()) > time.Duration(limit+60)*time.Second {
+			noteReporterRenewal(sp, filepath.Join(dir, "config"))
 			purgeReporterCopy(dir, log)
 		}
 	}
@@ -1715,7 +1778,7 @@ func callCleanup(a plugin.Auth, ctx *plugin.Ctx) (err error) {
 // ran on the host (HostEnv).
 func (r *Run) removeHostContext() error {
 	for _, hostContext := range []string{filepath.Join(r.RunDir, "host-environment"), util.S(r.State["host_dir"])} { // the first is that of an older ajx
-		if r.EnvironmentProfile == nil || hostContext == "" || !exists(hostContext) {
+		if r.EnvironmentProfile == nil || hostContext == "" || r.copied && hostContext == r.State["host_dir"] || !exists(hostContext) {
 			continue
 		}
 		if st, err := os.Lstat(hostContext); err == nil && st.Mode()&os.ModeSymlink != 0 {
@@ -1840,7 +1903,8 @@ func (r *Run) stageArchive() error {
 		if !copied {
 			if lexists(target) {
 				// A copy the state does not know. Remove it only when nothing is in it
-				// that the folder coming in lacks (a retried prepare); else keep it.
+				// that the folder coming in lacks (a retried prepare); else keep it. A name
+				// is not enough: it can be the result of another worker.
 				if treeCovers(src, target, false) {
 					if err := removeOwnTree(target); err != nil {
 						return err
@@ -1854,7 +1918,7 @@ func (r *Run) stageArchive() error {
 					if err := r.save(); err != nil {
 						return err
 					}
-					r.Log(fmt.Sprintf("[%s] archive: an earlier copy holds files the folder coming in lacks; kept it as %s", r.RunID, aside))
+					r.Log(fmt.Sprintf("[%s] archive: an earlier copy holds files the folder coming in lacks or has otherwise; kept it as %s", r.RunID, aside))
 				}
 			}
 			var err error

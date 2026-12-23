@@ -253,6 +253,7 @@ func newClaudeCode() plugin.Harness {
 	h.CanResume = true
 	h.CanReport = true
 	h.CleanSupported = true
+	h.Takes = []string{"model", "effort", "permission_mode"}
 	h.EnforcesBudget = true // Execute forwards [trial] max_budget_usd as --max-budget-usd
 	h.VerifiedLive = true
 	h.Telemetry = "per-message output tokens (reconciled), tool calls (reconciled), event timestamps"
