@@ -2482,6 +2482,7 @@
     safety_stop: "the model's safeguards stopped the worker's own account",
     no_journey_heading: "the worker's reply did not contain the requested # Journey account",
     empty_or_short: "the worker's reply was empty or too short",
+    cut_short: "the end of the worker's own account did not reach AJX",
   };
 
   // Who wrote an attempt's journey: {kind: own | reconstruction | unavailable | other | unknown, ...}, or null
@@ -2609,9 +2610,9 @@
       }
       let out;
       const err = r.stages.find((x) => x.status === "error"), v = r.verify;
-      const checks = !v || v.outcome === "not_run" ? "" : v.outcome === "succeeded" ? `verified ${v.passed}/${v.total}` : `checks ${v.passed}/${v.total}`;
+      const checks = !v || v.outcome === "not_run" && !v.total ? "" : v.outcome === "not_run" ? "could not check" : v.outcome === "succeeded" ? `verified ${v.passed}/${v.total}` : `checks ${v.passed}/${v.total}`;
       if (r.never_ran) out = { tone: "bad", text: "never ran" };
-      else if (r.complete && !err) out = { tone: v && ["failed", "partial", "worker_failed"].includes(v.outcome) ? "warn" : "ok",
+      else if (r.complete && !err) out = { tone: v && (["failed", "partial", "worker_failed"].includes(v.outcome) || v.outcome === "not_run" && v.total) ? "warn" : "ok",
                                                    text: ["finished", v && v.outcome === "worker_failed" ? "the worker failed" : "", checks].filter(Boolean).join(" · ") };
       else if (r.execute.interrupted) out = { tone: "warn", text: r.complete ? "stopped; report written" : "stopped; resume to write the report" };
       else if (err) out = { tone: "bad", text: `error in ${err.name}` };
@@ -2661,9 +2662,9 @@
       const m = s.plan_model, t = m.task || {}, nc = m.checks.length, inside = m.checks.filter((c) => c.where === "worker").length;
       const preparing = started.filter((r) => cur(r) === "prepare");
       const checking = started.filter((r) => cur(r) === "verify");
-      const verified = started.filter((r) => r.verify && r.verify.outcome !== "not_run");
+      const verified = started.filter((r) => r.verify && (r.verify.outcome !== "not_run" || r.verify.total));
       const passed = verified.filter((r) => r.verify.outcome === "succeeded").length;
-      const dead = verified.filter((r) => r.verify.outcome === "worker_failed").length, failed = verified.length - passed - dead;
+      const dead = verified.filter((r) => r.verify.outcome === "worker_failed").length, open = verified.filter((r) => r.verify.outcome === "not_run").length, failed = verified.length - passed - dead - open;
       const reporting = started.filter((r) => REPORTING.includes(cur(r)));
       const reporter = m.reporter || {}, rep = reporter.cli || (m.workers.find((w) => (harnessOf(s, w.cli) || {}).reporter) || { cli: "claude-code" }).cli;
       const analysisFailed = started.filter((r) => stageStatus(r, "extract") === "error");
@@ -2681,8 +2682,8 @@
           zNode("Success checks", checking.length ? `running for ${ids(checking)}`
             : verified.length ? `${passed} of ${C.plural(verified.length, "attempt")} verified` + (inside ? ` · ${inside} inside its environment` : "")
               : nc ? `${C.plural(nc, "check")} · after the worker stops` + (inside ? ` · ${inside} inside its environment` : "") : "none: results unverified",
-            checking.length ? "checking" : failed ? "failed" : dead ? "worker failed" : verified.length ? "passed" : nc ? "after" : "none",
-            checking.length ? "b" : failed ? "r" : dead ? "a" : verified.length ? "g" : nc ? "m" : "r", checking.length > 0),
+            checking.length ? "checking" : failed ? "failed" : dead ? "worker failed" : open ? "could not check" : verified.length ? "passed" : nc ? "after" : "none",
+            checking.length ? "b" : failed ? "r" : dead || open ? "a" : verified.length ? "g" : nc ? "m" : "r", checking.length > 0),
           zNode("Reporter", reporting.length ? `${DOING[cur(reporting[0])]} · ${ids(reporting)}`
             : `${harnessLabel(s, rep)}${reporter.cli ? "" : " (automatic)"} · ${reporter.model || "agent default"}`,
             reporting.length ? "reporting" : analysisFailed.length ? "failed" : "after", reporting.length ? "b" : analysisFailed.length ? "r" : "m", reporting.length > 0),
@@ -3541,7 +3542,7 @@
         if (v.outcome === "succeeded") return ["good", `verified ${p}/${n}`, n === 1 ? "Verified: the success check passed." : `Verified: all ${n} success checks passed.`];
         if (v.outcome === "partial") return ["warn", `${p}/${n} checks passed`, `Not verified: ${p} of ${n} success checks passed.`];
         if (v.outcome === "failed") return ["bad", `checks failed 0/${n}`, n === 1 ? "Not verified: the success check failed." : `Not verified: none of the ${n} success checks passed.`];
-        if (v.outcome === "not_run" && n) return ["warn", "could not check", `Not verified: no check failed, but not all of the ${n} could be made.`];
+        if (v.outcome === "not_run" && n) return ["warn", "could not check", n === 1 ? "Not verified: the success check could not be made." : `Not verified: no check failed, but not all ${n} could be made.`];
         if (v.outcome === "not_run") return ["warn", "no checks", "Not verified: the trial has no success checks, so nothing confirmed the result."];
         return ["", String(v.outcome || "unknown"), `Verification: ${v.outcome || "unknown"} (${p}/${n}).`];
       }

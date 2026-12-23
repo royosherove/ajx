@@ -445,20 +445,6 @@ func fnmatchRegexp(pat string) *regexp.Regexp {
 // The Python CLI has the same limit; docs/ARCHITECTURE.md names it.
 const bodyLimit = 10_000_000
 
-// answerBody keeps the error that ended an answer before its end.
-type answerBody struct {
-	r   io.Reader
-	err error
-}
-
-func (b *answerBody) Read(p []byte) (int, error) {
-	n, err := b.r.Read(p)
-	if err != nil && err != io.EOF {
-		b.err = err
-	}
-	return n, err
-}
-
 // HTTPCheck: url = "..."; expect_status (default 200); expect_body =
 // "<regex>" (optional), looked for in the answer whatever its status is.
 // Explicit environments never use ambient proxies.
@@ -492,29 +478,34 @@ func HTTPCheck(check M, ctx *plugin.Ctx) (M, error) {
 	}
 	defer resp.Body.Close()
 	status := resp.StatusCode
-	body := &answerBody{r: resp.Body}
-	head, _ := io.ReadAll(io.LimitReader(body, 65536))
+	pattern, most := util.Str(check["expect_body"]), int64(65536)
+	if pattern != "" {
+		most = bodyLimit + 1
+	}
+	body, broke := io.ReadAll(io.LimitReader(resp.Body, most))
+	head := body[:min(len(body), 65536)]
 	passed, detail := status == checkInt(check, "expect_status", 200), fmt.Sprintf("status=%d", status)
-	if pattern := util.Str(check["expect_body"]); passed && pattern != "" {
+	if passed && pattern != "" {
 		re, err := regexp.Compile(pattern)
 		if err != nil {
 			return nil, fmt.Errorf("expect_body is not a valid regular expression: %v", err)
 		}
-		whole := &io.LimitedReader{R: io.MultiReader(bytes.NewReader(head), body), N: bodyLimit}
-		if passed = re.MatchReader(&outputRunes{r: bufio.NewReader(whole), begun: asksForMark(re)}); !passed {
+		text := body[:min(len(body), bodyLimit)]
+		found := func(text []byte) bool {
+			return re.MatchReader(&outputRunes{r: bufio.NewReader(stoppable{ctx.Context(), bytes.NewReader(text)}), begun: asksForMark(re)})
+		}
+		// As in Python, "$" also stands before a last line end: many servers send one.
+		passed = found(text) || bytes.HasSuffix(text, []byte("\n")) && found(text[:len(text)-1])
+		switch {
+		case passed:
+		case len(body) > bodyLimit:
+			detail += fmt.Sprintf("; expect_body not found in the first %d MB; the answer is longer, and the rest was not looked at", bodyLimit/1_000_000)
+		case os.IsTimeout(broke):
+			detail += "; expect_body not found; the answer broke off: timed out"
+		case broke != nil:
+			detail += "; expect_body not found; the answer broke off: " + broke.Error()
+		default:
 			detail += "; expect_body not found"
-			if whole.N <= 0 {
-				if n, _ := io.ReadFull(body, make([]byte, 1)); n > 0 {
-					detail += fmt.Sprintf(" in the first %d MB; the answer is longer, and the rest was not looked at", bodyLimit/1_000_000)
-				}
-			}
-			if body.err != nil {
-				why := body.err.Error()
-				if os.IsTimeout(body.err) {
-					why = "timed out"
-				}
-				detail += "; the answer broke off: " + why
-			}
 		}
 	}
 	return M{"passed": passed, "detail": detail, "stdout": util.Clip(validUTF8(string(head)), 2000),

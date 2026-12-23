@@ -94,6 +94,9 @@ func (r *Run) ensureWorkerStopped() error {
 	if util.S(ex["process_record"]) != "" {
 		if r.done("execute") && util.RecordedWorkerLeft(r.processRecordPath()) {
 			r.State["worker_left_running"] = true // a check that is asked later may miss it
+			if err := r.save(); err != nil {
+				return err
+			}
 		}
 		// The run may have moved; the record lives beside its current state.
 		if err := util.StopRecordedProcess(r.processRecordPath()); err != nil {
@@ -116,6 +119,9 @@ func (r *Run) ensureWorkerStopped() error {
 			return r.workerUnconfirmed(reason)
 		}
 		if util.RecordedFamilyEnded(r.processRecordPath()) {
+			if r.State["worker_left_running"] == nil {
+				r.State["worker_left_running"] = false
+			}
 			return r.workerStopped(true, util.FamilyEnded)
 		}
 		return r.workerStopped(false, util.UnprovenReason(r.processRecordPath()))

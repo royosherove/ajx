@@ -7,7 +7,7 @@ internal/util/auth_lines.go.
 import re
 import threading
 
-KEPT = 100      # different lines that are kept: who asks may leave some out
+KEPT = 1000     # different lines that are kept: who asks may leave some out
 WINDOW = 8000   # bytes of a line that are looked at in one piece
 OVERLAP = 1000  # of them again with the next piece
 SEEN = "auth_lines_seen"  # where a command's result holds {stream: lines}, only when something was found
@@ -18,20 +18,43 @@ _ANSI_BYTES = re.compile(ANSI.pattern.encode())
 
 # A line that fits one of the patterns holds one of these, in any case. They are looked for first, because the
 # patterns are slow and an output can be long.
-WORDS = tuple(word.encode() for word in (
+def _words(text):
+    return tuple(word.encode() for word in text.split("|"))
+
+
+WORDS = _words(
     "credential|expired|invalidclienttokenid|unrecognizedclientexception|"
     "invalidaccesskeyid|signaturedoesnotmatch|authfailure|invalididentitytoken|invalidauthenticationtoken|"
     "unauthenticated|eneedauth|config profile|unable to resolve aws account|security token included|sso session|"
     "authentication failed|authentication required|active account|login|aws configure|gcloud auth|logged in|"
     "signed in|code e401|aadsts|accessdenied|unauthorizedoperation|authorizationerror|authorizationfailed|"
-    "permission_denied|not authorized to perform|401 unauthorized|403 forbidden|http 40").split("|"))
+    "permission_denied|not authorized to perform|401 unauthorized|403 forbidden|http 40")
+# The longer ones, for one line: few lines without an error hold one of them.
+PHRASES = _words(
+    "nocredential|credentialserror|credentialsprovidererror|expiredtoken|invalidclienttokenid|"
+    "unrecognizedclientexception|invalidaccesskeyid|signaturedoesnotmatch|authfailure|"
+    "invalididentitytoken|expiredauthenticationtoken|invalidauthenticationtoken|unauthenticated|"
+    "eneedauth|unable to locate credentials|config profile|not load credentials|valid credential sources|"
+    "unable to resolve aws account|refresh cached credentials|security token included|token expired|"
+    "token has expired|token have expired|token is expired|credential expired|credential has expired|"
+    "credential have expired|credential is expired|credentials expired|credentials has expired|"
+    "credentials have expired|credentials is expired|sso session|authentication failed|"
+    "authentication required|active account|aws login|sso login|aws configure|gcloud auth|az login|"
+    "gh auth login|vercel login|netlify login|firebase login|heroku login|npm login|docker login|"
+    "fly login|flyctl login|wrangler login|doctl login|supabase login|railway login|credentials found|"
+    "credentials provided|credentials available|determine credentials|default credentials|logged in|"
+    "signed in|code e401|bad credentials|aadsts|accessdenied|unauthorizedoperation|authorizationerror|"
+    "authorizationfailed|permission_denied|not authorized to perform|401 unauthorized|403 forbidden|"
+    "http 401|http 403")
+# How test runners begin or end the line of a test that passed.
+_PASSED_TEST = re.compile(r"^\s*([✓✔√]|ok \d|(--- )?PASS(ED)?\b)|\b(PASSED|ok)\s*(\[\s*\d+%\])?$", re.A)
 
 
-def _may_hold(data):
+def _holds_one(data, words):
     if b"\x1b" in data:
         data = _ANSI_BYTES.sub(b"", data)
     data = data.lower()
-    return any(word in data for word in WORDS)
+    return any(word in data for word in words)
 
 
 class AuthScan:
@@ -53,7 +76,7 @@ class AuthScan:
                 self._rest = rest
 
     def _look(self, data):
-        if not _may_hold(data):
+        if not _holds_one(data, WORDS) or not _holds_one(data, PHRASES):
             return
         for line in re.split(rb"[\r\n]", data):
             while len(line) > WINDOW:
@@ -63,7 +86,7 @@ class AuthScan:
 
     def _add(self, line):
         from .envcheck import auth_error_lines
-        if len(self._lines) < KEPT and _may_hold(line):
+        if len(self._lines) < KEPT and _holds_one(line, PHRASES):
             self._lines += [found for found in auth_error_lines(line.decode(errors="replace")) if found not in self._lines]
 
     def lines(self):
@@ -81,11 +104,14 @@ def note(result, stdout, stderr):
     return result
 
 
-def auth_errors_of(result, *streams):
+def auth_errors_of(result, *streams, tests=False):
     """The credential and permission errors in the named outputs of a command, at most 5, wherever they stood in
     them. For a result that was not made by run_shell or an environment (a check plugin's own) the stored text
-    is looked at. What `note` put there is taken out: it is not for a record."""
+    is looked at. What `note` put there is taken out: it is not for a record.
+    `tests`: a test suite can report there, and the line of a passed test ("returns 401 Unauthorized ... ok") is no
+    error."""
     from .envcheck import auth_error_lines
     seen = result.pop(SEEN, None) or {}
     lines = [line for stream in streams for line in seen.get(stream) or auth_error_lines(result.get(stream))]
+    lines = [line for line in lines if not (tests and _PASSED_TEST.search(line))]
     return list(dict.fromkeys(lines))[:5]

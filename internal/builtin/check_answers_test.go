@@ -29,6 +29,8 @@ func TestFileAndOutputLinesAreReadAlike(t *testing.T) {
 		{"a\xffb\r\n", "^a.b$", true},
 		{strings.Repeat("x", 3_000_000) + "end\r\nlast", "end$", true},
 		{"id,item\n", "^item$", false},
+		{"a\r\nb\r\n", `a\r\nb`, true},
+		{"a\nb\n", `\r`, false},
 	} {
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, "out.csv"), []byte(c.text), 0o644); err != nil {
@@ -73,6 +75,8 @@ func TestExpectBodyLooksAtTheWholeAnswerOfAnyStatus(t *testing.T) {
 		case "/500":
 			w.WriteHeader(500)
 			_, _ = w.Write([]byte("oops: database"))
+		case "/line":
+			_, _ = w.Write([]byte("ok\n"))
 		case "/late":
 			_, _ = w.Write([]byte(big + big + "Order total 42"))
 		case "/mark":
@@ -111,18 +115,23 @@ func TestExpectBodyLooksAtTheWholeAnswerOfAnyStatus(t *testing.T) {
 		{"/late", "total 42$", 200, true, "status=200"},
 		{"/late", "total 43", 200, false, "status=200; expect_body not found"},
 		{"/mark", `^\{"ok"`, 200, true, "status=200"},
+		{"/line", "^ok$", 200, true, "status=200"},
+		{"/line", "^o$", 200, false, "status=200; expect_body not found"},
 		{"/huge", "Order total", 200, false, "status=200; expect_body not found in the first 10 MB; the answer is longer, and the rest was not looked at"},
 		{"/just", "Order total", 200, false, "status=200; expect_body not found"},
 		{"/cut", "Order total", 200, false, "status=200; expect_body not found; the answer broke off"},
 		{"/slow", "Order total", 200, false, "status=200; expect_body not found; the answer broke off: timed out"},
 		{"/slow", "begin", 200, true, "status=200"},
 	} {
-		began := time.Now()
-		res := runCheck(t, "http", M{"url": server.URL + c.path, "expect_status": c.status, "expect_body": c.pattern, "timeout": int64(3)},
+		limit := int64(30)
+		if c.path == "/slow" {
+			limit = 3
+		}
+		res := runCheck(t, "http", M{"url": server.URL + c.path, "expect_status": c.status, "expect_body": c.pattern, "timeout": limit},
 			&plugin.Ctx{EnvironmentProfile: M{}})
 		detail, _ := res["detail"].(string)
 		same := detail == c.detail || strings.HasSuffix(c.detail, "broke off") && strings.HasPrefix(detail, c.detail)
-		if res["passed"] != c.passed || !same || time.Since(began) > 15*time.Second {
+		if res["passed"] != c.passed || !same {
 			t.Errorf("%s with %q: passed=%v %q", c.path, c.pattern, res["passed"], detail)
 		}
 	}

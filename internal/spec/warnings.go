@@ -135,7 +135,7 @@ func LifetimeWarnings(sp util.M, plan []PlanItem) []string {
 	for _, it := range plan {
 		profile := EnvironmentFor(sp, it.Cell)
 		life := util.Int(util.Get(profile, "limits", "lifetime_seconds"), 0)
-		if util.S(profile["backend"]) != "container" || life >= need {
+		if util.S(profile["backend"]) != "container" || life >= min(need, 86400) {
 			continue
 		}
 		text := fmt.Sprintf("the container of environment %s ends after %d seconds (lifetime_seconds), and the worker may take %d of them "+

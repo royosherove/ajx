@@ -10,10 +10,12 @@ import re
 from pathlib import Path
 
 from . import plugins
+from .evidence import both_ends
 from .util import SKILL_ROOT, note_originals, read_json, write_json
 
 PROMPTS = SKILL_ROOT / "prompts"
 SCHEMAS = SKILL_ROOT / "schemas"
+JOURNEY_PROMPT_MAX = 60000   # characters of the journey in the extraction prompt
 
 
 def _prompt(name, **values):
@@ -178,7 +180,8 @@ def extract(spec, run_dir):
     tel = read_json(run_dir / "telemetry.execute.json", {"events": []})
     valid_ids = [e["eid"] for e in tel["events"]]
     schema = json.loads((SCHEMAS / "asks.schema.json").read_text(encoding="utf-8"))
-    prompt = _prompt("extract.md", journey=journey, digest=digest, product=spec["trial"]["product"],
+    sent = both_ends(journey, JOURNEY_PROMPT_MAX, 2000)
+    prompt = _prompt("extract.md", journey=sent, digest=digest, product=spec["trial"]["product"],
                      valid_ids=", ".join(valid_ids) if valid_ids else "(none: this harness exposes no events; use journey_anchors only)")
     (run_dir / "extract.prompt.md").write_text(prompt, encoding="utf-8")
     write_asks_stub(run_dir, "in progress")
@@ -213,4 +216,6 @@ def extract(spec, run_dir):
            "extraction_status": "ok", "extractor": extractor}
     write_json(run_dir / "asks.json", out)
     write_errata(run_dir, out["journey_errata"])
+    if sent != journey:
+        res["proc"]["journey_cut"] = True   # a limitation of these asks (render.write_run_json)
     return {"proc": res["proc"], "asks": out}
