@@ -763,7 +763,7 @@ func (r *Run) stagePrepare() error {
 		if err := copyTree(fixture, workspace, leaveOut); err != nil {
 			return err
 		}
-		if err := spec.OwnCopy(r.Spec, workspace); err != nil {
+		if err := spec.OwnCopy(r.Spec, workspace, r.EnvironmentProfile == nil); err != nil {
 			return err
 		}
 		r.State["fixture_in_git"] = util.InRepository(fixture)
@@ -792,6 +792,9 @@ func (r *Run) stagePrepare() error {
 		ctx = r.Ctx()
 		report, err := mr.Prepare(ctx)
 		if err != nil {
+			return err
+		}
+		if err := spec.OwnLinks(r.Spec, workspace); err != nil {
 			return err
 		}
 		r.State["environment_report"] = report

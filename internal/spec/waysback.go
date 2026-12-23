@@ -290,7 +290,7 @@ func (b *waysBack) environment(dir, rel string) {
 func editablePlaces(venv string) []string {
 	var out []string
 	add := func(path string) {
-		if st, err := os.Stat(path); err == nil && filepath.IsAbs(path) && (st.IsDir() || strings.HasSuffix(path, ".py")) && !util.Contains(out, path) {
+		if st, err := os.Stat(path); err == nil && filepath.IsAbs(path) && path != "/" && (st.IsDir() || strings.HasSuffix(path, ".py")) && !util.Contains(out, path) {
 			out = append(out, path)
 		}
 	}

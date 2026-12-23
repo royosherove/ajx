@@ -386,8 +386,9 @@ Shell checks can explicitly select either location. A cell with a legacy
 still read such a trial. File and HTTP checks run on
 the host; host file checks inspect collected/bind-mounted output. `file_exists`
 globs must stay beneath the workspace. Only regular files can satisfy a file
-check, never a symlink to one. A linked folder that the path names (without a
-wildcard) counts when it leads to another folder of the workspace.
+check, reached without symlinks; a symlink that the starting files have counts
+as what it leads to in the workspace, one that the worker made never does. `**`
+goes into no linked folder.
 
 A check on the host may start a server in the background for the checks after
 it. The check is judged by its own exit code, and ajx stops the server after

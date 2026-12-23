@@ -96,15 +96,20 @@ class WaysBackTests(unittest.TestCase):
         self.assertIn("NOTE starting files: build/CMakeCache.txt", ajx("doctor")[1])
         self.assertRegex(ajx("run")[1], r"(?m)^a-r1 .*succeeded")
 
-    def test_a_file_check_follows_a_linked_folder_of_the_workspace(self):
-        for name in ("ws/packages/lib/out.txt", "far/out.txt"):
-            self.write(name, "text")
-        for link, target in (("node_modules", "packages"), ("way-out", "../far"), ("out.txt", "packages/lib/out.txt")):
-            (self.root / "ws" / link).symlink_to(target)
-        for pattern, passes in (("node_modules/lib/out.txt", True), ("node_modules/*/out.txt", True), ("way-out/out.txt", False),
-                                ("way-out/*", False), ("out.txt", False), ("packages/lib/out.txt", True)):
+    def test_a_file_check_follows_the_links_of_the_starting_files(self):
+        self.write("far/out.txt", "text")
+        for folder in ("ws", "proj"):
+            self.write(f"{folder}/packages/lib/out.txt", "text")
+            for link, target in (("node_modules", "packages"), ("way-out", "../far"), ("out.txt", "packages/lib/out.txt")):
+                (self.root / folder / link).symlink_to(target)
+        (self.root / "ws/made").symlink_to("packages")   # by the worker
+        (self.root / "ws/made.txt").symlink_to("packages/lib/out.txt")
+        ctx = {"workspace": self.root / "ws", "spec": {"task": {"fixture_dir": str(self.root / "proj")}}}
+        for pattern, count in (("node_modules/lib/out.txt", 1), ("node_modules/*/out.txt", 1), ("node*/lib/out.txt", 1), ("way-out/out.txt", 0),
+                               ("way-out/*", 0), ("out.txt", 1), ("*.txt", 1), ("made/lib/out.txt", 0), ("ma*/lib/out.txt", 0),
+                               ("made.txt", 0), ("*/lib/out.txt", 2), ("**/lib/out.txt", 1)):
             with self.subTest(pattern):
-                self.assertEqual(FileExistsCheck().run({"path": pattern}, {"workspace": self.root / "ws"})["passed"], passes)
+                self.assertRegex(FileExistsCheck().run({"path": pattern}, ctx)["detail"], rf"^{count} match")
 
 
 if __name__ == "__main__":

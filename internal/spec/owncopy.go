@@ -24,18 +24,29 @@ import (
 // own wherever the copied ones lead back to where they came from, and makes a
 // link from one starting file to another a link inside the workspace. After an
 // error the workspace may still lead there: no worker may start in it.
-func OwnCopy(sp M, workspace string) error {
+//
+// An environment profile takes no link in its starting folder: there links is
+// false, and OwnLinks makes them once the environment is prepared.
+func OwnCopy(sp M, workspace string, links bool) error {
+	return ownCopy{links: links, rest: true}.of(sp, workspace)
+}
+
+// OwnLinks makes only the links that OwnCopy left out.
+func OwnLinks(sp M, workspace string) error { return ownCopy{links: true}.of(sp, workspace) }
+
+func (c ownCopy) of(sp M, workspace string) error {
 	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
 	if fixture == "" {
 		return nil
 	}
-	c := ownCopy{fixture: Resolve(fixture), workspace: Resolve(workspace)}
+	c.fixture, c.workspace = Resolve(fixture), Resolve(workspace)
 	return c.walk(c.fixture, c.workspace)
 }
 
 type ownCopy struct {
 	fixture, workspace string // resolved
 	linked, at         string // a folder outside the fixture that a link leads to, and its copy
+	links, rest        bool   // what to settle: links; repositories and Python environments
 }
 
 // counterpart is the workspace's copy of the resolved path, "" for what was not copied.
@@ -50,7 +61,7 @@ func (c ownCopy) counterpart(path string) string {
 
 // walk visits dst, the copy of the resolved folder src. The copy followed links: relink puts them back.
 func (c ownCopy) walk(src, dst string) error {
-	if isVenv(dst) {
+	if c.rest && isVenv(dst) {
 		if err := c.venv(src, dst); err != nil {
 			return fmt.Errorf("the starting files hold a Python environment (%s) that ajx cannot give the workspace "+
 				"a copy of its own of: %w", src, err)
@@ -61,6 +72,9 @@ func (c ownCopy) walk(src, dst string) error {
 			"of its own of; without one the worker's git commands would change yours: %w", repo, err)
 	}
 	if isFile(filepath.Join(dst, "HEAD")) && isDir(filepath.Join(dst, "objects")) && isDir(filepath.Join(dst, "refs")) {
+		if !c.rest {
+			return nil
+		}
 		if err := c.settleGit(src, dst, "", false); err != nil { // a .git folder, a bare repository
 			return unsafe(src, err)
 		}
@@ -86,6 +100,9 @@ func (c ownCopy) walk(src, dst string) error {
 	for _, e := range entries {
 		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
 		if e.Name() == ".git" && !e.IsDir() {
+			if !c.rest {
+				continue
+			}
 			if err := c.gitFile(src, dst); err != nil {
 				return unsafe(from, err)
 			}
@@ -110,15 +127,19 @@ func (c ownCopy) walk(src, dst string) error {
 // the workspace has its own copy of that. Two copies are not one: a program in
 // node_modules/.bin finds its files only through the link, and a package of the
 // same project that is linked into node_modules would stay as it was before the
-// worker's change. A relative link to a plain file stays a copy, for a
-// file_exists check takes no links.
+// worker's change. A link to a Python environment stays a copy: Python takes
+// the paths in it as seen from the link.
 func (c ownCopy) relink(from, to string) (bool, error) {
 	text, err := os.Readlink(from)
-	if err != nil {
+	if err != nil || !c.links {
 		return false, nil
 	}
 	st, err := os.Lstat(to)
-	if err != nil || st.Mode()&os.ModeSymlink != 0 || !st.IsDir() && st.Mode()&0o111 == 0 && !filepath.IsAbs(text) {
+	if err != nil || st.Mode()&os.ModeSymlink != 0 || isVenv(to) {
+		return false, nil
+	}
+	was, err := os.Stat(from)
+	if err != nil {
 		return false, nil
 	}
 	// The last place first. One step alone leads into a folder outside the fixture that was copied (npm link).
@@ -126,10 +147,13 @@ func (c ownCopy) relink(from, to string) (bool, error) {
 	if !filepath.IsAbs(step) {
 		step = filepath.Join(filepath.Dir(from), step)
 	}
-	for _, target := range []string{Resolve(from), filepath.Join(Resolve(filepath.Dir(step)), filepath.Base(step))} {
+	for _, target := range []string{Resolve(from), filepath.Join(Resolve(filepath.Dir(step)), filepath.Base(step)), step} {
 		own := c.counterpart(target)
 		if own == "" || inside(to, own) {
 			continue
+		}
+		if there, err := os.Stat(target); err != nil || !os.SameFile(was, there) {
+			continue // ".." after a link: another place than it reads
 		}
 		if now, err := os.Stat(own); err != nil || now.IsDir() != st.IsDir() {
 			continue // left out of the copy
@@ -725,6 +749,9 @@ func (c ownCopy) editable(src, dst string) error {
 				if err != nil {
 					return err
 				}
+				if strings.HasSuffix(file, ".egg-link") {
+					rel = copied // pip compares it, as text, with the full path of what is installed
+				}
 				lines[i] = rel + line[len(path):]
 			}
 		}
@@ -744,7 +771,7 @@ func siteFiles(venv string) []string {
 	var out []string
 	versions, _ := os.ReadDir(filepath.Join(venv, "lib"))
 	for _, v := range versions {
-		if !strings.HasPrefix(v.Name(), "python") {
+		if !strings.HasPrefix(v.Name(), "python") && !strings.HasPrefix(v.Name(), "pypy") {
 			continue
 		}
 		site := filepath.Join(venv, "lib", v.Name(), "site-packages")

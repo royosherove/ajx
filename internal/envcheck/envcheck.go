@@ -269,7 +269,7 @@ func ScratchWorkspace(sp M, tmp string) (string, error) {
 		if err := CopyTree(fixture, ws, leaveOut); err != nil {
 			return ws, err
 		}
-		if err := spec.OwnCopy(sp, ws); err != nil {
+		if err := spec.OwnCopy(sp, ws, true); err != nil {
 			return ws, err
 		}
 	}

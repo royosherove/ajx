@@ -761,20 +761,20 @@ class FileExistsCheck(Check):
             return False, ""
 
     @staticmethod
-    def _through_links(workspace, pattern):
-        """The folders that pattern names, up to the first wildcard, written as the place in the workspace that they
-        lead to: a linked folder of the starting files is a link in the workspace too. One that leads out of it stays
-        as it is, and no file is found there."""
-        root = at = os.path.realpath(workspace)
-        parts, known = pattern.split("/"), 0
-        for part in parts[:-1]:
-            there = os.path.realpath(os.path.join(at, part))
-            if any(c in part for c in "*?[") or not os.path.exists(there):
-                break
-            if there != root and not there.startswith(root + "/"):
-                return pattern
-            at, known = there, known + 1
-        return "/".join([os.path.relpath(at, root), *parts[known:]])
+    def _through_links(ctx, relative):
+        """The place in the workspace that `relative` leads to, or None when a link on the way was not among the starting
+        files (the worker made it) or leads out of the workspace."""
+        root, at = os.path.realpath(ctx["workspace"]), ""
+        fixture = ((ctx.get("spec") or {}).get("task") or {}).get("fixture_dir")
+        for part in relative.parts:
+            at = os.path.join(at, part)
+            if not os.path.islink(os.path.join(root, at)):
+                continue
+            real = os.path.realpath(os.path.join(root, at))
+            if not fixture or not os.path.islink(os.path.join(fixture, at)) or not real.startswith(root + "/"):
+                return None
+            at = real[len(root) + 1:]
+        return Path(at)
 
     def run(self, check, ctx):
         from ..util import now
@@ -785,13 +785,14 @@ class FileExistsCheck(Check):
             return {"passed": False, "detail": "file_exists requires a glob beneath the workspace",
                     "started_at": started, "stopped_at": now()}
         regex = re.compile(check["contains"], re.M) if check.get("contains") else None
-        hits, notes, pattern = [], [], self._through_links(workspace, pattern)
+        hits, notes = [], []
         try:
             root_fd = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 for path in workspace.glob(pattern):
                     relative = path.relative_to(workspace)
-                    match, note = self._matches(root_fd, relative, regex)
+                    place = self._through_links(ctx, relative)
+                    match, note = self._matches(root_fd, place, regex) if place else (False, "")
                     if match:
                         hits.append(path)
                     elif note:

@@ -176,8 +176,8 @@ func (s stoppable) Read(p []byte) (int, error) {
 
 // FileExistsCheck: path = "<glob relative to workspace>"; min_count
 // (default 1); contains = "<regex>" (optional). Every component beneath the
-// workspace is opened without following worker-created links; a folder that
-// the path names is first written as the place in the workspace it leads to.
+// workspace is opened without following worker-created links; a link that the
+// starting files have counts as what it leads to in the workspace.
 func FileExistsCheck(check M, ctx *plugin.Ctx) (M, error) {
 	started := util.Now()
 	minCount, err := FileCount(check)
@@ -199,12 +199,11 @@ func FileExistsCheck(check M, ctx *plugin.Ctx) (M, error) {
 		}
 		regex = re
 	}
-	pattern = throughLinks(workspace, pattern)
 	var hits, long []string
 	if info, err := os.Lstat(workspace); err == nil && info.IsDir() {
 		if root, err := os.OpenRoot(workspace); err == nil {
-			for _, rel := range globRelative(workspace, pattern) {
-				hit, cut := fileMatches(ctx, root, rel, regex)
+			for _, rel := range globRelative(ctx, pattern) {
+				hit, cut := fileMatches(ctx, root, throughLinks(ctx, rel), regex)
 				if hit {
 					hits = append(hits, rel)
 				} else if cut {
@@ -226,29 +225,31 @@ func FileExistsCheck(check M, ctx *plugin.Ctx) (M, error) {
 		"started_at": started, "stopped_at": util.Now()}, nil
 }
 
-// throughLinks writes the folders that pattern names, up to the first wildcard,
-// as the place in the workspace that they lead to: a linked folder of the
-// starting files is a link in the workspace too. One that leads out of it stays as it is, and no file is found there.
-func throughLinks(workspace, pattern string) string {
-	root, err := filepath.EvalSymlinks(workspace)
+// throughLinks is the place in the workspace that rel leads to, "" when a link
+// on the way was not among the starting files (the worker made it) or leads out of the workspace.
+func throughLinks(ctx *plugin.Ctx, rel string) string {
+	root, err := filepath.EvalSymlinks(ctx.Workspace)
 	if err != nil {
-		return pattern
+		return ""
 	}
-	parts, at, known := strings.Split(pattern, "/"), root, 0
-	for _, part := range parts[:len(parts)-1] {
-		next, err := filepath.EvalSymlinks(filepath.Join(at, part))
-		if strings.ContainsAny(part, "*?[") || err != nil {
-			break
-		} else if next != root && !strings.HasPrefix(next, root+"/") {
-			return pattern
+	fixture, at := util.S(util.Get(ctx.Spec, "task", "fixture_dir")), ""
+	for _, part := range strings.Split(rel, "/") {
+		at = filepath.Join(at, part)
+		if st, err := os.Lstat(filepath.Join(root, at)); err != nil {
+			return ""
+		} else if st.Mode()&os.ModeSymlink == 0 {
+			continue
 		}
-		at, known = next, known+1
+		if st, err := os.Lstat(filepath.Join(fixture, at)); fixture == "" || err != nil || st.Mode()&os.ModeSymlink == 0 {
+			return ""
+		}
+		real, err := filepath.EvalSymlinks(filepath.Join(root, at))
+		if err != nil || !strings.HasPrefix(real, root+"/") {
+			return ""
+		}
+		at = strings.TrimPrefix(real, root+"/")
 	}
-	rel, err := filepath.Rel(root, at)
-	if err != nil {
-		return pattern
-	}
-	return strings.Join(append([]string{rel}, parts[known:]...), "/")
+	return at
 }
 
 // fileMatches opens rel beneath root refusing symlinks at every component and
@@ -301,10 +302,11 @@ func fileMatches(ctx *plugin.Ctx, root *os.Root, rel string, regex *regexp.Regex
 	return false, info.Size() > fileLimit
 }
 
-// globRelative expands a pathlib-style glob beneath dir without following
-// symlinks, returning slash-separated relative paths (deduplicated, sorted
+// globRelative expands a pathlib-style glob beneath the workspace without
+// following symlinks but those of the starting files (`**` follows none), returning slash-separated relative paths (deduplicated, sorted
 // per directory).
-func globRelative(dir, pattern string) []string {
+func globRelative(ctx *plugin.Ctx, pattern string) []string {
+	dir := ctx.Workspace
 	if strings.HasSuffix(pattern, "/") {
 		return nil // a trailing separator selects directories only
 	}
@@ -335,6 +337,9 @@ func globRelative(dir, pattern string) []string {
 	abs := func(rel string) string { return filepath.Join(dir, filepath.FromSlash(rel)) }
 	isDir := func(rel string) bool {
 		info, err := os.Lstat(abs(rel))
+		if err == nil && info.Mode()&os.ModeSymlink != 0 && throughLinks(ctx, rel) != "" {
+			info, err = os.Stat(abs(rel))
+		}
 		return err == nil && info.IsDir()
 	}
 	entries := func(rel string) []os.DirEntry {
@@ -382,7 +387,7 @@ func globRelative(dir, pattern string) []string {
 				child := join(rel, e.Name())
 				if len(rest) == 0 {
 					add(child)
-				} else if e.IsDir() && e.Type()&os.ModeSymlink == 0 {
+				} else if isDir(child) {
 					walk(child, rest)
 				}
 			}

@@ -1748,7 +1748,7 @@ class Run(held_sign_in.Holder):
             if self.environment_profile:
                 environment_fixture(self.spec, paths["workspace"])
             shutil.copytree(self.spec["task"]["fixture_dir"], paths["workspace"], dirs_exist_ok=True, ignore=leave_out)
-            owncopy.own_copy(self.spec, paths["workspace"])
+            owncopy.own_copy(self.spec, paths["workspace"], links=not self.environment_profile)
             self.state["fixture_in_git"] = util.in_repository(self.spec["task"]["fixture_dir"])
         ctx = self.ctx()
         problems = known_values.plugin_text(self.auth.problems())
@@ -1759,6 +1759,7 @@ class Run(held_sign_in.Holder):
             self.save()  # Durable ownership intent precedes any backend side effect.
             ctx = self.ctx()
             self.state["environment_report"] = self.runner.prepare(ctx)
+            owncopy.own_copy(self.spec, paths["workspace"], rest=False)
             write_record(self.run_dir / "environment.json",
                        {"execution_environment": self.state["environment_report"],
                         "agent_configuration": self.state.get("agent_configuration")})

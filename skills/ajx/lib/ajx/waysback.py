@@ -199,5 +199,5 @@ def _editable_places(venv):
                 paths = [m[1] or m[2] for m in ABS_LITERAL.finditer(line)]
             else:
                 paths = [line.rstrip(" \t\r")]
-            out.update({p: None for p in paths if os.path.isabs(p) and (os.path.isdir(p) or p.endswith(".py") and os.path.exists(p))})
+            out.update({p: None for p in paths if os.path.isabs(p) and p != "/" and (os.path.isdir(p) or p.endswith(".py") and os.path.exists(p))})
     return list(out)

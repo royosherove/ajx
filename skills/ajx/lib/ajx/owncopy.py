@@ -28,17 +28,21 @@ GIT_PRIVATE = ("info/sparse-checkout", "logs/HEAD", "logs/refs/bisect", "logs/re
                "logs/refs/worktree", "refs/bisect", "refs/rewritten", "refs/worktree")
 
 
-def own_copy(spec, workspace):
-    """Gives the workspace a git repository and Python environments of its own wherever the copied ones lead
-    back to where they came from, and makes a link from one starting file to another a link inside the workspace. After an error the workspace may still lead there: no worker may start in it."""
+def own_copy(spec, workspace, links=True, rest=True):
+    """Gives the workspace a git repository and Python environments of its own wherever the copied ones lead back to
+    where they came from, and makes a link from one starting file to another a link inside the workspace. After an
+    error the workspace may still lead there: no worker may start in it.
+    An environment profile takes no link in its starting folder: there links is False, and a second call with rest=False
+    makes them once the environment is prepared."""
     fixture = spec["task"].get("fixture_dir")
     if fixture:
-        _OwnCopy(os.path.realpath(fixture), os.path.realpath(workspace)).walk()
+        _OwnCopy(os.path.realpath(fixture), os.path.realpath(workspace), links, rest).walk()
 
 
 class _OwnCopy:
-    def __init__(self, fixture, workspace):
+    def __init__(self, fixture, workspace, links, rest):
         self.fixture, self.workspace = fixture, workspace  # resolved
+        self.links, self.rest = links, rest
 
     def walk(self):
         """Visits every folder of the workspace with the resolved folder it is a copy of. The copy followed
@@ -47,13 +51,15 @@ class _OwnCopy:
         todo = [(self.fixture, self.workspace, None)]
         while todo:
             src, dst, self.linked = todo.pop()
-            if is_venv(dst):
+            if self.rest and is_venv(dst):
                 try:
                     self.venv(src, dst)
                 except (OSError, shutil.Error) as exc:
                     raise RuntimeError(f"the starting files hold a Python environment ({src}) that ajx cannot give "
                                        f"the workspace a copy of its own of: {exc}") from exc
             if os.path.isfile(f"{dst}/HEAD") and os.path.isdir(f"{dst}/objects") and os.path.isdir(f"{dst}/refs"):
+                if not self.rest:
+                    continue
                 with _unsafe(src):  # a .git folder, a bare repository
                     self.settle_git(src, dst, None, moved=False)
                 # Below it: the repositories of submodules, also those not checked out, and worktrees that a tool
@@ -64,8 +70,9 @@ class _OwnCopy:
             for entry in sorted(os.scandir(dst), key=lambda e: e.name):
                 source = os.path.join(src, entry.name)
                 if entry.name == ".git" and not entry.is_dir():
-                    with _unsafe(source):
-                        self.git_file(src, dst)
+                    if self.rest:
+                        with _unsafe(source):
+                            self.git_file(src, dst)
                 elif os.path.islink(source):
                     if not self.relink(source, entry.path) and entry.is_dir():
                         target = os.path.realpath(source)
@@ -84,15 +91,17 @@ class _OwnCopy:
         """Makes `path`, the copy of what the link `source` leads to, a link again when the workspace has its own copy
         of that. Two copies are not one: a program in node_modules/.bin finds its files only through the link, and a
         package of the same project that is linked into node_modules would stay as it was before the worker's change.
-        A relative link to a plain file stays a copy, for a file_exists check takes no links."""
+        A link to a Python environment stays a copy: Python takes the paths in it as seen from the link."""
         text, info = os.readlink(source), os.lstat(path)
         folder = stat.S_ISDIR(info.st_mode)
-        if stat.S_ISLNK(info.st_mode) or not folder and not info.st_mode & 0o111 and not os.path.isabs(text):
+        if not self.links or stat.S_ISLNK(info.st_mode) or is_venv(path):
             return False
         # The last place first. One step alone leads into a folder outside the fixture that was copied (npm link).
         step = os.path.normpath(os.path.join(os.path.dirname(source), text))
-        for target in (os.path.realpath(source), os.path.join(os.path.realpath(os.path.dirname(step)), os.path.basename(step))):
+        for target in (os.path.realpath(source), os.path.join(os.path.realpath(os.path.dirname(step)), os.path.basename(step)), step):
             own = self.counterpart(target)
+            if not os.path.exists(target) or not os.path.samefile(source, target):
+                continue  # ".." after a link: another place than it reads
             if not own or _inside(path, own) or not (os.path.isdir if folder else os.path.isfile)(own):
                 continue  # left out of the copy
             _replace_by_link(path, os.path.relpath(own, os.path.dirname(path)))
@@ -253,7 +262,8 @@ class _OwnCopy:
                 if code or line.startswith(("import ", "import\t")):
                     lines[i] = ABS_LITERAL.sub(literal, line)
                 elif copied := own(path):
-                    lines[i] = os.path.relpath(copied, site) + line[len(path):]
+                    # An egg-link in full: pip compares it, as text, with the full path of what is installed.
+                    lines[i] = (copied if file.endswith(".egg-link") else os.path.relpath(copied, site)) + line[len(path):]
             if "\n".join(lines) != before:
                 _rewrite(file, "\n".join(lines))
 
@@ -357,7 +367,7 @@ def site_files(venv):
     lib = os.path.join(venv, "lib")
     for version in sorted(os.listdir(lib)) if os.path.isdir(lib) else ():
         site = os.path.join(lib, version, "site-packages")
-        for name in sorted(os.listdir(site)) if version.startswith("python") and os.path.isdir(site) else ():
+        for name in sorted(os.listdir(site)) if version.startswith(("python", "pypy")) and os.path.isdir(site) else ():
             path = os.path.join(site, name)
             if (name.endswith((".pth", ".egg-link")) or name.endswith(".py") and "editable" in name) \
                     and os.path.isfile(path) and not os.path.islink(path):

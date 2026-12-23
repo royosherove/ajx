@@ -353,12 +353,12 @@
   },
   {
    "name": "packages installed to be edited",
-   "make": "mkdir -p proj/src proj/flat proj/other && cd proj && for m in src/one flat/two other/three; do echo 'who = \"person\"' > $m.py; done && @PYTHON@ -m venv --without-pip .venv && site=$(echo .venv/lib/python*/site-packages) && echo \"$PWD/src\" > $site/one.pth && printf \"MAPPING: dict[str, str] = {'two': '%s'}\\nimport sys\\nfrom pathlib import Path\\nsys.path.append(str(Path(MAPPING['two']).parent))\\n\" \"$PWD/flat/two.py\" > $site/__editable___two_finder.py && echo 'import __editable___two_finder' > $site/__editable__.two.pth && echo \"import sys; sys.path.append('$PWD/other')\" > $site/three.pth && chmod 444 $site/one.pth",
+   "make": "mkdir -p proj/src proj/flat proj/other && cd proj && for m in src/one flat/two other/three; do echo 'who = \"person\"' > $m.py; done && @PYTHON@ -m venv --without-pip .venv && site=$(echo .venv/lib/python*/site-packages) && echo \"$PWD/src\" > $site/one.pth && printf \"MAPPING: dict[str, str] = {'two': '%s'}\\nimport sys\\nfrom pathlib import Path\\nsys.path.append(str(Path(MAPPING['two']).parent))\\n\" \"$PWD/flat/two.py\" > $site/__editable___two_finder.py && echo 'import __editable___two_finder' > $site/__editable__.two.pth && echo \"import sys; sys.path.append('$PWD/other')\" > $site/three.pth && chmod 444 $site/one.pth && mkdir deep && mv .venv deep/env && ln -s deep/env .venv && site=$(echo deep/env/lib/python*/site-packages)",
    "fixture": "proj",
    "persons": [
     "proj"
    ],
-   "work": "for m in src/one flat/two other/three; do echo 'who = \"worker\"' > $m.py; done && t='import one, two, three; assert {one.who, two.who, three.who} == {\"worker\"}, (one, two, three)' && .venv/bin/python3 -c \"$t\" && mkdir a && mv src flat .venv a && a/.venv/bin/python3 -c \"$t\""
+   "work": "for m in src/one flat/two other/three; do echo 'who = \"worker\"' > $m.py; done && t='import one, two, three; assert {one.who, two.who, three.who} == {\"worker\"}, (one, two, three)' && .venv/bin/python3 -c \"$t\" && mkdir a && mv src flat .venv deep a && a/.venv/bin/python3 -c \"$t\" && a/deep/env/bin/python3 -c \"$t\""
   },
   {
    "name": "project copied by hand with its Python environment",
@@ -378,7 +378,7 @@
     "proj",
     "far"
    ],
-   "work": "for t in node_modules/.bin/tool node_modules/.bin/far node_modules/far/node_modules/.bin/dep; do test \"$($t)\" = here; done && echo worker > packages/lib/who && test \"$(cat node_modules/lib/who)\" = worker && test \"$(cat node_modules/who)\" = worker && test ! -L node_modules/far && test ! -L AGENTS && echo w > node_modules/far/words && test -z \"$(find . -type l -lname '/*' 2>/dev/null)\""
+   "work": "for t in node_modules/.bin/tool node_modules/.bin/far node_modules/far/node_modules/.bin/dep; do test \"$($t)\" = here || exit 1; done && echo worker > packages/lib/who && test \"$(cat node_modules/lib/who)\" = worker && test \"$(cat node_modules/who)\" = worker && test ! -L node_modules/far && echo more >> README && cmp README AGENTS && echo w > node_modules/far/words && test -z \"$(find . -type l -lname '/*' 2>/dev/null)\""
   }
  ]
 }
