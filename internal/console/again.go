@@ -1,6 +1,7 @@
 package console
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -382,11 +383,11 @@ func buildAgain(trial, mode string, sp M, text string, entries []M) (againEdit, 
 
 // checkAgain runs the setup check for the trial as the edit makes it. What it finds is kept for the plan
 // the person named, so the page shows it and its warnings can be accepted.
-func checkAgain(trial, actor, plan string, edit againEdit) (M, error) {
+func checkAgain(ctx context.Context, trial, actor, plan string, edit againEdit) (M, error) {
 	candidate := filepath.Join(StateDir(trial), fmt.Sprintf("again-%s-%s", tmpTag(), filepath.Base(trial)))
 	defer os.Remove(candidate)
 	if err := os.WriteFile(candidate, []byte(edit.text), 0o600); err != nil {
 		return nil, err
 	}
-	return checkPlan(trial, actor, plan, spec.CandidateEnv+"="+candidate)
+	return checkPlan(ctx, trial, actor, plan, spec.CandidateEnv+"="+candidate)
 }

@@ -488,8 +488,9 @@
     const where = ui.snap ? ui.snap.trial.short.replace(/\/trial\.toml$/, "") : "<trial>";
     const unsaved = unsavedText() ? "You have text on this page that is not saved. Closing drops it.\n\n" : "";
     const drops = Boolean(ui.snap && ui.snap.start_waits);
+    const check = ui.snap && ui.snap.process.state === "checking" ? " A readiness check that this console started ends." : "";
     if (!confirm(drops ? `Close this console now?\n\n${unsaved}A start is still being prepared. Closing drops it: nothing starts, and the page says so when you open it again. To keep it, wait until the Live tab shows the run.\n\nReopen with:\najx console open ${where}`
-      : `Close this console?\n\n${unsaved}Its server stops. Runs keep going. Reopen it any time with:\najx console open ${where}`)) return;
+      : `Close this console?\n\n${unsaved}Its server stops. Runs keep going.${check} Reopen it any time with:\najx console open ${where}`)) return;
     try {
       const res = await api("/api/shutdown", { drops_start: drops });
       ui.stopped = res.reopen || `ajx console open ${where}`;

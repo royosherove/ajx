@@ -33,7 +33,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 MODEL = HERE / "model"
 RECORD = HERE / "record.json"
-RECORD_SHAPE = "eb5bd2bc0236eee81f4e508f06ccc06c7c39a904e9a2bd1934e86cff2189f389"  # see record_shape(); a thinner record.json must not pass unseen
+RECORD_SHAPE = "77b9c6107487383a1a8c970b9dfa20cb3655949932884c25554d882953f16c09"  # see record_shape(); a thinner record.json must not pass unseen
 SPEC = "RunOnce.tla"
 
 
