@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -148,6 +149,11 @@ func TestAFrozenConsoleIsStoppedOrReplaced(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGCONT) }) // runs before stopOwn
+		// On a busy machine it still answers for a moment after the signal, and an open then rightly reuses it.
+		until(t, 60*time.Second, func() bool {
+			state, _ := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+			return strings.HasPrefix(string(state), "T")
+		})
 		return pid
 	}
 	pid := freeze()

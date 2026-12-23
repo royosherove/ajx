@@ -24,6 +24,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/royosherove/ajx/internal/builtin"
 	"github.com/royosherove/ajx/internal/envcheck"
 	"github.com/royosherove/ajx/internal/modelcatalog"
 	"github.com/royosherove/ajx/internal/plugin"
@@ -37,7 +38,6 @@ const FolderEnv = "@local"
 var (
 	checkTypes = map[string]string{"file_exists": "file", "shell": "cmd", "http": "http"}
 	checkTOML  = map[string]string{"file": "file_exists", "cmd": "shell", "http": "http"}
-	effort     = map[string]bool{"claude-code": true, "codex": true, "kiro-cli": true} // agents that accept an effort setting
 	labels     = map[string]string{"claude-code": "Claude Code", "codex": "Codex", "kiro-cli": "Kiro CLI",
 		"gemini-cli": "Gemini CLI", "cursor-agent": "Cursor Agent", "copilot-cli": "Copilot CLI"}
 	cellKeys    = setOf("id", "harness", "model", "models", "effort", "config", "auth", "environment", "agent_configuration")
@@ -438,6 +438,21 @@ func authClass(conf any) plugin.Auth {
 	return a
 }
 
+// ignores lists which of model and effort an agent does not take; nil: it does
+// not say, and may read keys of its own.
+func ignores(takes []string) any {
+	if takes == nil {
+		return nil
+	}
+	out := []any{}
+	for _, key := range []string{"model", "effort"} {
+		if !util.Contains(takes, key) {
+			out = append(out, key)
+		}
+	}
+	return out
+}
+
 func isolates(name string, profiles *Dict) bool {
 	if profiles.Has(name) {
 		def := false
@@ -492,14 +507,20 @@ func options(raw *Dict, model *Dict) *Dict {
 		}
 		harnesses = append(harnesses, NewDict("name", name, "label", label, "installed", safeAvailable(h),
 			"verified", b.VerifiedLive, "reporter", b.CanReport, "clean", b.CleanSupported,
-			"default_auth", b.DefaultAuthName(), "effort", effort[name], "models", models,
+			"default_auth", b.DefaultAuthName(), "effort", util.Contains(b.Takes, "effort"), "ignores", ignores(b.Takes), "models", models,
 			"model_hint", modelcatalog.Hint(name)))
 	}
 	for _, adapter := range orList(raw.Get("adapters")) {
 		// As the adapter itself answers (internal/builtin newDeclarative): clean when it declares how.
 		conf, isTable := getAny(raw.Get("adapters"), adapter).(*Dict)
+		takes := []string{"model", "effort"} // a table that does not load yet: nothing is known about it
+		if isTable && len(orList(conf.Get("execute"))) > 0 {
+			table, _ := ToM(conf).(util.M)
+			takes = builtin.NewDeclarative(pyStr(adapter), table).Base().Takes
+		}
 		harnesses = append(harnesses, NewDict("name", adapter, "label", adapter, "installed", true, "verified", false,
-			"reporter", false, "clean", isTable && (conf.Has("clean_args") || conf.Has("clean_env")), "default_auth", "inherit", "effort", true, "models", []any{},
+			"reporter", false, "clean", isTable && (conf.Has("clean_args") || conf.Has("clean_env")), "default_auth", "inherit",
+			"effort", util.Contains(takes, "effort"), "ignores", ignores(takes), "models", []any{},
 			"model_hint", modelcatalog.Hint(pyStr(adapter))))
 	}
 	auth := NewDict()

@@ -681,6 +681,8 @@ type ProcessRecord struct {
 	Descendants string `json:"descendants,omitempty"`
 	// Left names what ajx saw still running then and does not end itself.
 	Left []string `json:"left,omitempty"`
+	// LeftAt is when that was (Unix time).
+	LeftAt int64 `json:"left_at,omitempty"`
 }
 
 type processReply struct {

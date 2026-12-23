@@ -6,6 +6,7 @@ import io
 import json
 import math
 import errno
+import fcntl
 import shutil
 import stat
 import os
@@ -15,9 +16,10 @@ import select
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -717,10 +719,49 @@ def note_original(file):
 
 def note_originals(spec):
     """Note every sign-in that a trial can copy."""
-    note_original(Path.home() / ".codex" / "auth.json")
+    def env(holder):
+        return (holder.get("env") or {}).get("CODEX_HOME")
+    homes = [str(Path.home() / ".codex"), own_codex_home()]
+    named = [(None, env(spec))] + [(None, env(cell)) for cell in spec.get("cells") or []]
     for conf in (spec.get("auth") or {}).values():
-        if isinstance(conf, dict) and conf.get("codex_home"):
-            note_original(Path(conf["codex_home"]) / "auth.json")
+        if isinstance(conf, dict):
+            named += [(conf.get("codex_home"), None), (None, env(conf))]
+    for values in named:
+        try:
+            homes.append(codex_home(*values))
+        except ValueError:
+            continue
+    for home in filter(None, homes):
+        note_original(Path(home) / "auth.json")
+
+
+_ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def codex_home(named, *envs):
+    """The folder of the Codex account that a trial names: `named` (codex_home of the auth profile), else the first of
+    envs (CODEX_HOME of the profile's env, of the cell's and of [env]) that is there. "" when the trial names none: the
+    account is then the person's own (own_codex_home)."""
+    def resolve(value):
+        home = _ENV_REF.sub(lambda m: os.environ.get(m.group(1), ""), str(value))
+        return str(Path.home()) + home[1:] if home == "~" or home.startswith("~/") else home
+    if named is not None and str(named) != "":
+        home = resolve(named)
+        if not home or home[0] == "~":
+            raise ValueError(f"codex_home {json.dumps(str(named), ensure_ascii=False)} names no folder: write a path, or one that "
+                             "starts with ~/")
+        return os.path.abspath(home)
+    for value in envs:
+        if value is not None:
+            home = resolve(value)
+            return os.path.abspath(home) if home else str(Path.home() / ".codex")  # so codex reads an empty CODEX_HOME
+    return ""
+
+
+def own_codex_home():
+    """The folder that the person's own codex uses."""
+    home = os.environ.get("CODEX_HOME")
+    return os.path.abspath(home) if home else str(Path.home() / ".codex")
 
 
 def original_folder(info):
@@ -749,6 +790,336 @@ def copy_sign_in(src, dst):
             shutil.copyfileobj(own, copy)
             os.fchmod(copy.fileno(), stat.S_IMODE(info.st_mode))
     os.utime(dst, ns=(info.st_atime_ns, info.st_mtime_ns))
+
+
+# A copy of the person's sign-in is made only where nothing takes it along: not in the output folder, which people
+# upload, and not in a git repository, where `git add .` takes it. That holds while an agent runs, and after a hard kill.
+def _sign_in_roots(spec):
+    """The folders to try, in order."""
+    roots = []
+    for root in (str(spec["trial"].get("workspace_root") or ""), "/tmp", tempfile.gettempdir(), "/var/tmp"):
+        real = os.path.realpath(root)
+        if os.path.isabs(root) and os.path.isdir(real) and real not in roots:
+            roots.append(real)
+    return roots
+
+
+def _taken_along(folder, output):
+    """folder lies in the output folder or in a git repository."""
+    at = str(folder)
+    while True:
+        try:
+            if at == str(output) or os.path.samefile(at, output):
+                return True
+        except OSError:
+            pass
+        if os.path.lexists(os.path.join(at, ".git")):
+            return True
+        if at == os.path.dirname(at):
+            return False
+        at = os.path.dirname(at)
+
+
+def sign_in_root(spec):
+    """The folder in which ajx makes one that will hold a copy of a sign-in: trial.workspace_root, or a temporary
+    folder when that is taken along."""
+    roots = _sign_in_roots(spec)
+    for root in roots:
+        if not _taken_along(root, spec["trial"].get("output_dir") or "") and os.access(root, os.W_OK | os.X_OK):
+            return Path(root)
+    raise RuntimeError(f"no place for a copy of the sign-in: {', '.join(roots)} each lie in the output folder or in a git "
+                       "repository, or cannot be written; set trial.workspace_root to a folder outside of both")
+
+
+_REPORTER_FOLDER = re.compile(r"ajx-reporter-[0-9a-f]{10}-[0-9A-Za-z_]+")
+_SIGN_IN_NOTES = []
+
+
+def _reporter_folder_prefix(scratch):
+    scratch = os.path.join(os.path.realpath(os.path.dirname(scratch)), os.path.basename(scratch))
+    return f"ajx-reporter-{sha256_bytes(os.fsencode(scratch))[:10]}-"
+
+
+class ReporterFolder:
+    """The private folder that holds the sign-in of one report call. Its maker holds a lock on it, so that another
+    ajx can tell a call that runs from what a killed ajx left. `pointer` is a file in the call's own folder that says
+    where this one is."""
+
+    def __init__(self, path, pointer, fresh=False):
+        """Raises OSError for what is not a real folder of this user and that name, and for one that an ajx at work holds."""
+        self.path, self.pointer = Path(path), Path(pointer)
+        if not _REPORTER_FOLDER.fullmatch(self.path.name):
+            raise OSError(errno.EINVAL, "not a folder of a report call", str(path))
+        info = os.lstat(path)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+            raise PermissionError(errno.EPERM, "not this user's folder", str(path))
+        _opened(path, info)
+        self.fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise
+            except OSError:
+                # shortcut: a disk without such locks (some network disks): a folder is left when it is a day old.
+                if not fresh and time.time() - info.st_mtime < 86400:
+                    raise
+            if not os.path.samestat(os.fstat(self.fd), os.lstat(path)):
+                raise FileNotFoundError(errno.ENOENT, "taken for a left one", str(path))
+        except BaseException:
+            os.close(self.fd)
+            raise
+
+    @classmethod
+    def new(cls, spec, scratch):
+        """For a call whose own folder is scratch. A later ajx finds what is left of it by the note in scratch, and
+        by its name when the reports are gone."""
+        for attempt in range(10):  # another ajx can take a new folder for a left one before the lock is on it
+            path = tempfile.mkdtemp(prefix=_reporter_folder_prefix(scratch), dir=sign_in_root(spec))
+            try:
+                folder = cls(path, Path(scratch) / f"{os.path.basename(path)}.at", fresh=True)
+                break
+            except OSError:
+                if attempt == 9:
+                    raise
+        try:
+            with open(os.open(folder.pointer, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as note:
+                note.write(os.fsencode(path))
+        except BaseException:
+            folder.remove()
+            raise
+        return folder
+
+    @classmethod
+    def left(cls, spec, scratch):
+        """The private folders that killed ajx left of calls whose own folder is scratch. Each is locked now: end
+        with remove_left."""
+        scratch, pointers = Path(scratch), {}
+        for note in scratch.glob("*.at") if scratch.is_dir() and not scratch.is_symlink() else ():
+            if _REPORTER_FOLDER.fullmatch(note.stem) and note.is_file() and not note.is_symlink():
+                try:
+                    with open(note, "rb") as text:
+                        path = os.fsdecode(text.read(8192))
+                except OSError:
+                    continue
+                if os.path.isabs(path) and os.path.basename(path) == note.stem:
+                    if os.path.lexists(path):
+                        pointers[path] = note
+                    else:
+                        note.unlink(missing_ok=True)  # gone already
+        prefix = _reporter_folder_prefix(scratch)
+        for root in _sign_in_roots(spec):
+            try:
+                names = [name for name in os.listdir(root) if name.startswith(prefix)]
+            except OSError:
+                continue
+            for name in names:
+                pointers.setdefault(os.path.join(root, name), scratch / f"{name}.at")
+        found = []
+        for path, pointer in sorted(pointers.items()):
+            try:
+                found.append(cls(path, pointer))
+            except OSError:
+                continue
+        return found
+
+    def _close(self):
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+    def remove(self):
+        """End the folder of a call that is over, but for keep_original."""
+        try:
+            kept = keep_original(self.path)
+            if kept is None:
+                tell_sign_in(f"ajx could not look into all of {self.path}, the folder of a report call, so it left it there.")
+            elif not kept:
+                shutil.rmtree(self.path, ignore_errors=True)
+            with suppress(OSError):
+                self.pointer.unlink()
+        finally:
+            self._close()
+
+    def remove_left(self):
+        """End a folder that a killed ajx left, after its copies are gone. ajx cannot tell any more whether the
+        person's own file was moved there: it takes away empty folders only."""
+        try:
+            for at, _, _ in os.walk(self.path, topdown=False):
+                with suppress(OSError):
+                    os.rmdir(at)
+            if not os.path.lexists(self.path):
+                with suppress(OSError):
+                    self.pointer.unlink()
+        finally:
+            self._close()
+
+
+def _opened(folder, info):
+    """Give the owner back the rights to a folder that an agent closed."""
+    if info.st_mode & 0o700 != 0o700:
+        with suppress(OSError):
+            os.chmod(folder, 0o700)
+
+
+def _holds_original(folder):
+    """Without folder the person's own sign-in or its folder would be gone, under whatever name an agent moved it
+    there. A further name of a file that is still elsewhere does not count. None when a part cannot be looked at."""
+    names = {}
+
+    def own(path):
+        info = os.lstat(path)
+        if stat.S_ISDIR(info.st_mode):
+            _opened(path, info)
+            return original_folder(info)
+        key = info.st_dev, info.st_ino
+        if key in _ORIGINAL_FILES:
+            names[key] = names.get(key, 0) + 1
+        return names.get(key, 0) >= info.st_nlink
+
+    def fail(exc):
+        raise exc
+    try:
+        return own(folder) or any(own(os.path.join(at, name)) for at, folders, files in os.walk(folder, onerror=fail)
+                                  for name in folders + files)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+
+
+def keep_original(folder):
+    """Look for the person's own sign-in in a folder of ajx that is about to go. When an agent moved it there, the
+    folder gets another name, which no later clean-up takes for ajx's, and the person is told. None: ajx cannot tell."""
+    folder = Path(folder)
+    found = _holds_original(folder)
+    if not found:
+        return found
+    kept = folder.with_name("kept-sign-in-" + folder.name.removeprefix("ajx-reporter-"))
+    try:
+        folder.rename(kept)
+    except OSError:
+        kept = folder
+    tell_sign_in(f"An agent moved your own sign-in into a folder that ajx gave it. ajx did not delete it: it is in {kept}. "
+                 "Move it back to where it was.")
+    return True
+
+
+def tell_sign_in(note):
+    """Keep what the person must hear about their sign-in until the command ends."""
+    if note not in _SIGN_IN_NOTES:
+        _SIGN_IN_NOTES.append(note)
+
+
+def sign_in_notes():
+    return _SIGN_IN_NOTES + renewal_notes()
+
+
+# Codex renews a ChatGPT sign-in while it runs, about 8 days after the last renewal, and a renewal uses up the
+# sign-in it started from. In a clean run it renews the copy that ajx makes and removes: the person's own file is
+# then used up. ajx never changes that file, so it can only say so: doctor before the run (renewal_due), and every
+# command after it (note_renewal). Only the date of the last renewal is read, and it is not printed or kept.
+_RENEWAL_NEAR = 7 * 86400   # a day less than Codex's 8, so that a run that takes hours is told too
+_RENEWAL_DATE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)", re.ASCII)
+_RENEWALS = {}   # the person's file: (what to tell, the copy's date or None)
+_RENEWALS_LOCK = threading.Lock()
+
+
+def _no_number(name):
+    raise ValueError(f"{name} is no JSON")
+
+
+def _last_renewal(path, flags=0):
+    """(date of the last renewal or None, when the file was written) of a sign-in file."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | flags)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None, info.st_mtime
+        try:
+            with open(fd, "rb", closefd=False) as file:
+                document = json.loads(file.read(1 << 20).decode("utf-8", "replace"), parse_int=str, parse_constant=_no_number)
+            text = document.get("last_refresh")
+            if isinstance(text, str) and _RENEWAL_DATE.fullmatch(text):
+                return datetime.fromisoformat(text).timestamp(), info.st_mtime
+        except (OSError, ValueError, AttributeError, OverflowError, RecursionError):
+            pass
+        return None, info.st_mtime
+    finally:
+        os.close(fd)
+
+
+def sign_in_cure(file):
+    """The command that signs in again where the file lies."""
+    home = os.path.dirname(file)
+    if home == str(Path.home() / ".codex") == own_codex_home():
+        return "`codex login`"
+    return "`CODEX_HOME='" + home.replace("'", "'\"'\"'") + "' codex login`"
+
+
+def renewal_due(file):
+    """Why a run may renew the sign-in in `file`; "" when that is not expected, or when there is no such file."""
+    file = str(file)
+    try:
+        date = _last_renewal(file)[0]
+    except FileNotFoundError:
+        return ""
+    except OSError:
+        date = None
+    then = "A run gives Codex a copy and removes it afterwards, so a renewal there leaves your own Codex signed out. "
+    if date is None:
+        return (f"{file} has no date of its last renewal that ajx can read, so ajx does not know whether Codex will renew it "
+                f"during the run. {then}If that happens, run {sign_in_cure(file)}")
+    if time.time() - date >= _RENEWAL_NEAR:
+        return (f"The sign-in in {file} was last renewed more than 7 days ago, and Codex renews it after about 8 days, "
+                f"so it will likely do that during the run. {then}Run {sign_in_cure(file)} first, then start the run")
+    return ""
+
+
+def note_renewal(auth, config_dir):
+    """Look at the copy that `auth` made in config_dir, before it is removed. Returns what to tell the person
+    the first time that a copy of their file turns out to be renewed."""
+    file = getattr(auth, "sign_in_source", None)
+    if file is None or not str(config_dir):
+        return ""
+    file = str(file())
+    try:
+        theirs, their_time = _last_renewal(file)
+        ours, our_time = _last_renewal(os.path.join(config_dir, os.path.basename(file)), os.O_NOFOLLOW)
+    except OSError:
+        return ""
+    if ours is not None and (theirs is None or ours > theirs):
+        note = (f"Codex renewed your sign-in during this run, in ajx's copy, which does not stay. ajx never changes your own file, "
+                f"{file}, and what it holds is now used up: Codex can say that its refresh token was already used, also in attempts "
+                f"and reports that are still to come. To sign in again, run {sign_in_cure(file)}.")
+    elif ours is None and our_time - their_time > 2:   # the copy has the time of the original
+        note = (f"ajx's copy of your sign-in was changed during this run, and it has no date that tells whether Codex renewed it. "
+                f"ajx never changes your own file, {file}. If Codex now says that you are signed out, run {sign_in_cure(file)}.")
+    else:
+        return ""
+    with _RENEWALS_LOCK:
+        if file in _RENEWALS and not _cured(_RENEWALS[file], theirs):
+            return ""
+        _RENEWALS[file] = note, ours
+    return note
+
+
+def _cured(renewal, theirs):
+    """The person signed in again after that renewal."""
+    return renewal[1] is not None and theirs is not None and theirs > renewal[1]
+
+
+def renewal_notes():
+    """What note_renewal found in this process and what still holds."""
+    notes = []
+    for file, renewal in list(_RENEWALS.items()):
+        try:
+            theirs = _last_renewal(file)[0]
+        except OSError:
+            theirs = None
+        if not _cured(renewal, theirs):
+            notes.append(renewal[0])
+    return sorted(notes)
 
 
 def _drain(stream, tail, over):
@@ -860,7 +1231,7 @@ def files_made(folder, before):
 
 
 def remove_files(folder, names):
-    """Unlink names below folder, never through a link. Returns (removed, still there)."""
+    """Unlink names below folder, never through a link, never the person's own sign-in. Returns (removed, still there)."""
     removed, left = [], []
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     for name in names:
@@ -870,8 +1241,9 @@ def remove_files(folder, names):
             opened.append(os.open(folder, flags))
             for part in parents:
                 opened.append(os.open(part, flags, dir_fd=opened[-1]))
-            os.unlink(last, dir_fd=opened[-1])
-            removed.append(name)
+            if not originals_last_name(os.stat(last, dir_fd=opened[-1], follow_symlinks=False)):   # keep_original tells of it
+                os.unlink(last, dir_fd=opened[-1])
+                removed.append(name)
         except FileNotFoundError:
             pass
         except OSError:

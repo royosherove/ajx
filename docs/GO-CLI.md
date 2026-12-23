@@ -154,6 +154,13 @@ and where the worker runs (local, or a prepared local container image). It shows
 a summary, writes `trial.toml` and `task-prompt.md`, checks that the trial loads,
 and offers to open the AJX Console, run `ajx doctor`, or exit.
 
+When the folder already holds a trial, the wizard says so right after the folder question,
+shows that trial's product, task and limits, and asks what to do: keep it and go on with it
+(the default; nothing is written and the other questions are left out), use another folder, or
+replace it. Nothing there is replaced without that answer, and not at all when
+the new trial would use the report folder of attempts that are there: a run refuses a new plan beside them. If the folder holds only a `task-prompt.md`, it can become
+the task of the new trial. The plan shown at the end is always the one on disk.
+
 In the task and materials fields, **Enter adds a new line** and **Tab continues**.
 Paste several URLs or put one URL on each line. **Shift+Tab goes back** without
 discarding your text. Single-line questions still use Enter to continue.
@@ -291,6 +298,9 @@ cell's. When a sign-in or task identity fails and the trial has a `[[setup]]` or
 which the run does first and which may sign in, that is `NOT CHECKED`, not a fault: the line
 says what failed here. For a cell with an environment profile see
 [what doctor checks](../skills/ajx/references/environments.md#what-doctor-checks).
+For Codex with a ChatGPT sign-in, `doctor` names the sign-in file that each worker and the reporter use,
+and a copy that Codex will likely renew during the run is `NOT CHECKED`: see
+[the Codex sign-in](../skills/ajx/references/environments.md#the-codex-sign-in).
 A stop (Ctrl-C, `TERM`, `HUP`) ends `doctor` without a verdict, together with the
 program it was waiting for. `trial.workspace_root` and `trial.output_dir`
 must be folders a run can write to (also with `--offline`), and `doctor` names
@@ -338,7 +348,7 @@ changes the exit code.
 |---|---|
 | `docs --json` | `topics[]` (`topic`, `path`), `source`, `quickstart`; with a topic: `topic`, `source`, `content` |
 | `validate --json` | `ok`, `trial` (`id`, `product`, `path`, `sha256`), `prompt` (`path`, `sha256`), `runs[]` (`run_id`, `cell`, `repetition`, `harness`, `model`, `config`, `auth`, `environment`, `agent_configuration`, `backend`), `verify_checks`, `setup`, `teardown`, `preflight`, `identity_cmd_set`, `output_dir`, `warnings[]` (`cell`, `text`), `profiles[]`, `advice[]` (`id`, `state`: `done` or `todo`, `title`, `text`, `fix`: null, or the `file` to edit and the `change` to make), `lines[]` |
-| `doctor --json` | `ready`, `exit_code`, `harnesses[]` (`name`, `checked`: host or container, `installed`, `version`, `verified_live`, `resume`, `reporter`, `clean`, `telemetry`), `reporter` (`harness`, `model`, `auth`, `problems[]`), `cells[]` (`auth`, `auth_identity`, `task_identity`, `default_aws_identity`, `aws_profile_source`, `configuration`, `shell_startup`, `aws_settings_sources`, `warnings[]`, `problems[]`, `runner`, or for environment profiles `backend`, `backend_prerequisites`, `mount_probe`), `command_environments[]` (`cells`, `task_identity`, `preflight[]`, `warnings[]`), `verify[]`, `unchecked[]`, `lines[]`; with `--offline` also `offline`, `config_ok`, `skipped[]` (`scope`, `check`, `name`, `reason`) |
+| `doctor --json` | `ready`, `exit_code`, `harnesses[]` (`name`, `checked`: host or container, `installed`, `version`, `verified_live`, `resume`, `reporter`, `clean`, `telemetry`), `reporter` (`harness`, `model`, `auth`, `problems[]`), `cells[]` (`auth`, `auth_identity`, `task_identity`, `default_aws_identity`, `aws_profile_source`, `configuration`, `shell_startup`, `aws_settings_sources`, `warnings[]`, `problems[]`, `runner`, or for environment profiles `backend`, `backend_prerequisites`, `mount_probe`), `command_environments[]` (`cells`, `task_identity`, `preflight[]`, `warnings[]`), `verify[]`, `codex_sign_ins[]` (`file`, `used_by[]`, `copied_for[]`), `unchecked[]`, `lines[]`; with `--offline` also `offline`, `config_ok`, `skipped[]` (`scope`, `check`, `name`, `reason`) |
 | `status --json` | `ok`, `exit_code`, `output_dir`, `stages[]`, `runs[]` (`run_id`, `dir`, `stages` (stage to status), `marks[]`, `verified`, `worker_problem` (why the worker did not end well, or `null`), `checks_with_auth_errors[]`, `teardown_status`, `cleanup_confirmed`, `started` (false for a planned run with no stage yet), `stage_errors[]`, and `events[]` with `--tail N`), `cleanup_not_confirmed[]`, `changed_since[]` (what changed after the attempts were made; `null` when that is not known) and `unsure_since[]` |
 | `results --json` | `ok`, `exit_code` (as `status`), `summary`, `output_dir`, `index`, `run_files[]` (report file names under `runs/<run_id>/`), `runs[]` (`run_id`, `state`: `finished`, `running`, `interrupted`, `error`, `unfinished` or `not_started`; `verified`, `cleanup`, `cleanup_confirmed`, `review_status`, `asks_total`, `asks[]`: the first three with `id`, `title`, `status`, `evidence[]`, `recheck`; `problems[]`, `missing_files[]` and `checks_with_auth_errors[]` only when not empty), `cleanup_not_confirmed[]`, `changed_since[]` and `unsure_since[]` only when not empty |
 | `compare --json` | `ok`, `exit_code`, `before` and `after` (`path`, `attempts`, `asks`: distinct asks, `null` when unknown; `runs[]`: `run_id`, `state`, `asks_known`, `asks`, `verified`, `harness`, `model`, `product_version`), `fair`, `differences[]` (`what`, `before[]`, `after[]`), `not_checked[]`, `warnings[]`, `asks` (`compared`, `counts.before`: `gone`, `still_there`, `may_be_same`; `counts.after`: `new`, `still_there`, `may_be_same`; `gone[]` and `new[]`: asks with `id`, `run_id`, `title`, `requested_behavior`, `recheck`, `attempts`, `seen_in[]`; `still_there[]` and `may_be_same[]`: pairs with `before`, `after`, `title_similarity`, `behavior_similarity`, `overall_similarity`, and for a doubtful pair `before_also_still_there`, `after_also_still_there`), `measured` (`attempts`, `verified`: per side `attempts`, `recorded`, `succeeded`; `metrics[]`: `name`, `before` and `after` with `values[]` and `median`, `change`), `caveats[]` |
@@ -896,9 +906,11 @@ the run before cleanup.
 On a Mac, a program that starts a session of its own can outlive the run: an
 agent's shell tool does that for each command, so a server the agent left in the
 background can stay. AJX ends only the worker's own process group there. It names
-what it still sees running, by number and program name ("may still run: 123
-(node)"), but it often misses some, the Python CLI most of all, and it never records the end as confirmed. End
-such a program yourself, or in `[[teardown]]`. On Linux AJX ends them all. See
+what it knows to be still running, with the time, and gives the commands to look
+at it (`ps -p 123`) and to end it (`kill 123`). It never names a process that is
+not the worker's, but it can miss some, says so, and never records the end as
+confirmed. Use the commands soon: a number can belong to another program later. Or
+end such a program in `[[teardown]]`. Names need macOS 15.4 or later. On Linux AJX ends them all. See
 [Ending a worker](ARCHITECTURE.md#ending-a-worker).
 
 A further signal during cleanup interrupts only the cleanup step in
