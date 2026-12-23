@@ -465,19 +465,27 @@ class FamilyTest(unittest.TestCase):
         self.assertEqual(self.output(), ["one", "half"])
 
     def test_a_second_try_after_a_cut_stop_gets_the_owners_last_word(self):
-        _, record, pids = self.start("stubborn")  # it ignores TERM: the stop takes a second
-        cuts = []
+        # The cut comes at the first look after the owner took the stop, not in a sleep: on a Mac the owner can be gone
+        # before the first sleep. A slow owner gets the time to take it.
+        _, record, pids = self.start("stubborn")
+        own = worker_owner._OWNERS[read_json(record)["socket"]]
+        call, active, said, cuts = worker_owner._call, worker_owner._owner_active, [], []
 
-        def cut(seconds, real=time.sleep):
-            if worker_owner._OWNERS[read_json(record)["socket"]].asked and not cuts:
-                cuts.append(seconds)
+        def patient(known, action, deadline, *ask):
+            said.append(action)
+            return call(known, action, deadline + 60, *ask, wait=60)
+
+        def cut(known):
+            if own.asked and not cuts:
+                cuts.append(known)
                 raise KeyboardInterrupt
-            real(seconds)
+            return active(known)
 
-        with _guard.own_sleep(cut):
+        with mock.patch.object(worker_owner, "_call", patient), mock.patch.object(worker_owner, "_owner_active", cut):
             with self.assertRaises(KeyboardInterrupt):
                 worker_owner.stop_recorded(record)
             self.assertEqual(worker_owner.stop_recorded(record), LINUX)
+        self.assertEqual(said, ["status", "stop"], "the second try asks nothing: the next word is the owner's last one")
         self.check(pids, record)
 
     def test_a_worker_that_empties_the_temporary_folder_is_still_known_and_ended(self):
