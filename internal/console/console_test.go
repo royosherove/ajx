@@ -885,14 +885,6 @@ func TestActionsNeedTheKeyAndALocalHostName(t *testing.T) {
 	if status != 200 || !strings.Contains(setCookie, "SameSite=Lax") || !strings.Contains(setCookie, "HttpOnly") {
 		t.Fatalf("session %d %q", status, setCookie)
 	}
-	cookie := strings.Split(setCookie, ";")[0]
-	// A link opened from the page carries the cookie; an action never counts on it.
-	if status, _, _ := ts.request("/api/state", nil, false, map[string]string{"Cookie": cookie}); status != 200 {
-		t.Fatalf("cookie GET %d", status)
-	}
-	if status, _, _ := ts.request("/api/message", M{"text": "hi"}, false, map[string]string{"Cookie": cookie}); status != 403 {
-		t.Fatalf("cookie POST %d", status)
-	}
 	if status, _, _ := ts.request("/api/message", M{"text": "hi"}, true, nil); status != 200 {
 		t.Fatalf("message %d", status)
 	}
@@ -1776,10 +1768,19 @@ func TestAFreshOutputFolderReleasesWhatAKilledAttemptLeft(t *testing.T) {
 		}
 		return record
 	}
-	launched := func(record string) M { return M{"execute": M{"process_record": record}} }
+	// Its folder was moved since: the place record says that it is still the same one.
+	launched := func(run string) M {
+		was := "/where/the/folder/was/before/it/moved"
+		dir := filepath.Join(out, "runs", run)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		dev, ino := util.FileID(dir)
+		return M{"execute": M{"process_record": was + "/execute.process.json"}, "place": M{"run_dir": was, "dev": dev, "ino": ino}}
+	}
 	var want []string
 	for _, run := range []string{"demo-r1", "demo-r2"} {
-		want = append(want, attempt(run, launched("/where/the/folder/was/before/it/moved/execute.process.json")))
+		want = append(want, attempt(run, launched(run)))
 	}
 	// Not an attempt of this folder: a record with no state beside it (a copy
 	// of another trial's record, say), and one whose state never launched a worker.

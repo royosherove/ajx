@@ -8,7 +8,7 @@
     sessionStorage.setItem(KEY, hash.get("token"));
     history.replaceState(null, "", location.pathname + location.search);
   }
-  const TOKEN = sessionStorage.getItem(KEY) || "";
+  let TOKEN = sessionStorage.getItem(KEY) || "";
   const ACTIVE = ["running", "stopping", "checking", "starting", "busy"];
   const TABS = ["plan", "live", "results", "activity"];
   if (TABS.includes(hash.get("tab"))) sessionStorage.setItem("ajx-console-tab", hash.get("tab"));
@@ -1245,9 +1245,21 @@
     // An environment difference brings its own sign-in and starting setup, and another agent its own
     // models, sign-in and effort: those follow from the one thing compared.
     const ABSORBS = { env: ["auth", "config"], cli: ["model", "auth", "effort"] };
-    function wdiffs(m) {
+    const EXTRA_KEYS = ["args", "env", "runner", "shell_startup", "permission_mode", "permission_args"];
+    // A model or effort that never reaches the command of this worker's agent.
+    const unread = (w, k, H = harness) => (H(w.cli).ignores || []).includes(k)
+      && !((w.extra || {}).args || []).some((a) => String(a).includes(`{${k}}`));
+    function wdiffs(m, H = harness) {
       const f = m.workers[0], d = new Set();
-      for (const w of m.workers.slice(1)) for (const [k, , get] of ASPECTS) if (get(f) !== get(w)) d.add(k);
+      // a setting the worker's agent does not take is no difference, nor is a key that ajx does not know
+      const read = (w) => Object.fromEntries(Object.entries(w.extra || {})
+        .filter(([k, v]) => EXTRA_KEYS.includes(k) && !(k === "permission_mode" && v === "bypassPermissions")));
+      const used = (k, get, w) => {
+        const ignores = H(w.cli).ignores;   // null or absent: the agent does not say what it takes
+        if (ignores && k === "extra") return stable(read(w));
+        return unread(w, k, H) || (k === "config" && cannotClean(m, w, H)) ? "" : get(w);
+      };
+      for (const w of m.workers.slice(1)) for (const [k, , get] of ASPECTS) if (used(k, get, f) !== used(k, get, w)) d.add(k);
       for (const [k, gone] of Object.entries(ABSORBS)) if (d.has(k)) for (const g of gone) d.delete(g);
       return [...d];
     }
@@ -1322,12 +1334,20 @@
       I.push(/haiku/i.test(rm || "") || (!rm && rh.models.length)
         ? { id: "rep", st: "warn", t: "The reporter is strong and fixed", w: `The reporter model is ${rm || "the agent's default"}: a stronger model writes a better analysis.`, ...(rh.models.includes("sonnet") ? { fix: "Use sonnet", cost: "A stronger model can cost more for each report it writes.", fn: (x) => { x.reporter.model = "sonnet"; } } : {}), show: "reporter" }
         : { id: "rep", st: "ok", t: "The reporter is strong and fixed", w: `One reporter (${rh.label} · ${rm || "agent default"}) for every worker. Keep it the same between runs you compare.` });
-      if (m.workers.length < 2) {
+      if (m.workers.length === 1 && E > 1 && unread(m.workers[0], "model")) {
+        I.push({ id: "one", st: "warn", t: "Comparisons change one thing at a time", show: "worker-" + m.workers[0].id,
+                 w: "The attempts start the same command: they differ only in model, which their agent does not take. Change one thing." });
+      } else if (m.workers.length < 2) {
         I.push({ id: "one", st: "ok", t: "Comparisons change one thing at a time", w: E > 1 ? "One worker compared across models: only the model differs." : "One worker: nothing to compare. Add a worker or use a recipe to compare." });
       } else {
         const D = wdiffs(m), second = "worker-" + m.workers[1].id;
         if (D.length === 1) I.push({ id: "one", st: "ok", t: "Comparisons change one thing at a time", w: `The workers differ only in ${ASPECT[D[0]]}.` });
-        else if (!D.length) I.push({ id: "one", st: "warn", t: "Comparisons change one thing at a time", w: "The workers are identical, so there is nothing to compare. Change one thing.", show: second });
+        else if (!D.length) {
+          const unused = ASPECTS.filter(([, , get]) => m.workers.some((w) => get(w) !== get(m.workers[0]))).map((a) => a[1]);
+          I.push({ id: "one", st: "warn", t: "Comparisons change one thing at a time", show: second,
+                   w: unused.length ? `The workers start the same command: they differ only in ${unused.join(" and ")}, which their agent does not take. Change one thing.`
+                                    : "The workers are identical, so there is nothing to compare. Change one thing." });
+        }
         else {
           const keep = D.includes("skills") ? "skills" : D.includes("env") ? "env" : D.includes("cli") ? "cli" : D[0];
           I.push({ id: "one", st: "warn", t: "Comparisons change one thing at a time", w: `“${m.workers[0].id}” and the others differ in ${D.map((d) => ASPECT[d]).join(", ")}: you could not tell which one made the difference.`,
@@ -1348,7 +1368,7 @@
       else if (!a.on) I.push({ ...acct, st: "ok", w: "No task account. Turn it on if the task acts in a cloud or SaaS account." });
       else if (!a.identity && !a.preflight.length) I.push({ ...acct, st: "warn", w: "No account check: nothing shows which account the task acts in." });
       else if (!a.preflight.length) I.push({ ...acct, st: "warn", w: "No preflight check: the worker could start in the wrong account.", fix: "Use the account check as preflight", fn: (x) => { x.account.preflight = [cmd(x.account.identity)]; } });
-      else if (!a.teardown.length) I.push({ ...acct, st: "warn", w: "No cleanup: what the task creates stays in the account. Tag it with $AJX_RUN_TOKEN and delete by that tag." });
+      else if (!a.teardown.length) I.push({ ...acct, st: "warn", w: "No cleanup: what the task creates stays in the account. Have the task text ask for the tag $AJX_RUN_TOKEN (the worker sees it too) and delete by that tag." });
       else I.push({ ...acct, st: "ok", w: `Preflight ×${a.preflight.length}, cleanup ×${a.teardown.length}, POSIX shell syntax.` });
       const mine = m.workers.filter((w) => kindOf(m, w) !== "container");
       I.push(mine.length && a.on
@@ -1840,7 +1860,7 @@
         ] : callout("info", "The task works only in its own folder. Turn this on to add an account check and preflight commands."),
         h("details", { class: "cp-adv", "data-key": "cp-adv-account", open: a.teardown.length ? true : null }, h("summary", { text: `Cleanup commands (${a.teardown.length} set)` }),
           F(null, cmdList("account.teardown", "command"),
-          "Run where the worker runs, after the checks, with /bin/sh. AJX sets $AJX_RUN_TOKEN for each attempt: tag what the task creates with it, and delete by that tag here.", { div: 1 })),
+          "Run where the worker runs, after the checks, with /bin/sh. AJX sets $AJX_RUN_TOKEN for each attempt, here and for the worker: ask for that tag in the task text, and delete by it here.", { div: 1 })),
       ] };
     }
 
@@ -1984,7 +2004,7 @@
           F("Name", renameInput(p("id"), w.id, (v) => m.workers.some((o) => o.id === v), (x, v) => { x.workers[i].id = v; return "worker-" + v; }, "Worker")),
           F("Compare models (one run per model)", chips(p("models"), "add a model to compare", { list, label: "Added a model to compare", check: (v) => (/\s/.test(v) ? "Model names cannot contain spaces." : null) }),
             mods.length ? `${plural(mods.length, "run")} per attempt, one per model; “Model” above is not used.` : "Each model becomes its own result, with everything else the same.", { div: 1 }),
-          hh.effort ? F("Effort", sel(p("effort"), (O().efforts || ["", "low", "medium", "high"]).map((x) => [x, x || "Agent default"]), { label: "Changed the effort" })) : null,
+          hh.effort || w.effort ? F("Effort", sel(p("effort"), (O().efforts || ["", "low", "medium", "high"]).map((x) => [x, x || "Agent default"]), { label: "Changed the effort" })) : null,
           k === "folder" && !hh.clean && !w.profile
             ? F("Starting setup", h("div", { class: "cp-static", text: `Your own setup: ${hh.label} cannot start clean on your machine, so it loads your skills, settings and MCP servers. A fresh profile or a container gives it a fresh home.` }), null, { div: 1 })
             : k === "folder"
@@ -3910,21 +3930,39 @@
   }
 
   // ------------------------------------------------------------------ boot
-  function showNoKey() {
+  function showNoKey(spent) {
     document.getElementById("tab-plan").replaceChildren(h("div", { class: "card empty" },
-      h("h2", { text: "Open the link printed by ajx console" }),
-      h("p", { text: "This page needs the link that `ajx console open <trial>` prints (it carries a private key). Run it again to print the link." })));
+      h("h2", { text: spent ? "This link was used already, or is too old" : "Open the link printed by ajx console" }),
+      spent ? h("p", { text: "The link that ajx opens in your browser works once, for two minutes. Run `ajx console open <trial>` for a new one, or open the link it prints." })
+        : h("p", { text: "This page needs the link that `ajx console open <trial>` prints (it carries a private key). Run it again to print the link." }),
+      spent ? h("p", { text: "Did the page never open for you? Then someone else on this machine may have used the link. Run `ajx console stop <trial>` first." }) : null));
   }
+
+  // A new link pasted into this tab changes only the part after #, so the page would not load again.
+  addEventListener("hashchange", async () => {
+    const next = new URLSearchParams(location.hash.slice(1));
+    if (!next.get("token") && !next.get("ticket")) return;
+    if (!ui.stopped && ui.snap) await refresh(false);  // the console may have restarted since the last update
+    if (ui.stopped || ui.offline || !ui.snap) location.reload();
+    else history.replaceState(null, "", location.pathname + location.search);  // this page works: keep what is typed in it
+  });
 
   document.querySelectorAll("#tabs button").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
   document.querySelectorAll(".tab").forEach((sec) => { sec.hidden = sec.id !== "tab-" + ui.tab; });
   document.querySelectorAll("#tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === ui.tab)));
   addEventListener("beforeunload", (e) => { if (unsavedText()) e.preventDefault(); });
   (async () => {
-    if (!TOKEN) { showNoKey(); return; }
+    // The browser's command line, which others on this machine can read, holds a ticket that works
+    // once; the key comes in the answer.
+    const ticket = hash.get("ticket");
+    if (!TOKEN && !ticket) { showNoKey(); return; }
+    const used = () => { if (ticket) history.replaceState(null, "", location.pathname + location.search); };
     try {
-      await api("/api/session", {});
+      const res = await api("/api/session", ticket ? { ticket } : {});
+      if (res.token) { TOKEN = res.token; sessionStorage.setItem(KEY, TOKEN); }
+      used();
     } catch (e) {
+      if (e.status === 410) { used(); showNoKey(true); return; }
       if (e.status === 403) { showNoKey(); return; }
     }
     poll();

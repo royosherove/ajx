@@ -709,6 +709,9 @@ func foreignLock(out string) string {
 	if info.Mode().IsRegular() && info.Size() == 0 && info.Mode().Perm()&0o200 != 0 {
 		return ""
 	}
+	if record := readMapOrNil(path); record != nil {
+		return "" // it came along in a copy of the folder that run is in
+	}
 	return "The output folder holds a lock file that cannot be read. A start is refused while it is there."
 }
 
@@ -837,22 +840,25 @@ func outputView(sp M, out string, runs []M) M {
 	if sp != nil && attempts {
 		currentProfiles := M{"schema_version": 1, "environments": util.MapOr(sp["environments"]),
 			"agent_configurations": util.MapOr(sp["agent_configurations"])}
-		savedContract := util.Map(meta["cells_contract"])
+		savedContract := runner.SavedContract(meta, out)
 		savedInputs, inputsRecorded := meta["task_inputs"]
 		since := inputsSince(sp, out)
 		unsure = since.UnsureLines()
+		elsewhere := runner.PlaceProblem(sp)
 		switch {
+		case elsewhere != "":
+			kind, blocker = "changed", elsewhere
 		case util.Truthy(meta["task_prompt_sha256"]) && !eq(meta["task_prompt_sha256"], util.Get(sp, "task", "prompt_sha256")):
 			kind = "changed"
 			blocker = "This output folder holds attempts of a different task prompt. Use a fresh output folder " +
 				"to run the current task; the recorded attempts keep their original prompt."
 		case util.Truthy(meta["normalized_profiles"]) &&
-			runner.ProfileContract(util.MapOr(meta["normalized_profiles"])) != runner.ProfileContract(currentProfiles):
+			runner.ProfileContract(util.MapOr(spec.AsToday(sp, meta["normalized_profiles"]))) != runner.ProfileContract(currentProfiles):
 			kind = "changed"
 			blocker = "The environment or agent profiles changed after this output folder was started. " +
 				"Use a fresh output folder."
-		case len(savedContract) > 0 && len(runner.ContractChanges(savedContract, runner.CellsContract(sp))) > 0:
-			changes := runner.ContractChanges(savedContract, runner.CellsContract(sp))
+		case len(savedContract) > 0 && len(runner.ContractChanges(util.MapOr(spec.AsToday(sp, savedContract)), runner.CellsContract(sp))) > 0:
+			changes := runner.ContractChanges(util.MapOr(spec.AsToday(sp, savedContract)), runner.CellsContract(sp))
 			if len(changes) > 3 {
 				changes = changes[:3]
 			}
@@ -863,7 +869,7 @@ func outputView(sp M, out string, runs []M) M {
 			kind = "changed"
 			blocker = "These attempts carry no record of the checks and task inputs they were made with, so no " +
 				"attempt can be added to them. Use a fresh output folder."
-		case !runner.PyEqual(savedInputs, jsonRoundTrip(runner.TaskInputs(sp))):
+		case !runner.PyEqual(spec.AsToday(sp, savedInputs), jsonRoundTrip(runner.TaskInputs(sp))):
 			kind = "changed"
 			blocker = "The success checks, the setup, preflight or cleanup commands, or the task inputs changed " +
 				"after this output folder was started. Use a fresh output folder; the recorded attempts " +

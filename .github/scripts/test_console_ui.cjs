@@ -44,7 +44,7 @@ function components() {
   // The Plan tab's pure helpers: what the short list and the Start card say.
   const shared = "shared: { envName,";
   assert.equal(script.split(shared).length, 2, "expected the Plan module's shared helpers");
-  script = script.replace(shared, "plan: { warnLines, gloss, totalText, budgetHint, simulated, warnKind, popRoof, cleanItem, ownSetup }, " + shared);
+  script = script.replace(shared, "plan: { warnLines, gloss, totalText, budgetHint, simulated, warnKind, popRoof, cleanItem, ownSetup, wdiffs, unread }, " + shared);
   script += "\nglobalThis.components = { pageState: ui, exportRow, promptCard, settingsMoved, mustAccept, restartPlan, restartFailed, stopWords, processCard, runStage, stageStatus, verificationBadge, verificationWarning, verifyText, modelHint, Live, Results, Coach };\n})();";
   const context = {
     Node, URLSearchParams, location: { hash: "" },
@@ -445,6 +445,25 @@ test("every plan setting still has its control in the Plan editor", () => {
   has('"data-n": id', "a box for each environment");
 });
 
+test("a setting the agent does not take is no difference between two workers", () => {
+  const H = (name) => ({ name, clean: name === "codex", ignores: { "cursor-agent": ["effort"], codex: [], adapter: ["model"], plugin: null }[name] });
+  const model = (cli, one, two) => ({ workers: [one, two].map((w, i) => ({ id: "w" + i, cli, config: "clean", env: "@local", ...w })),
+                                      envs: [{ id: "@local", kind: "folder" }, { id: "fresh", kind: "profile" }] });
+  const diffs = (...a) => [...ui.Coach.plan.wdiffs(model(...a), H)];
+  assert.deepEqual(diffs("cursor-agent", { effort: "low" }, { effort: "high" }), []);
+  assert.deepEqual(diffs("codex", { effort: "low" }, { effort: "high" }), ["effort"]);
+  assert.deepEqual(diffs("cursor-agent", { config: "clean" }, { config: "user" }), []);
+  assert.deepEqual(diffs("codex", { config: "clean" }, { config: "user" }), ["config"]);
+  assert.deepEqual(diffs("cursor-agent", { effort: "low", model: "a" }, { effort: "high", model: "b" }), ["model"]);
+  assert.deepEqual(diffs("adapter", { model: "a" }, { model: "b" }), []);
+  const args = { extra: { args: ["--model", "{model}"] } };
+  assert.deepEqual(diffs("adapter", { model: "a", ...args }, { model: "b", ...args }), ["model"], "the cell's own args use it");
+  assert.equal(ui.Coach.plan.unread({ cli: "adapter" }, "model", H), true);
+  assert.equal(ui.Coach.plan.unread({ cli: "adapter", ...args }, "model", H), false);
+  assert.deepEqual(diffs("codex", { extra: { note: 1 } }, { extra: { note: 2 } }), []);
+  assert.deepEqual(diffs("plugin", { extra: { note: 1 } }, { extra: { note: 2 } }), ["extra"], "a plugin may read its own keys");
+});
+
 test("the clean item never says a worker starts clean when its agent cannot", () => {
   // What plan_options.harnesses[].clean says: the adapter's own answer, as in ajx doctor and run.json.
   const CAN = { "claude-code": true, codex: true, "console-demo": true, "with-clean-args": true };
@@ -514,6 +533,55 @@ test("the clean item never says a worker starts clean when its agent cannot", ()
   assert.match(all, /ownSetup\(m, w\) \? \["your setup", "a"\] : \["clean", "g"\]/, "the green tag asks the same rule");
   assert.equal(all.split("Clean: without your skills, settings and MCP servers").length, 2);
   assert.match(all, /k === "folder" && !hh\.clean && !w\.profile\s*\? F\("Starting setup", h\("div"/, "no clean choice is offered where it would not be true");
+});
+
+// The boot part, which the renderer tests above cut off: how a page gets its key.
+async function boot(hash, stored, session) {
+  const file = path.resolve(__dirname, "../../skills/ajx/assets/console.js");
+  const calls = [], kept = { ...stored }, plan = new Node("section");
+  plan.replaceChildren = (...kids) => { plan.children = kids; };
+  const location = { hash, pathname: "/", search: "" };
+  vm.runInNewContext(fs.readFileSync(file, "utf8"), {
+    Node, URLSearchParams, location, addEventListener() {},
+    sessionStorage: { getItem: (k) => kept[k] ?? null, setItem: (k, v) => { kept[k] = v; } },
+    history: { replaceState: () => { location.hash = ""; } },
+    document: { createElement: (tag) => new Node(tag), createTextNode: (text) => new Node("#text", text),
+                querySelectorAll: () => [], getElementById: () => plan },
+    fetch: (url, init) => {
+      calls.push([url, init.headers["X-AJX-Token"], init.body]);
+      if (url !== "/api/session") return new Promise(() => {});  // the first state never comes: no drawing here
+      return Promise.resolve({ ok: session.status === 200, status: session.status, json: async () => session.body });
+    },
+  }, { filename: file, timeout: 1000 });
+  await new Promise(setImmediate);
+  return { calls, kept, text: plan.textContent, hash: location.hash };
+}
+
+test("a one-time link is traded for the key, which the tab keeps", async () => {
+  const page = await boot("#ticket=once", {}, { status: 200, body: { ok: true, token: "synthetic" } });
+  assert.deepEqual(page.calls, [["/api/session", "", '{"ticket":"once"}'], ["/api/state", "synthetic", undefined]]);
+  assert.equal(page.kept["ajx-console-token"], "synthetic");
+  assert.equal(page.hash, "");
+});
+
+test("a used link says so, and a page without any link names the command", async () => {
+  const used = await boot("#ticket=once", {}, { status: 410, body: {} });
+  assert.match(used.text, /was used already.*ajx console open.*ajx console stop/s);
+  assert.equal(used.calls.length, 1);
+  const refused = await boot("#ticket=once", {}, { status: 403, body: {} });  // a wrong host name, say: the ticket is still good
+  assert.doesNotMatch(refused.text, /used already/);
+  assert.equal(refused.hash, "#ticket=once");
+  const none = await boot("", {}, { status: 200, body: {} });
+  assert.match(none.text, /Open the link printed by ajx console/);
+  assert.equal(none.calls.length, 0);
+});
+
+test("the printed link and a reload use the key as it is", async () => {
+  for (const [hash, stored] of [["#token=synthetic", {}], ["", { "ajx-console-token": "synthetic" }]]) {
+    const page = await boot(hash, stored, { status: 200, body: { ok: true } });
+    assert.deepEqual(page.calls.map((c) => c.slice(0, 2)), [["/api/session", "synthetic"], ["/api/state", "synthetic"]]);
+    assert.equal(page.hash, "");
+  }
 });
 
 test("an export line and its question belong to the attempt they are about", () => {

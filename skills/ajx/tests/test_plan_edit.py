@@ -417,8 +417,35 @@ class SavePlanTest(PlanEditCase):
         with self.assertRaisesRegex(console.ConsoleError, "which version"):
             console.save_plan(self.trial, model)
 
+    def test_every_save_keeps_the_kind_of_line_end_a_file_has(self):
+        prompt = self.trial.parent / "task-prompt.md"
+        plain = self.trial.read_text()
+        for ends in (b"\n", b"\r\n"):
+            self.trial.write_bytes(plain.encode().replace(b"\n", ends))
+            prompt.write_bytes(b"Line one." + ends + b"Line two." + ends)
+            model = plan_edit.read_model(self.trial)
+            model["task"]["prompt"] = "A different task.\nIn two lines.\n"
+            model["run"]["minutes"] = 3
+            for what, save in (
+                    ("plan", lambda: console.save_plan(self.trial, model, self.base(), sha256_bytes(prompt.read_bytes()))),
+                    ("settings", lambda: console.save_settings(self.trial, {"repetitions": 2}, self.base())),
+                    ("text", lambda: console.save_trial_text(self.trial, self.trial.read_text() + "# seen\n", self.base())),
+                    ("fresh", lambda: console.fresh_output(self.trial, self.base())),
+                    ("prompt", lambda: console.save_prompt(self.trial, "Third.\nLine.", sha256_bytes(prompt.read_bytes())))):
+                save()
+                for path in (self.trial, prompt):
+                    data = path.read_bytes()
+                    with self.subTest(what, ends=ends, path=path.name):
+                        self.assertEqual(data.count(b"\r"), data.count(b"\n") if ends == b"\r\n" else 0, data)
+                        self.assertEqual(data.count(b"\r\n"), data.count(b"\r"))
+
     def test_an_output_folder_with_attempts_takes_only_more_attempts_new_workers_or_another_folder(self):
-        self.record_attempt()
+        out, original = self.record_attempt(), self.trial.read_bytes()
+        model = plan_edit.read_model(self.trial)
+        model["reporter"].update(model="demo-model")
+        console.save_plan(self.trial, model, self.base())   # no reporter has reported yet: another may
+        self.trial.write_bytes(original)
+        write_json(out / "runs" / "demo-r1" / "asks.json", {"extraction_status": "ok"})
         for edit in (lambda m: m["workers"][0].update(model="other"),
                      lambda m: m["checks"][0].update(expect_exit=3),
                      lambda m: m["task"].update(prompt="A different task.\n"),

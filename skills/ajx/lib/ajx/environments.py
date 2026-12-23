@@ -88,7 +88,7 @@ traversal fail closed. Local backends and nonroot coordinators do nothing.
 
 host_env() is for trusted host checks/lifecycle commands. It retains only
 explicit ctx env/check_env/overrides, rebuilds configuration and package paths
-under run_dir/host-environment (0700, never worker-mounted), and uses the
+under state["host_dir"] (0700, never worker-mounted), and uses the
 coordinator PATH captured when this runner was constructed. Relative/empty
 entries and paths resolving inside worker-owned directories are excluded.
 Worker config/startup/loader overrides cannot change those controls. Standard
@@ -705,7 +705,7 @@ def _redact_env_output(text, env):
     """Inventory is a durable record: mask known supplied values, never serialize its env."""
     replacements = []
     for key, value in env.items():
-        if key in _ISOLATION_ENV or key in _BASE_ENV or not value:
+        if key in _ISOLATION_ENV or key in _BASE_ENV or not value or key == "AJX_RUN_TOKEN":  # the token is no secret
             continue
         if len(value) >= 8 or re.search(r"TOKEN|SECRET|PASSWORD|CREDENTIAL|(?:^|_)KEY$", key, re.I):
             replacements.append((value, f"<redacted env:{key}>"))
@@ -732,13 +732,13 @@ def _path_environment(home, config, cache):
     }
 
 
-def _private_host_directories(run_dir, paths):
-    """Create/check private directories relative to an open report root, without symlink traversal."""
-    anchor = _open_directory(run_dir)
+def _private_host_directories(root, paths):
+    """Create/check private directories relative to an open root, without symlink traversal."""
+    anchor = _open_directory(root)
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
         for path in sorted(set(Path(p) for p in paths)):
-            relative = path.relative_to(run_dir)
+            relative = path.relative_to(root)
             current = os.dup(anchor)
             try:
                 for component in relative.parts:
@@ -908,6 +908,7 @@ class EnvironmentRunner(Runner):
         self._preparation_failed = False
         self._creation_failure = None
         self._released = False
+        self._marker = None  # the last one written
         self._hurried = None  # after an interruption: the most seconds one Docker command may take
         self._making = False  # prepare is at work: a stop gives Docker less time
         self._unanswered = False  # Docker never answered the request to make the container: it may still make it
@@ -979,7 +980,8 @@ class EnvironmentRunner(Runner):
         """
         roots = self._worker_roots(ctx)
         run_dir = _directory(ctx.get("run_dir"), "environment.host_env.run_dir", exists=True)
-        private = run_dir / "host-environment"
+        # Outside the reports: a host command can sign in there. (In the run folder for a run of an older ajx.)
+        private = Path((ctx.get("state") or {}).get("host_dir") or run_dir / "host-environment")
         if any(_overlaps(private, root) for root in roots):
             _fail("environment.host_env", "private host context overlaps a worker-owned directory")
         home, config, cache = private / "home", private / "config", private / "cache"
@@ -1049,7 +1051,8 @@ class EnvironmentRunner(Runner):
         for key in fixed:
             if env_name_matches(key, drop):
                 _fail("environment.host_env.unset", f"cannot unset the private host control {key}")
-        _private_host_directories(run_dir, directories)
+        private.parent.mkdir(parents=True, exist_ok=True)
+        _private_host_directories(private.parent, directories)
         return {key: value for key, value in {**_BASE_ENV, **supplied, **fixed}.items()
                 if not env_name_matches(key, drop)}
 
@@ -1076,8 +1079,10 @@ class EnvironmentRunner(Runner):
                     _fail("environment.ctx." + key, f"overlaps {other}; use separate per-attempt roots")
         return paths
 
-    def _profile_hash(self):
-        return hashlib.sha256(json.dumps(self.profile, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    older = None   # the profile as an older Go CLI read it; a plan it made is still this profile's
+
+    def _profile_hash(self, profile=None):
+        return hashlib.sha256(json.dumps(profile or self.profile, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
     def _docker_prefix(self, ctx=None, handle=None):
         if self._docker_binary is None:
@@ -1307,7 +1312,7 @@ class EnvironmentRunner(Runner):
             raise EnvironmentError("Persist the environment plan in state['environment'] before preparation or execution")
         if handle.get("backend") != self.backend:
             raise EnvironmentError("Persisted environment backend differs from the requested backend")
-        if not cleanup and (handle.get("profile_sha256") != self._profile_hash() or handle.get("paths") != self._paths(ctx)):
+        if not cleanup and (handle.get("profile_sha256") not in (self._profile_hash(), self._profile_hash(self.older)) or handle.get("paths") != self._paths(ctx)):
             raise EnvironmentError("Environment profile/paths changed; do not reuse or rerun the attempt")
         if self.backend == "container":
             if handle.get("name") != "ajx-" + handle["owner"]:
@@ -1390,6 +1395,10 @@ class EnvironmentRunner(Runner):
             raise EnvironmentError("Environment lifecycle marker must not be a symlink")
         try:
             data = json.loads(marker.read_text(encoding="utf-8"))
+        except FileNotFoundError as gone:
+            data = self._marker   # the run folder that holds it can be removed during a run
+            if data is None:
+                raise EnvironmentError("Environment preparation was not confirmed; recovery will not recreate it") from gone
         except (OSError, ValueError):
             raise EnvironmentError("Environment preparation was not confirmed; recovery will not recreate it") from None
         if (not isinstance(data, dict) or data.get("owner") != handle["owner"]
@@ -1425,6 +1434,7 @@ class EnvironmentRunner(Runner):
                         "Environment preparation was already attempted; it cannot be replayed") from None
             else:
                 os.replace(temporary, marker)
+            self._marker = data
         finally:
             temporary.unlink(missing_ok=True)
 

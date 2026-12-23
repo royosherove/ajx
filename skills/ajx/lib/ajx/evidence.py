@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .envcheck import no_verdict, recorded_notes, task_outcome, worker_problem
 from .measure import measure as measure_events
+from .spec import takes
 from .util import SKILL_ROOT, parse_ts, read_json, seconds_between, write_json
 
 
@@ -226,7 +227,7 @@ def build_digest(spec, cell, state, tel, verify, environment, include_verificati
         "## Run facts",
         "",
         f"- Harness: {cell['harness']} ({environment.get('harness', {}).get('version_before')})",
-        f"- Model requested: {cell.get('model') or 'harness default'}; model ids observed: {', '.join(s['model_ids'] or []) or 'not exposed'}",
+        f"- Model requested: {(cell.get('model') if takes(spec, cell, 'model') else None) or 'harness default'}; model ids observed: {', '.join(s['model_ids'] or []) or 'not exposed'}",
         f"- Harness config: {cell['config']}",
         f"- Task window: {start} to {ex.get('stopped_at')} ({s['elapsed_seconds']} s, {s['elapsed_source']})",
         f"- Stop: {s['stop_reason']} (harness: {s['harness_stop_reason']}), exit code {s['exit_code']}",

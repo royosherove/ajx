@@ -124,15 +124,13 @@ func statusRunDirs(out string, sp util.M) ([]string, error) {
 // statusRunner reports only observable liveness. A lock on another host or
 // running stages without a lock are unknown, never proof that a worker is dead.
 func statusRunner(out string) util.M {
-	path := filepath.Join(out, ".lock")
-	value, err := util.ReadJSON(path, nil)
+	info, err := runner.LockRecord(out)
 	if err != nil {
 		return util.M{"state": "unknown", "problem": err.Error()}
 	}
-	if value == nil {
+	if info == nil {
 		return util.M{"state": "unlocked"}
 	}
-	info := util.MapOr(value)
 	host, _ := os.Hostname()
 	state := "unknown"
 	if info["host"] == host && util.Int(info["pid"], 0) > 0 {
@@ -292,7 +290,7 @@ func readRun(d string) (runRow, []string, error) {
 	if row.died != "" && (row.died != "prepare" || !util.Truthy(state["setup_started"])) {
 		row.note = fmt.Sprintf("%s: ajx ended while %s ran; run the trial again to go on from there", filepath.Base(d), row.died)
 	}
-	if src := util.S(util.Get(state, "paths", "workspace")); isDir(src) && !util.Truthy(state["files_gone"]) {
+	if src := util.S(util.Get(state, "paths", "workspace")); isDir(src) && src != util.Get(state, "archived", "workspace") && !util.Truthy(state["files_gone"]) {
 		if s := row.stages["archive"]; s == "interrupted" || s == "error" && util.Get(state, "archived", "workspace") == nil {
 			row.note = filepath.Base(d) + ": the worker's files are still in " + src + "; run the trial again to move them into the run folder"
 		}
@@ -319,6 +317,8 @@ func readRun(d string) (runRow, []string, error) {
 	}
 	if row.outcome == "worker_failed" {
 		row.verified += ": " + row.problem + "; " + envcheck.ChecksProveNothing
+	} else if row.verified != "" && util.Truthy(util.Get(state, "execute", "argument_problem")) {
+		row.verified += ": " + row.problem
 	}
 	if errs := util.Strings(verify["checks_with_auth_errors"]); len(errs) > 0 {
 		row.authErrs = errs
@@ -385,7 +385,11 @@ func countBad(rows []runRow) int {
 func clip7(s string) string { return util.Clip(s, 7) }
 
 // noRunsYet explains an empty table and, for a trial file, names the next commands.
-func noRunsYet(path string, sp util.M) string {
+func noRunsYet(path, out string, sp util.M) string {
+	if live := statusRunner(out); live["state"] == "running" {
+		return fmt.Sprintf("No runs recorded here, but ajx (pid %s) is running this matrix now: it has just started, or its output "+
+			"folder was removed or replaced while it ran. Stop it or wait before you start another.", util.Str(live["pid"]))
+	}
 	if sp == nil {
 		return "No runs yet."
 	}
@@ -416,7 +420,7 @@ func status(path string, tail int, _ bool) (int, error) {
 	}
 	outln(header + strings.Join(cols, " ") + "  verified")
 	if len(dirs) == 0 {
-		outln(noRunsYet(path, sp))
+		outln(noRunsYet(path, out, sp))
 	}
 	var rows []runRow
 	var cleanup []string

@@ -43,6 +43,21 @@ private key. Run it again to reuse the server and print the link again. Use `--n
 the link only, or `--foreground` to keep the server in the terminal until Ctrl-C.
 The server stops after 30 idle minutes, or with `ajx console stop trials/my-cli`.
 
+The printed link works as long as this console runs, in any browser that reaches it (over an SSH
+forward of the same port too). Whoever has it can do all that the page can do, so do not share it.
+The browser that the command opens gets another link, because other users of the machine can read a
+browser's command line: it holds a ticket that works once, for two minutes. A ticket that was used
+or is too old shows **This link was used already, or is too old**. If the page never opened for you,
+someone else may have used it: run `ajx console stop trials/my-cli`, then open the console again.
+A console that an older ajx started gives no ticket. The command then says `Not opened in the
+browser: ...` and prints the link for you to open. After an update, stop such a console and open it
+again: until then its cookie still holds the key.
+
+The page sends the key itself, in a header. Its cookie, which a browser also sends to other servers
+on `127.0.0.1`, holds another value: that one opens reports, logs and the worker's files, and cannot
+save, check, start or stop anything. A console key in such a file reads `(key hidden)` in the tab
+that the link opens.
+
 A console kept in the terminal is a console like any other. `ajx console list` shows it with its
 folder and link, whatever folder the terminal stood in, and `ajx console stop` and
 `ajx console stop --all` stop it. The 30 idle minutes end it too. When it stops, the terminal
@@ -424,7 +439,7 @@ The console keeps its state in `<trial-dir>/.ajx-console/`:
 
 None of this is given to the worker: the fixture copy leaves every folder named `.ajx-console`
 out, also when the trial folder is inside the fixture. Keep the folder out of mount directories, and
-out of version control; the repository's `.gitignore` excludes it.
+out of version control: AJX puts a `.gitignore` into it for that.
 
 ## Limits
 

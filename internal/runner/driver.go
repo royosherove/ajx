@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"slices"
 	"sync"
 	"syscall"
 
@@ -284,6 +285,13 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		var refused *StageRefusalError
 		if !((ended || errors.As(err, &refused)) && len(stages) > 0 && !util.Contains(stages, "archive") && r.done("prepare") && !isTerminal(r.Status("narrate"))) {
 			r.leaveNoSignIn()
+		} else if len(util.Map(r.State["archived"])) == 0 { // the process of the next stages would not know it
+			r.noteRenewal(r.liveRoot("config_dir"))
+			for _, key := range []string{"config_dir", "home_dir"} {
+				if dir := r.liveRoot(key); dir != "" {
+					util.KeepOriginal(dir)
+				}
+			}
 		}
 		r.signInGone()
 	}()
@@ -370,6 +378,21 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			return r.State, &StageRefusalError{RunID: r.RunID, Stages: blocked}
 		}
 		if util.Truthy(r.State["archived"]) {
+			if util.Truthy(r.State["left_out"]) && util.Contains(stages, "teardown") && util.Get(r.State, "teardown", "status") == "ok" {
+				r.Log(fmt.Sprintf("[%s] teardown is confirmed and the kept workspace lacks files it may need; nothing is repeated", r.RunID))
+				stages = slices.DeleteFunc(slices.Clone(stages), func(s string) bool { return s == "teardown" })
+				if len(stages) == 0 {
+					return r.State, nil
+				}
+			}
+			if left := util.Strings(r.State["left_out"]); len(left) > 0 && util.Contains(stages, "verify") {
+				r.Log(fmt.Sprintf("[%s] refusing to redo ['verify'] after archive: the kept workspace lacks %s, so a check could "+
+					"give another answer now; the existing results are kept. Add a repetition to check again", r.RunID, leftOutListing(left)))
+				stages = slices.DeleteFunc(slices.Clone(stages), func(s string) bool { return s == "verify" })
+				if len(stages) == 0 {
+					return r.State, nil
+				}
+			}
 			var late, keep []string
 			for _, s := range stages {
 				if util.Contains(NotRedoableAfterArchive, s) {
@@ -403,7 +426,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	}
 	var wanted []string
 	for _, s := range Stages {
-		if len(stages) == 0 || util.Contains(stages, s) {
+		if len(stages) == 0 || util.Contains(stages, s) || s == "archive" && util.Truthy(r.State["workspace_waits"]) {
 			wanted = append(wanted, s)
 		}
 	}
@@ -566,7 +589,7 @@ func (r *Run) lastSave() error {
 
 // filesLeft names the workspace that an archive did not get to.
 func (r *Run) filesLeft() {
-	if src := util.S(r.paths()["workspace"]); !r.done("archive") && src != "" && exists(src) && !util.Truthy(r.State["files_gone"]) {
+	if src := util.S(r.paths()["workspace"]); !r.done("archive") && src != "" && src != r.archived()["workspace"] && exists(src) && !util.Truthy(r.State["files_gone"]) {
 		r.Log(fmt.Sprintf("[%s] the worker's files are still in %s; run the same command again to move them into the run folder", r.RunID, src))
 	}
 }

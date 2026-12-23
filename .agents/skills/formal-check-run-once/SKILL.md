@@ -251,6 +251,10 @@ Not checked. A pass says nothing about these:
   twin has none of those refusals: a `state.json` deleted from a run folder
   reads as a fresh attempt there.
 - a file write that fails (disk full): the code then stops before the launch
+- the second lock outside the output folder (`lockBeside`, `_lock_beside`): it is taken last
+  and released first, and can only refuse one more start. It is for a folder that is removed
+  or replaced during a run, which the model does not have. Nor does it have a copied `.lock`
+  (`LockCopied`, `lock_copied`: the record names another inode, so it holds nobody up).
 - early exits that only stop a run: dry run, changed trial inputs, cleanup-only
   mode, an unfinished or failed prepare, an interrupt between two stages
 - saves that do not change the execute status. They matter only once two

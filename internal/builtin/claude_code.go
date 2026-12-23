@@ -253,6 +253,7 @@ func newClaudeCode() plugin.Harness {
 	h.CanResume = true
 	h.CanReport = true
 	h.CleanSupported = true
+	h.Takes = []string{"model", "effort", "permission_mode"}
 	h.EnforcesBudget = true // Execute forwards [trial] max_budget_usd as --max-budget-usd
 	h.VerifiedLive = true
 	h.Telemetry = "per-message output tokens (reconciled), tool calls (reconciled), event timestamps"
@@ -489,6 +490,19 @@ func (h *ClaudeCode) projectsDir(ctx *plugin.Ctx) string {
 	return filepath.Join(util.Home(), ".claude", "projects")
 }
 
+func (h *ClaudeCode) transcriptsOf(ctx *plugin.Ctx, sid any) (hits []string) {
+	if util.Truthy(sid) {
+		hits, _ = filepath.Glob(filepath.Join(globEscape(h.projectsDir(ctx)), "*", globEscape(util.Str(sid))+".jsonl"))
+	}
+	return hits
+}
+
+// Transcripts are the files in the config folder that Normalize reads.
+func (h *ClaudeCode) Transcripts(ctx *plugin.Ctx) []string {
+	return append(h.transcriptsOf(ctx, ctx.StageState("execute")["session_id"]),
+		h.transcriptsOf(ctx, ctx.StageState("narrate")["session_id"])...)
+}
+
 func idKey(v any) string {
 	if s, ok := v.(string); ok {
 		return "s:" + s
@@ -623,10 +637,7 @@ func (h *ClaudeCode) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs 
 		return out
 	}
 
-	var hits []string
-	if util.Truthy(sid) {
-		hits, _ = filepath.Glob(filepath.Join(globEscape(h.projectsDir(ctx)), "*", globEscape(util.Str(sid))+".jsonl"))
-	}
+	hits := h.transcriptsOf(ctx, sid)
 	if len(hits) == 0 {
 		limitations = append(limitations, fmt.Sprintf("%s: transcript for session %s not found "+
 			"(remote runner or moved config); tokens unavailable", stage, s.pyStr(sid)))
