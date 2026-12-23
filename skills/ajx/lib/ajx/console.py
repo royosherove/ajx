@@ -36,10 +36,10 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from . import base, envcheck, inputfiles, plan_edit, plugins, runner, spec as specmod
+from . import base, envcheck, export as exportmod, inputfiles, plan_edit, plugins, runner, spec as specmod
 from . import model_catalog, worker_owner
 from .report_ui import LABELS, STATUSES
-from .util import SKILL_ROOT, now, parse_ts, sha256_bytes
+from .util import SKILL_ROOT, edited_page, kept_pages, now, parse_ts, sha256_bytes
 
 # This program's own launcher. A release package keeps it as bin/ajx-python; bin/ajx is the native program there.
 AJX_BIN = SKILL_ROOT / "bin" / "ajx-python"
@@ -87,6 +87,7 @@ REPORT_CSP = ("sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox
 
 class ConsoleError(Exception):
     status = 400
+    extra = {}  # more for the page, beside the message
 
 
 class Conflict(ConsoleError):
@@ -128,6 +129,13 @@ def _write_private(path, data):
 def _clip(text, limit):
     text = "" if text is None else str(text)
     return text if len(text) <= limit else text[:limit - 1] + "\u2026"
+
+
+def _ends(text, limit):
+    """_clip for what an agent said: how it ends counts most, so the cut is in the middle."""
+    text = "" if text is None else str(text)
+    head = limit // 3
+    return text if len(text) <= limit else f"{text[:head]} [\u2026] {text[head + 5 - limit:]}"
 
 
 def _short(path):
@@ -967,7 +975,7 @@ def _execution_uncached(spec, d, st):
     if timed_out:
         error = "it reached the time limit"
     elif code not in (None, 0) and not ex.get("interrupted"):
-        candidates = [((tel or {}).get("final_text") or "").strip()]
+        candidates = [_ends(" ".join(((tel or {}).get("final_text") or "").split()), 300)]
         candidates += [str(i.get("text") or "").strip() for i in reversed(feed) if i.get("kind") == "text"][:1]
         stderr = d / "execute.stderr.txt"
         if stderr.is_file():
@@ -1243,12 +1251,13 @@ def _run_view(spec, out, rid, planned, feed_limit):
         "review_status": run_json.get("review_status"),
         "outputs": outputs, "outputs_truncated": truncated,
         "journey": _journey_view(d, st) if feed_limit > 0 else None,
-        "declared": _clip(run_json.get("task_outcome_declared"), 400) or None,
+        "declared": _ends(run_json.get("task_outcome_declared"), 400) or None,
         "journey_provenance": st.get("journey_provenance"),
         "feed": feed, "feed_note": note,
         "links": {key: f"runs/{rid}/{name}" for key, name in (
             ("report", "report.html"), ("journey", "pretty-journey.html"), ("asks", "asks.md"),
             ("journey_md", "journey.md")) if (d / name).is_file()},
+        "kept_pages": kept_pages(d),
         "recovery": _recovery(d, marks, teardown, env_cleanup),
         "teardown_owed": (st.get("teardown") or {}).get("owed") or [],
         "teardown_by_hand": bool((st.get("teardown") or {}).get("by_hand")),
@@ -1301,20 +1310,20 @@ def _output(spec, out, runs):
             blocker = ("This output folder holds attempts of a different task prompt. Use a fresh output folder "
                        "to run the current task; the recorded attempts keep their original prompt.")
         elif meta.get("normalized_profiles") and \
-                runner._profile_contract(meta["normalized_profiles"]) != runner._profile_contract(current_profiles):
+                runner._profile_contract(specmod.as_today(spec, meta["normalized_profiles"])) != runner._profile_contract(current_profiles):
             kind = "changed"
             blocker = ("The environment or agent profiles changed after this output folder was started. "
                        "Use a fresh output folder.")
-        elif meta.get("cells_contract") and runner.contract_changes(meta["cells_contract"], runner.cells_contract(spec)):
+        elif meta.get("cells_contract") and runner.contract_changes(specmod.as_today(spec, meta["cells_contract"]), runner.cells_contract(spec)):
             kind = "changed"
             blocker = ("These attempts were recorded with other settings ("
-                       + "; ".join(runner.contract_changes(meta["cells_contract"], runner.cells_contract(spec))[:3])
+                       + "; ".join(runner.contract_changes(specmod.as_today(spec, meta["cells_contract"]), runner.cells_contract(spec))[:3])
                        + "). Run again in a fresh output folder so the results stay comparable.")
         elif "task_inputs" not in meta:
             kind = "changed"
             blocker = ("These attempts carry no record of the checks and task inputs they were made with, so no "
                        "attempt can be added to them. Use a fresh output folder.")
-        elif not runner.same_inputs(meta["task_inputs"], runner.task_inputs(spec)):
+        elif not runner.same_inputs(specmod.as_today(spec, meta["task_inputs"]), runner.task_inputs(spec)):
             kind = "changed"
             blocker = ("The success checks, the setup, preflight or cleanup commands, or the task inputs changed "
                        "after this output folder was started. Use a fresh output folder; the recorded attempts "
@@ -1335,6 +1344,7 @@ def _output(spec, out, runs):
             "resumable": bool(started) and not blocker, "pending_reports": pending, "unstarted": unstarted,
             "attempts_exist": any(r["has_state"] for r in runs),
             "index": "index.html" if (Path(out) / "index.html").is_file() else None,
+            "kept_pages": kept_pages(out),
             "unsure": since.unsure_lines() if since else []}
 
 
@@ -1881,6 +1891,7 @@ def preflight_start(trial, plan=None):
 def _refuse_output(spec):
     """What `ajx run` would refuse in the output folder, before a start."""
     try:
+        runner.refuse_start(spec)
         runner.refuse_output(spec)
     except specmod.SpecError as exc:
         raise ConsoleError(str(exc)) from None
@@ -2038,16 +2049,28 @@ def rebuild_reports(trial, actor, on_launch=None):
     return entry
 
 
-def export(trial, actor, run_id):
+def export(trial, actor, run_id, replace=None):
+    """Write the shared copy of an attempt. A copy the person changed is replaced only when `replace` names it
+    with the hash of what it holds: the page asks first, and what was asked about is what is replaced."""
     trial = trial_file(trial, gone_ok=True)
     spec, _ = load(trial)
     out = output_dir(trial, spec)
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*-r\d+", str(run_id)):
         raise ConsoleError("export needs a run id")
+    dest = out / "share" / run_id
+    replace = replace if isinstance(replace, dict) else {}
+    pages = [(name, *edited_page(dest / name)) for _, name in exportmod.FILES]
+    changed = [{"name": name, "sha256": sha256_bytes(data)} for name, edited, data in pages if edited]
+    if any(replace.get(c["name"]) != c["sha256"] for c in changed):
+        *more, last = [c["name"] for c in changed]
+        names = f"{', '.join(more)} and {last}" if more else last
+        asked = Conflict(f"not exported: {names} in the shared folder may hold changes of yours, and an export would "
+                         "replace them")
+        asked.extra = {"changed": changed}
+        raise asked
     res = _run_cli(["export", str(out), "--run", run_id, "--force"], 120, trial.parent)
     if res["exit_code"] != 0:
         raise ConsoleError(res["output"].strip() or "export failed")
-    dest = out / "share" / run_id
     record(trial, actor, "exported", run=run_id)
     return {"output": res["output"], "dest": _short(dest),
             "files": [f"share/{run_id}/{n}" for n in ("report.html", "journey.html", "asks.md") if (dest / n).is_file()]}
@@ -2074,10 +2097,24 @@ def set_value(text, table, key, value, index=0):
         raise ConsoleError(str(exc)) from None
 
 
+def _like_file(text, current):
+    """`text` with the kind of line end that `current`, the bytes of the file it replaces, has on most of its lines.
+    The page edits with plain ones. A text that brings its own Windows ones was edited line by line and stays."""
+    if "\r\n" in text or 2 * current.count(b"\r\n") <= current.count(b"\n"):
+        return text
+    return text.replace("\n", "\r\n")
+
+
+def _file_text(trial):
+    """The file with its own line ends, which set_value keeps line by line."""
+    return Path(trial).read_bytes().decode("utf-8")
+
+
 def _write_trial(trial, text, base_sha, actor, kind, **fields):
     current = Path(trial).read_bytes()
     if base_sha and base_sha != sha256_bytes(current):
         raise Conflict("trial.toml changed on disk (by your agent or an editor). Reload to see the new version.")
+    text = _like_file(text, current)
     try:
         tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
@@ -2103,7 +2140,7 @@ def _contract_guard(trial, text):
     if not meta.get("cells_contract") or not any((out / "runs").glob("*/state.json")):
         return
     tmp = Path(trial).with_name(f".{Path(trial).name}.contract-{os.getpid()}.tmp")
-    tmp.write_text(text, encoding="utf-8")
+    tmp.write_text(_like_file(text, Path(trial).read_bytes()), encoding="utf-8")
     try:
         new_spec = specmod.load(tmp, readiness=False)
     except Exception:  # noqa: BLE001 - the normal validation reports it
@@ -2112,7 +2149,7 @@ def _contract_guard(trial, text):
         tmp.unlink(missing_ok=True)
     if Path(new_spec["trial"]["output_dir"]) != out:
         return  # a new output folder starts a new set of attempts
-    changed = runner.contract_changes(meta["cells_contract"], runner.cells_contract(new_spec))
+    changed = runner.contract_changes(specmod.as_today(new_spec, meta["cells_contract"]), runner.cells_contract(new_spec))
     if changed:
         raise ConsoleError("not saved: this output folder holds attempts made with the current settings ("
                            + "; ".join(changed[:3]) + "). Change output_dir too, or use Run again in a fresh folder.")
@@ -2139,7 +2176,7 @@ def save_settings(trial, changes, base_sha, actor="user"):
     old = (spec or {}).get("trial") or {}
     raw_cells = _raw(trial).get("cells") or []
     cells_before = {i: c.get("model") for i, c in enumerate(raw_cells)}
-    text, notes = Path(trial).read_text(encoding="utf-8"), []
+    text, notes = _file_text(trial), []
     if "timeout_minutes" in changes:
         minutes = _number(changes["timeout_minutes"], "time limit", 1, 24 * 60)
         text = set_value(text, "trial", "timeout_seconds", int(round(minutes * 60)))
@@ -2205,7 +2242,7 @@ def fresh_output(trial, base_sha, actor="user"):
         value = os.path.relpath(target, trial.parent)
     except ValueError:
         value = str(target)
-    text = set_value(Path(trial).read_text(encoding="utf-8"), "trial", "output_dir", value)
+    text = set_value(_file_text(trial), "trial", "output_dir", value)
     sha = _write_trial(trial, text, base_sha, actor, "fresh_output", output_dir=value)
     _release_abandoned(current)
     return {"sha256": sha, "output_dir": value}
@@ -2257,7 +2294,7 @@ def _validated(trial, text, prompt=None):
             tmp_prompt = Path(trial).with_name(f".task-prompt.{tag}.tmp")
             tmp_prompt.write_text(prompt, encoding="utf-8")
             text = plan_edit.set_value(text, "task", "prompt_file", tmp_prompt.name)
-        tmp.write_text(text, encoding="utf-8")
+        tmp.write_text(_like_file(text, Path(trial).read_bytes()), encoding="utf-8")
         return specmod.load(tmp, readiness=False), None
     except Exception as exc:  # noqa: BLE001 - report, never raise from a preview
         return None, str(exc)
@@ -2279,6 +2316,7 @@ def _folder_lock(trial, new_spec, before_text, text, prompt_bytes):
     profiles_of = lambda sp: {"schema_version": 1, "environments": sp.get("environments", {}),  # noqa: E731
                               "agent_configurations": sp.get("agent_configurations", {})}
     prompt_sha = meta.get("task_prompt_sha256") or (current["task"]["prompt_sha256"] if same else None)
+    meta = specmod.as_today(new_spec, meta)
     recorded = meta.get("normalized_profiles") or (profiles_of(current) if same else None)
     contract = meta.get("cells_contract") or (runner.cells_contract(current) if same else None)
     found = []
@@ -2293,10 +2331,10 @@ def _folder_lock(trial, new_spec, before_text, text, prompt_bytes):
         now = runner.task_inputs(new_spec)
         for key, label in (("verify", "the success checks"), ("setup", "the setup commands"),
                            ("preflight", "the preflight commands"), ("teardown", "the cleanup commands")):
-            if (inputs.get(key) or []) != (now.get(key) or []):
+            if not runner.same_inputs(inputs.get(key) or [], now.get(key) or []):
                 found.append(label)
         for key in runner.TASK_INPUT_KEYS:
-            if inputs.get(key) != now.get(key):
+            if not runner.same_inputs(inputs.get(key), now.get(key)):
                 found.append(f"task {key.replace('_', ' ')}")
     elif same:  # folders made before task_inputs were recorded: compare with the current file
         old, new = tomllib.loads(before_text), tomllib.loads(text)
@@ -2320,7 +2358,7 @@ def save_plan(trial, model, base_sha=None, prompt_sha=None, actor="user", dry_ru
     if not dry_run:
         _ensure_idle(trial)
     before_bytes = Path(trial).read_bytes()
-    before_text = before_bytes.decode("utf-8").replace("\r\n", "\n")  # edited and written with LF
+    before_text = before_bytes.decode("utf-8").replace("\r\n", "\n")  # edited with LF; _write_trial gives the file its own line ends
     try:
         current = plan_edit.read_model(trial, before_text)
         text, prompt, added = plan_edit.render(trial, model, before_text, current)
@@ -2332,7 +2370,9 @@ def save_plan(trial, model, base_sha=None, prompt_sha=None, actor="user", dry_ru
     prompt_file = Path(trial).parent / (current["task"]["prompt_file"] or "task-prompt.md")
     with_nl = lambda t: t if t.endswith("\n") else t + "\n"  # noqa: E731 - the prompt is saved with one
     prompt_changed = prompt is not None and with_nl(prompt) != with_nl(current["task"]["prompt"] or "")
-    body = with_nl(prompt) if prompt_changed else None
+    body = None
+    if prompt_changed:
+        body = _like_file(with_nl(prompt).replace("\r\n", "\n"), prompt_file.read_bytes() if prompt_file.is_file() else b"")
     problems = []
     if prompt is not None and not prompt.strip():
         problems.append("the task prompt cannot be empty")
@@ -2404,7 +2444,7 @@ def save_prompt(trial, text, base_sha, actor="user"):
     text = str(text).replace("\r\n", "\n")
     if not text.strip():
         raise ConsoleError("the task prompt cannot be empty")
-    text = text if text.endswith("\n") else text + "\n"
+    text = _like_file(text if text.endswith("\n") else text + "\n", current)
     tmp = path.with_name(f".{path.name}.console-{os.getpid()}-{threading.get_ident()}.tmp")
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
@@ -2417,7 +2457,9 @@ def save_prompt(trial, text, base_sha, actor="user"):
 
 class App:
     def __init__(self, trial, token, idle):
-        self.trial, self.token, self.idle = trial, token, idle
+        self.trial, self.token, self.idle = trial, token, idle   # token: the key, sent in a header by the page itself
+        self.view = secrets.token_urlsafe(24)   # the cookie's value: opens files, never acts (see _viewing)
+        self.tickets = {}   # one-time tickets that no page has used yet: when each ends
         self.port = None
         self.children = {}
         self.last_request = time.time()
@@ -2433,6 +2475,17 @@ class App:
             finish_job(self.trial, entry["n"], proc.pid, code, entry.get("job"), entry.get("log"))
             self.children.pop(proc.pid, None)
         threading.Thread(target=reap, daemon=True).start()
+
+    def new_ticket(self):
+        """What the browser gets on its command line, where other users of the machine can read it:
+        worth the key once, for two minutes."""
+        ticket = secrets.token_urlsafe(24)
+        self.tickets[ticket] = time.monotonic() + 120
+        return ticket
+
+    def use_ticket(self, ticket):
+        ends = self.tickets.pop(ticket, None) if isinstance(ticket, str) else None
+        return ends is not None and time.monotonic() < ends
 
     def busy(self):
         return any(p.poll() is None for p in list(self.children.values())) or self.checking.is_set()
@@ -2469,6 +2522,17 @@ def _restart_preflight(trial, spec, mode, plan):
         raise type(exc)(goes_on + str(exc)) from None
 
 
+NEED_KEY = "this page needs the link printed by `ajx console` (it carries a key)"
+SPENT_TICKET = ("this link works once, for two minutes; it was used already or is too old. "
+                "Run `ajx console open <trial>` for a new one")
+
+
+# A console's key in a file: in its link, in its header, or in server.json and copies of it (quoted
+# again inside JSON or HTML, or printed by Python).
+_FILE_KEY = re.compile(
+    rb"""(#token=|X-AJX-Token: ?|token\\*(?:"|'|&quot;|&#34;|&#39;|&#x27;)[ \t\r\n]*:[ \t\r\n]*\\*(?:"|'|&quot;|&#34;|&#39;|&#x27;))[A-Za-z0-9_-]{32}(_?(?:[^A-Za-z0-9_-]|$))""")
+
+
 def _handler(app):
     class Handler(http.server.BaseHTTPRequestHandler):
         server_version = "AJXConsole/1"  # HTTP/1.0: one request per connection, no unread-body reuse
@@ -2494,8 +2558,9 @@ def _handler(app):
                     return self._static(ASSETS / path[8:], STATIC[path[8:]])
                 if method == "POST" and path == "/api/session":
                     return self._session()
-                if not self._authorized(method):
-                    return self._json(403, {"error": "this page needs the link printed by `ajx console` (it carries a key)"})
+                self._cookie_only = not self._has_key()
+                if self._cookie_only and not self._viewing(method, path):
+                    return self._json(403, {"error": NEED_KEY})
                 if method == "GET" and path.startswith("/files/"):
                     return self._file(path[len("/files/"):])
                 if method == "GET" and path.startswith("/logs/"):
@@ -2509,7 +2574,7 @@ def _handler(app):
                 status, data = result
                 return self._json(status, data)
             except ConsoleError as exc:
-                return self._json(exc.status, {"error": str(exc)})
+                return self._json(exc.status, {"error": str(exc), **exc.extra})
             except (BrokenPipeError, ConnectionResetError):
                 return None
             except Exception as exc:  # noqa: BLE001 - report, keep serving
@@ -2526,6 +2591,8 @@ def _handler(app):
                     text = Path(t).read_text(encoding="utf-8", errors="replace")
                     return 200, {"text": text, "sha256": sha256_bytes(Path(t).read_bytes())}
                 return None
+            if path == "/api/ticket":
+                return 200, {"ok": True, "ticket": app.new_ticket()}
             if path == "/api/check":
                 if app.checking.is_set():
                     raise Conflict("a readiness check is already running")
@@ -2569,7 +2636,7 @@ def _handler(app):
             if path == "/api/report":
                 return 200, {"ok": True, "entry": rebuild_reports(t, "user", app.watch)}
             if path == "/api/export":
-                return 200, export(t, "user", body.get("run"))
+                return 200, export(t, "user", body.get("run"), body.get("replace"))
             if path == "/api/plan/preview":
                 return 200, save_plan(t, body.get("model"), dry_run=True)
             if path == "/api/plan/save":
@@ -2639,18 +2706,25 @@ def _handler(app):
                     return value
             return ""
 
-        def _authorized(self, method):
-            header = self.headers.get("X-AJX-Token") or ""
-            if hmac.compare_digest(header.encode(), app.token.encode()):
-                return True
-            # Opened links (reports, logs) carry the session cookie; actions always need the header.
-            return method == "GET" and hmac.compare_digest(self._cookie().encode(), app.token.encode())
+        def _has_key(self):
+            return hmac.compare_digest((self.headers.get("X-AJX-Token") or "").encode(), app.token.encode())
+
+        def _viewing(self, method, path):
+            """A link opened from the page (a report, a log, a worker's file), in a tab that has only the
+            cookie. A browser sends the cookie to every other server on 127.0.0.1 too, so its value opens
+            these files and nothing else."""
+            return (method == "GET" and path.startswith(("/files/", "/logs/", "/workspace/"))
+                    and hmac.compare_digest(self._cookie().encode(), app.view.encode()))
 
         def _session(self):
-            header = self.headers.get("X-AJX-Token") or ""
-            if not hmac.compare_digest(header.encode(), app.token.encode()):
-                return self._json(403, {"error": "this page needs the link printed by `ajx console` (it carries a key)"})
-            self._json(200, {"ok": True}, cookie=f"ajx_console_{app.port}={app.token}; HttpOnly; SameSite=Lax; Path=/")
+            """Let a page in that has the key or a ticket. A ticket's page gets the key in the answer."""
+            ticket, answer = self._body().get("ticket"), {"ok": True}
+            if app.use_ticket(ticket):
+                answer["token"] = app.token
+            elif not self._has_key():
+                spent = ticket and isinstance(ticket, str)
+                return self._json(410 if spent else 403, {"error": SPENT_TICKET if spent else NEED_KEY})
+            self._json(200, answer, cookie=f"ajx_console_{app.port}={app.view}; HttpOnly; SameSite=Lax; Path=/")
 
         def _body(self):
             if "application/json" not in (self.headers.get("Content-Type") or ""):
@@ -2663,11 +2737,18 @@ def _handler(app):
                 raise ConsoleError("request too large or malformed")
             try:
                 data = json.loads(self.rfile.read(length) or b"{}")
-            except ValueError:
+            except (ValueError, RecursionError):
                 raise ConsoleError("the request body is not valid JSON") from None
             if not isinstance(data, dict):
                 raise ConsoleError("expected a JSON object")
             return data
+
+        def _send_file(self, data, ctype, extra=None):
+            if self._cookie_only:
+                # It can hold this console's key or another one's (a trial made inside a workspace has its
+                # own), and the cookie must not lead to either.
+                data = _FILE_KEY.sub(rb"\1(key hidden)\2", data.replace(app.token.encode(), b"(key hidden)"))
+            self._send(200, data, ctype, extra)
 
         def _send(self, status, data, ctype, extra=None):
             self.send_response(status)
@@ -2697,7 +2778,7 @@ def _handler(app):
                 return self._json(404, {"error": "not found"})
             # Reports quote worker output: run them as an opaque origin, without the console's cookie.
             extra = {"Content-Security-Policy": REPORT_CSP} if target.suffix in (".html", ".svg") else None
-            self._send(200, target.read_bytes(), CONTENT_TYPES[target.suffix], extra)
+            self._send_file(target.read_bytes(), CONTENT_TYPES[target.suffix], extra)
 
         def _workspace_file(self, rel):
             """A file the worker wrote, as plain text (or a download), from inside its workspace only."""
@@ -2720,13 +2801,13 @@ def _handler(app):
             except UnicodeDecodeError:
                 safe = urllib.parse.quote(target.name, safe="")  # the worker chose this name: percent-encode it
                 ctype, extra = "application/octet-stream", {"Content-Disposition": f"attachment; filename*=UTF-8''{safe}"}
-            self._send(200, data, ctype, extra)
+            self._send_file(data, ctype, extra)
 
         def _log(self, name):
             target = state_dir(app.trial) / "logs" / Path(urllib.parse.unquote(name)).name
             if not target.is_file():
                 return self._json(404, {"error": "not found"})
-            self._send(200, target.read_bytes(), "text/plain; charset=utf-8")
+            self._send_file(target.read_bytes(), "text/plain; charset=utf-8")
 
     return Handler
 
@@ -2738,15 +2819,32 @@ def _server_path(trial):
 def _ping_identity(info, timeout=2):
     """Ask the server on info's port, with info's session key, who it is: its answer ({ok, pid,
     trial}), or None when no console accepts that key."""
+    return _ask_server(info, "/api/ping", None, timeout)
+
+
+def _ask_server(info, path, body, timeout):
+    """Send one request with info's session key to the server on info's port (a POST when there is a
+    body): its answer, or None when it did not say ok."""
     try:
-        req = urllib.request.Request(f"http://127.0.0.1:{int(info['port'])}/api/ping",
-                                     headers={"X-AJX-Token": str(info["token"])})
+        req = urllib.request.Request(f"http://127.0.0.1:{int(info['port'])}{path}", data=body,
+                                     headers={"X-AJX-Token": str(info["token"]), "Content-Type": "application/json"})
         # No proxy: the console is on this machine, whatever http_proxy says (as in the Go CLI).
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout) as res:
             answer = json.loads(res.read())
     except (OSError, ValueError, KeyError, TypeError, OverflowError, http.client.HTTPException):
         return None
     return answer if isinstance(answer, dict) and answer.get("ok") is True else None
+
+
+def _ticket_link(port, ticket):
+    return f"http://127.0.0.1:{port}/#ticket={ticket}"
+
+
+def _browser_link(info):
+    """A link for the browser's command line, with a one-time ticket in place of the key; None when the
+    console on info's port gives none (an older ajx, or one that is ending)."""
+    ticket = (_ask_server(info, "/api/ticket", b"{}", 5) or {}).get("ticket")
+    return _ticket_link(info["port"], ticket) if ticket else None
 
 
 def _ping(info, timeout=2):
@@ -2891,7 +2989,7 @@ def serve(trial, port=0, open_browser=False, idle=IDLE_SECONDS, announce=print, 
     threading.Thread(target=watchdog, daemon=True).start()
     announce(url)
     if open_browser:
-        webbrowser.open(url)
+        webbrowser.open(_ticket_link(app.port, app.new_ticket()))
     try:
         httpd.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
@@ -2942,7 +3040,11 @@ def open_console(trial, *, port=0, open_browser=True, timeout=15):
             if lock is not None:
                 os.close(lock)
     if open_browser:
-        webbrowser.open(info["url"])
+        link = _browser_link(info)
+        if link:
+            webbrowser.open(link)
+        else:
+            info["not_opened"] = True   # no link that is safe on the browser's command line
     return info
 
 

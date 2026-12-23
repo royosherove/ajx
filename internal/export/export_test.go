@@ -308,8 +308,20 @@ func TestHomeDefaultsToTheCoordinatorsHome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	asks, _ := os.ReadFile(filepath.Join(tmp, "share", "asks.md"))
-	if string(asks) != "trial dir ~/ajx/trials/demo and /workspace\n" {
+	shared, theirs := filepath.Join(tmp, "share", "asks.md"), filepath.Join(tmp, "theirs.md")
+	asks, _ := os.ReadFile(shared)
+	writeFile(t, theirs, "theirs")
+	os.Remove(shared)
+	if err := os.Symlink(theirs, shared); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExportRun(runDir, filepath.Join(tmp, "share"), ExportOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(theirs); string(data) != "theirs" {
+		t.Fatal("an export wrote through a link")
+	}
+	if util.UnmarkPage(string(asks)) != "trial dir ~/ajx/trials/demo and /workspace\n" {
 		t.Fatalf("asks %q", asks)
 	}
 	if util.Int(util.MapOr(summary["replacements"])["~"], 0) < 1 {
@@ -359,5 +371,19 @@ func TestEncodedForms(t *testing.T) {
 	}
 	if got := EncodedForms("/agent-home/attempt"); len(got) != 1 {
 		t.Fatal(got)
+	}
+}
+
+func TestExportKeepsTheWordsAndDropsOnlyTheLink(t *testing.T) {
+	for in, want := range map[string]string{
+		`<ul><li>See <a href="journey.md">the account</a>. NOT DONE</li><li><a href="verify.json">Checks</a></li></ul>`: "<ul><li>See the account. NOT DONE</li></ul>",
+		`<p><a href="final-message.txt">final-message.txt</a>.</p>`:                                                     "<p>final-message.txt.</p>",
+	} {
+		if got := RewriteHTMLLinks(in); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+	if got := RewriteMarkdownLinks("- [all](execute.raw.jsonl)\n- [run](run.json)\n"); got != "- all\n" {
+		t.Errorf("got %q", got)
 	}
 }

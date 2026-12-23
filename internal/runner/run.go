@@ -144,16 +144,25 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 	}
 	r.EnvironmentProfile = spec.EnvironmentFor(sp, cell)
 	r.ConfigurationProfile = spec.AgentConfigurationFor(sp, cell)
-	contract := M{"environment": nilIfEmpty(r.EnvironmentProfile),
-		"agent_configuration": nilIfEmpty(agentconfig.ResumeContract(r.ConfigurationProfile)),
-		"cell":                cell, "prompt_sha256": util.Get(sp, "task", "prompt_sha256")}
+	contractOf := func(sp, cell M) M {
+		return M{"environment": nilIfEmpty(spec.EnvironmentFor(sp, cell)),
+			"agent_configuration": nilIfEmpty(agentconfig.ResumeContract(spec.AgentConfigurationFor(sp, cell))),
+			"cell":                cell, "prompt_sha256": util.Get(sp, "task", "prompt_sha256")}
+	}
+	contract := contractOf(sp, cell)
 	r.ContractSHA256 = util.Sha256Bytes([]byte(PyDumps(contract)))
 	if saved := util.S(r.State["environment_contract_sha256"]); saved != "" {
 		if !contractMatches(saved, contract) {
 			// Upgrade old fingerprints only when every original field still matches.
 			legacy := util.Copy(contract)
 			legacy["agent_configuration"] = nilIfEmpty(r.ConfigurationProfile)
-			if !contractMatches(saved, legacy) {
+			matches := contractMatches(saved, legacy)
+			if older := spec.Older(sp); older != nil && !matches {
+				for _, c := range util.Maps(older["cells"]) {
+					matches = matches || c["id"] == cell["id"] && contractMatches(saved, contractOf(older, c))
+				}
+			}
+			if !matches {
 				return nil, spec.Errorf("%s: environment, agent configuration, or task changed; "+
 					"use a new trial output directory for a new comparison", r.RunID)
 			}
@@ -288,6 +297,9 @@ func (r *Run) Ctx() *plugin.Ctx {
 	workspace := util.OrStr(util.S(archived["workspace"]), util.S(paths["workspace"]), filepath.Join(r.RunDir, "workspace"))
 	configDir := util.OrStr(util.S(archived["config_dir"]), util.S(paths["config_dir"]))
 	runToken := util.S(r.State["run_token"])
+	if runToken != "" { // what the worker tags with it, a teardown finds by it
+		env[envcheck.RunTokenVar] = runToken
+	}
 	ctx := &plugin.Ctx{
 		Go: r.goctx, Spec: r.Spec, Cell: r.Cell, RunDir: r.RunDir, Workspace: workspace,
 		ConfigDir: configDir, CacheDir: util.S(paths["cache_dir"]),
@@ -845,7 +857,13 @@ func (r *Run) stageExecute() error {
 	}
 	ctx = r.Ctx()
 	ctx.Go = util.WithProcessRecord(ctx.Context(), r.processRecordPath())
-	proc, executeErr := r.Harness.Execute(ctx)
+	var proc M
+	var executeErr error
+	if problems := spec.SettingProblems(r.Spec, r.Cell); len(problems) > 0 {
+		executeErr = runtimeErr("%s", strings.Join(problems, "; ")) // CheckStart let the attempt in, to clean up what it began
+	} else {
+		proc, executeErr = r.Harness.Execute(ctx)
+	}
 	if proc == nil {
 		proc = M{}
 	}
@@ -990,7 +1008,7 @@ func (r *Run) teardownSettled() bool {
 	}
 	inside := len(commands) == 0
 	for _, cmd := range commands { // the record can also hold commands that the trial no longer has
-		i := slices.IndexFunc(ran, func(rec M) bool { return rec["cmd"] == cmd["run"] && rec["location"] == cmd["location"] })
+		i := slices.IndexFunc(ran, func(rec M) bool { return spec.AsToday(r.Spec, rec["cmd"]) == cmd["run"] && rec["location"] == cmd["location"] })
 		if i < 0 || !util.Truthy(cmd["allow_auth_errors"]) &&
 			len(envcheck.AuthErrorLines(util.S(ran[i]["stdout"]), util.S(ran[i]["stderr"]))) > 0 {
 			return false
@@ -1011,6 +1029,7 @@ func (r *Run) owedTeardown(now []M) (carry []M, owed []string) {
 		return carry, nil
 	}
 	key := func(run, location any) string {
+		run = spec.AsToday(r.Spec, run)
 		if r.EnvironmentProfile == nil { // every command runs on this machine, whatever it says
 			return util.S(run)
 		}
@@ -1137,8 +1156,14 @@ func (r *Run) stageTeardown() error {
 			return err
 		}
 		for _, cmd := range teardown {
-			res, err := r.command(cmd, ctx, "environment")
-			if err != nil {
+			var res M
+			var err error
+			if ctx.RunToken == "" && strings.Contains(util.S(cmd["run"]), envcheck.RunTokenVar) {
+				at := util.Now()
+				res = M{"cmd": cmd["run"], "exit_code": nil, "timed_out": false, "started_at": at, "stopped_at": at, "stdout": "",
+					"stderr":   "ajx did not run this command: the attempt has no run token on record, so it could only delete by a wrong tag",
+					"location": cmd["location"]}
+			} else if res, err = r.command(cmd, ctx, "environment"); err != nil {
 				return cut(err)
 			}
 			if r.stopped && unrun == "" { // go on: a command on this machine can still run
@@ -1936,14 +1961,28 @@ var NarrationRejected = map[string]string{
 	"safety_stop":        "self-narration was stopped by the model's safeguards",
 	"no_journey_heading": "self-narration did not include the # Journey account",
 	"empty_or_short":     "self-narration empty or short",
+	"cut_short":          "self-narration was cut by its adapter, so its end is missing",
 }
+
+// cutText matches how an excerpt ends that a text event holds.
+var cutText = regexp.MustCompile(`\.\.\. \[\d+ more chars\]$`)
 
 // NarrationRejection says why a self-narration cannot stand as the journey,
 // or "" when it can. A safeguard stop can leave a refusal in place of the
 // account, and an answer without the requested `# Journey` document is not one.
+// Nor is a text made of text events, which hold only the beginning of a long
+// message.
 func NarrationRejection(text string, ntel M) string {
 	if util.Truthy(util.Get(ntel, "harness_reported", "safety_stops")) {
 		return "safety_stop"
+	}
+	account := JourneyText(text)
+	for _, e := range util.Maps(ntel["events"]) {
+		t := util.S(e["text"])
+		mark := cutText.FindStringIndex(t)
+		if e["kind"] == "text" && mark != nil && util.RuneLen(t[:mark[0]]) == plugin.TextEventMax && strings.Contains(account, util.Tail(t, 100)) {
+			return "cut_short"
+		}
 	}
 	if !journeyHeading.MatchString(text) {
 		if util.RuneLen(text) >= 200 {
@@ -1951,7 +1990,7 @@ func NarrationRejection(text string, ntel M) string {
 		}
 		return "empty_or_short"
 	}
-	if util.RuneLen(JourneyText(text)) < 200 {
+	if util.RuneLen(account) < 200 {
 		return "empty_or_short"
 	}
 	return ""
