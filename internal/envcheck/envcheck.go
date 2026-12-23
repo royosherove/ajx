@@ -233,11 +233,21 @@ func Matches(name string, patterns []string) bool {
 	return false
 }
 
+// RunTokenVar holds the attempt's token, for the worker and for every command
+// of the trial. NoRunToken is its value when the attempt has none on record:
+// no resource has that tag.
+const (
+	RunTokenVar = "AJX_RUN_TOKEN"
+	NoRunToken  = "no-run-token-recorded"
+)
+
 // CheckVars are the variables ajx adds for setup, preflight, verify and
-// teardown commands, never for the worker's harness: the run token that tags
-// and finds a run's resources, and the directory holding trial.toml.
+// teardown commands: the run token that tags and finds a run's resources,
+// which the worker gets too, and the directory holding trial.toml, which it
+// does not. The token is never empty: `delete everything tagged ""` could
+// reach what other runs and people made.
 func CheckVars(sp M, runToken string) map[string]string {
-	out := map[string]string{"AJX_RUN_TOKEN": runToken}
+	out := map[string]string{RunTokenVar: util.OrStr(runToken, NoRunToken)}
 	if trialFile := util.Str(util.Get(sp, "path")); trialFile != "" {
 		out["AJX_TRIAL_DIR"] = filepath.Dir(trialFile)
 	}
@@ -337,6 +347,7 @@ func copyFile(src, dst string, st os.FileInfo) error {
 // dirs instead of a run. Set Go on the result for cancellation.
 func PlaceholderCtx(sp, cell M, auth plugin.Auth, runner plugin.Runner, tmp string) *plugin.Ctx {
 	env := spec.WorkerEnv(sp, cell, auth)
+	env[RunTokenVar] = "doctor"
 	var unset []string
 	if auth != nil {
 		unset = append(unset, auth.Unset()...)

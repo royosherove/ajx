@@ -91,6 +91,15 @@ func validate(trial string, cells []string, r *report) (int, error) {
 	if problems := pythonPluginProblems(sp, nil); len(problems) > 0 {
 		return 2, spec.Errorf("%s", strings.Join(problems, "; "))
 	}
+	var dropped []string
+	for _, item := range plan {
+		for _, problem := range spec.SettingProblems(sp, item.Cell) {
+			dropped = append(dropped, "cell "+util.Str(item.Cell["id"])+": "+problem)
+		}
+	}
+	if len(dropped) > 0 {
+		return 2, spec.Errorf("%s", strings.Join(util.Uniq(dropped), "; "))
+	}
 	t := util.MapOr(sp["trial"])
 	task := util.MapOr(sp["task"])
 	sha := util.S(sp["sha256"])

@@ -258,11 +258,27 @@ func TestDeclarativeAdapter(t *testing.T) {
 
 // ------------------------------------------------------------ runners
 
+// Codex can keep a variable with TOKEN in its name from the commands it runs.
+func TestCodexGivesTheRunTokenToItsCommands(t *testing.T) {
+	f := &fakeRun{}
+	f.install(t)
+	h, _ := plugin.NewHarness("codex")
+	tmp := t.TempDir()
+	ctx := &plugin.Ctx{Cell: M{"harness": "codex", "config": "clean"}, RunDir: tmp, Workspace: tmp, ConfigDir: tmp, PromptText: "x", RunToken: "tok", State: M{}}
+	if _, err := h.Execute(ctx); err != nil || indexOf(f.argvs[0], `shell_environment_policy.set.AJX_RUN_TOKEN="tok"`) < 1 {
+		t.Fatal(err, f.argvs)
+	}
+}
+
 func TestDockerAndWrapperRunnerArgv(t *testing.T) {
 	tmp := t.TempDir()
 	cfg := filepath.Join(tmp, "cfg")
 	os.MkdirAll(cfg, 0o755)
-	r, _ := plugin.NewRunner("docker", M{"type": "docker", "image": "img:1", "mounts": []any{"~/.claude/:/root/.claude", "/a//b:/c:ro"},
+	there := filepath.Join(tmp, "a")
+	os.MkdirAll(filepath.Join(there, "b"), 0o755)
+	t.Setenv("HOME", filepath.Join(tmp, "home"))
+	os.MkdirAll(filepath.Join(tmp, "home", ".claude"), 0o755)
+	r, _ := plugin.NewRunner("docker", M{"type": "docker", "image": "img:1", "mounts": []any{"~/.claude/:/root/.claude", there + "//b:/c:ro"},
 		"args": []any{"--network", "bridge"}})
 	if r.LocalTranscripts() {
 		t.Fatal("docker transcripts are remote by default")
@@ -273,9 +289,9 @@ func TestDockerAndWrapperRunnerArgv(t *testing.T) {
 		t.Fatal(err)
 	}
 	eq(t, argv, []string{"docker", "run", "--rm", "-i", "-v", "/ws:/ws", "-w", "/ws", "-v", cfg + ":" + cfg,
-		"-v", util.Home() + "/.claude:/root/.claude", "-v", "/a/b:/c:ro", "-e", "A", "-e", "B", "--network", "bridge", "img:1",
+		"-v", util.Home() + "/.claude:/root/.claude", "-v", there + "/b:/c:ro", "-e", "A", "-e", "B", "--network", "bridge", "img:1",
 		"claude", "-p"}, "docker argv")
-	eq(t, r.Describe(), M{"type": "docker", "image": "img:1", "mounts": []any{"~/.claude/:/root/.claude", "/a//b:/c:ro"},
+	eq(t, r.Describe(), M{"type": "docker", "image": "img:1", "mounts": []any{"~/.claude/:/root/.claude", there + "//b:/c:ro"},
 		"args": []any{"--network", "bridge"}}, "describe")
 	noImage, _ := plugin.NewRunner("docker", nil)
 	if _, err := noImage.Wrap([]string{"x"}, ctx, nil); err == nil {

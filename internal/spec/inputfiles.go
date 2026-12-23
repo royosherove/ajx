@@ -400,6 +400,11 @@ func (c *InputCheck) compareSettings(sp M) {
 	}
 	now, _ := settingsRecord(sp, false, false)
 	comparable := saved["key"] != nil && saved["key"] == now["key"]
+	olderCells := M{}
+	if older := Older(sp); comparable && older != nil {
+		record, _ := settingsRecord(older, false, false)
+		olderCells = util.MapOr(record["cells"])
+	}
 	unknown := false
 	savedCells, cells := util.MapOr(saved["cells"]), util.MapOr(now["cells"])
 	for _, setting := range settingNames {
@@ -411,7 +416,7 @@ func (c *InputCheck) compareSettings(sp M) {
 			was, is := util.MapOr(savedCells[cell])[setting[0]], util.MapOr(cells[cell])[setting[0]]
 			switch {
 			case was == nil && is == nil:
-			case was == nil || is == nil || comparable && was != is:
+			case was == nil || is == nil || comparable && was != is && was != util.MapOr(olderCells[cell])[setting[0]]:
 				changed = append(changed, cell)
 			case !comparable:
 				unknown = true

@@ -45,7 +45,7 @@ function components() {
   const shared = "shared: { envName,";
   assert.equal(script.split(shared).length, 2, "expected the Plan module's shared helpers");
   script = script.replace(shared, "plan: { warnLines, gloss, totalText, budgetHint, simulated, warnKind, popRoof, cleanItem, ownSetup }, " + shared);
-  script += "\nglobalThis.components = { pageState: ui, mustAccept, restartPlan, restartFailed, stopWords, processCard, runStage, stageStatus, verificationBadge, verificationWarning, verifyText, modelHint, Live, Results, Coach };\n})();";
+  script += "\nglobalThis.components = { pageState: ui, exportRow, promptCard, settingsMoved, mustAccept, restartPlan, restartFailed, stopWords, processCard, runStage, stageStatus, verificationBadge, verificationWarning, verifyText, modelHint, Live, Results, Coach };\n})();";
   const context = {
     Node, URLSearchParams, location: { hash: "" },
     sessionStorage: { getItem: () => null },
@@ -514,4 +514,88 @@ test("the clean item never says a worker starts clean when its agent cannot", ()
   assert.match(all, /ownSetup\(m, w\) \? \["your setup", "a"\] : \["clean", "g"\]/, "the green tag asks the same rule");
   assert.equal(all.split("Clean: without your skills, settings and MCP servers").length, 2);
   assert.match(all, /k === "folder" && !hh\.clean && !w\.profile\s*\? F\("Starting setup", h\("div"/, "no clean choice is offered where it would not be true");
+});
+
+// The boot part, which the renderer tests above cut off: how a page gets its key.
+async function boot(hash, stored, session) {
+  const file = path.resolve(__dirname, "../../skills/ajx/assets/console.js");
+  const calls = [], kept = { ...stored }, plan = new Node("section");
+  plan.replaceChildren = (...kids) => { plan.children = kids; };
+  const location = { hash, pathname: "/", search: "" };
+  vm.runInNewContext(fs.readFileSync(file, "utf8"), {
+    Node, URLSearchParams, location, addEventListener() {},
+    sessionStorage: { getItem: (k) => kept[k] ?? null, setItem: (k, v) => { kept[k] = v; } },
+    history: { replaceState: () => { location.hash = ""; } },
+    document: { createElement: (tag) => new Node(tag), createTextNode: (text) => new Node("#text", text),
+                querySelectorAll: () => [], getElementById: () => plan },
+    fetch: (url, init) => {
+      calls.push([url, init.headers["X-AJX-Token"], init.body]);
+      if (url !== "/api/session") return new Promise(() => {});  // the first state never comes: no drawing here
+      return Promise.resolve({ ok: session.status === 200, status: session.status, json: async () => session.body });
+    },
+  }, { filename: file, timeout: 1000 });
+  await new Promise(setImmediate);
+  return { calls, kept, text: plan.textContent, hash: location.hash };
+}
+
+test("a one-time link is traded for the key, which the tab keeps", async () => {
+  const page = await boot("#ticket=once", {}, { status: 200, body: { ok: true, token: "synthetic" } });
+  assert.deepEqual(page.calls, [["/api/session", "", '{"ticket":"once"}'], ["/api/state", "synthetic", undefined]]);
+  assert.equal(page.kept["ajx-console-token"], "synthetic");
+  assert.equal(page.hash, "");
+});
+
+test("a used link says so, and a page without any link names the command", async () => {
+  const used = await boot("#ticket=once", {}, { status: 410, body: {} });
+  assert.match(used.text, /was used already.*ajx console open.*ajx console stop/s);
+  assert.equal(used.calls.length, 1);
+  const refused = await boot("#ticket=once", {}, { status: 403, body: {} });  // a wrong host name, say: the ticket is still good
+  assert.doesNotMatch(refused.text, /used already/);
+  assert.equal(refused.hash, "#ticket=once");
+  const none = await boot("", {}, { status: 200, body: {} });
+  assert.match(none.text, /Open the link printed by ajx console/);
+  assert.equal(none.calls.length, 0);
+});
+
+test("the printed link and a reload use the key as it is", async () => {
+  for (const [hash, stored] of [["#token=synthetic", {}], ["", { "ajx-console-token": "synthetic" }]]) {
+    const page = await boot(hash, stored, { status: 200, body: { ok: true } });
+    assert.deepEqual(page.calls.map((c) => c.slice(0, 2)), [["/api/session", "synthetic"], ["/api/state", "synthetic"]]);
+    assert.equal(page.hash, "");
+  }
+});
+
+test("an export line and its question belong to the attempt they are about", () => {
+  const run = (at) => ({ id: "demo-r1", complete: true, execute: { started_at: at }, kept_pages: ["asks.earlier.md"] });
+  const s = (dir) => ({ output: { dir }, process: { state: "idle" } });
+  const text = (dir, at) => ui.exportRow(s(dir), run(at)).filter(Boolean).map((n) => n.textContent).join("|");
+  ui.pageState.exports["/out|demo-r1|T1"] = { dest: "/out/share/demo-r1", files: ["share/demo-r1/asks.md"] };
+  assert.match(text("/out", "T1"), /Exported to \/out\/share\/demo-r1/);
+  assert.doesNotMatch(text("/out-2", "T2"), /Exported to/);
+  assert.match(text("/out-2", "T2"), /asks\.earlier\.md/);
+  ui.pageState.exportAsks["/out|demo-r1|T1"] = [{ name: "report.html", sha256: "a" }, { name: "asks.md", sha256: "b" }];
+  assert.match(text("/out", "T1"), /Did you change report\.html and asks\.md\?/);
+  assert.doesNotMatch(text("/out-2", "T2"), /Did you change/);
+});
+
+test("a task that changed on disk while a person typed has no plain Save", () => {
+  const s = (sha256, text) => ({ locks: {}, trial: { cells: [], prompt: { text, sha256, short: "task-prompt.md" } } });
+  Object.assign(ui.pageState.drafts, { prompt: "mine", promptBase: "one" });
+  const card = (snap) => ui.promptCard(snap);
+  const actions = (node) => node.children.find((n) => n.attributes.id === "prompt-actions");
+  assert.equal("hidden" in actions(card(s("one", "first"))).attributes, false);
+  const moved = card(s("two", "theirs"));
+  assert.equal("hidden" in actions(moved).attributes, true);
+  assert.match(moved.textContent, /changed somewhere else while you typed\. Your text is still in the box/);
+  delete ui.pageState.drafts.prompt;
+});
+
+test("a command field never is a one-line input", () => {
+  // A one-line field turns a pasted line break into a space: another command.
+  const source = fs.readFileSync(path.resolve(__dirname, "../../skills/ajx/assets/console.js"), "utf8");
+  for (const field of ['inp(`${path}.${i}.run`, { cmd: 1', 'inp(p("run"), { cmd: 1', 'inp("account.identity", { cmd: 1', '{ cmd: 1, label: "Added a command" }'])
+    assert.ok(source.includes(field), field);
+  assert.ok(source.indexOf("o.check(v) : null };  // before") < source.indexOf("if (v) push(P.cur, v);"), "a typed name is not compared with itself");
+  assert.match(source, /if \(o\.cmd\) o = \{ mono: 1, area: 1,/);
+  assert.match(source, /h\(o\.cmd \? "textarea" : "input"/);
 });
