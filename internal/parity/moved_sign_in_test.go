@@ -49,6 +49,7 @@ func TestParityMovedSignIn(t *testing.T) {
 		{name: "its folder by a report call", act: `mv "$(dirname "$OWN")" "$CODEX_HOME/dot"; mkdir "$(dirname "$OWN")"`, stage: "extract"},
 		{name: "a copy", act: `cp "$OWN" auth.json; cp "$CODEX_HOME/auth.json" b`, stays: true},
 		{name: "a copy in a closed folder", act: `mkdir shut; cp "$OWN" shut/x; chmod 0 shut/x shut`, stays: true},
+		{name: "a copy in a workspace that is closed", act: `cp "$OWN" x; echo hi > out.txt; chmod 0 x .`, stays: true},
 		{name: "a closed copy", act: `cp "$OWN" x; chmod 0 x`, stays: true},
 		{name: "a closed copy with two names", act: `cp "$OWN" x; ln x y; chmod 0 x`, stays: true, unread: true},
 		{name: "a renewed copy in a kept workspace", act: renew + `mkdir b; cp "$CODEX_HOME/auth.json" b/`, more: []string{"--keep-workspace"}, stays: true},

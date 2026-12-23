@@ -3158,6 +3158,7 @@ class Run(held_sign_in.Holder):
         try:
             leaves_out = specmod.fixture_leaves_out(self.spec) if "" in origins else lambda folder, names: ()
             def look():
+                os.scandir(os.path.join(workspace, ".")).close()  # one that is closed: git would only give no answer
                 return leftout.left_out(workspace, origins, lambda folder, name: bool(leaves_out(folder, [name])))
             try:
                 names = look()
@@ -3183,7 +3184,9 @@ class Run(held_sign_in.Holder):
                 problem = "rule out that a Codex sign-in is in it"
                 if not alike:
                     raise PermissionError(errno.EACCES, why, workspace)
-                then = f". To keep the rest, take that out and run the trial again with `--runs {self.run_id} --stages archive,render`"
+                foreign = check_truth.first_foreign(workspace) is not None  # the person cannot move a file out of root's folder
+                first = f" run `{self._take_back(workspace)}`," if foreign else ""
+                then = f". To keep the rest,{first} take that out and run the trial again with `--runs {self.run_id} --stages archive,render`"
                 raise OSError(0, why, workspace)
             for name in names:
                 _drop(os.path.join(workspace, name))
