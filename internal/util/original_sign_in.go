@@ -2,6 +2,7 @@ package util
 
 import (
 	"crypto/sha256"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -20,6 +21,7 @@ var originals struct {
 }
 
 type original struct {
+	path string
 	info os.FileInfo
 	held *os.File
 }
@@ -40,6 +42,20 @@ func SignInMarks() []SignInMark {
 	return append([]SignInMark{}, originals.marks...)
 }
 
+// MovedFolders are the person's folders (~/.codex) that NoteOriginal noted and
+// that are not in their place any more, by their place.
+func MovedFolders() map[string]os.FileInfo {
+	originals.mu.Lock()
+	defer originals.mu.Unlock()
+	moved := map[string]os.FileInfo{}
+	for _, one := range originals.folders {
+		if now, err := os.Stat(one.path); err != nil && errors.Is(err, os.ErrNotExist) || err == nil && !os.SameFile(now, one.info) {
+			moved[one.path] = one.info
+		}
+	}
+	return moved
+}
+
 // NoteOriginal notes a sign-in file, and its folder as named and where its
 // links lead.
 func NoteOriginal(file string) {
@@ -55,25 +71,36 @@ func NoteOriginal(file string) {
 			f.Close()
 			return
 		}
-		*list = append(*list, original{info, f})
+		*list = append(*list, original{path, info, f})
 	}
-	if real, err := filepath.EvalSymlinks(file); err == nil {
+	real, err := filepath.EvalSymlinks(file)
+	for _, mark := range originals.marks {
+		if mark.File == file { // noted before an agent ran; what lies there now can be its doing
+			if err == nil && real == mark.Real {
+				note(&originals.files, real, false)
+			}
+			return
+		}
+	}
+	if err == nil {
 		note(&originals.files, real, false)
 		note(&originals.folders, filepath.Dir(real), true)
 	}
 	note(&originals.folders, filepath.Dir(file), true)
-	for _, mark := range originals.marks {
-		if mark.File == file {
-			return
-		}
-	}
-	real, err := filepath.EvalSymlinks(file)
 	if err != nil {
 		return
 	}
 	if data, info, err := ReadSignIn(file); err == nil {
 		originals.marks = append(originals.marks, SignInMark{file, real, info, sha256.Sum256(data)})
 	}
+}
+
+// MarkedSignIns are the files of SignInMarks.
+func MarkedSignIns() (files []string) {
+	for _, mark := range SignInMarks() {
+		files = append(files, mark.File)
+	}
+	return files
 }
 
 // ReadSignIn reads a file that can be a sign-in: a regular one, not large.

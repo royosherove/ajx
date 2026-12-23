@@ -302,7 +302,7 @@ timeout = 100
             self.assertFalse(chosen.is_relative_to(root), f"{name}: {chosen}")
         spec["trial"]["workspace_root"] = str(root / "ws")
         self.assertEqual(util.sign_in_root(spec), root / "ws")
-        with mock.patch.object(util, "_sign_in_roots", return_value=[str(repo), str(out)]):
+        with mock.patch.object(util, "sign_in_roots", return_value=[str(repo), str(out)]):
             with self.assertRaisesRegex(RuntimeError, "set trial.workspace_root to a folder outside of both"):
                 util.sign_in_root(spec)
 

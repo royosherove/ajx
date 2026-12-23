@@ -30,21 +30,21 @@ class MovedSignInTest(unittest.TestCase):
         self.file.write_text(OWN)
         (self.root / "own" / "config.toml").write_text("x = 1\n")
         self.spec = {"trial": {"workspace_root": str(self.root / "ws"), "output_dir": str(self.root / "out")}}
-        for name, value in (("_KEPT", set()),):
+        for name, value in (("_ASIDE", {}), ("_TOLD", set())):
             patch = mock.patch.object(moved_sign_in, name, value)
             patch.start()
             self.addCleanup(patch.stop)
-        for name, value in (("_MARKS", {}), ("_ORIGINAL_FILES", {}), ("_ORIGINAL_FOLDERS", {}), ("_SIGN_IN_NOTES", [])):
+        for name, value in (("_MARKS", {}), ("_ORIGINAL_FILES", {}), ("_ORIGINAL_FOLDERS", {}), ("_FOLDER_PLACES", {}), ("_SIGN_IN_NOTES", [])):
             patch = mock.patch.object(util, name, value)
             patch.start()
             self.addCleanup(patch.stop)
         util.note_original(str(self.file))
-        self.said = []
+        self.said, self.seen = [], True
 
     def settle(self, everything=True):
-        trees = [moved_sign_in.Tree(str(self.root / "ws" / "config"), config=True),
+        trees = [moved_sign_in.Tree(str(self.root / "ws" / "config"), home=str(self.file)),
                  moved_sign_in.Tree(str(self.work), fixture=str(self.root / "fixture"))]
-        moved_sign_in.settle(self.spec, [str(self.file)], trees, everything, self.said.append)
+        moved_sign_in.settle(self.spec, [str(self.file)], trees, self.seen, everything, self.said.append)
 
     def kept(self):
         return sorted(str(p.relative_to(p.parents[len(p.relative_to(self.root / "ws").parts) - 2]))
@@ -55,7 +55,10 @@ class MovedSignInTest(unittest.TestCase):
 
     def forget(self):
         """As a new ajx after a kill: nothing is known of the file."""
-        util._MARKS.clear(), util._ORIGINAL_FILES.clear(), util._ORIGINAL_FOLDERS.clear()
+        for known in (util._MARKS, util._ORIGINAL_FILES, util._ORIGINAL_FOLDERS, util._FOLDER_PLACES):
+            known.clear()
+        self.seen = False
+        util.note_original(str(self.file))
 
     def test_the_only_one_is_put_aside(self):
         def copied(to):   # a move to another disk
@@ -76,7 +79,7 @@ class MovedSignInTest(unittest.TestCase):
             self.file.write_text("{}")
 
         for name, move in {"moved": self.file.rename, "copied": copied, "link": link_back, "closed": closed, "junk": junk}.items():
-            for killed in (False, True) if name != "junk" else (False,):
+            for killed in (False, True):
                 with self.subTest(name, killed=killed):
                     self.setUp()
                     if name == "moved":
@@ -116,18 +119,85 @@ class MovedSignInTest(unittest.TestCase):
     def test_a_copy_stays_out_of_the_reports(self):
         (self.work / "a").write_text(OWN)
         os.link(self.file, self.work / "b")
-        (self.work / "c").write_text(OWN.replace("2026-01-01", "2026-01-02"))   # renewed
-        (self.work / "key").write_text('{"auth_mode": "apikey", "OPENAI_API_KEY": "MADE-UP"}')
         (self.work / "link").symlink_to(self.file)
-        keep = {"d": '{"tokens": {"refresh_token": "MADE-UP"}, "user": 1}', "e": '{"OPENAI_API_KEY": "MADE-UP", "port": 1}',
-                "f": "{}", "g": '["x"]', "h": "not json"}
+        keep = {"d": '{"tokens": {"refresh_token": "MADE-UP"}, "user": 1}', "e": '{"OPENAI_API_KEY": "your-key-here"}',
+                "f": "{}", "g": '["x"]', "h": "not json", "i": '{"auth_mode": "basic"}'}
         for name, text in keep.items():
             (self.work / name).write_text(text)
-        for folder in (self.work, self.root / "fixture"):   # a sample among the starting files
-            (folder / "sample.json").write_text(OWN.replace("MADE-UP", "SAMPLE"))
+        for place in (self.work / "sample.json", self.work / "deep" / "copy.json", self.root / "fixture" / "sample.json"):
+            place.write_text(OWN.replace("MADE-UP", "SAMPLE"))   # among the starting files
         self.settle()
-        self.assertEqual(self.left(), [*keep, "link", "sample.json"])
-        self.assertEqual((self.file.read_text(), self.kept(), len(self.said)), (OWN, [], 4))
+        self.assertEqual(self.left(), sorted([*keep, "link", "sample.json", "copy.json"]))
+        self.assertEqual((self.file.read_text(), self.kept(), len(self.said)), (OWN, [], 2))
+
+    def test_another_sign_in_is_never_deleted(self):
+        for text in (OWN.replace("2026-01-01", "2026-01-02"), '{"auth_mode": "apikey", "OPENAI_API_KEY": "MADE-UP"}',
+                     '{"auth_mode": "agentIdentity", "agent_identity": "MADE-UP"}'):
+            with self.subTest(text):
+                self.setUp()
+                (self.work / "c").write_text(text)
+                self.settle()
+                self.assertEqual((self.left(), self.kept(), self.file.read_text()), ([], ["auth.json"], OWN))
+                self.assertIn("not the one you have now", util.sign_in_notes()[0])
+                self.assertNotIn("mv ", util.sign_in_notes()[0])
+
+    def test_only_one_note_gives_the_way_back(self):
+        """A second `mv` to the same place would overwrite what the first put there."""
+        self.file.rename(self.work / "x")
+        (self.root / "ws" / "config" / "auth.json").write_text(OWN.replace("2026-01-01", "2026-01-02"))   # renewed
+        self.settle()
+        self.assertEqual(self.kept(), ["auth.json", "auth.json"])
+        self.assertEqual(sorted("mv -i" in note for note in util.sign_in_notes()), [False, True])
+
+    def test_the_way_back_works(self):
+        import subprocess
+        for name, act in {"file": lambda: self.file.rename(self.work / "x"),
+                          "folder": lambda: self.file.parent.rename(self.work / "x"),
+                          "folder gone": lambda: (self.file.rename(self.work / "x"), (self.root / "own" / "config.toml").unlink(),
+                                                  (self.root / "own").rmdir())}.items():
+            with self.subTest(name):
+                self.setUp()
+                act()
+                self.settle()
+                command = util.sign_in_notes()[0].split("To put it back: ")[1]
+                subprocess.run(["/bin/sh", "-c", command], check=True, stdin=subprocess.DEVNULL)
+                self.assertEqual(self.file.read_text(), OWN)
+
+    def test_a_folder_that_was_made_again(self):
+        self.file.parent.rename(self.work / "dot")
+        self.file.parent.mkdir()
+        self.settle()
+        self.assertEqual(self.kept(), ["codex/auth.json", "codex/config.toml"])
+        self.assertIn("There is another", util.sign_in_notes()[0])
+
+    def test_a_folder_without_a_sign_in(self):
+        self.forget()
+        util._MARKS.clear()
+        self.file.unlink()
+        self.file.parent.rename(self.work / "dot")
+        util._FOLDER_PLACES[str(self.root / "own")] = os.stat(self.work / "dot")
+        moved_sign_in.settle(self.spec, [], [moved_sign_in.Tree(str(self.work))], True)
+        self.assertEqual(self.kept(), ["codex/config.toml"])
+
+    def test_the_folder_that_ajx_gave_codex_is_not_the_persons(self):
+        (self.root / "ws" / "config" / "config.toml").write_text("x")
+        (self.root / "ws" / "config" / "auth.json").write_text(OWN)
+        self.file.parent.rename(self.work / "dot")
+        self.settle()
+        self.assertEqual(self.kept(), ["codex/auth.json", "codex/config.toml"])
+        self.assertTrue((self.root / "ws" / "config" / "config.toml").exists(), "evidence is missing")
+
+    def test_a_later_run_says_it_again(self):
+        self.file.rename(self.work / "x")
+        self.settle()
+        util._SIGN_IN_NOTES.clear()   # the command was killed before it said so
+        with mock.patch.object(util, "sign_in_files", return_value=[str(self.file)]):
+            moved_sign_in.tell_put_aside(self.spec)
+            self.assertIn("An earlier run put this aside for you", util.sign_in_notes()[0])
+            util._SIGN_IN_NOTES.clear()
+            self.file.write_text(OWN)
+            moved_sign_in.tell_put_aside(self.spec)
+        self.assertEqual(util.sign_in_notes(), [])
 
     def test_the_old_file_is_kept_though_a_new_one_is_in_its_place(self):
         self.file.rename(self.work / "old")
@@ -139,13 +209,13 @@ class MovedSignInTest(unittest.TestCase):
         self.file.unlink()
         self.forget()
         (self.work / "a").write_text(OWN)
-        moved_sign_in.settle(self.spec, [], [moved_sign_in.Tree(str(self.work))], True)
+        moved_sign_in.settle(self.spec, [], [moved_sign_in.Tree(str(self.work))], True, True)
         self.assertEqual(self.left(), ["a"])
 
     def test_no_place_for_it_is_an_error_and_nothing_moves(self):
         self.file.rename(self.work / "x")
         with mock.patch.object(util, "sign_in_root", side_effect=RuntimeError("no place")):
-            with self.assertRaisesRegex(RuntimeError, "your own sign-in is at .*work/x; ajx left it there: no place"):
+            with self.assertRaisesRegex(RuntimeError, "your own sign-in may be at .*work/x; ajx left it there: no place"):
                 self.settle()
         self.assertEqual(self.left(), ["x"])
 
@@ -155,7 +225,6 @@ class MovedSignInTest(unittest.TestCase):
         self.file.rename(own)
         self.file = own
         self.forget()
-        util.note_original(str(own))
         self.settle()
         self.assertEqual((self.kept(), self.left()), ([], ["auth.json"]))
 

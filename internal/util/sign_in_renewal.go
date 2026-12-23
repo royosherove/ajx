@@ -1,6 +1,7 @@
 package util
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -110,6 +111,11 @@ func NoteRenewal(file, copied string) string {
 	ours, ourWritten, ourDated, err := lastRenewal(copied, syscall.O_NOFOLLOW)
 	if err != nil {
 		return ""
+	}
+	for _, mark := range SignInMarks() {
+		if data, _, err := ReadSignIn(file); !theirDated && err == nil && mark.File == file && mark.Sum != sha256.Sum256(data) {
+			return "" // what lies there now is not the sign-in the copy was made from
+		}
 	}
 	note := ""
 	switch {

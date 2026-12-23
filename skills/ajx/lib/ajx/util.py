@@ -703,7 +703,7 @@ _ORIGINAL_FILES, _ORIGINAL_FOLDERS = {}, {}
 # What the person's sign-in files are known by again: identity and content. It lives in this process only: nothing of
 # it is written, logged or told.
 SignInMark = namedtuple("SignInMark", "real info sum")   # real: where its links led
-_MARKS = {}
+_MARKS, _FOLDER_PLACES = {}, {}
 
 
 def sign_in_marks():
@@ -723,9 +723,12 @@ def read_sign_in(file):
 
 def note_original(file):
     """Note a sign-in file, and its folder as named and where its links lead."""
-    real = os.path.realpath(file)
-    for path, noted in ((real, _ORIGINAL_FILES), (os.path.dirname(real), _ORIGINAL_FOLDERS),
-                        (os.path.dirname(os.path.abspath(file)), _ORIGINAL_FOLDERS)):
+    real, mark = os.path.realpath(file), _MARKS.get(str(file))
+    places = ((real, _ORIGINAL_FILES), (os.path.dirname(real), _ORIGINAL_FOLDERS),
+              (os.path.dirname(os.path.abspath(file)), _ORIGINAL_FOLDERS))
+    if mark:   # noted before an agent ran; what lies there now can be its doing
+        places = places[:1] if mark.real == real else ()
+    for path, noted in places:
         try:
             fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
         except OSError:
@@ -735,10 +738,26 @@ def note_original(file):
             os.close(fd)
         else:
             noted[info.st_dev, info.st_ino] = fd
-    if str(file) not in _MARKS:
+            if noted is _ORIGINAL_FOLDERS:
+                _FOLDER_PLACES[path] = info
+    if not mark:
         with suppress(OSError):
             data, info = read_sign_in(file)
             _MARKS[str(file)] = SignInMark(real, info, hashlib.sha256(data).digest())
+
+
+def moved_folders():
+    """The person's folders (~/.codex) that note_original noted and that are not in their place any more, by their place."""
+    moved = {}
+    for path, info in _FOLDER_PLACES.items():
+        try:
+            if not os.path.samestat(os.stat(path), info):
+                moved[path] = info
+        except FileNotFoundError:
+            moved[path] = info
+        except OSError:
+            continue
+    return moved
 
 
 def note_originals(spec):
@@ -828,7 +847,7 @@ def copy_sign_in(src, dst):
 
 # A copy of the person's sign-in is made only where nothing takes it along: not in the output folder, which people
 # upload, and not in a git repository, where `git add .` takes it. That holds while an agent runs, and after a hard kill.
-def _sign_in_roots(spec):
+def sign_in_roots(spec):
     """The folders to try, in order."""
     roots = []
     for root in (str(spec["trial"].get("workspace_root") or ""), "/tmp", tempfile.gettempdir(), "/var/tmp"):
@@ -857,7 +876,7 @@ def taken_along(folder, output):
 def sign_in_root(spec):
     """The folder in which ajx makes one that will hold a copy of a sign-in: trial.workspace_root, or a temporary
     folder when that is taken along."""
-    roots = _sign_in_roots(spec)
+    roots = sign_in_roots(spec)
     for root in roots:
         if not taken_along(root, spec["trial"].get("output_dir") or "") and os.access(root, os.W_OK | os.X_OK):
             return Path(root)
@@ -942,7 +961,7 @@ class ReporterFolder:
                     else:
                         note.unlink(missing_ok=True)  # gone already
         prefix = _reporter_folder_prefix(scratch)
-        for root in _sign_in_roots(spec):
+        for root in sign_in_roots(spec):
             try:
                 names = [name for name in os.listdir(root) if name.startswith(prefix)]
             except OSError:
@@ -1084,6 +1103,10 @@ def note_renewal(auth, config_dir):
         ours, our_time = _last_renewal(os.path.join(config_dir, os.path.basename(file)), os.O_NOFOLLOW)
     except OSError:
         return ""
+    mark = _MARKS.get(file)
+    with suppress(OSError):
+        if theirs is None and mark and mark.sum != hashlib.sha256(read_sign_in(file)[0]).digest():
+            return ""   # what lies there now is not the sign-in the copy was made from
     if ours is not None and (theirs is None or ours > theirs):
         note = (f"Codex renewed your sign-in during this run, in ajx's copy, which does not stay. ajx never changes your own file, "
                 f"{file}, and what it holds is now used up: Codex can say that its refresh token was already used, also in attempts "

@@ -640,6 +640,7 @@ class Run:
         self.spec, self.cell, self.rep, self.log = spec, cell, rep, never_raising(log)
         self.run_id = f"{cell['id']}-r{rep}"
         self._gate = SimpleNamespace(open=True)  # see go()
+        self._prepared = False  # by this process: it saw the person's sign-ins before the agent ran
         self._auth_cleaned = False  # the auth plugin's own cleanup was called: once per copy
         self.out_dir = Path(spec["trial"]["output_dir"])
         self.run_dir = self.out_dir / "runs" / self.run_id
@@ -816,9 +817,9 @@ class Run:
             paths["home_dir"] = str((sign_in_root / _rand()).resolve())
             self.state["environment_contract_sha256"] = self.contract_sha256
         self.state["paths"] = paths
-        noted = util.noted_sign_ins(self.spec)
-        gone = moved_sign_in.missing(noted, [])
-        self.state["sign_in_files"] = [file for file in noted if file not in gone]  # where, never what: a later ajx can tell whether one is gone
+        self._prepared = True
+        # Where, never what: a later ajx can tell whether one is gone.
+        self.state["sign_in_files"] = [file for file in util.noted_sign_ins(self.spec) if moved_sign_in.sound(file)]
         self.state["owned_paths"] = []
         self.save()
         for p in paths.values():
@@ -1447,7 +1448,7 @@ class Run:
         self._note_renewal(self._live_root("config_dir"))
         if confirmed:
             self._settle_sign_ins()
-        elif moved_sign_in.missing(self._sign_in_places(), self._sign_in_trees()):
+        elif moved_sign_in.unsettled(self._sign_in_places(), self._sign_in_trees(), self._prepared):
             util.tell_sign_in(f"Your Codex sign-in is not in its place any more, and the agent of {self.run_id} may still run. ajx "
                               "deletes no sign-in in its folders before that is settled: look in "
                               f"{self._live_root('config_dir')} and {self._live_root('workspace')}.")
@@ -1497,8 +1498,9 @@ class Run:
 
     def _sign_in_trees(self):
         """The folders of this attempt that an agent wrote to."""
+        source = str(self.auth.sign_in_source()) if hasattr(self.auth, "sign_in_source") else ""
         archived = self.state.get("archived") or {}
-        return [moved_sign_in.Tree(archived.get(key) or self._live_root(key), config=key == "config_dir",
+        return [moved_sign_in.Tree(archived.get(key) or self._live_root(key), home=source if key == "config_dir" else "",
                                    fixture=str(self.spec["task"].get("fixture_dir") or "") if key == "workspace" else "")
                 for key in ("config_dir", "home_dir", "workspace", "cache_dir") if self._live_root(key)]
 
@@ -1510,7 +1512,7 @@ class Run:
         return util.noted_sign_ins(self.spec) + ([str(source())] if source else [])
 
     def _settle_sign_ins(self, everything=False):
-        moved_sign_in.settle(self.spec, self._sign_in_places(), self._sign_in_trees(), everything,
+        moved_sign_in.settle(self.spec, self._sign_in_places(), self._sign_in_trees(), self._prepared, everything,
                              lambda line: self.log(f"[{self.run_id}] SIGN-IN: {line}"))
 
     def _note_renewal(self, config_dir):
@@ -2136,6 +2138,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
     lock = acquire_lock(out)
     try:
         util.note_originals(spec)
+        moved_sign_in.tell_put_aside(spec)
         _purge_old_synthesis_copy(spec, out, log)
         # Cleanup of recorded attempts is not held up by a report file or a change.
         inputs = None if recovery else refuse_output(spec, plan)

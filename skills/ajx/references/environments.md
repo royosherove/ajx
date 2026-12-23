@@ -429,10 +429,11 @@ of the same trial.
 
 An agent that runs on your machine can also move or copy your own Codex sign-in. AJX looks for it in the
 folders it gave the agent before it archives or removes them, by the file itself, by its content and by what a
-Codex sign-in looks like. If yours is no longer in its place, AJX puts what it finds into a folder
+Codex sign-in looks like. A plain copy of the one in its place is left out of the reports, and a line of the
+run names it. Anything else can be your only one, so AJX deletes none of it: it goes into a folder
 `kept-sign-in-...` beside the workspaces, never into the reports, and a `SIGN-IN:` line at the end of the
-command gives the `mv` that puts it back. If yours is in its place, what it finds is a copy: it is
-left out of the reports, and a line of the run names it. A file that your starting files hold too is a sample and stays.
+command says where it is and how to put it back. As long as a sign-in is missing, each later run says it
+again. A file that your starting files hold too is a sample and stays.
 AJX does not find a sign-in that an agent packed, encoded, committed to a repository or wrote elsewhere.
 
 Versions up to 1.2.3 made the copy of a report call inside the output folder: if you

@@ -37,6 +37,10 @@ func TestParityMovedSignIn(t *testing.T) {
 		{name: "a repository in the workspace", act: `git init -q r; mv "$OWN" r/auth.json; git -C r add .`},
 		{name: "into the cache", act: `mkdir -p "$npm_config_cache"; mv "$OWN" "$npm_config_cache/x"`},
 		{name: "over the copy", act: `mv -f "$OWN" "$CODEX_HOME/auth.json"`},
+		{name: "a copy and junk in its place", act: `cp "$OWN" b; echo '{"OPENAI_API_KEY":"x"}' > "$OWN"`},
+		{name: "a closed home", act: `cp "$OWN" b; rm "$OWN"; chmod 0 "$(dirname "$OWN")"`},
+		{name: "its folder and a new one in its place", act: `mv "$(dirname "$OWN")" dot; mkdir "$(dirname "$OWN")"`},
+		{name: "its folder by a report call", act: `mv "$(dirname "$OWN")" "$CODEX_HOME/dot"; mkdir "$(dirname "$OWN")"`, stage: "extract"},
 		{name: "a copy", act: `cp "$OWN" auth.json; cp "$CODEX_HOME/auth.json" b`, stays: true},
 		{name: "a second name", act: `ln "$OWN" x`, stays: true},
 		{name: "by a report call", act: `mv "$OWN" auth.json`, stage: "extract"},
@@ -46,6 +50,8 @@ func TestParityMovedSignIn(t *testing.T) {
 		{name: "killed after it went over the copy", act: `mv -f "$OWN" "$CODEX_HOME/auth.json"`, kill: true},
 		{name: "killed after it went into the workspace", act: `mv "$OWN" n.txt`, kill: true},
 		{name: "killed after its folder went", act: `mv "$(dirname "$OWN")" "$CODEX_HOME/dot"`, kill: true},
+		{name: "killed after junk came in its place", act: `mv -f "$OWN" "$CODEX_HOME/auth.json"; echo '{"OPENAI_API_KEY":"x"}' > "$OWN"`, kill: true},
+		{name: "killed after a link back", act: `mv "$OWN" auth.json; ln -s "$PWD/auth.json" "$OWN"`, kill: true},
 		{name: "killed in a report call", act: `mv -f "$OWN" "$CODEX_HOME/auth.json"`, stage: "extract", kill: true},
 		{name: "killed and nothing moved", act: `:`, kill: true, stays: true},
 	} {
@@ -124,8 +130,13 @@ config = "clean"
 				}
 				look := func(when, out string, settled bool) {
 					t.Helper()
+					_ = os.Chmod(at("home/.codex"), 0o755)
 					var kept, elsewhere []string
+					settings := 0
 					_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+						if err == nil && d.Name() == "config.toml" {
+							settings++
+						}
 						if err != nil || !d.Type().IsRegular() || strings.HasPrefix(path, at("home")) || strings.HasPrefix(path, at("bin")) {
 							return nil
 						}
@@ -143,16 +154,19 @@ config = "clean"
 						}
 						return nil
 					})
-					if data, err := os.ReadFile(at("home/.codex/auth.json")); c.stays != (err == nil && string(data) == own) {
+					if data, err := os.ReadFile(at("home/.codex/auth.json")); settled && c.stays != (err == nil && string(data) == own) {
 						t.Errorf("%s: the person's file in its place: %v, want %v", when, err == nil, c.stays)
 					}
 					if !settled {
 						return
 					}
+					if settings != 1 {
+						t.Errorf("%s: the rest of the person's folder is there %d times", when, settings)
+					}
 					if len(elsewhere) > 0 || (len(kept) == 1) == c.stays || len(kept) > 1 {
 						t.Errorf("%s: put aside %q, elsewhere %q\n%s", when, kept, elsewhere, out)
 					}
-					if len(kept) == 1 && strings.Contains(out, "SIGN-IN: Your") && !strings.Contains(out, "mv '"+at("ws/"+aside)) {
+					if len(kept) == 1 && strings.Contains(out, "To put it back") && !strings.Contains(out, "mv -i '"+at("ws/"+aside)) {
 						t.Errorf("%s: no way back is told\n%s", when, out)
 					}
 					git("add", ".")
@@ -164,7 +178,7 @@ config = "clean"
 				}
 				code, out := ajx(which, c.more...)
 				look("the run", out, !c.kill && !(c.stays && c.more != nil))
-				if told := strings.Contains(out, "SIGN-IN: Your Codex sign-in is no longer at"); !c.kill && told == c.stays {
+				if told := strings.Contains(out, "put it back"); !c.kill && told == c.stays {
 					t.Errorf("exit %d, told %v\n%s", code, told, out)
 				}
 				if c.kill { // the stand-in goes on without ajx: wait for its end
@@ -173,7 +187,7 @@ config = "clean"
 				next := map[string]string{"py": "go", "go": "py"}[which]
 				_, out = ajx(next)
 				look("the next run, by "+next, out, true)
-				if told := strings.Contains(out, "SIGN-IN: Your Codex sign-in is no longer at"); c.kill && told == c.stays {
+				if told := strings.Contains(out, "put it back"); c.kill && told == c.stays {
 					t.Errorf("after the kill: told %v\n%s", told, out)
 				}
 				if data, err := os.ReadFile(at("pid")); err == nil {

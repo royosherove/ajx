@@ -54,6 +54,7 @@ type Run struct {
 	stopped         bool // this run was interrupted: what follows is clean-up
 	goctx           context.Context
 	signInGone      func()           // ends holdsSignIn
+	prepared        bool             // by this process: it saw the person's sign-ins before the agent ran
 	authCleaned     bool             // the auth plugin's own cleanup was called: once per copy
 	checkLeftovers  []*util.Leftover // what the checks left running
 	wanted          []string         // the stages of this call
@@ -486,10 +487,11 @@ func (r *Run) stagePrepare() error {
 	files := []any{}
 	marks := util.SignInMarks()
 	for _, file := range util.NotedSignIns(r.Spec) {
-		if inPlace(file, nil, marks) {
+		if lookAtPlace(file, nil, marks, true).sound {
 			files = append(files, file)
 		}
 	}
+	r.prepared = true
 	r.State["sign_in_files"] = files // where, never what: a later ajx can tell whether one is gone
 	owned := []any{}
 	r.State["owned_paths"] = owned
@@ -1548,7 +1550,7 @@ func (r *Run) purgeCredentials(again bool) error {
 		if err := r.settleSignIns(false); err != nil {
 			return runtimeErr("%s", err)
 		}
-	} else if r.signInMissing() {
+	} else if signInsUnsettled(r.signInPlaces(), r.signInTrees(), r.prepared) {
 		util.TellSignIn(fmt.Sprintf("Your Codex sign-in is not in its place any more, and the agent of %s may still run. ajx deletes no "+
 			"sign-in in its folders before that is settled: look in %s and %s.", r.RunID, r.liveRoot("config_dir"), r.liveRoot("workspace")))
 		return nil
@@ -1660,7 +1662,7 @@ func (r *Run) liveRoot(key string) string {
 // removes the copies of the sign-in that runs and reporter calls still hold.
 func PurgeSignInsNow() {
 	util.NoteRenewalsNow()
-	if anySignInMissing() {
+	if signInsUnsettled(util.MarkedSignIns(), nil, true) {
 		util.TellSignIn("Your Codex sign-in is not in its place any more. ajx had no time to look for it and deleted none: the next " +
 			"`ajx run` of this trial does.")
 		return
@@ -1707,7 +1709,7 @@ func init() {
 func purgeLeftReporterFolders(sp M, scratch string, log func(string)) {
 	for _, left := range util.LeftReporterFolders(sp, scratch) {
 		noteReporterRenewal(sp, left.Path)
-		if err := settleReporter(sp, scratch, left.Path); err != nil {
+		if err := settleReporter(sp, scratch, left.Path, false); err != nil {
 			util.TellSignIn(err.Error())
 			left.Close()
 			continue
@@ -1721,7 +1723,7 @@ func purgeLeftReporterFolders(sp M, scratch string, log func(string)) {
 // ajx made the copy up to version 1.2.3.
 func purgeOldReporterCopy(sp M, dir string, log func(string)) {
 	if st, err := os.Lstat(dir); err == nil && st.IsDir() {
-		if err := settleReporter(sp, dir, filepath.Join(dir, "config")); err != nil {
+		if err := settleReporter(sp, dir, filepath.Join(dir, "config"), false); err != nil {
 			util.TellSignIn(err.Error())
 			return
 		}

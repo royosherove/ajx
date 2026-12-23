@@ -20,8 +20,8 @@ import (
 // in the output folder, which people upload, and not in a git repository, where
 // `git add .` takes it. That holds while an agent runs, and after a hard kill.
 
-// signInRootsOf are the folders to try, in order.
-func signInRootsOf(sp M) (roots []string) {
+// SignInRootsOf are the folders to try, in order.
+func SignInRootsOf(sp M) (roots []string) {
 	for _, root := range []string{S(Get(sp, "trial", "workspace_root")), "/tmp", os.TempDir(), "/var/tmp"} {
 		if real, err := filepath.EvalSymlinks(root); err == nil && filepath.IsAbs(real) && !Contains(roots, real) {
 			roots = append(roots, real)
@@ -49,7 +49,7 @@ func TakenAlong(folder, output string) bool {
 // SignInRoot is the folder in which ajx makes one that will hold a copy of a
 // sign-in: trial.workspace_root, or a temporary folder when that is taken along.
 func SignInRoot(sp M) (string, error) {
-	roots := signInRootsOf(sp)
+	roots := SignInRootsOf(sp)
 	for _, root := range roots {
 		if !TakenAlong(root, S(Get(sp, "trial", "output_dir"))) && syscall.Access(root, 2|1) == nil {
 			return root, nil
@@ -164,7 +164,7 @@ func LeftReporterFolders(sp M, scratch string) (left []*ReporterFolder) {
 		}
 	}
 	prefix := reporterFolderPrefix(scratch)
-	for _, root := range signInRootsOf(sp) {
+	for _, root := range SignInRootsOf(sp) {
 		entries, _ := os.ReadDir(root)
 		for _, e := range entries {
 			if dir := filepath.Join(root, e.Name()); strings.HasPrefix(e.Name(), prefix) && pointers[dir] == "" {
