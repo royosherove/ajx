@@ -36,6 +36,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/royosherove/ajx/internal/builtin"
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
@@ -959,6 +960,41 @@ func awsSettingsSources(view M) []any {
 	return out
 }
 
+// runsHere: a wrapper prefix that only starts the worker (nice, timeout), on
+// this machine and as this user.
+func runsHere(runner plugin.Runner) bool {
+	prefix := builtin.WrapperPrefixOf(runner)
+	if prefix == nil {
+		return false
+	}
+	_, _, here := prefix.Reach()
+	return here
+}
+
+// setForWorker is what ajx sets for the worker as {what it is, name}: the
+// trial's [env], the sign-in and the config folder. Names only.
+func setForWorker(sp, cell M, auth plugin.Auth, ctx *plugin.Ctx, view M) (out [][2]string) {
+	add := func(what string, names []string) {
+		for _, name := range names {
+			out = append(out, [2]string{what, name})
+		}
+	}
+	add("[env]", util.SortedKeys(util.MapOr(sp["env"])))
+	add("[env]", util.SortedKeys(util.MapOr(cell["env"])))
+	if auth != nil {
+		names := append(util.SortedKeys(auth.Env()), auth.Base().RequiredEnv...)
+		sort.Strings(names)
+		add("sign-in", names)
+	}
+	launch := viewMap(view, "launch")
+	for _, name := range util.SortedKeys(launch) {
+		if ctx.ConfigDir != "" && launch[name] == ctx.ConfigDir {
+			add("config folder", []string{name})
+		}
+	}
+	return out
+}
+
 // InspectCell is what doctor, validate and prepare report about one cell's
 // environment. Returns (report, view): the report holds no env values except
 // identity output, the view holds secrets. Commands honor ctx.Go.
@@ -1001,8 +1037,21 @@ func InspectCell(sp, cell M, h plugin.Harness, auth plugin.Auth, runner plugin.R
 		}
 	}
 	sort.Strings(restored)
+	configuration := ConfigurationControls(cell, h, auth)
+	notPassed, envWarning := []string{}, ""
+	if prefix := builtin.WrapperPrefixOf(runner); prefix != nil {
+		if env, _, _ := prefix.Reach(); env != "yes" {
+			configuration["known_where_worker_runs"] = false
+			configuration["note"] = util.Str(configuration["note"]) + " The worker runs behind runner.prefix: ajx cannot know which " +
+				"configuration it loads there, nor whether that is clean."
+		}
+		envWarning, notPassed = prefix.EnvWarning(setForWorker(sp, cell, auth, ctx, view))
+	}
 	report := M{
 		"local_runner":         local,
+		"runs_here":            local || runsHere(runner),
+		"env_warning":          envWarning,
+		"env_not_passed_on":    util.List(notPassed),
 		"harness_settings":     settings,
 		"tool_shell":           toolShell,
 		"tool_shell_probed":    shellVars != nil,
@@ -1010,7 +1059,7 @@ func InspectCell(sp, cell M, h plugin.Harness, auth plugin.Auth, runner plugin.R
 		"collisions":           util.List(CollisionFindings(sp, cell, auth, view)),
 		"snapshot_restored":    util.List(restored),
 		"errors":               util.List(viewErrors(view)),
-		"configuration":        ConfigurationControls(cell, h, auth),
+		"configuration":        configuration,
 		"shell_startup":        ShellStartupControls(cell, ctx),
 		"aws_settings_sources": awsSettingsSources(view),
 	}
@@ -1058,6 +1107,9 @@ func Warnings(report M, auth plugin.Auth, view M) []string {
 		out = append(out, name+" is reset before every tool command from the harness's shell snapshot (taken from a login "+
 			"shell with your rc files), so the agent may not see the value ajx sets; not probed")
 	}
+	if w := util.Str(report["env_warning"]); w != "" {
+		out = append(out, w)
+	}
 	if util.Truthy(report["local_runner"]) && !util.Truthy(report["tool_shell_probed"]) {
 		out = append(out, fmt.Sprintf("could not probe the agent's tool shell (%s -c); [env] overrides are unchecked", ViewShell(view)))
 	}
@@ -1101,7 +1153,7 @@ func Record(report M) M {
 		"tool_shell_probed": report["tool_shell_probed"], "collisions": report["collisions"],
 		"snapshot_restored": report["snapshot_restored"], "errors": report["errors"], "overrides": overrides,
 		"configuration": report["configuration"], "shell_startup": report["shell_startup"],
-		"aws_settings_sources": report["aws_settings_sources"]}
+		"aws_settings_sources": report["aws_settings_sources"], "env_not_passed_on": report["env_not_passed_on"]}
 }
 
 // RecordedNotes is one sentence per recorded override or collision

@@ -25,7 +25,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import erroroutput, known_values, owncopy, spec as specmod
+from . import erroroutput, known_values, owncopy, plugins, spec as specmod
 from .auth_lines import ANSI, PASSED_TEST, auth_errors_of, auth_lines_seen, check_auth_errors_of
 from .base import AWS_CREDENTIAL_ENV, Auth, excerpt, probe_failure, unchecked_probe
 from .util import child_env, env_name_matches, run_shell
@@ -497,6 +497,15 @@ def _aws_settings_sources(view):
     return [{"source": source, "names": sorted(names)} for source, names in sorted(grouped.items())]
 
 
+def _set_for_worker(spec, cell, auth, ctx, view):
+    """What ajx sets for the worker as (what it is, name): the trial's [env], the sign-in and the config folder. Names only."""
+    out = [("[env]", name) for table in (spec["env"], cell.get("env") or {}) for name in sorted(table)]
+    if auth is not None:
+        out += [("sign-in", name) for name in sorted([*auth.env(), *auth.required_env])]
+    folder = str(ctx.get("config_dir") or "")
+    return out + [("config folder", name) for name, value in sorted(view["launch"].items()) if folder and str(value) == folder]
+
+
 def inspect_cell(spec, cell, harness, auth, runner, cwd, ctx, identities=False):
     """What doctor, validate and prepare report about one cell's environment. Returns (report, view);
     the report holds no env values except identity output, the view holds secrets."""
@@ -506,8 +515,20 @@ def inspect_cell(spec, cell, harness, auth, runner, cwd, ctx, identities=False):
         view.update(effective=dict(view["process"]), settings=[], source={})
     shell_vars = shell_env(view["shell"], view["effective"], cwd) if local else None
     observed = getattr(harness, "tool_shell_observed", False)
+    configuration, runs_here, env_warning, not_passed = configuration_controls(cell, harness, auth), local, "", []
+    if isinstance(runner, plugins.get("runner", "wrapper")):
+        prefix = runner.prefix()
+        env, _, runs_here = prefix.reach()
+        if env != "yes":
+            configuration["known_where_worker_runs"] = False
+            configuration["note"] += (" The worker runs behind runner.prefix: ajx cannot know which configuration it loads "
+                                      "there, nor whether that is clean.")
+        env_warning, not_passed = prefix.env_warning(_set_for_worker(spec, cell, auth, ctx, view))
     report = {
         "local_runner": local,
+        "runs_here": runs_here,   # on this machine and as this user
+        "env_warning": env_warning,
+        "env_not_passed_on": not_passed,
         "harness_settings": [{"source": s, "names": sorted(v)} for s, v in view["settings"]],
         "tool_shell": (f"{view['shell']} -c" + ("" if observed else " (assumed)")) if local else None,
         "tool_shell_probed": shell_vars is not None,
@@ -516,7 +537,7 @@ def inspect_cell(spec, cell, harness, auth, runner, cwd, ctx, identities=False):
         "snapshot_restored": sorted(n for n in (*spec["env"], *(cell.get("env") or {}))
                                     if n in getattr(harness, "tool_shell_restores", ())),
         "errors": view["errors"],
-        "configuration": configuration_controls(cell, harness, auth),
+        "configuration": configuration,
         "shell_startup": shell_startup_controls(cell, ctx),
         "aws_settings_sources": _aws_settings_sources(view),
     }
@@ -542,6 +563,8 @@ def warnings(report, auth, view):
     for name in report.get("snapshot_restored") or []:
         out.append(f"{name} is reset before every tool command from the harness's shell snapshot (taken from a login "
                    "shell with your rc files), so the agent may not see the value ajx sets; not probed")
+    if report.get("env_warning"):
+        out.append(report["env_warning"])
     if report["local_runner"] and not report["tool_shell_probed"]:
         out.append(f"could not probe the agent's tool shell ({view['shell']} -c); [env] overrides are unchecked")
     return out
@@ -569,7 +592,7 @@ def record(report):
             "tool_shell_probed": report["tool_shell_probed"], "collisions": report["collisions"],
             "snapshot_restored": report["snapshot_restored"], "errors": report["errors"],
             "configuration": report.get("configuration"), "shell_startup": report.get("shell_startup"),
-            "aws_settings_sources": report.get("aws_settings_sources"),
+            "aws_settings_sources": report.get("aws_settings_sources"), "env_not_passed_on": report.get("env_not_passed_on"),
             "overrides": [{k: f[k] for k in ("name", "origin", "settings_source", "shell_startup", "model_affected")}
                           for f in report["overrides"]]}
 
