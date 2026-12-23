@@ -14,6 +14,7 @@ import secrets
 import select
 import signal
 import subprocess
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -112,6 +113,87 @@ def write_json(path, data):
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+
+# Every report page ajx writes ends with a mark: a comment with the hash of the text above it. A page whose mark
+# does not fit was changed by a person (or is from an ajx without marks), and is never replaced without a copy.
+# internal/util/page.go writes the same marks.
+_PAGE_MARK = re.compile(r"^<!-- ajx page [0-9a-f]{64} -->\n?", re.M)
+# What differs between two renderings of the same page: when and by which ajx it was made.
+_PAGE_MADE = re.compile(rb"Generated \d{4}-\d\d-\d\dT[\d:.]+Z|<dt>Skill revision</dt><dd>[^<]*</dd>")
+
+
+def unmark_page(text):
+    return _PAGE_MARK.sub("", text)
+
+
+def mark_page(text):
+    """`text` with its mark as the last line."""
+    text = text if text.endswith("\n") else text + "\n"
+    return f"{text}<!-- ajx page {sha256_bytes(text.encode('utf-8'))} -->\n"
+
+
+def edited_page(path):
+    """(whether `path` holds anything but a page exactly as ajx wrote it, what it holds). A missing or empty file
+    is not edited; a link, or a file that cannot be read, may be a person's."""
+    try:
+        mode = os.lstat(path).st_mode
+    except OSError:
+        return False, b""  # nothing is there, or nothing can be: the write says why
+    if not stat.S_ISREG(mode):
+        return not stat.S_ISDIR(mode), b""
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return True, b""
+    if not data.strip():
+        return False, b""
+    text, mark, _ = data.rpartition(b"<!-- ajx page ")
+    if not mark:
+        return True, data
+    try:
+        return data != mark_page(text.decode("utf-8")).encode("utf-8"), data
+    except UnicodeDecodeError:
+        return True, data
+
+
+def write_page(path, text):
+    """Write a report page with its mark. A page a person changed is first moved to <name>.earlier<ext> beside it,
+    and that is said on standard error (standard output is a path or a JSON document)."""
+    path = Path(path)
+    edited, old = edited_page(path)
+    if edited and _PAGE_MADE.sub(b"", old) != _PAGE_MADE.sub(b"", text.encode("utf-8")):  # the same words: nothing is lost
+        kept, n = path.with_name(f"{path.stem}.earlier{path.suffix}"), 1
+        while os.path.lexists(kept):
+            n += 1
+            kept = path.with_name(f"{path.stem}.earlier-{n}{path.suffix}")
+        try:
+            path.rename(kept)
+        except OSError as exc:
+            raise OSError(f"{path} was changed after ajx wrote it. It was not replaced, because the changed version "
+                          f"could not be kept: {exc}") from exc
+        why = ("was changed after ajx wrote it" if _PAGE_MARK.search(old.decode("utf-8", "replace"))
+               else "was changed, or an older ajx wrote it")
+        try:
+            print(f"{path} {why}. That version is kept as {kept.name}", file=sys.stderr or io.StringIO())
+        except OSError:
+            pass  # nobody reads the notes; the kept file is there all the same
+    tmp = path.with_name(f"{path.name}.{secrets.token_hex(4)}.tmp")
+    try:  # whole or not at all: a page cut by a full disk or a kill would look like one a person changed
+        tmp.write_text(mark_page(text), encoding="utf-8")
+        if path.is_file():  # a page others may read stays one
+            tmp.chmod(stat.S_IMODE(path.stat().st_mode))
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def kept_pages(folder):
+    """The names of the pages in `folder` that write_page kept for the person."""
+    try:
+        return sorted(n for n in os.listdir(folder) if re.fullmatch(r".+\.earlier(-\d+)?\.(md|html)", n))
+    except OSError:
+        return []
 
 
 def read_jsonl(path):

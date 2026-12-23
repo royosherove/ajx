@@ -718,6 +718,20 @@ class DemoRunTest(ServerCase):
         exported = self.request("/api/export", {"run": "demo-r1"})
         self.assertEqual(exported[0], 200)
         self.assertEqual(len(json.loads(exported[2])["files"]), 3)
+        # an exported file the person changed is replaced only after a question about what it holds now
+        asks = Path(self.trial).parent / "ajx-reports/orders-cli/console-demo/share/demo-r1/asks.md"
+        self.assertEqual(self.request("/api/export", {"run": "demo-r1"})[0], 200)
+        asks.write_text(asks.read_text() + "Reviewed by me\n")
+        status, _, raw = self.request("/api/export", {"run": "demo-r1"})
+        changed = json.loads(raw)["changed"]
+        self.assertEqual((status, [c["name"] for c in changed]), (409, ["asks.md"]))
+        asks.write_text(asks.read_text() + "And again\n")
+        answer = {"run": "demo-r1", "replace": {c["name"]: c["sha256"] for c in changed}}
+        self.assertEqual(self.request("/api/export", answer)[0], 409)
+        self.assertIn("And again", asks.read_text())
+        answer["replace"] = {"asks.md": console.sha256_bytes(asks.read_bytes())}
+        self.assertEqual(self.request("/api/export", answer)[0], 200)
+        self.assertNotIn("Reviewed by me", asks.read_text())
 
 
 class StopTest(DemoCase):
