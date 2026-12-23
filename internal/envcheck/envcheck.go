@@ -94,14 +94,16 @@ var PermissionPatterns = []string{
 // AuthErrorPatterns are the compiled credential and permission patterns.
 var AuthErrorPatterns = compileAll(append(append([]string{}, CredentialPatterns...), PermissionPatterns...))
 
-// loosePatterns also match what a good product prints: the name of a test, a
-// request log, a page. They count on error output, not on standard output.
-var loosePatterns = append([]string{
+// loosePatterns also match what a good product or its test runner prints: the
+// name of a test, a log line, a page. They count on error output, not on
+// standard output.
+var loosePatterns = append([]string{CredentialPatterns[0], CredentialPatterns[12],
 	`(?i)\b(token|credentials?)( has| have| is)? expired\b`,
 	`(?i)\bno (existing |valid )?credentials (found|provided|available)\b`,
-	`(?i)\bbad credentials\b`}, PermissionPatterns[2:]...)
+	`(?i)\bbad credentials\b`}, PermissionPatterns...)
 
-var ssoExpired = regexp.MustCompile(`(?i)\btoken has expired and refresh failed\b`)
+// What a program inside a script says about its sign-in, in whole sentences.
+var signInSentence = regexp.MustCompile(`(?i)\btoken has expired and refresh failed\b|\bAn error occurred \([A-Za-z.]+\) when calling the \w+ operation\b`)
 
 // passedTest is how test runners begin or end the line of a test that passed.
 var passedTest = regexp.MustCompile(`^\s*([✓✔√]|ok \d|(--- )?PASS(ED)?\b)|\b(PASSED|ok)\s*(\[\s*\d+%\])?$`)
@@ -109,9 +111,10 @@ var passedTest = regexp.MustCompile(`^\s*([✓✔√]|ok \d|(--- )?PASS(ED)?\b)|
 // CheckAuthErrors are the credential errors a shell check printed. Error
 // output counts as it is. Standard output is often the product's own, so it
 // counts only where the command sends error output there (`2>&1`), and then not:
-// the line of a passed test, a line that expect_stdout asks for, words that
-// stand in the check's own command, and words that products print too, unless a
-// program that signs in (aws, gcloud, gh, ...) runs in the command.
+// the line of a passed test, words that expect_stdout asks for, and words that
+// stand in the check's own command. Unless a program that signs in (aws, gcloud,
+// gh, ...) runs in the command, only whole sentences count, not a bare error
+// code: test runners print those for good products.
 func CheckAuthErrors(check M, stdout, stderr string) []string {
 	hits := AuthErrorLines(stderr)
 	cmd := util.S(check["run"])
@@ -123,13 +126,25 @@ func CheckAuthErrors(check M, stdout, stderr string) []string {
 		wanted = nil
 	}
 	own, signsIn := strings.ToLower(cmd), spec.SignsIn(cmd)
+	asked := func(at []int, line string) bool { // expect_stdout is about these very words, not only about the line
+		for _, w := range allMatches(wanted, line) {
+			if w[0] < at[1] && at[0] < w[1] {
+				return true
+			}
+		}
+		return false
+	}
 	for _, line := range SplitLines(stdout) {
 		line = strings.TrimSpace(line)
-		if passedTest.MatchString(line) || wanted != nil && wanted.MatchString(line) || !signsIn && !strictAuthError(line) {
+		if passedTest.MatchString(line) || !signsIn && !strictAuthError(line) {
 			continue
 		}
 		for _, p := range AuthErrorPatterns {
-			if found := p.FindString(line); found != "" && !strings.Contains(own, strings.ToLower(found)) {
+			at := p.FindStringIndex(line)
+			if at == nil || strings.Contains(own, strings.ToLower(line[at[0]:at[1]])) || asked(at, line) {
+				continue
+			}
+			{
 				if clipped := util.Clip(line, 240); len(hits) < 5 && !util.Contains(hits, clipped) {
 					hits = append(hits, clipped)
 				}
@@ -140,13 +155,20 @@ func CheckAuthErrors(check M, stdout, stderr string) []string {
 	return hits
 }
 
+func allMatches(p *regexp.Regexp, line string) [][]int {
+	if p == nil {
+		return nil
+	}
+	return p.FindAllStringIndex(line, -1)
+}
+
 func strictAuthError(line string) bool {
 	for _, p := range AuthErrorPatterns {
 		if !util.Contains(loosePatterns, p.String()) && p.MatchString(line) {
 			return true
 		}
 	}
-	return ssoExpired.MatchString(line)
+	return signInSentence.MatchString(line)
 }
 
 func compileAll(patterns []string) []*regexp.Regexp {

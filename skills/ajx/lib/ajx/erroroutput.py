@@ -13,14 +13,16 @@ SIGNS_IN = frozenset((
 SIGNS_NOWHERE_IN = frozenset((
     "test [ [[ command type which hash grep egrep fgrep rg ls cat head tail wc stat find diff cmp cd pwd echo printf true false : "
     "rm mkdir touch mv cp ln chmod sort uniq cut tr sed awk jq tee kill pkill pgrep ps sleep wait read date basename dirname "
-    "readlink realpath file sha256sum shasum md5sum exit return export set unset local source . lsof curl wget nc fi done esac "
+    "readlink realpath file sha256sum shasum md5sum exit return export set unset local source . lsof curl wget nc sqlite3 docker podman fi done esac "
     "for case").split())
 _NEGATES = ("!", "if", "elif", "while", "until")  # its failure does not fail the check
 _PREFIX = (*_NEGATES, "then", "else", "do", "time", "env", "sudo", "nohup", "timeout")
 _CLOSES = ("fi", "done", "esac")
 _SHOWS = ("tee", "cat", "head", "tail", "sort", "uniq", "sed", "awk")
 
-_QUOTED_SCRIPT = re.compile(r"\b(?:ba|da|z)?sh\s+-[a-z]*c\s+'([^']*)'", re.A)
+_QUOTED_SCRIPT = re.compile(r"""\b(?:(?:ba|da|z)?sh\s+(?:-\S+\s+(?:pipefail\s+)?)*?-[a-z]*c|eval)\s+(?:'([^']*)'|"((?:[^"\\]|\\.)*)")""", re.A)
+_ESCAPED = re.compile(r'\\(["$\\`])')
+_INTERPRETER = re.compile(r"python[0-9.]*|node|ruby|perl|php")
 _QUOTED_TEXT = re.compile(r"""'[^']*'|"(?:[^"$`\\]|\\.|\$[^("`])*\"""", re.A)
 _VARIABLE = re.compile(r"\$\{[^}]*\}")
 _COMMENT = re.compile(r"(^|\s)#.*$", re.A | re.M)
@@ -31,7 +33,6 @@ _FILE = re.compile(r"([0-9]?)>[>|]?\s*([^\s;|&()<>]+)", re.A)
 _OPERATOR = re.compile(r"\$\(|&&|\|\||[;|&()\n`]|(?:^|\s)[{}](?:\s|\Z)", re.A)
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 _DURATION = re.compile(r"(-.*|[0-9.]+[smhd]?)")
-_SHOWS_VARIABLE = re.compile(r"\b(echo|printf)\b", re.A)
 _EMPTY_TEST = re.compile(r"-z\s|!=", re.A)
 
 
@@ -60,13 +61,15 @@ class _Part:
             word = words.pop(0)
             waits = waits or word == "timeout"
             self.negated = self.negated or word in _NEGATES
+        if words and words[0].startswith("/"):  # the program, wherever it is installed
+            words[0] = words[0].rpartition("/")[2]
         self.words = words
         # only what follows a closing bracket, `fi`, `done` or `esac`
         self.group = (before == ")" and not words) or (len(words) == 1 and words[0] in _CLOSES)
 
 
 def _parts(cmd):
-    s = _QUOTED_SCRIPT.sub(r"( \1 )", cmd.replace("\\\n", " "))
+    s = _QUOTED_SCRIPT.sub(lambda m: "( " + (m[1] or "") + _ESCAPED.sub(r"\1", m[2] or "") + " )", cmd.replace("\\\n", " "))
     s = _QUOTED_TEXT.sub("_", s).replace('"', " ")  # what is left in quotes has a command inside
     s = _INPUT.sub(" ", _COMMENT.sub(" ", _VARIABLE.sub("_", s))).replace("|&", " 2>&1 |")
     s = _FD.sub(" \x01\\1=\\2 ", s)
@@ -100,15 +103,33 @@ def signs_in(cmd):
 
 def _pipe_shows(rest):
     """What goes into this pipe comes out of the check."""
-    if not rest or not rest[0].words or rest[0].words[0] not in _SHOWS or {"1:", "b:"} & set(rest[0].redirects):
-        return False
-    return rest[0].after != "|" or _pipe_shows(rest[1:])
+    for part in rest:
+        if not part.words or part.words[0] not in _SHOWS or {"1:", "b:"} & set(part.redirects):
+            return False
+        if part.after != "|":
+            return True
+    return False
+
+
+def _stays_local(words):
+    """This call of a program that can sign in, or run anything, does not."""
+    second = ""
+    for second in words[1:]:
+        if second in ("--version", "--help", "-h") or not second.startswith("-"):
+            break
+    if words[0] in SIGNS_NOWHERE_IN:
+        return True
+    if words[0] in SIGNS_IN:
+        return second in ("--version", "--help", "-h", "version", "help", "fmt", "validate", "lint", "template", "completion")
+    if words[0] == "git":
+        return second not in ("ls-remote", "fetch", "pull", "push", "clone")
+    return bool(_INTERPRETER.fullmatch(words[0])) and len(words) > 1 and words[1].startswith("-")  # a one-line test
 
 
 def _decides(parts, i, start, failure_wanted):
     """A failed sign-in in this command can decide the check unseen."""
     part = parts[i]
-    if not part.words or part.words[0] in SIGNS_NOWHERE_IN:
+    if not part.words or _stays_local(part.words):
         return False
     if part.words[0] in SIGNS_IN or failure_wanted or part.negated or parts[start].negated:
         return True
@@ -123,11 +144,14 @@ def error_output(cmd, expects_failure=False):
     credential errors there too. hidden: the command whose error output nobody sees (`2>/dev/null`, a pipe
     into `grep -q`) although a failed sign-in in it would decide the check."""
     parts, merged, hidden, start = _parts(cmd), False, "", 0
+    # an echo or printf whose text comes out: it can be that of a captured command
+    shows_text = any(p.words and p.words[0] in ("echo", "printf") and not p.captured and (p.after != "|" or _pipe_shows(parts[i + 1:]))
+                     for i, p in enumerate(parts))
     for i, part in enumerate(parts):
         if part.before != "|":
             start = i  # where the pipeline of this part begins
         out, err = "shown", "error"
-        if part.captured and not _SHOWS_VARIABLE.search(cmd) or part.after == "|" and not _pipe_shows(parts[i + 1:]):
+        if part.captured and not shows_text or part.after == "|" and not _pipe_shows(parts[i + 1:]):
             out = "gone"
         for redirect in part.redirects:
             if redirect == "2=1":
@@ -144,9 +168,10 @@ def error_output(cmd, expects_failure=False):
         if err != "gone" or hidden:
             continue
         # a redirect behind a bracket, `fi` or `done` is that of the commands before it
-        for j in range(i) if part.group else (i,):
-            wanted = expects_failure or (not part.group and part.captured and bool(_EMPTY_TEST.search(cmd)))
-            if _decides(parts, j, j if part.group else start, wanted):
+        # and one of a bare `exec` that of everything after it
+        for j in range(i) if part.group else range(i + 1, len(parts)) if part.words == ["exec"] else (i,):
+            wanted = expects_failure or (j == i and part.captured and bool(_EMPTY_TEST.search(cmd)))
+            if _decides(parts, j, start if j == i else j, wanted):
                 hidden = parts[j].text
                 break
     return merged, hidden

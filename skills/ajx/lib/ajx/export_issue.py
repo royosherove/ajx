@@ -968,8 +968,13 @@ def ask_issue(run_dir, ask_id, *, home=None):
     stop = _str(run.get("task_stop_reason")) or _str(execute.get("stop_reason"))
     if stop and stop != "completed":
         w.add(f"Note: the agent's run did not complete (stop reason {w.span(stop)}), so the evidence may be partial.\n")
-    verified = _str(task_outcome(run.get("task_outcome_verified"), state))
-    doubt = verdict_doubt(None, run.get("checks_with_auth_errors"), state)
+    verify = _read_object(run_dir / "verify.json") or {}
+    if verify.get("outcome"):  # the checks can have run again since
+        verdict, auth_errors = verify["outcome"], verify.get("checks_with_auth_errors")
+    else:
+        verdict, auth_errors = run.get("task_outcome_verified"), run.get("checks_with_auth_errors")
+    verified = _str(task_outcome(verdict, state))
+    doubt = verdict_doubt(None, auth_errors if isinstance(auth_errors, list) else None, state)
     if verified and doubt:
         w.add(f"Note: the task's verified outcome was {w.span(verified)} ({doubt}).\n")
     elif verified and verified != "succeeded":

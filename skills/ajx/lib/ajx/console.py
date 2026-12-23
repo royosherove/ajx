@@ -1216,7 +1216,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
     left = abandoned.look(d, st)
     if left:
         left = {**left, "may_run": abandoned.may_run(left), "short": abandoned.short(left),
-                "text": abandoned.text(left, rid, _trial_argument(spec, out), CLI)}
+                "text": abandoned.text(left, rid, abandoned.repair_command(_trial_path(spec, out), out, rid, True, CLI))}
         if left["may_run"]:
             recovery.insert(0, {"stages": STOP_STAGES, "label": STAGE_SETS[STOP_STAGES],
                                 "command": f"ajx run <trial> --runs {rid} --stages {STOP_STAGES}",
@@ -1275,10 +1275,9 @@ def _run_view(spec, out, rid, planned, feed_limit):
     return view
 
 
-def _trial_argument(spec, out):
-    """The trial's file for a command that pastes from any folder."""
-    path = str((spec or {}).get("path") or (read_json(Path(out) / "matrix-plan.json", {}) or {}).get("trial_file") or "")
-    return "'" + path.replace("'", "'\"'\"'") + "'" if path else "<trial>"
+def _trial_path(spec, out):
+    """The trial's file, also when it cannot be read now."""
+    return str((spec or {}).get("path") or (read_json(Path(out) / "matrix-plan.json", {}) or {}).get("trial_file") or "")
 
 
 def _runs(spec, out, feed_limit):

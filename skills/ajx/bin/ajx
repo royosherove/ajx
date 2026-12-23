@@ -1040,7 +1040,7 @@ def cmd_status(args):
         if waits:
             print(f"  {d.name}: stopped before its report was written; run the trial again to finish it")
         if left:
-            print(f"  {abandoned.text(left, d.name, _trial_argument(path, out, spec), consolemod.CLI)}")
+            print(f"  {abandoned.text(left, d.name, _repair_command(path, out, d.name, spec))}")
     for line in cleanup:
         print(f"CLEANUP NOT CONFIRMED {line}")
     if cleanup and not redo:
@@ -1063,12 +1063,16 @@ def cmd_status(args):
     return 1 if bad else 0
 
 
-def _trial_argument(path, out, spec):
-    """The trial's file for a command that pastes from any folder: the one given, else the one the output
-    folder names."""
+def _repair_command(path, out, run_id, spec):
+    """Resumes one attempt of this output folder, from any folder."""
     if not spec:
         path = Path((read_json(out / "matrix-plan.json", {}) or {}).get("trial_file") or "")
-    return _quoted(os.path.abspath(path)) if path.is_file() else "<trial>"
+        try:
+            spec = specmod.load(path, cleanup_only=True) if path.is_file() else None
+        except Exception:  # noqa: BLE001 - the command itself will name what is wrong with the file
+            spec = None
+    own = not spec or os.path.realpath(spec["trial"]["output_dir"]) == os.path.realpath(out)
+    return abandoned.repair_command(os.path.abspath(path) if path.is_file() else "", os.path.abspath(out), run_id, own, consolemod.CLI)
 
 
 def _trial_of(out, spec):

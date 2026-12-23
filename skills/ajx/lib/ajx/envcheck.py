@@ -96,13 +96,14 @@ def auth_error_lines(*texts, limit=5):
     return hits[:limit]
 
 
-# These also match what a good product prints: the name of a test, a request log, a page. They count on
-# error output, not on standard output.
-_LOOSE = (
+# These also match what a good product or its test runner prints: the name of a test, a log line, a page.
+# They count on error output, not on standard output.
+_LOOSE = (CREDENTIAL_PATTERNS[0], CREDENTIAL_PATTERNS[12],
     r"(?i)\b(token|credentials?)( has| have| is)? expired\b",
     r"(?i)\bno (existing |valid )?credentials (found|provided|available)\b",
-    r"(?i)\bbad credentials\b", *PERMISSION_PATTERNS[2:])
-_SSO_EXPIRED = re.compile(r"(?i)\btoken has expired and refresh failed\b")
+    r"(?i)\bbad credentials\b", *PERMISSION_PATTERNS)
+# What a program inside a script says about its sign-in, in whole sentences.
+_SIGN_IN_SENTENCE = re.compile(r"(?i)\btoken has expired and refresh failed\b|\bAn error occurred \([A-Za-z.]+\) when calling the \w+ operation\b", re.A)
 # How test runners begin or end the line of a test that passed.
 _PASSED_TEST = re.compile(r"^\s*([✓✔√]|ok \d|(--- )?PASS(ED)?\b)|\b(PASSED|ok)\s*(\[\s*\d+%\])?$", re.A)
 
@@ -110,8 +111,9 @@ _PASSED_TEST = re.compile(r"^\s*([✓✔√]|ok \d|(--- )?PASS(ED)?\b)|\b(PASSED
 def check_auth_errors(check, stdout, stderr):
     """The credential errors a shell check printed. Error output counts as it is. Standard output is often the
     product's own, so it counts only where the command sends error output there (`2>&1`), and then not: the
-    line of a passed test, a line that expect_stdout asks for, words that stand in the check's own command, and
-    words that products print too, unless a program that signs in (aws, gcloud, gh, ...) runs in the command."""
+    line of a passed test, words that expect_stdout asks for, and words that stand in the check's own command.
+    Unless a program that signs in (aws, gcloud, gh, ...) runs in the command, only whole sentences count, not a
+    bare error code: test runners print those for good products."""
     hits, cmd = auth_error_lines(stderr), check.get("run") or ""
     if check.get("type") != "shell" or not isinstance(cmd, str) or not erroroutput.error_output(cmd)[0]:
         return hits
@@ -122,16 +124,17 @@ def check_auth_errors(check, stdout, stderr):
     own, signs_in = cmd.lower(), erroroutput.signs_in(cmd)
     for line in (stdout or "").splitlines():
         line = line.strip()
-        if _PASSED_TEST.search(line) or wanted and wanted.search(line) or not signs_in and not _strict_auth_error(line):
+        if _PASSED_TEST.search(line) or not signs_in and not _strict_auth_error(line):
             continue
-        found = (p.search(line) for p in AUTH_ERROR_PATTERNS)
-        if any(m and m[0].lower() not in own for m in found) and len(hits) < 5 and line[:240] not in hits:
+        found = [m for m in (p.search(line) for p in AUTH_ERROR_PATTERNS) if m and m[0].lower() not in own]
+        asked = [m.span() for m in wanted.finditer(line)] if wanted and found else []  # about these very words
+        if any(not any(start < m.end() and m.start() < end for start, end in asked) for m in found) and len(hits) < 5 and line[:240] not in hits:
             hits.append(line[:240])
     return hits
 
 
 def _strict_auth_error(line):
-    return bool(_SSO_EXPIRED.search(line) or any(p.search(line) for p in AUTH_ERROR_PATTERNS if p.pattern not in _LOOSE))
+    return bool(_SIGN_IN_SENTENCE.search(line) or any(p.search(line) for p in AUTH_ERROR_PATTERNS if p.pattern not in _LOOSE))
 
 
 def shown(name, value):
