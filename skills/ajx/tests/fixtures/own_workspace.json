@@ -13,13 +13,13 @@
   },
   {
    "name": "worktree",
-   "make": "git init -q repo && cd repo && echo one > app.txt && git add . && git commit -qm one && echo two >> app.txt && git commit -qam two && git worktree add -q ../wt -b feature && cd ../wt && echo A > draft.txt && git add draft.txt && echo B > draft.txt && echo wip >> app.txt && echo new > untracked.txt",
+   "make": "git init -q repo && cd repo && echo one > app.txt && git add . && git commit -qm one && echo two >> app.txt && git commit -qam two && mkdir .git/tool && echo key > .git/tool/key && git worktree add -q ../wt -b feature && cd ../wt && echo A > draft.txt && git add draft.txt && echo B > draft.txt && echo wip >> app.txt && echo new > untracked.txt",
    "fixture": "wt",
    "persons": [
     "repo",
     "wt"
    ],
-   "work": "git show :draft.txt | grep A && test ! -e .git/worktrees && git submodule update --init && git init -q && test -n \"$(git log --oneline)\" && echo w > w.txt && git add -A && git commit -qm agent && git reset -q --hard HEAD~1 && git checkout -q -b agent && echo s >> app.txt && git stash -q && git clean -fdxq && git gc -q"
+   "work": "test -e \"$(git rev-parse --git-common-dir)/tool/key\" && git show :draft.txt | grep A && test ! -e .git/worktrees && git submodule update --init && git init -q && test -n \"$(git log --oneline)\" && echo w > w.txt && git add -A && git commit -qm agent && git reset -q --hard HEAD~1 && git checkout -q -b agent && echo s >> app.txt && git stash -q && git clean -fdxq && git gc -q"
   },
   {
    "name": "worktree with a Python environment in its own folder",
@@ -286,6 +286,39 @@
    ],
    "workspace_root": "proj/ws",
    "work": "bin/tool 1 && bin/doc && . bin/activate && tool 2 && test -e changed-by-1 && test -e changed-by-2 && test -e doc"
+  },
+  {
+   "name": "active Python environment, workspace inside the starting files",
+   "make": "mkdir proj && cd proj && @PYTHON@ -m venv --without-pip .venv && for n in tool long; do { if [ $n = tool ]; then echo \"#!$PWD/.venv/bin/python3\"; else printf \"#!/bin/sh\\n'''exec' \\\"$PWD/.venv/bin/python3\\\" \\\"\\$0\\\" \\\"\\$@\\\"\\n' '''\\n\"; fi; printf 'import sys\\nopen(sys.prefix + \"/changed-by-\" + sys.argv[1], \"w\").close()\\n'; } > .venv/bin/$n && chmod +x .venv/bin/$n; done",
+   "fixture": "proj",
+   "persons": [
+    "proj"
+   ],
+   "env": {
+    "VIRTUAL_ENV": "@R@/proj/.venv",
+    "PATH": "@R@/proj/.venv/bin:@PATH@"
+   },
+   "work": "tool 1 && test -e .venv/changed-by-1 && test \"$VIRTUAL_ENV\" -ef .venv",
+   "workspace_root": "proj/ws"
+  },
+  {
+   "name": "worktree inside the .git folder",
+   "make": "git init -q repo && cd repo && echo one > app.txt && git add . && git commit -qm one && echo two >> app.txt && git commit -qam two && git worktree add -q .git/tool/sync -b sync && cd .git/tool/sync && echo A > draft.txt && git add draft.txt && echo B > draft.txt && echo wip >> app.txt && echo new > untracked.txt",
+   "fixture": "repo",
+   "persons": [
+    "repo",
+    "repo/.git/tool/sync"
+   ],
+   "work": "cd .git/tool/sync && test -n \"$(git log --oneline)\" && echo w > w.txt && git add -A && git commit -qm agent && git reset -q --hard HEAD~1 && git checkout -q -b agent && echo s >> app.txt && git stash -q && git clean -fdxq && git gc -q"
+  },
+  {
+   "name": "repositories kept as test data",
+   "make": "git init -q repo && cd repo && echo one > app.txt && git add . && git commit -qm one && echo two >> app.txt && git commit -qam two && git clone -q --bare . data.git && mkdir -p data.git/worktrees/w && echo /nowhere/w/.git > data.git/worktrees/w/gitdir && echo ../.. > data.git/worktrees/w/commondir && git -C data.git config core.worktree /nowhere && echo ../../gone > data.git/objects/info/alternates && git add -A && git commit -qm data",
+   "fixture": "repo",
+   "persons": [
+    "repo"
+   ],
+   "work": "test -z \"$(git status --short)\""
   }
  ]
 }

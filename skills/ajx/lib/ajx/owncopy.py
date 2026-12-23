@@ -15,11 +15,11 @@ from pathlib import Path
 
 from .spec import _inside
 
-# The parts of a repository that all its worktrees share (git's own list, in its path.c), without
-# "worktrees": the copy has one worktree.
-GIT_SHARED = ("HEAD", "annex", "branches", "config", "description", "hooks", "info", "lfs", "logs", "objects",
-              "packed-refs", "refs", "reftable", "remotes", "rr-cache", "shallow", "svn")
-# The parts below those that each worktree has for itself.
+# The entries of a repository that belong to one worktree (its index, a merge or rebase at work) or list others.
+# A worktree's copy takes the rest, also what other tools keep there; git's own list is in its path.c.
+GIT_OWN = re.compile(r"(?!HEAD$)(?:[A-Z_]+|index|sharedindex\..*|config\.worktree|worktrees|modules|rebase-.*|sequencer|"
+                     r"fsmonitor--daemon.*)")
+# The parts below the shared ones that each worktree has for itself.
 GIT_PRIVATE = ("info/sparse-checkout", "logs/HEAD", "logs/refs/bisect", "logs/refs/rewritten",
                "logs/refs/worktree", "refs/bisect", "refs/rewritten", "refs/worktree")
 
@@ -51,8 +51,10 @@ class _OwnCopy:
             if os.path.isfile(f"{dst}/HEAD") and os.path.isdir(f"{dst}/objects") and os.path.isdir(f"{dst}/refs"):
                 with _unsafe(src):  # a .git folder, a bare repository
                     self.settle_git(src, dst, None, moved=False)
-                if os.path.isdir(f"{dst}/modules"):  # of submodules, also those not checked out
-                    todo.append((os.path.realpath(f"{src}/modules"), f"{dst}/modules"))
+                # Below it: the repositories of submodules, also those not checked out, and worktrees that a tool
+                # keeps there.
+                todo += [(os.path.realpath(f"{src}/{entry.name}"), entry.path) for entry in os.scandir(dst)
+                         if entry.is_dir() and entry.name not in ("objects", "refs", "logs", "hooks", "info", "lfs", "annex", "worktrees")]
                 continue
             for entry in sorted(os.scandir(dst), key=lambda e: e.name):
                 source = os.path.join(src, entry.name)
@@ -95,7 +97,7 @@ class _OwnCopy:
         if os.path.isdir(f"{common}/reftable"):
             # Branches and each worktree's HEAD are in binary tables that cannot be merged: keep both, as git does.
             base, worktree = os.path.join(file, "common"), "../.."
-        _copy_repo(common, gitdir, base, file, lambda rel: rel.split("/")[0] not in GIT_SHARED or rel in GIT_PRIVATE)
+        _copy_repo(common, gitdir, base, file, lambda rel: GIT_OWN.fullmatch(rel) or rel in GIT_PRIVATE)
         if base != file:
             Path(file, "commondir").write_text("common\n")
             self.settle_git(gitdir, file, "..", moved=True)  # its own config.worktree
@@ -125,8 +127,11 @@ class _OwnCopy:
                 if not moved:
                     to = (os.path.relpath(self.workspace + place[len(self.fixture):], dst)
                           if os.path.isabs(value) and _inside(place, self.fixture) else "..")
+                odd = any(c in value for c in '\\"#;')
+                if not moved and not odd and not os.path.exists(place):
+                    return None  # git cannot work there either: a repository kept as test data stays as it is
                 if (place != os.path.normpath(os.path.join(dst, to)) and (moved or not _inside(place, self.workspace))
-                        or any(c in value for c in '\\"#;')):
+                        or odd):
                     return to
                 return None
             settled = _settle_core(text, change)
@@ -143,6 +148,8 @@ class _OwnCopy:
                 place = os.path.dirname(_resolve_from(os.path.join(src, "worktrees", name), back))
                 if _inside(place, self.fixture) and os.path.isfile(self.workspace + place[len(self.fixture):] + "/.git"):
                     continue
+                if not os.path.isdir(place):
+                    continue  # of nobody: a repository kept as test data stays as it is
             shutil.rmtree(f"{trees}/{name}")
         path = os.path.join(dst, "objects", "info", "alternates")
         if os.path.exists(path):
@@ -150,7 +157,8 @@ class _OwnCopy:
             lines = text.split("\n")
             for i, line in enumerate(lines):
                 if line and line[0] not in '/#"' and (moved or not os.path.isdir(os.path.join(dst, "objects", line))):
-                    lines[i] = os.path.normpath(os.path.join(src, "objects", line))
+                    full = os.path.normpath(os.path.join(src, "objects", line))
+                    lines[i] = full if os.path.isdir(full) else line
             if "\n".join(lines) != text:
                 _rewrite(path, "\n".join(lines))
 
@@ -323,7 +331,9 @@ def _copy_repo(common, gitdir, base, file, leave_out):
         return name.startswith("tmp_obj_") or name.endswith(".lock")
     for left in (2, 1, 0):
         try:
-            _copy_into(common, base, lambda rel: rel == "objects" or passing(rel) or leave_out(rel))
+            # A folder with a .git of its own is one more worktree, put there by a tool.
+            _copy_into(common, base, lambda rel: rel == "objects" or os.path.lexists(f"{common}/{rel}/.git")
+                       or passing(rel) or leave_out(rel))
             if gitdir:  # a submodule of the worktree is copied where it is checked out
                 _copy_into(gitdir, file, lambda rel: rel in ("commondir", "gitdir", "locked", "modules") or passing(rel))
             _copy_into(f"{common}/objects", f"{base}/objects", passing)
@@ -383,6 +393,8 @@ def own_env(spec, workspace, env, inherits):
             return None
         venv = os.path.normpath(venv)
         place = os.path.join(os.path.realpath(os.path.dirname(venv)), os.path.basename(venv)).rstrip("/")
+        if _inside(place, workspace):
+            return None  # the copy itself, when the workspace is inside the fixture
         if not _inside(place, fixture):
             # activate gives the real place of an environment that is a link in the fixture.
             # shortcut: only links directly in the fixture are looked at; walk it when deeper ones matter.
@@ -392,7 +404,7 @@ def own_env(spec, workspace, env, inherits):
         own = workspace + place[len(fixture):]
         # The worker may have removed the copy: that is no way back to the person's.
         return own if _inside(place, fixture) and (_is_venv(own) or _is_venv(place)) else None
-    for name in ("VIRTUAL_ENV", "CONDA_PREFIX"):
+    for name in ("VIRTUAL_ENV", "CONDA_PREFIX", "UV_PROJECT_ENVIRONMENT"):
         if own := copied(value(name)):
             env[name] = own
     dirs = value("PATH").split(":")

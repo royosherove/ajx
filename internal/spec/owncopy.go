@@ -50,8 +50,18 @@ func (c ownCopy) walk(src, dst string) error {
 		if err := c.settleGit(src, dst, "", false); err != nil { // a .git folder, a bare repository
 			return unsafe(src, err)
 		}
-		if modules := filepath.Join(dst, "modules"); isDir(modules) { // of submodules, also those not checked out
-			return c.walk(Resolve(filepath.Join(src, "modules")), modules)
+		// Below it: the repositories of submodules, also those not checked out, and worktrees that a tool keeps there.
+		parts, err := os.ReadDir(dst)
+		if err != nil {
+			return err
+		}
+		for _, e := range parts {
+			if !e.IsDir() || util.Contains([]string{"objects", "refs", "logs", "hooks", "info", "lfs", "annex", "worktrees"}, e.Name()) {
+				continue
+			}
+			if err := c.walk(Resolve(filepath.Join(src, e.Name())), filepath.Join(dst, e.Name())); err != nil {
+				return err
+			}
 		}
 		return nil
 	}
@@ -104,12 +114,16 @@ func rewrite(path, text string) error {
 
 // ---------------------------------------------------------------- git
 
-// gitShared are the parts of a repository that all its worktrees share (git's
-// own list, in its path.c), without "worktrees": the copy has one worktree.
-var gitShared = []string{"HEAD", "annex", "branches", "config", "description", "hooks", "info", "lfs", "logs", "objects",
-	"packed-refs", "refs", "reftable", "remotes", "rr-cache", "shallow", "svn"}
+// gitOwn reports whether the entry name of a repository belongs to one worktree
+// (its index, a merge or rebase at work) or lists others. A worktree's copy takes
+// the rest, also what other tools keep there; git's own list is in its path.c.
+func gitOwn(name string) bool {
+	return name != "HEAD" && gitOwnName.MatchString(name)
+}
 
-// gitPrivate are the parts below those that each worktree has for itself.
+var gitOwnName = regexp.MustCompile(`^(?:[A-Z_]+|index|sharedindex\..*|config\.worktree|worktrees|modules|rebase-.*|sequencer|fsmonitor--daemon.*)$`)
+
+// gitPrivate are the parts below the shared ones that each worktree has for itself.
 var gitPrivate = []string{"info/sparse-checkout", "logs/HEAD", "logs/refs/bisect", "logs/refs/rewritten",
 	"logs/refs/worktree", "refs/bisect", "refs/rewritten", "refs/worktree"}
 
@@ -156,8 +170,7 @@ func (c ownCopy) gitFile(src, dst string) error {
 		base, worktree = filepath.Join(file, "common"), "../.."
 	}
 	if err := copyRepo(common, gitdir, base, file, func(rel string) bool {
-		top, _, _ := strings.Cut(rel, "/")
-		return !util.Contains(gitShared, top) || util.Contains(gitPrivate, rel)
+		return gitOwn(rel) || util.Contains(gitPrivate, rel)
 	}); err != nil {
 		return err
 	}
@@ -205,7 +218,9 @@ func copyRepo(common, gitdir, base, file string, leaveOut func(rel string) bool)
 	var err error
 	for try := 0; try < 3; try++ {
 		if err = copyInto(common, base, "", func(rel string) bool {
-			return rel == "objects" || passing(rel) || leaveOut(rel)
+			// A folder with a .git of its own is one more worktree, put there by a tool.
+			_, err := os.Lstat(filepath.Join(common, rel, ".git"))
+			return err == nil || rel == "objects" || passing(rel) || leaveOut(rel)
 		}); err == nil && gitdir != "" {
 			// A submodule of the worktree is copied where it is checked out.
 			err = copyInto(gitdir, file, "", func(rel string) bool {
@@ -288,6 +303,9 @@ func (c ownCopy) settleGit(src, dst, worktree string, moved bool) error {
 			if !filepath.IsAbs(place) {
 				place = filepath.Join(dst, place)
 			}
+			if _, err := os.Stat(place); err != nil && !moved && !strings.ContainsAny(value, `\"#;`) {
+				return "" // git cannot work there either: a repository kept as test data stays as it is
+			}
 			if place != filepath.Join(dst, worktree) && (moved || !inside(place, c.workspace)) || strings.ContainsAny(value, `\"#;`) {
 				return worktree
 			}
@@ -315,6 +333,9 @@ func (c ownCopy) settleGit(src, dst, worktree string, moved bool) error {
 			if inside(place, c.fixture) && isFile(filepath.Join(c.workspace, strings.TrimPrefix(place, c.fixture), ".git")) {
 				continue
 			}
+			if !isDir(place) {
+				continue // of nobody: a repository kept as test data stays as it is
+			}
 		}
 		if err := os.RemoveAll(filepath.Join(trees, e.Name())); err != nil {
 			return err
@@ -329,7 +350,8 @@ func (c ownCopy) settleGit(src, dst, worktree string, moved bool) error {
 	}
 	lines := strings.Split(string(text), "\n")
 	for i, line := range lines {
-		if line != "" && !strings.ContainsAny(line[:1], `/#"`) && (moved || !isDir(filepath.Join(dst, "objects", line))) {
+		if line != "" && !strings.ContainsAny(line[:1], `/#"`) && (moved || !isDir(filepath.Join(dst, "objects", line))) &&
+			isDir(filepath.Join(src, "objects", line)) {
 			lines[i] = filepath.Join(src, "objects", line)
 		}
 	}
@@ -591,6 +613,9 @@ func OwnEnv(sp M, workspace string, env map[string]string, inherits bool) {
 			return ""
 		}
 		place := filepath.Join(Resolve(filepath.Dir(venv)), filepath.Base(venv))
+		if inside(place, workspace) {
+			return "" // the copy itself, when the workspace is inside the fixture
+		}
 		if !inside(place, fixture) {
 			// activate gives the real place of an environment that is a link in the fixture.
 			// shortcut: only links directly in the fixture are looked at; walk it when deeper ones matter.
@@ -609,7 +634,7 @@ func OwnEnv(sp M, workspace string, env map[string]string, inherits bool) {
 		}
 		return ""
 	}
-	for _, name := range []string{"VIRTUAL_ENV", "CONDA_PREFIX"} {
+	for _, name := range []string{"VIRTUAL_ENV", "CONDA_PREFIX", "UV_PROJECT_ENVIRONMENT"} {
 		if own := copied(value(name)); own != "" {
 			env[name] = own
 		}
