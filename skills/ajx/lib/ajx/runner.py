@@ -38,7 +38,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as wait_futures
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from datetime import date, time as clock
 from pathlib import Path
 from types import SimpleNamespace
@@ -46,7 +46,7 @@ from types import SimpleNamespace
 from . import agent_configuration, envcheck, environments, inputfiles, older, owncopy, plugins, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
-from . import known_values, leftout, util, worker_owner
+from . import held_sign_in, known_values, leftout, util, worker_owner
 from .base import TEXT_EVENT_MAX, probe_command
 from .builtin.generic import IMAGE_RECORD, DockerRunner, image_id
 from .util import (check_stop, child_env, clean, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
@@ -1051,6 +1051,8 @@ def _note_reporter_renewal(spec, config):
 
 def purge_left_reporter_folders(spec, scratch, log=lambda line: None):
     """Remove the private folders that a killed ajx left of the report call whose own folder is scratch."""
+    if held_sign_in.hold_left_call(spec, scratch):
+        return
     for left in util.ReporterFolder.left(spec, scratch):
         _note_reporter_renewal(spec, left.path)
         _purge_reporter_copy(left.path, log)
@@ -1077,7 +1079,10 @@ def _purge_old_synthesis_copy(spec, out, log):
     if (out / "synthesis").is_symlink():
         return   # it leads to a person's folder; the run refuses it next
     limit = int(spec["trial"].get("narrate_timeout_seconds") or 900) + 60
+    held_sign_in.tell_held_calls(out / "synthesis")
     for scratch in _reporter_folders(out / "synthesis"):
+        if held_sign_in.hold_left_call(spec, scratch):
+            continue
         purge_left_reporter_folders(spec, scratch, log)
         try:   # up to version 1.2.3 the copy lay in the output folder
             made = (scratch / "config").stat().st_mtime  # the copy's own time is that of the original
@@ -1335,7 +1340,7 @@ def made_elsewhere(run_dir, state):
     return _locate(run_dir, state)[1]
 
 
-class Run:
+class Run(held_sign_in.Holder):
     _check_leftovers = ()  # what the checks left running (util.Leftover)
     _wanted = STAGES  # the stages of this call
     cleaned_by_hand = False  # see run_matrix
@@ -1704,7 +1709,9 @@ class Run:
         root = Path(self.spec["trial"]["workspace_root"])
         util.agent_folders(root, [])
         if self.state.get("paths"):  # ajx was killed in an earlier prepare: its folders are about to be forgotten
+            self._refuse_when_held()
             self._leave_no_sign_in()
+        self._watch_sign_ins()
         self.state.setdefault("setup_started", False)  # on record: until it is true, this attempt can be prepared again
         # Unnamed random dirs: nothing in the path reveals an evaluation, a cell, or a sibling run.
         # The two folders that a copy of the sign-in can lie in have a root of their own.
@@ -1764,6 +1771,9 @@ class Run:
             ctx = self.ctx()
         self._auth_cleaned = False
         self._prepare_auth(ctx)
+        if hasattr(self.auth, "sign_in_source") and os.path.lexists(os.path.join(paths["config_dir"], "auth.json")):
+            self.state["sign_in_copy_of"] = str(self.auth.sign_in_source())
+            self.state["sign_in_copy_mark"] = held_sign_in.file_mark(os.path.join(paths["config_dir"], "auth.json"))
         if self.environment_profile:
             self.runner.restore_worker_ownership(ctx)
         if self.spec["preflight"]:  # same shell and env as verify/teardown: a run that cannot clean up never starts
@@ -1780,19 +1790,25 @@ class Run:
             self.state["stages"].pop("teardown", None)
             self.save()
         setup_results = []
-        for cmd in self.spec["setup"]:
-            check_stop()  # a parallel run was stopped: start no further command
-            if not self.state.get("setup_started"):
-                self.state["setup_started"] = True  # on disk first: a command can make something and then fail
-                self.save()
-            res = self._command(cmd, ctx)
-            setup_results.append({k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at",
-                                                       "stopped_at", "stdout", "stderr", "location")})
-            write_record(self.run_dir / "setup.json", setup_results)
-            if res["exit_code"] != 0:
-                raise RuntimeError(f"setup command failed: {cmd['run']!r} exit={res['exit_code']}")
-            if self.environment_profile and cmd["location"] == "host":
-                self.runner.restore_worker_ownership(ctx)
+        try:
+            with self._trial_commands():
+                for cmd in self.spec["setup"]:
+                    check_stop()  # a parallel run was stopped: start no further command
+                    if not self.state.get("setup_started"):
+                        self.state["setup_started"] = True  # on disk first: a command can make something and then fail
+                        self.save()
+                    res = self._command(cmd, ctx)
+                    setup_results.append({k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at",
+                                                               "stopped_at", "stdout", "stderr", "location")})
+                    write_record(self.run_dir / "setup.json", setup_results)
+                    if res["exit_code"] != 0:
+                        raise RuntimeError(f"setup command failed: {cmd['run']!r} exit={res['exit_code']}")
+                    if self.environment_profile and cmd["location"] == "host":
+                        self.runner.restore_worker_ownership(ctx)
+        finally:   # also when one fails
+            places, missing = held_sign_in.watch(self.spec)
+            if not missing:
+                self._note_sign_ins(places)
         write_record(self.run_dir / "setup.json", setup_results)
         if self.environment_profile:
             report = self.state.get("environment_report") or {}
@@ -2442,7 +2458,11 @@ class Run:
                                                          "reason": "worker termination is unconfirmed"}
                     self.save()
                     raise
-                ran = self._teardown_commands(ctx, results)
+                if self.spec["teardown"]:
+                    with suppress(held_sign_in.SignInHeldError):   # before these commands: what they change is no agent's doing
+                        self._refuse_when_held()
+                with self._trial_commands():
+                    ran = self._teardown_commands(ctx, results)
         except OSError as exc:
             if not results:  # the record comes first: no command was started
                 self._teardown_not_run(exc)
@@ -2764,6 +2784,8 @@ class Run:
     def _purge_credentials(self, again=False):
         """Purge known files through owned directory fds; defer hooks until confirmed release.
         `again`: do not call the auth plugin's own cleanup a second time."""
+        self._refuse_when_held()
+        self._look_for_copies()
         paths = self.state.get("paths", {})
         archived = self.state.get("archived") or {}
         owned = self.state.get("owned_paths")
@@ -2811,8 +2833,6 @@ class Run:
                         _purge_credential_tree(fd)
                     except OSError as exc:
                         errors.append(f"{key}: {type(exc).__name__}")
-                    if confirmed and not archived.get(key):  # before the archive takes the folder into the output folder
-                        util.keep_original(roots[key][0])
             if errors:
                 raise RuntimeError(f"credential purge could not safely complete: {'; '.join(errors)}")
 
@@ -2825,20 +2845,26 @@ class Run:
     def _leave_no_sign_in(self):
         """The last act of a run, however it ends: also after an error of ajx's own, a failed archive, or with
         --keep-workspace. The stages remove the copy in good order; this is for all the ways past them."""
+        held = False
         try:
             self._purge_credentials(again=self._auth_cleaned or bool(self.state.get("archived")))
+        except held_sign_in.SignInHeldError:
+            held = True
         except Exception as exc:  # noqa: BLE001
             self.log(f"[{self.run_id}] a copy of the sign-in may still be in "
                      f"{(self.state.get('paths') or {}).get('config_dir')}; delete it there: {known_values.message(exc)}")
-        if (self.state.get("teardown") or {}).get("status") == "ok" or self.done("teardown") and not self.spec["teardown"]:
+        if not held and ((self.state.get("teardown") or {}).get("status") == "ok" or self.done("teardown") and not self.spec["teardown"]):
             try:
                 self._remove_host_context()  # with --keep-workspace no archive does it; a failed teardown needs it again
             except (OSError, RuntimeError) as exc:
                 self.log(f"[{self.run_id}] a sign-in made by a host command may still be in "
                          f"{self.state.get('host_dir') or self.run_dir / 'host-environment'}; delete it there: {exc}")
+        held_sign_in.tell_held_calls(self.run_dir)
         for scratch in _reporter_folders(self.run_dir):  # a killed ajx left it; this run holds the lock
             def log(line):
                 self.log(f"[{self.run_id}] {line}")
+            if held_sign_in.hold_left_call(self.spec, scratch):
+                continue
             _note_reporter_renewal(self.spec, scratch / "config")
             _purge_reporter_copy(scratch, log)
             purge_left_reporter_folders(self.spec, scratch, log)
@@ -2863,7 +2889,7 @@ class Run:
             waits.append("teardown")
         return waits
 
-    def _leave_out(self):
+    def _leave_out(self, copies=(), alike=(), unread=()):
         """Take out of the workspace what is not kept with the reports (leftout.py), and say so once. True: that
         could not be done, so the whole workspace stays where it is, outside the reports."""
         paths = self.state.get("paths") or {}
@@ -2878,9 +2904,14 @@ class Run:
         fixture = self.spec["task"]["fixture_dir"]
         if fixture and (os.path.isdir(fixture) or self.state.get("fixture_in_git") is not False):   # gone, it had no git to ask
             origins[""] = fixture
+        problem, then = "take out what your git ignores", ""
         try:
             leaves_out = specmod.fixture_leaves_out(self.spec) if "" in origins else lambda folder, names: ()
             names = leftout.left_out(workspace, origins, lambda folder, name: bool(leaves_out(folder, [name])))
+
+            def goes(path):
+                return any(path == name or path.startswith(name.rstrip("/") + "/") for name in names)
+            names = [*names, *(path for path in copies if not goes(path))]
             waits = self._still_needed() if names else []
             if waits:
                 self.state["workspace_waits"] = True
@@ -2889,15 +2920,22 @@ class Run:
                     f"{' and '.join(waits)} did not finish well and may need files that are not kept with the reports "
                     f"({leftout.listing(names)}), so the workspace stays at {workspace} until then. Run the trial again with "
                     f"`--runs {self.run_id} --stages {','.join(waits)},render`")
+            unread = [path for path in unread if not goes(path)]
+            if alike or unread:
+                why = f"{leftout.listing(alike)} looks like one that ajx does not know" if alike else f"{leftout.listing(unread)} cannot be read"
+                problem = "rule out that a Codex sign-in is in it"
+                then = f". To keep the rest, take that out and run the trial again with `--runs {self.run_id} --stages archive,render`"
+                raise OSError(0, why, workspace)
             for name in names:
                 _drop(os.path.join(workspace, name))
         except (leftout.GitSilent, OSError) as exc:
             reason = f"{exc.filename}: {exc.strerror}" if isinstance(exc, OSError) else exc
-            self.log(f"[{self.run_id}] the workspace is not kept with the reports, because ajx could not take out what your git "
-                     f"ignores ({reason}). It stays at {workspace} and can hold secrets; delete it when you do not need it")
+            self.log(f"[{self.run_id}] the workspace is not kept with the reports, because ajx could not {problem} ({reason}). "
+                     f"It stays at {workspace} and can hold secrets; delete it when you do not need it{then}")
             return True
         if names:
-            self.state["left_out"] = sorted({*(self.state.get("left_out") or []), *names})
+            shown = [os.fsencode(name).decode("utf-8", "replace") for name in names]   # state.json holds no broken text
+            self.state["left_out"] = sorted({*(self.state.get("left_out") or []), *shown})
             self.save()
             self.log(f"[{self.run_id}] not kept with the reports, as it can hold secrets: {leftout.listing(names)}. The worker "
                      "and the checks had all of it; --keep-workspace keeps it, outside the reports")
@@ -2940,6 +2978,8 @@ class Run:
             except BaseException as cleanup_exc:
                 exc.add_note(f"Credential purge also failed: {type(cleanup_exc).__name__}")
             raise
+        copied = held_sign_in.content(os.path.join(self._live_root("config_dir"), "auth.json"))   # Codex can have renewed it
+        self._found = None
         self._purge_credentials()
         older_tried = self.state.setdefault("archive_tried", False)   # see _take_over_older
 
@@ -2951,7 +2991,7 @@ class Run:
         kept_files = self._kept_files()
         old_copy = str(self.run_dir / "workspace")   # stays as it is; what changed in the original since is told, not taken out
         stays = not (older_tried and moved.get("workspace") == old_copy) \
-            and not holds(old_copy, paths.get("workspace") or "") and self._leave_out()
+            and not holds(old_copy, paths.get("workspace") or "") and self._leave_out(*(self._found or self._sign_in_copies(copied)))
         for key, dest in (("workspace", "workspace"), ("config_dir", "harness-config"), ("home_dir", "agent-home")):
             src = paths.get(key)
             owned = self.state.get("owned_paths")
@@ -3231,6 +3271,7 @@ class Run:
 
     def _go_recorded(self, stages, keep_workspace):
         ended = False
+        self._take_up_sign_ins()
         try:
             try:
                 state = self._go(stages, keep_workspace)
@@ -3259,11 +3300,7 @@ class Run:
                         self._leave_no_sign_in()
                     elif not self.state.get("archived"):   # the process of the next stages would not know it
                         self._note_renewal((self.state.get("paths") or {}).get("config_dir") or "")
-                        owned = self.state.get("owned_paths")
-                        for key in ("config_dir", "home_dir"):
-                            folder = (self.state.get("paths") or {}).get(key)
-                            if folder and (owned is None or folder in owned):
-                                util.keep_original(folder)
+                    self._sign_ins_checked()
 
     def _go(self, stages=None, keep_workspace=False):
         if self.spec.get("_cleanup_only") and not cleanup_only(stages):

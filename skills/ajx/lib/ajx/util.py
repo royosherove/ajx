@@ -1102,6 +1102,14 @@ def note_original(file):
 
 def note_originals(spec):
     """Note every sign-in that a trial can copy."""
+    from . import held_sign_in
+    held_sign_in.watch(spec)
+    for file in sign_in_files(spec):
+        note_original(file)
+
+
+def sign_in_files(spec):
+    """Where the sign-ins that a trial can copy would lie."""
     def env(holder):
         return (holder.get("env") or {}).get("CODEX_HOME")
     homes = [str(Path.home() / ".codex"), own_codex_home()]
@@ -1114,8 +1122,7 @@ def note_originals(spec):
             homes.append(codex_home(*values))
         except ValueError:
             continue
-    for home in filter(None, homes):
-        note_original(Path(home) / "auth.json")
+    return [str(Path(home) / "auth.json") for home in filter(None, homes)]
 
 
 _ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -1156,6 +1163,12 @@ def originals_last_name(info):
     """Without this name the person's own sign-in would be gone. (A second name of it, which an agent can make,
     may go.)"""
     return (info.st_dev, info.st_ino) in _ORIGINAL_FILES and info.st_nlink < 2
+
+
+def original_lives(info):
+    """A file that note_original noted still has a name. One that a program wrote anew, and moved over the old one, does not."""
+    fd = _ORIGINAL_FILES.get((info.st_dev, info.st_ino))
+    return fd is None or os.fstat(fd).st_nlink > 0
 
 
 def copy_sign_in(src, dst):
@@ -1212,6 +1225,19 @@ def sign_in_root(spec):
             return Path(root)
     raise RuntimeError(f"no place for a copy of the sign-in: {', '.join(roots)} each lie in the output folder or in a git "
                        "repository, or cannot be written; set trial.workspace_root to a folder outside of both")
+
+
+def nearest_folders(spec, path):
+    """The folders to which a rename can move path, out of the trial's folder with its reports and of any git repository, the
+    nearest first."""
+    output = Path(os.path.realpath(spec["trial"].get("output_dir") or os.path.dirname(path)))
+    top = [at for at in (output, *output.parents) if at.name == "ajx-reports"] or [output]   # all of it can be shared
+    found = []
+    with suppress(OSError):
+        disk = os.stat(path).st_dev
+        found = [str(at) for at in list(top[-1].parent.parents)[:-1] if os.stat(at).st_dev == disk
+                 and not _taken_along(at, output) and os.access(at, os.W_OK | os.X_OK)]
+    return found
 
 
 _REPORTER_FOLDER = re.compile(r"ajx-reporter-[0-9a-f]{10}-[0-9A-Za-z_]+")
@@ -1277,6 +1303,28 @@ class ReporterFolder:
     def left(cls, spec, scratch):
         """The private folders that killed ajx left of calls whose own folder is scratch. Each is locked now: end
         with remove_left."""
+        found = []
+        for path, pointer in sorted(cls._all_of(spec, scratch).items()):
+            try:
+                found.append(cls(path, pointer))
+            except OSError:
+                continue
+        return found
+
+    @classmethod
+    def at_work(cls, spec, scratch, left):
+        """An ajx that is at work holds a private folder of a call whose own folder is scratch. left: those that this
+        process took."""
+        for path in set(cls._all_of(spec, scratch)) - {str(folder.path) for folder in left}:
+            with suppress(OSError):
+                info = os.lstat(path)
+                if stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid():
+                    return True
+        return False
+
+    @staticmethod
+    def _all_of(spec, scratch):
+        """All private folders of such calls, each with the note in scratch that names it."""
         scratch, pointers = Path(scratch), {}
         for note in scratch.glob("*.at") if scratch.is_dir() and not scratch.is_symlink() else ():
             if _REPORTER_FOLDER.fullmatch(note.stem) and note.is_file() and not note.is_symlink():
@@ -1298,31 +1346,29 @@ class ReporterFolder:
                 continue
             for name in names:
                 pointers.setdefault(os.path.join(root, name), scratch / f"{name}.at")
-        found = []
-        for path, pointer in sorted(pointers.items()):
-            try:
-                found.append(cls(path, pointer))
-            except OSError:
-                continue
-        return found
+        return pointers
 
-    def _close(self):
+    def close(self):
+        """Leave the folder as it is."""
         if self.fd is not None:
             os.close(self.fd)
             self.fd = None
 
     def remove(self):
-        """End the folder of a call that is over, but for keep_original."""
+        """End the folder of a call that is over. The sign-in of the person is in its place then: else the folder is held
+        (held_sign_in)."""
         try:
-            kept = keep_original(self.path)
-            if kept is None:
-                tell_sign_in(f"ajx could not look into all of {self.path}, the folder of a report call, so it left it there.")
-            elif not kept:
-                shutil.rmtree(self.path, ignore_errors=True)
+            for at, _, _ in os.walk(self.path):
+                with suppress(OSError):
+                    _opened(at, os.lstat(at))
+                    for name in os.listdir(at):
+                        if os.path.isdir(os.path.join(at, name)) and not os.path.islink(os.path.join(at, name)):
+                            _opened(os.path.join(at, name), os.lstat(os.path.join(at, name)))
+            shutil.rmtree(self.path, ignore_errors=True)
             with suppress(OSError):
                 self.pointer.unlink()
         finally:
-            self._close()
+            self.close()
 
     def remove_left(self):
         """End a folder that a killed ajx left, after its copies are gone. ajx cannot tell any more whether the
@@ -1335,7 +1381,7 @@ class ReporterFolder:
                 with suppress(OSError):
                     self.pointer.unlink()
         finally:
-            self._close()
+            self.close()
 
 
 def _opened(folder, info):
@@ -1343,49 +1389,6 @@ def _opened(folder, info):
     if info.st_mode & 0o700 != 0o700:
         with suppress(OSError):
             os.chmod(folder, 0o700)
-
-
-def _holds_original(folder):
-    """Without folder the person's own sign-in or its folder would be gone, under whatever name an agent moved it
-    there. A further name of a file that is still elsewhere does not count. None when a part cannot be looked at."""
-    names = {}
-
-    def own(path):
-        info = os.lstat(path)
-        if stat.S_ISDIR(info.st_mode):
-            _opened(path, info)
-            return original_folder(info)
-        key = info.st_dev, info.st_ino
-        if key in _ORIGINAL_FILES:
-            names[key] = names.get(key, 0) + 1
-        return names.get(key, 0) >= info.st_nlink
-
-    def fail(exc):
-        raise exc
-    try:
-        return own(folder) or any(own(os.path.join(at, name)) for at, folders, files in os.walk(folder, onerror=fail)
-                                  for name in folders + files)
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return None
-
-
-def keep_original(folder):
-    """Look for the person's own sign-in in a folder of ajx that is about to go. When an agent moved it there, the
-    folder gets another name, which no later clean-up takes for ajx's, and the person is told. None: ajx cannot tell."""
-    folder = Path(folder)
-    found = _holds_original(folder)
-    if not found:
-        return found
-    kept = folder.with_name("kept-sign-in-" + folder.name.removeprefix("ajx-reporter-"))
-    try:
-        folder.rename(kept)
-    except OSError:
-        kept = folder
-    tell_sign_in(f"An agent moved your own sign-in into a folder that ajx gave it. ajx did not delete it: it is in {kept}. "
-                 "Move it back to where it was.")
-    return True
 
 
 def tell_sign_in(note):

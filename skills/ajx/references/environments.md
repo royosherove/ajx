@@ -500,8 +500,35 @@ output folder and outside any git repository, so that neither an upload of the r
 takes it: in a private folder under `trial.workspace_root`, or, when that lies in one of the two, under
 `/tmp`, `TMPDIR` or `/var/tmp`. If none of them will do, the run says so and stops. The copy is removed
 when the attempt or the call ends. After a hard kill (`kill -9`) it stays there until the next `ajx run`
-of the same trial. If an agent moved your own sign-in into that folder, AJX keeps it, and a `SIGN-IN:` line
-at the end of the command says where. Versions up to 1.2.3 made the copy of a report call inside the output folder: if you
+of the same trial.
+
+An agent that runs on your machine can move or change your own Codex sign-in. AJX notes where it is before
+an attempt or a report call begins, and looks again before it archives or removes anything. When the file or
+its folder is not as it was (missing, another file, or other content without a later renewal date), AJX does not search for it: it takes nothing of that attempt into the reports,
+deletes nothing, and an `ajx run` that should finish it ends with exit code 1. A `SIGN-IN:` line and the file `SIGN-IN-MOVED.txt` in the
+attempt's folder name the folders to look in. Put back all that was moved, also the rest of
+`~/.codex`. If you sign in again instead, still take every old sign-in and every file of yours out of those
+folders: what stays there goes into the reports or is deleted. Then delete `SIGN-IN-MOVED.txt`: the next
+`ajx run` finishes the attempt. As nobody can
+tell whose agent it was, attempts that ran at the same time are held too, and no new one begins while the
+sign-in is away. The folders of a report call lie in the output folder, so they are moved out of it, whole;
+`SIGN-IN-MOVED-REPORT-CALLS.txt` beside them says where to, and each run says it again until you delete that folder.
+The trial's own `[[teardown]]` runs also while an attempt is held, and can delete files in the workspace. A
+`CODEX_HOME` that only the trial names, and that its own setup made or its own teardown removes, may go. When a setup or teardown makes a link that was there
+lead elsewhere, AJX cannot tell that from an agent's doing, so it holds the attempt.
+A renewal of the sign-in in its place, or a new `codex login`, is no change; a new API key during a run is.
+While your sign-in is in its place, copies of it are left out of the reports, also when a later command archives a
+workspace that `--keep-workspace` or a stopped run left. A file that AJX cannot read, as one that belongs to root, or that
+has the form of a Codex sign-in that AJX does not know, can be a sign-in too, perhaps the only file of another account. AJX
+does not delete it: the whole workspace stays outside the reports, and the run says where. The folders of a report call are then moved out.
+A sample of such a file that lies in your fixture is no reason for that; one that a `[[setup]]` makes is.
+AJX cannot tell a changed file from yours after a hard kill when it had made no copy, notices nothing when
+the sign-in was away already as `ajx` began, does not notice when only another file of `~/.codex` was moved,
+and does not find a copy that is packed, part of another file or in another form.
+A process that the agent of a report call leaves running can still write a copy into the folder of that call after
+AJX has ended. The next `ajx run` moves that folder out and says so: run it once more before you share the reports.
+
+Versions up to 1.2.3 made the copy of a report call inside the output folder: if you
 committed or uploaded that folder while a run was at work, or after a hard kill, look for an `auth.json`
 in it, and sign out and in again if there is one.
 

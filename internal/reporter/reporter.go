@@ -8,6 +8,7 @@ package reporter
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/royosherove/ajx/internal/evidence"
@@ -138,6 +140,7 @@ func reporterCtx(goCtx context.Context, sp M, runDir, stage string) (*plugin.Ctx
 		return nil, nil, err
 	}
 	scratch := filepath.Join(runDir, stage+".reporter")
+	PurgeLeft(sp, scratch) // before a new folder is made: it can move the old one away
 	for _, folder := range []string{scratch, filepath.Join(scratch, "config")} {
 		if st, err := os.Lstat(folder); err == nil && st.Mode()&os.ModeSymlink != 0 {
 			if err := os.Remove(folder); err != nil { // an agent of an earlier call put it there: only the link goes
@@ -153,7 +156,6 @@ func reporterCtx(goCtx context.Context, sp M, runDir, stage string) (*plugin.Ctx
 		if left, _ := os.ReadDir(config); len(left) > 0 { // what a killed ajx up to version 1.2.3 left there; the next run looks again
 			_ = auth.Cleanup(&plugin.Ctx{Go: goCtx, Spec: sp, Cell: cell, ConfigDir: config})
 		}
-		PurgeLeft(sp, scratch)
 		if private, err = util.NewReporterFolder(sp, scratch); err != nil {
 			return nil, nil, err
 		}
@@ -172,6 +174,33 @@ func reporterCtx(goCtx context.Context, sp M, runDir, stage string) (*plugin.Ctx
 // PurgeLeft removes what a killed ajx left of an earlier call with this folder.
 // The runner, which knows how to remove a sign-in safely, sets it.
 var PurgeLeft = func(sp M, scratch string) {}
+
+// HoldCall takes the folders of a call out of the output folder, whole, when the
+// person's sign-in is not as it was: why. config is the private one, or "".
+// The error is an ErrHeld.
+var HoldCall = func(sp M, scratch, config, why string) error { return nil }
+
+// AtWork is the file in the folder of a call that says what its killed ajx
+// knew of the person's sign-ins.
+const AtWork = "at-work.json"
+
+// markAtWork writes that file and holds a lock on it, which ends with ajx.
+func markAtWork(path string, record M) (*os.File, error) {
+	_ = os.Remove(path)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) // some network disks have none
+	text, err := json.Marshal(record)
+	if err == nil {
+		_, err = f.Write(append(text, '\n'))
+	}
+	return f, err
+}
+
+// ErrHeld: see HoldCall.
+var ErrHeld = errors.New("your Codex sign-in may have been moved, changed or copied")
 
 // mkdirExist is Path.mkdir(exist_ok=True): the parent must exist.
 func mkdirExist(path string) error {
@@ -201,6 +230,10 @@ func FullPrompt(prompt string, schema M) string {
 // marked as an error with result_subtype "invalid structured response").
 func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, schema M) (M, error) {
 	util.NoteOriginals(sp)
+	places, away := util.WatchSignIns(sp)
+	if away != "" {
+		return nil, fmt.Errorf("no report call was started: your Codex sign-in was there when ajx started, and is not now: %s", away)
+	}
 	h, err := spec.HarnessFor(sp, util.S(util.Get(sp, "reporter", "harness")))
 	if err != nil {
 		return nil, err
@@ -217,7 +250,30 @@ func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, sch
 		}
 		defer util.HoldsSignIn(place)()
 		_ = os.Chtimes(place, time.Now(), time.Now()) // from now on it holds a live copy (runner.purgeOldSynthesisCopy)
-		defer func() {                                // also when the plugin panics
+		var atWork *os.File
+		defer func() { atWork.Close() }() // nil too
+		held := func() error {
+			why := util.SignInAway(places, "", "")
+			if why == "" {
+				why = util.TakeCopiesOut(ctx.Workspace, places, util.SignInContent(filepath.Join(ctx.ConfigDir, "auth.json")))
+			}
+			if why == "" {
+				return os.Remove(filepath.Join(ctx.Workspace, AtWork))
+			}
+			config := ""
+			if private != nil {
+				config = private.Path
+				defer private.Close()
+			}
+			return HoldCall(sp, ctx.Workspace, config, why)
+		}
+		defer func() { // also when the plugin panics
+			if heldErr := held(); errors.Is(heldErr, ErrHeld) {
+				if result = nil; !util.Interrupted(err) {
+					err = heldErr
+				}
+				return
+			}
 			if now, gone := filepath.EvalSymlinks(ctx.ConfigDir); gone != nil || now != place {
 				return // the agent put a link on the way: not ajx's folder
 			}
@@ -230,6 +286,16 @@ func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, sch
 			}
 		}()
 		if err := ctx.Auth.Prepare(ctx); err != nil {
+			return nil, err
+		}
+		record := M{"places": util.PlacesRecord(places)}
+		if copier, ok := ctx.Auth.(plugin.SignInCopier); ok && private != nil {
+			if _, err := os.Lstat(filepath.Join(private.Path, "auth.json")); err == nil {
+				record["copy_of"] = copier.SignInSource()
+				record["copy_mark"] = util.FileMark(filepath.Join(private.Path, "auth.json"))
+			}
+		}
+		if atWork, err = markAtWork(filepath.Join(ctx.Workspace, AtWork), record); err != nil {
 			return nil, err
 		}
 		return h.Report(ctx, prompt, schema)

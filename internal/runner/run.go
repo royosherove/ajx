@@ -57,21 +57,23 @@ type Run struct {
 	cleanedByHand   bool // MatrixOpts.CleanedByHand
 	owedInside      bool // a cleanup command that is still owed runs in the attempt's environment
 	goctx           context.Context
-	signInGone      func()           // ends holdsSignIn
-	gitAsked        bool             // whether git leaves the run folder out is settled
-	authCleaned     bool             // the auth plugin's own cleanup was called: once per copy
-	checkLeftovers  []*util.Leftover // what the checks left running
-	wanted          []string         // the stages of this call
-	crowd           *crowd           // the attempts of this call; nil: this one runs outside RunMatrix
-	hadRoom         bool             // disk space was set aside; when it is gone, the disk was full
-	unsaved         error            // why state.json is older than State; nil when it is not
-	changed         string           // recovery: what changed since the attempt, so its checks cannot be asked
-	pages           func()           // makes the report pages again, offline
-	extracted       bool             // this call got asks from the reporter
-	retold          bool             // this call wrote a journey
-	remade          bool             // this call did narrate or extract again
-	madeIn          string           // the run folder the attempt was made in, when it is not this one now (place.go)
-	copied          bool             // this folder is a copy: the worker, folders and resources belong to madeIn
+	signInGone      func()             // ends holdsSignIn
+	gitAsked        bool               // whether git leaves the run folder out is settled
+	authCleaned     bool               // the auth plugin's own cleanup was called: once per copy
+	checkLeftovers  []*util.Leftover   // what the checks left running
+	wanted          []string           // the stages of this call
+	crowd           *crowd             // the attempts of this call; nil: this one runs outside RunMatrix
+	hadRoom         bool               // disk space was set aside; when it is gone, the disk was full
+	unsaved         error              // why state.json is older than State; nil when it is not
+	changed         string             // recovery: what changed since the attempt, so its checks cannot be asked
+	pages           func()             // makes the report pages again, offline
+	extracted       bool               // this call got asks from the reporter
+	retold          bool               // this call wrote a journey
+	remade          bool               // this call did narrate or extract again
+	madeIn          string             // the run folder the attempt was made in, when it is not this one now (place.go)
+	signIns         []util.SignInPlace // where the person's sign-ins were when this process took up the attempt
+	found           *foundInWorkspace  // what the last look before the end of ajx's own copy found
+	copied          bool               // this folder is a copy: the worker, folders and resources belong to madeIn
 }
 
 // NewRun loads (or starts) the state of one attempt.
@@ -674,7 +676,13 @@ func (r *Run) stagePrepare() error {
 		return err
 	}
 	if util.Truthy(r.State["paths"]) { // ajx was killed in an earlier prepare: its folders are about to be forgotten
+		if err := r.signInHeld(); err != nil {
+			return err
+		}
 		r.leaveNoSignIn()
+	}
+	if err := r.watchSignIns(); err != nil {
+		return err
 	}
 	if !r.setupStarted() {
 		r.State["setup_started"] = false // on record: until it is true, this attempt can be prepared again
@@ -815,6 +823,10 @@ func (r *Run) stagePrepare() error {
 		if err := r.Auth.Prepare(ctx); err != nil {
 			return err
 		}
+		if copier, ok := r.Auth.(plugin.SignInCopier); ok && lexists(filepath.Join(util.S(paths["config_dir"]), "auth.json")) {
+			r.State["sign_in_copy_of"] = copier.SignInSource()
+			r.State["sign_in_copy_mark"] = util.FileMark(filepath.Join(util.S(paths["config_dir"]), "auth.json"))
+		}
 	}
 	if r.EnvironmentProfile != nil {
 		if _, err := r.managed().RestoreWorkerOwnership(ctx); err != nil {
@@ -862,6 +874,20 @@ func (r *Run) stagePrepare() error {
 		}
 	}
 	setupResults := []any{}
+	setupDone := func(done func()) func() {
+		return func() {
+			done()
+			if places, away := util.WatchSignIns(r.Spec); away == "" {
+				r.noteSignIns(places)
+			}
+		}
+	}(r.trialCommands())
+	setupEnded := false
+	defer func() {
+		if !setupEnded { // a command failed
+			setupDone()
+		}
+	}()
 	for _, cmd := range util.Maps(r.Spec["setup"]) {
 		// A setup command can mutate resources before it fails or AJX dies.
 		// Persist that cleanup is owed before invoking the first command.
@@ -893,6 +919,10 @@ func (r *Run) stagePrepare() error {
 	}
 	if err := r.writeJSON("setup.json", setupResults); err != nil {
 		return err
+	}
+	setupEnded = true
+	if len(setupResults) > 0 {
+		setupDone()
 	}
 	var probes M
 	var harnessFacts M
@@ -1547,6 +1577,10 @@ func (r *Run) stageTeardown() error {
 		}
 		return cut(err)
 	}
+	if len(teardown) > 0 {
+		_ = r.signInHeld() // before these commands: what they change is no agent's doing
+		defer r.trialCommands()()
+	}
 	ctx := r.Ctx()
 	unrun := "" // why a command did not run after a stop: Docker gave no answer
 	ran := exists(ctx.Workspace)
@@ -2119,6 +2153,12 @@ func (r *Run) ownedPath(p string) bool {
 // auth cleanup hooks are deferred until a confirmed release. again: do not
 // call the auth plugin's own cleanup a second time.
 func (r *Run) purgeCredentials(again bool) error {
+	if err := r.signInHeld(); err != nil {
+		return err
+	}
+	if err := r.lookForCopies(); err != nil {
+		return err
+	}
 	paths, archived := r.paths(), r.archived()
 	confirmed := (r.EnvironmentProfile == nil || !util.Truthy(r.State["environment"]) || cleanupConfirmed(r.State)) &&
 		!util.WorkerMayRun(r.State)
@@ -2185,9 +2225,6 @@ func (r *Run) purgeCredentials(again bool) error {
 		if err := purgeCredentialTree(rr.dir.root); err != nil {
 			errs = append(errs, key+": "+pyTypeName(err))
 		}
-		if confirmed && util.S(archived[key]) == "" { // before the archive takes the folder into the output folder
-			util.KeepOriginal(rr.path)
-		}
 	}
 	if hookErr != nil {
 		return hookErr
@@ -2202,10 +2239,12 @@ func (r *Run) purgeCredentials(again bool) error {
 // error of ajx's own, a failed archive, or with --keep-workspace. The stages
 // remove the copy in good order; this is for all the ways past them.
 func (r *Run) leaveNoSignIn() {
-	if err := r.purgeCredentials(r.authCleaned || util.Truthy(r.State["archived"])); err != nil {
+	err := r.purgeCredentials(r.authCleaned || util.Truthy(r.State["archived"]))
+	held := errors.Is(err, errHeld)
+	if err != nil && !held {
 		r.Log(fmt.Sprintf("[%s] a copy of the sign-in may still be in %s; delete it there: %s", r.RunID, util.S(r.paths()["config_dir"]), pyMessage(err)))
 	}
-	if util.Get(r.State, "teardown", "status") == "ok" || r.done("teardown") && len(util.List(r.Spec["teardown"])) == 0 {
+	if !held && (util.Get(r.State, "teardown", "status") == "ok" || r.done("teardown") && len(util.List(r.Spec["teardown"])) == 0) {
 		// With --keep-workspace no archive does it; a failed teardown needs it again.
 		if err := r.removeHostContext(); err != nil {
 			r.Log(fmt.Sprintf("[%s] a sign-in made by a host command may still be in %s; delete it there: %v",
@@ -2213,8 +2252,12 @@ func (r *Run) leaveNoSignIn() {
 		}
 	}
 	// A killed ajx left it; this run holds the lock.
+	tellHeldCalls(r.RunDir)
 	for _, dir := range reporterFolders(r.RunDir) {
 		log := func(m string) { r.Log(fmt.Sprintf("[%s] %s", r.RunID, m)) }
+		if holdLeftCall(r.Spec, dir) {
+			continue
+		}
 		noteReporterRenewal(r.Spec, filepath.Join(dir, "config"))
 		purgeReporterCopy(dir, log)
 		purgeLeftReporterFolders(r.Spec, dir, log)
@@ -2240,6 +2283,10 @@ func (r *Run) liveRoot(key string) string {
 // removes the copies of the sign-in that runs and reporter calls still hold.
 func PurgeSignInsNow() {
 	util.NoteRenewalsNow()
+	if why := util.KnownSignInAway(); why != "" {
+		util.TellSignIn("Your Codex sign-in was moved or changed: " + why + ". ajx had no time to do more, and deleted nothing: the next `ajx run` of this trial says where to look.")
+		return
+	}
 	for _, path := range util.SignInRoots() { // resolved when they were noted: a link on the way now is not ajx's
 		if pinned, err := openDirectoryNofollow(path); err == nil {
 			_ = purgeCredentialTree(pinned.root)
@@ -2280,6 +2327,9 @@ func init() {
 // purgeLeftReporterFolders removes the private folders that a killed ajx left
 // of the report call whose own folder is scratch.
 func purgeLeftReporterFolders(sp M, scratch string, log func(string)) {
+	if holdLeftCall(sp, scratch) {
+		return
+	}
 	for _, left := range util.LeftReporterFolders(sp, scratch) {
 		noteReporterRenewal(sp, left.Path)
 		purgeReporterCopy(left.Path, log)
@@ -2317,7 +2367,11 @@ func purgeOldSynthesisCopy(sp M, out string, log func(string)) {
 	if st, err := os.Lstat(filepath.Join(out, "synthesis")); err == nil && !st.IsDir() {
 		return // a link leads to a person's folder; the run refuses it next
 	}
+	tellHeldCalls(filepath.Join(out, "synthesis"))
 	for _, dir := range reporterFolders(filepath.Join(out, "synthesis")) {
+		if holdLeftCall(sp, dir) {
+			continue
+		}
 		purgeLeftReporterFolders(sp, dir, log)
 		// Up to version 1.2.3 the copy lay in the output folder.
 		info, err := os.Stat(filepath.Join(dir, "config")) // the copy's own time is that of the original
@@ -2423,6 +2477,8 @@ func (r *Run) stageArchive() error {
 			return err
 		}
 	}
+	copied := util.SignInContent(filepath.Join(r.liveRoot("config_dir"), "auth.json")) // Codex can have renewed it
+	r.found = nil
 	if err := r.purgeCredentials(false); err != nil {
 		return err
 	}
@@ -2440,7 +2496,15 @@ func (r *Run) stageArchive() error {
 	stays := false
 	oldCopy := filepath.Join(r.RunDir, "workspace") // stays as it is; what changed in the original since is told, not taken out
 	if !(older && util.S(moved["workspace"]) == oldCopy) && !holds(oldCopy, util.S(paths["workspace"])) {
-		if stays, err = r.leaveOut(); err != nil {
+		found := r.found // just now, before ajx's own copy went
+		if found == nil {
+			now, err := r.signInCopies(copied)
+			if err != nil {
+				return err
+			}
+			found = &now
+		}
+		if stays, err = r.leaveOut(*found); err != nil {
 			return err
 		}
 	}
