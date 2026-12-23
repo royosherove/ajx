@@ -8,6 +8,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import stat
 import tempfile
 import threading
@@ -124,7 +125,10 @@ def watch(spec):
                 was, now = _KNOWN.get(path), None
                 with suppress(OSError):
                     now = Place.now(path, folder)
-                if was and (now is None or now.real != was.real and was.away()):
+                if was and now is None and path in _ENDED:   # a teardown is removing it
+                    _KNOWN.pop(path)
+                    was = None
+                if was and path not in _MADE and (now is None or now.real != was.real and was.away()):
                     away = path
                 elif now:
                     _KNOWN[path] = now
@@ -137,7 +141,10 @@ def watch(spec):
 def away(places, copy_of="", copied=""):
     """The first Place.away of places. copied is the copy of the file copy_of."""
     return next(filter(None, (place.away(copied if place.path == copy_of else "") for place in places
-                             if place.path not in _TRIAL and (place.path not in _ENDED or os.path.lexists(place.path)))), "")
+                             if place.path not in _TRIAL and (place.path not in _ENDED or os.path.lexists(place.path))
+                             # A setup made it, and it is there. Setups of attempts that run at once can each write it, so
+                             # what it holds, and which file it is, tells nothing.
+                             and not (place.path in _MADE and os.path.exists(place.path)))), "")
 
 
 def trial_commands(spec):
@@ -157,6 +164,7 @@ def trial_commands(spec):
             return False
 
     with _LOCK:
+        known = set(_KNOWN)   # one that is known is only away for a while. An attempt beside this one can note it from now on
         _ENDED.update(path for path in paths if path in _MADE)   # from now on it can go at any moment, also for an attempt beside this one
 
     def done():
@@ -165,8 +173,7 @@ def trial_commands(spec):
             for path in paths:
                 home = os.path.dirname(path) if os.path.basename(path) == "auth.json" else path
                 personal = home in (str(Path.home() / ".codex"), util.own_codex_home())
-                # One that is known was only away for a while.
-                if os.path.lexists(path) and not there[path] and path not in _KNOWN and changed(path):
+                if os.path.lexists(path) and not there[path] and path not in known and changed(path):
                     _ENDED.discard(path)
                     (_MADE if personal else _TRIAL).add(path)
                 if path in _TRIAL:
@@ -199,6 +206,22 @@ def record(places):
 def places_from(recorded):
     return [Place(str(one.get("path") or ""), str(one.get("real") or ""), str(one.get("number") or ""))
             for one in recorded or [] if isinstance(one, dict)]
+
+
+def mounts_reach(words, base, places):
+    """One of words, the mounts and arguments of a container, names a folder of this machine in which one of places lies, or
+    the file itself."""
+    files = [os.path.realpath(place.path) for place in places if not place.number]
+    for path in (part for word in words for part in re.split("[:,=]", str(word)) if part):
+        path = os.path.expanduser(path)
+        if not os.path.isabs(path):
+            if not path.startswith("."):
+                continue
+            path = os.path.join(base, path)
+        path = os.path.realpath(path)
+        if any(path == "/" or file == path or file.startswith(path + "/") for file in files):
+            return True
+    return False
 
 
 def renewed_since(file, copied):
@@ -529,6 +552,11 @@ def _at_work(path):
 
 def hold_left_call(spec, scratch):
     """Do that for a call that a killed ajx left. True when nothing of the call may go, also as it is still at work."""
+    from .reporter import end_call, lock_call
+    lock = lock_call(scratch)
+    if lock is None:
+        return True
+    lock.close()
     path = Path(scratch) / AT_WORK
     if os.path.islink(scratch) or not os.path.lexists(path):   # no call was cut, or its agent removed the note too
         return _hold_unnoted_call(spec, str(scratch))
@@ -540,6 +568,7 @@ def hold_left_call(spec, scratch):
                 _move_call(spec, str(scratch), kept)
             tell_held_calls(os.path.dirname(scratch))
             return True
+    end_call(scratch)
     recorded = util.read_json(path)
     recorded = recorded if isinstance(recorded, dict) else {}
     if not places_from(recorded.get("places")):   # none was there, or the agent wrote over the note
@@ -571,6 +600,8 @@ def _hold_unnoted_call(spec, scratch):
     try:
         if util.ReporterFolder.at_work(spec, scratch, left):
             return True
+        from .reporter import end_call
+        end_call(scratch)
         configs, places = [str(folder.path) for folder in left], watch(spec)[0]   # one for each call that was killed
         if os.path.lexists(scratch) and any(not os.path.lexists(folder.pointer) for folder in left):
             why = f"{UNSURE_CALL}the agent removed ajx's own notes in {scratch}"
@@ -729,10 +760,20 @@ class Holder:
             copy_of, ours = "", copied
         why = away(places, copy_of, copied)
         if why or self.state.get("sign_ins_checked") is True or "sign_in_places" not in self.state \
-                or self.runner.name == "docker" or self._in_container() or not has_file(places):
+                or self._apart(places) or not has_file(places):
             return why
         folders = [*map(self._live_root, ("config_dir", "home_dir", "cache_dir")), self.state.get("host_dir")]   # these would be deleted
         return other_sign_in(filter(None, folders), places, copied=False, ours=ours)
+
+    def _apart(self, places):
+        """The worker is in a container that has no folder of this machine in which one of places lies."""
+        if self._in_container():
+            words = [mount.get("source") or "" for mount in self.environment_profile.get("mounts") or []]
+        elif self.runner.name == "docker":
+            words = [*(self.runner.conf.get("mounts") or []), *(self.runner.conf.get("args") or [])]
+        else:
+            return False
+        return not mounts_reach(words, os.path.dirname(str(self.spec.get("path") or "")), places)
 
     def _sign_in_copies(self, copied):
         """(copies, alike, unread), as paths below the workspace. copies: of the sign-in that is in its place and of what
@@ -764,7 +805,7 @@ class Holder:
             self._hold(f"{copy_of} does not hold any more what it held, and a copy of that is in the workspace")
         # An older ajx did not note the places.
         if not copy_of and (noted or not hasattr(self.auth, "sign_in_source")) \
-                and (noted and not gone and not has_file(places) or self.runner.name == "docker" or self._in_container()):
+                and (noted and not gone and not has_file(places) or self._apart(places)):
             alike, unread = [], []
         found = tuple([os.path.relpath(path, workspace) for path in paths] for paths in
                       (copies, [path for path in alike if path not in copies], [path for path in unread if path not in copies]))

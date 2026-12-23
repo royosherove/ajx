@@ -2920,8 +2920,7 @@ class Run(held_sign_in.Holder):
                     f"{' and '.join(waits)} did not finish well and may need files that are not kept with the reports "
                     f"({leftout.listing(names)}), so the workspace stays at {workspace} until then. Run the trial again with "
                     f"`--runs {self.run_id} --stages {','.join(waits)},render`")
-            unread = [path for path in unread if not goes(path)]
-            if alike or unread:
+            if alike or unread:   # also what git ignores: it would be deleted
                 why = f"{leftout.listing(alike)} looks like one that ajx does not know" if alike else f"{leftout.listing(unread)} cannot be read"
                 problem = "rule out that a Codex sign-in is in it"
                 then = f". To keep the rest, take that out and run the trial again with `--runs {self.run_id} --stages archive,render`"

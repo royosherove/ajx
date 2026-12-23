@@ -691,10 +691,10 @@ func (r *Run) leaveOut(found foundInWorkspace) (stays bool, err error) {
 		then = fmt.Sprintf(". To keep the rest, take that out and run the trial again with `--runs %s --stages archive,render`", r.RunID)
 		err = &fs.PathError{Path: workspace, Err: errors.New(leftOutListing(paths) + " " + why)}
 	}
-	if unread := slices.DeleteFunc(slices.Clone(found.unread), goes); err == nil && len(found.alike) > 0 {
+	if err == nil && len(found.alike) > 0 {
 		unsure(found.alike, "looks like one that ajx does not know")
-	} else if err == nil && len(unread) > 0 {
-		unsure(unread, "cannot be read")
+	} else if err == nil && len(found.unread) > 0 { // also what git ignores: it would be deleted
+		unsure(found.unread, "cannot be read")
 	}
 	for _, name := range names {
 		if err == nil {

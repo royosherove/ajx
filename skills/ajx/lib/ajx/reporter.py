@@ -5,12 +5,13 @@ matrix confounder. AJX validates structured results and computes measured costs 
 """
 
 import contextlib
+import fcntl
 import json
 import os
 import re
 from pathlib import Path
 
-from . import held_sign_in, known_values, plugins
+from . import held_sign_in, known_values, plugins, worker_owner
 from .envcheck import stages_sign_in
 from .evidence import both_ends
 from .util import (SKILL_ROOT, ReporterFolder, clean, files_in, files_made, loads, note_originals, note_renewal, read_json, remove_files,
@@ -73,8 +74,61 @@ def full_prompt(prompt, schema=None):
     return prompt
 
 
+def _call_record(scratch):
+    """The launch record of the agent of the call whose folder is scratch. It lies beside that folder, which the agent can
+    empty."""
+    return Path(str(scratch).removesuffix(".reporter") + ".process.json")
+
+
+def end_call(scratch):
+    """End what the agent of a call left running, before anybody looks at its folder. On a Mac it can miss a process that
+    moved to a session of its own."""
+    record = _call_record(scratch)
+    if not os.path.lexists(record):
+        return
+    try:
+        worker_owner.stop_recorded(record)
+    except (OSError, RuntimeError) as exc:
+        tell_sign_in(f"ajx could not end all that the agent of a report call started ({exc}): it can still write into {os.path.dirname(scratch)}.")
+    with contextlib.suppress(OSError):
+        record.unlink()
+
+
+class _NoLock:
+    def close(self):
+        pass
+
+
+def lock_call(scratch):
+    """Hold the folder of a call for as long as it is at work: the agent can remove every file in it. None: another ajx has
+    it. Else close() what it returns."""
+    try:
+        lock = _Lock(scratch)
+    except OSError:
+        return _NoLock()
+    return lock if lock.mine else None
+
+
+class _Lock:
+    def __init__(self, folder):
+        self.fd, self.mine = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW), True
+        try:
+            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            self.close()
+            self.mine = False
+        except OSError:   # some network disks have none
+            pass
+
+    def close(self):
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+
 def _end_call(spec, ctx, private, places, place, made, failed=None):
     """Remove the copy of the sign-in. When the person's own is not as it was, nothing goes (held_sign_in)."""
+    end_call(ctx["workspace"])
     why = held_sign_in.away(places) or held_sign_in.take_copies_out(
         ctx["workspace"], places, held_sign_in.content(os.path.join(ctx["config_dir"], "auth.json")))
     if why:
@@ -124,25 +178,12 @@ def _reporter_call(spec, run_dir, stage, prompt, schema=None):
     prompt = full_prompt(prompt, schema)
     place = os.path.realpath(ctx["config_dir"])
     os.utime(ctx["config_dir"])  # from now on it holds a live copy (runner._purge_old_synthesis_copy)
-    before = {folder: files_in(folder) for folder in {str(ctx["workspace"]), place}}
-    made = {}   # what prepare() puts there: the auth's own cleanup can fail
-    try:
-        try:
-            ctx["auth"].prepare(ctx)
-        finally:
-            made = {folder: files_made(folder, known) for folder, known in before.items()}
-        recorded = {"places": held_sign_in.record(places)}
-        if private and hasattr(ctx["auth"], "sign_in_source") and os.path.lexists(private.path / "auth.json"):
-            recorded["copy_of"] = str(ctx["auth"].sign_in_source())
-            recorded["copy_mark"] = held_sign_in.file_mark(private.path / "auth.json")
-        with held_sign_in.mark_at_work(ctx["workspace"] / held_sign_in.AT_WORK, recorded):
-            result = harness.report(ctx, prompt, schema)
-    except BaseException as exc:
-        _end_call(spec, ctx, private, places, place, made, exc)
-        raise
-    _end_call(spec, ctx, private, places, place, made)
+    with contextlib.closing(lock_call(ctx["workspace"]) or _NoLock()):
+        result = _locked_call(spec, harness, ctx, private, places, place, prompt, schema)
     result.update(clean({k: result.get(k) for k in (("text", "structured") if schema else ("text",))}))   # a plugin can parse by itself
     proc = result["proc"]
+    if proc.pop("process_record", None):   # of the owner, which is over
+        proc["pid"] = proc.pop("worker_pid", None)
     proc.update(role="reporter", harness=harness.name)
     proc["is_error"] = bool(proc.get("is_error") or proc.get("timed_out")
                             or proc.get("exit_code") not in (None, 0))
@@ -159,6 +200,28 @@ def _reporter_call(spec, run_dir, stage, prompt, schema=None):
             proc.update(is_error=True, result_subtype="invalid structured response")
             data = None
         result["structured"] = data
+    return result
+
+
+def _locked_call(spec, harness, ctx, private, places, place, prompt, schema):
+    before = {folder: files_in(folder) for folder in {str(ctx["workspace"]), place}}
+    made = {}   # what prepare() puts there: the auth's own cleanup can fail
+    try:
+        try:
+            ctx["auth"].prepare(ctx)
+        finally:
+            made = {folder: files_made(folder, known) for folder, known in before.items()}
+        recorded = {"places": held_sign_in.record(places)}
+        if private and hasattr(ctx["auth"], "sign_in_source") and os.path.lexists(private.path / "auth.json"):
+            recorded["copy_of"] = str(ctx["auth"].sign_in_source())
+            recorded["copy_mark"] = held_sign_in.file_mark(private.path / "auth.json")
+        # Its owner ends all that the agent started.
+        with held_sign_in.mark_at_work(ctx["workspace"] / held_sign_in.AT_WORK, recorded):
+            result = harness.report({**ctx, "process_record": _call_record(ctx["workspace"])}, prompt, schema)
+    except BaseException as exc:
+        _end_call(spec, ctx, private, places, place, made, exc)
+        raise
+    _end_call(spec, ctx, private, places, place, made)
     return result
 
 

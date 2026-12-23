@@ -199,6 +199,39 @@ func markAtWork(path string, record M) (*os.File, error) {
 	return f, err
 }
 
+// callRecord is the launch record of the agent of the call whose folder is
+// scratch. It lies beside that folder, which the agent can empty.
+func callRecord(scratch string) string {
+	return strings.TrimSuffix(scratch, ".reporter") + ".process.json"
+}
+
+// EndCall ends what the agent of a call left running, before anybody looks at its
+// folder. On a Mac it can miss a process that moved to a session of its own.
+func EndCall(scratch string) {
+	record := callRecord(scratch)
+	if _, err := os.Lstat(record); err != nil {
+		return
+	}
+	if err := util.StopRecordedProcess(record); err != nil {
+		util.TellSignIn("ajx could not end all that the agent of a report call started (" + err.Error() + "): it can still write into " + filepath.Dir(scratch) + ".")
+	}
+	_ = os.Remove(record)
+}
+
+// LockCall holds the folder of a call for as long as it is at work: the agent can
+// remove every file in it. busy: another ajx has it.
+func LockCall(scratch string) (busy bool, free func()) {
+	dir, err := os.OpenFile(scratch, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return false, func() {}
+	}
+	if errors.Is(syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB), syscall.EWOULDBLOCK) {
+		dir.Close()
+		return true, func() {}
+	}
+	return false, func() { dir.Close() }
+}
+
 // ErrHeld: see HoldCall.
 var ErrHeld = errors.New("your Codex sign-in may have been moved, changed or copied")
 
@@ -252,7 +285,11 @@ func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, sch
 		_ = os.Chtimes(place, time.Now(), time.Now()) // from now on it holds a live copy (runner.purgeOldSynthesisCopy)
 		var atWork *os.File
 		defer func() { atWork.Close() }() // nil too
+		_, free := LockCall(ctx.Workspace)
+		defer free()
+		ctx.Go = util.WithProcessRecord(ctx.Context(), callRecord(ctx.Workspace)) // its owner ends all that the agent started
 		held := func() error {
+			EndCall(ctx.Workspace)
 			why := util.SignInAway(places, "", "")
 			if why == "" {
 				why = util.TakeCopiesOut(ctx.Workspace, places, util.SignInContent(filepath.Join(ctx.ConfigDir, "auth.json")))
@@ -306,6 +343,11 @@ func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, sch
 	proc, ok := result["proc"].(M)
 	if !ok {
 		return nil, pyfmt.KeyError("proc")
+	}
+	if worker := proc["worker_pid"]; proc["process_record"] != nil { // of the owner, which is over
+		proc["pid"] = worker
+		delete(proc, "worker_pid")
+		delete(proc, "process_record")
 	}
 	proc["role"] = "reporter"
 	proc["harness"] = h.Name()

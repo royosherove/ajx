@@ -203,7 +203,7 @@ func (r *Run) signInAway() string {
 	if mark := util.S(r.State["sign_in_copy_mark"]); mark != "" && mark == util.FileMark(copied) && util.RenewedSince(copyOf, copied) {
 		copyOf, ours = "", copied
 	}
-	if why := util.SignInAway(places, copyOf, copied); why != "" || r.State["sign_ins_checked"] == true || r.Runner.Name() == "docker" || r.inContainer() || !util.HasFile(places) {
+	if why := util.SignInAway(places, copyOf, copied); why != "" || r.State["sign_ins_checked"] == true || r.apart(places) || !util.HasFile(places) {
 		return why
 	}
 	folders := []string{} // these would be deleted
@@ -216,6 +216,24 @@ func (r *Run) signInAway() string {
 		folders = append(folders, host)
 	}
 	return util.OtherSignIn(folders, false, ours, places)
+}
+
+// apart: the worker is in a container that has no folder of this machine in which
+// one of places lies.
+func (r *Run) apart(places []util.SignInPlace) bool {
+	var words []string
+	switch {
+	case r.inContainer():
+		for _, mount := range util.Maps(r.EnvironmentProfile["mounts"]) {
+			words = append(words, util.S(mount["source"]))
+		}
+	case r.Runner.Name() == "docker":
+		conf := r.Runner.Base().Conf
+		words = append(util.Strings(conf["mounts"]), util.Strings(conf["args"])...)
+	default:
+		return false
+	}
+	return !util.MountsReach(words, filepath.Dir(util.S(r.Spec["path"])), places)
 }
 
 // foundInWorkspace is what signInCopies found, as paths below the workspace.
@@ -265,7 +283,7 @@ func (r *Run) signInCopies(copied []byte) (found foundInWorkspace, err error) {
 	}
 	_, copier := r.Auth.(plugin.SignInCopier) // an older ajx did not note the places
 	if util.S(r.State["sign_in_copy_of"]) == "" && (noted || !copier) {
-		if noted && len(gone) == 0 && !util.HasFile(places) || r.Runner.Name() == "docker" || r.inContainer() {
+		if noted && len(gone) == 0 && !util.HasFile(places) || r.apart(places) {
 			alike, unread = nil, nil
 		}
 	}
@@ -409,6 +427,11 @@ func tellHeldCalls(dir string) {
 // holdLeftCall does that for a call that a killed ajx left. It is true when
 // nothing of the call may go, also as it is still at work.
 func holdLeftCall(sp M, scratch string) bool {
+	busy, free := reporter.LockCall(scratch)
+	if busy {
+		return true
+	}
+	free()
 	path := filepath.Join(scratch, reporter.AtWork)
 	if st, err := os.Lstat(scratch); err != nil || !st.IsDir() || !lexists(path) { // no call was cut, or its agent removed the note too
 		return holdUnnotedCall(sp, scratch)
@@ -427,6 +450,7 @@ func holdLeftCall(sp M, scratch string) bool {
 			return true
 		}
 	}
+	reporter.EndCall(scratch)
 	value, _ := ReadJSON(path, nil)
 	record := util.MapOr(value)
 	left := util.LeftReporterFolders(sp, scratch)
@@ -487,6 +511,7 @@ func holdUnnotedCall(sp M, scratch string) bool {
 	if util.ReporterAtWork(sp, scratch, left) {
 		return true
 	}
+	reporter.EndCall(scratch)
 	places, _ := util.WatchSignIns(sp)
 	if why == "" && len(configs) > 0 && !util.HasFile(places) {
 		why = util.UnsureCall + "your own is not in its place, and that call left " + leftOutListing(configs)

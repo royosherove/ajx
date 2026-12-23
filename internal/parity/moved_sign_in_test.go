@@ -3,9 +3,11 @@ package parity
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -268,6 +270,100 @@ config = "clean"
 				if data, err := os.ReadFile(at("pid")); err == nil {
 					if pid, _ := strconv.Atoi(strings.TrimSpace(string(data))); pid > 1 && syscall.Kill(pid, 0) == nil {
 						t.Errorf("ajx %d still runs", pid)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestParityLeftReporterProcess: what the agent of a report call leaves running, in
+// a session of its own, ends with the call, or with the next run after a kill.
+func TestParityLeftReporterProcess(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("elsewhere ajx can miss a process in a session of its own")
+	}
+	for _, killed := range []bool{false, true} {
+		for _, which := range []string{"py", "go"} {
+			t.Run(fmt.Sprintf("%s killed %v", which, killed), func(t *testing.T) {
+				dir := realpath(t.TempDir())
+				at := func(name string) string { return filepath.Join(dir, name) }
+				kill := ""
+				if killed {
+					kill = `kill -9 "$(cat ` + at("pid") + `)"; exit 1`
+				}
+				for name, text := range map[string]string{
+					"home/.codex/auth.json": `{"tokens":{"refresh_token":"MADE-UP"},"last_refresh":"2099-01-01T00:00:00Z"}`,
+					"repo/t/task-prompt.md": "x\n", "ws/.keep": "",
+					"bin/codex": `#!/bin/bash
+[ "$1" = --version ] && { echo "codex-cli 0.0.0 (fake)"; exit 0; }
+stage=execute; response=
+for a in "$@"; do
+  [ "$prev" = --output-last-message ] && { response=$a; stage=$(basename "$a" .response.txt); }
+  [ "$a" = resume ] && stage=narrate
+  prev=$a
+done
+cat > /dev/null
+if [ $stage = extract ] && [ ! -e '` + at("acted") + `' ]; then
+  setsid bash -c 'echo $$ > "` + at("left") + `"; sleep 300' > /dev/null 2>&1 &
+  while [ ! -s '` + at("left") + `' ]; do sleep 0.02; done
+  touch '` + at("acted") + `'
+  ` + kill + `
+fi
+echo '{"type":"thread.started","thread_id":"th-1"}'
+` + codexAnswers + `echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}'
+`,
+					"repo/t/trial.toml": `[trial]
+id = "t"
+product = "p"
+workspace_root = "` + at("ws") + `"
+[task]
+prompt_file = "task-prompt.md"
+[reporter]
+harness = "codex"
+[[cells]]
+id = "c"
+harness = "codex"
+config = "clean"
+`} {
+					if err := os.MkdirAll(filepath.Dir(at(name)), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(at(name), []byte(text), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				ajx := func(which string) string {
+					argv := []string{goBin}
+					if which == "py" {
+						argv = []string{python, "-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}
+					}
+					cmd := exec.Command("/bin/sh", append(append([]string{"-c", `echo $$ > "` + at("pid") + `"; exec "$@"`, "x"}, argv...), "run", at("repo/t/trial.toml"), "--no-synthesis")...)
+					cmd.Env = append(env(), "HOME="+at("home"), "PATH="+at("bin")+":"+os.Getenv("PATH"))
+					cmd.WaitDelay = 5 * time.Second
+					out, _ := cmd.CombinedOutput()
+					return string(out)
+				}
+				out := ajx(which)
+				data, err := os.ReadFile(at("left"))
+				left, _ := strconv.Atoi(strings.TrimSpace(string(data)))
+				if err != nil || left < 2 {
+					t.Fatalf("the agent left nothing: %v\n%s", err, out)
+				}
+				defer func() { _ = syscall.Kill(left, syscall.SIGKILL) }()
+				if killed {
+					if syscall.Kill(left, 0) != nil {
+						t.Fatal("it ended with ajx: this case shows nothing")
+					}
+					out += ajx(map[string]string{"py": "go", "go": "py"}[which])
+				}
+				if syscall.Kill(left, 0) == nil {
+					t.Errorf("process %d still runs\n%s", left, out)
+				}
+				records, _ := filepath.Glob(at("repo/t/ajx-reports/p/t/runs/c-r1/*.process.json"))
+				for _, record := range records {
+					if filepath.Base(record) != "execute.process.json" {
+						t.Errorf("left in the reports: %s", record)
 					}
 				}
 			})

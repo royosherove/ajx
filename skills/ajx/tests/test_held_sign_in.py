@@ -136,6 +136,37 @@ class HeldSignInTest(unittest.TestCase):
                 self.assertEqual(done()[2], [])
                 self.assertEqual((held_sign_in.watch({}), held_sign_in.away(places)), (([], ""), ""))
 
+    def test_setups_that_run_at_once(self):
+        """Each writes the same file. Which of them notes it first, and what it holds then, is chance."""
+        shutil.rmtree(self.file.parent)
+        with mock.patch.object(util, "own_codex_home", return_value=str(self.file.parent)):
+            one, two = held_sign_in.trial_commands({}), None
+            self.file.parent.mkdir()
+            self.file.write_text("")
+            two = held_sign_in.trial_commands({})   # it finds the file of the first there
+            self.assertEqual(two()[2], [])
+            places, _ = held_sign_in.watch({})      # and notes it, before the first is done
+            self.file.write_text(sign_in(2))
+            self.assertEqual(one()[2], [str(self.file.parent), str(self.file)])
+            self.assertEqual(held_sign_in.away(places), "")
+            self.file.rename(self.work / "x")
+            self.assertTrue(held_sign_in.away(places), "a missing file still counts")
+            (self.work / "x").rename(self.file)
+            done = held_sign_in.trial_commands({})   # the teardown of the first, while the second still runs
+            shutil.rmtree(self.file.parent)
+            self.assertEqual((held_sign_in.away(places), held_sign_in.watch({})), ("", ([], "")))
+            done()
+
+    def test_a_container_that_reaches_the_sign_in(self):
+        places, _ = held_sign_in.watch({})
+        home, base = str(self.file.parent), str(self.root / "trial")
+        for words, reached in {(f"{home}:/h:ro",): True, (f"{self.root}:/h",): True, (f"{self.file}:/a",): True, ("../own:/h",): True,
+                               ("-v", f"{self.root}:/h"): True, (f"--mount=type=bind,source={home},target=/h",): True, ("/:/host",): True,
+                               (f"{self.work}:/w", "cache:/c", "--network", "none"): False, (f"{home}er:/h",): False, (): False}.items():
+            with self.subTest(words):
+                self.assertEqual(held_sign_in.mounts_reach(words, base, places), reached)
+        self.assertFalse(held_sign_in.mounts_reach(("/:/host",), base, []))
+
     def test_a_link_of_the_setup_to_an_account_of_the_person(self):
         account = self.root / "account.json"
         self.file.rename(account)
