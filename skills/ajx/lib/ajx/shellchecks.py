@@ -307,7 +307,7 @@ def program_missing(check, res):
     could_not = code in (126, 127) and not res.get("passed")
     if not said and not could_not:
         return ""
-    said = said or (lines[-1] if lines else "")
+    said = (said or (lines[-1] if lines else f"exit {code}"))[:200]
     what = "was there but could not be started" if code == 126 and could_not else "was not found"
-    return (f"a program that this check needs {what} (exit {code}" + (f"; {said[:200]}" if said else "") + "), so the verdict may say "
-            "nothing about the work. If the worker was not asked to install it, install it and make a new attempt")
+    return (f"a program it needs {what} ({said}). Unless the worker was to install it, this says nothing about the work: install it "
+            "and make a new attempt")

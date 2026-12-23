@@ -78,10 +78,10 @@ class ShellChecksTest(unittest.TestCase):
 
     def test_a_program_that_was_not_there(self):
         for code, stderr, want in (
-                (127, "/bin/sh: 1: gone: not found\n", "was not found (exit 127; /bin/sh: 1: gone: not found)"),
-                (127, "", "was not found (exit 127)"), (126, "sh: line 0: ./x: Permission denied", "could not be started (exit 126; "),
-                (0, "/bin/sh: line 1: gone: command not found", "was not found (exit 0; "),
-                (1, "/usr/bin/python3: No module named pytest", "was not found (exit 1; "),
+                (127, "/bin/sh: 1: gone: not found\n", "was not found (/bin/sh: 1: gone: not found)"),
+                (127, "", "was not found (exit 127)"), (126, "sh: line 0: ./x: Permission denied", "could not be started ("),
+                (0, "/bin/sh: line 1: gone: command not found", "was not found ("),
+                (1, "/usr/bin/python3: No module named pytest", "was not found ("),
                 (1, "error: page not found", ""), (1, "", "")):
             with self.subTest(code=code, stderr=stderr):
                 got = shellchecks.program_missing({"type": "shell", "run": "gone"}, {"exit_code": code, "stderr": stderr, "passed": code == 0})

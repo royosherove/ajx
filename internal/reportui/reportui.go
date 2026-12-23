@@ -1766,6 +1766,10 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 		if row["output_tokens"] == nil {
 			usage = usageNote(usage)
 		}
+		lacking := ""
+		if util.Truthy(row["verify_without_program"]) {
+			lacking = `<small>a check did not find its program</small>`
+		}
 		values := []string{
 			`<a class="mono" href="` + prefix + `report.html">` + Esc(row["run_id"]) + `</a><small>` + Esc(util.Or(row["product_version"], "—")) + `</small>`,
 			Esc(row["harness"]) + `<small>` + Esc(util.Or(row["model_id"], row["model_requested"], "default")) + `</small>`,
@@ -1773,7 +1777,7 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 				`<small><a href="` + prefix + `report.html#configuration">Capabilities and limits</a></small>`,
 			dash(profiles[2]) + extensions,
 			Badge(profiles[6], cleanupTone),
-			Verdict(row["verified"], util.Truthy(row["verify_auth_errors"])), Esc(durationOr(row["elapsed_seconds"], "—")),
+			Verdict(row["verified"], util.Truthy(row["verify_auth_errors"])) + lacking, Esc(durationOr(row["elapsed_seconds"], "—")),
 			Esc(pairOr(row["tool_calls"], row["failed_tool_calls"], "—")) + `<small>` + Esc(row["tool_status"]) + `</small>`,
 			measure("output_tokens") + `<small>` + Esc(usage) + `</small>`,
 			count, measure("cost_estimate_usd"), measure("credits")}

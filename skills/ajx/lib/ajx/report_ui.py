@@ -867,7 +867,8 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
                   f'<small><a href="{prefix}report.html#configuration">Capabilities and limits</a></small>',
                   dash[profiles[2]] + extensions,
                   badge(profiles[6], "bad" if cleanup_problem(row.get("environment_cleanup")) else ""),
-                  verdict(row.get("verified"), row.get("verify_auth_errors")), esc(_duration_or(row.get("elapsed_seconds"), "—")),
+                  verdict(row.get("verified"), row.get("verify_auth_errors"))
+                  + ("<small>a check did not find its program</small>" if row.get("verify_without_program") else ""), esc(_duration_or(row.get("elapsed_seconds"), "—")),
                   f'{esc(_pair_or(row.get("tool_calls"), row.get("failed_tool_calls"), "—"))}<small>{esc(row.get("tool_status"))}</small>',
                   f'{measure["output_tokens"]}<small>{esc(usage)}</small>',
                   "—<small>no register</small>" if row["asks"] is None else str(row["asks"]), measure["cost_estimate_usd"], measure["credits"]]

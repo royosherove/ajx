@@ -25,12 +25,12 @@ func TestParityACheckWhoseProgramIsNotThere(t *testing.T) {
 			same(t, c.check+": status", rp, rg, nil)
 			for what, text := range map[string]string{"status": rg.stdout, "results": runCLI(t, "go", base, "results", trial).stdout,
 				"compare": runCLI(t, "go", base, "compare", run, filepath.Join(root, "docs", "example-report", "runs", "baseline-codex-r1")).stdout} {
-				if !strings.Contains(text, doubt) && !strings.Contains(text, "a program that this check needs was not found") && !strings.Contains(text, "a program was not found") {
+				if !strings.Contains(text, doubt) && !strings.Contains(text, "a program it needs was not found") && !strings.Contains(text, "a program was not found") {
 					t.Errorf("%s, %s run: %s says nothing of the program\n%s", c.check, impl, what, text)
 				}
 			}
 			for _, name := range []string{"report.html", "asks.md", "run.json", "digest.md", "../../index.html", "../../matrix.md"} {
-				if data, _ := os.ReadFile(filepath.Join(run, name)); !strings.Contains(string(data), doubt) && !strings.Contains(string(data), "a program that this check needs was not found") {
+				if data, _ := os.ReadFile(filepath.Join(run, name)); !strings.Contains(string(data), doubt) && !strings.Contains(string(data), "a program it needs was not found") {
 					t.Errorf("%s, %s run: %s says nothing of the program", c.check, impl, name)
 				}
 			}

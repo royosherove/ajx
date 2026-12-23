@@ -463,9 +463,7 @@ func ProgramMissing(check, res util.M) string {
 	if code == 126 && couldNot {
 		what = "was there but could not be started"
 	}
-	if said = util.OrStr(said, last); said != "" {
-		said = "; " + string([]rune(said)[:min(len([]rune(said)), 200)])
-	}
-	return fmt.Sprintf("a program that this check needs %s (exit %d%s), so the verdict may say nothing about the work. If the worker was "+
-		"not asked to install it, install it and make a new attempt", what, code, said)
+	said = util.Clip(util.OrStr(said, last, fmt.Sprintf("exit %d", code)), 200)
+	return fmt.Sprintf("a program it needs %s (%s). Unless the worker was to install it, this says nothing about the work: install it "+
+		"and make a new attempt", what, said)
 }

@@ -189,6 +189,8 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 				warnings = append(warnings, fmt.Sprintf("%s: %s did not pass its checks (%s): asks from steps it never reached may be missing.", name, id, outcome))
 			} else if r.untrusted {
 				warnings = append(warnings, fmt.Sprintf("%s: %s is not verified: %s, so passed checks measured ajx's access and not only the product.", name, id, r.doubt))
+			} else if r.doubt != "" {
+				warnings = append(warnings, fmt.Sprintf("%s: %s passed its checks, but %s.", name, id, r.doubt))
 			}
 			runs = append(runs, row)
 		}

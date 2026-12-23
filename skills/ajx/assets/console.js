@@ -3928,7 +3928,7 @@
         if (v.outcome === "check_cut") return ["warn", "last check not finished", "Not verified: the last check has not finished, so an earlier result does not count. " + (r.complete ? "It cannot be asked again after the cleanup: add an attempt." : "Resume asks it again.")];
         if (auth) return ["warn", `credential errors · ${p}/${n}`, `Not verified: ${auth === 1 ? "a check" : `${auth} checks`} hit credential errors, so ${p} of ${n} passing reflects AJX's access, not only the worker's work. Inspect the checks before comparing outcomes.`];
         const gone = (v.without_program || []).length;
-        if (gone && v.outcome !== "worker_failed") return ["warn", `program not found · ${p}/${n}`, `${gone === 1 ? "A check" : `${gone} checks`} did not find a program they need, so ${p} of ${n} passing may say nothing about the work. If the worker was not asked to install it, install it and add an attempt.`];
+        if (gone && v.outcome !== "worker_failed") return ["warn", `program not found · ${p}/${n}`, `${gone === 1 ? "A check did not find a program it needs" : `${gone} checks did not find a program they need`}, so ${p} of ${n} passing may say nothing about the work. If the worker was not asked to install it, install it and add an attempt.`];
         if (v.outcome === "worker_failed") {
           const why = res.timed_out ? "reached the time limit" : res.interrupted ? "was stopped" : "stopped with an error";
           return ["warn", `${res.timed_out ? "time limit" : res.interrupted ? "stopped" : "worker error"} · ${p}/${n}`, `Not verified: the worker ${why}, so passing checks do not show that it did the task.`];
