@@ -7,6 +7,7 @@ Item types: agent_message{text}, reasoning, command_execution{command,aggregated
 exit_code,status}, file_change{changes}, mcp_tool_call{server,tool,status}, web_search{query}.
 """
 
+import contextlib
 import json
 import os
 import re
@@ -67,7 +68,8 @@ class Codex(Harness):
             argv += ["-c", f'shell_environment_policy.set.AJX_RUN_TOKEN="{ctx["run_token"]}"']
         argv += permission_args(ctx, "--dangerously-bypass-approvals-and-sandbox")
         argv += list(ctx["cell"].get("args") or []) + ["-"]
-        proc = self.run(launch_context(ctx), argv, "execute", stdin_data=ctx["prompt_text"], extra_env=self.clean_env(ctx))
+        with _address_in_folder(ctx):
+            proc = self.run(launch_context(ctx), argv, "execute", stdin_data=ctx["prompt_text"], extra_env=self.clean_env(ctx))
         proc["session_id"] = self._thread(ctx["run_dir"] / "execute.raw.jsonl")
         return proc
 
@@ -86,7 +88,8 @@ class Codex(Harness):
         argv = [launch_binary(ctx, self), "exec", "--sandbox", "read-only", "resume", sid,
                 "--json", "--skip-git-repo-check"]
         argv += self._common(ctx) + ["-"]
-        proc = self.run(launch_context(ctx), argv, "narrate", stdin_data=prompt, extra_env=self.clean_env(ctx))
+        with _address_in_folder(ctx):
+            proc = self.run(launch_context(ctx), argv, "narrate", stdin_data=prompt, extra_env=self.clean_env(ctx))
         proc.update(session_id=sid, tools_disabled="read-only sandbox (commands may still run read-only)")
         return proc
 
@@ -201,6 +204,40 @@ _OPENAI_ITSELF = re.compile(r"(?i:https://api\.openai\.com)(:443)?(/.*)?")
 _PLAIN_ADDRESS = re.compile(r"(?i:https?)://[!#-;=A-Z\[\]_a-z~]+")  # no user, query or quote
 
 
+@contextlib.contextmanager
+def _address_in_folder(ctx):
+    """While Codex runs, its own folder says where the key goes (OpenAIApi.folder_address)."""
+    auth, folder = ctx.get("auth"), Path(ctx.get("config_dir") or "")
+    base = auth.folder_address(ctx) if isinstance(auth, OpenAIApi) else ""
+    if not base:
+        yield
+        return
+    file, line = folder / "config.toml", f'openai_base_url = "{base}"\n'
+
+    def put(first):
+        if folder.is_symlink():
+            raise RuntimeError("a link stands in place of the agent's Codex folder")
+        old = ""
+        with contextlib.suppress(PermissionError):   # a container's own user wrote it
+            if file.is_file() and not file.is_symlink():
+                old = file.read_text(encoding="utf-8", errors="surrogateescape")
+        text = first + old.removeprefix(line)
+        if text:
+            new = folder / "config.toml.ajx"
+            new.unlink(missing_ok=True)
+            with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8", errors="surrogateescape") as out:
+                out.write(text)
+            os.replace(new, file)
+        elif old:
+            file.unlink()
+    put(line)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError, RuntimeError):   # the address is no secret
+            put("")
+
+
 @register("auth", "openai-api")
 class OpenAIApi(Auth):
     """Codex reads OPENAI_API_KEY itself only before 0.35.0, and CODEX_API_KEY from 0.44.0; its address comes from
@@ -290,7 +327,17 @@ class OpenAIApi(Auth):
         why = why or self.missing_key(env, drop)
         if why:
             raise RuntimeError(why)
-        return ["-c", f'openai_base_url="{base}"'] if base else []
+        return ["-c", f'openai_base_url="{base}"'] if base and not self.folder_address(ctx) else []
+
+    def folder_address(self, ctx):
+        """The address when it goes into the worker's own Codex folder, not onto its command line: behind a prefix, in a docker
+        runner or with a runner plugin the command line always gets there, but CODEX_HOME and the key may not. Then Codex would
+        send the sign-in of that side to this address."""
+        from ..environments import EnvironmentRunner
+        from .generic import LocalRunner
+        base = self._route(ctx["env"], tuple(ctx.get("unset_env") or ()))[1]
+        direct = isinstance(ctx.get("runner"), (LocalRunner, EnvironmentRunner, type(None)))
+        return "" if direct or not self.codex or _OPENAI_ITSELF.fullmatch(base) else base
 
     def unrecorded(self):
         """The caller's own address stays out of the records."""

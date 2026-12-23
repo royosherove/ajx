@@ -108,6 +108,11 @@ func (h *Codex) Execute(ctx *plugin.Ctx) (M, error) {
 	if err != nil {
 		return nil, err
 	}
+	takeOut, err := putAddressInFolder(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer takeOut()
 	proc, err := run(h, launchContext(ctx), argv, "execute", plugin.RunOpts{StdinData: strp(ctx.PromptText), ExtraEnv: env})
 	if proc != nil {
 		proc["session_id"] = codexThread(rawPath(ctx.RunDir, "execute"))
@@ -142,6 +147,11 @@ func (h *Codex) Narrate(ctx *plugin.Ctx, prompt string) (M, error) {
 	if err != nil {
 		return nil, err
 	}
+	takeOut, err := putAddressInFolder(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer takeOut()
 	proc, err := run(h, launchContext(ctx), argv, "narrate", plugin.RunOpts{StdinData: strp(prompt), ExtraEnv: env})
 	if proc != nil {
 		proc["session_id"] = sidV
@@ -516,10 +526,69 @@ func (a *OpenAIAPI) baseArgs(ctx *plugin.Ctx) ([]string, error) {
 	if why != "" {
 		return nil, errors.New(why)
 	}
-	if base == "" {
+	if base == "" || a.folderAddress(ctx) != "" {
 		return nil, nil
 	}
 	return []string{"-c", `openai_base_url="` + base + `"`}, nil
+}
+
+// folderAddress is the address when it goes into the worker's own Codex folder,
+// not onto its command line: behind a prefix, in a docker runner or with a
+// runner plugin the command line always gets there, but CODEX_HOME and the key
+// may not. Then Codex would send the sign-in of that side to this address.
+func (a *OpenAIAPI) folderAddress(ctx *plugin.Ctx) string {
+	_, base, _ := a.route(ctx.Env, ctx.UnsetEnv)
+	_, local := ctx.Runner.(*LocalRunner)
+	_, managed := ctx.Runner.(plugin.ManagedRunner)
+	if ctx.Runner == nil || local || managed || !a.Codex || openaiAddress.MatchString(base) {
+		return ""
+	}
+	return base
+}
+
+// putAddressInFolder: while Codex runs, its own folder says where the key goes
+// (folderAddress). takeOut ends that.
+func putAddressInFolder(ctx *plugin.Ctx) (takeOut func(), err error) {
+	base := ""
+	if a, ok := ctx.Auth.(*OpenAIAPI); ok {
+		base = a.folderAddress(ctx)
+	}
+	if base == "" {
+		return func() {}, nil
+	}
+	file, line := filepath.Join(ctx.ConfigDir, "config.toml"), `openai_base_url = "`+base+"\"\n"
+	put := func(first string) error {
+		if at, err := os.Lstat(ctx.ConfigDir); err != nil || !at.IsDir() {
+			return errors.New("a link stands in place of the agent's Codex folder")
+		}
+		old := ""
+		if at, err := os.Lstat(file); err == nil && at.Mode().IsRegular() {
+			data, err := os.ReadFile(file)
+			if err != nil && !errors.Is(err, os.ErrPermission) { // else a container's own user wrote it
+				return err
+			}
+			old = string(data)
+		}
+		text := first + strings.TrimPrefix(old, line)
+		if text == "" {
+			if old != "" {
+				return os.Remove(file)
+			}
+			return nil
+		}
+		fresh := file + ".ajx"
+		_ = os.Remove(fresh)
+		out, err := os.OpenFile(fresh, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return err
+		}
+		_, err = out.WriteString(text)
+		if err := errors.Join(err, out.Close()); err != nil {
+			return err
+		}
+		return os.Rename(fresh, file)
+	}
+	return func() { _ = put("") }, put(line) // the address is no secret
 }
 
 // Unrecorded is the caller's own address: it stays out of the records.
