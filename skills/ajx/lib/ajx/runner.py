@@ -83,7 +83,9 @@ def task_inputs(spec):
     folder is relative to the trial folder, so moving both keeps it equal; values JSON cannot hold
     (TOML dates) are recorded as text."""
     task = spec["task"]
-    out = {"verify": spec["verify"], "setup": spec["setup"], "preflight": spec["preflight"],
+    # signs_in only tells doctor about a step: writing it later changes nothing an attempt did.
+    setup, preflight = ([{k: v for k, v in cmd.items() if k != "signs_in"} for cmd in spec[key]] for key in ("setup", "preflight"))
+    out = {"verify": spec["verify"], "setup": setup, "preflight": preflight,
            "teardown": spec["teardown"], **{k: task.get(k) for k in TASK_INPUT_KEYS}}
     if out.get("fixture_dir"):
         out["fixture_dir"] = os.path.relpath(out["fixture_dir"], Path(spec["path"]).parent)

@@ -461,6 +461,10 @@ def cmd_doctor(args):
     offline = getattr(args, "offline", False)
     skipped, unchecked, failed_sign_ins = [], [], []
     spec = specmod.load(args.trial) if args.trial else None
+    all_cells = spec and spec["cells"]
+    if spec and _cells(args):
+        chosen = {cell["id"] for cell, _ in specmod.run_plan(spec, _cells(args))}
+        spec["cells"] = [cell for cell in all_cells if cell["id"] in chosen]
     plugins.load(Path(spec["path"]).parent if spec else None)
     print(banner(), end="")
     print(f"python {sys.version.split()[0]}")
@@ -501,7 +505,7 @@ def cmd_doctor(args):
                 problem = runner.lock_problem(spec["trial"][key])
                 try:
                     if not problem:
-                        runner.refuse_output(spec, doctor=True, piped=_piped())
+                        runner.refuse_output({**spec, "cells": all_cells}, doctor=True, piped=_piped())  # it may hold the other cells
                 except specmod.SpecError as exc:
                     problem = str(exc)   # the words with which the run would refuse
             if problem:
@@ -645,7 +649,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None)
         group = groups.setdefault(sig(env), {"env": env, "cells": [], "tool": [], "ctx": ctx,
                                              "container": container, "before": ""})
         if unsigned:
-            group["before"] = COPIES_FIRST
+            group["before"], group["copied"] = COPIES_FIRST, specmod.auth_for(spec, cell)
         elif ctx and specmod.agent_configuration_for(spec, cell):
             group["before"] = "a run first installs the agent configuration of this cell"
         group["cells"].append(cell["id"])
@@ -753,8 +757,9 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None)
         if ident_cmd and checks["local_runner"] and offline:
             _skip(skipped, cell["id"], "task identity")
         elif ident_cmd and checks["local_runner"]:
-            checks["task_identity"] = once(("tool", ident_cmd, view["shell"], sig(eff)),
-                                           lambda: envcheck.identity_result(ident_cmd, ws, eff, view["shell"]))
+            task_env = ask_env  # the task may use the account that a run copies
+            checks["task_identity"] = once(("tool", ident_cmd, view["shell"], sig(task_env)),
+                                           lambda: envcheck.identity_result(ident_cmd, ws, task_env, view["shell"]))
             label = f"task identity (worker tool shell, {checks['tool_shell']}): "
             if checks["task_identity"]["ok"]:
                 print(f"    {label}{checks['task_identity']['output']}")
@@ -819,7 +824,8 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None)
             continue
         ws = group["ctx"]["workspace"] if group["ctx"] else shared_ws
         if ident_cmd and not group["container"]:
-            res = envcheck.identity_result(ident_cmd, ws, group["env"])
+            copied = group.get("copied")
+            res = envcheck.identity_result(ident_cmd, ws, _saved_sign_in_env(copied, group["env"])[0] if copied else group["env"])
             if not res["ok"] and signs:
                 _uncheck(unchecked, scope, "task identity in the verify/teardown shell",
                          f"{_failed_here(_why(res), res['output'], signs)}. The run does not ask it in this shell: "
@@ -1605,6 +1611,7 @@ def main(argv=None):
     s.add_argument("topic", nargs="?", choices=DOCUMENTATION_TOPICS); s.set_defaults(fn=cmd_docs)
     s = sub.add_parser("plugins"); s.set_defaults(fn=cmd_plugins)
     s = sub.add_parser("doctor"); s.add_argument("trial", nargs="?"); s.set_defaults(fn=cmd_doctor)
+    s.add_argument("--cells", metavar="A,B", help="ask only for these cells or model groups, as `ajx run --cells` runs them")
     s.add_argument("--offline", action="store_true",
                    help="check configuration only: skip sign-in, identity, preflight and container checks, "
                         "and list each one skipped")

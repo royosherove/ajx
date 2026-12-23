@@ -294,6 +294,7 @@ profile that `doctor` prints (`auth=`), or a list. That sign-in is then `NOT CHE
 fault: the line says what failed here. The sign-in of a worker that a runner starts elsewhere is not
 asked on this machine. For a cell with an environment profile see
 [what doctor checks](../skills/ajx/references/environments.md#what-doctor-checks).
+`doctor --cells A,B` asks only for those cells or model groups, and `ajx ci --cells` asks doctor the same.
 A stop (Ctrl-C, `TERM`, `HUP`) ends `doctor` without a verdict, together with the
 program it was waiting for. `trial.workspace_root` and `trial.output_dir`
 must be folders a run can write to (also with `--offline`), and `doctor` names

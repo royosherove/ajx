@@ -60,3 +60,25 @@ func TestCIStartsNothingAfterAFailedSignIn(t *testing.T) {
 		}
 	}
 }
+
+// Naming the sign-in later changes nothing an attempt did: the folder goes on.
+// And with --cells, a sign-in that only another cell needs stops nothing.
+func TestCIGoesOnAfterSignsInIsWrittenAndAsksOnlyForItsCells(t *testing.T) {
+	offline(t)
+	trial, worker, _ := ciMarkerTrial(t, "\n[[verify]]\nrun = \"test -e out.csv\"\n\n[[setup]]\nrun = \"true\"\n[auth.mine]\ntype = \"env\"\nidentity_cmd = [\"false\"]\n")
+	rewrite(t, trial, func(text string) string {
+		return text + "\n[[cells]]\nid = \"other\"\nharness = \"fake\"\nauth = \"mine\"\n"
+	})
+	out := filepath.Join(t.TempDir(), "ci")
+	code, text, errText := run(t, "ci", trial, "--output", out, "--no-synthesis", "--cells", "fake")
+	if _, err := os.Stat(worker); code != 0 || err != nil {
+		t.Fatalf("the chosen cell needs no sign-in: %d %v\n%s\n%s", code, err, text, errText)
+	}
+	rewrite(t, trial, func(text string) string {
+		return strings.Replace(text, "[[setup]]\n", "[[setup]]\nsigns_in = \"mine\"\n", 1)
+	})
+	code, text, errText = run(t, "ci", trial, "--output", out, "--no-synthesis", "--allow-reuse")
+	if code != 0 || !strings.Contains(text, "2 run(s) planned, 2 passed") {
+		t.Fatalf("%d\n%s\n%s", code, text, errText)
+	}
+}

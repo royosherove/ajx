@@ -153,6 +153,7 @@ type doctorCase struct {
 	breakRoot  bool   // put trial.workspace_root under a regular file
 	want       string // the verdict both CLIs must print
 	says       string // a line, or the start of one, that both must print
+	args       []string
 	hint       string // the sign-in that both name in the way out; "" for no such line
 	code       int
 	slow       bool // waits for a time limit that cannot be set
@@ -308,6 +309,8 @@ func doctorCases() []doctorCase {
 			says: "WARNING NOT CHECKED cc: task identity in the verify/teardown shell. It failed here (exit 3), but a run first does a [[preflight]] that makes this sign-in"},
 		{check: "reporter identity", way: "setup may sign in", cells: reporterOnlyCells, task: setup, bins: with("model-who", standInSilent),
 			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED reporter: model sign-in. It failed here (exit 3), but a run first does a [[setup]] that makes this sign-in"},
+		{check: "chosen cells", way: "another cell is broken", cells: claudeCells + "\n[[cells]]\nid = \"other\"\nharness = \"codex\"\n", bins: ok, args: []string{"--cells", "cc"},
+			want: "READY", says: "harness auth identity (model credentials): me@example.com\n"},
 		// A step that does not say that it signs in is no reason to call a failed sign-in open.
 		{check: "plain step", way: "model sign-in fails", cells: claudeCells, task: plainSetup, bins: with("model-who", standInSilent),
 			want: "NOT READY", code: 1, says: "FAILED model identity check: exit 3\n", hint: "mine"},
@@ -330,6 +333,8 @@ func doctorCases() []doctorCase {
 		// A clean codex cell gets a copy of the sign-in: it is asked where it lies now.
 		{check: "copied sign-in", way: "it works", cells: copiedCells, task: taskWho, bins: codex, want: "READY",
 			says: "harness auth identity (model credentials): me from <dir>/saved\n"},
+		{check: "copied sign-in", way: "the task uses it too", cells: copiedCells, task: "identity_cmd = \"test -f ${CODEX_HOME:-@DIR@/saved}/auth.json && echo same\"\n" + plainSetup,
+			bins: codex, want: "READY", says: "task identity (worker tool shell, "},
 		{check: "copied sign-in", way: "it has ended", cells: strings.Replace(copiedCells, "echo me", "exit 3; echo", 1), task: setup, bins: codex, want: "NOT READY", code: 1,
 			says: "FAILED model identity check: exit 3\n"},
 		{check: "copied sign-in", way: "the task's account has nothing to do with it", cells: copiedCells, task: taskWho,
@@ -375,7 +380,7 @@ func runDoctorCase(c doctorCase, which, dir string) (result, error) {
 			return result{}, err
 		}
 	}
-	args := []string{"doctor", filepath.Join(dir, "trial.toml")}
+	args := append([]string{"doctor", filepath.Join(dir, "trial.toml")}, c.args...)
 	if c.offline {
 		args = append(args, "--offline")
 	}

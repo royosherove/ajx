@@ -27,6 +27,7 @@ type report struct {
 	showBanner    bool
 	ci            bool            // asked by ajx ci
 	ctx           context.Context // once a stop cancelled it, nothing more is printed (nil: no stop)
+	cells         []string        // doctor asks only for these cells or model groups (nil: all)
 	lines         []string
 	doc           util.M
 	failedSignIns []string // what failed, for signs_in in a [[setup]] or [[preflight]] that may make it
@@ -93,13 +94,14 @@ func uncheckedList(rows []util.M) string {
 }
 
 func cmdDoctor(ns *Namespace) (int, error) {
-	return runDoctorMode(ns.Str("trial"), ns.Bool("json"), true, ns.Bool("offline"))
+	return runDoctorMode(ns.Str("trial"), ns.Bool("json"), true, ns.Bool("offline"), splitList(ns.Str("cells"))...)
 }
 
 // Doctor runs `ajx doctor` and returns its exit code, lines and document. A
 // cancelled ctx stops it, with the programs it started: util.ErrInterrupted.
-func Doctor(ctx context.Context, trial string, json bool) (int, []string, util.M, error) {
+func Doctor(ctx context.Context, trial string, json bool, cells ...string) (int, []string, util.M, error) {
 	r := newReport("doctor", json)
+	r.cells = cells
 	r.ci = true // ajx ci has asked this of its own output folder, which --output can move
 	r.ctx = ctx
 	code, err := doctor(trial, r, false)
@@ -112,8 +114,9 @@ func runDoctor(trial string, json, showBanner bool) (int, error) {
 
 // runDoctorMode runs doctor; offline skips every sign-in, identity,
 // preflight and container-engine check and never reports readiness.
-func runDoctorMode(trial string, json, showBanner, offline bool) (int, error) {
+func runDoctorMode(trial string, json, showBanner, offline bool, cells ...string) (int, error) {
 	r := newReport("doctor", json)
+	r.cells = cells
 	r.showBanner = showBanner && !json
 	return WithSignals(func(ctx context.Context) (int, error) {
 		r.ctx = ctx
@@ -154,6 +157,7 @@ func pyBool(b bool) string {
 
 func doctor(trial string, r *report, offline bool) (int, error) {
 	var sp util.M
+	var allCells any
 	if trial != "" {
 		var err error
 		sp, err = spec.Load(trial, spec.LoadOpts{})
@@ -162,6 +166,23 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 		}
 		plugin.Load(filepath.Dir(util.S(sp["path"])))
 		r.doc["trial"] = sp["path"]
+		if allCells = sp["cells"]; len(r.cells) > 0 {
+			plan, err := spec.RunPlan(sp, r.cells)
+			if err != nil {
+				return 2, err
+			}
+			chosen := map[string]bool{}
+			for _, item := range plan {
+				chosen[util.Str(item.Cell["id"])] = true
+			}
+			var kept []any
+			for _, c := range util.Maps(allCells) {
+				if chosen[util.Str(c["id"])] {
+					kept = append(kept, c)
+				}
+			}
+			sp["cells"] = kept
+		}
 	} else {
 		plugin.Load("")
 		r.doc["trial"] = nil
@@ -279,7 +300,9 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 				err := runner.LockError(path)
 				if err == nil {
 					st, statErr := os.Stdout.Stat()
-					err = runner.DoctorOutputError(sp, statErr == nil && st.Mode()&os.ModeNamedPipe != 0)
+					whole := util.Copy(sp) // the folder may hold attempts of the other cells
+					whole["cells"] = allCells
+					err = runner.DoctorOutputError(whole, statErr == nil && st.Mode()&os.ModeNamedPipe != 0)
 				}
 				if err != nil {
 					problem = err.Error() // the words with which the run would refuse
@@ -422,6 +445,7 @@ type cmdGroup struct {
 	tool      []util.M
 	ctx       *plugin.Ctx // an environment profile's; nil without one
 	container bool        // what runs in the environment cannot run here
+	copied    plugin.Auth // whose sign-in a run copies here; nil for none
 	before    string      // what prepare does before the preflight and doctor does not; "" for nothing
 }
 
@@ -645,6 +669,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			groups[key] = &cmdGroup{env: env, ctx: pctx, container: container}
 			if unsigned {
 				groups[key].before = copiesFirst
+				groups[key].copied, _ = spec.AuthFor(sp, cell, "")
 			}
 			groupOrder = append(groupOrder, key)
 		}
@@ -842,8 +867,12 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		if identCmd != "" && local && offline {
 			r.skip(id, "task_identity", "task identity", nil)
 		} else if identCmd != "" && local {
-			ti := once("tool\x00"+identCmd+"\x00"+shell+"\x00"+envSig(eff), func() any {
-				return envcheck.IdentityResult(ctx, identCmd, ws, eff, shell)
+			env := eff
+			if unsigned { // the task may use the account that a run copies
+				env, _ = savedSignInEnv(auth, eff)
+			}
+			ti := once("tool\x00"+identCmd+"\x00"+shell+"\x00"+envSig(env), func() any {
+				return envcheck.IdentityResult(ctx, identCmd, ws, env, shell)
 			}).(util.M)
 			checks["task_identity"] = ti
 			label := fmt.Sprintf("task identity (worker tool shell, %s): ", util.Str(checks["tool_shell"]))
@@ -965,7 +994,11 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			ws = g.ctx.Workspace
 		}
 		if identCmd != "" && !g.container {
-			res := envcheck.IdentityResult(ctx, identCmd, ws, g.env, "")
+			env := g.env
+			if g.copied != nil {
+				env, _ = savedSignInEnv(g.copied, env)
+			}
+			res := envcheck.IdentityResult(ctx, identCmd, ws, env, "")
 			gdoc["task_identity"] = identityDoc(res)
 			if !util.Truthy(res["ok"]) && signs != "" {
 				r.uncheck(scope, "command_task_identity", "task identity in the verify/teardown shell", nil,
