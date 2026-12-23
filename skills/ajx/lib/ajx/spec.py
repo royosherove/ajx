@@ -563,8 +563,9 @@ _LOCAL_PORT = re.compile(
     r"(?:\blocalhost|\b127\.\d+\.\d+\.\d+|\b0\.0\.0\.0|\[::1?\])(?::|\s+)(\d{1,5})\b"
     r"|/dev/tcp/(?:localhost|127\.\d+\.\d+\.\d+|::1)/(\d{1,5})\b"
     r"""|(https?)://(?:[^\s/@'"]*@)?(?:localhost|127\.\d+\.\d+\.\d+|\[::1\])(?:$|[^\w.:-])""", re.I | re.A)
-_COMMAND_ENDS = re.compile(r"[|;&()`\n]")
-_ASKS_SERVER = re.compile(r"""(?:^|[\s/'"])(?:curl|wget|nc|ncat|netcat|telnet|http|https|xh)\s|/dev/tcp/""", re.A)
+_PLAIN_ASK = re.compile(r"""^\s*(?:curl|wget)(?:\s+-{1,2}[\w-]+(?:[= ][\w./-]+)?)*\s+['"]?(https?://[^\s'"|;&<>()$`]+)['"]?\s*(?:\|[^|;&\n]+)*\s*\Z""",
+                        re.A)
+_ELSEWHERE = re.compile(r"\s-x|proxy|--resolve|--connect-to|--unix-socket")
 
 
 def local_ports(command):
@@ -575,10 +576,11 @@ def local_ports(command):
     return [port for port in dict.fromkeys(ports) if 0 < port < 65536]
 
 
-def asks_port(command, port):
-    """Whether a part of the command that names port runs a program that connects to what it is given.
-    `grep http://localhost:3000 README` does not."""
-    return any(port in local_ports(part) and _ASKS_SERVER.search(part) for part in _COMMAND_ENDS.split(command))
+def only_asks(command, port):
+    """Whether the command is one plain `curl ADDRESS` or wget, with what reads its answer (`| grep x`), and the address
+    has this port of this machine. Anything more can ask another server, or none."""
+    plain = _PLAIN_ASK.search(command)
+    return bool(plain) and not _ELSEWHERE.search(command) and port in local_ports(plain[1])
 
 
 def port_warnings(spec, plan):
@@ -591,7 +593,8 @@ def port_warnings(spec, plan):
         return []
     word, asks, verdict = ("checks", "ask", "their verdict") if len(names) > 1 else ("check", "asks", "its verdict")
     return [f"parallel = {parallel}, and the {word} {', '.join(names)} {asks} the same address in every attempt: the server of "
-            f"another attempt can answer, and {verdict} is then wrong. Set parallel = 1 under [trial]"]
+            f"another attempt can answer, and {verdict} is then wrong. Set parallel = 1 under [trial], unless [[setup]] starts "
+            "one server for all of them"]
 
 
 def shares_home(spec, cell):

@@ -56,7 +56,7 @@ class WhoseServer(Folder):
             try:
                 for ip in ("127.0.0.1", None):
                     found = check_truth.server_owner(own, ip, port)
-                    self.assertEqual((found.owner, found.mine, found.listening, found.sure), (owner, mine, True, owner.startswith("attempt")), token)
+                    self.assertEqual((found.owner, found.mine, found.listening, found.sure), (owner, mine, True, False), token)
                 self.assertEqual(check_truth.end_marked("dddd4", [port]), [])
                 self.assertTrue(_alive(pid))
                 named = check_truth.end_marked(token, [port])
@@ -80,6 +80,21 @@ class WhoseServer(Folder):
                               ("curl http://mylocalhost:3000 localhost:99999", []),
                               ("curl https://localhost.example.com http://localhost/2024/x", [80])):
             self.assertEqual(spec.local_ports(command), want, command)
+
+    def test_the_one_command_that_proves_what_it_asked(self):
+        for command, want in (("curl -fsS http://localhost:3000/index.html | grep -q RIGHT", True),
+                              ("curl -s --max-time 5 -o out.txt 'http://127.0.0.1:3000/a?b'", True),
+                              ("wget -q http://localhost:3000/", True),
+                              ("curl http://localhost:3000/ || curl http://localhost:4000/", False),
+                              ("grep -q 'curl http://localhost:3000/' README.md", False),
+                              ("# by hand: curl http://localhost:3000/\ntest -f out.txt", False),
+                              ("curl -H 'Origin: http://localhost:3000' http://example.com", False),
+                              ("curl -x proxy.local http://localhost:3000/", False),
+                              ("flock l sh -c 'curl http://localhost:3000/'", False),
+                              ("docker exec app curl http://localhost:3000/", False),
+                              ("curl http://localhost:3000/ | grep a\ntest -f out.txt", False),
+                              ("curl http://localhost:4000/", False)):
+            self.assertEqual(spec.only_asks(command, 3000), want, command)
 
     def test_the_user_of_a_container(self):
         for args, want in (([], ""), (["--user", "1:2"], "1:2"), (["-u", "root", "--network", "none"], "root"),

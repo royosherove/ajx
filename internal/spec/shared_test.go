@@ -34,15 +34,22 @@ func TestDockerUser(t *testing.T) {
 	}
 }
 
-func TestAsksPort(t *testing.T) {
+func TestOnlyAsks(t *testing.T) {
 	for command, want := range map[string]bool{
-		"curl -s http://localhost:3000/ | grep a":         true,
-		"x=$(/usr/bin/curl http://localhost:3000)":        true,
-		"echo a > /dev/tcp/localhost/3000":                true,
-		"grep -q http://localhost:3000 README.md":         false,
-		"curl http://localhost:4000; echo localhost:3000": false,
+		"curl -fsS http://localhost:3000/index.html | grep -q RIGHT":  true,
+		"curl -s --max-time 5 -o out.txt 'http://127.0.0.1:3000/a?b'": true,
+		"wget -q http://localhost:3000/":                              true,
+		"curl http://localhost:3000/ || curl http://localhost:4000/":  false,
+		"grep -q 'curl http://localhost:3000/' README.md":             false,
+		"# by hand: curl http://localhost:3000/\ntest -f out.txt":     false,
+		"curl -H 'Origin: http://localhost:3000' http://example.com":  false,
+		"curl -x proxy.local http://localhost:3000/":                  false,
+		"flock l sh -c 'curl http://localhost:3000/'":                 false,
+		"docker exec app curl http://localhost:3000/":                 false,
+		"curl http://localhost:3000/ | grep a\ntest -f out.txt":       false,
+		"curl http://localhost:4000/":                                 false,
 	} {
-		if got := AsksPort(command, 3000); got != want {
+		if got := OnlyAsks(command, 3000); got != want {
 			t.Errorf("%s: %v", command, got)
 		}
 	}

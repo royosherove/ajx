@@ -183,19 +183,16 @@ func LocalPorts(command string) []int {
 }
 
 var (
-	commandEnds = regexp.MustCompile("[|;&()`\n]")
-	asksServer  = regexp.MustCompile(`(?:^|[\s/'"])(?:curl|wget|nc|ncat|netcat|telnet|http|https|xh)\s|/dev/tcp/`)
+	plainAsk  = regexp.MustCompile(`^\s*(?:curl|wget)(?:\s+-{1,2}[\w-]+(?:[= ][\w./-]+)?)*\s+['"]?(https?://[^\s'"|;&<>()$` + "`" + `]+)['"]?\s*(?:\|[^|;&\n]+)*\s*$`)
+	elsewhere = regexp.MustCompile(`\s-x|proxy|--resolve|--connect-to|--unix-socket`)
 )
 
-// AsksPort reports whether a part of the command that names port runs a program that
-// connects to what it is given. `grep http://localhost:3000 README` does not.
-func AsksPort(command string, port int) bool {
-	for _, part := range commandEnds.Split(command, -1) {
-		if containsInt(LocalPorts(part), port) && asksServer.MatchString(part) {
-			return true
-		}
-	}
-	return false
+// OnlyAsks reports whether the command is one plain `curl ADDRESS` or wget, with
+// what reads its answer (`| grep x`), and the address has this port of this
+// machine. Anything more can ask another server, or none.
+func OnlyAsks(command string, port int) bool {
+	m := plainAsk.FindStringSubmatch(command)
+	return m != nil && !elsewhere.MatchString(command) && containsInt(LocalPorts(m[1]), port)
 }
 
 func containsInt(list []int, n int) bool {
@@ -229,7 +226,7 @@ func PortWarnings(sp util.M, plan []PlanItem) []string {
 		word, asks, verdict = "checks", "ask", "their verdict"
 	}
 	return []string{fmt.Sprintf("parallel = %d, and the %s %s %s the same address in every attempt: the server of another attempt "+
-		"can answer, and %s is then wrong. Set parallel = 1 under [trial]", parallel, word, strings.Join(names, ", "), asks, verdict)}
+		"can answer, and %s is then wrong. Set parallel = 1 under [trial], unless [[setup]] starts one server for all of them", parallel, word, strings.Join(names, ", "), asks, verdict)}
 }
 
 // SharesHome reports a cell whose attempts all use the same home folder: the

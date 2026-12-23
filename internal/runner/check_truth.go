@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/royosherove/ajx/internal/plugin"
@@ -84,7 +85,7 @@ func (r *Run) judge(check, res M, before map[int]util.PortServer, ctx *plugin.Ct
 		case owner != "" && util.Truthy(server["sure"]):
 			res["passed"] = false
 			return othersServer(port, owner)
-		case owner != "" && passed:
+		case owner != "":
 			return perhapsOthers(port, owner)
 		case util.Truthy(server["unknown"]) && passed && together:
 			return cannotTell(port)
@@ -95,15 +96,15 @@ func (r *Run) judge(check, res M, before map[int]util.PortServer, ctx *plugin.Ct
 		for _, port := range r.askedPorts(check) {
 			was, is := before[port], after[port]
 			if !together { // else it can be another attempt's that came up meanwhile
-				util.NoteServers(r.RunDir, port, was.Pids)
+				util.NoteServers(r.RunDir, port, was.Pids, is.Pids)
 			}
 			switch owner := util.OrStr(was.Owner, is.Owner); {
 			case was.Mine || is.Mine:
-			// Certain only when that server was there from the beginning to the end, and the command is one that asks it.
-			case was.Owner != "" && was.Owner == is.Owner && was.Sure && is.Sure && spec.AsksPort(util.S(check["run"]), port):
+			// A command's text does not prove what it asked, but for the plainest one.
+			case was.Sure && is.Sure && was.Owner == is.Owner && slices.Equal(was.Pids, is.Pids) && spec.OnlyAsks(util.S(check["run"]), port):
 				res["passed"] = false
 				return othersServer(port, owner)
-			case passed && owner != "":
+			case owner != "":
 				return perhapsOthers(port, owner)
 			case passed && together && (was.Listening || is.Listening):
 				return cannotTell(port)

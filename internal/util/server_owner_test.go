@@ -65,7 +65,7 @@ os.setsid(); open("pid", "w").write(str(os.getpid())); time.sleep(600)' `+S(Str(
 		t.Cleanup(func() { p, _ := os.FindProcess(pid); _ = p.Kill() })
 		for _, ip := range []netip.Addr{loop, {}} {
 			is := ServerOwner(own, ip, port)
-			if is.Owner != c.owner || is.Mine != c.mine || !is.Listening || is.Sure != strings.HasPrefix(c.owner, "attempt") {
+			if is.Owner != c.owner || is.Mine != c.mine || !is.Listening || is.Sure {
 				t.Errorf("token %q at %v: %v, want %q mine=%v", c.token, ip, is, c.owner, c.mine)
 			}
 		}

@@ -20,7 +20,7 @@ from . import worker_owner
 CHECK_MARK = "AJX_CHECK"
 _CHECK_MARK = re.compile(rf"(?:^|[\x00 ]){CHECK_MARK}=([0-9A-Za-z_-]+)")
 # What [[setup]] or [[preflight]] started has the run token only: a service that attempts may share on purpose.
-_SETUP_MARK = re.compile(r"(?:^|[\x00 ])AJX_RUN_TOKEN=[0-9A-Za-z_-]+")
+_SETUP_MARK = re.compile(r"(?:^|[\x00 ])AJX_RUN_TOKEN=([0-9A-Za-z_-]+)")
 # Servers that came up during a check of an attempt and carry no mark (a program that rewrites its environment, as
 # nginx does): (process, port) -> the run folder. It is a guess: one process can hold ports for many (Docker's own proxy does).
 _SEEN_SERVERS = {}
@@ -156,9 +156,9 @@ def _identity(pid):
     return found[0] if found else None
 
 
-def note_servers(run_dir, port, before):
-    """Remember who came to listen on port during a check of run_dir; `before` listened when it began."""
-    for pid in listeners(port):
+def note_servers(run_dir, port, before, after):
+    """Remember who came to listen on port during a check of run_dir: `before` listened when it began, `after` at its end."""
+    for pid in after:
         if pid not in before and (number := _identity(pid)) is not None:
             _SEEN_SERVERS.setdefault((number, port), Path(run_dir))
 
@@ -174,7 +174,7 @@ def forget_servers(port):
 class PortServer:
     """Who listens on a port, as far as ajx can tell."""
     owner: str = ""  # "attempt a-r1", "another ajx run", or "" when ajx cannot tell
-    sure: bool = False  # the system says so; else it is likely
+    sure: bool = False  # it is below that attempt's worker, by the system's own word; else it is likely
     mine: bool = False  # it is this attempt's
     listening: bool = False
     pids: list = field(default_factory=list)
@@ -211,11 +211,12 @@ def server_owner(run_dir, ip, port):
             at, steps = parent, steps + 1
         if not name:
             environ = _environ(pid)
-            if mark := _CHECK_MARK.search(environ):
-                name = _run_of_token(run_dir, mark[1])
-                certain = name != "*"  # else a daemon that a check of another trial started, perhaps
-            elif _SETUP_MARK.search(environ):
+            check, setup = _CHECK_MARK.search(environ), _SETUP_MARK.search(environ)
+            # Another token beside the mark: the [[setup]] of an ajx that a check ran.
+            if setup and (not check or setup[1] != check[1]):
                 return PortServer(pids=pids)
+            if check:  # the mark says who started it, not whose app a daemon serves by now
+                name, certain = _run_of_token(run_dir, check[1]), False
             elif (seen := _SEEN_SERVERS.get((_identity(pid), port))) and seen.parent == run_dir.parent:
                 name, certain = seen.name, False
         if not name or found not in ("", name):

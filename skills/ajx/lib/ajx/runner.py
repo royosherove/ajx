@@ -1106,7 +1106,7 @@ class Run:
         if check["type"] == "http" and isinstance(server := res.get("server"), dict) and "sure" in server and not server["mine"]:
             if server["owner"] and server["sure"]:
                 return others(server["port"], server["owner"])
-            if server["owner"] and res["passed"]:
+            if server["owner"]:
                 return perhaps_others(server["port"], server["owner"])
             if server["unknown"] and res["passed"] and together:
                 return cannot_tell(server["port"])
@@ -1114,13 +1114,13 @@ class Run:
         for port in after:
             was, now_ = before[port], after[port]
             if not together:  # else it can be another attempt's that came up meanwhile
-                check_truth.note_servers(self.run_dir, port, was.pids)
+                check_truth.note_servers(self.run_dir, port, was.pids, now_.pids)
             if was.mine or now_.mine:
                 continue
-            # Certain only when that server was there from the beginning to the end, and the command is one that asks it.
-            if was.owner and was.owner == now_.owner and was.sure and now_.sure and specmod.asks_port(check["run"], port):
+            # A command's text does not prove what it asked, but for the plainest one.
+            if was.sure and now_.sure and (was.owner, was.pids) == (now_.owner, now_.pids) and specmod.only_asks(check["run"], port):
                 return others(port, was.owner)
-            if res["passed"] and (owner := was.owner or now_.owner):
+            if owner := was.owner or now_.owner:
                 return perhaps_others(port, owner)
             if res["passed"] and together and (was.listening or now_.listening):
                 return cannot_tell(port)
@@ -1864,7 +1864,7 @@ class Run:
         # that also names release must still retain the environment if that retry fails.
         self._explicit_release = bool(stages and "release" in stages and "teardown" not in stages)
         self._detect_interrupted()
-        self._checks_ran = self.status("verify") == "interrupted"  # a killed ajx could not end what its checks started
+        self._checks_ran = bool(self.status("verify")) and self.status("teardown") != "done"  # a killed ajx could not end what its checks started
         if stages:
             unknown = [s for s in stages if s not in STAGES]
             if unknown:

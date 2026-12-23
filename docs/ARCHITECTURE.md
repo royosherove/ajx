@@ -134,11 +134,11 @@ On Linux a background service that the worker started counts as the worker's: a 
 
 **Whose server answered.** Attempts share the ports of the machine, and an earlier attempt's server can still be up (`parallel`, stages run one by one, a check that left a server). ajx asks whose server listens.
 
-| ajx finds | `http` on this machine | shell: `curl`, `wget`, `nc` and the like name `localhost:PORT` | shell: another command names the port |
-|---|---|---|---|
-| for certain another attempt's: below its worker, or with the mark of its check (`AJX_CHECK`) | the check fails | it fails when that server was there before and after; else a note | a note |
-| likely another attempt's: it came up during that one's check, without a mark | a note | a note | a note |
-| no owner, and another attempt is at work | a note | a note | a note |
+| The server on that port | `http` on this machine, or a shell check that is only `curl ADDRESS` or `wget ADDRESS` with what reads the answer | any other shell check that names the port |
+|---|---|---|
+| runs below another attempt's worker | the check fails, and says whose server it was | a note |
+| has the mark of another attempt's check (`AJX_CHECK`), or came up during it | a note | a note |
+| is nobody's that ajx knows, and another attempt is at work | a note | a note |
 
 A note leaves the verdict and says beside it what may be wrong with it. A service that `[[setup]]` or `[[preflight]]` started counts as shared on purpose. A remote address, and a port that only a script or a variable names, is not looked at: `parallel = 1` is safe. The notes are in `check_notes` of `verify.json`, in `ajx status` and in the report.
 
