@@ -141,7 +141,11 @@ class SlowStart(Folder):
         """Two attempts at once; the owner process of one stalls longer than ajx waits for it, and longer than for its end."""
         slow = self.tmp / "python"
         slow.write_text(f"""#!/bin/sh
-mkdir '{self.tmp}/first' 2>/dev/null || sleep 9
+mkdir '{self.tmp}/first' 2>/dev/null || {{
+    n=0
+    while [ ! -e '{self.tmp}/both' ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n + 1)); done
+    sleep 12
+}}
 exec '{sys.executable}' "$@"
 """)
         slow.chmod(0o755)
@@ -162,8 +166,18 @@ run = "test -s out.txt"
 id = "c"
 harness = "q"
 """)
+        write, launched = worker_owner._write_json, set()
+
+        def written(path, record):
+            write(path, record)  # it syncs the disk, which can take seconds: ajx begins to wait for the owner after it
+            if record.get("pid"):
+                launched.add(path)
+            if len(launched) == 2:
+                (self.tmp / "both").touch()
+
         loaded, began = spec.load(self.tmp / "trial.toml"), time.monotonic()
-        with mock.patch.object(worker_owner, "START_SECONDS", 1), mock.patch.object(worker_owner.sys, "executable", str(slow)):
+        with mock.patch.object(worker_owner, "START_SECONDS", 3), mock.patch.object(worker_owner, "_write_json", written), \
+                mock.patch.object(worker_owner.sys, "executable", str(slow)):
             try:
                 runner.run_matrix(loaded, stages=["prepare", "execute", "verify", "teardown"])
             except Exception as exc:  # noqa: BLE001 - the end of the slow one is not confirmed, and the run says so
