@@ -503,13 +503,30 @@ It performs these steps, in order:
 | `--min-success-rate R` | the verified-success rate each cell needs, 0 to 1 (default 1: every attempt) |
 | `--require-cleanup` | unconfirmed cleanup fails the evaluation |
 | `--allow-reuse` | resume an output folder that already holds attempts |
-| `--timeout-grace S` | after SIGINT, SIGTERM or SIGHUP, wait at most S seconds for cleanup, then write the result and exit 130 |
+| `--timeout-grace S` | after SIGINT, SIGTERM or SIGHUP, wait at most S seconds for cleanup, then end what still runs, write the result and exit 130 (see [below](#when-the-grace-time-ends)) |
 | `--cells A,B` | evaluate only these cells or model groups |
 | `--no-synthesis` | skip the model-written matrix synthesis (at most one reporter call, see [the synthesis](#the-synthesis-and-its-model-call)) |
 | `--skip-doctor` | run even when doctor reports problems (recorded) |
 
 Command-line options override the policy file. An `ajx status` of a CI
 evaluation takes the output folder: `ajx status "$AJX_RESULTS_DIR"`.
+
+### When the grace time ends
+
+`--timeout-grace` bounds the cleanup, not the stop of the agent. When it ends,
+with `0` at once:
+
+- a command that still runs, a `[[teardown]]` too, is killed with everything in its session, a child of `timeout` too. A program
+  that moved to a session of its own (`setsid`, a daemon) is not seen;
+- the agent is ended as at any stop: `TERM`, then `KILL` after a second. `ajx ci`
+  writes its result first and then waits until the agent has ended, 6 seconds at
+  most. An agent that obeys `TERM` ends in a moment;
+- what `ajx ci` could not see end is named (reason `still_running`), with its
+  number or its container and the command that ends it;
+- the reason `cleanup_not_confirmed` names each attempt whose cleanup did not
+  finish. The reason `interrupted` has the command that goes on: this one with
+  `--allow-reuse`. It runs such a cleanup from its start, so write `[[teardown]]`
+  commands that can run twice, and then the attempts that did not start.
 
 ### Acceptance policy
 
@@ -615,7 +632,7 @@ Reason codes: `invalid_config`, `output_not_fresh`, `not_ready`, `locked`,
 `interrupted`, `run_error`, `incomplete`, `run_missing`, `stage_error`,
 `verification_missing`, `verification_cut`, `verification_untrusted`, `worker_failed`, `verification_failed`
 (warning), `check_errors_hidden` (warning), `success_rate_below_target`, `insufficient_evidence`,
-`insufficient_repetitions`, `no_checks`, `cleanup_not_confirmed`,
+`insufficient_repetitions`, `no_checks`, `cleanup_not_confirmed`, `still_running`,
 `reporting_incomplete`, `artifact_write_error`.
 
 A trial with no `[[verify]]` check ends at once: `inconclusive` (exit `4`) with
@@ -1076,6 +1093,13 @@ half done; `ajx run <trial> --runs <attempt> --stages teardown,render` does (wit
 an environment profile: `--stages teardown,release,render,archive`). The exception
 is an attempt that stopped after `[[setup]]` had begun: its worker never started, so a rerun
 repeats the cleanup until it is `ok` and does nothing else.
+
+A cleanup that failed or was cut is confirmed only when the attempt's own
+commands, as they were when it ran, have ended well. When one of them has left the
+trial file since, or was changed, a retry says which one is still owed and stays
+not confirmed. Put it back and retry, or remove the resources by hand and say so:
+`ajx run <trial> --runs <attempt> --stages teardown,render --cleaned-by-hand`. That
+runs no command and records `teardown.by_hand` in `state.json`.
 
 When the cut `[[teardown]]` ran in a container environment, ajx then removes that
 attempt's container, found by its owner label. A further signal does not cut the

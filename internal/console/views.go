@@ -660,6 +660,8 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 		"feed":                feedItems, "feed_note": note,
 		"links": links, "kept_pages": util.KeptPages(d),
 		"recovery": repair, "abandoned": abandoned,
+		"teardown_owed":    listOr(util.Get(st, "teardown", "owed")),
+		"teardown_by_hand": util.Truthy(util.Get(st, "teardown", "by_hand")),
 	}
 }
 

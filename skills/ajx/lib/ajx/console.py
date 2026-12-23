@@ -1441,6 +1441,8 @@ def _run_view(spec, out, rid, planned, feed_limit):
             ("journey_md", "journey.md")) if (d / name).is_file()},
         "kept_pages": kept_pages(d),
         "recovery": recovery, "abandoned": left,
+        "teardown_owed": (st.get("teardown") or {}).get("owed") or [],
+        "teardown_by_hand": bool((st.get("teardown") or {}).get("by_hand")),
     }
     return view
 

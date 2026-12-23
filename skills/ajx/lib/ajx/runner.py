@@ -1304,6 +1304,8 @@ def made_elsewhere(run_dir, state):
 class Run:
     _check_leftovers = ()  # what the checks left running (util.Leftover)
     _wanted = STAGES  # the stages of this call
+    cleaned_by_hand = False  # see run_matrix
+    _owed_inside = False  # a cleanup command that is still owed runs in the attempt's environment
     _had_room = False  # disk space was set aside; when it is gone, the disk was full
     _unsaved = False  # state.json is older than self.state: the last write of it failed
     _changed = ""  # recovery: what changed since the attempt, so its checks cannot be asked
@@ -2191,6 +2193,45 @@ class Run:
                 self._worker_stopped(False, "the group of an attempt without a launch record has no live members; "
                                             "no signal sent")
 
+    def _owed_teardown(self):
+        """Compare a cleanup that is not confirmed with the commands the trial names now. The attempt's own commands, as
+        recorded when it was made, count: owed are those that did not end well yet and that the trial no longer has.
+        Also returned: what teardown.json holds about its commands that do not run now."""
+        status = (self.state.get("teardown") or {}).get("status")
+        if (not status and self.done("teardown")) or self._own_cleanup_done():
+            return [], []
+        # without an environment profile every command runs on this machine, whatever it says
+        key = lambda run, location: (specmod.as_today(self.spec, run), location if self.environment_profile else None)  # noqa: E731
+        runs = {key(c["run"], c.get("location")) for c in self.spec["teardown"]}
+        try:
+            saved = read_json(self.run_dir / "teardown.json", []) or []
+        except (OSError, ValueError):
+            saved = []
+        saved = [r for r in saved if isinstance(r, dict)]
+        plan = read_json(self.out_dir / "matrix-plan.json", {}) or {}
+        # without task_inputs an older ajx made the attempt
+        wrote = ((plan["task_inputs"] or {}).get("teardown") or [] if "task_inputs" in plan
+                 else [{"run": r.get("cmd"), "location": r.get("location")} for r in saved])
+        carry, owed = [], []
+        for cmd in wrote:
+            k = key(cmd["run"], cmd.get("location"))
+            if k in runs:
+                continue
+            runs.add(k)  # the same command twice counts once
+            same = [r for r in saved if key(r.get("cmd"), r.get("location")) == k][-1:]
+            carry += same
+            last = same[0] if same else {}
+            if last.get("exit_code") != 0 or last.get("timed_out") or last.get("auth_errors"):
+                owed.append(cmd)
+        self._owed_inside = any(c.get("location") == "environment" for c in owed)
+        return carry, [c["run"] for c in owed]
+
+    def _own_cleanup_done(self):
+        """The attempt's own commands had ended well once, or the person said so. What later runs of other commands do is
+        told, but nothing is owed."""
+        state = self.state.get("teardown") or {}
+        return state.get("status") == "ok" or bool(state.get("own_done"))
+
     def _teardown_commands(self, ctx, results):
         """Run each [[teardown]] command. False: no workspace."""
         ran = Path(ctx["workspace"]).exists()
@@ -2236,17 +2277,20 @@ class Run:
                 or (self.state.get("environment_cleanup") or {}).get("confirmed") is not True
                 or util.worker_may_run(self.state)):
             return False
+        if self.state["teardown"].get("by_hand"):
+            return True
         commands = self.spec["teardown"]
         try:
             ran = read_json(self.run_dir / "teardown.json", []) or []
         except (OSError, ValueError):
             return False
-        if not isinstance(ran, list) or len(ran) != len(commands):
+        if not isinstance(ran, list):
             return False
-        for saved, cmd in zip(ran, commands):
-            if (not isinstance(saved, dict) or (specmod.as_today(self.spec, saved.get("cmd")), saved.get("location")) != (cmd["run"], cmd.get("location"))
-                    or not cmd.get("allow_auth_errors")
-                    and (saved.get("allowed_auth_errors") or auth_errors_of(saved, "stdout", "stderr"))):
+        for cmd in commands:  # the record can also hold commands that the trial no longer has
+            saved = [r for r in ran if isinstance(r, dict)
+                     and (specmod.as_today(self.spec, r.get("cmd")), r.get("location")) == (cmd["run"], cmd.get("location"))]
+            if not saved or not cmd.get("allow_auth_errors") and any(
+                    r.get("allowed_auth_errors") or auth_errors_of(r, "stdout", "stderr") for r in saved):
                 return False
         return not commands or any(cmd.get("location") == "environment" for cmd in commands)
 
@@ -2261,7 +2305,16 @@ class Run:
             self.log(f"[{self.run_id}] teardown is confirmed and its environment is released; nothing is repeated")
             return
         ctx = self.ctx()
-        results = []
+        results, owed = self._owed_teardown()
+        extra = {**({"owed": owed} if owed else {}), **({"own_done": True} if self._own_cleanup_done() else {})}
+        if self.cleaned_by_hand:
+            if self.done("prepare") and self.status("execute") not in TERMINAL:
+                raise RuntimeError("the worker of this attempt has not run yet, so there is nothing to confirm")
+            self._ensure_worker_stopped()
+            self.state["teardown"] = {"status": "ok", "commands": 0, "failed": [], "auth_errors": [], "by_hand": now()}
+            self.log(f"[{self.run_id}] cleanup is confirmed by hand (--cleaned-by-hand): no command ran")
+            self.save()
+            return
         retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
         rerun = "repeats" if self._setup_cut() else "does not repeat"
         earlier = self.state.get("teardown")
@@ -2270,7 +2323,7 @@ class Run:
             # (a second Ctrl-C, a signal) leaves this record, so nothing reads it as confirmed:
             # a rerun does not repeat a cleanup that a signal interrupted. (After a kill of ajx
             # the stage is still "running", and a rerun does repeat it.)
-            self.state["teardown"] = {"status": "unfinished", "commands": 0, "failed": [], "auth_errors": []}
+            self.state["teardown"] = {"status": "unfinished", "commands": 0, "failed": [], "auth_errors": [], **extra}
             try:
                 if not (self.run_dir / "teardown.json").exists():  # the notices link to it
                     write_record(self.run_dir / "teardown.json", results)
@@ -2309,26 +2362,32 @@ class Run:
                          f"`ajx run <trial> --runs {self.run_id} --stages {retry}`")
             raise
         self.state["teardown"] = envcheck.teardown_summary(results, len(self.spec["teardown"]), ran)
+        if owed and self.state["teardown"]["status"] == "ok":
+            self.state["teardown"]["status"] = (earlier or {}).get("status") or "skipped"
+        if self.state["teardown"]["status"] != "ok":
+            self.state["teardown"].update(extra)
         try:
             write_record(self.run_dir / "teardown.json", results)
             self.save()
         except OSError as exc:
             raise RuntimeError(f"{len(results)} of {len(self.spec['teardown'])} teardown command(s) ran, but that could not "
                                f"be recorded (a rerun runs them again): {exc}") from exc
-        if self.state["teardown"]["status"] == "skipped" and self.environment_profile:
+        if self.state["teardown"]["status"] == "skipped" and not ran and self.environment_profile:
             self.log(f"[{self.run_id}] teardown skipped: its commands run in {ctx['workspace']}, and that folder is gone, so "
                      "they cannot be run any more. Resources the task created may still exist: look for them and remove "
                      f"them yourself. Then `ajx run <trial> --runs {self.run_id} --stages release,render,archive` gives up "
                      "the environment")
-        elif self.state["teardown"]["status"] == "skipped":
+        elif self.state["teardown"]["status"] == "skipped" and not ran:
             folder = shlex.quote(str(ctx["workspace"]))
             self.log(f"[{self.run_id}] teardown skipped: its commands run in {ctx['workspace']}, and that folder is gone. "
                      f"Resources the task created may still exist. If the files can come back (a disk that is not mounted), bring "
                      f"them back first. Else make the folder again (`mkdir -p {folder}`), then `ajx "
-                     f"run <trial> --runs {self.run_id} --stages {retry}`")
+                     f"run <trial> --runs {self.run_id} --stages {retry}`"
+                     + render.teardown_owed(self.state))
         elif self.state["teardown"]["status"] != "ok":
             self.log(f"[{self.run_id}] teardown {self.state['teardown']['status']}: resources the task created may "
-                     f"still exist; see teardown.json, then `ajx run <trial> --runs {self.run_id} --stages {retry}`")
+                     f"still exist; see teardown.json, then `ajx run <trial> --runs {self.run_id} --stages {retry}`"
+                     + render.teardown_owed(self.state))
         env = read_json(self.run_dir / "environment.json", {})
         if self.environment_profile:
             try:
@@ -2495,7 +2554,7 @@ class Run:
                 or (self.state.get("teardown") or {}).get("status") != "ok")
 
     def _teardown_in_environment(self):
-        return any(cmd.get("location") == "environment" for cmd in self.spec["teardown"])
+        return self._owed_inside or any(cmd.get("location") == "environment" for cmd in self.spec["teardown"])
 
     def _in_container(self):
         return bool(self.environment_profile) and self.environment_profile["backend"] == "container"
@@ -3303,7 +3362,7 @@ class Run:
         """Close an attempt whose prepare did not finish; a rerun repeats what is not confirmed yet."""
         steps = []
         if self._setup_cut() and (self.state.get("teardown") or {}).get("status") != "ok":
-            if not render.teardown_gone(self.state) and not self._teardown_cut():  # else they have nowhere to run
+            if self.cleaned_by_hand or not render.teardown_gone(self.state) and not self._teardown_cut():  # else they have nowhere to run
                 steps.append("teardown")
         elif self._setup_cut() and not self.done("teardown"):
             self.mark("teardown", "done")  # every command had passed; only what follows them was cut
@@ -3522,7 +3581,8 @@ def unplanned(spec, out):
 
 
 def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=print, dry_run=False, synthesize=True,
-               only_runs=None):
+               only_runs=None, cleaned_by_hand=False):
+    """`cleaned_by_hand`: the person says the named attempts are cleaned up; teardown runs no command."""
     log = never_raising(log)
     recovery = bool(spec.get("_cleanup_only"))
     if recovery and not cleanup_only(stages):
@@ -3576,6 +3636,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 raise specmod.SpecError("no recorded attempts were found for cleanup")
             log("Recovering original attempts with cleanup and offline rendering only.")
         runs = [] if dry_run else [Run(spec, c, r, log) for c, r in plan]
+        for run in runs:
+            run.cleaned_by_hand = cleaned_by_hand
         for run in runs if recovery else ():
             run.refuse_place(stages)
         for run in runs if "verify" in (stages or ()) else ():  # before anything is done for the others

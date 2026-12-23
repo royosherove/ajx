@@ -1335,7 +1335,11 @@ def _run(args):
             log(f"WARNING {warning}")
     # given but empty names no attempt: refused, never the whole matrix
     only_runs = None if args.runs is None else [r.strip() for r in args.runs.split(",")] if args.runs else []
+    if args.cleaned_by_hand and not (only_runs and runner.cleanup_only(stages) and "teardown" in stages):
+        raise specmod.SpecError("--cleaned-by-hand needs --runs with the attempts you cleaned up, and --stages teardown,render "
+                                "(with an environment profile: --stages teardown,release,render,archive)")
     meta = runner.run_matrix(spec, only_cells=_cells(args), only_runs=only_runs, stages=stages,
+                             cleaned_by_hand=args.cleaned_by_hand,
                              keep_workspace=args.keep_workspace, log=log, dry_run=args.dry_run,
                              synthesize=not args.no_synthesis)
     if args.dry_run:
@@ -2058,6 +2062,7 @@ def main(argv=None):
     s.add_argument("--dry-run", action="store_true", help="start no worker: print the matrix plan as JSON and save "
                    "it as matrix-plan.json in the trial's output folder")
     s.add_argument("--keep-workspace", action="store_true")
+    s.add_argument("--cleaned-by-hand", action="store_true", help="with --runs and --stages teardown,render: you removed what these attempts created yourself; run no cleanup command and record the cleanup as confirmed by hand")
     s.add_argument("--no-synthesis", action="store_true", help="no synthesis at the end. Without this, one more reporter model call groups the asks when two or more runs have asks and no kept synthesis fits them. The calls that narrate each run and extract its asks are made either way")
     s.add_argument("--expect-plan", metavar="SHA", help="refuse to start unless the trial still matches this approved "
                    "plan id (set by `ajx console`)")
