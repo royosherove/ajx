@@ -59,12 +59,6 @@ def _holds_one(data, words):
     return any(word in data for word in words)
 
 
-def _hidden(line):
-    """`line`, or a piece that may begin inside a value, without the known values. Before it is clipped: half a value
-    is not found any more."""
-    return known_values.hide_tail(line, len(line))
-
-
 class AuthScan:
     def __init__(self):
         self._busy, self._rest, self._lines, self._passed = threading.Lock(), b"", [], 0
@@ -95,7 +89,7 @@ class AuthScan:
     def _add(self, line):
         from .envcheck import auth_error_lines
         if len(self._lines) < KEPT and _holds_one(line, PHRASES):
-            for found in auth_error_lines(_hidden(line.decode(errors="replace"))):
+            for found in auth_error_lines(known_values.hide_line(ANSI.sub("", line.decode(errors="replace")))):
                 passed = bool(_PASSED_TEST.search(found))  # a long list of them must not fill the place of an error
                 if found not in self._lines and not (passed and self._passed >= 5):
                     self._lines.append(found)
@@ -167,6 +161,7 @@ def auth_errors_of(result, *streams, tests=False):
     `tests`: leave out the lines of passed tests."""
     from .envcheck import auth_error_lines
     seen = result.pop(SEEN, None) or {}
-    lines = [line for stream in streams for line in seen.get(stream) or auth_error_lines(known_values.hide(result.get(stream)))]
+    lines = [line for stream in streams for line in seen.get(stream)
+             or auth_error_lines(known_values.hide(ANSI.sub("", str(result.get(stream) or ""))))]
     lines = [line for line in lines if not (tests and _PASSED_TEST.search(line))]
     return list(dict.fromkeys(lines))[:5]

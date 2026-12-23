@@ -474,6 +474,7 @@ func HTTPCheck(check M, ctx *plugin.Ctx) (M, error) {
 		if len(via) >= 10 {
 			return errors.New("stopped after 10 redirects")
 		}
+		req.Header.Del("Referer") // it repeats the whole url, a value in it too
 		// A redirect to the same scheme, host and port keeps the url's sign-in; another one does not get it.
 		if from := via[len(via)-1].URL; req.URL.User == nil && req.URL.Scheme == from.Scheme && req.URL.Host == from.Host {
 			req.URL.User = from.User
@@ -529,7 +530,7 @@ func HTTPCheck(check M, ctx *plugin.Ctx) (M, error) {
 			detail += "; expect_body not found"
 		}
 	}
-	return M{"passed": passed, "detail": detail, "stdout": util.Clip(util.Hide(validUTF8(string(head))), 2000),
+	return M{"passed": passed, "detail": detail, "stdout": util.Clip(util.HideCut(validUTF8(string(head))), 2000),
 		"proxy_policy": proxyPolicy, "started_at": started, "stopped_at": util.Now()}, nil
 }
 

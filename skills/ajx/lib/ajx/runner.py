@@ -2185,7 +2185,7 @@ class Run:
         """What has not finished yet and runs in the workspace: it can need what is not kept with the reports."""
         waits = []
         if self.spec["verify"] and self.status("execute") in TERMINAL and self.status("verify") != "done" \
-                and not self._checks_refused():
+                and not self._checks_refused():  # one that is not asked again, because its cleanup ran, needs nothing
             waits.append("verify")
         if self.spec["teardown"] and (self.state.get("setup_started") or self.status("execute") in TERMINAL) \
                 and (self.state.get("teardown") or {}).get("status") != "ok" and not render.teardown_gone(self.state):

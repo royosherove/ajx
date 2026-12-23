@@ -887,7 +887,7 @@ class HttpCheck(Check):
             passed, note = self._look(pattern, body, min(max(check["timeout"], 10), 60), broke, check["url"])
             detail += note
         return {"passed": passed, "detail": detail,
-                "stdout": known_values.hide(body[:self.HEAD].decode(errors="replace"))[:2000],
+                "stdout": known_values.hide_cut(body[:self.HEAD].decode(errors="replace"))[:2000],
                 "proxy_policy": proxy_policy, "started_at": started, "stopped_at": now()}
 
 

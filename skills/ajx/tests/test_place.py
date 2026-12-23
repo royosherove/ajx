@@ -80,8 +80,14 @@ class PlaceTest(unittest.TestCase):
                     self.assertFalse((self.tmp / "resource").exists())
 
     def test_checks_run_in_this_folder_after_a_copy_or_a_rename(self):
+        # A check with a verdict is not asked again after the attempt ended. This one could not sign in at first.
         self.trial()
-        self.go(self.first, [s for s in STAGES if s != "verify"])  # a verdict is not asked for again after the cleanup
+        path, sign_in = self.first / "trial.toml", self.tmp / "signed-in"
+        text = path.read_text()
+        path.write_text(text.replace("; grep -q top", f"; test -e {sign_in} || {{ echo ExpiredToken >&2; exit 254; }}; grep -q top", 1))
+        self.assertNotEqual(path.read_text(), text)
+        self.go(self.first, STAGES)
+        sign_in.touch()
         renamed = self.tmp / "renamed"
         shutil.copytree(self.first, self.second)
         self.first.rename(renamed)
