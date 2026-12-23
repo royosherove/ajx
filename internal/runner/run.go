@@ -1106,11 +1106,12 @@ func (r *Run) stageVerify() (err error) {
 			r.Log(fmt.Sprintf("[%s] could not check %s: %s", r.RunID, PyRepr(check["name"]), why))
 		}
 		// A check that could not authenticate says nothing about the agent's work, pass or fail
-		// (`! aws ... | grep -q i-` passes when aws has no credentials). stderr only: stdout is
-		// often the product's own output (a 401 page, CloudTrail records, lint codes).
+		// (`! aws ... | grep -q i-` passes when aws has no credentials). stdout is often the
+		// product's own output (a 401 page, CloudTrail records, lint codes): it counts only
+		// where the command sends its errors there.
 		var errs []string
 		if !util.Truthy(check["allow_auth_errors"]) {
-			errs = util.CheckAuthErrorsOf(res, util.S(check["run"]))
+			errs = envcheck.CheckAuthErrors(check, res)
 		}
 		if changed, cleaned := r.worldChanged(); changed && len(errs) == 0 && answersForNothing(check, res, cleaned) {
 			said := "failed"

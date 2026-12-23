@@ -70,7 +70,7 @@ func TestParityFolderOfAnOlderAjx(t *testing.T) {
 					return regexp.MustCompile(`\[\d\d:\d\d:\d\d\]`).ReplaceAllString(strings.ReplaceAll(strings.ReplaceAll(s, realpath(dir), "TRIAL"), dir, "TRIAL"), "[T]")
 				}
 				first := runCLI(t, impl, base, "status", trial)
-				if warned := strings.Contains(first.stdout, "CLEANUP NOT CONFIRMED demo-r1: an older ajx"); warned != c.asked {
+				if warned := strings.Contains(strings.ToLower(first.stdout), "an older ajx started this worker"); warned != c.asked {
 					t.Errorf("%s: status:\n%s", impl, first.stdout)
 				}
 				if !c.asked {

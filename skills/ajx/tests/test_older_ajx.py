@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 import _guard  # noqa: F401, E402  (no test starts a real agent program)
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables)
-from ajx import older, runner, spec as specmod, util  # noqa: E402
+from ajx import console as consolemod, older, runner, spec as specmod, util  # noqa: E402
 from ajx.util import read_json, write_json  # noqa: E402
 
 DEMO = Path(__file__).resolve().parents[1] / "examples" / "console-demo"
@@ -140,9 +140,21 @@ class OlderAjxTest(unittest.TestCase):
         self.killed_v123()
         done = self.ajx("status")
         self.assertEqual(done.returncode, 1)
-        self.assertIn("CLEANUP NOT CONFIRMED a-r1: an older ajx started this worker", done.stdout)
+        self.assertIn("a-r1 was abandoned during execute", done.stdout)
+        self.assertRegex(done.stdout, r"its cleanup did not run\. An older ajx started this worker .*older-worker\.json")
         write_json(self.root / "out" / ".lock", {"pid": os.getpid(), "host": socket.gethostname(), "at": "x"})
-        self.assertNotIn("NOT CONFIRMED", self.ajx("status").stdout)
+        self.assertNotIn("an older ajx", self.ajx("status").stdout.lower())
+
+    def test_the_consoles_stop_says_what_to_do_and_signals_nothing(self):
+        self.killed_v123()
+        with mock.patch.object(consolemod.worker_owner, "stop_recorded", side_effect=AssertionError("no proof")), \
+                mock.patch.object(consolemod, "launch", side_effect=AssertionError("a run would refuse")), \
+                self.assertRaisesRegex(consolemod.ConsoleError, "a-r1: an older ajx started this worker"):
+            consolemod.stop(str(self.trial), "user")
+        spec = specmod.load(self.trial)
+        view = consolemod._run_view(spec, self.root / "out", "a-r1", True, 0)
+        self.assertTrue(view["abandoned"]["may_run"] and view["worker_may_run"])
+        self.assertEqual(view["recovery"], [], "the page offers nothing that a run would refuse")
 
     def test_a_report_takes_its_word_back_when_the_person_has_looked(self):
         self.ajx("run")

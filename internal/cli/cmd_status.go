@@ -174,6 +174,7 @@ type runRow struct {
 	verified string
 	outcome  any
 	problem  string // why the worker did not end well ("" = it did)
+	doubt    string // what must stand beside the outcome
 	authErrs []string
 	teardown string
 	bad      bool
@@ -181,8 +182,9 @@ type runRow struct {
 	older    bool   // a worker that an older ajx started may still run
 	redo     bool   // its cleanup problem can be redone with --stages teardown
 	liveness string
-	started  bool   // a stage has a status, or the state records an attempt
-	left     string // what its worker started and still runs, for the checks to come
+	started  bool              // a stage has a status, or the state records an attempt
+	left     *runner.Abandoned // its ajx is gone in the middle of a stage
+	servers  string            // what its worker started and still runs, for the checks to come
 }
 
 // reportCut: an interruption was cleaned up, and the report still waits for a run.
@@ -244,6 +246,12 @@ func readRun(d string) (runRow, []string, error) {
 		return row, nil, err
 	}
 	row.state = state
+	if row.left = runner.AbandonedAttempt(d, state); row.left == nil {
+		if again, err := runStateOf(d); err == nil { // it can have ended since
+			row.state = again
+			state = again
+		}
+	}
 	older := util.NoteOlderWorker(state, d, runner.LockError(filepath.Dir(filepath.Dir(d))) != nil)
 	// a state that records anything, or evidence beside it, is an attempt
 	row.started = len(state) > 1 || len(util.Map(state["stages"])) > 0
@@ -263,7 +271,7 @@ func readRun(d string) (runRow, []string, error) {
 	for _, s := range runner.Stages {
 		v := util.S(util.Get(stages, s, "status"))
 		recorded := v
-		if v == "running" && row.liveness == "stale" {
+		if v == "running" && row.left != nil {
 			v = "interrupted"
 		}
 		row.stages[s] = nilIfEmpty(v)
@@ -292,14 +300,17 @@ func readRun(d string) (runRow, []string, error) {
 		row.note = filepath.Base(d) + ": stopped before its report was written; finish it with `ajx run <trial> --runs " + filepath.Base(d) + "`"
 	}
 	if older != "" { // one advice: what else is not confirmed follows from it
-		row.older, row.bad, row.redo, cleanup = true, true, false, []string{filepath.Base(d) + ": " + older}
+		row.older, row.bad, row.redo, cleanup = true, true, false, nil
+		if row.left == nil { // else that line says it
+			cleanup = []string{filepath.Base(d) + ": " + older}
+		}
 	}
 	if left := render.LeftContainer(row.state, filepath.Base(d)); left != "" {
 		row.redo = false // one advice: this line has the command
 		cleanup = append(cleanup, filepath.Base(d)+": "+left)
 	}
 	if row.liveness != "running" {
-		row.left = runner.LeftRunning(row.state, d)
+		row.servers = runner.LeftRunning(row.state, d)
 	}
 	verify := util.ReadMap(filepath.Join(d, "verify.json"))
 	outcome := verify["outcome"]
@@ -310,19 +321,24 @@ func readRun(d string) (runRow, []string, error) {
 	if util.Truthy(outcome) {
 		row.verified = spec.PyStr(row.outcome)
 	}
+	judged := row.outcome
 	if row.outcome == "worker_failed" {
 		row.verified += ": " + row.problem + "; " + envcheck.ChecksProveNothing
 	} else if row.verified != "" && util.Truthy(util.Get(state, "execute", "argument_problem")) {
 		row.verified += ": " + row.problem
+		judged = nil // the worker's problem is said once
 	}
 	if row.outcome == "check_cut" {
 		row.verified += ": " + envcheck.CheckCut
 	}
-	if errs := util.Strings(verify["checks_with_auth_errors"]); len(errs) > 0 {
-		row.authErrs = errs
-		row.verified += fmt.Sprintf(" (%d check(s) hit credential errors)", len(errs))
+	if row.outcome != "check_cut" { // the earlier checks do not count, nor does what they met
+		row.authErrs = util.Strings(verify["checks_with_auth_errors"])
 	}
-	if n := len(util.List(verify["checks_not_made"])); n > 0 {
+	row.doubt = envcheck.VerdictDoubt(row.outcome, len(row.authErrs), state)
+	if beside := envcheck.VerdictDoubt(judged, len(row.authErrs), state); beside != "" {
+		row.verified += " (" + beside + ")"
+	}
+	if n := len(util.List(verify["checks_not_made"])); n > 0 && row.outcome != "check_cut" {
 		row.verified += fmt.Sprintf(" (%d check(s) could not be made)", n)
 	}
 	return row, cleanup, nil
@@ -343,6 +359,34 @@ func countBad(rows []runRow) int {
 		}
 	}
 	return n
+}
+
+// repair is Abandoned.Repair for a command that pastes from any folder.
+func repair(left *runner.Abandoned, path, out, runID string, sp util.M) string {
+	if sp == nil {
+		path = util.S(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["trial_file"])
+		if isFile(path) {
+			sp, _ = spec.Load(path, spec.LoadOpts{CleanupOnly: true})
+		}
+	} else if isDir(path) {
+		path = filepath.Join(path, "trial.toml")
+	}
+	if !isFile(path) {
+		return left.Repair(nil, "", out, runID, true, false)
+	}
+	abs := func(p string) string {
+		if full, err := filepath.Abs(p); err == nil {
+			return full
+		}
+		return p
+	}
+	own := realDir(util.S(util.Get(sp, "trial", "output_dir"))) == realDir(out)
+	full, err := spec.Load(path, spec.LoadOpts{})
+	if err == nil {
+		util.MapOr(full["trial"])["output_dir"] = abs(out)
+		err = runner.DoctorOutputError(full, false)
+	}
+	return left.Repair(sp, abs(path), abs(out), runID, own, runner.TrialRefused(err))
 }
 
 func clip7(s string) string { return util.Clip(s, 7) }
@@ -426,8 +470,10 @@ func status(path string, tail int, _ bool) (int, error) {
 		if row.note != "" {
 			outln("  " + row.note)
 		}
-		if row.left != "" {
-			outln("  " + filepath.Base(d) + ": " + row.left)
+		if row.left != nil {
+			outln("  " + row.left.Text(filepath.Base(d), repair(row.left, path, out, filepath.Base(d), sp)))
+		} else if row.servers != "" {
+			outln("  " + filepath.Base(d) + ": " + row.servers)
 		}
 	}
 	for _, line := range cleanup {
@@ -497,8 +543,12 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 		}
 		rec := util.M{"run_id": filepath.Base(d), "dir": d, "stages": row.stages, "marks": strs(row.marks),
 			"verified": row.outcome, "worker_problem": nilIfEmpty(row.problem), "checks_with_auth_errors": strs(row.authErrs), "teardown_status": nilIfEmpty(row.teardown),
-			"cleanup_confirmed": confirmed, "started": row.started, "runner_state": row.liveness, "left_running": nilIfEmpty(row.left), "stage_errors": stageErrors(row.state),
-			"active_stages": activeStages(row, time.Now())}
+			"cleanup_confirmed": confirmed, "started": row.started, "runner_state": row.liveness, "left_running": nilIfEmpty(row.servers), "stage_errors": stageErrors(row.state),
+			"active_stages": activeStages(row, time.Now()), "abandoned": nil}
+		if row.left != nil {
+			rec["abandoned"] = util.M{"stage": row.left.Stage, "worker": row.left.Worker, "left": strs(row.left.Left), "cleanup": row.left.Cleanup,
+				"text": row.left.Text(filepath.Base(d), repair(row.left, path, out, filepath.Base(d), sp))}
+		}
 		if tail != nil && *tail > 0 {
 			rec["events"] = tailEvents(sp, row, *tail)
 		}

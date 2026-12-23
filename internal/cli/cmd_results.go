@@ -182,6 +182,12 @@ func resultsDoc(path string) (int, util.M, error) {
 		if s["verified"] == "worker_failed" {
 			problems = append(problems, "not verified: "+util.S(s["worker_problem"])+"; "+envcheck.ChecksProveNothing)
 		}
+		if s["worker_problem"] != nil && (s["verified"] == "failed" || s["verified"] == "partial") {
+			problems = append(problems, util.S(s["worker_problem"])+"; "+envcheck.ChecksJudgeWhatIsLeft)
+		}
+		if left := util.S(util.Get(s, "abandoned", "text")); left != "" {
+			problems = append(problems, cut(left, 4096))
+		}
 		if s["verified"] == "check_cut" {
 			problems = append(problems, "not verified: "+envcheck.CheckCut)
 		}
@@ -210,7 +216,7 @@ func resultsDoc(path string) (int, util.M, error) {
 		if state == "finished" {
 			finished++
 		}
-		if s["verified"] == "succeeded" {
+		if s["verified"] == "succeeded" && len(util.List(s["checks_with_auth_errors"])) == 0 {
 			verified++
 		}
 		if run["review_status"] == "ready" {
