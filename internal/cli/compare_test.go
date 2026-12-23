@@ -99,7 +99,7 @@ func TestCompareJSONContract(t *testing.T) {
 		r["verified"] != "succeeded" || r["harness"] != "codex" || r["model"] != "example-model" || r["product_version"] != "1.2.0" {
 		t.Errorf("run: %v", r)
 	}
-	if util.Compact(doc["not_checked"]) != `["reporter"]` {
+	if util.Compact(doc["not_checked"]) != `["reporter","files a check can read","starting files"]` {
 		t.Errorf("not checked: %s", util.Compact(doc["not_checked"]))
 	}
 	if doc["fair"] != true || len(util.List(doc["differences"])) != 0 || len(util.List(doc["warnings"])) != 0 {
@@ -677,7 +677,7 @@ func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
 	offline(t)
 	out, before, after := exampleRuns(t)
 	_, text, _ := run(t, "compare", before, after)
-	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, task text, checks. Not recorded, so not checked: reporter.\n") ||
+	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, task text, checks. Not recorded, so not checked: reporter, files a check can read, starting files.\n") ||
 		strings.Contains(text, "Not a fair compare") {
 		t.Errorf("text:\n%s", text)
 	}
@@ -685,7 +685,7 @@ func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
 	editJSON(t, filepath.Join(after, "run.json"), func(doc util.M) { delete(util.MapOr(doc["agent"]), "model_id") })
 	_, text, _ = run(t, "compare", before, after)
 	if !strings.HasPrefix(text, "Not a fair compare: the sides differ in model.\n  model: example-model -> (not recorded)\n") ||
-		!strings.Contains(text, "\nSame on both sides: product, harness, harness version, agent settings, task text, checks. Not recorded, so not checked: reporter.\n") {
+		!strings.Contains(text, "\nSame on both sides: product, harness, harness version, agent settings, task text, checks. Not recorded, so not checked: reporter, files a check can read, starting files.\n") {
 		t.Errorf("text:\n%s", text)
 	}
 	editJSON(t, filepath.Join(after, "run.json"), func(doc util.M) { util.MapOr(doc["agent"])["model_id"] = "example-model" })
@@ -701,8 +701,8 @@ func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
 	b, a := trial("baseline-codex-r1"), trial("revised-codex-r1")
 	doc := compareJSON(t, 0, b, a)
 	_, text, _ = run(t, "compare", b, a)
-	if doc["fair"] != true || util.Compact(doc["not_checked"]) != `["harness","reporter"]` ||
-		!strings.Contains(text, "\nSame on both sides: product, harness version, model, agent settings, task text, checks. Not recorded, so not checked: harness, reporter.\n") {
+	if doc["fair"] != true || util.Compact(doc["not_checked"]) != `["harness","reporter","files a check can read","starting files"]` ||
+		!strings.Contains(text, "\nSame on both sides: product, harness version, model, agent settings, task text, checks. Not recorded, so not checked: harness, reporter, files a check can read, starting files.\n") {
 		t.Errorf("%s\n%s", util.Compact(doc["not_checked"]), text)
 	}
 	// every condition recorded and equal: no second sentence
@@ -713,7 +713,7 @@ func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
 		})
 	}
 	_, text, _ = run(t, "compare", before, after)
-	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, task text, checks, reporter.\n") || strings.Contains(text, "Not recorded") {
+	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, task text, checks, reporter. Not recorded, so not checked: files a check can read, starting files.\n") {
 		t.Errorf("text:\n%s", text)
 	}
 }
@@ -755,5 +755,85 @@ func TestCompareTextKeepsHashesApartAcrossAttempts(t *testing.T) {
 	_, text, _ := run(t, "compare", before, after)
 	if !strings.Contains(text, "\n  task text: "+h1+" -> "+h3+" (1 of 2 attempts), "+h2+" (1 of 2 attempts)\n") {
 		t.Errorf("text:\n%s", text)
+	}
+}
+
+// The files the attempts were made with are compared from the records in the
+// two output folders: a check whose file is another one is not the same check.
+func TestCompareSeesOtherCheckAndStartingFiles(t *testing.T) {
+	offline(t)
+	out, before, after := exampleRuns(t)
+	side := func(run, fixture string, trial, starting, during util.M, opened ...any) string {
+		dir := filepath.Join(t.TempDir(), "o")
+		copyTree(t, run, filepath.Join(dir, "runs", "r1"))
+		files := util.M{"trial": nil} // more files than ajx compares
+		if trial != nil {
+			files["trial"] = trial
+		}
+		if starting != nil {
+			files["fixture"] = starting
+		}
+		for name, doc := range map[string]util.M{
+			"matrix-plan.json": {"task_inputs": util.M{"fixture_dir": fixture}},
+			"input-files.json": {"recorded_at": "2026-01-01T00:00:00.000Z", "files": files, "ajx_files": []any{}, "opened": opened,
+				"during": during, "settings": util.M{"key": "k"}},
+		} {
+			if err := util.WriteJSON(filepath.Join(dir, name), doc); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	const check, start = "files a check can read", "starting files"
+	base := util.M{"expected.csv": "aaa 3", "fixture/in.txt": "bbb 3"}
+	b := side(before, "fixture", base, nil, nil)
+	for name, c := range map[string]struct {
+		after              string
+		differ, notChecked string
+	}{
+		"the same":              {side(after, "fixture", base, nil, nil), "", ""},
+		"the check's file":      {side(after, "fixture", util.M{"expected.csv": "ccc 3", "fixture/in.txt": "bbb 3"}, nil, nil), check, ""},
+		"it is gone":            {side(after, "fixture", util.M{"fixture/in.txt": "bbb 3"}, nil, nil), check, ""},
+		"it can be executed":    {side(after, "fixture", util.M{"expected.csv": "aaa 3 x", "fixture/in.txt": "bbb 3"}, nil, nil), check, ""},
+		"a starting file":       {side(after, "fixture", util.M{"expected.csv": "aaa 3", "fixture/in.txt": "ccc 3"}, nil, nil), start, ""},
+		"a new starting file":   {side(after, "fixture", util.M{"expected.csv": "aaa 3", "fixture/in.txt": "bbb 3", "fixture/run.log": "x 1"}, nil, nil), start, ""},
+		"the same files moved":  {side(after, "../fx", util.M{"expected.csv": "aaa 3"}, util.M{"in.txt": "bbb 3"}, nil), "", ""},
+		"other files elsewhere": {side(after, "../fx", util.M{"expected.csv": "aaa 3"}, util.M{"in.txt": "zzz 3"}, nil), start, ""},
+		"the trial is in them":  {side(after, "..", util.M{"expected.csv": "ccc 3"}, util.M{"in.txt": "bbb 3"}, nil), check + "+" + start, ""},
+		"a saved output":        {side(after, "fixture", util.M{"expected.csv": "aaa 3", "fixture/in.txt": "bbb 3", "logs/run.txt": "o 1"}, nil, nil, "trial/logs/run.txt"), "", ""},
+		"a log":                 {side(after, "fixture", util.M{"expected.csv": "aaa 3", "fixture/in.txt": "bbb 3", "a.log": "o 1"}, nil, nil), "", check},
+		"changed in the run":    {side(after, "fixture", base, nil, util.M{"trial/expected.csv": []any{"ddd 3", "changed"}}), "", check},
+		"too many files":        {side(after, "fixture", nil, nil, nil), "", check + "+" + start},
+		"an older ajx":          {filepath.Join(out, "runs", "revised-codex-r1"), "", check + "+" + start},
+	} {
+		doc := compareJSON(t, 0, b, c.after)
+		var differ, notChecked []string
+		for _, d := range util.Maps(doc["differences"]) {
+			differ = append(differ, util.S(d["what"]))
+		}
+		for _, what := range util.Strings(doc["not_checked"]) {
+			if what == check || what == start {
+				notChecked = append(notChecked, what)
+			}
+		}
+		_, text, _ := run(t, "compare", b, c.after)
+		_, same, _ := strings.Cut(text, "Same on both sides: ")
+		same, _, _ = strings.Cut(same, ".")
+		if strings.Join(differ, "+") != c.differ || strings.Join(notChecked, "+") != c.notChecked || doc["fair"] != (c.differ == "") ||
+			strings.Contains(same, check) != !strings.Contains(c.differ+c.notChecked, check) ||
+			strings.Contains(same, start) != !strings.Contains(c.differ+c.notChecked, start) ||
+			strings.Contains(same, "checks") != !strings.Contains(c.differ, check) {
+			t.Errorf("%s: fair %v, differ %v, not checked %v\n%s", name, doc["fair"], differ, notChecked, text)
+		}
+	}
+	// A digest made with another key says nothing.
+	b = side(before, "fixture", util.M{"token.txt": "keyed aaa"}, nil, nil)
+	a := side(after, "fixture", util.M{"token.txt": "keyed bbb"}, nil, nil)
+	if doc := compareJSON(t, 0, b, a); doc["fair"] != false {
+		t.Errorf("a changed secret file: %v", doc["differences"])
+	}
+	editJSON(t, filepath.Join(a, "input-files.json"), func(doc util.M) { doc["settings"] = util.M{"key": "other"} })
+	if doc := compareJSON(t, 0, b, a); doc["fair"] != true || !strings.Contains(util.Compact(doc["not_checked"]), check) {
+		t.Errorf("another key: %v %v", doc["differences"], doc["not_checked"])
 	}
 }

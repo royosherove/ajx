@@ -46,7 +46,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, inputfiles, plugins, render, runner, spec as specmod  # noqa: E402,E501
+from ajx import __version__, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, inputfiles, plugins, printed, render, runner, spec as specmod  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_failure, unchecked_probe  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
@@ -421,13 +421,6 @@ def _failed_here(failure, output, first):
     return f"It failed here ({failure}{': ' + output if output else ''}), but {first}"
 
 
-def _piped():
-    try:
-        return stat.S_ISFIFO(os.fstat(1).st_mode)
-    except OSError:
-        return False
-
-
 def cmd_doctor(args):
     offline = getattr(args, "offline", False)
     skipped, unchecked = [], []
@@ -472,7 +465,7 @@ def cmd_doctor(args):
                 problem = runner.lock_problem(spec["trial"][key])
                 try:
                     if not problem:
-                        runner.refuse_output(spec, doctor=True, piped=_piped())
+                        runner.refuse_output(spec)
                 except specmod.SpecError as exc:
                     problem = str(exc)   # the words with which the run would refuse
             if problem:
@@ -1043,8 +1036,6 @@ def cmd_status(args):
               "(with an environment profile: --stages teardown,release,render,archive)")
     trial = _trial_of(out, spec)
     since = runner.inputs_since(trial) if trial else None
-    if since and since.started and since.saved:   # `ajx status trial.toml > status.txt`: not an input file
-        inputfiles.note_own_files(trial, since.saved)
     if since and since.changed:
         print(_changed_line(inputfiles.listing(since.changed)))
     for line in since.unsure_lines() if since else []:
@@ -1225,8 +1216,6 @@ def cmd_export(args):
         return _fail(f"export: --dest must not be the run directory itself ({run_dir})")
     trial = _trial_of(out, spec)
     since = runner.inputs_since(trial) if trial else None
-    if since and since.started and since.saved:   # `ajx export ... > export.txt`: not an input file
-        inputfiles.note_own_files(trial, since.saved)
     changed = inputfiles.listing(since.changed) if since else ""
     if changed:
         print(_changed_line(changed), file=sys.stderr)
@@ -1288,8 +1277,6 @@ def _report(args):
     spec = specmod.load(args.trial)
     out = Path(spec["trial"]["output_dir"])
     since = runner.inputs_since(spec)
-    if since.started and since.saved:   # `ajx report trial.toml > report.txt`: not an input file
-        inputfiles.note_own_files(spec, since.saved)
     changed = inputfiles.listing(since.changed)
 
     def log(message):
@@ -1673,6 +1660,7 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    printed.watch()
     code = main()
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # all is done: one more Ctrl-C must not change the exit code
     sys.exit(code)

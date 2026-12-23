@@ -2,7 +2,9 @@ package parity
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -165,6 +167,118 @@ func TestParityChangeAfterAKilledSetup(t *testing.T) {
 			page, _ := os.ReadFile(filepath.Join(dest, "report.html"))
 			if r.code != 0 || strings.Contains(r.stderr, "CHANGED") || len(page) == 0 || strings.Contains(string(page), "Changed since") {
 				t.Errorf("%s then %s export with the file put back: %d\n%s\n%s", which, reader, r.code, r.stdout, r.stderr)
+			}
+		}
+	}
+}
+
+// What ajx printed is saved beside the trial by a redirect or a pipe. ajx takes
+// those bytes, and no other, for its own: its log blocks no run, and a file that
+// the attempts knew stays compared, whichever CLI printed and whichever reads.
+func TestParitySavedOutputHidesNoChange(t *testing.T) {
+	binary := map[string]string{"go": `"$AJX_GO"`, "py": `"$AJX_PYTHON" -I "$AJX_PY"`}
+	for i, maker := range []string{"py", "go", "py", "go"} {
+		other := []string{"go", "py", "py", "go"}[i]
+		_, trial, original, _ := rerunFolder(t, maker, "[[preflight]]\nrun = \"true\"\n", "", "fixture_dir = \"fixture\"", "fixture_dir = \"..\"")
+		dir := filepath.Dir(trial)
+		sh := func(which, line string) (int, string) {
+			t.Helper()
+			cmd := exec.Command("sh", "-c", strings.ReplaceAll(line, "AJX ", binary[which]+" "))
+			cmd.Dir = dir
+			cmd.Env = env("AJX_GO="+goBin, "AJX_PYTHON="+python, "AJX_PY="+filepath.Join(root, "skills", "ajx", "bin", "ajx"))
+			said, err := cmd.CombinedOutput()
+			if err != nil && cmd.ProcessState == nil {
+				t.Fatal(err)
+			}
+			return cmd.ProcessState.ExitCode(), string(said)
+		}
+		again := func(what, refused string) {
+			t.Helper()
+			code, said := sh(other, "AJX run trial.toml --no-synthesis")
+			if (refused == "") != (code == 0) || refused != "" && (code != 2 || !strings.Contains(said, refused)) {
+				t.Errorf("%s then %s, %s: exit %d, want %q\n%s", maker, other, what, code, refused, said)
+			}
+		}
+		fresh := func(first string) {
+			t.Helper()
+			for _, name := range []string{"out", "logs", ".ajx-console"} {
+				os.RemoveAll(filepath.Join(dir, name))
+			}
+			put(t, trial, original)
+			put(t, filepath.Join(dir, "..", "NOTES.md"), "notes\n")
+			put(t, filepath.Join(dir, "logs", "kept.txt"), "a file that a check can read\n") // new files in logs/ count
+			if code, said := sh(maker, first); code != 0 {
+				t.Fatalf("%s: %s: %d\n%s", maker, first, code, said)
+			}
+		}
+		notes, expected := filepath.Join(dir, "..", "NOTES.md"), filepath.Join(dir, "expected.csv")
+		add := func(path, text string) {
+			t.Helper()
+			data, _ := os.ReadFile(path)
+			put(t, path, string(data)+text)
+		}
+
+		fresh("AJX run trial.toml --no-synthesis")
+		for _, line := range []string{"AJX status trial.toml >> ../NOTES.md", "AJX status trial.toml >> ../NOTES.md 2>&1", "AJX status trial.toml 2>&1 | tee -a ../NOTES.md",
+			"AJX run trial.toml --no-synthesis >> ../NOTES.md", "AJX report trial.toml --no-synthesis >> ../NOTES.md 2>&1"} {
+			sh(maker, line)
+			again(line, "")
+		}
+		saved, _ := os.ReadFile(notes)
+		add(notes, "new instructions\n")
+		again("an edit after the saved outputs", "../NOTES.md (changed)")
+		put(t, notes, "NOTES\n"+strings.TrimPrefix(string(saved), "notes\n"))
+		again("an edit before the saved outputs", "../NOTES.md (changed)")
+		put(t, notes, "notes\n")
+		again("the outputs taken away", "")
+		mine, _ := os.ReadFile(expected)
+		for _, line := range []string{"AJX status trial.toml > expected.csv", "AJX status trial.toml | tee expected.csv", "AJX run trial.toml --no-synthesis > expected.csv"} {
+			sh(maker, line)
+			again(line, "expected.csv (changed)")
+			put(t, expected, string(mine))
+			again(line+", put back", "")
+		}
+		add(expected, "\n")
+		again("a blank line", "expected.csv (changed)")
+		put(t, expected, string(mine))
+
+		for _, first := range []string{"AJX run trial.toml --no-synthesis | tee logs/run.txt", "AJX run trial.toml --no-synthesis > logs/run.txt 2>&1",
+			"AJX run trial.toml --no-synthesis 2>&1 | head -n 12 > logs/run.txt"} {
+			fresh(first)
+			again(first, "")
+			sh(maker, first)
+			again(first+", twice", "")
+			sh(maker, "AJX status trial.toml | tee logs/status.txt")
+			again("a second log", "")
+			log := filepath.Join(dir, "logs", "run.txt")
+			add(log, "my words\n")
+			again("words in the log", "logs/run.txt (changed)")
+			os.Remove(log)
+			again("the log deleted", "")
+		}
+		fresh("AJX run trial.toml --no-synthesis >> ../NOTES.md")
+		again("the first run added to the notes", "")
+		add(notes, "new instructions\n")
+		again("an edit after the first run's output", "../NOTES.md (changed)")
+		put(t, notes, "notes\n")
+		again("the first run's output taken away", "")
+		fresh("AJX run trial.toml --no-synthesis | sed s/run/RUN/ > logs/run.txt")
+		again("a log with other words", "logs/run.txt (changed)")
+		os.Remove(filepath.Join(dir, "logs", "run.txt"))
+		again("that log deleted", "")
+	}
+}
+
+// A folder that holds starting files only is the worker's: ajx's own words there count too.
+func TestParitySavedOutputInStartingFiles(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		base, trial, _, _ := rerunFolder(t, which, "[[preflight]]\nrun = \"true\"\n", "")
+		name := filepath.Join(filepath.Dir(trial), "fixture", "NOTES.md")
+		r := runCLI(t, which, base, "status", trial)
+		put(t, name, r.stdout)
+		for _, next := range []string{"py", "go"} {
+			if r := runCLI(t, next, base, "run", trial, "--no-synthesis"); r.code != 2 || !strings.Contains(r.stderr, "fixture/NOTES.md (new)") {
+				t.Errorf("%s then %s: %s", which, next, fmt.Sprint(r))
 			}
 		}
 	}

@@ -23,8 +23,8 @@ import (
 
 // Output streams; tests may replace them.
 var (
-	Stdout io.Writer = os.Stdout
-	Stderr io.Writer = os.Stderr
+	Stdout io.Writer = util.Stdout
+	Stderr io.Writer = util.Stderr
 )
 
 // SchemaVersion is the version of every --json document and ci-result.json.

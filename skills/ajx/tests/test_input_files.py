@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import shlex
 import socket
 import subprocess
 import sys
@@ -18,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import _guard  # noqa: F401, E402  (no test starts a real agent program)
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables)
 import test_rerun_inputs  # noqa: E402  (its trial; importing the class would run its tests twice)
-from ajx import inputfiles, runner, spec as specmod  # noqa: E402
+from ajx import inputfiles, printed, runner, spec as specmod  # noqa: E402
 
 AJX = Path(__file__).resolve().parents[1] / "bin" / "ajx"
 
@@ -334,10 +335,47 @@ class InputFilesTest(unittest.TestCase):
             self.assertEqual(self.since().changed, ["expected.csv (changed)"])
 
     def test_a_saved_output_that_is_written_again_does_not_block_the_folder(self):
-        (self.root / "ci.txt").write_text("ci: validate ok\n")   # `ajx ci ... | tee ci.txt`
-        self.run_matrix(began=time.time() - 1)
-        (self.root / "ci.txt").write_text("another line\n")
-        self.assertEqual((self.since().changed, self.since().unsure), ([], ["ci.txt (written while a run began)"]))
+        """Only what ajx printed is its own: the rest of the file is compared."""
+        (self.root / "logs").mkdir()
+        (self.root / "logs" / "kept.txt").write_text("a check can read this\n")
+        (self.root / "NOTES.md").write_text("notes\n")
+        run = f"{sys.executable} -I {AJX} run {self.trial} --no-synthesis"
+        self.assertEqual(subprocess.run(f"{run} 2>&1 | tee {self.root}/logs/run.txt", shell=True, capture_output=True, timeout=120).returncode, 0)
+        for line in (f"{run} > {self.root}/logs/run.txt", f"{run} >> {self.root}/NOTES.md 2>&1", f"{run} | tee -a {self.root}/NOTES.md"):
+            subprocess.run(line, shell=True, capture_output=True, timeout=120)
+            self.assertEqual((self.since().changed, self.since().unsure), ([], []), line)
+        error = self.root / "logs" / "err.txt"
+        subprocess.run(f"{sys.executable} -I {AJX} status {self.trial} 2> {error}", shell=True, capture_output=True, timeout=120)
+        os.utime(error, (1, 1))
+        self.assertEqual((error.read_text(), self.since().changed), ("", []))
+        error.write_text("mine\n")
+        self.assertEqual(self.since().changed, ["logs/err.txt (new)"])
+        error.unlink()
+        for name in ("logs/run.txt", "NOTES.md"):
+            saved = (self.root / name).read_text()
+            self.assertGreater(len(saved), 100)
+            for words in (saved + "mine\n", "mine\n" + saved, saved[:-20] + "m" + saved[-19:]):
+                (self.root / name).write_text(words)
+                self.assertEqual(self.since().changed, [f"{name} (changed)"])
+            (self.root / name).write_text(saved)
+        (self.root / ".ajx-console" / "printed.log").unlink()   # `git clean`: nothing tells whose the words are
+        self.assertEqual(self.since().changed, ["NOTES.md (changed)", "logs/run.txt (changed)"])
+        (self.root / "NOTES.md").write_text("notes\n")
+        (self.root / "logs" / "run.txt").unlink()
+        self.assertEqual((self.since().changed, self.since().unsure), ([], ["logs/run.txt (gone)"]))
+
+    def test_what_a_stop_cut_short_is_still_known(self):
+        file = self.root / "log.txt"
+        notes = printed.Printed(self.root)
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); from ajx import printed; printed.watch(); printed.keep(sys.argv[2])\n"
+                "print('one'); sys.stdout.flush(); print('two', file=sys.stderr); print('three'); sys.stdout.flush()")
+        for redirect in ("2>&1", "2>/dev/null"):
+            subprocess.run(f"{sys.executable} -I -c {shlex.quote(code)} {AJX.parents[1] / 'lib'} {self.root} >> {file} {redirect}", shell=True, check=True)
+        text = file.read_text()
+        self.assertEqual(text, "one\ntwo\nthree\none\nthree\n")
+        for size, known in ((len(text), True), (len(text) - 6, True), (8, True), (9, False), (3, False), (0, False)):
+            self.assertEqual(notes.only(file, 0, size), known, size)
+        self.assertFalse(notes.only(file, 4, len(text)))
 
     def test_what_doctor_ran_does_not_block_the_folder(self):
         (self.root / "fixture" / "build.txt").write_text("0")

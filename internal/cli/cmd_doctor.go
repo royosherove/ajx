@@ -259,8 +259,7 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			if problem == "" && key == "output_dir" && !r.ci {
 				err := runner.LockError(path)
 				if err == nil {
-					st, statErr := os.Stdout.Stat()
-					err = runner.DoctorOutputError(sp, statErr == nil && st.Mode()&os.ModeNamedPipe != 0)
+					err = runner.OutputError(sp)
 				}
 				if err != nil {
 					problem = err.Error() // the words with which the run would refuse

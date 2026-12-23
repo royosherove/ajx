@@ -92,9 +92,7 @@ func inputsSince(out string, sp util.M) *spec.InputCheck {
 	if sp = trialOf(out, sp); sp == nil {
 		return nil
 	}
-	c := runner.InputsSince(sp)
-	c.NoteSaved(sp)
-	return c
+	return runner.InputsSince(sp)
 }
 
 func changedLine(changed string) string {

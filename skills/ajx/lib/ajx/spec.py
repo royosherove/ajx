@@ -9,7 +9,7 @@ import stat
 import tomllib
 from pathlib import Path
 
-from . import plugins
+from . import plugins, printed
 from .util import read_json, sha256_bytes, sha256_file
 
 CONFIGS = ("clean", "user")
@@ -148,6 +148,8 @@ def _load(path, raw, cleanup_only, readiness):
     _need(trial["parallel"] >= 1, "trial.parallel must be >= 1")
     _need(trial["timeout_seconds"] >= 1 and trial["narrate_timeout_seconds"] >= 1, "timeouts must be >= 1 second")
     trial["output_dir"] = str((base / trial["output_dir"]).resolve())
+    if (Path(trial["output_dir"]) / "input-files.json").is_file():   # a record is there to compare the trial's files with
+        printed.keep(base / ".ajx-console")
     trial["workspace_root"] = str(Path(trial["workspace_root"]).expanduser().resolve())
 
     saved_plan = (read_json(Path(trial["output_dir"]) / "matrix-plan.json", {}) or {}) if cleanup_only else {}

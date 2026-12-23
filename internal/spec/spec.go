@@ -478,6 +478,7 @@ func Load(path string, o LoadOpts) (M, error) {
 	}
 	outputDir := Resolve(joinBase(base, od))
 	trial["output_dir"] = outputDir
+	keepPrinted(path, outputDir)
 	wr, ok := trial["workspace_root"].(string)
 	if !ok {
 		return nil, &PyError{"TypeError", fmt.Sprintf("argument should be a str or an os.PathLike object where __fspath__ returns a str, not '%s'", pyTypeName(trial["workspace_root"]))}
