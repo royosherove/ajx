@@ -142,7 +142,10 @@ func dockerCall(c context.Context, limit time.Duration, env map[string]string, a
 	cmd.WaitDelay = time.Second
 	var o, e bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &o, &e
-	if err = cmd.Run(); err != nil && e.Len() == 0 {
+	if err = cmd.Run(); err != nil && c.Err() == context.DeadlineExceeded {
+		e.Reset() // its text can hold the whole command line: the worker's arguments stay out
+		fmt.Fprintf(&e, "docker %s did not finish in %.0f seconds", args[0], limit.Seconds())
+	} else if err != nil && e.Len() == 0 {
 		e.WriteString(err.Error())
 	}
 	return strings.TrimSpace(o.String()), util.Tail(strings.TrimSpace(e.String()), 600), err

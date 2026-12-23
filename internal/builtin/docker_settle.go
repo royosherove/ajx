@@ -35,10 +35,10 @@ func (r *DockerRunner) SettleWorker(ctx *plugin.Ctx, argv []string, errPath stri
 			return "", util.ErrInterrupted
 		}
 		var state struct {
-			Status, Error, StartedAt    string
-			Running, Paused, Restarting bool
-			ExitCode                    int64
-			OOMKilled                   bool
+			Error, StartedAt, FinishedAt string
+			Running, Paused, Restarting  bool
+			ExitCode                     int64
+			OOMKilled                    bool
 		}
 		if err == nil {
 			err = json.Unmarshal([]byte(out), &state)
@@ -75,6 +75,8 @@ func (r *DockerRunner) SettleWorker(ctx *plugin.Ctx, argv []string, errPath stri
 			}
 			proc["exit_code"] = state.ExitCode
 			return "", nil
+		case state.FinishedAt != "" && !strings.HasPrefix(state.FinishedAt, "0001-"):
+			return "the worker's container was restarted while the worker ran, so the task began again", nil
 		default: // it can end a moment after its client: say nothing at the first look
 			silent = time.Time{}
 			if looks > 0 && !waited {

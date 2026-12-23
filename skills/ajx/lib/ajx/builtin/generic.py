@@ -342,6 +342,8 @@ class DockerRunner(Runner):
                     proc.update(docker_note=WORKER_OUTLIVED_DOCKER, stopped_at=now())
                 proc["exit_code"] = state.get("ExitCode")
                 return ""
+            elif not str(state.get("FinishedAt") or "0001-").startswith("0001-"):
+                return "the worker's container was restarted while the worker ran, so the task began again"
             else:  # it can end a moment after its client: say nothing at the first look
                 silent = None
                 if looks and not waited:
