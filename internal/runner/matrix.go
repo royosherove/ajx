@@ -342,7 +342,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if o.DryRun {
 		return meta, nil
 	}
-	setAtOnce(runs, parallel)
+	setAtOnce(runs, parallel, o.Stages)
 	err = runAll(ctx, runs, parallel, o.Stages, o.KeepWorkspace)
 	since := InputsSince(sp)
 	if !recovery { // cleanup makes no verdict
@@ -380,14 +380,23 @@ func recordInputs(sp M, checked *matrixInspection, log func(string)) error {
 	return c.Save(sp)
 }
 
-// setAtOnce tells each attempt how many run at the same time in this call: the
-// trial's parallel, or fewer when fewer tasks are still to start.
-func setAtOnce(runs []*Run, parallel int) {
+// setAtOnce tells each attempt how many are at work at the same time in this
+// call: the trial's parallel, or fewer when fewer have a stage left. The checks
+// or the report of one attempt slow the task of another down too, so they count.
+func setAtOnce(runs []*Run, parallel int, stages []string) {
+	if len(stages) == 0 {
+		stages = Stages
+	}
 	left := 0
 	for _, run := range runs {
-		// Not one that only cleans up: its setup was cut, or its worker already started in an earlier call.
-		if run.Status("execute") == "" && !(run.setupStarted() && !run.done("prepare")) {
-			left++
+		for _, stage := range stages {
+			if run.setupStarted() && !run.done("prepare") && !util.Contains(CleanupStages, stage) {
+				continue // its setup was cut: only its clean-up is left
+			}
+			if !isTerminal(run.Status(stage)) {
+				left++
+				break
+			}
 		}
 	}
 	for _, run := range runs {

@@ -567,7 +567,7 @@ class Run:
         self.spec, self.cell, self.rep, self.log = spec, cell, rep, never_raising(log)
         self.run_id = f"{cell['id']}-r{rep}"
         self._gate = SimpleNamespace(open=True)  # see go()
-        self.at_once = None  # how many tasks run at the same time in this call; set by run_matrix
+        self.at_once = None  # how many attempts are at work at the same time in this call; set by run_matrix
         self._auth_cleaned = False  # the auth plugin's own cleanup was called: once per copy
         self.out_dir = Path(spec["trial"]["output_dir"])
         self.run_dir = self.out_dir / "runs" / self.run_id
@@ -2017,9 +2017,11 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                                         f"{exc.strerror or exc}") from None
         if dry_run:
             return meta
-        # How many tasks run at the same time in this call: `parallel`, or fewer when fewer are still to start.
-        # Not one that only cleans up: its setup was cut, or its worker already started in an earlier call.
-        left = sum(run.status("execute") is None and not run._setup_cut() for run in runs)
+        # How many attempts are at work at the same time in this call: `parallel`, or fewer when fewer have a stage
+        # left. The checks or the report of one attempt slow the task of another down too, so they count. An
+        # attempt whose setup was cut has only its clean-up left.
+        left = sum(any(run.status(stage) not in TERMINAL for stage in stages or STAGES
+                       if stage in CLEANUP_STAGES or not run._setup_cut()) for run in runs)
         for run in runs:
             run.at_once = max(1, min(parallel, left))
         try:

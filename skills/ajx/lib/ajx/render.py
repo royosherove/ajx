@@ -528,6 +528,7 @@ def _cell_row(run_dir):
     hr = s.get("harness_reported") or {}
     verified = envcheck.task_outcome(run.get("task_outcome_verified"), state)
     # Without a register nobody knows what the run asked for: that is not 0 asks.
+    execute = state.get("execute") if isinstance(state.get("execute"), dict) else {}
     unread = not asks.get("asks") and asks.get("extraction_status") != "ok"
     return {
         "run_id": run.get("run_id") or run_dir.name, "dir": run_dir.name,
@@ -539,7 +540,7 @@ def _cell_row(run_dir):
         "product_version": run.get("product", {}).get("version"),
         "declared": (run.get("task_outcome_declared") or "")[:160], "verified": verified,
         "worker_problem": envcheck.worker_problem(state) if verified == "worker_failed" else None,
-        "stop_reason": run.get("task_stop_reason") or (state.get("execute") or {}).get("stop_reason"),
+        "stop_reason": run.get("task_stop_reason") or execute.get("stop_reason"),
         "elapsed_seconds": s.get("elapsed_seconds"),
         "tool_calls": s.get("tool_calls"), "tool_status": s.get("tool_status"), "failed_tool_calls": s.get("failed_tool_calls"),
         "retries": s.get("retries_after_error"), "output_tokens": s.get("output_tokens"), "usage_status": s.get("usage_status"),
@@ -557,7 +558,7 @@ def _cell_row(run_dir):
         "teardown": (run.get("teardown") or {}).get("status"),
         **profile_records(run_dir, state, existing=run),
         "artifacts": profile_artifacts(run_dir),
-        "attempts_at_once": (state.get("execute") or {}).get("attempts_at_once"),
+        "attempts_at_once": execute.get("attempts_at_once"),
         "verify_auth_errors": len(read_json(run_dir / "verify.json", {}).get("checks_with_auth_errors") or []),
         "limitations": len(run.get("limitations") or []),
     }
@@ -818,7 +819,7 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since):
     unread = [r for r in rows if r["asks"] is None]
     if unread:
         md += ["", "No register of asks (what these runs asked for is not known; that is not the same as no asks):", ""]
-        md += [f"- {_profile_md(r['run_id'])}: {_profile_md(r['extraction_status'] or 'the reporter did not run')}" for r in unread]
+        md += [f"- {_profile_md(r['run_id'])}: {_profile_md(r['extraction_status'] or 'asks.json is missing or does not say that the reporter wrote it')}" for r in unread]
     cleanup = [r for r in rows if r["teardown"] in TEARDOWN_PROBLEMS]
     if cleanup:
         md += ["", "Cleanup not confirmed (resources the task created may still exist; see each run's teardown.json):", ""]

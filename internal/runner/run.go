@@ -57,7 +57,7 @@ type Run struct {
 	authCleaned     bool             // the auth plugin's own cleanup was called: once per copy
 	checkLeftovers  []*util.Leftover // what the checks left running
 	wanted          []string         // the stages of this call
-	atOnce          int              // how many tasks run at the same time in this call; 0: not known
+	atOnce          int              // how many attempts are at work at the same time in this call; 0: not known
 }
 
 // NewRun loads (or starts) the state of one attempt.

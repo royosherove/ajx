@@ -2,18 +2,36 @@ package runner
 
 import "testing"
 
-// Only a task that still has to start runs beside another one.
-func TestAttemptsThatOnlyCleanUpAreNotCountedAsRunningBeside(t *testing.T) {
-	stage := func(name, status string) M { return M{"stages": M{name: M{"status": status}}} }
-	cut := stage("prepare", "error")
-	cut["setup_started"] = true
-	fresh := &Run{State: M{"stages": M{}}}
-	setAtOnce([]*Run{{State: cut}, {State: stage("execute", "running")}, {State: stage("execute", "done")}, fresh}, 3)
-	if fresh.atOnce != 1 {
-		t.Errorf("one task to start: %d at once", fresh.atOnce)
+// Whatever an attempt still has to do in this call can slow the task of another one down.
+func TestAttemptsWithWorkLeftCountAsAtWorkAtOnce(t *testing.T) {
+	made := func(open ...string) *Run {
+		stages := M{}
+		for _, s := range Stages {
+			stages[s] = M{"status": "done"}
+		}
+		for _, s := range open {
+			delete(stages, s)
+		}
+		return &Run{State: M{"stages": stages}}
 	}
-	setAtOnce([]*Run{fresh, {State: M{"stages": M{}}}, {State: M{"stages": M{}}}}, 2)
-	if fresh.atOnce != 2 {
-		t.Errorf("three tasks to start, parallel 2: %d at once", fresh.atOnce)
+	fresh, finished, unchecked := &Run{State: M{"stages": M{}}}, made(), made("verify", "render")
+	cut := made("execute", "verify", "narrate")
+	cut.State["setup_started"], cut.stages()["prepare"] = true, M{"status": "error"}
+	for name, c := range map[string]struct {
+		beside []*Run
+		stages []string
+		want   int
+	}{
+		"alone":                       {nil, nil, 1},
+		"beside a finished one":       {[]*Run{finished}, nil, 1},
+		"beside one to check":         {[]*Run{unchecked}, nil, 2},
+		"checks not wanted":           {[]*Run{unchecked}, []string{"prepare", "execute"}, 1},
+		"beside one with a cut setup": {[]*Run{cut}, nil, 1},
+		"never above parallel":        {[]*Run{unchecked, made("verify"), made("verify")}, nil, 3},
+	} {
+		setAtOnce(append(c.beside, fresh), 3, c.stages)
+		if fresh.atOnce != c.want {
+			t.Errorf("%s: %d at once, want %d", name, fresh.atOnce, c.want)
+		}
 	}
 }

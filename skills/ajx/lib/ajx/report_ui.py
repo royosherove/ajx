@@ -707,7 +707,7 @@ def at_once(rows):
     runs = {}
     for row in rows:
         n = row.get("attempts_at_once")
-        n = n if isinstance(n, int) and n > 0 else 0
+        n = n if type(n) is int and n > 0 else 0
         if n or row.get("elapsed_seconds") is not None:  # else its task did not run, or left no time to compare
             runs.setdefault(n, []).append(str(row["run_id"]))
     if not runs:

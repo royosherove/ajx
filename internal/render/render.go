@@ -1501,7 +1501,7 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 		md = append(md, "", "No register of asks (what these runs asked for is not known; that is not the same as no asks):", "")
 		for _, r := range rows {
 			if r["asks"] == nil {
-				md = append(md, "- "+ProfileMD(r["run_id"])+": "+ProfileMD(util.Or(r["extraction_status"], "the reporter did not run")))
+				md = append(md, "- "+ProfileMD(r["run_id"])+": "+ProfileMD(util.Or(r["extraction_status"], "asks.json is missing or does not say that the reporter wrote it")))
 			}
 		}
 	}

@@ -1193,6 +1193,20 @@ class ReviewRegressionTest(unittest.TestCase):
             self.assertEqual(consistency["attempts_at_once"], "2 (a-r1, b-r1); 1 (a-r2, b-r2)")
             self.assertIs(consistency["wall_clock_comparable"], False)
 
+    def test_checks_of_another_attempt_count_as_run_at_the_same_time(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _trial(tmp, "")
+            path.write_text(path.read_text().replace('product = "p"\n', 'product = "p"\nrepetitions = 2\n'))
+            quiet = dict(log=lambda m: None, synthesize=False)
+            with mock.patch.object(runner.Run, "stage_extract", lambda run: write_json(
+                    run.run_dir / "asks.json", {"asks": [], "gates": [], "extraction_status": "ok"})):
+                runner.run_matrix(specmod.load(path), only_runs=["f-r1"], stages=["prepare", "execute"], **quiet)
+                path.write_text(path.read_text().replace('product = "p"\n', 'product = "p"\nparallel = 2\n'))
+                runner.run_matrix(specmod.load(path), **quiet)
+            consistency = read_json(Path(tmp) / "ajx-reports" / "p" / "t" / "matrix.json")["consistency"]
+            self.assertEqual(consistency["attempts_at_once"], "2 (f-r2); 1 (f-r1)")
+            self.assertIs(consistency["wall_clock_comparable"], False)
+
 
 def _trial(tmp, body, cells='[[cells]]\nid = "f"\nharness = "fake"\n'):
     tmp = Path(tmp)
