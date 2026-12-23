@@ -86,7 +86,7 @@ func TestReviewStatusAndTeardownRecord(t *testing.T) {
 	if got["status"] != "failed" || got["auth_error_lines"] != int64(1) {
 		t.Fatal(got)
 	}
-	lim := CredentialLimitations(M{"task_identity": M{"ok": false, "cmd": "id"}}, M{"checks_with_auth_errors": []any{"c1"}}, M{"status": "skipped"})
+	lim := CredentialLimitations(M{"task_identity": M{"ok": false, "cmd": "id"}}, M{"checks_with_auth_errors": []any{"c1"}}, M{"status": "skipped"}, "redo with x")
 	if len(lim) != 3 || !strings.HasPrefix(lim[0], "cleanup: teardown did not run") || !strings.Contains(lim[2], "task identity check (id) failed") {
 		t.Fatal(lim)
 	}

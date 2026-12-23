@@ -3,6 +3,8 @@
 # Each call adds one line to $AJX_FAKE_REC: its kind, a tab, the folder it ran in.
 # The synthesis answer groups the first ask of a-r1 and b-r1 under a title that ends with the process
 # id, so two answers do not look alike. AJX_FAKE_SYNTHESIS=fail makes that call fail,
+# AJX_FAKE_FAIL=extract,narrate,report,synthesis (any of them) makes those calls fail.
+# AJX_FAKE_TOLD is added to every answer's text: a long one makes the worker's own account long enough to be taken.
 # AJX_FAKE_SYNTHESIS=slow makes it take a second, AJX_FAKE_SYNTHESIS=taken puts another file where the answer is kept.
 sid=00000000-0000-4000-8000-000000000000 schema= error=false prev= version= report= narrate= execute= tools= print=
 for a in "$@"; do
@@ -22,6 +24,9 @@ else kind=other; fi
 printf '%s\t%s\n' "$kind" "$(pwd)" >> "$AJX_FAKE_REC"
 case "$kind" in version) echo "9.9.9 (Claude Code fake)"; exit 0 ;; other) exit 0 ;; esac
 cat > /dev/null
+call=$kind
+[ "$kind" = report-schema ] && case "$schema" in *'"clusters"'*) call=synthesis ;; *) call=extract ;; esac
+case ",$AJX_FAKE_FAIL," in *",$call,"*) error=true ;; esac
 structured=
 if [ "$kind" = report-schema ]; then
   case "$schema" in
@@ -33,5 +38,5 @@ if [ "$kind" = report-schema ]; then
 fi
 cat <<JSON
 {"type": "system", "subtype": "init", "session_id": "$sid", "model": "fake-model", "tools": []}
-{"type": "result", "subtype": "success", "is_error": $error, "result": "I did the task. It was fine.", ${structured}"session_id": "$sid", "num_turns": 1, "duration_ms": 10, "total_cost_usd": 0.01, "usage": {"output_tokens": 5, "input_tokens": 5}, "modelUsage": {"fake-model": {"outputTokens": 5, "inputTokens": 5, "costUSD": 0.01}}}
+{"type": "result", "subtype": "success", "is_error": $error, "result": "I did the task. It was fine.$AJX_FAKE_TOLD", ${structured}"session_id": "$sid", "num_turns": 1, "duration_ms": 10, "total_cost_usd": 0.01, "usage": {"output_tokens": 5, "input_tokens": 5}, "modelUsage": {"fake-model": {"outputTokens": 5, "inputTokens": 5, "costUSD": 0.01}}}
 JSON

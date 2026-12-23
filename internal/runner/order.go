@@ -21,10 +21,25 @@ func SetupMayHaveRun(sp, state M) bool {
 	return len(util.List(sp["setup"])) > 0
 }
 
+// checksRefused is why the checks of this attempt cannot be asked now, or again; "" when they can.
+func (r *Run) checksRefused() string {
+	if _, refusal := r.checkAgain(); refusal != "" {
+		return refusal
+	}
+	if left := util.Strings(r.State["left_out"]); len(left) > 0 && util.Truthy(r.State["archived"]) {
+		return "the checks are not run: the kept workspace lacks " + leftOutListing(left) + ", so a check could give another " +
+			"answer now. For a verdict make a new attempt: raise repetitions, or use a new output directory"
+	}
+	return ""
+}
+
 // cleanupCounts drops the mark of a teardown that ran before the worker: it
 // does not speak for what the worker made. An attempt that was cleaned up and
 // whose worker is wanted only now is closed: what [[setup]] made is gone.
 func (r *Run) cleanupCounts(stages []string, keep bool) error {
+	if r.copied && r.Status("execute") != "" {
+		return nil // what its worker made belongs to the folder this one is a copy of
+	}
 	began := util.S(util.Get(r.State, "execute", "started_at"))
 	if early := util.SecondsBetween(util.S(util.Get(r.stages(), "teardown", "at")), began); early != nil && *early > 0 &&
 		!util.Truthy(r.State["environment_cleanup"]) && util.S(util.Get(r.State, "worker_cleanup", "status")) != "not_started" {
@@ -54,7 +69,7 @@ func (r *Run) cleanupCounts(stages []string, keep bool) error {
 		return err
 	}
 	if r.setupStarted() {
-		return nil
+		return r.placeProblem(stages) // a copy cleans up nothing
 	}
 	r.Log(fmt.Sprintf("[%s] this attempt was cleaned up before its worker started, so it is prepared again", r.RunID))
 	return r.cleanupFailedPrepare(keep)
@@ -67,8 +82,7 @@ func CheckStillOwed(sp, cell M, rep int) bool {
 	if err != nil || r.Status("verify") != "interrupted" && r.Status("verify") != "running" {
 		return false
 	}
-	_, refusal := r.checkAgain()
-	return refusal == ""
+	return r.checksRefused() == ""
 }
 
 const cleanedUpFirst = "this attempt was cleaned up before its worker started, so nothing is prepared for it any more"
@@ -100,7 +114,7 @@ func (r *Run) inOrder(wanted []string) []string {
 	if !util.Contains(wanted, "teardown") || util.Contains(wanted, "verify") || r.skip("verify") {
 		return wanted
 	}
-	if _, refusal := r.checkAgain(); refusal != "" {
+	if r.checksRefused() != "" {
 		return wanted
 	}
 	if r.changed != "" {

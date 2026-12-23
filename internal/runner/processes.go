@@ -1,9 +1,7 @@
 package runner
 
 import (
-	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 
 	"github.com/royosherove/ajx/internal/plugin"
@@ -66,6 +64,9 @@ func (r *Run) stopRunnerWorker() string {
 }
 
 func (r *Run) ensureWorkerStopped() error {
+	if r.copied {
+		return nil // the records lead to the worker of the folder this one is a copy of
+	}
 	// A later stage (narration) can have left a container of its own, after
 	// the worker was confirmed stopped and task cleanup ran. That keeps its
 	// own mark, so the task cleanup result is not thrown away.
@@ -88,7 +89,7 @@ func (r *Run) ensureWorkerStopped() error {
 	if ex == nil && r.Status("execute") == "" {
 		return nil // The task was never attempted.
 	}
-	if _, err := os.Lstat(r.processRecordPath()); util.S(ex["process_record"]) != "" && errors.Is(err, os.ErrNotExist) {
+	if util.S(ex["process_record"]) != "" && !util.Launched(r.processRecordPath()) {
 		return r.workerStopped(false, "there is no launch record, and ajx writes it before it starts a worker; no signal sent")
 	}
 	if util.S(ex["process_record"]) != "" {

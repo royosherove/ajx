@@ -152,3 +152,22 @@ func TestRunShellSeesAnAuthErrorFarFromTheEnd(t *testing.T) {
 		t.Errorf("a plugin's own result: %q", got)
 	}
 }
+
+// What is kept of a line goes into a record: a value ajx knows is taken out of
+// it before the line is clipped or cut into pieces.
+func TestAuthScanHidesKnownValues(t *testing.T) {
+	value := "zq7-" + strings.Repeat("Rw", 20) + "-end"
+	NoteSecret("MY_TOKEN", value, 1)
+	for _, line := range []string{
+		"AccessDenied for " + value,
+		"AccessDenied " + strings.Repeat("x", 210) + value, // the clip at 240 falls into the value
+		strings.Repeat("y", authWindow-authOverlap-10) + value + " AccessDenied " + strings.Repeat("z", authOverlap), // a piece begins inside it
+	} {
+		scan := &AuthScan{}
+		_, _ = scan.Write([]byte(line + "\n"))
+		got := strings.Join(scan.Lines(), "\n") + strings.Join(AuthErrorsOf(M{"stderr": line}, "stderr"), "\n")
+		if !strings.Contains(got, "<redacted>") || strings.Contains(got, "RwRw") {
+			t.Errorf("%.40q...: %q", line, got)
+		}
+	}
+}

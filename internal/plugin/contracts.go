@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -252,7 +253,38 @@ func (b *BaseHarness) SafeArgv(ctx *Ctx, argv []string, hide []string) []string 
 }
 
 // Redacted stands in a record for a value ajx resolved for an auth setting.
-const Redacted = "<redacted>"
+const Redacted = util.Redacted
+
+// AuthEnv is auth.Env(), and util.Hide gets every value the profile brings: a
+// command can print it.
+func AuthEnv(auth Auth) map[string]string {
+	env, b := auth.Env(), auth.Base()
+	for name, value := range env {
+		util.NoteSecret(name, value, util.LongSecret)
+	}
+	names := append([]string{}, b.RequiredEnv...)
+	for _, name := range b.ModelEnv {
+		if util.NamesASecret(name) {
+			names = append(names, name)
+		}
+	}
+	for _, v := range util.List(b.Conf["args"]) {
+		names = append(names, EnvRefs(util.S(v))...)
+	}
+	for key, v := range util.Map(b.Conf["env"]) {
+		for _, ref := range EnvRefs(util.S(v)) {
+			if util.NamesASecret(key) {
+				util.NoteSecret(key, os.Getenv(ref), 1)
+			} else {
+				names = append(names, ref)
+			}
+		}
+	}
+	for _, name := range names {
+		util.NoteSecret(name, os.Getenv(name), 1)
+	}
+	return env
+}
 
 // AuthRedactor returns a function that hides auth's values in one argument
 // (Python base.auth_redactor). Hidden: every value a ${VAR} in the profile's
@@ -288,7 +320,7 @@ func AuthRedactor(auth Auth) func(string) string {
 		}
 		for _, name := range EnvRefs(text) {
 			if os.Getenv(name) != "" { // with every variable unset, the empty value stays visible
-				written[Resolve(text)] = envRef.ReplaceAllLiteralString(text, Redacted)
+				written[Resolve(text)] = util.EnvRef.ReplaceAllLiteralString(text, Redacted)
 				break
 			}
 		}
@@ -404,6 +436,18 @@ type Auth interface {
 	ModelVars(env map[string]string) []string
 	// Identity is who the model calls authenticate as; ok=false when unknown.
 	Identity(env map[string]string) (string, bool)
+}
+
+// SignInCopier is an Auth whose Prepare copies this sign-in file, which Codex
+// can renew, into ctx.ConfigDir under the same name.
+type SignInCopier interface{ SignInSource() string }
+
+// NoteRenewal is util.NoteRenewal for the copy that auth made in configDir.
+func NoteRenewal(auth Auth, configDir string) string {
+	if a, ok := auth.(SignInCopier); ok && configDir != "" {
+		return util.NoteRenewal(a.SignInSource(), filepath.Join(configDir, filepath.Base(a.SignInSource())))
+	}
+	return ""
 }
 
 // AuthBase holds an auth profile's configuration and default behavior.

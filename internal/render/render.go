@@ -53,11 +53,28 @@ func LeftContainer(state M, runID string) string {
 		docker += " --host " + util.ShellQuote(host)
 	}
 	again := " --stages release,archive`"
-	if util.Get(state, "stages", "teardown", "status") == "error" { // it never ran: a plain rerun runs it first
-		again = "`"
+	if util.Get(state, "stages", "teardown", "status") == "error" { // it never ran: it comes first
+		again = " --stages teardown,release,render,archive`"
 	}
 	return "container " + name + " is not confirmed removed and may still run: remove it with `" + docker + " rm -f " + name +
 		"`, or let ajx try again: `ajx run <trial> --runs " + runID + again
+}
+
+// RepairCommand makes again what is missing of one attempt's report, and starts nothing for another
+// attempt: the named stages when what they are made from is there, else what is left of a report that
+// was stopped. "" when the attempt's task never ran. stages maps each stage to its status.
+func RepairCommand(stages M, runID, named string) string {
+	from := "measure"
+	if strings.HasPrefix(named, "extract") {
+		from = "narrate"
+	}
+	switch {
+	case stages[from] == "done":
+		return "`ajx run <trial> --runs " + runID + " --stages " + named + "`"
+	case stages["execute"] == "done" || stages["execute"] == "error" || stages["execute"] == "interrupted":
+		return "`ajx run <trial> --runs " + runID + "`"
+	}
+	return ""
 }
 
 const containerGone = "its container is removed, so the commands that ran in it cannot be repeated"
@@ -491,7 +508,12 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 			inventory[key] = value
 		}
 	}
-	for _, l := range CredentialLimitations(env, verify, rec(state["teardown"])) {
+	cleanup := "teardown,render"
+	if util.Truthy(state["environment"]) {
+		cleanup = "teardown,release,render,archive"
+	}
+	redo := fmt.Sprintf("redo with ajx run trial.toml --runs %s-r%d --stages %s", util.Str(cellM["id"]), rep, cleanup)
+	for _, l := range CredentialLimitations(env, verify, rec(state["teardown"]), redo) {
 		limitations = append(limitations, l)
 	}
 	profiles, err := profileRecords(sc, runDir, state, cellM, nil)
@@ -710,10 +732,9 @@ func TeardownRecord(state, sp M) M {
 
 // CredentialLimitations are limitations for anything that makes the recorded
 // environment, verification or cleanup untrustworthy.
-func CredentialLimitations(env, verify, teardown M) []string {
+func CredentialLimitations(env, verify, teardown M, redo string) []string {
 	var out []string
 	if problem, ok := TeardownProblems[util.S(rec(teardown)["status"])]; ok {
-		redo := "redo with --stages teardown,render"
 		if TeardownGone(env) {
 			redo = containerGone
 		}
@@ -741,7 +762,8 @@ func reviewStatus(sc *pyfmt.Scope, runDir string, state M) (string, error) {
 	_, statErr := os.Stat(filepath.Join(runDir, "journey.md"))
 	jp := state["journey_provenance"]
 	journeyOK := statErr == nil && jp != nil && !pyfmt.Equal(jp, "unavailable")
-	if journeyOK && pyfmt.Equal(asks["extraction_status"], "ok") {
+	// later_extraction: a later try brought nothing, so these asks are those of before
+	if journeyOK && pyfmt.Equal(asks["extraction_status"], "ok") && !util.Truthy(asks["later_extraction"]) {
 		return "ready", nil
 	}
 	return "incomplete", nil
@@ -910,10 +932,22 @@ func AsksMarkdown(run, asksData, tel M) (md string, err error) {
 			"overlap is visible (run-level totals in measurements.json count each event once). Priorities are " +
 			"rationales, not scores.", ""}
 	status := pyfmt.Str(getd(asksData, "extraction_status", "unknown"))
+	stages := rec(run["stages"])
+	again := "Extract them again with `ajx run <trial> --runs " + pyfmt.Str(ix(run, "run_id")) + " --stages extract,measure,render`: " +
+		"one reporter model call for this attempt, and one more to group the asks when two or more attempts have some."
 	switch {
+	case stages["narrate"] != nil && stages["narrate"] != "done" && !(status == "ok" && !util.Truthy(asksData["later_extraction"])):
+		again = "Try the journey and the asks again with `ajx run <trial> --runs " + pyfmt.Str(ix(run, "run_id")) + "`: up to three model " +
+			"calls for this attempt, and one more to group the asks when two or more attempts have some."
+	case strings.HasPrefix(status, "skipped"):
+		again = "There is no journey to extract them from, so a rerun makes none."
+	}
+	switch {
+	case status == "ok" && util.Truthy(asksData["later_extraction"]):
+		lines = append(lines, "## The last extraction did not end well", "", "The asks below are those of an earlier extraction. "+again, "")
 	case !pyfmt.Equal(getd(asksData, "extraction_status", "unknown"), "ok"):
 		lines = append(lines, "## Extraction did not complete", "", "Status: **"+status+"**. No asks were extracted; this is a reporting "+
-			"failure, not evidence of a clean run. Rerun with `ajx run <trial> --stages extract,measure,render`.", "")
+			"failure, not evidence of a clean run. "+again, "")
 	case util.Truthy(asksData["no_obstacles_observed"]) && len(asks) == 0:
 		lines = append(lines, "## No obstacles observed", "", "The journey and telemetry show no supported ask. This is a legitimate result.", "")
 	case len(asks) == 0:
@@ -1502,7 +1536,7 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 			if util.Interrupted(err) {
 				return nil, err
 			}
-			log("synthesis skipped: " + err.Error())
+			log("synthesis skipped: " + util.Hide(err.Error()))
 		} else if c != nil {
 			clusters, clustersSet = c, true
 		}
@@ -1802,7 +1836,7 @@ func SynthesizeClusters(goCtx context.Context, sp M, out string, rows []M, o Mat
 	log("synthesis: one reporter model call to group the asks across runs")
 	clusters, err = newClusters(goCtx, sp, synDir, path, inputs, prompt, schema, known, log)
 	if err != nil && isKept && !util.Interrupted(err) {
-		log("synthesis: the new call failed (" + err.Error() + "); the kept one is used")
+		log("synthesis: the new call failed (" + util.Hide(err.Error()) + "); the kept one is used")
 		return kept, nil
 	}
 	return clusters, err
@@ -1810,7 +1844,9 @@ func SynthesizeClusters(goCtx context.Context, sp M, out string, rows []M, o Mat
 
 // newClusters makes the reporter call and keeps its answer with the hash of its inputs.
 func newClusters(goCtx context.Context, sp M, synDir, path, inputs, prompt string, schema M, known map[string]bool, log func(string)) ([]M, error) {
-	if err := os.Mkdir(synDir, 0o777); err != nil && !os.IsExist(err) {
+	st, err := os.Stat(path)
+	own := util.OwnFolder{Ours: err == nil && st.Mode().IsRegular(), Top: filepath.Dir(synDir), Mode: 0o777, Siblings: true}
+	if _, err := own.Make(synDir); err != nil {
 		return nil, err
 	}
 	res, err := reporter.Call(goCtx, sp, synDir, "synthesize", prompt, schema)

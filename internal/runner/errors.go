@@ -116,8 +116,10 @@ func pyTypeName(err error) string {
 	return "RuntimeError"
 }
 
-// pyMessage is str(exc).
-func pyMessage(err error) string {
+// pyMessage is str(exc), for a record: without the secrets ajx knows.
+func pyMessage(err error) string { return util.Hide(plainMessage(err)) }
+
+func plainMessage(err error) string {
 	var pm interface{ PyMessage() string }
 	if errors.As(err, &pm) {
 		return pm.PyMessage()

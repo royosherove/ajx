@@ -2,6 +2,8 @@ package spec
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/royosherove/ajx/internal/plugin"
@@ -146,6 +148,29 @@ func LifetimeWarnings(sp util.M, plan []PlanItem) []string {
 	return out
 }
 
+// workspaceInRepository warns of a workspace root inside a git repository when
+// the workspace gets none of its own. OwnEnv keeps git out of it with a
+// variable, and a wrapper's program may drop that.
+func workspaceInRepository(sp util.M) string {
+	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
+	if fixture != "" {
+		if _, err := os.Lstat(filepath.Join(fixture, ".git")); err == nil {
+			return ""
+		}
+	}
+	root := Resolve(util.S(util.Get(sp, "trial", "workspace_root")))
+	for dir := root; ; dir = filepath.Dir(dir) {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return fmt.Sprintf("trial.workspace_root (%s) is inside the git repository %s. If the runner's prefix does not pass "+
+				"variables on (sudo and ssh do not), git commands of the worker change that repository: set "+
+				"trial.workspace_root to a folder outside it", root, dir)
+		}
+		if dir == filepath.Dir(dir) {
+			return ""
+		}
+	}
+}
+
 // tokenWarning: the trial tags or cleans up with the run token, and nothing in
 // the wrapper prefix carries it to where the worker runs.
 func tokenWarning(sp, cell util.M) string {
@@ -166,7 +191,7 @@ func tokenWarning(sp, cell util.M) string {
 }
 
 // RunnerWarnings names the planned cells whose wrapper prefix passes the
-// worker's command on in a way ajx cannot tell.
+// worker's command on in a way ajx cannot tell, or may let git leave the workspace.
 func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 	planned := map[string]bool{}
 	for _, it := range plan {
@@ -179,7 +204,7 @@ func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 		if err != nil || prefix == nil || !planned[util.Str(c["id"])] {
 			continue
 		}
-		for _, text := range []string{prefix.Warning(), tokenWarning(sp, c)} {
+		for _, text := range []string{prefix.Warning(), tokenWarning(sp, c), workspaceInRepository(sp)} {
 			if text == "" {
 				continue
 			}

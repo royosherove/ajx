@@ -21,6 +21,7 @@ import (
 
 	"github.com/royosherove/ajx/internal/agentconfig"
 	"github.com/royosherove/ajx/internal/builtin"
+	"github.com/royosherove/ajx/internal/cloudauth"
 	"github.com/royosherove/ajx/internal/environments"
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/util"
@@ -519,7 +520,8 @@ func load(path string, o LoadOpts, read func(string) string) (M, error) {
 		}
 		if err := need(savedPlan["trial_file"] == path && savedPlan["trial_id"] == trial["id"] &&
 			valuesEqual(savedPlan["product"], trial["product"]),
-			"saved profile contract belongs to a different trial"); err != nil {
+			"saved profile contract belongs to a different trial: its attempts were made with %s. "+
+				"Use that folder; when this one was only renamed, move it back", util.Str(savedPlan["trial_file"])); err != nil {
 			return nil, err
 		}
 	}
@@ -1133,10 +1135,11 @@ func WorkerEnv(spec, cell M, auth plugin.Auth) map[string]string {
 	for k, v := range util.MapOr(cell["env"]) {
 		env[k] = PyStr(v)
 	}
+	noteTyped(spec, env)
 	if auth == nil {
 		return env
 	}
-	for k, v := range auth.Env() {
+	for k, v := range plugin.AuthEnv(auth) {
 		env[k] = v
 	}
 	if EnvironmentFor(spec, cell) != nil {
@@ -1190,6 +1193,21 @@ func AuthFor(spec, cell M, override string) (plugin.Auth, error) {
 			return nil, err
 		}
 		typ = ref
+	}
+	if typ == "codex-chatgpt" { // worker, reporter and doctor: one account
+		var unset any
+		if util.Contains(util.Strings(conf["unset"]), "CODEX_HOME") {
+			unset = "" // the person's own CODEX_HOME does not count
+		}
+		home, err := util.CodexHome(conf["codex_home"], util.Get(conf, "env", "CODEX_HOME"), util.Get(cell, "env", "CODEX_HOME"),
+			util.Get(spec, "env", "CODEX_HOME"), unset)
+		if err != nil {
+			return nil, Errorf("cell %s: %s", cid, err)
+		}
+		if home != "" {
+			conf = util.Copy(conf)
+			conf["codex_home"] = home
+		}
 	}
 	auth, err := plugin.NewAuth(typ, conf)
 	if err != nil {
@@ -1332,4 +1350,45 @@ func sortedCopy(items []string) []string {
 	out := append([]string{}, items...)
 	sort.Strings(out)
 	return out
+}
+
+// noteTyped gives util.Hide what the trial file itself names: the secrets of
+// env, and those in a check's url.
+func noteTyped(spec M, env map[string]string) {
+	for k, v := range env {
+		if util.TypedSecret(k) { // typed into the trial file: "true" or "none" is none
+			util.NoteSecret(k, v, 6)
+		}
+	}
+	for _, check := range util.Maps(spec["verify"]) {
+		if util.S(check["type"]) == "http" {
+			builtin.NoteURL(util.S(check["url"]))
+		}
+	}
+}
+
+// NoteSecrets comes before the first command: one cell's command can print what
+// another cell or the reporter signs in with, and what the caller's shell has
+// for the sign-ins that ajx knows.
+func NoteSecrets(spec M) {
+	var known []string
+	for _, name := range plugin.Names("auth") {
+		if auth, err := plugin.NewAuth(name, M{}); err == nil {
+			known = append(append(known, auth.Base().RequiredEnv...), auth.Base().ModelEnv...)
+		}
+	}
+	for name, value := range util.Environ() {
+		if util.NamesASecret(name) && cloudauth.Matches(name, known) {
+			util.NoteSecret(name, value, util.LongSecret)
+		}
+	}
+	reporter := util.Copy(util.MapOr(spec["reporter"]))
+	reporter["id"] = "reporter"
+	for _, cell := range append(util.Maps(spec["cells"]), reporter) {
+		auth, err := AuthFor(spec, cell, "")
+		if err != nil {
+			auth = nil // whoever needs it says so
+		}
+		WorkerEnv(spec, cell, auth)
+	}
 }
