@@ -1435,6 +1435,36 @@ class RunAgainTest(ServerCase):
         for kind in ("restart_requested", "stop_requested", "run_again"):
             self.assertIn(kind, kinds)
 
+    def test_a_restart_can_be_taken_back_until_its_new_attempt_begins(self):
+        for way in ("restart-back", "stop"):   # Stop says it too: whoever asks for a stop wants no new attempt
+            with self.subTest(way):
+                attempts = len(self.state()["runs"])
+                seen, before = self._start_and_wait_for_work() if way == "restart-back" else self._again_and_wait(), self.trial.read_text()
+                self.assertEqual(self.request("/api/restart", {"mode": "same-folder", "plan": self.plan()})[0], 202, seen)
+                self.assertTrue(self.state()["process"]["restarting"])
+                self.assertEqual(self.request("/api/" + way, {})[0], 200)
+                process = self.state()["process"]
+                self.assertEqual((process["restarting"], process["restart_taken_back"]), (False, True))
+                self.assertEqual(self.request("/api/restart-back", {})[0], 200, "pressed twice")
+                self._idle()
+                self.assertNotEqual(self.kinds()[-1], "job_started")
+                self.assertEqual(self.trial.read_text(), before)
+                self.assertLessEqual(len(self.state()["runs"]) - attempts, 1)
+                self.assertFalse(self.state()["start_waits"])
+                self.assertIsNone(self.state()["start_dropped"])
+        self.assertEqual(self.kinds().count("job_started"), 2)
+        self._again_and_wait()   # the new attempt runs: nothing is left to take back
+        status, _, raw = self.request("/api/restart-back", {})
+        self.assertEqual(status, 409)
+        self.assertIn("too late", raw.decode())
+        self.request("/api/stop", {})
+        self._idle()
+
+    def _again_and_wait(self):
+        ran = self.kinds().count("job_started")
+        self.assertEqual(self.request("/api/again", {"mode": "same-folder", "plan": self.plan()})[0], 202)
+        _until(lambda: self.kinds().count("job_started") > ran and self.state()["runs"][-1]["feed"], 60)
+
     def _start_and_wait_for_work(self):
         os.environ["AJX_DEMO_PACE"] = "8"
         seen = self.state()["plan"]["sha"]

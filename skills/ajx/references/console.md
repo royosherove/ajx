@@ -275,7 +275,9 @@ not copied, so they are not part of the plan and do not count toward its limit o
   can go on with no time limit: the Live tab says so and offers **Stop it and clean up**, which ends the
   worker, runs task cleanup and archives the evidence, with no model call.
 - **Restart.** While a run is in progress, **Restart** stops it the same way, waits for the
-  cleanup, then runs again here or in a fresh folder. **Restart here** starts the new attempt and
+  cleanup, then runs again here or in a fresh folder. Until the new attempt begins, **Do not start a new
+  attempt** on the Live tab takes the restart back: the old run still ends and cleans up, and nothing new
+  starts. After that the page says that it is too late; **Stop** ends the new run. **Restart here** starts the new attempt and
   the attempts that did not start yet. It also finishes the report of
   each stopped attempt whose worker had started, which calls the worker's model and the reporter's
   again. Like Stop, Restart can cut short a cleanup that already runs, and the new attempt then
