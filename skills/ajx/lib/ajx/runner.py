@@ -325,7 +325,14 @@ def _beside_path(name):
 def _output_names(out, named=None):
     """The folder itself and the path as written, sorted: two starts take their locks in one order, so that one of them
     wins. A name in the middle of a chain of links is left out: a copy of the trial can share it, and is not this run."""
-    return sorted({os.path.realpath(out), os.path.abspath(out), os.path.abspath(named or out)}, key=os.fsencode)
+    real, names = os.path.realpath(out), set()
+    for path in (out, named or out):
+        written = "/" + os.path.join(os.getcwd(), path).lstrip("/")
+        clean = os.path.normpath(written)
+        names.add(clean if ".." not in written.split("/") else written)
+        if os.path.realpath(clean) == real:   # `link/../x` is not x: that can be the folder of another trial
+            names.add(clean)
+    return sorted({real, *names}, key=os.fsencode)
 
 
 def beside_record(out, named=None):
@@ -2582,13 +2589,11 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         specmod.fixture_filter(spec)  # refuse a fixture that cannot be copied before anything is made
         refuse_start(spec, only_cells, only_runs, stages)
     named = spec.get("_output_name")
-    try:
-        note = util.own_folder(out, ours=util.default_output(out), siblings=True)
-    except OSError:   # a link that leads nowhere; a run that began before it was changed is the better reason
-        live = beside_record(out, named)
-        if live:
-            raise LockedError(_beside_held(out, live)) from None
-        raise
+    # Asked before the folder is made, which would stand in the way of the link that a person puts back.
+    live = beside_record(out, named) or {}
+    if live.get("output", os.path.realpath(out)) != os.path.realpath(out):
+        raise LockedError(_beside_held(out, live))
+    note = util.own_folder(out, ours=util.default_output(out), siblings=True)
     if note:
         log(note)
     unknown = [s for s in (stages or []) if s not in STAGES]

@@ -1,11 +1,12 @@
 package console
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
-	"github.com/royosherove/ajx/internal/runner"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -47,32 +48,34 @@ func TestTheConsoleOfACopyLeavesTheFirstFoldersRunAlone(t *testing.T) {
 	}
 }
 
-// The page still names the run, and can stop it, after the link to the reports
-// was removed under it; it shows the folder that run works in.
+// The page names the run, and Stop reaches it, after the link to the reports was
+// removed under it; it shows the folder that run works in.
 func TestThePageNamesTheRunWhoseReportsLinkWasRemoved(t *testing.T) {
 	d := newDemo(t, "0")
-	sp, _ := load(d.trial)
 	named, real := outputName(d.trial), resolvePath(t.TempDir())
-	if named != configuredOutput(d.trial, sp) {
-		t.Fatal(named)
-	}
-	if err := os.MkdirAll(filepath.Dir(named), 0o755); err != nil {
+	_, sleeper := d.terminalRun(d.trial)
+	if err := os.RemoveAll(named); err != nil { // as if a link had been there, and was removed
 		t.Fatal(err)
 	}
-	_ = os.RemoveAll(named)
-	if err := os.Symlink(real, named); err != nil {
-		t.Fatal(err)
-	}
-	l, err := runner.AcquireMatrixLock(real, named)
+	// Another process holds the second lock: what runner.AcquireMatrixLock leaves in /tmp.
+	path := fmt.Sprintf("/tmp/.ajx-lock-%d-%s", os.Geteuid(), util.Sha256Bytes([]byte(named))[:16])
+	writeJSONFile(t, path, M{"pid": sleeper.Process.Pid, "host": hostname(), "at": util.Now(), "output": real})
+	t.Cleanup(func() { _ = os.Remove(path) })
+	held, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
-	if err := os.Remove(named); err != nil {
+	defer held.Close()
+	if err := syscall.Flock(int(held.Fd()), syscall.LOCK_EX); err != nil {
 		t.Fatal(err)
 	}
-	sp, _ = load(d.trial)
-	if lock := lockInfo(configuredOutput(d.trial, sp), named); util.Int(lock["pid"], 0) != os.Getpid() || lock["output"] != real {
-		t.Fatalf("the live run is not named: %v", lock)
+	if got := outputDir(d.trial, d.spec()); got != real {
+		t.Fatal(got)
+	}
+	if process := util.Map(d.snap()["process"]); process["state"] != "running" || util.Int(process["pid"], 0) != sleeper.Process.Pid {
+		t.Fatal(process)
+	}
+	if _, err := Stop(d.trial, "user"); err != nil {
+		t.Fatal(err)
 	}
 }

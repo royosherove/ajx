@@ -34,11 +34,7 @@ func (s *Session) claimOutput(out string) error {
 	s.mu.Lock()
 	s.paths.out = out
 	s.mu.Unlock()
-	name := ""
-	if s.o.Output == "" {
-		name = util.S(s.sp["_output_name"])
-	}
-	lock, err := runner.AcquireMatrixLock(out, name)
+	lock, err := runner.AcquireMatrixLock(out, util.OrStr(s.o.Output, util.S(s.sp["_output_name"])))
 	if err != nil {
 		return err
 	}

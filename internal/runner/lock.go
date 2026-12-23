@@ -46,11 +46,12 @@ func OwnOutput(output string) (string, error) {
 func AcquireMatrixLock(output string, named ...string) (*MatrixLock, error) {
 	names := outputNames(output, named)
 	output = resolvePath(output)
+	// Asked before the folder is made, which would stand in the way of the link that a person puts back.
+	if record := besideRecord(names); util.S(record["output"]) != "" && record["output"] != output {
+		return nil, besideHeld(output, record)
+	}
 	note, err := OwnOutput(output)
 	if err != nil {
-		if record := besideRecord(names); record != nil { // the link was made anew and leads nowhere
-			return nil, besideHeld(output, record)
-		}
 		return nil, err
 	}
 	path := filepath.Join(output, ".lock")

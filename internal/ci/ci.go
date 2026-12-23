@@ -228,15 +228,19 @@ func (s *Session) set(key string, v any) {
 
 func (s *Session) run(ctx context.Context) int {
 	o := s.o
+	output := "" // its links are followed once: one that is changed later must not lead the run elsewhere
+	if o.Output != "" {
+		output = spec.Resolve(o.Output)
+	}
 	// Where the result goes is known before anything can fail.
 	s.mu.Lock()
 	s.paths.result, s.paths.junit = abs(o.Result), abs(o.JUnit)
 	if o.Output != "" {
 		if s.paths.result == "" {
-			s.paths.result = filepath.Join(abs(o.Output), "ci-result.json")
+			s.paths.result = filepath.Join(output, "ci-result.json")
 		}
 		if s.paths.junit == "" {
-			s.paths.junit = filepath.Join(abs(o.Output), "junit.xml")
+			s.paths.junit = filepath.Join(output, "junit.xml")
 		}
 	}
 	s.mu.Unlock()
@@ -246,13 +250,13 @@ func (s *Session) run(ctx context.Context) int {
 	if o.Output != "" {
 		// Before the folder is claimed: a refusal for any reason must not put
 		// its result files among the trial's own.
-		if problem := spec.OutputDirProblem(o.Trial, "", abs(o.Output)); problem != "" {
+		if problem := spec.OutputDirProblem(o.Trial, "", output); problem != "" {
 			s.mu.Lock()
-			s.paths.out = abs(o.Output) // a refused output folder gets no result file
+			s.paths.out = output // a refused output folder gets no result file
 			s.mu.Unlock()
 			return s.refuseOutput(spec.Errorf("--output %s", problem))
 		}
-		if err := s.claimOutput(abs(o.Output)); err != nil {
+		if err := s.claimOutput(output); err != nil {
 			return s.refuseOutput(err)
 		}
 	}
@@ -286,7 +290,7 @@ func (s *Session) run(ctx context.Context) int {
 		return s.finish(Inconclusive, ExitInvalid, reason("invalid_config", SevInconclusive, err.Error(), nil))
 	}
 	s.sp = sp
-	out := abs(o.Output)
+	out := output
 	if out == "" {
 		out = util.S(util.Get(sp, "trial", "output_dir"))
 	}

@@ -471,3 +471,30 @@ func TestALinkThatACopySharesHoldsNobodyUp(t *testing.T) {
 	}
 	second.Close()
 }
+
+// The path as written goes from the trial file to the lock, and a refused start
+// makes no folder where the link was.
+func TestARunIsRefusedAfterItsReportsLinkWasRemoved(t *testing.T) {
+	tmp := resolvePath(t.TempDir())
+	path := archiveTrial(t, tmp, filepath.Join(tmp, "ws"), "true")
+	link := filepath.Join(tmp, "ajx-reports")
+	if err := os.Mkdir(filepath.Join(tmp, "real"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", link); err != nil {
+		t.Fatal(err)
+	}
+	sp := loadSpec(t, path)
+	l, err := AcquireMatrixLock(util.S(util.Get(sp, "trial", "output_dir")), util.S(sp["_output_name"]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	_, err = RunMatrix(context.Background(), loadSpec(t, path), MatrixOpts{Stages: archiveStages, Log: func(string) {}})
+	if err == nil || !strings.Contains(err.Error(), "a link that led there") || lexists(link) {
+		t.Fatalf("%v; a folder was made: %v", err, lexists(link))
+	}
+}

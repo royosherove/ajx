@@ -197,6 +197,11 @@ class PlaceTest(unittest.TestCase):
                         self.assertEqual(console.active_job(str(trial), [], was)["pid"], os.getpid())
                     with self.assertRaisesRegex(runner.LockedError, f"in {was}: a link"):
                         self.go(self.first)
+                    if case == "removed":
+                        self.assertFalse(reports.exists())   # it would stand in the way of the link that a person puts back
+                    said = subprocess.run([sys.executable, "-I", str(HERE.parent / "bin" / "ajx"), "status", str(trial)],
+                                          capture_output=True, text=True, timeout=60)
+                    self.assertIn(f"in {was}: a link", said.stdout, said.stderr)
                 finally:
                     runner._LOCK_FDS.update(fds[0])
                     runner._BESIDE.update(fds[1])
@@ -206,6 +211,13 @@ class PlaceTest(unittest.TestCase):
                 if case != "to itself":
                     self.go(self.first, STAGES)
                     self.assertFalse((self.tmp / "ws").exists() and any((self.tmp / "ws").iterdir()))
+
+    def test_the_names_of_an_output_folder(self):
+        (self.tmp / "real/in").mkdir(parents=True)
+        (self.tmp / "link").symlink_to("real/in")
+        for written, names in ((f"/{self.tmp}/link/a", ["link/a", "real/in/a"]), (f"{self.tmp}/real/../b", ["b", "real/../b"]),
+                               (f"{self.tmp}/link/../b", ["link/../b", "real/b"])):   # not b: another trial's folder
+            self.assertEqual(runner._output_names(os.path.realpath(written), written), [f"{self.tmp}/{n}" for n in names])
 
     def test_a_link_that_a_copy_shares_holds_nobody_up(self):
         # `cp -r first second`: both lead by the same middle link. When that one is changed, the copy comes to a folder
