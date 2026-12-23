@@ -2826,6 +2826,8 @@
     return Number.isNaN(at) || Number.isNaN(since) || at >= since - 2000 ? r.current : null;
   }
 
+  // An attempt that came along in a copy of its folder: its worker and its cleanup are not this folder's.
+  const isCopy = (r) => Boolean(r.abandoned && r.abandoned.worker === "elsewhere");
   // Attempts whose ajx is gone while their worker runs, or may run.
   const leftRunning = (s) => s.runs.filter((r) => r.abandoned && r.abandoned.may_run);
   // What of them still runs: the worker, or only what it started.
@@ -2911,10 +2913,11 @@
       return ["failed", "auth_errors", "skipped"].includes(r.teardown) || ["error", "interrupted"].includes(stageStatus(r, "teardown"))
         || (r.teardown === "unfinished" && stageStatus(r, "teardown") !== "running")
         || Boolean(env && env.confirmed !== true) || stageStatus(r, "release") === "error"
-        || (stale(r) && (stageStatus(r, "teardown") !== "done" || stageStatus(r, "release") !== "done"));  // AJX stopped before it could clean up
+        || (stale(r) && !isCopy(r) && (stageStatus(r, "teardown") !== "done" || stageStatus(r, "release") !== "done"));  // AJX stopped before it could clean up
     }
 
     function staleText(r) {
+      if (isCopy(r)) return r.abandoned.short;
       if (r.abandoned) return `abandoned during ${r.current}; ${r.abandoned.short}`;
       return L.moving ? `stopped during ${r.current} in an earlier run` : `stopped during ${r.current}; AJX is not running`;
     }
@@ -3343,6 +3346,7 @@
               : td === "skipped" ? step("warn", "Task cleanup", "did not run: not confirmed. Resources the task created may still exist.")
                 : td === "unfinished" && tds !== "running" ? step("bad", "Task cleanup", "was interrupted: not confirmed. Resources the task created may still exist.")
                 : tds === "done" ? step("ok", "Task cleanup", "nothing to clean up")
+                  : isCopy(r) ? step("none", "Task cleanup", "belongs to the folder this one was copied from")
                   : crashed ? step("warn", "Task cleanup", `did not run: ${crashed}. Not confirmed; Resume on the Plan tab runs it.`)
                     : tds === "error" || tds === "interrupted" ? step(tds === "error" ? "bad" : "warn", "Task cleanup", `${tds}: not confirmed`)
                       : step("none", "Task cleanup", "runs after verification");
@@ -3351,15 +3355,16 @@
                          already_absent: "already gone (confirmed)", workers_stopped: "its processes were stopped (confirmed); kept for cleanup" };
       const unconfirmedWords = { caller_managed: "managed outside AJX: not confirmed removed", failed: "removal failed: not confirmed removed" };
       const why = env && (env.error || env.reason) ? h("div", { class: "tiny muted lv-detail", text: env.error || env.reason }) : null;
-      const place = local ? step(arc === "done" ? "ok" : cur(r) === "archive" ? "now" : crashed ? "warn" : stageTone(arc),
+      const place = local ? step(arc === "done" ? "ok" : cur(r) === "archive" ? "now" : isCopy(r) ? "none" : crashed ? "warn" : stageTone(arc),
         "Fresh folder", arc === "done" ? "moved into the run's evidence; any copied sign-in files removed" : cur(r) === "archive" ? "archiving…"
-          : crashed ? `not moved into the evidence yet: ${crashed}` : "moves into the run's evidence at the end")
+          : isCopy(r) ? "belongs to the folder this one was copied from" : crashed ? `not moved into the evidence yet: ${crashed}` : "moves into the run's evidence at the end")
         : cur(r) === "release" ? step("now", "Environment", "releasing…")
           : env && env.confirmed === true ? step("ok", "Environment", released[env.status] || `${env.status || "released"} (confirmed)`)
             : env && env.status === "deferred_teardown" ? step("warn", "Environment", "kept, so task cleanup can be retried inside it: not confirmed removed", why)
               : env ? step("bad", "Environment", unconfirmedWords[env.status] || `not confirmed removed (${env.status || "unknown"})`, why)
                 : rel === "error" ? step("bad", "Environment", "release failed: not confirmed removed")
                   : rel === "done" ? step("ok", "Environment", "nothing to release")
+                    : isCopy(r) ? step("none", "Environment", "belongs to the folder this one was copied from")
                     : crashed ? step("warn", "Environment", `not released: ${crashed}. Not confirmed removed.`)
                       : step("none", "Environment", `${e && e.kind === "container" ? "removed" : "released"} after the journey is written`);
       const archive = local ? null : step(arc === "done" ? "ok" : cur(r) === "archive" ? "now" : stageTone(arc), "Evidence", arc === "done" ? "archived; any copied sign-in files removed"
@@ -3503,7 +3508,7 @@
                    checking: "Checking readiness.", starting: "Checking readiness, then starting.", busy: "Rebuilding the reports." }[p.state] || p.state;
     const pausedStop = p.paused && p.state === "stopping"; // Ctrl-Z in the middle of the cleanup
     const lines = p.log_tail || [];
-    const plan = restartPlan(s), failed = restartFailed(s);
+    const plan = restartPlan(s), failed = p.restart_taken_back ? "" : restartFailed(s);
     const running = new Set(s.runs.filter((r) => r.current).map((r) => r.id)), left = toStart(s).filter((id) => !running.has(id));
     const off = !plan || (mustAccept(s.readiness) && !ui.acceptWarnings) ? true : null;
     return h("div", { class: "card" + (p.state === "stopping" ? " attn" : "") },
@@ -3552,7 +3557,13 @@
           h("button", { class: "primary", disabled: off || moved || (s.output.run_again && !againIds(s, "same_folder").length) || null, onclick: () => { ui.restartOpen = false; act("/api/restart", { mode: "same-folder", plan, accept_warnings: ui.acceptWarnings }, "Stopping, then starting a new attempt here\u2026"); } }, "Restart here (adds an attempt)"),
           h("button", { disabled: off, onclick: () => { ui.restartOpen = false; act("/api/restart", { mode: "fresh-folder", plan, accept_warnings: ui.acceptWarnings }, "Stopping, then starting in a fresh folder\u2026"); } }, "Restart in a fresh folder"),
           h("button", { class: "link", onclick: () => { ui.restartOpen = false; renderTab("live", true); } }, "Cancel"))) : null,
-      p.restarting ? h("div", { class: "okbox", text: "Restarting: AJX is cleaning up this run. A new attempt starts when it ends, unless the plan changes first." }) : null,
+      p.restarting ? h("div", { class: "okbox row spread", "data-key": "restarting" },
+        h("span", { style: "flex: 1 1 260px", text: p.state === "stopping" ? "Restarting: AJX is cleaning up this run. A new attempt starts when it ends, unless the plan changes first."
+          : "Restarting: the old run has ended. AJX checks the setup, then starts the new attempt." }),
+        h("button", { "data-key": "restart-back", title: "The old run still ends and cleans up. No new attempt starts.",
+                      onclick: () => act("/api/restart-back", {}, "Restart taken back. No new attempt starts.") }, "Do not start a new attempt")) : null,
+      p.restart_taken_back && (p.state === "stopping" || !active) ? h("div", { class: "okbox", "data-key": "restart-taken-back", text: "You took the restart back: no new attempt starts."
+        + (p.state === "stopping" ? " This run still ends and cleans up." : " Start one from the Plan tab when you want it.") }) : null,
       failed ? null : droppedNotice(s),
       failed && !active ? h("div", { class: "errbox", "data-key": "restart-failed", text: `The run was stopped, and the new attempt did not start: ${failed}. Look at the Plan tab, then start from there.` }) : null,
       (p.state === "running" || p.state === "stopping") ? h("p", { class: "note", text: p.state === "stopping" && stop.cleaning.length
@@ -3567,6 +3578,7 @@
 
   function runStatus(r) {
     if (!r.started) return h("span", { class: "badge", text: "not started" });
+    if (isCopy(r)) return h("span", { class: "badge warn", text: r.abandoned.short });
     if (r.abandoned) return h("span", { class: "badge warn", text: `abandoned during ${r.current}; ${r.abandoned.short}` });
     if (r.current) return h("span", { class: "badge blue", text: `running: ${r.current}` });
     const err = r.stages.find((x) => x.status === "error");
@@ -3592,7 +3604,7 @@
     else if (td === "unfinished" && stageStatus(r, "teardown") === "running") parts.push(h("span", { class: "muted", text: "Task cleanup is running." }));
     else if (td === "unfinished") parts.push(h("span", { class: "badge bad", text: "task cleanup was interrupted" }));
     else if (stageStatus(r, "teardown") === "done") parts.push(h("span", { class: "badge good", text: "nothing to clean up" }));
-    else parts.push(h("span", { class: "muted", text: r.abandoned ? "Did not run: the ajx that ran it is gone." : "Runs after verification." }));
+    else parts.push(h("span", { class: "muted", text: isCopy(r) ? "Belongs to the folder this one was copied from." : r.abandoned ? "Did not run: the ajx that ran it is gone." : "Runs after verification." }));
     if (env) parts.push(h("div", { class: "tiny", text: env.confirmed ? "Environment removed." : `Environment: ${env.status}` }));
     if (["failed", "auth_errors", "skipped"].includes(td) || (td === "unfinished" && stageStatus(r, "teardown") !== "running")) parts.push(h("div", { class: "errbox", text: "Resources the task created may still exist." }));
     return parts;
@@ -3917,6 +3929,7 @@
     // ---------------------------------------------------------------- the verified outcome
     function outcome(s, r) {  // [tone, short, sentence]
       const v = r.verify, res = r.result || {}, ver = stageStatus(r, "verify");
+      if (isCopy(r) && !v) return ["warn", "a copy", "Not verified here: this is a copy, and the attempt belongs to the folder it was copied from."];
       if (r.abandoned && !v) return ["warn", "abandoned", `Not verified: the ajx that ran this attempt is gone, and ${r.abandoned.short}.`];
       if (r.never_ran) return ["bad", "never ran", "Never ran: its preparation failed or was stopped, so the worker did not start."];
       if (v) {

@@ -788,7 +788,7 @@ func foreignLock(out string) string {
 	if info.Mode().IsRegular() && info.Size() == 0 && info.Mode().Perm()&0o200 != 0 {
 		return ""
 	}
-	if record := readMapOrNil(path); record != nil {
+	if readMapOrNil(path) != nil && runner.LockUnusable(out) == "" {
 		return "" // it came along in a copy of the folder that run is in
 	}
 	return "The output folder holds a lock file that cannot be read. A start is refused while it is there."
@@ -1298,7 +1298,7 @@ func pendingStart(entries []M, ready M) any {
 	return nil
 }
 
-func processView(trial string, entries []M, job M, out string, ready M) M {
+func processView(trial string, entries []M, job M, out string, ready M, restarts *bool) M {
 	lock := lockInfo(out, lockName(trial))
 	lastJob := last(entries, "job_started")
 	src := job
@@ -1326,14 +1326,26 @@ func processView(trial string, entries []M, job M, out string, ready M) M {
 		view["state"], view["job"], view["pid"], view["since"], view["by"] = state, job["job"], job["pid"], job["at"], job["actor"]
 		view["command"], view["outside"], view["runs"] = job["command"], util.Truthy(job["outside"]), job["runs"]
 		view["paused"] = util.Suspended(jobPid)
-		restart := last(entries, "restart_requested")
-		view["restarting"] = restart != nil && eq(restart["job_n"], job["n"])
+		asked := last(entries, "restart_requested", "start_blocked")
+		view["restarting"] = asked != nil && asked["kind"] == "restart_requested" && eq(asked["job_n"], job["n"])
 	} else if ready["status"] == "checking" {
 		view["state"] = "checking"
 	} else if pendingStart(entries, ready) != nil {
 		view["state"] = "starting"
 	}
+	if restarts != nil { // the console that does it knows
+		view["restarting"] = *restarts
+		if *restarts && view["state"] == "idle" { // between the old run's end and the setup check
+			view["state"] = "starting"
+		}
+	}
+	view["restart_taken_back"] = restartTakenBack(entries)
 	return view
+}
+
+// restartTakenBack: the last start somebody asked for was a restart, and the person took it back.
+func restartTakenBack(entries []M) bool {
+	return last(entries, "start_requested", "restart_requested", "run_again", "start_blocked", "job_started")["taken_back"] == true
 }
 
 // describe is one line a person can read, shared by the page and `ajx console since`.
@@ -1417,7 +1429,7 @@ func describe(e M) string {
 	fixed := map[string]string{
 		"stop_requested":     "Asked the run to stop. AJX cleans up (teardown, release, archive) before it exits.",
 		"check_started":      "Checking readiness (ajx validate, then ajx doctor)",
-		"check_stopped":      "Ended the readiness check, because the console was closed",
+		"check_stopped":      "Ended the readiness check before it was done",
 		"start_requested":    "Asked to check readiness, then start",
 		"prompt_edited":      "Changed the task prompt",
 		"trial_edited":       "Edited trial.toml",
@@ -1440,6 +1452,9 @@ func describe(e M) string {
 		}
 		return "Readiness: not ready"
 	case "start_blocked":
+		if e["taken_back"] == true {
+			return "Took the restart back: no new attempt starts"
+		}
 		return "Did not start: " + py(e["reason"])
 	case "settings_changed":
 		var parts []string
@@ -1502,6 +1517,11 @@ func Snapshot(trial string, o SnapshotOpts) (M, error) {
 }
 
 func snapshot(trial string, feedLimit int, skip map[int]bool) (M, error) {
+	return snapshotOf(trial, feedLimit, skip, nil)
+}
+
+// snapshotOf: restarts is whether this console has a restart that waits; nil: it is no console.
+func snapshotOf(trial string, feedLimit int, skip map[int]bool, restarts *bool) (M, error) {
 	sp, loadErr := load(trial)
 	rememberOutput(trial, sp)
 	out := outputDir(trial, sp)
@@ -1526,7 +1546,7 @@ func snapshot(trial string, feedLimit int, skip map[int]bool) (M, error) {
 	_, same := againRuns(sp, out, "same-folder", entries)
 	_, fresh := againRuns(sp, out, "fresh-folder", entries)
 	output["run_again"] = M{"same_folder": same, "fresh_folder": fresh}
-	process := processView(trial, entries, job, out, ready)
+	process := processView(trial, entries, job, out, ready, restarts)
 	started := false
 	for _, r := range runs {
 		if util.Truthy(r["has_state"]) {

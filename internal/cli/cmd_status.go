@@ -129,10 +129,14 @@ func statusRunDirs(out string, sp util.M) ([]string, error) {
 func statusRunner(out string, sp util.M) util.M {
 	info, err := runner.LockRecord(out, util.S(sp["_output_name"]))
 	if err != nil {
-		return util.M{"state": "unknown", "problem": err.Error()}
+		return util.M{"state": "unknown", "problem": "The lock file cannot be read, so it is not known whether an ajx is at work here: " + err.Error()}
 	}
 	if info == nil {
-		return util.M{"state": "unlocked"}
+		doc := util.M{"state": "unlocked"}
+		if problem := runner.LockUnusable(out); problem != "" {
+			doc["problem"] = problem
+		}
+		return doc
 	}
 	host, _ := os.Hostname()
 	state := "unknown"
@@ -263,7 +267,10 @@ func readRun(d string) (runRow, []string, error) {
 	}
 	row.liveness = util.S(statusRunner(out, nil)["state"])
 	stopped := row.left != nil || nobodys(d, state, row.liveness) // asked of the state as it was read
-	older := util.NoteOlderWorker(state, d, runner.LockError(out) != nil)
+	older, copied := "", runner.CopiedAttempt(d, state)
+	if copied == "" {
+		older = util.NoteOlderWorker(state, d, runner.LockError(out) != nil)
+	}
 	// a state that records anything, or evidence beside it, is an attempt
 	row.started = len(state) > 1 || len(util.Map(state["stages"])) > 0
 	entries, _ := os.ReadDir(d)
@@ -306,16 +313,20 @@ func readRun(d string) (runRow, []string, error) {
 			row.bad = true
 		}
 	}
+	elsewhere := false // what its records name belongs to the folder it was copied from
 	if owed := cleanupOwed(out, state); owed != "" && stopped {
-		row.owed = true
+		row.owed = copied == ""
 		how := ""
 		if row.left == nil { // else its own line has the command
 			how = fmt.Sprintf(". Run `ajx run <trial> --runs %s`: it goes on where it stopped, clean-up included", filepath.Base(d))
 		}
-		cleanup = append(cleanup, filepath.Base(d)+": "+owed+how)
+		if elsewhere = copied != ""; !elsewhere {
+			cleanup = append(cleanup, filepath.Base(d)+": "+owed+how)
+		}
 	}
 	if src := util.S(util.Get(state, "paths", "workspace")); isDir(src) && row.stages["execute"] != nil && src != util.Get(state, "archived", "workspace") && !util.Truthy(state["files_gone"]) {
 		if s := row.stages["archive"]; s == "interrupted" || s == "error" && util.Get(state, "archived", "workspace") == nil {
+			elsewhere = elsewhere || copied != ""
 			row.note = filepath.Base(d) + ": the worker's files are still in " + src + "; move them into the run folder with `ajx run <trial> --runs " + filepath.Base(d) + "`"
 		}
 	}
@@ -335,6 +346,15 @@ func readRun(d string) (runRow, []string, error) {
 	}
 	if row.liveness != "running" {
 		row.servers = runner.LeftRunning(row.state, d)
+	}
+	if copied != "" {
+		row.redo = false
+		if elsewhere || row.left != nil || row.servers != "" { // one line says it, instead of advice that is refused here
+			row.bad, row.servers, row.note = true, "", ""
+			if row.left == nil {
+				row.note = copied
+			}
+		}
 	}
 	verify := util.ReadMap(filepath.Join(d, "verify.json"))
 	outcome := verify["outcome"]
@@ -514,6 +534,9 @@ func status(path string, tail int, _ bool) (int, error) {
 		outln(noRunsYet(path, out, sp))
 	} else if line := runsElsewhere(out, statusRunner(out, sp)); line != "" {
 		outln(line)
+	}
+	if problem := util.S(statusRunner(out, sp)["problem"]); problem != "" {
+		outln(problem + ".")
 	}
 	var rows []runRow
 	var cleanup []string

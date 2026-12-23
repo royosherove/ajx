@@ -57,7 +57,10 @@ func headline(snap M) string {
 			}
 			verified := verifiedWords(r)
 			if short := util.S(util.Get(r, "abandoned", "short")); short != "" {
-				verified = "abandoned, " + short
+				verified = short
+				if util.Get(r, "abandoned", "worker") != "elsewhere" {
+					verified = "abandoned, " + short
+				}
 			}
 			asks := util.MapOr(r["asks"])
 			text := "asks " + py(asks["status"])
