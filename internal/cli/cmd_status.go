@@ -92,9 +92,7 @@ func inputsSince(out string, sp util.M) *spec.InputCheck {
 	if sp = trialOf(out, sp); sp == nil {
 		return nil
 	}
-	c := runner.InputsSince(sp)
-	c.NoteSaved(sp)
-	return c
+	return runner.InputsSince(sp)
 }
 
 func changedLine(changed string) string {
@@ -455,7 +453,7 @@ func repair(left *runner.Abandoned, path, out, runID string, sp util.M) string {
 		return err.Error() + ". " + left.Repair(nil, abs(path), abs(out), runID, own, false)
 	}
 	util.MapOr(full["trial"])["output_dir"] = abs(out)
-	err = runner.DoctorOutputError(full, false)
+	err = runner.DoctorOutputError(full)
 	return left.Repair(sp, abs(path), abs(out), runID, own, runner.TrialRefused(err))
 }
 
