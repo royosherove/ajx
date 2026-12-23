@@ -8,6 +8,7 @@ package reporter
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/royosherove/ajx/internal/evidence"
@@ -182,6 +184,21 @@ var HoldCall = func(sp M, scratch, config, why string) error { return nil }
 // knew of the person's sign-ins.
 const AtWork = "at-work.json"
 
+// markAtWork writes that file and holds a lock on it, which ends with ajx.
+func markAtWork(path string, record M) (*os.File, error) {
+	_ = os.Remove(path)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) // some network disks have none
+	text, err := json.Marshal(record)
+	if err == nil {
+		_, err = f.Write(append(text, '\n'))
+	}
+	return f, err
+}
+
 // ErrHeld: see HoldCall.
 var ErrHeld = errors.New("your Codex sign-in was moved or changed")
 
@@ -213,7 +230,9 @@ func FullPrompt(prompt string, schema M) string {
 // marked as an error with result_subtype "invalid structured response").
 func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, schema M) (M, error) {
 	util.NoteOriginals(sp)
-	places, away := util.WatchSignIns(sp)
+	own := util.Copy(sp)
+	delete(own, "cells") // their sign-ins are no matter of this call
+	places, away := util.WatchSignIns(own, false)
 	if away != "" {
 		return nil, fmt.Errorf("no report call was started: your Codex sign-in was there when ajx started, and is not now: %s", away)
 	}
@@ -233,10 +252,13 @@ func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, sch
 		}
 		defer util.HoldsSignIn(place)()
 		_ = os.Chtimes(place, time.Now(), time.Now()) // from now on it holds a live copy (runner.purgeOldSynthesisCopy)
+		var atWork *os.File
+		defer func() { atWork.Close() }() // nil too
 		held := func() error {
 			why := util.SignInAway(places, "", "")
 			if why == "" {
-				if copies, err := util.RemoveCopies(ctx.Workspace, places, filepath.Join(ctx.ConfigDir, "auth.json")); err != nil {
+				copies := util.CopiesIn(ctx.Workspace, places, util.SignInContent(filepath.Join(ctx.ConfigDir, "auth.json")))
+				if err := util.RemoveCopies(copies); err != nil {
 					util.TellSignIn(err.Error())
 				} else if len(copies) > 0 {
 					util.TellSignIn("An agent copied your Codex sign-in into the folder of a report call. ajx took the copy out: " + strings.Join(copies, ", ") + ".")
@@ -271,13 +293,13 @@ func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, sch
 		if err := ctx.Auth.Prepare(ctx); err != nil {
 			return nil, err
 		}
-		record := M{"places": util.PlacesRecord(places), "pid": os.Getpid()}
+		record := M{"places": util.PlacesRecord(places)}
 		if copier, ok := ctx.Auth.(plugin.SignInCopier); ok && private != nil {
 			if _, err := os.Lstat(filepath.Join(private.Path, "auth.json")); err == nil {
 				record["copy_of"] = copier.SignInSource()
 			}
 		}
-		if err := util.WriteJSON(filepath.Join(ctx.Workspace, AtWork), record); err != nil {
+		if atWork, err = markAtWork(filepath.Join(ctx.Workspace, AtWork), record); err != nil {
 			return nil, err
 		}
 		return h.Report(ctx, prompt, schema)

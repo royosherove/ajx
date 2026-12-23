@@ -103,7 +103,7 @@ func TestArchiveLeavesThePersonsOwnSignIn(t *testing.T) {
 		_ = os.Mkdir(own, 0o755)
 		_ = os.WriteFile(filepath.Join(own, "auth.json"), []byte("{}"), 0o600)
 		t.Setenv("CODEX_HOME", own)
-		places, _ := util.WatchSignIns(r.Spec)
+		places, _ := util.WatchSignIns(r.Spec, false)
 		r.noteSignIns(places)
 		if moved == "sign-in" {
 			_ = os.Rename(filepath.Join(own, "auth.json"), filepath.Join(config, moved))

@@ -48,7 +48,7 @@ func NoteOriginal(file string) {
 
 // NoteOriginals notes every sign-in that a trial can copy.
 func NoteOriginals(sp M) {
-	WatchSignIns(sp)
+	WatchSignIns(sp, false)
 	for _, file := range SignInFiles(sp) {
 		NoteOriginal(file)
 	}

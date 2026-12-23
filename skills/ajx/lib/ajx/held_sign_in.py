@@ -4,7 +4,9 @@ one is not as it was, ajx archives nothing and deletes nothing of the attempt, a
 folder. That holds until the person deletes the file. A sign-in that is back in its place does not end it: another one
 can still lie in the workspace. Go: internal/util/sign_in_place.go and internal/runner/held.go."""
 
+import fcntl
 import hashlib
+import json
 import os
 import stat
 import tempfile
@@ -80,7 +82,8 @@ class Place:
             return f"{self.path} is not there any more"
         if self.real and now.real != self.real:
             return f"{self.path} now leads to another place"
-        if now.number != self.number:
+        # A restart can give the disk another number, before the colon.
+        if now.number != self.number and (self.seen or now.number.partition(":")[2] != self.number.partition(":")[2]):
             return f"{self.path} is another folder now"
         if self.seen:
             if now.sum != self.sum and now.renewed <= self.renewed:
@@ -101,9 +104,10 @@ class Place:
         return ""
 
 
-def watch(spec):
+def watch(spec, anew=False):
     """(places, away): the places of the sign-ins that a trial can copy, for an attempt or a report call that begins now.
-    away is one that was there earlier in this process and is not now: an agent of another attempt may have it."""
+    away is one that was there earlier in this process and is not now: an agent of another attempt may have it. anew: what is
+    not there now is so by right, as after a command of the trial's own."""
     places, away, noted = [], "", set()
     with _LOCK:
         for file in util.sign_in_files(spec):
@@ -116,7 +120,9 @@ def watch(spec):
                 was, now = _KNOWN.get(path), None
                 with suppress(OSError):
                     now = Place.now(path, folder)
-                if was and (now is None or now.real != was.real):
+                if anew and now is None:
+                    _KNOWN.pop(path, None)
+                elif was and not anew and (now is None or now.real != was.real):
                     away = path
                 elif now:
                     _KNOWN[path] = now
@@ -141,36 +147,59 @@ def places_from(recorded):
             for one in recorded or [] if isinstance(one, dict)]
 
 
-def remove_copies(folder, places, *files):
-    """Remove from folder every file with the content of one of files, or that a sign-in had while this process looked.
-    Returns their paths. It follows no link, and never removes the sign-in in its place."""
+def content(file):
+    """What a sign-in file holds, for copies_in; empty when it is not there."""
+    try:
+        return _read(file)
+    except OSError:
+        return b""
+
+
+def copies_in(folder, places, *contents):
+    """The files in folder with one of contents, or with what a sign-in had while this process looked. It follows no link,
+    and leaves out the sign-in in its place."""
     with _LOCK:
         sums = set(_SUMS)
-    removed, own = [], {place.real for place in places} | {os.path.realpath(place.path) for place in places}
+    copies, own = [], {place.real for place in places} | {os.path.realpath(place.path) for place in places}
     if os.path.islink(folder):   # an agent put it there: it can lead to the person's own folder
-        return removed
-    for file in [*files, *(place.path for place in places if not place.number)]:
-        with suppress(OSError):
-            data = _read(file)
-            if len(data) >= 20:
-                sums.add(_sum(data))
+        return copies
+    for data in [*contents, *(content(place.path) for place in places if not place.number)]:
+        if len(data) >= 20:   # "{}" is not known by its content
+            sums.add(_sum(data))
     for at, _, names in os.walk(folder) if sums else ():
         for name in names:
             path = os.path.join(at, name)
-            try:
+            with suppress(OSError):
                 info = os.lstat(path)
-                if not stat.S_ISREG(info.st_mode) or not 20 <= info.st_size <= 1 << 20 or os.path.realpath(path) in own \
-                        or _sum(_read(path)) not in sums:
-                    continue
-            except OSError:
-                continue
-            util._opened(at, os.stat(at))
-            try:
-                os.unlink(path)
-            except OSError as exc:
-                raise RuntimeError(f"could not take a copy of your sign-in out of {path}: {exc.strerror or exc}") from None
-            removed.append(path)
-    return removed
+                if stat.S_ISREG(info.st_mode) and 20 <= info.st_size <= 1 << 20 and _sum(_read(path)) in sums and os.path.realpath(path) not in own:
+                    copies.append(path)
+    return copies
+
+
+def remove_copies(copies):
+    """Remove what copies_in found."""
+    for path in copies:
+        util._opened(os.path.dirname(path), os.stat(os.path.dirname(path)))
+        try:
+            os.unlink(path)
+        except OSError as exc:
+            raise RuntimeError(f"could not take a copy of your sign-in out of {path}: {exc.strerror or exc}") from None
+
+
+def mark_at_work(path, recorded):
+    """Write that file and hold a lock on it, which ends with ajx. Returns the open file."""
+    path = Path(path)
+    path.unlink(missing_ok=True)
+    file = open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8", errors="surrogateescape")
+    try:
+        with suppress(OSError):   # some network disks have none
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        file.write(json.dumps(recorded) + "\n")
+        file.flush()
+    except BaseException:
+        file.close()
+        raise
+    return file
 
 
 def hold_call(spec, scratch, config, why):
@@ -213,16 +242,15 @@ def tell_held_calls(folder):
                           "and deleted nothing. Look for your sign-in there, and delete that folder when you are done.")
 
 
-def _at_work(pid):
-    if not isinstance(pid, int) or pid <= 0 or pid == os.getpid():
-        return False
+def _at_work(path):
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
+        with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
     except OSError:
         pass
-    return True
+    return False
 
 
 def hold_left_call(spec, scratch):
@@ -230,10 +258,18 @@ def hold_left_call(spec, scratch):
     path = Path(scratch) / AT_WORK
     if os.path.islink(scratch) or not os.path.lexists(path):
         return False
+    if _at_work(path):
+        return True
+    from .runner import _move_tree, _remove_own_tree
+    for kept in held_calls(os.path.dirname(scratch)):
+        if not os.path.lexists(os.path.join(kept, "call")):   # a kill came between the two moves of hold_call
+            with suppress(OSError):
+                if _move_tree(str(scratch), os.path.join(kept, "call")):
+                    _remove_own_tree(str(scratch))
+            tell_held_calls(os.path.dirname(scratch))
+            return True
     recorded = util.read_json(path)
     recorded = recorded if isinstance(recorded, dict) else {}
-    if _at_work(recorded.get("pid")):
-        return True
     left = util.ReporterFolder.left(spec, scratch)
     try:
         config = str(left[-1].path) if left else ""
@@ -254,24 +290,40 @@ class Holder:
 
     _sign_ins = None   # where the person's sign-ins were when this process took up the attempt
 
+    def _sign_in_spec(self):
+        """The trial with this attempt's cell only: the sign-in of another cell is no matter of this one."""
+        return {**self.spec, "cells": [self.cell]}
+
     def _watch_sign_ins(self):
         """Note the person's sign-ins for an attempt that begins now."""
-        places, missing = watch(self.spec)
+        places, missing = watch(self._sign_in_spec())
         if missing:
             raise RuntimeError(f"no attempt was started: your Codex sign-in was there when ajx started, and is not now: {missing}")
         self._note_sign_ins(places)
-        self.state.pop("sign_in_copy_of", None)
+        for key in ("sign_in_copy_of", "sign_ins_gone"):
+            self.state.pop(key, None)
 
     def _note_sign_ins(self, places):
         self._sign_ins = places
         self.state["sign_in_places"], self.state["sign_ins_checked"] = record(places), False
 
+    def _renote_sign_ins(self):
+        """Take what is there now for what should be there. What is gone stays on record: see _sign_in_copies."""
+        before = places_from(self.state.get("sign_in_places"))
+        self._note_sign_ins(watch(self._sign_in_spec(), anew=True)[0])
+        gone = [*(self.state.get("sign_ins_gone") or []), *(place.path for place in before if not place.number and not os.path.lexists(place.path))]
+        self.state["sign_ins_gone"] = list(dict.fromkeys(gone))
+
     def _take_up_sign_ins(self):
-        """For a process that goes on with an attempt. When the last process checked all at its end, no agent ran since:
-        what is new is the person's doing."""
-        if not self.state.get("paths") or self.copied or self.done("archive") or self.state.get("sign_ins_checked") is not True:
+        """For a process that goes on with an attempt, before any agent of it runs. When the last process checked all at its
+        end, or the person ended a hold, what is new is the person's doing."""
+        if not self.state.get("paths") or self.copied or self.done("archive"):
             return
-        self._note_sign_ins(watch(self.spec)[0])
+        held = self.state.get("sign_in_held") is True
+        if not held and self.state.get("sign_ins_checked") is not True or os.path.lexists(self.run_dir / HELD_FILE):
+            return
+        self.state.pop("sign_in_held", None)
+        self._renote_sign_ins()
 
     def _sign_ins_checked(self):
         """Write down at the end of a process that all is as it was."""
@@ -286,29 +338,25 @@ class Holder:
         if not self.state.get("paths") or self.copied or self.done("archive"):
             return
         note = self.run_dir / HELD_FILE
-        refusal = f"your Codex sign-in was moved or changed: see {note}"
-        if self.state.get("sign_in_held") is True:
-            try:
-                os.lstat(note)
-                text = ""
-                with suppress(OSError):
-                    text = note.read_text(encoding="utf-8", errors="replace").strip()
-                util.tell_sign_in(text or refusal)
-            except FileNotFoundError:   # the person has looked: what is there now is as it should be
-                del self.state["sign_in_held"]
-                self._note_sign_ins(watch(self.spec)[0])
-                self.state["sign_ins_checked"] = True
-                self.save()
-                return
+        if self.state.get("sign_in_held") is True or os.path.lexists(note):   # until _take_up_sign_ins finds that the person deleted it
+            text, refusal = "", f"your Codex sign-in was moved or changed: see {note}"
+            with suppress(OSError):
+                text = note.read_text(encoding="utf-8", errors="replace").strip()
+            util.tell_sign_in(text or refusal)
             raise SignInHeldError(refusal)
         why = self._sign_in_away()
-        if not why:
-            return
+        if why:
+            self._hold(why)
+
+    def _hold(self, why):
+        """Tell the person, here and in the note. Raises SignInHeldError."""
+        note = self.run_dir / HELD_FILE
         folders = [self._live_root(key) for key in ("workspace", "config_dir", "home_dir", "cache_dir")] + held_calls(self.run_dir)
         text = (f"Your Codex sign-in was moved or changed while the agent of {self.run_id} ran: {why}. ajx does not know where it is now, so it took "
                 f"nothing of this attempt into the reports and deleted nothing. Look for it in {', '.join(f for f in folders if f and os.path.exists(f))}. "
-                "Put it back, or sign in again, and take every sign-in out of these folders. "
-                f"Then delete {note}: the next `ajx run` goes on with this attempt, takes the folders into the reports and removes them.")
+                "Put it back, with all that was moved with it, such as the rest of your .codex folder. If you sign in again instead, "
+                "still take every old sign-in and every file of yours out of these folders: what stays there goes into the reports or is deleted. "
+                f"Then delete {note}: the next `ajx run` goes on with this attempt.")
         if util.in_repository(folders[0]):
             text += f" {folders[0]} lies in a git repository: do not commit it before."
         util.tell_sign_in(text)
@@ -323,7 +371,7 @@ class Holder:
         with suppress(OSError):
             self.save()
         self.log(f"[{self.run_id}] SIGN-IN: {text}")
-        raise SignInHeldError(refusal)
+        raise SignInHeldError(f"your Codex sign-in was moved or changed: see {note}")
 
     def _live_root(self, key):
         path, owned = (self.state.get("paths") or {}).get(key) or "", self.state.get("owned_paths")
@@ -342,10 +390,15 @@ class Holder:
             recorded = [{"path": str(self.auth.sign_in_source())}]
         return away(places_from(recorded), copy_of, copied)
 
-    def _leave_out_copies(self):
-        """Take copies of the sign-in that is in its place, and of ajx's copy, which Codex can have renewed, out of the
-        workspace, before that goes into the reports."""
+    def _sign_in_copies(self, copied):
+        """The copies in the workspace, as paths below it, of the sign-in that is in its place and of what ajx's own copy
+        held (copied). _leave_out takes them out. When a sign-in that was there is gone, such a copy can be the last one."""
         places = self._sign_ins if self._sign_ins is not None else places_from(self.state.get("sign_in_places"))
         workspace = self._live_root("workspace")
-        for path in remove_copies(workspace, places, os.path.join(self._live_root("config_dir"), "auth.json")) if workspace and not self.copied else ():
+        copies = copies_in(workspace, places, copied) if workspace and not self.copied else []
+        for path in self.state.get("sign_ins_gone") or () if copies else ():
+            if not os.path.lexists(path):
+                self._hold(f"{path} is gone, and a copy of a sign-in is in the workspace")
+        for path in copies:
             self.log(f"[{self.run_id}] left out of the reports, as it is a copy of your Codex sign-in: {path}")
+        return [os.path.relpath(path, workspace) for path in copies]

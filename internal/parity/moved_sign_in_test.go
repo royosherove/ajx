@@ -66,6 +66,7 @@ func TestParityMovedSignIn(t *testing.T) {
 		{name: "by a report call without a copy", act: `mv "$OWN" a.json`, stage: "extract", api: true},
 		{name: "killed in a report call without a copy", act: `mv "$OWN" a.json`, stage: "extract", api: true, kill: true},
 		{name: "its folder by copy and remove", act: `cp -r "$(dirname "$OWN")" "$CODEX_HOME/dot"; rm -r "$(dirname "$OWN")"`},
+		{name: "changed in a later step", act: `mv "$OWN" a.json; echo '{"note": "signed out"}' > "$OWN"`, first: "prepare,execute", stage: "narrate"},
 		{name: "a copy in a report call", act: `cp "$OWN" a.json`, stage: "extract", stays: true},
 		{name: "away for a while", act: `mv "$(dirname "$OWN")" b; mv b "$(dirname "$OWN")"`, stays: true},
 		{name: "killed and nothing moved", act: `:`, kill: true, stays: true},

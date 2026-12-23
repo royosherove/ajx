@@ -85,7 +85,8 @@ def _end_call(spec, ctx, private, places, place, failed=None):
             raise held
         return
     try:
-        copies = held_sign_in.remove_copies(ctx["workspace"], places, os.path.join(ctx["config_dir"], "auth.json"))
+        copies = held_sign_in.copies_in(ctx["workspace"], places, held_sign_in.content(os.path.join(ctx["config_dir"], "auth.json")))
+        held_sign_in.remove_copies(copies)
         if copies:
             tell_sign_in("An agent copied your Codex sign-in into the folder of a report call. ajx took the copy out: " + ", ".join(copies) + ".")
     except RuntimeError as exc:
@@ -107,7 +108,7 @@ def _reporter_call(spec, run_dir, stage, prompt, schema=None):
     """Run the reporter harness once; return dict(proc, text, structured, output_tokens)."""
     from .spec import harness_for
     note_originals(spec)
-    places, missing = held_sign_in.watch(spec)
+    places, missing = held_sign_in.watch({**spec, "cells": []})   # the sign-ins of the cells are no matter of this call
     if missing:
         raise RuntimeError(f"no report call was started: your Codex sign-in was there when ajx started, and is not now: {missing}")
     harness = harness_for(spec, spec["reporter"]["harness"])
@@ -117,11 +118,11 @@ def _reporter_call(spec, run_dir, stage, prompt, schema=None):
     os.utime(ctx["config_dir"])  # from now on it holds a live copy (runner._purge_old_synthesis_copy)
     try:
         ctx["auth"].prepare(ctx)
-        recorded = {"places": held_sign_in.record(places), "pid": os.getpid()}
+        recorded = {"places": held_sign_in.record(places)}
         if private and hasattr(ctx["auth"], "sign_in_source") and os.path.lexists(private.path / "auth.json"):
             recorded["copy_of"] = str(ctx["auth"].sign_in_source())
-        write_json(ctx["workspace"] / held_sign_in.AT_WORK, recorded)
-        result = harness.report(ctx, prompt, schema)
+        with held_sign_in.mark_at_work(ctx["workspace"] / held_sign_in.AT_WORK, recorded):
+            result = harness.report(ctx, prompt, schema)
     except BaseException as exc:
         _end_call(spec, ctx, private, places, place, exc)
         raise

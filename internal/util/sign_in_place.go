@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -85,8 +86,9 @@ func FolderNumber(path string) (string, error) {
 
 // WatchSignIns notes the places of the sign-ins that a trial can copy, for an
 // attempt or a report call that begins now. away is one that was there earlier
-// in this process and is not now: an agent of another attempt may have it.
-func WatchSignIns(sp M) (places []SignInPlace, away string) {
+// in this process and is not now: an agent of another attempt may have it. anew:
+// what is not there now is so by right, as after a command of the trial's own.
+func WatchSignIns(sp M, anew bool) (places []SignInPlace, away string) {
 	signInPlaces.mu.Lock()
 	defer signInPlaces.mu.Unlock()
 	noted := map[string]bool{}
@@ -101,7 +103,9 @@ func WatchSignIns(sp M) (places []SignInPlace, away string) {
 			}
 			was, known := signInPlaces.known[path]
 			now, err := signInPlace(path, i == 0)
-			if known && (err != nil || now.Real != was.Real) {
+			if anew && err != nil {
+				delete(signInPlaces.known, path)
+			} else if known && !anew && (err != nil || now.Real != was.Real) {
 				away = path
 			} else if err == nil {
 				signInPlaces.known[path] = now
@@ -127,7 +131,8 @@ func (p SignInPlace) Away(copied string) string {
 		return p.Path + " is not there any more"
 	case p.Real != "" && now.Real != p.Real:
 		return p.Path + " now leads to another place"
-	case now.Number != p.Number:
+	case now.Number != p.Number && (p.seen || !strings.HasSuffix(now.Number, p.Number[strings.Index(p.Number, ":")+1:])):
+		// a restart can give the disk another number, before the colon
 		return p.Path + " is another folder now"
 	case p.seen && now.sum != p.sum && !now.renewed.After(p.renewed):
 		return p.Path + " holds something else now"
@@ -184,46 +189,58 @@ func PlacesFrom(record any) (places []SignInPlace) {
 	return places
 }
 
-// RemoveCopies removes from dir every file with the content of one of files, or
-// that a sign-in had while this process looked. It names those in removed. It
-// follows no link, and never removes the sign-in in its place.
-func RemoveCopies(dir string, places []SignInPlace, files ...string) (removed []string, err error) {
+// SignInContent is what a sign-in file holds, for CopiesIn; nil when it is not
+// there.
+func SignInContent(file string) []byte {
+	data, _ := readSignIn(file)
+	return data
+}
+
+// CopiesIn are the files in dir with one of contents, or with what a sign-in had
+// while this process looked. It follows no link, and leaves out the sign-in in
+// its place.
+func CopiesIn(dir string, places []SignInPlace, contents ...[]byte) (copies []string) {
 	signInPlaces.mu.Lock()
 	sums := maps.Clone(signInPlaces.sums)
 	signInPlaces.mu.Unlock()
 	own := map[string]bool{}
 	for _, p := range places {
 		if own[p.Real], own[RealPath(p.Path)] = true, true; p.Number == "" {
-			files = append(files, p.Path)
+			contents = append(contents, SignInContent(p.Path))
 		}
 	}
-	for _, file := range files {
-		if data, readErr := readSignIn(file); readErr == nil && len(data) >= 20 {
+	for _, data := range contents {
+		if len(data) >= 20 { // "{}" is not known by its content
 			sums[sha256.Sum256(data)] = true
 		}
 	}
 	if len(sums) == 0 {
-		return nil, nil
+		return nil
 	}
-	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil || !d.Type().IsRegular() {
+	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
 			return nil
 		}
-		if info, infoErr := d.Info(); infoErr != nil || info.Size() < 20 || info.Size() > 1<<20 {
+		if info, err := d.Info(); err != nil || info.Size() < 20 || info.Size() > 1<<20 {
 			return nil
 		}
-		data, readErr := readSignIn(path)
-		if readErr != nil || !sums[sha256.Sum256(data)] || own[RealPath(path)] {
-			return nil
+		if data, err := readSignIn(path); err == nil && sums[sha256.Sum256(data)] && !own[RealPath(path)] {
+			copies = append(copies, path)
 		}
-		if st, statErr := os.Stat(filepath.Dir(path)); statErr == nil {
+		return nil
+	})
+	return copies
+}
+
+// RemoveCopies removes what CopiesIn found.
+func RemoveCopies(copies []string) error {
+	for _, path := range copies {
+		if st, err := os.Stat(filepath.Dir(path)); err == nil {
 			opened(filepath.Dir(path), st)
 		}
 		if err := os.Remove(path); err != nil {
 			return fmt.Errorf("could not take a copy of your sign-in out of %s: %w", path, err)
 		}
-		removed = append(removed, path)
-		return nil
-	})
-	return removed, err
+	}
+	return nil
 }

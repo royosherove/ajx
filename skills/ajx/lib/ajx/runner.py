@@ -1237,6 +1237,8 @@ class Run(held_sign_in.Holder):
             if self.environment_profile and cmd["location"] == "host":
                 self.runner.restore_worker_ownership(ctx)
         write_json(self.run_dir / "setup.json", setup_results)
+        if setup_results:
+            self._renote_sign_ins()   # the trial's own commands can make one
         if self.environment_profile:
             report = self.state.get("environment_report") or {}
             actual_platform = report.get("platform") or {}
@@ -1557,7 +1559,16 @@ class Run(held_sign_in.Holder):
                                                          "reason": "worker termination is unconfirmed"}
                     self.save()
                     raise
-                ran = self._teardown_commands(ctx, results)
+                held = not self.spec["teardown"]
+                try:
+                    self._refuse_when_held()
+                except held_sign_in.SignInHeldError:
+                    held = True
+                try:
+                    ran = self._teardown_commands(ctx, results)
+                finally:
+                    if not held:   # the trial's own commands can remove a sign-in that its setup made
+                        self._renote_sign_ins()
         except KeyboardInterrupt:
             if in_container:
                 self.log(f"[{self.run_id}] teardown unfinished: it was interrupted. ajx now removes its container, so "
@@ -1782,8 +1793,6 @@ class Run(held_sign_in.Holder):
         """Purge known files through owned directory fds; defer hooks until confirmed release.
         `again`: do not call the auth plugin's own cleanup a second time."""
         self._refuse_when_held()
-        if not self.done("archive") and not util.worker_may_run(self.state):
-            self._leave_out_copies()   # before ajx's own copy goes, which tells what they hold
         if "sign_in_places" in self.state and self.state.get("sign_ins_checked") is not True and not util.worker_may_run(self.state):
             self.state["sign_ins_checked"] = True   # before the copy goes: a later ajx must not miss it
             with suppress(OSError):   # the copy goes also when the disk is full
@@ -1887,7 +1896,7 @@ class Run(held_sign_in.Holder):
             waits.append("teardown")
         return waits
 
-    def _leave_out(self):
+    def _leave_out(self, copies=()):
         """Take out of the workspace what is not kept with the reports (leftout.py), and say so once. True: that
         could not be done, so the whole workspace stays where it is, outside the reports."""
         paths = self.state.get("paths") or {}
@@ -1905,6 +1914,7 @@ class Run(held_sign_in.Holder):
         try:
             leaves_out = specmod.fixture_leaves_out(self.spec) if "" in origins else lambda folder, names: ()
             names = leftout.left_out(workspace, origins, lambda folder, name: bool(leaves_out(folder, [name])))
+            names = [*names, *(path for path in copies if not any(path == name or path.startswith(name.rstrip("/") + "/") for name in names))]
             waits = self._still_needed() if names else []
             if waits:
                 self.state["workspace_waits"] = True
@@ -1963,10 +1973,11 @@ class Run(held_sign_in.Holder):
             except BaseException as cleanup_exc:
                 exc.add_note(f"Credential purge also failed: {type(cleanup_exc).__name__}")
             raise
+        copied = held_sign_in.content(os.path.join(self._live_root("config_dir"), "auth.json"))   # Codex can have renewed it
         self._purge_credentials()
         left, differs, unpruned = [], [], []
         kept_files = self._kept_files()
-        stays = self._leave_out()
+        stays = self._leave_out(self._sign_in_copies(copied))
         for key, dest in (("workspace", "workspace"), ("config_dir", "harness-config"), ("home_dir", "agent-home")):
             src = paths.get(key)
             owned = self.state.get("owned_paths")
@@ -2168,6 +2179,7 @@ class Run(held_sign_in.Holder):
 
     def _go_recorded(self, stages, keep_workspace):
         ended = False
+        self._take_up_sign_ins()
         try:
             try:
                 state = self._go(stages, keep_workspace)

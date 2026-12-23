@@ -432,9 +432,11 @@ of the same trial.
 An agent that runs on your machine can move or change your own Codex sign-in. AJX notes where it is before
 an attempt or a report call begins, and looks again before it archives or removes anything. When the file or
 its folder is not as it was (missing, another file, or other content without a later renewal date), AJX does not search for it: it takes nothing of that attempt into the reports,
-deletes nothing, and `ajx run` ends with exit code 1. A `SIGN-IN:` line and the file `SIGN-IN-MOVED.txt` in the
-attempt's folder name the folders to look in. Put the sign-in back, or sign in again, take every sign-in out
-of those folders, and delete `SIGN-IN-MOVED.txt`: the next `ajx run` then finishes the attempt. As nobody can
+deletes nothing, and an `ajx run` that should finish it ends with exit code 1. A `SIGN-IN:` line and the file `SIGN-IN-MOVED.txt` in the
+attempt's folder name the folders to look in. Put back all that was moved, also the rest of
+`~/.codex`. If you sign in again instead, still take every old sign-in and every file of yours out of those
+folders: what stays there goes into the reports or is deleted. Then delete `SIGN-IN-MOVED.txt`: the next
+`ajx run` finishes the attempt. As nobody can
 tell whose agent it was, attempts that ran at the same time are held too, and no new one begins while the
 sign-in is away. The folders of a report call lie in the output folder, so they are moved out of it, whole;
 `SIGN-IN-MOVED-REPORT-CALLS.txt` beside them says where to, and each run says it again until you delete that folder.

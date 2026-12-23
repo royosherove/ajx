@@ -704,6 +704,9 @@ func (r *Run) stagePrepare() error {
 	if err := r.writeJSON("setup.json", setupResults); err != nil {
 		return err
 	}
+	if len(setupResults) > 0 {
+		r.renoteSignIns() // the trial's own commands can make one
+	}
 	var probes M
 	var harnessFacts M
 	if r.EnvironmentProfile != nil {
@@ -1103,6 +1106,9 @@ func (r *Run) stageTeardown() error {
 	}
 	if err := r.ensureWorkerStopped(); err != nil {
 		return cut(err)
+	}
+	if len(teardown) > 0 && r.signInHeld() == nil {
+		defer r.renoteSignIns() // the trial's own commands can remove a sign-in that its setup made
 	}
 	ctx := r.Ctx()
 	unrun := "" // why a command did not run after a stop: Docker gave no answer
@@ -1569,11 +1575,6 @@ func (r *Run) purgeCredentials(again bool) error {
 	if err := r.signInHeld(); err != nil {
 		return err
 	}
-	if !r.done("archive") && !util.WorkerMayRun(r.State) {
-		if err := r.leaveOutCopies(); err != nil { // before ajx's own copy goes, which tells what they hold
-			return err
-		}
-	}
 	if _, noted := r.State["sign_in_places"]; noted && r.State["sign_ins_checked"] != true && !util.WorkerMayRun(r.State) {
 		r.State["sign_ins_checked"] = true // before the copy goes: a later ajx must not miss it
 		_ = r.save()                       // the copy goes also when the disk is full
@@ -1895,6 +1896,7 @@ func (r *Run) stageArchive() error {
 			return err
 		}
 	}
+	copied := util.SignInContent(filepath.Join(r.liveRoot("config_dir"), "auth.json")) // Codex can have renewed it
 	if err := r.purgeCredentials(false); err != nil {
 		return err
 	}
@@ -1903,7 +1905,11 @@ func (r *Run) stageArchive() error {
 	if err != nil {
 		return err
 	}
-	stays, err := r.leaveOut()
+	copies, err := r.signInCopies(copied)
+	if err != nil {
+		return err
+	}
+	stays, err := r.leaveOut(copies)
 	if err != nil {
 		return err
 	}

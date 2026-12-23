@@ -98,7 +98,7 @@ class HeldSignInTest(unittest.TestCase):
         shutil.rmtree(self.file.parent)
         self.assertEqual(held_sign_in.watch({}), ([], ""))
         (self.work / "a").write_text(sign_in(1))
-        self.assertEqual((held_sign_in.away([]), held_sign_in.remove_copies(self.work, [])), ("", []))
+        self.assertEqual((held_sign_in.away([]), held_sign_in.copies_in(self.work, [])), ("", []))
 
     def test_copies(self):
         places, _ = held_sign_in.watch({})
@@ -108,23 +108,24 @@ class HeldSignInTest(unittest.TestCase):
         (self.work / "link").symlink_to(self.file)
         (self.work / "other").write_text(sign_in(2, "OTHER"))
         (self.work / "deep").chmod(0o500)
-        removed = held_sign_in.remove_copies(self.work, places)
-        self.assertEqual(sorted(removed), [str(self.work / "deep" / "notes.txt"), str(self.work / "second")])
+        copies = held_sign_in.copies_in(self.work, places)
+        held_sign_in.remove_copies(copies)
+        self.assertEqual(sorted(copies), [str(self.work / "deep" / "notes.txt"), str(self.work / "second")])
         self.assertEqual((self.file.read_text(), sorted(p.name for p in self.work.iterdir())), (sign_in(2), ["deep", "link", "other"]))
         (self.root / "way").symlink_to(self.file.parent)
         for folder in (self.root / "way", self.file.parent):   # never the original
-            self.assertEqual(held_sign_in.remove_copies(folder, places), [])
+            self.assertEqual(held_sign_in.copies_in(folder, places), [])
         self.assertTrue(self.file.exists())
         self.file.write_text(sign_in(5))   # renewed: a copy of what it held before is a copy too, and one of ajx's own that was renewed
         (self.work / "before").write_text(sign_in(2))
         (self.work / "renewed").write_text(sign_in(6))
         (self.root / "ajx-copy").write_text(sign_in(6))
-        self.assertEqual(sorted(held_sign_in.remove_copies(self.work, places, self.root / "ajx-copy")), [str(self.work / "before"), str(self.work / "renewed")])
+        self.assertEqual(sorted(held_sign_in.copies_in(self.work, places, held_sign_in.content(self.root / "ajx-copy"))), [str(self.work / "before"), str(self.work / "renewed")])
         held_sign_in._SUMS.clear()
         self.file.write_text("{}")   # it says nothing: a file of the product can hold the same
         places, _ = held_sign_in.watch({})
         (self.work / "package.json").write_text("{}")
-        self.assertEqual(held_sign_in.remove_copies(self.work, places), [])
+        self.assertEqual(held_sign_in.copies_in(self.work, places), [])
 
     def test_the_folders_of_a_report_call(self):
         scratch, private = self.root / "out" / "extract.reporter", self.root / "ws" / "private"
@@ -148,8 +149,10 @@ class HeldSignInTest(unittest.TestCase):
         scratch = self.root / "out" / "synthesize.reporter"
         scratch.mkdir(parents=True)
         spec = {"trial": {"workspace_root": str(self.root), "output_dir": str(self.root / "out")}}
-        with subprocess.Popen(["sleep", "30"]) as other:
-            (scratch / held_sign_in.AT_WORK).write_text(json.dumps({"pid": other.pid, "places": []}))
+        code = f"import sys; sys.path.insert(0, {str(Path(held_sign_in.__file__).parents[1])!r}); from ajx import held_sign_in as h; " \
+               f"f = h.mark_at_work({str(scratch / held_sign_in.AT_WORK)!r}, {{}}); print(flush=True); input()"
+        with subprocess.Popen([sys.executable, "-I", "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as other:
+            other.stdout.readline()
             self.assertTrue(held_sign_in.hold_left_call(spec, scratch))
             self.assertTrue((scratch / held_sign_in.AT_WORK).exists())
             other.kill()
