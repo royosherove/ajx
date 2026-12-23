@@ -466,17 +466,21 @@ class FamilyTest(unittest.TestCase):
 
     def test_a_second_try_after_a_cut_stop_gets_the_owners_last_word(self):
         # The cut comes at the first look after the owner took the stop, not in a sleep: on a Mac the owner can be gone
-        # before the first sleep. A slow owner gets the time to take it.
+        # before the first sleep. A slow owner gets the time to take it. Only this record counts: a console that an
+        # earlier test left behind looks at its own.
         _, record, pids = self.start("stubborn")
-        own = worker_owner._OWNERS[read_json(record)["socket"]]
+        mine = read_json(record)["socket"]
+        own = worker_owner._OWNERS[mine]
         call, active, said, cuts = worker_owner._call, worker_owner._owner_active, [], []
 
-        def patient(known, action, deadline, *ask):
+        def patient(known, action, deadline, *ask, **options):
+            if known["socket"] != mine:
+                return call(known, action, deadline, *ask, **options)
             said.append(action)
             return call(known, action, deadline + 60, *ask, wait=60)
 
         def cut(known):
-            if own.asked and not cuts:
+            if known["socket"] == mine and own.asked and not cuts:
                 cuts.append(known)
                 raise KeyboardInterrupt
             return active(known)
