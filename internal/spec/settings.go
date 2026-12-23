@@ -11,6 +11,33 @@ import (
 	"github.com/royosherove/ajx/internal/util"
 )
 
+// openaiProblems is what ask says of the auth type openai-api, of the worker's
+// profile and of the reporter's, for the stages that use it.
+func openaiProblems(sp, cell M, stages []string, ask func(*builtin.OpenAIAPI) string) (out []string) {
+	reporter := util.Copy(util.MapOr(sp["reporter"]))
+	reporter["id"] = "reporter"
+	for _, of := range []struct {
+		who, stage string
+		cell       M
+	}{{"", "execute", cell}, {"reporter: ", "extract", reporter}} {
+		if len(stages) > 0 && !util.Contains(stages, of.stage) {
+			continue
+		}
+		if made, err := AuthFor(sp, of.cell, ""); err == nil { // whoever needs it says the error
+			if auth, ok := made.(*builtin.OpenAIAPI); ok && ask(auth) != "" {
+				out = append(out, of.who+ask(auth))
+			}
+		}
+	}
+	return out
+}
+
+// MissingKeys is what a start lacks and `ajx validate` does not ask for: the
+// key of the auth type openai-api.
+func MissingKeys(sp, cell M, stages []string) []string {
+	return openaiProblems(sp, cell, stages, func(auth *builtin.OpenAIAPI) string { return auth.MissingKey(nil, auth.Unset()) })
+}
+
 // SettingProblems names what a cell asks for and ajx would drop, so the worker
 // would run somewhere else, or with other limits, than the trial file says. A
 // trial with one loads (its recorded results stay readable), but `ajx
@@ -33,15 +60,7 @@ func SettingProblems(sp, cell M) []string {
 		}
 	}
 	out = append(out, util.Strings(sp["_misspelt_tables"])...)
-	reporter := util.Copy(util.MapOr(sp["reporter"]))
-	reporter["id"] = "reporter"
-	for who, c := range map[string]M{"": cell, "reporter: ": reporter} {
-		if made, err := AuthFor(sp, c, ""); err == nil { // whoever needs it says the error
-			if auth, ok := made.(*builtin.OpenAIAPI); ok && auth.Refusal() != "" {
-				out = append(out, who+auth.Refusal())
-			}
-		}
-	}
+	out = append(out, openaiProblems(sp, cell, nil, (*builtin.OpenAIAPI).Refusal)...)
 	sort.Strings(out)
 	if EnvironmentFor(sp, cell) != nil {
 		return out
