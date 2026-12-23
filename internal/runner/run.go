@@ -57,7 +57,7 @@ type Run struct {
 	authCleaned     bool             // the auth plugin's own cleanup was called: once per copy
 	checkLeftovers  []*util.Leftover // what the checks left running
 	wanted          []string         // the stages of this call
-	atOnce          int              // how many attempts are at work at the same time in this call; 0: not known
+	crowd           *crowd           // the attempts of this call; nil: this one runs outside RunMatrix
 }
 
 // NewRun loads (or starts) the state of one attempt.
@@ -211,6 +211,9 @@ func (r *Run) statusRepr(stage string) string {
 func (r *Run) done(stage string) bool { return r.Status(stage) == "done" }
 
 func (r *Run) mark(stage, status string, extra M) error {
+	if status == "running" && r.crowd != nil {
+		r.crowd.starts(r, stage)
+	}
 	rec := M{"status": status, "at": util.Now()}
 	if before := util.MapOr(r.stages()[stage]); before["status"] == "running" {
 		rec["started_at"] = before["at"]
@@ -837,8 +840,8 @@ func (r *Run) stageExecute() error {
 	exec["stopped_at"] = nil
 	exec["stop_reason"] = "running"
 	exec["process_record"] = r.processRecordPath()
-	if r.atOnce > 0 {
-		exec["attempts_at_once"] = int64(r.atOnce)
+	if r.crowd != nil {
+		exec["attempts_at_once"] = int64(r.crowd.limit) // until the task ends and it is known
 	}
 	r.State["execute"] = exec
 	if err := r.save(); err != nil {
@@ -861,6 +864,9 @@ func (r *Run) stageExecute() error {
 		merged[k] = v
 	}
 	merged["stop_reason"] = stop
+	if r.crowd != nil {
+		merged["attempts_at_once"] = int64(r.crowd.taskEnded(r))
+	}
 	r.State["execute"] = merged
 	if !exists(r.processRecordPath()) {
 		// The live call returned without entering the process launcher.

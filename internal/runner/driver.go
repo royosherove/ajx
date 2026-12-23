@@ -253,6 +253,9 @@ func (r *Run) skip(stage string) bool {
 // is an interruption: the worker is stopped, cleanup runs, and the returned
 // error satisfies util.Interrupted.
 func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (state M, err error) {
+	if r.crowd != nil {
+		defer r.crowd.leaves(r)
+	}
 	ended := false
 	defer func() {
 		// Who runs stage by stage needs the sign-in once more: narrate resumes the agent's session.

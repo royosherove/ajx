@@ -1174,7 +1174,9 @@ class ReviewRegressionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / "task-prompt.md").write_text("x\n")
-            (tmp / "trial.toml").write_text(f'[trial]\nid = "t"\nproduct = "p"\nparallel = 2\nworkspace_root = "{tmp}/ws"\n[task]\nprompt_file = "task-prompt.md"\n[[cells]]\nid = "a"\nharness = "fake"\n[[cells]]\nid = "b"\nharness = "fake"\n')
+            # both attempts meet in their setup, so they surely run together
+            meet = f"mktemp {tmp}/here.XXXXXX; i=0; while [ $(ls {tmp}/here.* | wc -l) -lt 2 ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done"
+            (tmp / "trial.toml").write_text(f'[trial]\nid = "t"\nproduct = "p"\nparallel = 2\nworkspace_root = "{tmp}/ws"\n[task]\nprompt_file = "task-prompt.md"\n[[setup]]\nrun = \'\'\'{meet}\'\'\'\n[[cells]]\nid = "a"\nharness = "fake"\n[[cells]]\nid = "b"\nharness = "fake"\n')
             spec = specmod.load(tmp / "trial.toml")
             def _ok_extract(self):
                 write_json(self.run_dir / "asks.json", {"asks": [], "journey_errata": [], "strengths": [], "gates": [], "no_obstacles_observed": True, "extraction_status": "ok", "extractor": {}})
@@ -1193,19 +1195,20 @@ class ReviewRegressionTest(unittest.TestCase):
             self.assertEqual(consistency["attempts_at_once"], "2 (a-r1, b-r1); 1 (a-r2, b-r2)")
             self.assertIs(consistency["wall_clock_comparable"], False)
 
-    def test_checks_of_another_attempt_count_as_run_at_the_same_time(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = _trial(tmp, "")
-            path.write_text(path.read_text().replace('product = "p"\n', 'product = "p"\nrepetitions = 2\n'))
-            quiet = dict(log=lambda m: None, synthesize=False)
-            with mock.patch.object(runner.Run, "stage_extract", lambda run: write_json(
-                    run.run_dir / "asks.json", {"asks": [], "gates": [], "extraction_status": "ok"})):
-                runner.run_matrix(specmod.load(path), only_runs=["f-r1"], stages=["prepare", "execute"], **quiet)
-                path.write_text(path.read_text().replace('product = "p"\n', 'product = "p"\nparallel = 2\n'))
-                runner.run_matrix(specmod.load(path), **quiet)
-            consistency = read_json(Path(tmp) / "ajx-reports" / "p" / "t" / "matrix.json")["consistency"]
-            self.assertEqual(consistency["attempts_at_once"], "2 (f-r2); 1 (f-r1)")
-            self.assertIs(consistency["wall_clock_comparable"], False)
+    def test_a_task_knows_how_many_attempts_were_at_work_beside_it(self):
+        """Whatever another attempt does in the call beside a task counts, whatever its records said before."""
+        crowd = runner._Crowd(3)
+        crowd.starts("a", "execute")
+        self.assertEqual(crowd.task_ended("a"), 1)
+        crowd.starts("a", "verify")
+        crowd.starts("b", "execute")  # beside a's checks
+        crowd.leaves("a")
+        self.assertEqual(crowd.task_ended("b"), 2)
+        crowd.leaves("b")
+        crowd.starts("a", "execute")
+        crowd.starts("b", "extract")  # a report that is redone, started during the task and over before it ends
+        crowd.leaves("b")
+        self.assertEqual(crowd.task_ended("a"), 2)
 
 
 def _trial(tmp, body, cells='[[cells]]\nid = "f"\nharness = "fake"\n'):

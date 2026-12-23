@@ -267,13 +267,13 @@ func atOnce(differ []Difference, unchecked []string, before, after []Run) ([]Dif
 	counts, others := tally(b, get), tally(a, get)
 	differs := inBefore != inAfter
 	for v, n := range counts {
-		differs = differs || known && n*len(a) != others[v]*len(b) // not the same share of attempts
+		differs = differs || n*len(a) != others[v]*len(b) // not the same share of attempts
 	}
 	switch {
-	case inBefore != "" && inAfter != "" && differs:
-		differ = append(differ, Difference{AttemptsAtOnce, shown(counts, len(b), false), shown(others, len(a), false)})
 	case !known:
 		unchecked = append(unchecked, AttemptsAtOnce)
+	case differs:
+		differ = append(differ, Difference{AttemptsAtOnce, shown(counts, len(b), false), shown(others, len(a), false)})
 	}
 	return differ, unchecked
 }

@@ -46,7 +46,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `run.json` | `constraints.spending_limit` | Requested task-worker budget in USD; not total trial cost |
 | `state.json` | `stages.<stage>.status` | Live stage state, such as `running`, `done`, or `error` |
 | `state.json` | `execute.requested` | Requested harness, model, effort, configuration, and auth profile |
-| `state.json` | `execute.attempts_at_once` | The most attempts that could be at work at the same time in that call: `parallel`, or fewer when fewer had a stage left. Missing: an older ajx made the attempt |
+| `state.json` | `execute.attempts_at_once` | The most attempts of that call that were at work, with any stage, while this one did its task. The upper limit, `parallel`, when the task was cut off. Missing: an older ajx made the attempt |
 | `state.json` | `execute.argv` | Recorded worker launch arguments, when supplied by the adapter |
 | `state.json` | `paths`, `archived` | Original per-run directories and their saved destinations; see below |
 | `run.json` | `changed_since_this_run` | When present, files or settings that changed after the run; the verdict is not about today's |
