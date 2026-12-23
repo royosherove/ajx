@@ -243,22 +243,27 @@ func copyTreeLinks(src, dst string) error {
 func holdsNothing(st os.FileInfo) bool { return st.Mode()&(os.ModeSocket|os.ModeNamedPipe) != 0 }
 
 // unlockTree lets the caller read what is theirs in the tree and was closed to
-// them too. It reports whether it changed something.
-func unlockTree(root string) (changed bool) {
+// them too, and change its folders. It reports whether it changed something.
+func unlockTree(root string) bool { return openTree(root, 0o700) }
+
+// openClosed does it only for what cannot be read: a read-only folder keeps its mode.
+func openClosed(root string) bool { return openTree(root, 0o500) }
+
+func openTree(root string, folder os.FileMode) (changed bool) {
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		st, serr := os.Lstat(path)
 		if serr != nil || st.Mode()&os.ModeSymlink != 0 {
 			return nil
 		}
-		need := os.FileMode(0o400)
+		need, add := os.FileMode(0o400), os.FileMode(0o400)
 		if st.IsDir() {
-			need = 0o700
+			need, add = folder, 0o700
 		} else if own, ok := st.Sys().(*syscall.Stat_t); !st.Mode().IsRegular() || !ok || own.Nlink > 1 {
 			return nil // one with a second name can be the person's file elsewhere
 		}
-		if st.Mode().Perm()&need != need && os.Chmod(path, st.Mode().Perm()|need) == nil {
+		if st.Mode().Perm()&need != need && os.Chmod(path, st.Mode().Perm()|add) == nil {
 			changed = true
-			if err != nil && st.IsDir() && unlockTree(path) { // WalkDir could not list it
+			if err != nil && st.IsDir() && openTree(path, folder) { // WalkDir could not list it
 				changed = true
 			}
 		}

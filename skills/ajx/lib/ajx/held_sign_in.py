@@ -467,7 +467,7 @@ class Holder:
         workspace = self._live_root("workspace")
         if workspace and not self.copied:
             from .runner import _unlock_tree
-            _unlock_tree(workspace)   # a copy in a folder the worker closed would be missed, and then stored
+            _unlock_tree(workspace, 0o500)   # a copy in a folder the worker closed would be missed, and then stored
         copies = copies_in(workspace, places, copied) if workspace and not self.copied else []
         for path in self.state.get("sign_ins_gone") or () if copies else ():
             if not os.path.lexists(path):

@@ -1143,8 +1143,9 @@ def _holds_nothing(path):
     return stat.S_ISSOCK(mode) or stat.S_ISFIFO(mode)
 
 
-def _unlock_tree(root):
-    """Let the caller read what is theirs in the tree and was closed to them too. Whether it changed something."""
+def _unlock_tree(root, least=0o700):
+    """Let the caller read what is theirs in the tree and was closed to them too, and change its folders. Whether it
+    changed something. least=0o500: only what cannot be read, so a read-only folder keeps its mode."""
     changed = False
     if os.path.islink(root):  # os.walk would follow it, perhaps to the person's own files
         return changed
@@ -1154,9 +1155,9 @@ def _unlock_tree(root):
         try:
             info = os.lstat(path)
             mode = info.st_mode  # a file with a second name can be the person's file elsewhere
-            need = 0o700 if stat.S_ISDIR(mode) else 0o400 if stat.S_ISREG(mode) and info.st_nlink < 2 else 0
+            need = least if stat.S_ISDIR(mode) else 0o400 if stat.S_ISREG(mode) and info.st_nlink < 2 else 0
             if mode & need != need:
-                os.chmod(path, stat.S_IMODE(mode) | need)
+                os.chmod(path, stat.S_IMODE(mode) | (0o700 if stat.S_ISDIR(mode) else need))
                 changed = True
         except OSError:
             pass

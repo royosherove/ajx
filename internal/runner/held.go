@@ -188,7 +188,7 @@ func (r *Run) signInCopies(copied []byte) (names []string, err error) {
 	if workspace == "" || r.copied {
 		return nil, nil
 	}
-	unlockTree(workspace) // a copy in a folder the worker closed would be missed, and then stored
+	openClosed(workspace) // a copy in a folder the worker closed would be missed, and then stored
 	copies := util.CopiesIn(workspace, places, copied)
 	for _, path := range util.Strings(r.State["sign_ins_gone"]) {
 		if len(copies) > 0 && !lexists(path) {
