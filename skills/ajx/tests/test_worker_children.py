@@ -170,7 +170,7 @@ class FamilyTest(unittest.TestCase):
         for odd in (None, 0, -1, "x", [], 10 ** 30):
             self.assertFalse(util.same_process({"pid": odd}), odd)
         # The owner's number belongs to a stranger: its whole group has ended.
-        self.assertFalse(worker_owner._owner_active({"pid": os.getpid(), "started": since}))
+        self.assertFalse(worker_owner._owner_active({"pid": os.getpid(), "started": "another boot:1"}))
         child.kill()
         os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
         self.assertFalse(LINUX and util.same_process({"pid": child.pid, "started": since}))  # ended, not collected

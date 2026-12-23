@@ -65,7 +65,7 @@ def same_process(record):
     if not began or record.get("started"):
         return not began or began == record["started"]
     try:
-        made = parse_ts(str(record.get("at"))).timestamp()
+        made = parse_ts(str(record.get("at") or record.get("started_at"))).timestamp()
     except (ValueError, OverflowError):
         return True
     return since < made + 10  # the system's own start times are rounded, and a clock is set

@@ -66,7 +66,7 @@ func SameProcess(pid int, started, at string) bool {
 
 // PidAlive reports whether a process with pid exists (signal 0).
 func PidAlive(pid int) bool {
-	if pid <= 0 {
+	if pid <= 0 || pid > 1<<31-1 { // no system gives a larger one, and it would be cut short, to -1 perhaps
 		return false
 	}
 	err := syscall.Kill(pid, 0)

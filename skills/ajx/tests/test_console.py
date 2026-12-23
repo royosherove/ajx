@@ -137,8 +137,11 @@ class CheckEndTest(DemoCase):
         while not note.exists() and time.time() < end:
             time.sleep(0.02)
         self.assertEqual(console.readiness(self.trial)["status"], "checking")
+        os.kill(int(note.read_text()), signal.SIGSTOP)  # Ctrl-Z of a foreground console freezes doctor too
+        began = time.monotonic()
         post("/api/shutdown")
         server.join(20)
+        self.assertLess(time.monotonic() - began, console.CHECK_ENDS, "doctor was killed: what it runs goes on")
         self.assertFalse(server.is_alive())
         self.assertFalse(console._alive(int(note.read_text())))
         self.assertIn("check_stopped", self.kinds())
@@ -161,6 +164,10 @@ class CheckEndTest(DemoCase):
         self.assertNotIn("check_started", self.kinds())
         self.assertEqual(console.readiness(self.trial)["status"], "checking")
         left("another boot:1")  # the number belongs to somebody else now
+        console.other_check(self.trial)
+        # An older ajx left it at every close during a check, with its time as started_at.
+        console._write_private(console._readiness_path(self.trial), {
+            "status": "checking", "pid": doctor.pid, "started_at": "2026-01-01T00:00:00.000Z"})
         console.other_check(self.trial)
         self.assertEqual(console.readiness(self.trial)["status"], "unknown")
 

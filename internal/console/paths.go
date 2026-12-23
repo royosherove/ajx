@@ -322,7 +322,7 @@ func alive(pid any) bool {
 // still that process, and not a later one with its number.
 func recordRuns(record M) bool {
 	pid, ok := intOf(record["pid"])
-	return ok && pid != 0 && util.SameProcess(pid, util.S(record["started"]), util.S(record["at"]))
+	return ok && pid != 0 && util.SameProcess(pid, util.S(record["started"]), util.OrStr(util.S(record["at"]), util.S(record["started_at"])))
 }
 
 // psEnv makes `ps` print a path as it is: in the C locale (ssh, cron) it shows

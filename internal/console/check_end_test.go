@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -24,10 +25,15 @@ func TestAClosedConsoleEndsItsReadinessCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	doctor := waitPid(t, file)
+	_ = syscall.Kill(doctor, syscall.SIGSTOP) // Ctrl-Z of a foreground console freezes doctor too
 	if r := readiness(d.trial, ""); r["status"] != "checking" {
 		t.Fatal(r)
 	}
+	began := time.Now()
 	s.finish()
+	if time.Since(began) > checkEnds {
+		t.Fatal("a frozen doctor was killed: what it runs goes on")
+	}
 	if util.PidAlive(doctor) {
 		t.Fatal("doctor goes on after the console closed")
 	}
@@ -66,6 +72,14 @@ func TestACheckThatOutlivesItsConsoleHoldsUpTheNext(t *testing.T) {
 	step["started"] = "another boot:1" // the number belongs to somebody else now
 	write()
 	if err := otherCheck(d.trial); err != nil || readiness(d.trial, "")["status"] != "unknown" {
+		t.Fatal(err)
+	}
+	// An older ajx left it at every close during a check, with its time as started_at.
+	old := M{"status": "checking", "pid": doctor.Process.Pid, "started_at": "2026-01-01T00:00:00.000Z"}
+	if err := writePrivate(readinessPath(d.trial), old); err != nil {
+		t.Fatal(err)
+	}
+	if err := otherCheck(d.trial); err != nil {
 		t.Fatal(err)
 	}
 	step["started"] = since

@@ -781,6 +781,7 @@ def _run_cli(args, timeout, cwd, stop=None, started=None):
                 killed = True
             else:
                 process.terminate()  # KILL would leave its commands running
+                process.send_signal(signal.SIGCONT)  # Ctrl-Z of a foreground console freezes it too
             timed_out, stop, deadline = True, None, time.monotonic() + (1 if killed else CHECK_ENDS)
     output = "".join(x.decode("utf-8", "replace") if isinstance(x, bytes) else (x or "") for x in parts)
     code = None if timed_out else process.returncode
@@ -827,7 +828,7 @@ def other_check(trial):
         return
     if same_process(r):
         if r["pid"] != os.getpid():
-            raise Conflict(f"a readiness check is already running (pid {r['pid']})")
+            raise Conflict(f"a readiness check is already running (pid {r['pid']}); try again when it has ended")
         return
     step = _step(r)
     if same_process(step):

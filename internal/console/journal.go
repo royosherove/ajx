@@ -404,7 +404,13 @@ func runCLI(ctx context.Context, args []string, timeout time.Duration, cwd strin
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) } // KILL would leave its commands running
+	cmd.Cancel = func() error { // KILL would leave its commands running
+		err := cmd.Process.Signal(syscall.SIGTERM)
+		// Ctrl-Z of a foreground console freezes it too: wake it, as terminate does.
+		_ = cmd.Process.Signal(syscall.SIGCONT)
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		return err
+	}
 	cmd.Dir = cwd
 	cmd.Env = util.EnvList(jobEnv())
 	var stdout, stderr bytes.Buffer
@@ -476,7 +482,7 @@ func otherCheck(trial string) error {
 		if pid, _ := intOf(r["pid"]); pid == os.Getpid() {
 			return nil
 		}
-		return Conflict("a readiness check is already running (pid %s)", py(r["pid"]))
+		return Conflict("a readiness check is already running (pid %s); try again when it has ended", py(r["pid"]))
 	}
 	step := util.MapOr(r["step"])
 	if !recordRuns(step) {

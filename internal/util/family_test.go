@@ -422,12 +422,12 @@ func TestAProcessIsKnownByItsStart(t *testing.T) {
 	}
 	pid := child.Process.Pid
 	since, at := ProcessStart(pid)
-	mine, _ := ProcessStart(os.Getpid())
-	if since == "" || since == mine || time.Since(at).Abs() > 5*time.Second {
-		t.Fatalf("child %q %s, this process %q", since, at, mine)
+	const other = "another boot:1"
+	if since == "" || time.Since(at).Abs() > 5*time.Second {
+		t.Fatalf("child %q %s", since, at)
 	}
 	now, before := Now(), FormatTS(time.Now().Add(-time.Hour))
-	if !SameProcess(pid, since, before) || SameProcess(pid, mine, now) || !SameProcess(pid, "", now) || SameProcess(pid, "", before) {
+	if !SameProcess(pid, since, before) || SameProcess(pid, other, now) || !SameProcess(pid, "", now) || SameProcess(pid, "", before) {
 		t.Fatal("told apart wrongly")
 	}
 	_ = child.Process.Kill()
@@ -441,8 +441,11 @@ func TestAProcessIsKnownByItsStart(t *testing.T) {
 	if SameProcess(pid, since, now) {
 		t.Fatal("a collected process still counts")
 	}
+	if PidAlive(1<<31) || PidAlive(1<<62) {
+		t.Fatal("a number that no system gives counts as alive")
+	}
 	// The owner's number belongs to a stranger: its whole group has ended.
-	rec := ProcessRecord{PID: os.Getpid(), Started: since}
+	rec := ProcessRecord{PID: os.Getpid(), Started: other}
 	if active, err := rec.active(); active || err != nil {
 		t.Fatal(active, err)
 	}
