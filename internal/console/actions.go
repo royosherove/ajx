@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/royosherove/ajx/internal/export"
 	"github.com/royosherove/ajx/internal/runner"
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -380,7 +381,10 @@ func rebuildReports(trial, actor string, launched onLaunch) (M, error) {
 	return entry, nil
 }
 
-func exportRun(trial, actor string, runID any) (M, error) {
+// exportRun writes the shared copy of an attempt. A copy the person changed
+// is replaced only when replace names it with the hash of what it holds: the
+// page asks first, and what was asked about is what is replaced.
+func exportRun(trial, actor string, runID any, replace M) (M, error) {
 	trial, err := watchedTrial(trial)
 	if err != nil {
 		return nil, err
@@ -391,11 +395,26 @@ func exportRun(trial, actor string, runID any) (M, error) {
 	if !isStr || !runIDRe.MatchString(rid) {
 		return nil, Errorf("export needs a run id")
 	}
+	dest := filepath.Join(out, "share", rid)
+	var changed []any
+	var names []string
+	asked := true
+	for _, f := range export.Files {
+		edited, data := util.EditedPage(filepath.Join(dest, f[1]))
+		if sha := sha256Hex(data); edited {
+			asked = asked && util.S(replace[f[1]]) == sha
+			changed = append(changed, M{"name": f[1], "sha256": sha})
+			names = append(names, f[1])
+		}
+	}
+	if !asked {
+		return nil, &Error{Status: 409, Extra: M{"changed": changed}, Msg: "not exported: " + joinAnd(names) +
+			" in the shared folder may hold changes of yours, and an export would replace them"}
+	}
 	res := runCLI([]string{"export", out, "--run", rid, "--force"}, 120*time.Second, filepath.Dir(trial))
 	if c, ok := intOf(res["exit_code"]); res["exit_code"] == nil || !ok || c != 0 {
 		return nil, Errorf("%s", util.OrStr(strings.TrimSpace(util.S(res["output"])), "export failed"))
 	}
-	dest := filepath.Join(out, "share", rid)
 	record(trial, actor, "exported", M{"run": rid})
 	files := []any{}
 	for _, n := range []string{"report.html", "journey.html", "asks.md"} {
@@ -404,6 +423,13 @@ func exportRun(trial, actor string, runID any) (M, error) {
 		}
 	}
 	return M{"output": res["output"], "dest": Short(dest), "files": files}, nil
+}
+
+func joinAnd(words []string) string {
+	if n := len(words) - 1; n > 0 {
+		return strings.Join(words[:n], ", ") + " and " + words[n]
+	}
+	return strings.Join(words, "")
 }
 
 func message(trial string, text, about any) (M, error) {
