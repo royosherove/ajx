@@ -421,7 +421,9 @@ func cmdCompare(ns *Namespace) (int, error) {
 		settled[what] = true
 	}
 	var same, conditions []string
-	differs := func(what string) bool { return settled[what] && (util.Contains(unsure, what) || !util.Contains(unchecked, what)) }
+	differs := func(what string) bool {
+		return settled[what] && (util.Contains(unsure, what) || !util.Contains(unchecked, what))
+	}
 	for _, what := range append(compare.ConditionNames(), compareCheckFiles, compareStartingFiles, spec.EnvValues, spec.WorkerCommand,
 		spec.RunnerSetting, spec.OwnFolders, spec.OtherInputs) {
 		// A check whose file is another one is not the same check, and settings with another skill are not the same settings.
