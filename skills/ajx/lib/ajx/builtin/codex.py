@@ -349,6 +349,13 @@ class OpenAIApi(Auth):
             return ""
         return base or "https://api.openai.com/v1"
 
+    def folder_names(self, ctx):
+        """The variable that Codex needs beside its folder then, for doctor's word about a prefix that drops some."""
+        try:
+            return ["AJX_OPENAI_API_KEY"] if self.folder_address(ctx) else []
+        except RuntimeError:   # the launch says it
+            return []
+
     def unrecorded(self):
         """The caller's own address stays out of the records."""
         return [os.environ.get("OPENAI_BASE_URL", "").strip()]

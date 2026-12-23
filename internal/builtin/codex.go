@@ -554,6 +554,15 @@ func (a *OpenAIAPI) folderAddress(ctx *plugin.Ctx) (string, error) {
 	return util.OrStr(base, "https://api.openai.com/v1"), nil
 }
 
+// FolderNames is the variable that Codex needs beside its folder then, for
+// doctor's word about a prefix that drops some.
+func (a *OpenAIAPI) FolderNames(ctx *plugin.Ctx) []string {
+	if base, err := a.folderAddress(ctx); err != nil || base == "" { // the launch says an error
+		return nil
+	}
+	return []string{"AJX_OPENAI_API_KEY"}
+}
+
 // putProviderInFolder: while Codex runs, its own folder says where the key goes
 // (folderAddress), and under which name it finds that key: one of ajx's own,
 // which no shell profile on the way sets. takeOut ends that.

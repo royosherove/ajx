@@ -125,6 +125,8 @@ func TestParityOpenAIKeyReachesCodex(t *testing.T) {
 			more: "[runner]\ntype = \"wrapper\"\nprefix = [\"env\", \"-uCODEX_HOME\", \"-uCODEX_API_KEY\"]\n", doctor: 4},
 		{name: "a gateway and a prefix that brings another key", version: "180", auth: strings.Replace(profile, " }", ", OPENAI_BASE_URL = \"https://gateway.example/v1\" }", 1),
 			more: "[runner]\ntype = \"wrapper\"\nprefix = [\"bash\", \"-c\", \". @DIR@/keys; exec \\\"$@\\\"\", \"bash\"]\n", doctor: 4, who: "openai at https://gateway.example/v1"},
+		{name: "a prefix that drops the variables", version: "180", doctor: 4, says: "AJX_OPENAI_API_KEY (sign-in)",
+			more: "[runner]\ntype = \"wrapper\"\nprefix = [\"env\", \"-i\", \"PATH=@DIR@/bin:/usr/bin:/bin\"]\n"},
 		{name: "a prefix that brings another key and address", version: "100",
 			more:   "[runner]\ntype = \"wrapper\"\nprefix = [\"bash\", \"-c\", \". @DIR@/keys; export OPENAI_BASE_URL=https://other.example; exec \\\"$@\\\"\", \"bash\"]\n",
 			doctor: 1, says: "OPENAI_BASE_URL"},

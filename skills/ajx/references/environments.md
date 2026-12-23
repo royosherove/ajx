@@ -227,7 +227,8 @@ there. Set key and address up on that side and use the auth type `inherit`.
 
 An `OPENAI_BASE_URL` (a gateway) goes to Codex as its setting `openai_base_url` too, because newer versions do not read the
 variable. (Behind a `runner.prefix` or in a docker runner it stands, as a model provider `ajx`, in the `config.toml` of the clean Codex folder of the attempt
-while Codex runs, so it is lost together with that folder.) It stands in the process list, so one that holds a user, a password or a query is refused: use `codex-provider`, with the secret in a
+while Codex runs, so it is lost together with that folder. A prefix that passes variables on
+by name has to name `CODEX_HOME` and `AJX_OPENAI_API_KEY`, the key for that provider.) It stands in the process list, so one that holds a user, a password or a query is refused: use `codex-provider`, with the secret in a
 variable that its `env_key` or `env_http_headers` names.
 AJX does not give Codex a gateway's key without its address, so the address belongs beside the key: write `OPENAI_BASE_URL` in
 the `env` of the auth profile, with a profile of its own for each address (OpenAI's own is `https://api.openai.com/v1`).
