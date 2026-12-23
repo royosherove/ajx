@@ -123,7 +123,7 @@ func TestStopNeverSignalsWhenTheFileNamesNoUsableProcess(t *testing.T) {
 		"pid one":      `{"pid": 1, "port": 1, "token": "x"}`,
 		"pid negative": `{"pid": -1, "port": 1, "token": "x"}`,
 		"pid group":    `{"pid": -` + itoa(os.Getpid()) + `, "port": 1, "token": "x"}`,
-		"pid huge":     `{"pid": ` + itoa(1<<32+os.Getpid()) + `, "port": 1, "token": "x"}`,
+		"pid huge":     `{"pid": ` + strconv.FormatInt(1<<32+int64(os.Getpid()), 10) + `, "port": 1, "token": "x"}`,
 		"pid true":     `{"pid": true, "port": 1, "token": "x"}`,
 		"pid marks":    `{"pid": "` + strings.Join(strings.Split(itoa(os.Getpid()), ""), "_") + `", "port": 1, "token": "x"}`,
 		"pid text":     `{"pid": "soon", "port": 1, "token": "x"}`,
