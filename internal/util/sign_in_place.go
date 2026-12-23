@@ -37,7 +37,9 @@ var signInPlaces = struct {
 	known map[string]SignInPlace // as this process first saw them, or as they were when the last attempt began
 	sums  map[[32]byte]bool      // all that a sign-in held while this process looked
 	trial map[string]bool        // places that a command of the trial made: not the person's
-}{known: map[string]SignInPlace{}, sums: map[[32]byte]bool{}, trial: map[string]bool{}}
+	made  map[string]bool        // the same in the person's own folder: looked after, until a command of the trial removes it
+	ended map[string]bool        // those that one removed
+}{known: map[string]SignInPlace{}, sums: map[[32]byte]bool{}, trial: map[string]bool{}, made: map[string]bool{}, ended: map[string]bool{}}
 
 // readSignIn reads what can be a sign-in: a regular file, not large.
 func readSignIn(file string) ([]byte, error) {
@@ -169,7 +171,8 @@ func SignInAway(places []SignInPlace, copyOf, copied string) string {
 func trialsOwn(path string) bool {
 	signInPlaces.mu.Lock()
 	defer signInPlaces.mu.Unlock()
-	return signInPlaces.trial[path]
+	_, err := os.Lstat(path)
+	return signInPlaces.trial[path] || signInPlaces.ended[path] && err != nil
 }
 
 // TrialCommands is called before commands of the trial's own run, as its setup,
@@ -180,7 +183,9 @@ func trialsOwn(path string) bool {
 //   - removed: the places that were there before and are gone. No agent of this
 //     attempt ran meanwhile, so for this attempt that is no loss. An agent of
 //     another attempt can have done it: that attempt still looks for them.
-func TrialCommands(sp M) func() (own, removed []string) {
+//   - made: as own, but in the person's own folder. Such a sign-in is looked after
+//     as the person's, until a command of the trial removes it again.
+func TrialCommands(sp M) func() (own, removed, made []string) {
 	var paths []string
 	for _, file := range SignInFiles(sp) {
 		for _, path := range []string{filepath.Dir(file), file} {
@@ -190,11 +195,16 @@ func TrialCommands(sp M) func() (own, removed []string) {
 		}
 	}
 	there, began := map[string]bool{}, time.Now().Add(-time.Second) // a disk's clock can be behind
+	signInPlaces.mu.Lock()
 	for _, path := range paths {
 		_, err := os.Lstat(path)
 		there[path] = err == nil
+		if signInPlaces.made[path] { // from now on it can go at any moment, also for an attempt beside this one
+			signInPlaces.ended[path] = true
+		}
 	}
-	return func() (own, removed []string) {
+	signInPlaces.mu.Unlock()
+	return func() (own, removed, made []string) {
 		signInPlaces.mu.Lock()
 		defer signInPlaces.mu.Unlock()
 		for _, path := range paths {
@@ -205,19 +215,27 @@ func TrialCommands(sp M) func() (own, removed []string) {
 			}
 			personal := home == filepath.Join(Home(), ".codex") || home == OwnCodexHome()
 			_, known := signInPlaces.known[path] // then it was only away for a while
-			if err == nil && !there[path] && !known && !personal && changedSince(path, began) {
-				signInPlaces.trial[path] = true
+			if err == nil && !there[path] && !known && changedSince(path, began) {
+				if delete(signInPlaces.ended, path); personal {
+					signInPlaces.made[path] = true
+				} else {
+					signInPlaces.trial[path] = true
+				}
 			}
 			if signInPlaces.trial[path] {
 				own = append(own, path)
 			} else if there[path] && errors.Is(err, fs.ErrNotExist) {
 				removed = append(removed, path)
-				if !personal {
-					delete(signInPlaces.known, path) // it is no reason to refuse later attempts
-				}
+				delete(signInPlaces.known, path) // it is no reason to refuse later attempts
+				delete(signInPlaces.made, path)
+			} else if err == nil {
+				delete(signInPlaces.ended, path)
+			}
+			if signInPlaces.made[path] {
+				made = append(made, path)
 			}
 		}
-		return own, removed
+		return own, removed, made
 	}
 }
 
@@ -231,10 +249,17 @@ func changedSince(path string, then time.Time) bool {
 	return ok && !changeTime(st).Before(then)
 }
 
-// TrialSignIns is for a later process: the places that TrialCommands returned.
-func TrialSignIns(paths []string) {
+// TrialSignIns is for a later process: what TrialCommands returned as own and made.
+func TrialSignIns(paths, made []string) {
 	signInPlaces.mu.Lock()
 	defer signInPlaces.mu.Unlock()
+	for _, path := range made {
+		if _, err := os.Lstat(path); err == nil {
+			signInPlaces.made[path] = true
+		} else { // a teardown can have removed it, of this attempt or of another
+			signInPlaces.ended[path] = true
+		}
+	}
 	for _, path := range paths {
 		signInPlaces.trial[path] = true
 		delete(signInPlaces.known, path)
@@ -268,6 +293,14 @@ func PlacesFrom(record any) (places []SignInPlace) {
 		places = append(places, SignInPlace{Path: S(one["path"]), Real: S(one["real"]), Number: S(one["number"])})
 	}
 	return places
+}
+
+// RenewedSince: file has a later renewal than copied. So with a copied that is
+// still as ajx made it, the person's own Codex can have renewed file.
+func RenewedSince(file, copied string) bool {
+	now, err := signInPlace(file, false)
+	before, copyErr := signInPlace(copied, false)
+	return err == nil && copyErr == nil && !before.renewed.IsZero() && now.renewed.After(before.renewed)
 }
 
 // OtherContent: file is not there, or holds something else than data that has no
@@ -346,7 +379,8 @@ func looksLikeSignIn(data []byte) bool {
 		return false
 	}
 	tokens := MapOr(form["tokens"])
-	if S(tokens["access_token"])+S(tokens["refresh_token"])+S(tokens["id_token"]) != "" {
+	token := S(tokens["access_token"])+S(tokens["refresh_token"])+S(tokens["id_token"]) != ""
+	if token && S(form["last_refresh"]) != "" {
 		return true
 	}
 	_, mode := form["auth_mode"]
@@ -363,7 +397,7 @@ func looksLikeSignIn(data []byte) bool {
 			other = true
 		}
 	}
-	return S(form["OPENAI_API_KEY"]) != "" && (mode || !other)
+	return (token || S(form["OPENAI_API_KEY"]) != "") && (mode || !other && len(form) > 1) // alone it is as often an app's
 }
 
 // FileMark tells later whether a file is still the one it was, without a word of
@@ -447,18 +481,37 @@ func eachFile(dir string, mayOpen bool, visit func(path string, data []byte)) (u
 // UnsureCall begins what TakeCopiesOut says.
 const UnsureCall = "ajx cannot tell whether it is one: "
 
+func inPlaceNow(places []SignInPlace) map[[32]byte]bool {
+	sums := map[[32]byte]bool{}
+	for _, p := range places {
+		if data := SignInContent(p.Path); p.Number == "" && len(data) > 0 {
+			sums[sha256.Sum256(data)] = true
+		}
+	}
+	return sums
+}
+
+// SameAsInPlace: those of paths that hold the same as a sign-in in its place now,
+// and the others: such a one can be the only file.
+func SameAsInPlace(paths []string, places []SignInPlace) (same, others []string) {
+	inPlace := inPlaceNow(places)
+	for _, path := range paths {
+		if data, err := readSignIn(path); err == nil && inPlace[sha256.Sum256(data)] {
+			same = append(same, path)
+		} else {
+			others = append(others, path)
+		}
+	}
+	return same, others
+}
+
 // OtherSignIn is for what an ajx that was killed left: its folders, that would be
 // deleted now. why is not empty when one holds what can be a sign-in and is not the
 // same as one that is in its place: the person can have signed in again meanwhile.
 // copied: their auth.json was a copy of the person's, so it counts in any form.
-// Else an auth plugin can have made it.
-func OtherSignIn(folders []string, copied bool, places []SignInPlace) (why string) {
-	inPlace := map[[32]byte]bool{}
-	for _, p := range places {
-		if data := SignInContent(p.Path); p.Number == "" && len(data) > 0 {
-			inPlace[sha256.Sum256(data)] = true
-		}
-	}
+// Else an auth plugin can have made it. ours is ajx's own copy, as it made it.
+func OtherSignIn(folders []string, copied bool, ours string, places []SignInPlace) (why string) {
+	inPlace := inPlaceNow(places)
 	var all []string
 	for _, folder := range folders {
 		copies, alike, unread := CopiesIn(folder, "", places)
@@ -475,13 +528,14 @@ func OtherSignIn(folders []string, copied bool, places []SignInPlace) (why strin
 			}
 		}
 	}
-	if len(all) > 0 {
+	if all = slices.DeleteFunc(all, func(path string) bool { return path == ours }); len(all) > 0 {
 		return UnsureCall + listed(all)
 	}
 	return ""
 }
 
-func hasFile(places []SignInPlace) bool {
+// HasFile: a sign-in file is among places, not only its folder.
+func HasFile(places []SignInPlace) bool {
 	return slices.ContainsFunc(places, func(p SignInPlace) bool { return p.Number == "" })
 }
 
@@ -495,8 +549,8 @@ func TakeCopiesOut(dir string, places []SignInPlace, contents ...[]byte) (why st
 	if len(copies) > 0 {
 		TellSignIn("An agent copied your Codex sign-in into the folder of a report call. ajx took the copy out: " + listed(copies) + ".")
 	}
-	if hasFile(places) {
-		unsure = append(unsure, unread...)
+	if unsure = append(unsure, unread...); !HasFile(places) { // no agent could reach one
+		return ""
 	}
 	if len(unsure) > 0 {
 		return UnsureCall + listed(unsure)
