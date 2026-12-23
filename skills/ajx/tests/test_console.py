@@ -615,15 +615,28 @@ class ServerTest(ServerCase):
             for path in ("session", "ticket", "check", "start", "stop", "again", "restart", "shutdown", "stages", "report",
                          "export", "plan/preview", "plan/save", "prompt", "settings", "trial-text", "fresh-output",
                          "add-attempt", "message"):
-                status, _, _ = self.request("/api/" + path, {"ticket": value, "text": "x"}, token=False, headers=hdrs)
+                status, _, _ = self.request("/api/" + path, {"text": "x"}, token=False, headers=hdrs)
                 self.assertEqual(status, 403, path)
             for path in ("ping", "state", "trial-text"):
                 self.assertEqual(self.request("/api/" + path, token=False, headers=hdrs)[0], 403, path)
+        self.assertEqual(self.request("/api/session", {"ticket": value}, token=False)[0], 410)
         self.assertEqual(self.trial.read_bytes(), before)
         # A file that holds the key (server.json when the output folder is the trial's own, or a copy of
         # it in a workspace) must not hand it to one who has only the cookie.
         write_json(report.with_name("copy.json"), {"token": key})
-        self.assertEqual(self.request("/files/runs/demo-r1/copy.json", token=False, headers={"Cookie": cookie})[0], 404)
+        # Nor to another console's: a trial made inside this one's output or in a worker's workspace.
+        write_json(report.with_name("state.json"), {"paths": {"workspace": str(report.parent)}})
+        report.with_name("out.txt").write_text("done")
+        other, logs = report.with_name("t") / ".ajx-console", console.state_dir(self.trial) / "logs"
+        for folder in (other, logs):
+            folder.mkdir(parents=True, exist_ok=True)
+        write_json(other / "server.json", {"token": "another"})
+        (logs / "1.log").write_text("log")
+        for path, want in (("/files/runs/demo-r1/copy.json", 404), ("/workspace/demo-r1/copy.json", 404),
+                           ("/files/runs/demo-r1/t/.ajx-console/server.json", 404),
+                           ("/workspace/demo-r1/t/.ajx-console/server.json", 404),
+                           ("/workspace/demo-r1/out.txt", 200), ("/logs/1.log", 200)):
+            self.assertEqual(self.request(path, token=False, headers={"Cookie": cookie})[0], want, path)
 
     def test_a_one_time_link_opens_the_page_once(self):
         key = self.info["token"]
@@ -634,13 +647,13 @@ class ServerTest(ServerCase):
         status, headers, raw = self.request("/api/session", {"ticket": ticket}, token=False)
         self.assertEqual((status, json.loads(raw)["token"] == key, bool(headers["Set-Cookie"])), (200, True, True))
         status, _, raw = self.request("/api/session", {"ticket": ticket}, token=False)
-        self.assertEqual((status, key.encode() in raw), (403, False))
+        self.assertEqual((status, key.encode() in raw), (410, False))
         # A tab that has the key already stays in, whatever its link says.
         self.assertEqual(self.request("/api/session", {"ticket": ticket})[0], 200)
         old = self.app.new_ticket()
         self.app.tickets[old] = time.monotonic() - 1
-        self.assertEqual(self.request("/api/session", {"ticket": old}, token=False)[0], 403)
-        for bad in (None, "", 1, [], {}, "x"):
+        self.assertEqual(self.request("/api/session", {"ticket": old}, token=False)[0], 410)
+        for bad in (None, "", 1, [], {}):
             self.assertEqual(self.request("/api/session", {"ticket": bad}, token=False)[0], 403, bad)
         # An older console knows no tickets: no link, rather than one with the key.
         self.assertIsNone(console._browser_link({**self.info, "token": "not-its-key"}))
@@ -1000,6 +1013,18 @@ class CliTest(DemoCase):
         self.assertEqual(len(set(opened)), 2)
         for link in opened:
             self.assertTrue("/#ticket=" in link and info["token"] not in link, "the browser got the key")
+
+    def test_a_console_in_the_terminal_opens_the_browser_without_its_key(self):
+        opened, served = [], []
+        server = mock.Mock()   # it ends at once: only the opening is of interest
+        server.serve_forever.return_value = None
+        app = console.App(self.trial, "synthetic-key", 1)
+        app.port = 1
+        with mock.patch.object(console, "make_server", return_value=(server, app, {"url": "http://127.0.0.1:1/#token=synthetic-key"})), \
+             mock.patch.object(console.webbrowser, "open", opened.append), mock.patch.object(console.signal, "signal"):
+            console.serve(self.trial, open_browser=True, announce=served.append, foreground=True)
+        self.assertIn("synthetic-key", served[0])
+        self.assertEqual((len(opened), "/#ticket=" in opened[0], "synthetic-key" in opened[0]), (1, True, False))
 
     def test_an_older_console_is_not_opened_with_its_key(self):
         cli, out, opened = _cli(), io.StringIO(), []

@@ -194,24 +194,25 @@ func (a *app) dispatch(r *http.Request) (resp response) {
 	if method == "POST" && path == "/api/session" {
 		return a.session(r)
 	}
-	if !same(r.Header.Get("X-AJX-Token"), a.token) {
+	keyed := same(r.Header.Get("X-AJX-Token"), a.token)
+	if !keyed {
 		if !a.viewing(r, method, path) {
 			return jsonResponse(403, M{"error": needKey}, nil)
 		}
-		defer func() { // a file can hold the key (server.json, a copy of it): the cookie must not lead to it
+		defer func() { // a file can hold the key (a copy of server.json, say): the cookie must not lead to it
 			if bytes.Contains(resp.body, []byte(a.token)) {
 				resp = notFound()
 			}
 		}()
 	}
 	if method == "GET" && strings.HasPrefix(path, "/files/") {
-		return a.file(path[len("/files/"):])
+		return a.file(path[len("/files/"):], keyed)
 	}
 	if method == "GET" && strings.HasPrefix(path, "/logs/") {
 		return a.log(path[len("/logs/"):])
 	}
 	if method == "GET" && strings.HasPrefix(path, "/workspace/") {
-		return a.workspaceFile(path[len("/workspace/"):])
+		return a.workspaceFile(path[len("/workspace/"):], keyed)
 	}
 	body, raw := M{}, []byte("{}")
 	if method == "POST" {
@@ -516,7 +517,7 @@ func (a *app) session(r *http.Request) response {
 		answer["token"] = a.token
 	} else if !same(r.Header.Get("X-AJX-Token"), a.token) {
 		if ticket != "" {
-			return jsonResponse(403, M{"error": spentTicket}, nil)
+			return jsonResponse(410, M{"error": spentTicket}, nil)
 		}
 		return jsonResponse(403, M{"error": needKey}, nil)
 	}
@@ -570,7 +571,18 @@ func (a *app) static(name, ctype string, csp bool) response {
 
 func notFound() response { return jsonResponse(404, M{"error": "not found"}, nil) }
 
-func (a *app) file(rel string) response {
+// consoleState: target is in a console's own folder, where that console's key
+// is. It can be another trial's, made inside this one's output or workspace.
+func consoleState(target string) bool {
+	for _, part := range strings.Split(target, string(os.PathSeparator)) {
+		if strings.EqualFold(part, ".ajx-console") {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *app) file(rel string, keyed bool) response {
 	sp, _ := load(a.trial)
 	root := resolvePath(outputDir(a.trial, sp))
 	name, err := url.PathUnescape(rel)
@@ -585,7 +597,7 @@ func (a *app) file(rel string) response {
 	}
 	inside := target == root || strings.HasPrefix(target, root+string(os.PathSeparator))
 	ctype, known := contentTypes[pySuffix(filepath.Base(target))]
-	if !inside || !isFile(target) || !known {
+	if !inside || !isFile(target) || !known || !keyed && consoleState(target) {
 		return notFound()
 	}
 	data, err := os.ReadFile(target)
@@ -602,7 +614,7 @@ func (a *app) file(rel string) response {
 
 // workspaceFile is a file the worker wrote, as plain text (or a download),
 // from inside its workspace only.
-func (a *app) workspaceFile(rel string) response {
+func (a *app) workspaceFile(rel string, keyed bool) response {
 	runID, inner, _ := strings.Cut(pyUnquote(rel), "/")
 	sp, _ := load(a.trial)
 	d := filepath.Join(outputDir(a.trial, sp), "runs", pyfmt.Name(runID))
@@ -615,7 +627,7 @@ func (a *app) workspaceFile(rel string) response {
 		target = inner // pathlib: an absolute part replaces the root
 	}
 	target, base := resolvePath(target), resolvePath(root)
-	if !(target == base || strings.HasPrefix(target, base+string(os.PathSeparator))) || !isFile(target) {
+	if !(target == base || strings.HasPrefix(target, base+string(os.PathSeparator))) || !isFile(target) || !keyed && consoleState(target) {
 		return notFound()
 	}
 	f, err := os.Open(target)
@@ -807,7 +819,7 @@ func ticketLink(port any, ticket string) string {
 }
 
 // browserLink is a link for the browser's command line, with a one-time ticket
-// in place of the key; "" when the console on info's port gives none (an older ajx).
+// in place of the key; "" when the console on info's port gives none (an older ajx, or one that is ending).
 func browserLink(info M) string {
 	ticket := util.S(askServer(info, "POST", "/api/ticket", strings.NewReader("{}"), 5*time.Second)["ticket"])
 	if ticket == "" {

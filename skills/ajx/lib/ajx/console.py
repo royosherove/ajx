@@ -2674,7 +2674,8 @@ def _handler(app):
             if app.use_ticket(ticket):
                 answer["token"] = app.token
             elif not self._has_key():
-                return self._json(403, {"error": SPENT_TICKET if ticket and isinstance(ticket, str) else NEED_KEY})
+                spent = ticket and isinstance(ticket, str)
+                return self._json(410 if spent else 403, {"error": SPENT_TICKET if spent else NEED_KEY})
             self._json(200, answer, cookie=f"ajx_console_{app.port}={app.view}; HttpOnly; SameSite=Lax; Path=/")
 
         def _body(self):
@@ -2688,15 +2689,16 @@ def _handler(app):
                 raise ConsoleError("request too large or malformed")
             try:
                 data = json.loads(self.rfile.read(length) or b"{}")
-            except ValueError:
+            except (ValueError, RecursionError):
                 raise ConsoleError("the request body is not valid JSON") from None
             if not isinstance(data, dict):
                 raise ConsoleError("expected a JSON object")
             return data
 
-        def _send_file(self, data, ctype, extra=None):
-            # A file can hold the key (server.json, a copy of it): the cookie must not lead to it.
-            if self._cookie_only and app.token.encode() in data:
+        def _send_file(self, target, data, ctype, extra=None):
+            # The cookie must not lead to a key: not to a console's own folder (it can be another trial's,
+            # made inside this one's output or workspace), and not to a file that holds this console's key.
+            if self._cookie_only and (".ajx-console" in map(str.lower, target.parts) or app.token.encode() in data):
                 return self._json(404, {"error": "not found"})
             self._send(200, data, ctype, extra)
 
@@ -2728,7 +2730,7 @@ def _handler(app):
                 return self._json(404, {"error": "not found"})
             # Reports quote worker output: run them as an opaque origin, without the console's cookie.
             extra = {"Content-Security-Policy": REPORT_CSP} if target.suffix in (".html", ".svg") else None
-            self._send_file(target.read_bytes(), CONTENT_TYPES[target.suffix], extra)
+            self._send_file(target, target.read_bytes(), CONTENT_TYPES[target.suffix], extra)
 
         def _workspace_file(self, rel):
             """A file the worker wrote, as plain text (or a download), from inside its workspace only."""
@@ -2751,13 +2753,13 @@ def _handler(app):
             except UnicodeDecodeError:
                 safe = urllib.parse.quote(target.name, safe="")  # the worker chose this name: percent-encode it
                 ctype, extra = "application/octet-stream", {"Content-Disposition": f"attachment; filename*=UTF-8''{safe}"}
-            self._send_file(data, ctype, extra)
+            self._send_file(target, data, ctype, extra)
 
         def _log(self, name):
             target = state_dir(app.trial) / "logs" / Path(urllib.parse.unquote(name)).name
             if not target.is_file():
                 return self._json(404, {"error": "not found"})
-            self._send_file(target.read_bytes(), "text/plain; charset=utf-8")
+            self._send_file(Path(target.name), target.read_bytes(), "text/plain; charset=utf-8")   # its folder is the console's own
 
     return Handler
 
@@ -2792,7 +2794,7 @@ def _ticket_link(port, ticket):
 
 def _browser_link(info):
     """A link for the browser's command line, with a one-time ticket in place of the key; None when the
-    console on info's port gives none (an older ajx)."""
+    console on info's port gives none (an older ajx, or one that is ending)."""
     ticket = (_ask_server(info, "/api/ticket", b"{}", 5) or {}).get("ticket")
     return _ticket_link(info["port"], ticket) if ticket else None
 

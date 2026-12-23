@@ -50,7 +50,8 @@ browser's command line: it holds a ticket that works once, for two minutes. A ti
 or is too old shows **This link was used already, or is too old**. If the page never opened for you,
 someone else may have used it: run `ajx console stop trials/my-cli`, then open the console again.
 A console that an older ajx started gives no ticket. The command then says `Not opened in the
-browser: ...` and prints the link for you to open.
+browser: ...` and prints the link for you to open. After an update, stop such a console and open it
+again: until then its cookie still holds the key.
 
 The page sends the key itself, in a header. Its cookie, which a browser also sends to other servers
 on `127.0.0.1`, holds another value: that one opens reports, logs and the worker's files, and cannot

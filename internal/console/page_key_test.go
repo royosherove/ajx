@@ -43,7 +43,7 @@ func TestTheCookieOpensFilesAndNothingElse(t *testing.T) {
 		for _, path := range []string{"session", "ticket", "check", "start", "stop", "again", "restart", "shutdown", "stages",
 			"report", "export", "plan/preview", "plan/save", "prompt", "settings", "trial-text", "fresh-output",
 			"add-attempt", "message"} {
-			if status, _, _ := ts.request("/api/"+path, M{"ticket": value, "text": "x"}, false, h); status != 403 {
+			if status, _, _ := ts.request("/api/"+path, M{"text": "x"}, false, h); status != 403 {
 				t.Errorf("POST %s with the cookie's value: %d", path, status)
 			}
 		}
@@ -53,6 +53,9 @@ func TestTheCookieOpensFilesAndNothingElse(t *testing.T) {
 			}
 		}
 	}
+	if status, _, _ := ts.request("/api/session", M{"ticket": value}, false, nil); status != 410 {
+		t.Errorf("the cookie's value as a ticket: %d", status)
+	}
 	if after, _ := os.ReadFile(ts.trial); string(after) != string(before) {
 		t.Fatal("the trial changed")
 	}
@@ -61,6 +64,26 @@ func TestTheCookieOpensFilesAndNothingElse(t *testing.T) {
 	put("copy.json", `{"token": "`+key+`"}`)
 	if status, _, _ := ts.request("/files/runs/demo-r1/copy.json", nil, false, map[string]string{"Cookie": cookie}); status != 404 {
 		t.Fatalf("a file with the key: %d", status)
+	}
+	// Nor to another console's: a trial made inside this one's output or in a worker's workspace.
+	put("state.json", `{"paths": {"workspace": "`+folder+`"}}`)
+	put("out.txt", "done")
+	logs := filepath.Join(StateDir(ts.trial), "logs")
+	for _, dir := range []string{logs, filepath.Join(folder, "t", ".ajx-console")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("t/.ajx-console/server.json", `{"token": "another"}`)
+	if err := os.WriteFile(filepath.Join(logs, "1.log"), []byte("log"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]int{"/files/runs/demo-r1/t/.ajx-console/server.json": 404,
+		"/workspace/demo-r1/t/.ajx-console/server.json": 404, "/workspace/demo-r1/copy.json": 404,
+		"/workspace/demo-r1/out.txt": 200, "/logs/1.log": 200} {
+		if status, _, _ := ts.request(path, nil, false, map[string]string{"Cookie": cookie}); status != want {
+			t.Errorf("%s with the cookie: %d, not %d", path, status, want)
+		}
 	}
 }
 
@@ -79,7 +102,7 @@ func TestAOneTimeLinkOpensThePageOnce(t *testing.T) {
 	if status != 200 || decode(t, raw)["token"] != key || headers.Get("Set-Cookie") == "" {
 		t.Fatalf("first use: %d", status)
 	}
-	if status, _, raw := ts.request("/api/session", M{"ticket": ticket}, false, nil); status != 403 || strings.Contains(string(raw), key) {
+	if status, _, raw := ts.request("/api/session", M{"ticket": ticket}, false, nil); status != 410 || strings.Contains(string(raw), key) {
 		t.Fatalf("second use: %d", status)
 	}
 	// A tab that has the key already stays in, whatever its link says.
@@ -90,10 +113,10 @@ func TestAOneTimeLinkOpensThePageOnce(t *testing.T) {
 	ts.s.app.ticketMu.Lock()
 	ts.s.app.tickets[old] = time.Now().Add(-time.Second)
 	ts.s.app.ticketMu.Unlock()
-	if status, _, _ := ts.request("/api/session", M{"ticket": old}, false, nil); status != 403 {
+	if status, _, _ := ts.request("/api/session", M{"ticket": old}, false, nil); status != 410 {
 		t.Fatalf("an old ticket: %d", status)
 	}
-	for _, bad := range []any{nil, "", 1, []any{}, M{}, "x"} {
+	for _, bad := range []any{nil, "", 1, []any{}, M{}} {
 		if status, _, _ := ts.request("/api/session", M{"ticket": bad}, false, nil); status != 403 {
 			t.Fatalf("ticket %v: %d", bad, status)
 		}
@@ -122,14 +145,24 @@ func TestTheBrowsersCommandLineHoldsNoKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	other := newDemo(t, "0") // a console kept in the terminal opens the browser itself
+	done := make(chan error, 1)
+	go func() {
+		done <- Serve(other.trial, ServeOpts{Idle: 300 * time.Millisecond, OpenBrowser: true, Foreground: true,
+			Announce: func(link string) { info["served"] = link }})
+	}()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
 	if again["url"] != info["url"] || !strings.HasSuffix(util.S(info["url"]), "/#token="+util.S(info["token"])) {
 		t.Fatal("the printed link stays the same and works by hand")
 	}
-	if len(opened) != 2 || opened[0] == opened[1] {
+	if len(opened) != 3 || opened[0] == opened[1] {
 		t.Fatalf("opened %d links", len(opened))
 	}
+	_, served, _ := strings.Cut(util.S(info["served"]), "/#token=")
 	for _, link := range opened {
-		if !strings.Contains(link, "/#ticket=") || strings.Contains(link, util.S(info["token"])) {
+		if !strings.Contains(link, "/#ticket=") || strings.Contains(link, util.S(info["token"])) || strings.Contains(link, served) {
 			t.Fatal("the browser got the key on its command line")
 		}
 	}

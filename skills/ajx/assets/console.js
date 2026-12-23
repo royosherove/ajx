@@ -3772,9 +3772,12 @@
   }
 
   // A new link pasted into this tab changes only the part after #, so the page would not load again.
-  addEventListener("hashchange", () => {
+  addEventListener("hashchange", async () => {
     const next = new URLSearchParams(location.hash.slice(1));
-    if ((next.get("token") || next.get("ticket")) && (!ui.snap || ui.offline === "auth")) location.reload();
+    if (!next.get("token") && !next.get("ticket")) return;
+    if (!ui.stopped && ui.snap) await refresh(false);  // the console may have restarted since the last update
+    if (ui.stopped || ui.offline || !ui.snap) location.reload();
+    else history.replaceState(null, "", location.pathname + location.search);  // this page works: keep what is typed in it
   });
 
   document.querySelectorAll("#tabs button").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
@@ -3791,7 +3794,8 @@
       if (res.token) { TOKEN = res.token; sessionStorage.setItem(KEY, TOKEN); }
       used();
     } catch (e) {
-      if (e.status === 403) { used(); showNoKey(ticket); return; }
+      if (e.status === 410) { used(); showNoKey(true); return; }
+      if (e.status === 403) { showNoKey(); return; }
     }
     poll();
   })();
