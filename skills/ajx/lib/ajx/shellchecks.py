@@ -35,14 +35,16 @@ _HERE_DOC = re.compile(r"""(?:^|[^<])<<-?[ \t]*['"\\]?([A-Za-z_][A-Za-z0-9_]*)""
 _FUNCTION = re.compile(r"(?:^|[;\n])[ \t]*(?:function[ \t]+([A-Za-z_][A-Za-z0-9_-]*)[ \t]*(?:\([ \t]*\))?|([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\([ \t]*\))[ \t\n]*\{(?:\$\{[^}]*\}|[^}])*\}")
 _COMMENT_LINE = re.compile(r"[ \t]*#")
 _BRACE_LINE = re.compile(r"([{}])[ \t]*\n")  # the operator takes one space with it, and must leave the new line
-_UNREADABLE = re.compile(r"=~|\beval\b|[<>]\(|;;|[A-Za-z0-9_-][ \t]*\([ \t]*\)[ \t\n]*[{(]|\btrap\b[^\n]*\bERR\b", re.A)
+_UNREADABLE = re.compile(r"=~|=\(|\(\(|\[\[[^\]]*\(|\beval\b|[<>]\(|;;|[A-Za-z0-9_-][ \t]*\([ \t]*\)[ \t\n]*[{(]|\btrap\b[^\n]*\bERR\b", re.A)
 _LONGEST = 20_000  # characters of a command that are read at all
 _ASKS_FOR = re.compile(r"\b(?:command[ \t]+-[vV]|which|type|hash)[ \t]+([A-Za-z0-9_.+-]+)", re.A)
+_NO_PROGRAM = re.compile(r"'[^']*'(?:\\''[^']*')+|\$\(\([^()]*\)\)")  # it's in quotes, and sums
+_LISTS = re.compile(r"=\(|\(\(|\[\[[^\]]*\(")  # arrays, sums, patterns
 _ASKS_RESULT = re.compile(r"\$\?|PIPESTATUS")
 _INNER_SHELL = re.compile(r"""(\b(?:ba|da|z)?sh((?:[ \t]+(?:-[A-Za-z]+|pipefail|errexit))*)[ \t]+-([A-Za-z]*)c[ \t]+['"])""", re.A)
 # a script in quotes, another quoted text, or a comment
 _QUOTED = re.compile(r"""(\b(?:(?:ba|da|z)?sh\s+(?:-\S+\s+(?:pipefail\s+)?)*?-[a-z]*c|eval)\s+(?:'[^']*'|"(?:[^"\\]|\\.)*"))|"""
-                     r"""'[^']*'|"(?:[^"$`\\]|\\.|\$\((?:[^()"]|"[^"]*"|\([^()]*\))*\)|\$[^("`]|`[^`"]*`)*"|\$\{[^}]*\}|\$\(\([^()]*\)\)|(?:^|\s)#[^\n]*""", re.A | re.M)
+                     r"""'[^']*'(?:\\''[^']*')*|"(?:[^"$`\\]|\\.|\$\((?:[^()"]|"[^"]*"|\([^()]*\))*\)|\$[^("`]|`[^`"]*`)*"|\$\{[^}]*\}|\$\(\([^()]*\)\)|(?:^|\s)#[^\n]*""", re.A | re.M)
 _ERREXIT = re.compile(r"(?:^| )-[A-Za-z]*e|(?:^| )-[A-Za-z]*o errexit")
 _NO_ERREXIT = re.compile(r"(?:^| )\+[A-Za-z]*e")
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9.+-]*(?:_[A-Za-z0-9.+_-]+)?")
@@ -344,6 +346,9 @@ def programs(cmd):
     asked = set(_ASKS_FOR.findall(text))
     if re.search(r"\bPATH=|(?:^|[;&|\n(])[ \t]*(?:\.|source)[ \t]|\balias\b|;;", text, re.A):
         return []
+    text = _NO_PROGRAM.sub("_", text)
+    if _LISTS.search(text):
+        return []
     out = []
     for part in erroroutput.command_parts(text):
         words = part.text.split()
@@ -429,7 +434,7 @@ def program_missing(check, res):
         # only the check's own shell or script, and what the check itself names: a product can print such lines too
         ours = m["module"] or m["words"] == "not found" and (m["where"] in _OUR_SHELLS and name in run or m["where"] not in _OUR_SHELLS and m["line"] and m["where"] in run)
         if could_not or ours:
-            said = line
+            said = line if name in run else line.replace(name, "...", 1)  # not in the trial's words: it can be a secret's value
             break
     if not said and not could_not or passed and _answered(run, name):
         return ""

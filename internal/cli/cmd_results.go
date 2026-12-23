@@ -223,7 +223,7 @@ func resultsDoc(path string) (int, util.M, error) {
 		if state == "finished" {
 			finished++
 		}
-		if s["verified"] == "succeeded" && len(util.List(s["checks_with_auth_errors"])) == 0 {
+		if s["verified"] == "succeeded" && len(util.List(s["checks_with_auth_errors"])) == 0 && len(util.List(s["checks_without_program"])) == 0 {
 			verified++
 		}
 		if run["review_status"] == "ready" {

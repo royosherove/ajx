@@ -44,12 +44,14 @@ var (
 	shellFunc   = regexp.MustCompile(`(?:^|[;\n])[ \t]*(?:function[ \t]+([A-Za-z_][A-Za-z0-9_-]*)[ \t]*(?:\([ \t]*\))?|([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\([ \t]*\))[ \t\n]*\{(?:\$\{[^}]*\}|[^}])*\}`)
 	commentLine = regexp.MustCompile(`^[ \t]*#`)
 	braceLine   = regexp.MustCompile(`([{}])[ \t]*\n`) // the operator takes one space with it, and must leave the new line
-	unreadable  = regexp.MustCompile(`=~|\beval\b|[<>]\(|;;|[A-Za-z0-9_-][ \t]*\([ \t]*\)[ \t\n]*[{(]|\btrap\b[^\n]*\bERR\b`)
+	unreadable  = regexp.MustCompile(`=~|=\(|\(\(|\[\[[^\]]*\(|\beval\b|[<>]\(|;;|[A-Za-z0-9_-][ \t]*\([ \t]*\)[ \t\n]*[{(]|\btrap\b[^\n]*\bERR\b`)
 	asksFor     = regexp.MustCompile(`\b(?:command[ \t]+-[vV]|which|type|hash)[ \t]+([A-Za-z0-9_.+-]+)`)
+	noProgram   = regexp.MustCompile(`'[^']*'(?:\\''[^']*')+|\$\(\([^()]*\)\)`) // it's in quotes, and sums
+	listsOrSums = regexp.MustCompile(`=\(|\(\(|\[\[[^\]]*\(`)
 	asksResult  = regexp.MustCompile(`\$\?|PIPESTATUS`)
 	// a script in quotes, another quoted text, or a comment
 	quotedOrComment = regexp.MustCompile(`(?m)(\b(?:(?:ba|da|z)?sh\s+(?:-\S+\s+(?:pipefail\s+)?)*?-[a-z]*c|eval)\s+(?:'[^']*'|"(?:[^"\\]|\\.)*"))|` +
-		"'[^']*'|\"(?:[^\"$`\\\\]|\\\\.|\\$\\((?:[^()\"]|\"[^\"]*\"|\\([^()]*\\))*\\)|\\$[^(\"`]|`[^`\"]*`)*\"|\\$\\{[^}]*\\}|\\$\\(\\([^()]*\\)\\)|(?:^|\\s)#[^\\n]*")
+		"'[^']*'(?:\\\\''[^']*')*|\"(?:[^\"$`\\\\]|\\\\.|\\$\\((?:[^()\"]|\"[^\"]*\"|\\([^()]*\\))*\\)|\\$[^(\"`]|`[^`\"]*`)*\"|\\$\\{[^}]*\\}|\\$\\(\\([^()]*\\)\\)|(?:^|\\s)#[^\\n]*")
 	keptText    = regexp.MustCompile(`_q([0-9]+)q_`)
 	innerShell  = regexp.MustCompile(`(\b(?:ba|da|z)?sh((?:[ \t]+(?:-[A-Za-z]+|pipefail|errexit))*)[ \t]+-([A-Za-z]*)c[ \t]+['"])`)
 	errexitOn   = regexp.MustCompile(`(?:^| )-[A-Za-z]*e|(?:^| )-[A-Za-z]*o errexit`)
@@ -555,6 +557,10 @@ func Programs(cmd string) []string {
 	for _, m := range asksFor.FindAllStringSubmatch(text, -1) {
 		asked[m[1]] = true
 	}
+	text = noProgram.ReplaceAllString(text, "_")
+	if listsOrSums.MatchString(text) {
+		return nil
+	}
 	var out []string
 	for _, p := range shellParts(text) {
 		words := strings.Fields(p.text)
@@ -682,7 +688,9 @@ func ProgramMissing(check, res util.M) string {
 			}
 		}
 		if couldNot || ours {
-			said = line
+			if said = line; !strings.Contains(run, name) { // not in the trial's words: it can be a secret's value
+				said = strings.Replace(line, name, "...", 1)
+			}
 			break
 		}
 	}

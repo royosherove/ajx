@@ -60,9 +60,13 @@ NOT_LOST = (
     "[ \"$(cat a)\" = \"1\" ] || exit 1\necho \"ok\"\nnpm run x || exit 1\nnpm test",
     "function die { echo \"$1\"; exit 1; }\nnpm run build || die \"b\"\nnpm test",
     "eval \"npm run x || exit 1\"\nnpm test",
+    "files=(a.txt b.txt)\nfor f in \"${files[@]}\"; do test -f \"$f\" || exit 1; done",
+    "grep -q 'it'\\''s; ok' note.txt",
+    "(( n > 3 ))\ntest -f a",
 )
 
 MISSING = (
+    ("a >&2; $MY_TOKEN x", 127, "/bin/sh: line 1: abcdQlongvalue: command not found", "(/bin/sh: line 1: ...: command not found)"),
     ("gone -q", 127, "/bin/sh: 1: gone: not found\n", "was not found (/bin/sh: 1: gone: not found). If the worker was to install it"),
     ("gone", 127, "", "was not found (exit 127)"),
     ("exit 127", 127, "some words\n", "was not found (exit 127)"),
@@ -111,7 +115,7 @@ class ShellChecksTest(unittest.TestCase):
             for cmd, want in {
                 "here && gone-1 -q": "gone-1", "timeout-x 5 here": "timeout-x", "test \"$(gone-2 .a f)\" = 1": "gone-2", "here | gone-3": "gone-3",
                 "./gone": "", "/opt/gone": "", "$TOOL x": "", "gone || here": "", "command -v gone && gone": "", ". env/bin/activate\ngone": "",
-                "PATH=$PWD/bin:$PATH gone": "", "test -f a; [ -f b ]; echo x": "", "if gone; then here; fi": "", "gone() { here; }\ngone": "",
+                "PATH=$PWD/bin:$PATH gone": "", "x=(gone b)": "", "(( gone > 3 ))": "", "here 'a'\\''; gone'": "", "test -f a; [ -f b ]; echo x": "", "if gone; then here; fi": "", "gone() { here; }\ngone": "",
             }.items():
                 with self.subTest(cmd=cmd):
                     spec = {"setup": [], "verify": [{"type": "shell", "name": "c", "run": cmd}]}

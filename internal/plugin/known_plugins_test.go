@@ -13,6 +13,10 @@ func TestPythonRegistrationsInEverySpelling(t *testing.T) {
 from ajx.plugins import register, register as reg
 NAME = "constant"
 x = 1  # @register("auth", "after-code")
+# to do; register("check", "after-a-comment")
+MORE = "use; register('check', 'in-more-text')"
+enc = codecs.register
+enc("check", "of-codecs")
 HELP = 'use @register("auth", "in-a-string")'
 @cli.command("auth", "another-library")
 @deco("harness", "another-library")
