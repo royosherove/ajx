@@ -1201,14 +1201,14 @@ def _ignore_marked(folder):
 
 
 def in_repository(folder):
-    folder = Path(folder).resolve()
+    folder = Path(os.path.realpath(folder))   # resolve() fails on a link to itself before Python 3.13
     return any(os.path.lexists(above / ".git") for above in (folder, *folder.parents))
 
 
 def _tracked_by_git(folder, siblings):
     """Whether git tracks a file in folder, or with `siblings` the reports in a folder beside it. None: git was not
     asked or gave no answer, as outside a repository."""
-    folder = Path(folder).resolve()
+    folder = Path(os.path.realpath(folder))   # resolve() fails on a link to itself before Python 3.13
     if not in_repository(folder.parent):
         return None   # and no question: on a Mac without its developer tools `git` opens a window
     env = {k: v for k, v in os.environ.items() if not re.fullmatch("GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)", k)}   # a hook's
