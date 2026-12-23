@@ -1817,6 +1817,8 @@ class EnvironmentRunner(Runner):
                         found = subprocess.run([*prefix, "container", "inspect", "--format", "{{json .ExecIDs}}",
                                                 started["container"]], env=_manager_env(), stdin=subprocess.DEVNULL,
                                                capture_output=True, text=True, timeout=5, start_new_session=True)
+                        if started["enough"].is_set():
+                            return  # ours ended meanwhile: what still runs is somebody else's
                         live = [known for known in json.loads(found.stdout or "null") or () if known not in started["others"]]
                         ends["id"] = live[0] if len(live) == 1 else None
                     started["id"] = started["id"] or ends["id"]
