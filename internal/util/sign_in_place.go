@@ -30,6 +30,8 @@ type SignInPlace struct {
 	sum        [32]byte
 	info       os.FileInfo
 	renewed    time.Time
+	link       bool // the file's own name was a link
+	turn       int  // how many commands of trials had begun; -1: one ran just then
 }
 
 var signInPlaces = struct {
@@ -41,6 +43,7 @@ var signInPlaces = struct {
 	ended map[string]bool        // those that one removed
 	setup map[string]bool        // all that were ever in made: when one is written again, that is a setup's doing too
 	busy  int                    // commands of trials that run now
+	turn  int                    // how many have begun
 	fresh map[string]bool        // not there when one of those began
 }{known: map[string]SignInPlace{}, sums: map[[32]byte]bool{}, trial: map[string]bool{}, made: map[string]bool{}, ended: map[string]bool{}, setup: map[string]bool{}, fresh: map[string]bool{}}
 
@@ -68,6 +71,7 @@ func signInPlace(path string, folder bool) (p SignInPlace, err error) {
 		p.Number, err = FolderNumber(p.Real)
 		return p, err
 	}
+	p.link = p.Real != filepath.Join(RealPath(filepath.Dir(path)), filepath.Base(path))
 	data, err := readSignIn(p.Real)
 	p.sum = sha256.Sum256(data)
 	if err == nil {
@@ -117,6 +121,9 @@ func WatchSignIns(sp M) (places []SignInPlace, away string) {
 			if known && !signInPlaces.made[path] && (!signInPlaces.setup[path] || was.moved() != "") && (err != nil || now.Real != was.Real && was.Away("") != "") {
 				away = path
 			} else if err == nil {
+				if now.turn = signInPlaces.turn; signInPlaces.busy > 0 {
+					now.turn = -1
+				}
 				signInPlaces.known[path] = now
 				if i == 1 && now.info.Size() >= 20 { // "{}" is not known by its content
 					signInPlaces.sums[now.sum] = true
@@ -160,10 +167,11 @@ func (p SignInPlace) Away(copied string) string {
 
 // moved is Away for a place that setups write or remove meanwhile. What it holds
 // then tells nothing, but a file that lives on elsewhere was not written anew.
+// What a link led to rightly lives on.
 func (p SignInPlace) moved() string {
 	now, err := signInPlace(p.Path, p.Number != "")
 	switch {
-	case !p.seen:
+	case !p.seen || p.link:
 		return ""
 	case err == nil && now.Real != p.Real:
 		return p.Path + " now leads to another place"
@@ -179,7 +187,7 @@ func SignInAway(places []SignInPlace, copyOf, copied string) string {
 		if trialsOwn(p.Path) {
 			continue
 		}
-		if setupsOwn(p.Path) {
+		if setupsOwn(p) {
 			if why := p.moved(); why != "" {
 				return why
 			}
@@ -196,11 +204,41 @@ func SignInAway(places []SignInPlace, copyOf, copied string) string {
 	return ""
 }
 
+// LastCopyIn: a setup made a place, now or earlier, and since p was noted it was
+// written anew, by another setup or by an agent. Then a copy in folders of what it
+// held can be the only one. ours is ajx's own copy.
+func LastCopyIn(places []SignInPlace, ours string, folders ...string) string {
+	for _, p := range places {
+		if _, gone := os.Lstat(p.Path); gone != nil || p.info == nil || p.info.Size() < 20 || trialsOwn(p.Path) || !setupsOwn(p) || p.Away("") == "" {
+			continue
+		}
+		var found []string
+		for _, folder := range folders {
+			if folder != "" {
+				eachFile(folder, true, func(path string, data []byte) {
+					if sha256.Sum256(data) == p.sum && path != ours {
+						found = append(found, path)
+					}
+				})
+			}
+		}
+		if len(found) > 0 {
+			return p.Path + " does not hold any more what it held, and a copy of that is at " + listed(found)
+		}
+	}
+	return ""
+}
+
 // setupsOwn: a setup made it, now or earlier, and it is there, or a teardown can
-// have removed it. Setups of attempts that run at once can each write it.
-func setupsOwn(path string) bool {
+// have removed it. Setups of attempts that run at once can each write it. When no
+// command of a trial ran since p was noted, only an agent can have changed it.
+func setupsOwn(p SignInPlace) bool {
+	path := p.Path
 	signInPlaces.mu.Lock()
 	defer signInPlaces.mu.Unlock()
+	if p.seen && p.turn == signInPlaces.turn {
+		return false
+	}
 	_, err := os.Stat(path)
 	_, gone := os.Lstat(path)
 	return signInPlaces.setup[path] && err == nil || signInPlaces.ended[path] && gone != nil
@@ -244,6 +282,7 @@ func TrialCommands(sp M) func() (own, removed, made []string) {
 		}
 	}
 	signInPlaces.busy++
+	signInPlaces.turn++
 	signInPlaces.mu.Unlock()
 	return func() (own, removed, made []string) {
 		signInPlaces.mu.Lock()

@@ -30,7 +30,7 @@ class HeldSignInTest(unittest.TestCase):
         self.file.parent.mkdir()
         self.work.mkdir()
         self.file.write_text(sign_in(2))
-        for target, name, value in ((held_sign_in, "_KNOWN", {}), (held_sign_in, "_SUMS", set()), (held_sign_in, "_TRIAL", set()), (held_sign_in, "_MADE", set()), (held_sign_in, "_ENDED", set()), (held_sign_in, "_SETUP", set()), (held_sign_in, "_BUSY", []), (held_sign_in, "_FRESH", set()), (util, "_ORIGINAL_FILES", {}), (util, "_SIGN_IN_NOTES", []), (util, "sign_in_files", lambda spec: [str(self.file)])):
+        for target, name, value in ((held_sign_in, "_KNOWN", {}), (held_sign_in, "_SUMS", set()), (held_sign_in, "_TRIAL", set()), (held_sign_in, "_MADE", set()), (held_sign_in, "_ENDED", set()), (held_sign_in, "_SETUP", set()), (held_sign_in, "_BUSY", []), (held_sign_in, "_TURN", [0]), (held_sign_in, "_FRESH", set()), (util, "_ORIGINAL_FILES", {}), (util, "_SIGN_IN_NOTES", []), (util, "sign_in_files", lambda spec: [str(self.file)])):
             patch = mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -204,10 +204,39 @@ class HeldSignInTest(unittest.TestCase):
             self.file.symlink_to(self.work / "x")
             self.assertTrue(held_sign_in.away(places))
             self.file.unlink()
-            self.file.write_text(sign_in(4))
+            self.file.write_text('{"OPENAI_API_KEY": "another-made-up-key"}')
             self.assertTrue(held_sign_in.away(places))
             (self.work / "x").unlink()
             self.assertEqual(held_sign_in.away(places), "", "written anew, nothing is anywhere else")
+            copy, own = self.work / "copy", self.work / "own"
+            copy.write_text(sign_in(1))
+            self.assertEqual(held_sign_in.last_copy_in(places, [str(self.work)], str(copy)), "")
+            self.assertIn(str(copy), held_sign_in.last_copy_in(places, [str(self.work)], str(own)))
+
+    def test_only_an_agent_ran_since_it_was_noted(self):
+        with mock.patch.object(util, "own_codex_home", return_value=str(self.file.parent)):
+            self.file.unlink()
+            done = held_sign_in.trial_commands({})
+            self.file.write_text(sign_in(3))
+            done()
+            places, _ = held_sign_in.watch({})
+            self.file.write_text(sign_in(2))
+            self.assertTrue(held_sign_in.away(places))
+            held_sign_in.trial_commands({})
+            self.assertEqual(held_sign_in.away(places), "")
+
+    def test_setups_that_link(self):
+        account = self.root / "account.json"
+        self.file.rename(account)
+        with mock.patch.object(util, "own_codex_home", return_value=str(self.file.parent)):
+            done = held_sign_in.trial_commands({})
+            os.utime(account)
+            self.file.symlink_to(account)
+            done()
+            places, _ = held_sign_in.watch({})
+            held_sign_in.trial_commands({})
+            self.file.unlink()
+            self.assertEqual(held_sign_in.away(places), "")
 
     def test_a_container_that_reaches_the_sign_in(self):
         places, _ = held_sign_in.watch({})

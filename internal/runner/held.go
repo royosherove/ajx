@@ -185,7 +185,15 @@ func (r *Run) holdAttempt(why string) error {
 func (r *Run) signInAway() string {
 	copied := filepath.Join(r.liveRoot("config_dir"), "auth.json")
 	if r.signIns != nil {
-		return util.SignInAway(r.signIns, "", "")
+		if why := util.SignInAway(r.signIns, "", ""); why != "" {
+			return why
+		}
+		ours := ""
+		if mark := util.S(r.State["sign_in_copy_mark"]); mark != "" && mark == util.FileMark(copied) {
+			ours = copied
+		}
+		return util.LastCopyIn(r.signIns, ours, r.liveRoot("workspace"), r.liveRoot("config_dir"), r.liveRoot("home_dir"),
+			r.liveRoot("cache_dir"), util.S(r.State["host_dir"]))
 	}
 	record, noted := r.State["sign_in_places"]
 	copyOf := util.S(r.State["sign_in_copy_of"])

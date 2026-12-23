@@ -29,6 +29,7 @@ HELD_CALLS_FILE = "SIGN-IN-MOVED-REPORT-CALLS.txt"
 _KNOWN, _SUMS, _TRIAL, _MADE, _ENDED, _LOCK = {}, set(), set(), set(), set(), threading.Lock()
 _SETUP = set()   # all that were ever in _MADE: when one is written again, that is a setup's doing too
 _BUSY = []       # commands of trials that run now
+_TURN = [0]      # how many have begun
 _FRESH = set()   # not there when one of those began
 
 
@@ -67,6 +68,8 @@ class Place:
     sum: bytes = b""
     renewed: float = 0
     info: os.stat_result = None
+    link: bool = False  # the file's own name was a link
+    turn: int = -1     # how many commands of trials had begun; -1: one ran just then
 
     @classmethod
     def now(cls, path, folder):
@@ -75,7 +78,8 @@ class Place:
         if folder:
             return cls(path, real, folder_number(real), True)
         data = _read(real)
-        return cls(path, real, "", True, _sum(data), util._last_renewal(real)[0] or 0, os.stat(real))
+        return cls(path, real, "", True, _sum(data), util._last_renewal(real)[0] or 0, os.stat(real),
+                   real != os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path)))
 
     def away(self, copied=""):
         """Why the place is not as it was; "" when it is. A later renewal of the sign-in in its place is no change.
@@ -114,7 +118,9 @@ class Place:
 
     def moved(self):
         """As away, for a place that setups write or remove meanwhile. What it holds then tells nothing, but a file that
-        lives on elsewhere was not written anew."""
+        lives on elsewhere was not written anew. What a link led to rightly lives on."""
+        if self.link:
+            return ""
         now = None
         with suppress(OSError):
             now = Place.now(self.path, self.number != "")
@@ -146,6 +152,7 @@ def watch(spec):
                 if was and path not in _MADE and (path not in _SETUP or was.moved()) and (now is None or now.real != was.real and was.away()):
                     away = path
                 elif now:
+                    now.turn = -1 if _BUSY else _TURN[0]
                     _KNOWN[path] = now
                     if now.info and now.info.st_size >= 20:   # "{}" is not known by its content
                         _SUMS.add(now.sum)
@@ -155,11 +162,31 @@ def watch(spec):
 
 def away(places, copy_of="", copied=""):
     """The first Place.away of places. copied is the copy of the file copy_of."""
-    def setups_own(path):   # a setup made it, now or earlier, and it is there, or a teardown can have removed it
-        return path in (_SETUP if os.path.exists(path) else _ENDED if not os.path.lexists(path) else ())
-
-    return next(filter(None, (place.moved() if setups_own(place.path) else place.away(copied if place.path == copy_of else "")
+    return next(filter(None, (place.moved() if _setups_own(place) else place.away(copied if place.path == copy_of else "")
                               for place in places if place.path not in _TRIAL)), "")
+
+
+def _setups_own(place):
+    """A setup made it, now or earlier, and it is there, or a teardown can have removed it. Setups of attempts that run at
+    once can each write it. When no command of a trial ran since place was noted, only an agent can have changed it."""
+    if place.seen and place.turn == _TURN[0]:
+        return False
+    return place.path in (_SETUP if os.path.exists(place.path) else _ENDED if not os.path.lexists(place.path) else ())
+
+
+def last_copy_in(places, folders, ours=""):
+    """A setup made a place, now or earlier, and since it was noted it was written anew, by another setup or by an agent.
+    Then a copy in folders of what it held can be the only one. ours is ajx's own copy."""
+    for place in places:
+        if not place.info or place.info.st_size < 20 or place.path in _TRIAL or not os.path.lexists(place.path) \
+                or not _setups_own(place) or not place.away():
+            continue
+        found = []
+        for folder in filter(None, folders):
+            _each_file(str(folder), lambda path, data: found.append(path) if _sum(data) == place.sum and path != ours else None)
+        if found:
+            return f"{place.path} does not hold any more what it held, and a copy of that is at {_listed(found)}"
+    return ""
 
 
 def trial_commands(spec):
@@ -182,6 +209,7 @@ def trial_commands(spec):
         _FRESH.update(path for path in paths if not there[path] and path not in _KNOWN)   # one that is known is only away for a while
         _ENDED.update(path for path in paths if path in _SETUP)   # from now on it can go at any moment, also for an attempt beside this one
         _BUSY.append(1)
+        _TURN[0] += 1
 
     def done():
         own, removed = [], []
@@ -768,7 +796,9 @@ class Holder:
 
     def _sign_in_away(self):
         if self._sign_ins is not None:
-            return away(self._sign_ins)
+            mark, copied = self.state.get("sign_in_copy_mark"), os.path.join(self._live_root("config_dir"), "auth.json")
+            folders = [*map(self._live_root, ("workspace", "config_dir", "home_dir", "cache_dir")), self.state.get("host_dir")]
+            return away(self._sign_ins) or last_copy_in(self._sign_ins, folders, copied if mark and mark == file_mark(copied) else "")
         copied = os.path.join(self._live_root("config_dir"), "auth.json")
         recorded, copy_of = self.state.get("sign_in_places"), str(self.state.get("sign_in_copy_of") or "")
         if self.state.get("sign_ins_checked") is True:   # the last process removed the copy, if it had to

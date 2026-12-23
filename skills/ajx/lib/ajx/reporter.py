@@ -129,7 +129,8 @@ class _Lock:
 def _end_call(spec, ctx, private, places, place, made, failed=None):
     """Remove the copy of the sign-in. When the person's own is not as it was, nothing goes (held_sign_in)."""
     end_call(ctx["workspace"])
-    why = held_sign_in.away(places) or held_sign_in.take_copies_out(
+    why = held_sign_in.away(places) or held_sign_in.last_copy_in(
+        places, (ctx["workspace"], ctx["config_dir"]), os.path.join(ctx["config_dir"], "auth.json")) or held_sign_in.take_copies_out(
         ctx["workspace"], places, held_sign_in.content(os.path.join(ctx["config_dir"], "auth.json")))
     if why:
         try:

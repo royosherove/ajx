@@ -292,6 +292,9 @@ func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, sch
 			EndCall(ctx.Workspace)
 			why := util.SignInAway(places, "", "")
 			if why == "" {
+				why = util.LastCopyIn(places, filepath.Join(ctx.ConfigDir, "auth.json"), ctx.Workspace, ctx.ConfigDir)
+			}
+			if why == "" {
 				why = util.TakeCopiesOut(ctx.Workspace, places, util.SignInContent(filepath.Join(ctx.ConfigDir, "auth.json")))
 			}
 			if why == "" {
