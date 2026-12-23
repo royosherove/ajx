@@ -17,12 +17,12 @@ func TestCIStartsNothingAfterAFailedSignIn(t *testing.T) {
 	const cell = "id = \"fake\"\nharness = \"fake\"\n"
 	const who = `["/bin/sh", "-c", "test -e '@BASE@/signed-in' && echo me"]`
 	for _, c := range []struct {
-		name, tables string
-		edit         [2]string
+		name, tables, signs string
+		edit                [2]string
 	}{
-		{"task account", setup, [2]string{"fixture_dir = \"fixture\"\n", "fixture_dir = \"fixture\"\nidentity_cmd = " + who + "\n"}},
-		{"worker", setup + "\n[auth.mine]\ntype = \"env\"\nidentity_cmd = " + who + "\n", [2]string{cell, cell + "auth = \"mine\"\n"}},
-		{"reporter", setup + "\n[auth.mine]\ntype = \"env\"\nidentity_cmd = " + who + "\n",
+		{"task account", setup, "task", [2]string{"fixture_dir = \"fixture\"\n", "fixture_dir = \"fixture\"\nidentity_cmd = " + who + "\n"}},
+		{"worker", setup + "\n[auth.mine]\ntype = \"env\"\nidentity_cmd = " + who + "\n", "mine", [2]string{cell, cell + "auth = \"mine\"\n"}},
+		{"reporter", setup + "\n[auth.mine]\ntype = \"env\"\nidentity_cmd = " + who + "\n", "mine",
 			[2]string{"harness = \"console-demo\"\n", "harness = \"console-demo\"\nauth = \"mine\"\n"}},
 	} {
 		for _, says := range []bool{false, true} {
@@ -35,7 +35,7 @@ func TestCIStartsNothingAfterAFailedSignIn(t *testing.T) {
 					}
 					text = strings.Replace(text, c.edit[0], c.edit[1], 1)
 					if says {
-						text = strings.Replace(text, "[[setup]]\n", "[[setup]]\nsigns_in = true\n", 1)
+						text = strings.Replace(text, "[[setup]]\n", "[[setup]]\nsigns_in = \""+c.signs+"\"\n", 1)
 					}
 					return strings.ReplaceAll(text, "@BASE@", filepath.Dir(worker))
 				})
@@ -50,7 +50,7 @@ func TestCIStartsNothingAfterAFailedSignIn(t *testing.T) {
 				}
 				reasons := util.Maps(util.ReadMap(filepath.Join(out, "ci-result.json"))["reasons"])
 				if code != 4 || notStarted == nil || len(reasons) != 1 || reasons[0]["code"] != "not_ready" ||
-					!strings.Contains(util.S(reasons[0]["message"]), "write `signs_in = true` in it") {
+					!strings.Contains(util.S(reasons[0]["message"]), "write `signs_in = \""+c.signs+"\"` in it") {
 					t.Fatalf("%d, worker started: %v, %v\n%s\n%s", code, notStarted == nil, reasons, text, errText)
 				}
 				if _, err := os.Stat(filepath.Join(out, "runs")); err == nil {

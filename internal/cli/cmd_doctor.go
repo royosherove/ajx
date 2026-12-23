@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,13 +23,13 @@ import (
 
 // report collects human lines (printed unless JSON) and a JSON document.
 type report struct {
-	json       bool
-	showBanner bool
-	ci         bool            // asked by ajx ci
-	ctx        context.Context // once a stop cancelled it, nothing more is printed (nil: no stop)
-	lines      []string
-	doc        util.M
-	signInHint bool // a sign-in failed, and no [[setup]] or [[preflight]] says that it makes it
+	json          bool
+	showBanner    bool
+	ci            bool            // asked by ajx ci
+	ctx           context.Context // once a stop cancelled it, nothing more is printed (nil: no stop)
+	lines         []string
+	doc           util.M
+	failedSignIns []string // what failed, for signs_in in a [[setup]] or [[preflight]] that may make it
 }
 
 func newReport(command string, json bool) *report {
@@ -63,8 +64,8 @@ func (r *report) skip(scope, check, label string, name any) {
 	r.list("skipped", util.M{"scope": scope, "check": check, "name": name, "reason": "offline"})
 }
 
-// doctorUnchecked is doctor's exit code when every check it made passed and
-// one it could not make is left: neither ready (0) nor a problem found (1).
+// doctorUnchecked is doctor's exit code when nothing failed for good and a check
+// is left that it could not settle: neither ready (0) nor a problem found (1).
 const doctorUnchecked = ci.ExitInconclusive
 
 // uncheck records one check that doctor cannot make: what, for whom, why, and
@@ -328,8 +329,8 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 		return 0, nil
 	}
 	r.doc["exit_code"] = 1
-	if r.signInHint {
-		r.line("%s", signsInHint)
+	if len(r.failedSignIns) > 0 {
+		r.line("%s", signsInHint(r.failedSignIns))
 	}
 	r.line("NOT READY: fix the FAILED/PROBLEMS or missing harnesses above before `ajx run`.")
 	return 1, nil
@@ -435,27 +436,53 @@ const (
 		"the worker starts either way"
 	whyElsewhere = "Only the place where the worker runs can answer. The run does not ask it either: " +
 		"ask it there by hand"
-	whyReport = "The run does not ask it again: without this sign-in the workers run and the report fails"
+	copiesFirst = "a run first copies the sign-in of this auth profile"
+	whyReport   = "The run does not ask it again: without this sign-in the workers run and the report fails"
 )
 
-// signsInHint is the way out for a trial whose own step makes the sign-in.
-const signsInHint = "A sign-in failed here, and this trial has a [[setup]] or [[preflight]]. If that step makes the sign-in, " +
-	"write `signs_in = true` in it: doctor then calls the sign-in NOT CHECKED, and `ajx ci` goes on."
+// signsInHint is the way out for a trial whose own step makes the sign-ins.
+func signsInHint(names []string) string {
+	value := strconv.Quote(names[0])
+	for _, name := range names[1:] {
+		value += ", " + strconv.Quote(name)
+	}
+	if len(names) > 1 {
+		value = "[" + value + "]"
+	}
+	return "A sign-in failed here, and this trial has a [[setup]] or [[preflight]]. If that step makes the sign-in, " +
+		"write `signs_in = " + value + "` in it: doctor then calls the sign-in NOT CHECKED, and `ajx ci` goes on."
+}
 
-// signingSteps counts the [[preflight]] and [[setup]] steps that say they sign
-// in. A step that does not say it is no reason to go on after a failed sign-in:
-// most only prepare files, and the workers would be paid for nothing.
-// hostOnly leaves out what runs inside an environment.
-func signingSteps(sp util.M, hostOnly bool) (preflight, setup int) {
-	count := func(steps any) (n int) {
-		for _, cmd := range util.Maps(steps) {
-			if cmd["signs_in"] == true && (!hostOnly || util.S(cmd["location"]) == "host") {
-				n++
+// signInFirst is what a run does to make the sign-in called name before anyone
+// needs it, and doctor does not do: a [[preflight]] or [[setup]] that names it
+// in signs_in. name is an auth profile, or taskSignIn. A step that does not name
+// it is no reason to go on after a failed sign-in: most only prepare files, and
+// the workers would be paid for nothing. may says whether a step is there that
+// could say it. hostOnly leaves out what runs inside an environment.
+func signInFirst(sp util.M, name string, hostOnly bool) (first string, may bool) {
+	for _, key := range []string{"preflight", "setup"} {
+		for _, cmd := range util.Maps(sp[key]) {
+			if hostOnly && util.S(cmd["location"]) != "host" {
+				continue
+			}
+			may = true
+			if first == "" && util.Contains(spec.SignsIn(cmd), name) {
+				first = "a run first does a [[" + key + "]] that makes this sign-in"
 			}
 		}
-		return n
 	}
-	return count(sp["preflight"]), count(sp["setup"])
+	return first, may
+}
+
+// taskSignIn names the account of [task] identity_cmd in signs_in.
+const taskSignIn = "task"
+
+// signInFailed notes a failed sign-in: the verdict names the way out when the
+// trial has a step that may make it.
+func (r *report) signInFailed(sp util.M, name string, hostOnly bool) {
+	if first, may := signInFirst(sp, name, hostOnly); may && first == "" && !util.Contains(r.failedSignIns, name) {
+		r.failedSignIns = append(r.failedSignIns, name)
+	}
 }
 
 // savedSignInEnv is env with the sign-in that a run copies, where it lies now.
@@ -468,24 +495,14 @@ func savedSignInEnv(auth plugin.Auth, env map[string]string) (_ map[string]strin
 	return util.MergeEnv(env, saved.SavedSignInEnv()), true
 }
 
-// signInFailed notes a failed sign-in: the verdict names the way out when the
-// trial has a step that may make it and none that says so.
-func (r *report) signInFailed(sp util.M) {
-	preflight, setup := signingSteps(sp, false)
-	for _, cmd := range append(util.Maps(sp["preflight"]), util.Maps(sp["setup"])...) {
-		r.signInHint = r.signInHint || preflight+setup == 0 && cmd["signs_in"] == nil
-	}
-}
-
-// signInFirst is firstInARun for a sign-in on this machine, outside every
-// environment: only a step that runs there can make it.
-func signInFirst(sp util.M) string {
-	plain := false
+// onlyEnvironments reports whether no cell works on this machine outside every environment.
+func onlyEnvironments(sp util.M) bool {
 	for _, cell := range util.Maps(sp["cells"]) {
-		plain = plain || spec.EnvironmentFor(sp, cell) == nil
+		if spec.EnvironmentFor(sp, cell) == nil {
+			return false
+		}
 	}
-	preflight, setup := signingSteps(sp, !plain)
-	return firstInARun(false, preflight, setup)
+	return true
 }
 
 // onlySavedSignInMissing: Problems is about a file that a sign-in writes, not
@@ -529,20 +546,6 @@ func doctorTools(ctx context.Context, r *report, id string, profile util.M, mana
 		}
 	}
 	return problems, nil
-}
-
-// firstInARun is what a run does before it asks who is signed in and doctor
-// does not do; "" when a failed answer here is the run's answer too.
-func firstInARun(unsigned bool, preflight, setup int) string {
-	switch {
-	case unsigned:
-		return "a run first copies the sign-in of this auth profile"
-	case preflight > 0:
-		return "a run first does a [[preflight]] that signs in"
-	case setup > 0:
-		return "a run first does a [[setup]] that signs in"
-	}
-	return ""
 }
 
 // failedHere words an answer that a run may not get: how it failed, what it
@@ -606,7 +609,8 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		env, _ := savedSignInEnv(reporterAuth, util.ChildEnv(reporterAuth.Env(), reporterAuth.Unset()))
 		reporterProbe = probeAuth(reporterAuth, env)
 	}
-	first := signInFirst(sp)
+	reporterName, hostOnly := reporterAuth.Base().Profile, onlyEnvironments(sp)
+	first, _ := signInFirst(sp, reporterName, hostOnly)
 	if len(reporterProblems) > 0 && first != "" && onlySavedSignInMissing(reporterAuth) && !offline {
 		r.uncheck("reporter", "sign_in", "saved sign-in", nil, failedHere(strings.Join(reporterProblems, "; "), "", first)+". "+whyReport)
 		reporterProblems = nil
@@ -615,11 +619,14 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		r.uncheck("reporter", "model_identity", "model sign-in", nil, failedHere(failure, reporterProbe.Output, first)+". "+whyReport)
 	} else if failure != "" {
 		reporterProblems = append(reporterProblems, "model identity check failed: "+failure)
+		r.signInFailed(sp, reporterName, hostOnly)
 	}
 	if len(reporterProblems) > 0 {
 		r.line("    PROBLEMS: %s", spec.ReprList(reporterProblems))
 		ok = false
-		r.signInFailed(sp)
+		if onlySavedSignInMissing(reporterAuth) {
+			r.signInFailed(sp, reporterName, hostOnly)
+		}
 	}
 	r.doc["reporter"] = util.M{"harness": rep["harness"], "model": rep["model"], "auth": reporterAuth.Base().Profile,
 		"problems": strs(reporterProblems), "auth_identity_probe": commandProbeDoc(reporterProbe)}
@@ -630,15 +637,14 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 	}
 	r.doc["cells"] = []any{}
 	preflight := util.Maps(sp["preflight"])
-	signingPreflight, signingSetup := signingSteps(sp, false)
-	signs := firstInARun(false, signingPreflight, signingSetup)
+	signs, _ := signInFirst(sp, taskSignIn, false)
 	inside := func(cmd util.M) bool { return util.OrStr(util.S(cmd["location"]), "environment") == "environment" }
 	addGroup := func(env map[string]string, cell util.M, tool util.M, pctx *plugin.Ctx, container, unsigned bool) {
 		key := envSig(env)
 		if groups[key] == nil {
 			groups[key] = &cmdGroup{env: env, ctx: pctx, container: container}
 			if unsigned {
-				groups[key].before = firstInARun(true, 0, 0)
+				groups[key].before = copiesFirst
 			}
 			groupOrder = append(groupOrder, key)
 		}
@@ -772,8 +778,8 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		shell := envcheck.ViewShell(view)
 		ab := auth.Base()
 		authProbe := plugin.CommandProbe{}
-		asksCopy := unsigned // the answer needs the copy that only a run makes
-		if !offline {
+		asksCopy := unsigned                                 // the answer needs the copy that only a run makes
+		if !offline && util.Truthy(checks["local_runner"]) { // elsewhere another sign-in answers
 			env, asked := eff, false
 			if unsigned {
 				env, asked = savedSignInEnv(auth, eff)
@@ -804,7 +810,12 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		if authProbe.Checked {
 			authOK = authProbe.OK
 		}
-		first := firstInARun(asksCopy, signingPreflight, signingSetup)
+		first, _ := signInFirst(sp, ab.Profile, false)
+		if asksCopy {
+			first = copiesFirst
+		} else if unsigned { // the copy is made before every step
+			first = ""
+		}
 		if len(probs) > 0 && first != "" && onlySavedSignInMissing(auth) && !unsigned && !offline {
 			r.uncheck(id, "sign_in", "saved sign-in", nil, failedHere(strings.Join(probs, "; "), "", first)+". The worker starts either way")
 			probs = nil
@@ -820,7 +831,9 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			r.line("    FAILED model identity check: %s", failure)
 			ok, authOK = false, false
 			cellProblems = append(cellProblems, "model identity check failed: "+failure)
-			r.signInFailed(sp)
+			if !unsigned {
+				r.signInFailed(sp, ab.Profile, false)
+			}
 		} else if !offline && !util.Truthy(checks["local_runner"]) && plugin.AsksIdentity(auth, eff) {
 			r.uncheck(id, "model_identity", "model sign-in where the worker runs", nil, whyElsewhere)
 		}
@@ -842,7 +855,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 				r.line("    %sFAILED (%s): %s", label, why(ti), util.Str(ti["output"]))
 				ok = false
 				cellProblems = append(cellProblems, "task identity failed in the worker tool shell")
-				r.signInFailed(sp)
+				r.signInFailed(sp, taskSignIn, false)
 			}
 		} else if identCmd != "" {
 			r.line("    task identity: not checked here (runner %s runs the worker elsewhere)", rn.Name())
@@ -890,7 +903,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			r.line("    PROBLEMS: %s", spec.ReprList(probs))
 			ok = false
 			if onlySavedSignInMissing(auth) && !unsigned { // a clean cell gets its copy before any step
-				r.signInFailed(sp)
+				r.signInFailed(sp, ab.Profile, false)
 			}
 		}
 		if profile == nil {
@@ -960,7 +973,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			} else if !util.Truthy(res["ok"]) {
 				r.line("    task identity: FAILED (%s): %s", why(res), util.Str(res["output"]))
 				ok = false
-				r.signInFailed(sp)
+				r.signInFailed(sp, taskSignIn, false)
 			} else {
 				differs := false
 				for _, t := range g.tool {

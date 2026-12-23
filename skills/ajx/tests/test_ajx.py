@@ -1609,13 +1609,27 @@ class DoctorValidateTest(unittest.TestCase):
         code, out = self._doctor_with(auth)
         self.assertEqual(code, 1, out)
         self.assertIn("FAILED model identity check: exit 3", out)
-        self.assertIn("write `signs_in = true` in it", out)
-        code, out = self._doctor_with(auth + "signs_in = true\n")
+        self.assertIn('write `signs_in = "m"` in it', out)
+        code, out = self._doctor_with(auth + 'signs_in = "task"\n')  # another sign-in than the one that failed
+        self.assertEqual(code, 1, out)
+        code, out = self._doctor_with(auth + 'signs_in = ["task", "m"]\n')
         self.assertEqual(code, 4, out)
         self.assertIn("doctor could not settle 1 check(s) here: model sign-in (f).", out)
         self.assertNotIn("no fault", out)
-        with self.assertRaisesRegex(specmod.SpecError, "signs_in must be true or false"):
-            specmod.load(_trial(self.tmp, '[[setup]]\nrun = "true"\nsigns_in = "yes"\n'))
+        for value in ('true', '""', '[]', '["m", 1]'):
+            with self.assertRaisesRegex(specmod.SpecError, "signs_in must name what the step signs in"):
+                specmod.load(_trial(self.tmp, f'[[setup]]\nrun = "true"\nsigns_in = {value}\n'))
+
+    def test_a_plugin_that_copies_another_sign_in_is_not_asked_where_codex_keeps_its_own(self):
+        from ajx.builtin.codex import CodexChatGPT
+
+        class Vault(CodexChatGPT):
+            def prepare(self, ctx):
+                pass
+        cli = _cli()
+        env, says_where = cli._saved_sign_in_env(CodexChatGPT({"codex_home": "/x"}), {})
+        self.assertEqual((env, says_where), ({"CODEX_HOME": "/x"}, True))
+        self.assertEqual(cli._saved_sign_in_env(Vault(), {}), ({}, False))
 
     def test_doctor_is_not_ready_when_the_version_command_fails(self):
         for script, failure in (("exit 3", "exit 3"), ("echo broken >&2; exit 1", "exit 1")):
@@ -1803,13 +1817,13 @@ class DoctorValidateTest(unittest.TestCase):
     def test_doctor_does_not_blame_a_sign_in_that_a_step_of_the_trial_makes(self):
         who = 'identity_cmd = ["sh", "-c", "exit 3"]\n'
         body = 'identity_cmd = "exit 5"\n%s[auth.m]\ntype = "env"\n' + who
-        step = '[[%s]]\nrun = "true"\nsigns_in = true\n'
+        step = '[[%s]]\nrun = "true"\nsigns_in = ["m", "r", "task"]\n'
         for key in ("setup", "preflight"):
             code, out = self._doctor_with(body % (step % key))
             self.assertEqual(code, 4, out)
             for what in ("model sign-in. It failed here (exit 3)", "task identity. It failed here (exit 5)",
                          "task identity in the verify/teardown shell. It failed here (exit 5)"):
-                self.assertIn(f"    WARNING NOT CHECKED f: {what}, but a run first does a [[{key}]] that signs in. ", out)
+                self.assertIn(f"    WARNING NOT CHECKED f: {what}, but a run first does a [[{key}]] that makes this sign-in. ", out)
         for steps in ("", '[[teardown]]\nrun = "true"\n'):
             code, out = self._doctor_with(body % steps)
             self.assertEqual(code, 1, out)
@@ -1828,7 +1842,7 @@ class DoctorValidateTest(unittest.TestCase):
 
     def test_doctor_does_not_blame_a_saved_sign_in_that_a_step_writes(self):
         body = '%s[auth.m]\ntype = "codex-chatgpt"\n%s' + f'codex_home = "{self.tmp / "no-codex"}"\n'
-        signs = '[[setup]]\nrun = "true"\nsigns_in = true\n'
+        signs = '[[setup]]\nrun = "true"\nsigns_in = "m"\n'
         cell = '[[cells]]\nid = "c"\nharness = "codex"\nauth = "m"\nconfig = "%s"\n'
         codex = plugins.get("harness", "codex")
         with mock.patch.object(codex, "available", lambda self: True), \

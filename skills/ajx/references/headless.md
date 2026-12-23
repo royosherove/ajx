@@ -45,8 +45,8 @@ settle, for example a sign-in inside a container, and that no other failed: read
 `WARNING NOT CHECKED` lines. In the `set -e` script above it ends the job; accept
 it on purpose with `ajx doctor ... || [ $? -eq 4 ]`. `ajx ci` goes on by itself and
 records the warning `doctor_unchecked`. A sign-in that was asked and failed stops both
-(`NOT READY`), unless a `[[setup]]` or `[[preflight]]` that makes the sign-in says so with
-`signs_in = true`.
+(`NOT READY`), unless a `[[setup]]` or `[[preflight]]` that makes that sign-in names it
+in `signs_in` ([the rule](environments.md#what-doctor-checks)).
 
 For [environment profiles](environments.md#what-doctor-checks), `doctor` checks
 prerequisites and what can be asked on this machine; `prepare` checks the actual

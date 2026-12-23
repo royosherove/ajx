@@ -53,7 +53,8 @@ Add a `[[preflight]]` that authenticates with the credentials verification and
 teardown use. No worker starts until required preflights pass. Tag external
 resources with `$AJX_RUN_TOKEN` and tear down by that tag. Let cleanup errors
 fail; do not hide them with `true`. A check intentionally testing access denial
-can set `allow_auth_errors = true`. See `examples/aws-cloud/`.
+can set `allow_auth_errors = true`. A step that itself makes a sign-in names it in
+[`signs_in`](environments.md#what-doctor-checks), or `doctor` stops on that sign-in. See `examples/aws-cloud/`.
 
 A shell `[[verify]]` check runs in the run's workspace (where the agent worked)
 on the machine running ajx, or inside a declared `[environments.*]` environment

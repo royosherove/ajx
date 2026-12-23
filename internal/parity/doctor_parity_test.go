@@ -153,7 +153,7 @@ type doctorCase struct {
 	breakRoot  bool   // put trial.workspace_root under a regular file
 	want       string // the verdict both CLIs must print
 	says       string // a line, or the start of one, that both must print
-	hint       bool   // both name the way out for a step that signs in
+	hint       string // the sign-in that both name in the way out; "" for no such line
 	code       int
 	slow       bool // waits for a time limit that cannot be set
 	minutes    bool // waits for more than a minute of them
@@ -188,7 +188,7 @@ func doctorCases() []doctorCase {
 	codex := with("codex", standInOK)
 	bedrock := []string{"CLAUDE_CODE_USE_BEDROCK=1"}
 	plainSetup := "[[setup]]\nrun = \"true\"\n"
-	setup := plainSetup + "signs_in = true\n"
+	setup := plainSetup + "signs_in = [\"mine\", \"task\", \"saved\"]\n"
 	hosted := "[[preflight]]\nname = \"access\"\nrun = \"pf-check\"\nlocation = \"host\"\n"
 	taskWho := "identity_cmd = \"task-who\"\n"
 	preflight := "\n[[preflight]]\nname = \"account\"\nrun = \"pf-check\"\ntimeout = 2\n"
@@ -263,11 +263,11 @@ func doctorCases() []doctorCase {
 			task: preflight, bins: with("pf-check", standInSilent), want: "NOT FULLY CHECKED", code: 4,
 			says: "WARNING NOT CHECKED boxed: preflight account. It failed here (exit 3), but a run first installs the agent configuration"},
 		{check: "profile", way: "a preflight signs in", cells: strings.Replace(profileCells, "[\"model-who\"]", `["sh", "-c", "test -f $HOME/signed-in"]`, 1),
-			task: "[[preflight]]\nname = \"login\"\nsigns_in = true\nrun = \"touch $HOME/signed-in\"\n", bins: ok, want: "NOT FULLY CHECKED", code: 4,
-			says: "WARNING NOT CHECKED boxed: model sign-in. It failed here (exit 1), but a run first does a [[preflight]] that signs in"},
+			task: "[[preflight]]\nname = \"login\"\nsigns_in = \"mine\"\nrun = \"touch $HOME/signed-in\"\n", bins: ok, want: "NOT FULLY CHECKED", code: 4,
+			says: "WARNING NOT CHECKED boxed: model sign-in. It failed here (exit 1), but a run first does a [[preflight]] that makes this sign-in"},
 		{check: "profile", way: "a host preflight signs in through the workspace", cells: profileCells,
-			task: "identity_cmd = \"test -f signed-in\"\n[[preflight]]\nname = \"login\"\nsigns_in = true\nlocation = \"host\"\nrun = \"touch signed-in\"\n", bins: ok,
-			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED boxed: task identity. It failed here (exit 1), but a run first does a [[preflight]] that signs in"},
+			task: "identity_cmd = \"test -f signed-in\"\n[[preflight]]\nname = \"login\"\nsigns_in = \"task\"\nlocation = \"host\"\nrun = \"touch signed-in\"\n", bins: ok,
+			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED boxed: task identity. It failed here (exit 1), but a run first does a [[preflight]] that makes this sign-in"},
 		{check: "profile", way: "a preflight uses the folders and caches of the environment", cells: profileCells,
 			task: "[[preflight]]\nname = \"tool\"\nrun = \"set -u; touch $HOME/.local/bin/tool $XDG_DATA_HOME/x $GOPATH/x $TMPDIR/x; echo $GOMODCACHE\"\n",
 			bins: ok, want: "READY", says: "preflight tool: ok\n"},
@@ -302,27 +302,35 @@ func doctorCases() []doctorCase {
 		{check: "saved sign-in", way: "a clean cell copies it before setup", cells: strings.Replace(codexCells, "\"user\"", "\"clean\"", 1), task: setup,
 			bins: codex, want: "NOT READY", code: 1, says: "PROBLEMS: ['no codex login found at "},
 		{check: "plain cell", way: "setup may sign in", cells: claudeCells, task: taskWho + setup, bins: with("model-who", standInSilent),
-			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED cc: model sign-in. It failed here (exit 3), but a run first does a [[setup]] that signs in"},
-		{check: "plain cell", way: "task identity fails, a preflight signs in", cells: claudeCells, task: taskWho + preflight + "signs_in = true\n",
+			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED cc: model sign-in. It failed here (exit 3), but a run first does a [[setup]] that makes this sign-in"},
+		{check: "plain cell", way: "task identity fails, a preflight signs in", cells: claudeCells, task: taskWho + preflight + "signs_in = \"task\"\n",
 			bins: with("task-who", standInSilent), want: "NOT FULLY CHECKED", code: 4,
-			says: "WARNING NOT CHECKED cc: task identity in the verify/teardown shell. It failed here (exit 3), but a run first does a [[preflight]] that signs in"},
+			says: "WARNING NOT CHECKED cc: task identity in the verify/teardown shell. It failed here (exit 3), but a run first does a [[preflight]] that makes this sign-in"},
 		{check: "reporter identity", way: "setup may sign in", cells: reporterOnlyCells, task: setup, bins: with("model-who", standInSilent),
-			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED reporter: model sign-in. It failed here (exit 3), but a run first does a [[setup]] that signs in"},
+			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED reporter: model sign-in. It failed here (exit 3), but a run first does a [[setup]] that makes this sign-in"},
 		// A step that does not say that it signs in is no reason to call a failed sign-in open.
 		{check: "plain step", way: "model sign-in fails", cells: claudeCells, task: plainSetup, bins: with("model-who", standInSilent),
-			want: "NOT READY", code: 1, says: "FAILED model identity check: exit 3\n", hint: true},
+			want: "NOT READY", code: 1, says: "FAILED model identity check: exit 3\n", hint: "mine"},
 		{check: "plain step", way: "task identity fails before a preflight", cells: claudeCells, task: taskWho + preflight,
-			bins: with("task-who", standInSilent), want: "NOT READY", code: 1, says: "task identity (worker tool shell, ", hint: true},
+			bins: with("task-who", standInSilent), want: "NOT READY", code: 1, says: "task identity (worker tool shell, ", hint: "task"},
 		{check: "plain step", way: "the reporter's sign-in fails", cells: reporterOnlyCells, task: plainSetup, bins: with("model-who", standInSilent),
-			want: "NOT READY", code: 1, says: "PROBLEMS: ['model identity check failed: exit 3']", hint: true},
+			want: "NOT READY", code: 1, says: "PROBLEMS: ['model identity check failed: exit 3']", hint: "mine"},
 		{check: "plain step", way: "the saved sign-in is missing", cells: codexCells, task: plainSetup, bins: codex, want: "NOT READY", code: 1,
-			says: "PROBLEMS: ['no codex login found at ", hint: true},
-		{check: "plain step", way: "a step says that it does not sign in", cells: claudeCells, task: plainSetup + "signs_in = false\n",
-			bins: with("model-who", standInSilent), want: "NOT READY", code: 1, says: "FAILED model identity check: exit 3\n"},
+			says: "PROBLEMS: ['no codex login found at ", hint: "saved"},
+		{check: "plain step", way: "a step makes another sign-in", cells: claudeCells, task: plainSetup + "signs_in = \"task\"\n",
+			bins: with("model-who", standInSilent), want: "NOT READY", code: 1, says: "FAILED model identity check: exit 3\n", hint: "mine"},
+		{check: "plain step", way: "a missing key is not a sign-in that a step makes", cells: strings.Replace(claudeCells, "identity_cmd", "required_env = [\"AJX_NOT_SET\"]\nidentity_cmd", 1),
+			task: plainSetup, bins: ok, want: "NOT READY", code: 1, says: "PROBLEMS: ['missing env var AJX_NOT_SET']\n"},
+		{check: "plain step", way: "a step in the environment does not sign the reporter in", cells: strings.Replace(profileCells, "harness = \"claude-code\"\n",
+			"harness = \"claude-code\"\nauth = \"rep\"\n[auth.rep]\ntype = \"env\"\nidentity_cmd = [\"sh\", \"-c\", \"exit 3\"]\n", 1), task: plainSetup,
+			bins: ok, want: "NOT READY", code: 1, says: "PROBLEMS: ['model identity check failed: exit 3']\n"},
+		{check: "plain step", way: "the sign-in of a worker elsewhere is not asked here", cells: "[runner]\nprefix = [\"env\"]\ntype = \"wrapper\"\n" +
+			strings.Replace(claudeCells, "auth = \"mine\"\n", "", 1), task: plainSetup, bins: with("model-who", standInSilent),
+			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED cc: model sign-in where the worker runs. "},
 		// A clean codex cell gets a copy of the sign-in: it is asked where it lies now.
 		{check: "copied sign-in", way: "it works", cells: copiedCells, task: taskWho, bins: codex, want: "READY",
 			says: "harness auth identity (model credentials): me from <dir>/saved\n"},
-		{check: "copied sign-in", way: "it has ended", cells: strings.Replace(copiedCells, "echo me", "exit 3; echo", 1), bins: codex, want: "NOT READY", code: 1,
+		{check: "copied sign-in", way: "it has ended", cells: strings.Replace(copiedCells, "echo me", "exit 3; echo", 1), task: setup, bins: codex, want: "NOT READY", code: 1,
 			says: "FAILED model identity check: exit 3\n"},
 		{check: "copied sign-in", way: "the task's account has nothing to do with it", cells: copiedCells, task: taskWho,
 			bins: func() map[string]string { b := with("task-who", standInSilent); b["codex"] = standInOK; return b }(),
@@ -441,8 +449,9 @@ func TestParityDoctorFailedChecks(t *testing.T) {
 					t.Errorf("%s: verdict %q, exit %d; want %q, exit %d\n%s%s", which, verdict(r.stdout), r.code,
 						c.want, c.code, r.stdout, r.stderr)
 				}
-				if hint := strings.Contains(r.stdout, "write `signs_in = true` in it"); hint != c.hint {
-					t.Errorf("%s: the way out for a step that signs in is named: %v, want %v\n%s", which, hint, c.hint, r.stdout)
+				if hint := strings.Contains(r.stdout, "write `signs_in = "); hint != (c.hint != "") ||
+					hint && !strings.Contains(r.stdout, "write `signs_in = \""+c.hint+"\"` in it") {
+					t.Errorf("%s: want the way out %q in\n%s", which, c.hint, r.stdout)
 				}
 				if !strings.Contains(r.stdout, "\n    "+c.says) {
 					t.Errorf("%s: no line %q in\n%s", which, c.says, r.stdout)
