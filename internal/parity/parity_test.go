@@ -2273,6 +2273,85 @@ harness = "a"
 	}
 }
 
+// TestParityLeftServerCanGoOnWriting: a dev server the worker left says a word for each request. It must
+// not die of a broken pipe before the checks, also when the ajx that started it is gone; what it says then
+// is not the worker's output.
+func TestParityLeftServerCanGoOnWriting(t *testing.T) {
+	const server = `import http.server, os, socketserver, sys
+out = {"stdout": [sys.stdout], "stderr": [sys.stderr], "both": [sys.stdout, sys.stderr]}[sys.argv[2]]
+class Page(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        for stream in out: print("served", self.path, file=stream, flush=True)
+        self.send_response(200); self.end_headers(); self.wfile.write(b"hello")
+    def log_message(self, *words): pass
+http.server.HTTPServer.server_bind = socketserver.TCPServer.server_bind  # without the name lookup, slow on a Mac
+server = http.server.HTTPServer(("127.0.0.1", 0), Page)
+open(sys.argv[1] + ".pid", "w").write(str(os.getpid()) + chr(10))
+open(sys.argv[1] + ".new", "w").write(str(server.server_address[1])); os.rename(sys.argv[1] + ".new", sys.argv[1])
+server.serve_forever()
+`
+	for _, c := range []struct{ talk, redirect, first, second string }{
+		{"stdout", "", "go", ""}, {"stderr", "", "go", ""}, {"both", "", "go", ""}, {"stderr", "2>&1", "go", ""},
+		{"stdout", "", "py", ""}, {"stderr", "2>&1", "py", ""},
+		{"both", "", "go", "go"}, {"stderr", "2>&1", "go", "py"}, {"both", "", "py", "go"}, {"stdout", "", "py", "py"},
+	} {
+		t.Run(strings.TrimSuffix(c.talk+map[bool]string{true: " joined"}[c.redirect != ""]+" "+c.first+" "+c.second, " "), func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			port := filepath.Join(dir, "port")
+			for name, text := range map[string]string{
+				"task-prompt.md": "x\n",
+				"server.py":      server,
+				"worker.sh": python + " " + dir + "/server.py " + port + " " + c.talk + " " + c.redirect + " &\nwhile ! test -s " + port +
+					"; do sleep 0.05; done\necho done; echo problem >&2\n",
+				"check.py": "import sys, urllib.request\nurl = 'http://127.0.0.1:' + open('" + port + "').read() + '/late'\n" +
+					"sys.exit(urllib.request.urlopen(url, timeout=10).read() != b'hello')\n",
+				"trial.toml": "[trial]\nid = \"t\"\nproduct = \"p\"\nworkspace_root = \"" + dir + "/ws\"\n[task]\nprompt_file = \"task-prompt.md\"\n" +
+					"[adapters.a]\nexecute = [\"/bin/sh\", \"" + dir + "/worker.sh\"]\n" +
+					strings.Repeat("[[verify]]\nrun = \""+python+" "+dir+"/check.py\"\n", 3) + "[[cells]]\nid = \"s\"\nharness = \"a\"\n",
+			} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Cleanup(func() { // its own server, by the number it wrote
+				for _, pid := range pidsIn(port + ".pid") {
+					_ = syscall.Kill(pid, syscall.SIGKILL)
+				}
+			})
+			said := ""
+			run := func(which, stages string) {
+				cmd, stderr := startRun(t, which, dir, "--stages", stages)
+				endsWithin(t, cmd, 90*time.Second, which)
+				said += stderr.String()
+			}
+			if c.second == "" {
+				run(c.first, "prepare,execute,verify,teardown")
+			} else {
+				run(c.first, "prepare,execute")
+				run(c.second, "verify,teardown")
+			}
+			runDir := filepath.Join(dir, "ajx-reports", "p", "t", "runs", "s-r1")
+			if v := readJSON(filepath.Join(runDir, "verify.json")); v["outcome"] != "succeeded" || v["passed"] != 3.0 {
+				t.Errorf("a right result is called %v, %v of 3 checks\n%s", v["outcome"], v["passed"], said)
+			}
+			recorded := ""
+			files, _ := filepath.Glob(filepath.Join(runDir, "execute.*"))
+			for _, f := range files {
+				if data, err := os.ReadFile(f); err == nil && !strings.HasSuffix(f, "process.json") {
+					recorded += string(data)
+				}
+			}
+			if !strings.Contains(recorded, `"done"`) || !strings.Contains(recorded, "problem") || strings.Contains(recorded, "/late") {
+				t.Errorf("the recording: %s", recorded)
+			}
+			if left := stillRunning(t, pidsIn(port+".pid")); len(left) != 0 {
+				t.Errorf("left after teardown: %v", left)
+			}
+		})
+	}
+}
+
 // TestParityServerAfterACutTeardown: teardown was interrupted before it ended what the worker left. A
 // rerun does not repeat that teardown, so it must end the server itself, whatever stage it is asked for.
 func TestParityServerAfterACutTeardown(t *testing.T) {
