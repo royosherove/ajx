@@ -18,6 +18,7 @@ from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args,
                     resolve, version_of, which)
 from ..outsearch import OutputSearch
 from ..plugins import names as plugin_names, register
+from .codex import codex_account
 from ..util import child_env, context_shell, fill_all, run_shell
 from ..wrapper_prefix import Prefix
 
@@ -187,7 +188,8 @@ class Declarative(Harness):
         return fill_all(argv, values) + auth_args(ctx)
 
     def _env(self, ctx, values):
-        env = {k: fill(str(v), values) for k, v in (self.conf.get("env") or {}).items()}
+        env = codex_account(ctx)  # of an adapter that wraps codex
+        env.update({k: fill(str(v), values) for k, v in (self.conf.get("env") or {}).items()})
         if ctx["cell"]["config"] == "clean":
             env.update({k: fill(str(v), values) for k, v in (self.conf.get("clean_env") or {}).items()})
         return env

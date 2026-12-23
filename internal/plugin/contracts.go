@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -288,7 +289,7 @@ func AuthRedactor(auth Auth) func(string) string {
 		}
 		for _, name := range EnvRefs(text) {
 			if os.Getenv(name) != "" { // with every variable unset, the empty value stays visible
-				written[Resolve(text)] = envRef.ReplaceAllLiteralString(text, Redacted)
+				written[Resolve(text)] = util.EnvRef.ReplaceAllLiteralString(text, Redacted)
 				break
 			}
 		}
@@ -404,6 +405,18 @@ type Auth interface {
 	ModelVars(env map[string]string) []string
 	// Identity is who the model calls authenticate as; ok=false when unknown.
 	Identity(env map[string]string) (string, bool)
+}
+
+// SignInCopier is an Auth whose Prepare copies this sign-in file, which Codex
+// can renew, into ctx.ConfigDir under the same name.
+type SignInCopier interface{ SignInSource() string }
+
+// NoteRenewal is util.NoteRenewal for the copy that auth made in configDir.
+func NoteRenewal(auth Auth, configDir string) string {
+	if a, ok := auth.(SignInCopier); ok && configDir != "" {
+		return util.NoteRenewal(a.SignInSource(), filepath.Join(configDir, filepath.Base(a.SignInSource())))
+	}
+	return ""
 }
 
 // AuthBase holds an auth profile's configuration and default behavior.
