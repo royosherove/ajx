@@ -36,10 +36,10 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from . import base, envcheck, inputfiles, plan_edit, plugins, runner, spec as specmod
+from . import base, envcheck, inputfiles, older, plan_edit, plugins, runner, spec as specmod
 from . import model_catalog, worker_owner
 from .report_ui import LABELS, STATUSES
-from .util import SKILL_ROOT, now, parse_ts, sha256_bytes
+from .util import SKILL_ROOT, now, parse_ts, sha256_bytes, worker_may_run
 
 # This program's own launcher. A release package keeps it as bin/ajx-python; bin/ajx is the native program there.
 AJX_BIN = SKILL_ROOT / "bin" / "ajx-python"
@@ -996,6 +996,8 @@ def _progress_text(rid, stage, status, d, st, mark, spec=None):
     if stage == "execute":
         if status == "running":
             return f"{rid}: the worker started"
+        if status == "interrupted" and worker_may_run(st):
+            return f"{rid}: the run was stopped; the worker is not confirmed stopped and may still run"
         if status == "interrupted":
             return f"{rid}: the worker was stopped; its evidence is kept"
         if status != "done":
@@ -1021,6 +1023,8 @@ def _progress_text(rid, stage, status, d, st, mark, spec=None):
         return f"{rid}: verification {v.get('outcome')} ({v.get('passed')}/{v.get('total')} checks passed)"
     if stage == "teardown":
         td = (st.get("teardown") or {}).get("status")
+        if worker_may_run(st):
+            return f"{rid}: task cleanup is not confirmed: the worker may still run"
         return f"{rid}: task cleanup " + {"ok": "ok", "failed": "failed; resources may still exist",
                                            "auth_errors": "hit credential errors; resources may still exist",
                                            "skipped": "did not run"}.get(td, "had nothing to do")
@@ -1053,6 +1057,7 @@ def journal_progress(trial, out, spec=None):
     changed = False
     for d in sorted(p for p in runs.iterdir() if p.is_dir()):
         st = _run_state(d)
+        older.note(st, d)
         marks = st.get("stages") or {}
         for stage in runner.STAGES:
             mark = marks.get(stage) or {}
@@ -1177,6 +1182,7 @@ def _journey_view(d, st):
 def _run_view(spec, out, rid, planned, feed_limit):
     d = Path(out) / "runs" / rid
     st = _run_state(d)
+    may_run = older.note(st, d)
     marks = st.get("stages") or {}
     stages = [{"name": s, "status": (marks.get(s) or {}).get("status"), "at": (marks.get(s) or {}).get("at"),
                "error": _clip((marks.get(s) or {}).get("error"), 300) or None} for s in runner.STAGES]
@@ -1249,7 +1255,8 @@ def _run_view(spec, out, rid, planned, feed_limit):
         "links": {key: f"runs/{rid}/{name}" for key, name in (
             ("report", "report.html"), ("journey", "pretty-journey.html"), ("asks", "asks.md"),
             ("journey_md", "journey.md")) if (d / name).is_file()},
-        "recovery": _recovery(d, marks, teardown, env_cleanup),
+        # no command helps before the person has looked for the worker
+        "recovery": _recovery(d, marks, None if may_run else teardown, env_cleanup), "worker_may_run": may_run or None,
     }
     return view
 
@@ -1312,11 +1319,14 @@ def _output(spec, out, runs):
             kind = "changed"
             blocker = ("These attempts carry no record of the checks and task inputs they were made with, so no "
                        "attempt can be added to them. Use a fresh output folder.")
-        elif not runner.same_inputs(meta["task_inputs"], runner.task_inputs(spec)):
+        elif not runner.same_inputs(meta["task_inputs"], runner.task_inputs(spec)) or runner.checked_otherwise(spec):
             kind = "changed"
             blocker = ("The success checks, the setup, preflight or cleanup commands, or the task inputs changed "
                        "after this output folder was started. Use a fresh output folder; the recorded attempts "
                        "keep their original checks.")
+        elif may_run := [f"{r['id']}: {r['worker_may_run']}" for r in runs if r["worker_may_run"]]:
+            kind = "worker"
+            blocker = "Worker cleanup is not confirmed. " + "\n".join(may_run)
         elif since.changed:
             kind = "changed"
             blocker = (f"This changed after this output folder was started: {inputfiles.listing(since.changed)}. The worker or a "
@@ -1752,6 +1762,8 @@ def since(trial, cursor=0, touch=True):
                       "--same-folder` (one more comparable attempt) or `--fresh-folder`, with the user's approval")
     elif kind == "changed":
         do_not.append("start in this output folder: the task, its files or profiles changed. Offer a fresh output folder")
+    elif kind == "worker":
+        do_not.append("start in this output folder or say that its worker has ended: only the user can look. Show them the blocker")
     if snap["output"]["started"] and kind != "changed":
         do_not.append("edit the task prompt, models or limits for this output folder; to change them, offer "
                       f"`{CLI} console again {where} --fresh-folder`")
@@ -1880,7 +1892,7 @@ def _refuse_output(spec):
     """What `ajx run` would refuse in the output folder, before a start."""
     try:
         runner.refuse_output(spec)
-    except specmod.SpecError as exc:
+    except (specmod.SpecError, runner.ProcessRecoveryError) as exc:
         raise ConsoleError(str(exc)) from None
 
 

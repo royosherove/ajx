@@ -1,0 +1,174 @@
+"""Folders that ajx v1.2.3 left: a worker or a container that is not on record is not known to have ended, and a check
+that was tightened is not answered by an old result."""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+
+import _guard  # noqa: F401, E402  (no test starts a real agent program)
+import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables)
+from ajx import older, runner, spec as specmod, util  # noqa: E402
+from ajx.util import read_json, write_json  # noqa: E402
+
+DEMO = Path(__file__).resolve().parents[1] / "examples" / "console-demo"
+CLI = [sys.executable, str(Path(__file__).resolve().parents[1] / "bin" / "ajx")]
+TRIAL = """
+[trial]
+id = "t"
+product = "p"
+workspace_root = {ws}
+output_dir = "out"
+timeout_seconds = 60
+[task]
+prompt_file = "task.md"
+[adapters.sh1]
+execute = ["sh", "-c", "echo done > made.txt"]
+[[verify]]
+name = "made"
+run = "test -f made.txt"
+[[teardown]]
+run = "echo torn >> {root}/torn.log"
+[reporter]
+harness = "console-demo"
+[[cells]]
+id = "a"
+harness = "sh1"
+"""
+WAY_OUT = re.compile(r"then run: (echo .*older-worker\.json)")
+SEEN = "execution interrupted; keeping captured evidence"
+UNSEEN = "ajx was not running when this run was resumed; the worker may have been killed or finished unobserved"
+
+
+class OlderAjxTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="ajx-older-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        (self.root / "task.md").write_text("do it\n")
+        shutil.copytree(DEMO / "plugins", self.root / "plugins")
+        self.trial = self.root / "trial.toml"
+        self.trial.write_text(TRIAL.format(ws=json.dumps(str(self.root / "ws")), root=self.root))
+        self.run_dir = self.root / "out" / "runs" / "a-r1"
+        self.state_path = self.run_dir / "state.json"
+
+    def ajx(self, *args):
+        return subprocess.run([*CLI, args[0], str(self.trial), *args[1:]], capture_output=True, text=True, timeout=120)
+
+    def killed_v123(self, status="running", note=None, docker=False, **execute):
+        """An attempt as the Python CLI of v1.2.3 left it when it was killed while the worker ran."""
+        self.assertEqual(self.ajx("run", "--stages", "prepare").returncode, 0)
+        state = read_json(self.state_path)
+        state["execute"] = {"requested": {"harness": "sh1"}, "started_at": "2026-01-01T00:00:00Z", "stop_reason": "running",
+                            **execute}
+        state["stages"]["execute"] = {"status": status, "at": "2026-01-01T00:00:00Z", **({"note": note} if note else {})}
+        write_json(self.state_path, state)
+        if docker:
+            environment = read_json(self.run_dir / "environment.json")
+            write_json(self.run_dir / "environment.json", {**environment, "runner": {"type": "docker", "image": "x"}})
+
+    def files(self):
+        return {str(p): p.read_bytes() for p in (self.root / "out").rglob("*") if p.is_file() and p.name != ".lock"}
+
+    def refused(self):
+        before = self.files()
+        for args in (("run",), ("run", "--stages", "teardown,render"), ("run", "--stages", "verify")):
+            done = self.ajx(*args)
+            self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+            self.assertIn("cleanup unconfirmed: a-r1:", done.stderr)
+            self.assertIn("may still run", done.stderr)
+        self.assertEqual(self.files(), before, "a refusal writes nothing")
+        self.assertFalse((self.root / "torn.log").exists(), "no teardown beside a worker that may run")
+        return done.stderr
+
+    def test_a_worker_without_a_record_is_not_called_ended_and_the_printed_command_is_the_way_out(self):
+        self.killed_v123()
+        subprocess.run(WAY_OUT.search(self.refused()).group(1), shell=True, check=True)
+        self.ajx("run")
+        state = read_json(self.state_path)
+        self.assertEqual({s: state["stages"][s]["status"] for s in ("execute", "teardown", "archive")},
+                         {"execute": "interrupted", "teardown": "done", "archive": "done"})
+        self.assertEqual(state["worker_cleanup"]["status"], util.UNPROVEN)
+        self.assertEqual((self.root / "torn.log").read_text(), "torn\n")
+
+    def test_a_finished_folder_with_a_container_that_may_run_is_not_called_clean(self):
+        self.killed_v123("interrupted", SEEN, docker=True)
+        state = read_json(self.state_path)
+        state["teardown"] = {"status": "ok", "commands": 1, "failed": [], "auth_errors": []}
+        for stage in ("teardown", "archive"):
+            state["stages"][stage] = {"status": "done", "at": "2026-01-01T00:00:00Z"}
+        write_json(self.state_path, state)
+        self.assertIn("docker ps -a --filter volume=", self.refused())
+        status = self.ajx("status")
+        self.assertIn("CLEANUP NOT CONFIRMED a-r1: an older ajx started this worker in a docker container", status.stdout)
+        self.assertIn("SKIP", status.stdout)
+        write_json(self.run_dir / "older-worker.json", {"stopped": True})
+        self.assertNotIn("NOT CONFIRMED", self.ajx("status").stdout)
+
+    def test_which_attempts_are_asked_about(self):
+        docker, local = {"type": "docker"}, {"type": "local"}
+        for name, runner_, status, note, execute, extra, asked in [
+            ("killed", local, "running", None, {}, {}, True),
+            ("killed, then resumed by the older ajx", local, "interrupted", UNSEEN, {}, {}, True),
+            ("stopped: the older ajx ended its group", local, "interrupted", SEEN, {}, {}, False),
+            ("ended", local, "done", None, {"pid": 7, "exit_code": 0, "reaped": True}, {}, False),
+            ("did not start", local, "error", None, {}, {}, False),
+            ("a launch record", local, "running", None, {"process_record": "x"}, {}, False),
+            ("a container on record elsewhere", local, "running", None, {}, {"environment": {"backend": "container"}}, False),
+            ("docker, stopped", docker, "interrupted", SEEN, {"process_record": "x"},
+             {"worker_cleanup": {"status": "stopped", "confirmed": True}}, True),
+            ("docker, time limit", docker, "done", None, {"timed_out": True, "exit_code": 137}, {}, True),
+            ("docker, client killed", docker, "done", None, {"timed_out": False, "exit_code": -9}, {}, True),
+            ("docker, ended", docker, "done", None, {"timed_out": False, "exit_code": 1}, {}, False),
+            ("docker, did not start", docker, "error", None, {"process_record": "x"},
+             {"worker_cleanup": {"status": "not_started", "confirmed": True}}, False),
+            ("docker, this ajx", docker, "interrupted", SEEN, {"process_record": "x", "runner_stop": None}, {}, False),
+        ]:
+            with self.subTest(name):
+                with tempfile.TemporaryDirectory() as folder:
+                    write_json(Path(folder) / "environment.json", {"runner": runner_})
+                    state = {"stages": {"execute": {"status": status, "note": note}}, "execute": {"stop_reason": "x", **execute},
+                             **extra}
+                    self.assertEqual(bool(older.worker(state, folder)), asked)
+
+    def test_this_ajx_marks_its_own_attempts(self):
+        self.ajx("run", "--stages", "prepare,execute")
+        self.assertIn("runner_stop", read_json(self.state_path)["execute"])
+
+    def test_a_number_of_a_live_process_is_never_signalled_and_the_way_out_works(self):
+        other = subprocess.Popen(["sleep", "60"], start_new_session=True)
+        self.addCleanup(lambda: (other.kill(), other.wait()))
+        self.killed_v123(pid=other.pid)
+        done = self.ajx("run")
+        self.assertIn("launch identity is missing", done.stderr)
+        self.assertIsNone(other.poll())
+        subprocess.run(WAY_OUT.search(done.stderr).group(1), shell=True, check=True)
+        self.ajx("run")
+        self.assertEqual(read_json(self.state_path)["stages"]["archive"]["status"], "done")
+        self.assertIsNone(other.poll())
+
+    def test_a_tightened_check_is_not_answered_after_an_older_ajx_rewrote_the_record(self):
+        self.ajx("run")
+        plan = self.root / "out" / "matrix-plan.json"
+        honest = self.ajx("run")
+        self.assertNotIn("trial file error", honest.stderr)
+        self.trial.write_text(self.trial.read_text().replace("test -f made.txt", "test -s summary.md"))
+        spec = specmod.load(self.trial)
+        write_json(plan, {**read_json(plan), "task_inputs": runner.task_inputs(spec)})  # what v1.2.3 did
+        os.unlink(self.root / "out" / "input-files.json")  # it kept no such file
+        done = self.ajx("run")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("verification changed: a-r1 had other checks", done.stderr)
+        self.assertIn("CHANGED SINCE THESE RUNS", self.ajx("status").stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

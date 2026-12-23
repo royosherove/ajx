@@ -734,7 +734,7 @@
   function runAgainBox(s) {
     const out = s.output, t = s.trial;
     if (!out.attempts_exist || ACTIVE.includes(s.process.state)) return null;
-    const changed = out.blocker_kind === "changed";
+    const worker = out.blocker_kind === "worker", changed = worker || out.blocker_kind === "changed";
     const blocked = Boolean(s.trial.error) || !s.plan.complete || (s.readiness.current && s.readiness.needs_ack && (s.readiness.warnings || []).length && !ui.acceptWarnings);
     const edits = anyDirty(s), why = edits ? "Save or discard your changes first." : null;
     const where = t.short.replace(/\/trial\.toml$/, "");
@@ -744,7 +744,7 @@
       h("p", { class: "small", style: "margin:0 0 8px", text: "Starts a new attempt of the same task after the readiness check. Earlier attempts stay exactly as they are; nothing runs twice." }),
       h("div", { class: "row" },
         h("button", { class: "primary", disabled: changed || blocked || edits ? true : null, "data-clean": "", "data-base-off": changed || blocked ? "1" : null,
-                      title: why || (changed ? "The settings changed since these attempts; run again in a fresh folder." : null),
+                      title: why || (worker ? out.blocker : changed ? "The settings changed since these attempts; run again in a fresh folder." : null),
                       onclick: () => { if (confirm(`Run attempt ${out.planned + 1} in this output folder, with the same settings? It sits next to the earlier attempts, so their results compare directly.`)) go("same-folder", "Run again: checking readiness, then starting\u2026"); } },
           "Run again here"),
         h("button", { disabled: blocked || edits ? true : null, "data-clean": "", "data-base-off": blocked ? "1" : null, title: why,
@@ -3157,12 +3157,14 @@
     const active = ACTIVE.includes(p.state), stop = stopWords(s);
     const broken = s.trial && s.trial.error;
     const moved = !broken && p.job === "run" && s.trial && s.trial.output_dir && s.output.dir && s.trial.output_dir !== s.output.dir;
-    const text = { idle: broken ? "AJX sees no run in progress." : "Nothing is running.", running: "AJX is running the trial.", stopping: "Stopping. AJX stops what is running, cleans up and keeps the evidence.",
+    const worker = !active && s.output.blocker_kind === "worker" ? s.output.blocker : null;
+    const text = { idle: broken || worker ? "AJX sees no run in progress." : "Nothing is running.", running: "AJX is running the trial.", stopping: "Stopping. AJX stops what is running, cleans up and keeps the evidence.",
                    checking: "Checking readiness.", starting: "Checking readiness, then starting.", busy: "Rebuilding the reports." }[p.state] || p.state;
     const lines = p.log_tail || [];
     const plan = restartPlan(s), failed = restartFailed(s);
     const off = !plan || (mustAccept(s.readiness) && !ui.acceptWarnings) ? true : null;
     return h("div", { class: "card" + (p.state === "stopping" ? " attn" : "") },
+      worker ? h("div", { class: "warnbox", style: "white-space: pre-line; margin-bottom: 10px", text: worker }) : null,
       h("div", { class: "row spread" },
         h("div", {}, h("h2", { text: text }),
           p.command && active ? h("p", { class: "small muted", style: "margin:0", text: `Started ${byText(p.by)} at ${clock(p.since)}.` }) : null),
@@ -3292,8 +3294,8 @@
   // self_narration_rejected) gets the outcome-first view with the journey timeline. An older one
   // keeps the classic cards.
   function renderResults(s) {
-    const changed = s.output.blocker_kind === "changed" ? s.output.blocker : null, unsure = s.output.unsure || [];
-    return [...(changed ? [h("div", { class: "warnbox", text: changed })] : []),
+    const changed = ["changed", "worker"].includes(s.output.blocker_kind) ? s.output.blocker : null, unsure = s.output.unsure || [];
+    return [...(changed ? [h("div", { class: "warnbox", style: "white-space: pre-line; margin-bottom: 10px", text: changed })] : []),
       ...unsure.map((text) => h("p", { class: "small muted", text })),
       ...(Results.supported(s) ? Results.render(s) : renderResultsClassic(s))];
   }

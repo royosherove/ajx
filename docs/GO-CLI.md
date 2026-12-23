@@ -128,9 +128,9 @@ Both CLIs:
 
 Both record ownership of running workers, so either can end the worker of a
 run that was killed. Native AJX additionally rejects malformed input and
-incompatible reuse. An older attempt
-without a launch record may need manual cleanup; AJX refuses to claim it stopped
-a worker it cannot identify. Python plugins require the Python launcher.
+incompatible reuse. An attempt that an older AJX made may lack such a record:
+see [After an update](ARCHITECTURE.md#attempts-of-an-older-ajx). Python plugins
+require the Python launcher.
 
 The repository's parity tests run both CLIs side by side; see
 [Testing](#testing).

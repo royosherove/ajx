@@ -1007,6 +1007,9 @@ func RunReport(runDir string, changedSince ...string) (err error) {
 		return err
 	}
 	markDeadWorker(run, state)
+	if util.NoteOlderWorker(state, runDir) != "" {
+		run["teardown"] = M{"status": rec(state["teardown"])["status"]}
+	}
 	profiles, err := profileRecords(sc, runDir, state, nil, run)
 	if err != nil {
 		return err
@@ -1092,6 +1095,9 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 	state, err := readMap(sc, filepath.Join(runDir, "state.json"), M{"stages": M{}})
 	if err != nil {
 		return nil, err
+	}
+	if util.NoteOlderWorker(state, runDir) != "" {
+		run["teardown"] = M{"status": rec(state["teardown"])["status"]}
 	}
 	verify, err := readMap(sc, filepath.Join(runDir, "verify.json"), M{})
 	if err != nil {

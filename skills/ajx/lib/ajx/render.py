@@ -16,7 +16,7 @@ try:
 except ImportError:  # no kernel file lock on this platform
     fcntl = None
 
-from . import __version__, envcheck, inputfiles, mdlite, plugins, report_ui
+from . import __version__, envcheck, inputfiles, mdlite, older, plugins, report_ui
 from .spec import SpecError
 from .util import SKILL_ROOT, now, read_json, sha256_bytes, sha256_file, skill_fingerprint, write_json
 
@@ -485,6 +485,8 @@ def run_report(run_dir, changed_since=""):
     if _saved_as_succeeded(run, state):
         run["task_outcome_verified"] = envcheck.task_outcome(run["task_outcome_verified"], state)
         run["verification_scope"] = f"{envcheck.worker_problem(state)}; {run.get('verification_scope')}"
+    if older.note(state, run_dir):
+        run["teardown"] = {"status": (state.get("teardown") or {}).get("status")}
     run.update(profile_records(run_dir, state, existing=run))
     run.pop("changed_since_this_run", None)
     if changed_since:
@@ -524,6 +526,8 @@ def _cell_row(run_dir):
     meas = read_json(run_dir / "measurements.json", {})
     asks = read_json(run_dir / "asks.json", {"asks": []})
     state = read_json(run_dir / "state.json", {"stages": {}})
+    if older.note(state, run_dir):
+        run["teardown"] = {"status": (state.get("teardown") or {}).get("status")}
     s = meas.get("task_summary", {})
     hr = s.get("harness_reported") or {}
     verified = envcheck.task_outcome(run.get("task_outcome_verified"), state)

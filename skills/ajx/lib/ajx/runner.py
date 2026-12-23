@@ -43,7 +43,7 @@ from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import agent_configuration, envcheck, inputfiles, plugins, reporter, render, spec as specmod
+from . import agent_configuration, envcheck, inputfiles, older, plugins, reporter, render, spec as specmod
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import util, worker_owner
 from .base import probe_command
@@ -101,12 +101,29 @@ def same_inputs(saved, current):
     return saved == current
 
 
+def checked_otherwise(spec):
+    """The attempts that were checked with other checks than the trial has now. Each keeps the full definition of
+    its checks in verify.json, so this holds also where matrix-plan.json was written anew: the Python CLI of v1.2.3
+    did that after a changed check."""
+    found, now = [], task_inputs(spec)["verify"] or []
+    for path in sorted(Path(spec["trial"]["output_dir"]).glob("runs/*/verify.json")):
+        try:
+            saved = read_json(path, {})["checks"]
+            then = [{**check["definition"], "name": check["name"]} for check in saved]
+        except (OSError, ValueError, RecursionError, KeyError, TypeError):
+            continue  # damaged, or without definitions: nothing to compare
+        if not same_inputs(then, now):
+            found.append(path.parent.name)
+    return found
+
+
 def inputs_since(spec):
     """Compares the files a check can read, and what the trial file says about checks and conditions, with
     those the recorded attempts were made with (InputCheck)."""
     c = inputfiles.check(spec)
     meta = read_json(Path(spec["trial"]["output_dir"]) / "matrix-plan.json", {}) or {} if c.started else {}
-    if "task_inputs" in meta and not same_inputs(meta["task_inputs"], task_inputs(spec)):
+    if "task_inputs" in meta and not same_inputs(meta["task_inputs"], task_inputs(spec)) \
+            or c.started and checked_otherwise(spec):
         c.changed.insert(0, f"the checks, commands or task inputs in {Path(spec['path']).name} (changed)")
     if meta.get("cells_contract"):
         c.changed += contract_changes(meta["cells_contract"], cells_contract(spec))
@@ -895,7 +912,9 @@ class Run:
         planned = self.harness.plan(ctx) or {}
         requested = {k: self.cell.get(k) for k in ("harness", "model", "effort", "config", "auth")}
         self.state["execute"] = {**planned, "requested": requested, "started_at": now(), "stopped_at": None,
-                                 "stop_reason": "running", "process_record": str(self.process_record)}
+                                 "stop_reason": "running", "process_record": str(self.process_record),
+                                 # tells an ajx that records a runner's container from an older one (older.worker)
+                                 "runner_stop": None}
         self.save()
         try:
             proc = self.harness.execute({**self.ctx(), "process_record": self.process_record})
@@ -1018,23 +1037,43 @@ class Run:
                     proven = worker_owner.stop_recorded(self.process_record)
                 except worker_owner.WorkerStopError as exc:
                     self._worker_unconfirmed(str(exc))
-                if recovery and self.environment_profile and self.environment_profile["backend"] != "local":
-                    # The docker client ended; the process inside the container did not.
-                    ex["environment_abort"] = self.runner.abort(self.ctx())
-                    if ex["environment_abort"].get("confirmed") is not True:
-                        self._worker_unconfirmed("the environment did not confirm that its workers stopped")
+                if recovery:
+                    self._stop_environment_worker(ex)
                 self._worker_stopped(proven, util.ENDED if proven else
                                      worker_owner.unproven_reason(self.process_record))
-            elif ex.get("pid") and not ex.get("reaped"):  # an attempt of an older ajx
-                try:
-                    active = worker_owner.group_active(int(ex["pid"]))
-                except (worker_owner.WorkerStopError, ValueError, TypeError):
-                    active = True
-                if active:
-                    self._worker_unconfirmed("launch identity is missing; the original worker cannot be safely "
-                                             "identified")
-                self._worker_stopped(False, "the group of an attempt without a launch record has no live members; "
-                                            "no signal sent")
+            elif ex:
+                self._end_older_worker(ex)
+
+    def _end_older_worker(self, ex):
+        """An older ajx kept no launch record: its worker is never signalled."""
+        reason = older.worker(self.state, self.run_dir)
+        if reason:   # the run refused before it came here
+            self._worker_unconfirmed(reason)
+        if ex.get("pid") and not ex.get("reaped") and not older.ended(self.run_dir):
+            pid = ex["pid"]
+            try:
+                active = worker_owner.group_active(int(pid))
+            except (worker_owner.WorkerStopError, ValueError, TypeError):
+                active = True
+            if active:
+                self._worker_unconfirmed(
+                    "launch identity is missing; the original worker cannot be safely identified, and process group "
+                    f"{pid} still runs. End it if it is the worker (`ps -o pid,lstart,args -g {pid}`); if it is another "
+                    f"program, {older.way_out(self.run_dir)}")
+            self._worker_stopped(False, "the group of an attempt without a launch record has no live members; "
+                                        "no signal sent")
+            return
+        if older.end_unseen(self.state) and not self._released():
+            self._stop_environment_worker(ex)
+        stopped = (ex.get("environment_abort") or {}).get("confirmed") is True
+        self._worker_stopped(False, older.STOPPED if stopped else older.ENDED)
+
+    def _stop_environment_worker(self, ex):
+        """The docker client ended; the process inside an environment profile's container did not."""
+        if self.environment_profile and self.environment_profile["backend"] != "local":
+            ex["environment_abort"] = self.runner.abort(self.ctx())
+            if ex["environment_abort"].get("confirmed") is not True:
+                self._worker_unconfirmed("the environment did not confirm that its workers stopped")
 
     def _teardown_commands(self, ctx, results):
         """Run each [[teardown]] command. False: no workspace."""
@@ -1584,6 +1623,10 @@ class Run:
             pass
         elif self.status("execute") in TERMINAL and not util.worker_settled(self.state):
             self._end_worker()  # ajx was killed before teardown, or could not confirm the stop
+            try:
+                self._stop_runner_worker()   # a container that is still on record, also when no stage is left to run
+            except RuntimeError as exc:
+                raise ProcessRecoveryError(self.run_id, exc) from None
 
     def _ready(self, stage):
         if stage == "execute":
@@ -1897,6 +1940,10 @@ def refuse_output(spec, plan=None, doctor=False, piped=False):
             raise specmod.SpecError("verification, setup, preflight, teardown or task inputs changed; "
                                     "use a new output directory, or request only cleanup stages to "
                                     "recover the original attempts")
+        if found := checked_otherwise(spec):
+            raise specmod.SpecError(f"verification changed: {inputfiles.listing(found)} had other checks (see verify.json "
+                                    "there), so the recorded results do not answer today's checks; use a new output "
+                                    "directory, or request only cleanup stages to recover the original attempts")
     if meta.get("normalized_profiles") and any((out / "runs").glob("*/state.json")):
         # A subset run must not replace the only saved inputs for another cell's cleanup.
         if (_profile_contract(meta["normalized_profiles"]) != _profile_contract(profiles)
@@ -1920,9 +1967,20 @@ def refuse_output(spec, plan=None, doctor=False, piped=False):
             "A check, a command or the worker may depend on them, so the recorded results are not today's, and nothing "
             "was run or checked again; use a new output directory, undo the changes, or request only cleanup "
             "stages to recover the original attempts")
-    for cell, rep in specmod.run_plan(spec) if plan is None else plan:
-        Run(spec, cell, rep, None, read_only=True)
+    refuse_older_workers(spec, plan)
     return inputs
+
+
+def refuse_older_workers(spec, plan=None):
+    """A worker that may still run is asked about before anything is written or started."""
+    found = {}
+    for cell, rep in specmod.run_plan(spec) if plan is None else plan:
+        run = Run(spec, cell, rep, None, read_only=True)
+        if reason := older.worker(run.state, run.run_dir):
+            found[run.run_id] = reason
+    if found:
+        first, *rest = found
+        raise ProcessRecoveryError(first, "\n".join([found[first], *(f"{name}: {found[name]}" for name in rest)]))
 
 
 def _profiles(spec):
@@ -1969,6 +2027,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                     if (out / "runs" / f"{c['id']}-r{r}" / "state.json").is_file()]
             if not plan:
                 raise specmod.SpecError("no recorded attempts were found for cleanup")
+            refuse_older_workers(spec, plan)
             log("Recovering original attempts with cleanup and offline rendering only.")
         runs = [] if dry_run else [Run(spec, c, r, log) for c, r in plan]
         if not recovery:

@@ -130,6 +130,20 @@ At teardown, at the time limit, on a stop and at such a rerun the owner ends the
 
 On Linux a background service that the worker started counts as the worker's: a build daemon, `gpg-agent`, an `ssh` control master, a new `tmux` server (also when you attached to it since). One that ran before is never touched. What another service starts on request is not a descendant and is not ended: `docker run -d`, `systemd-run`, `at`, `launchctl`, a window in a `tmux` server that ran before. End those in `[[teardown]]`. The same holds for a Python plugin that starts a process by itself and not with `self.run(...)`.
 
+### Attempts of an older AJX
+
+AJX 1.2.3 and older recorded less. What is not on record is not known, so AJX never reads it as "ended":
+
+| Attempt | What is missing | What AJX does |
+|---|---|---|
+| Python CLI, killed while the worker ran, or stopped with several attempts at once | the worker's process | `ajx run`, cleanup stages too, refuses with exit 1 before it writes or starts anything |
+| `docker` runner, stopped, killed or at its time limit | the container | the same; `status`, `results`, the reports and the console say that cleanup is not confirmed, although that AJX wrote "stopped" and "ok" |
+| Environment profile with a container | nothing: the container is on record | the rerun ends what runs in it, then goes on |
+
+The message says how to look for the worker and how to end it. AJX signals no process and removes no container that it cannot identify. When the worker has ended, say so with the command in the message: it writes `{"stopped": true}` to `older-worker.json` in the attempt's folder, and the next `ajx run` finishes the attempt. An attempt whose end the older AJX saw itself (it finished, it could not start, or a single Ctrl-C ended its process group) needs none of this.
+
+The Python CLI of those versions also wrote the trial's current checks over the recorded ones. So AJX compares the trial's checks with the full definitions in each attempt's `verify.json` too, and refuses when one differs.
+
 ### Host commands
 
 A host command of the trial (`[[setup]]`, `[[preflight]]`, `[[verify]]`, `[[teardown]]`, an identity command) runs under `sh -c` in a session of its own, in both CLIs: it has no terminal (`/dev/tty` cannot be opened, so nothing can prompt) and its input is empty. At its time limit ajx stops that whole process group, so a pipe, `make`, a script's children and background jobs end with the command. `ajx run` does the same when it is interrupted (Ctrl-C, `TERM`, the console's Stop), also for the commands of runs in parallel (there the Python CLI lets a `[[teardown]]` that began finish, the Go CLI cuts it and says so); `ajx doctor` does it for its version, identity and preflight commands, in both CLIs. A child that moved itself to another session or process group (`setsid`, a daemon, a job of `set -m`, the child of coreutils `timeout` when the shell does not exec it) is out of reach: ajx never signals a process outside the group it made, and it stops waiting for such a child's output 5 seconds after the limit. A command that ends by itself is answered with its own exit code, in both CLIs. A background child that keeps the command's output open holds that answer for at most 5 seconds, and its output is still read afterwards, so a server that logs keeps running. What a `[[verify]]` command left running in its process group stays for the later checks and for `[[teardown]]`; ajx stops it (`TERM`, then `KILL` after 2 seconds) after the last teardown command, when a stop cuts the teardown, or after the last check when the stages of this `ajx run` name no teardown. A server that `[[setup]]` left in the background is not stopped by ajx: stop it in `[[teardown]]`.

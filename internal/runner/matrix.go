@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/royosherove/ajx/internal/render"
@@ -70,6 +71,32 @@ type matrixInspection struct {
 	inputs                *spec.InputCheck // nil during recovery
 }
 
+// CheckedOtherwise names the attempts that were checked with other checks than
+// the trial has now. Each keeps the full definition of its checks in
+// verify.json, so this holds also where matrix-plan.json was written anew: the
+// Python CLI of v1.2.3 did that after a changed check.
+func CheckedOtherwise(sp M) []string {
+	var found []string
+	now := TaskInputs(sp)["verify"]
+	files, _ := filepath.Glob(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", "*", "verify.json"))
+	for _, file := range files {
+		saved, ok := util.ReadMap(file)["checks"].([]any)
+		then := []any{}
+		for _, check := range util.Maps(saved) {
+			definition := util.Map(check["definition"])
+			if ok = ok && definition != nil; ok {
+				definition = util.Copy(definition)
+				definition["name"] = check["name"]
+				then = append(then, definition)
+			}
+		}
+		if ok && !PyEqual(then, util.Or(now, []any{})) {
+			found = append(found, filepath.Base(filepath.Dir(file)))
+		}
+	}
+	return found
+}
+
 // InputsSince compares the files a check can read, and what the trial file says
 // about checks and conditions, with those the recorded attempts were made with.
 func InputsSince(sp M) *spec.InputCheck {
@@ -78,7 +105,7 @@ func InputsSince(sp M) *spec.InputCheck {
 		return c
 	}
 	meta := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "matrix-plan.json"))
-	if saved, ok := meta["task_inputs"]; ok && !PyEqual(saved, TaskInputs(sp)) {
+	if saved, ok := meta["task_inputs"]; ok && !PyEqual(saved, TaskInputs(sp)) || len(CheckedOtherwise(sp)) > 0 {
 		c.Changed = append([]string{"the checks, commands or task inputs in " + filepath.Base(util.S(sp["path"])) + " (changed)"}, c.Changed...)
 	}
 	if saved := util.Map(meta["cells_contract"]); len(saved) > 0 {
@@ -143,6 +170,11 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 			return nil, spec.Errorf("verification, setup, preflight, teardown or task inputs changed; " +
 				"use a new output directory, or request only cleanup stages to recover the original attempts")
 		}
+		if found := CheckedOtherwise(sp); len(found) > 0 {
+			return nil, spec.Errorf("verification changed: %s had other checks (see verify.json there), so the recorded results "+
+				"do not answer today's checks; use a new output directory, or request only cleanup stages to recover the "+
+				"original attempts", spec.InputList(found))
+		}
 	}
 	if !recovery && util.Truthy(meta["normalized_profiles"]) && hasStates {
 		// A subset run must not replace the only saved inputs for another cell's cleanup.
@@ -191,6 +223,23 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 		if len(plan) == 0 {
 			return nil, spec.Errorf("no recorded attempts were found for cleanup")
 		}
+	}
+	// A worker that may still run is asked about before anything is written or started.
+	var ids, reasons []string
+	for _, it := range plan {
+		run, err := loadRun(sp, it.Cell, it.Rep, nil, true)
+		if err != nil {
+			return nil, err
+		}
+		if reason := util.OlderWorker(run.State, run.RunDir); reason != "" {
+			if len(ids) > 0 {
+				reason = run.RunID + ": " + reason
+			}
+			ids, reasons = append(ids, run.RunID), append(reasons, reason)
+		}
+	}
+	if len(ids) > 0 {
+		return nil, &ProcessRecoveryError{RunID: ids[0], Reason: strings.Join(reasons, "\n")}
 	}
 	// Refuse the entire explicit replay request before updating provenance or
 	// starting any newly added cells/repetitions in the same matrix.

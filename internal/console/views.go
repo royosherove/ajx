@@ -348,6 +348,9 @@ func progressText(rid, stage, status, d string, st, mark, sp M) string {
 		case "running":
 			return rid + ": the worker started"
 		case "interrupted":
+			if util.WorkerMayRun(st) {
+				return rid + ": the run was stopped; the worker is not confirmed stopped and may still run"
+			}
 			return rid + ": the worker was stopped; its evidence is kept"
 		case "done":
 		default:
@@ -387,6 +390,9 @@ func progressText(rid, stage, status, d string, st, mark, sp M) string {
 		w, ok := words[util.S(td)]
 		if !ok || td == nil {
 			w = "had nothing to do"
+		}
+		if util.WorkerMayRun(st) {
+			w = "is not confirmed: the worker may still run"
 		}
 		return rid + ": task cleanup " + w
 	case "narrate":
@@ -447,6 +453,7 @@ func journalProgress(trial, out string, sp M) bool {
 	for _, name := range runDirs(out) {
 		d := filepath.Join(out, "runs", name)
 		st := readMap(filepath.Join(d, "state.json"))
+		util.NoteOlderWorker(st, d)
 		marks := util.MapOr(st["stages"])
 		for _, stage := range stages {
 			mark := util.MapOr(marks[stage])
@@ -475,6 +482,7 @@ func journalProgress(trial, out string, sp M) bool {
 func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	d := filepath.Join(out, "runs", rid)
 	st := readMap(filepath.Join(d, "state.json"))
+	older := util.NoteOlderWorker(st, d)
 	marks := util.MapOr(st["stages"])
 	stageViews := []any{}
 	started := false
@@ -596,6 +604,10 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	if feedLimit > 0 {
 		journey = journeyView(d, st)
 	}
+	recoveries := recovery(out, rid, marks, teardown, envCleanup)
+	if older != "" { // no command helps before the person has looked
+		recoveries = recovery(out, rid, marks, nil, envCleanup)
+	}
 	return M{
 		"id": rid, "planned": planned, "started": started, "has_state": isFile(filepath.Join(d, "state.json")),
 		"complete": complete, "never_ran": neverRan, "current": current,
@@ -624,7 +636,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 		"journey_provenance":  st["journey_provenance"],
 		"feed":                feedItems, "feed_note": note,
 		"links":    links,
-		"recovery": recovery(out, rid, marks, teardown, envCleanup),
+		"recovery": recoveries, "worker_may_run": util.Or(older, nil),
 	}
 }
 
@@ -814,7 +826,11 @@ func outputView(sp M, out string, runs []M) M {
 	meta := readMap(filepath.Join(out, "matrix-plan.json"))
 	var started, planned, done []M
 	attempts := false
+	var mayRun []string
 	for _, r := range runs {
+		if reason := util.S(r["worker_may_run"]); reason != "" {
+			mayRun = append(mayRun, util.S(r["id"])+": "+reason)
+		}
 		if util.Truthy(r["started"]) {
 			started = append(started, r)
 		}
@@ -860,11 +876,14 @@ func outputView(sp M, out string, runs []M) M {
 			kind = "changed"
 			blocker = "These attempts carry no record of the checks and task inputs they were made with, so no " +
 				"attempt can be added to them. Use a fresh output folder."
-		case !runner.PyEqual(savedInputs, jsonRoundTrip(runner.TaskInputs(sp))):
+		case !runner.PyEqual(savedInputs, jsonRoundTrip(runner.TaskInputs(sp))), len(runner.CheckedOtherwise(sp)) > 0:
 			kind = "changed"
 			blocker = "The success checks, the setup, preflight or cleanup commands, or the task inputs changed " +
 				"after this output folder was started. Use a fresh output folder; the recorded attempts " +
 				"keep their original checks."
+		case len(mayRun) > 0:
+			kind = "worker"
+			blocker = "Worker cleanup is not confirmed. " + strings.Join(mayRun, "\n")
 		case len(since.Changed) > 0:
 			kind = "changed"
 			blocker = "This changed after this output folder was started: " + spec.InputList(since.Changed) +

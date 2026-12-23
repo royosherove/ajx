@@ -237,6 +237,7 @@ func readRun(d string) (runRow, []string, error) {
 		return row, nil, err
 	}
 	row.state = state
+	older := util.NoteOlderWorker(state, d)
 	// a state that records anything, or evidence beside it, is an attempt
 	row.started = len(state) > 1 || len(util.Map(state["stages"])) > 0
 	entries, _ := os.ReadDir(d)
@@ -279,6 +280,9 @@ func readRun(d string) (runRow, []string, error) {
 	if !row.bad && reportCut(row) {
 		row.bad = true
 		row.note = filepath.Base(d) + ": stopped before its report was written; run the trial again to finish it"
+	}
+	if older != "" { // one advice: what else is not confirmed follows from it
+		row.bad, row.redo, cleanup = true, false, []string{filepath.Base(d) + ": " + older}
 	}
 	if left := render.LeftContainer(row.state, filepath.Base(d)); left != "" {
 		row.redo = false // one advice: this line has the command

@@ -46,7 +46,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, inputfiles, plugins, render, runner, spec as specmod  # noqa: E402,E501
+from ajx import __version__, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, inputfiles, older, plugins, render, runner, spec as specmod  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_failure, unchecked_probe  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
@@ -473,7 +473,7 @@ def cmd_doctor(args):
                 try:
                     if not problem:
                         runner.refuse_output(spec, doctor=True, piped=_piped())
-                except specmod.SpecError as exc:
+                except (specmod.SpecError, runner.ProcessRecoveryError) as exc:
                     problem = str(exc)   # the words with which the run would refuse
             if problem:
                 print(f"    FAILED trial.{key}: {problem}")
@@ -998,6 +998,7 @@ def cmd_status(args):
     for d in runs:
         st = _run_state(d)
         states.append((d, st))
+        older_worker = older.note(st, d)
         marks, bad_before = [], bad
         for s in runner.STAGES:
             v = st["stages"].get(s, {}).get("status")
@@ -1006,8 +1007,9 @@ def cmd_status(args):
             td = (st.get("teardown") or {}).get("status")
             if s == "teardown" and v in ("done", "interrupted") and td in TEARDOWN_MARKS:
                 mark = TEARDOWN_MARKS[td]
-                cleanup.append(f"{d.name}: {render.teardown_problem(td, st)}; see {d / 'teardown.json'}")
-                redo = redo or not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
+                if not older_worker:
+                    cleanup.append(f"{d.name}: {render.teardown_problem(td, st)}; see {d / 'teardown.json'}")
+                    redo = redo or not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
             marks.append(mark)
             # an interrupted prepare: the worker never ran
             bad += v == "error" or (s, v) == ("prepare", "interrupted") or (s == "teardown" and mark in TEARDOWN_MARKS.values())
@@ -1017,6 +1019,9 @@ def cmd_status(args):
                  and "running" not in stages.values() and bad == bad_before)
         bad += bool(waits)
         waits = waits and "interrupted" not in stages.values()  # else the INT mark says it
+        if older_worker:
+            cleanup.append(f"{d.name}: {older_worker}")
+            bad += bad == bad_before
         if left := render.left_container(st, d.name):
             cleanup.append(f"{d.name}: {left}")
         verify = read_json(d / "verify.json", {})

@@ -531,6 +531,7 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 		return r
 	}
 	st := util.ReadMap(stPath)
+	util.NoteOlderWorker(st, dir)
 	stages := util.MapOr(st["stages"])
 	interrupted := false
 	for _, name := range runner.Stages {
