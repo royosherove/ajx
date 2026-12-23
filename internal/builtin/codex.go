@@ -408,7 +408,7 @@ func (a *OpenAIAPI) value(name string, env map[string]string, drop []string) (va
 
 // route is the key and its address, or why Codex gets neither.
 func (a *OpenAIAPI) route(env map[string]string, drop []string) (key, base, why string) {
-	key, keyNamed := a.value(openaiKey, env, drop)
+	key, _ = a.value(openaiKey, env, drop)
 	base, named := a.value(openaiBase, env, drop)
 	switch {
 	case named && base == "":
@@ -416,16 +416,41 @@ func (a *OpenAIAPI) route(env map[string]string, drop []string) (key, base, why 
 	case a.Unsure != "":
 		why = a.Unsure
 	case base != "" && !plainAddress.MatchString(base):
-		why = openaiBase + " is not a plain http address. ajx puts it on Codex's command line, so it may hold no user, password or query: use the auth type codex-provider for that"
-	case key == "" && (keyNamed || os.Getenv(openaiKey) != "" && !util.Dropped(openaiKey, drop)):
-		why = openaiKey + " is blank"
+		why = openaiBase + " is not a plain http address: write http:// or https://, a host and a path. It stands on Codex's command line, so it may hold no user, password or query. For a gateway that asks for one use the auth type codex-provider, with the secret in a variable that its env_key or env_http_headers names"
+	case a.Codex && util.Dropped(codexKey, drop) && a.own(env) == "":
+		why = "`unset` takes CODEX_API_KEY away, the name by which Codex reads the key: take it out of `unset`. The key of this profile stands in place of the caller's CODEX_API_KEY anyway"
 	}
 	return key, base, why
 }
 
+// own is a CODEX_API_KEY that the profile itself names.
+func (a *OpenAIAPI) own(env map[string]string) string {
+	own, named := a.Env()[codexKey]
+	if v, ok := env[codexKey]; ok && named {
+		own = v
+	}
+	return strings.TrimSpace(own)
+}
+
+// MissingKey is why Codex may not start without a key: it would take another
+// sign-in to the address of this one. "" for none.
+func (a *OpenAIAPI) MissingKey(env map[string]string, drop []string) string {
+	if key, _ := a.value(openaiKey, env, drop); !a.Codex || key != "" || a.own(env) != "" {
+		return ""
+	}
+	var names []string
+	for _, name := range plugin.EnvRefs(util.S(util.MapOr(a.Conf["env"])[openaiKey])) {
+		if strings.TrimSpace(os.Getenv(name)) == "" {
+			names = append(names, name)
+		}
+	}
+	return "auth " + a.Profile + " has no key, and Codex could use another sign-in: set " + util.OrStr(strings.Join(names, ", "), openaiKey)
+}
+
 const openaiItself = "or https://api.openai.com/v1 for OpenAI itself"
 
-// Refusal is why no call of this profile may start; "" for none.
+// Refusal is what the trial has to change before any call of this profile; ""
+// for nothing. A missing key is no part of it.
 func (a *OpenAIAPI) Refusal() string {
 	if !a.Codex {
 		return ""
@@ -444,7 +469,7 @@ func (a *OpenAIAPI) ForAgent(env map[string]string, drop []string) map[string]st
 	if base != "" {
 		out[openaiBase] = base
 	}
-	if _, own := env[codexKey]; !util.Dropped(codexKey, drop) && !(own && util.MapOr(a.Conf["env"])[codexKey] != nil) {
+	if a.own(env) == "" {
 		out[codexKey] = key
 	}
 	return out
@@ -452,6 +477,9 @@ func (a *OpenAIAPI) ForAgent(env map[string]string, drop []string) map[string]st
 
 func (a *OpenAIAPI) baseArgs(ctx *plugin.Ctx) ([]string, error) {
 	_, base, why := a.route(ctx.Env, ctx.UnsetEnv)
+	if why == "" {
+		why = a.MissingKey(ctx.Env, ctx.UnsetEnv)
+	}
 	if why != "" {
 		return nil, errors.New(why)
 	}

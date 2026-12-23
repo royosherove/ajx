@@ -270,6 +270,9 @@ def _codex(query):
             old_key = bool(CODEX_VERSION.search(said)) and not _at_least(said, CODEX_VERSION, CODEX_KEY_SINCE)
         if not old_key:
             return GIVEN, f"{key} is set"  # it wins over a saved sign-in
+    elif openai and query.run is not None:
+        return OUT, (getattr(auth, "missing_key", lambda *_: "")({}, auth.unset())
+                     or "Codex gets no CODEX_API_KEY, the name by which it reads the key: a command of your own has an address")
     if query.run is None:
         return OPEN, ""
     if saved and query.clean:  # ajx copies the file from there
@@ -280,8 +283,6 @@ def _codex(query):
     if not _at_least(version["output"], CODEX_VERSION, CODEX_STATUS_SINCE):
         return OPEN, "`codex login status` can say it, but this Codex is older than 0.30.0, where asking is safe: update it"
     state, text = _status(query, query.binary, "login", "status")
-    if openai and _at_least(version["output"], CODEX_VERSION, CODEX_KEY_SINCE):
-        return OUT, "Codex gets no CODEX_API_KEY, the name by which it reads the key: `unset` takes it away, or a command of your own has an address"
     if state == OUT:
         if old_key:
             text += ". This Codex is older than 0.44.0, the first that reads CODEX_API_KEY: update it"

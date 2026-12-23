@@ -325,6 +325,11 @@ func codexSignIn(q SignInQuery) SignIn {
 		if !oldKey {
 			return given(key) // it wins over a saved sign-in
 		}
+	} else if openai && q.Run != nil {
+		if a, ok := q.Auth.(*OpenAIAPI); ok && a.MissingKey(nil, a.Unset()) != "" {
+			return SignIn{SignInOut, a.MissingKey(nil, a.Unset())}
+		}
+		return SignIn{SignInOut, "Codex gets no CODEX_API_KEY, the name by which it reads the key: a command of your own has an address"}
 	}
 	if q.Run == nil {
 		return SignIn{State: SignInOpen}
@@ -338,11 +343,8 @@ func codexSignIn(q SignInQuery) SignIn {
 	} else if !atLeast(p.Output, codexVersion, codexStatusSince) {
 		return SignIn{SignInOpen, "`codex login status` can say it, but this Codex is older than 0.30.0, where asking is safe: update it"}
 	}
-	newer := atLeast(p.Output, codexVersion, codexKeySince)
 	in := statusSignIn(q, q.Binary, "login", "status")
 	switch {
-	case openai && newer:
-		return SignIn{SignInOut, "Codex gets no CODEX_API_KEY, the name by which it reads the key: `unset` takes it away, or a command of your own has an address"}
 	case in.State == SignInOut && oldKey:
 		in.Text += ". This Codex is older than 0.44.0, the first that reads CODEX_API_KEY: update it"
 	case in.State == SignInOut && saved == nil && !openai && q.Env["OPENAI_API_KEY"] != "":

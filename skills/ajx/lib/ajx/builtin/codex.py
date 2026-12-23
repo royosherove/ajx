@@ -12,7 +12,7 @@ import os
 import re
 from pathlib import Path
 
-from ..base import auth_args, Auth, Harness, empty_telemetry, finish_tool, permission_args, stream_records, text_event, tool_event
+from ..base import auth_args, Auth, Harness, empty_telemetry, env_refs, finish_tool, permission_args, stream_records, text_event, tool_event
 from ..agent_configuration import (configuration, ensure_reporter_context, launch_args, launch_binary,
                                    launch_context, launch_env)
 from ..plugins import register
@@ -212,7 +212,7 @@ class OpenAIApi(Auth):
     # What spec.auth_for knows of the trial.
     trial = ()       # the cell's env, then [env]
     codex = False    # the built-in agent, not a command of the trial's own
-    unsure = ""      # an address is named where ajx cannot follow it
+    unsure = str     # says why, when an address is named where ajx cannot follow it. Asked late: env() of a plugin can sign in
 
     def _value(self, name, env, drop):
         """(a variable as the agent gets it, whether the trial names it). What the trial sets counts, also beside an
@@ -224,23 +224,37 @@ class OpenAIApi(Auth):
 
     def _route(self, env, drop):
         """(key, its address, why Codex gets neither)"""
-        key, key_named = self._value("OPENAI_API_KEY", env, drop)
+        key, _ = self._value("OPENAI_API_KEY", env, drop)
         base, named = self._value("OPENAI_BASE_URL", env, drop)
         why = ""
         if named and not base:
             why = ("OPENAI_BASE_URL is named but empty, so ajx does not know where the key may go: write the address, "
                    "or https://api.openai.com/v1 for OpenAI itself")
-        elif self.unsure:
-            why = self.unsure
+        elif unsure := self.unsure():
+            why = unsure
         elif base and not _PLAIN_ADDRESS.fullmatch(base):
-            why = ("OPENAI_BASE_URL is not a plain http address. ajx puts it on Codex's command line, so it may hold no user, "
-                   "password or query: use the auth type codex-provider for that")
-        elif not key and (key_named or os.environ.get("OPENAI_API_KEY") and not env_name_matches("OPENAI_API_KEY", drop)):
-            why = "OPENAI_API_KEY is blank"
+            why = ("OPENAI_BASE_URL is not a plain http address: write http:// or https://, a host and a path. It stands on Codex's "
+                   "command line, so it may hold no user, password or query. For a gateway that asks for one use the auth type "
+                   "codex-provider, with the secret in a variable that its env_key or env_http_headers names")
+        elif self.codex and env_name_matches("CODEX_API_KEY", drop) and not self._own(env):
+            why = ("`unset` takes CODEX_API_KEY away, the name by which Codex reads the key: take it out of `unset`. The key of this "
+                   "profile stands in place of the caller's CODEX_API_KEY anyway")
         return key, base, why
 
+    def _own(self, env):
+        """A CODEX_API_KEY that the profile itself names."""
+        own = self.env()
+        return str({**own, **env}["CODEX_API_KEY"]).strip() if "CODEX_API_KEY" in own else ""
+
+    def missing_key(self, env, drop):
+        """Why Codex may not start without a key: it would take another sign-in to the address of this one. "" for none."""
+        if not self.codex or self._value("OPENAI_API_KEY", env, drop)[0] or self._own(env):
+            return ""
+        names = [name for name in env_refs((self.conf.get("env") or {}).get("OPENAI_API_KEY")) if not os.environ.get(name, "").strip()]
+        return f"auth {self.profile} has no key, and Codex could use another sign-in: set {', '.join(names) or 'OPENAI_API_KEY'}"
+
     def refusal(self):
-        """Why no call of this profile may start; "" for none."""
+        """What the trial has to change before any call of this profile; "" for nothing. A missing key is no part of it."""
         return self._route({}, self.unset())[2] if self.codex else ""
 
     def for_agent(self, env, drop):
@@ -248,11 +262,12 @@ class OpenAIApi(Auth):
         key, base, why = self._route(env, drop)
         if why or not key or base and not self.codex:  # ajx cannot tell a command of the trial's own the address
             return {}
-        own = env_name_matches("CODEX_API_KEY", drop) or "CODEX_API_KEY" in env and "CODEX_API_KEY" in (self.conf.get("env") or {})
-        return {"OPENAI_API_KEY": key, **({"OPENAI_BASE_URL": base} if base else {}), **({} if own else {"CODEX_API_KEY": key})}
+        return {"OPENAI_API_KEY": key, **({"OPENAI_BASE_URL": base} if base else {}), **({} if self._own(env) else {"CODEX_API_KEY": key})}
 
     def base_args(self, ctx):
-        _, base, why = self._route(ctx["env"], tuple(ctx.get("unset_env") or ()))
+        env, drop = ctx["env"], tuple(ctx.get("unset_env") or ())
+        _, base, why = self._route(env, drop)
+        why = why or self.missing_key(env, drop)
         if why:
             raise RuntimeError(why)
         return ["-c", f'openai_base_url="{base}"'] if base else []

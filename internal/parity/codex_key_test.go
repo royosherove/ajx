@@ -47,6 +47,7 @@ func TestParityOpenAIKeyReachesCodex(t *testing.T) {
 		doctor                                int
 		who                                   string // of every call; "" when no call may go out
 		never                                 string // the cell that may not get the key
+		run                                   string // what run says, where doctor has its own words for a missing variable
 	}{
 		{name: "today's Codex", version: "180", who: "openai at openai.com"},
 		{name: "the first that reads it", version: "44", who: "openai at openai.com"},
@@ -92,7 +93,14 @@ func TestParityOpenAIKeyReachesCodex(t *testing.T) {
 		{name: "another product's address and one that is taken away", version: "180", more: "[env]\nANTHROPIC_BASE_URL = \"https://other.example\"\n[runner]\ntype = \"wrapper\"\nprefix = [\"env\", \"-u\", \"OPENAI_BASE_URL\"]\n",
 			doctor: 4, who: "openai at openai.com"},
 		{name: "an unset of the caller's gateway", version: "180", env: []string{"OPENAI_BASE_URL=https://gateway.example/v1"}, auth: profile + "unset = [\"OPENAI_BASE_URL\"]\n", who: "openai at openai.com"},
-		{name: "a blank key", version: "180", env: []string{"OPENAI_API_KEY=  "}, cell: "config = \"user\"\n", saved: true, doctor: 1, says: "OPENAI_API_KEY is blank"},
+		{name: "a blank key", version: "180", env: []string{"OPENAI_API_KEY=  "}, cell: "config = \"user\"\n", saved: true, doctor: 1, says: "auth a has no key", run: "auth a has no key, and Codex could use another sign-in: set OPENAI_API_KEY"},
+		{name: "no key beside another of the caller's", version: "180", env: []string{"OPENAI_API_KEY=", "CODEX_API_KEY=made-up-codex"},
+			auth: "[auth.a]\ntype = \"openai-api\"\nenv = { OPENAI_BASE_URL = \"https://gateway.example/v1\" }\n", doctor: 1, says: "missing env var OPENAI_API_KEY", run: "auth a has no key, and Codex could use another sign-in: set OPENAI_API_KEY"},
+		{name: "no key under a name of the team, and a saved sign-in", version: "180", cell: "config = \"user\"\n", saved: true,
+			auth: strings.Replace(profile, "${OPENAI_API_KEY}", "${TEAM_KEY}", 1), doctor: 1, says: "missing env var OPENAI_API_KEY", run: "auth a has no key, and Codex could use another sign-in: set TEAM_KEY"},
+		{name: "an unset of the name that Codex reads", version: "180", cell: "config = \"user\"\n", saved: true, auth: profile + "unset = [\"CODEX_API_KEY\"]\n",
+			doctor: 1, says: "`unset` takes CODEX_API_KEY away"},
+		{name: "a name that only ends like an address", version: "180", more: "[env]\ndatabase_url = \"postgres://db\"\nknowledge_base_url = \"http://kb\"\n", who: "openai at openai.com"},
 		{name: "an old Codex", version: "30", who: "openai at openai.com"},
 		{name: "an old Codex that takes the saved sign-in first", version: "30", cell: "config = \"user\"\n", saved: true, doctor: 4, says: "takes a sign-in saved in your Codex folder before this key: update it"},
 		{name: "a Codex that reads no key", version: "40", doctor: 1, says: "This Codex is older than 0.44.0, the first that reads CODEX_API_KEY: update it"},
@@ -151,13 +159,16 @@ func TestParityOpenAIKeyReachesCodex(t *testing.T) {
 					}
 					return
 				}
+				if code, out = ajx("validate"); c.run != "" && code != 0 { // it does not ask for a key
+					t.Errorf("validate: exit %d\n%s", code, out)
+				}
 				if c.who == "" { // whatever is wrong: no call takes the key to an address that the trial did not mean
 					code, out = ajx("run")
 					who, _ := os.ReadFile(at("who"))
 					if strings.Contains(c.says, "OPENAI_BASE_URL") && strings.Contains(string(who), "openai at openai.com") {
 						t.Errorf("the key went out without its address: %q\n%s", who, out)
 					}
-					if refused := c.doctor == 1 && strings.Contains(c.says, "OPENAI_BASE_URL") || strings.Contains(c.says, "is named but") || strings.Contains(c.says, "blank"); refused && (code != 2 || len(who) > 0) {
+					if refused := c.doctor == 1 && strings.Contains(c.says, "OPENAI_BASE_URL") || strings.Contains(c.says, "is named but") || c.run != "" || strings.Contains(c.says, "takes CODEX_API_KEY"); refused && (code != 2 || len(who) > 0 || !strings.Contains(out, c.run)) {
 						t.Errorf("run: exit %d, want 2 and no call: %q\n%s", code, who, out)
 					}
 					return

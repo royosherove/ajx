@@ -1305,7 +1305,7 @@ func namesAddress(v any) bool {
 		})
 	case string:
 		return strings.Contains(v, "--env-file") || slices.ContainsFunc(addressName.FindAllString(v, -1), func(name string) bool {
-			return strings.EqualFold(name, "OPENAI_BASE_URL") || strings.HasSuffix(strings.ToLower(name), "base_url") && name != strings.ToUpper(name)
+			return strings.EqualFold(name, "OPENAI_BASE_URL") || name == "base_url"
 		})
 	}
 	return false
