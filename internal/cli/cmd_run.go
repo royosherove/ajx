@@ -163,7 +163,7 @@ func runCmd(ctx context.Context, ns *Namespace) (int, error) {
 		// The plan stays alone on stdout; the same trial warnings as validate.
 		// Cleanup reads the trial and the prompt copy saved with the plan,
 		// which must not be edited: it gets no such warning.
-		warnings := []any{}
+		warnings, notes := []any{}, []any{}
 		if !runner.CleanupOnly(stages) {
 			plan, err := spec.RunPlan(sp, splitList(ns.Str("cells")))
 			if err != nil {
@@ -175,10 +175,16 @@ func runCmd(ctx context.Context, ns *Namespace) (int, error) {
 					fmt.Fprintf(Stderr, "WARNING %s\n", w)
 				}
 			}
+			for _, n := range spec.SharedHomeNotes(sp, plan) {
+				notes = append(notes, n)
+				if !jsonMode {
+					fmt.Fprintf(Stderr, "NOTE %s\n", n)
+				}
+			}
 		}
 		if jsonMode {
 			emitJSON(util.M{"schema_version": SchemaVersion, "command": "run", "ok": true, "dry_run": true, "exit_code": 0,
-				"plan": meta, "warnings": warnings})
+				"plan": meta, "warnings": warnings, "notes": notes})
 			return 0, nil
 		}
 		pyDump(meta, true)

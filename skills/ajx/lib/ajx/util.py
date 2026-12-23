@@ -1861,5 +1861,7 @@ def context_shell(cmd, ctx, timeout=600, location="host"):
                 "stderr": known_values.hide_tail(result["stderr"], 4000), "location": "environment"}
     env = (runner.host_env(ctx, extra, ctx.get("unset_env") or ()) if managed else
            child_env(extra, ctx.get("unset_env") or ()))
+    if ctx.get("git"):  # check_truth.GitRules
+        env = ctx["git"].env(cmd, env)
     return {**run_shell(cmd, ctx["workspace"], timeout=timeout, env=env, watch=ctx.get("watch_stdout"),
                         left=ctx.get("left_running"), stray=ctx.get("stray")), "location": "host"}

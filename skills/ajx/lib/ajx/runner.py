@@ -46,8 +46,8 @@ from types import SimpleNamespace
 from . import agent_configuration, envcheck, environments, inputfiles, older, owncopy, plugins, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
-from . import held_sign_in, known_values, leftout, util, worker_owner
-from .base import TEXT_EVENT_MAX, probe_command
+from . import check_truth, held_sign_in, known_values, leftout, util, worker_owner
+from .base import TEXT_EVENT_MAX, probe_command, resolve
 from .builtin.generic import IMAGE_RECORD, DockerRunner, image_id
 from .util import (check_stop, child_env, clean, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
                    run_shell, seconds_between, sha256_bytes, skill_fingerprint, stop_requested, stop_waits, stray_runs, write_json,
@@ -517,6 +517,17 @@ def _profile_contract(profiles):
     }, sort_keys=True)
 
 
+# Git's own words when it does not read a repository, and a command that hides them. (`git diff --no-index` and
+# `git clone` do not read this one.)
+_GIT_REFUSED = re.compile(r"dubious ownership|fatal: .*[Pp]ermission denied|[Nn]ot a git repository|--find-renames\[")
+# One git command that hides them, alone or as `test -z "$(git ...)"`.
+_HIDES_ERROR = re.compile(r"""^\s*(?:!\s*|(?:test|\[)\s+-z\s+"?\$\()?git\s+(?:status|diff|log|ls-files|diff-index)\b[^|;&()]*(?:2>|&>)[^|;()]*\)?"?\s*\]?\s*\Z""",
+                          re.A)
+_READS_GIT = re.compile(r"(?:^|[^\w.-])git\s+(?:status|diff|log|show|ls-files|diff-index|diff-files|rev-parse|branch|describe)\b", re.A)
+_OTHER_REPO = re.compile(r"safe\.directory|--no-index|\bGIT_DIR=")
+_NOT_USABLE = re.compile(r"permission denied|dubious ownership|operation not permitted|EACCES", re.I)
+
+
 def contract_mark(contract, key):
     """What state.json keeps of the conditions an attempt was made with. The output folder is shared and holds
     all of them but the values of the cell's `env`, so with a plain digest a short password could be guessed.
@@ -936,6 +947,38 @@ def _open_directory_nofollow(path):
         raise
 
 
+def _own_again(fd, act):
+    """act(), once more with the folder opened to its owner when the worker had made it read-only."""
+    try:
+        return act()
+    except PermissionError:
+        os.fchmod(fd, 0o700)
+        return act()
+
+
+def _open_own_folder(name, flags, fd):
+    try:
+        return os.open(name, flags, dir_fd=fd)
+    except PermissionError:  # the worker's own, closed to itself (fails for another user's)
+        if not stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+            raise
+        os.chmod(name, 0o700, dir_fd=fd)
+        return os.open(name, flags, dir_fd=fd)
+
+
+# What the checks of ended attempts may have left while another attempt was at work, and could be using it.
+_OWED_CHECK_SERVERS = []
+
+
+def end_owed_check_servers():
+    while _OWED_CHECK_SERVERS:
+        _OWED_CHECK_SERVERS.pop()()
+
+
+def _files_in(folders):
+    return sum(len(names) for folder in folders for _, _, names in os.walk(folder))
+
+
 def _purge_credential_tree(fd):
     """Unlink known names only inside pinned directories, including a symlink entry itself. What cannot be
     opened or removed does not keep the rest; the first such error is raised at the end. The person's own
@@ -944,15 +987,15 @@ def _purge_credential_tree(fd):
         return
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK
     failed = None
-    for name in os.listdir(fd):
+    for name in _own_again(fd, lambda: os.listdir(fd)):
         try:
             try:
-                child = os.open(name, flags, dir_fd=fd)
+                child = _open_own_folder(name, flags, fd)
             except OSError as exc:
                 if exc.errno not in (errno.ENOTDIR, errno.ELOOP, errno.ENOENT):
                     raise
                 if name in CREDENTIAL_FILES and not util.originals_last_name(os.stat(name, dir_fd=fd, follow_symlinks=False)):
-                    os.unlink(name, dir_fd=fd)
+                    _own_again(fd, lambda: os.unlink(name, dir_fd=fd))
             else:
                 try:
                     _purge_credential_tree(child)
@@ -1093,6 +1136,40 @@ def _purge_old_synthesis_copy(spec, out, log):
             _purge_reporter_copy(scratch, log)
 
 
+def _holds_nothing(path):
+    """A socket or a named pipe is only a place where programs meet. A copy leaves it out."""
+    try:
+        mode = os.lstat(path).st_mode
+    except OSError:
+        return False
+    return stat.S_ISSOCK(mode) or stat.S_ISFIFO(mode)
+
+
+def _unlock_tree(root):
+    """Let the caller read what is theirs in the tree and was closed to them too. Whether it changed something."""
+    changed = False
+    if os.path.islink(root):  # os.walk would follow it, perhaps to the person's own files
+        return changed
+
+    def unlock(path):
+        nonlocal changed
+        try:
+            info = os.lstat(path)
+            mode = info.st_mode  # a file with a second name can be the person's file elsewhere
+            need = 0o700 if stat.S_ISDIR(mode) else 0o400 if stat.S_ISREG(mode) and info.st_nlink < 2 else 0
+            if mode & need != need:
+                os.chmod(path, stat.S_IMODE(mode) | need)
+                changed = True
+        except OSError:
+            pass
+
+    unlock(root)
+    for folder, dirs, files in os.walk(root):  # a folder must be readable before the walk lists it
+        for name in dirs + files:
+            unlock(os.path.join(folder, name))
+    return changed
+
+
 def _move_tree(src, dst):
     """Move src to dst, which must not exist. A rename is tried first. When that is refused (another
     filesystem, a folder that may not change its parent) the tree is copied through dst + ".partial",
@@ -1108,7 +1185,8 @@ def _move_tree(src, dst):
         if os.path.islink(src):
             os.symlink(os.readlink(src), partial)
         elif os.path.isdir(src):
-            shutil.copytree(src, partial, symlinks=True)
+            shutil.copytree(src, partial, symlinks=True, ignore=lambda folder, names: [
+                name for name in names if _holds_nothing(os.path.join(folder, name))])
         else:
             shutil.copy2(src, partial)
     except BaseException:
@@ -1170,7 +1248,10 @@ def _tree_covers(src, old, same=False):
     link old's target. With same, src is known to be a copy of old, and a file's size and modification
     second stand for its bytes. What cannot be read is not covered."""
     try:
-        was, now_ = os.lstat(old), os.lstat(src)
+        was = os.lstat(old)
+        if same and not os.path.lexists(src) and _holds_nothing(old):
+            return True
+        now_ = os.lstat(src)
         kind = stat.S_IFMT(was.st_mode)
         if stat.S_IFMT(now_.st_mode) != kind:  # a link to a file or folder holds nothing itself
             return False
@@ -1342,6 +1423,7 @@ def made_elsewhere(run_dir, state):
 
 class Run(held_sign_in.Holder):
     _check_leftovers = ()  # what the checks left running (util.Leftover)
+    _checks_ran = False    # checks of this attempt ran since their processes were last ended
     _wanted = STAGES  # the stages of this call
     cleaned_by_hand = False  # see run_matrix
     _owed_inside = False  # a cleanup command that is still owed runs in the attempt's environment
@@ -1770,12 +1852,18 @@ class Run(held_sign_in.Holder):
             self.save()
             ctx = self.ctx()
         self._auth_cleaned = False
+        self.state.pop("sign_in_copied", None)  # unknown until it is done
+        self.save()
+        folders = [ctx[key] for key in ("config_dir", "home_dir") if ctx.get(key)]
+        before = _files_in(folders)
         self._prepare_auth(ctx)
+        self.state["sign_in_copied"] = _files_in(folders) > before
         if hasattr(self.auth, "sign_in_source") and os.path.lexists(os.path.join(paths["config_dir"], "auth.json")):
             self.state["sign_in_copy_of"] = str(self.auth.sign_in_source())
             self.state["sign_in_copy_mark"] = held_sign_in.file_mark(os.path.join(paths["config_dir"], "auth.json"))
         if self.environment_profile:
             self.runner.restore_worker_ownership(ctx)
+        ctx["check_env"] = {**(ctx.get("check_env") or {}), check_truth.CHECK_MARK: check_truth.SETUP_MARK}
         if self.spec["preflight"]:  # same shell and env as verify/teardown: a run that cannot clean up never starts
             preflight = envcheck.run_preflight(self.spec["preflight"], ctx["workspace"], self._shell_env(ctx),
                                                stop_on_failure=True,
@@ -1854,7 +1942,8 @@ class Run(held_sign_in.Holder):
         write_record(self.run_dir / "environment.json", snapshot)
         if problems:
             self.log(f"[{self.run_id}] auth warnings: {problems}")
-        for warning in envcheck.warnings(checks, self.auth, view) + [envcheck.default_identity_warning(checks)]:
+        for warning in envcheck.warnings(checks, self.auth, view) + [envcheck.default_identity_warning(checks),
+                                                                     envcheck.root_image_warning(self.spec, self.cell)]:
             if warning:
                 self.log(f"[{self.run_id}] env warning: {warning}")
         if checks["task_identity"] and not checks["task_identity"]["ok"]:
@@ -1990,6 +2079,30 @@ class Run(held_sign_in.Holder):
                 for stray in left.kill():
                     self._note_stray(stray)
             raise
+        finally:
+            if self._checks_ran:
+                self._checks_ran = False
+                self._end_check_servers()
+
+    def _end_check_servers(self):
+        """End the servers that checks left in a session of their own, and name what else of theirs still runs. While
+        another attempt is at work that waits, for its checks can be using such a server."""
+        ports = [port for check in self.spec["verify"] for port in self._asked_ports(check)]
+        token = self.state.get("run_token")
+
+        def end():
+            if left := check_truth.end_marked(token, ports):
+                self.log(f"[{self.run_id}] a [[verify]] command left programs running that ajx does not end: "
+                         f"{', '.join(left)}. End them yourself if you do not need them: one that holds a port can "
+                         "answer the next attempt's checks")
+            for port in ports:
+                check_truth.forget_servers(port)
+
+        if check_truth.other_worker_lives(self.run_dir):
+            _OWED_CHECK_SERVERS.append(end)
+        else:
+            end()
+            end_owed_check_servers()
 
     def _note_stray(self, stray):
         """Keep what a stopped command left running, for the teardown's answer."""
@@ -2023,6 +2136,14 @@ class Run(held_sign_in.Holder):
     def _ask_checks(self):
         self._check_leftovers = []
         ctx = {**self.ctx(), "left_running": self._check_leftovers}
+        ctx["check_env"] = {**(ctx.get("check_env") or {}), check_truth.CHECK_MARK: self.state.get("run_token") or ""}
+        self._checks_ran = True
+        if self.environment_profile:  # the worker was there, and git would start what it left in its repository
+            try:
+                env = self.runner.host_env(ctx, ctx["check_env"], ctx.get("unset_env") or ())
+            except Exception:  # noqa: BLE001  (each check meets it again and says it)
+                env = {}
+            ctx["git"] = check_truth.GitRules(env, ctx["workspace"], self.spec["task"].get("fixture_dir"))
         results = []
         started = now()
         first, refusal = self._check_again()
@@ -2034,6 +2155,7 @@ class Run(held_sign_in.Holder):
                 results.append(first[i])  # it judged the world the worker left; that is gone
                 continue
             check_stop()
+            before, asked, note = {}, False, ""
             plugin, servers = plugins.get("check", check["type"])(), len(self._check_leftovers)
             unknown = (self.state.get("execute") or {}).get("runner_problem")  # no end of the worker: nothing to judge
             removed = not unknown and (self.state.get("execute") or {}).get("removed_workspace")
@@ -2047,6 +2169,7 @@ class Run(held_sign_in.Holder):
                 res = {"passed": False, "detail": "not run: the worker removed its workspace"}
             else:
                 self._files_gone(ctx, NO_VERDICT)
+                before, asked = self._ports(check), True
                 try:
                     res = plugin.run(check, ctx)
                 except Exception as exc:  # noqa: BLE001
@@ -2056,6 +2179,10 @@ class Run(held_sign_in.Holder):
                 unstarted = res.get("exit_code") is None and not res.get("timed_out")
                 if not res["passed"] and (unstarted or self._swept(ctx["workspace"])):
                     self._files_gone(ctx, NO_VERDICT)  # they went before it could start, or while it ran
+            if asked:
+                res = dict(res)
+                note = self._judge(check, res, before, ctx)
+                check_stop()
             if settled:  # asked only for the server it starts, which a later check may need
                 results.append(first[i])
                 continue
@@ -2065,6 +2192,9 @@ class Run(held_sign_in.Holder):
             if why and not res.get("not_made"):
                 res = {**res, "passed": False, "not_made": True, "detail": f"could not check: {why}"}
                 self.log(f"[{self.run_id}] could not check {check['name']!r}: {why}")
+            if note and not res.get("not_made"):
+                res = {**res, "detail": f"{res.get('detail', '')}; {note}", "note": note}
+                self.log(f"[{self.run_id}] check {check['name']}: {note}")
             # A check that could not authenticate says nothing about the agent's work, pass or fail
             # (`! aws ... | grep -q i-` passes when aws has no credentials). stdout is often the product's
             # own output (a 401 page, CloudTrail records, lint codes): it counts only where the command sends
@@ -2090,7 +2220,110 @@ class Run(held_sign_in.Holder):
             "note": "ajx reporter verification, run after the task agent stopped; not part of the task",
             "checks_with_auth_errors": [r["name"] for r in results if r.get("auth_errors")],
             "checks_not_made": not_made,
+            "check_notes": [f"{r['name']}: {r['note']}" for r in results if r.get("note")],
             "checks": results})
+
+    def _asked_ports(self, check):
+        """The ports of this machine that a check on it names."""
+        if check["type"] == "http":
+            return specmod.local_ports(resolve(check["url"]))
+        if check["type"] == "shell" and check.get("location") != "environment":
+            return specmod.local_ports(check["run"])
+        return []
+
+    def _ports(self, check):
+        if check["type"] != "shell":
+            return {}  # an http check looks while it is connected
+        return {port: check_truth.server_owner(self.run_dir, None, port) for port in self._asked_ports(check)}
+
+    def _judge(self, check, res, before, ctx):
+        """Look at a check's answer again; the note to it, or "". `before` is what listened on its ports when it began.
+        It turns a verdict only on certain evidence, and starts no program."""
+        trial = self.spec["trial"]
+        # What an earlier attempt left can answer too: a container, a server of its own user.
+        together = (int(trial.get("parallel") or 1) > 1 and len(self.spec["cells"]) * int(trial.get("repetitions") or 1) > 1
+                    or check_truth.other_attempt_ran(self.run_dir))
+
+        def others(port, owner):
+            res["passed"] = False
+            return f"port {port} belongs to the server of {owner}, so this says nothing about this attempt"
+
+        def perhaps_others(port, owner):
+            return f"the server of {owner} held port {port} while this check ran: what it saw can be that one's"
+
+        def cannot_tell(port):
+            return (f"ajx cannot tell whose server answered on port {port}, and other attempts worked on this machine "
+                    "too: it can be one of theirs")
+
+        if check["type"] == "http" and isinstance(server := res.get("server"), dict) and "sure" in server and not server["mine"]:
+            if server["owner"] and server["sure"]:
+                return others(server["port"], server["owner"])
+            if server["owner"]:
+                return perhaps_others(server["port"], server["owner"])
+            if server["unknown"] and res["passed"] and together:
+                return cannot_tell(server["port"])
+        after = self._ports(check) if check["type"] == "shell" else {}
+        for port in after:
+            was, now_ = before[port], after[port]
+            if not together:  # else it can be another attempt's that came up meanwhile
+                check_truth.note_servers(self.run_dir, port, was.pids, now_.pids)
+            if was.mine or now_.mine:
+                continue
+            # A command's text does not prove what it asked, but for the plainest one.
+            if was.sure and now_.sure and (was.owner, was.pids) == (now_.owner, now_.pids) and specmod.only_asks(check["run"], port):
+                return others(port, was.owner)
+            if owner := was.owner or now_.owner:
+                return perhaps_others(port, owner)
+            if res["passed"] and together and (was.listening or now_.listening):
+                return cannot_tell(port)
+        run = check["run"] if check["type"] == "shell" else ""
+        if run and check.get("location") != "environment" and ctx.get("git") and (note := ctx["git"].note(run, res["passed"])):
+            return note
+        if self.environment_profile or self.runner.name == "local" or os.geteuid() == 0:
+            return ""
+        owned, stderr = self._foreign_files(ctx["workspace"]), res.get("stderr") or ""
+        if not owned:
+            return ""
+        refused, perhaps, git = False, False, os.path.join(ctx["workspace"], ".git")
+        if _READS_GIT.search(run) and not _OTHER_REPO.search(run) and os.path.lexists(git):
+            perhaps = bool(_GIT_REFUSED.search(stderr))
+            if perhaps:
+                refused = "||" not in run and not re.search(r"[;\n]", run.strip())  # else another command can have answered
+            elif ">" in run and check_truth.foreign_owner(git) is not None:
+                # Git refuses such a repository, unless the person's settings allow it.
+                perhaps = not check_truth.git_allows_foreign(ctx["workspace"])
+                refused = perhaps and bool(_HIDES_ERROR.search(run))
+        if refused:
+            res["passed"] = False
+            return f"git refused to read the repository in the workspace, so this check saw nothing of it: {owned}"
+        if perhaps:
+            return f"git refuses to read the repository in the workspace, so what this check saw of it can be nothing: {owned}"
+        if _NOT_USABLE.search(stderr):
+            return f"the check was refused a file: {owned}"
+        if not res["passed"]:
+            return f"this can be a refused file and not the work: {owned}"
+        return ""
+
+    def _foreign_files(self, folder):
+        """Who else owns something in folder, and the way out; "" when nobody does."""
+        uid = check_truth.first_foreign(folder)
+        if uid is None:
+            return ""
+        who = f"uid {uid}" if uid else "root"
+        return (f"the worker ran as {who}, so its files belong to {who} and not to you"
+                + (f"; {specmod.run_as_you()} under [runner] prevents it" if self.runner.name == "docker" else ""))
+
+    def _take_back(self, *paths):
+        """The command that lets the caller change and remove these folders."""
+        quoted = [shlex.quote(str(path)) for path in paths]
+        if all(check_truth.first_foreign(path) is None for path in paths):
+            return "chmod -R u+rwX " + " ".join(quoted)
+        if self.runner.name == "docker":  # whoever can use Docker can do this without sudo
+            conf = self.cell.get("runner") or self.spec.get("runner")
+            mounts = "".join(f" -v {path}:{path}" for path in quoted)
+            return (f"docker run --rm --user 0 --entrypoint chown{mounts} {shlex.quote(str(conf['image']))} "
+                    f"-R {os.getuid()}:{os.getgid()} {' '.join(quoted)}")
+        return f"sudo chown -R {os.getuid()} {' '.join(quoted)}"
 
     def _cleanup_began(self):
         return bool(self.status("teardown") or self.state.get("teardown"))
@@ -2793,7 +3026,7 @@ class Run(held_sign_in.Holder):
                      or (self.state.get("environment_cleanup") or {}).get("confirmed") is True)
         confirmed = confirmed and not util.worker_may_run(self.state)
         with ExitStack() as descriptors:
-            roots, errors = {}, []
+            roots, errors, blocked = {}, [], []
             for key in ("config_dir", "home_dir"):
                 original = paths.get(key)
                 if not original or (owned is not None and original not in owned):
@@ -2805,6 +3038,8 @@ class Run(held_sign_in.Holder):
                     continue
                 except OSError as exc:
                     errors.append(f"{key}: {type(exc).__name__}")
+                    if isinstance(exc, PermissionError):
+                        blocked.append(root)
                 else:
                     descriptors.callback(os.close, fd)
                     roots[key] = (root, fd)
@@ -2828,11 +3063,20 @@ class Run(held_sign_in.Holder):
             finally:
                 # Also runs if an auth hook is interrupted; descriptors stay pinned if a
                 # worker replaces a root, ancestor, or descendant with a symlink.
-                for key, (_, fd) in roots.items():
+                for key, (root, fd) in roots.items():
                     try:
                         _purge_credential_tree(fd)
                     except OSError as exc:
                         errors.append(f"{key}: {type(exc).__name__}")
+                        if isinstance(exc, PermissionError):
+                            blocked.append(root)
+            if blocked:
+                more = [error for error in errors if not error.endswith(": PermissionError")]
+                raise RuntimeError(
+                    "ajx looks for sign-in files in the worker's folders before it stores them, and is refused in "
+                    f"{', '.join(blocked)} (permission denied). To finish: `{self._take_back(*blocked)}`, then run the trial again "
+                    "(what the agent wrote there is read again with `--stages normalize,measure,render,archive`)"
+                    + (f". Also: {'; '.join(more)}" if more else ""))
             if errors:
                 raise RuntimeError(f"credential purge could not safely complete: {'; '.join(errors)}")
 
@@ -2851,8 +3095,11 @@ class Run(held_sign_in.Holder):
         except held_sign_in.SignInHeldError:
             held = True
         except Exception as exc:  # noqa: BLE001
-            self.log(f"[{self.run_id}] a copy of the sign-in may still be in "
-                     f"{(self.state.get('paths') or {}).get('config_dir')}; delete it there: {known_values.message(exc)}")
+            if self.state.get("sign_in_copied") is not False:
+                self.log(f"[{self.run_id}] a copy of the sign-in may still be in "
+                         f"{(self.state.get('paths') or {}).get('config_dir')}; delete it there: {known_values.message(exc)}")
+            elif self.status("archive") != "error":  # that one has said it
+                self.log(f"[{self.run_id}] ajx copied no sign-in, but could not look for one that the worker may have left: {known_values.message(exc)}")
         if not held and ((self.state.get("teardown") or {}).get("status") == "ok" or self.done("teardown") and not self.spec["teardown"]):
             try:
                 self._remove_host_context()  # with --keep-workspace no archive does it; a failed teardown needs it again
@@ -2876,7 +3123,11 @@ class Run(held_sign_in.Holder):
             if self.environment_profile and host_context.exists():   # the first is that of an older ajx
                 if host_context.is_symlink():
                     raise RuntimeError("host check context was replaced by a symlink; refusing to archive it")
-                _remove_own_tree(host_context)
+                try:
+                    _remove_own_tree(host_context)
+                except OSError as exc:
+                    raise RuntimeError(f"could not remove {host_context}, the private home of your checks: {exc}. Everything else "
+                                       f"is in place. To finish: `{self._take_back(host_context)}`, then run the trial again") from exc
 
     def _still_needed(self):
         """What has not finished yet and runs in the workspace: it can need what is not kept with the reports."""
@@ -2907,7 +3158,15 @@ class Run(held_sign_in.Holder):
         problem, then = "take out what your git ignores", ""
         try:
             leaves_out = specmod.fixture_leaves_out(self.spec) if "" in origins else lambda folder, names: ()
-            names = leftout.left_out(workspace, origins, lambda folder, name: bool(leaves_out(folder, [name])))
+            def look():
+                os.scandir(os.path.join(workspace, ".")).close()  # one that is closed: git would only give no answer
+                return leftout.left_out(workspace, origins, lambda folder, name: bool(leaves_out(folder, [name])))
+            try:
+                names = look()
+            except OSError as exc:  # perhaps a file the worker itself closed to everybody
+                if not isinstance(exc, PermissionError) or not _unlock_tree(workspace):
+                    raise
+                names = look()
 
             def goes(path):
                 return any(path == name or path.startswith(name.rstrip("/") + "/") for name in names)
@@ -2923,12 +3182,19 @@ class Run(held_sign_in.Holder):
             if alike or unread:   # also what git ignores: it would be deleted
                 why = f"{leftout.listing(alike)} looks like one that ajx does not know" if alike else f"{leftout.listing(unread)} cannot be read"
                 problem = "rule out that a Codex sign-in is in it"
-                then = f". To keep the rest, take that out and run the trial again with `--runs {self.run_id} --stages archive,render`"
+                if not alike:
+                    raise PermissionError(errno.EACCES, why, workspace)
+                foreign = check_truth.first_foreign(workspace) is not None  # the person cannot move a file out of root's folder
+                first = f" run `{self._take_back(workspace)}`," if foreign else ""
+                then = f". To keep the rest,{first} take that out and run the trial again with `--runs {self.run_id} --stages archive,render`"
                 raise OSError(0, why, workspace)
             for name in names:
                 _drop(os.path.join(workspace, name))
         except (leftout.GitSilent, OSError) as exc:
             reason = f"{exc.filename}: {exc.strerror}" if isinstance(exc, OSError) else exc
+            if isinstance(exc, PermissionError):
+                then = (f". To keep it after all: `{self._take_back(workspace)}`, then run the trial again with "
+                        f"`--runs {self.run_id} --stages archive,render`")
             self.log(f"[{self.run_id}] the workspace is not kept with the reports, because ajx could not {problem} ({reason}). "
                      f"It stays at {workspace} and can hold secrets; delete it when you do not need it{then}")
             return True
@@ -3043,9 +3309,16 @@ class Run(held_sign_in.Holder):
                         self.log(f"[{self.run_id}] archive: an earlier copy holds files the folder coming in lacks "
                                  f"or has otherwise; kept it as {aside}")
                 try:
-                    copied = _move_tree(src, target)
+                    try:
+                        copied = _move_tree(src, target)
+                    except OSError:  # perhaps a file the worker itself closed to everybody
+                        if not _unlock_tree(src):
+                            raise
+                        copied = _move_tree(src, target)
                 except OSError as exc:  # shutil.Error is an OSError
                     message = f"could not move {src} into the run folder: {exc}. That folder is untouched."
+                    if isinstance(exc, PermissionError) or "Permission denied" in str(exc):
+                        message += f" To finish: `{self._take_back(src)}`, then run the trial again."
                     if left or differs or unpruned:
                         message += " Also: " + _archive_left_message(self.run_id, left, differs, unpruned, older_tried)
                     raise RuntimeError(message) from exc
@@ -3066,7 +3339,10 @@ class Run(held_sign_in.Holder):
                     left.append(f"{src} ({reason}; copy: {target})")
         if paths.get("cache_dir") and Path(paths["cache_dir"]).exists() \
                 and (self.state.get("owned_paths") is None or paths["cache_dir"] in self.state["owned_paths"]):
-            shutil.rmtree(paths["cache_dir"], ignore_errors=True)
+            try:
+                _remove_own_tree(paths["cache_dir"])  # a Go module cache is read-only
+            except OSError:
+                pass
         self._remove_host_context()
         self.state["archived"] = moved
         self.save()
@@ -3308,6 +3584,7 @@ class Run(held_sign_in.Holder):
         # that also names release must still retain the environment if that retry fails.
         self._explicit_release = bool(stages and "release" in stages and "teardown" not in stages)
         self._detect_interrupted()
+        self._checks_ran = bool(self.status("verify"))  # a killed ajx could not end what its checks started
         if stages:
             unknown = [s for s in stages if s not in STAGES]
             if unknown:
@@ -3979,6 +4256,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                     log(f"[{run.run_id}] {left}")
             raise
         finally:
+            end_owed_check_servers()
             since = inputs_since(spec)
             if not recovery or any("verify" in run._wanted for run in runs):   # cleanup makes no verdict
                 since.note_end(spec)

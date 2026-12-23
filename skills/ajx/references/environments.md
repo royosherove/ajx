@@ -390,7 +390,9 @@ symlinks in the workspace or any path component can satisfy a file check.
 
 A check on the host may start a server in the background for the checks after
 it. The check is judged by its own exit code, and ajx stops the server after
-teardown. In a container environment such a server lives until the container is
+teardown. On Linux that holds also for one that detached itself (`setsid`, a
+daemon) when it listens on a port that your checks name. Other detached
+programs, and all of them on macOS, stay and are named. In a container environment such a server lives until the container is
 removed; with the `local` backend a command with `location = "environment"`
 ends together with everything it started.
 
@@ -428,6 +430,40 @@ from the coordinator's absolute search paths outside worker directories. A
 worker-installed tool cannot replace the host check's executable through its
 `PATH`. Checks still read worker-controlled output; use trusted validation code
 and an isolated interpreter mode when applicable, such as Python's `-I`.
+
+Git is such a tool, and the worker's repository can name programs that git
+starts. In the `[[verify]]` commands of a host check AJX switches off those that
+`git status`, `git diff` and `git log` would start, through git's environment
+variables. The repository is not changed, and neither is what it does not name.
+
+| The repository names | In a host check |
+|---|---|
+| `core.fsmonitor` | off |
+| hooks (`core.hooksPath`, `.git/hooks`, `hook.*`) | off, unless the command itself asks for hooks: `git commit`, `merge`, `rebase`, `push`, `pull`, `checkout` and the like |
+| `filter.*.clean`, `smudge`, `process` | off: the file counts as it is. Git LFS that your starting files have (`git lfs install --local`) stays on while the worker changed no setting of that repository |
+| `diff.external`, `diff.*.command` | replaced by plain `diff -u` |
+| `diff.*.textconv` | off: the file's own text |
+| `gpg.program`, `gpg.*.program` | git's defaults, from your own `PATH` |
+| missing objects of a partial clone | not fetched (git 2.45 or newer) |
+
+When a filter or a diff program was off, a note beside the verdict says so:
+git can then call a file changed that is not, or the other way round (`nbstripout`,
+LFS that the worker installed). `location = "environment"` runs the check with it. A command
+that does nothing but read settings (`git config`) sees the repository as it is. When AJX cannot
+know what a repository names, a check that calls git is not run and fails with
+the reason: a folder that git can enter and nobody can list, or settings for
+some branches only (`includeIf "onbranch:..."`).
+
+Not covered: teardown commands; a check that itself asks for a hook, or runs
+the worker's code (`make test`); other git commands that start programs of their
+own (`git merge` drivers, `git fetch` helpers, `git commit` editors, submodule
+`update` commands); git older than 2.31; a worker's process that still runs and
+changes the repository meanwhile; and settings that change what git reports
+without a program (`info/exclude`, `status.showUntrackedFiles`). A legacy
+`docker` or `wrapper` runner has no such protection: its checks run with your
+own git and settings. A repository that belongs to another user, such as root in
+the container, git refuses to read; a check that passed only because of that
+fails, and says why.
 
 A shell check inside the environment shares its potentially modified tools and
 files. Its result has that trust limit. Specify the task's success checks,
@@ -520,7 +556,7 @@ A renewal of the sign-in in its place, or a new `codex login`, is no change; a n
 While your sign-in is in its place, copies of it are left out of the reports, also when a later command archives a
 workspace that `--keep-workspace` or a stopped run left. A file that AJX cannot read, as one that belongs to root, also one that git ignores, or that
 has the form of a Codex sign-in that AJX does not know, can be a sign-in too, perhaps the only file of another account. AJX
-does not delete it: the whole workspace stays outside the reports, and the run says where. The folders of a report call are then moved out.
+does not delete it: the whole workspace stays outside the reports, and the run says where, and what to do to keep the rest. The folders of a report call are then moved out.
 A sample of such a file that lies in your fixture is no reason for that; one that a `[[setup]]` makes is.
 AJX cannot tell a changed file from yours after a hard kill when it had made no copy, notices nothing when
 the sign-in was away already as `ajx` began, does not notice when only another file of `~/.codex` was moved,

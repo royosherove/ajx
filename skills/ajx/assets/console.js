@@ -1552,7 +1552,7 @@
         : { id: "box", st: "ok", t: "“On your machine” is not a sandbox", w: mine.length ? "Workers on your machine run as you. Fine for a task that works only in its folder; use a container if it could touch your files or accounts." : "Every worker runs in a container. It still has the credentials you give it, and the network unless that is set to none." });
       const par = Number(m.run.parallel) || 1;
       I.push(par > 1
-        ? { id: "par", st: "warn", t: "Attempts run one at a time", w: `${par} attempts run at once: their timings are not comparable.`, fix: "Run one at a time", fn: (x) => { x.run.parallel = 1; }, show: "run" }
+        ? { id: "par", st: "warn", t: "Attempts run one at a time", w: `${par} attempts run at once: their timings are not comparable, and they share this machine's ports, so a check can be answered by another attempt's server.`, fix: "Run one at a time", fn: (x) => { x.run.parallel = 1; }, show: "run" }
         : { id: "par", st: "ok", t: "Attempts run one at a time", w: "One at a time, so timings are comparable." });
       return I;
     }

@@ -619,8 +619,13 @@ def cmd_doctor(args):
             print(f"    WARNING {warning}")
         for warning in specmod.http_check_warnings(spec, specmod.run_plan(spec)):
             print(f"    WARNING {warning}")
-        for warning in specmod.runner_warnings(spec, specmod.run_plan(spec, None)):
+        for warning in specmod.runner_warnings(spec, specmod.run_plan(spec)):
             print(f"    WARNING {warning}")
+        plan = specmod.run_plan(spec)
+        for warning in specmod.port_warnings(spec, plan):
+            print(f"    WARNING {warning}")
+        for note in specmod.shared_home_notes(spec, plan):
+            print(f"    NOTE {note}")
         link = runner.broken_link(spec)
         if link:  # no copy of the starting files can be made, here or in a run
             print(f"    FAILED starting files: {link} is a link that leads nowhere")
@@ -1075,7 +1080,8 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
             d = checks["default_aws_identity"]
             print("    default AWS identity in the agent's tool shell (any aws/SDK call without --profile): "
                   + (d["output"] if d["ok"] else f"none ({_why(d)}: {d['output']})"))
-        for w in envcheck.warnings(checks, auth, view) + [envcheck.default_identity_warning(checks)]:
+        for w in envcheck.warnings(checks, auth, view) + [envcheck.default_identity_warning(checks),
+                                                               None if offline else envcheck.root_image_warning(spec, cell)]:
             if w:
                 print(f"    WARNING {w}")
         probs = probs + dropped
@@ -1188,7 +1194,8 @@ def _trial_warnings(spec, plan):
     """The warnings about the trial as a whole, in the order validate and the dry run print them."""
     return (_task_warnings(spec) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
             + specmod.runner_warnings(spec, plan) + specmod.cell_warnings(spec, plan)
-            + specmod.lifetime_warnings(spec, plan) + specmod.http_check_warnings(spec, plan))
+            + specmod.lifetime_warnings(spec, plan) + specmod.http_check_warnings(spec, plan)
+            + specmod.port_warnings(spec, plan))
 
 
 def cmd_validate(args):
@@ -1212,6 +1219,8 @@ def cmd_validate(args):
     print(f"output_dir={spec['trial']['output_dir']}")
     for warning in _trial_warnings(spec, plan) + envcheck.shell_syntax_warnings(spec):
         print(f"WARNING {warning}")
+    for note in specmod.shared_home_notes(spec, plan):
+        print(f"NOTE {note}")
     wanted = {c["id"] for c, _ in plan}
     with tempfile.TemporaryDirectory() as tmp:  # probes the agent's tool shell; runs no identity commands
         ws = envcheck.scratch_workspace(spec, tmp)
@@ -1344,6 +1353,8 @@ def _run(args):
         # must not be edited: it gets no such warning.
         for warning in ([] if runner.cleanup_only(stages) else _trial_warnings(spec, specmod.run_plan(spec, _cells(args)))):
             print(f"WARNING {warning}", file=sys.stderr)
+        for note in ([] if runner.cleanup_only(stages) else specmod.shared_home_notes(spec, specmod.run_plan(spec, _cells(args)))):
+            print(f"NOTE {note}", file=sys.stderr)
         print(json.dumps(meta, indent=2))
         return 0
     out = Path(spec["trial"]["output_dir"])
@@ -1453,6 +1464,8 @@ def cmd_status(args):
             verified += f" ({doubt})"
         if verify.get("checks_not_made") and not envcheck.was_cut(st):
             verified += f" ({len(verify['checks_not_made'])} check(s) could not be made)"
+        if (notes := verify.get("check_notes")) and not envcheck.was_cut(st):
+            verified += f"; check {notes[0][:400]}" + (f" (and {len(notes) - 1} more: verify.json)" if len(notes) > 1 else "")
         print(f"{d.name:20s} " + " ".join(f"{m:>7s}" for m in marks) + f"  {verified}")
         for active in [] if left else _active_stages(st):
             elapsed = active["elapsed_seconds"]

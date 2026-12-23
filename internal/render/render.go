@@ -805,6 +805,9 @@ func CredentialLimitations(env, verify, teardown M, redo string) []string {
 	if text := verifyLimitation(rec(verify), nil); text != "" {
 		out = append(out, text)
 	}
+	for _, note := range strs(rec(verify)["check_notes"]) {
+		out = append(out, "verify: "+note)
+	}
 	for _, note := range envcheck.RecordedNotes(rec(env)) {
 		out = append(out, "env: "+note)
 	}
@@ -855,7 +858,7 @@ func verificationScope(verify, state M) string {
 	if envcheck.WasCut(state) {
 		return envcheck.CheckCut + "; " + scope
 	}
-	if doubt := envcheck.VerdictDoubt(nil, len(authErrorChecks(verify, state)), state); doubt != "" {
+	if doubt := envcheck.VerdictDoubt(nil, len(authErrorChecks(verify, state)), len(util.List(verify["check_notes"])), state); doubt != "" {
 		scope = doubt + "; " + scope
 	}
 	if problem := envcheck.WorkerProblem(state); problem != "" {
@@ -1433,7 +1436,7 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 	}
 	authErrors := len(authErrorChecks(verify, state))
 	var doubt any
-	if text := envcheck.VerdictDoubt(verified, authErrors, state); text != "" {
+	if text := envcheck.VerdictDoubt(verified, authErrors, len(util.List(verify["check_notes"])), state); text != "" {
 		doubt = text
 	}
 	row := M{
@@ -1693,6 +1696,15 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	if o.ChangedSince != "" {
 		consistency["changed_since_these_runs"] = o.ChangedSince
 	}
+	sharing := 0
+	for _, c := range util.Maps(sp["cells"]) {
+		if spec.SharesHome(sp, c) {
+			sharing += len(byCell[pyfmt.Str(c["id"])])
+		}
+	}
+	if sharing > 1 {
+		consistency["shared_home"] = spec.SharedHomeResult
+	}
 	var clusters []M
 	clustersSet := false
 	if o.Synthesize && (len(rows) > 1 || o.Fresh) {
@@ -1749,6 +1761,9 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	}
 	if o.ChangedSince != "" {
 		md = append(md, "**"+reportui.ChangedSince+"** "+ProfileMD(o.ChangedSince)+". "+reportui.ChangedSinceHelp, "")
+	}
+	if note := consistency["shared_home"]; note != nil {
+		md = append(md, "**Same home folder.** "+util.S(note), "")
 	}
 	md = append(md,
 		"## Runs", "",
