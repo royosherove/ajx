@@ -32,6 +32,8 @@ type Run struct {
 	// Where the worker ran. ImageOpen: only the image's name is recorded, and a name can be given to another image.
 	Runner, Image, Network, Limits, Mounts, Caches, Machine string
 	ImageOpen                                               bool
+	// MountsOpen: the content of a mounted folder or volume is not recorded.
+	MountsOpen bool
 	// RunnerRest are the runner's other settings, each as compact JSON; nil: not recorded.
 	RunnerRest map[string]string
 	// ToolsPartial: the harness recorded its tool calls only in part, so the counts are a lower bound.
@@ -132,7 +134,16 @@ func (r *Run) readRunner(run util.M) {
 		// Its name says nothing about it: a renamed profile is no other one.
 		own = []string{"backend", "id", "image", "network", "limits", "mounts"}
 		r.Runner, r.Network = "s:"+backend+" environment", condition(runner["network"])
-		r.Limits, r.Mounts = limits(util.MapOr(runner["limits"])), mounts(runner, report)
+		r.Limits, r.Mounts = limits(runner["limits"]), mounts(runner, report)
+	} else if given := listed(runner["mounts"]); util.Truthy(given) { // [runner] mounts: only the paths are recorded
+		own = append(own, "mounts")
+		r.Mounts, r.MountsOpen = "s:"+util.Compact(given), true
+	}
+	for _, arg := range util.Strings(listed(runner["args"])) {
+		flag, _, _ := strings.Cut(arg, "=")
+		if util.Contains([]string{"--volume", "--mount", "--volumes-from", "--env-file"}, flag) || strings.HasPrefix(arg, "-v") {
+			r.MountsOpen = true
+		}
 	}
 	switch image = util.OrStr(image, text(runner["image"])); {
 	case image != "":
@@ -144,13 +155,25 @@ func (r *Run) readRunner(run util.M) {
 	}
 	r.RunnerRest = map[string]string{}
 	for key, value := range runner {
-		if !util.Contains(own, key) {
+		if value = listed(value); !util.Contains(own, key) && util.Truthy(value) { // an empty setting is none
 			r.RunnerRest[key] = util.Compact(value)
 		}
 	}
 }
 
-func limits(m util.M) string {
+// listed is a runner's setting with a single text as the list it stands for.
+func listed(v any) any {
+	if s, ok := v.(string); ok && s != "" {
+		return []any{s}
+	}
+	return v
+}
+
+func limits(v any) string {
+	m, ok := v.(util.M)
+	if !ok {
+		return ""
+	}
 	parts := []string{}
 	for _, key := range util.SortedKeys(m) {
 		value := util.Compact(m[key])
@@ -167,14 +190,18 @@ func limits(m util.M) string {
 func mounts(runner, report util.M) string {
 	seen, isList := report["mounts"].([]any)
 	if !isList {
-		if len(util.List(runner["mounts"])) == 0 {
+		if given, ok := runner["mounts"].([]any); ok && len(given) == 0 {
 			return "s:none"
 		}
 		return ""
 	}
 	parts := []string{}
-	for _, m := range util.Maps(seen) {
-		parts = append(parts, text(m["target"])+" "+text(m["access"])+" "+util.OrStr(text(m["sha256"]), "(no digest)"))
+	for _, entry := range seen {
+		m := util.MapOr(entry)
+		if text(m["sha256"]) == "" {
+			return ""
+		}
+		parts = append(parts, text(m["target"])+" "+text(m["access"])+" "+text(m["sha256"]))
 	}
 	sort.Strings(parts)
 	return "s:" + util.OrStr(strings.Join(parts, ", "), "none")
@@ -268,6 +295,7 @@ const SkillsAndProfile = "skills and agent profile"
 const (
 	RunnerKind = "runner"
 	Image      = "image"
+	Mounts     = "mounted folders"
 )
 
 var conditions = []struct {
@@ -285,17 +313,17 @@ var conditions = []struct {
 	{Image, func(r Run) string { return r.Image }},
 	{"network", func(r Run) string { return r.Network }},
 	{"memory and other limits", func(r Run) string { return r.Limits }},
-	{"mounted folders", func(r Run) string { return r.Mounts }},
+	{Mounts, func(r Run) string { return r.Mounts }},
 	{"package caches", func(r Run) string { return r.Caches }},
-	{"kind of machine", func(r Run) string { return r.Machine }},
+	{"kind of machine ajx ran on", func(r Run) string { return r.Machine }},
 	{"task text", func(r Run) string { return r.Task }},
 	{"checks", func(r Run) string { return r.Checks }},
 	{"reporter", func(r Run) string { return r.Reporter }},
 }
 
 // NotCompared is what a compare never looks at, though it can change a result.
-var NotCompared = []string{"the sign-in and its provider", "the spending limit", "the ajx version", "tool versions and the system release of the machine",
-	"plugin code", "how many attempts ran at the same time"}
+var NotCompared = []string{"the sign-in and its provider", "the spending limit", "the ajx version", "tool versions, system release, processors and memory of the machine",
+	"variables of the shell that started ajx", "your own agent settings and MCP servers", "plugin code", "how many attempts ran at the same time"}
 
 // RunnerRest names the settings of a runner that differ between the sides.
 // It gives no value: arguments can hold a secret. known is false when some run

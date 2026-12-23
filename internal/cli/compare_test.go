@@ -99,7 +99,7 @@ func TestCompareJSONContract(t *testing.T) {
 		r["verified"] != "succeeded" || r["harness"] != "codex" || r["model"] != "example-model" || r["product_version"] != "1.2.0" {
 		t.Errorf("run: %v", r)
 	}
-	if util.Compact(doc["not_checked"]) != `["time limit","package caches","kind of machine","reporter","[env] values","worker command","own agent folders","setup and task inputs","files a check can read","starting files"]` {
+	if util.Compact(doc["not_checked"]) != `["time limit","package caches","kind of machine ajx ran on","reporter","[env] values","worker command","shell_startup","own agent folders","setup and task inputs","files a check can read","starting files"]` {
 		t.Errorf("not checked: %s", util.Compact(doc["not_checked"]))
 	}
 	if doc["fair"] != true || len(util.List(doc["differences"])) != 0 || len(util.List(doc["warnings"])) != 0 {
@@ -677,7 +677,7 @@ func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
 	offline(t)
 	out, before, after := exampleRuns(t)
 	_, text, _ := run(t, "compare", before, after)
-	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, skills and agent profile, runner, task text, checks. Not recorded, so not checked: time limit, package caches, kind of machine, reporter, [env] values, worker command, own agent folders, setup and task inputs, files a check can read, starting files.\n") ||
+	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, skills and agent profile, runner, task text, checks. Not recorded, so not checked: time limit, package caches, kind of machine ajx ran on, reporter, [env] values, worker command, shell_startup, own agent folders, setup and task inputs, files a check can read, starting files.\n") ||
 		strings.Contains(text, "Not a fair compare") {
 		t.Errorf("text:\n%s", text)
 	}
@@ -685,7 +685,7 @@ func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
 	editJSON(t, filepath.Join(after, "run.json"), func(doc util.M) { delete(util.MapOr(doc["agent"]), "model_id") })
 	_, text, _ = run(t, "compare", before, after)
 	if !strings.HasPrefix(text, "Not a fair compare: the sides differ in model.\n  model: example-model -> (not recorded)\n") ||
-		!strings.Contains(text, "\nSame on both sides: product, harness, harness version, agent settings, skills and agent profile, runner, task text, checks. Not recorded, so not checked: time limit, package caches, kind of machine, reporter, [env] values, worker command, own agent folders, setup and task inputs, files a check can read, starting files.\n") {
+		!strings.Contains(text, "\nSame on both sides: product, harness, harness version, agent settings, skills and agent profile, runner, task text, checks. Not recorded, so not checked: time limit, package caches, kind of machine ajx ran on, reporter, [env] values, worker command, shell_startup, own agent folders, setup and task inputs, files a check can read, starting files.\n") {
 		t.Errorf("text:\n%s", text)
 	}
 	editJSON(t, filepath.Join(after, "run.json"), func(doc util.M) { util.MapOr(doc["agent"])["model_id"] = "example-model" })
@@ -701,8 +701,8 @@ func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
 	b, a := trial("baseline-codex-r1"), trial("revised-codex-r1")
 	doc := compareJSON(t, 0, b, a)
 	_, text, _ = run(t, "compare", b, a)
-	if doc["fair"] != true || util.Compact(doc["not_checked"]) != `["harness","time limit","package caches","kind of machine","reporter","[env] values","worker command","own agent folders","setup and task inputs","files a check can read","starting files"]` ||
-		!strings.Contains(text, "\nSame on both sides: product, harness version, model, agent settings, skills and agent profile, runner, task text, checks. Not recorded, so not checked: harness, time limit, package caches, kind of machine, reporter, [env] values, worker command, own agent folders, setup and task inputs, files a check can read, starting files.\n") {
+	if doc["fair"] != true || util.Compact(doc["not_checked"]) != `["harness","time limit","package caches","kind of machine ajx ran on","reporter","[env] values","worker command","shell_startup","own agent folders","setup and task inputs","files a check can read","starting files"]` ||
+		!strings.Contains(text, "\nSame on both sides: product, harness version, model, agent settings, skills and agent profile, runner, task text, checks. Not recorded, so not checked: harness, time limit, package caches, kind of machine ajx ran on, reporter, [env] values, worker command, shell_startup, own agent folders, setup and task inputs, files a check can read, starting files.\n") {
 		t.Errorf("%s\n%s", util.Compact(doc["not_checked"]), text)
 	}
 	// every condition recorded and equal: no second sentence
@@ -713,7 +713,7 @@ func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
 		})
 	}
 	_, text, _ = run(t, "compare", before, after)
-	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, skills and agent profile, runner, task text, checks, reporter. Not recorded, so not checked: time limit, package caches, kind of machine, [env] values, worker command, own agent folders, setup and task inputs, files a check can read, starting files.\n") {
+	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, skills and agent profile, runner, task text, checks, reporter. Not recorded, so not checked: time limit, package caches, kind of machine ajx ran on, [env] values, worker command, shell_startup, own agent folders, setup and task inputs, files a check can read, starting files.\n") {
 		t.Errorf("text:\n%s", text)
 	}
 }
@@ -851,7 +851,7 @@ func TestCompareSeesOtherSkillsAndSettings(t *testing.T) {
 	side := func(change func(run, plan, record util.M)) string {
 		dir := filepath.Join(t.TempDir(), "o")
 		copyTree(t, before, filepath.Join(dir, "runs", "c-r1"))
-		plan := util.M{"task_inputs": util.M{"fixture_dir": nil, "setup": []any{}}, "cells_contract": util.M{"cells": util.M{"c": util.M{"harness": "x"}}}}
+		plan := util.M{"task_inputs": util.M{"fixture_dir": nil, "setup": []any{}}, "cells_contract": util.M{"cells": util.M{"c": util.M{"harness": "x", "shell_startup": "skip"}}}}
 		record := util.M{"recorded_at": "2026-01-01T00:00:00.000Z", "files": util.M{"trial": util.M{"a": "a 1"}}, "ajx_files": []any{},
 			"settings": util.M{"key": "k", "trial_sha256": "same", "cells": util.M{"c": util.M{"env": "e1", "worker": nil, "runner": nil}}}}
 		editJSON(t, filepath.Join(dir, "runs", "c-r1", "run.json"), func(run util.M) {
@@ -898,9 +898,12 @@ func TestCompareSeesOtherSkillsAndSettings(t *testing.T) {
 			util.MapOr(r["settings"])["key"], util.MapOr(r["settings"])["trial_sha256"] = "k2", "same"
 			cell(r)["env"] = "e2"
 		}, "", ""},
-		"the person's skills":   {func(_, _, r util.M) { r["test_folders"] = util.M{"c-r1": util.M{"~/.kiro/skills": "two"}} }, "own agent folders", ""},
-		"skills not looked at":  {func(_, _, r util.M) { r["test_folders"] = util.M{"c-r1": nil} }, "", "own agent folders"},
-		"a setup command":       {func(_, p, _ util.M) { util.MapOr(p["task_inputs"])["setup"] = []any{"x"} }, "setup and task inputs", ""},
+		"the person's skills":  {func(_, _, r util.M) { r["test_folders"] = util.M{"c-r1": util.M{"~/.kiro/skills": "two"}} }, "own agent folders", ""},
+		"skills not looked at": {func(_, _, r util.M) { r["test_folders"] = util.M{"c-r1": nil} }, "", "own agent folders"},
+		"a setup command":      {func(_, p, _ util.M) { util.MapOr(p["task_inputs"])["setup"] = []any{"x"} }, "setup and task inputs", ""},
+		"the shell's start files": {func(_, p, _ util.M) {
+			util.MapOr(util.MapOr(util.MapOr(p["cells_contract"])["cells"])["c"])["shell_startup"] = "inherit"
+		}, "shell_startup", ""},
 		"an older ajx made one": {func(_, _, r util.M) { r["adopted_at"] = "2026-01-02T00:00:00.000Z" }, "", "[env] values+worker command+files a check can read+starting files"},
 	} {
 		dir := side(c.change)
@@ -910,7 +913,7 @@ func TestCompareSeesOtherSkillsAndSettings(t *testing.T) {
 			differ = append(differ, util.S(d["what"]))
 		}
 		for _, what := range util.Strings(doc["not_checked"]) {
-			if what != "reporter" && what != "package caches" && what != "kind of machine" {
+			if what != "reporter" && what != "package caches" && what != "kind of machine ajx ran on" {
 				notChecked = append(notChecked, what)
 			}
 		}
@@ -956,6 +959,10 @@ func TestCompareSeesAnotherRunnerOrEnvironment(t *testing.T) {
 	docker := func(image string, args ...any) util.M {
 		return util.M{"runner": util.M{"type": "docker", "image": image, "args": args}}
 	}
+	with := func(run util.M, key string, value any) util.M {
+		util.MapOr(run["runner"])[key] = value
+		return run
+	}
 	starting := func(system, caches string) util.M {
 		return util.M{"runner": util.M{"type": "local"}, "starting_conditions": util.M{"os": system, "cache_state": caches}}
 	}
@@ -965,7 +972,7 @@ func TestCompareSeesAnotherRunnerOrEnvironment(t *testing.T) {
 		differ, notChecked string
 		text               string
 	}{
-		"the same":      {same, same, "", "", "agent profile, runner, image, network, memory and other limits, mounted folders, package caches, kind of machine, task text, checks, runner settings."},
+		"the same":      {same, same, "", "", "agent profile, runner, image, network, memory and other limits, mounted folders, package caches, kind of machine ajx ran on, task text, checks, runner settings."},
 		"image":         {same, env(func(r, e util.M) { r["image"], e["image"] = id("b"), util.M{"id": id("b")} }), "image", "", "\n  image: sha256:aaaaaaaaaaaa -> sha256:bbbbbbbbbbbb\n"},
 		"network":       {same, env(func(r, _ util.M) { r["network"] = "bridge" }), "network", "", "\n  network: none -> bridge\n"},
 		"memory":        {same, env(func(r, _ util.M) { r["limits"] = util.M{"cpus": 1.0, "memory_mb": 64} }), "memory and other limits", "", "cpus 1, memory_mb 256 -> cpus 1, memory_mb 64\n"},
@@ -973,17 +980,22 @@ func TestCompareSeesAnotherRunnerOrEnvironment(t *testing.T) {
 		"another checkout": {same, env(func(r, e util.M) {
 			r["id"], mount(e)["source"], mount(e)["host_source"] = "renamed", "/two/data", "/two/data"
 		}), "", "", ""},
-		"mounts not known":  {env(func(_, e util.M) { delete(e, "mounts") }), env(func(_, e util.M) { delete(e, "mounts") }), "", "mounted folders", ""},
-		"docker host":       {same, env(func(r, _ util.M) { r["docker_host"] = "unix:///y" }), "runner settings", "", "\n  runner settings: docker_host as recorded -> another\n"},
-		"local or docker":   {util.M{"runner": util.M{"type": "local"}}, docker(id("a")), "runner+image", "", "\n  runner: local -> docker\n  image: (not set) -> sha256:aaaaaaaaaaaa\n"},
-		"docker arguments":  {docker(id("a"), "-e", "T=hidden-one"), docker(id("a"), "-e", "T=hidden-two"), "runner settings", "", "args as recorded -> another"},
-		"the same tag":      {docker("img:latest"), docker("img:latest"), "", "image", "Not known, see below: image."},
-		"another tag":       {docker("img:1"), docker("img:2"), "image", "", ""},
-		"a kernel update":   {starting("Linux 6.1 x86_64", "cold"), starting("Linux 6.2 x86_64", "cold"), "", "", "runner, package caches, kind of machine,"},
-		"another machine":   {starting("Linux 6.1 x86_64", "cold"), starting("Darwin 24 arm64", "cold"), "kind of machine", "", "Linux x86_64 -> Darwin arm64"},
-		"shared caches":     {starting("Linux 6.1 x86_64", "cold"), starting("Linux 6.1 x86_64", "warm"), "package caches", "", ""},
-		"runner not known":  {util.M{"runner": nil}, util.M{"runner": nil}, "", "runner+image+network+memory and other limits+mounted folders+runner settings", ""},
-		"environment, none": {same, util.M{"runner": util.M{"type": "local"}}, "runner+image+network+memory and other limits+mounted folders", "", "container environment -> local"},
+		"mounts not known":         {env(func(_, e util.M) { delete(e, "mounts") }), env(func(_, e util.M) { delete(e, "mounts") }), "", "mounted folders", ""},
+		"docker host":              {same, env(func(r, _ util.M) { r["docker_host"] = "unix:///y" }), "runner settings", "", "\n  runner settings: docker_host as recorded -> another\n"},
+		"local or docker":          {util.M{"runner": util.M{"type": "local"}}, docker(id("a")), "runner+image", "", "\n  runner: local -> docker\n  image: (not set) -> sha256:aaaaaaaaaaaa\n"},
+		"docker mounts, same path": {with(docker(id("a")), "mounts", []any{"../x:/d"}), with(docker(id("a")), "mounts", "../x:/d"), "", "mounted folders", ""},
+		"docker mounts, another":   {with(docker(id("a")), "mounts", []any{"../x:/d"}), with(docker(id("a")), "mounts", []any{"../y:/d"}), "mounted folders", "", "../y:/d"},
+		"a volume argument":        {docker(id("a"), "-v", "/x:/d"), docker(id("a"), "-v", "/x:/d"), "", "mounted folders", ""},
+		"an empty setting":         {docker(id("a")), with(docker(id("a")), "local_transcripts", false), "", "", ""},
+		"no mount digest":          {env(func(_, e util.M) { delete(mount(e), "sha256") }), env(func(_, e util.M) { delete(mount(e), "sha256") }), "", "mounted folders", ""},
+		"docker arguments":         {docker(id("a"), "-e", "T=hidden-one"), docker(id("a"), "-e", "T=hidden-two"), "runner settings", "", "args as recorded -> another"},
+		"the same tag":             {docker("img:latest"), docker("img:latest"), "", "image", "Not known, see below: image."},
+		"another tag":              {docker("img:1"), docker("img:2"), "image", "", ""},
+		"a kernel update":          {starting("Linux 6.1 x86_64", "cold"), starting("Linux 6.2 x86_64", "cold"), "", "", "runner, package caches, kind of machine ajx ran on,"},
+		"another machine":          {starting("Linux 6.1 x86_64", "cold"), starting("Darwin 24 arm64", "cold"), "kind of machine ajx ran on", "", "Linux x86_64 -> Darwin arm64"},
+		"shared caches":            {starting("Linux 6.1 x86_64", "cold"), starting("Linux 6.1 x86_64", "warm"), "package caches", "", ""},
+		"runner not known":         {util.M{"runner": nil}, util.M{"runner": nil}, "", "runner+image+network+memory and other limits+mounted folders+runner settings", ""},
+		"environment, none":        {same, util.M{"runner": util.M{"type": "local"}}, "runner+image+network+memory and other limits+mounted folders+runner settings", "", "container environment -> local"},
 	} {
 		for dir, change := range map[string]util.M{before: c.b, after: c.a} {
 			editJSON(t, filepath.Join(dir, "run.json"), func(run util.M) {

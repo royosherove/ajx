@@ -422,14 +422,15 @@ value of each side and every ask says in how many attempts it was seen.
 
 When the sides differ in product, harness, harness version, model, agent
 settings, skills and agent profile, time limit, runner, image, network, memory and other limits, mounted
-folders (by content), package caches, kind of machine, task text, checks or reporter, or in the share of attempts with each
+folders (by content), package caches, kind of machine ajx ran on, task text, checks or reporter, or in the share of attempts with each
 value, the first line says so (`fair` is `false`): such a pair is not a
 fair compare. The two output folders' records
-also tell whether the `[env]` values, the worker's command, the setup and task
+also tell whether the `[env]` values, the worker's command, `shell_startup`, the setup and task
 inputs and your own agent folders (`~/.kiro/skills`) were others; ajx says only that they
 differ. A runner's other settings (its `args`, for example) are `runner settings`: the setting
 is named, never its value. A `[runner]` image given by a name, not by its sha256 id, is `not_checked[]` when the
-name is the same, for the name can be given to another image. What `compare` never looks at is in `not_compared[]`, and on the
+name is the same, for the name can be given to another image. The folders in a `[runner]`'s `mounts`, `-v` or
+`--mount` are compared by path only, so `mounted folders` is then `not_checked[]` too. What `compare` never looks at is in `not_compared[]`, and on the
 line `Never compared:`. The pair is not fair either when the two output folders' records
 (`input-files.json`) differ in the files a check can read (every file of the trial
 folder) or in the starting files; then the text does not call the checks the same, and

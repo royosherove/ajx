@@ -59,6 +59,7 @@ const (
 	RunnerSetting = "runner"
 	OwnFolders    = "own agent folders"
 	OtherInputs   = "setup and task inputs"
+	ShellStart    = "shell_startup"
 )
 
 // SettingsSide is one side of a compare: an output folder ("" when it is not
@@ -147,6 +148,17 @@ func CompareSettings(before, after SettingsSide) (d SettingsDiff) {
 		add(setting[1], known, same)
 	}
 	known, same := compared(func(i int, attempt string) any {
+		if sides[i].Out == "" {
+			return nil
+		}
+		contract := util.MapOr(util.ReadMap(filepath.Join(sides[i].Out, "matrix-plan.json"))["cells_contract"])
+		if value := util.S(util.MapOr(util.MapOr(contract["cells"])[attemptCell(attempt)])["shell_startup"]); value != "" {
+			return value
+		}
+		return nil
+	})
+	add(ShellStart, known, same)
+	known, same = compared(func(i int, attempt string) any {
 		marks := attemptFolders(sides[i].Out, attempt)
 		if marks == nil || sides[i].Out == "" {
 			return nil

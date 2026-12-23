@@ -270,7 +270,6 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 		switch {
 		case !known:
 			unchecked = append(unchecked, compareRunnerSettings)
-		case differs[compare.RunnerKind]: // each kind has its own settings
 		case len(rest) > 0:
 			names := strings.Join(rest, ", ")
 			differences = append(differences, util.M{"what": compareRunnerSettings, "before": []any{cut(names+" as recorded", resultsTitleMax)}, "after": []any{"another"}})
@@ -279,8 +278,15 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 		case other:
 			same = append(same, compareRunnerSettings)
 		}
-		if !differs[compare.Image] && slices.ContainsFunc(append(slices.Clone(plain["before"]), plain["after"]...), func(r compare.Run) bool { return r.ImageOpen }) {
-			unchecked, unsure = append(unchecked, compare.Image), append(unsure, compare.Image)
+		all := append(slices.Clone(plain["before"]), plain["after"]...)
+		if !differs[compare.Mounts] && !slices.Contains(unchecked, compare.Mounts) && slices.ContainsFunc(all, func(r compare.Run) bool { return r.MountsOpen }) {
+			unchecked = append(unchecked, compare.Mounts)
+		}
+		if !differs[compare.Image] && slices.ContainsFunc(all, func(r compare.Run) bool { return r.ImageOpen }) {
+			if !slices.Contains(unchecked, compare.Image) {
+				unchecked = append(unchecked, compare.Image)
+			}
+			unsure = append(unsure, compare.Image)
 			warnings = append(warnings, "ajx cannot tell whether the image was the same: only its name is recorded, and a name can be given to another image. Name it by its sha256 id to be sure.")
 		}
 		for _, what := range settings.Differ {
@@ -463,7 +469,7 @@ func cmdCompare(ns *Namespace) (int, error) {
 	differs := func(what string) bool {
 		return settled[what] && (util.Contains(unsure, what) || !util.Contains(unchecked, what))
 	}
-	for _, what := range append(equal, compareCheckFiles, compareStartingFiles, spec.EnvValues, spec.WorkerCommand,
+	for _, what := range append(equal, compareCheckFiles, compareStartingFiles, spec.EnvValues, spec.WorkerCommand, spec.ShellStart,
 		spec.OwnFolders, spec.OtherInputs) {
 		// A check whose file is another one is not the same check, and settings with another skill are not the same settings.
 		if !settled[what] && !(what == "checks" && differs(compareCheckFiles)) &&
