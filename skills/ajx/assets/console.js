@@ -3961,7 +3961,7 @@
         checks.length ? h("ul", { class: "rs-checks" }, checks.map((c) => h("li", { class: c.passed ? "rs-pass" : "rs-fail" },
           h("span", { class: "rs-ck", "aria-hidden": "true", text: c.passed ? "✓" : c.not_made ? "?" : "×" }), h("span", { class: "rs-sr", text: c.passed ? "Passed: " : c.not_made ? "Not made: " : "Failed: " }),
           h("span", { text: c.name || "check" }),
-          (!c.passed || v.without_program && v.without_program.includes(c.name)) && c.detail ? h("span", { class: "tiny rs-cd", text: c.detail }) : null,
+          (!c.passed || c.no_program) && c.detail ? h("span", { class: "tiny rs-cd", text: c.detail }) : null,
           v && (v.auth_errors || []).map(String).includes(String(c.name)) ? h("span", { class: "tiny rs-cd rs-cred", text: "hit credential errors" }) : null,
           recorded && inside && inside < checks.length && c.location === "environment" ? h("span", { class: "tiny rs-cd", text: "ran inside its environment" }) : null))) : null,
         null);

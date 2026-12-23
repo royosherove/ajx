@@ -757,6 +757,12 @@ def checked_outcome(outcome, state):
     return "worker_failed" if outcome == "succeeded" and worker_problem(state) else outcome
 
 
+def without_program(verify):
+    """The checks that did not find a program they need."""
+    names = verify.get("checks_without_program")
+    return names if isinstance(names, list) else []
+
+
 def verdict_doubt(outcome, checks_with_auth_errors, state, verify=None):
     """What must stand beside a verified outcome wherever it is shown: checks that hit credential errors
     measured ajx's access, and checks that failed after a worker that did not end well judged only what it
@@ -766,7 +772,7 @@ def verdict_doubt(outcome, checks_with_auth_errors, state, verify=None):
         return ""  # nor does what the earlier checks met
     count = len(checks_with_auth_errors or [])
     problem = worker_problem(state) if outcome in ("failed", "partial") else None
-    missing = len((verify or {}).get("checks_without_program") or [])
+    missing = len(without_program(verify or {}))
     notes = len((verify or {}).get("check_notes") or []) - missing
     return "; ".join(([f"{count} check(s) hit credential errors"] if count else [])
                      + ([f"{missing} check(s) did not find a program they need"] if missing else [])

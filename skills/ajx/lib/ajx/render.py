@@ -425,7 +425,7 @@ def _auth_error_checks(verify, state):
 
 def _checks_without_program(verify, state):
     """The checks that did not find a program they need."""
-    return [] if envcheck.was_cut(state) else verify.get("checks_without_program") or []
+    return [] if envcheck.was_cut(state) else envcheck.without_program(verify)
 
 
 def _verification_scope(verify, state):

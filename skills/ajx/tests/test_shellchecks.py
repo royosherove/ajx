@@ -33,7 +33,7 @@ LOST = (
     ("# don't skip\nnpm run lint # it's\nnpm test", "npm run lint", "line"),
     ("{ npm run lint; npm test; } 2>&1 | tee log", "{ ... } | tee log", "pipe"),
     ("pytest && echo PASS || echo FAIL", "pytest && echo PASS || echo FAIL", "answer"),
-    ("curl -f https://bob:secret-word@h/x\ntest -f b", "curl -f https://bob:***@h/x", "line"),
+    ("curl -f https://bob:secret-word@h/x\ntest -f b", "curl -f https://***@h/x", "line"),
 )
 NOT_LOST = (
     "test -f a", "test -f a # first\n", "set -e\ntest -f a\ntest -f b", "set -eu\npytest\ntest -f b", "cd x && pytest", "X=1\ntest -f $X",
@@ -69,6 +69,9 @@ MISSING = (
     ("python3 -m pytest", 1, "/usr/bin/python3: No module named pytest", "was not found (/usr"),
     ("gone", 1, "error: page not found", ""),
     ("gone", 1, "", ""),
+    ("./app get k", 1, "./app: k: not found", ""),
+    ("! jqq .x a 2>&1", 0, "/bin/sh: 1: jqq: not found", "passed without it"),
+    ("! jqq '.a || .b' a", 0, "/bin/sh: 1: jqq: not found", "passed without it"),
 )
 
 

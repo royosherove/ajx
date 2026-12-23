@@ -283,11 +283,11 @@ def _typed(node):
 
 _KEPT = re.compile(r"\b_([0-9]+)_", re.A)
 _KEYWORD = re.compile(r"^(?:(?:then|do|else) )+")
-_PASSWORD = re.compile(r"""(://[^/\s@:'"]*:)[^/\s@'"]+@""", re.A)
+_PASSWORD = re.compile(r"""://[^/\s'"]+@""", re.A)
 
 
 def _shown(line):
-    line = _PASSWORD.sub(r"\1***@", line)
+    line = _PASSWORD.sub("://***@", line)
     return line if len(line) <= 120 else line[:117] + "..."
 
 
@@ -380,11 +380,22 @@ def missing_program_warnings(spec, paths):
 
 # where: what the message begins with, name: what was not there, words: the shell's reason
 _NOT_THERE = re.compile(
-    r"(?:(?P<where>[^\s:]+): (?:line )?(?:[0-9]+: )?(?P<name>[^:]+): (?:command )?"
+    r"(?:(?P<where>[^\s:]+): (?P<line>(?:line )?[0-9]+: )?(?P<name>[^:]+): (?:command )?"
     r"(?P<words>not found|No such file or directory|Permission denied|cannot execute.*|Exec format error|Is a directory)"
     r"|\S*python[0-9.]*: No module named (?P<module>\S+))", re.A)
-_OR_EXIT = re.compile(r"\|\|[ \t]*(?:exit|false)\b", re.A)
 _OUR_SHELLS = ("/bin/sh", "sh", "bash", "/bin/bash", "dash", "zsh")
+
+
+def _answered(run, name):
+    """What stands behind `||` answered for the program, as in `rg x || grep x`."""
+    parts = erroroutput.command_parts(run)
+    for i, part in enumerate(parts):
+        if name in part.text.split():
+            while parts[i].after == "|" and i + 1 < len(parts):
+                i += 1
+            if parts[i].after == "||" and i + 1 < len(parts) and parts[i + 1].words[:1] and parts[i + 1].words[0] not in _LEAVES:
+                return True
+    return False
 
 
 def program_missing(check, res):
@@ -393,10 +404,10 @@ def program_missing(check, res):
     if check["type"] != "shell" or res.get("timed_out") or code is None:
         return ""
     run, passed, could_not = str(check["run"]), bool(res.get("passed")), code in (126, 127)
-    if passed and (could_not or "||" in _OR_EXIT.sub("", run)):
-        return ""  # that is what it asks for, or something else answered
+    if passed and could_not:
+        return ""  # that is what it asks for
     text = str(res.get("stderr") or "")
-    if could_not and erroroutput.error_output(run, bool(check.get("expect_exit")))[0]:
+    if erroroutput.error_output(run, bool(check.get("expect_exit")))[0]:
         text += "\n" + str(res.get("stdout") or "")
     said = name = ""
     for line in text.split("\n"):
@@ -406,16 +417,16 @@ def program_missing(check, res):
             continue
         name = m["name"] or m["module"]
         # only the check's own shell or script, and what the check itself names: a product can print such lines too
-        ours = m["module"] or m["words"] == "not found" and (m["where"] in _OUR_SHELLS and name in run or m["where"] not in _OUR_SHELLS and m["where"] in run)
+        ours = m["module"] or m["words"] == "not found" and (m["where"] in _OUR_SHELLS and name in run or m["where"] not in _OUR_SHELLS and m["line"] and m["where"] in run)
         if could_not or ours:
             said = line
             break
-    if not said and not could_not:
+    if not said and not could_not or passed and _answered(run, name):
         return ""
     made = "/" in name if said else False
-    said = _PASSWORD.sub(r"\1***@", said)[:200] or f"exit {code}"
+    said = _PASSWORD.sub("://***@", said)[:200] or f"exit {code}"
     what = "was there but could not be started" if code == 126 else "was not found"
     if passed:
-        return f"a program it needs {what} ({said}). The check passed without it, and did not judge the work: put it there and make a new attempt"
+        return f"a program it needs {what} ({said}). The check passed without it, and may not have judged the work: put it there and make a new attempt"
     return (f"a program it needs {what} ({said}). If the worker was to {'make' if made else 'install'} it, that is its failure. "
-            "If not, the check did not judge the work: put it there and make a new attempt")
+            "If not, the check may not have judged the work: put it there and make a new attempt")

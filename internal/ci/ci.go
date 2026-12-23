@@ -493,7 +493,7 @@ func (s *Session) run(ctx context.Context) int {
 	for _, line := range hidden {
 		s.o.Say("ci: WARNING " + line)
 	}
-	passedOver := spec.LostFailureWarnings(sp, "verify")
+	passedOver := spec.LostFailureWarnings(sp, true, "verify")
 	for _, line := range passedOver {
 		s.o.Say("ci: WARNING " + line)
 	}
@@ -718,7 +718,7 @@ func (r RunRecord) doc() util.M {
 	checks := []any{}
 	for _, c := range util.Maps(r.Verify["checks"]) {
 		checks = append(checks, util.M{"name": c["name"], "type": c["type"], "passed": util.Truthy(c["passed"]),
-			"not_made": util.Truthy(c["not_made"]), "detail": c["detail"]})
+			"not_made": util.Truthy(c["not_made"]), "no_program": util.Truthy(c["no_program"]), "detail": c["detail"]})
 	}
 	errs := []any{}
 	for _, e := range r.StageErrors {

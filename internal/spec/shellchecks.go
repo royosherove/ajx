@@ -56,14 +56,13 @@ var (
 	programName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9.+-]*(?:_[A-Za-z0-9.+_-]+)?$`)
 	ownPlace    = regexp.MustCompile(`\bPATH=|(?:^|[;&|\n(])[ \t]*(?:\.|source)[ \t]|\balias\b|;;`)
 	setsUp      = regexp.MustCompile(`\b(?:install|i|ci|sync|add|setup|bootstrap|provision|deps|bundle|enable|use|make|curl|wget|docker)\b|\.sh\b`)
-	// where: what the message begins with, name: what was not there, words: the shell's reason, module: python's
-	notThere = regexp.MustCompile(`^(?:([^\s:]+): (?:line )?(?:[0-9]+: )?([^:]+): (?:command )?` +
+	// where: what the message begins with, its line, name: what was not there, words: the shell's reason, module: python's
+	notThere = regexp.MustCompile(`^(?:([^\s:]+): ((?:line )?[0-9]+: )?([^:]+): (?:command )?` +
 		`(not found|No such file or directory|Permission denied|cannot execute.*|Exec format error|Is a directory)` +
 		`|\S*python[0-9.]*: No module named (\S+))$`)
 	ourShells = []string{"/bin/sh", "sh", "bash", "/bin/bash", "dash", "zsh"}
-	orExit    = regexp.MustCompile(`\|\|[ \t]*(?:exit|false)\b`)
 	keyword   = regexp.MustCompile(`^(?:(?:then|do|else) )+`)
-	password  = regexp.MustCompile(`(://[^/\s@:'"]*:)[^/\s@'"]+@`)
+	password  = regexp.MustCompile(`://[^/\s'"]+@`)
 
 	errUnreadable = errors.New("not read")
 )
@@ -386,6 +385,10 @@ func (f lostFinder) alwaysPasses(statements []*shellStatement) *shellNode {
 // not stop there), "inner" (`exit` leaves only the brackets or the pipe) or
 // "answer" (`|| echo` always ends well).
 func LostFailure(cmd, key string, asked bool) (command, why string) {
+	return lostFailure(cmd, key, asked, false)
+}
+
+func lostFailure(cmd, key string, asked, brief bool) (command, why string) {
 	text, functions := withoutTexts(cmd)
 	if asksResult.MatchString(text) {
 		return "", ""
@@ -432,7 +435,11 @@ func LostFailure(cmd, key string, asked bool) (command, why string) {
 	for _, link := range found.chain {
 		var pipeline []string
 		for _, node := range link.pipeline {
-			pipeline = append(pipeline, node.typed())
+			if text := node.typed(); brief && node.kind == "" && len(node.words) > 0 {
+				pipeline = append(pipeline, node.words[0])
+			} else if !brief || node.kind != "" {
+				pipeline = append(pipeline, text)
+			}
 		}
 		if link.op != "" {
 			shown = append(shown, link.op)
@@ -466,7 +473,7 @@ func (n *shellNode) typed() string {
 }
 
 func shownCommand(line string) string {
-	line = password.ReplaceAllString(line, "$1***@")
+	line = password.ReplaceAllString(line, "://***@")
 	if r := []rune(line); len(r) > 120 {
 		line = string(r[:117]) + "..."
 	}
@@ -492,15 +499,16 @@ var lostCure = map[string]string{
 }
 
 // LostFailureWarnings warns of each command of the trial, under these keys,
-// that counts as passed or done although a part of it failed.
-func LostFailureWarnings(sp util.M, keys ...string) []string {
+// that counts as passed or done although a part of it failed. brief names only
+// the programs, for a text that others read: an argument can hold a secret.
+func LostFailureWarnings(sp util.M, brief bool, keys ...string) []string {
 	var out []string
 	for _, key := range keys {
 		for i, cmd := range util.Maps(sp[key]) {
 			if typ, ok := cmd["type"]; ok && typ != "shell" || !util.Truthy(cmd["run"]) || util.Truthy(cmd["expect_exit"]) {
 				continue
 			}
-			command, why := LostFailure(util.Str(cmd["run"]), key, util.Truthy(cmd["expect_stdout"]))
+			command, why := lostFailure(util.Str(cmd["run"]), key, util.Truthy(cmd["expect_stdout"]), brief)
 			if command == "" {
 				continue
 			}
@@ -603,7 +611,24 @@ func MissingProgramWarnings(sp util.M, plan []PlanItem) []string {
 
 // ShellWarnings are both kinds, for validate, doctor and the dry run.
 func ShellWarnings(sp util.M, plan []PlanItem) []string {
-	return append(LostFailureWarnings(sp, "setup", "preflight", "verify", "teardown"), MissingProgramWarnings(sp, plan)...)
+	return append(LostFailureWarnings(sp, false, "setup", "preflight", "verify", "teardown"), MissingProgramWarnings(sp, plan)...)
+}
+
+// answered: what stands behind `||` answered for the program, as in `rg x || grep x`.
+func answered(run, name string) bool {
+	parts := shellParts(run)
+	for i, p := range parts {
+		if !slices.Contains(strings.Fields(p.text), name) {
+			continue
+		}
+		for parts[i].after == "|" && i+1 < len(parts) {
+			i++
+		}
+		if parts[i].after == "||" && i+1 < len(parts) && len(parts[i+1].words) > 0 && !slices.Contains(leaves, parts[i+1].words[0]) {
+			return true
+		}
+	}
+	return false
 }
 
 // ProgramMissing is what to say beside a check's verdict when a program that
@@ -614,14 +639,12 @@ func ProgramMissing(check, res util.M) string {
 	}
 	code, run, passed := util.Int(res["exit_code"], -1), util.S(check["run"]), util.Truthy(res["passed"])
 	couldNot := code == 126 || code == 127
-	if passed && (couldNot || strings.Contains(orExit.ReplaceAllString(run, ""), "||")) {
-		return "" // that is what it asks for, or something else answered
+	if passed && couldNot {
+		return "" // that is what it asks for
 	}
 	text := util.S(res["stderr"])
-	if couldNot {
-		if merged, _ := ErrorOutput(run, util.Truthy(check["expect_exit"])); merged {
-			text += "\n" + util.S(res["stdout"])
-		}
+	if merged, _ := ErrorOutput(run, util.Truthy(check["expect_exit"])); merged {
+		text += "\n" + util.S(res["stdout"])
 	}
 	said, name := "", ""
 	for _, line := range strings.Split(text, "\n") {
@@ -630,11 +653,11 @@ func ProgramMissing(check, res util.M) string {
 		if m == nil {
 			continue
 		}
-		name = util.OrStr(m[2], m[4])
+		name = util.OrStr(m[3], m[5])
 		// only the check's own shell or script, and what the check itself names: a product can print such lines too
-		ours := m[4] != ""
-		if m[3] == "not found" {
-			ours = strings.Contains(run, m[1])
+		ours := m[5] != ""
+		if m[4] == "not found" {
+			ours = m[2] != "" && strings.Contains(run, m[1])
 			if slices.Contains(ourShells, m[1]) {
 				ours = strings.Contains(run, name)
 			}
@@ -644,7 +667,7 @@ func ProgramMissing(check, res util.M) string {
 			break
 		}
 	}
-	if said == "" && !couldNot {
+	if said == "" && !couldNot || passed && answered(run, name) {
 		return ""
 	}
 	what, verb := "was not found", "install"
@@ -654,10 +677,10 @@ func ProgramMissing(check, res util.M) string {
 	if said != "" && strings.Contains(name, "/") {
 		verb = "make"
 	}
-	said = util.OrStr(util.Clip(password.ReplaceAllString(said, "$1***@"), 200), fmt.Sprintf("exit %d", code))
+	said = util.OrStr(util.Clip(password.ReplaceAllString(said, "://***@"), 200), fmt.Sprintf("exit %d", code))
 	if passed {
-		return fmt.Sprintf("a program it needs %s (%s). The check passed without it, and did not judge the work: put it there and make a new attempt", what, said)
+		return fmt.Sprintf("a program it needs %s (%s). The check passed without it, and may not have judged the work: put it there and make a new attempt", what, said)
 	}
-	return fmt.Sprintf("a program it needs %s (%s). If the worker was to %s it, that is its failure. If not, the check did not judge the work: "+
+	return fmt.Sprintf("a program it needs %s (%s). If the worker was to %s it, that is its failure. If not, the check may not have judged the work: "+
 		"put it there and make a new attempt", what, said, verb)
 }

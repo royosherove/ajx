@@ -559,7 +559,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 				location = util.Get(c, "definition", "location")
 			}
 			checks = append(checks, M{"name": c["name"], "passed": c["passed"], "detail": clip(c["detail"], 400),
-				"not_made": util.Truthy(c["not_made"]), "location": location})
+				"not_made": util.Truthy(c["not_made"]), "no_program": util.Truthy(c["no_program"]), "location": location})
 		}
 		outcome, authErrors := envcheck.TaskOutcome(verify["outcome"], st), listOr(verify["checks_with_auth_errors"])
 		lacking := util.List(verify["checks_without_program"])

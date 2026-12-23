@@ -110,7 +110,7 @@ func JUnit(result util.M) string {
 			} else if util.Truthy(c["not_made"]) {
 				mark = "could not be made"
 			}
-			if util.Contains(util.Strings(ver["checks_without_program"]), util.Str(c["name"])) {
+			if util.Truthy(c["no_program"]) {
 				mark += " (a program that it needs was not found)"
 			}
 			outLines = append(outLines, fmt.Sprintf("check %s: %s", util.Str(c["name"]), mark))
