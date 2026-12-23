@@ -289,7 +289,7 @@ func executionUncached(sp M, d string, st M) M {
 	if timedOut {
 		errText = "it reached the time limit"
 	} else if nonzero && !util.Truthy(ex["interrupted"]) {
-		candidates := []string{strings.TrimSpace(pstr(tel["final_text"]))}
+		candidates := []string{ends(strings.Join(strings.Fields(pstr(tel["final_text"])), " "), 300)}
 		for i := len(items) - 1; i >= 0; i-- {
 			if items[i] != nil && items[i]["kind"] == "text" {
 				candidates = append(candidates, strings.TrimSpace(pstr(items[i]["text"])))
@@ -620,10 +620,10 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 		"review_status":       runJSON["review_status"],
 		"outputs":             files,
 		"journey":             journey,
-		"declared":            clipOrNil(runJSON["task_outcome_declared"], 400),
+		"declared":            clipOrNil(ends(runJSON["task_outcome_declared"], 400), 400),
 		"journey_provenance":  st["journey_provenance"],
 		"feed":                feedItems, "feed_note": note,
-		"links":    links,
+		"links": links, "kept_pages": util.KeptPages(d),
 		"recovery": recovery(out, rid, marks, teardown, envCleanup),
 	}
 }
@@ -892,7 +892,7 @@ func outputView(sp M, out string, runs []M) M {
 	return M{"dir": out, "short": Short(out), "exists": isDir(out), "started": len(started),
 		"planned": len(planned), "complete": len(done), "blocker": blocker, "blocker_kind": kind,
 		"resumable": len(started) > 0 && blocker == nil, "pending_reports": pending, "unstarted": unstarted,
-		"attempts_exist": attempts, "index": index, "unsure": listOr(unsure)}
+		"attempts_exist": attempts, "index": index, "kept_pages": util.KeptPages(out), "unsure": listOr(unsure)}
 }
 
 func place(sp, cell M) M {

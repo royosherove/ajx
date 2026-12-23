@@ -789,21 +789,13 @@ func (r *renderer) render(text string, model, current *Dict) *Rendered {
 	for _, name := range groupNames {
 		entries := newGroups[name]
 		if !groupsEqual(entries, nowGroups[name]) {
-			var lines []string
-			for _, e := range entries {
-				lines = append(lines, block(name, e.(*Dict), true)...)
-			}
-			text = ReplaceSections(text, group(name), lines)
+			text = editEntries(text, name, entriesBy("name", orList(raw.Get(name))), entriesBy("name", nowGroups[name]),
+				entriesBy("name", entries), true)
 		}
 	}
 	if !Equal(nowEnvs, newEnvs) {
-		var lines []string
-		for _, name := range newEnvs.keys {
-			lines = append(lines, block("environments."+name, newEnvs.vals[name].(*Dict), false)...)
-		}
-		text = ReplaceSections(text, func(n string, _ bool) bool {
-			return n == "environments" || strings.HasPrefix(n, "environments.")
-		}, lines)
+		text = editEntries(text, "environments", entriesOf(items(orDict(raw.Get("environments")))), entriesOf(nowEnvs),
+			entriesOf(newEnvs), false)
 	}
 	configs := NewDict()
 	ac := items(orDict(raw.Get("agent_configurations")))
@@ -818,11 +810,8 @@ func (r *renderer) render(text string, model, current *Dict) *Rendered {
 	cells, wanted, added := r.cells(model, configs, profiles, adapters, current, raw)
 	t := orDict(raw.Get("trial"))
 	if !Equal(cells, nowCells) {
-		var lines []string
-		for _, c := range cells {
-			lines = append(lines, block("cells", c.(*Dict), true)...)
-		}
-		text = ReplaceSections(text, group("cells"), lines)
+		own := entriesBy("id", orList(raw.Get("cells")))
+		text = editEntries(text, "cells", own, own, entriesBy("id", cells), true)
 		for _, name := range []string{"environment", "agent_configuration"} {
 			if get(t, name) != nil {
 				text = setValue(text, "trial", name, nil, 0)
@@ -835,33 +824,15 @@ func (r *renderer) render(text string, model, current *Dict) *Rendered {
 		keep := configs.Copy()
 		keep.Update(wanted)
 		if !Equal(keep, configs) {
-			var lines []string
-			for _, name := range keep.keys {
-				lines = append(lines, block("agent_configurations."+name, asDict(keep.vals[name]), false)...)
-			}
-			text = ReplaceSections(text, func(n string, _ bool) bool {
-				return n == "agent_configurations" || strings.HasPrefix(n, "agent_configurations.")
-			}, lines)
+			own := entriesOf(configs)
+			text = editEntries(text, "agent_configurations", own, own, entriesOf(keep), false)
 		}
 	}
 	for _, a := range added {
 		text = strings.TrimRight(text, "\n") + "\n\n" + strings.Join(block("auth."+a.name, template(a.harness, a.name).table(), false), "\n")
 	}
-	parsed, err := ParseTOML(text)
-	if err != nil {
+	if _, err := ParseTOML(text); err != nil {
 		fail("the edit produced invalid TOML (%s); edit trial.toml directly", err.Error())
-	}
-	for _, name := range groupNames { // what was written reads back as intended
-		entries := newGroups[name]
-		if !groupsEqual(entries, nowGroups[name]) {
-			back := []any{}
-			for _, x := range orList(parsed.Get(name)) {
-				back = append(back, dictOf(x))
-			}
-			if !Equal(back, entries) {
-				fail("could not write [[%s]] safely; edit trial.toml directly", name)
-			}
-		}
 	}
 	out := &Rendered{Text: text}
 	if p := get(item(model, "task"), "prompt"); p != nil {

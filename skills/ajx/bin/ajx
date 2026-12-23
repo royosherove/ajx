@@ -1346,6 +1346,10 @@ def _console_open(trial, args):
     info = consolemod.open_console(trial, port=getattr(args, "port", 0), open_browser=not args.no_open)
     where = consolemod.short_trial(consolemod.trial_file(trial))
     print(f"AJX Console: {info['url']}")
+    if info.get("not_opened"):
+        print("Not opened in the browser: this console gave no one-time link (an older ajx may have started it), and "
+              "the link above would show its key to other users of this machine. Open the link above yourself, or start a new "
+              f"console: ajx console stop {where}, then ajx console open {where}")
     started, stops = "Already running in the background", "it stops after 30 idle minutes or with"
     if info.get("started"):
         started = "Started in the background"

@@ -17,8 +17,9 @@ except ImportError:  # no kernel file lock on this platform
     fcntl = None
 
 from . import __version__, envcheck, inputfiles, mdlite, plugins, report_ui
+from .evidence import FINAL_MESSAGE_FILE, final_message
 from .spec import SpecError
-from .util import SKILL_ROOT, now, read_json, sha256_bytes, sha256_file, skill_fingerprint, write_json
+from .util import SKILL_ROOT, now, read_json, sha256_bytes, sha256_file, skill_fingerprint, write_json, write_page
 
 page = report_ui.page
 
@@ -31,10 +32,14 @@ def _fmt(v, unit=""):
     return f"{v}{unit}"
 
 
+def _short_text(text, limit):
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
 def _cell(value, limit=None):
     """Markdown table cell: no pipes or newlines, optional truncation."""
     text = re.sub(r"\s+", " ", str(value if value is not None else "")).replace("|", "\\|").strip()
-    return text if not limit or len(text) <= limit else text[: limit - 1] + "…"
+    return _short_text(text, limit) if limit else text
 
 
 def _run_sort_key(path):
@@ -135,6 +140,19 @@ def profile_artifacts(run_dir):
         if (Path(run_dir) / filename).is_file()}
 
 
+def declare(run, run_dir, tel):
+    """The agent's last words on the run's record, and the whole of them in a file of their own."""
+    shown, whole, before = final_message(tel)
+    if "final_text" not in tel:   # no telemetry any more: the record stays
+        return
+    run["task_outcome_declared"] = shown or None
+    run.pop("final_message", None)
+    (Path(run_dir) / FINAL_MESSAGE_FILE).write_text(whole + "\n" if whole else "", encoding="utf-8", errors="replace")
+    if shown != whole or before:
+        run["final_message"] = {"characters": len(whole), "file": FINAL_MESSAGE_FILE if shown != whole else None,
+                                "earlier_lines": before}
+
+
 def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
     run_dir = Path(run_dir)
     env = read_json(run_dir / "environment.json", {})
@@ -147,6 +165,8 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
         limitations += [f"auth: {p}" for p in env["auth"]["problems"]]
     if not harness.clean_supported and cell["config"] == "clean" and not state.get("agent_configuration"):
         limitations.append(f"{harness.name} cannot disable user config; 'clean' here means only no AJX material was supplied")
+    if (state.get("extract") or {}).get("journey_cut"):
+        limitations.append("the journey is very long: the asks were extracted from its beginning and its end only")
     if tel.get("isolation_flags"):
         limitations.append(f"isolation flags on {len(tel['isolation_flags'])} tool call(s); see telemetry.execute.json")
     hr = tel.get("harness_reported") or {}
@@ -215,8 +235,7 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
                         "spending_limit": spec["trial"].get("max_budget_usd"),
                         "authorized_operations": ["all tool calls auto-approved in an unnamed workspace"]},
         "task_started_at": ex.get("started_at"), "task_stopped_at": ex.get("stopped_at"),
-        "task_stop_reason": ex.get("stop_reason"),
-        "task_outcome_declared": (tel.get("final_text") or "")[:2000] or None,
+        "task_stop_reason": ex.get("stop_reason"), "task_outcome_declared": None,
         "task_outcome_verified": envcheck.task_outcome(verify.get("outcome"), state),
         "verification_scope": f"{problem + '; ' if problem else ''}{verify.get('passed', 0)}/{verify.get('total', 0)} ajx checks passed; "
                               + "; ".join(c["name"] for c in verify.get("checks", [])) if verify.get("checks") else "no checks defined",
@@ -237,6 +256,7 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
                       **profile_artifacts(run_dir)},
         "limitations": limitations,
     }
+    declare(run, run_dir, tel)
     write_json(run_dir / "run.json", run)
     return run
 
@@ -486,6 +506,7 @@ def run_report(run_dir, changed_since=""):
         run["task_outcome_verified"] = envcheck.task_outcome(run["task_outcome_verified"], state)
         run["verification_scope"] = f"{envcheck.worker_problem(state)}; {run.get('verification_scope')}"
     run.update(profile_records(run_dir, state, existing=run))
+    declare(run, run_dir, tel)
     run.pop("changed_since_this_run", None)
     if changed_since:
         run["changed_since_this_run"] = changed_since
@@ -493,7 +514,7 @@ def run_report(run_dir, changed_since=""):
     for key in ("environment", "agent_configuration"):
         artifacts.pop(key, None)
     artifacts.update(profile_artifacts(run_dir))
-    (run_dir / "asks.md").write_text(asks_markdown(run, asks_data, tel), encoding="utf-8")
+    write_page(run_dir / "asks.md", asks_markdown(run, asks_data, tel))
     run["review_status"] = review_status(run_dir, {"journey_provenance": run.get("journey_provenance")})
     run.setdefault("artifacts", {})["pretty_journey"] = "pretty-journey.html"
     journey_path = run_dir / "journey.md"
@@ -509,11 +530,11 @@ def run_report(run_dir, changed_since=""):
                 f"{agent.get('model_id') or agent.get('model_requested') or 'default model'} / {run.get('run_id')}")
     example = bool(run.get("example"))
     body = report_ui.run_body(run, asks_data, summary, digest, bool(journey))
-    (run_dir / "report.html").write_text(page(f"{product.get('name')}: product asks", body, subtitle,
-                                               view="report", example=example), encoding="utf-8")
+    write_page(run_dir / "report.html", page(f"{product.get('name')}: product asks", body, subtitle,
+                                             view="report", example=example))
     body = report_ui.journey_body(run, asks_data, tel, summary, journey)
-    (run_dir / "pretty-journey.html").write_text(page(f"{product.get('name')}: agent journey", body, subtitle,
-                                                       view="journey", example=example), encoding="utf-8")
+    write_page(run_dir / "pretty-journey.html", page(f"{product.get('name')}: agent journey", body, subtitle,
+                                                     view="journey", example=example))
     write_json(run_dir / "run.json", run)  # last: refresh_outcome reads here whether the pages still need it
 
 
@@ -535,7 +556,7 @@ def _cell_row(run_dir):
         "config": run.get("agent", {}).get("settings", {}).get("config"), "auth": run.get("auth", {}).get("type"),
         "runner": run.get("runner"),
         "product_version": run.get("product", {}).get("version"),
-        "declared": (run.get("task_outcome_declared") or "")[:160], "verified": verified,
+        "declared": _short_text(run.get("task_outcome_declared") or "", 160), "verified": verified,
         "worker_problem": envcheck.worker_problem(state) if verified == "worker_failed" else None,
         "stop_reason": run.get("task_stop_reason"), "elapsed_seconds": s.get("elapsed_seconds"),
         "tool_calls": s.get("tool_calls"), "tool_status": s.get("tool_status"), "failed_tool_calls": s.get("failed_tool_calls"),
@@ -859,13 +880,13 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since):
             listing = "; ".join(f"{x['id']} {x['title']}" for x in a.get("asks") or []) or "none"
             tag = "" if a.get("extraction_status") == "ok" else f" [extraction {a.get('extraction_status', 'missing')}]"
             md.append(f"- **{r['run_id']}** ({len(a.get('asks') or [])}){tag}: {listing}")
-    (out / "matrix.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+    write_page(out / "matrix.md", "\n".join(md) + "\n")
 
     registers = {r["dir"]: read_json(runs_dir / r["dir"] / "asks.json", {"asks": []}) for r in rows}
     body = report_ui.matrix_body(spec, rows, cells, consistency, registers, "\n".join(md), clusters)
-    (out / "index.html").write_text(page(report_ui.overview_title(spec["trial"]["product"], len(rows)), body,
+    write_page(out / "index.html", page(report_ui.overview_title(spec["trial"]["product"], len(rows)), body,
                                         report_ui.overview_subtitle(spec["trial"]["id"], len(rows), len(cells)),
-                                        view="matrix", example=bool(spec["trial"].get("example"))), encoding="utf-8")
+                                        view="matrix", example=bool(spec["trial"].get("example"))))
     return matrix
 
 
