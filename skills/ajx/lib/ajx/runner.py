@@ -212,7 +212,8 @@ def recorded_versions(spec):
             versions = {k: record.get(f"product_version_{k}") for k in ("before", "after", "outside")}
         except (OSError, ValueError, AttributeError):
             continue
-        if cell in cells and isinstance(versions["before"], str):
+        versions = {k: v if isinstance(v, str) else None for k, v in versions.items()}
+        if cell in cells and versions["before"] is not None:
             out.setdefault(cell, {})[run.name] = versions
     return out
 
@@ -272,7 +273,9 @@ def refuse_version(spec, log):
     def doubt(why, run_id):
         unsure.setdefault(why, []).append(run_id)
 
-    moved = {was["after"] for attempts in recorded.values() for was in attempts.values() if was["after"] != was["before"]}
+    every = [was for attempts in recorded.values() for was in attempts.values()]
+    met = {version for was in every for version in was.values()}
+    cut = any(was["after"] is None for was in every)   # what that worker left on the machine is not known
     for cell in spec["cells"]:
         for rid, was in recorded.get(cell["id"], {}).items():
             before, after, outside = was["before"], was["after"], was["outside"]
@@ -283,17 +286,18 @@ def refuse_version(spec, log):
                 doubt("it gave no version when they were made", rid)
             elif today.startswith(NO_VERSION):
                 doubt(f"product_version_cmd gives no version here: {today}", rid)
-            elif isinstance(outside, str) and outside != before:
+            elif outside is not None and outside != before:
                 doubt("the command prints something else outside an attempt (it may read what the setup makes)", rid)
-            elif today == before:
+            elif today == before and after in (before, None):
                 continue
-            elif not isinstance(outside, str):
+            elif today == before:
+                doubt(f"it was {after!r} after the worker, and is {today!r} again", rid)
+            elif outside is None:
                 doubt(f"it was {before!r} then, product_version_cmd prints {today!r} now, and what was recorded is not enough to compare them (an older ajx)", rid)
-            elif today in moved:
-                doubt(f"it changed from {before!r} to {today!r} while an attempt ran, by the worker or by someone else", rid)
-            elif after != before:
-                doubt(f"it was {before!r} before the worker and is {today!r} now, and what it was after the worker is "
-                      + (f"{after!r}" if isinstance(after, str) else "not known"), rid)
+            elif today in met:
+                doubt(f"it was {before!r} then and is {today!r} now, and attempts in this folder met both: the trial itself may install them", rid)
+            elif cut or after != before:
+                doubt(f"it was {before!r} then and is {today!r} now, and a worker in this folder may have changed it", rid)
             elif ask(cell, again=True) != today:
                 doubt("product_version_cmd prints something new each time", rid)
             else:

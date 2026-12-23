@@ -143,9 +143,9 @@ class ChangedSettingsTest(unittest.TestCase):
         env = self.out / "runs" / "demo-r1" / "environment.json"
         record = json.loads(env.read_text())
         self.assertEqual(record["product_version_after"], "tool 1.0")
-        for change, words in (({"after": "tool 2.0"}, "it changed from 'tool 1.0' to 'tool 2.0' while an attempt ran"),
-                              ({"after": "tool 1.5"}, "what it was after the worker is 'tool 1.5'"),
-                              ({"after": None}, "what it was after the worker is not known"),   # cut before it was asked
+        for change, words in (({"after": "tool 2.0"}, "attempts in this folder met both"),
+                              ({"after": "tool 1.5"}, "a worker in this folder may have changed it"),
+                              ({"after": None}, "a worker in this folder may have changed it"),   # cut before it was asked
                               ({"outside": "tool 0.9"}, "the command prints something else outside an attempt"),
                               ({"outside": None}, "it was 'tool 1.0' then, product_version_cmd prints 'tool 2.0' now"),
                               ({"outside": None, "after": "tool 2.0"}, "it was 'tool 1.0' then"),   # an older ajx's cleanup
@@ -155,6 +155,20 @@ class ChangedSettingsTest(unittest.TestCase):
                 said = self.said()
                 self.assertEqual(len(said), 1, said)
                 self.assertIn(words, said[0])
+        env.write_text(json.dumps({**record, "product_version_after": "tool 2.0"}))
+        version.write_text("tool 1.0\n")   # it moved while the worker ran and is back
+        self.assertIn("it was 'tool 2.0' after the worker, and is 'tool 1.0' again", self.said()[0])
+        # each cell installs its own version: a rerun with nothing changed goes on
+        shutil.rmtree(self.out)
+        one = self.trial.read_text()
+        self.edit('[[setup]]\nrun = "true"', f'[[setup]]\nrun = "echo $V > {version}"')
+        self.edit('id = "demo"', 'id = "demo"\nenv = { V = "1.0" }')
+        self.trial.write_text(self.trial.read_text() + '\n[[cells]]\nid = "b"\nharness = "console-demo"\nenv = { V = "2.0" }\n')
+        self.run_matrix()
+        self.assertIn("attempts in this folder met both", self.said()[0])
+        version.write_text("3.0\n")
+        self.refused("another version of the product")
+        self.trial.write_text(one)
         # a command that reads what the setup makes: a rerun with nothing changed goes on, and says it
         shutil.rmtree(self.out)
         original = self.trial.read_text()

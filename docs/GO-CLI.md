@@ -800,7 +800,7 @@ leaves the plan and comes back is still compared with them.
 in a scratch copy of the starting files, and refuse the folder when the product has another version than
 the recorded attempts had. When they cannot tell, they say so in one line and go on: the command fails or is gone,
 it prints something new each time, it prints something else in an attempt than outside one (it reads what a
-`[[setup]]` makes), it changed while an attempt ran (the worker may have installed it), an attempt was cut
+`[[setup]]` makes), the trial itself changes it (attempts of the folder met more than one version), an attempt was cut
 before it was asked again, the cell runs in a container, or an older ajx made the attempts. If your command prints more than the
 version (a date), take it out of the trial file and run again. `status` and `results` do not run it; they
 print the recorded version.
