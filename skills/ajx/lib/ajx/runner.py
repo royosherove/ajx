@@ -736,7 +736,7 @@ def live_record(out, named=None):
 def no_record(info):
     """What a .lock holds is no record of a run. A full disk, a crash or a lost machine can leave the file empty or
     cut. It proves no ajx at work; the second lock is still asked."""
-    return not isinstance(info, dict) or info.get("host") is None
+    return not isinstance(info, dict) or info.get("host") is None and info.get("pid") is None
 
 
 def _no_record_text(path):

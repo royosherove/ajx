@@ -150,7 +150,9 @@ func heldBy(path string, record M, locked bool) error {
 // noRecord: what a .lock holds is no record of a run. A full disk, a crash or a
 // lost machine can leave the file empty or cut. It proves no ajx at work; the
 // second lock is still asked.
-func noRecord(record M) bool { return record == nil || record["host"] == nil }
+func noRecord(record M) bool {
+	return record == nil || record["host"] == nil && record["pid"] == nil
+}
 
 func noRecordText(path string) string {
 	return fmt.Sprintf("%s is no record of a run (a full disk or a crash can leave such a file), and a run is refused while it is "+
