@@ -88,7 +88,7 @@ traversal fail closed. Local backends and nonroot coordinators do nothing.
 
 host_env() is for trusted host checks/lifecycle commands. It retains only
 explicit ctx env/check_env/overrides, rebuilds configuration and package paths
-under run_dir/host-environment (0700, never worker-mounted), and uses the
+under state["host_dir"] (0700, never worker-mounted), and uses the
 coordinator PATH captured when this runner was constructed. Relative/empty
 entries and paths resolving inside worker-owned directories are excluded.
 Worker config/startup/loader overrides cannot change those controls. Standard
@@ -116,6 +116,7 @@ import time
 import uuid
 from pathlib import Path, PurePosixPath
 
+from . import auth_lines
 from .base import Runner
 from .util import PIPE_BYTES, _Tail, check_stop, env_name_matches, noted_stops, now, stop_pressed
 from .worker_owner import collect
@@ -732,13 +733,13 @@ def _path_environment(home, config, cache):
     }
 
 
-def _private_host_directories(run_dir, paths):
-    """Create/check private directories relative to an open report root, without symlink traversal."""
-    anchor = _open_directory(run_dir)
+def _private_host_directories(root, paths):
+    """Create/check private directories relative to an open root, without symlink traversal."""
+    anchor = _open_directory(root)
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
         for path in sorted(set(Path(p) for p in paths)):
-            relative = path.relative_to(run_dir)
+            relative = path.relative_to(root)
             current = os.dup(anchor)
             try:
                 for component in relative.parts:
@@ -830,7 +831,7 @@ def _tail_noted(argv, cwd, timeout, env, watch, raise_noted):
               "started_at": started, "stopped_at": None}
     if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or not math.isfinite(timeout) or timeout <= 0:
         _fail("environment.timeout", "expected a finite positive number of seconds")
-    tails = [bytearray(), bytearray()]
+    tails, scans = [bytearray(), bytearray()], [auth_lines.AuthScan(), auth_lines.AuthScan()]
     try:
         proc = subprocess.Popen(argv, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
@@ -838,20 +839,21 @@ def _tail_noted(argv, cwd, timeout, env, watch, raise_noted):
         result.update(stderr=f"Cannot start environment command ({type(exc).__name__})", stopped_at=now())
         return result
 
-    def read(stream, tail, limit, watch=None):
+    def read(stream, tail, scan, limit, watch=None):
         try:
             with stream:  # closed here, also when this outlives the call
                 while chunk := stream.read1(65536):
                     tail.extend(chunk)
                     del tail[:-limit]
+                    scan.feed(chunk)
                     if watch:
                         piece.take(chunk)
         except (OSError, ValueError):
             pass
 
     piece = _Tail(0, watch)  # for its account of how long `watch` keeps the command waiting
-    readers = [threading.Thread(target=read, args=(proc.stdout, tails[0], 8000, watch), daemon=True),
-               threading.Thread(target=read, args=(proc.stderr, tails[1], 4000), daemon=True)]
+    readers = [threading.Thread(target=read, args=(proc.stdout, tails[0], scans[0], 8000, watch), daemon=True),
+               threading.Thread(target=read, args=(proc.stderr, tails[1], scans[1], 4000), daemon=True)]
     for thread in readers:
         thread.start()
     left_of = piece.clock(timeout)
@@ -880,7 +882,7 @@ def _tail_noted(argv, cwd, timeout, env, watch, raise_noted):
                     raise_noted()  # the search can take long
     result.update(stdout=bytes(tails[0]).decode(errors="replace"),
                   stderr=bytes(tails[1]).decode(errors="replace"), stopped_at=now())
-    return result
+    return auth_lines.note(result, *scans)
 
 
 class EnvironmentRunner(Runner):
@@ -908,6 +910,7 @@ class EnvironmentRunner(Runner):
         self._preparation_failed = False
         self._creation_failure = None
         self._released = False
+        self._marker = None  # the last one written
         self._hurried = None  # after an interruption: the most seconds one Docker command may take
         self._making = False  # prepare is at work: a stop gives Docker less time
         self._unanswered = False  # Docker never answered the request to make the container: it may still make it
@@ -979,7 +982,8 @@ class EnvironmentRunner(Runner):
         """
         roots = self._worker_roots(ctx)
         run_dir = _directory(ctx.get("run_dir"), "environment.host_env.run_dir", exists=True)
-        private = run_dir / "host-environment"
+        # Outside the reports: a host command can sign in there. (In the run folder for a run of an older ajx.)
+        private = Path((ctx.get("state") or {}).get("host_dir") or run_dir / "host-environment")
         if any(_overlaps(private, root) for root in roots):
             _fail("environment.host_env", "private host context overlaps a worker-owned directory")
         home, config, cache = private / "home", private / "config", private / "cache"
@@ -1049,7 +1053,8 @@ class EnvironmentRunner(Runner):
         for key in fixed:
             if env_name_matches(key, drop):
                 _fail("environment.host_env.unset", f"cannot unset the private host control {key}")
-        _private_host_directories(run_dir, directories)
+        private.parent.mkdir(parents=True, exist_ok=True)
+        _private_host_directories(private.parent, directories)
         return {key: value for key, value in {**_BASE_ENV, **supplied, **fixed}.items()
                 if not env_name_matches(key, drop)}
 
@@ -1392,6 +1397,10 @@ class EnvironmentRunner(Runner):
             raise EnvironmentError("Environment lifecycle marker must not be a symlink")
         try:
             data = json.loads(marker.read_text(encoding="utf-8"))
+        except FileNotFoundError as gone:
+            data = self._marker   # the run folder that holds it can be removed during a run
+            if data is None:
+                raise EnvironmentError("Environment preparation was not confirmed; recovery will not recreate it") from gone
         except (OSError, ValueError):
             raise EnvironmentError("Environment preparation was not confirmed; recovery will not recreate it") from None
         if (not isinstance(data, dict) or data.get("owner") != handle["owner"]
@@ -1427,6 +1436,7 @@ class EnvironmentRunner(Runner):
                         "Environment preparation was already attempted; it cannot be replayed") from None
             else:
                 os.replace(temporary, marker)
+            self._marker = data
         finally:
             temporary.unlink(missing_ok=True)
 
@@ -1683,6 +1693,24 @@ class EnvironmentRunner(Runner):
         if not self._preparing:
             self._confirmed_preparation(ctx, handle)
         return data
+
+    def ended(self, ctx):
+        """Why nothing can run in this attempt's container any more, "" when it still runs. A command that the
+        end of the container cut has no answer of its own."""
+        if self.backend != "container":
+            return ""
+        try:
+            handle = self._handle(ctx, cleanup=True)
+            for left in range(4, -1, -1):
+                data = self._find(handle, ctx)
+                if (data is None or (data.get("State") or {}).get("Running") is not True
+                        or time.time() >= handle["expires_at"]):
+                    return f"the container had ended (lifetime_seconds = {self.profile['limits']['lifetime_seconds']})"
+                if not left or time.time() < handle["expires_at"] - 2:
+                    return ""
+                time.sleep(0.2)  # its processes end a moment before Docker says so
+        except (EnvironmentError, ValueError) as exc:
+            return str(exc)
 
     def wrap(self, argv, ctx, env):
         argv = _arguments(argv, "environment.argv")

@@ -29,7 +29,7 @@ func TestCheckAuthErrors(t *testing.T) {
 		{"a line the check asks for", "./tool delete x 2>&1", "AccessDenied", "AccessDenied: not yours", "", 0},
 	} {
 		check := M{"type": "shell", "run": c.run, "expect_stdout": c.expect}
-		if got := CheckAuthErrors(check, c.stdout, c.stderr); len(got) != c.want {
+		if got := CheckAuthErrors(check, M{"stdout": c.stdout, "stderr": c.stderr}); len(got) != c.want {
 			t.Errorf("%s: %q, want %d", c.what, got, c.want)
 		}
 	}

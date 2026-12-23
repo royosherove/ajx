@@ -2,6 +2,8 @@ package spec
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/royosherove/ajx/internal/plugin"
@@ -137,6 +139,53 @@ func HiddenErrorChecks(sp util.M) []string {
 	return out
 }
 
+// LifetimeWarnings names each container environment of the plan that can end
+// before its attempt does: the worker's time limit and the narration after it
+// need the container, and checks inside it do too. The Python CLI's
+// lifetime_warnings says the same.
+func LifetimeWarnings(sp util.M, plan []PlanItem) []string {
+	worker := util.Int(util.Get(sp, "trial", "timeout_seconds"), 0)
+	need := worker + util.Int(util.Get(sp, "trial", "narrate_timeout_seconds"), 0)
+	var out []string
+	for _, it := range plan {
+		profile := EnvironmentFor(sp, it.Cell)
+		life := util.Int(util.Get(profile, "limits", "lifetime_seconds"), 0)
+		if util.S(profile["backend"]) != "container" || life >= min(need, 86400) {
+			continue
+		}
+		text := fmt.Sprintf("the container of environment %s ends after %d seconds (lifetime_seconds), and the worker may take %d of them "+
+			"(timeout_seconds): a check inside it, the cleanup or the narration can come too late. Set lifetime_seconds to %d or more",
+			Repr(util.Str(profile["id"])), life, worker, min(need+600, 86400))
+		if !util.Contains(out, text) {
+			out = append(out, text)
+		}
+	}
+	return out
+}
+
+// workspaceInRepository warns of a workspace root inside a git repository when
+// the workspace gets none of its own. OwnEnv keeps git out of it with a
+// variable, and a wrapper's program may drop that.
+func workspaceInRepository(sp util.M) string {
+	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
+	if fixture != "" {
+		if _, err := os.Lstat(filepath.Join(fixture, ".git")); err == nil {
+			return ""
+		}
+	}
+	root := Resolve(util.S(util.Get(sp, "trial", "workspace_root")))
+	for dir := root; ; dir = filepath.Dir(dir) {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return fmt.Sprintf("trial.workspace_root (%s) is inside the git repository %s. If the runner's prefix does not pass "+
+				"variables on (sudo and ssh do not), git commands of the worker change that repository: set "+
+				"trial.workspace_root to a folder outside it", root, dir)
+		}
+		if dir == filepath.Dir(dir) {
+			return ""
+		}
+	}
+}
+
 // tokenWarning: the trial tags or cleans up with the run token, and nothing in
 // the wrapper prefix carries it to where the worker runs.
 func tokenWarning(sp, cell util.M) string {
@@ -157,7 +206,7 @@ func tokenWarning(sp, cell util.M) string {
 }
 
 // RunnerWarnings names the planned cells whose wrapper prefix passes the
-// worker's command on in a way ajx cannot tell.
+// worker's command on in a way ajx cannot tell, or may let git leave the workspace.
 func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 	planned := map[string]bool{}
 	for _, it := range plan {
@@ -170,7 +219,7 @@ func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 		if err != nil || prefix == nil || !planned[util.Str(c["id"])] {
 			continue
 		}
-		for _, text := range []string{prefix.Warning(), tokenWarning(sp, c)} {
+		for _, text := range []string{prefix.Warning(), tokenWarning(sp, c), workspaceInRepository(sp)} {
 			if text == "" {
 				continue
 			}

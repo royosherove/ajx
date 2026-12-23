@@ -119,7 +119,7 @@ class ErrorOutputTests(unittest.TestCase):
                 ("a line the check asks for", "./tool delete x 2>&1", "AccessDenied", "AccessDenied: not yours", "", 0)):
             with self.subTest(what):
                 check = {"type": "shell", "run": run, "expect_stdout": expect}
-                self.assertEqual(len(envcheck.check_auth_errors(check, stdout, stderr)), want)
+                self.assertEqual(len(envcheck.check_auth_errors(check, {"stdout": stdout, "stderr": stderr})), want)
 
 
 if __name__ == "__main__":

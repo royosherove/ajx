@@ -716,7 +716,9 @@ func verificationSection(verify, state M) []string {
 	if checks := util.Maps(verify["checks"]); len(checks) > 0 {
 		lines = append(lines, fmt.Sprintf("Result: %s/%s checks passed -> %s", number(verify["passed"]),
 			number(verify["total"]), spec.PyStr(envcheck.TaskOutcome(verify["outcome"], state))))
-		if problem := envcheck.WorkerProblem(state); problem != "" {
+		if envcheck.WasCut(state) {
+			lines = append(lines, "Note: "+envcheck.CheckCut)
+		} else if problem := envcheck.WorkerProblem(state); problem != "" {
 			lines = append(lines, "Note: "+problem+"; a check that passes does not show that the worker did the task.")
 		}
 		lines = append(lines, "")
@@ -724,6 +726,8 @@ func verificationSection(verify, state M) []string {
 			mark := "FAIL"
 			if util.Truthy(c["passed"]) {
 				mark = "PASS"
+			} else if util.Truthy(c["not_made"]) {
+				mark = "NOT MADE (no result, not a failure)"
 			}
 			line := fmt.Sprintf("- %s: %s (%s; %s)", mark, spec.PyStr(c["name"]), spec.PyStr(c["type"]), spec.PyStr(c["detail"]))
 			if util.Truthy(c["scope"]) {

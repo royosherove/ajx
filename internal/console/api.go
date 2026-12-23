@@ -46,12 +46,18 @@ type SnapshotOpts struct {
 type StartOpts struct {
 	Actor, Via, Plan, Quote string
 	AcceptWarnings          bool
+
+	runs []string // only these attempts; none = every attempt that is left
+	gate *gate    // of the console that starts it
 }
 
 // AgainOpts are RunAgain's arguments; Mode is "same-folder" or "fresh-folder".
 type AgainOpts struct {
 	Actor, Via, Mode, Plan, Quote string
 	AcceptWarnings                bool
+
+	left bool  // also start the attempts that are left in this folder (Restart here)
+	gate *gate // of the console that starts it
 }
 
 // ServeOpts configure Serve.

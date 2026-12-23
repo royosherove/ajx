@@ -7,7 +7,7 @@ import re
 from datetime import timedelta
 from pathlib import Path
 
-from .envcheck import recorded_notes, task_outcome, worker_problem
+from .envcheck import CHECK_CUT, recorded_notes, task_outcome, was_cut, worker_problem
 from .measure import measure as measure_events
 from .spec import takes
 from .util import SKILL_ROOT, parse_ts, read_json, seconds_between, write_json
@@ -293,11 +293,14 @@ def _verification_section(verify, state):
     if verify.get("checks"):
         lines.append(f"Result: {verify.get('passed')}/{verify.get('total')} checks passed -> "
                      f"{task_outcome(verify.get('outcome'), state)}")
-        if worker_problem(state):
+        if was_cut(state):
+            lines.append(f"Note: {CHECK_CUT}")
+        elif worker_problem(state):
             lines.append(f"Note: {worker_problem(state)}; a check that passes does not show that the worker did the task.")
         lines.append("")
         for c in verify["checks"]:
-            lines.append(f"- {'PASS' if c['passed'] else 'FAIL'}: {c['name']} ({c['type']}; {c.get('detail')})"
+            mark = "PASS" if c["passed"] else "NOT MADE (no result, not a failure)" if c.get("not_made") else "FAIL"
+            lines.append(f"- {mark}: {c['name']} ({c['type']}; {c.get('detail')})"
                          + (f" scope: {c['scope']}" if c.get("scope") else "")
                          + (" [this check's own output shows credential errors: the result reflects ajx's "
                             "verification credentials, not the agent's work]" if c.get("auth_errors") else ""))

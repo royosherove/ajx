@@ -52,11 +52,28 @@ func LeftContainer(state M, runID string) string {
 		docker += " --host " + util.ShellQuote(host)
 	}
 	again := " --stages release,archive`"
-	if util.Get(state, "stages", "teardown", "status") == "error" { // it never ran: a plain rerun runs it first
-		again = "`"
+	if util.Get(state, "stages", "teardown", "status") == "error" { // it never ran: it comes first
+		again = " --stages teardown,release,render,archive`"
 	}
 	return "container " + name + " is not confirmed removed and may still run: remove it with `" + docker + " rm -f " + name +
 		"`, or let ajx try again: `ajx run <trial> --runs " + runID + again
+}
+
+// RepairCommand makes again what is missing of one attempt's report, and starts nothing for another
+// attempt: the named stages when what they are made from is there, else what is left of a report that
+// was stopped. "" when the attempt's task never ran. stages maps each stage to its status.
+func RepairCommand(stages M, runID, named string) string {
+	from := "measure"
+	if strings.HasPrefix(named, "extract") {
+		from = "narrate"
+	}
+	switch {
+	case stages[from] == "done":
+		return "`ajx run <trial> --runs " + runID + " --stages " + named + "`"
+	case stages["execute"] == "done" || stages["execute"] == "error" || stages["execute"] == "interrupted":
+		return "`ajx run <trial> --runs " + runID + "`"
+	}
+	return ""
 }
 
 const containerGone = "its container is removed, so the commands that ran in it cannot be repeated"
@@ -490,7 +507,16 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 			inventory[key] = value
 		}
 	}
-	for _, l := range CredentialLimitations(env, verify, rec(state["teardown"])) {
+	cleanup := "teardown,render"
+	if util.Truthy(state["environment"]) {
+		cleanup = "teardown,release,render,archive"
+	}
+	redo := fmt.Sprintf("redo with ajx run trial.toml --runs %s-r%d --stages %s", util.Str(cellM["id"]), rep, cleanup)
+	counted := verify
+	if envcheck.WasCut(state) {
+		counted = nil // see authErrorChecks
+	}
+	for _, l := range CredentialLimitations(env, counted, rec(state["teardown"]), redo) {
 		limitations = append(limitations, l)
 	}
 	profiles, err := profileRecords(sc, runDir, state, cellM, nil)
@@ -658,7 +684,7 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 	for k, v := range profiles {
 		run[k] = v
 	}
-	if names := authErrorChecks(verify); len(names) > 0 {
+	if names := authErrorChecks(verify, state); len(names) > 0 {
 		run["checks_with_auth_errors"] = names
 	}
 	if err := declare(run, runDir, tel); err != nil {
@@ -692,17 +718,16 @@ func TeardownRecord(state, sp M) M {
 
 // CredentialLimitations are limitations for anything that makes the recorded
 // environment, verification or cleanup untrustworthy.
-func CredentialLimitations(env, verify, teardown M) []string {
+func CredentialLimitations(env, verify, teardown M, redo string) []string {
 	var out []string
 	if problem, ok := TeardownProblems[util.S(rec(teardown)["status"])]; ok {
-		redo := "redo with --stages teardown,render"
 		if TeardownGone(env) {
 			redo = containerGone
 		}
 		out = append(out, "cleanup: "+problem+"; resources the task created outside the workspace may still exist "+
 			"(see teardown.json; "+redo+")")
 	}
-	if text := verifyLimitation(rec(verify)); text != "" {
+	if text := verifyLimitation(rec(verify), nil); text != "" {
 		out = append(out, text)
 	}
 	for _, note := range envcheck.RecordedNotes(rec(env)) {
@@ -716,15 +741,22 @@ func CredentialLimitations(env, verify, teardown M) []string {
 
 const verifyLimitationEnd = "their pass/fail reflects ajx's verification credentials, not only the agent's work"
 
-func verifyLimitation(verify M) string {
-	names := strs(verify["checks_with_auth_errors"])
+func verifyLimitation(verify, state M) string {
+	names := strs(authErrorChecks(verify, state))
 	if len(names) == 0 {
 		return ""
 	}
 	return fmt.Sprintf("verify: %d check(s) printed credential or permission errors (%s); ", len(names), strings.Join(names, "; ")) + verifyLimitationEnd
 }
 
-func authErrorChecks(verify M) []any { return util.List(verify["checks_with_auth_errors"]) }
+// authErrorChecks are the checks whose result measured ajx's access. When a
+// later check was cut, no earlier result counts, nor what it met.
+func authErrorChecks(verify, state M) []any {
+	if envcheck.WasCut(state) {
+		return nil
+	}
+	return util.List(verify["checks_with_auth_errors"])
+}
 
 // verificationScope is what the outcome of a run rests on, with every doubt
 // first: the report, asks.md and run.json show it beside the outcome.
@@ -736,9 +768,16 @@ func verificationScope(verify, state M) string {
 	for _, c := range util.List(verify["checks"]) {
 		names = append(names, pyfmt.Str(pyfmt.Index(c, "name")))
 	}
-	scope := fmt.Sprintf("%s/%s ajx checks passed; ", pyfmt.Str(getd(verify, "passed", int64(0))),
-		pyfmt.Str(getd(verify, "total", int64(0)))) + strings.Join(names, "; ")
-	if doubt := envcheck.VerdictDoubt(nil, len(authErrorChecks(verify)), state); doubt != "" {
+	left := ""
+	if n := len(util.List(verify["checks_not_made"])); n > 0 {
+		left = fmt.Sprintf(", %d could not be made", n)
+	}
+	scope := fmt.Sprintf("%s/%s ajx checks passed%s; ", pyfmt.Str(getd(verify, "passed", int64(0))),
+		pyfmt.Str(getd(verify, "total", int64(0))), left) + strings.Join(names, "; ")
+	if envcheck.WasCut(state) {
+		return envcheck.CheckCut + "; " + scope
+	}
+	if doubt := envcheck.VerdictDoubt(nil, len(authErrorChecks(verify, state)), state); doubt != "" {
 		scope = doubt + "; " + scope
 	}
 	if problem := envcheck.WorkerProblem(state); problem != "" {
@@ -755,7 +794,8 @@ func reviewStatus(sc *pyfmt.Scope, runDir string, state M) (string, error) {
 	_, statErr := os.Stat(filepath.Join(runDir, "journey.md"))
 	jp := state["journey_provenance"]
 	journeyOK := statErr == nil && jp != nil && !pyfmt.Equal(jp, "unavailable")
-	if journeyOK && pyfmt.Equal(asks["extraction_status"], "ok") {
+	// later_extraction: a later try brought nothing, so these asks are those of before
+	if journeyOK && pyfmt.Equal(asks["extraction_status"], "ok") && !util.Truthy(asks["later_extraction"]) {
 		return "ready", nil
 	}
 	return "incomplete", nil
@@ -924,10 +964,22 @@ func AsksMarkdown(run, asksData, tel M) (md string, err error) {
 			"overlap is visible (run-level totals in measurements.json count each event once). Priorities are " +
 			"rationales, not scores.", ""}
 	status := pyfmt.Str(getd(asksData, "extraction_status", "unknown"))
+	stages := rec(run["stages"])
+	again := "Extract them again with `ajx run <trial> --runs " + pyfmt.Str(ix(run, "run_id")) + " --stages extract,measure,render`: " +
+		"one reporter model call for this attempt, and one more to group the asks when two or more attempts have some."
 	switch {
+	case stages["narrate"] != nil && stages["narrate"] != "done" && !(status == "ok" && !util.Truthy(asksData["later_extraction"])):
+		again = "Try the journey and the asks again with `ajx run <trial> --runs " + pyfmt.Str(ix(run, "run_id")) + "`: up to three model " +
+			"calls for this attempt, and one more to group the asks when two or more attempts have some."
+	case strings.HasPrefix(status, "skipped"):
+		again = "There is no journey to extract them from, so a rerun makes none."
+	}
+	switch {
+	case status == "ok" && util.Truthy(asksData["later_extraction"]):
+		lines = append(lines, "## The last extraction did not end well", "", "The asks below are those of an earlier extraction. "+again, "")
 	case !pyfmt.Equal(getd(asksData, "extraction_status", "unknown"), "ok"):
 		lines = append(lines, "## Extraction did not complete", "", "Status: **"+status+"**. No asks were extracted; this is a reporting "+
-			"failure, not evidence of a clean run. Rerun with `ajx run <trial> --stages extract,measure,render`.", "")
+			"failure, not evidence of a clean run. "+again, "")
 	case util.Truthy(asksData["no_obstacles_observed"]) && len(asks) == 0:
 		lines = append(lines, "## No obstacles observed", "", "The journey and telemetry show no supported ask. This is a legitimate result.", "")
 	case len(asks) == 0:
@@ -1065,17 +1117,21 @@ func refreshVerdict(run, verify, state M) bool {
 		if run["task_outcome_verified"] == before[0] {
 			return false
 		}
-		run["verification_scope"] = envcheck.WorkerProblem(state) + "; " + pyfmt.Str(run["verification_scope"])
+		why := envcheck.WorkerProblem(state)
+		if envcheck.WasCut(state) {
+			why = envcheck.CheckCut
+		}
+		run["verification_scope"] = why + "; " + pyfmt.Str(run["verification_scope"])
 		return true
 	}
 	run["task_outcome_verified"] = envcheck.TaskOutcome(verify["outcome"], state)
 	run["verification_scope"] = verificationScope(verify, state)
 	delete(run, "checks_with_auth_errors")
-	names := authErrorChecks(verify)
+	names := authErrorChecks(verify, state)
 	if len(names) > 0 {
 		run["checks_with_auth_errors"] = names
 	}
-	limitations, now := []any{}, verifyLimitation(verify)
+	limitations, now := []any{}, verifyLimitation(verify, state)
 	for _, l := range util.List(run["limitations"]) {
 		if text := util.S(l); !strings.HasPrefix(text, "verify: ") || !strings.HasSuffix(text, verifyLimitationEnd) {
 			limitations = append(limitations, l)
@@ -1279,7 +1335,7 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 	if problem := envcheck.WorkerProblem(state); problem != "" && (verified == "worker_failed" || verified == "failed" || verified == "partial") {
 		workerProblem = problem
 	}
-	authErrors := len(authErrorChecks(verify))
+	authErrors := len(authErrorChecks(verify, state))
 	var doubt any
 	if text := envcheck.VerdictDoubt(verified, authErrors, state); text != "" {
 		doubt = text
@@ -1413,6 +1469,7 @@ func listRuns(runsDir string) ([]string, error) {
 type MatrixOpts struct {
 	Synthesize   bool
 	Fresh        bool            // make a new synthesis even when the kept one is current
+	KeptOnly     bool            // show the kept synthesis when it is current; never call the model
 	Log          func(string)    // nil = print to stdout
 	Ctx          context.Context // cancels the synthesis reporter call
 	ChangedSince string          // files that changed after the attempts were made (spec.InputList)
@@ -1532,12 +1589,12 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	var clusters []M
 	clustersSet := false
 	if o.Synthesize && (len(rows) > 1 || o.Fresh) {
-		c, err := synthesize(goCtx, sp, out, rows, o.Fresh, log)
+		c, err := synthesize(goCtx, sp, out, rows, o, log)
 		if err != nil {
 			if util.Interrupted(err) {
 				return nil, err
 			}
-			log("synthesis skipped: " + err.Error())
+			log("synthesis skipped: " + util.Hide(err.Error()))
 		} else if c != nil {
 			clusters, clustersSet = c, true
 		}
@@ -1800,10 +1857,12 @@ var synthesize = SynthesizeClusters
 
 // SynthesizeClusters groups related asks across runs. It returns the synthesis
 // an earlier report kept when nothing it was made from has changed; otherwise,
-// or with fresh, it asks the reporter (one model call) and keeps a good answer.
+// or with Fresh, it asks the reporter (one model call) and keeps a good answer.
+// With KeptOnly it never asks.
 // It returns nil when fewer than two runs have asks to compare.
-func SynthesizeClusters(goCtx context.Context, sp M, out string, rows []M, fresh bool, log func(string)) (clusters []M, err error) {
+func SynthesizeClusters(goCtx context.Context, sp M, out string, rows []M, o MatrixOpts, log func(string)) (clusters []M, err error) {
 	defer pyfmt.Recover(&err)
+	fresh := o.Fresh
 	var sc *pyfmt.Scope
 	ix := pyfmt.Index
 	var registers []string
@@ -1847,10 +1906,14 @@ func SynthesizeClusters(goCtx context.Context, sp M, out string, rows []M, fresh
 		log("synthesis: nothing it was made from has changed; the kept one is used, no model call")
 		return kept, nil
 	}
+	if o.KeptOnly {
+		log("synthesis: not made, the named stages make no model call for it; `ajx report <trial>` makes it with one")
+		return nil, nil
+	}
 	log("synthesis: one reporter model call to group the asks across runs")
 	clusters, err = newClusters(goCtx, sp, synDir, path, inputs, prompt, schema, known, log)
 	if err != nil && isKept && !util.Interrupted(err) {
-		log("synthesis: the new call failed (" + err.Error() + "); the kept one is used")
+		log("synthesis: the new call failed (" + util.Hide(err.Error()) + "); the kept one is used")
 		return kept, nil
 	}
 	return clusters, err
@@ -1858,7 +1921,9 @@ func SynthesizeClusters(goCtx context.Context, sp M, out string, rows []M, fresh
 
 // newClusters makes the reporter call and keeps its answer with the hash of its inputs.
 func newClusters(goCtx context.Context, sp M, synDir, path, inputs, prompt string, schema M, known map[string]bool, log func(string)) ([]M, error) {
-	if err := os.Mkdir(synDir, 0o777); err != nil && !os.IsExist(err) {
+	st, err := os.Stat(path)
+	own := util.OwnFolder{Ours: err == nil && st.Mode().IsRegular(), Top: filepath.Dir(synDir), Mode: 0o777, Siblings: true}
+	if _, err := own.Make(synDir); err != nil {
 		return nil, err
 	}
 	res, err := reporter.Call(goCtx, sp, synDir, "synthesize", prompt, schema)

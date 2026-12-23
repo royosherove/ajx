@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"math"
@@ -50,6 +51,7 @@ type EnvironmentRunner struct {
 	making            bool // Prepare is at work: a stop gives Docker less time
 	unanswered        bool // Docker never answered the request to make the container: it may still make it
 	released          bool
+	marker            util.M  // the last one written: the run folder that holds it can be removed during a run
 	shielded          bool    // from an interruption or the start of a removal: Docker commands get their own session
 	hurried           float64 // after an interruption: the most seconds one Docker command may take (0: no such limit)
 	dockerBinary      string
@@ -306,7 +308,7 @@ func insideWorker(path string, roots map[string]bool) bool {
 
 // HostEnvChecked is the private host-check environment; never use worker
 // HOME/PATH for trusted verification (Python host_env). It creates only owned
-// empty 0700 directories under run_dir/host-environment. Explicit auth/task
+// empty 0700 directories under state["host_dir"]. Explicit auth/task
 // values are retained, but startup/configuration controls are rebuilt. No
 // caller credential, proxy, shell-startup, or user config is inherited. The
 // result is for a subprocess, not a durable record.
@@ -322,7 +324,11 @@ func (r *EnvironmentRunner) HostEnvChecked(ctx *plugin.Ctx, overrides map[string
 	if err != nil {
 		return nil, err
 	}
+	// Outside the reports: a host command can sign in there. (In the run folder for a run of an older ajx.)
 	private := pathJoin(runDir, "host-environment")
+	if ctx != nil && util.S(ctx.State["host_dir"]) != "" {
+		private = util.S(ctx.State["host_dir"])
+	}
 	for root := range roots {
 		if overlaps(private, root) {
 			return nil, fail("environment.host_env", "private host context overlaps a worker-owned directory")
@@ -449,7 +455,10 @@ func (r *EnvironmentRunner) HostEnvChecked(ctx *plugin.Ctx, overrides map[string
 			return nil, fail("environment.host_env.unset", "cannot unset the private host control "+key)
 		}
 	}
-	if err := privateHostDirectories(runDir, directories); err != nil {
+	if err := os.MkdirAll(filepath.Dir(private), 0o755); err != nil {
+		return nil, err
+	}
+	if err := privateHostDirectories(filepath.Dir(private), directories); err != nil {
 		return nil, err
 	}
 	out := map[string]string{}
@@ -903,6 +912,9 @@ func (r *EnvironmentRunner) readMarker(ctx *plugin.Ctx, handle util.M) (util.M, 
 	if err == nil {
 		data, err = decodeNumbers(raw)
 	}
+	if errors.Is(err, os.ErrNotExist) && r.marker != nil {
+		data, err = r.marker, nil
+	}
 	if err != nil {
 		return nil, envError("Environment preparation was not confirmed; recovery will not recreate it")
 	}
@@ -960,9 +972,12 @@ func (r *EnvironmentRunner) writeMarker(ctx *plugin.Ctx, handle util.M, status s
 			}
 			return err
 		}
-		return nil
+	} else if err := replaceFile(temporary, marker); err != nil {
+		return err
 	}
-	return replaceFile(temporary, marker)
+	written, _ := decodeNumbers([]byte(pyDumps(data, false)))
+	r.marker = util.Map(written)
+	return nil
 }
 
 func identityEquals(v any, info statInfo) bool {
@@ -1366,6 +1381,32 @@ func (r *EnvironmentRunner) running(ctx *plugin.Ctx, handle util.M) (util.M, err
 		}
 	}
 	return data, nil
+}
+
+// Ended says why nothing can run in this attempt's container any more, "" when
+// it still runs. A command that the end of the container cut has no answer of
+// its own.
+func (r *EnvironmentRunner) Ended(ctx *plugin.Ctx) string {
+	if r.backend != "container" {
+		return ""
+	}
+	handle, err := r.handle(ctx, true)
+	if err != nil {
+		return err.Error()
+	}
+	expires, _ := util.Num(handle["expires_at"])
+	for try := 0; ; try++ {
+		data, err := r.find(handle, "")
+		switch {
+		case err != nil:
+			return err.Error()
+		case data == nil || util.Get(data, "State", "Running") != true || timeNow() >= expires:
+			return fmt.Sprintf("the container had ended (lifetime_seconds = %d)", r.limitInt("lifetime_seconds"))
+		case try == 4 || timeNow() < expires-2:
+			return ""
+		}
+		time.Sleep(200 * time.Millisecond) // its processes end a moment before Docker says so
+	}
 }
 
 // ------------------------------------------------------------------ execution

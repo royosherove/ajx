@@ -19,7 +19,7 @@ jobs:
     name: Python ${{ matrix.python }} / ${{ matrix.os }}
     if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -35,7 +35,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Offline regression tests
         env:
-          AJX_TEST_LIMIT_SECONDS: '1080'  # under the job's 20 minutes: a hang prints its stack
+          AJX_TEST_LIMIT_SECONDS: '1800'  # under the job's 40 minutes: a hang prints its stack
         run: python -I -m unittest discover -s skills/ajx/tests -p 'test_*.py'
       - name: CLI smoke test
         run: |
@@ -46,7 +46,7 @@ jobs:
     name: Go CLI / ubuntu-latest
     if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     env:
       GOFLAGS: -mod=vendor
       GOPROXY: 'off'
@@ -81,7 +81,9 @@ jobs:
       - name: Parity with the Python CLI
         env:
           AJX_PARITY: '1'
-        run: go test ./internal/parity/ -run Parity -count=1 -v
+        # The whole package takes about 10 minutes, which is also go test's own limit.
+        # 25 minutes stays under the job's 45: a hang prints its stack.
+        run: go test ./internal/parity/ -run Parity -count=1 -v -timeout 25m
       - name: CLI smoke test
         run: |
           "$RUNNER_TEMP/ajx" --help
@@ -98,7 +100,7 @@ jobs:
     name: Container environment integration
     if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -115,7 +117,7 @@ jobs:
           echo "AJX_TEST_CONTAINER_IMAGE=$image" >> "$GITHUB_ENV"
       - name: Exercise real container boundaries and lifecycle
         env:
-          AJX_TEST_LIMIT_SECONDS: '1080'  # under the job's 20 minutes: a hang prints its stack
+          AJX_TEST_LIMIT_SECONDS: '1800'  # under the job's 40 minutes: a hang prints its stack
         run: python -I -m unittest discover -s skills/ajx/tests -p 'test_*.py'
       - name: Exercise root coordinator ownership
         shell: bash
@@ -131,7 +133,7 @@ jobs:
     needs: [test, go, containers, security]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
