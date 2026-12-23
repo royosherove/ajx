@@ -361,6 +361,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	}
 	r.goctx = ctx
 	r.workspaceBack() // after an ajx that was killed
+	r.leftBehind = !r.copied && r.Status("archive") == "error"
 	if !r.copied && exists(r.processRecordPath()) {
 		util.NoteRecord(r.processRecordPath()) // what an earlier ajx left of the worker ends with this one too
 	}

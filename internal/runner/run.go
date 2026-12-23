@@ -56,6 +56,7 @@ type Run struct {
 	workerRan       bool // by this process
 	awayFor         error // why workspaceBack could not
 	homeCopied      bool  // workspaceHome made a new folder, on another disk
+	leftBehind      bool  // the archive failed: what is at the first path can be what it could not remove
 	stopped         bool // this run was interrupted: what follows is clean-up
 	cleanedByHand   bool // MatrixOpts.CleanedByHand
 	owedInside      bool // a cleanup command that is still owed runs in the attempt's environment

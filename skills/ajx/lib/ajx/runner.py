@@ -1567,6 +1567,7 @@ class Run(held_sign_in.Holder):
         self._auth_cleaned = False  # the auth plugin's own cleanup was called: once per copy
         self._away_told = False     # _workspace_back could not, and said so
         self._home_copied = False   # _workspace_home made a new folder, on another disk
+        self._left_behind = False   # the archive failed: what is at the first path can be what it could not remove
         self._git_asked = False     # whether git leaves the run folder out is settled
         self.out_dir = Path(spec["trial"]["output_dir"])
         self.run_dir = self.out_dir / "runs" / self.run_id
@@ -2593,7 +2594,7 @@ class Run(held_sign_in.Holder):
         self._drop_workspace_link()
         problem = None
         with noted_stops():
-            if os.path.isdir(home) and _tree_covers(kept, home, same=True):  # what the archive could not remove
+            if self._left_behind and os.path.isdir(home) and _tree_covers(kept, home, same=True):
                 try:
                     _drop_whole(home)
                 except OSError as exc:
@@ -3977,6 +3978,7 @@ class Run(held_sign_in.Holder):
         # that also names release must still retain the environment if that retry fails.
         self._explicit_release = bool(stages and "release" in stages and "teardown" not in stages)
         self._workspace_back()  # after an ajx that was killed
+        self._left_behind = not self.copied and self.status("archive") == "error"
         self._detect_interrupted()
         self._checks_ran = bool(self.status("verify"))  # a killed ajx could not end what its checks started
         if stages:

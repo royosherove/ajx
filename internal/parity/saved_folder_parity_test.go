@@ -149,6 +149,16 @@ func TestParityOwedCleanupWithoutItsFolder(t *testing.T) {
 	if status := runCLI(t, "go", dir, "status", "trial.toml"); status.code != 1 || !strings.Contains(status.stdout, "CLEANUP NOT CONFIRMED") {
 		t.Errorf("status: %+v", status)
 	}
+	// The same files there can be a copy of this trial folder at work.
+	_ = os.RemoveAll(home())
+	if out, err := exec.Command("cp", "-Rp", saved, home()).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	for _, which := range []string{"py", "go"} {
+		if runCLI(t, which, dir, printedCleanup...); projects(dir) != 1 || !here(home()+"/done.txt") {
+			t.Errorf("%s took a folder that another one can use", which)
+		}
+	}
 	_ = os.RemoveAll(home())
 	if runCLI(t, "py", dir, printedCleanup...); projects(dir) != 0 || teardownStatus(dir) != "ok" {
 		t.Error("the folder is free again")

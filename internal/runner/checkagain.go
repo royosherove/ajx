@@ -46,7 +46,7 @@ func (r *Run) workspaceHome() error {
 	why := func(err error) error {
 		return fmt.Errorf("the saved files cannot be put back to %s, where the attempt worked (%s)", home, pyMessage(err))
 	}
-	if isDir(home) && treeCovers(kept, home, true) { // what the archive could not remove
+	if r.leftBehind && isDir(home) && treeCovers(kept, home, true) {
 		if err := dropWhole(home); err != nil && !lexists(home) {
 			r.Log(fmt.Sprintf("[%s] a second copy of files of the workspace could not be removed: %s", r.RunID, pyMessage(err)))
 		}
