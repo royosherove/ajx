@@ -101,6 +101,9 @@ class InputCheck:
                     for label, files in record["files"].items()}
                 cells = {cell: {name: "set" if tag is not None else None for name, tag in _dict(tags).items()}
                          for cell, tags in cells.items()}
+            for cell, tags in settings["cells"].items():
+                if tags[VERSION_CMD] is None:   # so can the command
+                    tags[VERSION_CMD] = _dict(cells.get(cell)).get(VERSION_CMD)
             settings["cells"] = {**cells, **settings["cells"]}   # a cell that is out of the plan today can come back
         elif secret:
             record["files"] = {label: files and {
@@ -249,6 +252,8 @@ SETTINGS = (("env", "the [env] values"), ("worker", "the worker's command ([adap
 CONTRACT_KEYS = ("harness", "model", "effort", "config", "auth", "args", "runner", "environment", "agent_configuration",
                  "shell_startup", "permission_mode", "permission_args")
 CELL_NAMES = ("id", "group", "env")
+# compared like them; without it the version is not known any more, which runner.refuse_version says, and the run goes on
+VERSION_CMD = "trial product_version_cmd"
 # the keys of an [auth.NAME] table that ajx itself only asks or warns with
 AUTH_CHECKS = ("identity_cmd", "model_env")
 
@@ -274,7 +279,7 @@ def _settings(spec):
         conf = cell.get("runner") or spec.get("runner")
         out[cell["id"]] = {"env": env or None, "worker": spec["adapters"].get(cell["harness"]) or None,
                            "runner": conf if conf and conf not in ("local", {"type": "local"}) else None,
-                           **_sign_in_settings(spec, cell),
+                           **_sign_in_settings(spec, cell), VERSION_CMD: spec["trial"].get("product_version_cmd") or None,
                            # a plugin can read any key of its cell
                            **{f"cell {k}": v for k, v in cell.items() if k not in (*CONTRACT_KEYS, *CELL_NAMES)}}
     return out
@@ -392,11 +397,11 @@ def _compare_settings(c, spec):
         changed = {}
         for who, cell, before, after in pairs:
             was, is_ = before.get(name), after.get(name)
-            if was is None and is_ is None or name not in words and "auth" not in before:   # an older ajx made the attempts
+            if was is None and is_ is None or name == VERSION_CMD and is_ is None or name not in words and "auth" not in before:   # an older ajx made the attempts
                 continue
             if was is None or is_ is None or comparable and was != is_:
                 kind, _, key = name.partition(" ")
-                what = (words.get(name) or (f"[auth.{_sign_in(spec, cell)[0]}] {key}" if kind == "auth" else f"the cell key {key}"))
+                what = (words.get(name) or (f"[auth.{_sign_in(spec, cell)[0]}] {key}" if kind == "auth" else key if kind == "trial" else f"the cell key {key}"))
                 changed.setdefault(what, []).append(who)
             elif not comparable:
                 unknown = True

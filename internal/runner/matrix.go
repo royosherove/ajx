@@ -305,14 +305,11 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		}
 		task := util.MapOr(sp["task"])
 		contract, before := CellsContract(sp), util.MapOr(meta["cells_contract"])
-		cells, about := util.MapOr(contract["cells"]), util.MapOr(contract["trial"])
+		cells := util.MapOr(contract["cells"])
 		for id, cell := range util.MapOr(before["cells"]) { // a cell that is out of the plan today can come back
 			if _, ok := cells[id]; !ok {
 				cells[id] = cell
 			}
-		}
-		if about["product_version_cmd"] == nil { // so can the command
-			about["product_version_cmd"] = util.MapOr(before["trial"])["product_version_cmd"]
 		}
 		update := M{
 			"trial_id": trial["id"], "product": trial["product"], "trial_file": sp["path"], "output_dir": out,

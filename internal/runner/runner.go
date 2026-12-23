@@ -158,10 +158,7 @@ func CellsContract(sp M) M {
 	for _, k := range []string{"timeout_seconds", "narrate_timeout_seconds", "max_budget_usd", "cache", "shell_startup"} {
 		limits[k] = trial[k]
 	}
-	about := M{"id": trial["id"], "product": trial["product"], "product_version_cmd": nil}
-	if cmd := trial["product_version_cmd"]; util.Truthy(cmd) {
-		about["product_version_cmd"] = cmd
-	}
+	about := M{"id": trial["id"], "product": trial["product"]}
 	return M{"cells": cells, "reporter": reporter, "limits": limits, "trial": about}
 }
 
@@ -207,7 +204,15 @@ func SavedContract(out string, meta M) M {
 // together with its reports, is no other trial.
 func otherTrial(out string, meta, sp M) string {
 	before := util.S(meta["trial_file"])
-	if _, err := os.Stat(before); before == "" || meta["output_dir"] != out || err != nil {
+	here := meta["output_dir"] == out
+	if meta["output_dir"] == nil { // an older ajx did not record it, but the attempts know where they were archived
+		for _, a := range spec.Attempts(out) {
+			for _, path := range util.MapOr(a.State["archived"]) {
+				here = here || strings.HasPrefix(util.S(path), out+string(filepath.Separator))
+			}
+		}
+	}
+	if _, err := os.Stat(before); before == "" || !here || err != nil {
 		return ""
 	}
 	folder := filepath.Dir(before)
@@ -242,13 +247,10 @@ func ContractChanges(saved, current M) []string {
 	}
 	parts := map[string][]string{"reporter": {"harness", "model", "effort", "auth"},
 		"limits": {"timeout_seconds", "narrate_timeout_seconds", "max_budget_usd", "cache", "shell_startup"},
-		"trial":  {"id", "product", "product_version_cmd"}}
+		"trial":  {"id", "product"}}
 	for _, part := range []string{"reporter", "limits", "trial"} {
 		before, after := util.MapOr(saved[part]), util.MapOr(current[part])
 		for _, k := range orderedKeys(before, parts[part]) {
-			if k == "product_version_cmd" && after[k] == nil {
-				continue // the version is not known any more: refuseVersion says so, and the run goes on
-			}
 			if !PyEqual(before[k], after[k]) {
 				out = append(out, fmt.Sprintf("%s %s: %s -> %s", part, k, PyRepr(before[k]), PyRepr(after[k])))
 			}
