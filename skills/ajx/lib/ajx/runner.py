@@ -1841,7 +1841,10 @@ class _Crowd:
 
     def __init__(self, limit):
         self.limit = max(1, limit)  # no more than this many can be at work
-        self._lock, self._working = threading.Lock(), set()
+        # One at a time runs in the main thread, where a stop is raised: Python 3.14 can raise it with the lock just
+        # taken, and nobody would ever give it back. Alone, it needs none.
+        self._lock = threading.Lock() if self.limit > 1 else nullcontext()
+        self._working = set()
         self._tasks = {}  # running tasks, each with the most attempts at work since it started
 
     def starts(self, run, stage):

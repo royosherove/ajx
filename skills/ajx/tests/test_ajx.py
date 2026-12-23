@@ -1174,9 +1174,10 @@ class ReviewRegressionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / "task-prompt.md").write_text("x\n")
-            # both attempts meet in their setup, so they surely run together
+            # both attempts meet in their setup and in their check, so each task surely runs while the other is at work
             meet = f"mktemp {tmp}/here.XXXXXX; i=0; while [ $(ls {tmp}/here.* | wc -l) -lt 2 ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done"
-            (tmp / "trial.toml").write_text(f'[trial]\nid = "t"\nproduct = "p"\nparallel = 2\nworkspace_root = "{tmp}/ws"\n[task]\nprompt_file = "task-prompt.md"\n[[setup]]\nrun = \'\'\'{meet}\'\'\'\n[[cells]]\nid = "a"\nharness = "fake"\n[[cells]]\nid = "b"\nharness = "fake"\n')
+            again = meet.replace("/here.", "/there.")
+            (tmp / "trial.toml").write_text(f'[trial]\nid = "t"\nproduct = "p"\nparallel = 2\nworkspace_root = "{tmp}/ws"\n[task]\nprompt_file = "task-prompt.md"\n[[setup]]\nrun = \'\'\'{meet}\'\'\'\n[[verify]]\nname = "meet again"\nrun = \'\'\'{again}\'\'\'\n[[cells]]\nid = "a"\nharness = "fake"\n[[cells]]\nid = "b"\nharness = "fake"\n')
             spec = specmod.load(tmp / "trial.toml")
             def _ok_extract(self):
                 write_json(self.run_dir / "asks.json", {"asks": [], "journey_errata": [], "strengths": [], "gates": [], "no_obstacles_observed": True, "extraction_status": "ok", "extractor": {}})
@@ -1209,6 +1210,15 @@ class ReviewRegressionTest(unittest.TestCase):
         crowd.starts("b", "extract")  # a report that is redone, started during the task and over before it ends
         crowd.leaves("b")
         self.assertEqual(crowd.task_ended("a"), 2)
+
+    def test_a_task_that_was_cut_off_keeps_the_upper_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = specmod.load(_trial(tmp, ""))
+            run = runner.Run(spec, spec["cells"][0], 1, lambda m: None)
+            run.crowd = runner._Crowd(3)
+            with mock.patch.object(run.harness, "execute", side_effect=RuntimeError("cut")), self.assertRaises(RuntimeError):
+                run.stage_execute()
+            self.assertEqual(run.state["execute"]["attempts_at_once"], 3)
 
 
 def _trial(tmp, body, cells='[[cells]]\nid = "f"\nharness = "fake"\n'):

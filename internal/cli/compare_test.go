@@ -780,12 +780,22 @@ func TestCompareNamesAttemptsThatRanSideBySide(t *testing.T) {
 		for i, n := range counts {
 			rd := filepath.Join(dir, "runs", fmt.Sprintf("a-r%d", i+1))
 			copyTree(t, from, rd)
-			set(rd, n)
+			if n == 0 {
+				set(rd, nil) // an older ajx did not say
+			} else {
+				set(rd, n)
+			}
 		}
 		return dir
 	}
 	if doc := compareJSON(t, 0, mixed(before, 3, 3, 1), mixed(before, 3, 1, 1)); doc["fair"] != false || change(doc) != nil {
 		t.Errorf("3, 3, 1 and 3, 1, 1: %s", util.Compact(doc))
+	}
+	if doc := compareJSON(t, 0, mixed(before, 3, 3, 0), mixed(before, 1, 1, 1)); doc["fair"] != false || change(doc) != nil {
+		t.Errorf("3, 3, not recorded and 1, 1, 1 differ whatever it was: %s", util.Compact(doc))
+	}
+	if doc := compareJSON(t, 0, mixed(before, 3, 0), mixed(before, 3, 1)); doc["fair"] != true || !strings.Contains(util.Compact(doc["not_checked"]), "attempts at once") {
+		t.Errorf("3, not recorded and 3, 1 may be alike: %s", util.Compact(doc))
 	}
 	set(after, 3)
 	doc = compareJSON(t, 0, before, after)

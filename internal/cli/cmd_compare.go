@@ -282,7 +282,7 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 		caveats = append(caveats, "The times cannot be compared: attempts that run at the same time can slow each other down, and the sides did not run the same number at once.")
 	case timesUnknown && slices.ContainsFunc(plain["before"], hasTime) && slices.ContainsFunc(plain["after"], hasTime):
 		caveats = append(caveats, "It is not recorded how many attempts ran at the same time (an older ajx does not say), so the times may not be comparable.")
-	case slices.ContainsFunc(plain["before"], func(r compare.Run) bool { return r.AtOnce != "" && compare.Label(r.AtOnce) != "1" }):
+	case slices.ContainsFunc(plain["before"], func(r compare.Run) bool { return hasTime(r) && r.AtOnce != "" && compare.Label(r.AtOnce) != "1" }):
 		caveats = append(caveats, "Attempts ran at the same time on both sides: they can slow each other down, so read the times with care.")
 	}
 	for _, r := range append(append([]compareRun{}, sides["before"]...), sides["after"]...) {

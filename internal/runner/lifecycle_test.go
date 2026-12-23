@@ -572,9 +572,9 @@ func TestArchivePurgesCopiedCredentialsAndRepointsTranscript(t *testing.T) {
 
 func TestParallelMatrixRunsBothCells(t *testing.T) {
 	tmp := resolvePath(t.TempDir())
-	// both attempts meet in their setup, so they surely run together
+	// both attempts meet in their setup and in their check, so each task surely runs while the other attempt is at work
 	meet := strings.ReplaceAll("mktemp TMP/here.XXXXXX; i=0; while [ $(ls TMP/here.* | wc -l) -lt 2 ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done", "TMP", tmp)
-	path := writeTrial(t, tmp, "[[setup]]\nrun = '''"+meet+"'''\n", "[[cells]]\nid = \"a\"\nharness = \"fake\"\n[[cells]]\nid = \"b\"\nharness = \"fake\"\n")
+	path := writeTrial(t, tmp, "[[setup]]\nrun = '''"+meet+"'''\n[[verify]]\nname = \"meet again\"\nrun = '''"+strings.ReplaceAll(meet, "/here.", "/there.")+"'''\n", "[[cells]]\nid = \"a\"\nharness = \"fake\"\n[[cells]]\nid = \"b\"\nharness = \"fake\"\n")
 	text := strings.Replace(readFile(t, path), "product = \"p\"\n", "product = \"p\"\nparallel = 2\n", 1)
 	_ = os.WriteFile(path, []byte(text), 0o644)
 	sp := loadSpec(t, path)

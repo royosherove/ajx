@@ -239,41 +239,32 @@ func Conditions(before, after []Run) (differ []Difference, unchecked []string) {
 }
 
 // atOnce adds how many attempts ran at the same time, for the attempts that
-// have a time. An attempt that does not record it (an older ajx made it) is no
-// difference: nobody knows.
+// have a time. An attempt that does not record it (an older ajx made it) could
+// have any number: the sides differ only when no number would make them alike.
 func atOnce(differ []Difference, unchecked []string, before, after []Run) ([]Difference, []string) {
-	known, get := true, func(r Run) string { return r.AtOnce }
-	side := func(runs []Run) (timed []Run, values string) {
-		var seen []string
+	get := func(r Run) string { return r.AtOnce }
+	timed := func(runs []Run) []Run {
+		var out []Run
 		for _, r := range runs {
 			if r.Elapsed != nil {
-				timed = append(timed, r)
+				out = append(out, r)
 			}
 		}
-		if len(timed) == 0 {
-			timed = runs
+		if len(out) == 0 {
+			return runs
 		}
-		for _, r := range timed {
-			if r.AtOnce == "" {
-				known = false
-			} else {
-				seen = append(seen, r.AtOnce)
-			}
+		return out
+	}
+	before, after = timed(before), timed(after)
+	b, a := tally(before, get), tally(after, get)
+	for _, v := range append(util.SortedKeys(b), util.SortedKeys(a)...) {
+		// the share of attempts with this number, at least and at most, over a common divisor
+		if v != "" && ((b[v]+b[""])*len(after) < a[v]*len(before) || (a[v]+a[""])*len(before) < b[v]*len(after)) {
+			return append(differ, Difference{AttemptsAtOnce, shown(b, len(before), false), shown(a, len(after), false)}), unchecked
 		}
-		return timed, strings.Join(util.Uniq(seen), " ")
 	}
-	b, inBefore := side(before)
-	a, inAfter := side(after)
-	counts, others := tally(b, get), tally(a, get)
-	differs := inBefore != inAfter
-	for v, n := range counts {
-		differs = differs || n*len(a) != others[v]*len(b) // not the same share of attempts
-	}
-	switch {
-	case !known:
+	if b[""]+a[""] > 0 {
 		unchecked = append(unchecked, AttemptsAtOnce)
-	case differs:
-		differ = append(differ, Difference{AttemptsAtOnce, shown(counts, len(b), false), shown(others, len(a), false)})
 	}
 	return differ, unchecked
 }
