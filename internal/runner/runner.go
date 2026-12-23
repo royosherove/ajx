@@ -66,7 +66,7 @@ var NotRedoable = []string{"prepare", "execute"}
 
 // RedoWhenInterrupted is post-processing that an interruption left half done;
 // a resume redoes it (never prepare/execute/cleanup).
-var RedoWhenInterrupted = []string{"normalize", "narrate", "extract", "measure", "render"}
+var RedoWhenInterrupted = []string{"verify", "normalize", "narrate", "extract", "measure", "render"}
 
 // NotRedoableAfterArchive: resume needs the original cwd and harness config.
 var NotRedoableAfterArchive = []string{"narrate"}
@@ -125,18 +125,20 @@ func TaskInputs(sp M) M {
 	return util.MapOr(spec.DatesAsText(out))
 }
 
-var contractCellKeys = []string{"harness", "model", "effort", "config", "auth", "args", "runner", "environment",
-	"agent_configuration", "shell_startup"}
-
 // CellsContract is what every attempt in one output folder must share: cell
 // definitions, the fixed reporter and the limits. New cells and repetitions may
 // be added; changing these means a new output folder.
-func CellsContract(spec M) M {
+func CellsContract(sp M) M {
 	cells := M{}
-	for _, c := range util.Maps(spec["cells"]) {
+	for _, c := range util.Maps(sp["cells"]) {
 		entry := M{}
-		for _, k := range contractCellKeys {
+		for _, k := range spec.ContractKeys {
 			entry[k] = c[k]
+		}
+		for _, k := range []string{"permission_mode", "permission_args"} { // an empty one is the default
+			if !util.Truthy(c[k]) {
+				entry[k] = nil
+			}
 		}
 		env := util.SortedKeys(util.MapOr(c["env"]))
 		envList := make([]any, len(env))
@@ -144,19 +146,88 @@ func CellsContract(spec M) M {
 			envList[i] = k
 		}
 		entry["env"] = envList
+		if spec.MountsBeside(sp, c) {
+			entry["mounts"] = "beside trial.toml"
+		}
 		cells[util.Str(c["id"])] = entry
 	}
-	reporterSpec := util.MapOr(spec["reporter"])
+	reporterSpec := util.MapOr(sp["reporter"])
 	reporter := M{}
 	for _, k := range []string{"harness", "model", "effort", "auth"} {
 		reporter[k] = reporterSpec[k]
 	}
-	trial := util.MapOr(spec["trial"])
+	trial := util.MapOr(sp["trial"])
 	limits := M{}
 	for _, k := range []string{"timeout_seconds", "narrate_timeout_seconds", "max_budget_usd", "cache", "shell_startup"} {
 		limits[k] = trial[k]
 	}
-	return M{"cells": cells, "reporter": reporter, "limits": limits}
+	about := M{"id": trial["id"], "product": trial["product"]}
+	return M{"cells": cells, "reporter": reporter, "limits": limits, "trial": about}
+}
+
+// SavedContract is the recorded cells_contract; nil when there is none. Its
+// cells are what the attempts themselves were made with: each keeps that in its
+// state (an older ajx: the model and a few more), because the plan's own record
+// is written by every run. It is without the cells that no attempt was made
+// with, and without a reporter that wrote nothing: nothing depends on them.
+func SavedContract(out string, meta, sp M) M {
+	saved := util.Map(meta["cells_contract"])
+	if len(saved) == 0 {
+		return nil
+	}
+	saved = util.Copy(saved)
+	planned, cells := util.MapOr(saved["cells"]), M{}
+	for _, a := range spec.Attempts(out) {
+		own := util.Map(a.State["cell_contract"])
+		if len(own) == 0 {
+			own = util.Copy(util.MapOr(planned[a.Cell]))
+			for k, v := range util.MapOr(util.Get(a.State, "execute", "requested")) {
+				own[k] = v
+			}
+		}
+		if _, ok := cells[a.Cell]; !ok || !PyEqual(own, planned[a.Cell]) {
+			cells[a.Cell] = own
+		}
+	}
+	saved["cells"] = cells
+	if !spec.ReporterUsed(out) {
+		delete(saved, "reporter")
+	}
+	if len(util.Map(saved["trial"])) == 0 { // an older ajx recorded these two only, and beside the contract
+		about := M{}
+		for k, name := range map[string]string{"id": "trial_id", "product": "product"} {
+			if v := meta[name]; util.Truthy(v) {
+				about[k] = v
+			}
+		}
+		saved["trial"] = about
+	}
+	return util.MapOr(spec.AsToday(sp, saved))
+}
+
+// otherTrial is the trial folder that uses this output folder already, when it
+// is another one that is still there; else "". A trial that was moved, or copied
+// together with its reports, is no other trial.
+func otherTrial(out string, meta, sp M) string {
+	before := util.S(meta["trial_file"])
+	here := meta["output_dir"] == out
+	if meta["output_dir"] == nil { // an older ajx did not record it, but the attempts know where they were archived
+		for _, a := range spec.Attempts(out) {
+			for _, path := range util.MapOr(a.State["archived"]) {
+				here = here || strings.HasPrefix(util.S(path), out+string(filepath.Separator))
+			}
+		}
+	}
+	if _, err := os.Stat(before); before == "" || !here || err != nil {
+		return ""
+	}
+	folder := filepath.Dir(before)
+	a, errA := os.Stat(folder)
+	b, errB := os.Stat(filepath.Dir(util.S(sp["path"])))
+	if folder == filepath.Dir(util.S(sp["path"])) || errA == nil && errB == nil && os.SameFile(a, b) {
+		return ""
+	}
+	return folder
 }
 
 // ContractChanges lists readable differences that would mix configurations in
@@ -174,15 +245,19 @@ func ContractChanges(saved, current M) []string {
 			continue
 		}
 		after := util.MapOr(afterV)
-		for _, k := range orderedKeys(before, append(append([]string{}, contractCellKeys...), "env")) {
+		if after["mounts"] != nil && before["mounts"] == nil {
+			out = append(out, fmt.Sprintf("cell %s mounts: an older ajx did not give docker the folders of ./ and ../, this one does", cid))
+		}
+		for _, k := range orderedKeys(before, append(append([]string{}, spec.ContractKeys...), "env")) {
 			if !PyEqual(before[k], after[k]) {
 				out = append(out, fmt.Sprintf("cell %s %s: %s -> %s", cid, k, PyRepr(before[k]), PyRepr(after[k])))
 			}
 		}
 	}
 	parts := map[string][]string{"reporter": {"harness", "model", "effort", "auth"},
-		"limits": {"timeout_seconds", "narrate_timeout_seconds", "max_budget_usd", "cache", "shell_startup"}}
-	for _, part := range []string{"reporter", "limits"} {
+		"limits": {"timeout_seconds", "narrate_timeout_seconds", "max_budget_usd", "cache", "shell_startup"},
+		"trial":  {"id", "product"}}
+	for _, part := range []string{"reporter", "limits", "trial"} {
 		before, after := util.MapOr(saved[part]), util.MapOr(current[part])
 		for _, k := range orderedKeys(before, parts[part]) {
 			if !PyEqual(before[k], after[k]) {
@@ -222,7 +297,7 @@ func ProfileContract(profiles M) string {
 	for name, profile := range util.MapOr(profiles["agent_configurations"]) {
 		configs[name] = nilIfEmpty(agentconfig.ResumeContract(util.Map(profile)))
 	}
-	return CanonicalJSON(M{"environments": util.MapOr(profiles["environments"]), "agent_configurations": configs}, true)
+	return CanonicalJSON((M{"environments": util.MapOr(profiles["environments"]), "agent_configurations": configs}), true)
 }
 
 // ---------------------------------------------------------------- lock

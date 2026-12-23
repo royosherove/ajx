@@ -18,15 +18,18 @@ Normalized telemetry returned by Harness.normalize():
 """
 
 import json
+import math
 import os
 import re
 import shutil
 import signal
 import subprocess
 import threading
+import time
 from pathlib import Path
 
-from .util import child_env, fill, read_jsonl, run_streaming
+from . import known_values
+from .util import child_env, fill, now, read_jsonl, run_streaming
 
 
 # --------------------------------------------------------------------------- helpers
@@ -116,7 +119,7 @@ def probe_command(argv, timeout, env=None):
     probe["exit_code"] = proc.returncode
     probe["ok"] = proc.returncode == 0 and not probe["timed_out"]
     text = out[-8000:] if out.strip() else err[-8000:]
-    probe["output"] = text.decode(errors="replace").strip()
+    probe["output"] = known_values.hide_tail(text.decode(errors="replace"), 8000).strip()
     return probe
 
 
@@ -234,6 +237,8 @@ class Harness:
     can_report = False            # fresh reporting call with restricted tool permissions
     clean_supported = False       # can run with user skills/memory/MCP/instructions disabled
     enforces_budget = False       # stops a worker at [trial] max_budget_usd
+    takes = None                  # which of the cell keys model, effort, permission_mode and permission_args it
+                                  # passes on; None: it does not say (ajx then claims nothing about them)
     verified_live = False         # adapter validated against a real installed CLI by ajx tests
     default_auth = "inherit"
     strip_env = ()                # env vars (or 'PREFIX*') coupling a child to a parent agent session
@@ -293,13 +298,26 @@ class Harness:
         # ends it itself: ending the local process does not.
         prepare = getattr(ctx["runner"], "prepare_worker", None)
         stop = getattr(ctx["runner"], "stop_worker", None)
+        settle = getattr(ctx["runner"], "settle_worker", None)
+        limit = timeout or ctx["timeout"]
         try:
             if prepare:
                 full_argv = prepare(ctx, full_argv, full_env)
+            began = time.monotonic()
             proc = run_streaming(full_argv, ctx["workspace"], ctx["run_dir"] / f"{stage}.raw.jsonl",
                                  ctx["run_dir"] / f"{stage}.stderr.txt", timeout or ctx["timeout"],
                                  env=full_env, stdin_data=stdin_data, reap_after_exit=(stage != "execute"),
                                  record=ctx.get("process_record") if stage == "execute" else None)
+            if settle and not proc["timed_out"]:
+                # The launched command is only the client of the place where the worker runs.
+                problem = settle(ctx, full_argv, ctx["run_dir"] / f"{stage}.stderr.txt", proc,
+                                 began + limit if limit else math.inf)
+                if problem:
+                    problem = known_values.hide(problem)  # it can repeat the program's arguments
+                    if stage == "execute" and ctx["state"].get("execute"):
+                        ctx["state"]["execute"].update(proc, exit_code=None, runner_problem=problem,
+                                                       stop_reason="unknown", stopped_at=now())
+                    raise RuntimeError(problem)
         except BaseException as interrupted:
             if environment:
                 try:
@@ -369,6 +387,11 @@ class Harness:
 
     def normalize(self, ctx, stage, exclude_message_ids=()):
         raise NotImplementedError
+
+    def transcripts(self, ctx):
+        """The files in config_dir or home_dir that normalize reads. Only these, and the `transcript_path` that
+        normalize returned, are kept when the attempt is archived; the rest of both folders is removed."""
+        return []
 
     def progress(self, run_dir, stage="execute", limit=10):
         """Recent human-readable events from the stage's raw stream for live status; [] when unsupported.
@@ -477,7 +500,12 @@ def resolve(value):
 _ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
-REDACTED = "<redacted>"   # stands in a record for a value ajx resolved for an auth setting
+def env_refs(value):
+    """The names of the ${VAR} references in value."""
+    return _ENV_REF.findall(value) if isinstance(value, str) else []
+
+
+REDACTED = known_values.REDACTED
 
 
 def auth_redactor(auth):
@@ -548,6 +576,13 @@ class Runner:
         worker a signal to the local process group cannot end (a container)."""
         return argv
 
+    def settle_worker(self, ctx, argv, err_path, proc, until):
+        """Called when the launched command, a client of the place where the worker runs, ended by itself.
+        Wait (at most until time.monotonic() is `until`) for a worker that outlived it, and write the worker's own
+        exit_code, or timed_out, into proc. Returns why the worker has no end of its own: it never started, its
+        place is gone, or nobody answers. "" when it has one."""
+        return ""
+
     def stop_worker(self, ctx):
         """End what this run's last prepare_worker made and prove it. None when there is nothing,
         else dict(confirmed, container, status | reason). Safe to call again."""
@@ -569,6 +604,27 @@ class Check:
         raise NotImplementedError
 
 
+# Linux takes at most 128 KiB in one argument, its end mark included. ajx leaves room below that for what a
+# wrapper adds when it quotes the text for another shell.
+ARG_TEXT_BYTES = 100_000
+
+
+def prompt_args(text, *before):
+    """How a text reaches an agent that takes it as an argument or on standard input: (arguments, stdin).
+    An argument that starts with "-" is an option to most programs, and a long one cannot be passed at all,
+    so such a text goes on standard input. `before`: what stands before the text as an argument."""
+    # a wrapper that joins the command for a shell writes three more bytes for each '
+    if text.startswith("-") or len(text.encode("utf-8", "replace")) + 3 * text.count("'") > ARG_TEXT_BYTES:
+        return [], text
+    return [*before, text], None
+
+
+def permission_args(ctx, default):
+    """The cell's permission_args exactly as written, also an empty list; the adapter's default without them."""
+    args = ctx["cell"].get("permission_args")
+    return [default] if args is None else list(args)
+
+
 def auth_args(ctx):
     auth = ctx.get("auth")
     return auth.extra_args() if auth else []
@@ -578,6 +634,6 @@ def which(binary):
     return shutil.which(binary)
 
 
-__all__ = ["AWS_CREDENTIAL_ENV", "Harness", "Auth", "Runner", "Check", "Path", "auth_args", "excerpt", "empty_telemetry",
-           "fill", "finish_tool", "plain_output", "probe_command", "probe_failure", "read_jsonl", "resolve", "stream_records", "summarize_input", "text_event",
+__all__ = ["AWS_CREDENTIAL_ENV", "Harness", "Auth", "Runner", "Check", "Path", "auth_args", "env_refs", "excerpt", "empty_telemetry",
+           "fill", "finish_tool", "permission_args", "plain_output", "probe_command", "probe_failure", "prompt_args", "read_jsonl", "resolve", "stream_records", "summarize_input", "text_event",
            "tool_event", "unchecked_probe", "version_of", "which"]

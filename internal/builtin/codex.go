@@ -33,6 +33,7 @@ func newCodex() plugin.Harness {
 	h.CanReport = true
 	h.CleanSupported = true // per-run CODEX_HOME (no user AGENTS.md / config / MCP)
 	h.DefaultAuth = "codex-chatgpt"
+	h.Takes = []string{"model", "effort", "permission_args"}
 	h.Telemetry = "per-turn output tokens (turn.completed), command/file/mcp items; arrival timestamps"
 	return h
 }
@@ -48,7 +49,16 @@ func (h *Codex) cleanEnv(ctx *plugin.Ctx) (map[string]string, error) {
 	if h.isolated(ctx) {
 		return map[string]string{"CODEX_HOME": ctx.ConfigDir}, nil
 	}
-	return map[string]string{}, nil
+	return codexAccount(ctx), nil
+}
+
+// codexAccount leads a worker with the person's own settings to the account
+// that the trial names.
+func codexAccount(ctx *plugin.Ctx) map[string]string {
+	if auth, ok := ctx.Auth.(*CodexChatGPT); ok && util.S(auth.Conf["codex_home"]) != "" {
+		return map[string]string{"CODEX_HOME": util.S(auth.Conf["codex_home"])}
+	}
+	return map[string]string{}
 }
 
 // CleanEnvErr is CleanEnv with the profile error, if any.
@@ -79,11 +89,10 @@ func (h *Codex) Execute(ctx *plugin.Ctx) (M, error) {
 		return nil, err
 	}
 	argv = append(argv, common...)
-	if perm := cellList(ctx, "permission_args"); len(perm) > 0 {
-		argv = append(argv, perm...)
-	} else {
-		argv = append(argv, "--dangerously-bypass-approvals-and-sandbox")
+	if ctx.RunToken != "" { // Codex can keep variables with TOKEN in their name from the commands it runs
+		argv = append(argv, "-c", fmt.Sprintf("shell_environment_policy.set.AJX_RUN_TOKEN=%q", ctx.RunToken))
 	}
+	argv = append(argv, permissionArgs(ctx, "--dangerously-bypass-approvals-and-sandbox")...)
 	argv = append(append(argv, cellList(ctx, "args")...), "-")
 	env, err := h.cleanEnv(ctx)
 	if err != nil {
@@ -111,14 +120,9 @@ func (h *Codex) Narrate(ctx *plugin.Ctx, prompt string) (M, error) {
 		return nil, nil
 	}
 	sid := util.Str(sidV)
-	var argv []string
-	if configuration(ctx) {
-		// --sandbox belongs to exec, not its resume subcommand in current CLIs.
-		argv = []string{launchBinary(ctx, h), "exec", "--sandbox", "read-only", "resume", sid,
-			"--json", "--skip-git-repo-check"}
-	} else {
-		argv = []string{"codex", "exec", "resume", sid, "--json", "--skip-git-repo-check", "--sandbox", "read-only"}
-	}
+	// --sandbox belongs to exec, not to its resume subcommand (codex-rs/exec/src/cli.rs).
+	argv := []string{launchBinary(ctx, h), "exec", "--sandbox", "read-only", "resume", sid,
+		"--json", "--skip-git-repo-check"}
 	common, err := h.commonArgs(ctx)
 	if err != nil {
 		return nil, err
@@ -269,16 +273,18 @@ func (h *Codex) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs []str
 // CODEX_HOME for clean runs and removes it afterwards.
 type CodexChatGPT struct{ *plugin.AuthBase }
 
-func (a *CodexChatGPT) source() string {
-	home := util.Str(a.Conf["codex_home"])
-	if !util.Truthy(a.Conf["codex_home"]) {
-		home = filepath.Join(util.Home(), ".codex")
+// SignInSource is the person's own file, which Prepare copies. spec.AuthFor put
+// the folder that the trial names into codex_home, as a whole path.
+func (a *CodexChatGPT) SignInSource() string {
+	home := util.S(a.Conf["codex_home"])
+	if home == "" {
+		home = util.OwnCodexHome()
 	}
 	return filepath.Join(home, "auth.json")
 }
 
 func (a *CodexChatGPT) Prepare(ctx *plugin.Ctx) error {
-	src := a.source()
+	src := a.SignInSource()
 	if _, err := os.Stat(src); err != nil || ctx.ConfigDir == "" {
 		return nil
 	}
@@ -308,7 +314,7 @@ func (a *CodexChatGPT) Prepare(ctx *plugin.Ctx) error {
 // Cleanup removes the copy. Whatever the agent put in place of ajx's folder or
 // file: never the person's own sign-in.
 func (a *CodexChatGPT) Cleanup(ctx *plugin.Ctx) error {
-	util.NoteOriginal(a.source())
+	util.NoteOriginal(a.SignInSource())
 	if ctx.ConfigDir == "" {
 		return nil
 	}
@@ -331,7 +337,7 @@ func (a *CodexChatGPT) Cleanup(ctx *plugin.Ctx) error {
 }
 
 func (a *CodexChatGPT) Problems(env map[string]string) []string {
-	src := a.source()
+	src := a.SignInSource()
 	if _, err := os.Stat(src); err == nil {
 		return nil
 	}
@@ -379,7 +385,7 @@ func registerCodex() {
 	plugin.RegisterAuth("codex-chatgpt", "builtin", func(conf M) plugin.Auth {
 		b := plugin.NewAuthBase(conf)
 		b.Harnesses = []string{"codex"}
-		b.Description = "ChatGPT sign-in (auth.json in ~/.codex); copied into an isolated CODEX_HOME for clean runs"
+		b.Description = "ChatGPT sign-in (auth.json in codex_home, else in $CODEX_HOME or ~/.codex); copied into an isolated CODEX_HOME for clean runs"
 		b.ModelEnv = []string{"CODEX_HOME"}
 		b.StagesSignIn = true
 		return &CodexChatGPT{AuthBase: b}

@@ -396,13 +396,17 @@ func TestResumeSkipsDoneAndRunsPendingTeardown(t *testing.T) {
 	if r2.Status("teardown") != "done" || r2.Status("verify") != "done" {
 		t.Fatalf("pending teardown not run: %v", statuses(r2.State))
 	}
-	first := util.Get(r2.State, "stages", "verify", "at")
+	requireStageRefusal(t, func() error {
+		_, err := newRun(t, sp, nil).Go(context.Background(), []string{"verify"}, false) // the teardown ran
+		return err
+	}())
+	first := util.Get(r2.State, "stages", "teardown", "at")
 	time.Sleep(5 * time.Millisecond)
 	r3 := newRun(t, sp, nil)
-	if _, err := r3.Go(context.Background(), []string{"verify"}, false); err != nil {
+	if _, err := r3.Go(context.Background(), []string{"teardown"}, false); err != nil {
 		t.Fatal(err)
 	}
-	if util.Get(r3.State, "stages", "verify", "at") == first {
+	if util.Get(r3.State, "stages", "teardown", "at") == first {
 		t.Fatal("explicit post-processing stage was not redone")
 	}
 	execAt := util.Get(r3.State, "stages", "execute", "at")
@@ -649,16 +653,16 @@ func TestMatrixDryRunUnknownStageAndLock(t *testing.T) {
 		"'teardown', 'normalize', 'narrate', 'release', 'extract', 'measure', 'render', 'archive']" {
 		t.Fatalf("unknown stage: %v", err)
 	}
-	lock, err := AcquireLock(out)
+	lock, err := AcquireMatrixLock(out)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer lock.Close()
 	_, err = RunMatrix(context.Background(), sp, MatrixOpts{Log: func(string) {}})
 	var le *LockedError
 	if !errors.As(err, &le) {
 		t.Fatalf("want LockedError, got %v", err)
 	}
-	ReleaseLock(lock)
 }
 
 func TestMatrixRefusesChangedSettingsInTheSameFolder(t *testing.T) {

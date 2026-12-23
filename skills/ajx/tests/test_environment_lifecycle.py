@@ -69,6 +69,9 @@ print("same environment available for narration")
             stop_reason="exit",
         )
 
+    def transcripts(self, ctx):
+        return [Path(ctx["config_dir"]) / "transcript.jsonl"]
+
 
 @plugins.register("auth", "environment-copy")
 class EnvironmentCopyAuth(Auth):
@@ -118,7 +121,7 @@ path = "result.json"
 contains = "ready"
 
 [[teardown]]
-run = 'touch "$HOME/teardown-ran"'
+run = 'touch "$HOME/teardown-ran" teardown-ran'
 
 [[cells]]
 id = "local"
@@ -162,7 +165,8 @@ class EnvironmentLifecycleTests(unittest.TestCase):
     def assert_purged_evidence(self, paths, source):
         self.assertEqual(source.read_text(), '{"token": "synthetic-offline-credential"}')
         self.assertFalse((Path(paths["config_dir"]) / "auth.json").exists())
-        self.assertFalse((Path(paths["home_dir"]) / ".synthetic" / "credentials.json").exists())
+        if "home_dir" in paths:   # an archive keeps nothing of it
+            self.assertFalse((Path(paths["home_dir"]) / ".synthetic" / "credentials.json").exists())
         self.assertEqual((Path(paths["workspace"]) / "partial-evidence.txt").read_text(),
                          "keep the interrupted attempt")
         self.assertEqual((Path(paths["config_dir"]) / "transcript.jsonl").read_text(),
@@ -215,7 +219,7 @@ class EnvironmentLifecycleTests(unittest.TestCase):
                 # Setup had begun in every case: what it made is torn down, as in the Go CLI.
                 self.assertTrue(run.done("teardown"), run.state)
                 self.assertEqual(run.state["teardown"]["status"], "ok")
-                self.assertTrue((run.run_dir / "agent-home" / "teardown-ran").exists())
+                self.assertTrue((run.run_dir / "workspace" / "teardown-ran").exists())
                 if stage == "execute":
                     self.assertEqual(run.state["execute"]["stop_reason"], "interrupted")
                     self.assertTrue(run.state["execute"]["interrupted"])
@@ -349,7 +353,7 @@ class EnvironmentLifecycleTests(unittest.TestCase):
         for kind, command in failures.items():
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
                 spec, run, source = self.copied_auth_run(tmp)
-                spec["teardown"][0].update(run=command + '; touch "$HOME/teardown-ran"', timeout=1)
+                spec["teardown"][0].update(run=command + '; touch "$HOME/teardown-ran" teardown-ran', timeout=1)
                 messages = []
                 run.log = messages.append
                 with mock.patch.object(run.runner, "release", wraps=run.runner.release) as release:
@@ -385,7 +389,7 @@ class EnvironmentLifecycleTests(unittest.TestCase):
                 self.assertTrue(retried.done("archive"), retried.state)
                 self.assertEqual(retried.state["environment"], handle)
                 self.assertEqual((retried.run_dir / "workspace" / "executions.txt").read_text(), "one execution")
-                self.assertTrue((retried.run_dir / "agent-home" / "teardown-ran").exists())
+                self.assertTrue((retried.run_dir / "workspace" / "teardown-ran").exists())
                 self.assertFalse((retried.run_dir / "harness-config" / "auth.json").exists())
                 self.assertTrue(source.exists())
 
@@ -627,7 +631,7 @@ class EnvironmentLifecycleTests(unittest.TestCase):
             self.assertTrue(all(run.done(stage) for stage in stages), run.state)
             self.assertEqual(run.state["execute"]["stop_reason"], "timeout")
             self.assertTrue(run.state["execute"]["timed_out"])
-            self.assertTrue((run.run_dir / "agent-home" / "teardown-ran").exists())
+            self.assertTrue((run.run_dir / "workspace" / "teardown-ran").exists())
             self.assertEqual((run.run_dir / "workspace" / "task-started").read_text(), "once")
             self.assertEqual(run.state["teardown"]["status"], "ok")
             self.assertEqual(read_json(run.run_dir / "teardown.json")[0]["location"], "environment")
@@ -677,7 +681,7 @@ class EnvironmentLifecycleTests(unittest.TestCase):
             result = read_json(run.run_dir / "workspace" / "result.json")
             self.assertNotEqual(result["home"], caller_home)
             self.assertEqual(result["home"], run.state["paths"]["home_dir"])
-            self.assertTrue((run.run_dir / "agent-home" / "teardown-ran").exists())
+            self.assertTrue((run.run_dir / "workspace" / "teardown-ran").exists())
             self.assertEqual(os.environ.get("HOME"), caller_home)
             self.assertIn("environment_cleanup", read_json(run.run_dir / "run.json"))
             self.assertTrue(run.state["environment_contract_sha256"])
@@ -726,7 +730,7 @@ class EnvironmentLifecycleTests(unittest.TestCase):
                 observed = json.loads(result["stdout"])
                 self.assertEqual(observed["runtime"], "coordinator")
                 self.assertNotEqual(observed["home"], ctx["home_dir"])
-                self.assertTrue(Path(observed["home"]).is_relative_to(run.run_dir))
+                self.assertTrue(Path(observed["home"]).is_relative_to(run.state["host_dir"]))   # not in the reports
                 self.assertEqual(result["location"], "host")
             finally:
                 run.stage_archive()

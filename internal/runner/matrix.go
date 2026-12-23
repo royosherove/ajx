@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/royosherove/ajx/internal/render"
@@ -41,7 +42,10 @@ func RunMatrix(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if err := CheckFixture(sp, o); err != nil {
 		return nil, err
 	}
-	l, err := AcquireMatrixLock(util.S(util.Get(sp, "trial", "output_dir")))
+	if err := CheckStart(sp, o); err != nil {
+		return nil, err
+	}
+	l, err := AcquireMatrixLock(util.S(util.Get(sp, "trial", "output_dir")), util.S(sp["_output_name"]))
 	if err != nil {
 		return nil, err
 	}
@@ -57,6 +61,46 @@ func CheckFixture(sp M, o MatrixOpts) error {
 	}
 	_, err := spec.FixtureFilter(sp, "")
 	return err
+}
+
+// CheckStart refuses to start an attempt whose cell asks for something ajx
+// would drop, or mounts a folder that is not there. An attempt whose worker,
+// setup or environment profile began is not asked: a rerun only cleans it up. One
+// whose worker would still start is. A folder that [[setup]] or [[preflight]] may
+// still make is asked for right before the worker starts.
+func CheckStart(sp M, o MatrixOpts) error {
+	starts := len(o.Stages) == 0 || util.Contains(o.Stages, "execute") || util.Contains(o.Stages, "prepare")
+	if util.Truthy(sp["_cleanup_only"]) || !starts {
+		return nil
+	}
+	plan, err := spec.RunPlan(sp, o.OnlyCells)
+	if err == nil && o.OnlyRuns != nil {
+		plan, err = onlyRuns(plan, o.OnlyRuns)
+	}
+	if err != nil {
+		return err
+	}
+	var found []string
+	for _, it := range plan {
+		id := util.Str(it.Cell["id"])
+		state := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", fmt.Sprintf("%s-r%d", id, it.Rep), "state.json"))
+		prepare, execute := util.S(util.Get(state, "stages", "prepare", "status")), util.S(util.Get(state, "stages", "execute", "status"))
+		if isTerminal(execute) || execute == "running" || prepare == "interrupted" || prepare != "done" &&
+			(util.Truthy(state["setup_started"]) || util.Truthy(state["environment_contract_sha256"])) {
+			continue
+		}
+		problems := spec.SettingProblems(sp, it.Cell)
+		if prepare == "done" || len(util.List(sp["setup"]))+len(util.List(sp["preflight"])) == 0 {
+			problems = append(problems, spec.MissingMounts(sp, it.Cell)...)
+		}
+		if len(problems) > 0 {
+			found = append(found, "cell "+id+": "+strings.Join(problems, "; "))
+		}
+	}
+	if len(found) > 0 {
+		return spec.Errorf("%s", strings.Join(util.Uniq(found), "; "))
+	}
+	return nil
 }
 
 // matrixInspection is a read-only snapshot taken while the caller holds the
@@ -78,12 +122,14 @@ func InputsSince(sp M) *spec.InputCheck {
 		return c
 	}
 	meta := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "matrix-plan.json"))
-	if saved, ok := meta["task_inputs"]; ok && !PyEqual(saved, TaskInputs(sp)) {
+	if saved, ok := meta["task_inputs"]; ok && !PyEqual(spec.AsToday(sp, saved), TaskInputs(sp)) {
 		c.Changed = append([]string{"the checks, commands or task inputs in " + filepath.Base(util.S(sp["path"])) + " (changed)"}, c.Changed...)
 	}
-	if saved := util.Map(meta["cells_contract"]); len(saved) > 0 {
-		c.Changed = append(c.Changed, ContractChanges(saved, CellsContract(sp))...)
+	out := util.S(util.Get(sp, "trial", "output_dir"))
+	if other := otherTrial(out, meta, sp); other != "" {
+		c.Changed = append(c.Changed, "the trial folder: "+PyRepr(other)+" -> "+PyRepr(filepath.Dir(util.S(sp["path"]))))
 	}
+	c.Changed = append(c.Changed, ContractChanges(SavedContract(out, meta, sp), CellsContract(sp))...)
 	return c
 }
 
@@ -139,21 +185,24 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 			return nil, spec.Errorf("the existing attempts have no recorded task-input contract; " +
 				"use a new output directory, or request only cleanup stages")
 		}
-		if !PyEqual(saved, TaskInputs(sp)) {
+		if !PyEqual(spec.AsToday(sp, saved), TaskInputs(sp)) {
 			return nil, spec.Errorf("verification, setup, preflight, teardown or task inputs changed; " +
 				"use a new output directory, or request only cleanup stages to recover the original attempts")
 		}
 	}
 	if !recovery && util.Truthy(meta["normalized_profiles"]) && hasStates {
 		// A subset run must not replace the only saved inputs for another cell's cleanup.
-		if ProfileContract(util.MapOr(meta["normalized_profiles"])) != ProfileContract(profiles) ||
+		if ProfileContract(util.MapOr(spec.AsToday(sp, meta["normalized_profiles"]))) != ProfileContract(profiles) ||
 			!PyEqual(meta["task_prompt_sha256"], util.Get(sp, "task", "prompt_sha256")) {
 			return nil, spec.Errorf("matrix profiles or task changed; use a new trial output directory " +
 				"or request only cleanup stages to recover the original attempts")
 		}
 	}
-	if !recovery && util.Truthy(meta["cells_contract"]) && hasStates {
-		if changed := ContractChanges(util.MapOr(meta["cells_contract"]), CellsContract(sp)); len(changed) > 0 {
+	if !recovery && hasStates {
+		if other := otherTrial(out, meta, sp); other != "" {
+			return nil, spec.Errorf("this output folder holds the attempts of another trial (%s); give each trial its own trial.output_dir", other)
+		}
+		if changed := ContractChanges(SavedContract(out, meta, sp), CellsContract(sp)); len(changed) > 0 {
 			if len(changed) > 6 {
 				changed = changed[:6]
 			}
@@ -199,6 +248,9 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := run.placeProblem(o.Stages); err != nil {
+			return nil, err
+		}
 		if o.DryRun {
 			continue
 		}
@@ -212,6 +264,14 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 		if len(blocked) > 0 {
 			return nil, &StageRefusalError{RunID: run.RunID, Stages: blocked}
 		}
+		if util.Contains(o.Stages, "verify") {
+			if _, refusal := run.checkAgain(); refusal != "" {
+				if len(plan) > 1 {
+					refusal += ". Nothing was done for the other attempts: name those you mean with --runs"
+				}
+				return nil, &StageRefusalError{RunID: run.RunID, Stages: []string{"verify"}, Reason: refusal}
+			}
+		}
 	}
 	return &matrixInspection{trial: trial, meta: meta, profiles: profiles,
 		out: out, plan: plan, parallel: parallel, recovery: recovery, inputs: inputs}, nil
@@ -222,6 +282,9 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 // inspection and writes nothing. doctor and the console ask it before a start.
 // Whether another ajx is at work there is LockError's answer.
 func OutputError(sp M) error {
+	if err := CheckStart(sp, MatrixOpts{}); err != nil {
+		return err
+	}
 	_, err := inspectMatrix(sp, MatrixOpts{})
 	return err
 }
@@ -249,6 +312,11 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !checked.recovery && !o.DryRun && sp["_version_asked"] == nil {
+		if err := RefuseToday(ctx, sp, log); err != nil {
+			return nil, err
+		}
+	}
 	trial, out, plan := checked.trial, checked.out, checked.plan
 	meta, profiles := checked.meta, checked.profiles
 	parallel, recovery := checked.parallel, checked.recovery
@@ -273,6 +341,28 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			}
 			runs = append(runs, run)
 		}
+		var mu sync.Mutex
+		changed := ""
+		if recovery {
+			if changed = spec.InputList(InputsSince(sp).Changed); changed != "" {
+				changed = "these changed since the attempt was made: " + changed
+			}
+		}
+		for _, run := range runs {
+			run.changed = changed
+			if recovery && changed == "" && run.Auth != nil {
+				if problems := run.Auth.Problems(nil); len(problems) > 0 {
+					run.changed = "its sign-in is not ready here: " + strings.Join(problems, "; ")
+				}
+			}
+			run.pages = func() {
+				mu.Lock()
+				defer mu.Unlock()
+				if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: true, KeptOnly: true, Log: func(string) {}, Ctx: ctx}); err != nil {
+					logf(fmt.Sprintf("[%s] the pages still show the verdict from before these checks: %v", run.RunID, err))
+				}
+			}
+		}
 	}
 	if !recovery {
 		order := make([]any, len(plan))
@@ -294,12 +384,20 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			configurations = append(configurations, rec)
 		}
 		task := util.MapOr(sp["task"])
+		contract, before := CellsContract(sp), util.MapOr(meta["cells_contract"])
+		cells := util.MapOr(contract["cells"])
+		for id, cell := range util.MapOr(before["cells"]) { // a cell that is out of the plan today can come back
+			if _, ok := cells[id]; !ok {
+				cells[id] = cell
+			}
+		}
 		update := M{
-			"trial_id": trial["id"], "product": trial["product"], "trial_file": sp["path"],
+			"trial_id": trial["id"], "product": trial["product"], "trial_file": sp["path"], "output_dir": out,
 			"trial_sha256": sp["sha256"], "task_prompt_sha256": task["prompt_sha256"],
 			"skill_revision": res.Fingerprint(), "order_seed": trial["order_seed"],
 			"order": savedOrder(meta, order, o.OnlyRuns), "parallel": int64(parallel),
-			"cells_contract":      CellsContract(sp),
+			"cells_contract":      contract,
+			"met":                 metIn(sp).record(),
 			"task_inputs":         TaskInputs(sp),
 			"planned_at":          util.Now(),
 			"normalized_profiles": profiles,
@@ -347,9 +445,16 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		run.crowd = together
 	}
 	err = runAll(ctx, runs, parallel, o.Stages, o.KeepWorkspace)
+	for _, run := range runs {
+		if left := LeftRunning(run.State, run.RunDir); left != "" && err != nil { // else the status after the run says it
+			log(fmt.Sprintf("[%s] %s", run.RunID, left))
+		}
+	}
 	since := InputsSince(sp)
-	if !recovery { // cleanup makes no verdict
+	if !recovery || slices.ContainsFunc(runs, func(r *Run) bool { return util.Contains(r.wanted, "verify") }) { // cleanup makes no verdict
 		since.NoteEnd(sp)
+		meta["met"] = metIn(sp).record() // a person can delete a failed attempt's folder before the next run
+		_ = util.WriteJSON(filepath.Join(out, "matrix-plan.json"), meta)
 	}
 	if err != nil {
 		return meta, err
@@ -357,7 +462,10 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if ctx.Err() != nil {
 		return meta, &interruptError{}
 	}
-	if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: o.Synthesize && !recovery, Log: log, Ctx: ctx,
+	// Named stages start what they name: the asks are grouped again only when one of them extracted asks.
+	extracted := slices.ContainsFunc(runs, func(r *Run) bool { return r.extracted })
+	if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: o.Synthesize && !recovery,
+		KeptOnly: len(o.Stages) > 0 && !extracted, Log: log, Ctx: ctx,
 		ChangedSince: spec.InputList(since.Changed)}); err != nil {
 		if util.Interrupted(err) || ctx.Err() != nil {
 			return meta, &interruptError{}
@@ -377,7 +485,11 @@ func recordInputs(sp M, checked *matrixInspection, log func(string)) error {
 	if c.Started {
 		if c.Record == nil {
 			log("This output folder has no record of the files and settings its attempts were made with (an older ajx made it), so " +
-				"ajx cannot tell whether a file, an [env] value or the worker's command changed since. From now on it can.")
+				"ajx cannot tell whether a file, an [env] value, the worker's command, its permissions or its sign-in changed since. " +
+				"From now on it can.")
+		} else if c.Unrecorded(sp) {
+			log("This output folder has no record of the permissions, the [auth] tables and the product version command its attempts " +
+				"were made with (an older ajx made it), so ajx cannot tell whether one of them changed since. From now on it can.")
 		}
 	}
 	return c.Save(sp)

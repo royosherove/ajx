@@ -1,9 +1,7 @@
 package runner
 
 import (
-	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 
 	"github.com/royosherove/ajx/internal/plugin"
@@ -66,6 +64,9 @@ func (r *Run) stopRunnerWorker() string {
 }
 
 func (r *Run) ensureWorkerStopped() error {
+	if r.copied {
+		return nil // the records lead to the worker of the folder this one is a copy of
+	}
 	// A later stage (narration) can have left a container of its own, after
 	// the worker was confirmed stopped and task cleanup ran. That keeps its
 	// own mark, so the task cleanup result is not thrown away.
@@ -88,10 +89,16 @@ func (r *Run) ensureWorkerStopped() error {
 	if ex == nil && r.Status("execute") == "" {
 		return nil // The task was never attempted.
 	}
-	if _, err := os.Lstat(r.processRecordPath()); util.S(ex["process_record"]) != "" && errors.Is(err, os.ErrNotExist) {
+	if util.S(ex["process_record"]) != "" && !util.Launched(r.processRecordPath()) {
 		return r.workerStopped(false, "there is no launch record, and ajx writes it before it starts a worker; no signal sent")
 	}
 	if util.S(ex["process_record"]) != "" {
+		if r.done("execute") && len(util.RecordedWorkerLeft(r.processRecordPath())) > 0 {
+			r.State["worker_left_running"] = true // a check that is asked later may miss it
+			if err := r.save(); err != nil {
+				return err
+			}
+		}
 		// The run may have moved; the record lives beside its current state.
 		if err := util.StopRecordedProcess(r.processRecordPath()); err != nil {
 			return r.workerUnconfirmed(err.Error())
@@ -113,6 +120,9 @@ func (r *Run) ensureWorkerStopped() error {
 			return r.workerUnconfirmed(reason)
 		}
 		if util.RecordedFamilyEnded(r.processRecordPath()) {
+			if r.State["worker_left_running"] == nil {
+				r.State["worker_left_running"] = false
+			}
 			return r.workerStopped(true, util.FamilyEnded)
 		}
 		return r.workerStopped(false, util.UnprovenReason(r.processRecordPath()))
@@ -194,12 +204,22 @@ func (r *Run) removeOwedContainer(keep bool) error {
 // logNotStarted says why a rerun started no worker. The run folder is what a
 // cleanup is retried from: deleting it is no advice before that is done.
 func (r *Run) logNotStarted(stages []string) {
-	if !r.setupStarted() || CleanupOnly(stages) {
+	if !r.setupStarted() && r.EnvironmentProfile == nil || CleanupOnly(stages) {
 		return
 	}
 	or := ""
 	if r.done("archive") {
 		or = " or delete " + r.RunDir
+	}
+	if util.S(util.Get(r.stages(), "prepare", "error")) == cleanedUpFirst {
+		r.Log(fmt.Sprintf("[%s] the worker was not started: %s. "+
+			"For a fresh attempt, use a new output_dir%s", r.RunID, cleanedUpFirst, or))
+		return
+	}
+	if !r.setupStarted() {
+		r.Log(fmt.Sprintf("[%s] the worker was not started: an earlier run was stopped while it prepared the environment, "+
+			"and ajx makes it only once in one attempt. For a fresh attempt, use a new output_dir%s", r.RunID, or))
+		return
 	}
 	r.Log(fmt.Sprintf("[%s] the worker was not started: an earlier run stopped after [[setup]] had begun, "+
 		"and ajx never runs setup twice in one attempt. For a fresh attempt, use a new output_dir%s", r.RunID, or))

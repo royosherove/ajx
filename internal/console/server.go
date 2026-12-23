@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -38,9 +39,14 @@ import (
 // ---------------------------------------------------------------- server
 
 type app struct {
-	trial, token string
-	idle         time.Duration
-	port         int
+	trial string
+	token string // the key: everything the page can do, sent in a header by the page itself
+	view  string // the cookie's value: opens files, never acts (see viewing)
+	idle  time.Duration
+	port  int
+
+	ticketMu sync.Mutex
+	tickets  map[string]time.Time // one-time tickets that no page has used yet, and when each ends
 
 	childMu  sync.Mutex
 	children map[int]*exec.Cmd
@@ -48,6 +54,9 @@ type app struct {
 	lastRequest atomic.Int64 // unix nanoseconds
 	lock        sync.Mutex   // serializes start/again decisions
 	checking    atomic.Bool
+	ctx         context.Context // ends when the console does, and a readiness check with it
+	cancel      context.CancelFunc
+	gate        gate           // closed once the console is: nothing starts after that
 	wg          sync.WaitGroup // background actions
 	shutdown    func()
 }
@@ -102,7 +111,7 @@ func (a *app) background(fn func() error) {
 			}
 		}()
 		err := fn()
-		if err == nil {
+		if err == nil || errors.Is(err, errClosing) {
 			return
 		}
 		if _, ok := asConsoleError(err); ok {
@@ -115,6 +124,7 @@ func (a *app) background(fn func() error) {
 }
 
 const needKey = "this page needs the link printed by `ajx console` (it carries a key)"
+const spentTicket = "this link works once, for two minutes; it was used already or is too old. Run `ajx console open <trial>` for a new one"
 
 type response struct {
 	status int
@@ -141,7 +151,9 @@ func errorResponse(err error) response {
 		if status == 0 {
 			status = 400
 		}
-		return jsonResponse(status, M{"error": ce.Msg}, nil)
+		body := M{"error": ce.Msg}
+		maps.Copy(body, ce.Extra)
+		return jsonResponse(status, body, nil)
 	}
 	return jsonResponse(500, M{"error": fmt.Sprintf("%s: %s", typeName(err), err.Error())}, nil)
 }
@@ -188,8 +200,11 @@ func (a *app) dispatch(r *http.Request) (resp response) {
 	if method == "POST" && path == "/api/session" {
 		return a.session(r)
 	}
-	if !a.authorized(r, method) {
-		return jsonResponse(403, M{"error": needKey}, nil)
+	if !same(r.Header.Get("X-AJX-Token"), a.token) {
+		if !a.viewing(r, method, path) {
+			return jsonResponse(403, M{"error": needKey}, nil)
+		}
+		defer func() { resp.body = a.hideKeys(resp.body) }()
 	}
 	if method == "GET" && strings.HasPrefix(path, "/files/") {
 		return a.file(path[len("/files/"):])
@@ -239,6 +254,9 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 		case "/api/state":
 			snap, err := snapshot(t, 14, a.childPids())
 			return 200, snap, err
+		case "/api/plan-contents":
+			res, err := planContents(t)
+			return 200, res, err
 		case "/api/trial-text":
 			data, err := os.ReadFile(t)
 			if err != nil {
@@ -248,7 +266,12 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 		}
 		return 0, nil, nil
 	}
+	if (path == "/api/stages" || path == "/api/report") && a.checking.Load() {
+		return 0, nil, Conflict("a readiness check or start is already in progress")
+	}
 	switch path {
+	case "/api/ticket":
+		return 200, M{"ok": true, "ticket": a.newTicket()}, nil
 	case "/api/check":
 		if a.checking.Load() {
 			return 0, nil, Conflict("a readiness check is already running")
@@ -256,10 +279,13 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 		if _, err := ensureIdle(t, nil); err != nil {
 			return 0, nil, err
 		}
+		if err := otherCheck(t); err != nil {
+			return 0, nil, err
+		}
 		a.checking.Store(true)
 		a.background(func() error {
 			defer a.checking.Store(false)
-			_, err := check(t, "user")
+			_, err := check(a.ctx, t, "user")
 			return err
 		})
 		return 202, M{"ok": true}, nil
@@ -273,7 +299,7 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 			if _, _, err := preflightStart(t, plan); err != nil {
 				return err
 			}
-			record(t, "user", "start_requested", M{"plan": util.Clip(pstr(body["plan"]), 12)})
+			record(t, "user", "start_requested", M{"plan": util.Clip(pstr(body["plan"]), 12), "pid": os.Getpid()})
 			a.checking.Store(true)
 			return nil
 		}()
@@ -284,7 +310,7 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 		accept := util.Truthy(body["accept_warnings"])
 		a.background(func() error {
 			defer a.checking.Store(false)
-			_, err := start(t, StartOpts{Actor: "user", Via: "console", AcceptWarnings: accept}, plan, "", a.watch)
+			_, err := start(t, StartOpts{Ctx: a.ctx, Actor: "user", Via: "console", AcceptWarnings: accept, gate: &a.gate}, plan, "", a.watch)
 			return err
 		})
 		return 202, M{"ok": true}, nil
@@ -297,9 +323,19 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 	case "/api/again", "/api/restart":
 		return a.again(t, path, body)
 	case "/api/shutdown":
+		// Closing ends a start that still checks. The page says so before it asks; one that did not know is told first.
+		entries, _ := readEntries(t, 0)
+		if waits := ownStart(entries); waits != util.Truthy(body["drops_start"]) {
+			if waits {
+				return 0, nil, Conflict("a start is still being prepared, and closing the console now would drop it")
+			}
+			return 0, nil, Conflict("the start is no longer being prepared: look whether it runs, then close the console")
+		}
+		a.gate.close() // what has not started by now does not start
+		entries, _ = readEntries(t, 0)
 		record(t, "user", "shutdown_requested", nil)
 		time.AfterFunc(300*time.Millisecond, a.shutdown)
-		return 200, M{"ok": true, "reopen": "ajx console open " + ShortTrial(t)}, nil
+		return 200, M{"ok": true, "reopen": "ajx console open " + ShortTrial(t), "dropped": ownStart(entries)}, nil
 	case "/api/stages":
 		entry, err := runStages(t, "user", body["run"], body["stages"], a.watch)
 		return 200, M{"ok": true, "entry": entry}, err
@@ -307,7 +343,7 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 		entry, err := rebuildReports(t, "user", a.watch)
 		return 200, M{"ok": true, "entry": entry}, err
 	case "/api/export":
-		res, err := exportRun(t, "user", body["run"])
+		res, err := exportRun(t, "user", body["run"], util.MapOr(body["replace"]))
 		return 200, res, err
 	case "/api/plan/preview":
 		res, err := savePlan(t, planModel(raw), nil, nil, "user", true)
@@ -384,9 +420,12 @@ func (a *app) again(t, path string, body M) (int, any, error) {
 			if _, err := Stop(t, "user"); err != nil {
 				return err
 			}
-			record(t, "user", "restart_requested", M{"mode": mode, "job_n": job["n"], "plan": util.Clip(pstr(body["plan"]), 12)})
+			record(t, "user", "restart_requested", M{"mode": mode, "job_n": job["n"], "plan": util.Clip(pstr(body["plan"]), 12), "pid": os.Getpid()})
 		} else {
 			if _, err := ensureIdle(t, nil); err != nil {
+				return err
+			}
+			if err := otherCheck(t); err != nil {
 				return err
 			}
 			if _, _, _, err := againPreflight(t, mode, plan); err != nil {
@@ -412,7 +451,8 @@ func (a *app) again(t, path string, body M) (int, any, error) {
 			}
 			time.Sleep(time.Second)
 		}
-		_, err := runAgain(t, AgainOpts{Actor: "user", Via: "console", Mode: mode, AcceptWarnings: accept}, plan, a.watch)
+		_, err := runAgain(t, AgainOpts{Ctx: a.ctx, Actor: "user", Via: "console", Mode: mode, AcceptWarnings: accept,
+			left: restart, gate: &a.gate}, plan, a.watch)
 		return err
 	})
 	return 202, M{"ok": true}, nil
@@ -430,8 +470,8 @@ func restartPreflight(t string, sp M, mode string, plan *string) error {
 			"Look at the Plan tab, then restart.", shown, util.Clip(planSha(t, sp), 12))
 	}
 	if mode == "same-folder" && outputDir(t, sp) != configuredOutput(t, sp) {
-		return Errorf(goesOn + "the trial file names another output folder now, so a restart here would start " +
-			"the whole trial there. Put the old output_dir back, or restart in a fresh folder.")
+		return Errorf(goesOn + "the trial file names another output folder now, or a link on the way there was changed, so a restart here would start " +
+			"the whole trial there. Put the old output_dir or link back, or restart in a fresh folder.")
 	}
 	if _, _, _, err := againPreflight(t, mode, plan); err != nil {
 		if ce, ok := asConsoleError(err); ok {
@@ -462,20 +502,62 @@ func (a *app) cookie(r *http.Request) string {
 
 func same(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
 
-func (a *app) authorized(r *http.Request, method string) bool {
-	if same(r.Header.Get("X-AJX-Token"), a.token) {
-		return true
-	}
-	// Opened links (reports, logs) carry the session cookie; actions always need the header.
-	return method == "GET" && same(a.cookie(r), a.token)
+// viewing: a link opened from the page (a report, a log, a worker's file), in a
+// tab that has only the cookie. A browser sends the cookie to every other server
+// on 127.0.0.1 too, so its value opens these files and nothing else.
+func (a *app) viewing(r *http.Request, method, path string) bool {
+	file := strings.HasPrefix(path, "/files/") || strings.HasPrefix(path, "/logs/") || strings.HasPrefix(path, "/workspace/")
+	return method == "GET" && file && same(a.cookie(r), a.view)
 }
 
+// A console's key in a file: in its link, in its header, or in server.json and
+// copies of it (quoted again inside JSON or HTML, or printed by Python).
+var fileKey = regexp.MustCompile(`(#token=|X-AJX-Token: ?|token\\*(?:"|'|&quot;|&#34;|&#39;|&#x27;)[ \t\r\n]*:[ \t\r\n]*\\*(?:"|'|&quot;|&#34;|&#39;|&#x27;))[A-Za-z0-9_-]{32}(_?(?:[^A-Za-z0-9_-]|$))`)
+
+// hideKeys: a file can hold this console's key or another one's (a trial made
+// inside a workspace has its own), and the cookie must not lead to either.
+func (a *app) hideKeys(data []byte) []byte {
+	data = bytes.ReplaceAll(data, []byte(a.token), []byte("(key hidden)"))
+	return fileKey.ReplaceAll(data, []byte("${1}(key hidden)${2}"))
+}
+
+// newTicket is what the browser gets on its command line, where other users of
+// the machine can read it: worth the key once, for two minutes.
+func (a *app) newTicket() string {
+	ticket := newToken()
+	a.ticketMu.Lock()
+	defer a.ticketMu.Unlock()
+	a.tickets[ticket] = time.Now().Add(2 * time.Minute)
+	return ticket
+}
+
+func (a *app) useTicket(ticket string) bool {
+	a.ticketMu.Lock()
+	defer a.ticketMu.Unlock()
+	ends, ok := a.tickets[ticket]
+	delete(a.tickets, ticket)
+	return ok && time.Now().Before(ends)
+}
+
+// session lets a page in that has the key or a ticket. A ticket's page gets the
+// key in the answer.
 func (a *app) session(r *http.Request) response {
-	if !same(r.Header.Get("X-AJX-Token"), a.token) {
+	body, _, err := readBody(r)
+	if err != nil {
+		return errorResponse(err)
+	}
+	answer := M{"ok": true}
+	ticket, _ := body["ticket"].(string)
+	if a.useTicket(ticket) {
+		answer["token"] = a.token
+	} else if !same(r.Header.Get("X-AJX-Token"), a.token) {
+		if ticket != "" {
+			return jsonResponse(410, M{"error": spentTicket}, nil)
+		}
 		return jsonResponse(403, M{"error": needKey}, nil)
 	}
-	cookie := fmt.Sprintf("ajx_console_%d=%s; HttpOnly; SameSite=Lax; Path=/", a.port, a.token)
-	return jsonResponse(200, M{"ok": true}, map[string]string{"Set-Cookie": cookie})
+	cookie := fmt.Sprintf("ajx_console_%d=%s; HttpOnly; SameSite=Lax; Path=/", a.port, a.view)
+	return jsonResponse(200, answer, map[string]string{"Set-Cookie": cookie})
 }
 
 func readBody(r *http.Request) (M, []byte, error) {
@@ -611,15 +693,22 @@ func ping(info M, timeout time.Duration) bool {
 // pingIdentity asks the server on info's port, with info's session key, who it
 // is: its answer ({ok, pid, trial}), or nil when no console accepts that key.
 func pingIdentity(info M, timeout time.Duration) M {
+	return askServer(info, "GET", "/api/ping", nil, timeout)
+}
+
+// askServer sends one request with info's session key to the server on info's
+// port: its answer, or nil when it did not say ok.
+func askServer(info M, method, path string, body io.Reader, timeout time.Duration) M {
 	port, ok := intOf(info["port"])
 	if !ok || port == 0 {
 		return nil
 	}
-	req, err := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%d/api/ping", port), nil)
+	req, err := http.NewRequest(method, fmt.Sprintf("http://127.0.0.1:%d%s", port, path), body)
 	if err != nil {
 		return nil
 	}
 	req.Header.Set("X-AJX-Token", pstr(info["token"]))
+	req.Header.Set("Content-Type", "application/json")
 	client := &http.Client{Timeout: timeout, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}}
 	res, err := client.Do(req)
 	if err != nil {
@@ -698,7 +787,8 @@ func newServer(trial string, port int, idle time.Duration, foreground bool) (*se
 	if err != nil {
 		return nil, err
 	}
-	a := &app{trial: trial, token: newToken(), idle: idle, children: map[int]*exec.Cmd{}}
+	a := &app{trial: trial, token: newToken(), view: newToken(), idle: idle, tickets: map[string]time.Time{}, children: map[int]*exec.Cmd{}}
+	a.ctx, a.cancel = context.WithCancel(context.Background())
 	a.touch()
 	a.port = ln.Addr().(*net.TCPAddr).Port
 	srv := &http.Server{Handler: a, ReadHeaderTimeout: 30 * time.Second}
@@ -740,8 +830,20 @@ func (s *server) shutdown() {
 	})
 }
 
-// finish removes server.json when it is still this server's and journals the stop.
+// finish ends the readiness check that still runs, removes server.json when it is still this server's and journals the stop.
+// A start that still waits or checks ends here: the journal says so.
 func (s *server) finish() {
+	s.app.gate.close()
+	s.app.cancel()
+	for end := time.Now().Add(checkEnds + time.Second); checksRunning.Load() > 0 && time.Now().Before(end); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if exists(s.app.trial) {
+		entries, _ := readEntries(s.app.trial, 0)
+		if ownStart(entries) {
+			recordDropped(s.app.trial, "the console was closed", os.Getpid())
+		}
+	}
 	info := readMap(serverPath(s.app.trial))
 	if pid, _ := intOf(info["pid"]); pid == os.Getpid() {
 		os.Remove(serverPath(s.app.trial))
@@ -749,7 +851,22 @@ func (s *server) finish() {
 	record(s.app.trial, "console", "console_stopped", nil)
 }
 
-func openBrowser(link string) {
+func ticketLink(port any, ticket string) string {
+	return fmt.Sprintf("http://127.0.0.1:%v/#ticket=%s", port, ticket)
+}
+
+// browserLink is a link for the browser's command line, with a one-time ticket
+// in place of the key; "" when the console on info's port gives none (an older ajx, or one that is ending).
+func browserLink(info M) string {
+	ticket := util.S(askServer(info, "POST", "/api/ticket", strings.NewReader("{}"), 5*time.Second)["ticket"])
+	if ticket == "" {
+		return ""
+	}
+	return ticketLink(info["port"], ticket)
+}
+
+// openBrowser is a variable for the tests.
+var openBrowser = func(link string) {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":
@@ -817,7 +934,7 @@ func Serve(trial string, o ServeOpts) error {
 		fmt.Println(link)
 	}
 	if o.OpenBrowser {
-		openBrowser(link)
+		openBrowser(ticketLink(s.app.port, s.app.newTicket()))
 	}
 	err = s.serve()
 	s.finish()
@@ -872,7 +989,8 @@ func ForegroundArgv(trial string, port int, openBrowser bool) []string {
 
 // OpenConsole reuses this trial's console or starts one in the background
 // (`ajx console serve <trial> --port N`, detached); returns its server info,
-// with "started": true when it was started now. A console that serves the trial
+// with "started": true when it was started now and "not_opened": true when it
+// gave no link that is safe on the browser's command line. A console that serves the trial
 // but cannot be reached (server.json is gone or it does not answer) is stopped
 // first, so a trial never gets a second one.
 func OpenConsole(trial string, o OpenOpts) (M, error) {
@@ -947,7 +1065,11 @@ func OpenConsole(trial string, o OpenOpts) (M, error) {
 		}
 	}
 	if o.OpenBrowser {
-		openBrowser(util.S(info["url"]))
+		if link := browserLink(info); link != "" {
+			openBrowser(link)
+		} else {
+			info["not_opened"] = true
+		}
 	}
 	return info, nil
 }

@@ -131,7 +131,17 @@ func TestSaveWritesTheFileAndThePromptAndRecordsTheChange(t *testing.T) {
 
 func TestAnOutputFolderWithAttemptsTakesOnlyMoreAttemptsNewWorkersOrAnotherFolder(t *testing.T) {
 	d := newDemo(t, "0")
-	d.recordAttempt()
+	out := d.recordAttempt()
+	m := d.model()
+	psub(m, "reporter").Set("model", "demo-model")
+	original, _ := os.ReadFile(d.trial)
+	if _, err := save(d.trial, m, d.sha(), d.promptSha()); err != nil { // no reporter has reported yet: another may
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(d.trial, original, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeJSONFile(t, filepath.Join(out, "runs", "demo-r1", "asks.json"), M{"extraction_status": "ok"})
 	for i, edit := range []func(m *planedit.Dict){
 		func(m *planedit.Dict) { pworker(m, 0).Set("model", "other") },
 		func(m *planedit.Dict) { pcheck(m, 0).Set("expect_exit", int64(3)) },
@@ -144,7 +154,7 @@ func TestAnOutputFolderWithAttemptsTakesOnlyMoreAttemptsNewWorkersOrAnotherFolde
 			t.Fatalf("edit %d: %v", i, err)
 		}
 	}
-	m := d.model()
+	m = d.model()
 	psub(m, "run").Set("attempts", int64(2))
 	extra := planedit.DeepCopy(pworker(m, 0)).(*planedit.Dict)
 	extra.Set("id", "demo-two")
@@ -248,6 +258,38 @@ func TestACRLFTrialSavesThePromptAndTheFileTogether(t *testing.T) {
 	}
 	if got := util.Int(util.Get(d.spec(), "trial", "timeout_seconds"), 0); got != 180 {
 		t.Fatalf("timeout %d", got)
+	}
+}
+
+// Every save of the page keeps the kind of line end a file has.
+func TestTheEditorKeepsTheLineEnds(t *testing.T) {
+	windows := func(text string) bool {
+		return strings.Contains(text, "\r\n") && strings.Count(text, "\r\n") == strings.Count(text, "\n") && !strings.Contains(text, "\r\r")
+	}
+	for _, ends := range []string{"\n", "\r\n"} {
+		d := newDemo(t, "0")
+		d.write(strings.ReplaceAll(d.text(), "\n", ends))
+		os.WriteFile(d.promptPath(), []byte("Line one."+ends+"Line two."+ends), 0o644)
+		check := func(what string, err error) {
+			t.Helper()
+			prompt, _ := os.ReadFile(d.promptPath())
+			if err != nil || windows(d.text()) != (ends == "\r\n") || windows(string(prompt)) != (ends == "\r\n") {
+				t.Fatalf("%s with %q: %v\n%q\n%q", what, ends, err, d.text(), prompt)
+			}
+		}
+		m := d.model()
+		psub(m, "task").Set("prompt", "A different task.\nIn two lines.\n")
+		psub(m, "run").Set("minutes", int64(3))
+		_, err := save(d.trial, m, d.sha(), d.promptSha())
+		check("the plan", err)
+		_, err = saveSettings(d.trial, M{"repetitions": int64(2)}, d.sha(), "user")
+		check("the settings", err)
+		_, err = saveTrialText(d.trial, strings.ReplaceAll(d.text(), "\r\n", "\n")+"# seen\n", d.sha(), "user")
+		check("the text", err)
+		_, err = freshOutput(d.trial, d.sha(), "user")
+		check("a fresh folder", err)
+		_, err = savePrompt(d.trial, "Third task.\nTwo lines.", d.promptSha(), "user")
+		check("the prompt", err)
 	}
 }
 

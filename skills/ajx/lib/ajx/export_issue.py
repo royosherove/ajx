@@ -14,14 +14,16 @@ secret, and it keeps the rest of the command output: the text must be read befor
 Nothing here opens a network connection or files anything.
 """
 
+import base64
 import itertools
 import json
 import os
 import re
 from pathlib import Path
 
+from . import issue_names
 from .envcheck import task_outcome
-from .export import ExportError, load_rules, rewrite_paths
+from .export import ExportError, _repair, load_rules, make_dest, rewrite_paths
 
 ASK_ID = re.compile("ASK-[0-9]{1,9}")
 _ANY_CASE_ASK_ID = re.compile("[Aa][Ss][Kk]-[0-9]{1,9}")
@@ -30,8 +32,12 @@ MAX_LINES, HEAD_LINES, TAIL_LINES = 20, 12, 7   # a cut block keeps 12 + marker 
 MAX_LINE = 200          # characters kept of one line
 MAX_SPAN = 200          # characters kept of a one-line value (title, product, ids)
 WRAP = 100              # prose is wrapped to this width inside its block
+MAX_PART = 10000        # characters read at each end of a longer text
 MAX_EVENTS = 5          # evidence events shown in full
 MAX_LISTED = 20         # further event ids named
+READ_FIRST = """> **Read all of this text before you post it.** AJX removed what looked like a secret, but it can miss one.
+> A password, a token or a key may still stand below. Take it out by hand, then delete this note.
+"""
 FOLLOW_UP = "ajx ci trial.toml --output <new-folder>"
 
 
@@ -52,15 +58,20 @@ _ACCOUNT_WORDS = ("(?:" + "|".join([_ci("user"), _ci("login"), _ci("account"), _
                   + _ci("name") + "|" + _ci("id") + "))?")
 _SEP = "\\\\{0,8}[\"']?\\]?[ \\t]*[:=][ \\t]*"
 _QUOTED = "(?:\"(?:[^\"\\\\\\n]|\\\\[^\\n])*\"|'[^'\\n]*')[^ \\t\\n,;})\\]]*"   # with what is glued to the closing quote
+# What is hidden before the rules run: in quotes, in no quotes, in quotes that are escaped (then the rest of a line
+# may be the same text, and goes with it).
+_HIDDEN, _HIDDEN_BARE, _HIDDEN_ESCAPED = "\ue001", "\ue002", "\ue003"
+_ANY_HIDDEN = re.compile("[\ue001-\ue003]")
+_GONE = "[\ue001\ue003][^ \\t\\n,;})\\]\\\\]*"
 # After name= or name: a quoted value, a YAML block, the rest of the line, or else the next line: when in doubt, mask.
-_VALUE = "(?:" + _QUOTED + "|[|>][-+]?[ \\t]*\\n(?:[ \\t]+[^\\n]*\\n?)+|[^\\n]+|\\n[^\\n]+)"
+_VALUE = "(?:\ue001[^ \\t\\n,;})\\]\\\\]*|" + _QUOTED + "|[|>][-+]?[ \\t]*\\n(?:[ \\t]+[^\\n]*\\n?)+|[^\\n]+|\\n[^\\n]+)"
 # A value between escaped quotes, as in a JSON text inside a JSON text: \\"value\\".
 _ESCAPED = "\\\\{1,8}\"[^\"\\\\\\n]*(?:\\\\{1,8}[^\"\\\\\\n][^\"\\\\\\n]*)*\\\\{1,8}\""
 # A flag's value: quoted (to the end of the line when the quote stays open), on the next line after a
 # shell line continuation, or one word. A word that
 # starts with << opens a here-document or is <<<, and a lone < is a redirect: not a value. After { or [
 # the value is somewhere inside: the rest of the line.
-_FLAG_VALUE = "(?:" + _QUOTED + "|" + _ESCAPED + "[^ \\t\\n\\]\\\\]*|\\\\{1,8}\"[^\\n]*|\"[^\"\\n]*|'[^'\\n]*|\\\\\\n[ \\t]*[^ \\t\\n]+|[{\\[][^\\n]*|(?:[^ \\t\\n\\]<]|<[^ \\t\\n\\]<])[^ \\t\\n\\]]*)"
+_FLAG_VALUE = "(?:" + _GONE + "|" + _QUOTED + "|" + _ESCAPED + "[^ \\t\\n\\]\\\\]*|\\\\{1,8}\"[^\\n]*|\"[^\"\\n]*|'[^'\\n]*|\\\\\\n[ \\t]*[^ \\t\\n]+|[{\\[][^\\n]*|(?:[^ \\t\\n\\]<]|<[^ \\t\\n\\]<])[^ \\t\\n\\]]*)"
 # "user:pass word", in quotes as a whole.
 _QUOTED_PAIR = ("(?:\"[^\"\\\\\\n:]{1,64}:(?:[^\"\\\\\\n]|\\\\[^\\n])*\"|'[^'\\n:]{1,64}:[^'\\n]*'"
                 "|\\\\{1,8}\"[^\"\\\\\\n:]{1,64}:[^\"\\\\\\n]*(?:\\\\{1,8}[^\"\\\\\\n][^\"\\\\\\n]*)*\\\\{1,8}\")")
@@ -81,7 +92,7 @@ _KEY_BLOCK = _DASHES + _ci("begin") + _KEY_WORDS
 _VALUE = ("(?:\\\\{0,8}[\"']?\\n?[ \\t]*" + _KEY_BLOCK + "(?:[\\s\\S]*?" + _DASHES + _ci("end") + _KEY_WORDS + "|[\\s\\S]*)|"
           + _VALUE + ")")
 # The value of a name in the next item of a list, or in a "value" field beside a "name" field.
-_PAIR_VALUE = "(?:" + _QUOTED + "|" + _ESCAPED + "[^ \\t\\n,;})\\]\\\\]*)"
+_PAIR_VALUE = "(?:" + _GONE + "|" + _QUOTED + "|" + _ESCAPED + "[^ \\t\\n,;})\\]\\\\]*)"
 _PAIR_NAME = "(?:" + _ci("authorization") + "|" + _SECRET_WORDS + _NAME + "|-" + _ci("key") + ")"
 _HOMES = "(/" + _ci("home") + "/|/" + _ci("users") + "/)"
 _WIN_HOMES = "(\\\\{1,4}" + _ci("users") + "\\\\{1,4})"
@@ -138,7 +149,7 @@ MASK_RULES = (
     ("secret", "(" + _EXACT_WORDS + _SEP + ")" + _VALUE, _S),
     # DATABASE_KEY=value, pw=value: up to the end of the word. A bare PRIMARY_KEY or CACHE_KEY names no secret.
     ("", "(?:^|[^A-Za-z0-9_])(?:PRIMARY|FOREIGN|SORT|PARTITION|CACHE)_KEY", ""),
-    ("secret", "([A-Z0-9]_KEY" + _SEP + "|" + _ci("pw") + "=)(?:" + _QUOTED + "|" + _ESCAPED + "|[^ \\t\\n\"';|&)\\\\=][^ \\t\\n\"';|&)\\\\]*)", _S),
+    ("secret", "([A-Z0-9]_KEY" + _SEP + "|" + _ci("pw") + "=)(?:" + _GONE + "|" + _QUOTED + "|" + _ESCAPED + "|[^ \\t\\n\"';|&)\\\\=][^ \\t\\n\"';|&)\\\\]*)", _S),
     # A list with one argument on a line: - --password, - value.
     ("secret", "(-[ \\t]+[\"']?--?" + _NAME + "(?:" + _SECRET_WORDS + _NAME + "|" + _EXACT_WORDS + ")[\"']?[ \\t]*\\n[ \\t]*-[ \\t]+)[^- \\t\\n][^\\n]*", _S),
     # A header as a pair, 'X-Acme-Key', 'value', or as {"name": "Authorization", "value": "..."}.
@@ -168,12 +179,13 @@ MASK_RULES = (
 _NOT_ITS_VALUE = re.compile("((?:(?:^|[^A-Za-z0-9_\\\\-]|\\\\[nrt])(?:[A-Za-z0-9_]{1,40}(?:-[A-Za-z0-9_]{1,40}){0,5}-passwords?|ldappasswd)|(?:^|\\n|\\\\n)-sshpass)|[\"'][A-Za-z0-9_][A-Za-z0-9_-]{0,60})((?:[ \\t]+|" + _ITEM_END + ")\\\\{0,8}[\"']?(?:-[A-Za-z]|--?[a-z][a-z-]{2,40})(?:[ \\t=]|\\\\{0,8}[\"']))")
 _STOP = "\ue000"
 
+_CUT_ALREADY = re.compile("\\.\\.\\. \\[([0-9]{1,15}) more chars\\]\\Z")
 _MARKERS = "<(?:private key|secret|account|user|email) removed>"
 _MARKER = re.compile(_MARKERS)
 # Later passes, over the masked text. A rule is (kept)(value) or (kept)(value)(kept): the value becomes a
 # secret marker. A rule with no group keeps its match as it is.
 _EDGE = "(?:^|[^A-Za-z0-9_.-]|\\\\[nrt])"   # the command word does not sit inside another word; it may follow a written-out line end
-_REST = "[^\\n;|&]{0,200}?"   # the rest of one command
+_REST = "(?:[^\\n;|&]|\\\\\\n){0,200}?"   # the rest of one command
 # First a value sent to a command that reads a password from its input: echo VALUE | docker login
 # --password-stdin, and the same with <<< VALUE. After echo, a lone $VARIABLE holds no value and stays.
 _READS_INPUT = "(?:" + "|".join([_ci(w) for w in ("stdin", "login", "passw", "passphrase", "secret", "token",
@@ -311,8 +323,10 @@ _ITEM_GAP = "(?:[ \\t\\n]|\\\\{1,8}[nrt])*"
 _KEY_NAME = "\\\\{0,8}[\"'][A-Za-z_]{1,30}\\\\{0,8}[\"']" + _ITEM_GAP + ":" + _ITEM_GAP
 # From one item of a list to the next. "command": "redis-cli", "args": ["-a", "value"] is one list too.
 _TO_ITEM = re.compile(_ITEM_GAP + "(?:[,:]" + _ITEM_GAP + "(?:" + _KEY_NAME + "\\[" + _ITEM_GAP + "\\]" + _ITEM_GAP + "," + _ITEM_GAP + "){0,9}(?:" + _KEY_NAME + ")?|\\]" + _ITEM_GAP + "," + _ITEM_GAP + _KEY_NAME
-                      + "|\\][ \\t]*\\n[ \\t]*args:[ \\t]*)(?:\\[" + _ITEM_GAP + ")?")
-_TO_YAML_ITEM = re.compile("[ \\t]*(?:\\n|\\\\{1,8}n)[ \\t]*-[ \\t]+")
+                      + "|\\][ \\t]*\\n[ \\t]*args:[ \\t]*|\\)[ \\t\\n]*\\.args?\\([ \\t\\n&]*)(?:\\[" + _ITEM_GAP + ")?")
+_TO_YAML_ITEM = re.compile("[ \\t]*(?:\\n|\\\\{1,8}n)(?:[ \\t]*args:[ \\t]*\\n)?[ \\t]*-[ \\t]+")   # Kubernetes: command: and args: are one list
+_FOLDED = re.compile("(:[ \\t]*>[-+0-9]{0,2}[ \\t]*\\n)([ \\t]+[^\\n]*(?:\\n[ \\t]+[^\\n]*)*)")   # YAML: the lines under "command: >" are one
+_ARGS_FIRST = re.compile("[\"']args[\"'][ \\t\\n]*:[ \\t\\n]*\\[[ \\t\\n]*([^\\[\\]]*)\\][ \\t\\n]*,[ \\t\\n]*[\"']command[\"'][ \\t\\n]*:[ \\t\\n]*[\"'](?:[^\"' \\t\\n]*/)?([A-Za-z0-9_.-]+)[\"']")   # {"args": [...], "command": "mysql"}
 _YAML_ITEM = re.compile("(?:[^ \\t\\n\\\\]|\\\\+[^n\\n\\\\])+(?:[ \\t]+(?:[^ \\t\\n\\\\]|\\\\+[^n\\n\\\\])+)*")
 _OPENS = re.compile("[A-Za-z$]{0,2}(\\\\{0,8})([\"'])")   # with a prefix, as in f"..." and b'...'
 _CLOSES = re.compile("(?:\\\\{0,8}[\"'])+")
@@ -338,6 +352,7 @@ _BLANK = re.compile("[ \\t]+")
 _RUNS_STRING = re.compile("-[a-z]{0,3}c")   # sh -c "...": another command
 _PORT = re.compile("[0-9]{1,5}")
 _MOST_STEPS = 40   # a word of more pieces than this is read to the end of its line, so that overlapping words stay cheap
+_LONGEST = 300   # how far the end of such a string is looked for
 _LIST_ENDS = ("&&", "||", ";", "|", "&")
 
 
@@ -421,7 +436,7 @@ def _shell_word(text, at, inside):
         inner = _INNER_QUOTE.match(text, i)
         if inner:
             after = inner.end()
-            end = text.find(inner.group(), after, line_end)
+            end = text.find(inner.group(), after, min(line_end, after + _LONGEST))
             i, after_string = (end + len(inner.group()) if end >= 0 else max(after, line_end) if starts else after), True
             continue
         between = _OTHER_QUOTES.match(text, i) if not starts else None
@@ -518,12 +533,12 @@ def _password_flag(tool, word):
 def _tool_spans(text, at, tool, next_word, inside, seen, spans):
     """Collect where the passwords of one command are; `at` is the first word after the tool's name. A string
     that may hold flags of the same command ("mysql " + " -pvalue", -ArgumentList "-uroot -pvalue") is read too."""
-    more = [(at, not tool.needs)]
+    more = [(at, not tool.needs, next_word, inside)]
     while more:
-        _read_words(text, *more.pop(), tool, next_word, inside, seen, spans, more)
+        _read_words(text, *more.pop(), tool, seen, spans, more)
 
 
-def _read_words(text, at, met, tool, next_word, inside, seen, spans, more):
+def _read_words(text, at, met, next_word, inside, tool, seen, spans, more):
     def read(at):
         key = (next_word, inside, at)
         if key not in seen:
@@ -559,9 +574,9 @@ def _read_words(text, at, met, tool, next_word, inside, seen, spans, more):
             return   # the command that sshpass starts
         last, plain, before, at = before, plain and word[:1] != "-", word, following
         if not hit:
-            if next_word is _shell_word and start > found_at and (word[:1] in (" ", "\t") or " -" in word or word[:1] == "-" and " " in word) \
+            if next_word is not _yaml_item and start > found_at and (word[:1] in (" ", "\t") or " -" in word or word[:1] == "-" and " " in word) \
                     and not _RUNS_STRING.fullmatch(last):
-                more.append((start + len(word) - len(word.lstrip(" \t")), met))
+                more.append((start + len(word) - len(word.lstrip(" \t")), met, _shell_word, inside or next_word is _list_item))
             continue
         flag, sep, cut = hit
         if cut >= 0:
@@ -580,10 +595,11 @@ def _read_words(text, at, met, tool, next_word, inside, seen, spans, more):
                 before, at = "", value[1]
 
 
-def _mask_tools(text, counts):
-    """Mask the password argument of the tools in TOOLS, on a command line, in a command inside a string and in
+def _tool_places(text):
+    """Spans of the password argument of the tools in TOOLS, on a command line, in a command inside a string and in
     a list of arguments. Every name is read on its own, so a value read too far never hides the next command."""
-    spans, seen, line_end, quote = [], {}, -1, -1
+    spans, seen, line_end, line_start, quote = [], {}, -1, 0, -1
+    text = _FOLDED.sub(lambda m: m.group(1) + m.group(2).replace("\n", " "), text)
     for run in _RUN.finditer(text):
         name, at = run.group().lower(), run.end()
         if text[at:at + 1] not in (" ", "\t", "\n", "\\", "\"", "'", "`", "^", ","):
@@ -599,7 +615,7 @@ def _mask_tools(text, counts):
             continue
         if run.start() > line_end:
             line_end = _line_end(text, at)
-            start = text.rfind("\n", 0, run.start()) + 1
+            start = line_start = text.rfind("\n", 0, run.start()) + 1
             quotes = [q for q in (text.find("\"", start, line_end), text.find("'", start, line_end)) if q >= 0]
             quote = min(quotes) if quotes else line_end
         inside, next_word = quote < run.start(), _shell_word
@@ -609,7 +625,8 @@ def _mask_tools(text, counts):
             gap = _TO_ITEM.match(text, at)
             if gap:
                 next_word, at = _list_item, gap.end()
-        plain = before == "[" and _PLAIN_ITEMS.match(text, at)
+        near = max(line_start, run.start() - 200)
+        plain = text.rfind("[", near, run.start()) > text.rfind("]", near, run.start()) and _PLAIN_ITEMS.match(text, at)
         if plain:
             next_word, at = _list_item, plain.end()   # [redis-cli, -a, value]
         lines = _TO_YAML_ITEM.match(text, at)
@@ -622,6 +639,14 @@ def _mask_tools(text, counts):
             at = gap
         for tool in tools:
             _tool_spans(text, at, tool, next_word, inside, seen, spans)
+    for match in _ARGS_FIRST.finditer(text):
+        for tool in _TOOLS.get(match.group(2).lower(), ()):
+            _tool_spans(text, match.start(1), tool, _list_item, True, seen, spans)
+    return spans
+
+
+def _hide(text, spans, found, marker=_S):
+    """The text with a marker for each span; overlapping spans get one. What is a marker already stays."""
     out, last, i = [], 0, 0
     spans.sort()
     while i < len(spans):
@@ -631,9 +656,8 @@ def _mask_tools(text, counts):
             i += 1
         if start == end or _MASKED_ALREADY.fullmatch(text, start, end):
             continue
-        if counts is not None:
-            counts["secret"] = counts.get("secret", 0) + 1
-        out.append(text[last:start] + _S)
+        found.append(text[start:end])
+        out.append(text[last:start] + (marker or (_HIDDEN if text[start] in "\"'" else _HIDDEN_ESCAPED if text[start] == "\\" else _HIDDEN_BARE)))
         last = end
     out.append(text[last:])
     return "".join(out)
@@ -661,7 +685,7 @@ def _compile_mask():
 _MASK, _MASK_TABLE = _compile_mask()
 
 
-def _mask_here_documents(text, counts):
+def _mask_here_documents(text, found):
     """Mask the lines between <<WORD and the line that is WORD, for a command that reads a password from
     its input. With no such line within _HERE_LINES lines the text stays as it is."""
     out, pos = [], 0
@@ -683,43 +707,61 @@ def _mask_here_documents(text, counts):
         body = text[match.end():end - len(line_end)] if end > match.end() else ""
         if not body or _MASKED_ALREADY.fullmatch(body):
             continue
-        if counts is not None:
-            counts["secret"] = counts.get("secret", 0) + 1
+        found.append(body)
         out.append(text[pos:match.end()] + _S)
         pos = end - len(line_end)
     out.append(text[pos:])
     return "".join(out)
 
 
-def mask(text, counts=None):
-    """Replace what the patterns find with markers; count hits per kind in `counts`."""
+def mask(text, counts=None, found=None, named=False, known=()):
+    """Replace what the patterns find with markers; count hits per kind in `counts`, and collect the values
+    taken for a secret in `found`. `named`: the text is what a command that names a secret printed.
+    `known`: values that are secret wherever they stand."""
+    found = [] if found is None else found
+
     def sub(match):
         for outer, keep, kind, replacement, uuid_tail in _MASK_TABLE:
             if match.group(outer) is not None:
                 if not kind or (uuid_tail and _UUID_HEAD.fullmatch(match.string, max(0, match.start() - 24), match.start())):
                     return match.group(0)
-                if counts is not None:
+                kept = match.group(keep) if keep else ""
+                value = match.group(0)[len(kept):]
+                if kind == "secret":
+                    found.append(value)
+                elif counts is not None:
                     counts[kind] = counts.get(kind, 0) + 1
-                return (match.group(keep) if keep else "") + replacement
+                return kept + replacement
         return match.group(0)
 
     def later(match):
         groups = [g for g in match.groups() if g is not None]
         if not groups or _MASKED_ALREADY.fullmatch(groups[1]):
             return match.group(0)   # a rule that keeps its match, or an earlier pass has masked it
-        if counts is not None:
-            counts["secret"] = counts.get("secret", 0) + 1
+        found.append(groups[1])
         return groups[0] + _S + "".join(groups[2:])
+    text = shorten(text)
+    before = text.count(_S)
+    # What is hidden first is one character while the rules run, as they take a value up to the next blank.
+    text = _ANY_HIDDEN.sub("\ufffd", text)
+    text = _hide(text, issue_names.structures(text), found, None)
     if _STOP not in text:
         text = _MASK.sub(sub, _NOT_ITS_VALUE.sub("\\1" + _STOP + "\\2", text)).replace(_STOP, "")
     else:
         text = _MASK.sub(sub, text)
+    text = _ANY_HIDDEN.sub(_S, text)
     if "<<" in text:
-        text = _mask_here_documents(text, counts)
+        text = _mask_here_documents(text, found)
     if "|" in text or "<<<" in text:   # every input rule needs a | or a <<<
         text = _LATER[0].sub(later, text)
-    text = _mask_tools(text, counts)
+    alone = issue_names.lines_alone(text)
+    text = _hide(text, _tool_places(text) + (_tool_places(alone) if alone != text else []), found)
     text = _LATER[1].sub(later, text)
+    for value in known:
+        text = text.replace(value, _S)
+    text = _hide(text, issue_names.nearby(text, named), found)
+    if counts is not None and text.count(_S) > before:
+        counts["secret"] = counts.get("secret", 0) + text.count(_S) - before
     return text
 
 
@@ -735,7 +777,7 @@ _COLOR = re.compile("\x1b\\[[0-9;?]{0,40}[A-Za-z]")
 def clean(text):
     """Line ends as \\n; terminal color codes dropped; control, surrogate and bidirectional-override
     characters as one U+FFFD per run."""
-    text = _COLOR.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))
+    text = _COLOR.sub("", text.replace("\r\n", "\n").replace("\r", "\n").replace("\u00a0", " "))
     out, last_bad = [], False
     for ch in text:
         bad = _bad_char(ch)
@@ -753,6 +795,28 @@ def _keep(text, limit):
         if marker.start() < limit < marker.end():
             return marker.end()
     return limit
+
+
+def _last(text, characters):
+    """Just behind the last of the characters; 0 when there is none."""
+    return max(map(text.rfind, characters)) + 1
+
+
+def shorten(text):
+    """A text from the run, ready for the mask. Its end may have been cut already ("... [N more chars]", when the
+    run was recorded), in the middle of a secret that no longer looks like one: the piece in front of the cut goes.
+    The middle of a very long text goes too, as little of it is shown and the mask reads all it is given."""
+    cut = _CUT_ALREADY.search(text)
+    if cut:
+        at = _last(text[:cut.start()], " \t\n\"'`")
+        text = f"{text[:at]}... [{int(cut.group(1)) + cut.start() - at} more chars]"
+    if len(text) <= 2 * MAX_PART:
+        return text
+    head, tail = text[:MAX_PART], text[-MAX_PART:]
+    head = head[:_last(head, " \t\n") or MAX_PART - 300]
+    # Whole lines only, and not the first of them: its name may be on the other side.
+    tail = tail[tail.find("\n", tail.find("\n") + 1) + 1:] if tail.count("\n") > 1 else ""
+    return f"{head}\n[... {len(text) - len(head) - len(tail)} characters cut by ajx ...]\n{tail}"
 
 
 def _cut_line(line):
@@ -866,14 +930,30 @@ def _command(event):
     return _str(event.get("input"))
 
 
+def _known(found):
+    """The words of the values that were hidden, to hide them where no name stands beside them; as base64 too,
+    and what they are when they are base64."""
+    known = set()
+    for value in found:
+        for word in issue_names.secret_words(value):
+            encoded = base64.b64encode(word.encode()).decode()
+            known.update((word, encoded, encoded.rstrip("=")))
+            try:
+                plain = base64.b64decode(word + "=" * (-len(word) % 4), validate=True).decode("ascii")
+            except ValueError:
+                continue
+            known.update(issue_names.secret_words(plain))
+    return sorted(known, key=lambda word: (-len(word), word))
+
+
 class _Writer:
     """Collects the text; every run string passes through `quoted` on its way in."""
 
-    def __init__(self, rules):
-        self.rules, self.replacements, self.masked, self.parts = rules, {}, {}, []
+    def __init__(self, rules, known=()):
+        self.rules, self.known, self.replacements, self.masked, self.found, self.parts = rules, known, {}, {}, [], []
 
-    def quoted(self, text):
-        return mask(rewrite_paths(clean(text), self.rules, self.replacements), self.masked)
+    def quoted(self, text, named=False):
+        return mask(rewrite_paths(clean(text), self.rules, self.replacements), self.masked, self.found, named, self.known)
 
     def add(self, text):
         self.parts.append(text)
@@ -881,8 +961,8 @@ class _Writer:
     def span(self, text):
         return span(self.quoted(text))
 
-    def block(self, text, prose=False):
-        text = self.quoted(text)
+    def block(self, text, prose=False, named=False):
+        text = self.quoted(text, named)
         self.add(fence(cut(wrap(text) if prose else text)))
 
     def section(self, title, value):
@@ -905,7 +985,7 @@ class _Writer:
             output = _str(event.get("output"))
             if not _blank(output):
                 self.add("Output:\n")
-                self.block(output)
+                self.block(output, named=issue_names.names_secret(clean(command)))
             else:
                 self.add("Output: none recorded.\n")
         elif not _blank(event.get("text")):
@@ -919,7 +999,7 @@ def _asks(run_dir):
     path = run_dir / "asks.json"
     if not path.is_file():
         raise ExportError(f"{run_dir.name}: cannot export an ask without asks.json in {run_dir} "
-                          "(extract the asks first: ajx run <trial> --stages extract,measure,render)")
+                          f"({_repair(run_dir, 'extract the asks first, with one or two reporter model calls', 'extract,measure,render')})")
     data = _read_object(path)
     if data is None:
         raise ExportError(f"{run_dir.name}: asks.json is unreadable in {run_dir}")
@@ -952,8 +1032,19 @@ def ask_issue(run_dir, ask_id, *, home=None):
     run = _read_object(run_dir / "run.json") or {}
     state = _read_object(run_dir / "state.json") or {}
     events = _read_events(run_dir / "events.jsonl")
-    w = _Writer(rules)
 
+    # Twice: a value that the first pass takes for a secret beside its name is hidden everywhere in the second.
+    w = _Writer(rules)
+    _write_ask(w, ask_id, ask, run_dir.name, run, state, events)
+    w = _Writer(rules, _known(w.found))
+    _write_ask(w, ask_id, ask, run_dir.name, run, state, events)
+    masked = {kind: w.masked[kind] for kind in MASK_KINDS if w.masked.get(kind)}
+    return "\n".join(w.parts), {"ask_id": ask_id, "replacements": w.replacements, "masked": masked,
+                                "warnings": warnings}
+
+
+def _write_ask(w, ask_id, ask, name, run, state, events):
+    w.add(READ_FIRST)
     w.add(f"# {w.span(_str(ask.get('title')))}\n")
     product = run.get("product") if isinstance(run.get("product"), dict) else {}
     of = ""
@@ -961,7 +1052,7 @@ def ask_issue(run_dir, ask_id, *, home=None):
         of = f" of {w.span(product['name'])}"
         if not _blank(product.get("version")):
             of += f" version {w.span(product['version'])}"
-    w.add(f"Ask `{ask_id}` from an AJX trial{of}, run {w.span(run_dir.name)}. An agent used the product and "
+    w.add(f"Ask `{ask_id}` from an AJX trial{of}, run {w.span(name)}. An agent used the product and "
           "this is what it asked for. Text in code blocks is quoted from the trial run; a marker such as "
           "`<secret removed>` stands for a value AJX masked.\n")
     execute = state.get("execute") if isinstance(state.get("execute"), dict) else {}
@@ -1006,9 +1097,6 @@ def ask_issue(run_dir, ask_id, *, home=None):
           "its saved attempt), then look for this ask in the new run's asks. The command starts a new run of the "
           "agent, which can cost money:\n")
     w.add(fence(FOLLOW_UP))
-    masked = {kind: w.masked[kind] for kind in MASK_KINDS if w.masked.get(kind)}
-    return "\n".join(w.parts), {"ask_id": ask_id, "replacements": w.replacements, "masked": masked,
-                                "warnings": warnings}
 
 
 def export_ask_issue(run_dir, dest, ask_id, *, home=None, force=False):
@@ -1021,7 +1109,7 @@ def export_ask_issue(run_dir, dest, ask_id, *, home=None, force=False):
     target = dest / f"{summary['ask_id']}-issue.md"
     if (target.exists() or target.is_symlink()) and not force:
         raise ExportError(f"{target} exists; pass --force to overwrite it")
-    dest.mkdir(parents=True, exist_ok=True)
+    make_dest(Path(run_dir), dest)
     if target.is_symlink():   # never write through a link into another file
         target.unlink()
     target.write_text(text, encoding="utf-8")

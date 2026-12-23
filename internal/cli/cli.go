@@ -248,7 +248,7 @@ func BuildParser() *Parser {
 	c.Add(&Arg{Flags: []string{"--plan"}, Required: true, Help: "plan id from `since`; refuses a plan that changed meanwhile"})
 	where := c.MutexGroup(true)
 	where.Add(c, &Arg{Flags: []string{"--same-folder"}, Kind: StoreTrue, Default: false,
-		Help: "one more attempt in this output folder, same settings (results stay comparable)"})
+		Help: "one new attempt for each worker in this output folder, same settings (results stay comparable)"})
 	where.Add(c, &Arg{Flags: []string{"--fresh-folder"}, Kind: StoreTrue, Default: false,
 		Help: "a new, empty output folder (changed settings)"})
 	c.Flag("--accept-warnings", "only when the user accepted the readiness warnings listed by `since`, in their own words")
@@ -358,6 +358,16 @@ func ExitCode(err error) (int, string, string) {
 func reportError(ns *Namespace, err error) int {
 	var ue *UsageError
 	code, kind, line := ExitCode(err)
+	if kind == "interrupted" && ns != nil {
+		// An attempt that is past them refuses prepare and execute. (Any other list is safe to type again.)
+		if stages := splitList(ns.Str("stages")); util.Contains(stages, "prepare") && !util.Contains(stages, "execute") {
+			line = strings.Replace(line, "rerun the same command to finish the remaining stages.", "rerun the same command with "+
+				"--runs <attempt> for an attempt that is not prepared yet.", 1)
+		} else if util.Contains(stages, "execute") {
+			line = strings.Replace(line, "rerun the same command to finish the remaining stages.", "rerun the same command without --stages to "+
+				"finish the remaining stages, the reports and their model calls included.", 1)
+		}
+	}
 	if errors.As(err, &ue) {
 		PrintUsageError(Stderr, ue)
 	} else {

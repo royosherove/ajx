@@ -1,6 +1,7 @@
 package console
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math"
@@ -12,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/royosherove/ajx/internal/modelcatalog"
 	"github.com/royosherove/ajx/internal/planedit"
@@ -41,6 +41,17 @@ var tmpSeq atomic.Int64
 
 func tmpTag() string { return fmt.Sprintf("%d-%d", os.Getpid(), tmpSeq.Add(1)) }
 
+// likeFile gives text the kind of line end that current, the file it replaces,
+// has on most of its lines. The page edits with plain ones. A text that brings
+// its own Windows ones was edited line by line and stays as it is.
+func likeFile(text string, current []byte) string {
+	windows := bytes.Count(current, []byte("\r\n"))
+	if strings.Contains(text, "\r\n") || 2*windows <= bytes.Count(current, []byte("\n")) {
+		return text
+	}
+	return strings.ReplaceAll(text, "\n", "\r\n")
+}
+
 func writeTrial(trial, text, baseSha, actor, kind string, fields M) (string, error) {
 	current, err := os.ReadFile(trial)
 	if err != nil {
@@ -49,6 +60,7 @@ func writeTrial(trial, text, baseSha, actor, kind string, fields M) (string, err
 	if baseSha != "" && baseSha != sha256Hex(current) {
 		return "", Conflict("trial.toml changed on disk (by your agent or an editor). Reload to see the new version.")
 	}
+	text = likeFile(text, current)
 	if _, err := parseTOML(text); err != nil {
 		return "", Errorf("not valid TOML: %s", err.Error())
 	}
@@ -88,7 +100,8 @@ func contractGuard(trial, text string) error {
 		return nil
 	}
 	tmp := filepath.Join(filepath.Dir(trial), fmt.Sprintf(".%s.contract-%d.tmp", filepath.Base(trial), os.Getpid()))
-	if err := os.WriteFile(tmp, []byte(text), 0o644); err != nil {
+	current, _ := os.ReadFile(trial)
+	if err := os.WriteFile(tmp, []byte(likeFile(text, current)), 0o644); err != nil {
 		return nil
 	}
 	newSpec, err := specLoad(tmp)
@@ -99,7 +112,7 @@ func contractGuard(trial, text string) error {
 	if util.S(util.Get(newSpec, "trial", "output_dir")) != out {
 		return nil // a new output folder starts a new set of attempts
 	}
-	changed := runner.ContractChanges(saved, runner.CellsContract(newSpec))
+	changed := runner.ContractChanges(runner.SavedContract(out, meta, newSpec), runner.CellsContract(newSpec))
 	if len(changed) > 0 {
 		if len(changed) > 3 {
 			changed = changed[:3]
@@ -355,7 +368,7 @@ var stopRecorded = util.StopRecordedProcess
 // worker's owner process and its control folder in the temporary folder.
 // Only a later start in the same folder would resume, and so release, such
 // an attempt; a fresh output folder never does. An attempt counts when its
-// own state says it launched a worker; its owner is reached through the
+// own state says it launched a worker, here and not in a folder this one is a copy of; its owner is reached through the
 // launch record beside that state and proves itself with the record's token.
 // One that cannot be reached is left. The attempts are released side by
 // side: an unreachable owner takes seconds to give up on.
@@ -364,7 +377,7 @@ func releaseAbandoned(out string) {
 	var wg sync.WaitGroup
 	for _, record := range records {
 		state := readMap(filepath.Join(filepath.Dir(record), "state.json"))
-		if util.S(util.Get(state, "execute", "process_record")) == "" {
+		if util.S(util.Get(state, "execute", "process_record")) == "" || runner.MadeElsewhere(filepath.Dir(record), state) {
 			continue
 		}
 		wg.Add(1)
@@ -386,27 +399,27 @@ func freshOutput(trial, baseSha, actor string) (M, error) {
 	if err != nil {
 		return nil, err
 	}
-	current := outputDir(trial, sp)
-	name := stampRe.ReplaceAllString(filepath.Base(current), "") + time.Now().Format("-20060102-150405")
-	target := filepath.Join(filepath.Dir(current), name)
-	value, err := filepath.Rel(filepath.Dir(trial), target)
-	if err != nil {
-		value = target
-	}
+	return writeAgain(trial, "fresh-folder", sp, baseSha, actor)
+}
+
+func writeAgain(trial, mode string, sp M, baseSha, actor string) (M, error) {
 	data, err := os.ReadFile(trial)
 	if err != nil {
 		return nil, err
 	}
-	text, err := SetValue(string(data), "trial", "output_dir", value, 0)
+	entries, _ := readEntries(trial, 0)
+	edit, err := buildAgain(trial, mode, sp, string(data), entries)
 	if err != nil {
 		return nil, err
 	}
-	sha, err := writeTrial(trial, text, baseSha, actor, "fresh_output", M{"output_dir": value})
+	sha, err := writeTrial(trial, edit.text, baseSha, actor, edit.kind, edit.fields)
 	if err != nil {
 		return nil, err
 	}
-	releaseAbandoned(current)
-	return M{"sha256": sha, "output_dir": value}, nil
+	if edit.kind == "fresh_output" {
+		releaseAbandoned(outputDir(trial, sp))
+	}
+	return M{"sha256": sha, "output_dir": edit.fields["output_dir"], "attempts": edit.fields["attempts"]}, nil
 }
 
 func addAttempt(trial, baseSha, actor string) (M, error) {
@@ -414,12 +427,15 @@ func addAttempt(trial, baseSha, actor string) (M, error) {
 	if err != nil {
 		return nil, err
 	}
-	sp, loadErr := load(trial)
-	if loadErr != "" {
+	sp, err := ensureIdle(trial, nil)
+	if err != nil {
+		return nil, err
+	}
+	if sp == nil {
+		_, loadErr := load(trial)
 		return nil, Errorf("%s", loadErr)
 	}
-	reps := util.Int(util.Get(sp, "trial", "repetitions"), 1)
-	return saveSettings(trial, M{"repetitions": int64(reps + 1)}, baseSha, actor)
+	return writeAgain(trial, "same-folder", sp, baseSha, actor)
 }
 
 func savePrompt(trial string, text any, baseSha any, actor string) (M, error) {
@@ -450,6 +466,7 @@ func savePrompt(trial string, text any, baseSha any, actor string) (M, error) {
 	if !strings.HasSuffix(t, "\n") {
 		t += "\n"
 	}
+	t = likeFile(t, current)
 	tmp := filepath.Join(filepath.Dir(path), fmt.Sprintf(".%s.console-%s.tmp", filepath.Base(path), tmpTag()))
 	if err := os.WriteFile(tmp, []byte(t), 0o644); err != nil {
 		return nil, err

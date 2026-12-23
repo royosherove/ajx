@@ -29,18 +29,21 @@ type LocalRunner struct{ plugin.RunnerBase }
 //	[runner]                      # or per cell: runner = { type = "docker", image = "..." }
 //	type = "docker"
 //	image = "my-agent-image:latest"
-//	mounts = ["~/.claude:/root/.claude"]   # optional extra -v mounts (e.g. harness config/transcripts)
+//	mounts = ["~/.claude:/root/.claude"]   # optional extra mounts: ./x and ../x are beside trial.toml, a bare name is a docker volume
 //	args = ["--network", "bridge"]
 //	local_transcripts = false               # set true if transcripts are mounted back to the host
 //
 // Stopping a docker client does not stop its container. So AJX creates the
 // container itself (`docker create` with the options above), records the id
 // docker returns in the run folder, and streams `docker start -a -i <id>`.
-// When the worker ends, hits the time limit or is cancelled, AJX removes that
-// one container by its id and checks that it is gone.
+// When the client ends, AJX asks Docker how the container ended: a lost
+// connection is not the worker's end (docker_settle.go). When the worker ends,
+// hits the time limit or is cancelled, AJX removes that one container by its id
+// and checks that it is gone.
 type DockerRunner struct {
 	plugin.RunnerBase
 	launchEnv map[string]string // the environment docker create ran with: the stop must reach the same daemon
+	container string            // the one this ajx made and has not removed: its record can go with the run folder
 	unstopped M                 // an unconfirmed stop, kept so one `ajx run` waits for docker once, not at every step
 }
 
@@ -83,16 +86,7 @@ func registerRunners() {
 	})
 }
 
-// missingKey mirrors the KeyError a Python runner raises for a missing setting.
-type missingKey string
-
-func (k missingKey) Error() string { return "KeyError: '" + string(k) + "'" }
-
 func (r *DockerRunner) Wrap(argv []string, ctx *plugin.Ctx, env map[string]string) ([]string, error) {
-	image, ok := r.Conf["image"]
-	if !ok {
-		return nil, missingKey("image")
-	}
 	ws := ctx.Workspace
 	out := []string{"docker", "run", "--rm", "-i", "-v", ws + ":" + ws, "-w", ws}
 	for _, extra := range []string{ctx.ConfigDir, ctx.CacheDir} { // keep transcripts/caches on the host
@@ -102,15 +96,26 @@ func (r *DockerRunner) Wrap(argv []string, ctx *plugin.Ctx, env map[string]strin
 			}
 		}
 	}
+	base := trialDir(ctx)
+	missing := missingMounts(r.Conf, base)
+	// The worker tells its journey after [[teardown]], which may have removed a folder again, and also when
+	// an older ajx let it work with a setting that is refused today: it goes on without that mount.
+	worked := util.Contains([]string{"done", "error", "interrupted"}, util.S(util.Get(ctx.State, "stages", "execute", "status")))
+	if problems := append(DockerProblems(r.Conf, base), MissingMounts(r.Conf, base)...); !worked && len(problems) > 0 {
+		return nil, errors.New(strings.Join(problems, "; "))
+	}
 	for _, m := range util.Strings(r.Conf["mounts"]) {
-		parts := strings.Split(m, ":")
-		out = append(out, "-v", pyPath(expandUser(parts[0]))+":"+strings.Join(parts[1:], ":"))
+		source, _, err := mountSource(m, base)
+		if err != nil || missing[m] != "" {
+			continue
+		}
+		out = append(out, "-v", source+m[strings.Index(m, ":"):])
 	}
 	for _, name := range util.SortedKeys(env) {
 		out = append(out, "-e", name)
 	}
 	out = append(out, util.Strings(r.Conf["args"])...)
-	out = append(out, util.Str(image))
+	out = append(out, util.Str(r.Conf["image"]))
 	return append(out, argv...), nil
 }
 
@@ -140,10 +145,30 @@ func dockerCall(c context.Context, limit time.Duration, env map[string]string, a
 	cmd.WaitDelay = time.Second
 	var o, e bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &o, &e
-	if err = cmd.Run(); err != nil && e.Len() == 0 {
+	if err = cmd.Run(); err != nil && c.Err() == context.DeadlineExceeded {
+		e.Reset() // its text can hold the whole command line: the worker's arguments stay out
+		fmt.Fprintf(&e, "docker %s did not finish in %.0f seconds", args[0], limit.Seconds())
+	} else if err != nil && e.Len() == 0 {
 		e.WriteString(err.Error())
 	}
 	return strings.TrimSpace(o.String()), util.Tail(strings.TrimSpace(e.String()), 600), err
+}
+
+// ImageRecord is the file in the run folder that names the worker's image.
+const ImageRecord = "runner.image.json"
+
+// ImageID is the id of the image that a name leads to now, or "" and why.
+func ImageID(c context.Context, env map[string]string, image string) (id, why string) {
+	out, errText, err := dockerCall(c, 10*time.Second, env, "image", "inspect", "--format", "{{.Id}}", image)
+	if err != nil || out == "" {
+		return "", util.OrStr(errText, "no answer")
+	}
+	return out, ""
+}
+
+func pathExists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
 }
 
 // PrepareWorker turns Wrap's `docker run ...` into a created container and
@@ -160,7 +185,11 @@ func (r *DockerRunner) PrepareWorker(ctx *plugin.Ctx, argv []string, env map[str
 		return nil, fmt.Errorf("refusing to start another container: %s", util.S(stopped["reason"]))
 	}
 	image := util.Str(r.Conf["image"])
-	if _, _, err := dockerCall(nil, 10*time.Second, env, "image", "inspect", image); err != nil {
+	options, err := withoutRemoval(argv[2:], util.Strings(r.Conf["args"]), image)
+	if err != nil {
+		return nil, err
+	}
+	if id, _ := ImageID(nil, env, image); id == "" {
 		// Pull first, where a cancel can end the docker client and leave
 		// nothing behind. A failed pull is reported by create below.
 		limit := time.Duration(ctx.Timeout) * time.Second
@@ -175,7 +204,7 @@ func (r *DockerRunner) PrepareWorker(ctx *plugin.Ctx, argv []string, env map[str
 	// Not cancelled part way: a docker client killed while the daemon creates
 	// the container would leave one that nothing knows about.
 	began := time.Now()
-	out, errText, err := dockerCall(nil, dockerCreateWait, env, append([]string{"create"}, argv[2:]...)...)
+	out, errText, err := dockerCall(nil, dockerCreateWait, env, append([]string{"create"}, options...)...)
 	lines := strings.Fields(out)
 	if err != nil || len(lines) == 0 || !dockerID.MatchString(lines[len(lines)-1]) {
 		why := util.OrStr(errText, out, "no output")
@@ -194,6 +223,25 @@ func (r *DockerRunner) PrepareWorker(ctx *plugin.Ctx, argv []string, env map[str
 		_, _, _ = dockerCall(nil, 10*time.Second, env, "rm", "-f", "-v", id)
 		return nil, err
 	}
+	r.container = id
+	// The worker's: a later call in this folder (its own narration) may find another.
+	if record := filepath.Join(ctx.RunDir, ImageRecord); !pathExists(record) {
+		// Asked of the container: `docker create` can have pulled another image than the name led to before.
+		ran := ""
+		if own, _, err := dockerCall(nil, 10*time.Second, env, "container", "inspect", "--format", "{{.Image}}", id); err == nil && own != "" {
+			ran, _ = ImageID(nil, env, own)
+		}
+		if ran == "" {
+			ran, _ = ImageID(nil, env, image)
+		}
+		known := any(nil)
+		if ran != "" {
+			known = ran
+		}
+		if err := util.WriteJSON(record, M{"image": image, "id": known}); err != nil {
+			return nil, err
+		}
+	}
 	return []string{"docker", "start", "-a", "-i", id}, nil
 }
 
@@ -205,13 +253,15 @@ func (r *DockerRunner) StopWorker(ctx *plugin.Ctx) M {
 	}
 	path := dockerRecordPath(ctx)
 	data, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(err, fs.ErrNotExist) && r.container == "" {
 		return nil
 	}
 	var rec struct {
 		ID string `json:"id"`
 	}
-	if err == nil {
+	if r.container != "" {
+		rec.ID, err = r.container, nil
+	} else if err == nil {
 		err = json.Unmarshal(data, &rec)
 	}
 	if err != nil || !dockerID.MatchString(rec.ID) {
@@ -234,6 +284,7 @@ func (r *DockerRunner) StopWorker(ctx *plugin.Ctx) M {
 			}
 		case strings.Contains(strings.ToLower(errText), "no such container"):
 			_ = os.Remove(path)
+			r.container = ""
 			return M{"confirmed": true, "container": rec.ID, "status": status}
 		default:
 			last = errText
@@ -261,27 +312,4 @@ func expandUser(p string) string {
 		return util.Home() + p[1:]
 	}
 	return p
-}
-
-// pyPath is str(Path(p)): duplicate and trailing slashes and "." components
-// dropped ("" becomes "."); ".." is kept.
-func pyPath(p string) string {
-	lead := ""
-	switch {
-	case strings.HasPrefix(p, "//") && !strings.HasPrefix(p, "///"):
-		lead = "//"
-	case strings.HasPrefix(p, "/"):
-		lead = "/"
-	}
-	var parts []string
-	for _, part := range strings.Split(p, "/") {
-		if part != "" && part != "." {
-			parts = append(parts, part)
-		}
-	}
-	out := lead + strings.Join(parts, "/")
-	if out == "" {
-		return "."
-	}
-	return out
 }

@@ -157,7 +157,11 @@ var aspects = []struct {
 	{"auth", "sign-in", func(_ util.M, w *worker) string { return util.S(w.cells[0]["auth"]) }},
 	{"extra", "other settings", func(_ util.M, w *worker) string {
 		c := w.cells[0]
-		b, _ := json.Marshal([]any{c["args"], c["env"], c["runner"], c["shell_startup"]})
+		mode := util.S(c["permission_mode"])
+		if mode == "bypassPermissions" { // what a cell without the key gets
+			mode = ""
+		}
+		b, _ := json.Marshal([]any{c["args"], c["env"], c["runner"], c["shell_startup"], mode, c["permission_args"]})
 		return string(b)
 	}},
 }
@@ -166,11 +170,35 @@ var aspects = []struct {
 // another agent its own models, sign-in and effort.
 var absorbs = map[string][]string{"env": {"auth", "config"}, "cli": {"model", "auth", "effort"}}
 
-func differences(sp util.M, ws []*worker) []string {
-	differs := map[string]bool{}
+// ignored: this aspect is set for the worker and its agent does not take it, so
+// it is no difference between two workers.
+func ignored(sp util.M, w *worker, key string) bool {
+	c := w.cells[0]
+	switch key {
+	case "model", "effort":
+		return !spec.Takes(sp, c, key)
+	case "config":
+		h, err := spec.HarnessFor(sp, util.S(c["harness"]))
+		return err == nil && !h.Base().CleanSupported && spec.EnvironmentFor(sp, c) == nil
+	}
+	return false
+}
+
+// differences names what the workers differ in, and what is only written
+// differently and changes nothing.
+func differences(sp util.M, ws []*worker) (out, unused []string) {
+	differs, written := map[string]bool{}, map[string]bool{}
 	for _, w := range ws[1:] {
 		for _, a := range aspects {
-			if a.get(sp, ws[0]) != a.get(sp, w) {
+			first, other := a.get(sp, ws[0]), a.get(sp, w)
+			written[a.key] = written[a.key] || first != other
+			if ignored(sp, ws[0], a.key) {
+				first = ""
+			}
+			if ignored(sp, w, a.key) {
+				other = ""
+			}
+			if first != other {
 				differs[a.key] = true
 			}
 		}
@@ -182,13 +210,14 @@ func differences(sp util.M, ws []*worker) []string {
 			}
 		}
 	}
-	var out []string
 	for _, a := range aspects {
 		if differs[a.key] {
 			out = append(out, a.name)
+		} else if written[a.key] {
+			unused = append(unused, a.name)
 		}
 	}
-	return out
+	return out, unused
 }
 
 // For returns the checklist of a loaded trial (spec.Load), one item per id
@@ -321,19 +350,26 @@ func For(sp util.M) []Item {
 	}
 
 	const oneTitle = "Comparisons change one thing at a time"
-	if len(ws) < 2 {
+	if len(ws) == 1 && effective > 1 && ignored(sp, ws[0], "model") {
+		add("one", oneTitle, edit("change one thing on the second [[cells]] entry"),
+			"The attempts start the same command: they differ only in model, which their agent does not take. Change one thing.")
+	} else if len(ws) < 2 {
 		text := "One worker: nothing to compare. Add a worker to compare."
 		if effective > 1 {
 			text = "One worker compared across models: only the model differs."
 		}
 		add("one", oneTitle, nil, text)
 	} else {
-		switch d := differences(sp, ws); len(d) {
+		switch d, unused := differences(sp, ws); len(d) {
 		case 1:
 			add("one", oneTitle, nil, "The workers differ only in "+d[0]+".")
 		case 0:
-			add("one", oneTitle, edit("change one thing on the second [[cells]] entry"),
-				"The workers are identical, so there is nothing to compare. Change one thing.")
+			text := "The workers are identical, so there is nothing to compare. Change one thing."
+			if len(unused) > 0 {
+				text = "The workers start the same command: they differ only in " + strings.Join(unused, " and ") +
+					", which their agent does not take. Change one thing."
+			}
+			add("one", oneTitle, edit("change one thing on the second [[cells]] entry"), text)
 		default:
 			add("one", oneTitle, edit("make the [[cells]] differ in one thing only"), fmt.Sprintf(
 				"%s and the others differ in %s: you could not tell which one made the difference.",
@@ -355,7 +391,7 @@ func For(sp util.M) []Item {
 			"No preflight check: the worker could start in the wrong account.")
 	case teardown == 0:
 		add("acct", acctTitle, edit("add a [[teardown]] command that deletes what the task creates"),
-			"No cleanup: what the task creates stays in the account. Tag it with $AJX_RUN_TOKEN and delete by that tag.")
+			"No cleanup: what the task creates stays in the account. Have the task text ask for the tag $AJX_RUN_TOKEN (the worker sees it too) and delete by that tag.")
 	default:
 		add("acct", acctTitle, nil, fmt.Sprintf("Preflight ×%d, cleanup ×%d, POSIX shell syntax.", preflight, teardown))
 	}
