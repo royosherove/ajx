@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -178,7 +179,8 @@ type family struct {
 	sessions map[int]bool    // sessions that one of them leads or led, with a live member at every look since
 	forks    *forkWatch
 	watched  map[uint64]bool
-	unseen   bool // a new watch was set after the last look: what it forked before is not seen yet
+	unseen   bool         // a new watch was set after the last look: what it forked before is not seen yet
+	reading  atomic.Int32 // outputs the owner reads on (capture.handOver)
 }
 
 func newFamily(follow bool) *family {
@@ -290,7 +292,7 @@ func (f *family) watch(childEnded <-chan os.Signal, alone func()) {
 			next = time.Now().Add(time.Second)
 			if !f.whole {
 				live, err := f.look()
-				none = err == nil && len(live) == 0
+				none = err == nil && len(live) == 0 && f.reading.Load() == 0 // one that writes can be one it did not see
 			}
 			if none {
 				alone()

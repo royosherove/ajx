@@ -723,22 +723,19 @@ type processResult struct {
 
 const processGuardArg = "__ajx_owned_process_v1"
 const processGuardEnv = "_AJX_OWNED_PROCESS_GUARD"
-const processLineEnv = "_AJX_OWNED_PROCESS_LINE" // set: descriptor 3 is the owner's end of a workerLine
+
+// The owner's descriptors from the ajx that starts it, both ends of a socketPair.
+const (
+	processHand = 3 // for capture.handOver
+	processLine = 4 // for workerLine
+)
 
 // This private helper mode works in the native CLI and in Go test binaries.
 // No shell is used to encode worker argv, environment, or standard input.
 func init() {
 	if mode := os.Getenv(processGuardEnv); len(os.Args) >= 5 && os.Args[1] == processGuardArg && mode != "" {
 		os.Unsetenv(processGuardEnv)
-		var line net.Conn
-		if os.Getenv(processLineEnv) != "" {
-			os.Unsetenv(processLineEnv)
-			syscall.CloseOnExec(3) // the worker must not hold it
-			f := os.NewFile(3, "line")
-			line, _ = net.FileConn(f)
-			f.Close()
-		}
-		serveRecordedProcess(os.Args[2], os.Args[3], os.Args[4:], mode == "follow", line)
+		serveRecordedProcess(os.Args[2], os.Args[3], os.Args[4:], mode == "follow")
 		os.Exit(1)
 	}
 }
@@ -852,27 +849,9 @@ type lastWord struct {
 
 var workerLines sync.Map // control socket -> *workerLine, until its owner is stopped
 
-// newWorkerLine gives ajx's end, and the owner's to hand on as descriptor 3.
-func newWorkerLine() (*workerLine, *os.File, error) {
-	syscall.ForkLock.RLock() // no child started right now may inherit them
-	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
-	if err == nil {
-		syscall.CloseOnExec(fds[0])
-		syscall.CloseOnExec(fds[1])
-	}
-	syscall.ForkLock.RUnlock()
-	if err != nil {
-		return nil, nil, err
-	}
-	mine, its := os.NewFile(uintptr(fds[0]), "line"), os.NewFile(uintptr(fds[1]), "line")
-	defer mine.Close()
-	conn, err := net.FileConn(mine)
-	if err != nil {
-		its.Close()
-		return nil, nil, err
-	}
+func newWorkerLine(conn net.Conn) *workerLine {
 	return &workerLine{conn: conn, replies: make(chan processReply, 64), result: make(chan processResult, 1),
-		last: make(chan lastWord, 1), gone: make(chan struct{})}, its, nil
+		last: make(chan lastWord, 1), gone: make(chan struct{})}
 }
 
 func (l *workerLine) read() {
@@ -1139,9 +1118,19 @@ func removeProcessControl(rec ProcessRecord) {
 	_ = os.Remove(dir)
 }
 
-// serveRecordedProcess: line leads to the ajx that started this owner (nil: an
-// older one, that reads result.json), the socket is for a later ajx.
-func serveRecordedProcess(socket, token string, argv []string, follow bool, line net.Conn) {
+// givenSocket is a descriptor that the ajx which started this owner gave it, or
+// nil. Asked before anything here opens a file: a number that is no socket was
+// not given by ajx, and can be the Go runtime's own.
+func givenSocket(fd int) *os.File {
+	var st syscall.Stat_t
+	if syscall.Fstat(fd, &st) != nil || uint32(st.Mode)&syscall.S_IFMT != syscall.S_IFSOCK {
+		return nil
+	}
+	syscall.CloseOnExec(fd) // not for the worker
+	return os.NewFile(uintptr(fd), "ajx")
+}
+
+func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 	if len(token) != 64 || len(argv) == 0 {
 		return
 	}
@@ -1153,6 +1142,14 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool, line
 		for range sigs {
 		}
 	}()
+	hand, end := givenSocket(processHand), givenSocket(processLine)
+	// line leads to the ajx that started this owner (nil: an older one, which
+	// reads result.json), the control socket is for a later ajx.
+	var line net.Conn
+	if end != nil {
+		line, _ = net.FileConn(end)
+		end.Close()
+	}
 	ln, err := net.Listen("unix", socket)
 	if err != nil && line == nil { // with a line: a worker beside this one can have removed the folder
 		return
@@ -1174,6 +1171,9 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool, line
 		}
 		send(line, lineMessage{Last: &last})
 		kin.closeBooks(control, last)
+	}
+	if hand != nil {
+		go kin.readOn(hand)
 	}
 	// If the launching coordinator dies before granting permission, no worker
 	// starts and the idle owner cannot remain forever.
@@ -1346,8 +1346,39 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 	if err != nil {
 		return nil, err
 	}
-	defer pr.Close()
 	defer pw.Close()
+	reading := false
+	defer func() {
+		if !reading { // else its capture closes it
+			pr.Close()
+		}
+	}()
+	errRead, errWrite, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	defer errWrite.Close()
+	defer func() {
+		if !reading {
+			errRead.Close()
+		}
+	}()
+	hand, its, err := socketPair()
+	if err != nil {
+		return nil, err
+	}
+	defer hand.Close()
+	defer its.Close()
+	lineConn, lineEnd, err := socketPair()
+	if err != nil {
+		return nil, err
+	}
+	defer lineEnd.Close()
+	defer func() {
+		if !launched {
+			lineConn.Close()
+		}
+	}()
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -1359,8 +1390,9 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 	if env == nil {
 		env = Environ()
 	}
-	cmd.Env = append(EnvList(env), processGuardEnv+"="+guardMode, processLineEnv+"=1")
-	cmd.Stdout, cmd.Stderr = pw, errFile
+	cmd.Env = append(EnvList(env), processGuardEnv+"="+guardMode)
+	cmd.Stdout, cmd.Stderr = pw, errWrite
+	cmd.ExtraFiles = []*os.File{its, lineEnd} // processHand, processLine
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	var stdin io.WriteCloser
 	if o.StdinData != nil {
@@ -1369,23 +1401,19 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 			return nil, err
 		}
 	}
-	line, its, err := newWorkerLine()
-	if err != nil {
-		return nil, err
-	}
-	cmd.ExtraFiles = []*os.File{its}
 	began, startedAt := time.Now(), Now()
-	err = cmd.Start()
-	its.Close()
-	if err != nil {
-		line.conn.Close()
+	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
 	launched = true
+	line := newWorkerLine(lineConn)
 	workerLines.Store(rec.Socket, line)
 	go line.read()
 	rec.Started, _ = ProcessStart(cmd.Process.Pid)
 	pw.Close()
+	errWrite.Close()
+	its.Close()
+	lineEnd.Close()
 	go func() { _ = cmd.Wait() }()
 	rec.PID = cmd.Process.Pid
 	launches.Store(path, rec)
@@ -1395,20 +1423,15 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 		return result, err
 	}
 	// Read from the start: a worker can run and write although the answer to its start is late.
-	readerDone := make(chan struct{})
-	go func() {
-		defer close(readerDone)
-		r := bufio.NewReaderSize(pr, 1<<16)
-		for {
-			line, err := r.ReadString('\n')
-			if len(line) > 0 {
-				_, _ = out.WriteString(Compact(M{"at": Now(), "line": trimNewline(line)}) + "\n")
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
+	stdout, err := newCapture(pr, out, true)
+	if err != nil {
+		return result, err
+	}
+	stderr, err := newCapture(errRead, errFile, false)
+	if err != nil {
+		return result, err
+	}
+	reading = true
 	var lost error // the worker's end is unknown; what it wrote is recorded all the same
 	granted, interrupted, timedOut := false, false, false
 	// Grant start only after the PID, endpoint and nonce are durable.
@@ -1473,12 +1496,21 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 	if o.Grace <= 0 {
 		o.Grace = 3 * time.Second
 	}
+	stdout.workerEnded()
+	stderr.workerEnded()
+	late := time.After(min(lateErrors, o.Grace))
 	select {
-	case <-readerDone:
+	case <-stdout.done:
+	case <-stdout.full:
 	case <-time.After(o.Grace):
 	}
-	pr.Close()
-	lastWrite(readerDone)
+	select {
+	case <-stderr.done:
+	case <-stderr.full:
+	case <-late:
+	}
+	stdout.finish()
+	stderr.finish()
 	if lost != nil {
 		return result, lost
 	}
@@ -1494,6 +1526,9 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 	if proc.Error != "" {
 		return result, errors.New(proc.Error)
 	}
-	keepOwner = !timedOut && !o.ReapAfterExit
+	if keepOwner = !timedOut && !o.ReapAfterExit; keepOwner {
+		stdout.handOver(hand)
+		stderr.handOver(hand)
+	}
 	return result, nil
 }
