@@ -293,7 +293,9 @@ def contract_changes(saved, current):
     for part in ("reporter", "limits", "trial"):
         before, after = saved.get(part) or {}, current.get(part) or {}
         out += [f"{part} {k}: {before.get(k)!r} -> {after.get(k)!r}" for k in before
-                if not same_inputs(before.get(k), after.get(k))]
+                if not same_inputs(before.get(k), after.get(k))
+                # 0, from before it was refused, was no cap too
+                and not (k == "max_budget_usd" and not before.get(k) and not after.get(k))]
     return out
 
 

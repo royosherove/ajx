@@ -444,10 +444,11 @@ func repair(left *runner.Abandoned, path, out, runID string, sp util.M) string {
 	}
 	own := realDir(util.S(util.Get(sp, "trial", "output_dir"))) == realDir(out)
 	full, err := spec.Load(path, spec.LoadOpts{})
-	if err == nil {
-		util.MapOr(full["trial"])["output_dir"] = abs(out)
-		err = runner.DoctorOutputError(full, false)
+	if err != nil { // no change of the trial: the file, or what it needs here, has to be put right first
+		return err.Error() + ". " + left.Repair(nil, abs(path), abs(out), runID, own, false)
 	}
+	util.MapOr(full["trial"])["output_dir"] = abs(out)
+	err = runner.DoctorOutputError(full, false)
 	return left.Repair(sp, abs(path), abs(out), runID, own, runner.TrialRefused(err))
 }
 

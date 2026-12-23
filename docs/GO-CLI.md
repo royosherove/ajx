@@ -232,6 +232,9 @@ says it is not enforced, so the time limit is what limits a run; for a plugin
 harness the comment says that ajx cannot tell. `--timeout` and
 `--max-budget-usd` each override their default. Trial files that omit these
 keys keep the loader's defaults (1800 seconds, no cap).
+A `max_budget_usd` that is no finite positive number (`0`, `-1`, `nan`, `inf`, a
+text) is refused before a start; `status`, `report` and a cleanup still read a
+trial that already ran with one.
 
 An explicit `--task` is the complete prompt. `--material` records allowed
 materials in the trial metadata and does not append them to that prompt;
