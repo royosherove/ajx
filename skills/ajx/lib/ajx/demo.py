@@ -142,7 +142,7 @@ def _run(out, variant, spec):
     data = {"asks": asks, "strengths": strengths, "gates": gates, "journey_errata": [],
             "extraction_status": "ok", "no_obstacles_observed": False, "extractor": {"model_ids": "fictional reporter"}}
     state = {"execute": {"started_at": _at(0), "stopped_at": _at(seconds), "exit_code": 0,
-                         "stop_reason": "completed", "timed_out": False},
+                         "stop_reason": "exit", "timed_out": False, "attempts_at_once": 1},
              "stages": {s: {"status": "done"} for s in ("execute", "verify", "narrate", "extract", "measure", "render")}}
     summary = evidence.task_summary(state, tel)
     outcome = "succeeded" if passed else "failed"
@@ -157,7 +157,7 @@ def _run(out, variant, spec):
            "task_prompt": {"path": "task-prompt.md", "sha256": spec["task"]["prompt_sha256"]},
            "evaluation_wrapper_sha256": sha256_bytes(b"AJX fictional example"), "ajx_skill_revision": "example",
            "task_outcome_verified": outcome, "task_outcome_declared": tel["final_text"],
-           "verification_scope": f"{passed}/2 fictional checks passed", "task_stop_reason": "completed",
+           "verification_scope": f"{passed}/2 fictional checks passed", "task_stop_reason": "exit",
            "task_started_at": _at(0), "task_stopped_at": _at(seconds),
            "journey_provenance": "FICTIONAL FIRST-PERSON ACCOUNT: hand-authored demonstration, not a real agent recollection.",
            "review_status": "ready", "teardown": {"status": "none defined"},
@@ -194,7 +194,7 @@ def generate(output):
     spec = {"trial": {"id": "csv-export-example", "product": "Demo Export CLI", "example": True,
                        "output_dir": str(out), "repetitions": 1, "parallel": 1, "order_seed": 0},
             "task": {"prompt_sha256": sha256_bytes((TASK + "\n").encode())}}
-    write_json(out / "matrix-plan.json", {"wall_clock_comparable": True, "note": "Synthetic, sequential examples."})
+    write_json(out / "matrix-plan.json", {"note": "Synthetic, sequential examples."})
     for variant in ("baseline", "revised", "headless"):
         _run(out, variant, spec)
     render.matrix_report(spec, synthesize=False)

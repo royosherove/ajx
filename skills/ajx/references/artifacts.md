@@ -48,6 +48,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `run.json` | `constraints.spending_limit` | Requested task-worker budget in USD; not total trial cost |
 | `state.json` | `stages.<stage>.status` | Live stage state, such as `running`, `done`, or `error` |
 | `state.json` | `execute.requested` | Requested harness, model, effort, configuration, and auth profile |
+| `state.json` | `execute.attempts_at_once` | The most attempts of that call that were at work, with any stage, while this one did its task. The upper limit, `parallel`, when the task was cut off. Missing: an older ajx made the attempt |
 | `state.json` | `cell_contract` | The settings of the cell this attempt was made with: `ajx run` compares them with the trial file |
 | `state.json` | `execute.argv` | Recorded worker launch arguments, when supplied by the adapter |
 | `state.json` | `paths`, `archived` | Original per-run directories and their saved destinations; see below |
@@ -320,6 +321,10 @@ AJX's captured process streams, such as `execute.raw.jsonl` and
 as a string. It can contain a harness JSON event or ordinary text. Parsing the
 outer record does not parse the inner line. These files differ from
 `events.jsonl`, which already contains normalized AJX events.
+
+The recording can have a hole when the disk was full: `execute.output_lost` in
+`state.json` then holds how many lines were lost and why, and counts made from
+the recording can be too low.
 
 To inspect original lines without assuming they are JSON:
 

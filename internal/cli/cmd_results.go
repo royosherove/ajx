@@ -19,6 +19,7 @@ const (
 	resultsTopAsks  = 3
 	resultsTitleMax = 120
 	resultsCheckMax = 160
+	resultsLeftMax  = 1200 // what may still run, with the paths and commands that end it
 	resultsIDMax    = 40
 	resultsEvidence = 8
 	resultsProblems = 8
@@ -101,7 +102,7 @@ func resultsDoc(path string) (int, util.M, error) {
 	out := util.S(status["output_dir"])
 	notConfirmed := []any{}
 	for _, line := range util.Strings(status["cleanup_not_confirmed"]) {
-		notConfirmed = append(notConfirmed, cut(line, 2*resultsCheckMax))
+		notConfirmed = append(notConfirmed, cut(line, resultsLeftMax))
 	}
 	doc := util.M{"schema_version": SchemaVersion, "command": "results", "output_dir": out, "index": nil,
 		"ok": code == 0, "exit_code": code, "cleanup_not_confirmed": notConfirmed,
@@ -140,7 +141,10 @@ func resultsDoc(path string) (int, util.M, error) {
 		}
 		register, err := util.ReadMapStrict(filepath.Join(dir, "asks.json"))
 		if list, ok := register["asks"].([]any); err == nil && ok {
-			run["asks_total"] = len(list)
+			if run["asks_total"] = len(list); len(list) == 0 && register["extraction_status"] != "ok" {
+				run["asks_total"] = nil // what the run asked for is not known: that is not 0 asks
+				problems = append(problems, cut("no register of asks: "+util.OrStr(util.S(register["extraction_status"]), "asks.json does not say that the reporter produced it"), resultsCheckMax))
+			}
 			asks := []any{}
 			for i, a := range util.Maps(list) {
 				if i == resultsTopAsks {

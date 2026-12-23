@@ -148,7 +148,8 @@ func TestGoCrashedExecuteIsMarkedInterruptedByPython(t *testing.T) {
 	// ajx died mid-execute: the stage is left running.
 	sp := loadSpec(t, path)
 	r := newRun(t, sp, nil)
-	r.State["execute"] = M{"session_id": nil, "started_at": util.Now(), "stopped_at": nil, "stop_reason": "running"}
+	r.State["execute"] = M{"session_id": nil, "started_at": util.Now(), "stopped_at": nil, "stop_reason": "running",
+		"process_record": r.processRecordPath()}
 	if err := r.mark("execute", "running", nil); err != nil {
 		t.Fatal(err)
 	}

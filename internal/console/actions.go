@@ -287,7 +287,10 @@ func againPreflight(trial, mode string, plan *string) (current, fileSha, rest st
 		if reps > maxAttempts {
 			return "", "", "", tooMany()
 		}
-		if err := runner.OutputError(withReps(sp, reps)); err != nil { // with the attempt that is asked for
+		// A restart asks while the run still works. How that run ends its worker is seen afterwards, by the start.
+		var worker *runner.ProcessRecoveryError
+		if err := runner.OutputError(withReps(sp, reps)); err != nil && // with the attempt that is asked for
+			!(errors.As(err, &worker) && runner.LockError(out) != nil) {
 			return "", "", "", Errorf("%s", err.Error())
 		}
 	}
@@ -431,10 +434,15 @@ func stopLeft(trial, actor string, sp M, entries []M, launched onLaunch) (M, err
 		return nil, Conflict("a start is being checked; stop the run when it runs")
 	}
 	out := outputDir(trial, sp)
-	var named, unnamed []string
+	var named, unnamed, failed []string
 	for _, rid := range runDirs(out) {
 		d := filepath.Join(out, "runs", rid)
-		if !runner.AbandonedAttempt(d, readMap(filepath.Join(d, "state.json"))).MayRun() {
+		left := runner.AbandonedAttempt(d, readMap(filepath.Join(d, "state.json")))
+		if !left.MayRun() {
+			continue
+		}
+		if left.Older != "" { // ajx has no proof of which process it is
+			failed = append(failed, rid+": "+left.Older)
 			continue
 		}
 		if cellForRun(sp, rid) != nil {
@@ -443,7 +451,7 @@ func stopLeft(trial, actor string, sp M, entries []M, launched onLaunch) (M, err
 			unnamed = append(unnamed, rid)
 		}
 	}
-	if len(named)+len(unnamed) == 0 {
+	if len(named)+len(unnamed)+len(failed) == 0 {
 		return nil, Errorf("no run is in progress")
 	}
 	answer := M{"stopped": util.List(unnamed)}
@@ -457,7 +465,7 @@ func stopLeft(trial, actor string, sp M, entries []M, launched onLaunch) (M, err
 		}()
 	}
 	wg.Wait()
-	var ended, failed []string
+	var ended []string
 	for i, err := range problems {
 		if err != nil {
 			failed = append(failed, unnamed[i]+": "+err.Error())

@@ -128,9 +128,9 @@ Both CLIs:
 
 Both record ownership of running workers, so either can end the worker of a
 run that was killed. Native AJX additionally rejects malformed input and
-incompatible reuse. An older attempt
-without a launch record may need manual cleanup; AJX refuses to claim it stopped
-a worker it cannot identify. Python plugins require the Python launcher.
+incompatible reuse. An attempt that an older AJX made may lack such a record:
+see [After an update](ARCHITECTURE.md#attempts-of-an-older-ajx). Python plugins
+require the Python launcher.
 
 The repository's parity tests run both CLIs side by side; see
 [Testing](#testing).
@@ -281,9 +281,9 @@ same:
 
 | Verdict | Exit code | `ready` | Means |
 |---|---|---|---|
-| `READY` | 0 | `true` | every check passed |
+| `READY` | 0 | `true` | every check passed. When a sign-in is there and only the provider can say whether it still works, the same line names it (`sign_ins_not_proven[]` in JSON: `scope`, `harness`, `there`, `reason`) |
 | `NOT READY` | 1 | `false` | a check failed |
-| `NOT FULLY CHECKED` | 4 | `null` | no check failed, but `doctor` could not make one of them here. Each has a `WARNING NOT CHECKED` line (`unchecked[]` in JSON: `scope`, `check`, `name`, `reason`) that says what is open and what checks it |
+| `NOT FULLY CHECKED` | 4 | `null` | `doctor` could not settle a check here, and no other failed. The verdict line names each; it has a `WARNING NOT CHECKED` line (`unchecked[]` in JSON: `scope`, `check`, `label`, `name`, `reason`) that says what is open and what checks it |
 
 Readiness covers the checked prerequisites,
 not authorization or a guarantee that the task will succeed.
@@ -292,12 +292,21 @@ harness's version command, a model or task identity command and a preflight
 fail their check when the program is missing, exits non-zero or does not
 answer within its time limit, whatever it printed. An identity command or a
 preflight that exits 0 but prints only a credential error fails too (a
-preflight with `allow_auth_errors` aside). With Bedrock selected and no `aws`
-on `PATH` the model sign-in is not asked and shows as `n/a`. The reporter's sign-in is checked like a
-cell's. When a sign-in or task identity fails and the trial has a `[[setup]]` or `[[preflight]]`,
-which the run does first and which may sign in, that is `NOT CHECKED`, not a fault: the line
-says what failed here. For a cell with an environment profile see
+preflight with `allow_auth_errors` aside). A built-in agent whose auth
+profile has no `identity_cmd` is asked itself, without a model call: see
+[how doctor asks a sign-in](../skills/ajx/references/environments.md#how-doctor-asks-a-sign-in). The agent's program is looked
+for where the run looks for it: on the `PATH` that the worker gets, and for a container or
+another runner not on this machine at all. The reporter's sign-in is checked like a
+cell's. A sign-in or task identity that fails is `NOT READY`, also when the trial has a
+`[[setup]]` or `[[preflight]]`: most of those only prepare files. When one of them does make the
+sign-in, name it there: `signs_in = "task"` for the account of `[task] identity_cmd`, or the auth
+profile that `doctor` prints (`auth=`), or a list. That sign-in is then `NOT CHECKED`, not a
+fault: the line says what failed here. The reporter works on this machine: when every cell has an
+environment profile, only a step with `location = "host"` makes its sign-in. The sign-in of a worker
+that a runner starts elsewhere is not asked on this machine, unless it is a saved one that the run
+copies from here for a `docker` runner. For a cell with an environment profile see
 [what doctor checks](../skills/ajx/references/environments.md#what-doctor-checks).
+`doctor --cells A,B` asks only for those cells or model groups, and `ajx ci --cells` asks doctor the same.
 For Codex with a ChatGPT sign-in, `doctor` names the sign-in file that each worker and the reporter use,
 and a copy that Codex will likely renew during the run is `NOT CHECKED`: see
 [the Codex sign-in](../skills/ajx/references/environments.md#the-codex-sign-in).
@@ -354,8 +363,8 @@ changes the exit code.
 |---|---|
 | `docs --json` | `topics[]` (`topic`, `path`), `source`, `quickstart`; with a topic: `topic`, `source`, `content` |
 | `validate --json` | `ok`, `trial` (`id`, `product`, `path`, `sha256`), `prompt` (`path`, `sha256`), `runs[]` (`run_id`, `cell`, `repetition`, `harness`, `model`, `config`, `auth`, `environment`, `agent_configuration`, `backend`), `verify_checks`, `setup`, `teardown`, `preflight`, `identity_cmd_set`, `output_dir`, `warnings[]` (`cell`, `text`), `profiles[]`, `advice[]` (`id`, `state`: `done` or `todo`, `title`, `text`, `fix`: null, or the `file` to edit and the `change` to make), `lines[]` |
-| `doctor --json` | `ready`, `exit_code`, `harnesses[]` (`name`, `checked`: host or container, `installed`, `version`, `verified_live`, `resume`, `reporter`, `clean`, `telemetry`), `reporter` (`harness`, `model`, `auth`, `problems[]`), `cells[]` (`auth`, `auth_identity`, `task_identity`, `default_aws_identity`, `aws_profile_source`, `configuration`, `shell_startup`, `aws_settings_sources`, `warnings[]`, `problems[]`, `runner`, or for environment profiles `backend`, `backend_prerequisites`, `mount_probe`), `command_environments[]` (`cells`, `task_identity`, `preflight[]`, `warnings[]`), `verify[]`, `codex_sign_ins[]` (`file`, `used_by[]`, `copied_for[]`), `unchecked[]`, `runner_warnings[]` (a runner prefix ajx cannot judge), `lines[]`; with `--offline` also `offline`, `config_ok`, `skipped[]` (`scope`, `check`, `name`, `reason`) |
-| `status --json` | `ok`, `exit_code`, `output_dir`, `stages[]`, `runs[]` (`run_id`, `dir`, `stages` (stage to status), `marks[]`, `verified`, `worker_problem` (why the worker did not end well, or `null`), `checks_with_auth_errors[]`, `teardown_status`, `cleanup_confirmed`, `started` (false for a planned run with no stage yet), `abandoned` (`null`, or `stage`, `worker`: `runs`, `child_runs`, `ended`, `unknown` or `not_started`, `left[]`: what still runs, as `12 (node)`, `cleanup`: `not_run`, `cut` or `ran`, and `text`: the ajx that ran this attempt is gone in the middle of that stage), `stage_errors[]`, and `events[]` with `--tail N`), `cleanup_not_confirmed[]`, `changed_since[]` (what changed after the attempts were made; `null` when that is not known), `unsure_since[]` and, when recorded, `product_versions[]` and `images[]` (of the docker runner, with their ids) |
+| `doctor --json` | `ready`, `exit_code`, `harnesses[]` (`name`, `checked`: host, environment, runner or container, `installed`, `version`, `verified_live`, `resume`, `reporter`, `clean`, `telemetry`), `reporter` (`harness`, `model`, `auth`, `problems[]`), `cells[]` (`auth`, `auth_identity`, `task_identity`, `default_aws_identity`, `aws_profile_source`, `configuration`, `shell_startup`, `aws_settings_sources`, `warnings[]`, `problems[]`, `runner`, or for environment profiles `backend`, `backend_prerequisites`, `mount_probe`), `command_environments[]` (`cells`, `task_identity`, `preflight[]`, `warnings[]`), `verify[]`, `codex_sign_ins[]` (`file`, `used_by[]`, `copied_for[]`), `unchecked[]`, `runner_warnings[]` (a runner prefix ajx cannot judge), `sign_ins_not_proven[]`, `lines[]`; with `--offline` also `offline`, `config_ok`, `skipped[]` (`scope`, `check`, `name`, `reason`) |
+| `status --json` | `ok`, `exit_code`, `output_dir`, `stages[]`, `runs[]` (`run_id`, `dir`, `stages` (stage to status), `marks[]`, `verified`, `worker_problem` (why the worker did not end well, or `null`), `output_lost` (what the disk did not take of the worker's output, or `null`), `checks_with_auth_errors[]`, `teardown_status`, `cleanup_confirmed`, `started` (false for a planned run with no stage yet), `abandoned` (`null`, or `stage`, `worker`: `runs`, `child_runs`, `ended`, `unknown` or `not_started`, `left[]`: what still runs, as `12 (node)`, `cleanup`: `not_run`, `cut` or `ran`, and `text`: the ajx that ran this attempt is gone in the middle of that stage), `stage_errors[]`, and `events[]` with `--tail N`), `cleanup_not_confirmed[]`, `changed_since[]` (what changed after the attempts were made; `null` when that is not known), `unsure_since[]` and, when recorded, `product_versions[]` and `images[]` (of the docker runner, with their ids) |
 | `results --json` | `ok`, `exit_code` (as `status`), `summary`, `output_dir`, `index`, `run_files[]` (report file names under `runs/<run_id>/`), `runs[]` (`run_id`, `state`: `finished`, `running`, `interrupted`, `error`, `unfinished` or `not_started`; `verified`, `cleanup`, `cleanup_confirmed`, `review_status`, `asks_total`, `asks[]`: the first three with `id`, `title`, `status`, `evidence[]`, `recheck`; `problems[]`, `missing_files[]` and `checks_with_auth_errors[]` only when not empty), `cleanup_not_confirmed[]`, `changed_since[]`, `unsure_since[]`, `product_versions[]` (what the product was when the attempts ran) and `images[]` only when not empty |
 | `compare --json` | `ok`, `exit_code`, `before` and `after` (`path`, `attempts`, `asks`: distinct asks, `null` when unknown; `runs[]`: `run_id`, `state`, `asks_known`, `asks`, `verified`, `verified_doubt` (what stands beside the outcome, or `null`), `harness`, `model`, `product_version`), `fair`, `differences[]` (`what`, `before[]`, `after[]`), `not_checked[]`, `warnings[]`, `asks` (`compared`, `counts.before`: `gone`, `still_there`, `may_be_same`; `counts.after`: `new`, `still_there`, `may_be_same`; `gone[]` and `new[]`: asks with `id`, `run_id`, `title`, `requested_behavior`, `recheck`, `attempts`, `seen_in[]`; `still_there[]` and `may_be_same[]`: pairs with `before`, `after`, `title_similarity`, `behavior_similarity`, `overall_similarity`, and for a doubtful pair `before_also_still_there`, `after_also_still_there`), `measured` (`attempts`, `verified`: per side `attempts`, `recorded`, `succeeded`; `metrics[]`: `name`, `before` and `after` with `values[]` and `median`, `change`), `caveats[]` |
 | `run --json` | `ok`, `exit_code`, `output_dir`, `matrix_report`, `markdown`, `order[]`, `status` (the `status --json` document); with `--dry-run`, `plan` (the matrix plan) and `warnings[]` (`cell`, `text`) |
@@ -403,7 +412,8 @@ interrupted or is still running, a report that was not rendered, report files
 or a `run.json` that are missing, no recorded outcome, a recorded cleanup that
 is not confirmed, credential errors in checks, a worker that did not end well,
 an attempt whose ajx is gone, or an `asks.json` that is
-missing or unreadable (then `asks_total` is `null`, not `0`). A failed check alone is not a problem: read
+missing or unreadable or holds no register because the reporter failed (then
+`asks_total` is `null`, not `0`). A failed check alone is not a problem: read
 `verified`. `cleanup` is `null` when the run recorded no cleanup. It is `unfinished` from the moment the cleanup starts until its last command ends, so also after a cleanup that was interrupted. `console since` and `wait` retain `trial_error` and
 `process.stale_lock`, so invalid configuration or a vanished runner cannot
 look like an ordinary idle trial.
@@ -439,7 +449,9 @@ value of each side and every ask says in how many attempts it was seen.
 When the sides differ in product, harness, harness version, model, agent
 settings, task text, checks or reporter, or in the share of attempts with each
 value, the first line says so (`fair` is `false`): such a pair is not a
-fair compare. The text then names the conditions that are the same and the
+fair compare. So it does when the attempts of one side ran side by side
+(`parallel`) and those of the other did not: then the times have no `change`,
+because attempts that run at the same time can slow each other down. The text then names the conditions that are the same and the
 ones some run did not record (`not_checked[]`), and shows a hash by its first
 12 characters, or whole when two hashes start alike; the JSON holds it whole. A run that did not finish or did not pass its checks is named in
 `warnings[]`. Exit code 1 means a side cannot say what its asks were (no run,
@@ -475,7 +487,10 @@ It performs these steps, in order:
    no attempt could show the task was done, so nothing is started.
 4. Runs the same checks as `ajx doctor` and saves them in `ci-doctor.txt`. When
    doctor reports a problem, it stops before any worker starts (reason
-   `not_ready`), unless `--skip-doctor`. When doctor could not check everything
+   `not_ready`), unless `--skip-doctor`. A sign-in that was asked and failed is
+   such a problem, so an expired login costs no agent call; a trial whose own
+   step makes that sign-in names it in `signs_in` in the `[[setup]]` or
+   `[[preflight]]`. When doctor could not check everything
    (its exit code 4), the run goes on, and the result has `doctor.ready` `null`
    and the warning `doctor_unchecked`: read `NOT CHECKED` in that file.
 5. Runs the planned matrix like `ajx run`, with the same lifecycle, cleanup and
@@ -491,13 +506,30 @@ It performs these steps, in order:
 | `--min-success-rate R` | the verified-success rate each cell needs, 0 to 1 (default 1: every attempt) |
 | `--require-cleanup` | unconfirmed cleanup fails the evaluation |
 | `--allow-reuse` | resume an output folder that already holds attempts |
-| `--timeout-grace S` | after SIGINT, SIGTERM or SIGHUP, wait at most S seconds for cleanup, then write the result and exit 130 |
+| `--timeout-grace S` | after SIGINT, SIGTERM or SIGHUP, wait at most S seconds for cleanup, then end what still runs, write the result and exit 130 (see [below](#when-the-grace-time-ends)) |
 | `--cells A,B` | evaluate only these cells or model groups |
 | `--no-synthesis` | skip the model-written matrix synthesis (at most one reporter call, see [the synthesis](#the-synthesis-and-its-model-call)) |
 | `--skip-doctor` | run even when doctor reports problems (recorded) |
 
 Command-line options override the policy file. An `ajx status` of a CI
 evaluation takes the output folder: `ajx status "$AJX_RESULTS_DIR"`.
+
+### When the grace time ends
+
+`--timeout-grace` bounds the cleanup, not the stop of the agent. When it ends,
+with `0` at once:
+
+- a command that still runs, a `[[teardown]]` too, is killed with everything in its session, a child of `timeout` too. A program
+  that moved to a session of its own (`setsid`, a daemon) is not seen;
+- the agent is ended as at any stop: `TERM`, then `KILL` after a second. `ajx ci`
+  writes its result first and then waits until the agent has ended, 6 seconds at
+  most. An agent that obeys `TERM` ends in a moment;
+- what `ajx ci` could not see end is named (reason `still_running`), with its
+  number or its container and the command that ends it;
+- the reason `cleanup_not_confirmed` names each attempt whose cleanup did not
+  finish. The reason `interrupted` has the command that goes on: this one with
+  `--allow-reuse`. It runs such a cleanup from its start, so write `[[teardown]]`
+  commands that can run twice, and then the attempts that did not start.
 
 ### Acceptance policy
 
@@ -603,7 +635,7 @@ Reason codes: `invalid_config`, `output_not_fresh`, `not_ready`, `locked`,
 `interrupted`, `run_error`, `incomplete`, `run_missing`, `stage_error`,
 `verification_missing`, `verification_cut`, `verification_untrusted`, `worker_failed`, `verification_failed`
 (warning), `check_errors_hidden` (warning), `success_rate_below_target`, `insufficient_evidence`,
-`insufficient_repetitions`, `no_checks`, `cleanup_not_confirmed`,
+`insufficient_repetitions`, `no_checks`, `cleanup_not_confirmed`, `still_running`,
 `reporting_incomplete`, `artifact_write_error`.
 
 A trial with no `[[verify]]` check ends at once: `inconclusive` (exit `4`) with
@@ -1064,6 +1096,13 @@ half done; `ajx run <trial> --runs <attempt> --stages teardown,render` does (wit
 an environment profile: `--stages teardown,release,render,archive`). The exception
 is an attempt that stopped after `[[setup]]` had begun: its worker never started, so a rerun
 repeats the cleanup until it is `ok` and does nothing else.
+
+A cleanup that failed or was cut is confirmed only when the attempt's own
+commands, as they were when it ran, have ended well. When one of them has left the
+trial file since, or was changed, a retry says which one is still owed and stays
+not confirmed. Put it back and retry, or remove the resources by hand and say so:
+`ajx run <trial> --runs <attempt> --stages teardown,render --cleaned-by-hand`. That
+runs no command and records `teardown.by_hand` in `state.json`.
 
 When the cut `[[teardown]]` ran in a container environment, ajx then removes that
 attempt's container, found by its owner label. A further signal does not cut the

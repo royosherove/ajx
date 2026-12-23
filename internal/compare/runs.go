@@ -30,6 +30,7 @@ type Run struct {
 	// ToolsPartial: the harness recorded its tool calls only in part, so the counts are a lower bound.
 	ToolsPartial                    bool
 	Elapsed, ToolCalls, FailedCalls *float64
+	AtOnce                          string // how many attempts ran at the same time while it did its task
 }
 
 // ReadRun reads a run folder's saved files. It never writes.
@@ -83,6 +84,9 @@ func ReadRun(dir string) Run {
 	}
 	summary := util.MapOr(util.ReadMap(filepath.Join(dir, "measurements.json"))["task_summary"])
 	r.Elapsed = number(summary["elapsed_seconds"])
+	if n := util.Int(util.Get(util.ReadMap(filepath.Join(dir, "state.json")), "execute", "attempts_at_once"), 0); n > 0 {
+		r.AtOnce = condition(strconv.Itoa(n))
+	}
 	// A harness without tool telemetry records 0 calls with status "unavailable": that is not a count.
 	if util.S(summary["tool_status"]) != "unavailable" {
 		r.ToolCalls = number(summary["tool_calls"])
@@ -164,7 +168,11 @@ var conditions = []struct {
 	{"task text", func(r Run) string { return r.Task }},
 	{"checks", func(r Run) string { return r.Checks }},
 	{"reporter", func(r Run) string { return r.Reporter }},
+	{AttemptsAtOnce, func(r Run) string { return r.AtOnce }},
 }
+
+// AttemptsAtOnce is the condition that decides whether times can be compared.
+const AttemptsAtOnce = "attempts at once"
 
 // ConditionNames lists the conditions Conditions compares, in its order.
 func ConditionNames() []string {
@@ -211,6 +219,9 @@ func Conditions(before, after []Run) (differ []Difference, unchecked []string) {
 		return nil, nil // a side without runs recorded nothing to compare
 	}
 	for _, c := range conditions {
+		if c.what == AttemptsAtOnce {
+			continue // about the times only: see below
+		}
 		b, a := tally(before, c.get), tally(after, c.get)
 		same := len(b) == len(a)
 		for v, n := range b {
@@ -223,6 +234,37 @@ func Conditions(before, after []Run) (differ []Difference, unchecked []string) {
 		case b[""] > 0: // some attempt, in the same share on both sides, did not record it
 			unchecked = append(unchecked, c.what)
 		}
+	}
+	return atOnce(differ, unchecked, before, after)
+}
+
+// atOnce adds how many attempts ran at the same time, for the attempts that
+// have a time. An attempt that does not record it (an older ajx made it) could
+// have any number: the sides differ only when no number would make them alike.
+func atOnce(differ []Difference, unchecked []string, before, after []Run) ([]Difference, []string) {
+	get := func(r Run) string { return r.AtOnce }
+	timed := func(runs []Run) []Run {
+		var out []Run
+		for _, r := range runs {
+			if r.Elapsed != nil {
+				out = append(out, r)
+			}
+		}
+		if len(out) == 0 {
+			return runs
+		}
+		return out
+	}
+	before, after = timed(before), timed(after)
+	b, a := tally(before, get), tally(after, get)
+	for _, v := range append(util.SortedKeys(b), util.SortedKeys(a)...) {
+		// the share of attempts with this number, at least and at most, over a common divisor
+		if v != "" && ((b[v]+b[""])*len(after) < a[v]*len(before) || (a[v]+a[""])*len(before) < b[v]*len(after)) {
+			return append(differ, Difference{AttemptsAtOnce, shown(b, len(before), false), shown(a, len(after), false)}), unchecked
+		}
+	}
+	if b[""]+a[""] > 0 {
+		unchecked = append(unchecked, AttemptsAtOnce)
 	}
 	return differ, unchecked
 }

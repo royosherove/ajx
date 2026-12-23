@@ -5,7 +5,7 @@
     "url": "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar",
     "sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
   },
-  "sync_commit": "783acbe9a3534dec508b8dfaf077edb6928927e9",
+  "sync_commit": "c328ac57412e20325972f45e2fe752868dafae12",
   "checks": [
     {
       "id": "go",
@@ -473,7 +473,7 @@
     {
       "file": "internal/runner/matrix.go",
       "function": "runMatrixLocked",
-      "sha256": "8599ea870650ee71d5426052e32df53b95d1b98a8cf36b7eee84076013477c58"
+      "sha256": "84949c93431df1a695f12e8e9f39e99af06c210ae54226b18c2fb23020cd5d3c"
     },
     {
       "file": "internal/runner/matrix.go",
@@ -483,17 +483,17 @@
     {
       "file": "internal/runner/driver.go",
       "function": "Run.Go",
-      "sha256": "7a476ddeb696aa0bcd55cbd924d1d1f5702b00586ee35bbca10beb5b0a0b45da"
+      "sha256": "c64d687e9b3bbb7b041b4f688156218665ed389256e835bf43ef88bd60d93106"
     },
     {
       "file": "internal/runner/driver.go",
       "function": "Run.detectInterrupted",
-      "sha256": "3c616dd61a460246438cae231d2e468855bf3592e7c61add67cf1c5fc67f1a7a"
+      "sha256": "0adc8572c9a77f54b8fd258897a19f8aa5ff5f981b1e4d9b7a65967debfc29bc"
     },
     {
       "file": "internal/runner/driver.go",
       "function": "Run.skip",
-      "sha256": "7e5f46a3d2ca412dae50b15c40037c1d6c448024e736ac45cbbbb42c4bd2fbac"
+      "sha256": "3a62dd4344d0ee95424f73ea1635025fc06c0554f7daddecc3396ea184419ab7"
     },
     {
       "file": "internal/runner/driver.go",
@@ -503,27 +503,27 @@
     {
       "file": "internal/runner/run.go",
       "function": "loadRun",
-      "sha256": "7a480b5d5fe5f5b93861837a813a99cd53b6a75ef49523e6f87011ab8258c1e5"
+      "sha256": "b821e286a67658b60b5fda2142babdde53f28825a9bc1ba3711429880d69d481"
     },
     {
       "file": "internal/runner/run.go",
       "function": "Run.save",
-      "sha256": "05ccd0378a2772f3ea018dba141b9307a3647ec81898e5e817e67b8f3bee2955"
+      "sha256": "18f4a6e82b45ca02f9d9cbcae98a84d51b9c0a134fa6958edb3b4b307ae13a02"
     },
     {
       "file": "internal/runner/run.go",
       "function": "Run.mark",
-      "sha256": "93414c3bf488416a13389e40b487cf2b4328e19394fb2eaa54ba9156a47d221c"
+      "sha256": "1ccc8daf0a1a7d8fb5d13e37456836b26175043b86baa5f2889fb46f43925b1f"
     },
     {
       "file": "internal/runner/run.go",
       "function": "Run.stageExecute",
-      "sha256": "f8068451d1e6f416047eab14936f47181ecd5fabaa57d1183b8c5d6d7f44945a"
+      "sha256": "23226603080ea652887bbda2021f59b9b85dc44dd924d957f0fccc649fe452b9"
     },
     {
       "file": "internal/runner/processes.go",
       "function": "Run.ensureWorkerStopped",
-      "sha256": "93652690c3a3eb7ec086034dba531f6cea32262bcd6e50dede05b87ccb4bff1c"
+      "sha256": "e69decd4d92625555fa59b007b105e047ca1b3faf8b031ae043d5666cfc79ebc"
     },
     {
       "file": "internal/runner/runner.go",
@@ -593,22 +593,22 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "run_matrix",
-      "sha256": "85c13c01d6c8134d307006b3facb19c31959b9a34dd43cebfc55e1c4c977b082"
+      "sha256": "ca2137fca363ec4bc715e423c89ac3c0890538a3f72a24503774fa35a07490e1"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "refuse_output",
-      "sha256": "3453212d5e431dd823d9cd154a25163be66d1d2898136f94ae67f9365e5689b9"
+      "sha256": "ce70f68b5400a274c1571a9f55f6ab7fe74d01caea704eea9b767bc20044ac7a"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run.__init__",
-      "sha256": "f846dcc7df6d412bb9e0f6fb2569bbd344a946543371e259f8e2423e021f6db2"
+      "sha256": "19fb07b74ba91286b11896afddf0b38c825e0fdc3957bf842f0a8114168a0aee"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run.save",
-      "sha256": "a63fabfcbc66ce7ab83bb5b89379c815dcad5e9c0a6d56a07e3bc03bd525fc89"
+      "sha256": "92c5f2e4736ecc7bb5543e78c4626c31b866b031bb6e21d30fefa0ad2a2b55cc"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
@@ -618,12 +618,12 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run.mark",
-      "sha256": "86c636efd6d52dc0d5b459a2a3d9e2c808b4bf1c3a41742e0fba49950d13c3dd"
+      "sha256": "64ad5b390006a27707f8817727572c68107327200d885d6e8cb8238aea351166"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run._detect_interrupted",
-      "sha256": "a802cdab2c13570e7abac64c6f117484393f46bf6e2fb8ef42048b272d3fc3ff"
+      "sha256": "16aef0c94a6624b8a25fce4af5ba0e478f70680ba1f637b8f24a1282f8206728"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
@@ -633,17 +633,17 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run._skip",
-      "sha256": "94eca2c6745ac725fcb5961f8f68f04c6221ac4f6db1caf04c7b8213f2f8ffe9"
+      "sha256": "1b52436841a838f2033522c47fe23ffb34bfa1284cbd64b92eb236a7877f1edb"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run._go",
-      "sha256": "c89029aef9b9db6be1d8cd0cadc40a3cb8c29e0fec14a7600c002e36ee515a49"
+      "sha256": "98d72281da8816ff850348d5b1db3a180d6ce540fd14240af7fe5fb8120aed27"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run.stage_execute",
-      "sha256": "186131f32cdf0a478047aece944c0f900a2ee8d1cd04d3931d60fd4ca4f69d53"
+      "sha256": "e4d52b0f46818e96a698b7236d670a974da726fe2b4012300df0faff72a4b602"
     },
     {
       "file": "skills/ajx/lib/ajx/util.py",
@@ -663,7 +663,7 @@
     {
       "file": "internal/runner/matrix.go",
       "function": "inspectMatrix",
-      "sha256": "ab6e7213e093d1cf67ad90edcf61f24f5d5f68f889a37058996a177cff5080f5"
+      "sha256": "ce673c7ca9a4a364e765a31c73ad1c86657bfe529ce51f73b0dce59daf8576d0"
     },
     {
       "file": "internal/ci/output.go",
@@ -703,7 +703,7 @@
     {
       "file": "internal/runner/processes.go",
       "function": "Run.workerUnconfirmed",
-      "sha256": "be435ccadb03f9121793c167e24489e66df345cd6d0bd80de90079d0c38c67c0"
+      "sha256": "ef4074d50e8d9f3ead7bc708d6631e3b3658465a65a9eee9cc9a4e2925bf9954"
     },
     {
       "file": "internal/runner/runner.go",
@@ -743,7 +743,7 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run.go",
-      "sha256": "4c282988c9d374dba2577769303fec75aad1352cc2eef502e82a1759a054bc1f"
+      "sha256": "a7fad81f251bac8a9f72b19dd103795f13f720f2c5f3b63f05b710ce0a059e4d"
     },
     {
       "file": "internal/runner/runner.go",
@@ -783,12 +783,12 @@
     {
       "file": "internal/runner/driver.go",
       "function": "Run.safe",
-      "sha256": "e9ca6a25e79adaf95b6f66034a9d4dc5fbe783a0e7b18fc8c434c16beaf6375a"
+      "sha256": "904a33a53f3f5d4c21b80e8335370bcd4e7d4cea8a462db38739618fc30a00cc"
     },
     {
       "file": "internal/runner/processes.go",
       "function": "Run.cleanupFailedPrepare",
-      "sha256": "5c792ab551113dcdd052d978b3c2f6ba32c3c4df72a475c1463b1a68f5a0890f"
+      "sha256": "9f6561cb2c89c56230730f7a8c9aa6137a893e3cdf6299d02ffc0ec889bca809"
     },
     {
       "file": "internal/runner/runner.go",
@@ -813,7 +813,7 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run._safe",
-      "sha256": "9374c05c91f08429534220782ecdcd8db8e5a03bbe46da0300658f081b76a829"
+      "sha256": "748a4dbe4a40313a97efda09c713d77c2a77c6aae9088a0694fae1e2fcd4cc63"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",

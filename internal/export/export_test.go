@@ -47,7 +47,7 @@ func reportHTML(l layoutT) string {
 <p>Workspace ` + p["workspace"] + ` with transcript ` + l.home + `/.claude/projects/` + encWS + `/sid.jsonl, settings in ` + p["config_dir"] + `/settings.json, caches under ` + p["cache_dir"] + `/npm, agent home ` + p["home_dir"] + `.</p>
 <p>A stale sibling attempt ` + l.root + `/` + hexSibling + ` was visible; the trial lives in ` + l.home + `/ajx/trials/demo.</p>
 <div class="links"><a class="mono" href="pretty-journey.html#E-003">E-003</a><a href="#ASK-001-detail">Inspect evidence and verification</a></div>
-<ul><li>Harness: fake (1.0)</li><li><a href="verify.json">Inspect verification checks</a> after the run</li><li>Stop: completed</li></ul>
+<ul><li>Harness: fake (1.0)</li><li><a href="verify.json">Inspect verification checks</a> after the run</li><li>Stop: exit</li></ul>
 <div class="links"><a href="environment.json">Environment evidence</a> <a href="agent-configuration.json#top">Agent configuration manifest</a><a href="run.json">Complete run evidence</a></div>
 <a href="pretty-journey.html">Open journey map and event table</a>
 </main></body></html>
@@ -212,7 +212,7 @@ func TestLinksOutsideTheBundleBecomeTextAndJourneyLinksFollowTheRename(t *testin
 		`<a href="journey.html">Open journey map and event table</a>`, `<a href="report.html" aria-current="page">Product asks</a>`,
 		`<a href="#ASK-001-detail">Inspect evidence and verification</a>`,
 		`<div class="links">Environment evidence Agent configuration manifestComplete run evidence</div>`,
-		"<ul><li>Harness: fake (1.0)</li><li>Stop: completed</li></ul>"} {
+		"<ul><li>Harness: fake (1.0)</li><li>Stop: exit</li></ul>"} {
 		mustContain(t, report, want, "report")
 	}
 	// the list item that only existed to carry a verify.json link is gone; its neighbours stay

@@ -146,6 +146,7 @@ func BuildParser() *Parser {
 	s = on(sub.Add("doctor", ""), cmdDoctor)
 	s.OptPos("trial", "")
 	jsonFlag(s, "the readiness report")
+	s.Opt("--cells", "A,B", "ask only for these cells or model groups, as `ajx run --cells` runs them")
 	s.Flag("--offline", "check configuration only: skip sign-in, identity, preflight and container checks, and list each one skipped")
 
 	s = on(sub.Add("validate", ""), cmdValidate)
@@ -160,6 +161,7 @@ func BuildParser() *Parser {
 	s.Opt("--stages", "", "")
 	s.Flag("--dry-run", "start no worker: print the matrix plan as JSON and save it as matrix-plan.json in the trial's output folder")
 	s.Flag("--keep-workspace", "")
+	s.Flag("--cleaned-by-hand", cleanedByHandHelp)
 	s.Flag("--no-synthesis", noSynthesisRun)
 	s.Opt("--expect-plan", "SHA", "refuse to start unless the trial still matches this approved plan id (set by `ajx console`)")
 	jsonFlag(s, "the final summary (progress lines go to stderr)")

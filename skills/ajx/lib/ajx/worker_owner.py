@@ -50,7 +50,78 @@ class WorkerStopError(RuntimeError):
     """The worker is not confirmed stopped; nothing was signalled without proof."""
 
 
+# A little disk space held in a run folder while an attempt runs. When the disk is full it is given up, so that the
+# records a clean-up depends on (state.json, verify.json, teardown.json) can still be written.
+ROOM_FILE = ".ajx-room"
+ROOM_BYTES = 1 << 19
+LEAST_ROOM = 1 << 16  # a disk that has less than ROOM_BYTES and more than this is small, not full
+
+
+def disk_full(exc):
+    """A full disk or a used-up quota."""
+    return isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT)
+
+
+def keep_room(folder, again=False):
+    """Set the space aside, unless it is there. `again`: it was given up before, so the disk was full, and only the
+    whole size will do. Raises on a full disk; anything else that prevents it (a file size limit) is no reason to
+    stop."""
+    path = os.path.join(folder, ROOM_FILE)
+    try:
+        info = os.lstat(path)
+        if stat.S_ISREG(info.st_mode) and info.st_size in (ROOM_BYTES, LEAST_ROOM):
+            return
+    except OSError:
+        pass
+    for size in (ROOM_BYTES,) if again else (ROOM_BYTES, LEAST_ROOM):
+        try:
+            _set_aside(path, size)
+            return
+        except OSError as exc:
+            if not disk_full(exc):
+                return
+            full = exc
+    raise full
+
+
+def _set_aside(path, size):
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with open(fd, "wb") as fh:
+            fh.write(os.urandom(size))  # a disk that packs its files would keep no room for zeros
+    except BaseException:
+        os.unlink(path)
+        raise
+
+
+def drop_room(folder):
+    """Give the space back; False when there was none."""
+    try:
+        os.unlink(os.path.join(folder, ROOM_FILE))
+    except OSError:
+        return False
+    return True
+
+
+def with_room(path, write):
+    """write(), and once more with the room kept in the folder of `path` when the disk is full."""
+    try:
+        return write()
+    except OSError as exc:
+        if not disk_full(exc) or not drop_room(os.path.dirname(path)):
+            raise
+    return write()
+
+
 def _write_json(path, value):
+    with_room(path, lambda: _write_synced(path, value))
+
+
+def _write_synced(path, value):
     """A whole file or none, on disk before it counts."""
     folder = os.path.dirname(path)
     handle, tmp = tempfile.mkstemp(dir=folder, prefix=".process-")
@@ -958,6 +1029,18 @@ def _close_record(record, ended):
                   left=[str(one) for one in left] if isinstance(left, list) else [], left_at=ended.get("left_at"))
 
 
+def _noted(path, record):
+    """Write the record of an ended worker. False on a full disk: that the worker ended stays true, and the owner's
+    folder stays, so the next look finds the same."""
+    try:
+        _save_record(path, record)
+    except OSError as exc:
+        if not disk_full(exc):
+            raise
+        return False
+    return True
+
+
 def unproven_reason(path):
     """What to say when the end of the whole family is not proven. The command that ends what is left is given only
     just after the owner said so: it can also be read from a record of last week, and then the numbers can belong
@@ -1026,8 +1109,8 @@ def stop_recorded(path, ask=ASK_SECONDS):
     own = _OWNERS.get(record["socket"])
     if not own and (ended := _last_word(record)):  # whatever this machine is called now, or who has that pid
         _close_record(record, ended)
-        _save_record(path, record)
-        _remove_control(record)
+        if _noted(path, record):
+            _remove_control(record)
         return record["descendants"] == "none"
     host = socket.gethostname()
     if not host or record.get("host") != host:
@@ -1066,12 +1149,12 @@ def stop_recorded(path, ask=ASK_SECONDS):
                 except (OSError, ValueError):
                     pass
             _close_record(record, ended or {})
-            _save_record(path, record)
+            noted = _noted(path, record)
             if own:
                 del _OWNERS[record["socket"]]
                 collect(own.process)  # its group has no live member: this only collects it
                 own.close()
-            if reached or ended:
+            if noted and (reached or ended):
                 _remove_control(record)
             return record["descendants"] == "none"
         if time.monotonic() > deadline:
