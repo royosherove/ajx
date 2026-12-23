@@ -2189,9 +2189,8 @@ func (r *Run) purgeCredentials(again bool) error {
 	if err := r.signInHeld(); err != nil {
 		return err
 	}
-	if _, noted := r.State["sign_in_places"]; noted && r.State["sign_ins_checked"] != true && !util.WorkerMayRun(r.State) {
-		r.State["sign_ins_checked"] = true // before the copy goes: a later ajx must not miss it
-		_ = r.save()                       // the copy goes also when the disk is full
+	if err := r.lookForCopies(); err != nil {
+		return err
 	}
 	paths, archived := r.paths(), r.archived()
 	confirmed := (r.EnvironmentProfile == nil || !util.Truthy(r.State["environment"]) || cleanupConfirmed(r.State)) &&
@@ -2574,11 +2573,11 @@ func (r *Run) stageArchive() error {
 	stays := false
 	oldCopy := filepath.Join(r.RunDir, "workspace") // stays as it is; what changed in the original since is told, not taken out
 	if !(older && util.S(moved["workspace"]) == oldCopy) && !holds(oldCopy, util.S(paths["workspace"])) {
-		copies, err := r.signInCopies(copied)
+		copies, unread, err := r.signInCopies(copied)
 		if err != nil {
 			return err
 		}
-		if stays, err = r.leaveOut(copies); err != nil {
+		if stays, err = r.leaveOut(copies, unread); err != nil {
 			return err
 		}
 	}

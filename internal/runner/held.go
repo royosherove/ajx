@@ -98,10 +98,26 @@ func (r *Run) takeUpSignIns() {
 
 // signInsChecked writes down at the end of a process that all is as it was.
 func (r *Run) signInsChecked() {
-	if _, noted := r.State["sign_in_places"]; noted && r.State["sign_ins_checked"] != true && !util.WorkerMayRun(r.State) && r.signInHeld() == nil {
-		r.State["sign_ins_checked"] = true
-		_ = r.save()
+	if !util.WorkerMayRun(r.State) && r.signInHeld() == nil {
+		_ = r.lookForCopies()
 	}
+}
+
+// lookForCopies is called when all is as it was, before ajx's own copy goes. Only
+// now is it known what a copy in the workspace holds: a later ajx can archive that
+// workspace long after a new sign-in.
+func (r *Run) lookForCopies() error {
+	if _, noted := r.State["sign_in_places"]; !noted || r.State["sign_ins_checked"] == true || len(r.paths()) == 0 || r.done("archive") {
+		return nil
+	}
+	if _, _, err := r.signInCopies(util.SignInContent(filepath.Join(r.liveRoot("config_dir"), "auth.json"))); err != nil {
+		return err
+	}
+	if !util.WorkerMayRun(r.State) {
+		r.State["sign_ins_checked"] = true // before the copy goes: a later ajx must not miss it
+	}
+	_ = r.save() // the copy goes also when the disk is full
+	return nil
 }
 
 // signInHeld is an errHeld when nothing of this attempt may go.
@@ -179,26 +195,34 @@ func (r *Run) signInAway() string {
 // signInCopies are the copies in the workspace, as paths below it, of the sign-in
 // that is in its place and of what ajx's own copy held (copied). leaveOut takes
 // them out. When a sign-in that was there is gone, such a copy can be the last one.
-func (r *Run) signInCopies(copied []byte) (names []string, err error) {
+// unread is what it could not look into, when an agent could reach a sign-in.
+func (r *Run) signInCopies(copied []byte) (names, unread []string, err error) {
 	places := r.signIns
 	if places == nil {
 		places = util.PlacesFrom(r.State["sign_in_places"])
 	}
 	workspace := r.liveRoot("workspace")
 	if workspace == "" || r.copied {
-		return nil, nil
+		return nil, nil, nil
 	}
-	openClosed(workspace) // a copy in a folder the worker closed would be missed, and then stored
-	copies := util.CopiesIn(workspace, places, copied)
+	copies, closed := util.CopiesIn(workspace, util.S(util.Get(r.Spec, "task", "fixture_dir")), places, copied)
+	if util.S(r.State["sign_in_copy_of"]) != "" || len(places) > 0 && r.Runner.Name() != "docker" && !r.inContainer() {
+		for _, path := range closed {
+			if name, err := filepath.Rel(workspace, path); err == nil {
+				unread = append(unread, name)
+			}
+		}
+	}
 	for _, path := range util.Strings(r.State["sign_ins_gone"]) {
 		if len(copies) > 0 && !lexists(path) {
-			return nil, r.holdAttempt(path + " is gone, and a copy of a sign-in is in the workspace")
+			return nil, nil, r.holdAttempt(path + " is gone, and a copy of a sign-in is in the workspace")
 		}
 	}
 	if copyOf := util.S(r.State["sign_in_copy_of"]); len(copies) > 0 && copyOf != "" && len(copied) > 0 && util.OtherContent(copyOf, copied) {
-		return nil, r.holdAttempt(copyOf + " does not hold any more what it held, and a copy of that is in the workspace")
+		return nil, nil, r.holdAttempt(copyOf + " does not hold any more what it held, and a copy of that is in the workspace")
 	}
-	for _, name := range util.Strings(r.State["sign_in_copies"]) { // found by an archive that waited: what they hold may be known no more
+	told := util.Strings(r.State["sign_in_copies"])
+	for _, name := range told { // found by an earlier look: what they hold may be known no more
 		if lexists(filepath.Join(workspace, name)) {
 			names = append(names, name)
 		}
@@ -208,11 +232,13 @@ func (r *Run) signInCopies(copied []byte) (names []string, err error) {
 			names = append(names, name)
 		}
 	}
+	if slices.ContainsFunc(names, func(name string) bool { return !util.Contains(told, name) }) {
+		r.Log(fmt.Sprintf("[%s] copies of your Codex sign-in in the workspace, or files that look like one, which stay out of the reports: %s", r.RunID, leftOutListing(names)))
+	}
 	if len(names) > 0 {
-		r.Log(fmt.Sprintf("[%s] copies of your Codex sign-in in the workspace, which stay out of the reports: %s", r.RunID, leftOutListing(names)))
 		r.State["sign_in_copies"] = anyList(names)
 	}
-	return names, nil
+	return names, unread, nil
 }
 
 // holdCall moves the folders of a report call out of the output folder, whole.
@@ -237,8 +263,12 @@ func holdCall(sp M, scratch, config, why string) error {
 			}
 		}
 	}
-	util.TellSignIn(fmt.Sprintf("Your Codex sign-in was moved or changed while the agent of a report call ran: %s. ajx does not know where it is now. "+
-		"Look in %s too: that agent could write there.", why, filepath.Dir(scratch)))
+	if strings.HasPrefix(why, util.UnreadCall) {
+		util.TellSignIn(fmt.Sprintf("The agent of a report call can have left a copy of your Codex sign-in: %s.", why))
+	} else {
+		util.TellSignIn(fmt.Sprintf("Your Codex sign-in was moved or changed while the agent of a report call ran: %s. ajx does not know where it is now. "+
+			"Look in %s too: that agent could write there.", why, filepath.Dir(scratch)))
+	}
 	if err != nil {
 		util.TellSignIn(fmt.Sprintf("ajx could not take the folders of that report call out of the reports (%s): look for your sign-in in %s, %s and %s.",
 			pyMessage(err), scratch, config, kept))
@@ -260,7 +290,7 @@ func heldCalls(dir string) (paths []string) {
 
 func tellHeldCalls(dir string) {
 	for _, path := range heldCalls(dir) {
-		util.TellSignIn("The folders of a report call, whose agent may have moved your Codex sign-in, are in " + path + ". ajx took them out of the reports, whole, " +
+		util.TellSignIn("The folders of a report call, whose agent may have moved or copied your Codex sign-in, are in " + path + ". ajx took them out of the reports, whole, " +
 			"and deleted nothing. Look for your sign-in there, and delete that folder when you are done.")
 	}
 }
@@ -299,7 +329,11 @@ func holdLeftCall(sp M, scratch string) bool {
 	if config == "" { // a restart emptied that folder
 		copyOf = ""
 	}
-	why := util.SignInAway(util.PlacesFrom(record["places"]), copyOf, filepath.Join(config, "auth.json"))
+	places := util.PlacesFrom(record["places"])
+	why := util.SignInAway(places, copyOf, filepath.Join(config, "auth.json"))
+	if why == "" {
+		why = util.TakeCopiesOut(scratch, places, util.SignInContent(filepath.Join(config, "auth.json")))
+	}
 	if why == "" {
 		_ = os.Remove(path)
 		return false

@@ -75,7 +75,8 @@ def full_prompt(prompt, schema=None):
 
 def _end_call(spec, ctx, private, places, place, made, failed=None):
     """Remove the copy of the sign-in. When the person's own is not as it was, nothing goes (held_sign_in)."""
-    why = held_sign_in.away(places)
+    why = held_sign_in.away(places) or held_sign_in.take_copies_out(
+        ctx["workspace"], places, held_sign_in.content(os.path.join(ctx["config_dir"], "auth.json")))
     if why:
         try:
             held = held_sign_in.hold_call(spec, str(ctx["workspace"]), str(private.path) if private else "", why)
@@ -85,13 +86,6 @@ def _end_call(spec, ctx, private, places, place, made, failed=None):
         if failed is None or isinstance(failed, Exception):   # an interruption stays one
             raise held
         return
-    try:
-        copies = held_sign_in.copies_in(ctx["workspace"], places, held_sign_in.content(os.path.join(ctx["config_dir"], "auth.json")))
-        held_sign_in.remove_copies(copies)
-        if copies:
-            tell_sign_in("An agent copied your Codex sign-in into the folder of a report call. ajx took the copy out: " + ", ".join(copies) + ".")
-    except RuntimeError as exc:
-        tell_sign_in(str(exc))
     with contextlib.suppress(OSError):
         (ctx["workspace"] / held_sign_in.AT_WORK).unlink()
     if os.path.realpath(ctx["config_dir"]) == place:  # else the agent put a link on the way: not ajx's folder

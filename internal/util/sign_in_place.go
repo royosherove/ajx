@@ -3,12 +3,14 @@ package util
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -282,10 +284,12 @@ func SignInContent(file string) []byte {
 	return data
 }
 
-// CopiesIn are the files in dir with one of contents, or with what a sign-in had
-// while this process looked. It follows no link, and leaves out the sign-in in
-// its place.
-func CopiesIn(dir string, places []SignInPlace, contents ...[]byte) (copies []string) {
+// CopiesIn are the files in dir that hold one of contents, or what a sign-in had
+// while this process looked, or that have the form of one: what a copy held as an
+// agent made it can be known no more. It follows no link, and leaves out the
+// sign-in in its place, and a file that fixture, the person's folder that dir was
+// made from, has too. unread is what it could not look into.
+func CopiesIn(dir, fixture string, places []SignInPlace, contents ...[]byte) (copies, unread []string) {
 	signInPlaces.mu.Lock()
 	sums := maps.Clone(signInPlaces.sums)
 	signInPlaces.mu.Unlock()
@@ -300,22 +304,113 @@ func CopiesIn(dir string, places []SignInPlace, contents ...[]byte) (copies []st
 			sums[sha256.Sum256(data)] = true
 		}
 	}
-	if len(sums) == 0 {
-		return nil
-	}
-	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || !d.Type().IsRegular() {
-			return nil
+	unread = eachFile(dir, func(path string, data []byte) {
+		if known := sums[sha256.Sum256(data)]; !known && !looksLikeSignIn(data) || own[RealPath(path)] {
+			return
+		} else if rel, err := filepath.Rel(dir, path); !known && fixture != "" && err == nil && bytes.Equal(SignInContent(filepath.Join(fixture, rel)), data) {
+			return
 		}
-		if info, err := d.Info(); err != nil || info.Size() < 20 || info.Size() > 1<<20 {
-			return nil
-		}
-		if data, err := readSignIn(path); err == nil && sums[sha256.Sum256(data)] && !own[RealPath(path)] {
-			copies = append(copies, path)
-		}
-		return nil
+		copies = append(copies, path)
 	})
-	return copies
+	slices.Sort(copies)
+	slices.Sort(unread)
+	return copies, unread
+}
+
+// looksLikeSignIn: data has the form of a Codex sign-in.
+func looksLikeSignIn(data []byte) bool {
+	if !bytes.Contains(data, []byte(`_token"`)) && !bytes.Contains(data, []byte(`"OPENAI_API_KEY"`)) {
+		return false
+	}
+	var form map[string]any
+	if json.Unmarshal(bytes.TrimPrefix(data, []byte("\ufeff")), &form) != nil {
+		return false
+	}
+	tokens := MapOr(form["tokens"])
+	return S(form["OPENAI_API_KEY"])+S(tokens["access_token"])+S(tokens["refresh_token"])+S(tokens["id_token"]) != ""
+}
+
+// eachFile calls visit with the files below dir that can be a sign-in by their
+// size, and returns what it could not look into. What is the caller's own and
+// closed to them is opened for that time.
+func eachFile(dir string, visit func(path string, data []byte)) (unread []string) {
+	var closed []func()
+	defer func() {
+		for _, again := range slices.Backward(closed) {
+			again()
+		}
+	}()
+	open := func(path string, info fs.FileInfo) bool {
+		st, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || !info.IsDir() && st.Nlink > 1 { // the other name can be the person's file elsewhere
+			return false
+		}
+		if os.Chmod(path, info.Mode()|0o500) != nil {
+			return false
+		}
+		closed = append(closed, func() { _ = os.Chmod(path, info.Mode()) })
+		return true
+	}
+	for folders := []string{dir}; len(folders) > 0; {
+		at := folders[len(folders)-1]
+		folders = folders[:len(folders)-1]
+		top, err := os.Lstat(at)
+		if err == nil && !top.IsDir() { // a link can lead to the person's own folder
+			continue
+		}
+		var entries []fs.DirEntry
+		if err == nil {
+			if top.Mode().Perm()&0o500 != 0o500 {
+				open(at, top)
+			}
+			entries, err = os.ReadDir(at)
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			unread = append(unread, at)
+		}
+		for _, entry := range entries {
+			path := filepath.Join(at, entry.Name())
+			if entry.IsDir() {
+				folders = append(folders, path)
+				continue
+			}
+			info, err := os.Lstat(path)
+			if err == nil && (!info.Mode().IsRegular() || info.Size() < 20 || info.Size() > 1<<20) {
+				continue
+			}
+			var data []byte
+			if err == nil {
+				if data, err = readSignIn(path); errors.Is(err, fs.ErrPermission) && open(path, info) {
+					data, err = readSignIn(path)
+				}
+			}
+			if err == nil {
+				visit(path, data)
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				unread = append(unread, path)
+			}
+		}
+	}
+	return unread
+}
+
+// UnreadCall begins what TakeCopiesOut says of what it could not look into.
+const UnreadCall = "ajx cannot look into or clean "
+
+// TakeCopiesOut takes the copies of a sign-in out of the folder of a report call,
+// and says so. why is not empty when one can still be there.
+func TakeCopiesOut(dir string, places []SignInPlace, contents ...[]byte) (why string) {
+	copies, unread := CopiesIn(dir, "", places, contents...)
+	if err := RemoveCopies(copies); err != nil {
+		return UnreadCall + strings.Join(copies, ", ")
+	}
+	if len(copies) > 0 {
+		TellSignIn("An agent copied your Codex sign-in into the folder of a report call. ajx took the copy out: " + strings.Join(copies, ", ") + ".")
+	}
+	if len(unread) > 0 && len(places) > 0 {
+		return UnreadCall + strings.Join(unread, ", ")
+	}
+	return ""
 }
 
 // RemoveCopies removes what CopiesIn found.
