@@ -461,6 +461,8 @@ class SnapshotTest(DemoCase):
                                                       "task_inputs": runner.task_inputs(spec)})
         os.utime(self.trial.parent / "expected.csv", (1, 1))   # there before this process began
         console.inputfiles.check(spec).save(spec)
+        record = self.out() / console.inputfiles.INPUTS_FILE   # as a run writes it that made the attempts
+        write_json(record, {k: v for k, v in json.loads(record.read_text()).items() if k != "adopted_at"})
         write_json(self.out() / "runs" / "demo-r1" / "verify.json", {"window": {"start": console.now(), "end": console.now()}})
         time.sleep(0.05)   # the file changes after the check, by the clock of the disk too
         self.assertEqual(console.snapshot(self.trial)["output"]["blocker_kind"], "complete")

@@ -110,8 +110,14 @@ func CompareSettings(before, after SettingsSide) (d SettingsDiff) {
 		return known, same
 	}
 	sameKey := util.S(settings[0]["key"]) != "" && util.S(settings[0]["key"]) == util.S(settings[1]["key"])
-	if sha := util.S(settings[0]["trial_sha256"]); !sameKey && sha != "" && sha == util.S(settings[1]["trial_sha256"]) {
-		settings[1], sameKey = settings[0], true // two checkouts of one trial file: only the keys of the digests differ
+	// Two checkouts of one trial file: the same cells have the same settings, whatever the keys of the digests are.
+	sameCells := !sameKey && util.S(settings[0]["trial_sha256"]) != "" && util.S(settings[0]["trial_sha256"]) == util.S(settings[1]["trial_sha256"])
+	if sameCells {
+		_, sameCells = compared(func(_ int, attempt string) any { return attemptCell(attempt) })
+	}
+	inPlan := func(i int, attempt string) bool { // a cell that is gone from the trial file had the settings of an earlier one
+		cells := util.MapOr(util.MapOr(util.ReadMap(filepath.Join(sides[i].Out, "matrix-plan.json"))["cells_contract"])["cells"])
+		return cells[attemptCell(attempt)] != nil
 	}
 	for _, setting := range [][2]string{{"env", EnvValues}, {"worker", WorkerCommand}, {"runner", RunnerSetting}} {
 		tag := func(i int, attempt string) any {
@@ -119,10 +125,17 @@ func CompareSettings(before, after SettingsSide) (d SettingsDiff) {
 			if !ok {
 				return nil
 			}
-			return util.OrStr(util.S(cell[setting[0]]), "")
+			value := util.S(cell[setting[0]])
+			switch {
+			case value != "" && sameCells && inPlan(i, attempt):
+				return "of " + attemptCell(attempt)
+			case value == "set": // there was no key to make a digest with
+				return nil
+			}
+			return value
 		}
 		known, same := compared(tag)
-		if known && !sameKey { // only whether it is set can be told
+		if known && !sameKey && !(sameCells && same) { // only whether it is set can be told
 			var set bool
 			_, same = compared(func(i int, attempt string) any {
 				v := tag(i, attempt) != any("")
@@ -138,12 +151,16 @@ func CompareSettings(before, after SettingsSide) (d SettingsDiff) {
 		if marks == nil || sides[i].Out == "" {
 			return nil
 		}
-		for _, mark := range marks {
+		found := M{} // a cell that looks in more folders, all of them empty, is no other one
+		for folder, mark := range marks {
 			if mark == nil {
 				return nil
 			}
+			if mark != any("none") {
+				found[folder] = mark
+			}
 		}
-		return util.Compact(marks)
+		return util.Compact(found)
 	})
 	add(OwnFolders, known, same)
 	inputs := func(out string) (M, bool) {

@@ -520,7 +520,10 @@ def _agent_folder_marks(spec, cell, seen):
         return {} if environment.get("backend") == "local" else None
     if kind not in ("local", "wrapper") or folders is None:
         return None
-    env = {**os.environ, **{k: v for k, v in {**spec["env"], **(cell.get("env") or {})}.items() if isinstance(v, str) and v}}
+    try:
+        env = {**os.environ, **specmod.worker_env(spec, cell, specmod.auth_for(spec, cell))}
+    except (specmod.SpecError, KeyError, ValueError):
+        return None
     out = {}
     for path, variable, user in folders:
         if user and cell.get("config") != "user":

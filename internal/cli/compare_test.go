@@ -851,7 +851,7 @@ func TestCompareSeesOtherSkillsAndSettings(t *testing.T) {
 	side := func(change func(run, plan, record util.M)) string {
 		dir := filepath.Join(t.TempDir(), "o")
 		copyTree(t, before, filepath.Join(dir, "runs", "c-r1"))
-		plan := util.M{"task_inputs": util.M{"fixture_dir": nil, "setup": []any{}}}
+		plan := util.M{"task_inputs": util.M{"fixture_dir": nil, "setup": []any{}}, "cells_contract": util.M{"cells": util.M{"c": util.M{"harness": "x"}}}}
 		record := util.M{"recorded_at": "2026-01-01T00:00:00.000Z", "files": util.M{"trial": util.M{"a": "a 1"}}, "ajx_files": []any{},
 			"settings": util.M{"key": "k", "trial_sha256": "same", "cells": util.M{"c": util.M{"env": "e1", "worker": nil, "runner": nil}}}}
 		editJSON(t, filepath.Join(dir, "runs", "c-r1", "run.json"), func(run util.M) {
@@ -889,6 +889,10 @@ func TestCompareSeesOtherSkillsAndSettings(t *testing.T) {
 			util.MapOr(r["settings"])["key"] = "k2"
 			util.MapOr(r["settings"])["trial_sha256"] = "other"
 			cell(r)["env"] = "e2"
+		}, "", "[env] values"},
+		"no key could be made": {func(_, _, r util.M) { util.MapOr(r["settings"])["key"] = nil; cell(r)["env"] = "set" }, "", ""},
+		"no key, another trial": {func(_, _, r util.M) {
+			util.MapOr(r["settings"])["key"], util.MapOr(r["settings"])["trial_sha256"], cell(r)["env"] = nil, "other", "set"
 		}, "", "[env] values"},
 		"another checkout": {func(_, _, r util.M) {
 			util.MapOr(r["settings"])["key"], util.MapOr(r["settings"])["trial_sha256"] = "k2", "same"

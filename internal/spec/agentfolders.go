@@ -49,11 +49,14 @@ func agentFolderMarks(sp, cell M, seen M) M {
 	if kind = util.OrStr(kind, "local"); kind != "local" && kind != "wrapper" || !known {
 		return nil
 	}
+	auth, err := AuthFor(sp, cell, "")
+	if err != nil {
+		return nil
+	}
+	env := WorkerEnv(sp, cell, auth)
 	look := func(name string) string {
-		for _, env := range []M{util.MapOr(cell["env"]), util.MapOr(sp["env"])} {
-			if v := util.S(env[name]); v != "" {
-				return v
-			}
+		if v, set := env[name]; set {
+			return v
 		}
 		return os.Getenv(name)
 	}
