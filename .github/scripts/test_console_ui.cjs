@@ -563,6 +563,7 @@ test("the printed link and a reload use the key as it is", async () => {
     assert.deepEqual(page.calls.map((c) => c.slice(0, 2)), [["/api/session", "synthetic"], ["/api/state", "synthetic"]]);
     assert.equal(page.hash, "");
   }
+});
 
 test("an export line and its question belong to the attempt they are about", () => {
   const run = (at) => ({ id: "demo-r1", complete: true, execute: { started_at: at }, kept_pages: ["asks.earlier.md"] });
