@@ -37,6 +37,15 @@ class WaysBackTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(self.fill(text).encode())
 
+    def ajx(self, command):
+        """The CLI on trial/trial.toml, with a stand-in for the reporter's program."""
+        self.write("bin/claude", "#!/bin/sh\necho 1.0.0\n")
+        (self.root / "bin/claude").chmod(0o755)
+        done = subprocess.run([sys.executable, "-I", str(HERE.parent / "bin" / "ajx"), command, str(self.root / "trial/trial.toml"),
+                               *(["--stages", "prepare,execute,verify"] if command == "run" else [])],
+                              env={**os.environ, "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}"}, capture_output=True, text=True)
+        return done.returncode, done.stdout + done.stderr
+
     def test_starting_files_that_lead_back_are_named(self):
         for case in CASES:
             with self.subTest(case["name"]):
@@ -76,27 +85,21 @@ class WaysBackTests(unittest.TestCase):
         toml = ('[trial]\nid = "t"\nproduct = "p"\nworkspace_root = "../ws"\n[task]\nprompt_file = "task-prompt.md"\nfixture_dir = "../proj"\n'
                 '[[verify]]\nname = "c"\nrun = "test -e started"\n[adapters.sh1]\nversion = ["true"]\n'
                 'execute = ["/bin/sh", "-c", "touch started"]\n[[cells]]\nid = "a"\nharness = "sh1"\n')
-
-        def ajx(command):
-            done = subprocess.run([sys.executable, "-I", str(HERE.parent / "bin" / "ajx"), command, str(self.root / "trial/trial.toml"),
-                                   *(["--stages", "prepare,execute,verify"] if command == "run" else [])],
-                                  capture_output=True, text=True)
-            return done.returncode, done.stdout + done.stderr
         self.write("trial/trial.toml", toml)
-        self.assertRegex(ajx("validate")[1], r"(?m)^WARNING starting files: build/CMakeCache.txt was made for")
-        code, said = ajx("doctor")
+        self.assertRegex(self.ajx("validate")[1], r"(?m)^WARNING starting files: build/CMakeCache.txt was made for")
+        code, said = self.ajx("doctor")
         self.assertEqual(code, 1, said)
         self.assertRegex(said, r"FAILED starting files: build/CMakeCache.txt(?s:.*)NOT READY")
-        code, said = ajx("run")
+        code, said = self.ajx("run")
         self.assertEqual(code, 2, said)
         self.assertRegex(said, r"starting files: build/CMakeCache.txt was made for .*ajx starts no worker with it")
         self.write("trial/trial.toml", toml + '[[setup]]\nrun = "true"\n')
-        self.assertRegex(ajx("run")[1], r"prepare failed: build/CMakeCache.txt in the workspace .*the worker was not started")
+        self.assertRegex(self.ajx("run")[1], r"prepare failed: build/CMakeCache.txt in the workspace .*the worker was not started")
         self.assertFalse(list(self.root.rglob("started")))
         shutil.rmtree(self.root / "trial/ajx-reports")
         self.write("trial/trial.toml", toml + '[[setup]]\nrun = "rm -rf build # and cmake -S . -B build"\n')
-        self.assertIn("NOTE starting files: build/CMakeCache.txt", ajx("doctor")[1])
-        self.assertRegex(ajx("run")[1], r"(?m)^a-r1 .*succeeded")
+        self.assertIn("NOTE starting files: build/CMakeCache.txt", self.ajx("doctor")[1])
+        self.assertRegex(self.ajx("run")[1], r"(?m)^a-r1 .*succeeded")
 
     def test_a_meson_build_folder_that_went_back_gives_no_verdict(self):
         """The shell worker changes meson.build, or ninja has already set the folder up again for the person's source."""
@@ -113,9 +116,7 @@ class WaysBackTests(unittest.TestCase):
                     '[trial]\nid = "t"\nproduct = "p"\nworkspace_root = "../ws"\n[task]\nprompt_file = "task-prompt.md"\nfixture_dir = "../proj"\n'
                     '[[verify]]\nname = "c"\nrun = "true && test -e meson.build"\n[adapters.sh1]\nversion = ["true"]\n'
                     f'execute = ["/bin/sh", "-c", \'\'\'{worker}\'\'\']\n[[cells]]\nid = "a"\nharness = "sh1"\n'))
-                done = subprocess.run([sys.executable, "-I", str(HERE.parent / "bin" / "ajx"), "run", str(self.root / "trial/trial.toml"),
-                                       "--stages", "prepare,execute,verify"], capture_output=True, text=True)
-                self.assertIn("WARNING starting files: build/meson-info/meson-info.json was made for", done.stdout + done.stderr)
+                self.assertIn("WARNING starting files: build/meson-info/meson-info.json was made for", self.ajx("run")[1])
                 verify = json.loads(next(self.root.glob("trial/ajx-reports/p/t/runs/*/verify.json")).read_text())
                 self.assertEqual(verify["outcome"], outcome, verify)
                 if outcome == "not_run":
