@@ -17,6 +17,7 @@ import (
 func TestAStoppedCommandTakesItsOtherGroupsAlong(t *testing.T) {
 	child := "sh -c 'echo $$ > pid; exec sleep 617'"
 	forms := map[string]string{
+		// bash runs these: without a terminal dash has no `set -m`
 		"own group":            "set -m; " + child + " & wait",
 		"in the middle":        "set -m; (" + child + "; :) & wait; echo after",
 		"its parent has ended": "set -m; (" + child + " &) & sleep 618",
@@ -51,7 +52,7 @@ func TestAStoppedCommandTakesItsOtherGroupsAlong(t *testing.T) {
 					limit = 2 * time.Second
 				}
 				var strays []Stray
-				res := RunShell(ctx, command, dir, limit, ShellOpts{Stray: func(s Stray) { strays = append(strays, s) }})
+				res := RunShell(ctx, command, dir, limit, ShellOpts{Shell: "/bin/bash", Stray: func(s Stray) { strays = append(strays, s) }})
 				if res["timed_out"] != (how == "time limit") || Truthy(res["interrupted"]) != (how == "stop") {
 					t.Errorf("result %v", res)
 				}
@@ -74,7 +75,7 @@ func TestLeftoverStopReachesTheOtherGroups(t *testing.T) {
 	dir := t.TempDir()
 	var left []*Leftover
 	RunShell(context.Background(), "set -m; sh -c 'echo $$ > pid; exec sleep 617' >/dev/null 2>&1 & while [ ! -s pid ]; do sleep 0.05; done",
-		dir, time.Minute, ShellOpts{Left: func(l *Leftover) { left = append(left, l) }})
+		dir, time.Minute, ShellOpts{Shell: "/bin/bash", Left: func(l *Leftover) { left = append(left, l) }})
 	pid := leftPid(t, dir)
 	if len(left) != 1 || !stillThere(pid) {
 		_ = syscall.Kill(pid, syscall.SIGKILL)
