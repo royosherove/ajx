@@ -54,6 +54,7 @@ type Run struct {
 
 	explicitRelease bool
 	workerRan       bool // by this process
+	awayFor         error // why workspaceBack could not
 	stopped         bool // this run was interrupted: what follows is clean-up
 	cleanedByHand   bool // MatrixOpts.CleanedByHand
 	owedInside      bool // a cleanup command that is still owed runs in the attempt's environment
@@ -2588,7 +2589,9 @@ func prune(src string, keep map[string]bool) (kept bool, err error) {
 func (r *Run) stageArchive() error {
 	r.stopCheckLeftovers() // a stop can come before the teardown began
 	r.dropWorkspaceLink()
-	r.workspaceBack()
+	if r.workspaceBack(); r.atHome() {
+		return runtimeErr("the workspace is still at %s", util.S(r.paths()["workspace"]))
+	}
 	if err := r.ensureWorkerStopped(); err != nil {
 		return err
 	}

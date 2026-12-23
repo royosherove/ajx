@@ -1244,36 +1244,43 @@ def _move_tree(src, dst):
     return True
 
 
-class _NotRemoved(OSError):
-    """The files were moved, only the old copy is still there."""
-
-
 def _move_whole(src, dst):
-    """Move src to dst, which is not there. With an error other than _NotRemoved src is whole."""
+    """Move src to dst, which is not there. True: src is still there, whole."""
     try:
         copied = _move_tree(src, dst)
     except OSError:  # perhaps a file the worker itself closed to everybody
         if not _unlock_tree(src):
             raise
         copied = _move_tree(src, dst)
-    if copied:
-        if not _tree_covers(dst, src, same=True):
-            _remove_own_tree(dst)
-            raise OSError(f"{src} changed while it was copied")
-        try:
-            _drop_whole(src)
-        except OSError as exc:
-            raise _NotRemoved(str(exc)) from None
+    if copied and not _tree_covers(dst, src, same=True):
+        _remove_own_tree(dst)
+        raise OSError(f"{src} changed while it was copied")
+    return copied
+
+
+def _reason(exc):
+    """What went wrong first: a copy names every file that it could not take."""
+    first = exc.args[0] if isinstance(exc, shutil.Error) and exc.args else None
+    return str(first[0][-1]) if isinstance(first, list) and first else str(exc)
 
 
 _MOVED_AWAY = ".moved"
 
 
+def _aside(path):
+    """A free name beside path. Another user's files can hold the first one."""
+    try:
+        _remove_own_tree(path + _MOVED_AWAY)
+        return path + _MOVED_AWAY
+    except OSError:
+        return _free_name(f"{path}{_MOVED_AWAY}-")
+
+
 def _drop_whole(path):
     """Remove a folder under another name, so that no part of it stands under its own."""
-    _remove_own_tree(path + _MOVED_AWAY)
-    _rename_own_tree(path, path + _MOVED_AWAY)
-    _remove_own_tree(path + _MOVED_AWAY)
+    gone = _aside(path)
+    _rename_own_tree(path, gone)
+    _remove_own_tree(gone)
 
 
 def _rename_own_tree(src, dst):
@@ -1540,6 +1547,7 @@ class Run(held_sign_in.Holder):
         self._gate = SimpleNamespace(open=True)  # see go()
         self.crowd = None  # the attempts of this call; None: this one runs outside run_matrix
         self._auth_cleaned = False  # the auth plugin's own cleanup was called: once per copy
+        self._away_told = False     # why _workspace_back could not
         self._git_asked = False     # whether git leaves the run folder out is settled
         self.out_dir = Path(spec["trial"]["output_dir"])
         self.run_dir = self.out_dir / "runs" / self.run_id
@@ -2552,28 +2560,32 @@ class Run(held_sign_in.Holder):
         the path (the programs of a Python venv do). A link does not do: a tool that resolves it sees the saved folder.
         _workspace_back ends it.
 
-        On another disk the files are copied. Either folder only ever appears and goes whole, so where both are, the
-        saved one holds everything: see _workspace_back."""
+        To another disk the files are copied, and the saved ones stay: the first path is often in a temporary folder,
+        which a restart empties."""
         home, kept = self._workspace_places()
         if self._at_home() or not home or not kept or home == kept \
-                or home not in self.state.get("owned_paths", [home]) or not os.path.exists(kept):
+                or home not in (self.state.get("owned_paths") or [home]) or not os.path.exists(kept):
             return
         self._drop_workspace_link()
         problem = None
-        if os.path.lexists(home):
-            problem = "something is there: move it away, or delete it when you do not need it"
-        else:
-            with noted_stops():
+        with noted_stops():
+            if os.path.isdir(home) and _tree_covers(kept, home, same=True):  # what the archive could not remove
+                try:
+                    _drop_whole(home)
+                except OSError as exc:
+                    if not os.path.lexists(home):
+                        self.log(f"[{self.run_id}] a second copy of files of the workspace could not be removed: {_reason(exc)}")
+            if os.path.lexists(home):
+                foreign = f" (`{self._take_back(home)}` makes it yours)" if self._foreign_files(home) else ""
+                problem = f"something is there{foreign}: move it away, or delete it when you do not need it"
+            else:
                 try:
                     os.makedirs(os.path.dirname(home), exist_ok=True)
                     self.state["workspace_home"] = os.path.realpath(self.run_dir)
                     self.save()
                     _move_whole(kept, home)
                 except OSError as exc:
-                    problem = exc
-                    if isinstance(exc, _NotRemoved):
-                        self.log(f"[{self.run_id}] a second copy of the workspace could not be removed: {exc}")
-                        return
+                    problem = _reason(exc)
                     self.state.pop("workspace_home", None)
                     with suppress(OSError):
                         self.save()
@@ -2587,36 +2599,45 @@ class Run(held_sign_in.Holder):
         return bool(of) and (not self.copied or of == os.path.realpath(self.run_dir))
 
     def _workspace_back(self):
-        """Move the workspace into the run folder again, also after an ajx that was killed in between."""
+        """Move the workspace into the run folder again, also after an ajx that was killed in between. Each folder appears
+        whole and goes whole, so what is there says how far it came: ".back" is whole and the newest, and then what is
+        at the first path."""
         if not self._at_home():
             self.state.pop("workspace_home", None)
             return
+        if self._away_told:
+            return
         home, kept = self._workspace_places()
+        back, old = kept + ".back", kept + _MOVED_AWAY
+        there = os.path.lexists
         with noted_stops():
-            for rest in (home + ".partial", home + _MOVED_AWAY, kept + ".partial", kept + _MOVED_AWAY):
-                with suppress(OSError):
-                    _remove_own_tree(rest)  # of a move that was cut
+            if not there(back) and os.path.exists(home) \
+                    and not (_tree_covers(kept, home, same=True) and _tree_covers(home, kept, same=True)):
+                try:
+                    _move_whole(home, back)
+                except OSError as exc:
+                    self._away_told = True
+                    self.log(f"[{self.run_id}] the workspace could not be moved into the run folder again: {_reason(exc)}. It is at "
+                             f"{home}; once that is put right, `ajx run <trial> --runs {self.run_id}` moves it")
+                    return
             try:
-                if not os.path.exists(home):
-                    pass
-                elif not os.path.lexists(kept):
-                    try:
-                        _move_whole(home, kept)
-                    except _NotRemoved:
-                        raise
-                    except OSError as exc:
-                        # it stays out of the reports, as one that holds what git ignores
-                        self.state["archived"] = {**self.state["archived"], "workspace": home}
-                        self.log(f"[{self.run_id}] the workspace could not be moved into the run folder again: {exc}. It stays at {home}")
-                elif _tree_covers(kept, home, same=True):  # a move to another disk was cut
+                if there(back):
+                    if there(kept):
+                        old = _aside(kept)
+                        _rename_own_tree(kept, old)
+                    _rename_own_tree(back, kept)
+                if not there(kept):
+                    return   # neither is there now: a disk that is not mounted
+                if os.path.exists(home):
                     _drop_whole(home)
-                else:
-                    raise OSError(f"{home} has other files than {kept}")
+                for rest in (home + ".partial", home + _MOVED_AWAY, back + ".partial", old):
+                    _remove_own_tree(rest)
             except OSError as exc:
-                self.log(f"[{self.run_id}] a second copy of the workspace could not be removed: {exc}")
-            self.state.pop("workspace_home", None)
-            with suppress(OSError):
-                self.save()
+                self.log(f"[{self.run_id}] a second copy of files of the workspace could not be removed: {_reason(exc)}")
+            if not there(back):
+                self.state.pop("workspace_home", None)
+                with suppress(OSError):
+                    self.save()
 
     def _workspace_places(self):
         """(its first path, its path in the reports)"""
@@ -3536,6 +3557,8 @@ class Run(held_sign_in.Holder):
         self._stop_check_leftovers()  # a stop can come before the teardown began
         self._drop_workspace_link()
         self._workspace_back()
+        if self._at_home():
+            raise RuntimeError(f"the workspace is still at {self._workspace_places()[0]}")
         if self._setup_cut() and (self.state.get("teardown") or {}).get("status") != "ok" \
                 and not render.teardown_gone(self.state):
             self._purge_credentials()

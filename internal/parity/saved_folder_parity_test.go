@@ -179,22 +179,37 @@ func TestParityOwedChecksInTheFirstFolder(t *testing.T) {
 // TestParityKilledInAnOwedCleanup: the files are at their first path when ajx is
 // killed. The next command goes on from there.
 func TestParityKilledInAnOwedCleanup(t *testing.T) {
-	for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
-		t.Run(order[0]+" "+order[1], func(t *testing.T) {
-			dir, saved, home := composeTrial(t, "", "test ! -e HERE/hang || { touch HERE/at; sleep 30; }; HERE/compose down", "")
+	for _, order := range [][3]string{{"py", "go"}, {"go", "py"}, {"py", "go", "other disk"}, {"go", "py", "other disk"}, {"py", "go", "disk emptied"}, {"go", "py", "disk emptied"}} {
+		t.Run(strings.Join(order[:], " "), func(t *testing.T) {
+			dir, saved, home := composeTrial(t, "", "echo $PWD > made; test ! -e HERE/hang || { touch HERE/at; sleep 30; }; HERE/compose down", "")
+			other := ""
+			if order[2] != "" {
+				if other = otherDisk(t, dir); other == "" {
+					t.Skip("no second file system")
+				}
+				data, _ := os.ReadFile(dir + "trial.toml")
+				put(t, dir+"trial.toml", strings.Replace(string(data), dir+"ws", other, 1))
+			}
 			runCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis")
 			put(t, dir+"hang", "")
 			cmd := startCLI(t, order[0], dir, printedCleanup...)
 			appears(t, dir+"at")
 			_ = cmd.Process.Kill()
 			_ = cmd.Wait()
-			if !here(home()+"/done.txt") || here(saved) {
+			if !here(home()+"/done.txt") || here(saved) != (other != "") { // from another disk: the saved ones stay
 				t.Fatal("the files are not at their first path")
+			}
+			py, gov := runCLI(t, "py", dir, "status", "trial.toml"), runCLI(t, "go", dir, "status", "trial.toml")
+			if same(t, "status", py, gov, nil); !strings.Contains(gov.stdout, "the worker's files are at "+home()) || !strings.Contains(gov.stdout, "abandoned during teardown") {
+				t.Errorf("status: %s", gov.stdout)
+			}
+			if order[2] == "disk emptied" {
+				_ = os.RemoveAll(other)
 			}
 			_ = os.Remove(dir + "hang")
 			put(t, dir+"online", "")
 			r := runCLI(t, order[1], dir, printedCleanup...)
-			if projects(dir) != 0 || teardownStatus(dir) != "ok" || !here(saved+"/done.txt") || here(home()) {
+			if left, _ := filepath.Glob(saved + ".*"); projects(dir) != 0 || teardownStatus(dir) != "ok" || !here(saved+"/done.txt") || !here(saved+"/made") || here(home()) || len(left) > 0 {
 				t.Errorf("%d projects, %s: %s%s", projects(dir), teardownStatus(dir), r.stdout, r.stderr)
 			}
 		})
