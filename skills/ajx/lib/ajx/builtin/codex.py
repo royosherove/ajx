@@ -214,6 +214,7 @@ class OpenAIApi(Auth):
     trial = ()       # the cell's env, then [env]
     codex = False    # the built-in agent, not a command of the trial's own
     own_folder = False   # the cell runs in the person's own Codex folder
+    keeps_back = str     # the program in runner.prefix that may not pass the key on, though the address on the command line gets there
     unsure = str     # says why, when an address is named where ajx cannot follow it. Asked late: env() of a plugin can sign in
 
     def _value(self, name, env, drop):
@@ -238,10 +239,13 @@ class OpenAIApi(Auth):
             why = ("OPENAI_BASE_URL is not a plain http address: write http:// or https://, a host and a path. It stands on Codex's "
                    "command line, so it may hold no user, password or query. For a gateway that asks for one use the auth type "
                    "codex-provider, with the secret in a variable that its env_key or env_http_headers names")
-        elif base and self.own_folder and self.codex and not _OPENAI_ITSELF.fullmatch(base):
-            why = ("OPENAI_BASE_URL is not OpenAI's own address, and with config = \"user\" a Codex before 0.44.0 would send the sign-in "
-                   "saved in your Codex folder there: write config = \"clean\" in the cell"
-                   + ("" if named else f', or unset = ["OPENAI_BASE_URL"] in [auth.{self.profile}]'))
+        elif base and self.codex and not _OPENAI_ITSELF.fullmatch(base) and (self.own_folder or self.keeps_back()):
+            why = "OPENAI_BASE_URL is not OpenAI's own address, and " + (
+                "with config = \"user\" a Codex before 0.44.0 would send the sign-in saved in your Codex folder there: write "
+                "config = \"clean\" in the cell" if self.own_folder else
+                f"{self.keeps_back()} in runner.prefix may not pass the key on, so Codex could send a sign-in of that side there: set key "
+                "and address up on that side and use the auth type inherit")
+            why += "" if named else f', or write unset = ["OPENAI_BASE_URL"] in [auth.{self.profile}]'
         elif self.codex and self._own(env) is None and (found := [name for name in drop if env_name_matches("CODEX_API_KEY", (name,))]):
             why = (f"`unset` takes CODEX_API_KEY away, the name by which Codex reads the key: take {found[0]} out of `unset`. The key of "
                    "this profile stands in place of the caller's CODEX_API_KEY anyway")

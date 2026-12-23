@@ -601,6 +601,7 @@ def auth_for(spec, cell, override=None):
         auth.codex = isinstance(harness, Codex)
         auth.own_folder = cell.get("config") == "user" and not cell.get("agent_configuration")
         auth.trial = (cell.get("env") or {}, spec.get("env") or {})
+        auth.keeps_back = lambda: _keeps_back(spec, cell)
         auth.unsure = lambda: _lost_address(spec, cell, auth)
     if cell.get("environment") or cell.get("agent_configuration"):
         environment = environment_for(spec, cell)
@@ -625,6 +626,14 @@ def _names_address(part):
     return isinstance(part, str) and ("--env-file" in part or any(
         name.upper() == "OPENAI_BASE_URL" or name == "base_url"
         for name in _ADDRESS_NAME.findall(part)))
+
+
+def _keeps_back(spec, cell):
+    """The program in the worker's runner.prefix that takes away what Codex needs beside an address, or may do so; "" for none.
+    The reporter has no prefix."""
+    from .builtin.generic import WrapperRunner
+    runner = runner_for(spec, cell) if any(one["id"] == cell["id"] for one in spec["cells"]) else None
+    return runner.prefix().keeps_back(("CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_HOME")) if isinstance(runner, WrapperRunner) else ""
 
 
 def _lost_address(spec, cell, auth):

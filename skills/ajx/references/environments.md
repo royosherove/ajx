@@ -222,6 +222,8 @@ stands in place of a `CODEX_API_KEY` of your own and wins over a saved sign-in. 
 get that second name. Without the key `doctor` says `NOT READY` and `run` refuses, so that Codex takes no other sign-in in its
 place; `validate` does not ask for it. A Codex from 0.35.0 to 0.43.0 reads no key at all: update it.
 With `config = "user"` an `OPENAI_BASE_URL` that is not OpenAI's own is refused: a Codex before 0.44.0 would send your saved sign-in there.
+So is one behind a `runner.prefix` that may not pass the key on (ssh, sudo, `env -i`, a script that AJX does not know): Codex could send a sign-in of that side
+there. Set key and address up on that side and use the auth type `inherit`.
 
 An `OPENAI_BASE_URL` (a gateway) goes to Codex as its setting `openai_base_url` too, because newer versions do not read the
 variable. It stands in the process list, so one that holds a user, a password or a query is refused: use `codex-provider`, with the secret in a

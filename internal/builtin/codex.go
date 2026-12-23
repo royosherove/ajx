@@ -385,6 +385,7 @@ type OpenAIAPI struct {
 	// What spec.AuthFor knows of the trial.
 	Trial     []map[string]string // the cell's env, then [env]
 	Codex     bool                // the built-in agent, not a command of the trial's own
+	KeepsBack string              // the program in runner.prefix that may not pass the key on, though the address on the command line gets there
 	OwnFolder bool                // the cell runs in the person's own Codex folder
 	Unsure    string              // an address is named where ajx cannot follow it
 }
@@ -422,10 +423,15 @@ func (a *OpenAIAPI) route(env map[string]string, drop []string) (key, base, why 
 		why = a.Unsure
 	case base != "" && !plainAddress.MatchString(base):
 		why = openaiBase + " is not a plain http address: write http:// or https://, a host and a path. It stands on Codex's command line, so it may hold no user, password or query. For a gateway that asks for one use the auth type codex-provider, with the secret in a variable that its env_key or env_http_headers names"
-	case base != "" && a.OwnFolder && a.Codex && !openaiAddress.MatchString(base):
-		why = openaiBase + ` is not OpenAI's own address, and with config = "user" a Codex before 0.44.0 would send the sign-in saved in your Codex folder there: write config = "clean" in the cell`
+	case base != "" && a.Codex && !openaiAddress.MatchString(base) && (a.OwnFolder || a.KeepsBack != ""):
+		why = openaiBase + " is not OpenAI's own address, and "
+		if a.OwnFolder {
+			why += `with config = "user" a Codex before 0.44.0 would send the sign-in saved in your Codex folder there: write config = "clean" in the cell`
+		} else {
+			why += a.KeepsBack + " in runner.prefix may not pass the key on, so Codex could send a sign-in of that side there: set key and address up on that side and use the auth type inherit"
+		}
 		if !named {
-			why += `, or unset = ["` + openaiBase + `"] in [auth.` + a.Profile + "]"
+			why += `, or write unset = ["` + openaiBase + `"] in [auth.` + a.Profile + "]"
 		}
 	case a.Codex && util.Dropped(codexKey, drop) && !own:
 		found := drop[slices.IndexFunc(drop, func(name string) bool { return util.Dropped(codexKey, []string{name}) })]
