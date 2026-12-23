@@ -43,15 +43,6 @@ import (
 
 type M = util.M
 
-// Values are printed only for names that are routinely non-secret; anything else shows as hidden.
-var (
-	ShownSuffixes = []string{"_PROFILE", "_REGION", "_LOCATION", "_PROJECT", "_PROJECT_ID", "_SUBSCRIPTION_ID", "_ACCOUNT_ID"}
-	ShownNames    = []string{"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "AWS_PAGER",
-		"AWS_DEFAULT_OUTPUT", "LANG", "LC_ALL", "LC_CTYPE", "TZ"}
-	SensitiveHints = []string{"KEY", "TOKEN", "SECRET", "PASSWORD", "PASS", "PWD", "CREDENTIAL", "SESSION", "COOKIE", "AUTH",
-		"HEADER", "PRIVATE", "CERT"}
-)
-
 // CredentialPatterns are (heuristic) phrases that cloud/SaaS CLIs and SDKs
 // print when they cannot authenticate...
 var CredentialPatterns = []string{
@@ -190,13 +181,7 @@ func Shown(name string, value any) string {
 		return "<unset>"
 	}
 	v := util.Str(value)
-	up := strings.ToUpper(name)
-	for _, h := range SensitiveHints {
-		if strings.Contains(up, h) {
-			return "<value hidden>"
-		}
-	}
-	if !(util.Contains(ShownNames, up) || hasSuffix(up, ShownSuffixes)) {
+	if !util.MayShow(name) {
 		return "<value hidden>"
 	}
 	if util.RuneLen(v) > 80 {
@@ -830,7 +815,7 @@ func AuthIdentity(auth plugin.Auth, env map[string]string) any {
 	if !ok {
 		return nil
 	}
-	return id
+	return util.Hide(id)
 }
 
 // IdentityResult runs an identity command as `<shell> -c` (shell "": /bin/sh,

@@ -443,6 +443,35 @@ func TestHTTPCheckProxyPolicy(t *testing.T) {
 	}
 }
 
+func TestHTTPCheckNamesItsURLAsWritten(t *testing.T) {
+	ctx := &plugin.Ctx{EnvironmentProfile: M{}}
+	for _, c := range []struct{ url, value, why string }{
+		{"http://admin:${AJX_T_URL}@127.0.0.1:1/", "CANARYfirst/tail", "the url is not valid"},
+		{"http://admin:${AJX_T_URL}@127.0.0.1:1/", "CANARYfirst", "connection refused"},
+		{"http://127.0.0.1:1/?t=${AJX_T_URL}", "CANARYfirst\n", "the url is not valid"},
+		{"${AJX_T_URL}", "host.invalid/?t=CANARYfirst", "the url is not valid"},
+		{"http://${AJX_T_URL}.invalid/", "canaryfirst", ""},
+	} {
+		t.Setenv("AJX_T_URL", c.value)
+		found := runCheck(t, "http", M{"url": c.url, "timeout": int64(5)}, ctx)
+		detail := util.S(found["detail"])
+		if found["passed"] != false || strings.Contains(strings.ToLower(detail), "canary") ||
+			!strings.HasPrefix(detail, "request failed: "+c.why) || !strings.Contains(detail, "(url as written: "+c.url+")") {
+			t.Errorf("%s: %v", c.url, found)
+		}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, password, _ := r.BasicAuth()
+		w.Write([]byte(user + " sent " + password))
+	}))
+	defer server.Close()
+	t.Setenv("AJX_T_URL", "CANARY%2Fp%40ss")
+	found := runCheck(t, "http", M{"url": strings.Replace(server.URL, "http://", "http://me:${AJX_T_URL}@", 1), "timeout": int64(5)}, ctx)
+	if found["passed"] != true || found["stdout"] != "me sent <redacted>" {
+		t.Error(found)
+	}
+}
+
 // ------------------------------------------------------------ console demo
 
 func TestConsoleDemoRunsWithoutAnAgent(t *testing.T) {

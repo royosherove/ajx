@@ -45,7 +45,7 @@ type probeBuffer struct{ data []byte }
 
 func (b *probeBuffer) Write(p []byte) (int, error) {
 	n := len(p)
-	const limit = 8000
+	const limit = 12000 // 8000 are kept: a secret at the cut is then whole, and hidden
 	if len(p) >= limit {
 		b.data = append(b.data[:0], p[len(p)-limit:]...)
 	} else {
@@ -101,7 +101,7 @@ func probeCommand(ctx context.Context, argv []string, timeout time.Duration, env
 	if len(bytes.TrimSpace(text)) == 0 {
 		text = stderr.data
 	}
-	p.Output = strings.TrimSpace(string(bytes.ToValidUTF8(text, []byte("�"))))
+	p.Output = strings.TrimSpace(util.Tail(util.Hide(string(bytes.ToValidUTF8(text, []byte("�")))), 8000))
 	return p
 }
 
@@ -131,7 +131,7 @@ func ProbeAuthIdentity(a Auth, env map[string]string) CommandProbe {
 		p.Output = Excerpt(p.Output, 400)
 		return p
 	}
-	return CommandProbe{Output: text}
+	return CommandProbe{Output: util.Hide(text)}
 }
 
 // AsksIdentity reports whether Identity(env) would run an identity command,

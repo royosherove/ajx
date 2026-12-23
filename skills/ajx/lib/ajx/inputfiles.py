@@ -259,7 +259,7 @@ def _settings(spec):
     return out
 
 
-def _settings_key(trial_file, create):
+def settings_key(trial_file, create):
     """The secret the settings' digests are made with. An output folder is shared (a CI artifact, a report),
     and a plain digest of a short password can be guessed there. So the key stays beside the trial file, which
     holds the values themselves; nothing in the output folder can be tested without it. "" when there is none
@@ -295,7 +295,7 @@ def _settings_key(trial_file, create):
     return read()
 
 
-def _keyed_digest(key, text):
+def keyed_digest(key, text):
     return hmac.new(key.encode(), text.encode("utf-8", "surrogatepass"), "sha256").hexdigest()
 
 
@@ -304,15 +304,15 @@ def _settings_record(spec, create, used=False):
     needs a key."""
     settings = _settings(spec)
     used = used or any(v is not None for values in settings.values() for v in values.values())
-    key = _settings_key(Path(spec["path"]).resolve(), create) if used else ""
+    key = settings_key(Path(spec["path"]).resolve(), create) if used else ""
 
     def tag(name, value):
         if value is None:
             return None
         text = json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
-        return _keyed_digest(key, f"{name}\0{text}") if key else "set"
+        return keyed_digest(key, f"{name}\0{text}") if key else "set"
 
-    return {"key": _keyed_digest(key, "key") if key else None, "trial_sha256": spec["sha256"],
+    return {"key": keyed_digest(key, "key") if key else None, "trial_sha256": spec["sha256"],
             "cells": {cell: {name: tag(name, v) for name, v in values.items()} for cell, values in settings.items()}}, key
 
 
@@ -455,8 +455,8 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
         while folder and folder not in held:
             held.add(folder)
             folder = os.path.dirname(folder)
-    secret = _settings_key(os.path.join(base, "x"), False)
-    if not secret or _dict(c.record.get("settings")).get("key") != _keyed_digest(secret, "key"):
+    secret = settings_key(os.path.join(base, "x"), False)
+    if not secret or _dict(c.record.get("settings")).get("key") != keyed_digest(secret, "key"):
         secret = ""
     opened, said = set(_texts(c.record.get("opened"))), set(_texts(c.record.get("doctor_said")))
     during = _dict(c.record.get("during"))
@@ -579,7 +579,7 @@ def _secret_file(key):
 
 
 def _seal(secret, name, mark):
-    return "keyed " + _keyed_digest(secret, f"file\0{name}\0{mark}")
+    return "keyed " + keyed_digest(secret, f"file\0{name}\0{mark}")
 
 
 def note_own_files(spec, paths):

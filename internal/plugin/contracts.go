@@ -248,7 +248,33 @@ func (b *BaseHarness) SafeArgv(ctx *Ctx, argv []string, hide []string) []string 
 }
 
 // Redacted stands in a record for a value ajx resolved for an auth setting.
-const Redacted = "<redacted>"
+const Redacted = util.Redacted
+
+// AuthEnv is auth.Env(), and util.Hide gets every value the profile brings: a
+// command can print it.
+func AuthEnv(auth Auth) map[string]string {
+	env, b := auth.Env(), auth.Base()
+	for name, value := range env {
+		util.NoteSecret(name, value, util.LongSecret)
+	}
+	names := append([]string{}, b.RequiredEnv...)
+	for _, name := range b.ModelEnv {
+		if util.NamesASecret(name) {
+			names = append(names, name)
+		}
+	}
+	typed := util.List(b.Conf["args"])
+	for _, v := range util.Map(b.Conf["env"]) {
+		typed = append(typed, v)
+	}
+	for _, v := range typed {
+		names = append(names, EnvRefs(util.S(v))...)
+	}
+	for _, name := range names {
+		util.NoteSecret(name, os.Getenv(name), 1)
+	}
+	return env
+}
 
 // AuthRedactor returns a function that hides auth's values in one argument
 // (Python base.auth_redactor). Hidden: every value a ${VAR} in the profile's

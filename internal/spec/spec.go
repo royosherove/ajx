@@ -1123,10 +1123,20 @@ func WorkerEnv(spec, cell M, auth plugin.Auth) map[string]string {
 	for k, v := range util.MapOr(cell["env"]) {
 		env[k] = PyStr(v)
 	}
+	for k, v := range env {
+		if util.NamesASecret(k) { // typed into the trial file: "true" or "none" is none
+			util.NoteSecret(k, v, 6)
+		}
+	}
+	for _, check := range util.Maps(spec["verify"]) {
+		if util.S(check["type"]) == "http" {
+			builtin.NoteURL(util.S(check["url"]))
+		}
+	}
 	if auth == nil {
 		return env
 	}
-	for k, v := range auth.Env() {
+	for k, v := range plugin.AuthEnv(auth) {
 		env[k] = v
 	}
 	if EnvironmentFor(spec, cell) != nil {

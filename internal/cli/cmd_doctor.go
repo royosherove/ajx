@@ -551,7 +551,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		reporterProblems = pythonAuthProblems(reporterAuth)
 	} else {
 		reporterProblems = reporterAuth.Problems(nil)
-		reporterProbe = probeAuth(reporterAuth, util.ChildEnv(reporterAuth.Env(), reporterAuth.Unset()))
+		reporterProbe = probeAuth(reporterAuth, util.ChildEnv(plugin.AuthEnv(reporterAuth), reporterAuth.Unset()))
 	}
 	first := signInFirst(sp)
 	if len(reporterProblems) > 0 && first != "" && onlySavedSignInMissing(reporterAuth) && !offline {

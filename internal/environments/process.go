@@ -104,7 +104,7 @@ func runTailProcess(ctx context.Context, argv []string, cwd string, timeout floa
 		return result, nil
 	}
 	watched := &util.Watcher{W: watch}
-	stdout, stderr := &tailBuffer{limit: 8000}, &tailBuffer{limit: 4000}
+	stdout, stderr := &tailBuffer{limit: 8000 + 4000}, &tailBuffer{limit: 4000 + 4000} // more than is kept: a secret at the cut is then whole, and hidden
 	var readers sync.WaitGroup
 	done := make([]chan struct{}, 2)
 	for i, pair := range []struct {
@@ -163,8 +163,8 @@ func runTailProcess(ctx context.Context, argv []string, cwd string, timeout floa
 	}
 	outR.Close()
 	errR.Close()
-	result["stdout"] = stdout.String()
-	result["stderr"] = stderr.String()
+	result["stdout"] = util.Tail(util.Hide(stdout.String()), 8000)
+	result["stderr"] = util.Tail(util.Hide(stderr.String()), 4000)
 	result["stopped_at"] = util.Now()
 	if interrupted {
 		result["interrupted"] = true

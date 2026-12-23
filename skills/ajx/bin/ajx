@@ -46,7 +46,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, inputfiles, plugins, render, runner, spec as specmod  # noqa: E402,E501
+from ajx import __version__, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, inputfiles, known_values, plugins, render, runner, spec as specmod  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_failure, unchecked_probe  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
@@ -571,13 +571,13 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
     if offline:
         _skip(skipped, "reporter", "model sign-in and credentials")
         _skip(skipped, "reporter", "model identity")
-    reporter_problems = [] if offline else reporter_auth.problems()
+    reporter_problems = [] if offline else known_values.hide_all(reporter_auth.problems())
     first = _sign_in_first(spec)
     if reporter_problems and first and envcheck.only_the_saved_sign_in_is_missing(reporter_auth):
         _uncheck(unchecked, "reporter", "saved sign-in", f"{_failed_here('; '.join(reporter_problems), '', first)}. {WHY_REPORT}")
         reporter_problems = []
     if not offline:  # the report is a model call too: its sign-in is checked like a cell's
-        reporter_env = child_env(reporter_auth.env(), reporter_auth.unset())
+        reporter_env = child_env(specmod.auth_env(reporter_auth), reporter_auth.unset())
         reporter_probe = once(("auth", reporter_auth.profile, reporter_auth.harness, sig(reporter_env)),
                               lambda: envcheck.probe_auth_identity(reporter_auth, reporter_env))
         failure = envcheck.auth_probe_failure(reporter_probe)
@@ -612,7 +612,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
         harness = specmod.harness_for(spec, cell["harness"])
         auth = specmod.auth_for(spec, cell)
         rn = specmod.runner_for(spec, cell)
-        probs = [] if offline else auth.problems()
+        probs = [] if offline else known_values.hide_all(auth.problems())
         profile = specmod.environment_for(spec, cell)
         if profile:
             print(f"cell {cell['id']:16s} harness={cell['harness']} model={cell.get('model') or 'harness default'}")
@@ -1670,6 +1670,9 @@ def main(argv=None):
         print("ajx: interrupted. Captured evidence is kept; rerun the same command to finish the remaining "
               "stages. A rerun repeats an interrupted cleanup only when the worker never started: `ajx status` shows it.", file=sys.stderr)
         return 130
+    except Exception as exc:  # noqa: BLE001 - as Python prints it, without a secret that ajx or a plugin's command held
+        sys.stderr.write(known_values.trace(exc))
+        return 1
 
 
 if __name__ == "__main__":

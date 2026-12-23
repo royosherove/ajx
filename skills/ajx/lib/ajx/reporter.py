@@ -9,8 +9,8 @@ import os
 import re
 from pathlib import Path
 
-from . import plugins
-from .util import SKILL_ROOT, note_originals, read_json, write_json
+from . import known_values, plugins
+from .util import SKILL_ROOT, files_in, files_made, note_originals, read_json, remove_files, write_json
 
 PROMPTS = SKILL_ROOT / "prompts"
 SCHEMAS = SKILL_ROOT / "schemas"
@@ -46,7 +46,7 @@ def _reporter_ctx(spec, run_dir, stage):
     return {"spec": spec, "cell": cell, "run_dir": Path(run_dir), "workspace": scratch,
             "config_dir": str(scratch / "config"), "cache_dir": "", "run_token": "",
             "timeout": int(spec["trial"].get("narrate_timeout_seconds") or 900),
-            "prompt_text": "", "state": {}, "env": auth.env(), "unset_env": auth.unset(), "runner": runner,
+            "prompt_text": "", "state": {}, "env": specmod.auth_env(auth), "unset_env": auth.unset(), "runner": runner,
             "auth": auth, "stage_name": stage}
 
 
@@ -68,12 +68,25 @@ def _reporter_call(spec, run_dir, stage, prompt, schema=None):
     prompt = full_prompt(prompt, schema)
     place = os.path.realpath(ctx["config_dir"])
     os.utime(ctx["config_dir"])  # from now on it holds a live copy (runner._purge_old_synthesis_copy)
+    before, made = files_in(ctx["workspace"]), []
     try:
-        ctx["auth"].prepare(ctx)
+        try:
+            ctx["auth"].prepare(ctx)
+        finally:
+            made = files_made(ctx["workspace"], before)
         result = harness.report(ctx, prompt, schema)
     finally:
         if os.path.realpath(ctx["config_dir"]) == place:  # else the agent put a link on the way: not ajx's folder
-            ctx["auth"].cleanup(ctx)
+            try:
+                ctx["auth"].cleanup(ctx)
+            except BaseException as exc:   # what prepare() made must not stay in the reports
+                removed, left = remove_files(ctx["workspace"], made)
+                if not isinstance(exc, Exception):
+                    raise
+                raise RuntimeError(f"auth cleanup failed: {known_values.message(exc)}"
+                                   + (f"; ajx removed what prepare() had made: {', '.join(removed)}" if removed else "")
+                                   + (f"; delete these in {ctx['workspace']}, they may hold a sign-in: {', '.join(left)}"
+                                      if left else "")) from exc
     proc = result["proc"]
     proc.update(role="reporter", harness=harness.name)
     proc["is_error"] = bool(proc.get("is_error") or proc.get("timed_out")

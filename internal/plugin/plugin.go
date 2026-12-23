@@ -564,6 +564,10 @@ func LoadNotes() []string {
 type PythonPluginError struct{ Kind, Name, Path string }
 
 func (e *PythonPluginError) Error() string {
+	if e.Kind == "auth" {
+		return fmt.Sprintf("auth plugin %q is a Python plugin (%s); the Go CLI cannot load it, and the agent would start "+
+			"without that sign-in. Run this trial with the Python CLI (ajx-python), or use a built-in auth type", e.Name, e.Path)
+	}
 	return fmt.Sprintf("%s plugin %q is a Python plugin (%s); the Go CLI cannot load it. Declare it with "+
 		"[adapters.%s] in trial.toml, or run this trial with the Python CLI", e.Kind, e.Name, e.Path, e.Name)
 }

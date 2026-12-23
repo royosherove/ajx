@@ -727,6 +727,31 @@ func TestPythonPluginsAreNamedNotRun(t *testing.T) {
 	}
 }
 
+// The agent must not start without the sign-in that the trial names, whoever
+// uses it and whichever way it is named.
+func TestAPythonAuthPluginIsRefused(t *testing.T) {
+	offline(t)
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "plugins"), 0o755)
+	os.WriteFile(filepath.Join(dir, "plugins", "mine.py"), []byte("from ajx.plugins import register\n@register(\"auth\", \"py-only-auth\")\nclass A: pass\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)
+	trial, started := filepath.Join(dir, "trial.toml"), filepath.Join(dir, "started")
+	for _, c := range [][2]string{{"auth = \"py-only-auth\"", ""}, {"auth = \"mine\"", ""}, {"", "auth = \"mine\""}} {
+		os.WriteFile(trial, []byte("[trial]\nid = \"t\"\nproduct = \"p\"\n[task]\nprompt_file = \"task-prompt.md\"\n"+
+			"[adapters.quick]\nexecute = [\"/usr/bin/touch\", \""+started+"\"]\n[auth.mine]\ntype = \"py-only-auth\"\n"+
+			"[reporter]\nharness = \"claude-code\"\n"+c[1]+"\n[[cells]]\nid = \"c\"\nharness = \"quick\"\n"+c[0]+"\n"), 0o644)
+		for _, args := range [][]string{{"validate", trial}, {"run", trial}, {"run", trial, "--dry-run"}, {"ci", trial, "--output", filepath.Join(dir, "ci")}} {
+			code, out, errText := run(t, args...)
+			if text := out + errText; code != 2 || !strings.Contains(text, `auth plugin "py-only-auth" is a Python plugin`) || !strings.Contains(text, "ajx-python") {
+				t.Errorf("%v %v: %d %s", c, args, code, text)
+			}
+		}
+	}
+	if _, err := os.Stat(started); err == nil {
+		t.Error("the worker was started")
+	}
+}
+
 func TestTrialDirectoryIsAcceptedWhereATrialFileIs(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "my-cli")
 	if code, _, errOut := run(t, "init", dir, "--product", "my-cli", "--harness", "claude-code", "--no-input"); code != 0 {

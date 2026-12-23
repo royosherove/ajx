@@ -7,9 +7,11 @@ import re
 import shlex
 import stat
 import tomllib
+import urllib.parse
 from pathlib import Path
 
-from . import plugins
+from . import known_values, plugins
+from .base import env_refs
 from .util import read_json, sha256_bytes, sha256_file
 
 CONFIGS = ("clean", "user")
@@ -366,11 +368,44 @@ def harness_names(spec):
     return sorted(set(plugins.names("harness")) | set(spec.get("adapters") or {}))
 
 
+def note_url(url):
+    """A server can print a url's value as it came or decoded."""
+    for name in env_refs(url):
+        value = os.environ.get(name, "")
+        known_values.note(name, value)
+        known_values.note(name, urllib.parse.unquote(value))
+
+
+def auth_env(auth):
+    """auth.env(), and known_values gets every value the profile brings: a command can print it."""
+    env = auth.env()
+    for name, value in env.items():
+        known_values.note(name, value, known_values.LONG)
+    conf = getattr(auth, "conf", None)   # a plugin's own Auth may keep no conf, or its own kind
+    conf = conf if isinstance(conf, dict) else {}
+    typed = conf.get("args") if isinstance(conf.get("args"), list) else []
+    values = conf["env"].values() if isinstance(conf.get("env"), dict) else ()
+    for name in (*(ref for raw in (*typed, *values) for ref in env_refs(raw)), *(auth.required_env or ()),
+                 *(n for n in auth.model_env or () if known_values.names_a_secret(n))):
+        known_values.note(name, os.environ.get(name))
+    if not type(auth).__module__.startswith("ajx."):   # a plugin can put a value of its own into an argument
+        for arg in auth.extra_args():
+            if arg not in typed:
+                known_values.note("", arg.partition("=")[2] if str(arg).startswith("-") else arg, known_values.LONG)
+    return env
+
+
 def worker_env(spec, cell, auth):
     """Variables ajx sets for a worker: trial [env], then the cell's env, then the auth profile's."""
     env = dict(spec["env"])
     env.update({k: str(v) for k, v in (cell.get("env") or {}).items()})
-    env.update(auth.env())
+    for name, value in env.items():
+        if known_values.names_a_secret(name):   # typed into the trial file: "true" or "none" is none
+            known_values.note(name, value, 6)
+    for check in spec.get("verify") or []:
+        if check.get("type") == "http":
+            note_url(check.get("url"))
+    env.update(auth_env(auth))
     if environment_for(spec, cell):
         # Selecting an auth profile authorizes its explicitly required variables,
         # without inheriting unrelated caller credentials or harness settings.

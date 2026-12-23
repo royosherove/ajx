@@ -1,20 +1,26 @@
 """Harness-agnostic plugins: inherit/env auth, declarative harness, runners, checks."""
 
+import base64
+import http.client
 import json
 import os
 import re
 import signal
+import socket
+import ssl
 import stat
 import subprocess
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 
-from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args, empty_telemetry, fill, read_jsonl,
-                    resolve, version_of, which)
+from .. import known_values
+from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args, empty_telemetry, env_refs, fill,
+                    read_jsonl, resolve, version_of, which)
 from ..outsearch import OutputSearch
 from ..plugins import names as plugin_names, register
 from ..util import child_env, context_shell, fill_all, run_shell
@@ -480,10 +486,47 @@ class FileExistsCheck(Check):
 
 @register("check", "http")
 class HttpCheck(Check):
-    """url = "..."; expect_status (default 200); expect_body = "<regex>" (optional)."""
+    """url = "..."; expect_status (default 200); expect_body = "<regex>" (optional).
+
+    The url may hold ${VAR} references and a sign-in (`https://user:${PASSWORD}@host/`), sent as basic
+    authentication. A record names the url as it is written in the trial file."""
+
+    @staticmethod
+    def _request(url):
+        """A Request; the sign-in in the url goes only to this host, not to one it redirects to (as in the Go CLI)."""
+        parts = urllib.parse.urlsplit(url)
+        signin, at, host = parts.netloc.rpartition("@")
+        if not at:
+            return urllib.request.Request(url)
+        if not re.fullmatch(r"(?:[A-Za-z0-9._:~!$&'()*+,;=@-]|%[0-9A-Fa-f]{2})*", signin):
+            raise ValueError("invalid userinfo")
+        request = urllib.request.Request(parts._replace(netloc=host).geturl())
+        user, _, password = signin.partition(":")
+        pair = urllib.parse.unquote_to_bytes(user) + b":" + urllib.parse.unquote_to_bytes(password)
+        request.add_unredirected_header("Authorization", "Basic " + base64.b64encode(pair).decode())
+        return request
+
+    @staticmethod
+    def _why(url, exc):
+        """What went wrong. The error's own text can repeat any piece of the url, cut at any place, so for a url
+        with a variable it is not used."""
+        if not env_refs(url):
+            return f"{type(exc).__name__}: {exc}"
+        cause = exc.reason if isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, Exception) else exc
+        why = ("the host name was not found" if isinstance(cause, socket.gaierror)
+               else "timed out" if isinstance(cause, TimeoutError)
+               else "connection refused" if isinstance(cause, ConnectionRefusedError)
+               else "the TLS connection failed" if isinstance(cause, ssl.SSLError)
+               else "the url is not valid once its variables are filled in; percent-encode a value that holds a space, "
+               "%, or one of / ? # @ : [ ]" if isinstance(cause, (ValueError, http.client.InvalidURL))
+               or cause is exc and isinstance(exc, urllib.error.URLError)
+               else "the connection failed")
+        return f"{why} (url as written: {url})"
 
     def run(self, check, ctx):
+        from ..spec import note_url
         from ..util import now
+        note_url(check["url"])
         started = now()
         isolated = bool(ctx.get("environment_profile"))
         proxy_policy = "disabled" if isolated else "urllib_default"
@@ -492,17 +535,17 @@ class HttpCheck(Check):
         open_url = (urllib.request.build_opener(urllib.request.ProxyHandler({})).open
                     if isolated else urllib.request.urlopen)
         try:
-            with open_url(resolve(check["url"]), timeout=check["timeout"]) as resp:
+            with open_url(self._request(resolve(check["url"])), timeout=check["timeout"]) as resp:
                 status, body = resp.status, resp.read(65536).decode(errors="replace")
         except urllib.error.HTTPError as exc:
             status, body = exc.code, ""
         except Exception as exc:  # noqa: BLE001
-            return {"passed": False, "detail": f"request failed: {type(exc).__name__}: {exc}",
+            return {"passed": False, "detail": f"request failed: {self._why(check['url'], exc)}",
                     "proxy_policy": proxy_policy, "started_at": started, "stopped_at": now()}
         passed = status == int(check.get("expect_status", 200))
         if passed and check.get("expect_body"):
             passed = re.search(check["expect_body"], body) is not None
-        return {"passed": passed, "detail": f"status={status}", "stdout": body[:2000],
+        return {"passed": passed, "detail": f"status={status}", "stdout": known_values.hide(body)[:2000],
                 "proxy_policy": proxy_policy, "started_at": started, "stopped_at": now()}
 
 

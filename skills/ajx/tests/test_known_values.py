@@ -1,0 +1,231 @@
+"""A secret that ajx knows stays out of the errors it records and prints.
+
+Every value here is made up. internal/util/known_test.go has the same table of forms."""
+
+import base64
+import html
+import http.server
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.parse
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _guard  # noqa: E402,F401
+
+from ajx import inputfiles, known_values, runner, spec as specmod  # noqa: E402
+from ajx.builtin.generic import HttpCheck  # noqa: E402
+
+AJX = Path(__file__).resolve().parents[1] / "bin" / "ajx"
+VALUE = "CANARY.pa's/w#rd &7+\"z"
+TRIAL = '''[trial]
+id = "t"
+product = "p"
+workspace_root = "{root}/ws"
+[task]
+prompt_file = "task-prompt.md"
+[adapters.quick]
+execute = ["/bin/sh", "-c", "true"]
+[reporter]
+harness = "console-demo"
+{more}
+[[cells]]
+id = "c"
+harness = "quick"
+{cell}
+'''
+PLUGIN = '''
+import subprocess
+from pathlib import Path
+from ajx.base import Auth
+from ajx.plugins import register
+
+@register("auth", "own")
+class Own(Auth):
+    def prepare(self, ctx):
+        (Path(ctx["config_dir"]) / "deep").mkdir()
+        (Path(ctx["config_dir"]) / "deep" / "own-key.json").write_text("CANARY-" + "file-0001")
+        {prepare}
+    def cleanup(self, ctx):
+        {cleanup}
+'''
+
+
+class KnownValuesTest(unittest.TestCase):
+    def setUp(self):
+        for name, empty in (("_values", set()), ("_ready", None)):
+            patch = mock.patch.object(known_values, name, empty)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_every_common_form_is_hidden_and_a_short_value_is_a_word(self):
+        known_values.note("K", VALUE)
+        joined = base64.b64encode(b"user:" + VALUE.encode()).decode()
+        for text in (VALUE, urllib.parse.quote(VALUE), urllib.parse.quote_plus(VALUE), urllib.parse.quote(VALUE, safe="").replace("%2F", "%2f").replace("%2B", "%2b"),
+                     json.dumps(VALUE), html.escape(VALUE), VALUE.encode().hex(), base64.b64encode(VALUE.encode()).decode(),
+                     base64.urlsafe_b64encode(VALUE.encode()).decode(), repr(VALUE), VALUE.replace("'", "'\\''")):
+            self.assertIn(known_values.hide(f"a {text} b"), ("a <redacted> b", 'a "<redacted>" b', "a '<redacted>' b"), text)
+        self.assertEqual(known_values.hide(joined), "dXNlcjp<redacted>")
+        for name, value in (("PIN", "4711ab"), ("TINY", "c4n"), ("FLAG", "1")):
+            known_values.note(name, value)
+        self.assertEqual(known_values.hide('--pin 4711ab x4711ab 4711abc "pin":"4711ab" --t=c4n c4n exit=1 1'),
+                         '--pin <redacted> x4711ab 4711abc "pin":"<redacted>" --t=<redacted> c4n exit=1 1')
+
+    def test_a_region_or_a_path_is_no_secret(self):
+        known_values.note("AWS_REGION", "us-north-77")
+        known_values.note("CONFIG", os.path.realpath(tempfile.gettempdir()))
+        known_values.note("SESSION_PROFILE", "a-session-thing")
+        self.assertEqual(known_values.hide(f"us-north-77 {os.path.realpath(tempfile.gettempdir())} a-session-thing"),
+                         f"us-north-77 {os.path.realpath(tempfile.gettempdir())} <redacted>")
+
+    def test_a_failed_commands_arguments_are_not_in_the_error(self):
+        for cmd, shell in ((["false", "--token", "ab", "--key=CANARY-0002"], False), ("exit 3 # CANARY-0002", True)):
+            try:
+                try:
+                    subprocess.run(cmd, check=True, shell=shell)
+                except subprocess.CalledProcessError as exc:
+                    raise RuntimeError(f"no sign-in: {exc}; CANARY-0002") from exc
+            except RuntimeError as exc:
+                for text in (known_values.error(exc), known_values.trace(exc)):
+                    self.assertNotIn("CANARY", text)
+                    self.assertNotIn("'ab'", text)
+                    self.assertIn("RuntimeError: no sign-in: Command", text)
+
+    def test_an_http_check_names_its_url_as_written(self):
+        def request(url, value):
+            with mock.patch.dict(os.environ, {"AJX_T_URL": value}):
+                return HttpCheck().run({"url": url, "timeout": 5}, {"environment_profile": {"id": "x"}})
+        for url, value, why in (
+                ("http://admin:${AJX_T_URL}@127.0.0.1:1/", "CANARYfirst/tail", "the url is not valid"),
+                ("http://admin:${AJX_T_URL}@127.0.0.1:1/", "CANARYfirst", "connection refused"),
+                ("http://127.0.0.1:1/?t=${AJX_T_URL}", "CANARYfirst x", "the url is not valid"),
+                ("${AJX_T_URL}", "host.invalid/?t=CANARYfirst", "the url is not valid"),
+                ("http://${AJX_T_URL}.invalid/", "canaryfirst", "")):
+            found = request(url, value)
+            self.assertFalse(found["passed"])
+            self.assertNotIn("canary", json.dumps(found).lower())
+            self.assertTrue(found["detail"].startswith("request failed: " + why), found)
+            self.assertIn(f"(url as written: {url})", found["detail"])
+
+    def test_an_http_check_signs_in_with_the_url_and_not_after_a_redirect(self):
+        seen = []
+
+        class Server(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(self.headers.get("Authorization"))
+                self.send_response(302 if self.path == "/first" else 200)
+                if self.path == "/first":
+                    self.send_header("Location", "/second")
+                self.end_headers()
+                if self.path != "/first":
+                    self.wfile.write(f"got {seen[0]} {VALUE}".encode())
+
+            def log_message(self, *_):
+                pass
+        server = http.server.HTTPServer(("127.0.0.1", 0), Server)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        with mock.patch.dict(os.environ, {"AJX_T_URL": urllib.parse.quote(VALUE, safe="")}):
+            found = HttpCheck().run({"url": f"http://me:${{AJX_T_URL}}@127.0.0.1:{server.server_port}/first", "timeout": 5},
+                                    {"environment_profile": {"id": "x"}})
+        self.assertTrue(found["passed"], found)
+        self.assertEqual(seen, ["Basic " + base64.b64encode(b"me:" + VALUE.encode()).decode(), None])
+        self.assertNotIn("CANARY", found["stdout"])
+        self.assertIn("<redacted>", found["stdout"])
+
+    def trial(self, more="", cell="", plugin=None):
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        root = Path(os.path.realpath(holder.name))
+        (root / "task-prompt.md").write_text("x\n")
+        (root / "trial.toml").write_text(TRIAL.format(root=root, more=more, cell=cell))
+        shutil.copytree(Path(__file__).resolve().parents[1] / "examples" / "console-demo" / "plugins", root / "plugins")
+        if plugin:
+            (root / "plugins" / "own.py").write_text(PLUGIN.format(**plugin))
+        return root
+
+    def ajx(self, root, *args, **env):
+        done = subprocess.run([sys.executable, "-I", str(AJX), args[0], str(root / "trial.toml"), *args[1:]],
+                              env={**os.environ, **env}, capture_output=True, text=True, timeout=120)
+        return done.returncode, done.stdout + done.stderr
+
+    def held(self, root, text="CANARY"):
+        return sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and p.relative_to(root).parts[0] != "plugins"
+                      and text in p.read_text(errors="replace"))
+
+    def test_what_a_commands_error_prints_is_hidden_everywhere(self):
+        auth = '[auth.gw]\ntype = "env"\nenv = { GW_KEY = "${AJX_T_KEY}" }\nrequired_env = ["AJX_T_NEEDED"]\n'
+        loud = "printf '%s ' \\\"$GW_KEY\\\" \\\"$AJX_T_NEEDED\\\" >&2; exit 3"
+        for kind in ("preflight", "setup", "teardown", "verify"):
+            with self.subTest(kind):
+                root = self.trial(auth + f'[[{kind}]]\nname = "loud"\nrun = "{loud}"\n'.replace(
+                    'name = "loud"\n', "" if kind in ("setup", "teardown") else 'name = "loud"\n'), 'auth = "gw"')
+                env = {"AJX_T_KEY": VALUE, "AJX_T_NEEDED": "CANARY-needed-1"}
+                text = self.ajx(root, "doctor", **env)[1] + self.ajx(root, "run", "--no-synthesis", **env)[1]
+                self.assertNotIn("CANARY", text)
+                self.assertEqual(self.held(root), [])
+                self.assertIn("<redacted> <redacted>", (root / f"ajx-reports/p/t/runs/c-r1/{kind}.json").read_text())
+                if kind == "preflight":
+                    self.assertIn("<redacted> <redacted>", text)
+
+    def test_a_failed_auth_hook_leaves_no_key_and_says_so(self):
+        fail = 'subprocess.run(["false", "--word", "CAN" + "ARY-argument-1"], check=True)'
+        for prepare, cleanup in ((fail, "pass"), ("pass", fail), (fail, fail)):
+            for where in ("cell", "reporter"):
+                with self.subTest(prepare=prepare, cleanup=cleanup, where=where):
+                    root = self.trial('auth = "own"' if where == "reporter" else "", 'auth = "own"' if where == "cell" else "",
+                                      {"prepare": prepare, "cleanup": cleanup})
+                    _, text = self.ajx(root, "run", "--no-synthesis")
+                    self.assertNotIn("CANARY", text)
+                    if cleanup == fail:
+                        self.assertEqual(self.held(root), [])
+                        self.assertIn("auth cleanup failed: Command '['false', <redacted>]' returned", text)
+                        self.assertIn("ajx removed what prepare() had made: config", text)
+                    else:
+                        self.assertEqual([p for p in self.held(root) if not p.endswith("own-key.json")], [])
+
+    def test_the_contract_in_the_output_folder_cannot_be_guessed(self):
+        root = self.trial('[environments.dev]\nbackend = "local"\n[auth.none]\ntype = "env"\n',
+                          'environment = "dev"\nauth = "none"\nenv = { DB_PASSWORD = "482913" }')
+
+        def attempt(read_only=False):
+            spec = specmod.load(root / "trial.toml")
+            return runner.Run(spec, spec["cells"][0], 1, lambda _: None, read_only=read_only)
+        run = attempt()
+        run.state["environment_contract_sha256"] = run.contract_sha256
+        run.save()
+        self.assertRegex(run.contract_sha256, r"^keyed \w{64} \w{64} \w{64}$")
+        attempt(read_only=True)
+        trial, whole = root / "trial.toml", (root / "trial.toml").read_text()
+        trial.write_text(whole.replace("482913", "482914"))
+        with self.assertRaisesRegex(specmod.SpecError, "changed"):
+            attempt()
+        trial.write_text(whole)
+        # An older ajx's plain digest still fits, and is replaced.
+        spec = specmod.load(trial)
+        contract = {"environment": run.environment_profile, "agent_configuration": None, "cell": spec["cells"][0],
+                    "prompt_sha256": spec["task"]["prompt_sha256"]}
+        run.state["environment_contract_sha256"] = runner.sha256_bytes(json.dumps(contract, sort_keys=True).encode())
+        run.save()
+        self.assertEqual(attempt().state["environment_contract_sha256"], run.contract_sha256)
+        # Another checkout has another key: the names still have to fit.
+        (root / ".ajx-console" / "settings.key").unlink()
+        again = attempt()
+        self.assertNotEqual(again.contract_sha256, run.contract_sha256)
+        self.assertTrue(inputfiles.settings_key(trial, False))
+        (root / ".ajx-console" / "settings.key").unlink()
+        trial.write_text(whole.replace("DB_PASSWORD", "DB_PASS"))
+        with self.assertRaisesRegex(specmod.SpecError, "changed"):
+            attempt()
+
+
+if __name__ == "__main__":
+    unittest.main()

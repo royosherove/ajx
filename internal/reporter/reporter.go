@@ -151,7 +151,7 @@ func reporterCtx(goCtx context.Context, sp M, runDir, stage string) (*plugin.Ctx
 	}
 	return &plugin.Ctx{Go: goCtx, Spec: sp, Cell: cell, RunDir: runDir, Workspace: scratch,
 		ConfigDir: filepath.Join(scratch, "config"), CacheDir: "", RunToken: "", Timeout: timeout,
-		PromptText: "", State: M{}, Env: auth.Env(), UnsetEnv: auth.Unset(), Runner: localRunner(),
+		PromptText: "", State: M{}, Env: plugin.AuthEnv(auth), UnsetEnv: auth.Unset(), Runner: localRunner(),
 		Auth: auth, StageName: stage}, nil
 }
 
