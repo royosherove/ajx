@@ -182,12 +182,12 @@ func (b *BaseHarness) Run(ctx *Ctx, argv []string, stage string, o RunOpts) (M, 
 	}
 	stopper, _ := ctx.Runner.(WorkerStopper)
 	settler, _ := ctx.Runner.(WorkerSettler)
-	began := time.Now()
 	if stopper != nil {
 		if fullArgv, err = stopper.PrepareWorker(ctx, fullArgv, fullEnv); err != nil {
 			return nil, err
 		}
 	}
+	began := time.Now()
 	proc, err := util.RunStreaming(ctx.Context(), fullArgv, ctx.Workspace,
 		ctx.RunDir+"/"+stage+".raw.jsonl", ctx.RunDir+"/"+stage+".stderr.txt",
 		time.Duration(timeout)*time.Second,

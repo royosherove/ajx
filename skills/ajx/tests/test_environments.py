@@ -190,6 +190,9 @@ class FakeRunner(EnvironmentRunner):
         self.engine = engine
         self._docker_binary = "/synthetic/docker"
 
+    def _learn(self, prefix, started):
+        pass  # no real Docker is asked
+
     def _docker(self, args, **kwargs):
         return self.engine.call(args, **kwargs)
 

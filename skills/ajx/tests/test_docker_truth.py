@@ -2,6 +2,8 @@
 container or of the command. The native CLI's settle_test.go and docker_runner_test.go hold the same cases."""
 
 import json
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -63,7 +65,9 @@ class CommandInAContainerTest(fakes.TempTest):
                 ("ended as the client says", (3, "", lambda: self.mine(3)), 3),
                 ("the client lost Docker", (1, "error during connect: EOF", lambda: self.mine(0)), 0),
                 ("another command", (0, "", lambda: other + self.mine(1) + event("exec_die", "other", "0")), 1),
-                ("the log does not name it", (0, "", lambda: event("exec_die", "mine", "5")), 5),
+                ("the log does not name it", (0, "", lambda: event("exec_die", "long", "5")), 5),
+                ("own words that sound like Docker, no longer named",
+                 (1, "write: broken pipe\nunexpected EOF", lambda: event("exec_die", "sounds", "1")), 1),
                 ("an engine without a log", (0,), 0),
                 ("a failure there", (7,), 7),
                 ("killed, the container lives", (137, "", lambda: self.mine(137)), 137)):
@@ -84,6 +88,33 @@ class CommandInAContainerTest(fakes.TempTest):
         result = self.shell(0, "", self.mine, timeout=1)
         self.assertEqual((result["timed_out"], result["exit_code"]), (True, None))
         self.assertTrue(result["environment_abort"]["confirmed"])
+
+    def test_a_shell_that_somebody_has_open_is_not_the_command(self):
+        self.container["ExecIDs"] = ["theirs"]
+        self.assertEqual(self.shell(1, "", lambda: event("exec_die", "mine", "1"))["exit_code"], 1)
+
+        def events():
+            self.asked += 1
+            if self.asked < 4:
+                self.container["ExecIDs"] = ["long"]
+                return event(f"exec_create: sh {self.runner._started['mark']}", "long")
+            self.container["ExecIDs"] = ["theirs"]
+            return event("exec_die", "long", "0") + event("exec_die", "other", "9")
+        self.assertEqual(self.shell(0, "", events)["exit_code"], 0)
+
+    def test_the_id_of_a_long_command_is_learned_while_it_runs(self):
+        docker = self.root / "docker"
+        (self.root / "log").write_text(self.mine() if self.runner._started else "")
+        docker.write_text(f"#!/bin/sh\ncat {self.root}/log\n")
+        docker.chmod(0o755)
+        started = {**self.runner._started, "id": None, "enough": threading.Event()}
+        with mock.patch.object(envmod, "_LEARN_IN", 0.05):
+            envmod.EnvironmentRunner._learn(self.runner, [str(docker)], started)
+            for _ in range(200):
+                if started["id"]:
+                    break
+                time.sleep(0.05)
+        self.assertEqual(started["id"], "mine")
 
     def test_a_command_without_an_end_of_its_own_is_no_answer(self):
         self.refused("Docker does not say how the command ended", 1, "Cannot connect to the Docker daemon at unix:///x")
@@ -145,11 +176,12 @@ class WorkerInTheDockerRunnerTest(stand_in.StandInDockerCase):
 
     def test_a_restart_policy_is_refused(self):
         from ajx.builtin.generic import _without_removal
-        self.assertEqual(_without_removal(["--rm", "-i", "--rm=true", "--restart", "no", "img", "--rm"], "img"),
-                         ["-i", "--restart", "no", "img", "--rm"])
-        for options in (["--restart=always", "img"], ["--restart", "on-failure:2", "img"]):
+        args = ["--rm=true", "--name", "img", "--restart", "no"]
+        self.assertEqual(_without_removal(["--rm", "-i", *args, "img", "--rm", "--restart=always"], args, "img"),
+                         ["-i", "--name", "img", "--restart", "no", "img", "--rm", "--restart=always"])
+        for args in (["--name", "img", "--restart=always"], ["--restart", "on-failure:2"]):
             with self.assertRaisesRegex(RuntimeError, "takes no restart policy"):
-                _without_removal(options, "img")
+                _without_removal(["--rm", *args, "img"], args, "img")
 
 
 if __name__ == "__main__":

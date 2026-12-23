@@ -283,10 +283,11 @@ class Harness:
         prepare = getattr(ctx["runner"], "prepare_worker", None)
         stop = getattr(ctx["runner"], "stop_worker", None)
         settle = getattr(ctx["runner"], "settle_worker", None)
-        limit, began = timeout or ctx["timeout"], time.monotonic()
+        limit = timeout or ctx["timeout"]
         try:
             if prepare:
                 full_argv = prepare(ctx, full_argv, full_env)
+            began = time.monotonic()
             proc = run_streaming(full_argv, ctx["workspace"], ctx["run_dir"] / f"{stage}.raw.jsonl",
                                  ctx["run_dir"] / f"{stage}.stderr.txt", timeout or ctx["timeout"],
                                  env=full_env, stdin_data=stdin_data, reap_after_exit=(stage != "execute"),

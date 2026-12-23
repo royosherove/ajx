@@ -42,6 +42,17 @@ def one_line(text, limit):
     return text if len(text) <= limit else text[:limit - 3] + "..."
 
 
+_DOCKER_TROUBLE = re.compile(
+    r'(?m)^(?:time="[^"]*" level=error msg=")?(?:Error response from daemon|error during connect|'
+    r"Cannot connect to the Docker daemon|error waiting for|unexpected EOF|OCI runtime exec failed|(?:read|write) unix ).*$")
+
+
+def docker_client_words(stderr):
+    """The lines of an error output that the docker client itself writes when a container or a command did not end
+    by its own, in one line; "" when there are none. Nothing of what the program wrote is in it."""
+    return one_line(" ".join(_DOCKER_TROUBLE.findall(stderr or "")), 600)
+
+
 def parse_ts(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 

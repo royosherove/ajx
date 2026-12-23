@@ -162,7 +162,7 @@ func (r *DockerRunner) PrepareWorker(ctx *plugin.Ctx, argv []string, env map[str
 		return nil, fmt.Errorf("refusing to start another container: %s", util.S(stopped["reason"]))
 	}
 	image := util.Str(r.Conf["image"])
-	options, err := withoutRemoval(argv[2:], image)
+	options, err := withoutRemoval(argv[2:], util.Strings(r.Conf["args"]), image)
 	if err != nil {
 		return nil, err
 	}

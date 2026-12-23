@@ -5,7 +5,9 @@ package environments
 // ended with a code.
 
 import (
+	"context"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -58,6 +60,20 @@ func TestTheCommandsOwnExitCodeCountsNotTheClients(t *testing.T) {
 				execEvent("exec_die", "mine", "1") + execEvent("exec_die", "other", "0")
 		}, exit: 1},
 		{name: "the log no longer names the command", client: 0, events: func(*world) string { return execEvent("exec_die", "mine", "5") }, exit: 5},
+		{name: "a failure whose own words sound like Docker, no longer named", client: 1, stderr: "write: broken pipe\nunexpected EOF",
+			events: func(*world) string { return execEvent("exec_die", "mine", "1") }, exit: 1},
+		{name: "somebody has a shell open in the container", client: 1, events: func(w *world) string {
+			w.f.container(w.handle)["ExecIDs"] = []any{"theirs"}
+			return execEvent("exec_die", "mine", "1")
+		}, exit: 1},
+		{name: "the start leaves the log during the wait", client: 0, events: func(w *world) string {
+			if w.asked++; w.asked < 4 {
+				w.f.container(w.handle)["ExecIDs"] = []any{"mine"}
+				return execEvent(mark(w), "mine", "")
+			}
+			w.f.container(w.handle)["ExecIDs"] = []any{"theirs"}
+			return execEvent("exec_die", "mine", "0") + execEvent("exec_die", "other", "9")
+		}, exit: 0},
 		{name: "an engine without a log", client: 0, exit: 0},
 		{name: "an engine without a log, a failure", client: 7, exit: 7},
 		{name: "an engine without a log, a lost client", client: 1, stderr: "Cannot connect to the Docker daemon at unix:///x",
@@ -125,5 +141,27 @@ func TestACommandThatOutlivesItsClientStillHasItsTimeLimit(t *testing.T) {
 	res := r.Shell("x", ctx, 1, nil)
 	if res["timed_out"] != true || res["exit_code"] != nil || util.Get(res, "environment_abort", "confirmed") != true {
 		t.Fatalf("%v", res)
+	}
+}
+
+// Docker's log holds the last 256 events of the whole machine, so the id of a
+// long command is learned while it runs.
+func TestTheIDOfALongCommandIsLearnedWhileItRuns(t *testing.T) {
+	dir := t.TempDir()
+	e := startedExec{mark: "ajx-env-one", learned: make(chan string, 1)}
+	writeFile(t, dir+"/log", execEvent("exec_create: sh ajx-env-one", "mine", ""))
+	docker := dir + "/docker"
+	writeFile(t, docker, "#!/bin/sh\ncat "+dir+"/log\n")
+	if err := os.Chmod(docker, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	learnID(context.Background(), []string{docker}, e, 0)
+	select {
+	case id := <-e.learned:
+		if id != "mine" {
+			t.Fatal(id)
+		}
+	default:
+		t.Fatal("not learned")
 	}
 }

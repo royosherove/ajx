@@ -18,7 +18,7 @@ from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args,
                     resolve, version_of, which)
 from ..outsearch import ABSENT, NOTES, OutputSearch, without_mark
 from ..plugins import names as plugin_names, register
-from ..util import check_stop, child_env, context_shell, fill_all, now, one_line, run_shell, say
+from ..util import check_stop, child_env, context_shell, fill_all, docker_client_words, now, one_line, run_shell, say
 from ..wrapper_prefix import Prefix
 
 
@@ -277,7 +277,7 @@ class DockerRunner(Runner):
         if stopped and execution:
             execution["runner_stop"] = stopped  # an earlier "not confirmed" is no longer true
         image = str(self.conf["image"])
-        options = _without_removal(argv[2:], image)
+        options = _without_removal(argv[2:], list(self.conf.get("args") or []), image)
         if _docker(env, 10, "image", "inspect", image)[0] != 0:
             # Pull first, where a cancel can end the docker client and leave nothing behind.
             # A failed pull is reported by create below.
@@ -331,7 +331,12 @@ class DockerRunner(Runner):
                 return ("the worker never started in its container: "
                         + one_line(state.get("Error") or printed or "Docker gives no cause", 600))
             elif not any(state.get(key) for key in ("Running", "Paused", "Restarting")):
-                if waited or silent is not None or proc["exit_code"] != state.get("ExitCode"):
+                printed = Path(err_path).read_text(encoding="utf-8", errors="replace")[-4000:]
+                lost = waited or silent is not None or docker_client_words(printed)
+                if lost and not state.get("OOMKilled") and state.get("ExitCode") in (137, 143, 255):
+                    # Docker itself ends a container so, for example when it restarts.
+                    return (f"the worker's container was stopped while the connection to Docker was lost (exit {state['ExitCode']})")
+                if lost or proc["exit_code"] != state.get("ExitCode"):
                     proc.update(docker_note=WORKER_OUTLIVED_DOCKER, stopped_at=now())
                 proc["exit_code"] = state.get("ExitCode")
                 return ""
@@ -394,21 +399,20 @@ WORKER_OUTLIVED_DOCKER = ("the connection to Docker was lost while the worker ra
                           "What it printed after the loss is not in this record")
 
 
-def _without_removal(options, image):
-    """Drop --rm from the options of a container that ajx makes: a container that Docker removes by itself cannot
-    be asked how it ended. ajx removes it. Docker refuses a restart policy beside --rm; so does ajx, for a worker
-    that starts again would run the task twice."""
-    out = []
-    for i, option in enumerate(options):
-        if option == image:
-            return out + list(options[i:])
-        policy = option.removeprefix("--restart=") if option.startswith("--restart=") else (
-            options[i + 1] if option == "--restart" and i + 1 < len(options) else None)
+def _without_removal(argv, args, image):
+    """Drop --rm, wrap's own and one in the trial's `args`, from the options of a container that ajx makes: a
+    container that Docker removes by itself cannot be asked how it ended. ajx removes it. Docker refuses a restart
+    policy beside --rm; so does ajx, for a worker that starts again would run the task twice."""
+    for i, arg in enumerate(args):
+        policy = arg.removeprefix("--restart=") if arg.startswith("--restart=") else (
+            args[i + 1] if arg == "--restart" and i + 1 < len(args) else None)
         if policy not in (None, "no"):
             raise RuntimeError(f"the docker runner takes no restart policy ({policy}): the worker would run the task again")
-        if option not in ("--rm", "--rm=true"):
-            out.append(option)
-    return out
+    argv = list(argv[1:] if argv[:1] == ["--rm"] else argv)
+    for i in range(len(argv) - len(args)):
+        if argv[i:i + len(args) + 1] == [*args, image]:
+            return argv[:i] + [arg for arg in args if arg not in ("--rm", "--rm=true")] + argv[i + len(args):]
+    return argv
 
 
 _DOCKER_ID = re.compile(r"[0-9a-f]{64}")

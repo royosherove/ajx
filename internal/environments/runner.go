@@ -14,6 +14,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -56,6 +57,8 @@ type EnvironmentRunner struct {
 	started           startedExec   // the last command that Wrap made
 	clockSkew         time.Duration // how far Docker's clock is ahead of this one
 	skewKnown         bool
+	faked             bool            // a test stands in for the docker command
+	ended             map[string]bool // Docker's ids of commands that ended before the last one was started
 	coordinatorPath   string
 
 	docker   DockerFunc
@@ -1448,7 +1451,15 @@ func (r *EnvironmentRunner) Wrap(argv []string, ctx *plugin.Ctx, env map[string]
 		// container, with quoted names generated only from validated identifiers.
 		assignments[i] = `"` + key + "=${" + key + `}"`
 	}
-	r.started = startedExec{"ajx-env-" + uuidHex()[:16], util.S(data["Id"]), util.S(util.Get(data, "State", "StartedAt"))}
+	if r.started.enough != nil {
+		r.started.enough()
+	}
+	look, enough := context.WithCancel(ctx.Context())
+	r.started = startedExec{mark: "ajx-env-" + uuidHex()[:16], container: util.S(data["Id"]),
+		since: util.S(util.Get(data, "State", "StartedAt")), learned: make(chan string, 1), enough: enough}
+	if !r.faked {
+		go learnID(look, slices.Clone(prefix), r.started, r.clockSkew)
+	}
 	script := "umask 077; exec /usr/bin/env -i " + strings.Join(assignments, " ") + ` "$@"`
 	out = append(out, util.S(data["Id"]), "/bin/sh", "-c", script, r.started.mark)
 	return append(out, args...), nil

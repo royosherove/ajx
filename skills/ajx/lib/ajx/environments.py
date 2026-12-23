@@ -118,7 +118,7 @@ from pathlib import Path, PurePosixPath
 
 from . import auth_lines
 from .base import Runner
-from .util import PIPE_BYTES, _Tail, check_stop, env_name_matches, noted_stops, now, one_line, parse_ts, say, stop_pressed
+from .util import PIPE_BYTES, _Tail, check_stop, env_name_matches, docker_client_words, noted_stops, now, one_line, parse_ts, say, stop_pressed
 from .worker_owner import collect
 
 
@@ -771,10 +771,7 @@ _ANSWER_DOCKER = _CREATE_GRACE = 3
 _LATE_CREATE = 30  # the seconds in which a rerun looks for a container that Docker may still make
 
 
-# What the docker client itself writes when a command did not end by its own.
-_CLIENT_TROUBLE = re.compile(
-    r"(?m)^(Error response from daemon|error during connect|Cannot connect to the Docker daemon|error waiting|unexpected EOF|"
-    r"OCI runtime exec failed|.*level=error msg=)|connection reset by peer|broken pipe|use of closed network connection")
+_LEARN_IN = 1  # seconds after its start at which a running command is looked up in Docker's event log
 _LOST_WAIT = 60  # the seconds in which a Docker that gives no answer is asked what became of a command
 _OUTLIVED_DOCKER = ("the connection to Docker was lost while {what} ran; ajx waited for the end of {what}. "
                     "What it printed after the loss is not in this record")
@@ -925,6 +922,7 @@ class EnvironmentRunner(Runner):
         self._shielded = False  # from an interruption or the start of a removal: Docker commands get their own session
         self._docker_binary = None
         self._started = None  # the last command that wrap made: its mark in Docker's events, the container and its start
+        self._ended = set()  # Docker's ids of commands that ended before the last one was started
         self._clock_skew = None  # how far Docker's clock is ahead of this one, once it was asked
         # PATH is runtime selection, not credential inheritance. Capture before worker execution.
         self._coordinator_path = os.environ.get("PATH", _MANAGER_PATH)
@@ -1733,22 +1731,44 @@ class EnvironmentRunner(Runner):
         # with quoted names generated only from validated identifiers; never interpolate values.
         assignments = " ".join(f'"{key}=${{{key}}}"' for key in sorted(full_env))
         self._started = {"mark": "ajx-env-" + uuid.uuid4().hex[:16], "container": data["Id"],
-                         "since": (data.get("State") or {}).get("StartedAt")}
+                         "since": (data.get("State") or {}).get("StartedAt"), "id": None, "enough": threading.Event()}
+        self._learn(self._docker_prefix(ctx, handle), self._started)
         script = "umask 077; exec /usr/bin/env -i " + assignments + ' "$@"'
         return args + [data["Id"], "/bin/sh", "-c", script, self._started["mark"], *argv]
 
-    def _exec_ends(self, ctx, handle, started):
-        """What Docker's event log says of the container's commands: the id of the marked one (None: not named
-        there), its exit code once it ended, the exit code of the last that ended, and whether there is a log."""
-        ends = {"id": None, "code": None, "last": None, "any": False}
-        try:
-            result = self._docker(["events", "--since", "0", "--until", f"{time.time() + (self._clock_skew or 0):.6f}",
-                                   "--filter", "container=" + started["container"], "--filter", "event=exec_create",
-                                   "--filter", "event=exec_die", "--format", "{{json .}}"],
-                                  ctx=ctx, handle=handle, timeout=5)
-        except EnvironmentError:
-            return ends
-        for line in result["stdout"].splitlines() if result["code"] == 0 else ():
+    def _learn(self, prefix, started):
+        """Find Docker's id of a command while it runs. Docker's event log holds the last 256 events of the whole
+        machine, so the start of a long command is soon gone from it."""
+        env, skew = {**_BASE_ENV, "PATH": _MANAGER_PATH, "HOME": "/nonexistent"}, self._clock_skew
+
+        def look():
+            for _ in range(5):
+                if started["enough"].wait(_LEARN_IN):
+                    return
+                try:
+                    found = subprocess.run(prefix + self._events_argv(started, skew), env=env, stdin=subprocess.DEVNULL,
+                                           capture_output=True, text=True, errors="replace", timeout=5, start_new_session=True)
+                except (OSError, subprocess.SubprocessError):
+                    continue
+                started["id"] = self._read_events(found.stdout, started)["id"]
+                if started["id"]:
+                    return
+        threading.Thread(target=look, daemon=True).start()
+
+    @staticmethod
+    def _events_argv(started, skew):
+        return ["events", "--since", "0", "--until", f"{time.time() + (skew or 0):.6f}",
+                "--filter", "container=" + started["container"], "--filter", "event=exec_create",
+                "--filter", "event=exec_die", "--format", "{{json .}}"]
+
+    @staticmethod
+    def _read_events(log, started):
+        """What Docker's event log says of the container's commands: the id of the marked one (None: not known),
+        its exit code once it ended, the exit codes of `unnamed` commands of which the log does not hold the start,
+        in their order, every command that `ended`, and whether there is `any` entry."""
+        ends = {"id": started["id"], "code": None, "unnamed": {}, "ended": [], "any": False}
+        named = set()
+        for line in log.splitlines():
             try:
                 event = json.loads(line)
                 action, attributes = event["Action"], event["Actor"]["Attributes"]
@@ -1758,13 +1778,23 @@ class EnvironmentRunner(Runner):
                 continue
             ends["any"] = True
             if code is None:
+                named.add(known)
                 if " " + started["mark"] in action:
                     ends["id"] = known
                 continue
-            ends["last"] = code
+            ends["ended"].append(known)
             if known == ends["id"]:
                 ends["code"] = code
+            elif known not in named:
+                ends["unnamed"][known] = code
         return ends
+
+    def _exec_ends(self, ctx, handle, started):
+        try:
+            result = self._docker(self._events_argv(started, self._clock_skew), ctx=ctx, handle=handle, timeout=5)
+        except EnvironmentError:
+            result = {"code": 1}
+        return self._read_events("" if result["code"] else result["stdout"], started)
 
     def _ask_clock(self, ctx, handle):
         """Learn how far Docker's clock is from this one (a virtual machine can lag): its log is asked by its own time."""
@@ -1804,10 +1834,16 @@ class EnvironmentRunner(Runner):
             handle = self._handle(ctx, cleanup=True)
         except ValueError as exc:
             return {**end, "problem": str(exc)}
+        started["enough"].set()
         silent = seen = None
-        waited, looks = False, 0
+        waited, looks, before = False, 0, set(self._ended)
         while True:
             ends, data, error = self._exec_ends(ctx, handle, started), None, None
+            started["id"] = ends["id"]  # the log forgets
+            self._ended.update(ends["ended"])
+            new = [] if ends["id"] else [c for known, c in ends["unnamed"].items() if known not in before]
+            if code and code in new:  # it can only be one that ended since the last command
+                ends["code"] = code
             if ends["code"] not in (None, 137):
                 lost = waited or silent is not None or ends["code"] != code
                 return {**end, "exit_code": ends["code"], "note": _OUTLIVED_DOCKER.format(what=what) if lost else ""}
@@ -1840,21 +1876,21 @@ class EnvironmentRunner(Runner):
                         return end if code == ends["code"] else {**end, "exit_code": ends["code"],
                                                                  "note": _OUTLIVED_DOCKER.format(what=what)}
                 elif "OCI runtime exec failed" in stderr:
-                    return {**end, "problem": f"Docker could not start {what}: {_stderr_tail(stderr)}"}
+                    return {**end, "problem": f"Docker could not start {what}: {docker_client_words(stderr)}"}
                 elif self._clock_skew is None:
                     self._ask_clock(ctx, handle)
                     continue
                 elif ends["id"] is not None and looks < 20:
                     pass  # the log is written a moment after the stream closes
-                elif code and not _CLIENT_TROUBLE.search(stderr):
+                elif code and not docker_client_words(stderr):
                     return end
-                elif ends["id"] is None and ends["last"] is not None and not code and not waited:
-                    return {**end, "exit_code": ends["last"]}  # the log is too short to name the command; this ended last
+                elif new:  # the log is too short to name the command: this one ended last
+                    return {**end, "exit_code": new[-1], "note": _OUTLIVED_DOCKER.format(what=what) if waited else ""}
                 elif not ends["any"] and not code and not waited:  # an engine without such a log
                     return end
                 else:
                     return {**end, "problem": f"Docker does not say how {what} ended: "
-                                              + (_stderr_tail(stderr) or "the connection to it was lost")}
+                                              + (docker_client_words(stderr) or "the connection to it was lost")}
             if time.monotonic() > until:
                 return {**end, "timed_out": True}
             looks += 1

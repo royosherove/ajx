@@ -1,10 +1,11 @@
 package environments
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
-	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -27,31 +28,63 @@ func outlivedDocker(what string) string {
 // events name it, and the container as it was then.
 type startedExec struct {
 	mark, container, since string
+	id                     string // Docker's own id of it, once that is known
+	learned                chan string
+	enough                 context.CancelFunc // no more looking for the id
 }
 
-// clientTrouble is what the docker client itself writes when a command did not
-// end by its own.
-var clientTrouble = regexp.MustCompile(`(?m)^(Error response from daemon|error during connect|Cannot connect to the Docker daemon|` +
-	`error waiting|unexpected EOF|OCI runtime exec failed|.*level=error msg=)|connection reset by peer|broken pipe|use of closed network connection`)
+// learnIn is when a running command is looked up in Docker's event log. That
+// log holds the last 256 events of the whole machine, so the start of a long
+// command is soon gone from it.
+const learnIn = time.Second
 
-// execEnds reads what Docker's event log says of a container's commands:
-// whether the marked one is known there, its exit code once it ended, and the
-// exit code of the last command that ended.
-type execEnds struct {
-	id         string // Docker's id of the marked command, "" when the log does not name it
-	code, last *int64
-	any        bool // the log holds something about this container's commands
-}
-
-func (r *EnvironmentRunner) execEnds(handle util.M, e startedExec) (ends execEnds, err error) {
-	until := time.Now().Add(r.clockSkew)
-	result, err := r.docker([]string{"events", "--since", "0", "--until", fmt.Sprintf("%d.%09d", until.Unix(), until.Nanosecond()),
-		"--filter", "container=" + e.container, "--filter", "event=exec_create", "--filter", "event=exec_die",
-		"--format", "{{json .}}"}, handle, 5)
-	if err != nil || result.Code != 0 {
-		return ends, err
+// learnID finds Docker's id of e while it runs.
+func learnID(ctx context.Context, prefix []string, e startedExec, skew time.Duration) {
+	for range 5 {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(learnIn):
+		}
+		result, err := runManagement(ctx, append(slices.Clone(prefix), eventsArgv(e, skew)...), managerEnv(), 5, "events", true)
+		if err != nil || result.Code != 0 {
+			continue
+		}
+		if ends := readEvents(result.Stdout, e); ends.id != "" {
+			e.learned <- ends.id
+			return
+		}
 	}
-	for _, line := range strings.Split(result.Stdout, "\n") {
+}
+
+// execEnds is what Docker's event log says of a container's commands.
+type execEnds struct {
+	id      string           // Docker's id of the marked command, "" when the log does not name it
+	code    *int64           // its exit code, once it ended
+	unnamed map[string]int64 // the exit codes of commands of which the log does not hold the start
+	last    string           // the last of those
+	ended   []string         // every command that ended
+	any     bool             // the log holds something about this container's commands
+}
+
+func eventsArgv(e startedExec, skew time.Duration) []string {
+	until := time.Now().Add(skew)
+	return []string{"events", "--since", "0", "--until", fmt.Sprintf("%d.%09d", until.Unix(), until.Nanosecond()),
+		"--filter", "container=" + e.container, "--filter", "event=exec_create", "--filter", "event=exec_die",
+		"--format", "{{json .}}"}
+}
+
+func (r *EnvironmentRunner) execEnds(handle util.M, e startedExec) execEnds {
+	result, err := r.docker(eventsArgv(e, r.clockSkew), handle, 5)
+	if err != nil || result.Code != 0 {
+		return execEnds{id: e.id}
+	}
+	return readEvents(result.Stdout, e)
+}
+
+func readEvents(log string, e startedExec) execEnds {
+	ends, named := execEnds{id: e.id, unnamed: map[string]int64{}}, map[string]bool{}
+	for _, line := range strings.Split(log, "\n") {
 		var event struct {
 			Action string
 			Actor  struct{ Attributes map[string]string }
@@ -62,19 +95,22 @@ func (r *EnvironmentRunner) execEnds(handle util.M, e startedExec) (ends execEnd
 		ends.any = true
 		id := event.Actor.Attributes["execID"]
 		if strings.HasPrefix(event.Action, "exec_create") {
+			named[id] = true
 			if strings.Contains(event.Action, " "+e.mark) {
 				ends.id = id
 			}
 			continue
 		}
 		if code, err := strconv.ParseInt(event.Actor.Attributes["exitCode"], 10, 64); err == nil {
-			ends.last = &code
+			ends.ended = append(ends.ended, id)
 			if id == ends.id {
 				ends.code = &code
+			} else if !named[id] {
+				ends.unnamed[id], ends.last = code, id
 			}
 		}
 	}
-	return ends, nil
+	return ends
 }
 
 // daemonSkew learns how far Docker's clock is from this one (a virtual machine
@@ -107,11 +143,39 @@ func (r *EnvironmentRunner) settle(ctx *plugin.Ctx, what string, code int64, std
 	if err != nil {
 		return code, "", err.Error(), false, nil
 	}
+	if e.enough != nil {
+		e.enough()
+	}
 	defer r.stopWith(ctx)()
 	var silent, seen time.Time
-	waited := false
+	waited, ends := false, execEnds{}
+	defer func() {
+		if r.ended == nil {
+			r.ended = map[string]bool{}
+		}
+		for _, id := range ends.ended {
+			r.ended[id] = true
+		}
+	}()
 	for looks := 0; ; looks++ {
-		ends, _ := r.execEnds(handle, e)
+		if e.id == "" && e.learned != nil {
+			select {
+			case e.id = <-e.learned:
+			default:
+			}
+		}
+		ends = r.execEnds(handle, e)
+		e.id = ends.id     // the log forgets
+		if ends.id == "" { // it can only be one that ended since the last command
+			for id := range r.ended {
+				delete(ends.unnamed, id)
+			}
+			for _, c := range ends.unnamed {
+				if c == code && code != 0 {
+					ends.code = &c
+				}
+			}
+		}
 		data, err := util.M(nil), error(nil)
 		// 137 is also how a command ends when its container does.
 		if ends.code == nil || *ends.code == 137 {
@@ -140,6 +204,7 @@ func (r *EnvironmentRunner) settle(ctx *plugin.Ctx, what string, code int64, std
 			return code, "", gone, false, nil
 		} else {
 			live := util.Strings(data["ExecIDs"])
+			latest, one := ends.unnamed[ends.last]
 			switch {
 			case len(live) > 0 && (ends.id == "" || util.Contains(live, ends.id)):
 				if seen.IsZero() {
@@ -150,22 +215,28 @@ func (r *EnvironmentRunner) settle(ctx *plugin.Ctx, what string, code int64, std
 				}
 			case ends.code != nil: // 137, and the container lives: look twice, for its processes end a moment before it
 				if looks >= 4 {
+					if *ends.code != code {
+						note = outlivedDocker(what)
+					}
 					return *ends.code, note, "", false, nil
 				}
 			case strings.Contains(stderr, "OCI runtime exec failed"):
-				return code, "", "Docker could not start " + what + ": " + stderrTail(stderr), false, nil
+				return code, "", "Docker could not start " + what + ": " + util.DockerClientWords(stderr), false, nil
 			case !r.skewKnown:
 				r.daemonSkew(handle)
 				continue
 			case ends.id != "" && looks < 20: // the log is written a moment after the stream closes
-			case code != 0 && !clientTrouble.MatchString(stderr):
+			case code != 0 && util.DockerClientWords(stderr) == "":
 				return code, "", "", false, nil
-			case ends.id == "" && ends.last != nil && code == 0 && !waited:
-				return *ends.last, "", "", false, nil // the log is too short to name the command; this is the last that ended
+			case ends.id == "" && one: // the log is too short to name the command: this one ended last
+				if waited {
+					note = outlivedDocker(what)
+				}
+				return latest, note, "", false, nil
 			case !ends.any && code == 0 && !waited: // an engine without such a log
 				return code, "", "", false, nil
 			default:
-				return code, "", "Docker does not say how " + what + " ended: " + util.OrStr(stderrTail(stderr), "the connection to it was lost"), false, nil
+				return code, "", "Docker does not say how " + what + " ended: " + util.OrStr(util.DockerClientWords(stderr), "the connection to it was lost"), false, nil
 			}
 		}
 		if !until.IsZero() && time.Now().After(until) {

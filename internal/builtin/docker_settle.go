@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,6 +38,7 @@ func (r *DockerRunner) SettleWorker(ctx *plugin.Ctx, argv []string, errPath stri
 			Status, Error, StartedAt    string
 			Running, Paused, Restarting bool
 			ExitCode                    int64
+			OOMKilled                   bool
 		}
 		if err == nil {
 			err = json.Unmarshal([]byte(out), &state)
@@ -45,20 +47,27 @@ func (r *DockerRunner) SettleWorker(ctx *plugin.Ctx, argv []string, errPath stri
 		case err != nil && strings.Contains(strings.ToLower(errText), "no such container"):
 			return "the worker's container was removed while the worker ran", nil
 		case err != nil:
+			cause := util.OneLine(util.OrStr(errText, "Docker returned invalid inspection data"), 200)
 			if silent.IsZero() {
 				silent = time.Now()
 				ctx.Say(fmt.Sprintf("the connection to Docker was lost while the worker ran (%s); asking again for up to %.0f seconds",
-					util.OneLine(errText, 200), DockerLostWait.Seconds()))
+					cause, DockerLostWait.Seconds()))
 			} else if time.Since(silent) > DockerLostWait {
 				return fmt.Sprintf("Docker gave no answer for %.0f seconds after the connection to it was lost, so ajx does not know "+
-					"how the worker ended (%s)", DockerLostWait.Seconds(), util.OneLine(errText, 200)), nil
+					"how the worker ended (%s)", DockerLostWait.Seconds(), cause), nil
 			}
 		case strings.HasPrefix(state.StartedAt, "0001-"):
 			data, _ := os.ReadFile(errPath)
 			return "the worker never started in its container: " + util.OneLine(util.OrStr(state.Error,
 				util.Tail(string(data), 600), "Docker gives no cause"), 600), nil
 		case !state.Running && !state.Paused && !state.Restarting:
-			if waited || !silent.IsZero() || util.Int(proc["exit_code"], -1) != int(state.ExitCode) {
+			data, _ := os.ReadFile(errPath)
+			lost := waited || !silent.IsZero() || util.DockerClientWords(util.Tail(string(data), 4000)) != ""
+			if code := state.ExitCode; lost && !state.OOMKilled && (code == 137 || code == 143 || code == 255) {
+				// Docker itself ends a container so, for example when it restarts.
+				return fmt.Sprintf("the worker's container was stopped while the connection to Docker was lost (exit %d)", code), nil
+			}
+			if lost || util.Int(proc["exit_code"], -1) != int(state.ExitCode) {
 				proc["docker_note"], proc["stopped_at"] = WorkerOutlivedDocker, util.Now()
 			}
 			proc["exit_code"] = state.ExitCode
@@ -82,26 +91,33 @@ func (r *DockerRunner) SettleWorker(ctx *plugin.Ctx, argv []string, errPath stri
 	}
 }
 
-// withoutRemoval drops --rm from the options of a container that ajx makes: a
-// container that Docker removes by itself cannot be asked how it ended. ajx
-// removes it. Docker refuses a restart policy beside --rm; so does ajx, for a
-// worker that starts again would run the task twice.
-func withoutRemoval(options []string, image string) ([]string, error) {
-	var out []string
-	for i, o := range options {
-		if o == image {
-			return append(out, options[i:]...), nil
-		}
-		policy, set := strings.CutPrefix(o, "--restart=")
-		if o == "--restart" && i+1 < len(options) {
-			policy, set = options[i+1], true
+// withoutRemoval drops --rm from the options of a container that ajx makes,
+// Wrap's own and one in the trial's args: a container that Docker removes by
+// itself cannot be asked how it ended. ajx removes it. Docker refuses a restart
+// policy beside --rm; so does ajx, for a worker that starts again would run the
+// task twice.
+func withoutRemoval(argv, args []string, image string) ([]string, error) {
+	var own []string
+	for i, a := range args {
+		policy, set := strings.CutPrefix(a, "--restart=")
+		if a == "--restart" && i+1 < len(args) {
+			policy, set = args[i+1], true
 		}
 		if set && policy != "no" {
 			return nil, fmt.Errorf("the docker runner takes no restart policy (%s): the worker would run the task again", policy)
 		}
-		if o != "--rm" && o != "--rm=true" {
-			out = append(out, o)
+		if a != "--rm" && a != "--rm=true" {
+			own = append(own, a)
 		}
 	}
-	return out, nil
+	if len(argv) > 0 && argv[0] == "--rm" {
+		argv = argv[1:]
+	}
+	declared := append(slices.Clone(args), image)
+	for i := 0; i+len(declared) <= len(argv); i++ {
+		if slices.Equal(argv[i:i+len(declared)], declared) {
+			return slices.Concat(argv[:i], own, argv[i+len(args):]), nil
+		}
+	}
+	return argv, nil
 }
