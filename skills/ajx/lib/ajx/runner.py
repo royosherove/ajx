@@ -47,7 +47,8 @@ from . import agent_configuration, envcheck, inputfiles, plugins, reporter, rend
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import util, worker_owner
 from .base import probe_command
-from .util import (check_stop, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
+from .builtin.generic import IMAGE_RECORD, DockerRunner, image_id
+from .util import (check_stop, child_env, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
                    run_shell, sha256_bytes, skill_fingerprint, stop_requested, stop_waits, write_json)
 
 STAGES = ("prepare", "execute", "verify", "teardown", "normalize", "narrate", "release", "extract",
@@ -234,6 +235,7 @@ def version_outside(spec, cell):
 
 
 NO_VERSION = "unavailable ("
+REUSE = "The attempts that are in this output folder already are used as they are."
 
 
 def version_line(spec):
@@ -250,11 +252,10 @@ def refuse_version(spec, log):
     recorded, cmd = recorded_versions(spec), spec["trial"].get("product_version_cmd")
     if not recorded:
         return
-    reuse = "The attempts that are in this output folder already are used as they are."
     if not cmd:
         versions = sorted({v["before"] for attempts in recorded.values() for v in attempts.values()})
         log(f"ajx cannot tell whether the product is still the version of the recorded attempts ({inputfiles.listing(versions)}): "
-            f"product_version_cmd is gone from {Path(spec['path']).name}. {reuse}")
+            f"product_version_cmd is gone from {Path(spec['path']).name}. {REUSE}")
         return
     known, unsure, changed = {}, {}, []   # known: environment -> version, so that equal cells ask once
 
@@ -298,7 +299,56 @@ def refuse_version(spec, log):
             "product_version_cmd prints more than the version, take it out of the trial file and run again: ajx then "
             "says that it cannot compare")
     for why, runs in unsure.items():
-        log(f"ajx cannot tell whether the product is still the version of {inputfiles.listing(runs)}: {why}. {reuse}")
+        log(f"ajx cannot tell whether the product is still the version of {inputfiles.listing(runs)}: {why}. {REUSE}")
+
+
+def recorded_images(spec):
+    """[(cell, attempt id, {"image", "id"})] of the workers that ran in the docker runner; the id is None when it is
+    not known."""
+    out = []
+    cells = {c["id"]: c for c in spec["cells"] if not specmod.environment_for(spec, c)
+             and isinstance(specmod.runner_for(spec, c), DockerRunner)}
+    for cid, run, state in inputfiles._attempts(spec["trial"]["output_dir"]):
+        if cid not in cells or "execute" not in inputfiles._dict(state.get("stages")):
+            continue
+        try:
+            record = inputfiles._dict(read_json(run / IMAGE_RECORD, {}))
+        except (OSError, ValueError):
+            record = {}
+        out.append((cells[cid], run.name, {k: record.get(k) if isinstance(record.get(k), str) else None for k in ("image", "id")}))
+    return out
+
+
+def image_line(spec):
+    """What a command that starts nothing says about the docker runner's image; "" when no id is recorded."""
+    images = sorted({f"{r['image']} ({r['id']})" for _, _, r in recorded_images(spec) if r["id"]})
+    return f"Image when these attempts ran: {inputfiles.listing(images)}. `ajx run` compares it with today's." if images else ""
+
+
+def refuse_image(spec, log):
+    """Raise when the docker runner's image name leads to another image today than when the recorded attempts ran. What
+    cannot be compared is said through log."""
+    known, unsure, changed = {}, {}, []
+    for cell, rid, was in recorded_images(spec):
+        auth, image = specmod.auth_for(spec, cell), str(specmod.runner_for(spec, cell).conf["image"])
+        env = child_env(specmod.worker_env(spec, cell, auth), auth.unset())
+        key = json.dumps([image, specmod.worker_env(spec, cell, auth), auth.unset()], default=str)
+        if not was["id"]:
+            unsure.setdefault("its id was not recorded (an older ajx, or docker did not name it)", []).append(rid)
+            continue
+        if key not in known:
+            known[key] = image_id(env, image)
+        today, why = known[key]
+        if not today:
+            unsure.setdefault(f"docker does not name it now: {' '.join(why.split())}", []).append(rid)
+        elif today != was["id"]:
+            changed.append(f"{rid}: {image} {was['id'][:19]} -> {today[:19]}")
+    if changed:
+        raise specmod.SpecError(
+            f"the attempts in this output folder ran in another image ({inputfiles.listing(changed)}), so they are no answer about "
+            "today's, and nothing was run or checked again; use a new output directory, or give the name back to the old image")
+    for why, runs in unsure.items():
+        log(f"ajx cannot tell whether the image is still the one in which {inputfiles.listing(runs)} ran: {why}. {REUSE}")
 
 
 def _profile_contract(profiles):
@@ -2112,6 +2162,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         inputs = None if recovery else refuse_output(spec, plan)
         if not recovery and not dry_run:
             refuse_version(spec, log)
+            refuse_image(spec, log)
         meta, profiles = read_json(out / "matrix-plan.json", {}) or {}, _profiles(spec)
         if recovery:
             # Unstarted repetitions own nothing; never create new attempts during recovery.

@@ -25,7 +25,9 @@ d="$FAKE_DOCKER"
 printf '%s\n' "$*" >> "$d/calls"
 down() { echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock." >&2; exit 1; }
 case "$1" in
-image) exit 0 ;;
+image)
+  [ -e "$d/image-fails" ] && down
+  cat "$d/image" 2>/dev/null || echo sha256:one ;;
 create)
   [ -e "$d/create-fails" ] && { echo "Error response from daemon: Conflict. The container name is already in use." >&2; exit 125; }
   id=$(printf '%064x' $$)
@@ -316,4 +318,48 @@ func TestRealDockerRunnerRemovesItsContainer(t *testing.T) {
 		}
 		gone(t, n)
 	})
+}
+
+// An attempt is the answer about the image its worker ran in, not about what
+// the tag leads to later.
+func TestDockerRunnerRebuiltImageIsAnotherOne(t *testing.T) {
+	dir := fakeDocker(t)
+	sp := dockerTrial(t, resolvePath(t.TempDir()), "fake", "")
+	stages := []string{"prepare", "execute", "teardown"}
+	run := func() (said []string, err error) {
+		_, err = RunMatrix(context.Background(), sp, MatrixOpts{Stages: stages, Log: func(line string) {
+			if strings.Contains(line, "cannot tell") {
+				said = append(said, line)
+			}
+		}})
+		return said, err
+	}
+	put := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if said, err := run(); err != nil || len(said) != 0 {
+			t.Fatalf("%v %v", said, err)
+		}
+		stages = []string{"verify"}
+	}
+	if got := Images(sp); len(got) != 1 || got[0] != "img:1 (sha256:one)" {
+		t.Fatalf("recorded %v", got)
+	}
+	put("image", "sha256:two\n")
+	if _, err := run(); err == nil || !strings.Contains(err.Error(), "f-r1: img:1 sha256:one -> sha256:two") {
+		t.Fatalf("not refused: %v", err)
+	}
+	put("image-fails", "")
+	if said, err := run(); err != nil || len(said) != 1 || !strings.Contains(said[0], "docker does not name it now: Cannot connect to the Docker daemon") {
+		t.Fatalf("docker down: %v %v", said, err)
+	}
+	os.Remove(filepath.Join(dir, "image-fails"))
+	os.Remove(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", "f-r1", builtin.ImageRecord))
+	if said, err := run(); err != nil || len(said) != 1 || !strings.Contains(said[0], "its id was not recorded") {
+		t.Fatalf("an older ajx: %v %v", said, err)
+	}
 }

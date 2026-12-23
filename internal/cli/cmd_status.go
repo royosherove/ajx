@@ -399,8 +399,10 @@ func status(path string, tail int, _ bool) (int, error) {
 		for _, line := range c.UnsureLines() {
 			outln(line)
 		}
-		if line := runner.VersionLine(runner.ProductVersions(trialOf(out, sp))); line != "" {
-			outln(line)
+		for _, line := range []string{runner.VersionLine(runner.ProductVersions(trialOf(out, sp))), runner.ImageLine(runner.Images(trialOf(out, sp)))} {
+			if line != "" {
+				outln(line)
+			}
 		}
 	}
 	if tail > 0 {
@@ -470,6 +472,9 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 		doc["changed_since"], doc["unsure_since"] = strs(c.Changed), strs(c.UnsureLines())
 		if versions := runner.ProductVersions(trialOf(out, sp)); len(versions) > 0 {
 			doc["product_versions"] = strs(versions)
+		}
+		if images := runner.Images(trialOf(out, sp)); len(images) > 0 {
+			doc["images"] = strs(images)
 		}
 	}
 	doc["runs"] = runs

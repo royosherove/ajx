@@ -262,7 +262,7 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 					st, statErr := os.Stdout.Stat()
 					err = runner.DoctorOutputError(sp, statErr == nil && st.Mode()&os.ModeNamedPipe != 0)
 					if err == nil && !offline {
-						err = runner.RefuseVersion(r.ctx, sp, func(line string) { r.line("    NOTE %s", line) })
+						err = runner.RefuseToday(r.ctx, sp, func(line string) { r.line("    NOTE %s", line) })
 					}
 				}
 				if err != nil {

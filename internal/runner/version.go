@@ -15,7 +15,10 @@ import (
 	"github.com/royosherove/ajx/internal/util"
 )
 
-const noVersion = "unavailable ("
+const (
+	noVersion = "unavailable ("
+	reuse     = "The attempts that are in this output folder already are used as they are."
+)
 
 // ProductVersions are the versions the product had when the recorded attempts ran.
 func ProductVersions(sp M) []string {
@@ -42,16 +45,25 @@ func firstVersions(recorded map[string]map[string]spec.Versions) []string {
 	return slices.Compact(out)
 }
 
-// RefuseVersion is an error when product_version_cmd prints another version today
+// RefuseToday is an error when the product or the docker runner's image is
+// another one today than when the recorded attempts ran. What cannot be compared
+// is said through log.
+func RefuseToday(ctx context.Context, sp M, log func(string)) error {
+	if err := refuseVersion(ctx, sp, log); err != nil {
+		return err
+	}
+	return refuseImage(ctx, sp, log)
+}
+
+// refuseVersion is an error when product_version_cmd prints another version today
 // than when the recorded attempts were made: they are no answer about today's
 // product. What cannot be compared is said through log. A command that prints
 // something new each time says nothing about the product, so it refuses nothing.
-func RefuseVersion(ctx context.Context, sp M, log func(string)) error {
+func refuseVersion(ctx context.Context, sp M, log func(string)) error {
 	recorded, cmd := spec.RecordedVersions(sp), util.S(util.Get(sp, "trial", "product_version_cmd"))
 	if len(recorded) == 0 {
 		return nil
 	}
-	const reuse = "The attempts that are in this output folder already are used as they are."
 	if cmd == "" {
 		log("ajx cannot tell whether the product is still the version of the recorded attempts (" + spec.InputList(firstVersions(recorded)) +
 			"): product_version_cmd is gone from " + filepath.Base(util.S(sp["path"])) + ". " + reuse)

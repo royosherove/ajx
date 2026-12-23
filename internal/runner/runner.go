@@ -247,7 +247,7 @@ func ContractChanges(saved, current M) []string {
 		before, after := util.MapOr(saved[part]), util.MapOr(current[part])
 		for _, k := range orderedKeys(before, parts[part]) {
 			if k == "product_version_cmd" && after[k] == nil {
-				continue // the version is not known any more: RefuseVersion says so, and the run goes on
+				continue // the version is not known any more: refuseVersion says so, and the run goes on
 			}
 			if !PyEqual(before[k], after[k]) {
 				out = append(out, fmt.Sprintf("%s %s: %s -> %s", part, k, PyRepr(before[k]), PyRepr(after[k])))

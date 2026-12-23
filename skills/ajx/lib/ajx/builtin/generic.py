@@ -17,7 +17,7 @@ from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args,
                     resolve, version_of, which)
 from ..outsearch import OutputSearch
 from ..plugins import names as plugin_names, register
-from ..util import child_env, context_shell, fill_all, run_shell
+from ..util import child_env, context_shell, fill_all, run_shell, write_json
 from ..wrapper_prefix import Prefix
 
 
@@ -274,10 +274,15 @@ class DockerRunner(Runner):
         if stopped and execution:
             execution["runner_stop"] = stopped  # an earlier "not confirmed" is no longer true
         image = str(self.conf["image"])
-        if _docker(env, 10, "image", "inspect", image)[0] != 0:
+        ident, _ = image_id(env, image)
+        if not ident:
             # Pull first, where a cancel can end the docker client and leave nothing behind.
             # A failed pull is reported by create below.
             _docker(env, ctx.get("timeout") or 3600, "pull", image)
+            ident, _ = image_id(env, image)
+        record = Path(ctx["run_dir"]) / IMAGE_RECORD
+        if not record.exists():   # the worker's: a later call in this folder (its own narration) may find another
+            write_json(record, {"image": image, "id": ident})
         # Not cancelled part way: a docker client killed while the daemon creates the container
         # would leave one that nothing knows about.
         with _signals_held():
@@ -336,6 +341,15 @@ class DockerRunner(Runner):
                             f"`docker rm -f {cid[:12]}`"}
                     return self._unstopped
                 time.sleep(0.2)
+
+
+IMAGE_RECORD = "runner.image.json"
+
+
+def image_id(env, image):
+    """(the id of the image that a name leads to now, or None; why there is none)."""
+    code, out, err = _docker(env, 10, "image", "inspect", "--format", "{{.Id}}", image)
+    return (out, "") if code == 0 and out else (None, err or "no answer")
 
 
 _DOCKER_ID = re.compile(r"[0-9a-f]{64}")

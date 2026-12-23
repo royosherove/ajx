@@ -146,6 +146,23 @@ func dockerCall(c context.Context, limit time.Duration, env map[string]string, a
 	return strings.TrimSpace(o.String()), util.Tail(strings.TrimSpace(e.String()), 600), err
 }
 
+// ImageRecord is the file in the run folder that names the worker's image.
+const ImageRecord = "runner.image.json"
+
+// ImageID is the id of the image that a name leads to now, or "" and why.
+func ImageID(c context.Context, env map[string]string, image string) (id, why string) {
+	out, errText, err := dockerCall(c, 10*time.Second, env, "image", "inspect", "--format", "{{.Id}}", image)
+	if err != nil || out == "" {
+		return "", util.OrStr(errText, "no answer")
+	}
+	return out, ""
+}
+
+func pathExists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
 // PrepareWorker turns Wrap's `docker run ...` into a created container and
 // the command that runs it. The id comes from docker itself and is saved
 // before the container starts, so a cancel at any instant finds it.
@@ -160,7 +177,8 @@ func (r *DockerRunner) PrepareWorker(ctx *plugin.Ctx, argv []string, env map[str
 		return nil, fmt.Errorf("refusing to start another container: %s", util.S(stopped["reason"]))
 	}
 	image := util.Str(r.Conf["image"])
-	if _, _, err := dockerCall(nil, 10*time.Second, env, "image", "inspect", image); err != nil {
+	imageID, _ := ImageID(nil, env, image)
+	if imageID == "" {
 		// Pull first, where a cancel can end the docker client and leave
 		// nothing behind. A failed pull is reported by create below.
 		limit := time.Duration(ctx.Timeout) * time.Second
@@ -170,6 +188,17 @@ func (r *DockerRunner) PrepareWorker(ctx *plugin.Ctx, argv []string, env map[str
 		_, _, _ = dockerCall(ctx.Context(), limit, env, "pull", image)
 		if ctx.Context().Err() != nil {
 			return nil, util.ErrInterrupted
+		}
+		imageID, _ = ImageID(nil, env, image)
+	}
+	// The worker's: a later call in this folder (its own narration) may find another.
+	if record := filepath.Join(ctx.RunDir, ImageRecord); !pathExists(record) {
+		id := any(nil)
+		if imageID != "" {
+			id = imageID
+		}
+		if err := util.WriteJSON(record, M{"image": image, "id": id}); err != nil {
+			return nil, err
 		}
 	}
 	// Not cancelled part way: a docker client killed while the daemon creates
