@@ -79,10 +79,11 @@ func RefuseVersion(ctx context.Context, sp M, log func(string)) error {
 		}
 		unsure[why] = append(unsure[why], id)
 	}
-	moved := map[string]bool{}
+	met, cut := map[string]bool{}, false // cut: what that worker left on the machine is not known
 	for _, attempts := range recorded {
 		for _, was := range attempts {
-			moved[was.After] = moved[was.After] || was.After != "" && was.After != was.Before
+			met[was.Before], met[was.After], met[was.Outside] = true, true, true
+			cut = cut || was.After == ""
 		}
 	}
 	for _, cell := range util.Maps(sp["cells"]) {
@@ -102,17 +103,15 @@ func RefuseVersion(ctx context.Context, sp M, log func(string)) error {
 				doubt("product_version_cmd gives no version here: "+today, id)
 			case was.Outside != "" && was.Outside != was.Before:
 				doubt("the command prints something else outside an attempt (it may read what the setup makes)", id)
+			case today == was.Before && (was.After == "" || was.After == was.Before):
 			case today == was.Before:
+				doubt("it was "+PyRepr(was.After)+" after the worker, and is "+PyRepr(today)+" again", id)
 			case was.Outside == "":
 				doubt("it was "+PyRepr(was.Before)+" then, product_version_cmd prints "+PyRepr(today)+" now, and what was recorded is not enough to compare them (an older ajx)", id)
-			case moved[today]:
-				doubt("it changed from "+PyRepr(was.Before)+" to "+PyRepr(today)+" while an attempt ran, by the worker or by someone else", id)
-			case was.After != was.Before:
-				after := "not known"
-				if was.After != "" {
-					after = PyRepr(was.After)
-				}
-				doubt("it was "+PyRepr(was.Before)+" before the worker and is "+PyRepr(today)+" now, and what it was after the worker is "+after, id)
+			case met[today]:
+				doubt("it was "+PyRepr(was.Before)+" then and is "+PyRepr(today)+" now, and attempts in this folder met both: the trial itself may install them", id)
+			case cut || was.After != was.Before:
+				doubt("it was "+PyRepr(was.Before)+" then and is "+PyRepr(today)+" now, and a worker in this folder may have changed it", id)
 			default:
 				second, err := ask(cell, true)
 				if err != nil {
