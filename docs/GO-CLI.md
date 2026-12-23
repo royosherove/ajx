@@ -349,7 +349,7 @@ that may need a sign-in (`! aws ... >/dev/null 2>&1`, `aws ... 2>&1 | grep -q x`
 AJX cannot see an expired sign-in there, and the check can pass for that reason
 alone. No such warning is given for local programs (`grep`, `test`, `git status`, `curl`,
 ...), for another program whose failure fails the check, or with `allow_auth_errors = true`.
-They warn too, as `doctor` does, of a command that hides a failure of its own. A plain
+They warn too, as `doctor` and `run` do, of a command that hides a failure of its own. A plain
 shell goes on after a command that fails, and only the last result counts: a check of
 two lines passes when only its second line does. A pipe has the result of its last
 program (`pytest | tail -5`), a loop that of its last round. The cure is `set -e` in the

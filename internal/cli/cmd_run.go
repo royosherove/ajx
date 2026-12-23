@@ -142,7 +142,11 @@ func runCmd(ctx context.Context, ns *Namespace) (int, error) {
 		if err != nil {
 			return 2, err
 		}
-		for _, w := range spec.CellWarnings(sp, plan) {
+		warnings := spec.CellWarnings(sp, plan)
+		if len(stages) == 0 || util.Contains(stages, "prepare") || util.Contains(stages, "verify") {
+			warnings = append(warnings, spec.ShellWarnings(sp, plan)...)
+		}
+		for _, w := range warnings {
 			log("WARNING " + w)
 		}
 	}
