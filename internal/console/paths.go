@@ -434,7 +434,7 @@ func rawTOML(trial string) M {
 
 func parseTOML(text string) (M, error) {
 	var raw map[string]any
-	if _, err := toml.Decode(text, &raw); err != nil {
+	if _, err := toml.Decode(util.TOMLText(text), &raw); err != nil {
 		return nil, err
 	}
 	return util.MapOr(util.Normalize(raw)), nil

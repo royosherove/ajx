@@ -1516,7 +1516,7 @@
       else if (!a.on) I.push({ ...acct, st: "ok", w: "No task account. Turn it on if the task acts in a cloud or SaaS account." });
       else if (!a.identity && !a.preflight.length) I.push({ ...acct, st: "warn", w: "No account check: nothing shows which account the task acts in." });
       else if (!a.preflight.length) I.push({ ...acct, st: "warn", w: "No preflight check: the worker could start in the wrong account.", fix: "Use the account check as preflight", fn: (x) => { x.account.preflight = [cmd(x.account.identity)]; } });
-      else if (!a.teardown.length) I.push({ ...acct, st: "warn", w: "No cleanup: what the task creates stays in the account. Tag it with $AJX_RUN_TOKEN and delete by that tag." });
+      else if (!a.teardown.length) I.push({ ...acct, st: "warn", w: "No cleanup: what the task creates stays in the account. Have the task text ask for the tag $AJX_RUN_TOKEN (the worker sees it too) and delete by that tag." });
       else I.push({ ...acct, st: "ok", w: `Preflight ×${a.preflight.length}, cleanup ×${a.teardown.length}, POSIX shell syntax.` });
       const mine = m.workers.filter((w) => kindOf(m, w) !== "container");
       I.push(mine.length && a.on
@@ -2010,7 +2010,7 @@
         ] : callout("info", "The task works only in its own folder. Turn this on to add an account check and preflight commands."),
         h("details", { class: "cp-adv", "data-key": "cp-adv-account", open: a.teardown.length ? true : null }, h("summary", { text: `Cleanup commands (${a.teardown.length} set)` }),
           F(null, cmdList("account.teardown", "command"),
-          "Run where the worker runs, after the checks, with /bin/sh. AJX sets $AJX_RUN_TOKEN for each attempt: tag what the task creates with it, and delete by that tag here.", { div: 1 })),
+          "Run where the worker runs, after the checks, with /bin/sh. AJX sets $AJX_RUN_TOKEN for each attempt, here and for the worker: ask for that tag in the task text, and delete by it here.", { div: 1 })),
       ] };
     }
 

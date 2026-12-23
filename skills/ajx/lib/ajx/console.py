@@ -1365,20 +1365,20 @@ def _output(spec, out, runs):
             blocker = ("This output folder holds attempts of a different task prompt. Use a fresh output folder "
                        "to run the current task; the recorded attempts keep their original prompt.")
         elif meta.get("normalized_profiles") and \
-                runner._profile_contract(meta["normalized_profiles"]) != runner._profile_contract(current_profiles):
+                runner._profile_contract(specmod.as_today(spec, meta["normalized_profiles"])) != runner._profile_contract(current_profiles):
             kind = "changed"
             blocker = ("The environment or agent profiles changed after this output folder was started. "
                        "Use a fresh output folder.")
-        elif meta.get("cells_contract") and runner.contract_changes(meta["cells_contract"], runner.cells_contract(spec)):
+        elif meta.get("cells_contract") and runner.contract_changes(specmod.as_today(spec, meta["cells_contract"]), runner.cells_contract(spec)):
             kind = "changed"
             blocker = ("These attempts were recorded with other settings ("
-                       + "; ".join(runner.contract_changes(meta["cells_contract"], runner.cells_contract(spec))[:3])
+                       + "; ".join(runner.contract_changes(specmod.as_today(spec, meta["cells_contract"]), runner.cells_contract(spec))[:3])
                        + "). Run again in a fresh output folder so the results stay comparable.")
         elif "task_inputs" not in meta:
             kind = "changed"
             blocker = ("These attempts carry no record of the checks and task inputs they were made with, so no "
                        "attempt can be added to them. Use a fresh output folder.")
-        elif not runner.same_inputs(meta["task_inputs"], runner.task_inputs(spec)):
+        elif not runner.same_inputs(specmod.as_today(spec, meta["task_inputs"]), runner.task_inputs(spec)):
             kind = "changed"
             blocker = ("The success checks, the setup, preflight or cleanup commands, or the task inputs changed "
                        "after this output folder was started. Use a fresh output folder; the recorded attempts "
@@ -1960,6 +1960,7 @@ def preflight_start(trial, plan=None):
 def _refuse_output(spec):
     """What `ajx run` would refuse in the output folder, before a start."""
     try:
+        runner.refuse_start(spec)
         runner.refuse_output(spec)
     except specmod.SpecError as exc:
         raise ConsoleError(str(exc)) from None
@@ -2080,7 +2081,7 @@ def _again(trial, actor, via, mode, plan, quote, accept_warnings, left, gate):
     covers is unchanged."""
     current, file_sha, rest = _again_preflight(trial, mode, plan)
     spec = _ensure_idle(trial)
-    before = Path(trial).read_bytes().decode("utf-8")
+    before = _file_text(trial)
     entries, _ = read_entries(trial)
     text, kind, fields = _build_again(trial, mode, spec, before, entries)
     out = output_dir(trial, spec)
@@ -2233,7 +2234,7 @@ def _build_again(trial, mode, spec, text, entries):
 
 
 def _write_again(trial, mode, spec, base_sha, actor):
-    text, kind, fields = _build_again(trial, mode, spec, Path(trial).read_text(encoding="utf-8"), read_entries(trial)[0])
+    text, kind, fields = _build_again(trial, mode, spec, _file_text(trial), read_entries(trial)[0])
     sha = _write_trial(trial, text, base_sha, actor, kind, **fields)
     if kind == "fresh_output":
         _release_abandoned(output_dir(trial, spec))
@@ -2245,7 +2246,7 @@ def _check_again(trial, actor, plan, text):
     named, so the page shows it and its warnings can be accepted."""
     candidate = state_dir(trial) / f"again-{os.getpid()}-{threading.get_ident()}-{Path(trial).name}"
     try:
-        candidate.write_text(text, encoding="utf-8")
+        candidate.write_bytes(text.encode("utf-8"))
         candidate.chmod(0o600)
         return check(trial, actor, plan, {specmod.CANDIDATE_ENV: str(candidate)})
     finally:
@@ -2434,10 +2435,24 @@ def set_value(text, table, key, value, index=0):
         raise ConsoleError(str(exc)) from None
 
 
+def _like_file(text, current):
+    """`text` with the kind of line end that `current`, the bytes of the file it replaces, has on most of its lines.
+    The page edits with plain ones. A text that brings its own Windows ones was edited line by line and stays."""
+    if "\r\n" in text or 2 * current.count(b"\r\n") <= current.count(b"\n"):
+        return text
+    return text.replace("\n", "\r\n")
+
+
+def _file_text(trial):
+    """The file with its own line ends, which set_value keeps line by line."""
+    return Path(trial).read_bytes().decode("utf-8")
+
+
 def _write_trial(trial, text, base_sha, actor, kind, **fields):
     current = Path(trial).read_bytes()
     if base_sha and base_sha != sha256_bytes(current):
         raise Conflict("trial.toml changed on disk (by your agent or an editor). Reload to see the new version.")
+    text = _like_file(text, current)
     try:
         tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
@@ -2463,7 +2478,7 @@ def _contract_guard(trial, text):
     if not meta.get("cells_contract") or not any((out / "runs").glob("*/state.json")):
         return
     tmp = Path(trial).with_name(f".{Path(trial).name}.contract-{os.getpid()}.tmp")
-    tmp.write_text(text, encoding="utf-8")
+    tmp.write_text(_like_file(text, Path(trial).read_bytes()), encoding="utf-8")
     try:
         new_spec = specmod.load(tmp, readiness=False)
     except Exception:  # noqa: BLE001 - the normal validation reports it
@@ -2472,7 +2487,7 @@ def _contract_guard(trial, text):
         tmp.unlink(missing_ok=True)
     if Path(new_spec["trial"]["output_dir"]) != out:
         return  # a new output folder starts a new set of attempts
-    changed = runner.contract_changes(meta["cells_contract"], runner.cells_contract(new_spec))
+    changed = runner.contract_changes(specmod.as_today(new_spec, meta["cells_contract"]), runner.cells_contract(new_spec))
     if changed:
         raise ConsoleError("not saved: this output folder holds attempts made with the current settings ("
                            + "; ".join(changed[:3]) + "). Change output_dir too, or use Run again in a fresh folder.")
@@ -2499,7 +2514,7 @@ def save_settings(trial, changes, base_sha, actor="user"):
     old = (spec or {}).get("trial") or {}
     raw_cells = _raw(trial).get("cells") or []
     cells_before = {i: c.get("model") for i, c in enumerate(raw_cells)}
-    text, notes = Path(trial).read_text(encoding="utf-8"), []
+    text, notes = _file_text(trial), []
     if "timeout_minutes" in changes:
         minutes = _number(changes["timeout_minutes"], "time limit", 1, 24 * 60)
         text = set_value(text, "trial", "timeout_seconds", int(round(minutes * 60)))
@@ -2607,7 +2622,7 @@ def _validated(trial, text, prompt=None):
             tmp_prompt = Path(trial).with_name(f".task-prompt.{tag}.tmp")
             tmp_prompt.write_text(prompt, encoding="utf-8")
             text = plan_edit.set_value(text, "task", "prompt_file", tmp_prompt.name)
-        tmp.write_text(text, encoding="utf-8")
+        tmp.write_text(_like_file(text, Path(trial).read_bytes()), encoding="utf-8")
         return specmod.load(tmp, readiness=False), None
     except Exception as exc:  # noqa: BLE001 - report, never raise from a preview
         return None, str(exc)
@@ -2629,6 +2644,7 @@ def _folder_lock(trial, new_spec, before_text, text, prompt_bytes):
     profiles_of = lambda sp: {"schema_version": 1, "environments": sp.get("environments", {}),  # noqa: E731
                               "agent_configurations": sp.get("agent_configurations", {})}
     prompt_sha = meta.get("task_prompt_sha256") or (current["task"]["prompt_sha256"] if same else None)
+    meta = specmod.as_today(new_spec, meta)
     recorded = meta.get("normalized_profiles") or (profiles_of(current) if same else None)
     contract = meta.get("cells_contract") or (runner.cells_contract(current) if same else None)
     found = []
@@ -2643,10 +2659,10 @@ def _folder_lock(trial, new_spec, before_text, text, prompt_bytes):
         now = runner.task_inputs(new_spec)
         for key, label in (("verify", "the success checks"), ("setup", "the setup commands"),
                            ("preflight", "the preflight commands"), ("teardown", "the cleanup commands")):
-            if (inputs.get(key) or []) != (now.get(key) or []):
+            if not runner.same_inputs(inputs.get(key) or [], now.get(key) or []):
                 found.append(label)
         for key in runner.TASK_INPUT_KEYS:
-            if inputs.get(key) != now.get(key):
+            if not runner.same_inputs(inputs.get(key), now.get(key)):
                 found.append(f"task {key.replace('_', ' ')}")
     elif same:  # folders made before task_inputs were recorded: compare with the current file
         old, new = tomllib.loads(before_text), tomllib.loads(text)
@@ -2670,7 +2686,7 @@ def save_plan(trial, model, base_sha=None, prompt_sha=None, actor="user", dry_ru
     if not dry_run:
         _ensure_idle(trial)
     before_bytes = Path(trial).read_bytes()
-    before_text = before_bytes.decode("utf-8").replace("\r\n", "\n")  # edited and written with LF
+    before_text = before_bytes.decode("utf-8").replace("\r\n", "\n")  # edited with LF; _write_trial gives the file its own line ends
     try:
         current = plan_edit.read_model(trial, before_text)
         text, prompt, added = plan_edit.render(trial, model, before_text, current)
@@ -2682,7 +2698,9 @@ def save_plan(trial, model, base_sha=None, prompt_sha=None, actor="user", dry_ru
     prompt_file = Path(trial).parent / (current["task"]["prompt_file"] or "task-prompt.md")
     with_nl = lambda t: t if t.endswith("\n") else t + "\n"  # noqa: E731 - the prompt is saved with one
     prompt_changed = prompt is not None and with_nl(prompt) != with_nl(current["task"]["prompt"] or "")
-    body = with_nl(prompt) if prompt_changed else None
+    body = None
+    if prompt_changed:
+        body = _like_file(with_nl(prompt).replace("\r\n", "\n"), prompt_file.read_bytes() if prompt_file.is_file() else b"")
     problems = []
     if prompt is not None and not prompt.strip():
         problems.append("the task prompt cannot be empty")
@@ -2754,7 +2772,7 @@ def save_prompt(trial, text, base_sha, actor="user"):
     text = str(text).replace("\r\n", "\n")
     if not text.strip():
         raise ConsoleError("the task prompt cannot be empty")
-    text = text if text.endswith("\n") else text + "\n"
+    text = _like_file(text if text.endswith("\n") else text + "\n", current)
     tmp = path.with_name(f".{path.name}.console-{os.getpid()}-{threading.get_ident()}.tmp")
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
