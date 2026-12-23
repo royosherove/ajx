@@ -810,7 +810,10 @@ class ReporterFolder:
     def remove(self):
         """End the folder of a call that is over, but for keep_original."""
         try:
-            if not keep_original(self.path):
+            kept = keep_original(self.path)
+            if kept is None:
+                tell_sign_in(f"ajx could not look into all of {self.path}, the folder of a report call, so it left it there.")
+            elif not kept:
                 shutil.rmtree(self.path, ignore_errors=True)
             with suppress(OSError):
                 self.pointer.unlink()
@@ -840,7 +843,7 @@ def _opened(folder, info):
 
 def _holds_original(folder):
     """Without folder the person's own sign-in or its folder would be gone, under whatever name an agent moved it
-    there. A further name of a file that is still elsewhere does not count. What cannot be looked at does."""
+    there. A further name of a file that is still elsewhere does not count. None when a part cannot be looked at."""
     names = {}
 
     def own(path):
@@ -861,15 +864,16 @@ def _holds_original(folder):
     except FileNotFoundError:
         return False
     except OSError:
-        return True
+        return None
 
 
 def keep_original(folder):
     """Look for the person's own sign-in in a folder of ajx that is about to go. When an agent moved it there, the
-    folder gets another name, which no later clean-up takes for ajx's, and the person is told."""
+    folder gets another name, which no later clean-up takes for ajx's, and the person is told. None: ajx cannot tell."""
     folder = Path(folder)
-    if not _holds_original(folder):
-        return False
+    found = _holds_original(folder)
+    if not found:
+        return found
     kept = folder.with_name("kept-sign-in-" + folder.name.removeprefix("ajx-reporter-"))
     try:
         folder.rename(kept)

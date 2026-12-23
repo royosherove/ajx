@@ -377,11 +377,28 @@ timeout = 100
         root = self.make()
         (root / "bin" / "codex").write_text(AGENT.replace("touch \"$HERE/had-sign-in\"", """{
   touch "$HERE/had-sign-in"; mv -f "$HERE/login/auth.json" "$CODEX_HOME/auth.json"; }"""))
-        for _ in range(2):
-            run = subprocess.run([sys.executable, "-I", str(AJX), "run", str(root / "trial.toml"), "--no-synthesis"],
-                                 cwd=root, capture_output=True, text=True, timeout=60)
-            self.assertEqual([p.parent.parent for p in root.rglob("auth.json")], [root / "ws"], run.stdout + run.stderr)
-            self.assertIn("SIGN-IN: An agent moved your own sign-in", run.stderr) if _ == 0 else None
+        agent = (root / "bin" / "codex").read_text()
+        for plan in (((), ()), (("--stages", "prepare,execute"), ("--stages", "verify,teardown,normalize,narrate,release,archive"))):
+            with self.subTest(plan):
+                root = self.make()
+                (root / "bin" / "codex").write_text(agent)
+                for number, more in enumerate(plan):
+                    run = subprocess.run([sys.executable, "-I", str(AJX), "run", str(root / "trial.toml"), "--no-synthesis", *more],
+                                         cwd=root, capture_output=True, text=True, timeout=60)
+                    self.assertEqual([p.parent.parent for p in root.rglob("auth.json")], [root / "ws"], run.stdout + run.stderr)
+                    if number == 0:
+                        self.assertIn("SIGN-IN: An agent moved your own sign-in", run.stderr)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_a_folder_that_cannot_be_read_is_not_called_the_sign_in(self):
+        root = self.make()
+        (root / "ws" / "x" / "shut").mkdir(parents=True)
+        (root / "ws" / "x" / "shut").chmod(0)
+        self.addCleanup(lambda: (root / "ws" / "x" / "shut").chmod(0o700))
+        with mock.patch.object(util, "_opened"), mock.patch.object(util, "_SIGN_IN_NOTES", []):   # as another user's folder
+            self.assertIsNone(util.keep_original(root / "ws" / "x"))
+            self.assertEqual(util.sign_in_notes(), [])
+        self.assertTrue((root / "ws" / "x").exists())
 
     def test_whatever_a_reporter_puts_in_place_of_its_folder(self):
         """Three calls in a row. Neither the person's sign-in nor another file of the person's is removed or

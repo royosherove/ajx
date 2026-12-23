@@ -1646,6 +1646,12 @@ class Run:
                     if not (ended and stages and "archive" not in stages and self.done("prepare")
                             and self.status("narrate") not in TERMINAL):
                         self._leave_no_sign_in()
+                    elif not self.state.get("archived"):   # the process of the next stages would not know it
+                        owned = self.state.get("owned_paths")
+                        for key in ("config_dir", "home_dir"):
+                            folder = (self.state.get("paths") or {}).get(key)
+                            if folder and (owned is None or folder in owned):
+                                util.keep_original(folder)
 
     def _go(self, stages=None, keep_workspace=False):
         if self.spec.get("_cleanup_only") and not cleanup_only(stages):

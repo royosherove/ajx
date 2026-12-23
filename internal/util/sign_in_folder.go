@@ -184,7 +184,9 @@ func LeftReporterFolders(sp M, scratch string) (left []*ReporterFolder) {
 // Remove ends the folder of a call that is over, but for KeepOriginal.
 func (f *ReporterFolder) Remove() {
 	defer f.lock.Close()
-	if !KeepOriginal(f.Path) {
+	if kept, unread := KeepOriginal(f.Path); unread {
+		TellSignIn("ajx could not look into all of " + f.Path + ", the folder of a report call, so it left it there.")
+	} else if !kept {
 		_ = os.RemoveAll(f.Path)
 	}
 	_ = os.Remove(f.pointer)
@@ -202,9 +204,9 @@ func readNote(path string) string {
 
 // holdsOriginal: without dir the person's own sign-in or its folder would be
 // gone, under whatever name an agent moved it there. A further name of a file
-// that is still elsewhere does not count. What cannot be looked at does.
-func holdsOriginal(dir string) bool {
-	names, own := map[uint64]uint64{}, false
+// that is still elsewhere does not count. unread: a part cannot be looked at.
+func holdsOriginal(dir string) (own, unread bool) {
+	names := map[uint64]uint64{}
 	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		var info os.FileInfo
 		if err == nil {
@@ -213,7 +215,9 @@ func holdsOriginal(dir string) bool {
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			return nil
-		case err != nil || info.IsDir() && OriginalFolder(info):
+		case err != nil:
+			unread = true
+		case info.IsDir() && OriginalFolder(info):
 			own = true
 		case info.IsDir():
 			opened(path, info)
@@ -230,23 +234,23 @@ func holdsOriginal(dir string) bool {
 		}
 		return nil
 	})
-	return own
+	return own, unread
 }
 
 // KeepOriginal looks for the person's own sign-in in a folder of ajx that is
 // about to go. When an agent moved it there, the folder gets another name, which
 // no later clean-up takes for ajx's, and the person is told.
-func KeepOriginal(dir string) bool {
-	if !holdsOriginal(dir) {
-		return false
+func KeepOriginal(dir string) (kept, unread bool) {
+	if own, unread := holdsOriginal(dir); !own {
+		return false, unread
 	}
-	kept := filepath.Join(filepath.Dir(dir), "kept-sign-in-"+strings.TrimPrefix(filepath.Base(dir), "ajx-reporter-"))
-	if os.Rename(dir, kept) != nil {
-		kept = dir
+	place := filepath.Join(filepath.Dir(dir), "kept-sign-in-"+strings.TrimPrefix(filepath.Base(dir), "ajx-reporter-"))
+	if os.Rename(dir, place) != nil {
+		place = dir
 	}
-	TellSignIn("An agent moved your own sign-in into a folder that ajx gave it. ajx did not delete it: it is in " + kept +
+	TellSignIn("An agent moved your own sign-in into a folder that ajx gave it. ajx did not delete it: it is in " + place +
 		". Move it back to where it was.")
-	return true
+	return true, false
 }
 
 // RemoveLeft ends a folder that a killed ajx left, after its copies are gone.
