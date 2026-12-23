@@ -27,6 +27,7 @@ type MatrixOpts struct {
 	Stages        []string
 	KeepWorkspace bool
 	DryRun        bool
+	CleanedByHand bool // the person says the named attempts are cleaned up: teardown runs no command
 	Synthesize    bool
 	Log           func(string) // nil = print to stdout
 	doctor, piped bool         // see DoctorOutputError
@@ -456,6 +457,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			if err != nil {
 				return nil, err
 			}
+			run.cleanedByHand = o.CleanedByHand
 			runs = append(runs, run)
 		}
 		var mu sync.Mutex

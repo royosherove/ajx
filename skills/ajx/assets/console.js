@@ -1022,8 +1022,8 @@
     let head;
     if (r.status === "checking") head = h("div", { class: "okbox", text: "Checking: ajx validate, then ajx doctor\u2026" });
     else if (!r.current) head = h("p", { class: "small", text: r.status === "unknown" ? "Not checked for this plan yet." : "Last checked for an earlier version of the plan." });
-    else if (r.status === "ready" && r.unchecked) head = h("p", { class: "small", text: `Not fully checked: no check failed at ${clock(r.checked_at)}, but doctor could not make them all.` });
-    else if (r.status === "ready") head = h("div", { class: "okbox", text: `Ready: validate and doctor passed at ${clock(r.checked_at)}.` });
+    else if (r.status === "ready" && r.unchecked) head = h("p", { class: "small", text: `Not fully checked: doctor could not settle every check at ${clock(r.checked_at)}.` });
+    else if (r.status === "ready") head = h("div", { class: "okbox", text: `Ready: validate and doctor passed at ${clock(r.checked_at)}.${r.note ? " " + r.note : ""}` });
     else head = h("div", { class: "errbox" }, h("b", { text: "Not ready." }), " Fix these, then check again:",
       h("ul", { class: "list" }, (r.problems || []).map((p) => h("li", { class: "mono", text: p }))));
     const steps = (r.steps || []).map((st) => h("details", { "data-key": `ready-${st.name}` }, h("summary", { text: `${st.name}: ${st.exit_code === 0 ? "passed" : r.unchecked && st.name === "doctor" ? "not fully checked" : st.timed_out ? "timed out" : "exit " + st.exit_code}` }),
@@ -2389,8 +2389,8 @@
       let head;
       if (r.status === "checking") head = h("div", { class: "okbox", text: "Checking the setup…" });
       else if (!r.current) head = h("div", { class: "cp-small", text: r.status === "unknown" ? "Not checked yet. Start checks the setup first." : "The plan changed since the last check. Start checks it again first." });
-      else if (r.status === "ready" && r.unchecked) head = ack ? null : h("div", { class: "cp-small", text: `Not fully checked: no check failed at ${clock(r.checked_at)}, but some could not be made.` });
-      else if (r.status === "ready") head = ack ? null : h("div", { class: "okbox", text: `✓ Ready: the setup check passed at ${clock(r.checked_at)}.` });
+      else if (r.status === "ready" && r.unchecked) head = ack ? null : h("div", { class: "cp-small", text: `Not fully checked: some checks were still open at ${clock(r.checked_at)}.` });
+      else if (r.status === "ready") head = ack ? r.note && h("div", { class: "cp-small", text: r.note }) || null : h("div", { class: "okbox", text: `✓ Ready: the setup check passed at ${clock(r.checked_at)}.${r.note ? " " + r.note : ""}` });
       else head = h("div", { class: "errbox" }, h("b", { text: "Not ready yet. " }), "Fix these, then check again:", h("ul", { class: "list" }, (r.problems || []).slice(0, 6).map((p) => h("li", { class: "mono", text: p }))));
       // With plain words for it, the check's own text (account numbers and all) folds away; without, it stays in view.
       const list = h("ul", { class: "cp-warns" }, warns.map((w, i) => h("li", {}, gloss(w)
@@ -2400,7 +2400,7 @@
       const ask = h("button", { type: "button", class: "link", onclick: () => askAgent(`About this readiness warning: “${String(warns[0]).slice(0, 300)}” What does it mean for this run, and what should I do? `) }, "Ask my agent what this means for this run");
       const warnBox = !warns.length ? null : ack
         ? h("div", { class: "warnbox" }, h("b", { text: `${warns.length === 1 ? "A warning" : `${warns.length} warnings`} to read before you start` }),
-            r.unchecked ? h("div", { class: "cp-h2" }, "No check failed, but the setup check could not make every check here. Read what is still open. AJX starts only when you accept it.")
+            r.unchecked ? h("div", { class: "cp-h2" }, "The setup check could not settle every check here. Read what is still open. AJX starts only when you accept it.")
             : h("div", { class: "cp-h2" }, "The setup itself is in order. This trial names an account the task works in (",
               h("button", { type: "button", class: "link", onclick: () => openNode("account", { force: true }) }, "Task account"),
               "), so AJX shows you what it noticed about accounts and starts only when you accept it."),
@@ -3320,12 +3320,22 @@
         c.location ? ` · ran ${c.location === "environment" ? "inside the environment" : "on your machine"}` : "")));
     }
 
+    function owedCommands(r) {  // the cleanup waits for a command that the trial file no longer has
+      if (!(r.teardown_owed || []).length || r.teardown === "ok") return null;
+      const retry = r.recovery.find((x) => x.stages.startsWith("teardown"));
+      return h("div", { class: "errbox small" },
+        "Still owed, as it was when the attempt ran, and no longer in the trial file:",
+        h("ul", { class: "lv-cmds" }, r.teardown_owed.map((c) => h("li", {}, h("code", { text: c })))),
+        "Put it back into the trial file, then retry.",
+        retry ? [" Or clean up by hand and say so in a terminal: ", h("code", { text: `${retry.command} --cleaned-by-hand` })] : null);
+    }
+
     function cleanupSection(s, r, e) {
       const td = r.teardown, tds = stageStatus(r, "teardown"), rel = stageStatus(r, "release"), arc = stageStatus(r, "archive"), env = r.environment_cleanup;
       const n = "teardown_commands" in r && tds === "done" ? r.teardown_commands.length : ((s.plan_model.account || {}).teardown || []).length;
       const crashed = stale(r) ? `AJX stopped during ${r.current}` : "";
       const task = tds === "running" && cur(r) === "teardown" ? step("now", "Task cleanup", "running…")
-        : td === "ok" ? step("ok", "Task cleanup", n ? `ran ${C.plural(n, "command")}: ok` : "nothing to clean up (no cleanup commands)")
+        : td === "ok" ? step("ok", "Task cleanup", r.teardown_by_hand ? "confirmed by hand: no command ran" : n ? `ran ${C.plural(n, "command")}: ok` : "nothing to clean up (no cleanup commands)")
           : td === "failed" ? step("bad", "Task cleanup", "failed: not confirmed. Resources the task created may still exist.", failedCommands(r))
             : td === "auth_errors" ? step("bad", "Task cleanup", "hit credential errors: not confirmed. Resources the task created may still exist.", failedCommands(r))
               : td === "skipped" ? step("warn", "Task cleanup", "did not run: not confirmed. Resources the task created may still exist.")
@@ -3353,6 +3363,7 @@
       const archive = local ? null : step(arc === "done" ? "ok" : cur(r) === "archive" ? "now" : stageTone(arc), "Evidence", arc === "done" ? "archived; any copied sign-in files removed"
         : cur(r) === "archive" ? "archiving…" : arc === "error" ? "archiving failed" : "archived last");
       return h("div", { class: "mini" }, h("h3", { text: "Cleanup" }), h("ul", { class: "lv-steps" }, task, place, archive),
+        owedCommands(r),
         r.recovery.filter((x) => x.stages !== "extract,measure,render").map((x) => recoveryBox(s, r, x)));
     }
 
@@ -3568,7 +3579,7 @@
   function cleanupText(r) {
     const td = r.teardown, env = r.environment_cleanup;
     const parts = [];
-    if (td === "ok") parts.push(h("span", { class: "badge good", text: "task cleanup ok" }));
+    if (td === "ok") parts.push(h("span", { class: "badge good", text: r.teardown_by_hand ? "cleaned up by hand" : "task cleanup ok" }));
     else if (td === "failed") parts.push(h("span", { class: "badge bad", text: "task cleanup failed" }));
     else if (td === "auth_errors") parts.push(h("span", { class: "badge bad", text: "cleanup hit credential errors" }));
     else if (td === "skipped") parts.push(h("span", { class: "badge warn", text: "cleanup did not run" }));

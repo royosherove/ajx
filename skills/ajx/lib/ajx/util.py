@@ -165,6 +165,12 @@ def write_json(path, data):
         raise
 
 
+def write_record(path, data):
+    """write_json for a record that must also be written on a full disk: it then uses the room kept in the same
+    folder (worker_owner.keep_room)."""
+    worker_owner.with_room(path, lambda: write_json(path, data))
+
+
 # Every report page ajx writes ends with a mark: a comment with the hash of the text above it. A page whose mark
 # does not fit was changed by a person (or is from an ajx without marks), and is never replaced without a copy.
 # internal/util/page.go writes the same marks.
@@ -412,8 +418,18 @@ def _stop_owned(record, stopped):
 
 
 def _run_owned(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, record, check):
+    cap = _capture(out_path, err_path, stdin_data, owned=True)
+    try:
+        return _run_captured(cap, argv, cwd, timeout, env, grace, record, check)
+    except BaseException as stopped:  # what the recording lacks is told also then
+        if len(cap.outputs) == 2:
+            stopped.output_lost = _output_lost(cap).get("output_lost")
+        raise
+
+
+def _run_captured(cap, argv, cwd, timeout, env, grace, record, check):
     started = now()
-    with _capture(out_path, err_path, stdin_data, owned=True) as cap:
+    with cap:
         try:
             try:
                 worker = worker_owner.OwnedWorker(record, argv, cwd, env, cap.stdin, cap.stdout, cap.stderr)
@@ -443,7 +459,7 @@ def _run_owned(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, r
     return {"exit_code": -signal.SIGKILL if timed_out else done["exit_code"], "timed_out": timed_out,
             "pid": worker.pid, "worker_pid": worker.worker_pid, "process_record": str(record),
             "started_at": started if timed_out else done["started_at"],
-            "stopped_at": now() if timed_out else done["stopped_at"]}
+            "stopped_at": now() if timed_out else done["stopped_at"], **_output_lost(cap)}
 
 
 def _run_streaming(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, reap_after_exit, check):
@@ -501,7 +517,78 @@ def _run_streaming(argv, cwd, out_path, err_path, timeout, env, stdin_data, grac
             if timer:
                 timer.cancel()
     return {"exit_code": code, "timed_out": timed_out.is_set(), "pid": proc.pid,
-            "started_at": started, "stopped_at": now()}
+            "started_at": started, "stopped_at": now(), **_output_lost(cap)}
+
+
+WAITING_BYTES = 16 << 20  # how much of a worker's output may wait for a full disk
+
+
+class _Recording:
+    """The file for what a worker prints. What a full disk does not take waits in memory and is tried again. What is
+    lost in the end is counted: a recording with a hole must never pass for a whole one."""
+
+    def __init__(self, path, room=None):
+        """`room`: the folder whose room (worker_owner.keep_room) must not go to what waits here."""
+        self.file, self.room = path.open("wb", buffering=0), room
+        self.size = 0  # whole lines only once a write failed: half a record is cut off again
+        self.waiting = bytearray()
+        self.tried = None  # the last write that failed; None when none did since
+        self.lines, self.error = 0, None  # lost, and why
+
+    def write(self, data):
+        self.waiting += data
+        if self.tried is None or time.monotonic() - self.tried > 0.2 or len(self.waiting) > WAITING_BYTES:
+            self._flush()
+        if len(self.waiting) > WAITING_BYTES:
+            self._drop()
+
+    def _flush(self):
+        done = 0
+        try:
+            if self.tried is not None and self.room:
+                worker_owner.keep_room(self.room, again=True)
+            with memoryview(self.waiting) as data:
+                while done < len(data):
+                    done += os.pwrite(self.file.fileno(), data[done:], self.size + done)
+        except OSError as exc:
+            self.tried, self.error = time.monotonic(), exc
+            done = self.waiting.rfind(b"\n", 0, done) + 1
+            del self.waiting[:done]
+            self.size += done
+            try:
+                os.ftruncate(self.file.fileno(), self.size)
+            except OSError:
+                pass
+            return
+        self.size += done
+        self.waiting.clear()
+        self.tried = None
+
+    def _drop(self):
+        self.lines += max(self.waiting.count(b"\n"), 1)
+        self.waiting = bytearray()
+
+    def close(self):
+        if self.waiting:
+            self._flush()
+        if self.waiting:
+            self._drop()
+        if not self.lines:
+            self.error = None
+        try:
+            self.file.close()
+        except OSError as exc:
+            self.error = self.error or exc
+
+
+def _output_lost(cap):
+    """What a stage's record says when a recording is not whole, else nothing."""
+    files = [output.file for output in cap.outputs]
+    error = next((file.error for file in files if file.error), None)
+    if not error:
+        return {}
+    return {"output_lost": {"stdout_lines": files[0].lines, "stderr_lines": sum(file.lines for file in files[1:]),
+                            "error": (error.strerror or str(error)).lower()}}
 
 
 class _Output:
@@ -509,14 +596,14 @@ class _Output:
     under `recording`, so when finish() finds the pipe empty, all that was written is recorded. The Go CLI
     has the same (internal/util/capture.go)."""
 
-    def __init__(self, path, lines):
+    def __init__(self, path, lines, room=None):
         """`lines`: one {"at", "line"} record per line; else the bytes as they are."""
         self.lines, self.rest, self.over = lines, "", False  # rest: the start of a line that has no end yet
         self.left = math.inf  # after worker_ended(): how much more is recorded
         self.recording = threading.Lock()
         # The same text rules as a text-mode pipe: UTF-8 with replacement, any newline form.
         self.decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")("replace"), translate=True)
-        self.file = path.open("w", encoding="utf-8") if lines else path.open("wb", buffering=0)
+        self.file = _Recording(path, room)
         try:
             self.fd, self.worker_end = os.pipe()
         except OSError:
@@ -536,7 +623,7 @@ class _Output:
                 ready.poll()
                 with self.recording:
                     more = self._next() != 0
-        finally:  # also when the record cannot be written (a full disk): the worker must not wait for a reader
+        finally:
             with self.recording:
                 os.close(self.fd)
                 self.fd = -1
@@ -555,10 +642,7 @@ class _Output:
                 self._write(lines + ([self.rest] if self.rest and not chunk else []))
                 self.rest = self.rest if chunk else ""
             else:
-                try:
-                    self.file.write(chunk)
-                except OSError:  # a full disk: lost, as when the worker writes there itself
-                    pass
+                self.file.write(chunk)
             self.left -= len(chunk)
             if self.left <= 0:
                 self._end()
@@ -566,8 +650,7 @@ class _Output:
 
     def _write(self, lines):
         if lines:
-            self.file.write("".join(json.dumps({"at": now(), "line": line}) + "\n" for line in lines))
-            self.file.flush()
+            self.file.write("".join(json.dumps({"at": now(), "line": line}) + "\n" for line in lines).encode())
 
     def finish(self):
         """End the recording: first what is already in the pipe, also a line without an end. No wait for a
@@ -607,9 +690,10 @@ class _capture:
 
     def __enter__(self):
         try:
-            self.outputs.append(_Output(self.out_path, lines=True))
+            room = self.out_path.parent if self.owned else None
+            self.outputs.append(_Output(self.out_path, lines=True, room=room))
             if self.owned:
-                self.outputs.append(_Output(self.err_path, lines=False))
+                self.outputs.append(_Output(self.err_path, lines=False, room=room))
             else:
                 self.err_file = self.err_path.open("wb")
             if self.stdin_data is not None:

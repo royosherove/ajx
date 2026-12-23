@@ -35,9 +35,7 @@ func (r *Run) workerUnconfirmed(reason string) error {
 	}
 	// A previous task-cleanup result alone cannot confirm worker termination.
 	r.State["teardown"] = M{"status": "skipped", "reason": "worker termination is unconfirmed"}
-	if err := r.save(); err != nil {
-		return err
-	}
+	_ = r.save() // lastSave tries again; whether the worker runs counts more
 	return &ProcessRecoveryError{RunID: r.RunID, Reason: reason}
 }
 
@@ -171,7 +169,7 @@ func (r *Run) setupStarted() bool {
 
 func (r *Run) cleanupFailedPrepare(keep bool) error {
 	if r.setupStarted() && util.Get(r.State, "teardown", "status") != "ok" {
-		if !render.TeardownGone(r.State) && !r.teardownCut() { // else its commands have nowhere to run
+		if r.cleanedByHand || !render.TeardownGone(r.State) && !r.teardownCut() { // else its commands have nowhere to run
 			if err := r.safeOrInterrupt("teardown", keep); err != nil {
 				return err
 			}

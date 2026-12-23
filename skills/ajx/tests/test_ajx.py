@@ -51,6 +51,16 @@ def _run_cli(argv):
     return code, out.getvalue()
 
 
+def _signed_in_agents(tmp):
+    """A folder of fakes for PATH: doctor asks each agent whether it is signed in, and a docker whether it answers."""
+    agents = tmp / "signed-in"
+    agents.mkdir()
+    for name, answer in (("claude", 'echo \'{"loggedIn": true}\''), ("codex", "echo Logged in using ChatGPT"), ("docker", "true")):
+        (agents / name).write_text(f'#!/bin/sh\n[ "$1" = --version ] && echo "codex 2.1.330 (Claude Code)" || {answer}\n')
+        (agents / name).chmod(0o755)
+    return agents
+
+
 def _fake_shell(tmp, name="zsh", exports="export AJX_T_SHELLVAR=from-rc"):
     """A shell whose startup file sets a variable, like a ~/.zshenv export, then behaves as sh."""
     path = Path(tmp) / "bin" / name
@@ -1489,7 +1499,7 @@ class EnvCheckTest(unittest.TestCase):
                 calls.unlink()
                 code, out = _run_cli(["doctor", str(_trial(self.tmp, '[env]\nDISABLE_AUTOUPDATER = "1"\n' + adapter, cells))])
                 # three calls: the reporter's sign-in, the claude-code cell's, and the default identity
-                self.assertEqual((out.count(line + "acct-synthetic"), out.count(line + "n/a"), count()), (1, 1, 3), out)
+                self.assertEqual((out.count(line + "acct-synthetic"), out.count(line + "n/a"), count()), (2, 1, 3), out)
 
     def test_task_identity_in_tool_shell_and_check_shell(self):
         checks, _, _ = self._inspect('identity_cmd = "echo acct-$AJX_T_SHELLVAR"\n[env]\nAJX_T_SHELLVAR = "trial"\n',
@@ -1544,9 +1554,10 @@ class DoctorValidateTest(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
         cc = plugins.get("harness", "claude-code")  # the reporter harness is always checked; keep it offline
+        agents = self.agents = _signed_in_agents(self.tmp)
         for p in (mock.patch.object(cc, "available", lambda self: True),
                   mock.patch.object(cc, "version_probe", lambda self: unchecked_probe("x")),
-                  mock.patch.dict(os.environ, {"SHELL": _fake_shell(self.tmp, "sh")})):
+                  mock.patch.dict(os.environ, {"SHELL": _fake_shell(self.tmp, "sh"), "PATH": f"{agents}:{os.environ['PATH']}"})):
             p.start()
             self.addCleanup(p.stop)
 
@@ -1560,7 +1571,7 @@ class DoctorValidateTest(unittest.TestCase):
         code, out = _run_cli(["doctor", str(trial)])
         self.assertEqual(code, 1, out)
         self.assertIn("harness auth identity (model credentials): model-acct", out)
-        self.assertIn("NOT CHECKED f: task identity. It failed here (exit 253: ", out)  # the preflight may sign in
+        self.assertIn("FAILED (exit 253): An error occurred (NoCredentials)", out)  # the preflight does not say that it signs in
         self.assertIn("preflight task creds: FAILED", out)
         self.assertIn("NOT READY", out)
 
@@ -1634,6 +1645,49 @@ class DoctorValidateTest(unittest.TestCase):
         self.assertIn("harness auth identity (model credentials): model-acct", out)
         code, out = self._doctor_with(body.replace("exit 4", "echo reporter-acct"))
         self.assertEqual(code, 0, out)
+
+    def test_a_failed_sign_in_is_a_fault_unless_a_step_says_that_it_signs_in(self):
+        auth = '[auth.m]\ntype = "env"\nidentity_cmd = ["sh", "-c", "echo expired; exit 3"]\n[[setup]]\nrun = "true"\n'
+        code, out = self._doctor_with(auth)
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAILED model identity check: exit 3", out)
+        self.assertIn('write `signs_in = "m"` in it', out)
+        code, out = self._doctor_with(auth + 'signs_in = "task"\n')  # another sign-in than the one that failed
+        self.assertEqual(code, 1, out)
+        code, out = self._doctor_with(auth + 'signs_in = ["task", "m"]\n')
+        self.assertEqual(code, 4, out)
+        self.assertIn("doctor could not settle 1 check(s) here: model sign-in (f).", out)
+        self.assertNotIn("no fault", out)
+        for value in ('true', '""', '[]', '["m", 1]'):
+            with self.assertRaisesRegex(specmod.SpecError, "signs_in must name what the step signs in"):
+                specmod.load(_trial(self.tmp, f'[[setup]]\nrun = "true"\nsigns_in = {value}\n'))
+
+    def test_a_plugin_that_copies_another_sign_in_is_not_asked_where_codex_keeps_its_own(self):
+        from ajx.builtin.codex import CodexChatGPT
+
+        class Vault(CodexChatGPT):
+            def prepare(self, ctx):
+                pass
+        from ajx.sign_in import saved_env
+        env, says_where = saved_env(CodexChatGPT({"codex_home": "/x"}), {})
+        self.assertEqual((env, says_where), ({"CODEX_HOME": "/x"}, True))
+        self.assertEqual(saved_env(Vault(), {}), ({}, False))
+
+    def test_a_signed_out_agent_is_no_fault_when_an_auth_plugin_may_sign_it_in(self):
+        from ajx import sign_in
+        from ajx.builtin.claude_code import ClaudeSubscription
+
+        class Mine(ClaudeSubscription):
+            plugin_name = "mine"
+
+        def run(folder, env, *argv):
+            said = '{"loggedIn": false}' if argv[1:] == ("auth", "status") else "2.1.330 (Claude Code)"
+            code = int(argv[1] == "auth")
+            return {**unchecked_probe(said), "checked": True, "ok": not code, "exit_code": code}
+        claude = plugins.get("harness", "claude-code")()
+        for auth, want in ((ClaudeSubscription(), sign_in.OUT), (Mine(), sign_in.OPEN)):
+            state, _ = sign_in.sign_in_of(sign_in.Query(claude, auth, True, {}, [], "claude", self.tmp, run))
+            self.assertEqual(state, want)
 
     def test_doctor_is_not_ready_when_the_version_command_fails(self):
         for script, failure in (("exit 3", "exit 3"), ("echo broken >&2; exit 1", "exit 1")):
@@ -1772,8 +1826,9 @@ class DoctorValidateTest(unittest.TestCase):
             self.assertNotIn("\nREADY", out)
             self.assertFalse(mark.exists(), "the answer here may differ from the one in the container")
             code, out = self._doctor_with(image + '[auth.m]\ntype = "env"\n', self.PROFILE_CELL)
-            self.assertEqual(code, 0, out)  # nothing is left open
-            self.assertIn("harness auth identity (model credentials): n/a\n", out)
+            self.assertEqual(code, 4, out)  # nobody asked the container, so a sign-in without identity_cmd is open too
+            self.assertIn("could not settle 2 check(s) here: agent program (p); model sign-in (p).", out)
+            self.assertIn("    WARNING NOT CHECKED p: model sign-in. Only the container can answer", out)
 
             # A host preflight that fails here may need what one in the container makes first.
             code, out = self._doctor_with('[[preflight]]\nname = "inside"\nrun = "touch made"\n[[preflight]]\nname = "outside"\n'
@@ -1818,16 +1873,16 @@ class DoctorValidateTest(unittest.TestCase):
         self.assertEqual(code, 4, out)
         self.assertIn("    WARNING NOT CHECKED p: tool frob. It runs inside the container", out)
 
-    def test_doctor_does_not_blame_a_sign_in_that_a_step_of_the_trial_may_make(self):
+    def test_doctor_does_not_blame_a_sign_in_that_a_step_of_the_trial_makes(self):
         who = 'identity_cmd = ["sh", "-c", "exit 3"]\n'
         body = 'identity_cmd = "exit 5"\n%s[auth.m]\ntype = "env"\n' + who
-        step = '[[%s]]\nrun = "true"\n'
+        step = '[[%s]]\nrun = "true"\nsigns_in = ["m", "r", "task"]\n'
         for key in ("setup", "preflight"):
             code, out = self._doctor_with(body % (step % key))
             self.assertEqual(code, 4, out)
             for what in ("model sign-in. It failed here (exit 3)", "task identity. It failed here (exit 5)",
                          "task identity in the verify/teardown shell. It failed here (exit 5)"):
-                self.assertIn(f"    WARNING NOT CHECKED f: {what}, but a run first does [[{key}]], which may sign in. ", out)
+                self.assertIn(f"    WARNING NOT CHECKED f: {what}, but a run first does a [[{key}]] that makes this sign-in. ", out)
         for steps in ("", '[[teardown]]\nrun = "true"\n'):
             code, out = self._doctor_with(body % steps)
             self.assertEqual(code, 1, out)
@@ -1844,15 +1899,17 @@ class DoctorValidateTest(unittest.TestCase):
             self.assertIn("    WARNING NOT CHECKED reporter: model sign-in. It failed here (exit 3), but" if want == 4 else
                           "    PROBLEMS: ['model identity check failed: exit 3']\n", out)
 
-    def test_doctor_does_not_blame_a_saved_sign_in_that_a_step_may_write(self):
+    def test_doctor_does_not_blame_a_saved_sign_in_that_a_step_writes(self):
         body = '%s[auth.m]\ntype = "codex-chatgpt"\n%s' + f'codex_home = "{self.tmp / "no-codex"}"\n'
+        signs = '[[setup]]\nrun = "true"\nsigns_in = "m"\n'
         cell = '[[cells]]\nid = "c"\nharness = "codex"\nauth = "m"\nconfig = "%s"\n'
         codex = plugins.get("harness", "codex")
+        (self.agents / "codex").write_text('#!/bin/sh\n[ "$1" = --version ] && echo "codex 2.1.330" || { echo Not logged in; exit 1; }\n')
         with mock.patch.object(codex, "available", lambda self: True), \
                 mock.patch.object(codex, "version_probe", lambda self: unchecked_probe("x")):
-            for setup, env, config, want in (('[[setup]]\nrun = "true"\n', "", "user", 4), ("", "", "user", 1),
-                                             ('[[setup]]\nrun = "true"\n', "", "clean", 1),  # prepare copies it before setup
-                                             ('[[setup]]\nrun = "true"\n', 'env = { A = "${AJX_NOT_SET}" }\n', "user", 1)):
+            for setup, env, config, want in ((signs, "", "user", 4), ("", "", "user", 1),
+                                             (signs, "", "clean", 1),  # prepare copies it before setup
+                                             (signs, 'env = { A = "${AJX_NOT_SET}" }\n', "user", 1)):
                 code, out = self._doctor_with(body % (setup, env), cell % config)
                 self.assertEqual(code, want, out)
                 self.assertIn("NOT CHECKED c: saved sign-in. It failed here (no codex login found at" if want == 4 else
@@ -1863,7 +1920,9 @@ class DoctorValidateTest(unittest.TestCase):
                                       'identity_cmd = ["echo", "me"]\n')
         self.assertEqual(code, 4, out)
         self.assertIn("    WARNING NOT CHECKED f: model sign-in where the worker runs. ", out)
-        with mock.patch("ajx.builtin.generic.which", lambda name: None), mock.patch.dict(os.environ, {"CLAUDE_CODE_USE_BEDROCK": "1"}):
+        (self.agents / "aws").write_text("#!/bin/sh\necho acct\n")  # the reporter's
+        (self.agents / "aws").chmod(0o755)
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_USE_BEDROCK": "1"}):
             code, out = self._doctor_with('[runner]\ntype = "docker"\nimage = "example/none:1"\n',
                                           '[[cells]]\nid = "f"\nharness = "claude-code"\n')
         self.assertEqual(code, 4, out)  # no aws here is no answer from the container
@@ -2197,7 +2256,8 @@ class ReviewFindingsTest(unittest.TestCase):
         ws_harness = type("WsHarness", (FakeHarness,), {"clean_env": lambda self, ctx: {"AJX_T_WS": str(ctx["workspace"])}})
         plugins.register("harness", "fake-ws")(ws_harness)
         trial = _trial(self.tmp, "", '[[cells]]\nid = "f"\nharness = "fake-ws"\nauth = "old-style"\n')
-        code, out = _run_cli(["doctor", str(trial)])
+        with mock.patch.dict(os.environ, {"PATH": f"{_signed_in_agents(self.tmp)}:{os.environ['PATH']}"}):
+            code, out = _run_cli(["doctor", str(trial)])
         self.assertEqual(code, 0, out)
         self.assertIn("harness auth identity (model credentials): old-style-identity", out)
         spec = specmod.load(trial)

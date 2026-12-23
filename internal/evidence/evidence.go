@@ -713,6 +713,9 @@ const verificationHeading = "## Reporter verification (run by ajx AFTER the task
 func verificationSection(verify, state M) []string {
 	var lines []string
 	lines = append(lines, verificationHeading, "")
+	if why := envcheck.NoVerdict(state); why != "" { // verify.json, if any, is the answer of an earlier check
+		return append(lines, "No verdict: "+why)
+	}
 	if checks := util.Maps(verify["checks"]); len(checks) > 0 {
 		lines = append(lines, fmt.Sprintf("Result: %s/%s checks passed -> %s", number(verify["passed"]),
 			number(verify["total"]), spec.PyStr(envcheck.TaskOutcome(verify["outcome"], state))))

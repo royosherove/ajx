@@ -317,7 +317,12 @@ harness = "codex"
 auth = "test"
 environment = "container"
 """, encoding="utf-8")
+        signed_in = self.root / "signed-in"
+        signed_in.mkdir()
+        (signed_in / "codex").write_text('#!/bin/sh\n[ "$1" = login ] && echo Logged in using ChatGPT || echo codex-cli 0.170.0\n')
+        (signed_in / "codex").chmod(0o755)
         patches = [
+            mock.patch.dict(os.environ, {"PATH": f"{signed_in}:{os.environ['PATH']}"}),
             mock.patch.object(plugins, "plugin_dirs", return_value=[]),
             mock.patch.object(Codex, "available", lambda self: True),
             mock.patch.object(Codex, "version_probe", lambda self: unchecked_probe("synthetic")),
@@ -345,7 +350,7 @@ environment = "container"
         self.assertIn(f"    workspace bind-mount probe: ok ({self.workspace_root})\n", out)
         self.assertEqual(list(self.workspace_root.iterdir()), [])
         self.assertNotIn("NOT READY", out)
-        self.assertEqual(code, 0, out)
+        self.assertEqual(code, 4, out)  # only the container can answer for its program and sign-in
         self.engine.probe_stderr = BIND_ERROR
         code, out = self.doctor()
         self.assertEqual(code, 1, out)

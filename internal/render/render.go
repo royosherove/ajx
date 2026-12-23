@@ -51,16 +51,21 @@ func LeftContainer(state M, runID string) string {
 	if strings.Contains(util.S(cleanup["error"]), "ownership labels do not match") {
 		return "container " + name + " does not carry this run's labels, so ajx did not touch it; look at it before you remove it"
 	}
-	docker := "docker"
-	if host := util.S(environment["docker_host"]); host != "" && host != "unix:///var/run/docker.sock" {
-		docker += " --host " + util.ShellQuote(host)
-	}
 	again := " --stages release,archive`"
 	if util.Get(state, "stages", "teardown", "status") == "error" { // it never ran: it comes first
 		again = " --stages teardown,release,render,archive`"
 	}
-	return "container " + name + " is not confirmed removed and may still run: remove it with `" + docker + " rm -f " + name +
+	return "container " + name + " is not confirmed removed and may still run: remove it with `" + RemoveContainer(environment) +
 		"`, or let ajx try again: `ajx run <trial> --runs " + runID + again
+}
+
+// RemoveContainer is the command that removes the container of a run's environment.
+func RemoveContainer(environment M) string {
+	docker := "docker"
+	if host := util.S(environment["docker_host"]); host != "" && host != "unix:///var/run/docker.sock" {
+		docker += " --host " + util.ShellQuote(host)
+	}
+	return docker + " rm -f " + util.S(environment["name"])
 }
 
 // keptContainer: its [[teardown]] is not done, and only that container can run
@@ -104,12 +109,23 @@ func TeardownGone(record M) bool {
 	return rec(rec(record)["environment_cleanup"])["teardown_repeatable"] == false
 }
 
+// TeardownOwed names the cleanup commands that an unconfirmed cleanup still
+// waits for and that the trial file no longer has; "" when there is none.
+func TeardownOwed(state M) string {
+	owed := strs(rec(state["teardown"])["owed"])
+	if len(owed) == 0 {
+		return ""
+	}
+	return "; still owed, as it was when the attempt ran, and no longer in the trial file: `" + strings.Join(owed, "`, `") +
+		"`. Put it back into [[teardown]] and retry, or clean up by hand and then retry with --cleaned-by-hand"
+}
+
 // TeardownProblem is the text of TeardownProblems for one attempt.
 func TeardownProblem(status string, state M) string {
 	if TeardownGone(state) {
 		return TeardownProblems[status] + "; " + containerGone
 	}
-	return TeardownProblems[status]
+	return TeardownProblems[status] + TeardownOwed(state)
 }
 
 // TeardownProblems maps a teardown status to the problem it reports.
@@ -482,6 +498,9 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 	if err != nil {
 		return nil, err
 	}
+	if envcheck.NoVerdict(state) != "" {
+		verify = M{}
+	}
 	tel, err := readMap(sc, filepath.Join(runDir, "telemetry.execute.json"), M{})
 	if err != nil {
 		return nil, err
@@ -732,10 +751,11 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 
 // TeardownRecord summarizes the task teardown for run.json.
 func TeardownRecord(state, sp M) M {
-	if !util.Truthy(sp["teardown"]) {
+	summary := rec(state["teardown"])
+	// A cleanup that is not confirmed stays so when its command has left the trial file.
+	if _, problem := TeardownProblems[util.S(summary["status"])]; !util.Truthy(sp["teardown"]) && !problem {
 		return M{"status": "none defined"}
 	}
-	summary := rec(state["teardown"])
 	if !util.Truthy(state["teardown"]) {
 		stage := rec(rec(getd(state, "stages", M{}))["teardown"])["status"]
 		if pyfmt.Equal(stage, "done") {
@@ -746,8 +766,14 @@ func TeardownRecord(state, sp M) M {
 		}
 		return M{"status": "not run"}
 	}
-	return M{"status": summary["status"], "commands": summary["commands"], "failed": summary["failed"],
+	record := M{"status": summary["status"], "commands": summary["commands"], "failed": summary["failed"],
 		"auth_error_lines": int64(len(util.List(summary["auth_errors"])))}
+	for _, k := range []string{"owed", "by_hand"} {
+		if util.Truthy(summary[k]) {
+			record[k] = summary[k]
+		}
+	}
+	return record
 }
 
 // CredentialLimitations are limitations for anything that makes the recorded
@@ -755,6 +781,7 @@ func TeardownRecord(state, sp M) M {
 func CredentialLimitations(env, verify, teardown M, redo string) []string {
 	var out []string
 	if problem, ok := TeardownProblems[util.S(rec(teardown)["status"])]; ok {
+		redo += TeardownOwed(M{"teardown": teardown})
 		if TeardownGone(env) {
 			redo = containerGone
 		}
@@ -795,6 +822,9 @@ func authErrorChecks(verify, state M) []any {
 // verificationScope is what the outcome of a run rests on, with every doubt
 // first: the report, asks.md and run.json show it beside the outcome.
 func verificationScope(verify, state M) string {
+	if why := envcheck.NoVerdict(state); why != "" {
+		return why
+	}
 	if !util.Truthy(verify["checks"]) {
 		return "no checks defined"
 	}
