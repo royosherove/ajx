@@ -133,28 +133,27 @@ def _older_raw(text):
     reading is only compared with such records; nothing runs from it. internal/spec/older.go is the same."""
     if "\r\n" not in text:
         return None
-    from .plan_edit import string_lines
     mark = next(c for c in map(chr, range(0xE000, 0xF8FF)) if c not in text)
-    lines = text.split("\n")
-    inside = string_lines(lines) + [False]
-    for i, line in enumerate(lines):
-        if line.endswith("\r"):
-            line = line[:-1]
-            opens = line.endswith(('"""', "'''"))                                # the first line end is not in the text
-            joined = (len(line) - len(line.rstrip("\\"))) % 2 and _basic(lines, i)   # nor one after a backslash
-            lines[i] = line + (mark if inside[i + 1] and not opens and not joined else "")
+
+    def kept(found):
+        token = found[0]
+        if token[:3] not in ('"""', "'''"):
+            return token
+        body = token[3:-3]
+        body = body[2:] if body.startswith("\r\n") else body.removeprefix("\n")   # the first line end is not in the text
+        if token[0] == '"':   # a backslash at a line's end takes the line ends and blanks after it away
+            body = re.sub(r"\\(?:[ \t]*\r?\n[ \t\r\n]*|(.))", lambda m: m[0] if m[1] else "", body, flags=re.S)
+        return token[:3] + "\n" + body.replace("\r\n", mark + "\n") + token[-3:]
+
     try:
-        raw = tomllib.loads("\n".join(lines))
+        raw = tomllib.loads(_TOML_TOKEN.sub(kept, text))
     except tomllib.TOMLDecodeError:
         return None
     return _map_texts(raw, lambda t: t.replace(mark + "\n", "\r\n"))
 
 
-def _basic(lines, i):
-    """Whether the multi-line string open at the end of line i is one in which a backslash means something."""
-    from .plan_edit import string_lines
-    probe = [line.removesuffix("\r") for line in lines[:i]] + [lines[i].removesuffix("\r"), "'''", ""]
-    return string_lines(probe)[-1]
+# a comment, or a string of one of TOML's four kinds
+_TOML_TOKEN = re.compile(r"""#[^\n]*|\"{3}(?:\\.|[^\\])*?\"{3,5}|'{3}.*?'{3,5}|"(?:\\.|[^"\\\n])*"|'[^'\n]*'""", re.S)
 
 
 def _map_texts(value, change):

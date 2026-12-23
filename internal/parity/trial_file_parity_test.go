@@ -411,6 +411,8 @@ func TestParityTheOlderReadingOfWindowsLineEnds(t *testing.T) {
 		"a = \"\"\"one \\\n   two\nthree\"\"\"\n", "a = '''one \\\n   two'''\n", "a = \"\"\"one\\\\\ntwo\"\"\"\n",
 		"a = [\"\"\"\none\n\"\"\",\n  \"x\\ny\"]\nb = \"x\\r\\ny\"\n", "[t]\nq = \"\"\"say \"\"hi\"\"\ntwo\"\"\"\"\"\n",
 		"a = 1 # \"\"\"\nb = '''\n# not a comment\n[x]\n'''\n", "a = \"x\\ny\"\n",
+		"a = '''\npython3 - <<E\n\"\"\"doc\"\"\"\nE\ntrue\n'''\n", "a = \"\"\"one \\\n\n  two\n\"\"\"\n", "a = \"\"\"one \\  \n  two\nthree\"\"\"\n",
+		"a = \"\"\"\"\ntwo\"\"\"\n",
 	} {
 		windows := strings.ReplaceAll(text, "\n", "\r\n")
 		var old map[string]any
@@ -425,6 +427,34 @@ print(json.dumps(spec._older_raw(sys.argv[2])))`, filepath.Join(root, "skills", 
 		out, err := cmd.CombinedOutput()
 		if err != nil || canonJSON(string(out)) != canonJSON(string(want)) {
 			t.Errorf("%q: %v\npython %s\ngo     %s", windows, err, out, want)
+		}
+	}
+}
+
+// An attempt that an older ajx began with a setting that is refused today is
+// cleaned up by a plain rerun, and its worker does not start.
+func TestParityABegunAttemptIsCleanedUpAndNotStarted(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		for _, inSetup := range []bool{true, false} {
+			f := newTrialFile(t, "", "[[setup]]\nrun = 'true'\n[[teardown]]\nrun = 'echo x >> \"$AJX_TRIAL_DIR/torn\"'\n", "")
+			good := f.text()
+			runCLI(t, which, f.dir, "run", f.trial, "--stages", "prepare")
+			path := filepath.Join(f.run(), "state.json")
+			state := readJSON(path)
+			state["stages"].(map[string]any)["prepare"].(map[string]any)["status"] = "running" // killed in setup
+			want := ""                                                                         // ajx never runs setup twice in one attempt
+			if !inSetup {                                                                      // killed in preflight: the attempt is prepared again
+				delete(state, "setup_started")
+				want = "cell has no setting enviroment"
+			}
+			data, _ := json.Marshal(state)
+			os.WriteFile(path, data, 0o644)
+			f.write(good + "enviroment = \"e\"\n")
+			res := runCLI(t, which, f.dir, "run", f.trial, "--stages", shortRun)
+			if readFile(filepath.Join(f.dir, "torn")) == "" || readFile(filepath.Join(f.run(), "execute.raw.jsonl")) != "" ||
+				!strings.Contains(readFile(path), want) {
+				t.Errorf("%s: %+v\n%s", which, res, readFile(path))
+			}
 		}
 	}
 }

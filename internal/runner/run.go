@@ -854,7 +854,13 @@ func (r *Run) stageExecute() error {
 	}
 	ctx = r.Ctx()
 	ctx.Go = util.WithProcessRecord(ctx.Context(), r.processRecordPath())
-	proc, executeErr := r.Harness.Execute(ctx)
+	var proc M
+	var executeErr error
+	if problems := spec.SettingProblems(r.Spec, r.Cell); len(problems) > 0 {
+		executeErr = runtimeErr("%s", strings.Join(problems, "; ")) // CheckStart let the attempt in, to clean up what it began
+	} else {
+		proc, executeErr = r.Harness.Execute(ctx)
+	}
 	if proc == nil {
 		proc = M{}
 	}

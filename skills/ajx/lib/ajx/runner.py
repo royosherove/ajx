@@ -910,7 +910,10 @@ class Run:
         self.state["execute"] = {**planned, "requested": requested, "started_at": now(), "stopped_at": None,
                                  "stop_reason": "running", "process_record": str(self.process_record)}
         self.save()
+        problems = specmod.setting_problems(self.spec, self.cell)
         try:
+            if problems:   # refuse_start let the attempt in, to clean up what it began
+                raise RuntimeError("; ".join(problems))
             proc = self.harness.execute({**self.ctx(), "process_record": self.process_record})
         except BaseException:
             if not self.process_record.exists():
@@ -1904,7 +1907,7 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
         state = Path(spec["trial"]["output_dir"]) / "runs" / attempt / "state.json"
         try:
             state = read_json(state, {}) or {}
-            began = bool(state.get("setup_started")) or state["stages"]["execute"]["status"] in (*TERMINAL, "running")
+            began = bool(state.get("paths")) or state["stages"]["execute"]["status"] in (*TERMINAL, "running")
         except (OSError, ValueError, KeyError, TypeError, AttributeError):   # not started; a damaged record is refused by itself
             began = False
         if began or only_runs is not None and attempt not in only_runs:

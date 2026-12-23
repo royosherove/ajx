@@ -95,6 +95,9 @@ func mountSource(m, base string) (source, path string, err error) {
 	}
 	source = parts[0]
 	if hostPath.MatchString(source) {
+		if strings.HasPrefix(source, "~") && util.Home() == "" {
+			return "", "", fmt.Errorf(`the mount "%s" needs the home folder, and HOME is not set`, m)
+		}
 		if source = expandUser(source); !strings.HasPrefix(source, "/") {
 			source = base + "/" + source
 		}

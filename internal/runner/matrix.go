@@ -84,7 +84,7 @@ func CheckStart(sp M, o MatrixOpts) error {
 	for _, it := range plan {
 		id := util.Str(it.Cell["id"])
 		state := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", fmt.Sprintf("%s-r%d", id, it.Rep), "state.json"))
-		if status := util.S(util.Get(state, "stages", "execute", "status")); isTerminal(status) || status == "running" || util.Truthy(state["setup_started"]) {
+		if status := util.S(util.Get(state, "stages", "execute", "status")); isTerminal(status) || status == "running" || util.Truthy(state["paths"]) {
 			continue
 		}
 		problems := spec.SettingProblems(sp, it.Cell)
