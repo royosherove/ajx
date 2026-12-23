@@ -1261,6 +1261,24 @@ func WorkerProblem(state M) string {
 	return ""
 }
 
+// OutputLost says that the recording of what the worker printed has a hole: the
+// disk did not take a part of it. "" means that it is whole.
+func OutputLost(state M) string {
+	lost := util.Map(util.Get(state, "execute", "output_lost"))
+	if lost == nil {
+		return ""
+	}
+	what := "the recording of the worker's output is not whole"
+	if n := util.Int(lost["stdout_lines"], 0); n > 0 {
+		what = fmt.Sprintf("%d line(s) of the worker's output were lost", n)
+	}
+	if n := util.Int(lost["stderr_lines"], 0); n > 0 {
+		what += fmt.Sprintf("; %d line(s) of its error output were lost", n)
+	}
+	return what + " (" + util.S(lost["error"]) + "): the transcript is incomplete, and what is counted from it (tool calls, " +
+		"failures, tokens) can be too low"
+}
+
 // ChecksProveNothing follows a WorkerProblem wherever a "worker_failed" outcome is explained.
 const ChecksProveNothing = "the checks passed, but they do not show that the worker did the task"
 

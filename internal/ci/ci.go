@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -449,6 +450,9 @@ func (s *Session) run(ctx context.Context) int {
 		s.o.Say("ci: " + line)
 	}
 	decision, code, reasons := s.evaluate()
+	if exitOverride == ExitInterrupted && slices.ContainsFunc(reasons, func(r util.M) bool { return r["code"] == "cleanup_not_confirmed" }) {
+		extra[0]["message"] = "the run was cancelled, and its cleanup is NOT confirmed (see cleanup_not_confirmed)"
+	}
 	if len(since.Changed) > 0 {
 		reasons = append(reasons, reason("inputs_changed", SevWarning,
 			"files or settings changed while the attempts were made: "+spec.InputList(since.Changed), nil))
@@ -503,6 +507,7 @@ type RunRecord struct {
 	Rep            int
 	Dir            string
 	Outcome        string // passed | failed | error | missing | interrupted | untrusted | not_run | worker_failed
+	OutputLost     string // the recording of the worker's output has a hole ("" = it is whole)
 	WorkerProblem  string // why the worker did not end well ("" = it did)
 	Verify         util.M
 	StageErrors    []util.M
@@ -577,7 +582,7 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 	if len(verify) > 0 {
 		verify["outcome"] = envcheck.TaskOutcome(verify["outcome"], st)
 	}
-	r.Verify, r.WorkerProblem = verify, envcheck.WorkerProblem(st)
+	r.Verify, r.WorkerProblem, r.OutputLost = verify, envcheck.WorkerProblem(st), envcheck.OutputLost(st)
 	outcome := util.S(verify["outcome"])
 	switch {
 	case verificationHasAuthErrors(verify):
@@ -586,6 +591,8 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 		util.Truthy(util.Get(st, "execute", "interrupted")) || util.S(util.Get(st, "execute", "stop_reason")) == "interrupted":
 		r.Outcome = "interrupted"
 	case util.S(util.Get(stages, "prepare", "status")) == "error" || util.S(util.Get(stages, "execute", "status")) == "error":
+		r.Outcome = "error"
+	case util.S(util.Get(stages, "verify", "status")) == "error": // verify.json, if any, is an earlier one
 		r.Outcome = "error"
 	case outcome == "worker_failed":
 		r.Outcome = "worker_failed"
@@ -721,6 +728,9 @@ func (s *Session) evaluate() (string, int, []util.M) {
 				msg += fmt.Sprintf(" (%s: %s)", util.Str(first["stage"]), util.OneLine(util.Str(first["error"]), 300))
 			}
 			reasons = append(reasons, reason(why[0], SevInconclusive, r.ID+": "+msg, util.M{"run_id": r.ID, "cell": r.Cell}))
+		}
+		if r.OutputLost != "" {
+			reasons = append(reasons, reason("transcript_incomplete", SevWarning, r.ID+": "+r.OutputLost, util.M{"run_id": r.ID, "cell": r.Cell}))
 		}
 		if r.CleanupOK {
 			inc("cleanup_confirmed")

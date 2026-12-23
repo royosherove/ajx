@@ -104,7 +104,7 @@ func (r *Run) cleanupInterrupted(stage string, keepWorkspace bool) error {
 		r.goctx = stepCtx
 		err := func() error {
 			if tracked {
-				if err := r.mark(name, "running", nil); err != nil {
+				if err := r.begin(name); err != nil {
 					return err
 				}
 			}
@@ -163,6 +163,9 @@ func (r *Run) cleanupInterrupted(stage string, keepWorkspace bool) error {
 	if !r.done("archive") {
 		// Failed release and --keep-workspace retain evidence roots, never copied auth.
 		attempt("credentials", func() error { return r.purgeCredentials(false) })
+	}
+	if !keepWorkspace {
+		r.filesLeft()
 	}
 	return saveErr
 }
@@ -243,7 +246,7 @@ func (r *Run) skip(stage string) bool {
 	if stage == "prepare" && r.setupStarted() && isTerminal(st) {
 		return true
 	}
-	if st == "interrupted" && util.Contains(RedoWhenInterrupted, stage) {
+	if st == "interrupted" && (util.Contains(RedoWhenInterrupted, stage) || stage == "archive") { // archive can always be repeated
 		return false // e.g. Stop during reporting: finish the report instead of leaving it half written
 	}
 	return st == "done" || st == "interrupted" || (stage == "execute" && st == "error")
@@ -263,6 +266,11 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		r.signInGone()
 	}()
 	r.holdsSignIn()
+	defer func() {
+		if saveErr := r.lastSave(); saveErr != nil && err == nil {
+			err = saveErr
+		}
+	}()
 	defer r.stopCheckLeftovers() // when no teardown followed the checks
 	defer func() {
 		if syncErr := r.syncRunRecord(); syncErr != nil {
@@ -405,7 +413,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		if r.interrupted() {
 			// The interruption landed between stages: Python marks the next stage interrupted.
 			err = util.ErrInterrupted
-		} else if err = r.mark(stage, "running", nil); err == nil {
+		} else if err = r.begin(stage); err == nil {
 			err = r.callStage(stage)
 			if err == nil && !r.interrupted() {
 				err = r.mark(stage, "done", nil)
@@ -469,6 +477,53 @@ func (r *Run) handleInterrupt(stage string, keepWorkspace bool) error {
 	return ie
 }
 
+// needRoom are the stages that do not start on a full disk: they would fail half
+// way, a report call after it was paid. The others are owed and need little room.
+var needRoom = []string{"prepare", "normalize", "narrate", "extract", "measure", "render"}
+
+// begin marks a stage as running.
+func (r *Run) begin(stage string) error {
+	if err := r.mark(stage, "running", nil); err != nil {
+		if stage == "teardown" {
+			return r.teardownNotRun(err)
+		}
+		return err
+	}
+	if err := r.hasRoom(); err != nil && util.Contains(needRoom, stage) {
+		return err
+	}
+	return nil
+}
+
+// hasRoom sets disk space aside for the records of the clean-up (util.KeepRoom).
+func (r *Run) hasRoom() error {
+	if util.KeepRoom(r.RunDir) != nil {
+		return runtimeErr("not started: the disk that holds %s is full. Make room there, then run the same command again", r.RunDir)
+	}
+	return nil
+}
+
+// lastSave writes the state once more when an earlier write of it failed, and
+// gives back the room that was kept for that.
+func (r *Run) lastSave() error {
+	defer util.DropRoom(r.RunDir)
+	if r.unsaved == nil {
+		return nil
+	}
+	err := r.save()
+	if err != nil {
+		r.Log(fmt.Sprintf("[%s] the end of this run is not on record: %v. Make room there, then run the same command again", r.RunID, err))
+	}
+	return err
+}
+
+// filesLeft names the workspace that an archive did not get to.
+func (r *Run) filesLeft() {
+	if src := util.S(r.paths()["workspace"]); !r.done("archive") && r.archived()["workspace"] == nil && src != "" && exists(src) {
+		r.Log(fmt.Sprintf("[%s] the worker's files are still in %s; run the same command again to move them into the run folder", r.RunID, src))
+	}
+}
+
 // traceText stands in for Python's traceback.format_exc()[-3000:] (the Go
 // CLI has no Python traceback; the last line has the same form).
 func traceText(err error) string {
@@ -477,7 +532,7 @@ func traceText(err error) string {
 
 // safe runs one stage, recording a failure without raising (Python _safe).
 func (r *Run) safe(stage string) error {
-	if err := r.mark(stage, "running", nil); err != nil {
+	if err := r.begin(stage); err != nil {
 		return err
 	}
 	if err := r.callStage(stage); err != nil {

@@ -48,7 +48,65 @@ class WorkerStopError(RuntimeError):
     """The worker is not confirmed stopped; nothing was signalled without proof."""
 
 
+# A little disk space held in a run folder while an attempt runs. When the disk is full it is given up, so that the
+# records a clean-up depends on (state.json, verify.json, teardown.json) can still be written.
+ROOM_FILE = ".ajx-room"
+ROOM_BYTES = 1 << 19
+
+
+def disk_full(exc):
+    """A full disk or a used-up quota."""
+    return isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT)
+
+
+def keep_room(folder):
+    """Set the space aside, unless it is there. Raises on a full disk; anything else that prevents it (a file size
+    limit) is no reason to stop."""
+    path = os.path.join(folder, ROOM_FILE)
+    try:
+        info = os.lstat(path)
+        if stat.S_ISREG(info.st_mode) and info.st_size == ROOM_BYTES:
+            return
+        os.unlink(path)
+    except OSError:
+        pass
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with open(fd, "wb") as fh:
+                fh.write(os.urandom(ROOM_BYTES))  # a disk that packs its files would keep no room for zeros
+        except BaseException:
+            os.unlink(path)
+            raise
+    except OSError as exc:
+        if disk_full(exc):
+            raise
+
+
+def drop_room(folder):
+    """Give the space back; False when there was none."""
+    try:
+        os.unlink(os.path.join(folder, ROOM_FILE))
+    except OSError:
+        return False
+    return True
+
+
+def with_room(path, write):
+    """write(), and once more with the room kept in the folder of `path` when the disk is full."""
+    try:
+        return write()
+    except OSError as exc:
+        if not disk_full(exc) or not drop_room(os.path.dirname(path)):
+            raise
+    return write()
+
+
 def _write_json(path, value):
+    with_room(path, lambda: _write_synced(path, value))
+
+
+def _write_synced(path, value):
     """A whole file or none, on disk before it counts."""
     folder = os.path.dirname(path)
     handle, tmp = tempfile.mkstemp(dir=folder, prefix=".process-")

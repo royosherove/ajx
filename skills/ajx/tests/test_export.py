@@ -6,6 +6,7 @@ import contextlib
 import io
 import os
 import re
+import socket
 import stat
 import sys
 import tempfile
@@ -103,6 +104,8 @@ def _run_dir(out, lay, run_id="f-r1", execute="done", harness="fake-tail", with_
     if with_paths:
         state["paths"] = lay["paths"]
     write_json(d / "state.json", state)
+    if execute == "running":  # the lock of the run that is at work: this process
+        write_json(Path(out) / ".lock", {"pid": os.getpid(), "host": socket.gethostname(), "at": "2026-01-01T00:00:00Z"})
     if run_json:
         write_json(d / "run.json", {"run_id": run_id, "agent": {"harness_name": harness}})
     (d / "report.html").write_text(_report_html(lay), encoding="utf-8")

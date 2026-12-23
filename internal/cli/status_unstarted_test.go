@@ -9,6 +9,15 @@ import (
 	"github.com/royosherove/ajx/internal/util"
 )
 
+// holdLock leaves the lock of a run that is at work in out: this process.
+func holdLock(t *testing.T, out string) {
+	t.Helper()
+	host, _ := os.Hostname()
+	if err := util.WriteJSON(filepath.Join(out, ".lock"), util.M{"pid": os.Getpid(), "host": host, "at": util.Now()}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // liveTrialOutput is what a runner leaves while the first of two runs
 // executes: every planned run folder exists, only the first has a state.
 func liveTrialOutput(t *testing.T) (out, next string) {
@@ -25,6 +34,7 @@ func liveTrialOutput(t *testing.T) (out, next string) {
 		"prepare": util.M{"status": "done"}, "execute": util.M{"status": "running"}}}); err != nil {
 		t.Fatal(err)
 	}
+	holdLock(t, out)
 	return out, next
 }
 

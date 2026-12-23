@@ -994,13 +994,18 @@ def cmd_status(args):
               f"When ready and authorized, start with: {consolemod.CLI} run {_quoted(trial)}")
     elif not runs and ((out / "runs").is_dir() or (out / "matrix-plan.json").is_file()):
         print("No runs yet.")
-    bad, cleanup, states, redo = 0, [], [], False
+    bad, cleanup, states, redo, waiting = 0, [], [], False, 0
     for d in runs:
         st = _run_state(d)
         states.append((d, st))
+        gone, died = _abandoned(out, d, st), ""
+        owed = gone and _cleanup_owed(out, st)
         marks, bad_before = [], bad
         for s in runner.STAGES:
             v = st["stages"].get(s, {}).get("status")
+            if v == "running" and gone:
+                v, died = "interrupted", s
+                bad += 1
             mark = {"done": "ok", "error": "ERR", "running": "run", "interrupted": "INT", None: "-"}.get(v, v or "-")
             # "ran" is not "cleaned up": a teardown that failed or could not authenticate is not ok
             td = (st.get("teardown") or {}).get("status")
@@ -1010,13 +1015,17 @@ def cmd_status(args):
                 redo = redo or not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
             marks.append(mark)
             # an interrupted prepare: the worker never ran
-            bad += v == "error" or (s, v) == ("prepare", "interrupted") or (s == "teardown" and mark in TEARDOWN_MARKS.values())
+            bad += v == "error" or (s, v) in (("prepare", "interrupted"), ("archive", "interrupted")) or (s == "teardown" and mark in TEARDOWN_MARKS.values())
         # an interruption was cleaned up, and the report still waits for a run
         stages = {name: (rec or {}).get("status") for name, rec in st["stages"].items()}
         waits = (st.get("interruption_cleanup") and stages.get("execute") and stages.get("render") != "done"
                  and "running" not in stages.values() and bad == bad_before)
         bad += bool(waits)
-        waits = waits and "interrupted" not in stages.values()  # else the INT mark says it
+        waits = waits and not died and "interrupted" not in stages.values()  # else the INT mark says it
+        if owed:
+            waiting += 1
+            cleanup.append(f"{d.name}: {owed}. Run the trial again (`ajx run <trial>`): it goes on where it stopped, clean-up "
+                           "included")
         if left := render.left_container(st, d.name):
             cleanup.append(f"{d.name}: {left}")
         verify = read_json(d / "verify.json", {})
@@ -1026,16 +1035,26 @@ def cmd_status(args):
         if verify.get("checks_with_auth_errors"):
             verified += f" ({len(verify['checks_with_auth_errors'])} check(s) hit credential errors)"
         print(f"{d.name:20s} " + " ".join(f"{m:>7s}" for m in marks) + f"  {verified}")
-        for active in _active_stages(st):
+        for active in _active_stages(st) if not died else ():
             elapsed = active["elapsed_seconds"]
             elapsed = f"{elapsed:.1f}s" if elapsed is not None else "unknown"
             print(f"  {active['stage']}: started {active['started_at'] or 'unknown'}; elapsed {elapsed}"
                   " (stage marker age; process liveness unverified)")
+        files = (st.get("paths") or {}).get("workspace")
+        if stages.get("archive") in ("error", "interrupted") and files and Path(files).is_dir() \
+                and not (st.get("archived") or {}).get("workspace"):
+            print(f"  {d.name}: the worker's files are still in {files}; run the trial again to move them into the run folder")
+        if lost := envcheck.output_lost(st):
+            print(f"  {d.name}: {lost}")
+        if died:
+            print(f"  {d.name}: ajx ended while {died} ran; run the trial again to go on from there")
         if waits:
             print(f"  {d.name}: stopped before its report was written; run the trial again to finish it")
     for line in cleanup:
         print(f"CLEANUP NOT CONFIRMED {line}")
-    if cleanup and not redo:
+    if cleanup and not redo and len(cleanup) == waiting:
+        pass  # each line says what to do
+    elif cleanup and not redo:
         print("Resources the task created may still exist: check for them by hand.")
     elif cleanup:
         print("Resources the task created may still exist. A plain rerun repeats this cleanup only when the worker never started. After fixing the cause: "
@@ -1086,6 +1105,32 @@ def _note_export(out, spec, summary):
     spec = _trial_of(out, spec)
     if spec:
         inputfiles.note_own_files(spec, [Path(summary["dest"]) / name for name in summary["files"]])
+
+
+def _abandoned(out, run_dir, state):
+    """No ajx is at work in the output folder, and none was when `state` was read. A run holds the lock from before its
+    first mark to after its last, so marks that are the same before and after the lock was seen free are nobody's any
+    more."""
+    return not runner.lock_problem(out) and _run_state(run_dir)["stages"] == state["stages"]
+
+
+def _cleanup_owed(out, state):
+    """What a run that did not end well may have left: the trial has [[teardown]] commands with no recorded end, or
+    the attempt has a container. "" when neither."""
+    status = {name: (mark or {}).get("status") for name, mark in state["stages"].items()}
+    if not {"running", "interrupted", "error"} & set(status.values()):
+        return ""
+    try:
+        commands = (read_json(out / "matrix-plan.json", {}).get("task_inputs") or {}).get("teardown")
+    except (OSError, ValueError, AttributeError):
+        commands = None
+    owed, teardown = [], status.get("teardown")
+    finished = teardown in ("done", "interrupted") or teardown == "error" and (state.get("teardown") or {}).get("status") == "ok"
+    if commands and not finished and (status.get("prepare") == "done" or state.get("setup_started")):
+        owed.append("no finished teardown is on record")
+    if (state.get("environment") or {}).get("name") and not state.get("environment_cleanup"):
+        owed.append(f"its container {state['environment']['name']} may still run")
+    return ", and ".join(owed)
 
 
 TEARDOWN_MARKS = {"auth_errors": "AUTH", "failed": "FAIL", "skipped": "SKIP", "unfinished": "INT"}
@@ -1665,6 +1710,9 @@ def main(argv=None):
         return 3
     except runner.ProcessRecoveryError as exc:
         print(f"cleanup unconfirmed: {exc}", file=sys.stderr)
+        return 1
+    except OSError as exc:  # a full disk, a folder that may not be written: no traceback, as in the Go CLI
+        print(f"ajx: error: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         print("ajx: interrupted. Captured evidence is kept; rerun the same command to finish the remaining "

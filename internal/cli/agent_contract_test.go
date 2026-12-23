@@ -152,6 +152,7 @@ func TestStatusCleanupAndStaleRunnerAreHonest(t *testing.T) {
 		}
 	}
 	save(util.M{"stages": util.M{"execute": util.M{"status": "running"}}})
+	holdLock(t, out)
 	code, text, _ := run(t, "status", out, "--json")
 	rows := util.Maps(decode(t, text)["runs"])
 	if code != 0 || len(rows) != 1 || rows[0]["cleanup_confirmed"] != false {

@@ -141,6 +141,7 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 	pw.Close()
 	pid := cmd.Process.Pid
 
+	record := &recording{file: out}
 	readerDone := make(chan struct{})
 	go func() {
 		defer close(readerDone)
@@ -148,7 +149,7 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 		for {
 			line, err := r.ReadString('\n')
 			if len(line) > 0 {
-				_, _ = out.WriteString(Compact(M{"at": Now(), "line": trimNewline(line)}) + "\n")
+				_, _ = io.WriteString(record, Compact(M{"at": Now(), "line": trimNewline(line)})+"\n")
 			}
 			if err != nil {
 				return
@@ -235,6 +236,9 @@ func RunStreaming(ctx context.Context, argv []string, cwd, outPath, errPath stri
 	timedMu.Unlock()
 	res := M{"exit_code": int64(ExitCode(cmd.ProcessState)), "timed_out": to, "pid": int64(pid),
 		"started_at": started, "stopped_at": Now()}
+	if lost := outputLost(record, nil); lost != nil {
+		res["output_lost"] = lost
+	}
 	if interrupted {
 		return res, ErrInterrupted
 	}
@@ -719,12 +723,17 @@ func writeProcessJSON(path string, value any) error {
 	if err != nil {
 		return err
 	}
+	return withRoom(path, func() error { return writeSynced(path, append(data, '\n')) })
+}
+
+// writeSynced writes a whole file or none, on disk before it counts.
+func writeSynced(path string, data []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".process-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	if _, err = f.Write(append(data, '\n')); err == nil {
+	if _, err = f.Write(data); err == nil {
 		err = f.Sync()
 	}
 	closeErr := f.Close()
@@ -1186,11 +1195,12 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 		return result, err
 	}
 	// Read from the start: a worker can run and write although the answer to its start is late.
-	stdout, err := newCapture(pr, out, true)
+	outRecord, errRecord := &recording{file: out}, &recording{file: errFile}
+	stdout, err := newCapture(pr, outRecord, true)
 	if err != nil {
 		return result, err
 	}
-	stderr, err := newCapture(errRead, errFile, false)
+	stderr, err := newCapture(errRead, errRecord, false)
 	if err != nil {
 		return result, err
 	}
@@ -1269,10 +1279,14 @@ wait:
 	}
 	stdout.finish()
 	stderr.finish()
+	hole := outputLost(outRecord, errRecord)
 	if lost != nil {
 		return result, lost
 	}
 	result = M{"pid": int64(rec.PID), "worker_pid": int64(proc.PID), "exit_code": int64(proc.ExitCode), "timed_out": timedOut, "started_at": proc.StartedAt, "stopped_at": proc.StoppedAt, "process_record": path}
+	if hole != nil {
+		result["output_lost"] = hole
+	}
 	if interrupted || timedOut {
 		result["exit_code"] = int64(-int(syscall.SIGKILL))
 		result["started_at"] = startedAt

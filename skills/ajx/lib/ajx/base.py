@@ -308,6 +308,10 @@ class Harness:
             proc["runner_stop"] = stopped
             if not stopped["confirmed"]:
                 raise RuntimeError(stopped["reason"])
+        if proc.get("output_lost") and stage != "execute":
+            # The worker's evidence is kept with its hole. An answer with a hole is no answer.
+            raise RuntimeError(f"the disk did not take all of the agent's answer ({proc['output_lost']['error']}); "
+                               "it is not used")
         if environment and proc["timed_out"]:
             # Killing a Docker client does not stop the process inside its container.
             # The provider owns cancellation and must not silently recreate the worker.
