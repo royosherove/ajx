@@ -253,9 +253,12 @@ func JournalCursor(trial string) int {
 }
 
 // gate keeps a closing console from starting anything: a start passes it to edit the trial and launch.
+// outer is a gate it has to pass too.
 type gate struct {
 	mu     sync.Mutex
 	closed bool
+	passed bool
+	outer  *gate
 }
 
 // errClosing ends a start of a console that is closing; the closing console writes the line that says so.
@@ -266,17 +269,59 @@ func (g *gate) enter() (leave func(), err error) {
 		return func() {}, nil
 	}
 	g.mu.Lock()
-	if g.closed {
-		g.mu.Unlock()
-		return nil, errClosing
+	leaveOuter, err := func() {}, errClosing
+	if !g.closed {
+		leaveOuter, err = g.outer.enter()
 	}
-	return g.mu.Unlock, nil
+	if err != nil {
+		g.mu.Unlock()
+		return nil, err
+	}
+	g.passed = true
+	return func() { leaveOuter(); g.mu.Unlock() }, nil
 }
 
-func (g *gate) close() {
+// close lets nothing through from now on. It reports whether nothing went through before.
+func (g *gate) close() bool {
 	g.mu.Lock()
+	defer g.mu.Unlock()
 	g.closed = true
-	g.mu.Unlock()
+	return !g.passed
+}
+
+// restarting is a restart whose new attempt has not begun: it waits for the old run's end, then for the
+// setup check. The person can take it back until then.
+type restarting struct {
+	gate gate            // closed when it is taken back
+	ctx  context.Context // ends then, or when the console closes, and the setup check with it
+	end  context.CancelFunc
+	over chan struct{}
+}
+
+func newRestart(a *app) *restarting {
+	r := &restarting{gate: gate{outer: &a.gate}, over: make(chan struct{})}
+	r.ctx, r.end = context.WithCancel(a.ctx)
+	return r
+}
+
+func (r *restarting) takenBack() bool {
+	r.gate.mu.Lock()
+	defer r.gate.mu.Unlock()
+	return r.gate.closed && !r.gate.passed
+}
+
+// takeBack takes the restart that waits back. It reports whether there was one, and its new attempt had not begun.
+func (a *app) takeBack() bool {
+	r := a.restart.Load()
+	if r == nil || !r.gate.close() {
+		return false
+	}
+	r.end()
+	select { // the journal has the line then
+	case <-r.over:
+	case <-time.After(10 * time.Second):
+	}
+	return true
 }
 
 // ---------------------------------------------------------------- what the plan holds

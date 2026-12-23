@@ -2,7 +2,6 @@ package runner
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -20,12 +19,13 @@ const StopStages = "teardown,release,archive"
 // a crash, a lost machine): its state still says "running".
 type Abandoned struct {
 	Stage   string
-	Worker  string   // what util.RecordedWorker says, or "not_started"
+	Worker  string   // what util.RecordedWorker says, "not_started", or "elsewhere" for a copy
 	Left    []string // what still runs, "12 (node)" each
 	Cleanup string   // "not_run", "cut" or "ran"
 	Older   string   // what util.OlderWorker says
 	Held    string   // the note that comes before any command (HeldNote)
 	NoRetry bool     // a setup command had begun: the attempt cannot start again
+	Copied  string   // what CopiedAttempt says: nobody here is to be stopped or cleaned up after
 }
 
 // AbandonedAttempt looks at an attempt whose state says "running"; nil when an
@@ -34,7 +34,11 @@ type Abandoned struct {
 // not matter: another command may have replaced or removed it since.
 func AbandonedAttempt(runDir string, state M) *Abandoned {
 	stage, began := runningStage(state)
-	if stage == "" || !stageLeft(filepath.Dir(filepath.Dir(runDir)), began) {
+	if stage == "" {
+		return nil
+	}
+	copied := CopiedAttempt(runDir, state)
+	if copied == "" && !stageLeft(filepath.Dir(filepath.Dir(runDir)), began) {
 		return nil
 	}
 	// The ajx may have finished between the two reads.
@@ -47,6 +51,10 @@ func AbandonedAttempt(runDir string, state M) *Abandoned {
 		a.Cleanup = "ran"
 	case "running", "interrupted", "error":
 		a.Cleanup = "cut"
+	}
+	if copied != "" {
+		a.Worker, a.Copied, a.Older, a.NoRetry = "elsewhere", copied, "", false
+		return a
 	}
 	if util.Truthy(util.Get(state, "stages", "execute", "status")) {
 		a.Worker, a.Left = attemptWorker(runDir, state)
@@ -93,10 +101,9 @@ func runningStage(state M) (stage, began string) {
 // output folder now, by its .lock or by the second lock of a run whose folder
 // was removed. A lock of another machine proves nothing.
 func stageLeft(out, began string) bool {
-	info, statErr := os.Lstat(filepath.Join(out, ".lock"))
 	lock, err := LockRecord(out)
 	if lock == nil {
-		return err == nil && (statErr == nil || os.IsNotExist(statErr)) || statErr == nil && info.Size() == 0
+		return err == nil
 	}
 	if util.S(lock["host"]) != hostname() || hostname() == "" {
 		return false
@@ -111,11 +118,14 @@ func stageLeft(out, began string) bool {
 
 // MayRun: its worker, or a program it started, runs or may still run.
 func (a *Abandoned) MayRun() bool {
-	return a != nil && a.Worker != util.WorkerHasEnded && a.Worker != "not_started"
+	return a != nil && a.Worker != util.WorkerHasEnded && a.Worker != "not_started" && a.Worker != "elsewhere"
 }
 
 // Short is what became of the worker, for a list.
 func (a *Abandoned) Short() string {
+	if a.Copied != "" {
+		return "a copy of an attempt in another folder"
+	}
 	return map[string]string{"not_started": "its worker never started", util.WorkerRuns: "its worker still runs",
 		util.WorkerChildRuns: "a program its worker started still runs", util.WorkerHasEnded: "its worker has ended",
 		util.WorkerNotCertain: "its worker may still run"}[a.Worker] + a.command()
@@ -186,6 +196,9 @@ func (a *Abandoned) Repair(sp M, trial, out, runID string, own, refused bool) st
 
 // Text says what the attempt is; repair is what Repair says.
 func (a *Abandoned) Text(runID, repair string) string {
+	if a.Copied != "" {
+		return a.Copied
+	}
 	left := ""
 	if len(a.Left) > 0 {
 		left = ": " + spec.InputList(a.Left)

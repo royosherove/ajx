@@ -757,6 +757,9 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 	if names := authErrorChecks(verify, state); len(names) > 0 {
 		run["checks_with_auth_errors"] = names
 	}
+	if names := checksWithoutProgram(verify, state); len(names) > 0 {
+		run["checks_without_program"] = names
+	}
 	if err := declare(run, runDir, tel); err != nil {
 		return nil, err
 	}
@@ -840,6 +843,14 @@ func authErrorChecks(verify, state M) []any {
 	return util.List(verify["checks_with_auth_errors"])
 }
 
+// checksWithoutProgram are the checks that did not find a program they need.
+func checksWithoutProgram(verify, state M) []any {
+	if envcheck.WasCut(state) {
+		return nil
+	}
+	return util.List(verify["checks_without_program"])
+}
+
 // verificationScope is what the outcome of a run rests on, with every doubt
 // first: the report, asks.md and run.json show it beside the outcome.
 func verificationScope(verify, state M) string {
@@ -862,7 +873,7 @@ func verificationScope(verify, state M) string {
 	if envcheck.WasCut(state) {
 		return envcheck.CheckCut + "; " + scope
 	}
-	if doubt := envcheck.VerdictDoubt(nil, len(authErrorChecks(verify, state)), len(util.List(verify["check_notes"])), state); doubt != "" {
+	if doubt := envcheck.VerdictDoubt(nil, len(authErrorChecks(verify, state)), verify, state); doubt != "" {
 		scope = doubt + "; " + scope
 	}
 	if problem := envcheck.WorkerProblem(state); problem != "" {
@@ -1212,6 +1223,10 @@ func refreshVerdict(run, verify, state M) bool {
 	run["task_outcome_verified"] = envcheck.TaskOutcome(verify["outcome"], state)
 	run["verification_scope"] = verificationScope(verify, state)
 	delete(run, "checks_with_auth_errors")
+	delete(run, "checks_without_program")
+	if names := checksWithoutProgram(verify, state); len(names) > 0 {
+		run["checks_without_program"] = names
+	}
 	names := authErrorChecks(verify, state)
 	if len(names) > 0 {
 		run["checks_with_auth_errors"] = names
@@ -1440,7 +1455,7 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 	}
 	authErrors := len(authErrorChecks(verify, state))
 	var doubt any
-	if text := envcheck.VerdictDoubt(verified, authErrors, len(util.List(verify["check_notes"])), state); text != "" {
+	if text := envcheck.VerdictDoubt(verified, authErrors, verify, state); text != "" {
 		doubt = text
 	}
 	row := M{
@@ -1467,8 +1482,8 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 		"teardown":           rec(util.Or(run["teardown"], M{}))["status"],
 		"artifacts":          ProfileArtifacts(runDir),
 		"attempts_at_once":   rec(state["execute"])["attempts_at_once"],
-		"verify_auth_errors": int64(authErrors),
-		"limitations":        int64(len(util.List(run["limitations"]))),
+		"verify_auth_errors": int64(authErrors), "verify_without_program": int64(len(checksWithoutProgram(verify, state))),
+		"limitations": int64(len(util.List(run["limitations"]))),
 	}
 	for k, v := range profiles {
 		row[k] = v

@@ -32,7 +32,8 @@ class AbandonedTest(unittest.TestCase):
                 ("an ajx that came later", lock(here, os.getpid(), "2026-01-02T10:00:01.000Z"), True),
                 ("a live ajx, no time", lock(here, os.getpid(), ""), False),
                 ("another machine", lock("elsewhere", dead, "2026-01-02T10:00:01.000Z"), False),
-                ("a lock that cannot be read", "{", False)):
+                ("a lock that was cut", "{", True),  # a full disk or a crash: it proves no ajx at work
+                ("a lock with no record in it", "{}", True)):
             with self.subTest(what), tempfile.TemporaryDirectory() as temp:
                 run = Path(temp) / "runs" / "a-r1"
                 run.mkdir(parents=True)
@@ -55,7 +56,7 @@ class AbandonedTest(unittest.TestCase):
             run.mkdir(parents=True)
             state = {"stages": {"execute": {"status": "running", "started_at": now()}}}
             write_json(run / "state.json", state)
-            for text in (None, ""):
+            for text in (None, "", "{", "{}"):
                 (Path(temp) / ".lock").unlink(missing_ok=True)
                 if text is not None:
                     (Path(temp) / ".lock").write_text(text)
@@ -70,7 +71,7 @@ class AbandonedTest(unittest.TestCase):
             with self.subTest(status):
                 state = {"execute": {"timed_out": True}, "stages": {"verify": {"status": status}}}
                 self.assertEqual(envcheck.task_outcome("failed", state), outcome)
-                self.assertEqual(envcheck.verdict_doubt("failed", ["a", "b"], state, ["n"]), words)
+                self.assertEqual(envcheck.verdict_doubt("failed", ["a", "b"], state, {"check_notes": ["n"]}), words)
                 self.assertEqual(envcheck.was_cut(state), outcome == "check_cut")
 
 

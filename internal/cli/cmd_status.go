@@ -130,10 +130,14 @@ func statusRunDirs(out string, sp util.M) ([]string, error) {
 func statusRunner(out string, sp util.M) util.M {
 	info, err := runner.LockRecord(out, util.S(sp["_output_name"]))
 	if err != nil {
-		return util.M{"state": "unknown", "problem": err.Error()}
+		return util.M{"state": "unknown", "problem": "The lock file cannot be read, so it is not known whether an ajx is at work here: " + err.Error()}
 	}
 	if info == nil {
-		return util.M{"state": "unlocked"}
+		doc := util.M{"state": "unlocked"}
+		if problem := runner.LockUnusable(out); problem != "" {
+			doc["problem"] = problem
+		}
+		return doc
 	}
 	host, _ := os.Hostname()
 	state := "unknown"
@@ -177,6 +181,7 @@ type runRow struct {
 	problem  string // why the worker did not end well ("" = it did)
 	doubt    string // what must stand beside the outcome
 	authErrs []string
+	lacking  []string // checks that did not find a program they need
 	teardown string
 	bad      bool
 	note     string // why it is bad, when no mark says so
@@ -280,7 +285,10 @@ func readRun(d string) (runRow, []string, error) {
 	}
 	row.liveness = util.S(statusRunner(out, nil)["state"])
 	stopped := row.left != nil || nobodys(d, state, row.liveness) // asked of the state as it was read
-	older := util.NoteOlderWorker(state, d, runner.LockError(out) != nil)
+	older, copied := "", runner.CopiedAttempt(d, state)
+	if copied == "" {
+		older = util.NoteOlderWorker(state, d, runner.LockError(out) != nil)
+	}
 	// a state that records anything, or evidence beside it, is an attempt
 	row.started = len(state) > 1 || len(util.Map(state["stages"])) > 0
 	entries, _ := os.ReadDir(d)
@@ -326,18 +334,22 @@ func readRun(d string) (runRow, []string, error) {
 			row.bad = true
 		}
 	}
+	elsewhere := false // what its records name belongs to the folder it was copied from
 	if owed := cleanupOwed(out, state); owed != "" && stopped {
-		row.owed = true
+		row.owed = copied == ""
 		how := ""
 		if held := runner.HeldNote(d); row.left == nil && held != "" {
 			how = ". First do what " + held + " says"
 		} else if row.left == nil { // else its own line has the command
 			how = fmt.Sprintf(goesOn, filepath.Base(d))
 		}
-		cleanup = append(cleanup, filepath.Base(d)+": "+owed+how)
+		if elsewhere = copied != ""; !elsewhere {
+			cleanup = append(cleanup, filepath.Base(d)+": "+owed+how)
+		}
 	}
 	if src := util.S(util.Get(state, "paths", "workspace")); isDir(src) && row.stages["execute"] != nil && src != util.Get(state, "archived", "workspace") && !util.Truthy(state["files_gone"]) {
 		if s := row.stages["archive"]; s == "interrupted" || s == "error" && util.Get(state, "archived", "workspace") == nil {
+			elsewhere = elsewhere || copied != ""
 			row.note = filepath.Base(d) + ": the worker's files are still in " + src + "; move them into the run folder with `ajx run <trial> --runs " + filepath.Base(d) + "`"
 			if util.Get(state, "environment_cleanup", "status") == "deferred_teardown" {
 				row.note = filepath.Base(d) + ": the worker's files stay in " + src + " until its teardown ended well, which may need them: `ajx run <trial> --runs " +
@@ -362,12 +374,23 @@ func readRun(d string) (runRow, []string, error) {
 			cleanup = []string{filepath.Base(d) + ": " + older}
 		}
 	}
-	if left := render.LeftContainer(row.state, filepath.Base(d)); left != "" {
+	if left := render.LeftContainer(row.state, filepath.Base(d)); left != "" && copied != "" {
+		elsewhere = true
+	} else if left != "" {
 		row.redo = false // one advice: this line has the command
 		cleanup = append(cleanup, filepath.Base(d)+": "+left)
 	}
 	if row.liveness != "running" {
 		row.servers = runner.LeftRunning(row.state, d)
+	}
+	if copied != "" {
+		row.redo = false
+		if elsewhere || row.left != nil || row.servers != "" { // one line says it, instead of advice that is refused here
+			row.bad, row.servers, row.note, cleanup = true, "", "", nil
+			if row.left == nil {
+				row.note = copied
+			}
+		}
 	}
 	verify := util.ReadMap(filepath.Join(d, "verify.json"))
 	outcome := verify["outcome"]
@@ -391,9 +414,12 @@ func readRun(d string) (runRow, []string, error) {
 	if row.outcome != "check_cut" { // the earlier checks do not count, nor does what they met
 		row.authErrs = util.Strings(verify["checks_with_auth_errors"])
 	}
+	if row.outcome != "check_cut" {
+		row.lacking = util.Strings(verify["checks_without_program"])
+	}
 	notes := util.Strings(verify["check_notes"])
-	row.doubt = envcheck.VerdictDoubt(row.outcome, len(row.authErrs), len(notes), state)
-	if beside := envcheck.VerdictDoubt(judged, len(row.authErrs), 0, state); beside != "" {
+	row.doubt = envcheck.VerdictDoubt(row.outcome, len(row.authErrs), verify, state)
+	if beside := envcheck.VerdictDoubt(judged, len(row.authErrs), nil, state); beside != "" {
 		row.verified += " (" + beside + ")"
 	}
 	if n := len(util.List(verify["checks_not_made"])); n > 0 && row.outcome != "check_cut" {
@@ -556,6 +582,9 @@ func status(path string, tail int, _ bool) (int, error) {
 	} else if line := runsElsewhere(out, statusRunner(out, sp)); line != "" {
 		outln(line)
 	}
+	if problem := util.S(statusRunner(out, sp)["problem"]); problem != "" {
+		outln(problem + ".")
+	}
 	var rows []runRow
 	var cleanup []string
 	name := namer(out, sp)
@@ -670,7 +699,7 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 			confirmed = false
 		}
 		rec := util.M{"run_id": filepath.Base(d), "dir": d, "stages": row.stages, "marks": strs(row.marks),
-			"verified": row.outcome, "worker_problem": nilIfEmpty(row.problem), "checks_with_auth_errors": strs(row.authErrs), "teardown_status": nilIfEmpty(row.teardown),
+			"verified": row.outcome, "worker_problem": nilIfEmpty(row.problem), "checks_with_auth_errors": strs(row.authErrs), "checks_without_program": strs(row.lacking), "teardown_status": nilIfEmpty(row.teardown),
 			"cleanup_confirmed": confirmed, "started": row.started, "runner_state": row.liveness, "left_running": nilIfEmpty(name(onlyCleansUp(row.servers, d, since))), "stage_errors": stageErrors(row.state),
 			"active_stages": activeStages(row, time.Now()), "output_lost": nilIfEmpty(envcheck.OutputLost(row.state)), "abandoned": nil}
 		if row.left != nil {

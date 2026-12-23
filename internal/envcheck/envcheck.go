@@ -270,7 +270,7 @@ func ScratchWorkspace(sp M, tmp string) (string, error) {
 		if err := CopyTree(fixture, ws, leaveOut); err != nil {
 			return ws, err
 		}
-		if err := spec.OwnCopy(sp, ws); err != nil {
+		if err := spec.OwnCopy(sp, ws, true); err != nil {
 			return ws, err
 		}
 	}
@@ -1402,10 +1402,10 @@ func CheckedOutcome(outcome any, state M) any {
 // VerdictDoubt is what must stand beside a verified outcome wherever it is
 // shown: checks that hit credential errors measured ajx's access, and checks
 // that failed after a worker that did not end well judged only what it left,
-// and notes counts the checks whose answer can say something else than it
-// seems to (verify.json check_notes).
+// and the notes in verify are of checks whose answer can say something else
+// than it seems to, or whose program was not there.
 // "" when the outcome needs no such words.
-func VerdictDoubt(outcome any, checksWithAuthErrors, notes int, state M) string {
+func VerdictDoubt(outcome any, checksWithAuthErrors int, verify, state M) string {
 	if WasCut(state) {
 		return "" // nor does what the earlier checks met
 	}
@@ -1413,7 +1413,11 @@ func VerdictDoubt(outcome any, checksWithAuthErrors, notes int, state M) string 
 	if checksWithAuthErrors > 0 {
 		parts = append(parts, fmt.Sprintf("%d check(s) hit credential errors", checksWithAuthErrors))
 	}
-	if notes > 0 {
+	missing := len(util.List(verify["checks_without_program"]))
+	if missing > 0 {
+		parts = append(parts, fmt.Sprintf("%d check(s) did not find a program they need", missing))
+	}
+	if notes := len(util.List(verify["check_notes"])) - missing; notes > 0 {
 		parts = append(parts, fmt.Sprintf("%d check(s) have a note on what they saw", notes))
 	}
 	if outcome == "failed" || outcome == "partial" {

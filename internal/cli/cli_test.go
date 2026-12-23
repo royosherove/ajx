@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -724,6 +725,47 @@ func TestPythonPluginsAreNamedNotRun(t *testing.T) {
 	code, out, _ := run(t, "doctor", trial)
 	if code != 1 || !strings.Contains(out, "is a Python plugin") || !strings.Contains(out, "NOT READY") {
 		t.Fatalf("doctor: %d %s", code, out)
+	}
+}
+
+// A Python plugin that takes the name of a built-in one is refused like any
+// other: the built-in one is not what the trial names.
+func TestAPythonPluginInThePlaceOfABuiltInIsRefused(t *testing.T) {
+	if os.Getenv("AJX_TEST_PLUGIN_CHILD") == "" { // a name stays taken for the whole process: use one of its own
+		cmd := exec.Command(os.Args[0], "-test.run=^TestAPythonPluginInThePlaceOfABuiltInIsRefused$")
+		cmd.Env = append(os.Environ(), "AJX_TEST_PLUGIN_CHILD=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return
+	}
+	offline(t)
+	for _, c := range [][3]string{
+		{"harness", "gemini-cli", "[[cells]]\nid = \"c\"\nharness = \"gemini-cli\"\n"},
+		{"harness", "copilot-cli", "[reporter]\nharness = \"copilot-cli\"\n[[cells]]\nid = \"c\"\nharness = \"quick\"\n"},
+		{"check", "http", "[[verify]]\nname = \"v\"\ntype = \"http\"\nurl = \"http://127.0.0.1:1/\"\n[[cells]]\nid = \"c\"\nharness = \"quick\"\n"},
+		{"runner", "wrapper", "[runner]\ntype = \"wrapper\"\nprefix = [\"env\"]\n[[cells]]\nid = \"c\"\nharness = \"quick\"\n"},
+	} {
+		dir := t.TempDir()
+		os.MkdirAll(filepath.Join(dir, "plugins"), 0o755)
+		os.WriteFile(filepath.Join(dir, "plugins", "mine.py"), []byte("from ajx.plugins import register\n@register(\""+c[0]+"\", \""+c[1]+"\")\nclass A: pass\n"), 0o644)
+		os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)
+		trial, started, reporter := filepath.Join(dir, "trial.toml"), filepath.Join(dir, "started"), ""
+		if !strings.Contains(c[2], "[reporter]") {
+			reporter = "[reporter]\nharness = \"claude-code\"\n"
+		}
+		os.WriteFile(trial, []byte("[trial]\nid = \"t\"\nproduct = \"p\"\n[task]\nprompt_file = \"task-prompt.md\"\n"+
+			"[adapters.quick]\nexecute = [\"/usr/bin/touch\", \""+started+"\"]\n"+reporter+c[2]), 0o644)
+		want := c[0] + ` plugin "` + c[1] + `" is a Python plugin`
+		for _, args := range [][]string{{"validate", trial}, {"run", trial}, {"run", trial, "--dry-run"}, {"ci", trial, "--output", filepath.Join(dir, "ci")}, {"doctor", trial, "--offline"}} {
+			code, out, errText := run(t, args...)
+			if text := out + errText; code != map[bool]int{true: 1, false: 2}[args[0] == "doctor"] || !strings.Contains(text, want) || !strings.Contains(text, "move the file away") {
+				t.Errorf("%v %v: %d %s", c[:2], args, code, text)
+			}
+		}
+		if _, err := os.Stat(started); err == nil {
+			t.Errorf("%v: the worker was started", c[:2])
+		}
 	}
 }
 

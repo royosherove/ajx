@@ -797,7 +797,7 @@ def reconcile(trial, entries, skip=()):
 
 def _lock(out, named=None):
     info = runner.lock_record(out, read_json, named)
-    if not isinstance(info, dict):
+    if runner.no_record(info):
         return None
     same = info.get("host") == socket.gethostname()
     alive = same and same_process(info) and (
@@ -822,7 +822,7 @@ def _foreign_lock(out):
             return None
     except OSError:
         pass
-    if isinstance(read_json(path, None), dict):
+    if isinstance(read_json(path, None), dict) and not runner.lock_unusable(out):
         return None   # it came along in a copy of the folder that run is in
     return "The output folder holds a lock file that cannot be read. A start is refused while it is there."
 
@@ -1070,6 +1070,8 @@ def _recovery(run_dir, marks, teardown, env_cleanup):
         out.append({"stages": "release,render", "label": STAGE_SETS["release,render"], "command": command("release,render"),
                     "why": f"Container {name} was not confirmed removed and may still run." if name
                     else "The worker's environment was not confirmed removed."})
+    if runner.copied_attempt(run_dir, _run_state(run_dir)):
+        out = []   # the cleanup belongs to the folder it was copied from, and is refused here
     if (marks.get("extract") or {}).get("status") == "error":
         # the attempts the matrix report reads: run folders with a state file
         attempts = sum(1 for d in run_dir.parent.iterdir() if (d / "state.json").is_file())
@@ -1205,7 +1207,7 @@ def _progress_text(rid, stage, status, d, st, mark, spec=None):
         v = read_json(d / "verify.json", {}) or {}
         if not v:
             return f"{rid}: verification recorded no results"
-        doubt = envcheck.verdict_doubt(v.get("outcome"), v.get("checks_with_auth_errors"), st, v.get("check_notes"))
+        doubt = envcheck.verdict_doubt(v.get("outcome"), v.get("checks_with_auth_errors"), st, v)
         passed = f"({v.get('passed')}/{v.get('total')} checks passed{'; ' if doubt else ''}{doubt})"
         if envcheck.task_outcome(v.get("outcome"), st) == "worker_failed":
             return f"{rid}: not verified: {envcheck.worker_problem(st)} {passed}"
@@ -1431,9 +1433,10 @@ def _run_view(spec, out, rid, planned, feed_limit):
             "outcome": envcheck.task_outcome(verify.get("outcome"), st), "passed": verify.get("passed"), "total": verify.get("total"),
             # when a later check was cut, the earlier ones do not count, nor does what they met
             "auth_errors": [] if envcheck.was_cut(st) else verify.get("checks_with_auth_errors") or [],
-            "doubt": envcheck.verdict_doubt(verify.get("outcome"), verify.get("checks_with_auth_errors"), st, verify.get("check_notes")) or None,
-            "checks": [{"name": c.get("name"), "passed": c.get("passed"), "detail": _clip(c.get("detail"), 200),
-                        "not_made": bool(c.get("not_made")), "location": c.get("location") or (c.get("definition") or {}).get("location")}
+            "doubt": envcheck.verdict_doubt(verify.get("outcome"), verify.get("checks_with_auth_errors"), st, verify) or None,
+            "without_program": [] if envcheck.was_cut(st) else envcheck.without_program(verify), "worker_problem": envcheck.worker_problem(st) or "",
+            "checks": [{"name": c.get("name"), "passed": c.get("passed"), "detail": _clip(c.get("detail"), 400),
+                        "not_made": bool(c.get("not_made")), "no_program": bool(c.get("no_program")), "location": c.get("location") or (c.get("definition") or {}).get("location")}
                        for c in ([] if envcheck.was_cut(st) else verify.get("checks") or [])]},
         "teardown": teardown, "still_running": (st.get("teardown") or {}).get("still_running") or [],
         "teardown_commands": [{"cmd": _clip(c.get("cmd"), 200), "exit_code": c.get("exit_code"),
@@ -1748,7 +1751,7 @@ def _pending_start(entries, ready):
     return None
 
 
-def _process(trial, entries, job, out, ready):
+def _process(trial, entries, job, out, ready, restarting=None):
     lock = _lock(out, specmod.output_name(trial, _output_name(trial)))
     last_job = _last(entries, "job_started")
     view = {"state": "idle", "stale_lock": bool(lock and lock["same_host"] and not lock["alive"]),
@@ -1761,13 +1764,25 @@ def _process(trial, entries, job, out, ready):
                     job=job.get("job"), pid=job.get("pid"), since=job.get("at"), by=job.get("actor"),
                     command=job.get("command"), outside=bool(job.get("outside")), runs=job.get("runs"),
                     paused=_suspended(job.get("pid")))
-        restart = _last(entries, "restart_requested")
-        view["restarting"] = bool(restart and restart.get("job_n") == job.get("n"))
+        asked = _last(entries, "restart_requested", "start_blocked")
+        view["restarting"] = bool(asked and asked["kind"] == "restart_requested" and asked.get("job_n") == job.get("n"))
     elif ready.get("status") == "checking":
         view["state"] = "checking"
     elif _pending_start(entries, ready):
         view["state"] = "starting"
+    if restarting is not None:   # the console that does it knows
+        view["restarting"] = restarting
+        if restarting and view["state"] == "idle":   # between the old run's end and the setup check
+            view["state"] = "starting"
+    asked = _last(entries, "restart_requested")   # another run can have been started since, outside the console
+    view["restart_taken_back"] = _restart_taken_back(entries) and (not job or asked.get("job_n") == job.get("n"))
     return view
+
+
+def _restart_taken_back(entries):
+    """The last start somebody asked for was a restart, and the person took it back."""
+    last = _last(entries, "start_requested", "restart_requested", "run_again", "start_blocked", "job_started")
+    return bool(last and last.get("taken_back"))
 
 
 def describe(e):
@@ -1805,7 +1820,7 @@ def describe(e):
     labels = {
         "stop_requested": "Asked the run to stop. AJX cleans up (teardown, release, archive) before it exits.",
         "check_started": "Checking readiness (ajx validate, then ajx doctor)",
-        "check_stopped": "Ended the readiness check, because the console was closed",
+        "check_stopped": "Ended the readiness check before it was done",
         "start_requested": "Asked to check readiness, then start",
         "prompt_edited": "Changed the task prompt",
         "trial_edited": "Edited trial.toml",
@@ -1819,6 +1834,8 @@ def describe(e):
     if k == "checked":
         return "Readiness: " + ("not ready" if e.get("status") != "ready" else "not fully checked" if e.get("unchecked") else "ready")
     if k == "start_blocked":
+        if e.get("taken_back"):
+            return "Took the restart back: no new attempt starts"
         return f"Did not start: {e.get('reason')}"
     if k == "settings_changed":
         return "Changed settings: " + ", ".join(e.get("changes") or [])
@@ -1899,7 +1916,7 @@ def _start_readiness(spec, error, complete, ready, process, output, lock):
     return not reasons, reasons
 
 
-def snapshot(trial, *, feed_limit=14, skip=()):
+def snapshot(trial, *, feed_limit=14, skip=(), restarting=None):
     trial = trial_file(trial, gone_ok=True)
     spec, error = load(trial)
     _remember_output(trial, spec)
@@ -1915,7 +1932,7 @@ def snapshot(trial, *, feed_limit=14, skip=()):
     entries, _ = read_entries(trial)
     output = _output(spec, out, runs)
     output["run_again"] = {mode.replace("-", "_"): _again_runs(spec, out, mode, entries)[1] for mode in AGAIN_MODES}
-    process = _process(trial, entries, job, out, ready)
+    process = _process(trial, entries, job, out, ready, restarting)
     started = any(r["has_state"] for r in runs)
     lock_reason = ("Locked while a run or command is in progress." if job else
                    "This output folder already holds attempts of this task. Use a fresh output folder to change "
@@ -1988,7 +2005,7 @@ def _headline(snap):
         for r in runs:
             if not r["started"]:
                 continue
-            verified = f"abandoned, {r['abandoned']['short']}" if r["abandoned"] else _verified_words(r)
+            verified = ("" if r["abandoned"]["worker"] == abandoned.ELSEWHERE else "abandoned, ") + r["abandoned"]["short"] if r["abandoned"] else _verified_words(r)
             asks = r["asks"]
             parts.append(f"{r['id']}: {verified}, " + (f"{asks['count']} asks" if asks["status"] == "ready" else f"asks {asks['status']}"))
         head = f"{out['complete']} of {out['planned']} attempts finished" + ("; " + "; ".join(parts) if parts else "")
@@ -2528,23 +2545,51 @@ class Closing(Exception):
 
 
 class _Gate:
-    """Keeps a closing console from starting anything: a start passes it to edit the trial and launch."""
+    """Keeps a closing console from starting anything: a start passes it to edit the trial and launch. `outer`: a
+    gate it has to pass too."""
 
-    def __init__(self):
-        self.lock, self.closed = threading.Lock(), False
+    def __init__(self, outer=None):
+        self.lock, self.closed, self.passed, self.outer = threading.Lock(), False, False, outer
 
     def __enter__(self):
         self.lock.acquire()
-        if self.closed:
+        try:
+            if self.closed:
+                raise Closing
+            if self.outer:
+                self.outer.__enter__()
+        except Closing:
             self.lock.release()
-            raise Closing
+            raise
+        self.passed = True
 
     def __exit__(self, *_):
+        if self.outer:
+            self.outer.__exit__()
         self.lock.release()
 
     def close(self):
+        """Let nothing through from now on. Returns whether nothing went through before."""
         with self.lock:
             self.closed = True
+            return not self.passed
+
+
+class _Restart:
+    """A restart whose new attempt has not begun: it waits for the old run's end, then for the setup check. The
+    person can take it back until then. It is the event that ends that check."""
+
+    def __init__(self, app):
+        self.gate, self.closing, self.over = _Gate(app.gate), app.closing, threading.Event()
+
+    def is_set(self):
+        return self.gate.closed or self.closing.is_set()
+
+    def take_back(self):
+        if not self.gate.close():
+            return False
+        self.over.wait(10)   # the journal has the line then
+        return True
 
 
 def stop(trial, actor, on_launch=None):
@@ -3057,6 +3102,7 @@ class App:
         self.checking = threading.Event()
         self.closing = threading.Event()  # the console ends, and a readiness check with it
         self.gate = _Gate()   # closed once the console is: nothing starts after that
+        self.restart = None   # the _Restart that can still be taken back
         self.shutdown = lambda: None  # set by make_server
 
     def watch(self, proc, entry):
@@ -3078,6 +3124,11 @@ class App:
     def use_ticket(self, ticket):
         ends = self.tickets.pop(ticket, None) if isinstance(ticket, str) else None
         return ends is not None and time.monotonic() < ends
+
+    def take_back(self):
+        """Take the restart that waits back. Returns whether there was one, and its new attempt had not begun."""
+        restart = self.restart
+        return restart is not None and restart.take_back()
 
     def busy(self):
         return any(p.poll() is None for p in list(self.children.values())) or self.checking.is_set()
@@ -3179,7 +3230,8 @@ def _handler(app):
                 if path == "/api/ping":
                     return 200, {"ok": True, "trial": str(t), "pid": os.getpid()}
                 if path == "/api/state":
-                    return 200, snapshot(t, skip=set(app.children))
+                    restart = app.restart
+                    return 200, snapshot(t, skip=set(app.children), restarting=restart is not None and not restart.gate.closed)
                 if path == "/api/plan-contents":
                     return 200, plan_contents(t)
                 if path == "/api/trial-text":
@@ -3223,7 +3275,25 @@ def _handler(app):
                 return 202, {"ok": True}
             if path == "/api/stop":
                 with app.lock:  # of two Stops at once the second is refused: its signal could cut the cleanup short
-                    return 200, stop(t, "user", app.watch)
+                    waits, problem, answer = app.restart is not None and not body.get("keep_restart"), None, None
+                    try:
+                        answer = stop(t, "user", app.watch)
+                    except ConsoleError as exc:
+                        problem = exc
+                    # Whoever asks for a stop wants no new attempt. The run stops already, or it was paused and goes on
+                    # stopping now.
+                    if waits and app.take_back():
+                        return 200, {"restart_taken_back": True}
+                    if waits and problem:   # the new attempt began just now
+                        return 200, stop(t, "user", app.watch)
+                    if problem:
+                        raise problem
+                    return 200, answer
+            if path == "/api/restart-back":
+                if app.take_back() or _restart_taken_back(read_entries(t)[0]):   # pressed twice, or on two pages
+                    return 200, {"ok": True}
+                raise Conflict("too late to take the restart back: its new attempt has begun, or did not start. The Live tab "
+                               "shows which. Stop ends a run that goes on")
             if path in ("/api/again", "/api/restart"):
                 return self._again(t, path, body)
             if path == "/api/shutdown":
@@ -3286,20 +3356,29 @@ def _handler(app):
                     other_check(t)
                     _again_preflight(t, mode, plan)
                 app.checking.set()
+                waits = app.restart = _Restart(app) if restart else None
 
             def after_stop():
                 try:
                     deadline = time.time() + 15 * 60
-                    while restart and time.time() < deadline:
+                    while restart and time.time() < deadline and not waits.is_set():
                         spec, _ = load(t)
                         if not active_job(t, read_entries(t)[0], output_dir(t, spec)):
                             break
-                        time.sleep(1)
+                        time.sleep(0.5)
+                    if restart and waits.is_set():
+                        raise Closing
                     run_again(t, actor="user", via="console", mode=mode, plan=plan,
                               accept_warnings=bool(body.get("accept_warnings")), on_launch=app.watch, left=restart,
-                              gate=app.gate, stop=app.closing)
+                              gate=waits.gate if restart else app.gate, stop=waits or app.closing)
                 finally:
+                    app.restart = None
                     app.checking.clear()
+                    if restart and waits.gate.closed and not waits.gate.passed and Path(t).exists():
+                        record(t, "user", "start_blocked", taken_back=True,
+                               reason="you took the restart back before the new attempt began")
+                    if restart:
+                        waits.over.set()
             app.background(after_stop)
             return 202, {"ok": True}
 

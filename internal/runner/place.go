@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -80,6 +81,28 @@ func locate(runDir string, state, sp M) (from string, copied bool) {
 func MadeElsewhere(runDir string, state M) bool {
 	_, copied := locate(runDir, state, nil)
 	return copied
+}
+
+// CopiedAttempt is what to say of an unfinished attempt that came along in a copy
+// (`cp -r`) of its folder; "": it was made here. Its records name the worker of the
+// other folder, which may be healthy: nobody may be told to end that.
+func CopiedAttempt(runDir string, state M) string {
+	from, copied := locate(runDir, state, nil)
+	if !copied || util.S(util.Get(state, "place", "ino")) == "" {
+		return "" // an older ajx kept only the path, which does not tell a copy from a folder that was renamed
+	}
+	here := resolvePath(runDir)
+	mine := "Its worker and what its setup made belong to that folder, so there is nothing to stop or clean up here."
+	where, next := from, "How it goes there: ajx status '"+strings.ReplaceAll(filepath.Dir(filepath.Dir(from)), "'", `'"'"'`)+"'"
+	if from == "" || resolvePath(from) == here {
+		where = "another folder that was at this path"
+	}
+	if where != from || !lexists(from) {
+		mine = "That folder is not there now, and its worker may still run."
+		next = fmt.Sprintf("Only if this folder took its place: set \"place\" to \"here\" in %s and ask again; status then says "+
+			"what is left", filepath.Join(here, "state.json"))
+	}
+	return fmt.Sprintf("%s is a copy: the attempt was made in %s and was not finished when it was copied. %s %s", filepath.Base(runDir), where, mine, next)
 }
 
 // settlePlace finds out whose attempt this is, and lets the archived paths

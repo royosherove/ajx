@@ -8,6 +8,9 @@ from pathlib import Path
 from . import held_sign_in, inputfiles, older, runner, util, worker_owner
 
 
+ELSEWHERE = "elsewhere"  # the worker of a copy belongs to the folder it was copied from
+
+
 def look(run_dir, state):
     """What became of an attempt whose state says "running": {stage, worker, left, cleanup}; None when an ajx
     may be at work on it, or when nothing is running. The lock of the output folder is what an ajx at work
@@ -15,7 +18,10 @@ def look(run_dir, state):
     it since."""
     run_dir = Path(run_dir)
     stage, began = _running(state)
-    if not stage or not _left(run_dir.parent.parent, began):
+    if not stage:
+        return None
+    copied = runner.copied_attempt(run_dir, state)
+    if not copied and not _left(run_dir.parent.parent, began):
         return None
     try:
         again = util.read_json(run_dir / "state.json", {})
@@ -24,8 +30,10 @@ def look(run_dir, state):
     if _running(again) != (stage, began):  # the ajx finished between the two reads
         return None
     status = lambda name: ((state.get("stages") or {}).get(name) or {}).get("status")  # noqa: E731
-    worker, left = _worker(run_dir, state) if status("execute") else ("not_started", [])
     cleanup = {"done": "ran", "running": "cut", "interrupted": "cut", "error": "cut"}.get(status("teardown"), "not_run")
+    if copied:  # nobody here is to be stopped or cleaned up after
+        return {"stage": stage, "worker": ELSEWHERE, "left": [], "cleanup": cleanup, "older": "", "no_retry": False, "copied": copied}
+    worker, left = _worker(run_dir, state) if status("execute") else ("not_started", [])
     return {"stage": stage, "worker": worker, "left": left, "cleanup": cleanup,
             "held": held_sign_in.note_of(run_dir), "older": older.worker(state, run_dir), "no_retry": stage == "prepare" and bool(state.get("setup_started"))}
 
@@ -64,18 +72,16 @@ def _running(state):
 def _left(out, began):
     """No ajx that could have begun a stage at that time holds the output folder now, by its .lock or by the
     second lock of a run whose folder was removed. A lock of another machine proves nothing."""
-    empty = False
     try:
-        empty = not (out / ".lock").lstat().st_size
         lock = runner.lock_record(out)
-    except FileNotFoundError:
+    except (FileNotFoundError, ValueError):
         lock = runner.beside_record(out)
-    except (OSError, ValueError):
-        lock = runner.beside_record(out) if empty else "unreadable"
-    if not lock:
+    except OSError:  # who is at work is not known
+        return False
+    if runner.no_record(lock):
         return True
     host = socket.gethostname()
-    if not isinstance(lock, dict) or not host or lock.get("host") != host:
+    if not host or lock.get("host") != host:
         return False
     try:
         if not lock.get("pid") or not runner._record_runs(lock):
@@ -87,7 +93,7 @@ def _left(out, began):
 
 def may_run(found):
     """Its worker, or a program it started, runs or may still run."""
-    return bool(found) and found["worker"] not in (worker_owner.HAS_ENDED, "not_started")
+    return bool(found) and found["worker"] not in (worker_owner.HAS_ENDED, "not_started", ELSEWHERE)
 
 
 def _command(found):
@@ -100,6 +106,8 @@ def _command(found):
 
 def short(found):
     """What became of the worker, for a list."""
+    if found["worker"] == ELSEWHERE:
+        return "a copy of an attempt in another folder"
     return {"not_started": "its worker never started", worker_owner.RUNS: "its worker still runs",
             worker_owner.CHILD_RUNS: "a program its worker started still runs", worker_owner.HAS_ENDED: "its worker has ended",
             worker_owner.NOT_CERTAIN: "its worker may still run"}[found["worker"]] + _command(found)
@@ -143,6 +151,8 @@ def repair(found, spec, trial, out, run_id, own, refused=False, cli="ajx"):
 
 def text(found, run_id, how):
     """What the attempt is; how is what repair() says."""
+    if found["worker"] == ELSEWHERE:
+        return found["copied"]
     left = f": {inputfiles.listing(found['left'])}" if found["left"] else ""
     worker = {"not_started": "its worker never started",
               worker_owner.RUNS: f"its worker STILL RUNS, with no time limit{left}",
