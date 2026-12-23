@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/royosherove/ajx/internal/builtin"
+	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -308,6 +309,15 @@ func TestDockerRunnerAsksDockerHowTheWorkerEnded(t *testing.T) {
 				t.Fatalf("left %v", left)
 			}
 		})
+	}
+}
+
+func TestDockersWordsNameNoKnownSecret(t *testing.T) {
+	util.NoteSecret("DT_TOKEN", "tok-docker-truth-1", 1)
+	var said string
+	(&plugin.Ctx{Log: func(text string) { said = text }}).Say(`exec: "tok-docker-truth-1": not found`)
+	if said != `exec: "<redacted>": not found` {
+		t.Fatal(said)
 	}
 }
 

@@ -25,17 +25,10 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import spec as specmod
+from . import known_values, owncopy, spec as specmod
 from .auth_lines import ANSI, auth_errors_of
 from .base import AWS_CREDENTIAL_ENV, Auth, excerpt, probe_failure, unchecked_probe
 from .util import child_env, env_name_matches, run_shell
-
-# Values are printed only for names that are routinely non-secret; anything else shows as hidden.
-SHOWN_SUFFIXES = ("_PROFILE", "_REGION", "_LOCATION", "_PROJECT", "_PROJECT_ID", "_SUBSCRIPTION_ID", "_ACCOUNT_ID")
-SHOWN_NAMES = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "AWS_PAGER",
-               "AWS_DEFAULT_OUTPUT", "LANG", "LC_ALL", "LC_CTYPE", "TZ")
-SENSITIVE_HINTS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASS", "PWD", "CREDENTIAL", "SESSION", "COOKIE", "AUTH",
-                   "HEADER", "PRIVATE", "CERT")
 
 # Heuristic. Phrases that cloud/SaaS CLIs and SDKs print when they cannot authenticate...
 CREDENTIAL_PATTERNS = (
@@ -101,8 +94,7 @@ def shown(name, value):
     """A value for terminal output and logs: only allowlisted, non-secret-looking names show a value."""
     if value is None:
         return "<unset>"
-    up = name.upper()
-    if any(h in up for h in SENSITIVE_HINTS) or not (up in SHOWN_NAMES or up.endswith(SHOWN_SUFFIXES)):
+    if not known_values.may_show(name):
         return "<value hidden>"
     return json.dumps(value if len(value) <= 80 else value[:77] + "...")
 
@@ -136,6 +128,7 @@ def scratch_workspace(spec, tmp):
     if spec["task"].get("fixture_dir"):
         shutil.copytree(spec["task"]["fixture_dir"], ws, dirs_exist_ok=True,
                         ignore=specmod.fixture_filter(spec, ws))
+        owncopy.own_copy(spec, ws)
     ws.mkdir(exist_ok=True)
     return ws
 
@@ -150,6 +143,7 @@ def placeholder_ctx(spec, cell, auth, runner, tmp):
         quiet.mkdir(parents=True, exist_ok=True)
         env.update(specmod.SHELL_STARTUP_SKIP_ENV, ZDOTDIR=str(quiet))
         unset += list(specmod.SHELL_STARTUP_DROP)
+    owncopy.own_env(spec, tmp / "workspace", env, not specmod.environment_for(spec, cell) and runner.name != "docker")
     return {"spec": spec, "cell": cell, "run_dir": tmp, "workspace": tmp / "workspace",
             "config_dir": str(tmp / "harness-config"),
             "cache_dir": str(tmp / "cache"), "run_token": "doctor", "timeout": int(spec["trial"]["timeout_seconds"]),
@@ -198,7 +192,7 @@ def worker_view(spec, harness, auth, ctx):
     try:
         extra = harness.clean_env(ctx) or {}
     except Exception as exc:  # noqa: BLE001 - a plugin's clean_env must not break doctor or prepare
-        extra, errors = {}, [f"{harness.name}.clean_env failed: {type(exc).__name__}: {exc}"]
+        extra, errors = {}, [f"{harness.name}.clean_env failed: {known_values.error(exc)}"]
     make_env = ctx["runner"].child_env if ctx.get("environment_profile") else child_env
     process = make_env({**ctx["env"], **extra}, tuple(harness.strip_env) + tuple(ctx.get("unset_env", auth.unset())))
     layers = harness.settings_env(process, ctx["workspace"])
@@ -220,7 +214,7 @@ def shell_env(shell, env, cwd, timeout=30):
                f"{shlex.quote(sys.executable)} -I -c 'import os, sys; sys.stdout.write(chr(0).join(k + \"=\" + v for k, v in os.environ.items()))'"]
     for dump in dumpers:
         # In a session of its own: a stop or the time limit takes along what a startup file started.
-        out = run_shell(f"printf %s {_MARK}; exec {dump}", cwd, timeout=timeout, env=env, shell=shell, keep=1 << 24)
+        out = run_shell(f"printf %s {_MARK}; exec {dump}", cwd, timeout=timeout, env=env, shell=shell, keep=1 << 24, raw=True)
         if out["exit_code"] is None:
             return None
         if out["exit_code"] == 0 and _MARK in out["stdout"]:
@@ -334,7 +328,7 @@ def auth_identity(auth, env):
         takes_env = bool(inspect.signature(auth.identity).parameters)
     except (TypeError, ValueError):
         takes_env = False
-    return auth.identity(env) if takes_env else auth.identity()
+    return known_values.plugin_text(auth.identity(env) if takes_env else auth.identity())
 
 
 def probe_auth_identity(auth, env):

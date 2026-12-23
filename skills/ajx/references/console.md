@@ -229,8 +229,12 @@ the trial lives inside its own fixture, the reports, workspaces and console stat
 not copied, so they are not part of the plan and do not count toward its limit of 2000 files or 64 MB
 (see "What the fixture copy leaves out" in the skill). Folders named `__pycache__` never count.
 
-- A plan that changed after the page showed it is refused, so a change your agent made meanwhile
-  cannot be approved unseen.
+- A plan that changed after the page showed it is held, so a change your agent made meanwhile
+  cannot be approved unseen. The Start card then says what changed: the task text, the settings, the
+  starting files or the plugins, with the changed lines. Start and Run again wait until you press
+  **I have seen the changes**; the next press on Start approves the new plan. A change you saved on
+  this page, and a plan you approved in chat, need no second look. A reload in the same browser tab
+  keeps the notice.
 - The launched `ajx run --expect-plan <id>` refuses to start if the files changed between approval
   and launch.
 - A plan over that limit has no ID that would show a change: `complete` is `false`, and Start, Restart,
@@ -239,12 +243,20 @@ not copied, so they are not part of the plan and do not count toward its limit o
 
 ## Output folders, running again and stopping
 
+- **What a yes starts.** The Start card, the Run again and the Restart box name the agents they
+  start, attempt by attempt, and the most model calls that follow. An attempt is one worker run; its
+  report takes up to three more calls (the worker's own account, a reconstruction when there is none,
+  and the asks). With two or more attempts, one more call compares them. A budget covers the worker's
+  own run only, and only for an agent that enforces it: the calls for the reports are not under it.
 - **Resume and finish a report.** Start resumes an output folder with unfinished work. Its label
   says what it does: **Resume: N attempt(s) left**, or **Finish the report for r1** when the
   worker already stopped. It never runs a finished or stopped attempt again.
-- **Run again.** Once attempts exist, **Run again here** adds one more attempt in the same folder
-  with the same settings, so the results compare directly. **Run again in a fresh folder** points
-  `trial.output_dir` at a new, empty folder. Both check readiness and start.
+- **Run again.** Once attempts exist, **Run again here** adds one new attempt for each worker in the
+  same folder with the same settings, so the results compare directly. It starts only those: attempts
+  that were left before stay left, and **Resume** starts them. **Run again in a fresh folder** points
+  `trial.output_dir` at a new, empty folder and starts the attempts you planned; the ones Run again
+  added to the old folder are not repeated. Both check readiness first. When the check fails or needs
+  your acceptance, nothing starts and `trial.toml` is not touched: it is changed only when the run starts.
 - **Settings are locked once attempts exist.** The task prompt, models, time limit, budget and
   reporter stay as the attempts used them, and `ajx run` refuses a changed configuration for an
   output folder with attempts. You can still change the number of attempts and the output folder,
@@ -260,13 +272,14 @@ not copied, so they are not part of the plan and do not count toward its limit o
   already removed, offers to run it again. Success checks that a stop cuts are not run again, and
   an attempt stopped during setup never runs its worker.
 - **Restart.** While a run is in progress, **Restart** stops it the same way, waits for the
-  cleanup, then runs again here or in a fresh folder. **Restart here** also finishes the report of
+  cleanup, then runs again here or in a fresh folder. **Restart here** starts the new attempt and
+  the attempts that did not start yet. It also finishes the report of
   each stopped attempt whose worker had started, which calls the worker's model and the reporter's
   again. Like Stop, Restart can cut short a cleanup that already runs, and the new attempt then
   starts without it. Restart names the plan the Plan tab last showed you, or the plan you last
   approved when that is still the plan on disk. When the plan changed since (your agent or an
   editor changed the trial file, the task or the starting files), Restart is refused before
-  anything is stopped: look at the Plan tab, then restart. When the plan changes while the old run
+  anything is stopped: look at the Plan tab, confirm the changes there, then restart. When the plan changes while the old run
   cleans up, the new attempt does not start and the Live tab says why. When the setup check has
   warnings to accept, the Restart box has its own box to tick first; while a run is on, the Plan
   tab shows those warnings as a note with nothing to tick.
@@ -298,8 +311,10 @@ In `ajx console since`, `readiness.unchecked` is then `true`.
 
 ## Stop the console
 
-**Close console** in the page header stops the server for that trial; runs keep going. From a
-terminal:
+**Close console** in the page header stops the server for that trial; runs keep going. A start that
+is still being checked, or waits for a Restart, is not a run yet: closing drops it. The page asks before it does, and
+afterwards the page, the Activity list and `ajx console since` say that a start was dropped, also
+when the console was stopped from a terminal or killed. From a terminal:
 
 ```sh
 ajx console list                 # every console server running for you, with its link
@@ -394,10 +409,16 @@ Tell the user what needs their decision, and that you cannot see the page live. 
 - **Never approve, start, stop, restart or run again for the user.** If they approve in chat, run
   `ajx console start <trial> --plan <id> --quote "<their words>"`. Use the plan ID from `since`;
   its first 7 or more characters are enough. The command checks readiness, records the quote and
-  launches. It refuses a plan that changed after the user saw it.
+  launches. It refuses a plan that changed after the user saw it, and a quote without words
+  (`--quote ""`): exit code 2, nothing started.
+- **Name the number of agents before you ask.** `since` lists the attempts that `console start` starts
+  a worker for in `output.to_start`, and those of `console again` in `output.run_again`. Each is paid
+  work, and so are the up to three model calls for each report.
 - **Run a finished trial again when asked.** Use `ajx console again <trial> --same-folder` for one
-  more comparable attempt, or `--fresh-folder` after changed settings, with `--plan` and `--quote`.
-  Never edit `repetitions` or `output_dir` by hand for this.
+  new comparable attempt for each worker, or `--fresh-folder` after changed settings, with `--plan`
+  and `--quote`. The command prints what it starts. Attempts that were left before stay left:
+  `ajx console start` runs those. When it is refused, the trial file is as it was; give the same
+  command again after the cure. Never edit `repetitions` or `output_dir` by hand for this.
 - **Readiness warnings.** When `since` lists `readiness.warnings` with
   `warnings_need_acceptance`, show them to the user. Pass `--accept-warnings` only when they
   accepted them in their own words.
@@ -423,7 +444,7 @@ Tell the user what needs their decision, and that you cannot see the page live. 
 | `messages_for_agent` | The user's messages you have not answered with a `--reply-to` note |
 | `plan` | The plan ID (`sha`) and its approval: `none`, `valid` or `stale`, `via` console or chat. `ready_to_start` says whether the trial is ready to start; when it is `false`, `not_ready` lists why (the setup is not checked for this plan, the last check failed or warned, there is no success check, the checks all run where the worker could change them, the trial file has an error, a run is in progress or its runner died, the output folder's lock is another machine's or cannot be read, the output folder blocks a start, the plan is too large to fingerprint). At most ten warnings or problems are quoted, each clipped. Tell the user these reasons; do not call the trial ready. Not every reason stops a start: the user can still start when the only reasons are a setup that is not checked or failed its last check (a start checks it again first), warnings, or the checks. `complete` only says that the plan can be fingerprinted for approval: it does not mean ready |
 | `readiness` | The last check's status, whether it covers the current plan, and its problems |
-| `process`, `runs`, `output` | What is running; each attempt's stage, model, `exit_code`, `stop_reason`, `error` and `could_not_start`, verification, cleanup, asks and report `files`; the output folder, its `pending_reports` and `unstarted` attempts |
+| `process`, `runs`, `output` | What is running; each attempt's stage, model, `exit_code`, `stop_reason`, `error` and `could_not_start`, verification, cleanup, asks and report `files`; the output folder, its `pending_reports` and `unstarted` attempts, the attempts a start runs a worker for (`to_start`), and those `console again` would start (`run_again`: `same_folder`, `fresh_folder`) |
 | `console` | Whether the server is running, and its `url` and `results_url` |
 | `do_not` | Actions to avoid in the current state |
 
@@ -439,7 +460,7 @@ The console keeps its state in `<trial-dir>/.ajx-console/`:
 
 None of this is given to the worker: the fixture copy leaves every folder named `.ajx-console`
 out, also when the trial folder is inside the fixture. Keep the folder out of mount directories, and
-out of version control; the repository's `.gitignore` excludes it.
+out of version control: AJX puts a `.gitignore` into it for that.
 
 ## Limits
 

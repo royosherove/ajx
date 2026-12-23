@@ -198,11 +198,15 @@ func holdsOne(text []byte, words [][]byte) bool {
 	return false
 }
 
+// hideLine is Hide for a line, or a piece that may begin inside a value, before
+// it is clipped: half a value is not found any more.
+func hideLine(line string) string { return HideTail(line, RuneLen(line)) }
+
 func (s *AuthScan) add(line []byte) {
 	if len(s.lines) >= authKept || !holdsOne(line, authPhrases) {
 		return
 	}
-	for _, found := range AuthErrorLines(toValidUTF8(string(line))) {
+	for _, found := range AuthErrorLines(hideLine(toValidUTF8(string(line)))) {
 		if !Contains(s.lines, found) && !(passedTest.MatchString(found) && s.passed >= 5) {
 			if passedTest.MatchString(found) {
 				s.passed++ // a long list of them must not fill the place of an error
@@ -304,7 +308,7 @@ func authErrorsOf(res M, tests bool, streams ...string) []string {
 	for _, stream := range streams {
 		lines := Strings(seen[stream])
 		if len(lines) == 0 {
-			lines = AuthErrorLines(Str(res[stream]))
+			lines = AuthErrorLines(Hide(Str(res[stream])))
 		}
 		for _, line := range lines {
 			if len(out) < 5 && !Contains(out, line) && !(tests && passedTest.MatchString(line)) {

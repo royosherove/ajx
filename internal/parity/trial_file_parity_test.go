@@ -131,7 +131,7 @@ func TestParityWindowsLineEndsMeanTheSame(t *testing.T) {
 			}
 			os.WriteFile(inputs, []byte(strings.ReplaceAll(text, digest(`one\ntwo`), digest(`one\r\ntwo`))), 0o644)
 			f.write(f.text() + "# a remark" + ends)
-			if again := runCLI(t, which, f.dir, "run", f.trial, "--stages", "verify"); strings.Contains(again.stdout+again.stderr, "changed") || again.code != res.code {
+			if again := runCLI(t, which, f.dir, "run", f.trial, "--stages", "measure"); strings.Contains(again.stdout+again.stderr, "changed") || again.code != res.code {
 				t.Errorf("%s with %q: a folder an older ajx made is refused: %+v", which, ends, again)
 			}
 			f.write(strings.Replace(f.text(), "! grep", "grep", 1))

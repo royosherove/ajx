@@ -17,11 +17,12 @@ try:
 except ImportError:  # no kernel file lock on this platform
     fcntl = None
 
-from . import __version__, envcheck, inputfiles, mdlite, plugins, report_ui
+from . import __version__, envcheck, inputfiles, known_values, mdlite, plugins, report_ui
 from .base import auth_redactor
 from .evidence import FINAL_MESSAGE_FILE, final_message
 from .spec import SpecError, takes
-from .util import SKILL_ROOT, now, read_json, sha256_bytes, sha256_file, skill_fingerprint, write_json, write_page
+from .util import (SKILL_ROOT, now, own_folder, read_json, sha256_bytes, sha256_file, skill_fingerprint, write_json,
+                   write_page)
 
 page = report_ui.page
 
@@ -201,7 +202,9 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
     problem = envcheck.worker_problem(state)
     if ex.get("docker_note"):
         limitations.append(ex["docker_note"])
-    limitations += credential_limitations(env, verify, state.get("teardown"))
+    cleanup = "teardown,release,render,archive" if state.get("environment") else "teardown,render"
+    limitations += credential_limitations(env, verify, state.get("teardown"),
+                                          f"redo with ajx run trial.toml --runs {cell['id']}-r{rep} --stages {cleanup}")
     profiles = profile_records(run_dir, state, cell)
     limitations += report_ui.profile_limitations(profiles)
     if report_ui.cleanup_problem(profiles.get("environment_cleanup")):
@@ -294,6 +297,15 @@ TEARDOWN_PROBLEMS = {
 }
 
 
+def repair_command(stages, run_id, named):
+    """The command that makes again what is missing of one attempt's report, and starts nothing for another attempt:
+    the named stages when what they are made from is there, else what is left of a report that was stopped. "" when
+    the attempt's task never ran. `stages` maps each stage to its status."""
+    if stages.get("narrate" if named.startswith("extract") else "measure") == "done":
+        return f"ajx run <trial> --runs {run_id} --stages {named}"
+    return f"ajx run <trial> --runs {run_id}" if stages.get("execute") in ("done", "error", "interrupted") else ""
+
+
 _CONTAINER_GONE = "its container is removed, so the commands that ran in it cannot be repeated"
 
 
@@ -330,8 +342,9 @@ def left_container(state, run_id):
         return f"container {name} does not carry this run's labels, so ajx did not touch it; look at it before you remove it"
     host = environment.get("docker_host")
     docker = "docker" if host in (None, "", "unix:///var/run/docker.sock") else f"docker --host {shlex.quote(host)}"
-    # A teardown that never ran: a plain rerun runs it first.
-    again = "" if ((state.get("stages") or {}).get("teardown") or {}).get("status") == "error" else " --stages release,archive"
+    # A teardown that never ran comes first.
+    again = " --stages " + ("teardown,release,render,archive" if
+                            ((state.get("stages") or {}).get("teardown") or {}).get("status") == "error" else "release,archive")
     return (f"container {name} is not confirmed removed and may still run: remove it with `{docker} rm -f {name}`, "
             f"or let ajx try again: `ajx run <trial> --runs {run_id}{again}`")
 
@@ -347,12 +360,12 @@ def teardown_record(state, spec):
     return {k: summary.get(k) for k in ("status", "commands", "failed")} | {"auth_error_lines": len(summary.get("auth_errors") or [])}
 
 
-def credential_limitations(env, verify, teardown):
+def credential_limitations(env, verify, teardown, redo):
     """Limitations for anything that makes the recorded environment, verification or cleanup untrustworthy."""
     out = []
     problem = TEARDOWN_PROBLEMS.get((teardown or {}).get("status"))
     if problem:
-        redo = _CONTAINER_GONE if teardown_gone(env) else "redo with --stages teardown,render"
+        redo = _CONTAINER_GONE if teardown_gone(env) else redo
         out.append(f"cleanup: {problem}; resources the task created outside the workspace may still exist "
                    f"(see teardown.json; {redo})")
     names = verify.get("checks_with_auth_errors") or []
@@ -371,7 +384,8 @@ def review_status(run_dir, state):
     run_dir = Path(run_dir)
     asks = read_json(run_dir / "asks.json", {})
     journey_ok = (run_dir / "journey.md").exists() and state.get("journey_provenance") not in (None, "unavailable")
-    asks_ok = asks.get("extraction_status") == "ok"
+    # later_extraction: a later try brought nothing, so these asks are those of before
+    asks_ok = asks.get("extraction_status") == "ok" and not asks.get("later_extraction")
     return "ready" if journey_ok and asks_ok else "incomplete"
 
 
@@ -442,10 +456,19 @@ def asks_markdown(run, asks_data, tel):
              "sums over the referenced events, computed by ajx, per ask; events shared between asks are listed so the "
              "overlap is visible (run-level totals in measurements.json count each event once). Priorities are "
              "rationales, not scores.", ""]
-    status = asks_data.get("extraction_status", "unknown")
-    if status != "ok":
+    status, stages = asks_data.get("extraction_status", "unknown"), run.get("stages") or {}
+    again = (f"Extract them again with `ajx run <trial> --runs {run['run_id']} --stages extract,measure,render`: one reporter "
+             "model call for this attempt, and one more to group the asks when two or more attempts have some.")
+    if stages.get("narrate") not in (None, "done") and not (status == "ok" and not asks_data.get("later_extraction")):
+        again = (f"Try the journey and the asks again with `ajx run <trial> --runs {run['run_id']}`: up to three model calls for "
+                 "this attempt, and one more to group the asks when two or more attempts have some.")
+    elif str(status).startswith("skipped"):
+        again = "There is no journey to extract them from, so a rerun makes none."
+    if status == "ok" and asks_data.get("later_extraction"):
+        lines += ["## The last extraction did not end well", "", f"The asks below are those of an earlier extraction. {again}", ""]
+    elif status != "ok":
         lines += ["## Extraction did not complete", "", f"Status: **{status}**. No asks were extracted; this is a reporting "
-                  "failure, not evidence of a clean run. Rerun with `ajx run <trial> --stages extract,measure,render`.", ""]
+                  f"failure, not evidence of a clean run. {again}", ""]
     elif asks_data.get("no_obstacles_observed") and not asks:
         lines += ["## No obstacles observed", "", "The journey and telemetry show no supported ask. This is a legitimate result.", ""]
     elif not asks:
@@ -779,13 +802,14 @@ def report_lock(out, log):
             os.close(fd)
 
 
-def matrix_report(spec, synthesize=True, log=print, fresh=False, changed_since=""):
-    """Write matrix.json, matrix.md and index.html. `fresh` makes a new synthesis even when the kept one is current."""
+def matrix_report(spec, synthesize=True, log=print, fresh=False, changed_since="", kept_only=False):
+    """Write matrix.json, matrix.md and index.html. `fresh` makes a new synthesis even when the kept one is current;
+    `kept_only` shows the kept one when it is current and never calls the model."""
     with report_lock(Path(spec["trial"]["output_dir"]), log):
-        return _matrix_report(spec, synthesize, log, fresh, changed_since)
+        return _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only)
 
 
-def _matrix_report(spec, synthesize, log, fresh, changed_since):
+def _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only):
     out = Path(spec["trial"]["output_dir"])
     found = _foreign_reports(out)
     if found:
@@ -833,9 +857,9 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since):
     clusters = None
     if synthesize and (len(rows) > 1 or fresh):
         try:
-            clusters = synthesize_clusters(spec, out, rows, log, fresh)
+            clusters = synthesize_clusters(spec, out, rows, log, fresh, kept_only)
         except Exception as exc:  # noqa: BLE001
-            log(f"synthesis skipped: {exc}")
+            log(f"synthesis skipped: {known_values.message(exc)}")
     matrix = {"schema_version": 1, "trial": {k: spec["trial"][k] for k in ("id", "product", "repetitions", "parallel", "order_seed")},
               "plan": plan, "consistency": consistency, "runs": rows, "cells": cells, "clusters": clusters, "generated_at": now()}
     # Asked again: the reporter call takes a while, and another step may have written here meanwhile.
@@ -974,10 +998,10 @@ def _number_clusters(data, known):
     return clusters
 
 
-def synthesize_clusters(spec, out, rows, log, fresh=False):
+def synthesize_clusters(spec, out, rows, log, fresh=False, kept_only=False):
     """Group related asks across runs. The synthesis an earlier report kept is used when nothing it was
     made from has changed; otherwise, or with `fresh`, the reporter is asked (one model call) and a
-    good answer is kept. None when fewer than two runs have asks to compare."""
+    good answer is kept. With `kept_only` it is never asked. None when fewer than two runs have asks to compare."""
     from . import reporter
     registers, known = [], set()
     for r in rows:
@@ -1000,9 +1024,12 @@ def synthesize_clusters(spec, out, rows, log, fresh=False):
     if kept is not None and not fresh:
         log("synthesis: nothing it was made from has changed; the kept one is used, no model call")
         return kept
+    if kept_only:
+        log("synthesis: not made, the named stages make no model call for it; `ajx report <trial>` makes it with one")
+        return None
     log("synthesis: one reporter model call to group the asks across runs")
     try:
-        syn_dir.mkdir(exist_ok=True)
+        own_folder(syn_dir, ours=(syn_dir / "clusters.json").is_file(), top=out, siblings=True)
         res = reporter._reporter_call(spec, syn_dir, "synthesize", prompt, schema)
         if res["proc"].get("is_error"):
             raise ValueError("reporter returned an invalid clustering response")
@@ -1016,6 +1043,6 @@ def synthesize_clusters(spec, out, rows, log, fresh=False):
     except Exception as exc:  # noqa: BLE001
         if kept is None:
             raise
-        log(f"synthesis: the new call failed ({exc}); the kept one is used")
+        log(f"synthesis: the new call failed ({known_values.message(exc)}); the kept one is used")
         return kept
     return clusters

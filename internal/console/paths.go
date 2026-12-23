@@ -279,9 +279,16 @@ const StateDirName = ".ajx-console"
 // StateDir is <trial-dir>/.ajx-console, created (mode 0700) when missing.
 func StateDir(trial string) string {
 	d := filepath.Join(filepath.Dir(trial), StateDirName)
-	_ = os.Mkdir(d, 0o700)
+	if _, known := knownStateDirs.Load(d); !known || !isDir(d) {
+		_, _ = util.OwnFolder{Ours: true, Mode: 0o700}.Make(d) // the page's key and what the runs printed lie here
+		knownStateDirs.Store(d, true)
+	}
 	return d
 }
+
+// knownStateDirs: where it is settled whether git leaves the folder out. A page
+// asks for the folder all the time.
+var knownStateDirs sync.Map
 
 // writePrivate writes JSON readable only by the user (the server file carries the page's session key).
 func writePrivate(path string, data any) error {
@@ -763,35 +770,52 @@ func planParts(trial string, sp M) (M, string, string, error) {
 	h := io.MultiWriter(plan, rest)
 	plan.Write([]byte("ajx-console-plan-2\x00trial\x00"))
 	plan.Write(data)
+	parts := M{"trial": sha256Hex(data), "prompt": sha256Hex(nil), "files": "", "plugins": ""}
 	h.Write([]byte("\x00prompt\x00"))
 	if pp := promptPath(trial, sp); pp != "" && isFile(pp) {
 		if b, err := os.ReadFile(pp); err == nil {
 			h.Write(b)
+			parts["prompt"] = sha256Hex(b)
 		}
 	}
 	complete, covers := true, []any{"trial.toml", "the task prompt"}
-	fixture, notCopied := "", pluginCache
+	roots, notCopied := planRoots(trial, sp), pluginCache
 	if sp != nil {
-		fixture, notCopied = util.S(util.Get(sp, "task", "fixture_dir")), spec.FixtureLeavesOut(sp)
+		notCopied = spec.FixtureLeavesOut(sp)
 	}
 	for _, part := range []struct {
-		label, root string
-		leaveOut    func(path string) bool
+		label, key string
+		leaveOut   func(path string) bool
 	}{
-		{"the starting files", fixture, notCopied},
-		{"the trial's plugins", filepath.Join(filepath.Dir(trial), "plugins"), pluginCache},
+		{"the starting files", "files", notCopied},
+		{"the trial's plugins", "plugins", pluginCache},
 	} {
-		if part.root != "" && isDir(part.root) {
+		if root := roots[part.key]; root != "" {
 			// The trial file is covered above; inside the fixture it must not count twice, or run again's
 			// own edit of it would look like a change to the starting files.
-			digest, ok := treeDigest(part.root, part.leaveOut, resolvePath(trial))
+			digest, ok := treeDigest(root, part.leaveOut, resolvePath(trial))
 			h.Write([]byte("\x00" + part.label + "\x00" + digest))
+			parts[part.key] = digest
 			complete = complete && ok
 			covers = append(covers, part.label)
 		}
 	}
-	return M{"sha": hex.EncodeToString(plan.Sum(nil)), "complete": complete, "covers": covers},
+	return M{"sha": hex.EncodeToString(plan.Sum(nil)), "complete": complete, "covers": covers, "parts": parts},
 		sha256Hex(data), hex.EncodeToString(rest.Sum(nil)), nil
+}
+
+// planRoots are the folders a plan covers, by the name of their part; one that is not there is left out.
+func planRoots(trial string, sp M) map[string]string {
+	roots := map[string]string{"plugins": filepath.Join(filepath.Dir(trial), "plugins")}
+	if sp != nil {
+		roots["files"] = util.S(util.Get(sp, "task", "fixture_dir"))
+	}
+	for key, root := range roots {
+		if root == "" || !isDir(root) {
+			delete(roots, key)
+		}
+	}
+	return roots
 }
 
 // PlanSha is the plan id as proof of what was looked at: `ajx run

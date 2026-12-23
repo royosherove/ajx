@@ -628,8 +628,8 @@ func processName(pid int) string {
 // so: this is also read from a record of last week, and then the numbers can
 // belong to anybody.
 func UnprovenReason(record string) string {
-	var rec ProcessRecord
-	if readProcessJSON(record, &rec) != nil || len(rec.Left) == 0 {
+	rec, err := readLaunch(record)
+	if err != nil || len(rec.Left) == 0 {
 		return "the worker's process group has ended; ajx saw no other process of the worker, and cannot prove that there is none"
 	}
 	when, way := "", "If you do not need them, look for them by name: the numbers can belong to other programs now."
@@ -658,8 +658,8 @@ func pidsOf(names []string) (pids []string) {
 // that no descendant is left. False for an owner that was killed, that ran on
 // a system without such proof, or that an older ajx started.
 func RecordedFamilyEnded(record string) bool {
-	var rec ProcessRecord
-	return readProcessJSON(record, &rec) == nil && rec.Stopped && rec.Descendants == "none"
+	rec, err := readLaunch(record)
+	return err == nil && rec.Stopped && rec.Descendants == "none"
 }
 
 // lastWord is what the record's owner left when it ended; false when it left

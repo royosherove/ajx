@@ -142,6 +142,7 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			return 2, err
 		}
 		plugin.Load(filepath.Dir(util.S(sp["path"])))
+		spec.NoteSecrets(sp)
 		r.doc["trial"] = sp["path"]
 	} else {
 		plugin.Load("")
@@ -604,7 +605,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		reporterProblems = pythonAuthProblems(reporterAuth)
 	} else {
 		reporterProblems = reporterAuth.Problems(nil)
-		reporterProbe = probeAuth(reporterAuth, util.ChildEnv(reporterAuth.Env(), reporterAuth.Unset()))
+		reporterProbe = probeAuth(reporterAuth, util.ChildEnv(plugin.AuthEnv(reporterAuth), reporterAuth.Unset()))
 	}
 	first := signInFirst(sp)
 	if len(reporterProblems) > 0 && first != "" && onlySavedSignInMissing(reporterAuth) && !offline {
@@ -899,7 +900,9 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		if profile != nil {
 			addGroup(managed.ChildEnv(pctx.CheckEnv, pctx.UnsetEnv), cell, ti, pctx, false, unsigned)
 		} else {
-			addGroup(envcheck.CommandEnv(spec.WorkerEnv(sp, cell, auth), auth.Unset(), "doctor", sp), cell, ti, nil, false, false)
+			env := spec.WorkerEnv(sp, cell, auth)
+			spec.OwnEnv(sp, ws, env, true)
+			addGroup(envcheck.CommandEnv(env, auth.Unset(), "doctor", sp), cell, ti, nil, false, false)
 		}
 
 		cellDoc["auth"] = util.M{"profile": ab.Profile, "type": auth.Name(), "env_names": strs(util.SortedKeys(auth.Env())),

@@ -259,6 +259,13 @@ class WorkerInTheDockerRunnerTest(stand_in.StandInDockerCase):
                 self.assertIn("Docker gave no answer", problem)
                 self.assertEqual(proc["exit_code"], 7)
 
+    def test_dockers_words_name_no_known_secret(self):
+        from ajx import known_values, util
+        known_values.note("DT_TOKEN", "tok-docker-truth-1")
+        said = []
+        util.say({"log": said.append}, 'exec: "tok-docker-truth-1": not found')
+        self.assertEqual(said, ['exec: "<redacted>": not found'])
+
     def test_a_restart_policy_is_refused(self):
         from ajx.builtin.generic import _without_removal
         args = ["--rm=1", "--name", "img", "--restart", "no"]

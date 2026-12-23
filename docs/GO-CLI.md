@@ -354,7 +354,7 @@ changes the exit code.
 | `compare --json` | `ok`, `exit_code`, `before` and `after` (`path`, `attempts`, `asks`: distinct asks, `null` when unknown; `runs[]`: `run_id`, `state`, `asks_known`, `asks`, `verified`, `harness`, `model`, `product_version`), `fair`, `differences[]` (`what`, `before[]`, `after[]`), `not_checked[]`, `warnings[]`, `asks` (`compared`, `counts.before`: `gone`, `still_there`, `may_be_same`; `counts.after`: `new`, `still_there`, `may_be_same`; `gone[]` and `new[]`: asks with `id`, `run_id`, `title`, `requested_behavior`, `recheck`, `attempts`, `seen_in[]`; `still_there[]` and `may_be_same[]`: pairs with `before`, `after`, `title_similarity`, `behavior_similarity`, `overall_similarity`, and for a doubtful pair `before_also_still_there`, `after_also_still_there`), `measured` (`attempts`, `verified`: per side `attempts`, `recorded`, `succeeded`; `metrics[]`: `name`, `before` and `after` with `values[]` and `median`, `change`), `caveats[]` |
 | `run --json` | `ok`, `exit_code`, `output_dir`, `matrix_report`, `markdown`, `order[]`, `status` (the `status --json` document); with `--dry-run`, `plan` (the matrix plan) and `warnings[]` (`cell`, `text`) |
 | `report --json` | `index`, `matrix_markdown`, `matrix_json`, `runs_rendered[]`, `synthesis`, `changed_since[]` |
-| `export --json` | `run_id`, `dest`, `files[]`, `replacements` (label to count), `replacement_order[]`, `warnings[]`, `changed_since[]` (as `status`; not with `--ask`); with `--ask ASK-001 --format issue` (one ask as `<dest>/ASK-001-issue.md`, a Markdown text for a tracker or a coding agent) also `ask_id`, `format`, `masked` (kind to count) and `masked_order[]`. That text is masked by pattern only (private keys, tokens and passwords, account and user names, home folders, e-mail addresses): the count goes to standard error, and the text must be read before it is pasted anywhere. Not covered: the token shapes it knows are the common ones, not a complete list, and a password after a flag whose name does not say so (`-p`, `-a`) is masked only for the everyday tools in AJX's table (redis, mongo, mysql, SQL Server, cassandra, ldap and other database command lines, curl and httpie, docker, podman, helm and cloud `login`, zip, unzip, 7z, rar, openssl, `ssh-keygen`, `sshpass` and more), not for a tool that is not in it, and not for a password with no flag in front (`vault login VALUE`, `htpasswd -b file user VALUE`), unless it follows the name of a secret in a config command (`aws configure set aws_secret_access_key VALUE`). It does not mask a value sent to a command's input in any way but these: one `echo` or `printf` of up to 200 characters piped into the command (`echo VALUE \| docker login --password-stdin`), `<<<`, or a here-document whose end word (letters, digits, `_`) stands on a line of its own within 100 lines, each for a command line that names stdin, login, a password, a passphrase, a secret, a token or a credential, or `kinit`, `cryptsetup`, `htpasswd`, `ssh-add`, `sudo -S` or `-fd 0`, a header whose name does not end in authorization or `-Key` and does not hold cookie, token, secret, password or api-key, a long random string with no name and no known prefix, or `name@host`. AJX never files it |
+| `export --json` | `run_id`, `dest`, `files[]`, `replacements` (label to count), `replacement_order[]`, `warnings[]`, `changed_since[]` (as `status`; not with `--ask`); with `--ask ASK-001 --format issue` (one ask as `<dest>/ASK-001-issue.md`, a Markdown text for a tracker or a coding agent) also `ask_id`, `format`, `masked` (kind to count) and `masked_order[]`. That text is masked by pattern only (private keys, tokens and passwords, account and user names, home folders, e-mail addresses): the count goes to standard error. Every pattern can miss a secret, so the text says so at its top and must be read before it is pasted anywhere. What is hidden: the value that belongs to a name such as password, token, secret or key, however the two are written (`NAME=VALUE`, a flag, a "value" field beside a "name" field, the lines under a name, a table column, an XML element, a Kubernetes Secret, an SQL statement); a word that looks like a secret (letters and digits mixed) near such a name or in what a command that names one printed; common token shapes; the password argument of everyday tools (`mysql -pVALUE`, `redis-cli -a VALUE`, `vault login VALUE`); a value sent to a login command's input; and the same value again elsewhere in the text. This also hides some harmless words near such names. Not covered: a password made of letters alone, or that reads like words, in a sentence, or where it stands again with no name; a random value of lowercase letters and digits alone (`openssl rand -hex 32`) with no name near it; and a password that a tool AJX does not know takes without a name. AJX never files it |
 | `init --json` | `dir`, `trial_file`, `prompt_file`, `prompt_sha256`, `written[]`, `kept[]`, `trial_id`, `harness`, `reporter`, `valid`, `problem`, `missing[]`, `next[]`, `next_argv[]`, `next_when[]`, `next_note`, `template`, `templates[]`, `warnings[]` (`cell`, `text`) |
 | `plugins --json` | `harness[]`, `auth[]`, `runner[]`, `check[]` (`name`, `source`, and the same attributes as the text listing), `notes[]` |
 | `version --json` | `version`, `implementation`, `build`, `skill_fingerprint`, `skill_resources` |
@@ -776,7 +776,12 @@ report, not as proof against a worker that tries to cheat.
 - Harnesses, auth profiles and setup commands must themselves work without
   interaction. `ajx ci` cannot make an interactive login unattended.
 
-Keep the whole output folder as a CI artifact, including on failure.
+Keep the whole output folder as a CI artifact, including on failure. It holds no
+file that your git ignores and no `.git` folder
+([what is not kept](../skills/ajx/references/artifacts.md#what-is-not-kept-of-the-workspace)).
+It does hold what the agent read, ran and printed: give it to no one who may not see that, and
+note that anyone can download the artifacts of a public repository.
+
 Do not delete `state.json` to force another run. An existing attempt with missing
 state is an integrity error: `run`, `ci`, `status` and `results` refuse it (exit 2).
 What tells the two cases apart is the run folder. A run makes the folder of
@@ -828,8 +833,10 @@ The record is `input-files.json` in the output folder: a digest per file, and no
 setting's value. The digests of the settings, and of files whose name says that they
 hold a secret (`.env`, `*.pem`, `token.txt`), are made with a random key that stays in
 `.ajx-console/settings.key` beside the trial file, so nobody can test guesses against
-them in a shared output folder. (`matrix-plan.json` holds a digest of the whole trial
-file, as before.) When that key is gone (`git clean`, another
+them in a shared output folder. The digest in `state.json` of the conditions of an
+attempt in a named environment is made with the same key when its cell sets `env`
+values; that of an older ajx is replaced by the next run. (`matrix-plan.json` holds
+a digest of the whole trial file, as before.) When that key is gone (`git clean`, another
 checkout) and the trial file changed as well, the settings cannot be compared and the
 folder is refused; with the same trial file it is not needed.
 
@@ -856,10 +863,28 @@ outside the named cells is refused the same way. A request for named attempts
 is not a new plan: `matrix-plan.json` keeps the attempt order an earlier run
 recorded, and `--dry-run` prints that recorded order.
 
+`--stages S` starts only what S names. A stage that cannot be done again is
+refused and does nothing: `prepare` and `execute` of an attempt that had them
+(in Go the whole request, with exit code 2; in Python that attempt), and `narrate` after the workspace was archived or
+the environment released. An option that is given but empty (`--cells ""`,
+`--stages ""`, `--runs ""`; for `ajx ci` also `--policy ""` and
+`--min-success-rate ""`), as a script's unset variable makes it, is refused with
+exit code 2.
+
+An extraction that failed is an `error`: the run ends with exit code 1, and the
+attempt's `asks.md` names the command that repairs it. A plain `ajx run` asks
+again too, with one reporter call for each such attempt. When a later extraction
+fails or is stopped, the asks of an earlier good one stay, and `asks.md` and the
+report page say so (`later_extraction` in `asks.json` holds how the later one
+ended). The journey has the same rule: the worker's own account is
+replaced only by a new own account, never by a reconstruction, and any told
+journey only by another one. A `narrate` that brings none is an `error`.
+
 Re-running `extract` calls the reporter model once per attempt it acts on.
 Unless `--no-synthesis` is given, the matrix report is then rebuilt with one
 more reporter call (the synthesis that groups asks across all attempts) when
-two or more attempts have asks and those changed. So `--runs ONE --stages extract,measure,render`
+two or more attempts have asks and those changed. No other stage leads to that
+call. So `--runs ONE --stages extract,measure,render`
 makes at most two model calls. The synthesis reads the other attempts' asks and
 does not change their files. The console's per-attempt buttons run exactly this
 command, and the confirm box states these calls.
@@ -910,6 +935,7 @@ of what it was made from, and both CLIs read it.
 | an attempt with asks was added or removed, the text of an ask that is sent to the model changed (title, status, requested behavior, the first 400 characters of what was observed), or the `[reporter]` settings, its sign-in profile or the prompt changed | one |
 | the last call failed, or the kept file does not fit its form or is from AJX 1.2.3 or older | one |
 | `clusters.json` is cut, or another tool wrote it | none; the report stops and names the file: move it away |
+| `ajx run --stages ...` in which no attempt extracted asks | none; the kept one is shown when it is current, but not when only cleanup stages are named (`teardown`, `release`, `render`, `archive`) |
 | `ajx report --new-synthesis` | one, also when nothing changed; if it fails, a kept one that is still current is shown |
 | `--no-synthesis`, and the console's **Rebuild reports** | none; the page has no synthesis, and the kept one stays for a later report |
 
@@ -977,10 +1003,12 @@ ajx completion fish | source           # fish
 ## Known differences from the Python CLI
 
 - **Python plugins are not executed.** The Go CLI cannot load `plugins/*.py`. A
-  trial whose harness or check comes from one fails `ajx validate` and `ajx run`
-  (exit 2) with a message naming the plugin, and `ajx doctor` lists it as a
-  problem. Declarative `[adapters.*]` harnesses and `[auth.*]` profiles work in
-  both CLIs. The console demo's simulated worker is built in.
+  trial whose harness, check or auth (of a cell or the reporter) comes from one
+  fails `ajx validate`, `ajx run`, `ajx run --dry-run` and `ajx ci` (exit 2) with
+  a message naming the plugin, before anything starts, and `ajx doctor` lists it
+  as a problem. Run such a trial with the Python CLI (`ajx-python`). Declarative
+  `[adapters.*]` harnesses and `[auth.*]` profiles work in both CLIs. The console
+  demo's simulated worker is built in.
 - An `[auth.*] identity_cmd` or an adapter `version` that is not a list of
   strings: the Go CLI refuses the trial file (exit 2); the Python CLI loads it
   and `ajx doctor` fails that check when a cell or the reporter uses it and the

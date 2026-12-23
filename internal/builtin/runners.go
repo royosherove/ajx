@@ -43,6 +43,7 @@ type LocalRunner struct{ plugin.RunnerBase }
 type DockerRunner struct {
 	plugin.RunnerBase
 	launchEnv map[string]string // the environment docker create ran with: the stop must reach the same daemon
+	container string            // the one this ajx made and has not removed: its record can go with the run folder
 	unstopped M                 // an unconfirmed stop, kept so one `ajx run` waits for docker once, not at every step
 }
 
@@ -205,6 +206,7 @@ func (r *DockerRunner) PrepareWorker(ctx *plugin.Ctx, argv []string, env map[str
 		_, _, _ = dockerCall(nil, 10*time.Second, env, "rm", "-f", "-v", id)
 		return nil, err
 	}
+	r.container = id
 	return []string{"docker", "start", "-a", "-i", id}, nil
 }
 
@@ -216,13 +218,15 @@ func (r *DockerRunner) StopWorker(ctx *plugin.Ctx) M {
 	}
 	path := dockerRecordPath(ctx)
 	data, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(err, fs.ErrNotExist) && r.container == "" {
 		return nil
 	}
 	var rec struct {
 		ID string `json:"id"`
 	}
-	if err == nil {
+	if r.container != "" {
+		rec.ID, err = r.container, nil
+	} else if err == nil {
 		err = json.Unmarshal(data, &rec)
 	}
 	if err != nil || !dockerID.MatchString(rec.ID) {
@@ -245,6 +249,7 @@ func (r *DockerRunner) StopWorker(ctx *plugin.Ctx) M {
 			}
 		case strings.Contains(strings.ToLower(errText), "no such container"):
 			_ = os.Remove(path)
+			r.container = ""
 			return M{"confirmed": true, "container": rec.ID, "status": status}
 		default:
 			last = errText

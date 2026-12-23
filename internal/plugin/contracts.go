@@ -204,6 +204,7 @@ func (b *BaseHarness) Run(ctx *Ctx, argv []string, stage string, o RunOpts) (M, 
 			until = began.Add(time.Duration(timeout) * time.Second)
 		}
 		if problem, err = settler.SettleWorker(ctx, fullArgv, ctx.RunDir+"/"+stage+".stderr.txt", proc, until); problem != "" && err == nil {
+			problem = util.Hide(problem) // it can repeat the program's arguments
 			proc["runner_problem"], proc["exit_code"] = problem, nil
 			err = errors.New(problem)
 		}
@@ -266,7 +267,38 @@ func (b *BaseHarness) SafeArgv(ctx *Ctx, argv []string, hide []string) []string 
 }
 
 // Redacted stands in a record for a value ajx resolved for an auth setting.
-const Redacted = "<redacted>"
+const Redacted = util.Redacted
+
+// AuthEnv is auth.Env(), and util.Hide gets every value the profile brings: a
+// command can print it.
+func AuthEnv(auth Auth) map[string]string {
+	env, b := auth.Env(), auth.Base()
+	for name, value := range env {
+		util.NoteSecret(name, value, util.LongSecret)
+	}
+	names := append([]string{}, b.RequiredEnv...)
+	for _, name := range b.ModelEnv {
+		if util.NamesASecret(name) {
+			names = append(names, name)
+		}
+	}
+	for _, v := range util.List(b.Conf["args"]) {
+		names = append(names, EnvRefs(util.S(v))...)
+	}
+	for key, v := range util.Map(b.Conf["env"]) {
+		for _, ref := range EnvRefs(util.S(v)) {
+			if util.NamesASecret(key) {
+				util.NoteSecret(key, os.Getenv(ref), 1)
+			} else {
+				names = append(names, ref)
+			}
+		}
+	}
+	for _, name := range names {
+		util.NoteSecret(name, os.Getenv(name), 1)
+	}
+	return env
+}
 
 // AuthRedactor returns a function that hides auth's values in one argument
 // (Python base.auth_redactor). Hidden: every value a ${VAR} in the profile's

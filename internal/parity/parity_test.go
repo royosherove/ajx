@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -258,6 +259,7 @@ func TestParityUsageErrors(t *testing.T) {
 		{"console", "wait", "t", "--timeout", "1.5"}, {"run", "t", "--dry-run=1"}, {"console", "note", "t"},
 		{"init"}, {"init", "x"}, {"export", "x"}, {"run", "x", "--cells"}, {"run", "x", "--runs"}, {"console", "stop", "--a", "--bogus"}, // --bogus fails the parse even if --a were ever taken for --all
 		{"init", "--prod", "p", "x"},
+		{"console", "start", "t", "--plan", "p", "--quote", ""}, {"console", "again", "t", "--plan", "p", "--quote", " \u200b", "--same-folder"},
 		{"status", "x", "-h-"}, {"status", "x", "-hh=1"},
 	} {
 		py, gov := runCLI(t, "py", dir, args...), runCLI(t, "go", dir, args...)
@@ -1771,6 +1773,104 @@ func TestParityAuthValuesStayOutOfTheRecord(t *testing.T) {
 	}
 }
 
+// TestParityKnownValuesStayOutOfErrors: a failing command of the trial prints
+// the auth value, as it is and encoded, and an http check has it in its url.
+// Neither CLI may put it into a file or on the terminal.
+func TestParityKnownValuesStayOutOfErrors(t *testing.T) {
+	loud := `printf '%s %s ' \"$GATEWAY_KEY\" --pin=$PIN >&2; printf %s \"me:$GATEWAY_KEY\" | base64 >&2; exit 3`
+	encoded := base64.StdEncoding.EncodeToString([]byte("me:" + paritySecret))[4:24]
+	for _, kind := range []string{"preflight", "setup", "teardown", "verify"} {
+		base, py, gov, dirs := demoCopies(t, func(base, d string) {
+			body, _ := os.ReadFile(filepath.Join(d, "trial.toml"))
+			text := strings.TrimRight(string(body), "\n") + "\nauth = \"gateway\"\n\n[auth.gateway]\ntype = \"env\"\n" +
+				"env = { GATEWAY_KEY = \"${AJX_PARITY_SECRET}\", PIN = \"${AJX_PARITY_PIN}\" }\n\n[[" + kind + "]]\nrun = \"" + loud + "\"\n\n" +
+				"[[verify]]\nname = \"service\"\ntype = \"http\"\nurl = \"http://me:${AJX_PARITY_SECRET}@127.0.0.1:1/?t=${AJX_PARITY_SECRET}\"\n"
+			os.WriteFile(filepath.Join(d, "trial.toml"), []byte(text), 0o644)
+		})
+		runs := []result{runCLI(t, "py", base, "run", filepath.Join(py, "trial.toml"), "--no-synthesis"),
+			runCLI(t, "go", base, "run", filepath.Join(gov, "trial.toml"), "--no-synthesis")}
+		same(t, "run with a loud "+kind, runs[0], runs[1], dirs)
+		leaks := func(text string) bool {
+			return strings.Contains(text, paritySecret) || strings.Contains(text, encoded) || strings.Contains(text, "="+parityPin)
+		}
+		for i, d := range []string{py, gov} {
+			if leaks(runs[i].stdout + runs[i].stderr) {
+				t.Errorf("%s %s prints the value:\n%s%s", filepath.Base(d), kind, runs[i].stdout, runs[i].stderr)
+			}
+			said := false
+			filepath.WalkDir(d, func(path string, entry os.DirEntry, err error) error {
+				if err != nil || entry.IsDir() {
+					return nil
+				}
+				data, _ := os.ReadFile(path)
+				if leaks(string(data)) {
+					t.Errorf("%s: %s holds the value", kind, path)
+				}
+				said = said || strings.Contains(string(data), "<redacted> --pin=<redacted>")
+				return nil
+			})
+			if !said {
+				t.Errorf("%s: %s holds no hidden output", kind, d)
+			}
+		}
+		if kind == "verify" {
+			details := []string{}
+			for _, d := range []string{py, gov} {
+				checks, _ := readJSON(filepath.Join(d, runDir, "verify.json"))["checks"].([]any)
+				last, _ := checks[len(checks)-1].(map[string]any)
+				details = append(details, fmt.Sprint(last["detail"], last["stdout"]))
+			}
+			diff(t, "http detail", details[0], details[1])
+		}
+	}
+}
+
+// TestParityContractOfAnotherCLI: an attempt that one CLI began, in a named
+// environment and with a value in the cell's env, is one the other CLI takes up,
+// and state.json holds no digest of that value that can be guessed.
+func TestParityContractOfAnotherCLI(t *testing.T) {
+	for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
+		dir := realpath(t.TempDir())
+		os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)
+		trial := filepath.Join(dir, "trial.toml")
+		text := `[trial]
+id = "t"
+product = "p"
+workspace_root = "` + filepath.Join(dir, "ws") + `"
+[task]
+prompt_file = "task-prompt.md"
+[environments.dev]
+backend = "local"
+[adapters.quick]
+execute = ["/bin/sh", "-c", "true"]
+clean_args = []
+[auth.none]
+type = "env"
+[[cells]]
+id = "s"
+harness = "quick"
+environment = "dev"
+auth = "none"
+env = { DB_PASSWORD = "482913", RATIO = 1.0 }
+`
+		os.WriteFile(trial, []byte(text), 0o644)
+		runCLI(t, order[0], dir, "run", trial, "--no-synthesis", "--stages", "prepare,execute")
+		state := filepath.Join(dir, "ajx-reports/p/t/runs/s-r1/state.json")
+		began, _ := readJSON(state)["environment_contract_sha256"].(string)
+		if !regexp.MustCompile(`^keyed \w{64} \w{64} \w{64}$`).MatchString(began) {
+			t.Fatalf("%s recorded %q", order[0], began)
+		}
+		took := runCLI(t, order[1], dir, "run", trial, "--no-synthesis", "--stages", "verify,teardown")
+		if after, _ := readJSON(state)["environment_contract_sha256"].(string); took.code == 2 || after != began {
+			t.Errorf("%s after %s: exit %d, %q\n%s%s", order[1], order[0], took.code, after, took.stdout, took.stderr)
+		}
+		os.WriteFile(trial, []byte(strings.Replace(text, "482913", "482914", 1)), 0o644)
+		if refused := runCLI(t, order[1], dir, "run", trial, "--no-synthesis"); refused.code != 2 {
+			t.Errorf("%s: a changed value gives exit %d\n%s%s", order[1], refused.code, refused.stdout, refused.stderr)
+		}
+	}
+}
+
 // TestParityInterruptedCleanup cuts the trial's own cleanup command with a
 // signal. Both CLIs must then say the same thing: the rerun does not repeat
 // the cleanup, run and status exit 1 and name it as not confirmed, and
@@ -2474,8 +2574,9 @@ harness = "sleepy"
 // advice once the container is gone.
 func TestParityStatusNamesALeftContainer(t *testing.T) {
 	for name, c := range map[string]struct{ host, cleanup, want, not string }{
-		"report":  {"unix:///var/run/docker.sock", `{"status":"released","confirmed":true}`, "stopped before its report was written; run the trial again", "CLEANUP NOT CONFIRMED"},
+		"report":  {"unix:///var/run/docker.sock", `{"status":"released","confirmed":true}`, "stopped before its report was written; finish it with `ajx run <trial> --runs s-r1`", "CLEANUP NOT CONFIRMED"},
 		"left":    {"unix:///var/run/docker.sock", `{"status":"failed","confirmed":false,"error":"x"}`, "remove it with `docker rm -f ajx-box`, or let ajx try again: `ajx run <trial> --runs s-r1 --stages release,archive`", "--stages teardown"},
+		"never":   {"unix:///var/run/docker.sock", `{"status":"failed","confirmed":false,"error":"x"}`, "or let ajx try again: `ajx run <trial> --runs s-r1 --stages teardown,release,render,archive`", "is removed"},
 		"host":    {"unix:///run/my docker.sock", `{"status":"failed","confirmed":false}`, "`docker --host 'unix:///run/my docker.sock' rm -f ajx-box`", "is removed"},
 		"foreign": {"unix:///var/run/docker.sock", `{"status":"failed","confirmed":false,"error":"Container ownership labels do not match; refusing"}`, "does not carry this run's labels", "rm -f"},
 		"kept":    {"unix:///var/run/docker.sock", `{"status":"deferred_teardown","confirmed":false}`, "container ajx-box was left running on purpose: its [[teardown]] did not succeed", "is not confirmed removed"},
@@ -2494,6 +2595,10 @@ func TestParityStatusNamesALeftContainer(t *testing.T) {
 		if name == "report" { // cleaned up well after a stop during release: all that is missing is the report
 			text, _ := os.ReadFile(filepath.Join(run, "state.json"))
 			os.WriteFile(filepath.Join(run, "state.json"), []byte(strings.NewReplacer(`"interrupted"`, `"done"`, `"unfinished"`, `"ok"`).Replace(string(text))), 0o644)
+		}
+		if name == "never" { // the teardown never ran
+			text, _ := os.ReadFile(filepath.Join(run, "state.json"))
+			os.WriteFile(filepath.Join(run, "state.json"), []byte(strings.Replace(string(text), `"interrupted"`, `"error"`, 1)), 0o644)
 		}
 		py, goRes := runCLI(t, "py", dir, "status", "trial.toml"), runCLI(t, "go", dir, "status", "trial.toml")
 		diff(t, name, py.stdout, goRes.stdout)
@@ -2666,6 +2771,15 @@ func TestParityRunOneAttempt(t *testing.T) {
 		same(t, fmt.Sprint("refused ", args), p, g, dirs)
 		if g.code != 2 || !strings.Contains(g.stderr, "attempts are ['demo-r1', 'demo-r2', 'demo-r3']") {
 			t.Errorf("%v: exit %d %q", args, g.code, g.stderr)
+		}
+	}
+	// a refused stage starts nothing, and an empty selector is refused, in the same words
+	for _, args := range [][]string{{"--stages", "narrate"}, {"--stages", ""}, {"--cells", ""}} {
+		p := runCLI(t, "py", base, append([]string{"run", trialOf(py)}, args...)...)
+		g := runCLI(t, "go", base, append([]string{"run", trialOf(gov)}, args...)...)
+		same(t, fmt.Sprint("nothing starts ", args), p, g, dirs)
+		if strings.Contains(g.stdout, "executing task") || g.code != 2 && args[1] != "narrate" {
+			t.Errorf("%v: exit %d %q %q", args, g.code, g.stdout, g.stderr)
 		}
 	}
 	// a dry run of one attempt is accepted by both (the two print the plan's keys in different orders)
