@@ -248,7 +248,7 @@ func BuildParser() *Parser {
 	c.Add(&Arg{Flags: []string{"--plan"}, Required: true, Help: "plan id from `since`; refuses a plan that changed meanwhile"})
 	where := c.MutexGroup(true)
 	where.Add(c, &Arg{Flags: []string{"--same-folder"}, Kind: StoreTrue, Default: false,
-		Help: "one more attempt in this output folder, same settings (results stay comparable)"})
+		Help: "one new attempt for each worker in this output folder, same settings (results stay comparable)"})
 	where.Add(c, &Arg{Flags: []string{"--fresh-folder"}, Kind: StoreTrue, Default: false,
 		Help: "a new, empty output folder (changed settings)"})
 	c.Flag("--accept-warnings", "only when the user accepted the readiness warnings listed by `since`, in their own words")

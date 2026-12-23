@@ -305,6 +305,10 @@ func savePlan(trial string, model any, baseSha, promptSha any, actor string, dry
 		}
 		tmp, replaced = "", true
 	}
+	promptNow := any(nil)
+	if replaced {
+		promptNow = sha256Hex([]byte(*body))
+	}
 	sha := base
 	if text != beforeText {
 		sha, err = writeTrialHook(trial, text, base, actor, "plan_changed", M{"changes": listOr(texts)})
@@ -321,7 +325,7 @@ func savePlan(trial string, model any, baseSha, promptSha any, actor string, dry
 		}
 		return nil, err
 	}
-	return M{"sha256": sha, "changes": changes}, nil
+	return M{"sha256": sha, "prompt_sha256": promptNow, "changes": changes}, nil
 }
 
 // ---------------------------------------------------------------- the worker's files and journey

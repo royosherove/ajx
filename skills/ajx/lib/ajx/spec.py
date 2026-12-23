@@ -97,6 +97,16 @@ def output_dir_problem(trial_file, prompt_path, output_dir):
     return ""
 
 
+# A file with the text a trial file would have: the console checks a new attempt with it before it edits the
+# trial. It holds only for the trial beside whose .ajx-console folder it lies.
+CANDIDATE_ENV = "AJX_TRIAL_CANDIDATE"
+
+
+def _candidate(path):
+    named = Path(os.environ.get(CANDIDATE_ENV) or "/")
+    return named if named.parent == path.parent / ".ajx-console" and named.name.endswith("-" + path.name) else path
+
+
 def load(path, *, cleanup_only=False, readiness=True, starts=True):
     """Parse and validate a trial file. `readiness=False` skips only the checks that resolve the
     caller's credentials (`ajx console` validates edits without the trial's secrets exported).
@@ -110,7 +120,7 @@ def load(path, *, cleanup_only=False, readiness=True, starts=True):
     except OSError:   # a folder on the way may not be searched
         found = False
     _need(found, f"trial file not found: {path}")
-    text = _text(_read(path, "trial file"), path, "trial file").removeprefix("\ufeff")   # a byte order mark is not TOML
+    text = _text(_read(_candidate(path), "trial file"), path, "trial file").removeprefix("\ufeff")   # a byte order mark is not TOML
     try:
         raw = tomllib.loads(text)
     except (tomllib.TOMLDecodeError, RecursionError) as exc:
