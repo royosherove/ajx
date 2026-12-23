@@ -2533,8 +2533,9 @@ def _restart_preflight(trial, spec, mode, plan):
         raise Conflict(f"{goes_on}the plan changed since you last looked at it (you saw {shown}, it is now "
                        f"{current[:12]}). Look at the Plan tab, then restart.")
     if mode == "same-folder" and output_dir(trial, spec) != _configured_output(trial, spec):
-        raise ConsoleError(f"{goes_on}the trial file, or a link in its output path, leads to another output folder now, so a restart here would start "
-                           "the whole trial there. Put the old output_dir or link back, or restart in a fresh folder.")
+        raise ConsoleError(f"{goes_on}the trial file names another output folder now, or a link on the way there was changed, "
+                           "so a restart here would start the whole trial there. "
+                           "Put the old output_dir or link back, or restart in a fresh folder.")
     try:
         _again_preflight(trial, mode, plan)
     except ConsoleError as exc:
