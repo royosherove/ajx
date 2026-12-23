@@ -111,8 +111,17 @@ func TestACopyNeverTakesWhatBelongsToTheFirstFolder(t *testing.T) {
 }
 
 func TestChecksRunInThisFolderAfterACopyOrARename(t *testing.T) {
+	// A check with a verdict is not asked again after the attempt ended. This one could not sign in at first.
 	tmp, path := placeTrial(t, "")
-	goMatrix(t, path, without(archiveStages, "verify")) // a check with a verdict is not asked again after the cleanup
+	signIn := filepath.Join(tmp, "signed-in")
+	text := strings.Replace(readFile(t, path), "; grep -q top", "; test -e "+signIn+" || { echo ExpiredToken >&2; exit 254; }; grep -q top", 1)
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	goMatrix(t, path, archiveStages)
+	if err := os.WriteFile(signIn, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	copyFolder(t, filepath.Join(tmp, "first"), filepath.Join(tmp, "second"))
 	if err := os.Rename(filepath.Join(tmp, "first"), filepath.Join(tmp, "renamed")); err != nil {
 		t.Fatal(err)

@@ -213,7 +213,7 @@ func TestParityKeptWorkspaceLacksWhatGitIgnores(t *testing.T) {
 	}{
 		{name: "a run", teardown: "grep -q made-up .env"},
 		{name: "a failed teardown", teardown: "test -e $HERE/fixed && grep -q made-up .env"},
-		{name: "a failed check command", teardown: "true"}, // cut by a Ctrl-C, then asked for again
+		{name: "a failed check command", teardown: "true"}, // cut by a Ctrl-C, whose clean-up ran the teardown
 		{name: "starting files in an ignored folder", teardown: "true", hidden: true},
 		{name: "git gives no answer", teardown: "true", git: "#!/bin/sh\necho 'fatal: made-up fault' >&2\nexit 128\n"},
 	} {
@@ -372,7 +372,7 @@ git config user.name n`)
 						t.Errorf("after the teardown the output folder holds secrets: %s\n%s", found, said)
 					}
 				case strings.HasPrefix(c.name, "a failed check"):
-					said = run("--stages", "verify,render")
+					run("--stages", "verify,render") // refused: the stop ran the teardown and kept the files, so there is no verdict any more
 				}
 				if first := map[bool]string{false: ".env, .env.local, .git, ", true: ".env, .env.local, .npmrc, "}[c.hidden]; !strings.Contains(said, "not kept with the reports, as it can hold secrets: "+first) {
 					t.Errorf("nothing says what was left out:\n%s", said)
@@ -388,7 +388,7 @@ git config user.name n`)
 				}
 				again = run("--stages", "verify")
 				verify, _ := os.ReadFile(filepath.Join(runDir, "verify.json"))
-				if !strings.Contains(string(verify), `"outcome": "succeeded"`) || !strings.Contains(again, "refusing to redo ['verify'] after archive") {
+				if strings.Contains(string(verify), `"outcome": "succeeded"`) == strings.HasPrefix(c.name, "a failed check") || !strings.Contains(again, "the checks are not run") {
 					t.Errorf("a check asked again in a folder that lacks files gave another answer:\n%s", again)
 				}
 				kept[which] = strings.Join(listFiles(t, workspace), "\n")
