@@ -56,7 +56,7 @@ type EnvironmentRunner struct {
 	hurried           float64 // after an interruption: the most seconds one Docker command may take (0: no such limit)
 	dockerBinary      string
 	started           startedExec     // the last command that Wrap made
-	noLog             bool            // Docker's event log says nothing about commands
+	silentLogs        int             // how often in a row Docker's event log said nothing
 	faked             bool            // a test stands in for the docker command
 	ended             map[string]bool // Docker's ids of commands that ended before the last one was started
 	coordinatorPath   string
@@ -1458,7 +1458,8 @@ func (r *EnvironmentRunner) Wrap(argv []string, ctx *plugin.Ctx, env map[string]
 	}
 	look, enough := context.WithCancel(ctx.Context())
 	r.started = startedExec{mark: "ajx-env-" + uuidHex()[:16], container: util.S(data["Id"]),
-		since: util.S(util.Get(data, "State", "StartedAt")), learned: make(chan string, 1), enough: enough}
+		since: util.S(util.Get(data, "State", "StartedAt")), learned: make(chan string, 1), enough: enough,
+		others: util.Strings(data["ExecIDs"])}
 	if !r.faked {
 		go learnID(look, slices.Clone(prefix), r.started)
 	}
@@ -1865,6 +1866,9 @@ func (r *EnvironmentRunner) Abort(ctx *plugin.Ctx) util.M {
 	}
 	if ctx.Context().Err() != nil {
 		r.Hurry()
+	}
+	if r.started.enough != nil {
+		r.started.enough()
 	}
 	restore := r.stopWith(ctx)
 	data, handle, err := r.stopWorkers(ctx)

@@ -68,6 +68,8 @@ class CommandInAContainerTest(fakes.TempTest):
                 ("the log does not name it", (0, "", lambda: event("exec_die", "long", "5")), 5),
                 ("own words that sound like Docker, no longer named",
                  (1, "write: broken pipe\nunexpected EOF", lambda: event("exec_die", "sounds", "1")), 1),
+                ("two ended and none is named, ours well",
+                 (0, "", lambda: event("exec_die", "u1", "0") + event("exec_die", "u2", "7")), 0),
                 ("an engine without a log", (0,), 0),
                 ("a failure there", (7,), 7),
                 ("killed, the container lives", (137, "", lambda: self.mine(137)), 137)):
@@ -84,8 +86,10 @@ class CommandInAContainerTest(fakes.TempTest):
         self.assertIn("waited for the end of the command", result["docker_note"])
         self.assertIn("the command still runs in the container", self.said[0])
 
-        self.container["ExecIDs"] = ["mine"]
-        result = self.shell(0, "", self.mine, timeout=1)
+        def runs():
+            self.container["ExecIDs"] = ["mine"]
+            return self.mine()
+        result = self.shell(0, "", runs, timeout=1)
         self.assertEqual((result["timed_out"], result["exit_code"]), (True, None))
         self.assertTrue(result["environment_abort"]["confirmed"])
 
@@ -140,8 +144,40 @@ class CommandInAContainerTest(fakes.TempTest):
                 mock.patch.object(self.runner, "wrap", lambda argv, ctx, env: argv):
             self.assertEqual(self.runner.shell("x", self.ctx, timeout=20)["exit_code"], 4)
 
+    def test_without_a_log_the_id_is_the_only_new_command_that_runs(self):
+        docker = self.root / "docker"
+        docker.write_text("#!/bin/sh\ncase $* in *events*) exit 1 ;; *) echo '[\"old\",\"mine\"]' ;; esac\n")
+        docker.chmod(0o755)
+        started = {**self.runner._started, "id": None, "others": {"old"}, "enough": threading.Event()}
+        with mock.patch.object(envmod, "_LEARN_IN", 0.05):
+            envmod.EnvironmentRunner._learn(self.runner, [str(docker)], started)
+            for _ in range(200):
+                if started["id"]:
+                    break
+                time.sleep(0.05)
+        self.assertEqual(started["id"], "mine")
+        self.runner._started = started
+        self.runner.hurry()  # a stop: nobody looks any more
+        self.assertTrue(started["enough"].is_set())
+
+    def test_a_command_that_ended_in_time_is_no_time_limit(self):
+        self.runner._started = None
+
+        def late():
+            time.sleep(1.2)
+            return self.mine(0)
+        self.assertEqual(self.shell(0, "", late, timeout=1)["exit_code"], 0)
+
     def test_a_command_without_an_end_of_its_own_is_no_answer(self):
         self.refused("Docker does not say how the command ended", 1, "Cannot connect to the Docker daemon at unix:///x")
+        self.refused("lost before the command was started", 1, "error during connect: EOF", self.mine)
+        self.refused("Docker does not say how", 0, "", lambda: event("exec_die", "v1", "5") + event("exec_die", "v2", "7"))
+        def theirs():
+            self.container["ExecIDs"] = ["theirs"]
+            return ""
+        with self.assertRaisesRegex(envmod.EnvironmentError, "Docker does not say which command still runs"):
+            self.shell(0, "", theirs, timeout=2)
+        self.container["ExecIDs"] = None
         self.refused("Docker could not start the command: OCI", 126, "OCI runtime exec failed: exec failed: cannot fork")
 
         def restarted():

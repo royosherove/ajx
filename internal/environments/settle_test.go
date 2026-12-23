@@ -74,6 +74,20 @@ func TestTheCommandsOwnExitCodeCountsNotTheClients(t *testing.T) {
 			w.f.container(w.handle)["ExecIDs"] = []any{"theirs"}
 			return execEvent("exec_die", "mine", "0") + execEvent("exec_die", "other", "9")
 		}, exit: 0},
+		{name: "two ended and none is named, ours well", client: 0, events: func(*world) string {
+			return execEvent("exec_die", "mine", "0") + execEvent("exec_die", "theirs", "7")
+		}, exit: 0},
+		{name: "two ended and none is named, neither well", client: 0, events: func(*world) string {
+			return execEvent("exec_die", "mine", "5") + execEvent("exec_die", "theirs", "7")
+		}, problem: "Docker does not say how the command ended"},
+		{name: "no log, and something that ajx cannot name runs on", client: 0, events: func(w *world) string {
+			w.f.container(w.handle)["ExecIDs"] = []any{"theirs"}
+			return ""
+		}, problem: "Docker does not say which command still runs"},
+		{name: "made, never started", client: 1, stderr: "error during connect: EOF", events: func(w *world) string {
+			w.f.container(w.handle)["ExecIDs"] = []any{"mine"}
+			return execEvent(mark(w), "mine", "")
+		}, problem: "lost before the command was started"},
 		{name: "an engine without a log", client: 0, exit: 0},
 		{name: "an engine without a log, a failure", client: 7, exit: 7},
 		{name: "an engine without a log, a lost client", client: 1, stderr: "Cannot connect to the Docker daemon at unix:///x",
@@ -113,7 +127,7 @@ func TestTheCommandsOwnExitCodeCountsNotTheClients(t *testing.T) {
 			if c.events != nil {
 				f.engine.events = func() string { return c.events(w) }
 			}
-			res := r.Shell("x", ctx, 5, nil)
+			res := r.Shell("x", ctx, 3, nil)
 			if c.problem != "" {
 				if res["exit_code"] != nil || !strings.Contains(util.S(res["error"]), c.problem) {
 					t.Fatalf("want the problem %q, got %v", c.problem, res)

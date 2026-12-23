@@ -892,17 +892,22 @@ def _tail_noted(argv, cwd, timeout, env, watch, raise_noted):
     return auth_lines.note(result, *scans)
 
 
+def _manager_env():
+    return {**_BASE_ENV, "PATH": _MANAGER_PATH, "HOME": "/nonexistent"}
+
+
 class _EventLog:
     """Docker's event log of one container's commands: what it holds and what comes. It is read as a stream,
     without an end in time, for that would need Docker's clock, and a virtual machine has a clock of its own.
     prefix None: there is no log to read."""
 
     def __init__(self, prefix, container):
-        self.live = prefix is not None
+        self.live, self.said = prefix is not None, False
         # The removal of the container is asked for too: a client that a kill of ajx left alone ends when it has
         # something to write.
         self._argv = [*(prefix or ()), "events", "--since", "0", "--filter", "container=" + container,
-                      "--filter", "event=exec_create", "--filter", "event=exec_die", "--filter", "event=destroy",
+                      "--filter", "event=exec_create", "--filter", "event=exec_start", "--filter", "event=exec_die",
+                      "--filter", "event=destroy",
                       "--format", "{{json .}}"]
         self._data, self._since, self._proc, self._reader = b"", 0, None, None
         if self.live:
@@ -914,7 +919,7 @@ class _EventLog:
         try:
             with noted_stops():  # a stop inside Popen would lose the process
                 self._proc = proc = subprocess.Popen(
-                    self._argv, env={**_BASE_ENV, "PATH": _MANAGER_PATH, "HOME": "/nonexistent"}, stdin=subprocess.DEVNULL,
+                    self._argv, env=_manager_env(), stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
         except OSError:
             return
@@ -930,7 +935,14 @@ class _EventLog:
         if self.live and (self._proc is None or self._proc.poll() is not None) and time.monotonic() - self._since >= 1:
             self.stop()  # it lost Docker too
             self._follow()
+        elif self.live and not self._data and time.monotonic() - self._since > 10:
+            self.stop()  # a connection that went mute
+            self._follow()
+        self.said = self.said or bool(self._data)
         return bytes(self._data).decode(errors="replace") if self.live else ""
+
+    def refused(self):
+        return self._proc is None or self._proc.poll() is not None
 
     def stop(self):
         if self._proc:
@@ -974,7 +986,7 @@ class EnvironmentRunner(Runner):
         self._docker_binary = None
         self._started = None  # the last command that wrap made: its mark in Docker's events, the container and its start
         self._ended = set()  # Docker's ids of commands that ended before the last one was started
-        self._no_log = False  # Docker's event log says nothing about commands
+        self._silent_logs = 0  # how often in a row Docker's event log said nothing: after three it is not asked again
         # PATH is runtime selection, not credential inheritance. Capture before worker execution.
         self._coordinator_path = os.environ.get("PATH", _MANAGER_PATH)
 
@@ -1784,7 +1796,9 @@ class EnvironmentRunner(Runner):
         # with quoted names generated only from validated identifiers; never interpolate values.
         assignments = " ".join(f'"{key}=${{{key}}}"' for key in sorted(full_env))
         self._started = {"mark": "ajx-env-" + uuid.uuid4().hex[:16], "container": data["Id"],
-                         "since": (data.get("State") or {}).get("StartedAt"), "id": None, "enough": threading.Event()}
+                         "since": (data.get("State") or {}).get("StartedAt"), "id": None,
+                         "others": set(data.get("ExecIDs") or ()),  # commands that ran in the container before it
+                         "enough": threading.Event()}
         self._learn(self._docker_prefix(ctx, handle), self._started)
         script = "umask 077; exec /usr/bin/env -i " + assignments + ' "$@"'
         return args + [data["Id"], "/bin/sh", "-c", script, self._started["mark"], *argv]
@@ -1797,37 +1811,49 @@ class EnvironmentRunner(Runner):
                 return
             log = _EventLog(prefix, started["container"])
             try:
-                for _ in range(50):
-                    started["id"] = started["id"] or self._read_events(log.text(), started)["id"]
+                for i in range(50):
+                    ends = self._read_events(log.text(), started)
+                    if i % 10 == 9 and not ends["any"]:  # no such log: the only new command that runs is this one
+                        found = subprocess.run([*prefix, "container", "inspect", "--format", "{{json .ExecIDs}}",
+                                                started["container"]], env=_manager_env(), stdin=subprocess.DEVNULL,
+                                               capture_output=True, text=True, timeout=5, start_new_session=True)
+                        live = [known for known in json.loads(found.stdout or "null") or () if known not in started["others"]]
+                        ends["id"] = live[0] if len(live) == 1 else None
+                    started["id"] = started["id"] or ends["id"]
                     if started["id"] or started["enough"].wait(0.1):
                         return
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
             finally:
                 log.stop()
         threading.Thread(target=look, daemon=True).start()
 
     def _events(self, ctx, handle, started):
-        return _EventLog(None if self._no_log else self._docker_prefix(ctx, handle), started["container"])
+        return _EventLog(None if self._silent_logs >= 3 else self._docker_prefix(ctx, handle), started["container"])
 
     @staticmethod
     def _read_events(log, started):
         """What Docker's event log says of the container's commands: the id of the marked one (None: not known),
         its exit code once it ended, the exit codes of `unnamed` commands of which the log does not hold the start,
         in their order, every command that `ended`, and whether there is `any` entry."""
-        ends = {"id": started["id"], "code": None, "unnamed": {}, "ended": [], "any": False}
+        ends = {"id": started["id"], "code": None, "unnamed": {}, "ended": [], "any": False, "unstarted": False}
         named = set()
         for line in log.splitlines():
             try:
                 event = json.loads(line)
                 action, attributes = event["Action"], event["Actor"]["Attributes"]
                 known = attributes["execID"]
-                code = int(attributes["exitCode"]) if not action.startswith("exec_create") else None
+                code = int(attributes["exitCode"]) if action.startswith("exec_die") else None
             except (ValueError, KeyError, TypeError, AttributeError):
                 continue
             ends["any"] = True
+            if action.startswith("exec_start"):
+                ends["unstarted"] = ends["unstarted"] and known != ends["id"]
+                continue
             if code is None:
                 named.add(known)
                 if " " + started["mark"] in action:
-                    ends["id"] = known
+                    ends["id"], ends["unstarted"] = known, True  # made; whether it was started comes next
                 continue
             ends["ended"].append(known)
             if known == ends["id"]:
@@ -1874,12 +1900,15 @@ class EnvironmentRunner(Runner):
             return {**end, "problem": str(exc)}
         started["enough"].set()
         with contextlib.closing(self._events(ctx, handle, started)) as log:
-            return self._ask_how_it_ended(ctx, handle, started, log, what, end, stderr, until)
+            end = self._ask_how_it_ended(ctx, handle, started, log, what, end, stderr, until)
+            if log.live:  # one that Docker refuses is not asked again, and one that stays silent three times
+                self._silent_logs = 0 if log.said else 3 if log.refused() else self._silent_logs + 1
+            return end
 
     def _ask_how_it_ended(self, ctx, handle, started, log, what, end, stderr, until):
         code, began = end["exit_code"], time.monotonic()
         silent = seen = idle = None
-        waited, lost, looks, before = False, False, 0, set(self._ended)
+        waited, lost, alive, looks, before = False, False, False, 0, set(self._ended)
         while True:
             ends, data, error = self._read_events(log.text(), started), None, None
             while ends["code"] is None and not looks and log.live and time.monotonic() - began < 1:
@@ -1889,7 +1918,9 @@ class EnvironmentRunner(Runner):
             started["id"] = ends["id"]  # the log forgets
             self._ended.update(ends["ended"])
             new = [] if ends["id"] else [c for known, c in ends["unnamed"].items() if known not in before]
-            if code and code in new:  # it can only be one that ended since the last command
+            # It can only be one that ended since the last command. A lost client also ends with 0: then nothing more
+            # may say so.
+            if code in new and (code or not waited and not lost):
                 ends["code"] = code
             if ends["code"] not in (None, 137):
                 return {**end, "exit_code": ends["code"],
@@ -1911,11 +1942,14 @@ class EnvironmentRunner(Runner):
                 return {**end, "problem": gone}
             else:
                 silent = None
-                live = data.get("ExecIDs") or []
+                live, alive = [known for known in data.get("ExecIDs") or () if known not in started["others"]], False
                 young = log.live and time.monotonic() - began < 2
                 if idle is None or live:
                     idle = time.monotonic()
+                if ends["unstarted"] and ends["code"] is None and not young and code:
+                    return {**end, "problem": f"the connection to Docker was lost before {what} was started"}
                 if live and (ends["id"] is None or ends["id"] in live):
+                    alive = True
                     if seen is None:
                         seen = time.monotonic()
                     elif not waited and time.monotonic() - seen > 0.3 and (ends["id"] or ends["any"] or not young):  # it can end a moment after its client
@@ -1931,17 +1965,18 @@ class EnvironmentRunner(Runner):
                 elif log.live and time.monotonic() - idle < 2:
                     pass  # the log can still be on its way
                 elif code > 0 and not waited and not docker_client_words(stderr):
-                    self._no_log = not ends["any"] and not lost
                     return end
-                elif new:  # the log is too short to name the command: this one ended last
+                elif len(new) == 1:  # the log is too short to name the command: this one ended last
                     return {**end, "exit_code": new[-1], "note": _OUTLIVED_DOCKER.format(what=what) if waited else ""}
                 elif not ends["any"] and not code and not waited:  # an engine without such a log
-                    self._no_log = not lost
                     return end
                 else:
                     return {**end, "problem": f"Docker does not say how {what} ended: "
                                               + (docker_client_words(stderr) or "the connection to it was lost")}
-            if time.monotonic() > until:
+            if alive and time.monotonic() > until:  # a client that ended in time is no time limit
+                if not started["id"]:
+                    return {**end, "problem": "Docker does not say which command still runs in the container, so ajx does not "
+                                              f"know how {what} ended"}
                 return {**end, "timed_out": True}
             looks += 1
             time.sleep(0.1 if looks <= 20 else 1)
@@ -1966,6 +2001,11 @@ class EnvironmentRunner(Runner):
         """Keep every later Docker command short: the run was interrupted."""
         self._hurried = self._hurried or (_ANSWER_DOCKER if self._making else _HURRIED_DOCKER)
         self._shielded = True
+        self._enough()
+
+    def _enough(self):
+        if self._started:
+            self._started["enough"].set()  # no more looking for the id of a command
 
     def shell(self, command, ctx, timeout=600, env=None):
         if not isinstance(command, str) or "\0" in command:
@@ -2140,6 +2180,7 @@ class EnvironmentRunner(Runner):
                     "worker_stop": "caller-managed",
                     "limitations": ["The caller must reap local process groups; abort keeps the prepared "
                                     "environment available for cleanup until final release."]}
+        self._enough()
         try:
             handle = self._handle(ctx, cleanup=True)
             data = self._find(handle, ctx)
