@@ -4,6 +4,7 @@ import (
 	"context"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -98,19 +99,19 @@ func TestArchiveLeavesThePersonsOwnSignIn(t *testing.T) {
 	for _, moved := range []string{"sign-in", "moved/auth.json"} {
 		r, root := claudeAttempt(t)
 		config, own := filepath.Join(root, "ws", "config_dir"), filepath.Join(root, "own")
+		t.Cleanup(func() { _ = exec.Command("chmod", "-R", "u+rwX", root).Run() })
 		_ = os.Mkdir(own, 0o755)
-		_ = os.WriteFile(filepath.Join(own, "auth.json"), []byte(`{"made-up": "a sign-in"}`), 0o600)
-		util.NoteOriginal(filepath.Join(own, "auth.json"))
-		r.prepared, r.State["sign_in_files"], r.State["sign_in_folders"] = true, []any{filepath.Join(own, "auth.json")}, util.List(util.FolderMarks())
+		_ = os.WriteFile(filepath.Join(own, "auth.json"), []byte("{}"), 0o600)
+		t.Setenv("CODEX_HOME", own)
+		places, _ := util.WatchSignIns(r.Spec)
+		r.noteSignIns(places)
 		if moved == "sign-in" {
 			_ = os.Rename(filepath.Join(own, "auth.json"), filepath.Join(config, moved))
 		} else {
 			_ = os.Rename(own, filepath.Join(config, "moved"))
 		}
 		_, _ = r.Go(context.Background(), []string{"archive"}, false)
-		want := map[string]string{"sign-in": "/auth.json", "moved/auth.json": "/codex/auth.json"}[moved]
-		if kept, _ := filepath.Glob(filepath.Join(root, "ws", "kept-sign-in-*") + want); len(kept) != 1 || // settleSignIns
-			filesIn(filepath.Join(r.RunDir, "harness-config")) != "projects/-w/sid-1.jsonl" {
+		if !exists(filepath.Join(config, moved)) || exists(filepath.Join(r.RunDir, "harness-config")) || !exists(filepath.Join(r.RunDir, heldFile)) {
 			t.Errorf("%s: left %q, in the reports %q", moved, filesIn(filepath.Join(root, "ws")), filesIn(filepath.Join(r.RunDir, "harness-config")))
 		}
 	}

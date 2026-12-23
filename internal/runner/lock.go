@@ -338,7 +338,6 @@ func RunMatrixLocked(ctx context.Context, sp M, o MatrixOpts, l *MatrixLock) (M,
 		l.note = ""
 	}
 	util.NoteOriginals(sp)
-	tellPutAside(sp)
 	purgeOldSynthesisCopy(sp, output, log)
 	return runMatrixLocked(ctx, sp, o)
 }

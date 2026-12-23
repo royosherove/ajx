@@ -19,7 +19,6 @@ import sys
 import tempfile
 import threading
 import time
-from collections import namedtuple
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
@@ -710,154 +709,30 @@ class Leftover:
 # An agent can move or link them anywhere; no clean-up of ajx may remove them there. Each is kept open (its content
 # is not read): the number of a file that is gone could else be given to ajx's own copy.
 _ORIGINAL_FILES, _ORIGINAL_FOLDERS = {}, {}
-# What the person's sign-in files are known by again: identity and content. It lives in this process only: nothing of
-# it is written, logged or told.
-SignInMark = namedtuple("SignInMark", "real info sum key")   # real: where its links led; key: key_only
-# _MARKS: a list for each file, as the person can write it anew. _BESIDE: the folder_marks by sign-in file. _NAMES: what
-# lay in the folder of each, by its place.
-_MARKS, _BESIDE, _NAMES = {}, {}, {}
-
-
-def sign_in_marks():
-    """The marks of the files that note_original found, by path."""
-    return {file: list(marks) for file, marks in _MARKS.items()}
-
-
-def read_sign_in(file):
-    """(content, stat) of a file that can be a sign-in: a regular one, not large."""
-    fd = os.open(file, os.O_RDONLY | os.O_NONBLOCK)
-    with open(fd, "rb") as source:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > 1 << 20:
-            raise OSError(errno.EINVAL, "no sign-in", str(file))
-        return source.read((1 << 20) + 1), info
 
 
 def note_original(file):
     """Note a sign-in file, and its folder as named and where its links lead."""
-    real, marks = os.path.realpath(file), _MARKS.get(str(file))
-    places = ((real, _ORIGINAL_FILES), (os.path.dirname(real), _ORIGINAL_FOLDERS),
-              (os.path.dirname(os.path.abspath(file)), _ORIGINAL_FOLDERS))
-    if marks:   # noted before an agent ran; what lies there now can be its doing
-        places = places[:1] if any(mark.real == real for mark in marks) else ()
-    for path, noted in places:
-        _hold(path, noted)
-    if not marks:
-        with suppress(OSError):
-            data, info = read_sign_in(file)
-            _MARKS[str(file)] = [SignInMark(real, info, hashlib.sha256(data).digest(), key_only(data))]
-    if not _BESIDE.get(str(file)):   # of the first time that there was a folder: later it can be an agent's doing
-        for path in (os.path.dirname(real), os.path.realpath(os.path.dirname(os.path.abspath(file)))):
-            _note_beside(str(file), path)
-
-
-def _hold(path, noted):
-    """Keep a file or folder of the person open: the disk gives its number to no other."""
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-    except OSError:
-        return
-    info = os.fstat(fd)
-    if stat.S_ISDIR(info.st_mode) != (noted is _ORIGINAL_FOLDERS) or (info.st_dev, info.st_ino) in noted:
-        os.close(fd)
-    else:
-        noted[info.st_dev, info.st_ino] = fd
-
-
-def _note_beside(file, folder):
-    """Note the folder, a real place, for file."""
-    try:
-        mark = f"{folder_id(os.stat(folder))} {folder}"
-        names = [name for name in os.listdir(folder) if name != "auth.json"]
-    except OSError:
-        return
-    if mark not in _BESIDE.setdefault(file, []):
-        _BESIDE[file].append(mark)
-    _NAMES[folder] = names
-    _hold(folder, _ORIGINAL_FOLDERS)
-
-
-def renote_originals(spec):
-    """note_original for the start of an attempt: the person can have written the file or made the folder anew since the
-    last one. Only what is in the same real place counts: anything else can be an agent's doing."""
-    note_originals(spec)
-    for file in sign_in_files(spec):
-        for mark in list(_BESIDE.get(file, [])):
-            folder = mark.partition(" ")[2]
-            if os.path.realpath(folder) == folder:
-                _note_beside(file, folder)
-        real, marks = os.path.realpath(file), _MARKS.get(file, [])
-        if any(mark.real == real for mark in marks):
-            with suppress(OSError):
-                data, info = read_sign_in(real)
-                content = hashlib.sha256(data).digest()
-                if not any(mark.sum == content and os.path.samestat(mark.info, info) for mark in marks):
-                    marks.append(SignInMark(real, info, content, key_only(data)))
-                    _hold(real, _ORIGINAL_FILES)
-
-
-def folder_names(folder):
-    """The names that were in a noted folder of the person."""
-    return set(_NAMES.get(folder, []))
-
-
-def held_folder(number):
-    """This process noted a folder with this number and keeps it open: the disk gives the number to no other."""
-    return tuple(int(part) for part in number.split(":")) in _ORIGINAL_FOLDERS
-
-
-def key_only(data):
-    """The file for an API key as earlier versions of Codex wrote it, and as people write it: a key and nothing else.
-    Files of a product look so too."""
-    try:
-        fields = json.loads(data.decode("utf-8", "replace"), parse_int=str)
-    except (ValueError, RecursionError):
-        return False
-    key = fields.get("OPENAI_API_KEY") if isinstance(fields, dict) else None
-    return isinstance(key, str) and key != "" and all(value is None for name, value in fields.items() if name != "OPENAI_API_KEY")
-
-
-def folder_marks():
-    """What the person's folders (~/.codex) that note_original noted are known by again: the number the disk gave each, and
-    its place. A later ajx needs them after a kill. They tell nothing about the sign-in."""
-    return list(dict.fromkeys(mark for marks in _BESIDE.values() for mark in marks))
-
-
-def noted_folders(spec):
-    """The folder_marks of the sign-ins that a trial can copy."""
-    return list(dict.fromkeys(mark for file in sign_in_files(spec) for mark in _BESIDE.get(file, [])))
-
-
-def folder_id(info):
-    return f"{info.st_dev}:{info.st_ino}"
-
-
-def moved_folders(marks):
-    """Those of folder_marks that are not in their place any more: the place of each by its number.
-    A link in the place does not count: an agent leaves one that leads to where it moved the folder."""
-    moved = {}
-    for mark in marks:
-        number, _, path = mark.partition(" ")
+    real = os.path.realpath(file)
+    for path, noted in ((real, _ORIGINAL_FILES), (os.path.dirname(real), _ORIGINAL_FOLDERS),
+                        (os.path.dirname(os.path.abspath(file)), _ORIGINAL_FOLDERS)):
         try:
-            # It can have been made anew: there is a mark for each.
-            if f"{folder_id(os.stat(path))} {path}" not in marks or os.path.realpath(path) != path:
-                moved[number] = path
-        except FileNotFoundError:
-            moved[number] = path
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
         except OSError:
             continue
-    return moved
+        info = os.fstat(fd)
+        if stat.S_ISDIR(info.st_mode) != (noted is _ORIGINAL_FOLDERS) or (info.st_dev, info.st_ino) in noted:
+            os.close(fd)
+        else:
+            noted[info.st_dev, info.st_ino] = fd
 
 
 def note_originals(spec):
     """Note every sign-in that a trial can copy."""
+    from . import held_sign_in
+    held_sign_in.watch(spec)
     for file in sign_in_files(spec):
         note_original(file)
-
-
-def noted_sign_ins(spec):
-    """The files of sign_in_files that note_originals found."""
-    return [file for file in dict.fromkeys(sign_in_files(spec)) if file in _MARKS]
 
 
 def sign_in_files(spec):
@@ -874,7 +749,7 @@ def sign_in_files(spec):
             homes.append(codex_home(*values))
         except ValueError:
             continue
-    return [os.path.join(home, "auth.json") for home in homes if home]
+    return [str(Path(home) / "auth.json") for home in filter(None, homes)]
 
 
 _ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -936,7 +811,7 @@ def copy_sign_in(src, dst):
 
 # A copy of the person's sign-in is made only where nothing takes it along: not in the output folder, which people
 # upload, and not in a git repository, where `git add .` takes it. That holds while an agent runs, and after a hard kill.
-def sign_in_roots(spec):
+def _sign_in_roots(spec):
     """The folders to try, in order."""
     roots = []
     for root in (str(spec["trial"].get("workspace_root") or ""), "/tmp", tempfile.gettempdir(), "/var/tmp"):
@@ -946,7 +821,7 @@ def sign_in_roots(spec):
     return roots
 
 
-def taken_along(folder, output):
+def _taken_along(folder, output):
     """folder lies in the output folder or in a git repository."""
     at = str(folder)
     while True:
@@ -965,9 +840,9 @@ def taken_along(folder, output):
 def sign_in_root(spec):
     """The folder in which ajx makes one that will hold a copy of a sign-in: trial.workspace_root, or a temporary
     folder when that is taken along."""
-    roots = sign_in_roots(spec)
+    roots = _sign_in_roots(spec)
     for root in roots:
-        if not taken_along(root, spec["trial"].get("output_dir") or "") and os.access(root, os.W_OK | os.X_OK):
+        if not _taken_along(root, spec["trial"].get("output_dir") or "") and os.access(root, os.W_OK | os.X_OK):
             return Path(root)
     raise RuntimeError(f"no place for a copy of the sign-in: {', '.join(roots)} each lie in the output folder or in a git "
                        "repository, or cannot be written; set trial.workspace_root to a folder outside of both")
@@ -1006,7 +881,6 @@ class ReporterFolder:
                 # shortcut: a disk without such locks (some network disks): a folder is left when it is a day old.
                 if not fresh and time.time() - info.st_mtime < 86400:
                     raise
-            self.folders, self.number = [], folder_id(os.fstat(self.fd))   # the folder_marks of the call; what this one was made with
             if not os.path.samestat(os.fstat(self.fd), os.lstat(path)):
                 raise FileNotFoundError(errno.ENOENT, "taken for a left one", str(path))
         except BaseException:
@@ -1027,7 +901,7 @@ class ReporterFolder:
                     raise
         try:
             with open(os.open(folder.pointer, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as note:
-                note.write(b"\0".join(os.fsencode(part) for part in [path, f"{folder.number} {path}", *noted_folders(spec)]))
+                note.write(os.fsencode(path))
         except BaseException:
             folder.remove()
             raise
@@ -1037,21 +911,21 @@ class ReporterFolder:
     def left(cls, spec, scratch):
         """The private folders that killed ajx left of calls whose own folder is scratch. Each is locked now: end
         with remove_left."""
-        scratch, pointers, folders = Path(scratch), {}, {}
+        scratch, pointers = Path(scratch), {}
         for note in scratch.glob("*.at") if scratch.is_dir() and not scratch.is_symlink() else ():
             if _REPORTER_FOLDER.fullmatch(note.stem) and note.is_file() and not note.is_symlink():
                 try:
                     with open(note, "rb") as text:
-                        path, *marks = (os.fsdecode(part) for part in text.read(65536).split(b"\0"))
+                        path = os.fsdecode(text.read(8192))
                 except OSError:
                     continue
                 if os.path.isabs(path) and os.path.basename(path) == note.stem:
                     if os.path.lexists(path):
-                        pointers[path], folders[path] = note, marks
+                        pointers[path] = note
                     else:
                         note.unlink(missing_ok=True)  # gone already
         prefix = _reporter_folder_prefix(scratch)
-        for root in sign_in_roots(spec):
+        for root in _sign_in_roots(spec):
             try:
                 names = [name for name in os.listdir(root) if name.startswith(prefix)]
             except OSError:
@@ -1062,32 +936,26 @@ class ReporterFolder:
         for path, pointer in sorted(pointers.items()):
             try:
                 found.append(cls(path, pointer))
-                for mark in folders.get(path, []):
-                    if mark.partition(" ")[2] == path:
-                        found[-1].number = mark.partition(" ")[0]
-                    else:
-                        found[-1].folders.append(mark)
             except OSError:
                 continue
         return found
 
     def close(self):
-        """Leave the folder for a later ajx."""
+        """Leave the folder as it is."""
         if self.fd is not None:
             os.close(self.fd)
             self.fd = None
 
     def remove(self):
-        """End the folder of a call that is over, after moved_sign_in took out what can be the person's own."""
+        """End the folder of a call that is over. The sign-in of the person is in its place then: else the folder is held
+        (held_sign_in)."""
         try:
-            with suppress(OSError):
-                _opened(self.path, os.lstat(self.path))
-            for at, folders, _ in os.walk(self.path):
-                for name in folders:
-                    with suppress(OSError):
-                        info = os.lstat(os.path.join(at, name))
-                        if stat.S_ISDIR(info.st_mode):
-                            _opened(os.path.join(at, name), info)
+            for at, _, _ in os.walk(self.path):
+                with suppress(OSError):
+                    _opened(at, os.lstat(at))
+                    for name in os.listdir(at):
+                        if os.path.isdir(os.path.join(at, name)) and not os.path.islink(os.path.join(at, name)):
+                            _opened(os.path.join(at, name), os.lstat(os.path.join(at, name)))
             shutil.rmtree(self.path, ignore_errors=True)
             with suppress(OSError):
                 self.pointer.unlink()
@@ -1095,8 +963,8 @@ class ReporterFolder:
             self.close()
 
     def remove_left(self):
-        """End a folder that a killed ajx left, after its copies are gone. It takes away empty folders only:
-        what else is there is not known to ajx."""
+        """End a folder that a killed ajx left, after its copies are gone. ajx cannot tell any more whether the
+        person's own file was moved there: it takes away empty folders only."""
         try:
             for at, _, _ in os.walk(self.path, topdown=False):
                 with suppress(OSError):
@@ -1115,10 +983,10 @@ def _opened(folder, info):
             os.chmod(folder, 0o700)
 
 
-def tell_sign_in(note, first=False):
-    """Keep what the person must hear about their sign-in until the command ends. first: it must be done before the others."""
+def tell_sign_in(note):
+    """Keep what the person must hear about their sign-in until the command ends."""
     if note not in _SIGN_IN_NOTES:
-        _SIGN_IN_NOTES.insert(0 if first else len(_SIGN_IN_NOTES), note)
+        _SIGN_IN_NOTES.append(note)
 
 
 def sign_in_notes():
@@ -1198,10 +1066,6 @@ def note_renewal(auth, config_dir):
         ours, our_time = _last_renewal(os.path.join(config_dir, os.path.basename(file)), os.O_NOFOLLOW)
     except OSError:
         return ""
-    marks = _MARKS.get(file)
-    with suppress(OSError):
-        if theirs is None and marks and hashlib.sha256(read_sign_in(file)[0]).digest() not in [mark.sum for mark in marks]:
-            return ""   # what lies there now is not the sign-in the copy was made from
     if ours is not None and (theirs is None or ours > theirs):
         note = (f"Codex renewed your sign-in during this run, in ajx's copy, which does not stay. ajx never changes your own file, "
                 f"{file}, and what it holds is now used up: Codex can say that its refresh token was already used, also in attempts "

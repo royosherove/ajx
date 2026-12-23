@@ -262,16 +262,11 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			r.leaveNoSignIn()
 		} else if len(util.Map(r.State["archived"])) == 0 { // the process of the next stages would not know it
 			r.noteRenewal(r.liveRoot("config_dir"))
-			if settleErr := r.settleSignIns(false); settleErr != nil {
-				util.TellSignIn(settleErr.Error())
-			}
 		}
-		r.signInsSettled()
+		r.signInsChecked()
 		r.signInGone()
 	}()
-	if len(r.paths()) > 0 {
-		r.watchSignIns(false)
-	}
+	r.takeUpSignIns()
 	r.holdsSignIn()
 	defer r.stopCheckLeftovers() // when no teardown followed the checks
 	defer func() {

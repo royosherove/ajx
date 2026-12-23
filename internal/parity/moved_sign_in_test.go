@@ -13,14 +13,13 @@ import (
 	"time"
 )
 
-// TestParityMovedSignIn: an agent moves or copies the person's own Codex
-// sign-in into a folder that ajx archives, removes or gives it. Neither the
-// file nor a copy is in the reports or in git afterwards, the only one is never
-// deleted, also when ajx was killed in that run and by whichever CLI runs next,
-// and the person is told where it is. Sign-in and agent are made up.
+// TestParityMovedSignIn: an agent moves, changes or copies the person's own
+// Codex sign-in. When it is not as it was, nothing of that attempt goes into the
+// reports and nothing is deleted, also when ajx was killed in that run and by
+// whichever CLI runs next, until the person deletes the note. A copy, while the
+// original is in its place, stays out of the reports. All of it is made up.
 func TestParityMovedSignIn(t *testing.T) {
 	const own = `{"OPENAI_API_KEY":null,"tokens":{"access_token":"MADE-UP","refresh_token":"MADE-UP"},"last_refresh":"2099-01-01T00:00:00Z"}`
-	const aside = "kept-sign-in-"
 	for _, c := range []struct {
 		name, act string
 		stage     string // of the call that does it: execute when ""
@@ -62,19 +61,13 @@ func TestParityMovedSignIn(t *testing.T) {
 		{name: "killed after it went over the copy and a new sign-in", act: `mv -f "$OWN" "$CODEX_HOME/auth.json"`, kill: true,
 			then: `echo '{"auth_mode":"chatgpt","tokens":{"refresh_token":"NEW"},"last_refresh":"2099-01-02T00:00:00Z"}' > "$OWN"`},
 		{name: "its folder with a link back", act: `mv "$(dirname "$OWN")" dot; ln -s "$PWD/dot" "$(dirname "$OWN")"`},
-		{name: "its folder with a link back by a report call", act: `mv "$(dirname "$OWN")" "$CODEX_HOME/dot"; ln -s "$CODEX_HOME/dot" "$(dirname "$OWN")"`, stage: "extract"},
 		{name: "killed after its folder went and a link came", act: `mv "$(dirname "$OWN")" dot; ln -s "$PWD/dot" "$(dirname "$OWN")"`, kill: true},
 		{name: "into the objects of git", act: `git init -q "$CODEX_HOME"; mv "$OWN" "$CODEX_HOME/.git/objects/a.json"; rm "$CODEX_HOME/auth.json"`},
-		{name: "killed after it went into the objects of git", act: `git init -q .; mv "$OWN" .git/objects/a.json; rm "$CODEX_HOME/auth.json"`, kill: true},
-		{name: "after a sign-in while it ran", before: `mv "$OWN" "$OWN.x"`, act: `mv "$OWN.x" "$OWN"; mv "$OWN" n.txt`},
-		{name: "its folder after a sign-in while it ran", before: `mv "$OWN" "$OWN.x"`, act: `mv "$OWN.x" "$OWN"; mv "$(dirname "$OWN")" "$CODEX_HOME/dot"`},
 		{name: "by a report call without a copy", act: `mv "$OWN" a.json`, stage: "extract", api: true},
 		{name: "killed in a report call without a copy", act: `mv "$OWN" a.json`, stage: "extract", api: true, kill: true},
-		{name: "its folder killed in a report call without a copy", act: `mv "$(dirname "$OWN")" dot`, stage: "extract", api: true, kill: true},
 		{name: "its folder by copy and remove", act: `cp -r "$(dirname "$OWN")" "$CODEX_HOME/dot"; rm -r "$(dirname "$OWN")"`},
-		{name: "its folder put back as a copy and moved by a later stage", first: "prepare",
-			act: `cp -r "$(dirname "$OWN")" bak; rm -r "$(dirname "$OWN")"; mv bak "$(dirname "$OWN")"; mv "$(dirname "$OWN")" "$CODEX_HOME/dot"`},
-		{name: "deep folders", act: `mkdir -p ` + strings.Repeat("d/", 1050), stays: true},
+		{name: "a copy in a report call", act: `cp "$OWN" a.json`, stage: "extract", stays: true},
+		{name: "away for a while", act: `mv "$(dirname "$OWN")" b; mv b "$(dirname "$OWN")"`, stays: true},
 		{name: "killed and nothing moved", act: `:`, kill: true, stays: true},
 	} {
 		for _, which := range []string{"py", "go"} {
@@ -94,7 +87,7 @@ func TestParityMovedSignIn(t *testing.T) {
 					kill = `kill -9 "$(cat ` + at("pid") + `)"; exit 1`
 				}
 				for name, text := range map[string]string{
-					"home/.codex/auth.json": own, "home/.codex/config.toml": "x = 1\n", "repo/t/task-prompt.md": "x\n", "ws/.keep": "",
+					"home/.codex/auth.json": own, "home/.codex/config.toml": "mine", "repo/t/task-prompt.md": "x\n", "ws/.keep": "",
 					"bin/codex": `#!/bin/bash
 [ "$1" = --version ] && { echo "codex-cli 0.0.0 (fake)"; exit 0; }
 stage=execute; response=
@@ -155,16 +148,14 @@ config = "clean"
 					out, _ := cmd.CombinedOutput()
 					return cmd.ProcessState.ExitCode(), string(out)
 				}
-				look := func(when, out string, settled bool) {
+				note := at("repo/t/ajx-reports/p/t/runs/c-r1/SIGN-IN-MOVED.txt")
+				look := func(when, out string, code int, ended bool) {
 					t.Helper()
 					_ = os.Chmod(at("home/.codex"), 0o755)
-					var kept, elsewhere []string
-					settings := 0
+					_ = exec.Command("chmod", "-R", "u+rwX", at("ws")).Run()
+					signIns, mine := 0, 0
 					_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-						if err == nil && d.Name() == "config.toml" {
-							settings++
-						}
-						if err != nil || !d.Type().IsRegular() || strings.HasPrefix(path, at("home")) || strings.HasPrefix(path, at("bin")) {
+						if err != nil || !d.Type().IsRegular() || strings.HasPrefix(path, at("bin")) {
 							return nil
 						}
 						data, _ := os.ReadFile(path)
@@ -173,28 +164,32 @@ config = "clean"
 							t.Errorf("%s: %s holds what the sign-in is known by", when, path)
 						}
 						if strings.Contains(string(data), "MADE-UP") {
-							if strings.HasPrefix(path, at("ws/"+aside)) {
-								kept = append(kept, path)
-							} else {
-								elsewhere = append(elsewhere, path)
+							signIns++
+							if ended && strings.HasPrefix(path, at("repo")) {
+								t.Errorf("%s: %s holds the sign-in\n%s", when, path, out)
 							}
+						}
+						if string(data) == "mine" {
+							mine++
 						}
 						return nil
 					})
-					if data, err := os.ReadFile(at("home/.codex/auth.json")); settled && c.stays != (err == nil && string(data) == own) {
-						t.Errorf("%s: the person's file in its place: %v, want %v", when, err == nil, c.stays)
+					if signIns == 0 || mine == 0 {
+						t.Errorf("%s: the sign-in is there %d times, the person's settings %d times\n%s", when, signIns, mine, out)
 					}
-					if !settled {
+					if !ended {
 						return
 					}
-					if settings != 1 {
-						t.Errorf("%s: the rest of the person's folder is there %d times", when, settings)
+					data, err := os.ReadFile(at("home/.codex/auth.json"))
+					if there := err == nil && string(data) == own; c.stays && !there {
+						t.Errorf("%s: the person's file in its place: %v", when, there)
 					}
-					if len(elsewhere) > 0 || (len(kept) == 1) == c.stays || len(kept) > 1 {
-						t.Errorf("%s: put aside %q, elsewhere %q\n%s", when, kept, elsewhere, out)
-					}
-					if len(kept) == 1 && strings.Contains(out, "To put it back") && !strings.Contains(out, "mv -i '"+at("ws/"+aside)) {
-						t.Errorf("%s: no way back is told\n%s", when, out)
+					if c.stays {
+						if _, err := os.Lstat(note); err == nil || signIns != 1 {
+							t.Errorf("%s: held %v, %d sign-ins\n%s", when, err == nil, signIns, out)
+						}
+					} else if _, err := os.Lstat(note); err != nil || code != 1 || !strings.Contains(out, "\nSIGN-IN: Your Codex sign-in was moved or changed") || !strings.Contains(out, note) {
+						t.Errorf("%s: exit %d, note %v\n%s", when, code, err, out)
 					}
 					git("add", ".")
 					for _, name := range strings.Fields(git("ls-files")) {
@@ -219,10 +214,7 @@ config = "clean"
 					}
 				}
 				code, out := ajx(which, c.more...)
-				look("the run", out, !c.kill && !(c.stays && c.more != nil))
-				if told := strings.Contains(out, "put it back"); !c.kill && told == c.stays {
-					t.Errorf("exit %d, told %v\n%s", code, told, out)
-				}
+				look("the run", out, code, !c.kill && c.more == nil)
 				if c.kill { // the stand-in goes on without ajx: wait for its end
 					time.Sleep(300 * time.Millisecond)
 				}
@@ -230,10 +222,20 @@ config = "clean"
 					person(c.then)
 				}
 				next := map[string]string{"py": "go", "go": "py"}[which]
-				_, out = ajx(next)
-				look("the next run, by "+next, out, true)
-				if told := strings.Contains(out, "mv -i '"+at("ws/"+aside)); c.kill && told == c.stays {
-					t.Errorf("after the kill: told %v\n%s", told, out)
+				for _, cli := range []string{next, which} {
+					code, out = ajx(cli)
+					look("the next run, by "+cli, out, code, true)
+				}
+				if !c.stays { // the person looks, puts it back and deletes the note
+					person(`cd "` + dir + `"; f=$(grep -rl MADE-UP ws home | head -1); [ -L "$(dirname "$OWN")" ] && rm "$(dirname "$OWN")"
+						mkdir -p "$(dirname "$OWN")"; cp "$f" "$OWN.x"; rm -f "$OWN"; mv "$OWN.x" "$OWN"; find ws -type f -exec grep -q MADE-UP {} \; -delete; rm "` + note + `"`)
+					_, out = ajx(next)
+					if data, _ := os.ReadFile(at("repo/t/ajx-reports/p/t/runs/c-r1/state.json")); !strings.Contains(string(data), `"archived"`) {
+						t.Errorf("after the person looked: not archived\n%s", out)
+					}
+					if _, err := os.Lstat(note); err == nil {
+						t.Errorf("held again\n%s", out)
+					}
 				}
 				if data, err := os.ReadFile(at("pid")); err == nil {
 					if pid, _ := strconv.Atoi(strings.TrimSpace(string(data))); pid > 1 && syscall.Kill(pid, 0) == nil {

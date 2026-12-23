@@ -1,0 +1,135 @@
+"""When the person's own Codex sign-in is not as it was before an agent ran, nothing of that attempt goes. The sign-ins here
+are made up. The whole runs of both CLIs are in internal/parity/moved_sign_in_test.go."""
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _guard  # noqa: E402,F401
+
+from ajx import held_sign_in, util  # noqa: E402
+
+
+def sign_in(day, token="MADE-UP"):
+    return json.dumps({"auth_mode": "chatgpt", "tokens": {"refresh_token": token}, "last_refresh": f"2026-01-{day:02}T00:00:00Z"})
+
+
+class HeldSignInTest(unittest.TestCase):
+    def setUp(self):
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        self.root = Path(os.path.realpath(holder.name))
+        self.file, self.work = self.root / "own" / "auth.json", self.root / "work"
+        self.file.parent.mkdir()
+        self.work.mkdir()
+        self.file.write_text(sign_in(2))
+        for target, name, value in ((held_sign_in, "_KNOWN", {}), (util, "_SIGN_IN_NOTES", []), (util, "sign_in_files", lambda spec: [str(self.file)])):
+            patch = mock.patch.object(target, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_what_is_a_change(self):
+        copy = self.root / "copy"
+
+        def replaced(text):
+            return lambda: self.file.write_text(text)
+
+        def folder_again():
+            self.file.parent.rename(self.work / "dot")
+            shutil.copytree(self.work / "dot", self.file.parent)
+
+        def link():
+            self.file.rename(self.work / "x")
+            self.file.symlink_to(self.work / "x")
+
+        # name: (what happened, a change for the ajx that saw it before, a change for a later ajx with and without a copy)
+        cases = {
+            "nothing": (lambda: None, False, False, False),
+            "renewed": (replaced(sign_in(3)), False, True, False),
+            "older": (replaced(sign_in(1)), True, True, False),
+            "another of that day": (replaced(sign_in(2, "OTHER")), True, True, False),
+            "junk": (replaced("{}"), True, True, False),
+            "gone": (lambda: self.file.unlink(), True, True, True),
+            "a link": (link, True, True, True),
+            "its folder gone": (lambda: self.file.parent.rename(self.work / "dot"), True, True, True),
+            "another folder": (folder_again, True, True, True),
+            "away and back": (lambda: (self.file.rename(self.work / "x"), (self.work / "x").rename(self.file)), False, False, False),
+        }
+        for name, (act, seen, with_copy, without) in cases.items():
+            with self.subTest(name):
+                for folder in (self.root / "own", self.work):
+                    shutil.rmtree(folder, ignore_errors=True)
+                self.work.mkdir()
+                self.file.parent.mkdir()
+                self.file.write_text(sign_in(2))
+                held_sign_in._KNOWN.clear()
+                places, missing = held_sign_in.watch({})
+                self.assertEqual((len(places), missing), (2, ""))
+                shutil.copyfile(self.file, copy)
+                act()
+                later = held_sign_in.places_from(json.loads(json.dumps(held_sign_in.record(places))))
+                self.assertEqual([bool(held_sign_in.away(places)), bool(held_sign_in.away(later, str(self.file), str(copy))),
+                                  bool(held_sign_in.away(later))], [seen, with_copy, without])
+
+    def test_the_record_tells_nothing_of_the_content(self):
+        recorded = held_sign_in.record(held_sign_in.watch({})[0])
+        self.assertEqual([set(one) for one in recorded], [{"path", "real", "number"}] * 2)
+        self.assertEqual(recorded[1]["number"], "", "the number of the file itself is written down")
+
+    def test_no_attempt_begins_while_it_is_away(self):
+        held_sign_in.watch({})
+        self.file.rename(self.work / "x")
+        self.assertEqual(held_sign_in.watch({})[1], str(self.file))
+        (self.work / "x").rename(self.file)
+        self.file.write_text(sign_in(1))   # the person's own doing between two attempts is no change
+        places, missing = held_sign_in.watch({})
+        self.assertEqual((missing, held_sign_in.away(places)), ("", ""))
+
+    def test_a_person_without_a_sign_in(self):
+        self.file.unlink()
+        shutil.rmtree(self.file.parent)
+        self.assertEqual(held_sign_in.watch({}), ([], ""))
+        (self.work / "a").write_text(sign_in(1))
+        self.assertEqual((held_sign_in.away([]), held_sign_in.remove_copies(self.work, [])), ("", []))
+
+    def test_copies(self):
+        places, _ = held_sign_in.watch({})
+        (self.work / "deep").mkdir()
+        shutil.copyfile(self.file, self.work / "deep" / "notes.txt")
+        os.link(self.file, self.work / "second")
+        (self.work / "link").symlink_to(self.file)
+        (self.work / "other").write_text(sign_in(2, "OTHER"))
+        (self.work / "deep").chmod(0o500)
+        removed = held_sign_in.remove_copies(self.work, places)
+        self.assertEqual(sorted(removed), [str(self.work / "deep" / "notes.txt"), str(self.work / "second")])
+        self.assertEqual((self.file.read_text(), sorted(p.name for p in self.work.iterdir())), (sign_in(2), ["deep", "link", "other"]))
+        (self.root / "way").symlink_to(self.file.parent)
+        for folder in (self.root / "way", self.file.parent):   # never the original
+            self.assertEqual(held_sign_in.remove_copies(folder, places), [])
+        self.assertTrue(self.file.exists())
+        self.file.write_text("{}")   # it says nothing: a file of the product can hold the same
+        places, _ = held_sign_in.watch({})
+        (self.work / "package.json").write_text("{}")
+        self.assertEqual(held_sign_in.remove_copies(self.work, places), [])
+
+    def test_the_folders_of_a_report_call(self):
+        scratch, private = self.root / "out" / "extract.reporter", self.root / "ws" / "private"
+        for folder in (scratch, private):
+            folder.mkdir(parents=True)
+            (folder / "x").write_text("mine")
+        spec = {"trial": {"workspace_root": str(self.root / "ws"), "output_dir": str(self.root / "out")}}
+        self.assertIn("moved or changed", str(held_sign_in.hold_call(spec, str(scratch), str(private), "why")))
+        [kept] = (self.root / "ws").iterdir()
+        self.assertEqual(sorted(str(p.relative_to(kept)) for p in kept.rglob("x")), ["call/x", "config/x"])
+        self.assertFalse(scratch.exists())
+        self.assertIn(str(kept), util.sign_in_notes()[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

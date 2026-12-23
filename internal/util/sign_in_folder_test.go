@@ -93,10 +93,9 @@ func TestReporterFolders(t *testing.T) {
 	// A further name of a file that is still in its place goes with the folder.
 	must(os.MkdirAll(at("own"), 0o755))
 	must(os.WriteFile(at("own/auth.json"), nil, 0o600))
+	NoteOriginal(at("own/auth.json"))
 	f := make(scratch)
 	must(os.Link(at("own/auth.json"), filepath.Join(f.Path, "log")))
-	must(os.MkdirAll(filepath.Join(f.Path, "shut", "x"), 0o700))
-	must(os.Chmod(filepath.Join(f.Path, "shut"), 0))
 	// Notes that ajx did not write do no harm.
 	must(os.WriteFile(filepath.Join(scratch, "ajx-reporter-0123456789-x.at"), []byte(at("own")), 0))
 	left()

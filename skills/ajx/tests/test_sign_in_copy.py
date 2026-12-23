@@ -302,7 +302,7 @@ timeout = 100
             self.assertFalse(chosen.is_relative_to(root), f"{name}: {chosen}")
         spec["trial"]["workspace_root"] = str(root / "ws")
         self.assertEqual(util.sign_in_root(spec), root / "ws")
-        with mock.patch.object(util, "sign_in_roots", return_value=[str(repo), str(out)]):
+        with mock.patch.object(util, "_sign_in_roots", return_value=[str(repo), str(out)]):
             with self.assertRaisesRegex(RuntimeError, "set trial.workspace_root to a folder outside of both"):
                 util.sign_in_root(spec)
 
@@ -336,6 +336,33 @@ timeout = 100
         (mine.path / "log").unlink()
         left()[0].remove_left()
         self.assertFalse(mine.path.exists())
+
+    def test_a_further_name_of_the_original_goes_with_the_folder_of_a_report_call(self):
+        root = self.make()
+        (root / "out").mkdir()
+        util.note_original(root / "login" / "auth.json")
+        folder = util.ReporterFolder.new({"trial": {"workspace_root": str(root / "ws"), "output_dir": ""}}, root / "out")
+        os.link(root / "login" / "auth.json", folder.path / "x")
+        folder.remove()
+        self.assertFalse(folder.path.exists())
+        self.assertTrue((root / "login" / "auth.json").exists())
+
+    def test_a_worker_that_moves_the_original_into_its_folder(self):
+        """It is not archived into the output folder, and the next run does not delete it."""
+        root = self.make()
+        (root / "bin" / "codex").write_text(AGENT.replace("touch \"$HERE/had-sign-in\"", """{
+  touch "$HERE/had-sign-in"; mv -f "$HERE/login/auth.json" "$CODEX_HOME/auth.json"; }"""))
+        agent = (root / "bin" / "codex").read_text()
+        for plan in (((), ()), (("--stages", "prepare,execute"), ("--stages", "verify,teardown,normalize,narrate,release,archive"))):
+            with self.subTest(plan):
+                root = self.make()
+                (root / "bin" / "codex").write_text(agent)
+                for number, more in enumerate(plan):
+                    run = subprocess.run([sys.executable, "-I", str(AJX), "run", str(root / "trial.toml"), "--no-synthesis", *more],
+                                         cwd=root, capture_output=True, text=True, timeout=60)
+                    self.assertEqual([p.parent.parent for p in root.rglob("auth.json")], [root / "ws"], run.stdout + run.stderr)
+                    if number == 0:
+                        self.assertIn("SIGN-IN: Your Codex sign-in was moved or changed", run.stderr)
 
     def test_when_a_renewal_is_likely(self):
         root = self.make()
@@ -444,8 +471,9 @@ timeout = 100
                     for _ in range(3):
                         try:
                             reporter._reporter_call(spec, root / "out", "synthesize", "x")
-                        except OSError:
-                            self.assertIs(act, file_moved_in)  # it says that the person's own sign-in lies there
+                        except RuntimeError as exc:   # held, and no call is made after that one
+                            self.assertIn(act, (folder_moved_in, file_moved_in), exc)
+                            self.assertIn("your Codex sign-in was", str(exc))
                 runner._purge_reporter_copy(root / "out" / "synthesize.reporter", self.fail)
                 self.assertEqual((root / "precious").read_text(), "the person's")
                 kept = [p for p in root.rglob("auth.json") if not p.is_symlink() and p.read_text() == '{"made-up": "no sign-in"}'

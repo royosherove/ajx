@@ -43,9 +43,9 @@ from contextlib import ExitStack, nullcontext, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import agent_configuration, envcheck, inputfiles, moved_sign_in, plugins, reporter, render, spec as specmod
+from . import agent_configuration, envcheck, inputfiles, plugins, reporter, render, spec as specmod
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
-from . import leftout, util, worker_owner
+from . import held_sign_in, leftout, util, worker_owner
 from .base import TEXT_EVENT_MAX, probe_command
 from .util import (check_stop, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
                    run_shell, sha256_bytes, skill_fingerprint, stop_requested, stop_waits, write_json)
@@ -654,30 +654,24 @@ def _reporter_folders(folder):
     return [folder / f"{stage}.reporter" for stage in ("extract", "reconstruct", "synthesize")]
 
 
+def _note_reporter_renewal(spec, config):
+    """Codex may have renewed the copy that a killed ajx left there."""
+    try:
+        auth = specmod.auth_for(spec, {"id": "reporter", "harness": spec["reporter"]["harness"],
+                                       "auth": spec["reporter"].get("auth")})
+    except (KeyError, specmod.SpecError):
+        return
+    util.note_renewal(auth, config)
+
+
 def purge_left_reporter_folders(spec, scratch, log=lambda line: None):
     """Remove the private folders that a killed ajx left of the report call whose own folder is scratch."""
+    if held_sign_in.hold_left_call(spec, scratch):
+        return
     for left in util.ReporterFolder.left(spec, scratch):
-        try:
-            moved_sign_in.settle_reporter(spec, scratch, left.path, left.number, moved_sign_in.Watch([], left.folders))
-        except RuntimeError as exc:
-            util.tell_sign_in(str(exc))
-            left.close()
-            continue
+        _note_reporter_renewal(spec, left.path)
         _purge_reporter_copy(left.path, log)
         left.remove_left()
-
-
-def _purge_old_reporter_copy(spec, scratch, log, watch=None):
-    """For the folder of a report call in the reports, where ajx made the copy up to version 1.2.3. It is also the working
-    folder of a call that made no copy: watch is what was known of the person's sign-ins before the attempt."""
-    if os.path.isdir(scratch) and not os.path.islink(scratch):
-        try:
-            moved_sign_in.settle_reporter(spec, scratch, scratch / "config",
-                                          watch=moved_sign_in.Watch(watch.files, watch.folders) if watch else None)
-        except RuntimeError as exc:
-            util.tell_sign_in(str(exc))
-            return
-    _purge_reporter_copy(scratch, log)
 
 
 def _purge_reporter_copy(scratch, log):
@@ -707,7 +701,8 @@ def _purge_old_synthesis_copy(spec, out, log):
         except OSError:
             continue
         if time.time() - made > limit:
-            _purge_old_reporter_copy(spec, scratch, log)
+            _note_reporter_renewal(spec, scratch / "config")
+            _purge_reporter_copy(scratch, log)
 
 
 def _move_tree(src, dst):
@@ -897,7 +892,7 @@ def made_elsewhere(run_dir, state):
     return _locate(run_dir, state)[1]
 
 
-class Run:
+class Run(held_sign_in.Holder):
     _check_leftovers = ()  # what the checks left running (util.Leftover)
     _wanted = STAGES  # the stages of this call
 
@@ -906,7 +901,6 @@ class Run:
         self.spec, self.cell, self.rep, self.log = spec, cell, rep, never_raising(log)
         self.run_id = f"{cell['id']}-r{rep}"
         self._gate = SimpleNamespace(open=True)  # see go()
-        self._prepared = False  # by this process: it saw the person's sign-ins before the agent ran
         self._auth_cleaned = False  # the auth plugin's own cleanup was called: once per copy
         self._git_asked = False     # whether git leaves the run folder out is settled
         self.out_dir = Path(spec["trial"]["output_dir"])
@@ -1145,7 +1139,9 @@ class Run:
         root = Path(self.spec["trial"]["workspace_root"])
         util.agent_folders(root, [])
         if self.state.get("paths"):  # ajx was killed in an earlier prepare: its folders are about to be forgotten
+            self._refuse_when_held()
             self._leave_no_sign_in()
+        self._watch_sign_ins()
         # Unnamed random dirs: nothing in the path reveals an evaluation, a cell, or a sibling run.
         # The two folders that a copy of the sign-in can lie in have a root of their own.
         sign_in_root = util.sign_in_root(self.spec) if envcheck.stages_sign_in(self.auth) else root
@@ -1157,14 +1153,12 @@ class Run:
         self.state["host_dir"] = str((sign_in_root / _rand()).resolve())   # made when a host command first needs it
         util.agent_folders(root, [path for key, path in paths.items() if key != "workspace"] + [self.state["host_dir"]])
         self.state["paths"] = paths
-        self._watch_sign_ins(fresh=True)
         self.made_in, self.copied = "", False  # a new attempt, made here
-        self.state["owned_paths"], self.state["folder_numbers"] = [], {}   # an agent can put another folder in the place of one
+        self.state["owned_paths"] = []
         self.save()
-        for key, p in paths.items():
+        for p in paths.values():
             Path(p).mkdir(mode=0o700, parents=True, exist_ok=False)
             self.state["owned_paths"].append(p)
-            self.state["folder_numbers"][key] = util.folder_id(os.lstat(p))
             self.save()
         # A retry after a failed prepare (say, a preflight) must not reuse the first attempt's archive:
         # ctx() prefers archived paths (this worker would land inside the report dir), and a done
@@ -1208,6 +1202,8 @@ class Run:
             ctx = self.ctx()
         self._auth_cleaned = False
         self.auth.prepare(ctx)
+        if hasattr(self.auth, "sign_in_source") and os.path.lexists(os.path.join(paths["config_dir"], "auth.json")):
+            self.state["sign_in_copy_of"] = str(self.auth.sign_in_source())
         if self.environment_profile:
             self.runner.restore_worker_ownership(ctx)
         if self.spec["preflight"]:  # same shell and env as verify/teardown: a run that cannot clean up never starts
@@ -1782,21 +1778,17 @@ class Run:
     def _purge_credentials(self, again=False):
         """Purge known files through owned directory fds; defer hooks until confirmed release.
         `again`: do not call the auth plugin's own cleanup a second time."""
+        self._refuse_when_held()
+        if "sign_in_places" in self.state and self.state.get("sign_ins_checked") is not True and not util.worker_may_run(self.state):
+            self.state["sign_ins_checked"] = True   # before the copy goes: a later ajx must not miss it
+            with suppress(OSError):   # the copy goes also when the disk is full
+                self.save()
         paths = self.state.get("paths", {})
         archived = self.state.get("archived") or {}
         owned = self.state.get("owned_paths")
         confirmed = (not self.environment_profile or not self.state.get("environment")
                      or (self.state.get("environment_cleanup") or {}).get("confirmed") is True)
         confirmed = confirmed and not util.worker_may_run(self.state)
-        if self._prepared:   # else moved_sign_in says what became of the copy
-            self._note_renewal(self._live_root("config_dir"))
-        if confirmed:
-            self._settle_sign_ins()
-        elif self._sign_in_watch().unsettled(self._sign_in_trees()) and not self._sign_in_watch().accounted(self._sign_in_trees()):
-            util.tell_sign_in(f"Your Codex sign-in is not in its place any more, and the agent of {self.run_id} may still run. ajx "
-                              "deletes no sign-in in its folders before that is settled: look in "
-                              f"{self._live_root('config_dir')} and {self._live_root('workspace')}.")
-            return
         with ExitStack() as descriptors:
             roots, errors = {}, []
             for key in ("config_dir", "home_dir"):
@@ -1814,6 +1806,8 @@ class Run:
                     descriptors.callback(os.close, fd)
                     roots[key] = (root, fd)
             try:
+                if "config_dir" in roots:
+                    self._note_renewal(roots["config_dir"][0])
                 # Hooks take filesystem paths, not fds. Never give a still-active worker
                 # the opportunity to redirect those paths during unconfirmed release.
                 if confirmed and "config_dir" in roots and not errors and not again:
@@ -1836,67 +1830,6 @@ class Run:
             if errors:
                 raise RuntimeError(f"credential purge could not safely complete: {'; '.join(errors)}")
 
-    def _live_root(self, key):
-        path, owned = (self.state.get("paths") or {}).get(key) or "", self.state.get("owned_paths")
-        return path if owned is None or path in owned else ""
-
-    def _sign_in_trees(self):
-        """The folders of this attempt that an agent wrote to."""
-        source = ""
-        if hasattr(self.auth, "sign_in_source"):   # another shell can name another place
-            source = self.state.get("sign_in_home") or str(self.auth.sign_in_source())
-        archived, numbers = self.state.get("archived") or {}, self.state.get("folder_numbers") or {}
-        return [moved_sign_in.Tree(archived.get(key) or self._live_root(key), home=source if key == "config_dir" else "",
-                                   fixture=str(self.spec["task"].get("fixture_dir") or "") if key == "workspace" else "",
-                                   # a move to another disk gives another number
-                                   stays=key in ("workspace", "cache_dir"),
-                                   number=numbers.get(key, "") if archived.get(key) in (None, "", self._live_root(key)) else "")
-                for key in ("config_dir", "home_dir", "workspace", "cache_dir")
-                # what is not archived belongs to the folder that this one is a copy of
-                if self._live_root(key) and (archived.get(key) or not self.copied)]
-
-    def _watch_sign_ins(self, fresh=False):
-        """Note what there is of the person's before the agent runs. A process that goes on with an attempt has seen it
-        too, unless an earlier one was killed with its agent."""
-        if not fresh and (self.done("archive") or self.status("execute") and self.state.get("sign_ins_settled") is not True):
-            return
-        self._prepared = True
-        # Where, never what: a later ajx can tell whether one is gone.
-        util.renote_originals(self.spec)
-        files, folders = [], []
-        if fresh:
-            self.state.pop("sign_in_home", None)
-            if hasattr(self.auth, "sign_in_source"):
-                self.state["sign_in_home"] = str(self.auth.sign_in_source())
-        else:   # what is gone since an earlier process of this attempt stays known
-            files, folders = list(self.state.get("sign_in_files") or []), list(self.state.get("sign_in_folders") or [])
-        files += util.noted_sign_ins(self.spec)   # also one that is not there now: another agent can put it back
-        folders += util.noted_folders(self.spec)
-        self.state["sign_in_files"], self.state["sign_in_folders"] = list(dict.fromkeys(files)), list(dict.fromkeys(folders))
-        self.state["sign_ins_settled"] = False
-
-    def _sign_in_watch(self):
-        if "sign_in_files" in self.state:
-            return moved_sign_in.Watch(list(self.state["sign_in_files"] or []), list(self.state.get("sign_in_folders") or []), self._prepared)
-        source = getattr(self.auth, "sign_in_source", None)   # an attempt of an older ajx
-        return moved_sign_in.Watch(list(dict.fromkeys(util.noted_sign_ins(self.spec) + ([str(source())] if source else []))))
-
-    def _settle_sign_ins(self, everything=False):
-        if self.done("archive"):
-            return   # it was settled before, or it is the report of an older ajx
-        moved_sign_in.settle(self.spec, self._sign_in_watch(), self._sign_in_trees(), everything,
-                             lambda line: self.log(f"[{self.run_id}] SIGN-IN: {line}"))
-
-    def _sign_ins_settled(self):
-        """Write down that everything of the person's is in its place or put aside, once no agent of this attempt runs. As
-        long as it is not, a later ajx takes nothing for granted."""
-        if self.state.get("sign_ins_settled", True) is not True and not util.worker_may_run(self.state):
-            with suppress(OSError, RuntimeError):
-                self._settle_sign_ins()
-                if self._sign_in_watch().accounted(self._sign_in_trees()):
-                    self.state["sign_ins_settled"] = True
-                    self.save()
-
     def _note_renewal(self, config_dir):
         """Say it at once when Codex renewed the sign-in in the worker's copy."""
         note = util.note_renewal(self.auth, config_dir)
@@ -1906,15 +1839,15 @@ class Run:
     def _leave_no_sign_in(self):
         """The last act of a run, however it ends: also after an error of ajx's own, a failed archive, or with
         --keep-workspace. The stages remove the copy in good order; this is for all the ways past them."""
+        held = False
         try:
             self._purge_credentials(again=self._auth_cleaned or bool(self.state.get("archived")))
+        except held_sign_in.SignInHeldError:
+            held = True
         except Exception as exc:  # noqa: BLE001
-            if "your own sign-in" in str(exc):
-                util.tell_sign_in(str(exc))
-            else:
-                self.log(f"[{self.run_id}] a copy of the sign-in may still be in "
-                         f"{(self.state.get('paths') or {}).get('config_dir')}; delete it there: {exc}")
-        if (self.state.get("teardown") or {}).get("status") == "ok" or self.done("teardown") and not self.spec["teardown"]:
+            self.log(f"[{self.run_id}] a copy of the sign-in may still be in "
+                     f"{(self.state.get('paths') or {}).get('config_dir')}; delete it there: {exc}")
+        if not held and ((self.state.get("teardown") or {}).get("status") == "ok" or self.done("teardown") and not self.spec["teardown"]):
             try:
                 self._remove_host_context()  # with --keep-workspace no archive does it; a failed teardown needs it again
             except (OSError, RuntimeError) as exc:
@@ -1923,7 +1856,10 @@ class Run:
         for scratch in _reporter_folders(self.run_dir):  # a killed ajx left it; this run holds the lock
             def log(line):
                 self.log(f"[{self.run_id}] {line}")
-            _purge_old_reporter_copy(self.spec, scratch, log, self._sign_in_watch())
+            if held_sign_in.hold_left_call(self.spec, scratch):
+                continue
+            _note_reporter_renewal(self.spec, scratch / "config")
+            _purge_reporter_copy(scratch, log)
             purge_left_reporter_folders(self.spec, scratch, log)
 
     def _remove_host_context(self):
@@ -2022,7 +1958,7 @@ class Run:
                 exc.add_note(f"Credential purge also failed: {type(cleanup_exc).__name__}")
             raise
         self._purge_credentials()
-        self._settle_sign_ins(everything=True)  # nothing goes into the output folder before
+        self._leave_out_copies()
         left, differs, unpruned = [], [], []
         kept_files = self._kept_files()
         stays = self._leave_out()
@@ -2227,8 +2163,6 @@ class Run:
 
     def _go_recorded(self, stages, keep_workspace):
         ended = False
-        if self.state.get("paths"):
-            self._watch_sign_ins()
         try:
             try:
                 state = self._go(stages, keep_workspace)
@@ -2252,11 +2186,7 @@ class Run:
                         self._leave_no_sign_in()
                     elif not self.state.get("archived"):   # the process of the next stages would not know it
                         self._note_renewal((self.state.get("paths") or {}).get("config_dir") or "")
-                        try:
-                            self._settle_sign_ins()
-                        except RuntimeError as exc:
-                            util.tell_sign_in(str(exc))
-                    self._sign_ins_settled()
+                    self._sign_ins_checked()
 
     def _go(self, stages=None, keep_workspace=False):
         if self.spec.get("_cleanup_only") and not cleanup_only(stages):
@@ -2644,7 +2574,6 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
     lock = acquire_lock(out)
     try:
         util.note_originals(spec)
-        moved_sign_in.tell_put_aside(spec)
         _purge_old_synthesis_copy(spec, out, log)
         # Cleanup of recorded attempts is not held up by a report file or a change.
         inputs = None if recovery else refuse_output(spec, plan, stages=stages)

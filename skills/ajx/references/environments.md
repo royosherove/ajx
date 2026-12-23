@@ -429,15 +429,18 @@ takes it: in a private folder under `trial.workspace_root`, or, when that lies i
 when the attempt or the call ends. After a hard kill (`kill -9`) it stays there until the next `ajx run`
 of the same trial.
 
-An agent that runs on your machine can also move or copy your own Codex sign-in. AJX looks for it in the
-folders it gave the agent before it archives or removes them, by the file itself, by its content and by what a
-Codex sign-in looks like. The same goes for your whole `.codex` folder. A plain copy of the one in its place is left out of the reports, and a line of the
-run names it. Anything else can be your only one, so AJX deletes none of it: it goes into a folder
-`kept-sign-in-...` beside the workspaces, never into the reports, and a `SIGN-IN:` line at the end of the
-command says where it is and how to put it back. As long as a sign-in is missing, each later run says it
-again. A file that your starting files hold too is a sample and stays. A file that an agent made up in the form
-of a full Codex sign-in goes aside too, as AJX cannot know whether it is real.
-AJX does not find a sign-in that an agent packed, encoded, committed to a repository or wrote elsewhere.
+An agent that runs on your machine can move or change your own Codex sign-in. AJX notes where it is before
+an attempt or a report call begins, and looks again before it archives or removes anything. When the file or
+its folder is not as it was, AJX does not search for it: it takes nothing of that attempt into the reports,
+deletes nothing, and ends with exit code 1. A `SIGN-IN:` line and the file `SIGN-IN-MOVED.txt` in the
+attempt's folder name the folders to look in. Put the sign-in back, or sign in again, take every sign-in out
+of those folders, and delete `SIGN-IN-MOVED.txt`: the next `ajx run` then finishes the attempt. As nobody can
+tell whose agent it was, attempts that ran at the same time are held too, and no new one begins while the
+sign-in is away. The folders of a report call lie in the output folder, so they are moved out of it, whole.
+A renewal of the sign-in in its place is no change. While your sign-in is in its place, exact copies of it
+are left out of the reports.
+AJX cannot tell a changed file from yours after a hard kill when it had made no copy, notices nothing when
+the sign-in was away already as `ajx` began, and does not find a copy that was edited, packed or committed.
 
 Versions up to 1.2.3 made the copy of a report call inside the output folder: if you
 committed or uploaded that folder while a run was at work, or after a hard kill, look for an `auth.json`

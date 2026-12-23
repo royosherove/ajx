@@ -169,9 +169,9 @@ func TestParityRenewedSignInIsSaid(t *testing.T) {
 			t.Run(which+" "+c.name, func(t *testing.T) {
 				dir := realpath(t.TempDir())
 				at := func(name string) string { return filepath.Join(dir, name) }
-				own := `{"tokens":{"refresh_token":"MADE-UP"}}`
+				own := `{"tokens":{"x":"MADE-UP"}}`
 				if c.own != "" {
-					own = `{"tokens":{"refresh_token":"MADE-UP"},"last_refresh":"` + c.own + `"}`
+					own = `{"tokens":{"x":"MADE-UP"},"last_refresh":"` + c.own + `"}`
 				}
 				for name, text := range map[string]string{
 					"home/.codex/auth.json": own,
@@ -185,7 +185,7 @@ for a in "$@"; do
 done
 asked=$(cat)
 case "$asked" in *"` + util.OrStr(c.renew, "nobody asks this") + `"*)
-  echo '{"tokens":{"refresh_token":"MADE-UP-TOO"},"last_refresh":"` + day(0) + `"}' > "$CODEX_HOME/new"
+  echo '{"tokens":{"x":"MADE-UP-TOO"},"last_refresh":"` + day(0) + `"}' > "$CODEX_HOME/new"
   mv "$CODEX_HOME/new" "$CODEX_HOME/auth.json"; esac
 echo '{"type":"thread.started","thread_id":"th-1"}'
 ` + codexAnswers + `echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}'

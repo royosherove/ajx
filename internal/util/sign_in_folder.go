@@ -20,8 +20,8 @@ import (
 // in the output folder, which people upload, and not in a git repository, where
 // `git add .` takes it. That holds while an agent runs, and after a hard kill.
 
-// SignInRootsOf are the folders to try, in order.
-func SignInRootsOf(sp M) (roots []string) {
+// signInRootsOf are the folders to try, in order.
+func signInRootsOf(sp M) (roots []string) {
 	for _, root := range []string{S(Get(sp, "trial", "workspace_root")), "/tmp", os.TempDir(), "/var/tmp"} {
 		if real, err := filepath.EvalSymlinks(root); err == nil && filepath.IsAbs(real) && !Contains(roots, real) {
 			roots = append(roots, real)
@@ -30,8 +30,8 @@ func SignInRootsOf(sp M) (roots []string) {
 	return roots
 }
 
-// TakenAlong: folder lies in the output folder or in a git repository.
-func TakenAlong(folder, output string) bool {
+// takenAlong: folder lies in the output folder or in a git repository.
+func takenAlong(folder, output string) bool {
 	out, outErr := os.Stat(output)
 	for at := folder; ; at = filepath.Dir(at) {
 		if here, err := os.Stat(at); at == output || err == nil && outErr == nil && os.SameFile(here, out) {
@@ -49,9 +49,9 @@ func TakenAlong(folder, output string) bool {
 // SignInRoot is the folder in which ajx makes one that will hold a copy of a
 // sign-in: trial.workspace_root, or a temporary folder when that is taken along.
 func SignInRoot(sp M) (string, error) {
-	roots := SignInRootsOf(sp)
+	roots := signInRootsOf(sp)
 	for _, root := range roots {
-		if !TakenAlong(root, S(Get(sp, "trial", "output_dir"))) && syscall.Access(root, 2|1) == nil {
+		if !takenAlong(root, S(Get(sp, "trial", "output_dir"))) && syscall.Access(root, 2|1) == nil {
 			return root, nil
 		}
 	}
@@ -64,9 +64,7 @@ func SignInRoot(sp M) (string, error) {
 // runs from what a killed ajx left.
 type ReporterFolder struct {
 	Path    string
-	Folders []string // the FolderMarks of the call
-	Number  string   // the FolderID that this one was made with
-	pointer string   // a file in the call's own folder that says where this one is
+	pointer string // a file in the call's own folder that says where this one is
 	lock    *os.File
 }
 
@@ -101,7 +99,7 @@ func NewReporterFolder(sp M, scratch string) (*ReporterFolder, error) {
 		}
 	}
 	f.pointer = filepath.Join(scratch, filepath.Base(dir)+pointerEnd)
-	if err := os.WriteFile(f.pointer, []byte(strings.Join(append([]string{dir, f.Number + " " + dir}, NotedFolders(sp)...), "\x00")), 0o600); err != nil {
+	if err := os.WriteFile(f.pointer, []byte(dir), 0o600); err != nil {
 		f.Remove()
 		return nil, err
 	}
@@ -127,11 +125,11 @@ func lockReporterFolder(dir string, fresh bool) *ReporterFolder {
 	case err == nil:
 		held, err := lock.Stat()
 		if now, gone := os.Lstat(dir); err == nil && gone == nil && os.SameFile(held, now) {
-			return &ReporterFolder{Path: dir, Number: FolderID(held), lock: lock}
+			return &ReporterFolder{Path: dir, lock: lock}
 		}
 	// shortcut: a disk without such locks (some network disks): a folder is left when it is a day old.
 	case !errors.Is(err, syscall.EWOULDBLOCK) && (fresh || time.Since(info.ModTime()) > 24*time.Hour):
-		return &ReporterFolder{Path: dir, Number: FolderID(info), lock: lock}
+		return &ReporterFolder{Path: dir, lock: lock}
 	}
 	lock.Close()
 	return nil
@@ -147,7 +145,7 @@ func opened(dir string, info os.FileInfo) {
 // LeftReporterFolders are the private folders that killed ajx left of calls
 // whose own folder is scratch. Each is locked now: end with RemoveLeft.
 func LeftReporterFolders(sp M, scratch string) (left []*ReporterFolder) {
-	pointers, folders := map[string]string{}, map[string][]string{}
+	pointers := map[string]string{}
 	if st, err := os.Lstat(scratch); err == nil && st.IsDir() {
 		notes, _ := os.ReadDir(scratch)
 		for _, note := range notes {
@@ -156,18 +154,17 @@ func LeftReporterFolders(sp M, scratch string) (left []*ReporterFolder) {
 				continue
 			}
 			pointer := filepath.Join(scratch, note.Name())
-			parts := strings.Split(readNote(pointer), "\x00")
-			if dir := parts[0]; filepath.IsAbs(dir) && filepath.Base(dir) == name {
+			if dir := readNote(pointer); filepath.IsAbs(dir) && filepath.Base(dir) == name {
 				if _, err := os.Lstat(dir); err != nil {
 					_ = os.Remove(pointer) // gone already
 				} else {
-					pointers[dir], folders[dir] = pointer, parts[1:]
+					pointers[dir] = pointer
 				}
 			}
 		}
 	}
 	prefix := reporterFolderPrefix(scratch)
-	for _, root := range SignInRootsOf(sp) {
+	for _, root := range signInRootsOf(sp) {
 		entries, _ := os.ReadDir(root)
 		for _, e := range entries {
 			if dir := filepath.Join(root, e.Name()); strings.HasPrefix(e.Name(), prefix) && pointers[dir] == "" {
@@ -178,21 +175,14 @@ func LeftReporterFolders(sp M, scratch string) (left []*ReporterFolder) {
 	for _, dir := range SortedKeys(pointers) {
 		if f := lockReporterFolder(dir, false); f != nil {
 			f.pointer = pointers[dir]
-			for _, mark := range folders[dir] {
-				if number, place, _ := strings.Cut(mark, " "); place == dir {
-					f.Number = number
-				} else {
-					f.Folders = append(f.Folders, mark)
-				}
-			}
 			left = append(left, f)
 		}
 	}
 	return left
 }
 
-// Remove ends the folder of a call that is over, after the runner took out what
-// can be the person's own sign-in (runner.settleSignIns).
+// Remove ends the folder of a call that is over. The sign-in of the person is in
+// its place then: else the folder is held (runner/held.go).
 func (f *ReporterFolder) Remove() {
 	defer f.lock.Close()
 	_ = filepath.WalkDir(f.Path, func(path string, d fs.DirEntry, _ error) error {
@@ -207,21 +197,22 @@ func (f *ReporterFolder) Remove() {
 	_ = os.Remove(f.pointer)
 }
 
+// Close leaves the folder as it is.
+func (f *ReporterFolder) Close() { f.lock.Close() }
+
 func readNote(path string) string {
 	f, err := os.Open(path)
 	if err != nil {
 		return ""
 	}
 	defer f.Close()
-	text, _ := io.ReadAll(io.LimitReader(f, 65536))
+	text, _ := io.ReadAll(io.LimitReader(f, 8192))
 	return string(text)
 }
 
-// Close leaves the folder for a later ajx.
-func (f *ReporterFolder) Close() { f.lock.Close() }
-
 // RemoveLeft ends a folder that a killed ajx left, after its copies are gone.
-// It takes away empty folders only: what else is there is not known to ajx.
+// ajx cannot tell any more whether the person's own file was moved there: it
+// takes away empty folders only.
 func (f *ReporterFolder) RemoveLeft() {
 	defer f.lock.Close()
 	var folders []string
@@ -251,15 +242,6 @@ func TellSignIn(note string) {
 	defer signInTold.mu.Unlock()
 	if !Contains(signInTold.notes, note) {
 		signInTold.notes = append(signInTold.notes, note)
-	}
-}
-
-// TellSignInFirst is TellSignIn for what must be done before the other notes.
-func TellSignInFirst(note string) {
-	signInTold.mu.Lock()
-	defer signInTold.mu.Unlock()
-	if !Contains(signInTold.notes, note) {
-		signInTold.notes = append([]string{note}, signInTold.notes...)
 	}
 }
 
