@@ -8,7 +8,7 @@
     sessionStorage.setItem(KEY, hash.get("token"));
     history.replaceState(null, "", location.pathname + location.search);
   }
-  const TOKEN = sessionStorage.getItem(KEY) || "";
+  let TOKEN = sessionStorage.getItem(KEY) || "";
   const ACTIVE = ["running", "stopping", "checking", "starting", "busy"];
   const TABS = ["plan", "live", "results", "activity"];
   if (TABS.includes(hash.get("tab"))) sessionStorage.setItem("ajx-console-tab", hash.get("tab"));
@@ -3910,21 +3910,39 @@
   }
 
   // ------------------------------------------------------------------ boot
-  function showNoKey() {
+  function showNoKey(spent) {
     document.getElementById("tab-plan").replaceChildren(h("div", { class: "card empty" },
-      h("h2", { text: "Open the link printed by ajx console" }),
-      h("p", { text: "This page needs the link that `ajx console open <trial>` prints (it carries a private key). Run it again to print the link." })));
+      h("h2", { text: spent ? "This link was used already, or is too old" : "Open the link printed by ajx console" }),
+      spent ? h("p", { text: "The link that ajx opens in your browser works once, for two minutes. Run `ajx console open <trial>` for a new one, or open the link it prints." })
+        : h("p", { text: "This page needs the link that `ajx console open <trial>` prints (it carries a private key). Run it again to print the link." }),
+      spent ? h("p", { text: "Did the page never open for you? Then someone else on this machine may have used the link. Run `ajx console stop <trial>` first." }) : null));
   }
+
+  // A new link pasted into this tab changes only the part after #, so the page would not load again.
+  addEventListener("hashchange", async () => {
+    const next = new URLSearchParams(location.hash.slice(1));
+    if (!next.get("token") && !next.get("ticket")) return;
+    if (!ui.stopped && ui.snap) await refresh(false);  // the console may have restarted since the last update
+    if (ui.stopped || ui.offline || !ui.snap) location.reload();
+    else history.replaceState(null, "", location.pathname + location.search);  // this page works: keep what is typed in it
+  });
 
   document.querySelectorAll("#tabs button").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
   document.querySelectorAll(".tab").forEach((sec) => { sec.hidden = sec.id !== "tab-" + ui.tab; });
   document.querySelectorAll("#tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === ui.tab)));
   addEventListener("beforeunload", (e) => { if (unsavedText()) e.preventDefault(); });
   (async () => {
-    if (!TOKEN) { showNoKey(); return; }
+    // The browser's command line, which others on this machine can read, holds a ticket that works
+    // once; the key comes in the answer.
+    const ticket = hash.get("ticket");
+    if (!TOKEN && !ticket) { showNoKey(); return; }
+    const used = () => { if (ticket) history.replaceState(null, "", location.pathname + location.search); };
     try {
-      await api("/api/session", {});
+      const res = await api("/api/session", ticket ? { ticket } : {});
+      if (res.token) { TOKEN = res.token; sessionStorage.setItem(KEY, TOKEN); }
+      used();
     } catch (e) {
+      if (e.status === 410) { used(); showNoKey(true); return; }
       if (e.status === 403) { showNoKey(); return; }
     }
     poll();
