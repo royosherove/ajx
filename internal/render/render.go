@@ -1511,7 +1511,7 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 			if util.Interrupted(err) {
 				return nil, err
 			}
-			log("synthesis skipped: " + err.Error())
+			log("synthesis skipped: " + util.Hide(err.Error()))
 		} else if c != nil {
 			clusters, clustersSet = c, true
 		}
@@ -1811,7 +1811,7 @@ func SynthesizeClusters(goCtx context.Context, sp M, out string, rows []M, o Mat
 	log("synthesis: one reporter model call to group the asks across runs")
 	clusters, err = newClusters(goCtx, sp, synDir, path, inputs, prompt, schema, known, log)
 	if err != nil && isKept && !util.Interrupted(err) {
-		log("synthesis: the new call failed (" + err.Error() + "); the kept one is used")
+		log("synthesis: the new call failed (" + util.Hide(err.Error()) + "); the kept one is used")
 		return kept, nil
 	}
 	return clusters, err

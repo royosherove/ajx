@@ -23,7 +23,7 @@ from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import worker_owner
+from . import known_values, worker_owner
 
 SKILL_ROOT = Path(__file__).resolve().parents[2]
 # Only these parts of the skill define its behavior; examples, tests and generated reports do not.
@@ -1319,9 +1319,52 @@ def noted_stops(gate=None):
         raise failed
 
 
-def run_shell(cmd, cwd, timeout=600, env=None, shell=None, watch=None, left=None, keep=8000):
+def files_in(folder):
+    """{path below folder: what tells a change} of every file and link there; {} when there is no folder."""
+    found = {}
+    for place, dirs, files in os.walk(folder):
+        for name in files + [d for d in dirs if os.path.islink(os.path.join(place, d))]:
+            path = os.path.join(place, name)
+            try:
+                st = os.lstat(path)
+            except OSError:
+                continue
+            found[os.path.relpath(path, folder)] = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    return found
+
+
+def files_made(folder, before):
+    """The files that are new or changed since files_in gave `before`."""
+    return sorted(name for name, mark in files_in(folder).items() if before.get(name) != mark)
+
+
+def remove_files(folder, names):
+    """Unlink names below folder, never through a link, never the person's own sign-in. Returns (removed, still there)."""
+    removed, left = [], []
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    for name in names:
+        opened = []
+        try:
+            *parents, last = Path(name).parts
+            opened.append(os.open(folder, flags))
+            for part in parents:
+                opened.append(os.open(part, flags, dir_fd=opened[-1]))
+            if not originals_last_name(os.stat(last, dir_fd=opened[-1], follow_symlinks=False)):   # keep_original tells of it
+                os.unlink(last, dir_fd=opened[-1])
+                removed.append(name)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            left.append(name)
+        finally:
+            for fd in opened:
+                os.close(fd)
+    return removed, left
+
+
+def run_shell(cmd, cwd, timeout=600, env=None, shell=None, watch=None, left=None, keep=8000, raw=False):
     """`/bin/sh -c cmd` (or `<shell> -c cmd`), non-interactive, output tails kept: the last `keep`
-    characters of stdout.
+    characters of stdout. The values that known_values has are taken out of both, unless `raw`.
 
     The command runs in a session of its own, like the Go CLI's RunShell. At the time limit, or when
     ajx is interrupted, its whole process group is stopped: a pipe, `make`, a script's children and
@@ -1338,14 +1381,14 @@ def run_shell(cmd, cwd, timeout=600, env=None, shell=None, watch=None, left=None
     signal can only reach this command. After that Leftover keeps watch."""
     with noted_stops() as raise_noted:
         if threading.current_thread() is threading.main_thread():
-            return _run_shell(cmd, cwd, timeout, env, shell, raise_noted, watch, left, keep)
+            return _run_shell(cmd, cwd, timeout, env, shell, raise_noted, watch, left, keep, raw)
         # In a pool thread a stop is passed on by request_stop(). A command started after the stop is
         # cleanup (the runner starts nothing else then), so it runs to its end.
         return _run_shell(cmd, cwd, timeout, env, shell, (lambda: None) if stop_requested() else check_stop,
-                          watch, left, keep)
+                          watch, left, keep, raw)
 
 
-def _run_shell(cmd, cwd, timeout, env, shell, check, watch, left, keep):
+def _run_shell(cmd, cwd, timeout, env, shell, check, watch, left, keep, raw):
     """`check` raises when ajx was told to stop; nothing else interrupts this."""
     started = now()
     code, timed_out, tails = None, False, (_Tail(keep, watch), _Tail(4000))
@@ -1411,6 +1454,8 @@ def _run_shell(cmd, cwd, timeout, env, shell, check, watch, left, keep):
                 if reader.ident:
                     reader.join(1)
     out, err = (_shell_text(bytes(tail.data), timed_out) for tail in tails)
+    if not raw:
+        out, err = known_values.hide_tail(out, keep), known_values.hide_tail(err, 4000)
     # Said only when it happened: 5 seconds after the command ended, its standard output was still open.
     late = {"output_held_open": True} if cut_off else {}
     return {"cmd": cmd, "exit_code": code, "timed_out": timed_out, "stdout": out[-keep:],
@@ -1439,7 +1484,8 @@ def context_shell(cmd, ctx, timeout=600, location="host"):
     extra = dict(ctx.get("check_env") or ctx.get("env") or {})
     if managed and location == "environment":
         result = runner.shell(cmd, ctx, timeout, env=extra)
-        return {**result, "location": "environment"}
+        return {**result, "stdout": known_values.hide_tail(result["stdout"], 8000),
+                "stderr": known_values.hide_tail(result["stderr"], 4000), "location": "environment"}
     env = (runner.host_env(ctx, extra, ctx.get("unset_env") or ()) if managed else
            child_env(extra, ctx.get("unset_env") or ()))
     return {**run_shell(cmd, ctx["workspace"], timeout=timeout, env=env, watch=ctx.get("watch_stdout"),

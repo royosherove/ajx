@@ -36,7 +36,6 @@ import stat
 import tempfile
 import threading
 import time
-import traceback
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as wait_futures
 from contextlib import ExitStack, nullcontext
@@ -45,7 +44,7 @@ from types import SimpleNamespace
 
 from . import agent_configuration, envcheck, inputfiles, owncopy, plugins, reporter, render, spec as specmod
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
-from . import leftout, util, worker_owner
+from . import known_values, leftout, util, worker_owner
 from .base import TEXT_EVENT_MAX, probe_command
 from .util import (check_stop, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
                    run_shell, sha256_bytes, skill_fingerprint, stop_requested, stop_waits, write_json)
@@ -193,6 +192,31 @@ def _profile_contract(profiles):
             for name, profile in profiles["agent_configurations"].items()
         },
     }, sort_keys=True)
+
+
+def contract_mark(contract, key):
+    """What state.json keeps of the conditions an attempt was made with. The output folder is shared and holds
+    all of them but the values of the cell's `env`, so with a plain digest a short password could be guessed.
+    With such values the digest is made with the key of input-files.json ("keyed <the key's own digest> <digest>
+    <digest without the values>"); without a key ("names <digest without the values>") only the names count."""
+    text, cell = json.dumps(contract, sort_keys=True), contract["cell"]
+    if not cell.get("env"):
+        return sha256_bytes(text.encode())
+    names = sha256_bytes(json.dumps({**contract, "cell": {**cell, "env": sorted(cell["env"])}}, sort_keys=True).encode())
+    if not key:
+        return f"names {names}"
+    return " ".join(("keyed", inputfiles.keyed_digest(key, "key"), inputfiles.keyed_digest(key, "contract\0" + text), names))
+
+
+def contract_matches(saved, contract, key):
+    """Whether an attempt was made with these conditions. When the key is another one, the values cannot be
+    compared here; refuse_output refuses then, through input-files.json, when the trial file changed."""
+    if not str(saved).startswith(("keyed ", "names ")):   # an older ajx
+        return saved == sha256_bytes(json.dumps(contract, sort_keys=True).encode())
+    then, today = saved.split(), contract_mark(contract, key).split()
+    if then[-1] != today[-1]:
+        return False
+    return then[:2] != today[:2] or then == today
 
 
 class LockedError(RuntimeError):
@@ -939,18 +963,20 @@ class Run:
                     "agent_configuration": agent_configuration.resume_contract(configuration),
                     "cell": cell, "prompt_sha256": spec["task"]["prompt_sha256"]}
         contract = contract_of(spec, cell)
-        self.contract_sha256 = sha256_bytes(json.dumps(contract, sort_keys=True).encode())
-        if self.state.get("environment_contract_sha256"):
-            if self.state["environment_contract_sha256"] != self.contract_sha256:
+        saved = self.state.get("environment_contract_sha256")
+        key = inputfiles.settings_key(Path(spec["path"]).resolve(), not read_only) \
+            if cell.get("env") and (saved or self.environment_profile) else ""
+        self.contract_sha256 = contract_mark(contract, key)
+        if saved:
+            if saved != self.contract_sha256:
                 # Upgrade old fingerprints only when every original field still matches.
-                legacy = {**contract, "agent_configuration": self.configuration_profile}
-                legacy_sha256 = sha256_bytes(json.dumps(legacy, sort_keys=True).encode())
-                older = [sha256_bytes(json.dumps(contract_of(spec["_older"], c), sort_keys=True).encode())
-                         for c in (spec.get("_older") or {}).get("cells", []) if c["id"] == cell["id"]]
-                if self.state["environment_contract_sha256"] not in (legacy_sha256, *older):
+                older = [contract_of(spec["_older"], c) for c in (spec.get("_older") or {}).get("cells", [])
+                         if c["id"] == cell["id"]]
+                if not any(contract_matches(saved, c, key) for c in
+                           (contract, {**contract, "agent_configuration": self.configuration_profile}, *older)):
                     raise specmod.SpecError(f"{self.run_id}: environment, agent configuration, or task changed; "
                                             "use a new trial output directory for a new comparison")
-                if not read_only:
+                if not read_only and not self.contract_sha256.startswith("names "):
                     self.state["environment_contract_sha256"] = self.contract_sha256
                     self.save()
         elif self.environment_profile and self.state.get("paths"):
@@ -1191,7 +1217,7 @@ class Run:
             owncopy.own_copy(self.spec, paths["workspace"])
             self.state["fixture_in_git"] = util.in_repository(self.spec["task"]["fixture_dir"])
         ctx = self.ctx()
-        problems = self.auth.problems()
+        problems = known_values.plugin_text(self.auth.problems())
         if problems and self.environment_profile:
             raise RuntimeError(f"environment authentication configuration is not ready: {'; '.join(problems)}")
         if self.environment_profile:
@@ -1210,7 +1236,7 @@ class Run:
             self.save()
             ctx = self.ctx()
         self._auth_cleaned = False
-        self.auth.prepare(ctx)
+        self._prepare_auth(ctx)
         if self.environment_profile:
             self.runner.restore_worker_ownership(ctx)
         if self.spec["preflight"]:  # same shell and env as verify/teardown: a run that cannot clean up never starts
@@ -1289,6 +1315,35 @@ class Run:
         if checks["task_identity"] and not checks["task_identity"]["ok"]:
             self.log(f"[{self.run_id}] task identity check failed in the worker's tool shell: "
                      f"{checks['task_identity']['output']}")
+
+    def _prepare_auth(self, ctx):
+        """Note the files that the auth profile puts into the attempt's folders: its own cleanup can fail."""
+        self.state.pop("auth_files", None)
+        self.state.pop("auth_cleanup", None)
+        if not envcheck.stages_sign_in(self.auth):
+            return self.auth.prepare(ctx)
+        folders = {key: ctx[key] for key in ("workspace", "config_dir", "home_dir") if ctx[key]}
+        before = {key: util.files_in(folder) for key, folder in folders.items()}
+        try:
+            self.auth.prepare(ctx)
+        finally:   # one that failed half-way can have made some
+            made = {key: util.files_made(folder, before[key]) for key, folder in folders.items()}
+            self.state["auth_files"] = {key: names for key, names in made.items() if names}
+            self.save()
+
+    def _auth_cleanup_failed(self, exc, roots):
+        """The auth plugin's own cleanup raised: ajx removes what its prepare() had made, and says so."""
+        removed, stay = [], []
+        for key, names in (self.state.get("auth_files") or {}).items():
+            root = roots.get(key) or (self.state.get("paths") or {}).get(key)
+            gone, left = util.remove_files(root, names)
+            removed += [f"{key}/{name}" for name in gone]
+            stay += [os.path.join(root, name) for name in left]
+        self.state["auth_cleanup"] = {"status": "failed", "error": known_values.error(exc), "removed": removed, "left": stay}
+        self.save()
+        self.log(f"[{self.run_id}] auth cleanup failed: {known_values.message(exc)}"
+                 + (f"; ajx removed what prepare() had made: {', '.join(removed)}" if removed else ""))
+        return stay
 
     def _product_version(self, ctx):
         cmd = self.spec["trial"].get("product_version_cmd")
@@ -1388,13 +1443,13 @@ class Run:
             try:
                 res = plugin.run(check, ctx)
             except Exception as exc:  # noqa: BLE001
-                res = {"passed": False, "detail": f"check crashed: {type(exc).__name__}: {exc}"}
+                res = {"passed": False, "detail": f"check crashed: {known_values.error(exc)}"}
             # A check that could not authenticate says nothing about the agent's work, pass or fail
             # (`! aws ... | grep -q i-` passes when aws has no credentials). stderr only: stdout is
             # often the product's own output (a 401 page, CloudTrail records, lint codes).
             errors = [] if check.get("allow_auth_errors") else envcheck.auth_error_lines(res.get("stderr"))
             results.append({"name": check["name"], "type": check["type"], "scope": check.get("scope"),
-                            "definition": {k: v for k, v in check.items() if k != "name"}, **res,
+                            "definition": {k: v for k, v in check.items() if k != "name"}, **known_values.hide_all(res),
                             **({"auth_errors": errors} if errors else {})})
         passed = sum(1 for r in results if r["passed"])
         total = len(results)
@@ -1496,7 +1551,7 @@ class Run:
                 except ValueError as exc:  # the environment refuses the attempt's paths, as once it is archived
                     at = now()
                     res = {"cmd": cmd["run"], "exit_code": None, "timed_out": False, "started_at": at, "stopped_at": at,
-                           "stdout": "", "stderr": f"ValueError: {exc}", "location": "environment"}
+                           "stdout": "", "stderr": known_values.error(exc), "location": "environment"}
                 results.append({**{k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at", "stopped_at",
                                                         "stdout", "stderr", "location")},
                                 "auth_errors": [] if cmd.get("allow_auth_errors")
@@ -1658,8 +1713,8 @@ class Run:
             try:
                 proc = self.harness.narrate(ctx, prompt)
             except Exception as exc:  # noqa: BLE001
-                self.log(f"[{self.run_id}] self-narration failed: {exc}")
-                failure = {"category": "resume_error", "message": f"{type(exc).__name__}: {exc}"}
+                self.log(f"[{self.run_id}] self-narration failed: {known_values.message(exc)}")
+                failure = {"category": "resume_error", "message": known_values.error(exc)}
                 proc = None
             if proc:
                 self.state["narrate"] = proc
@@ -1690,7 +1745,7 @@ class Run:
             if self._has_journey():
                 raise kept(f"the reporter could not tell the journey again ({type(exc).__name__}: {exc})") from exc
             self._write_journey(f"# Journey unavailable\n\nSelf-narration was not possible and the reporter "
-                                f"reconstruction failed: {type(exc).__name__}: {exc}. The evidence digest is in digest.md.",
+                                f"reconstruction failed: {known_values.error(exc)}. The evidence digest is in digest.md.",
                                 JOURNEY_UNAVAILABLE)
             raise
         if not result["text"].strip() and self._has_journey():
@@ -1850,13 +1905,16 @@ class Run:
                 # the opportunity to redirect those paths during unconfirmed release.
                 if confirmed and "config_dir" in roots and not errors and not again:
                     self._auth_cleaned = True
-                    ctx = self.ctx()
-                    ctx["config_dir"] = roots["config_dir"][0]
-                    ctx["home_dir"] = roots["home_dir"][0] if "home_dir" in roots else ""
                     try:
+                        ctx = self.ctx()   # asks the plugin's env(), which can fail too
+                        ctx["config_dir"] = roots["config_dir"][0]
+                        ctx["home_dir"] = roots["home_dir"][0] if "home_dir" in roots else ""
                         self.auth.cleanup(ctx)
-                    except Exception as exc:  # noqa: BLE001
-                        self.log(f"[{self.run_id}] auth cleanup failed: {exc}")
+                    except BaseException as exc:
+                        errors += [f"{path} may still hold a sign-in; delete it there" for path in
+                                   self._auth_cleanup_failed(exc, {key: root for key, (root, _) in roots.items()})]
+                        if not isinstance(exc, Exception):
+                            raise
             finally:
                 # Also runs if an auth hook is interrupted; descriptors stay pinned if a
                 # worker replaces a root, ancestor, or descendant with a symlink.
@@ -1883,7 +1941,7 @@ class Run:
             self._purge_credentials(again=self._auth_cleaned or bool(self.state.get("archived")))
         except Exception as exc:  # noqa: BLE001
             self.log(f"[{self.run_id}] a copy of the sign-in may still be in "
-                     f"{(self.state.get('paths') or {}).get('config_dir')}; delete it there: {exc}")
+                     f"{(self.state.get('paths') or {}).get('config_dir')}; delete it there: {known_values.message(exc)}")
         if (self.state.get("teardown") or {}).get("status") == "ok" or self.done("teardown") and not self.spec["teardown"]:
             try:
                 self._remove_host_context()  # with --keep-workspace no archive does it; a failed teardown needs it again
@@ -2100,7 +2158,7 @@ class Run:
             except BaseException as exc:
                 self._gate.open = False
                 result = {"status": "error" if isinstance(exc, Exception) else "interrupted",
-                          "error": f"{type(exc).__name__}: {exc}"}
+                          "error": known_values.error(exc)}
                 if name == "release" and self._released():
                     result = {"status": "done"}  # the signal did not cut the removal
             else:
@@ -2226,7 +2284,7 @@ class Run:
                 try:
                     self._sync_run_record()
                 except Exception as exc:  # preserve the original interruption/failure
-                    self.log(f"[{self.run_id}] final run.json update failed: {exc}")
+                    self.log(f"[{self.run_id}] final run.json update failed: {known_values.message(exc)}")
                 raise
             self._sync_run_record()
             return state
@@ -2359,8 +2417,8 @@ class Run:
                     raise
                 self.mark(stage, "done")
             except Exception as exc:  # noqa: BLE001
-                self.mark(stage, "error", error=f"{type(exc).__name__}: {exc}", trace=traceback.format_exc()[-3000:])
-                self.log(f"[{self.run_id}] {stage} failed: {exc}")
+                self.mark(stage, "error", error=known_values.error(exc), trace=known_values.trace(exc)[-3000:])
+                self.log(f"[{self.run_id}] {stage} failed: {known_values.message(exc)}")
                 if unstopped:
                     # A lost owner is not a normal task failure: do not verify beside a worker that may run.
                     raise unstopped from exc
@@ -2422,7 +2480,7 @@ class Run:
             try:
                 self._purge_credentials()  # a kept workspace never keeps copied credentials
             except RuntimeError as exc:
-                self.log(f"[{self.run_id}] {exc}")
+                self.log(f"[{self.run_id}] {known_values.message(exc)}")
 
     def _safe_or_stop(self, stage, keep_workspace):
         """_safe, and a signal takes the cleanup path of any other stage."""
@@ -2458,7 +2516,7 @@ class Run:
             getattr(self, f"stage_{stage}")()
             self.mark(stage, "done")
         except Exception as exc:  # noqa: BLE001
-            self.mark(stage, "error", error=str(exc))
+            self.mark(stage, "error", error=known_values.message(exc))
 
 
 def _go_parallel(runs, parallel, stages, keep_workspace):
@@ -2642,6 +2700,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
     lock = acquire_lock(out)
     try:
         util.note_originals(spec)
+        specmod.note_secrets(spec)
         _purge_old_synthesis_copy(spec, out, log)
         # Cleanup of recorded attempts is not held up by a report file or a change.
         inputs = None if recovery else refuse_output(spec, plan, stages=stages)

@@ -36,7 +36,7 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from . import base, envcheck, export as exportmod, inputfiles, plan_edit, plugins, runner, spec as specmod
+from . import base, envcheck, export as exportmod, inputfiles, known_values, plan_edit, plugins, runner, spec as specmod
 from . import model_catalog, worker_owner
 from .report_ui import LABELS, STATUSES
 from .util import SKILL_ROOT, edited_page, file_id, kept_pages, now, own_folder, parse_ts, sha256_bytes
@@ -283,7 +283,7 @@ def load(trial):
     try:
         return specmod.load(trial, readiness=False), None
     except Exception as exc:  # noqa: BLE001 - an invalid trial is something to show, not a crash
-        return None, str(exc) if isinstance(exc, specmod.SpecError) else f"{type(exc).__name__}: {exc}"
+        return None, known_values.message(exc) if isinstance(exc, specmod.SpecError) else known_values.error(exc)
 
 
 def _has_file(path):
@@ -1402,7 +1402,7 @@ def _signin(spec, cell):
     try:
         auth = specmod.auth_for(spec, cell)
     except Exception as exc:  # noqa: BLE001
-        return {"profile": cell.get("auth"), "type": None, "description": f"unavailable: {exc}"}
+        return {"profile": cell.get("auth"), "type": None, "description": f"unavailable: {known_values.message(exc)}"}
     desc = getattr(type(auth), "description", "") or ""
     if auth.plugin_name == "inherit":
         desc = "Uses the login and settings this agent CLI already has on your machine."
@@ -2600,7 +2600,7 @@ def _handler(app):
             except (BrokenPipeError, ConnectionResetError):
                 return None
             except Exception as exc:  # noqa: BLE001 - report, keep serving
-                return self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
+                return self._json(500, {"error": known_values.error(exc)})
 
         def _route(self, method, path, body):
             t = app.trial

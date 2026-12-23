@@ -6,12 +6,14 @@ package export
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -787,6 +789,9 @@ func TestMaskShapesParityWithPython(t *testing.T) {
 		for _, text := range kept {
 			texts = append(texts, strings.ReplaceAll(text, "{V}", value))
 		}
+		// Other characters than ASCII around a name, and a text longer than is read.
+		texts = append(texts, "é password für bob: "+value+" ü", "│ Token │ "+value+" │", "   12→password: |\n   13→  "+value,
+			strings.Repeat("é token "+value+"\n", 3000), strings.Repeat("ü", 90000)+" "+value)
 	}
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "texts.json"), compactJSON(texts))
@@ -837,6 +842,62 @@ func TestIssueTextMasksAListOfArgumentsAPipedValueAndAVendorHeader(t *testing.T)
 		if !strings.Contains(text, want) {
 			t.Errorf("%q is not in the text:\n%s", want, text)
 		}
+	}
+}
+
+// TestValueIsHiddenWhereItsNameDoesNotStand: what a command that names a
+// secret prints, a value shown once beside its name and again without it, also
+// as base64, and a value that was cut off when the run was recorded.
+func TestValueIsHiddenWhereItsNameDoesNotStand(t *testing.T) {
+	value, other := madeUpValues[1], "Kq8wFakePw7"
+	encoded := base64.StdEncoding.EncodeToString([]byte(other))
+	runDir, l := issueRun(t, []any{askOf("ASK-001", "Login fails", "E-001", "E-002", "E-003", "E-004", "E-005")}, []util.M{
+		tool("E-001", "kubectl get secret db -o jsonpath='{.data.password}' | base64 -d", value, true),
+		tool("E-002", "DB_PASSWORD="+other, "", true),
+		tool("E-003", "./run.sh", "started with "+other+"\nand "+encoded, true),
+		tool("E-004", "./dump.sh", strings.Repeat("x ", 700)+"psql postgres://bob:hunter... [40 more chars]", true),
+		tool("E-005", "kubectl get pods", "api-6d5f7c9b8-x2x7q   1/1   Running", true)}, nil)
+	text, _ := issueText(t, runDir, l, "ASK-001")
+	for _, bad := range []string{value, other, encoded, "hunter"} {
+		mustNotContain(t, text, bad, "issue text")
+	}
+	mustContain(t, text, "started with <secret removed>\nand <secret removed>\n", "issue text")
+	mustContain(t, text, "api-6d5f7c9b8-x2x7q   1/1   Running", "issue text")
+	if !strings.HasPrefix(text, "> **Read all of this text before you post it.** AJX removed what looked like a secret, but it can miss one.\n") {
+		t.Errorf("the text must open with the warning:\n%.300s", text)
+	}
+}
+
+func TestWhatIsFoundOnceIsKnownInOtherFormsAndCountedOnce(t *testing.T) {
+	value := "Kq8wFakePw7"
+	if known := knownValues([]string{base64.StdEncoding.EncodeToString([]byte("bob:" + value))}); !slices.Contains(known, value) {
+		t.Errorf("what is base64 of a value: %q", known)
+	}
+	if known := knownValues([]string{"see build api2server9 createOAuth2Client(x)"}); len(known) != 0 {
+		t.Errorf("ordinary words: %q", known)
+	}
+	if known := knownValues([]string{"hunter22!"}); known[len(known)-1] != "hunter22" {
+		t.Errorf("the sign at the end is no part of it: %q", known)
+	}
+	counts := map[string]int{}
+	if got := Mask("was <secret removed>\ue001\napi_token "+value, counts); got != "was <secret removed>\ufffd\napi_token <secret removed>" || counts["secret"] != 1 {
+		t.Errorf("Mask = %q, %v", got, counts)
+	}
+	if got := (&masker{}).mask("done\n "+value+" x\n", true); got != "done\n <secret removed> x\n" {
+		t.Errorf("the output of a command that names a secret: %q", got)
+	}
+}
+
+func TestMiddleOfAVeryLongTextIsLeftOutBeforeTheMask(t *testing.T) {
+	if got := shorten(strings.Repeat("a b", 30000)); len(got) > 41000 || !regexp.MustCompile(`\n\[\.\.\. [0-9]+ characters cut by ajx \.\.\.\]\n`).MatchString(got) {
+		t.Errorf("%d characters", len(got))
+	}
+	// A line of the tail whose name went with the middle is not shown.
+	if got := shorten(strings.Repeat("é ", 6000) + "password:\n" + strings.Repeat("x", 9990) + "\nend of it\nlast\n"); !strings.HasSuffix(got, " characters cut by ajx ...]\nlast\n") {
+		t.Errorf("the tail: %q", got[len(got)-60:])
+	}
+	if got := shorten("curl -u 'bob:hunt... [7 more chars]"); got != "curl -u '... [15 more chars]" {
+		t.Errorf("a value that was cut stays: %q", got)
 	}
 }
 

@@ -28,6 +28,21 @@ as a whole argument or as the end of one after `=`; other text typed as-is into 
 can be recorded as typed; a value an auth plugin resolves by itself is hidden only when its `env()` also
 returns it; and what the worker itself prints stays in its transcript.
 
+The same values are hidden in what the trial's own commands print (`[[preflight]]`, `[[setup]]`, `[[verify]]`,
+`[[teardown]]`, the identity and version commands), in the terminal and in every file, also when they are
+printed in a common encoding (base64, percent, JSON, HTML, shell quotes, hex). So are the variables of
+`required_env`, a `${VAR}` in the `url` of an `http` check, and an `[env]` or cell `env` value of 6 or more
+characters whose name says that it is a secret (`KEY`, `TOKEN`, `PASSWORD` and the like), and what your shell has for a sign-in
+that AJX knows (`ANTHROPIC_API_KEY`, `AWS_SESSION_TOKEN` and the like). The limits: a value of
+4 to 7 characters is hidden only as a word of its own (and not when it is all small letters or all digits, unless the
+variable's name says that it is a secret), a shorter one only after `=`; a region, a profile or
+project name, the path of something that exists and an everyday word (`true`, `none`, `localhost`, `production`) stay readable; and ajx cannot hide a secret that it was
+never given, such as one that a command reads from a file.
+
+An `http` check that cannot make its request names the url as the trial file has it. When an auth plugin's own
+command fails, the record names the program and leaves its arguments out. When its `cleanup()` fails, ajx
+removes the files that `prepare()` put into the attempt's folders and says so.
+
 Run folders written by release 1.2.3 or older, or by a build from source older than this paragraph (the
 GitHub Action builds from source by default), can hold a resolved value in `runs/<run>/state.json` when an
 auth profile passed it inside one argument (`args = ["--key=${VAR}"]`) or the value starts with `-`. To

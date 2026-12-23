@@ -154,16 +154,20 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 			"cell":                cell, "prompt_sha256": util.Get(sp, "task", "prompt_sha256")}
 	}
 	contract := contractOf(sp, cell)
-	r.ContractSHA256 = util.Sha256Bytes([]byte(PyDumps(contract)))
-	if saved := util.S(r.State["environment_contract_sha256"]); saved != "" {
-		if !contractMatches(saved, contract) {
+	saved, key := util.S(r.State["environment_contract_sha256"]), ""
+	if util.Truthy(cell["env"]) && (saved != "" || r.EnvironmentProfile != nil) {
+		key = spec.SettingsKey(spec.Resolve(util.S(sp["path"])), !readOnly)
+	}
+	r.ContractSHA256 = contractMark(PyDumps, contract, key)
+	if saved != "" {
+		if !contractMatches(saved, contract, key) {
 			// Upgrade old fingerprints only when every original field still matches.
 			legacy := util.Copy(contract)
 			legacy["agent_configuration"] = nilIfEmpty(r.ConfigurationProfile)
-			matches := contractMatches(saved, legacy)
+			matches := contractMatches(saved, legacy, key)
 			if older := spec.Older(sp); older != nil && !matches {
 				for _, c := range util.Maps(older["cells"]) {
-					matches = matches || c["id"] == cell["id"] && contractMatches(saved, contractOf(older, c))
+					matches = matches || c["id"] == cell["id"] && contractMatches(saved, contractOf(older, c), key)
 				}
 			}
 			if !matches {
@@ -171,7 +175,7 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 					"use a new trial output directory for a new comparison", r.RunID)
 			}
 		}
-		if saved != r.ContractSHA256 && !readOnly {
+		if saved != r.ContractSHA256 && !readOnly && !strings.HasPrefix(r.ContractSHA256, "names ") {
 			r.State["environment_contract_sha256"] = r.ContractSHA256
 			if err := r.save(); err != nil {
 				return nil, err
@@ -184,11 +188,49 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 	return r, nil
 }
 
+// contractMark is what state.json keeps of the conditions an attempt was made
+// with. The output folder is shared and holds all of them but the values of the
+// cell's `env`, so with a plain digest a short password could be guessed. With
+// such values the digest is made with the key of input-files.json ("keyed <the
+// key's own digest> <digest> <digest without the values>"); without a key
+// ("names <digest without the values>") only the names count.
+func contractMark(dump func(any) string, contract M, key string) string {
+	text, cell := dump(contract), util.MapOr(contract["cell"])
+	env := util.MapOr(cell["env"])
+	if len(env) == 0 {
+		return util.Sha256Bytes([]byte(text))
+	}
+	bare, without := util.Copy(cell), util.Copy(contract)
+	bare["env"] = anyList(util.SortedKeys(env))
+	without["cell"] = bare
+	names := util.Sha256Bytes([]byte(dump(without)))
+	if key == "" {
+		return "names " + names
+	}
+	return strings.Join([]string{"keyed", spec.KeyedDigest(key, "key"), spec.KeyedDigest(key, "contract\x00"+text), names}, " ")
+}
+
 // contractMatches compares a saved fingerprint with the exact Python bytes,
-// then with integral numbers normalized (profiles reloaded from JSON).
-func contractMatches(saved string, contract M) bool {
-	return saved == util.Sha256Bytes([]byte(PyDumps(contract))) ||
-		saved == util.Sha256Bytes([]byte(CanonicalJSON(contract, true)))
+// then with integral numbers normalized (profiles reloaded from JSON). When the
+// key is another one, the values cannot be compared here; the matrix refuses
+// then, through input-files.json, when the trial file changed.
+func contractMatches(saved string, contract M, key string) bool {
+	for _, dump := range []func(any) string{PyDumps, func(v any) string { return CanonicalJSON(v, true) }} {
+		if !strings.HasPrefix(saved, "keyed ") && !strings.HasPrefix(saved, "names ") { // an older ajx
+			if saved == util.Sha256Bytes([]byte(dump(contract))) {
+				return true
+			}
+			continue
+		}
+		then, today := strings.Fields(saved), strings.Fields(contractMark(dump, contract, key))
+		if then[len(then)-1] != today[len(today)-1] {
+			continue
+		}
+		if len(then) != 4 || len(today) != 4 || then[1] != today[1] || then[2] == today[2] {
+			return true
+		}
+	}
+	return false
 }
 
 func nilIfEmpty(m M) any {
@@ -991,7 +1033,7 @@ func (r *Run) stageVerify() (err error) {
 		}
 		rec := M{"name": check["name"], "type": check["type"], "scope": check["scope"], "definition": definition}
 		for k, v := range res {
-			rec[k] = v
+			rec[k] = util.HideAll(v)
 		}
 		if len(errs) > 0 {
 			rec["auth_errors"] = anyList(errs)
@@ -1711,7 +1753,7 @@ func (r *Run) purgeCredentials(again bool) error {
 // remove the copy in good order; this is for all the ways past them.
 func (r *Run) leaveNoSignIn() {
 	if err := r.purgeCredentials(r.authCleaned || util.Truthy(r.State["archived"])); err != nil {
-		r.Log(fmt.Sprintf("[%s] a copy of the sign-in may still be in %s; delete it there: %v", r.RunID, util.S(r.paths()["config_dir"]), err))
+		r.Log(fmt.Sprintf("[%s] a copy of the sign-in may still be in %s; delete it there: %s", r.RunID, util.S(r.paths()["config_dir"]), pyMessage(err)))
 	}
 	if util.Get(r.State, "teardown", "status") == "ok" || r.done("teardown") && len(util.List(r.Spec["teardown"])) == 0 {
 		// With --keep-workspace no archive does it; a failed teardown needs it again.
