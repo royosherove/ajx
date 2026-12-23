@@ -39,7 +39,7 @@ from pathlib import Path
 from . import base, envcheck, export as exportmod, inputfiles, plan_edit, plugins, runner, spec as specmod
 from . import model_catalog, worker_owner
 from .report_ui import LABELS, STATUSES
-from .util import SKILL_ROOT, edited_page, file_id, kept_pages, now, parse_ts, sha256_bytes
+from .util import SKILL_ROOT, edited_page, file_id, kept_pages, now, own_folder, parse_ts, sha256_bytes
 
 # This program's own launcher. A release package keeps it as bin/ajx-python; bin/ajx is the native program there.
 AJX_BIN = SKILL_ROOT / "bin" / "ajx-python"
@@ -110,9 +110,18 @@ def trial_file(path, gone_ok=False):
     return p
 
 
+_KNOWN_STATE_DIRS = set()   # where it is settled whether git leaves the folder out: a page asks for it all the time
+
+
 def state_dir(trial):
     d = Path(trial).parent / STATE_DIR
-    d.mkdir(mode=0o700, exist_ok=True)
+    if d not in _KNOWN_STATE_DIRS or not d.is_dir():
+        try:
+            own_folder(d, ours=True, mode=0o700)   # the page's key and what the runs printed lie here
+        except OSError:
+            if not d.is_dir():
+                raise   # else it can only be read: nothing new lands there
+        _KNOWN_STATE_DIRS.add(d)
     return d
 
 

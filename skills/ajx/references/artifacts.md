@@ -169,13 +169,28 @@ by its key, not by its random directory name:
 
 | Key | Role | Usual destination recorded in `archived` |
 |---|---|---|
-| `workspace` | Task working files | `<run-dir>/workspace` |
-| `config_dir` | Per-run harness configuration directory; actual use depends on adapter and auth | `<run-dir>/harness-config` |
+| `workspace` | Task working files | `<run-dir>/workspace`, without what your git ignores (`left_out` in `state.json`) |
+| `config_dir` | Per-run harness configuration directory; actual use depends on adapter and auth | `<run-dir>/harness-config`, holding only the transcript a report is made from; no entry when there is none |
 | `cache_dir` | Package-cache directory used when isolated caches are selected | No archive entry; AJX attempts to remove it |
-| `home_dir` | Agent home for an explicit environment | `<run-dir>/agent-home` |
+| `home_dir` | Agent home for an explicit environment | No archive entry; AJX removes it (`<run-dir>/agent-home` only when a plugin names a transcript in it) |
 
 Legacy local runs normally have no `home_dir`. Their `cache_dir` is not an
 agent home, and creating a `config_dir` does not prove the harness used it.
+
+What is kept of the agent's home and configuration folder: for Claude Code with
+`config = "clean"`, the session transcripts of the task and of the narration
+(`harness-config/projects/<folder>/<session-id>.jsonl`), which hold what the
+agent read, ran and was told. For every other built-in agent, nothing: their
+reports are made from the recorded output stream. All else is removed at the
+archive stage: sign-ins that `[[setup]]` or the agent made there (`gh`, `docker`,
+`npm`, cloud tools, git, kube), other sessions, command history, shell
+snapshots, settings, installed tools and caches. To look at those folders, run
+with `--keep-workspace`: they then stay under `workspace_root`, sign-ins
+included, until you delete them. A check that needs a file from the agent's home
+can copy it into the workspace. A Python harness plugin keeps the files that its
+`transcripts(ctx)` names, and the `transcript_path` its `normalize` returned.
+Folders made by an older AJX keep what they hold, and reports go on reading it.
+
 After archiving, prefer the matching `archived` destination when present;
 original `paths` entries can point to moved or removed directories.
 
@@ -196,7 +211,10 @@ The cleanup records answer different questions:
 - `environment_cleanup.confirmed` records explicit backend release
   confirmation, when applicable.
 - `stages.archive.status` and `archived` describe saving owned directories
-  after cleanup and purging known credential files.
+  after cleanup, without the rest of the agent's home and configuration folder.
+- An archive `error` that says "could not remove the rest" names an agent
+  folder that stayed under `workspace_root`. It is not in the reports, and it can
+  hold a sign-in: yours, when the message says so. Take that back first.
 - An archive `error` that says "the original could not be removed" means the
   copy under the run directory is complete and `archived` points at it; only
   the named original is left (for example root-owned files from a container
@@ -222,6 +240,60 @@ resource, or arbitrary secret was removed. Missing cleanup fields mean no such
 record is available. Inspect the relevant results and verify task-specific
 resources when that is part of the requested outcome. Archived files and
 identity output can still contain private data.
+
+## What is not kept of the workspace
+
+The starting files are copied whole, so a worker finds your `.env` or
+`node_modules` in its workspace, and so do the checks and the teardown. At the
+archive stage AJX leaves out of the kept copy:
+
+- what git ignores at the place it was copied from, also when the agent or a command
+  made it there (a new `.env`, a built `dist/`), and what a `.gitignore` in the
+  workspace itself names. A file that git tracks is kept.
+- a file of up to 1 MB with the same content as such a file of yours, under any
+  name, for example after the agent copied `.env` or renamed its folder; not when a
+  file that git tracks has that content too. Ignored
+  folders with more than 200 files, such as `node_modules`, are not compared.
+- every `.git` folder: its settings can hold a sign-in, and its history an ignored
+  file that the agent committed.
+- `gha-creds-*.json`, which Google's sign-in step for GitHub writes.
+
+When git ignores the folder of the starting files itself (a trial in an ignored
+`trials/`), that rule does not count; the rules for names in it do.
+
+One line of the run names what was left out, and `left_out` in `state.json` holds
+the whole list. To keep everything, outside the reports, use `--keep-workspace`.
+
+- `--stages verify` is then refused for that attempt: without those files a check could
+  give another answer. A teardown that is confirmed is not repeated either.
+- While a check or the teardown has not finished well, the workspace stays under
+  `workspace_root`, because they may need those files. The archive stage says so
+  as an error; `--stages teardown,render` (or `verify,render`) then finishes the archive too.
+- When git cannot be asked, for example because it is not installed, the whole
+  workspace stays there, and a line says so.
+
+What the agent printed, or wrote into a file of its own, is not found this way.
+
+## Git and the output folder
+
+A run can keep secrets in its output folder, such as what the agent printed. So AJX
+puts a `.gitignore` into the folders it makes itself, and `git add .` takes
+nothing out of them: the output folder and the console's `.ajx-console`. When the
+output folder was there before AJX, AJX adds none to it. The attempts
+(`runs/<run_id>`), `synthesis` and `share` in it get one each; the pages beside
+them (`index.html`, `matrix.md`, `matrix.json` and the like) stay open to git. An
+`ajx-reports` folder counts as made by AJX.
+
+To commit reports, delete the last line (`*`) of that `.gitignore` and keep the
+file; look for secrets first. AJX never changes a `.gitignore` that is there. It
+also adds none when git already tracks a file in the output folder, or the
+`matrix-plan.json` of an output folder beside it: such reports are committed on
+purpose, and new ones stay open to git as before.
+
+The same holds for a `workspace_root` that AJX makes inside a repository: git
+leaves out the agent's home and configuration folders there. It does not leave
+out the workspaces, because the agent's own git commands would then see nothing.
+Keep `workspace_root` outside your repository, as the default `/tmp` is.
 
 ## Decode captured process output
 

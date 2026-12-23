@@ -25,6 +25,7 @@ type MatrixLock struct {
 	path   string
 	token  string
 	closed bool
+	note   string // what a person should hear about the folder: whether git leaves it out
 	file   *os.File
 	beside besideLocks
 }
@@ -32,13 +33,21 @@ type MatrixLock struct {
 // lockStep lets a test hold a coordinator between two steps. It does nothing in a build.
 var lockStep = func(string) {}
 
+// OwnOutput makes the output folder and has git leave it out. A folder that was
+// there already is the person's, unless it is in the place ajx names itself.
+func OwnOutput(output string) (string, error) {
+	place := filepath.Dir(filepath.Dir(output)) // ajx-reports/<product>/<id>, unless it is a repository of that name
+	return util.OwnFolder{Ours: filepath.Base(place) == "ajx-reports" && !lexists(filepath.Join(place, ".git")), Siblings: true}.Make(output)
+}
+
 // AcquireMatrixLock locks an output folder. named is the path that led to it,
 // where the caller has it: a link on that path can be removed or changed during
 // the run, and a start that finds another folder there must still be refused.
 func AcquireMatrixLock(output string, named ...string) (*MatrixLock, error) {
 	names := outputNames(output, named)
 	output = resolvePath(output)
-	if err := os.MkdirAll(output, 0o755); err != nil {
+	note, err := OwnOutput(output)
+	if err != nil {
 		if record := besideRecord(names); record != nil { // the link was made anew and leads nowhere
 			return nil, besideHeld(output, record)
 		}
@@ -70,7 +79,7 @@ func AcquireMatrixLock(output string, named ...string) (*MatrixLock, error) {
 				return nil, err
 			}
 		}
-		l := &MatrixLock{output: output, path: path, token: randHex(), file: f}
+		l := &MatrixLock{output: output, path: path, token: randHex(), file: f, note: note}
 		data, err := util.MarshalIndent(M{"pid": int64(os.Getpid()), "host": hostname(), "at": util.Now(), "owner_token": l.token, "place": placeOf(output)})
 		if err == nil {
 			err = f.Truncate(0)
@@ -390,6 +399,10 @@ func RunMatrixLocked(ctx context.Context, sp M, o MatrixOpts, l *MatrixLock) (M,
 	log := o.Log
 	if log == nil {
 		log = func(string) {}
+	}
+	if l.note != "" {
+		log(l.note)
+		l.note = ""
 	}
 	util.NoteOriginals(sp)
 	purgeOldSynthesisCopy(sp, output, log)

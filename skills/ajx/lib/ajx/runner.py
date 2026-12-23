@@ -43,9 +43,9 @@ from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import agent_configuration, envcheck, inputfiles, plugins, reporter, render, spec as specmod
+from . import agent_configuration, envcheck, inputfiles, owncopy, plugins, reporter, render, spec as specmod
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
-from . import util, worker_owner
+from . import leftout, util, worker_owner
 from .base import TEXT_EVENT_MAX, probe_command
 from .util import (check_stop, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
                    run_shell, sha256_bytes, skill_fingerprint, stop_requested, stop_waits, write_json)
@@ -615,6 +615,74 @@ def _purge_credential_tree(fd):
         raise failed
 
 
+def _prune_tree(fd, keep, at=""):
+    """Remove all below a pinned directory but the regular files in `keep` (paths below the first one) and the folders
+    that lead to them. Follows no link. What cannot be removed does not keep the rest; the first such error is raised
+    at the end. The person's own sign-in, which an agent can move in here, stays and is such an error. Returns
+    whether something was kept."""
+    if util.original_folder(os.fstat(fd)):
+        raise PermissionError(errno.EPERM, "your own sign-in lies there; move it back", at or ".")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK
+    if os.fstat(fd).st_mode & 0o700 != 0o700:   # a package cache makes its folders read-only
+        os.fchmod(fd, 0o700)
+    kept, failed = False, None
+    for name in os.listdir(fd):
+        path = at + name
+        try:
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if stat.S_ISDIR(info.st_mode):
+                if not info.st_mode & stat.S_IRUSR:
+                    os.chmod(name, 0o700, dir_fd=fd)
+                child = os.open(name, flags, dir_fd=fd)
+                try:
+                    inside = _prune_tree(child, keep, path + "/")
+                finally:
+                    os.close(child)
+                if inside:
+                    kept = True
+                else:
+                    os.rmdir(name, dir_fd=fd)
+            elif path in keep and stat.S_ISREG(info.st_mode):
+                kept = True
+            elif util.originals_last_name(info):
+                raise PermissionError(errno.EPERM, "your own sign-in lies there; move it back", path)
+            else:
+                os.unlink(name, dir_fd=fd)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            failed = failed or exc
+    if failed:
+        raise failed
+    return kept
+
+
+def _drop(path):
+    """Remove a file or a folder the kept copy does not hold, by the rules of _prune_tree."""
+    parent = os.path.dirname(path)
+    mode = stat.S_IMODE(os.stat(parent).st_mode)
+    if mode & 0o300 != 0o300:
+        os.chmod(parent, 0o700)
+    try:
+        info = os.lstat(path)
+        if stat.S_ISDIR(info.st_mode):
+            if info.st_mode & 0o500 != 0o500:
+                os.chmod(path, 0o700)
+            fd = _open_directory_nofollow(path)
+            try:
+                _prune_tree(fd, ())
+            finally:
+                os.close(fd)
+            os.rmdir(path)
+        elif util.originals_last_name(info):
+            raise PermissionError(errno.EPERM, "your own sign-in lies there; move it back", path)
+        else:
+            os.unlink(path)
+    finally:
+        if mode & 0o300 != 0o300:
+            os.chmod(parent, mode)
+
+
 def _reporter_folders(folder):
     """The folders ajx makes for its report calls, by its own names only."""
     return [folder / f"{stage}.reporter" for stage in ("extract", "reconstruct", "synthesize")]
@@ -780,9 +848,15 @@ def _free_name(prefix):
     return f"{prefix}{n}"
 
 
-def _archive_left_message(left, differs):
+def _archive_left_message(left, differs, unpruned=()):
     """What a finished copy left behind (Go runner.archiveLeftMessage)."""
     parts = []
+    if unpruned:
+        parts.append(
+            "ajx keeps nothing of the agent's own home and config folder but the transcript a report is made from, and could "
+            f"not remove the rest: {', '.join(unpruned)}. It stays there, outside the reports, and can hold a sign-in. "
+            "Take out what is yours; then remove it, or make it removable (files made by another user, such as root in a "
+            "container, need that user) and run the trial again with `--stages archive`.")
     if left:
         parts.append(
             "a complete copy is in the run folder, but the original could not be removed: "
@@ -860,6 +934,7 @@ class Run:
         self.run_id = f"{cell['id']}-r{rep}"
         self._gate = SimpleNamespace(open=True)  # see go()
         self._auth_cleaned = False  # the auth plugin's own cleanup was called: once per copy
+        self._git_asked = False     # whether git leaves the run folder out is settled
         self.out_dir = Path(spec["trial"]["output_dir"])
         self.run_dir = self.out_dir / "runs" / self.run_id
         self.state_path = self.run_dir / "state.json"
@@ -942,12 +1017,13 @@ class Run:
 
     def _settle_place(self):
         """Find out whose attempt this is, and let the archived paths lead into this run folder: the archive
-        is always inside it."""
+        is always inside it. A workspace that is not kept with the reports lies elsewhere, under its own name."""
         self.made_in, self.copied = _locate(self.run_dir, self.state, self.spec)
         if self.copied and not isinstance(self.state.get("place"), dict):
             self.state["place"] = {"run_dir": self.made_in}
         if isinstance(self.state.get("archived"), dict):
-            self.state["archived"] = {key: str(self.run_dir / Path(str(path)).name)
+            self.state["archived"] = {key: str(self.run_dir / Path(str(path)).name) if key != "workspace"
+                                      or Path(str(path)).name == key else path
                                       for key, path in self.state["archived"].items()}
 
     def refuse_place(self, stages):
@@ -1003,6 +1079,9 @@ class Run:
             self.run_dir.mkdir(parents=True, exist_ok=True)
             self.state["place"] = _place_of(self.run_dir)
         write_json(self.state_path, self.state)
+        if not self._git_asked:   # after the state: a folder with another file and no state is a damaged attempt
+            self._git_asked = True
+            util.own_folder(self.run_dir, ours=True, top=self.out_dir, siblings=True)
 
     def status(self, stage):
         return self.state["stages"].get(stage, {}).get("status")
@@ -1051,6 +1130,7 @@ class Run:
         if self.spec["trial"]["cache"] == "isolated" and paths.get("cache_dir"):
             env.update({v: str(Path(paths["cache_dir"]) / v.lower()) for v in specmod.CACHE_VARS})
         workspace = archived.get("workspace") or paths.get("workspace") or str(self.run_dir / "workspace")
+        owncopy.own_env(self.spec, workspace, env, not self.environment_profile and self.runner.name != "docker")
         config_dir = archived.get("config_dir") or paths.get("config_dir", "")
         ctx = {
             "spec": self.spec, "cell": self.cell, "run_dir": self.run_dir, "workspace": Path(workspace),
@@ -1065,6 +1145,8 @@ class Run:
             "environment_profile": self.environment_profile,
             "agent_configuration_profile": self.configuration_profile,
         }
+        if not self.environment_profile:  # with the docker runner these run on the host
+            owncopy.own_env(self.spec, workspace, ctx["check_env"], True)
         if self.environment_profile and ctx["home_dir"] and not archived:
             declared_path = env.get("PATH")
             env.update(self.runner.environment_env(ctx))
@@ -1090,7 +1172,7 @@ class Run:
         if not self.environment_profile and self.runner.name == "local" and not self.harness.available():
             raise RuntimeError(f"harness binary {self.harness.binary!r} not found on PATH")
         root = Path(self.spec["trial"]["workspace_root"])
-        root.mkdir(parents=True, exist_ok=True)
+        util.agent_folders(root, [])
         if self.state.get("paths"):  # ajx was killed in an earlier prepare: its folders are about to be forgotten
             self._leave_no_sign_in()
         # Unnamed random dirs: nothing in the path reveals an evaluation, a cell, or a sibling run.
@@ -1101,6 +1183,8 @@ class Run:
         if self.environment_profile:
             paths["home_dir"] = str((sign_in_root / _rand()).resolve())
             self.state["environment_contract_sha256"] = self.contract_sha256
+        self.state["host_dir"] = str((sign_in_root / _rand()).resolve())   # made when a host command first needs it
+        util.agent_folders(root, [path for key, path in paths.items() if key != "workspace"] + [self.state["host_dir"]])
         self.state["paths"] = paths
         self.made_in, self.copied = "", False  # a new attempt, made here
         self.state["owned_paths"] = []
@@ -1129,6 +1213,8 @@ class Run:
                             raise RuntimeError("environment fixtures must contain only regular files and directories; "
                                                "symlinks and special files are not copied")
             shutil.copytree(self.spec["task"]["fixture_dir"], paths["workspace"], dirs_exist_ok=True, ignore=leave_out)
+            owncopy.own_copy(self.spec, paths["workspace"])
+            self.state["fixture_in_git"] = util.in_repository(self.spec["task"]["fixture_dir"])
         ctx = self.ctx()
         problems = self.auth.problems()
         if problems and self.environment_profile:
@@ -1787,6 +1873,12 @@ class Run:
         except Exception as exc:  # noqa: BLE001
             self.log(f"[{self.run_id}] a copy of the sign-in may still be in "
                      f"{(self.state.get('paths') or {}).get('config_dir')}; delete it there: {exc}")
+        if (self.state.get("teardown") or {}).get("status") == "ok" or self.done("teardown") and not self.spec["teardown"]:
+            try:
+                self._remove_host_context()  # with --keep-workspace no archive does it; a failed teardown needs it again
+            except (OSError, RuntimeError) as exc:
+                self.log(f"[{self.run_id}] a sign-in made by a host command may still be in "
+                         f"{self.state.get('host_dir') or self.run_dir / 'host-environment'}; delete it there: {exc}")
         for scratch in _reporter_folders(self.run_dir):  # a killed ajx left it; this run holds the lock
             def log(line):
                 self.log(f"[{self.run_id}] {line}")
@@ -1794,9 +1886,80 @@ class Run:
             _purge_reporter_copy(scratch, log)
             purge_left_reporter_folders(self.spec, scratch, log)
 
+    def _remove_host_context(self):
+        """The home and config folders of the commands that ran on the host (environments.host_env)."""
+        for host_context in (self.run_dir / "host-environment",
+                             Path(not self.copied and self.state.get("host_dir") or self.run_dir / "none")):
+            if self.environment_profile and host_context.exists():   # the first is that of an older ajx
+                if host_context.is_symlink():
+                    raise RuntimeError("host check context was replaced by a symlink; refusing to archive it")
+                _remove_own_tree(host_context)
+
+    def _still_needed(self):
+        """What has not finished yet and runs in the workspace: it can need what is not kept with the reports."""
+        waits = []
+        if self.spec["verify"] and self.status("execute") in TERMINAL and self.status("verify") != "done":
+            waits.append("verify")
+        if self.spec["teardown"] and (self.state.get("setup_started") or self.status("execute") in TERMINAL) \
+                and (self.state.get("teardown") or {}).get("status") != "ok" and not render.teardown_gone(self.state):
+            waits.append("teardown")
+        return waits
+
+    def _leave_out(self):
+        """Take out of the workspace what is not kept with the reports (leftout.py), and say so once. True: that
+        could not be done, so the whole workspace stays where it is, outside the reports."""
+        paths = self.state.get("paths") or {}
+        workspace = paths.get("workspace")
+        self.state.pop("workspace_waits", None)
+        if not workspace or not os.path.isdir(workspace) or os.path.islink(workspace) \
+                or workspace not in (self.state.get("owned_paths") or [workspace]):
+            return False
+        origins = {f".ajx-mounts/{i}": mount["source"]
+                   for i, mount in enumerate((self.state.get("environment") or {}).get("mounts") or [])
+                   if mount.get("access") == "write"}
+        fixture = self.spec["task"]["fixture_dir"]
+        if fixture and (os.path.isdir(fixture) or self.state.get("fixture_in_git") is not False):   # gone, it had no git to ask
+            origins[""] = fixture
+        try:
+            leaves_out = specmod.fixture_leaves_out(self.spec) if "" in origins else lambda folder, names: ()
+            names = leftout.left_out(workspace, origins, lambda folder, name: bool(leaves_out(folder, [name])))
+            waits = self._still_needed() if names else []
+            if waits:
+                self.state["workspace_waits"] = True
+                self.save()
+                raise RuntimeError(
+                    f"{' and '.join(waits)} did not finish well and may need files that are not kept with the reports "
+                    f"({leftout.listing(names)}), so the workspace stays at {workspace} until then. Run the trial again with "
+                    f"`--runs {self.run_id} --stages {','.join(waits)},render`")
+            for name in names:
+                _drop(os.path.join(workspace, name))
+        except (leftout.GitSilent, OSError) as exc:
+            reason = f"{exc.filename}: {exc.strerror}" if isinstance(exc, OSError) else exc
+            self.log(f"[{self.run_id}] the workspace is not kept with the reports, because ajx could not take out what your git "
+                     f"ignores ({reason}). It stays at {workspace} and can hold secrets; delete it when you do not need it")
+            return True
+        if names:
+            self.state["left_out"] = sorted({*(self.state.get("left_out") or []), *names})
+            self.save()
+            self.log(f"[{self.run_id}] not kept with the reports, as it can hold secrets: {leftout.listing(names)}. The worker "
+                     "and the checks had all of it; --keep-workspace keeps it, outside the reports")
+        return False
+
+    def _kept_files(self):
+        """The files of the agent's home and config folder that a report is made from, per folder and relative to it."""
+        named = [str(path) for path in self.harness.transcripts(self.ctx())]
+        for name in ("telemetry.execute.json", "telemetry.narrate.json"):
+            named.append(str((read_json(self.run_dir / name) or {}).get("transcript_path") or ""))
+        kept = {}
+        for key in ("config_dir", "home_dir"):
+            roots = [r for r in ((self.state.get(k) or {}).get(key) for k in ("paths", "archived")) if r]
+            kept[key] = {path[len(root) + 1:] for path in named for root in roots if path.startswith(root + "/")}
+        return kept
+
     def stage_archive(self):
-        """Move the workspace and harness config under the run dir so later workers cannot discover
-        them; purge copied credentials; drop package caches; repoint evidence paths."""
+        """Move the workspace, and what a report is made from of the agent's home and config folder, under the
+        run dir so later workers cannot discover them; remove the rest of both, which can hold any sign-in;
+        drop package caches; repoint evidence paths."""
         self._stop_check_leftovers()  # a stop can come before the teardown began
         if self._setup_cut() and (self.state.get("teardown") or {}).get("status") != "ok" \
                 and not render.teardown_gone(self.state):
@@ -1819,12 +1982,30 @@ class Run:
                 exc.add_note(f"Credential purge also failed: {type(cleanup_exc).__name__}")
             raise
         self._purge_credentials()
-        left, differs = [], []
+        left, differs, unpruned = [], [], []
+        kept_files = self._kept_files()
+        stays = self._leave_out()
         for key, dest in (("workspace", "workspace"), ("config_dir", "harness-config"), ("home_dir", "agent-home")):
             src = paths.get(key)
             owned = self.state.get("owned_paths")
             if not src or not (owned is None or src in owned) or not Path(src).exists():
                 continue
+            if key == "workspace" and stays:
+                moved[key] = src
+                continue
+            if key in kept_files:
+                try:
+                    fd = _open_directory_nofollow(src)
+                    try:
+                        kept = _prune_tree(fd, kept_files[key])
+                    finally:
+                        os.close(fd)
+                    if not kept:
+                        os.rmdir(src)
+                        continue
+                except OSError as exc:
+                    unpruned.append(f"{src} ({f'{exc.filename}: ' if exc.filename else ''}{exc.strerror or exc})")
+                    continue
             target = str(self.run_dir / dest)
             # A recorded copy is complete: an earlier archive made it and then could not
             # remove the original. What is left of that original must never replace it.
@@ -1848,8 +2029,8 @@ class Run:
                     copied = _move_tree(src, target)
                 except OSError as exc:  # shutil.Error is an OSError
                     message = f"could not move {src} into the run folder: {exc}. That folder is untouched."
-                    if left or differs:
-                        message += " Also: " + _archive_left_message(left, differs)
+                    if left or differs or unpruned:
+                        message += " Also: " + _archive_left_message(left, differs, unpruned)
                     raise RuntimeError(message) from exc
             if moved.get(key) != target:
                 moved[key] = target
@@ -1869,11 +2050,7 @@ class Run:
         if paths.get("cache_dir") and Path(paths["cache_dir"]).exists() \
                 and (self.state.get("owned_paths") is None or paths["cache_dir"] in self.state["owned_paths"]):
             shutil.rmtree(paths["cache_dir"], ignore_errors=True)
-        host_context = self.run_dir / "host-environment"
-        if self.environment_profile and host_context.exists():
-            if host_context.is_symlink():
-                raise RuntimeError("host check context was replaced by a symlink; refusing to archive it")
-            shutil.rmtree(host_context)
+        self._remove_host_context()
         self.state["archived"] = moved
         self.save()
         # evidence pointers recorded before the move
@@ -1884,13 +2061,14 @@ class Run:
             changed = False
             for holder, key in ((data, "transcript_path"), (data.get("evidence") or {}, "transcript_path")):
                 old = holder.get(key)
-                if old and paths.get("config_dir") and old.startswith(paths["config_dir"]) and moved.get("config_dir"):
-                    holder[key] = moved["config_dir"] + old[len(paths["config_dir"]):]
-                    changed = True
+                for root in ("config_dir", "home_dir"):
+                    if old and paths.get(root) and old.startswith(paths[root]) and moved.get(root):
+                        holder[key] = moved[root] + old[len(paths[root]):]
+                        changed = True
             if changed:
                 write_json(self.run_dir / name, data)
-        if left or differs:
-            raise RuntimeError(_archive_left_message(left, differs))
+        if left or differs or unpruned:
+            raise RuntimeError(_archive_left_message(left, differs, unpruned))
 
     # ------------------------------------------------------------------ driver
 
@@ -2078,6 +2256,18 @@ class Run:
                          f"repetition or delete {self.run_dir}")
                 return self.state
             if self.state.get("archived"):
+                if self.state.get("left_out") and "teardown" in stages and (self.state.get("teardown") or {}).get("status") == "ok":
+                    self.log(f"[{self.run_id}] teardown is confirmed and the kept workspace lacks files it may need; nothing is repeated")
+                    stages = [s for s in stages if s != "teardown"]
+                    if not stages:
+                        return self.state
+                if self.state.get("left_out") and "verify" in stages:
+                    self.log(f"[{self.run_id}] refusing to redo ['verify'] after archive: the kept workspace lacks "
+                             f"{leftout.listing(self.state['left_out'])}, so a check could give another answer now; the "
+                             "existing results are kept. Add a repetition to check again")
+                    stages = [s for s in stages if s != "verify"]
+                    if not stages:
+                        return self.state
                 late = [s for s in stages if s in NOT_REDOABLE_AFTER_ARCHIVE]
                 if late:
                     self.log(f"[{self.run_id}] refusing to redo {late} after archive: the session can no longer be "
@@ -2090,7 +2280,7 @@ class Run:
             for s in stages:  # explicitly requested post-processing stages are redone
                 self.state["stages"].pop(s, None)
             self.save()
-        wanted = [s for s in STAGES if not stages or s in stages]
+        wanted = [s for s in STAGES if not stages or s in stages or s == "archive" and self.state.get("workspace_waits")]
         if keep_workspace and "archive" in wanted:
             wanted.remove("archive")
         if self.status("execute") in TERMINAL and not self.done("teardown") and "teardown" not in wanted:
@@ -2393,12 +2583,14 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         refuse_start(spec, only_cells, only_runs, stages)
     named = spec.get("_output_name")
     try:
-        out.mkdir(parents=True, exist_ok=True)
+        note = util.own_folder(out, ours=util.default_output(out), siblings=True)
     except OSError:   # a link that leads nowhere; a run that began before it was changed is the better reason
         live = beside_record(out, named)
         if live:
             raise LockedError(_beside_held(out, live)) from None
         raise
+    if note:
+        log(note)
     unknown = [s for s in (stages or []) if s not in STAGES]
     if unknown:
         raise specmod.SpecError(f"unknown stage(s) {unknown}; stages are {list(STAGES)}")

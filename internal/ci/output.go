@@ -34,9 +34,6 @@ func (s *Session) claimOutput(out string) error {
 	s.mu.Lock()
 	s.paths.out = out
 	s.mu.Unlock()
-	if err := os.MkdirAll(out, 0o755); err != nil {
-		return err
-	}
 	name := ""
 	if s.o.Output == "" {
 		name = util.S(s.sp["_output_name"])
