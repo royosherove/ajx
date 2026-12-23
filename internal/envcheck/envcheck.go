@@ -509,6 +509,12 @@ func viewMap(view M, key string) map[string]string {
 // Effective is the env the worker's harness applies (view["effective"]).
 func Effective(view M) map[string]string { return viewMap(view, "effective") }
 
+// Intended are the variables that ajx itself gives the worker, without those of
+// the caller: all that a docker runner hands over.
+func Intended(view M) map[string]string {
+	return util.MergeEnv(viewMap(view, "intended"), viewMap(view, "launch"))
+}
+
 // ViewShell is the shell the agent's tool commands run in (view["shell"]).
 func ViewShell(view M) string { return util.Str(view["shell"]) }
 

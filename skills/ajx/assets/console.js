@@ -1023,7 +1023,7 @@
     if (r.status === "checking") head = h("div", { class: "okbox", text: "Checking: ajx validate, then ajx doctor\u2026" });
     else if (!r.current) head = h("p", { class: "small", text: r.status === "unknown" ? "Not checked for this plan yet." : "Last checked for an earlier version of the plan." });
     else if (r.status === "ready" && r.unchecked) head = h("p", { class: "small", text: `Not fully checked: doctor could not settle every check at ${clock(r.checked_at)}.` });
-    else if (r.status === "ready") head = h("div", { class: "okbox", text: `Ready: validate and doctor passed at ${clock(r.checked_at)}.` });
+    else if (r.status === "ready") head = h("div", { class: "okbox", text: `Ready: validate and doctor passed at ${clock(r.checked_at)}.${r.note ? " " + r.note : ""}` });
     else head = h("div", { class: "errbox" }, h("b", { text: "Not ready." }), " Fix these, then check again:",
       h("ul", { class: "list" }, (r.problems || []).map((p) => h("li", { class: "mono", text: p }))));
     const steps = (r.steps || []).map((st) => h("details", { "data-key": `ready-${st.name}` }, h("summary", { text: `${st.name}: ${st.exit_code === 0 ? "passed" : r.unchecked && st.name === "doctor" ? "not fully checked" : st.timed_out ? "timed out" : "exit " + st.exit_code}` }),
@@ -2390,7 +2390,7 @@
       if (r.status === "checking") head = h("div", { class: "okbox", text: "Checking the setup…" });
       else if (!r.current) head = h("div", { class: "cp-small", text: r.status === "unknown" ? "Not checked yet. Start checks the setup first." : "The plan changed since the last check. Start checks it again first." });
       else if (r.status === "ready" && r.unchecked) head = ack ? null : h("div", { class: "cp-small", text: `Not fully checked: some checks were still open at ${clock(r.checked_at)}.` });
-      else if (r.status === "ready") head = ack ? null : h("div", { class: "okbox", text: `✓ Ready: the setup check passed at ${clock(r.checked_at)}.` });
+      else if (r.status === "ready") head = ack ? r.note && h("div", { class: "cp-small", text: r.note }) || null : h("div", { class: "okbox", text: `✓ Ready: the setup check passed at ${clock(r.checked_at)}.${r.note ? " " + r.note : ""}` });
       else head = h("div", { class: "errbox" }, h("b", { text: "Not ready yet. " }), "Fix these, then check again:", h("ul", { class: "list" }, (r.problems || []).slice(0, 6).map((p) => h("li", { class: "mono", text: p }))));
       // With plain words for it, the check's own text (account numbers and all) folds away; without, it stays in view.
       const list = h("ul", { class: "cp-warns" }, warns.map((w, i) => h("li", {}, gloss(w)

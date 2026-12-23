@@ -1257,6 +1257,20 @@ func TestACheckWithWarningsOnAnAccountTaskNeedsAcceptance(t *testing.T) {
 	}
 }
 
+// What READY did not prove is said beside it, and holds no start back.
+func TestReadySaysWhatItDidNotProve(t *testing.T) {
+	d := newDemo(t, "0")
+	t.Setenv("AJX_FAKE_DOCTOR", "READY: the checked prerequisites passed. Not checked: whether the provider accepts the sign-in of codex.")
+	res, err := check(nil, d.trial, "user")
+	if err != nil || res["status"] != "ready" || res["needs_ack"] != false {
+		t.Fatalf("%v %v", res, err)
+	}
+	view, _ := Since(d.trial, 0, true)
+	if note := util.Get(view, "readiness", "note"); note != "Not checked: whether the provider accepts the sign-in of codex." {
+		t.Fatalf("note %q", note)
+	}
+}
+
 // What doctor could not check is never "Ready", on no account and with no
 // task account, and a start waits until a person accepts it.
 func TestACheckThatCouldNotCheckEverythingNeedsAcceptance(t *testing.T) {

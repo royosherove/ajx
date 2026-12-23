@@ -583,8 +583,11 @@ func checkPlan(ctx context.Context, trial, actor, plan string, env ...string) (M
 			lines = append(lines, strings.TrimSpace(line))
 		}
 	}
-	warnings, problems, open := []any{}, []any{}, []any{}
+	warnings, problems, open, note := []any{}, []any{}, []any{}, ""
 	for _, line := range lines {
+		if _, left, found := strings.Cut(line, " Not checked: "); found && strings.HasPrefix(line, "READY: ") {
+			note = "Not checked: " + left // what READY did not prove
+		}
 		if strings.HasPrefix(line, "WARNING NOT CHECKED ") { // these come first: a start hangs on them
 			open = append(open, line[len("WARNING "):])
 		} else if strings.HasPrefix(line, "WARNING ") && !slices.Contains(warnings, any(line[len("WARNING "):])) { // validate and doctor can say the same
@@ -605,7 +608,7 @@ func checkPlan(ctx context.Context, trial, actor, plan string, env ...string) (M
 		steps = []any{}
 	}
 	result := M{"status": status, "plan": plan, "checked_at": util.Now(), "steps": steps, "problems": problems,
-		"warnings": warnings, "needs_ack": len(warnings) > 0 && (account || unchecked), "unchecked": unchecked}
+		"warnings": warnings, "needs_ack": len(warnings) > 0 && (account || unchecked), "unchecked": unchecked, "note": note}
 	_ = writePrivate(readinessPath(trial), result)
 	entry := M{"plan": util.Clip(plan, 12), "status": status}
 	if unchecked {

@@ -965,9 +965,11 @@ def _check(trial, actor, plan, env, stop):
     warnings = sorted(warnings, key=lambda w: not w.startswith("NOT CHECKED "))[:12]  # those first: a start hangs on them
     problems = [line for line in lines if _PROBLEM.search(line) and not line.startswith("WARNING ")][:12]
     account = bool(spec and (spec["task"].get("identity_cmd") or spec["preflight"]))
+    left = next((line.partition(" Not checked: ")[2] for line in lines if line.startswith("READY: ")), "")
+    note = f"Not checked: {left}" if left else ""  # what READY did not prove
     result = {"status": "ready" if ok else "not_ready", "plan": plan, "checked_at": now(), "steps": steps,
               "problems": problems, "warnings": warnings, "needs_ack": bool(warnings) and (account or unchecked),
-              "unchecked": unchecked}
+              "unchecked": unchecked, "note": note}
     _write_private(_readiness_path(trial), result)
     record(trial, actor, "checked", plan=plan[:12], status=result["status"], **({"unchecked": True} if unchecked else {}))
     return result
@@ -2008,7 +2010,7 @@ def since(trial, cursor=0, touch=True):
                       "problems": snap["readiness"].get("problems") or [],
                       "warnings": snap["readiness"].get("warnings") or [],
                       "warnings_need_acceptance": bool(snap["readiness"].get("needs_ack")),
-                      "unchecked": bool(snap["readiness"].get("unchecked"))},
+                      "unchecked": bool(snap["readiness"].get("unchecked")), "note": snap["readiness"].get("note") or ""},
         "process": {k: snap["process"].get(k) for k in ("state", "job", "pid", "since", "by", "command", "stale_lock")},
         "output": {k: snap["output"][k] for k in ("dir", "started", "planned", "complete", "blocker", "blocker_kind",
                                                    "index", "pending_reports", "unstarted", "to_start", "run_again")},

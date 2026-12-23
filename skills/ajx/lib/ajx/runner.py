@@ -1198,6 +1198,58 @@ def _archive_left_message(run_id, left, differs, unpruned=()):
 NO_VERDICT = "A check has nothing to look at, so none is recorded as failed and the attempt gets no verdict"
 
 
+def broken_link(spec):
+    """A link among the starting files that leads nowhere; None for none. The copy follows links, so no attempt
+    can start with it."""
+    fixture = spec["task"]["fixture_dir"]
+    if not fixture:
+        return None
+    leave_out = specmod.fixture_filter(spec, os.path.join(spec["trial"]["workspace_root"], "attempt"))
+    seen = set()  # linked folders, so a link that leads back ends
+
+    def look(folder):
+        real = os.path.realpath(folder)
+        if real in seen:
+            return None
+        seen.add(real)
+        try:
+            names = sorted(os.listdir(folder))
+        except OSError:
+            return None
+        for name in names:
+            path = os.path.join(folder, name)
+            if leave_out(folder, [name]):
+                continue
+            if os.path.islink(path) and not os.path.exists(path):
+                return os.path.relpath(path, fixture)
+            if os.path.isdir(path) and (found := look(path)):
+                return found
+        return None
+    return look(fixture)
+
+
+def environment_fixture(spec, workspace):
+    """Refuse starting files that cannot go into an environment: a special file, or a link. A link to a file
+    inside the starting files is fine: the copy holds that file, as it does without an environment profile."""
+    fixture = spec["task"]["fixture_dir"]
+    if not fixture:
+        return
+    leave_out, root = specmod.fixture_filter(spec, workspace), os.path.realpath(fixture)
+    for folder, names, files in os.walk(fixture):
+        # A link is looked at even when the copy would leave it out, as in the Go CLI.
+        names[:] = [n for n in names if os.path.islink(os.path.join(folder, n)) or not leave_out(folder, [n])]
+        for source in (os.path.join(folder, n) for n in sorted(names + files)):
+            mode = os.lstat(source).st_mode
+            if stat.S_ISREG(mode) or stat.S_ISDIR(mode):
+                continue
+            target = os.path.realpath(source)
+            if stat.S_ISLNK(mode) and target.startswith(root + os.sep) and os.path.isfile(target):
+                continue
+            raise RuntimeError("environment fixtures must contain only regular files and directories; "
+                               "symlinks must lead to a file among them, and special files are not copied: "
+                               + os.path.relpath(source, fixture))
+
+
 def _place_of(folder):
     """The place record of a folder. (realpath: before Python 3.13, resolve() raises on a link that leads to itself.)"""
     dev, ino = util.file_id(folder)
@@ -1643,14 +1695,7 @@ class Run:
             # ajx's own folders inside the fixture (reports, earlier workspaces) are not the person's files.
             leave_out = specmod.fixture_filter(self.spec, paths["workspace"])
             if self.environment_profile:
-                for folder, names, files in os.walk(self.spec["task"]["fixture_dir"]):
-                    # A link is refused below even when the copy would leave it out, as in the Go CLI.
-                    names[:] = [n for n in names if os.path.islink(os.path.join(folder, n)) or not leave_out(folder, [n])]
-                    for source in (Path(folder) / n for n in names + files):
-                        mode = source.lstat().st_mode
-                        if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
-                            raise RuntimeError("environment fixtures must contain only regular files and directories; "
-                                               "symlinks and special files are not copied")
+                environment_fixture(self.spec, paths["workspace"])
             shutil.copytree(self.spec["task"]["fixture_dir"], paths["workspace"], dirs_exist_ok=True, ignore=leave_out)
             owncopy.own_copy(self.spec, paths["workspace"])
             self.state["fixture_in_git"] = util.in_repository(self.spec["task"]["fixture_dir"])
