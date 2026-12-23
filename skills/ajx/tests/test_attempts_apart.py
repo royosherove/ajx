@@ -44,7 +44,7 @@ class WhoseServer(Folder):
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))
             port = free.getsockname()[1]
-        self.assertEqual(check_truth.server_owner(own, None, port), ("", False, False))
+        self.assertEqual(check_truth.server_owner(own, None, port), check_truth.PortServer())
         for token, owner, mine in (("aaaa1", "attempt a-r1", True), ("bbbb2", "attempt a-r2", False),
                                    ("cccc3", "another ajx run", False), ("", "", False)):
             (self.tmp / "pid").unlink(missing_ok=True)
@@ -55,7 +55,8 @@ class WhoseServer(Folder):
             pid = int((self.tmp / "pid").read_text())
             try:
                 for ip in ("127.0.0.1", None):
-                    self.assertEqual(check_truth.server_owner(own, ip, port), (owner, mine, True), token)
+                    found = check_truth.server_owner(own, ip, port)
+                    self.assertEqual((found.owner, found.mine, found.listening, found.sure), (owner, mine, True, owner.startswith("attempt")), token)
                 self.assertEqual(check_truth.end_marked("dddd4", [port]), [])
                 self.assertTrue(_alive(pid))
                 named = check_truth.end_marked(token, [port])
@@ -107,7 +108,7 @@ class SafeGit(Folder):
             git(base, "config", key, str(value))
         (self.tmp / ".git" / "info" / "attributes").write_text("*.nb filter=f diff=d\n")
         (self.tmp / "a.nb").write_text("two\n")
-        env = check_truth.safe_git_env(base, self.tmp)
+        env = check_truth.GitRules(base, self.tmp).env("git status; git diff", base)
         self.assertEqual(git(env, "status", "--porcelain", "a.nb"), (" M a.nb\n", 0))
         out, code = git(env, "diff", "--exit-code")
         self.assertEqual((code, "\n+two\n" in out), (1, True))

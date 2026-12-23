@@ -29,19 +29,49 @@ var (
 )
 
 // seenServers are servers that came up during a check of an attempt and carry
-// no mark (a program that rewrites its environment, as nginx does): the
-// process's unique number -> the run folder.
+// no mark (a program that rewrites its environment, as nginx does): process
+// and port -> the run folder. It is a guess: one process can hold ports for
+// many (Docker's own proxy does).
 var seenServers sync.Map
+
+type seenServer struct {
+	process uint64
+	port    int
+}
 
 // NoteServers remembers who came to listen on port during a check of runDir:
 // before are the processes that listened when it began.
 func NoteServers(runDir string, port int, before []int) {
-	pids, _ := listeners(netip.Addr{}, port)
-	for _, pid := range pids {
+	for _, pid := range Listeners(port) {
 		if r, ok := relativeOf(pid); ok && !slices.Contains(before, pid) {
-			seenServers.LoadOrStore(r.id, runDir)
+			seenServers.LoadOrStore(seenServer{r.id, port}, runDir)
 		}
 	}
+}
+
+// ForgetServers drops what was noted for a port that is free again.
+func ForgetServers(port int) {
+	live := map[uint64]bool{}
+	for _, pid := range Listeners(port) {
+		if r, ok := relativeOf(pid); ok {
+			live[r.id] = true
+		}
+	}
+	seenServers.Range(func(key, _ any) bool {
+		if seen := key.(seenServer); seen.port == port && !live[seen.process] {
+			seenServers.Delete(key)
+		}
+		return true
+	})
+}
+
+// PortServer is who listens on a port, as far as ajx can tell.
+type PortServer struct {
+	Owner     string // "attempt a-r1", "another ajx run", or "" when ajx cannot tell
+	Sure      bool   // the system says so; else it is likely
+	Mine      bool   // it is this attempt's
+	Listening bool
+	Pids      []int
 }
 
 // Listeners are the processes that listen on port, as far as ajx can see them.
@@ -50,14 +80,14 @@ func Listeners(port int) []int {
 	return pids
 }
 
-// ServerOwner says whose server listens on port: "attempt a-r1", "another ajx
-// run", or "" when ajx cannot tell. A service that [[setup]] started counts as
-// nobody's: nothing listens, for this question. ip is the address that was reached; the
-// zero Addr means any address of this machine.
-func ServerOwner(runDir string, ip netip.Addr, port int) (owner string, mine, listening bool) {
+// ServerOwner says whose server listens on port. A service that [[setup]]
+// started counts as nobody's: nothing listens, for this question. ip is the
+// address that was reached; the zero Addr means any address of this machine.
+func ServerOwner(runDir string, ip netip.Addr, port int) PortServer {
 	pids, listening := listeners(ip.Unmap(), port)
+	out := PortServer{Listening: listening, Pids: pids}
 	if len(pids) == 0 {
-		return "", false, listening
+		return out
 	}
 	rows, err := procTable()
 	if err != nil {
@@ -69,16 +99,16 @@ func ServerOwner(runDir string, ip netip.Addr, port int) (owner string, mine, li
 	}
 	runs := filepath.Dir(runDir)
 	records, _ := filepath.Glob(filepath.Join(globQuote(runs), "*", "execute.process.json"))
-	workers := map[int]string{} // the owner process of a worker that still runs -> its run folder
+	workers := map[int]string{} // the owner process of a worker that still runs -> its record
 	for _, path := range records {
 		var rec ProcessRecord
 		if readProcessJSON(path, &rec) == nil && !rec.Stopped && rec.PID > 1 {
 			workers[rec.PID] = path
 		}
 	}
-	found := ""
+	found, sure := "", true
 	for _, pid := range pids {
-		dir := ""
+		dir, certain := "", true
 		for p, n := pid, 0; p > 1 && dir == "" && n < 100; p, n = byPid[p].parent, n+1 {
 			for _, id := range []int{p, byPid[p].group} {
 				if path := workers[id]; path != "" && dir == "" {
@@ -95,23 +125,25 @@ func ServerOwner(runDir string, ip netip.Addr, port int) (owner string, mine, li
 			environ := processEnviron(pid)
 			if m := checkMark.FindStringSubmatch(environ); m != nil {
 				dir = runOfToken(runs, filepath.Base(runDir), m[1])
+				certain = dir != "*" // else a daemon that a check of another trial started, perhaps
 			} else if setupMark.MatchString(environ) {
-				return "", false, false
+				return PortServer{Pids: pids}
 			} else if r, ok := relativeOf(pid); ok {
-				if run, ok := seenServers.Load(r.id); ok && filepath.Dir(run.(string)) == runs {
-					dir = filepath.Base(run.(string))
+				if run, ok := seenServers.Load(seenServer{r.id, port}); ok && filepath.Dir(run.(string)) == runs {
+					dir, certain = filepath.Base(run.(string)), false
 				}
 			}
 		}
 		if dir == "" || found != "" && found != dir {
-			return "", false, true
+			return out
 		}
-		found = dir
+		found, sure = dir, sure && certain
 	}
+	out.Owner, out.Sure, out.Mine = "attempt "+found, sure, found == filepath.Base(runDir)
 	if found == "*" {
-		return "another ajx run", false, true
+		out.Owner = "another ajx run"
 	}
-	return "attempt " + found, found == filepath.Base(runDir), true
+	return out
 }
 
 // OtherWorkerLives reports whether another attempt of this output folder has a

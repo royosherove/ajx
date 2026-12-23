@@ -187,16 +187,6 @@ var (
 	asksServer  = regexp.MustCompile(`(?:^|[\s/'"])(?:curl|wget|nc|ncat|netcat|telnet|http|https|xh)\s|/dev/tcp/`)
 )
 
-// PartMatches reports whether one of the commands that a shell line is made of matches.
-func PartMatches(command string, re *regexp.Regexp) bool {
-	for _, part := range commandEnds.Split(command, -1) {
-		if re.MatchString(part) {
-			return true
-		}
-	}
-	return false
-}
-
 // AsksPort reports whether a part of the command that names port runs a program that
 // connects to what it is given. `grep http://localhost:3000 README` does not.
 func AsksPort(command string, port int) bool {

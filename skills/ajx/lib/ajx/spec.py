@@ -575,11 +575,6 @@ def local_ports(command):
     return [port for port in dict.fromkeys(ports) if 0 < port < 65536]
 
 
-def part_matches(command, pattern):
-    """Whether one of the commands that a shell line is made of matches."""
-    return any(pattern.search(part) for part in _COMMAND_ENDS.split(command))
-
-
 def asks_port(command, port):
     """Whether a part of the command that names port runs a program that connects to what it is given.
     `grep http://localhost:3000 README` does not."""

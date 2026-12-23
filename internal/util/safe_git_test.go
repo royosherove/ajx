@@ -43,7 +43,7 @@ func TestSafeGitEnvStartsNothing(t *testing.T) {
 	}
 	_ = os.WriteFile(filepath.Join(dir, ".git", "info", "attributes"), []byte("*.nb filter=f diff=d\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, "a.nb"), []byte("two\n"), 0o644)
-	env, err := SafeGitEnv(context.Background(), base, dir)
+	env, err := NewGitRules(context.Background(), base, dir, "").Env("git status; git diff", base)
 	if err != nil {
 		t.Fatal(err)
 	}

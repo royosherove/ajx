@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import worker_owner
@@ -21,7 +22,7 @@ _CHECK_MARK = re.compile(rf"(?:^|[\x00 ]){CHECK_MARK}=([0-9A-Za-z_-]+)")
 # What [[setup]] or [[preflight]] started has the run token only: a service that attempts may share on purpose.
 _SETUP_MARK = re.compile(r"(?:^|[\x00 ])AJX_RUN_TOKEN=[0-9A-Za-z_-]+")
 # Servers that came up during a check of an attempt and carry no mark (a program that rewrites its environment, as
-# nginx does): the process's unique number -> the run folder.
+# nginx does): (process, port) -> the run folder. It is a guess: one process can hold ports for many (Docker's own proxy does).
 _SEEN_SERVERS = {}
 
 
@@ -159,17 +160,34 @@ def note_servers(run_dir, port, before):
     """Remember who came to listen on port during a check of run_dir; `before` listened when it began."""
     for pid in listeners(port):
         if pid not in before and (number := _identity(pid)) is not None:
-            _SEEN_SERVERS.setdefault(number, Path(run_dir))
+            _SEEN_SERVERS.setdefault((number, port), Path(run_dir))
+
+
+def forget_servers(port):
+    """Drop what was noted for a port that is free again."""
+    live = {_identity(pid) for pid in listeners(port)}
+    for key in [key for key in list(_SEEN_SERVERS) if key[1] == port and key[0] not in live]:
+        _SEEN_SERVERS.pop(key, None)
+
+
+@dataclass
+class PortServer:
+    """Who listens on a port, as far as ajx can tell."""
+    owner: str = ""  # "attempt a-r1", "another ajx run", or "" when ajx cannot tell
+    sure: bool = False  # the system says so; else it is likely
+    mine: bool = False  # it is this attempt's
+    listening: bool = False
+    pids: list = field(default_factory=list)
 
 
 def server_owner(run_dir, ip, port):
-    """(whose server listens on port, whether it is this attempt's, whether anything listens). Whose: "attempt a-r1",
-    "another ajx run", or "" when ajx cannot tell. A service that [[setup]] started counts as nobody's: nothing listens,
-    for this question. `ip` is the address that was reached, None for any of this machine."""
+    """Whose server listens on port. A service that [[setup]] started counts as nobody's: nothing listens, for this
+    question. `ip` is the address that was reached, None for any of this machine."""
     run_dir = Path(run_dir)
     pids, listening = _listeners(ip, port)
+    unknown = PortServer(listening=listening, pids=pids)
     if not pids:
-        return "", False, listening
+        return unknown
     try:
         table = worker_owner._proc_table() or worker_owner._ps_table()
     except (OSError, subprocess.SubprocessError):
@@ -182,9 +200,9 @@ def server_owner(run_dir, ip, port):
                 recorded[record["pid"]] = path
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
-    found = ""
+    found, sure = "", True
     for pid in pids:
-        name, at, steps = "", pid, 0
+        name, certain, at, steps = "", True, pid, 0
         while at > 1 and not name and steps < 100:
             parent, group = table.get(at, (0, 0))[:2]
             for one in (at, group):
@@ -195,16 +213,15 @@ def server_owner(run_dir, ip, port):
             environ = _environ(pid)
             if mark := _CHECK_MARK.search(environ):
                 name = _run_of_token(run_dir, mark[1])
+                certain = name != "*"  # else a daemon that a check of another trial started, perhaps
             elif _SETUP_MARK.search(environ):
-                return "", False, False
-            elif (seen := _SEEN_SERVERS.get(_identity(pid))) and seen.parent == run_dir.parent:
-                name = seen.name
+                return PortServer(pids=pids)
+            elif (seen := _SEEN_SERVERS.get((_identity(pid), port))) and seen.parent == run_dir.parent:
+                name, certain = seen.name, False
         if not name or found not in ("", name):
-            return "", False, True
-        found = name
-    if found == "*":
-        return "another ajx run", False, True
-    return f"attempt {found}", found == run_dir.name, True
+            return unknown
+        found, sure = name, sure and certain
+    return PortServer("another ajx run" if found == "*" else f"attempt {found}", sure, found == run_dir.name, True, pids)
 
 
 def _marked(mark):
@@ -300,80 +317,136 @@ def _with_settings(env, settings):
 
 
 def _git_places(root, end):
-    """The folders of a tree from which git can find a repository: one with .git, one that is laid out as a repository
-    itself (it has a HEAD), also inside .git, and one that a link in the tree leads to."""
+    """(the folders of a tree from which git can find a repository, what could not be looked at). One with .git, one that
+    is laid out as a repository itself (it has a HEAD), and one outside the tree, or inside a .git, that a link leads to."""
     root = os.path.realpath(root)
-    places, waiting = [], [root]
+    places, waiting, unknown = [], [root], ""
     while waiting:
         folder = waiting.pop()
         if time.monotonic() > end:
-            raise RuntimeError("the workspace is too large to look for git repositories before a check")
+            return places, "the workspace is too large to look for git repositories"
         try:
             with os.scandir(folder) as found:
                 entries = list(found)
         except OSError:
             if os.path.lexists(folder + "/."):  # git can go in there
-                raise RuntimeError(f"the folder {folder} cannot be listed, so ajx cannot make git safe for a check") from None
+                unknown = f"the folder {folder} cannot be listed"
             continue
         if any(entry.name.lower() in (".git", "head") for entry in entries):  # macOS finds .GIT too
             places.append(folder)
         for entry in entries:
             if entry.is_symlink():
-                if os.path.isdir(entry.path) and not (os.path.realpath(entry.path) + os.sep).startswith(root + os.sep):
-                    places.append(entry.path)
-            elif entry.is_dir(follow_symlinks=False):
+                target = os.path.realpath(entry.path)
+                inside = (target + os.sep).startswith(root + os.sep)
+                if (not inside or "/.git/" in target.lower()) and os.path.isdir(target) and os.path.lexists(target + "/."):
+                    places.append(target)
+            elif entry.is_dir(follow_symlinks=False) and entry.name.lower() != ".git":
                 waiting.append(entry.path)
-    return places
+    return places, unknown
 
 
-def safe_git_env(env, workspace):
-    """A repository that a worker could write can name programs which git starts: filters, an external diff, a file
-    monitor, hooks. This switches them off for the git commands of a host check, through git's own environment
-    variables; the repository is not changed. Needs git 2.31 or newer. Raises when it cannot know what a repository
-    names: the check is then not run."""
-    git = shutil.which("git", path=env.get("PATH"))
-    if not git:
-        return env
-    end = time.monotonic() + _GIT_WALK_LIMIT
-    places = _git_places(workspace, end)
-    settings = [("core.fsmonitor", "false"), ("core.hooksPath", "/dev/null"), ("log.showSignature", "false"),
-                ("diff.trustExitCode", "false")]
-    # Git itself is asked, so that included files and a work tree's own configuration count too.
-    # `git config --list` starts no program.
-    asking = {**_with_settings(env, settings), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
-    named = set()
-    for place in places:
-        left = end - time.monotonic()
+_GIT_WORD = re.compile(r"(?:^|[^\w.-])git(?:$|[^\w.-])", re.A)
+_GIT_ASKS = re.compile(r"(?:^|[^\w.-])git\s+(?:-[cC]\s+\S+\s+|-\S+\s+)*([a-z][a-z-]*)", re.A)
+_USES_HOOKS = {"commit", "push", "merge", "am", "rebase", "hook", "config", "checkout", "switch", "pull"}
+
+
+class GitRules:
+    """A repository that a worker could write can name programs which git starts. This switches off, for the host checks
+    of an environment profile, those that `git status`, `git diff` and `git log` would start, through git's own
+    environment variables; the repository is not changed, and what it does not name is not touched. Needs git 2.31 or
+    newer. `fixture` is the trial's folder of starting files: a filter that its repository has too stays on while the
+    worker changed no setting, for it is the person's own."""
+
+    def __init__(self, env, workspace, fixture=None):
+        self.settings, self.hooks = [("core.fsmonitor", "false")], [("core.hooksPath", os.devnull)]
+        self.off = []  # what is switched off and can change git's answer
+        self.unknown = ""  # why ajx cannot know all that git would start
+        self._git = shutil.which("git", path=env.get("PATH") or "/nonexistent")
+        if not self._git:
+            return
+        self._end = time.monotonic() + _GIT_WALK_LIMIT
+        self._asking = {**_with_settings(env, self.settings), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+        places, self.unknown = _git_places(workspace, self._end)
+        named = set()
+        for place in places:
+            entries = self._config(place)
+            own = len(places) == 1 and fixture and self._own_filters(place, str(fixture), entries)
+            for name in (entry.partition("\n")[0] for entry in entries):
+                kind, _, rest = name.partition(".")
+                driver, dot, key = rest.rpartition(".")  # the driver's name can be empty
+                if name == "diff.external" or name in _GPG_PROGRAMS:
+                    named.add(name)
+                elif kind == "includeif" and rest.startswith("onbranch:"):
+                    self.unknown = f"the repository in {place} includes settings for some branches only"
+                elif dot and (kind == "hook" or (kind == "filter" and not own and key in ("clean", "smudge", "process"))):
+                    named.add(f"{kind}.{driver}.")
+                elif dot and kind == "diff" and key in ("command", "textconv"):
+                    named.add(name)
+        for name in sorted(named):
+            if name in _GPG_PROGRAMS:
+                self.settings.append((name, _GPG_PROGRAMS[name]))
+                continue
+            if name.startswith("hook."):
+                self.hooks.append((f"{name}enabled", "false"))
+                continue
+            if name.startswith("filter."):
+                self.settings += [(f"{name}clean", ""), (f"{name}smudge", ""), (f"{name}process", ""), (f"{name}required", "false")]
+            elif name.endswith(".textconv"):
+                self.settings.append((name, "cat"))
+            else:  # diff.external, diff.<driver>.command
+                self.settings += [(name, _OWN_DIFF), (name.removesuffix("command").removesuffix("external") + "trustExitCode", "false")]
+            self.off.append(name.removesuffix("."))
+
+    def _config(self, place):
+        """Git itself is asked, so that included files and a work tree's own configuration count too: "name\\nvalue" each.
+        `git config --list` starts no program."""
+        left = self._end - time.monotonic()
         if left <= 0:
-            raise RuntimeError(f"the workspace holds too many git repositories ({len(places)}) to make git safe for a check")
+            self.unknown = "the workspace holds too many git repositories"
+            return []
         try:
-            listed = subprocess.run([git, "config", "--list", "--name-only", "-z"], cwd=place, env=asking, timeout=min(left, 10),
+            listed = subprocess.run([self._git, "config", "--list", "-z"], cwd=place, env=self._asking, timeout=min(left, 10),
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                     start_new_session=True)
         except subprocess.TimeoutExpired:
-            raise RuntimeError(f"git did not list the settings of {place} in time") from None
-        if listed.returncode:
-            continue  # settings git cannot read stop its other commands too
-        for name in listed.stdout.decode("utf-8", "surrogateescape").split("\0"):
-            kind, _, rest = name.partition(".")
-            driver, dot, _ = rest.rpartition(".")  # the driver's name can be empty
-            if name == "diff.external" or name in _GPG_PROGRAMS:
-                named.add(name)
-            elif dot and kind in ("filter", "diff"):
-                named.add(f"{kind}.{driver}.")
-            elif kind == "includeif" and rest.startswith("onbranch:"):
-                raise RuntimeError(f"the repository in {place} includes settings for some branches only, so ajx cannot make git "
-                                   "safe for a check")
-    for name in sorted(named):
-        if name == "diff.external":
-            settings.append((name, _OWN_DIFF))
-        elif name in _GPG_PROGRAMS:
-            settings.append((name, _GPG_PROGRAMS[name]))
-        elif name.startswith("filter."):
-            settings += [(f"{name}clean", ""), (f"{name}smudge", ""), (f"{name}process", ""), (f"{name}required", "false")]
-        else:
-            settings += [(f"{name}command", _OWN_DIFF), (f"{name}textconv", "cat"), (f"{name}trustExitCode", "false")]
-    return _with_settings(env, settings)
+            self.unknown = f"git did not list the settings of {place} in time"
+            return []
+        except OSError:
+            return []  # nobody can go in there
+        # Settings that git cannot read stop its other commands too.
+        return [] if listed.returncode else listed.stdout.decode("utf-8", "surrogateescape").removesuffix("\0").split("\0")
+
+    def _own_filters(self, place, fixture, entries):
+        """The worker changed no setting of the repository it was given, and no filter in it is a program of the workspace."""
+        if not os.path.lexists(os.path.join(fixture, ".git")) or self._config(fixture) != entries:
+            return False
+        for name, _, value in (entry.partition("\n") for entry in entries):
+            for word in re.split(r"""[ \t\n'"=;|&()<>$`]+""", value) if name.startswith("filter.") else ():
+                path = os.path.join(place, word)
+                if word and os.path.lexists(path) and (not os.path.exists(path) or (os.path.realpath(path) + os.sep).startswith(place + os.sep)):
+                    return False
+        return True
+
+    @staticmethod
+    def _reads_settings_only(command):
+        names = _GIT_ASKS.findall(command)
+        return bool(names) and set(names) == {"config"}
+
+    def env(self, command, env):
+        """env for one check. Raises when the command speaks of git and ajx cannot know what git would start."""
+        if self._reads_settings_only(command):
+            return env  # it starts nothing
+        if self.unknown and _GIT_WORD.search(command):
+            raise RuntimeError("ajx did not run this check, for it cannot know which programs of the worker git would start on "
+                               f"your machine: {self.unknown}")
+        return _with_settings(env, self.settings + ([] if _USES_HOOKS & set(_GIT_ASKS.findall(command)) else self.hooks))
+
+    def note(self, command, passed):
+        """What to say beside a check's verdict about what was off, when that can matter."""
+        if not self.off or self._reads_settings_only(command) or (passed and not _GIT_WORD.search(command)):
+            return ""
+        return (f"{', '.join(self.off)} of the worker's repository was switched off for this check on your machine, so git can say "
+                "something else about its files than in the repository itself; location = \"environment\" runs the check with it")
 
 
 def first_foreign(folder):

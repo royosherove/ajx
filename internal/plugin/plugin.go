@@ -55,6 +55,7 @@ type Ctx struct {
 	StageName                 string
 	WatchStdout               io.Writer            // given all standard output of a ContextShell command; may be nil
 	LeftRunning               func(*util.Leftover) // given what a host command left running; nil leaves it alone
+	Git                       *util.GitRules       // for host commands of an environment profile after the worker; may be nil
 	Extra                     M                    // anything else a plugin needs to stash
 }
 
@@ -316,9 +317,9 @@ func ContextShellChecked(cmd string, ctx *Ctx, timeout int, location string) (M,
 	default:
 		env = util.ChildEnv(extra, ctx.UnsetEnv)
 	}
-	if managed && len(ctx.StageState("execute")) > 0 {
-		var err error // the worker was there, and git would start what it left in its repository
-		if env, err = util.SafeGitEnv(ctx.Context(), env, ctx.Workspace); err != nil {
+	if ctx.Git != nil {
+		var err error
+		if env, err = ctx.Git.Env(cmd, env); err != nil {
 			return nil, err
 		}
 	}

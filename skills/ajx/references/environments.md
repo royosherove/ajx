@@ -331,30 +331,38 @@ worker-installed tool cannot replace the host check's executable through its
 and an isolated interpreter mode when applicable, such as Python's `-I`.
 
 Git is such a tool, and the worker's repository can name programs that git
-starts. For host commands after the worker, AJX switches these off through
-git's environment variables. The repository is not changed.
+starts. In the `[[verify]]` commands of a host check AJX switches off those that
+`git status`, `git diff` and `git log` would start, through git's environment
+variables. The repository is not changed, and neither is what it does not name.
 
-| Setting in the repository | `git status`, `git diff`, `git log` in a host check |
+| The repository names | In a host check |
 |---|---|
-| `filter.*.clean`, `smudge`, `process` | off: the file counts as it is. With Git LFS or `nbstripout` git can then call a file changed that is not, or the other way round; a note beside the verdict says so. `location = "environment"` runs the check with the filter |
-| `core.fsmonitor`, `core.hooksPath`, `.git/hooks` | off |
+| `core.fsmonitor` | off |
+| hooks (`core.hooksPath`, `.git/hooks`, `hook.*`) | off, unless the command itself asks for hooks: `git commit`, `merge`, `rebase`, `push`, `pull`, `checkout` and the like |
+| `filter.*.clean`, `smudge`, `process` | off: the file counts as it is. A filter of your own starting files stays on while the worker changed no setting of that repository |
 | `diff.external`, `diff.*.command` | replaced by plain `diff -u` |
 | `diff.*.textconv` | off: the file's own text |
 | `gpg.program`, `gpg.*.program` | git's defaults, from your own `PATH` |
-| fetching missing objects of a partial clone | off (git 2.45 or newer) |
+| missing objects of a partial clone | not fetched (git 2.45 or newer) |
 
-When AJX cannot know what a repository names, the check is not run and fails
-with the reason: a folder that git can enter and nobody can list, or settings
-that are included for some branches only (`includeIf "onbranch:..."`).
+When a filter or a diff program was off, a note beside the verdict says so:
+git can then call a file changed that is not, or the other way round (Git LFS,
+`nbstripout`). `location = "environment"` runs the check with it. A command
+that only reads settings (`git config`) sees the repository as it is. When AJX cannot
+know what a repository names, a check that calls git is not run and fails with
+the reason: a folder that git can enter and nobody can list, or settings for
+some branches only (`includeIf "onbranch:..."`).
 
-Not covered: other git commands that start programs of their own (`git merge`
-drivers, `git fetch` helpers, `git commit` editors, submodule `update`
-commands), git older than 2.31, a worker's process that still runs and changes
-the repository during the check, and settings that change what git reports
+Not covered: teardown commands; a check that itself asks for a hook, or runs
+the worker's code (`make test`); other git commands that start programs of their
+own (`git merge` drivers, `git fetch` helpers, `git commit` editors, submodule
+`update` commands); git older than 2.31; a worker's process that still runs and
+changes the repository meanwhile; and settings that change what git reports
 without a program (`info/exclude`, `status.showUntrackedFiles`). A legacy
 `docker` or `wrapper` runner has no such protection: its checks run with your
 own git and settings. A repository that belongs to another user, such as root in
-the container, git refuses to read; the check then fails and says why.
+the container, git refuses to read; a check that passed only because of that
+fails, and says why.
 
 A shell check inside the environment shares its potentially modified tools and
 files. Its result has that trust limit. Specify the task's success checks,

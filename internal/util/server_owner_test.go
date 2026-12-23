@@ -39,8 +39,8 @@ func TestAServerIsKnownByTheAttemptThatStartedIt(t *testing.T) {
 	port := free.Addr().(*net.TCPAddr).Port
 	free.Close()
 	loop := netip.MustParseAddr("127.0.0.1")
-	if owner, mine, listening := ServerOwner(own, netip.Addr{}, port); owner != "" || mine || listening {
-		t.Fatalf("nobody listens: %q %v %v", owner, mine, listening)
+	if is := ServerOwner(own, netip.Addr{}, port); is.Owner != "" || is.Mine || is.Listening {
+		t.Fatalf("nobody listens: %v", is)
 	}
 	for _, c := range []struct {
 		token, owner string
@@ -64,9 +64,9 @@ os.setsid(); open("pid", "w").write(str(os.getpid())); time.sleep(600)' `+S(Str(
 		pid := leftPid(t, work)
 		t.Cleanup(func() { p, _ := os.FindProcess(pid); _ = p.Kill() })
 		for _, ip := range []netip.Addr{loop, {}} {
-			owner, mine, listening := ServerOwner(own, ip, port)
-			if owner != c.owner || mine != c.mine || !listening {
-				t.Errorf("token %q at %v: %q mine=%v listening=%v, want %q mine=%v", c.token, ip, owner, mine, listening, c.owner, c.mine)
+			is := ServerOwner(own, ip, port)
+			if is.Owner != c.owner || is.Mine != c.mine || !is.Listening || is.Sure != strings.HasPrefix(c.owner, "attempt") {
+				t.Errorf("token %q at %v: %v, want %q mine=%v", c.token, ip, is, c.owner, c.mine)
 			}
 		}
 		if gone := EndMarked("dddd4", []int{port}); len(gone) > 0 || !stillThere(pid) {

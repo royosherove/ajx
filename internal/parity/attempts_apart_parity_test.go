@@ -67,7 +67,7 @@ func TestParityAnotherAttemptsServerDoesNotCount(t *testing.T) {
 			"run = 'python3 \"$DIR/server.py\" $PORT \"$DIR/pids\" detach >/dev/null 2>&1; sleep 1; curl -s http://127.0.0.1:$PORT/ | grep GOOD'", nil, "", true, 1, false},
 		"a detached server without its environment": {"", `mkdir "$DIR/first" 2>/dev/null && echo GOOD > page.txt || echo BROKEN > page.txt`,
 			"run = 'env -i PATH=\"$PATH\" python3 \"$DIR/server.py\" $PORT \"$DIR/pids\" detach >/dev/null 2>&1; sleep 1; curl -s http://127.0.0.1:$PORT/ | grep GOOD'",
-			nil, "belongs to the server of attempt", false, 1, true},
+			nil, "can be that one's", false, 2, true}, // likely, not certain: said, not judged
 		"a service that setup starts once": {"", "true", "run = 'curl -s http://127.0.0.1:$PORT/ | grep GOOD'\n[[setup]]\n" +
 			"run = '[ -s \"$DIR/pids\" ] || { echo GOOD > page.txt; python3 \"$DIR/server.py\" $PORT \"$DIR/pids\" detach >/dev/null 2>&1; sleep 1; }'",
 			nil, "", false, 2, true},
@@ -230,6 +230,96 @@ auth = "k"
 		}
 	}
 	diff(t, "answers", answers["py"], answers["go"])
+}
+
+// What is switched off for safety does not turn a right verdict: the person's
+// own filter and settings stay, a check of the settings and of a hook reads
+// what is there, and a teardown always runs.
+func TestParityWhatGitSaysStaysTrue(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("needs git")
+	}
+	for name, c := range map[string]struct {
+		worker string
+		checks [][2]string // command, "" or the words its detail must have
+		passed bool
+	}{
+		"settings of the starting files": {"touch a.up m.py; printf 'def f():\n    return  1\n' > m.py", [][2]string{
+			{`test -z "$(git status --porcelain -- a.up)"`, ""}, {"git diff-index --quiet HEAD -- a.up || git diff --quiet -- a.up", ""},
+			{"git diff -w --exit-code -- m.py", ""}, {`git diff | grep -q "^diff --git a/m.py"`, ""}}, true},
+		"hooks and filters are the task": {`git config core.hooksPath .husky; mkdir .husky; printf '#!/bin/sh\nexit 1\n' > .husky/pre-commit; chmod +x .husky/pre-commit
+git config filter.lfs.clean "git-lfs clean -- %f"`, [][2]string{
+			{`test "$(git config core.hooksPath)" = .husky`, ""}, {"! git -c user.name=a -c user.email=a@example.com commit --allow-empty -m x", ""},
+			{"git config filter.lfs.clean | grep git-lfs", ""}, {"test -d .husky", ""}}, true},
+		"settings nobody can know": {`printf '[includeIf "onbranch:other"]\n\tpath = more\n' >> .git/config`, [][2]string{
+			{"test -f m.py", ""}, {"git status", "ajx did not run this check"}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, which := range []string{"py", "go"} {
+				dir := realpath(t.TempDir())
+				fixture := filepath.Join(dir, "fixture")
+				os.MkdirAll(fixture, 0o755)
+				os.WriteFile(filepath.Join(fixture, "a.up"), []byte("one\n"), 0o644)
+				os.WriteFile(filepath.Join(fixture, "m.py"), []byte("def f():\n    return 1\n"), 0o644)
+				os.WriteFile(filepath.Join(fixture, ".gitattributes"), []byte("*.up filter=up\n*.py diff=python\n"), 0o644)
+				for _, args := range [][]string{{"init", "-q"}, {"config", "filter.up.clean", "tr a-z A-Z"}, {"config", "filter.up.required", "true"},
+					{"config", "diff.python.xfuncname", "^def"}, {"add", "."}, {"-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-qm", "x"}} {
+					cmd := exec.Command(git, args...)
+					cmd.Dir = fixture
+					if out, err := cmd.CombinedOutput(); err != nil {
+						t.Fatalf("git %v: %v %s", args, err, out)
+					}
+				}
+				var checks strings.Builder
+				for _, check := range c.checks {
+					fmt.Fprintf(&checks, "[[verify]]\nrun = '''%s'''\n", check[0])
+				}
+				os.WriteFile(filepath.Join(dir, "worker.sh"), []byte(c.worker+"\n"), 0o644)
+				os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)
+				trial := filepath.Join(dir, "trial.toml")
+				os.WriteFile(trial, []byte(`[trial]
+id = "t"
+product = "p"
+workspace_root = "`+filepath.Join(dir, "ws")+`"
+[task]
+prompt_file = "task-prompt.md"
+fixture_dir = "fixture"
+[adapters.quick]
+execute = ["/bin/sh", "`+filepath.Join(dir, "worker.sh")+`"]
+[auth.k]
+type = "env"
+isolates_config = true
+[environments.e]
+backend = "local"
+`+checks.String()+`[[teardown]]
+location = "host"
+run = 'touch "`+dir+`/cleaned"'
+[[cells]]
+id = "s"
+harness = "quick"
+config = "clean"
+environment = "e"
+auth = "k"
+`), 0o644)
+				res := runCLI(t, which, dir, "run", trial, "--no-synthesis")
+				verify := readJSON(filepath.Join(dir, "ajx-reports", "p", "t", "runs", "s-r1", "verify.json"))
+				list, _ := verify["checks"].([]any)
+				if len(list) != len(c.checks) || (verify["outcome"] == "succeeded") != c.passed {
+					t.Errorf("%s: %v: %v\n%s%s", which, verify["outcome"], list, res.stdout, res.stderr)
+					continue
+				}
+				for i, item := range list {
+					if detail := fmt.Sprint(item.(map[string]any)["detail"]); !strings.Contains(detail, c.checks[i][1]) {
+						t.Errorf("%s: %s: %s", which, c.checks[i][0], detail)
+					}
+				}
+				if _, err := os.Stat(filepath.Join(dir, "cleaned")); err != nil {
+					t.Errorf("%s: the teardown did not run", which)
+				}
+			}
+		})
+	}
 }
 
 // validate and doctor say, before the run, what attempts share.

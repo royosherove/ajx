@@ -807,7 +807,7 @@ def check(trial, actor="user"):
     warnings = [line[len("WARNING "):] for line in said if line.startswith("WARNING ")]
     accept = bool(warnings)
     warnings = sorted(warnings, key=lambda w: not w.startswith("NOT CHECKED "))  # those first: a start hangs on them
-    warnings = (warnings + [line[len("NOTE "):] for line in said if line.startswith("NOTE ")])[:12]  # to know, nothing to accept
+    warnings = warnings[:12] + [line[len("NOTE "):] for line in said if line.startswith("NOTE ")]  # to know, nothing to accept
     problems = [line for line in lines if _PROBLEM.search(line) and not line.startswith(("WARNING ", "NOTE "))][:12]
     account = bool(spec and (spec["task"].get("identity_cmd") or spec["preflight"]))
     result = {"status": "ready" if ok else "not_ready", "plan": plan, "checked_at": now(), "steps": steps,

@@ -166,10 +166,12 @@ def _profile_contract(profiles):
     }, sort_keys=True)
 
 
-_GIT = r"^\s*(?:\w+=\S*\s+)*(?:\S*/)?git\s+"
-_CALLS_GIT = re.compile(_GIT + "[a-z]")  # with -C or --git-dir it is another repository
-_COMPARES_FILES = re.compile(_GIT + r"(?:-\S+\s+)*(?:status|diff)\b")  # a filter can change their answer
-_CHANGES_FOLDER = re.compile(r"^\s*(?:cd|pushd)\b")
+# Git's own words when it does not read a repository, and a command that hides them. (`git diff --no-index` and
+# `git clone` do not read this one.)
+_GIT_REFUSED = re.compile(r"dubious ownership|safe\.directory|[Nn]ot a git repository|--find-renames\[|fatal: .*[Pp]ermission denied")
+_HIDES_ERROR = re.compile(r"2>|&>")
+_READS_GIT = re.compile(r"(?:^|[^\w.-])git\s+(?:status|diff|log|show|ls-files|diff-index|diff-files|rev-parse|branch|describe)\b", re.A)
+_OTHER_REPO = re.compile(r"safe\.directory|--no-index|\bGIT_DIR=")
 _NOT_USABLE = re.compile(r"permission denied|dubious ownership|operation not permitted|EACCES", re.I)
 
 
@@ -491,8 +493,9 @@ def _unlock_tree(root):
     def unlock(path):
         nonlocal changed
         try:
-            mode = os.lstat(path).st_mode
-            need = 0o700 if stat.S_ISDIR(mode) else 0o400 if stat.S_ISREG(mode) else 0
+            info = os.lstat(path)
+            mode = info.st_mode  # a file with a second name can be the person's file elsewhere
+            need = 0o700 if stat.S_ISDIR(mode) else 0o400 if stat.S_ISREG(mode) and info.st_nlink < 2 else 0
             if mode & need != need:
                 os.chmod(path, stat.S_IMODE(mode) | need)
                 changed = True
@@ -1014,6 +1017,8 @@ class Run:
                     self.log(f"[{self.run_id}] a [[verify]] command left programs running that ajx does not end: "
                              f"{', '.join(left)}. End them yourself if you do not need them: one that holds a port can "
                              "answer the next attempt's checks")
+                for port in ports:
+                    check_truth.forget_servers(port)
 
     def stage_verify(self):
         follows = True  # an interruption runs the teardown itself
@@ -1029,6 +1034,12 @@ class Run:
         ctx = {**self.ctx(), "left_running": self._check_leftovers}
         ctx["check_env"] = {**(ctx.get("check_env") or {}), check_truth.CHECK_MARK: self.state.get("run_token") or ""}
         self._checks_ran = True
+        if self.environment_profile:  # the worker was there, and git would start what it left in its repository
+            try:
+                env = self.runner.host_env(ctx, ctx["check_env"], ctx.get("unset_env") or ())
+            except Exception:  # noqa: BLE001  (each check meets it again and says it)
+                env = {}
+            ctx["git"] = check_truth.GitRules(env, ctx["workspace"], self.spec["task"].get("fixture_dir"))
         results, notes = [], []
         started = now()
         for check in self.spec["verify"]:
@@ -1071,12 +1082,11 @@ class Run:
         return []
 
     def _ports(self, check):
-        """{port: (owner, mine, listening, pids)} for the ports a check names."""
-        return {port: (*check_truth.server_owner(self.run_dir, None, port), check_truth.listeners(port))
-                for port in self._asked_ports(check)}
+        return {port: check_truth.server_owner(self.run_dir, None, port) for port in self._asked_ports(check)}
 
     def _judge(self, check, res, before, ctx):
-        """Look at a check's answer again; the note to it, or "". `before` is what listened on its ports when it began."""
+        """Look at a check's answer again; the note to it, or "". `before` is what listened on its ports when it began.
+        It turns a verdict only on certain evidence, and starts no program."""
         trial = self.spec["trial"]
         # --stages can keep an earlier attempt's server up.
         together = (int(trial.get("parallel") or 1) > 1 and len(self.spec["cells"]) * int(trial.get("repetitions") or 1) > 1
@@ -1086,56 +1096,51 @@ class Run:
             res["passed"] = False
             return f"port {port} belongs to the server of {owner}, so this says nothing about this attempt"
 
+        def perhaps_others(port, owner):
+            return f"the server of {owner} held port {port} while this check ran: what it saw can be that one's"
+
         def cannot_tell(port):
             return (f"ajx cannot tell whose server answered on port {port}, and another attempt is at work too: "
                     "it can be that one's")
 
-        if check["type"] == "http" and (server := res.get("server")):
-            if server["owner"] and not server["mine"]:
+        if check["type"] == "http" and isinstance(server := res.get("server"), dict) and "sure" in server and not server["mine"]:
+            if server["owner"] and server["sure"]:
                 return others(server["port"], server["owner"])
+            if server["owner"] and res["passed"]:
+                return perhaps_others(server["port"], server["owner"])
             if server["unknown"] and res["passed"] and together:
                 return cannot_tell(server["port"])
         after = self._ports(check) if check["type"] == "shell" else {}
         for port in after:
             was, now_ = before[port], after[port]
             if not together:  # else it can be another attempt's that came up meanwhile
-                check_truth.note_servers(self.run_dir, port, was[3])
-            if was[1] or now_[1]:
+                check_truth.note_servers(self.run_dir, port, was.pids)
+            if was.mine or now_.mine:
                 continue
             # Certain only when that server was there from the beginning to the end, and the command is one that asks it.
-            if was[0] and was[0] == now_[0] and specmod.asks_port(check["run"], port):
-                return others(port, was[0])
-            if res["passed"] and (owner := was[0] or now_[0]):
-                return f"the server of {owner} held port {port} too while this check ran: what it saw can be that one's"
-            if res["passed"] and together and (was[2] or now_[2]):
+            if was.owner and was.owner == now_.owner and was.sure and now_.sure and specmod.asks_port(check["run"], port):
+                return others(port, was.owner)
+            if res["passed"] and (owner := was.owner or now_.owner):
+                return perhaps_others(port, owner)
+            if res["passed"] and together and (was.listening or now_.listening):
                 return cannot_tell(port)
-        if not self.environment_profile and self.runner.name == "local":
+        run = check["run"] if check["type"] == "shell" else ""
+        if run and check.get("location") != "environment" and ctx.get("git") and (note := ctx["git"].note(run, res["passed"])):
+            return note
+        if self.environment_profile or self.runner.name == "local" or os.geteuid() == 0:
             return ""
-        host = check.get("location") != "environment"
-        owned = "" if self.environment_profile or os.geteuid() == 0 else self._foreign_files(ctx["workspace"])
-        if host and check["type"] == "shell":
-            quiet = {k: v for k, v in ctx.items() if k not in ("watch_stdout", "left_running")}
-            if specmod.part_matches(check["run"], _CALLS_GIT) and not specmod.part_matches(check["run"], _CHANGES_FOLDER) \
-                    and os.path.lexists(os.path.join(ctx["workspace"], ".git")):
-                # It reads the index and the last commit, and no file of the work tree.
-                look = context_shell("git rev-parse --git-dir >/dev/null && { git diff --cached --quiet --no-ext-diff --no-textconv; test $? -le 1; }", quiet, timeout=60,
-                                     location="host")
-                if look["exit_code"]:
-                    res["passed"] = False
-                    why = (look["stderr"].splitlines() or [""])[0][:120]
-                    return ("git cannot read the repository in the workspace, so this check saw nothing"
-                            + (f" ({why})" if why else "") + (f"; {owned}" if owned else ""))
-            if self.environment_profile and specmod.part_matches(check["run"], _COMPARES_FILES):
-                off = context_shell("git config --show-scope --name-only --get-regexp '^filter\\..*\\.required$'", quiet, timeout=60,
-                                    location="host")
-                for line in off["stdout"].split("\n"):
-                    if line.startswith("command\t"):
-                        name = line.removeprefix("command\t").removesuffix(".required")
-                        return (f"the repository's own {name} was switched off for this check on your machine, so git can count a file "
-                                'as changed that is not, or the other way round; location = "environment" runs the check with it')
-        if owned and _NOT_USABLE.search(res.get("stderr") or ""):
+        owned, stderr = self._foreign_files(ctx["workspace"]), res.get("stderr") or ""
+        if not owned:
+            return ""
+        refused = bool(_GIT_REFUSED.search(stderr) and _READS_GIT.search(run))
+        if not refused and _HIDES_ERROR.search(run) and _READS_GIT.search(run) and not _OTHER_REPO.search(run):
+            refused = check_truth.foreign_owner(os.path.join(ctx["workspace"], ".git")) is not None  # git refuses such a repository
+        if refused:
+            res["passed"] = False
+            return f"git refused to read the repository in the workspace, so this check saw nothing of it: {owned}"
+        if _NOT_USABLE.search(stderr):
             return f"the check was refused a file: {owned}"
-        if owned and not res["passed"]:
+        if not res["passed"]:
             return f"this can be a refused file and not the work: {owned}"
         return ""
 

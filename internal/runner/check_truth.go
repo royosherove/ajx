@@ -18,17 +18,10 @@ import (
 // runner._judge): another attempt's server, git that refused to look, files
 // that the check may not use. Each leaves a note beside the verdict.
 
-type portState struct {
-	owner           string
-	mine, listening bool
-	pids            []int
-}
-
-func (r *Run) ports(check M) map[int]portState {
-	out := map[int]portState{}
+func (r *Run) ports(check M) map[int]util.PortServer {
+	out := map[int]util.PortServer{}
 	for _, port := range r.askedPorts(check) {
-		owner, mine, listening := util.ServerOwner(r.RunDir, netip.Addr{}, port)
-		out[port] = portState{owner, mine, listening, util.Listeners(port)}
+		out[port] = util.ServerOwner(r.RunDir, netip.Addr{}, port)
 	}
 	return out
 }
@@ -55,6 +48,11 @@ func (r *Run) endCheckServers() {
 	for _, check := range util.Maps(r.Spec["verify"]) {
 		ports = append(ports, r.askedPorts(check)...)
 	}
+	defer func() {
+		for _, port := range ports {
+			util.ForgetServers(port)
+		}
+	}()
 	if left := util.EndMarked(util.S(r.State["run_token"]), ports); len(left) > 0 {
 		r.Log(fmt.Sprintf("[%s] a [[verify]] command left programs running that ajx does not end: %s. End them yourself if "+
 			"you do not need them: one that holds a port can answer the next attempt's checks", r.RunID, strings.Join(left, ", ")))
@@ -62,16 +60,19 @@ func (r *Run) endCheckServers() {
 }
 
 var (
-	// comparesFiles: git subcommands whose answer a filter can change.
-	comparesFiles = regexp.MustCompile(`^\s*(?:\w+=\S*\s+)*(?:\S*/)?git\s+(?:-\S+\s+)*(?:status|diff)\b`)
-	callsGit      = regexp.MustCompile(`^\s*(?:\w+=\S*\s+)*(?:\S*/)?git\s+[a-z]`) // with -C or --git-dir it is another repository
-	changesFolder = regexp.MustCompile(`^\s*(?:cd|pushd)\b`)
-	notUsable     = regexp.MustCompile(`(?i)permission denied|dubious ownership|operation not permitted|EACCES`)
+	notUsable = regexp.MustCompile(`(?i)permission denied|dubious ownership|operation not permitted|EACCES`)
+	// Git's own words when it does not read a repository, and a command that
+	// hides them. (`git diff --no-index` and `git clone` do not read this one.)
+	gitRefused = regexp.MustCompile(`dubious ownership|safe\.directory|[Nn]ot a git repository|--find-renames\[|fatal: .*[Pp]ermission denied`)
+	hidesError = regexp.MustCompile(`2>|&>`)
+	readsGit   = regexp.MustCompile(`(?:^|[^\w.-])git\s+(?:status|diff|log|show|ls-files|diff-index|diff-files|rev-parse|branch|describe)\b`)
+	otherRepo  = regexp.MustCompile(`safe\.directory|--no-index|\bGIT_DIR=`)
 )
 
 // judge looks at a check's answer again and returns the note to it, "" when
 // there is nothing to say. before is what listened on its ports when it began.
-func (r *Run) judge(check, res M, before map[int]portState, ctx *plugin.Ctx) string {
+// It turns a verdict only on certain evidence, and starts no program.
+func (r *Run) judge(check, res M, before map[int]util.PortServer, ctx *plugin.Ctx) string {
 	attempts := len(util.List(r.Spec["cells"])) * util.Int(util.Get(r.Spec, "trial", "repetitions"), 1)
 	// --stages can keep an earlier attempt's server up.
 	together := util.Int(util.Get(r.Spec, "trial", "parallel"), 1) > 1 && attempts > 1 || util.OtherWorkerLives(r.RunDir)
@@ -79,10 +80,13 @@ func (r *Run) judge(check, res M, before map[int]portState, ctx *plugin.Ctx) str
 	if server := util.Map(res["server"]); check["type"] == "http" && server != nil {
 		port, owner := util.Int(server["port"], 0), util.S(server["owner"])
 		switch {
-		case owner != "" && !util.Truthy(server["mine"]):
+		case util.Truthy(server["mine"]):
+		case owner != "" && util.Truthy(server["sure"]):
 			res["passed"] = false
 			return othersServer(port, owner)
-		case owner == "" && util.Truthy(server["unknown"]) && passed && together:
+		case owner != "" && passed:
+			return perhapsOthers(port, owner)
+		case util.Truthy(server["unknown"]) && passed && together:
 			return cannotTell(port)
 		}
 	}
@@ -91,68 +95,52 @@ func (r *Run) judge(check, res M, before map[int]portState, ctx *plugin.Ctx) str
 		for _, port := range r.askedPorts(check) {
 			was, is := before[port], after[port]
 			if !together { // else it can be another attempt's that came up meanwhile
-				util.NoteServers(r.RunDir, port, was.pids)
+				util.NoteServers(r.RunDir, port, was.Pids)
 			}
-			if was.mine || is.mine {
-				continue
-			}
-			owner := util.OrStr(was.owner, is.owner)
-			switch {
+			switch owner := util.OrStr(was.Owner, is.Owner); {
+			case was.Mine || is.Mine:
 			// Certain only when that server was there from the beginning to the end, and the command is one that asks it.
-			case was.owner != "" && was.owner == is.owner && spec.AsksPort(util.S(check["run"]), port):
+			case was.Owner != "" && was.Owner == is.Owner && was.Sure && is.Sure && spec.AsksPort(util.S(check["run"]), port):
 				res["passed"] = false
 				return othersServer(port, owner)
 			case passed && owner != "":
-				return fmt.Sprintf("the server of %s held port %d too while this check ran: what it saw can be that one's", owner, port)
-			case passed && together && (was.listening || is.listening):
+				return perhapsOthers(port, owner)
+			case passed && together && (was.Listening || is.Listening):
 				return cannotTell(port)
 			}
 		}
 	}
-	if r.EnvironmentProfile == nil && r.Runner.Name() == "local" {
+	if check["type"] == "shell" && util.S(check["location"]) != "environment" {
+		if note := ctx.Git.Note(util.S(check["run"]), passed); note != "" {
+			return note
+		}
+	}
+	if r.EnvironmentProfile != nil || r.Runner.Name() == "local" || os.Geteuid() == 0 {
 		return ""
 	}
-	host := util.S(check["location"]) != "environment"
-	owned, foreign := "", false
-	if os.Geteuid() != 0 && r.EnvironmentProfile == nil {
-		owned, foreign = r.foreignFiles(ctx.Workspace)
+	owned, foreign := r.foreignFiles(ctx.Workspace)
+	if !foreign {
+		return ""
 	}
-	run := util.S(check["run"])
-	if host && check["type"] == "shell" {
-		quiet := ctx.Clone()
-		quiet.WatchStdout, quiet.LeftRunning = nil, nil
-		if spec.PartMatches(run, callsGit) && !spec.PartMatches(run, changesFolder) && lexists(filepath.Join(ctx.Workspace, ".git")) {
-			// It reads the index and the last commit, and no file of the work tree.
-			look := plugin.ContextShell("git rev-parse --git-dir >/dev/null && { git diff --cached --quiet --no-ext-diff --no-textconv; test $? -le 1; }", quiet, 60, "host")
-			if _, answered := exitCode(look); answered && !exitZero(look) {
-				res["passed"] = false
-				note := "git cannot read the repository in the workspace, so this check saw nothing"
-				if why := firstLine(util.S(look["stderr"]), 120); why != "" {
-					note += " (" + why + ")"
-				}
-				if foreign {
-					note += "; " + owned
-				}
-				return note
-			}
-		}
-		if r.EnvironmentProfile != nil && spec.PartMatches(run, comparesFiles) {
-			off := plugin.ContextShell(`git config --show-scope --name-only --get-regexp '^filter\..*\.required$'`, quiet, 60, "host")
-			for _, line := range strings.Split(util.S(off["stdout"]), "\n") {
-				if name, ok := strings.CutPrefix(line, "command\t"); ok {
-					return fmt.Sprintf("the repository's own %s was switched off for this check on your machine, so git can count a file as "+
-						"changed that is not, or the other way round; location = \"environment\" runs the check with it", strings.TrimSuffix(name, ".required"))
-				}
-			}
-		}
+	run, stderr := util.S(check["run"]), util.S(res["stderr"])
+	refused := gitRefused.MatchString(stderr) && readsGit.MatchString(run)
+	if !refused && hidesError.MatchString(run) && readsGit.MatchString(run) && !otherRepo.MatchString(run) {
+		_, refused = util.ForeignOwner(filepath.Join(ctx.Workspace, ".git")) // git refuses such a repository
 	}
 	switch {
-	case foreign && notUsable.MatchString(util.S(res["stderr"])):
+	case refused:
+		res["passed"] = false
+		return "git refused to read the repository in the workspace, so this check saw nothing of it: " + owned
+	case notUsable.MatchString(stderr):
 		return "the check was refused a file: " + owned
-	case foreign && !util.Truthy(res["passed"]):
+	case !passed:
 		return "this can be a refused file and not the work: " + owned
 	}
 	return ""
+}
+
+func perhapsOthers(port int, owner string) string {
+	return fmt.Sprintf("the server of %s held port %d while this check ran: what it saw can be that one's", owner, port)
 }
 
 func othersServer(port int, owner string) string {

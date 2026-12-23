@@ -900,6 +900,11 @@ func (r *Run) stageVerify() (err error) {
 	ctx.LeftRunning = func(left *util.Leftover) { r.checkLeftovers = append(r.checkLeftovers, left) }
 	ctx.CheckEnv = util.MergeEnv(ctx.CheckEnv, map[string]string{util.CheckMark: util.S(r.State["run_token"])})
 	r.checksRan = true
+	if mr := r.managed(); r.EnvironmentProfile != nil && mr != nil {
+		// The worker was there, and git would start what it left in its repository.
+		ctx.Git = util.NewGitRules(ctx.Context(), mr.HostEnv(ctx, ctx.CheckEnv, ctx.UnsetEnv), ctx.Workspace,
+			util.S(util.Get(r.Spec, "task", "fixture_dir")))
+	}
 	results, notes := []M{}, []any{}
 	started := util.Now()
 	for _, check := range util.Maps(r.Spec["verify"]) {

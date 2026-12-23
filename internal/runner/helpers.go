@@ -269,8 +269,8 @@ func unlockTree(root string) (changed bool) {
 		need := os.FileMode(0o400)
 		if st.IsDir() {
 			need = 0o700
-		} else if !st.Mode().IsRegular() {
-			return nil
+		} else if own, ok := st.Sys().(*syscall.Stat_t); !st.Mode().IsRegular() || !ok || own.Nlink > 1 {
+			return nil // one with a second name can be the person's file elsewhere
 		}
 		if st.Mode().Perm()&need != need && os.Chmod(path, st.Mode().Perm()|need) == nil {
 			changed = true

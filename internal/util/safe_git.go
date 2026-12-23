@@ -8,16 +8,25 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// A repository that a worker could write can name programs which git starts:
-// filters, an external diff, a file monitor, hooks. SafeGitEnv switches them
-// off for the git commands of a host check, through git's own environment
-// variables; the repository is not changed. The Python CLI has the same rules
+// A repository that a worker could write can name programs which git starts.
+// GitRules switches off, for the host checks of an environment profile, those
+// that `git status`, `git diff` and `git log` would start, through git's own
+// environment variables; the repository is not changed, and what the
+// repository does not name is not touched. The Python CLI has the same rules
 // (skills/ajx/lib/ajx/check_truth.py). Needs git 2.31 or newer.
+type GitRules struct {
+	settings [][2]string // for every command that is not only `git config`
+	hooks    [][2]string // not for a command that asks for a hook
+	Off      []string    // what is switched off and can change git's answer
+	Unknown  string      // why ajx cannot know all that git would start
+}
 
 // ownDiff stands in for a diff program of the repository. Git has no value
 // that switches one off; an empty one makes `git diff` fail.
@@ -29,59 +38,144 @@ var gpgPrograms = map[string]string{"gpg.program": "gpg", "gpg.openpgp.program":
 
 const gitWalkLimit = 60 * time.Second
 
-// SafeGitEnv returns env with those settings added. It fails when it cannot
-// know what a repository names: the check is then not run.
-func SafeGitEnv(ctx context.Context, env map[string]string, workspace string) (map[string]string, error) {
+// NewGitRules looks at the repositories of a workspace after the worker.
+// fixture is the trial's folder of starting files: a filter that its repository has
+// too stays on while the worker changed no setting, for it is the person's own.
+func NewGitRules(ctx context.Context, env map[string]string, workspace, fixture string) *GitRules {
+	rules := &GitRules{settings: [][2]string{{"core.fsmonitor", "false"}}, hooks: [][2]string{{"core.hooksPath", os.DevNull}}}
 	git := WhichIn("git", env)
 	if git == "" {
-		return env, nil
+		return rules
 	}
 	end := time.Now().Add(gitWalkLimit)
 	places, err := gitPlaces(workspace, end)
 	if err != nil {
-		return nil, err
+		rules.Unknown = err.Error()
 	}
-	settings := [][2]string{{"core.fsmonitor", "false"}, {"core.hooksPath", "/dev/null"},
-		{"log.showSignature", "false"}, {"diff.trustExitCode", "false"}}
-	asking := with(env, settings)
+	asking := MergeEnv(with(env, rules.settings), map[string]string{"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.DevNull})
 	named := map[string]bool{}
 	for _, place := range places {
-		left := time.Until(end)
-		if left <= 0 {
-			return nil, fmt.Errorf("the workspace holds too many git repositories (%d) to make git safe for a check", len(places))
-		}
-		names, err := configNames(ctx, git, asking, place, left)
+		entries, err := gitConfig(ctx, git, asking, place, end)
 		if err != nil {
-			return nil, err
+			rules.Unknown = err.Error()
+			continue
 		}
-		for _, name := range names {
+		own := len(places) == 1 && fixture != "" && ownFilters(ctx, git, asking, place, fixture, entries, end)
+		for _, entry := range entries {
+			name, _, _ := strings.Cut(entry, "\n")
 			kind, rest, _ := strings.Cut(name, ".")
 			dot := strings.LastIndexByte(rest, '.') // 0 for a driver whose name is empty
 			switch {
 			case name == "diff.external" || gpgPrograms[name] != "":
 				named[name] = true
-			case dot >= 0 && (kind == "filter" || kind == "diff"):
-				named[kind+"."+rest[:dot]+"."] = true
 			case kind == "includeif" && strings.HasPrefix(rest, "onbranch:"):
-				return nil, fmt.Errorf("the repository in %s includes settings for some branches only, so ajx cannot make git safe for a check", place)
+				rules.Unknown = fmt.Sprintf("the repository in %s includes settings for some branches only", place)
+			case dot < 0:
+			case kind == "filter" && !own && slices.Contains([]string{"clean", "smudge", "process"}, rest[dot+1:]),
+				kind == "hook":
+				named[kind+"."+rest[:dot]+"."] = true
+			case kind == "diff" && (rest[dot+1:] == "command" || rest[dot+1:] == "textconv"):
+				named[name] = true
 			}
 		}
 	}
+	add := func(key, value string) { rules.settings = append(rules.settings, [2]string{key, value}) }
 	for _, name := range SortedKeys(named) {
 		switch {
-		case name == "diff.external":
-			settings = append(settings, [2]string{name, ownDiff})
 		case gpgPrograms[name] != "":
-			settings = append(settings, [2]string{name, gpgPrograms[name]})
+			add(name, gpgPrograms[name])
+			continue
+		case strings.HasPrefix(name, "hook."):
+			rules.hooks = append(rules.hooks, [2]string{name + "enabled", "false"})
+			continue
 		case strings.HasPrefix(name, "filter."):
-			settings = append(settings, [2]string{name + "clean", ""}, [2]string{name + "smudge", ""},
-				[2]string{name + "process", ""}, [2]string{name + "required", "false"})
-		default:
-			settings = append(settings, [2]string{name + "command", ownDiff}, [2]string{name + "textconv", "cat"},
-				[2]string{name + "trustExitCode", "false"})
+			for _, key := range []string{"clean", "smudge", "process"} {
+				add(name+key, "")
+			}
+			add(name+"required", "false")
+		case strings.HasSuffix(name, ".textconv"):
+			add(name, "cat")
+		default: // diff.external, diff.<driver>.command
+			add(name, ownDiff)
+			add(strings.TrimSuffix(strings.TrimSuffix(name, "command"), "external")+"trustExitCode", "false")
+		}
+		rules.Off = append(rules.Off, strings.TrimSuffix(name, "."))
+	}
+	return rules
+}
+
+// ownFilters: the worker changed no setting of the repository it was given,
+// and no filter in it is a program of the workspace.
+func ownFilters(ctx context.Context, git string, env map[string]string, place, fixture string, entries []string, end time.Time) bool {
+	if _, err := os.Lstat(filepath.Join(fixture, ".git")); err != nil {
+		return false
+	}
+	before, err := gitConfig(ctx, git, env, fixture, end)
+	if err != nil || !slices.Equal(before, entries) {
+		return false
+	}
+	for _, entry := range entries {
+		name, value, _ := strings.Cut(entry, "\n")
+		if !strings.HasPrefix(name, "filter.") {
+			continue
+		}
+		for _, word := range strings.FieldsFunc(value, func(r rune) bool { return strings.ContainsRune(" \t\n'\"=;|&()<>$`", r) }) {
+			if !filepath.IsAbs(word) {
+				word = filepath.Join(place, word)
+			}
+			real, err := filepath.EvalSymlinks(word)
+			if _, there := os.Lstat(word); there == nil && (err != nil || real == place || strings.HasPrefix(real, place+string(filepath.Separator))) {
+				return false
+			}
 		}
 	}
+	return true
+}
+
+var (
+	gitWord   = regexp.MustCompile(`(?:^|[^\w.-])git(?:$|[^\w.-])`)
+	gitAsks   = regexp.MustCompile(`(?:^|[^\w.-])git\s+(?:-[cC]\s+\S+\s+|-\S+\s+)*([a-z][a-z-]*)`)
+	usesHooks = []string{"commit", "push", "merge", "am", "rebase", "hook", "config", "checkout", "switch", "pull"}
+)
+
+// gitSubcommands are the git commands that a shell line names, and whether it
+// speaks of git at all.
+func gitSubcommands(command string) (names []string, any bool) {
+	for _, m := range gitAsks.FindAllStringSubmatch(command, -1) {
+		names = append(names, m[1])
+	}
+	return names, gitWord.MatchString(command)
+}
+
+// Env is env for one check. It fails when the command speaks of git and ajx
+// cannot know what git would start.
+func (g *GitRules) Env(command string, env map[string]string) (map[string]string, error) {
+	names, speaks := gitSubcommands(command)
+	if len(names) > 0 && !slices.ContainsFunc(names, func(name string) bool { return name != "config" }) {
+		return env, nil // it reads the settings, and starts nothing
+	}
+	if speaks && g.Unknown != "" {
+		return nil, fmt.Errorf("ajx did not run this check, for it cannot know which programs of the worker git would start on "+
+			"your machine: %s", g.Unknown)
+	}
+	settings := slices.Clone(g.settings)
+	if !slices.ContainsFunc(names, func(name string) bool { return slices.Contains(usesHooks, name) }) {
+		settings = append(settings, g.hooks...)
+	}
 	return with(env, settings), nil
+}
+
+// Note says beside a check's verdict what was off, when that can matter.
+func (g *GitRules) Note(command string, passed bool) string {
+	if g == nil || len(g.Off) == 0 {
+		return ""
+	}
+	names, speaks := gitSubcommands(command)
+	if passed && !speaks || len(names) > 0 && !slices.ContainsFunc(names, func(name string) bool { return name != "config" }) {
+		return ""
+	}
+	return fmt.Sprintf("%s of the worker's repository was switched off for this check on your machine, so git can say something else "+
+		"about its files than in the repository itself; location = \"environment\" runs the check with it", strings.Join(g.Off, ", "))
 }
 
 // with adds settings after those that env has already.
@@ -99,59 +193,61 @@ func with(env map[string]string, settings [][2]string) map[string]string {
 }
 
 // gitPlaces are the folders of a tree from which git can find a repository:
-// one with .git, one that is laid out as a repository itself (it has a HEAD), also inside
-// .git, and one that a link in the tree leads to.
 func gitPlaces(root string, end time.Time) (places []string, err error) {
 	real, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return nil, nil
 	}
-	var walk func(dir string) error
-	walk = func(dir string) error {
+	var walk func(dir string)
+	walk = func(dir string) {
 		if time.Now().After(end) {
-			return errors.New("the workspace is too large to look for git repositories before a check")
+			err = errors.New("the workspace is too large to look for git repositories")
+			return
 		}
-		entries, err := os.ReadDir(dir)
-		if err != nil {
+		entries, closed := os.ReadDir(dir)
+		if closed != nil {
 			if _, enter := os.Lstat(dir + "/."); enter == nil { // git can go in there
-				return fmt.Errorf("the folder %s cannot be listed, so ajx cannot make git safe for a check", dir)
+				err = fmt.Errorf("the folder %s cannot be listed", dir)
 			}
-			return nil
+			return
 		}
 		here := false
 		for _, e := range entries {
 			name, path := strings.ToLower(e.Name()), filepath.Join(dir, e.Name()) // macOS finds .GIT too
 			here = here || name == ".git" || name == "head"
 			if e.Type()&os.ModeSymlink != 0 {
-				target, err := filepath.EvalSymlinks(path)
-				if st, serr := os.Stat(path); err == nil && serr == nil && st.IsDir() &&
-					target != real && !strings.HasPrefix(target, real+string(filepath.Separator)) {
-					places = append(places, path)
+				target, broken := filepath.EvalSymlinks(path)
+				if broken != nil {
+					continue
 				}
-			} else if e.IsDir() {
-				if err := walk(path); err != nil {
-					return err
+				inside := target == real || strings.HasPrefix(target, real+string(filepath.Separator))
+				if st, serr := os.Stat(target + "/."); serr == nil && st.IsDir() && (!inside || strings.Contains(strings.ToLower(target), "/.git/")) {
+					places = append(places, target)
 				}
+			} else if e.IsDir() && name != ".git" {
+				walk(path)
 			}
 		}
 		if here {
 			places = append(places, dir)
 		}
-		return nil
 	}
-	err = walk(real)
+	walk(real)
 	return places, err
 }
 
-// configNames asks git itself, so that included files and a work tree's own
-// configuration count too. `git config --list` starts no program.
-func configNames(ctx context.Context, git string, env map[string]string, place string, limit time.Duration) ([]string, error) {
-	ctx, cancel := context.WithTimeout(ctx, min(limit, 10*time.Second))
+// gitConfig asks git itself, so that included files and a work tree's own
+// configuration count too: "name\nvalue" each. `git config --list` starts no program.
+func gitConfig(ctx context.Context, git string, env map[string]string, place string, end time.Time) ([]string, error) {
+	left := time.Until(end)
+	if left <= 0 {
+		return nil, errors.New("the workspace holds too many git repositories")
+	}
+	ctx, cancel := context.WithTimeout(ctx, min(left, 10*time.Second))
 	defer cancel()
-	cmd := exec.CommandContext(ctx, git, "config", "--list", "--name-only", "-z")
+	cmd := exec.CommandContext(ctx, git, "config", "--list", "-z")
 	OwnGroup(cmd)
-	cmd.Dir = place
-	cmd.Env = EnvList(MergeEnv(env, map[string]string{"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.DevNull}))
+	cmd.Dir, cmd.Env = place, EnvList(env)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	err := cmd.Run()
