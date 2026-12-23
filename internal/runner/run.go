@@ -906,11 +906,12 @@ func (r *Run) stageVerify() (err error) {
 			res = M{}
 		}
 		// A check that could not authenticate says nothing about the agent's work, pass or fail
-		// (`! aws ... | grep -q i-` passes when aws has no credentials). stderr only: stdout is
-		// often the product's own output (a 401 page, CloudTrail records, lint codes).
+		// (`! aws ... | grep -q i-` passes when aws has no credentials). stdout is often the
+		// product's own output (a 401 page, CloudTrail records, lint codes): it counts only
+		// where the command sends its errors there.
 		var errs []string
 		if !util.Truthy(check["allow_auth_errors"]) {
-			errs = envcheck.AuthErrorLines(util.S(res["stderr"]))
+			errs = envcheck.CheckAuthErrors(check, util.S(res["stdout"]), util.S(res["stderr"]))
 		}
 		definition := M{}
 		for k, v := range check {
@@ -947,13 +948,20 @@ func (r *Run) stageVerify() (err error) {
 	case passed > 0:
 		outcome = "partial"
 	}
-	return r.writeJSON("verify.json", M{
+	if err := r.writeJSON("verify.json", M{
 		"window": M{"start": started, "end": util.Now()}, "passed": int64(passed), "total": int64(total),
 		"outcome":                 envcheck.TaskOutcome(outcome, r.State),
 		"worker_problem":          util.Or(envcheck.WorkerProblem(r.State), nil),
 		"note":                    "ajx reporter verification, run after the task agent stopped; not part of the task",
 		"checks_with_auth_errors": withAuthErrors,
-		"checks":                  mapsList(results)})
+		"checks":                  mapsList(results)}); err != nil {
+		return err
+	}
+	// `--stages verify` on a finished run: its pages must not keep the old verdict.
+	if err := render.RefreshOutcome(r.RunDir); err != nil {
+		r.Log(fmt.Sprintf("[%s] %v", r.RunID, err))
+	}
+	return nil
 }
 
 // runCheck runs a check plugin, turning a panic into a crash record (Python

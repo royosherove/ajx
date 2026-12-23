@@ -78,6 +78,7 @@
   }
 
   function verificationBadge(verify) {
+    if ((verify.auth_errors || []).length) return h("span", { class: "badge warn", text: `Not verified: credential errors (${verify.passed}/${verify.total})` });
     const cls = { succeeded: "good", partial: "warn", failed: "bad", worker_failed: "warn" }[verify.outcome] || "";
     const label = { succeeded: "Verified", partial: "Some checks failed", failed: "Checks failed", not_run: "No checks",
                     worker_failed: "Not verified: the worker failed" }[verify.outcome] || verify.outcome;
@@ -2609,9 +2610,10 @@
       }
       let out;
       const err = r.stages.find((x) => x.status === "error"), v = r.verify;
-      const checks = !v || v.outcome === "not_run" ? "" : v.outcome === "succeeded" ? `verified ${v.passed}/${v.total}` : `checks ${v.passed}/${v.total}`;
+      const auth = Boolean(v && (v.auth_errors || []).length);
+      const checks = !v || v.outcome === "not_run" ? "" : auth ? `credential errors ${v.passed}/${v.total}` : v.outcome === "succeeded" ? `verified ${v.passed}/${v.total}` : `checks ${v.passed}/${v.total}`;
       if (r.never_ran) out = { tone: "bad", text: "never ran" };
-      else if (r.complete && !err) out = { tone: v && ["failed", "partial", "worker_failed"].includes(v.outcome) ? "warn" : "ok",
+      else if (r.complete && !err) out = { tone: auth || v && ["failed", "partial", "worker_failed"].includes(v.outcome) ? "warn" : "ok",
                                                    text: ["finished", v && v.outcome === "worker_failed" ? "the worker failed" : "", checks].filter(Boolean).join(" · ") };
       else if (r.execute.interrupted) out = { tone: "warn", text: r.complete ? "stopped; report written" : "stopped; resume to write the report" };
       else if (err) out = { tone: "bad", text: `error in ${err.name}` };
@@ -2662,8 +2664,9 @@
       const preparing = started.filter((r) => cur(r) === "prepare");
       const checking = started.filter((r) => cur(r) === "verify");
       const verified = started.filter((r) => r.verify && r.verify.outcome !== "not_run");
-      const passed = verified.filter((r) => r.verify.outcome === "succeeded").length;
-      const dead = verified.filter((r) => r.verify.outcome === "worker_failed").length, failed = verified.length - passed - dead;
+      const unsure = verified.filter((r) => (r.verify.auth_errors || []).length), sure = verified.filter((r) => !unsure.includes(r));
+      const passed = sure.filter((r) => r.verify.outcome === "succeeded").length;
+      const dead = sure.filter((r) => r.verify.outcome === "worker_failed").length, failed = sure.length - passed - dead;
       const reporting = started.filter((r) => REPORTING.includes(cur(r)));
       const reporter = m.reporter || {}, rep = reporter.cli || (m.workers.find((w) => (harnessOf(s, w.cli) || {}).reporter) || { cli: "claude-code" }).cli;
       const analysisFailed = started.filter((r) => stageStatus(r, "extract") === "error");
@@ -2681,8 +2684,8 @@
           zNode("Success checks", checking.length ? `running for ${ids(checking)}`
             : verified.length ? `${passed} of ${C.plural(verified.length, "attempt")} verified` + (inside ? ` · ${inside} inside its environment` : "")
               : nc ? `${C.plural(nc, "check")} · after the worker stops` + (inside ? ` · ${inside} inside its environment` : "") : "none: results unverified",
-            checking.length ? "checking" : failed ? "failed" : dead ? "worker failed" : verified.length ? "passed" : nc ? "after" : "none",
-            checking.length ? "b" : failed ? "r" : dead ? "a" : verified.length ? "g" : nc ? "m" : "r", checking.length > 0),
+            checking.length ? "checking" : failed ? "failed" : dead ? "worker failed" : unsure.length ? "in doubt" : verified.length ? "passed" : nc ? "after" : "none",
+            checking.length ? "b" : failed ? "r" : dead || unsure.length ? "a" : verified.length ? "g" : nc ? "m" : "r", checking.length > 0),
           zNode("Reporter", reporting.length ? `${DOING[cur(reporting[0])]} · ${ids(reporting)}`
             : `${harnessLabel(s, rep)}${reporter.cli ? "" : " (automatic)"} · ${reporter.model || "agent default"}`,
             reporting.length ? "reporting" : analysisFailed.length ? "failed" : "after", reporting.length ? "b" : analysisFailed.length ? "r" : "m", reporting.length > 0),
@@ -3539,8 +3542,9 @@
           return ["warn", `${res.timed_out ? "time limit" : res.interrupted ? "stopped" : "worker error"} · ${p}/${n}`, `Not verified: the worker ${why}, so passing checks do not show that it did the task.`];
         }
         if (v.outcome === "succeeded") return ["good", `verified ${p}/${n}`, n === 1 ? "Verified: the success check passed." : `Verified: all ${n} success checks passed.`];
-        if (v.outcome === "partial") return ["warn", `${p}/${n} checks passed`, `Not verified: ${p} of ${n} success checks passed.`];
-        if (v.outcome === "failed") return ["bad", `checks failed 0/${n}`, n === 1 ? "Not verified: the success check failed." : `Not verified: none of the ${n} success checks passed.`];
+        const late = v.doubt ? ` But ${v.doubt}: the checks judged only what it left behind.` : "";
+        if (v.outcome === "partial") return ["warn", `${p}/${n} checks passed`, `Not verified: ${p} of ${n} success checks passed.${late}`];
+        if (v.outcome === "failed") return ["bad", `checks failed 0/${n}`, (n === 1 ? "Not verified: the success check failed." : `Not verified: none of the ${n} success checks passed.`) + late];
         if (v.outcome === "not_run") return ["warn", "no checks", "Not verified: the trial has no success checks, so nothing confirmed the result."];
         return ["", String(v.outcome || "unknown"), `Verification: ${v.outcome || "unknown"} (${p}/${n}).`];
       }

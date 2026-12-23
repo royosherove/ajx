@@ -1,0 +1,159 @@
+"""Where a check's shell command sends its error output. The Go CLI has the same (internal/spec/erroroutput.go).
+
+shortcut: this reads the everyday shapes, not the whole shell grammar. What it does not understand is
+neither merged nor hidden. Use a real parser when here-documents, functions or eval must be judged too."""
+
+import re
+
+# Programs that sign in to an account: their hidden errors always matter.
+SIGNS_IN = frozenset((
+    "aws gcloud gsutil bq az gh glab kubectl helm terraform tofu pulumi cdk sam vercel netlify firebase heroku fly flyctl "
+    "wrangler doctl supabase railway").split())
+# Everyday local programs, and those that print no words ajx could know.
+SIGNS_NOWHERE_IN = frozenset((
+    "test [ [[ command type which hash grep egrep fgrep rg ls cat head tail wc stat find diff cmp cd pwd echo printf true false : "
+    "rm mkdir touch mv cp ln chmod sort uniq cut tr sed awk jq tee kill pkill pgrep ps sleep wait read date basename dirname "
+    "readlink realpath file sha256sum shasum md5sum exit return export set unset local source . lsof curl wget nc fi done esac "
+    "for case").split())
+_NEGATES = ("!", "if", "elif", "while", "until")  # its failure does not fail the check
+_PREFIX = (*_NEGATES, "then", "else", "do", "time", "env", "sudo", "nohup", "timeout")
+_CLOSES = ("fi", "done", "esac")
+_SHOWS = ("tee", "cat", "head", "tail", "sort", "uniq", "sed", "awk")
+
+_QUOTED_SCRIPT = re.compile(r"\b(?:ba|da|z)?sh\s+-[a-z]*c\s+'([^']*)'", re.A)
+_QUOTED_TEXT = re.compile(r"""'[^']*'|"(?:[^"$`\\]|\\.|\$[^("`])*\"""", re.A)
+_VARIABLE = re.compile(r"\$\{[^}]*\}")
+_COMMENT = re.compile(r"(^|\s)#.*$", re.A | re.M)
+_INPUT = re.compile(r"<<?<?\s*[^\s;|&()<>]+", re.A)
+_BOTH = re.compile(r"(?:&>>?\s*|>&\s*)([^\s;|&()<>0-9-][^\s;|&()<>]*)", re.A)
+_FD = re.compile(r"([0-9]?)>&\s*([0-9-])", re.A)
+_FILE = re.compile(r"([0-9]?)>[>|]?\s*([^\s;|&()<>]+)", re.A)
+_OPERATOR = re.compile(r"\$\(|&&|\|\||[;|&()\n`]|(?:^|\s)[{}](?:\s|\Z)", re.A)
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+_DURATION = re.compile(r"(-.*|[0-9.]+[smhd]?)")
+_SHOWS_VARIABLE = re.compile(r"\b(echo|printf)\b", re.A)
+_EMPTY_TEST = re.compile(r"-z\s|!=", re.A)
+
+
+class _Part:
+    """One command of the line, with the operators around it."""
+
+    def __init__(self, text, before, after, captured):
+        self.before, self.after, self.captured, self.negated = before, after, captured, False
+        words, self.redirects = [], []
+        for word in text.split():
+            if word[0] != "\x01":
+                words.append(word)
+                continue
+            source, is_file, target = word[1:].partition(":")
+            if not is_file:
+                source, _, target = word[1:].partition("=")
+            source = source or "1"
+            if not is_file:
+                self.redirects.append(f"{source}={target}")
+            elif target in ("/dev/stderr", "/dev/stdout"):
+                self.redirects.append(source + ("=2" if target == "/dev/stderr" else "=1"))
+            elif target != "/dev/tty":
+                self.redirects.append(source + ":")
+        self.text, waits = " ".join(words), False
+        while words and (words[0] in _PREFIX or _ASSIGNMENT.match(words[0]) or waits and _DURATION.fullmatch(words[0])):
+            word = words.pop(0)
+            waits = waits or word == "timeout"
+            self.negated = self.negated or word in _NEGATES
+        self.words = words
+        # only what follows a closing bracket, `fi`, `done` or `esac`
+        self.group = (before == ")" and not words) or (len(words) == 1 and words[0] in _CLOSES)
+
+
+def _parts(cmd):
+    s = _QUOTED_SCRIPT.sub(r"( \1 )", cmd.replace("\\\n", " "))
+    s = _QUOTED_TEXT.sub("_", s).replace('"', " ")  # what is left in quotes has a command inside
+    s = _INPUT.sub(" ", _COMMENT.sub(" ", _VARIABLE.sub("_", s))).replace("|&", " 2>&1 |")
+    s = _FD.sub(" \x01\\1=\\2 ", s)
+    s = _BOTH.sub(" \x01b:\\1 ", s)
+    s = _FILE.sub(" \x01\\1:\\2 ", s)
+    parts, brackets, before, resumes, at = [], [], "", False, 0  # brackets: is their output captured?
+    for start, end in [*(m.span() for m in _OPERATOR.finditer(s)), (len(s), len(s))]:
+        operator = s[start:end].strip()
+        if not resumes:  # what follows $( ) belongs to the command around it
+            parts.append(_Part(s[at:start], before, operator, True in brackets))
+        resumes, at, before = False, end, operator
+        if operator == "$(":
+            brackets.append(True)
+        elif operator in ("(", "{"):
+            brackets.append(False)
+        elif operator == "`":
+            if brackets and brackets[-1]:
+                resumes = brackets.pop()
+            else:
+                brackets.append(True)
+        elif operator in (")", "}"):
+            before = ")"
+            resumes = brackets.pop() if brackets else False
+    return parts
+
+
+def signs_in(cmd):
+    """The command runs a program that signs in to an account."""
+    return any(p.words and p.words[0] in SIGNS_IN for p in _parts(cmd))
+
+
+def _pipe_shows(rest):
+    """What goes into this pipe comes out of the check."""
+    if not rest or not rest[0].words or rest[0].words[0] not in _SHOWS or {"1:", "b:"} & set(rest[0].redirects):
+        return False
+    return rest[0].after != "|" or _pipe_shows(rest[1:])
+
+
+def _decides(parts, i, start, failure_wanted):
+    """A failed sign-in in this command can decide the check unseen."""
+    part = parts[i]
+    if not part.words or part.words[0] in SIGNS_NOWHERE_IN:
+        return False
+    if part.words[0] in SIGNS_IN or failure_wanted or part.negated or parts[start].negated:
+        return True
+    while parts[i].after == "|" and i + 1 < len(parts):
+        i += 1
+    return (parts[i].after == "||" and i + 1 < len(parts) and bool(parts[i + 1].words)
+            and parts[i + 1].words[0] not in ("exit", "return", "false"))
+
+
+def error_output(cmd, expects_failure=False):
+    """(merged, hidden). merged: some error output comes out as standard output (`2>&1`), so ajx looks for
+    credential errors there too. hidden: the command whose error output nobody sees (`2>/dev/null`, a pipe
+    into `grep -q`) although a failed sign-in in it would decide the check."""
+    parts, merged, hidden, start = _parts(cmd), False, "", 0
+    for i, part in enumerate(parts):
+        if part.before != "|":
+            start = i  # where the pipeline of this part begins
+        out, err = "shown", "error"
+        if part.captured and not _SHOWS_VARIABLE.search(cmd) or part.after == "|" and not _pipe_shows(parts[i + 1:]):
+            out = "gone"
+        for redirect in part.redirects:
+            if redirect == "2=1":
+                err = out
+            elif redirect == "1=2":
+                out = err
+            elif redirect == "1:":
+                out = "gone"
+            elif redirect == "2:":
+                err = "gone"
+            elif redirect == "b:":
+                out = err = "gone"
+        merged = merged or (err == "shown" and bool(part.words or part.group))
+        if err != "gone" or hidden:
+            continue
+        # a redirect behind a bracket, `fi` or `done` is that of the commands before it
+        for j in range(i) if part.group else (i,):
+            wanted = expects_failure or (not part.group and part.captured and bool(_EMPTY_TEST.search(cmd)))
+            if _decides(parts, j, j if part.group else start, wanted):
+                hidden = parts[j].text
+                break
+    return merged, hidden
+
+
+def hidden_errors_warning(name, command):
+    """The warning for a check whose command hides its errors."""
+    return (f"the check {name!r} throws away the error output of {command!r}, so ajx cannot see when it had no valid sign-in, "
+            "and the check can pass or fail for that reason alone: let it print its errors (drop 2>/dev/null, &>/dev/null, or "
+            "2>&1 before a pipe), or set allow_auth_errors = true when a refused sign-in is what it checks")

@@ -119,6 +119,21 @@ func CheckWarnings(sp util.M) []string {
 			out = append(out, NeverFailsWarning(util.S(c["run"])))
 		}
 	}
+	return append(out, HiddenErrorChecks(sp)...)
+}
+
+// HiddenErrorChecks warns of each check that throws away the error output of
+// a command that may need a sign-in.
+func HiddenErrorChecks(sp util.M) []string {
+	var out []string
+	for _, c := range util.Maps(sp["verify"]) {
+		if c["type"] != "shell" || util.Truthy(c["allow_auth_errors"]) {
+			continue
+		}
+		if _, hidden := ErrorOutput(util.S(c["run"]), util.Truthy(c["expect_exit"])); hidden != "" {
+			out = append(out, HiddenErrorsWarning(util.S(c["name"]), hidden))
+		}
+	}
 	return out
 }
 

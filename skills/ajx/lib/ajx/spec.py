@@ -9,7 +9,7 @@ import stat
 import tomllib
 from pathlib import Path
 
-from . import plugins
+from . import erroroutput, plugins
 from .util import read_json, sha256_bytes, sha256_file
 
 CONFIGS = ("clean", "user")
@@ -547,8 +547,14 @@ def check_warnings(spec):
         return ["the trial has no success check, so no run can be verified and ajx ci can never end passed: "
                 f"add a [[verify]] check of the requested outcome to {spec['path']}"]
     # A check that expects another exit code or reads the output can fail.
-    return [never_fails_warning(c["run"]) for c in spec["verify"]
-            if c["type"] == "shell" and not c.get("expect_exit") and not c.get("expect_stdout") and never_fails(c["run"])]
+    out = [never_fails_warning(c["run"]) for c in spec["verify"]
+           if c["type"] == "shell" and not c.get("expect_exit") and not c.get("expect_stdout") and never_fails(c["run"])]
+    for c in spec["verify"]:
+        if c["type"] == "shell" and not c.get("allow_auth_errors"):
+            hidden = erroroutput.error_output(c["run"], bool(c.get("expect_exit")))[1]
+            if hidden:
+                out.append(erroroutput.hidden_errors_warning(c["name"], hidden))
+    return out
 
 
 def run_plan(spec, only_cells=None):

@@ -448,7 +448,14 @@ func (s *Session) run(ctx context.Context) int {
 	for _, line := range since.UnsureLines() {
 		s.o.Say("ci: " + line)
 	}
+	hidden := spec.HiddenErrorChecks(sp)
+	for _, line := range hidden {
+		s.o.Say("ci: WARNING " + line)
+	}
 	decision, code, reasons := s.evaluate()
+	for _, line := range hidden {
+		reasons = append(reasons, reason("check_errors_hidden", SevWarning, line, nil))
+	}
 	if len(since.Changed) > 0 {
 		reasons = append(reasons, reason("inputs_changed", SevWarning,
 			"files or settings changed while the attempts were made: "+spec.InputList(since.Changed), nil))
@@ -707,7 +714,7 @@ func (s *Session) evaluate() (string, int, []util.M) {
 			inc("verified")
 			inc("failed")
 			reasons = append(reasons, reason("verification_failed", SevWarning,
-				fmt.Sprintf("%s: %s of %s check(s) passed%s", r.ID, util.Str(r.Verify["passed"]), util.Str(r.Verify["total"]), after(r.WorkerProblem)),
+				fmt.Sprintf("%s: %s of %s check(s) passed%s", r.ID, util.Str(r.Verify["passed"]), util.Str(r.Verify["total"]), left(r.WorkerProblem)),
 				util.M{"run_id": r.ID, "cell": r.Cell}))
 		default:
 			inc("unknown")
@@ -810,6 +817,13 @@ func (s *Session) evaluate() (string, int, []util.M) {
 		}
 	}
 	return decision, code, reasons
+}
+
+func left(problem string) string {
+	if problem == "" {
+		return ""
+	}
+	return after(problem + "; " + envcheck.ChecksJudgeWhatIsLeft)
 }
 
 // after adds a worker's problem to a sentence about its checks.

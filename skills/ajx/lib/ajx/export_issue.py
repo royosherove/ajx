@@ -20,7 +20,7 @@ import os
 import re
 from pathlib import Path
 
-from .envcheck import task_outcome
+from .envcheck import task_outcome, verdict_doubt
 from .export import ExportError, load_rules, rewrite_paths
 
 ASK_ID = re.compile("ASK-[0-9]{1,9}")
@@ -969,7 +969,10 @@ def ask_issue(run_dir, ask_id, *, home=None):
     if stop and stop != "completed":
         w.add(f"Note: the agent's run did not complete (stop reason {w.span(stop)}), so the evidence may be partial.\n")
     verified = _str(task_outcome(run.get("task_outcome_verified"), state))
-    if verified and verified != "succeeded":
+    doubt = verdict_doubt(None, run.get("checks_with_auth_errors"), state)
+    if verified and doubt:
+        w.add(f"Note: the task's verified outcome was {w.span(verified)} ({doubt}).\n")
+    elif verified and verified != "succeeded":
         w.add(f"Note: the task's verified outcome was {w.span(verified)}.\n")
 
     w.section("Requested behavior", ask.get("requested_behavior"))

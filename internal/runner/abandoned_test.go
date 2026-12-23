@@ -1,0 +1,62 @@
+package runner
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/royosherove/ajx/internal/util"
+)
+
+// Only a lock that an ajx at work could hold keeps a "running" stage running.
+func TestAbandonedAttempt(t *testing.T) {
+	const began = "2026-01-02T10:00:00.000Z"
+	record := func(host string, pid int, at string) string {
+		return fmt.Sprintf(`{"host": %q, "pid": %d, "at": %q}`, host, pid, at)
+	}
+	here, dead := hostname(), 1<<22+7 // above the highest pid of either system
+	for _, c := range []struct {
+		what, lock string
+		gone       bool
+	}{
+		{"no lock", "-", true},
+		{"an empty lock", "", true},
+		{"the lock of a dead ajx", record(here, dead, "2026-01-02T09:59:59.000Z"), true},
+		{"the ajx that began the stage", record(here, os.Getpid(), "2026-01-02T09:59:59.000Z"), false},
+		{"an ajx that came later", record(here, os.Getpid(), "2026-01-02T10:00:01.000Z"), true},
+		{"a live ajx, no time", record(here, os.Getpid(), ""), false},
+		{"another machine", record("elsewhere", dead, "2026-01-02T10:00:01.000Z"), false},
+		{"a lock that cannot be read", "{", false},
+	} {
+		out := t.TempDir()
+		run := filepath.Join(out, "runs", "a-r1")
+		if err := os.MkdirAll(run, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if c.lock != "-" {
+			if err := os.WriteFile(filepath.Join(out, ".lock"), []byte(c.lock), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		state := M{"stages": M{"prepare": M{"status": "done"}, "execute": M{"status": "running", "started_at": began}}}
+		if err := util.WriteJSON(filepath.Join(run, "state.json"), state); err != nil {
+			t.Fatal(err)
+		}
+		found := AbandonedAttempt(run, state)
+		if (found != nil) != c.gone {
+			t.Errorf("%s: %+v, want gone=%v", c.what, found, c.gone)
+		}
+		if found != nil && (found.Worker != util.WorkerNotCertain || !strings.Contains(found.Text("a-r1", "'t'"), "cannot tell whether its worker still runs; its cleanup did not run. Repair it with: ajx run 't' --runs a-r1")) {
+			t.Errorf("%s: %+v", c.what, found)
+		}
+		// it finished between the two reads
+		if err := util.WriteJSON(filepath.Join(run, "state.json"), M{"stages": M{"execute": M{"status": "done"}}}); err != nil {
+			t.Fatal(err)
+		}
+		if found := AbandonedAttempt(run, state); found != nil {
+			t.Errorf("%s: a stage that has ended since: %+v", c.what, found)
+		}
+	}
+}

@@ -376,10 +376,14 @@ func progressText(rid, stage, status, d string, st, mark, sp M) string {
 		if len(v) == 0 {
 			return rid + ": verification recorded no results"
 		}
-		if envcheck.TaskOutcome(v["outcome"], st) == "worker_failed" {
-			return fmt.Sprintf("%s: not verified: %s (%s/%s checks passed)", rid, envcheck.WorkerProblem(st), py(v["passed"]), py(v["total"]))
+		outcome, doubt := envcheck.TaskOutcome(v["outcome"], st), envcheck.VerdictDoubt(v["outcome"], len(listOr(v["checks_with_auth_errors"])), st)
+		if doubt != "" {
+			doubt = "; " + doubt
 		}
-		return fmt.Sprintf("%s: verification %s (%s/%s checks passed)", rid, py(v["outcome"]), py(v["passed"]), py(v["total"]))
+		if outcome == "worker_failed" {
+			return fmt.Sprintf("%s: not verified: %s (%s/%s checks passed%s)", rid, envcheck.WorkerProblem(st), py(v["passed"]), py(v["total"]), doubt)
+		}
+		return fmt.Sprintf("%s: verification %s (%s/%s checks passed%s)", rid, py(v["outcome"]), py(v["passed"]), py(v["total"]), doubt)
 	case "teardown":
 		words := map[string]string{"ok": "ok", "failed": "failed; resources may still exist",
 			"auth_errors": "hit credential errors; resources may still exist", "skipped": "did not run"}
@@ -533,8 +537,11 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 			checks = append(checks, M{"name": c["name"], "passed": c["passed"], "detail": clip(c["detail"], 200),
 				"location": location})
 		}
-		verifyView = M{"outcome": envcheck.TaskOutcome(verify["outcome"], st), "passed": verify["passed"], "total": verify["total"],
-			"auth_errors": listOr(verify["checks_with_auth_errors"]), "checks": checks}
+		outcome, authErrors := envcheck.TaskOutcome(verify["outcome"], st), listOr(verify["checks_with_auth_errors"])
+		verifyView = M{"outcome": outcome, "passed": verify["passed"], "total": verify["total"], "auth_errors": authErrors, "checks": checks, "doubt": nil}
+		if doubt := envcheck.VerdictDoubt(outcome, len(authErrors), st); doubt != "" {
+			util.MapOr(verifyView)["doubt"] = doubt
+		}
 	}
 	var envView any
 	if len(envCleanup) > 0 {

@@ -36,6 +36,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `run.json` | `agent.harness_name`, `agent.model_id` | Recorded worker harness and model; model can be unknown |
 | `run.json` | `task_outcome_declared` | The worker's own result statement, not independent verification |
 | `run.json` | `task_outcome_verified`, `verification_scope` | Outcome and scope of the configured checks |
+| `run.json` | `checks_with_auth_errors` | When present, checks that hit credential errors: they measured AJX's access, so the outcome beside them proves nothing |
 | `run.json` | `review_status` | Reporting completeness; `ready` does not mean the task succeeded |
 | `run.json` | `journey_provenance` | Whether the journey was self-narrated or reconstructed |
 | `run.json` | `narration_failure` | When present, the fallback's `category`, `message`, and any recorded `stop_reason` |

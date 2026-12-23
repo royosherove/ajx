@@ -169,13 +169,15 @@ type runRow struct {
 	verified string
 	outcome  any
 	problem  string // why the worker did not end well ("" = it did)
+	doubt    string // what must stand beside the outcome
 	authErrs []string
 	teardown string
 	bad      bool
 	note     string // why it is bad, when no mark says so
 	redo     bool   // its cleanup problem can be redone with --stages teardown
 	liveness string
-	started  bool // a stage has a status, or the state records an attempt
+	started  bool              // a stage has a status, or the state records an attempt
+	left     *runner.Abandoned // its ajx is gone in the middle of a stage
 }
 
 // reportCut: an interruption was cleaned up, and the report still waits for a run.
@@ -237,6 +239,12 @@ func readRun(d string) (runRow, []string, error) {
 		return row, nil, err
 	}
 	row.state = state
+	if row.left = runner.AbandonedAttempt(d, state); row.left == nil {
+		if again, err := runStateOf(d); err == nil { // it can have ended since
+			row.state = again
+			state = again
+		}
+	}
 	// a state that records anything, or evidence beside it, is an attempt
 	row.started = len(state) > 1 || len(util.Map(state["stages"])) > 0
 	entries, _ := os.ReadDir(d)
@@ -252,7 +260,7 @@ func readRun(d string) (runRow, []string, error) {
 	for _, s := range runner.Stages {
 		v := util.S(util.Get(stages, s, "status"))
 		recorded := v
-		if v == "running" && row.liveness == "stale" {
+		if v == "running" && row.left != nil {
 			v = "interrupted"
 		}
 		row.stages[s] = nilIfEmpty(v)
@@ -298,7 +306,9 @@ func readRun(d string) (runRow, []string, error) {
 	}
 	if errs := util.Strings(verify["checks_with_auth_errors"]); len(errs) > 0 {
 		row.authErrs = errs
-		row.verified += fmt.Sprintf(" (%d check(s) hit credential errors)", len(errs))
+	}
+	if row.doubt = envcheck.VerdictDoubt(row.outcome, len(row.authErrs), state); row.doubt != "" {
+		row.verified += " (" + row.doubt + ")"
 	}
 	return row, cleanup, nil
 }
@@ -318,6 +328,23 @@ func countBad(rows []runRow) int {
 		}
 	}
 	return n
+}
+
+// trialArg is the trial's file for a command that pastes from any folder:
+// the one given, else the one the output folder names.
+func trialArg(path, out string, sp util.M) string {
+	if sp == nil {
+		path = util.S(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["trial_file"])
+	} else if isDir(path) {
+		path = filepath.Join(path, "trial.toml")
+	}
+	if !isFile(path) {
+		return "<trial>"
+	}
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	return "'" + strings.ReplaceAll(path, "'", "'\"'\"'") + "'"
 }
 
 func clip7(s string) string { return util.Clip(s, 7) }
@@ -380,6 +407,9 @@ func status(path string, tail int, _ bool) (int, error) {
 		}
 		if row.note != "" {
 			outln("  " + row.note)
+		}
+		if row.left != nil {
+			outln("  " + row.left.Text(filepath.Base(d), trialArg(path, out, sp)))
 		}
 	}
 	for _, line := range cleanup {
@@ -445,7 +475,14 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 		rec := util.M{"run_id": filepath.Base(d), "dir": d, "stages": row.stages, "marks": strs(row.marks),
 			"verified": row.outcome, "worker_problem": nilIfEmpty(row.problem), "checks_with_auth_errors": strs(row.authErrs), "teardown_status": nilIfEmpty(row.teardown),
 			"cleanup_confirmed": confirmed, "started": row.started, "runner_state": row.liveness, "stage_errors": stageErrors(row.state),
-			"active_stages": activeStages(row, time.Now())}
+			"active_stages": activeStages(row, time.Now()), "abandoned": nil}
+		if row.left != nil {
+			rec["abandoned"] = util.M{"stage": row.left.Stage, "worker": row.left.Worker, "pid": nil, "cleanup": row.left.Cleanup,
+				"text": row.left.Text(filepath.Base(d), trialArg(path, out, sp))}
+			if row.left.PID > 0 {
+				util.MapOr(rec["abandoned"])["pid"] = row.left.PID
+			}
+		}
 		if tail != nil && *tail > 0 {
 			rec["events"] = tailEvents(sp, row, *tail)
 		}

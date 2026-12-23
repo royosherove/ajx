@@ -796,6 +796,33 @@ def _way_out(path, when):
     return f'{when} (a restart, a new container), set "stopped" to true in {path} and run again'
 
 
+# What recorded_worker answers.
+RUNS, CHILD_RUNS, HAS_ENDED, NOT_CERTAIN = "runs", "child_runs", "ended", "unknown"
+
+
+def recorded_worker(path):
+    """(answer, pid of the owner): whether the worker of a launch record still runs. CHILD_RUNS: the worker
+    itself ended, a process it started has not. It only looks: it signals nothing and writes nothing. A
+    process that merely has the recorded pid is NOT_CERTAIN, never RUNS."""
+    try:
+        record = _read_record(path)
+    except WorkerStopError:
+        return NOT_CERTAIN, 0
+    if record.get("stopped") is True or _last_word(record):
+        return HAS_ENDED, 0
+    try:
+        pid = _call(record, "status", time.monotonic() + 2)["pid"]
+        return (CHILD_RUNS if Path(record["socket"]).with_name("result.json").exists() else RUNS), pid
+    except (OSError, ValueError, WorkerStopError):
+        pass
+    try:
+        if record.get("host") == socket.gethostname() and record["pid"] > 1 and not group_active(record["pid"]):
+            return HAS_ENDED, 0
+    except WorkerStopError:
+        pass
+    return NOT_CERTAIN, 0
+
+
 def stop_recorded(path, ask=ASK_SECONDS):
     """Ask the recorded owner to end the worker and everything it started, and wait until that is done.
 

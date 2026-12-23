@@ -1,0 +1,103 @@
+package runner
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/royosherove/ajx/internal/util"
+)
+
+// Abandoned is an attempt whose ajx is gone in the middle of a stage (a kill,
+// a crash, a lost machine): its state still says "running".
+type Abandoned struct {
+	Stage   string
+	Worker  string // what util.RecordedWorker says, or "not_started"
+	PID     int    // of what still runs
+	Cleanup string // "not_run", "cut" or "ran"
+}
+
+// AbandonedAttempt looks at an attempt whose state says "running"; nil when an
+// ajx may be at work on it, or when nothing is running. The lock of the output
+// folder is what an ajx at work holds, so what became of a dead one's lock does
+// not matter: another command may have replaced or removed it since.
+func AbandonedAttempt(runDir string, state M) *Abandoned {
+	stage, began := runningStage(state)
+	if stage == "" || !stageLeft(filepath.Dir(filepath.Dir(runDir)), began) {
+		return nil
+	}
+	// The ajx may have finished between the two reads.
+	if again, at := runningStage(util.ReadMap(filepath.Join(runDir, "state.json"))); again != stage || at != began {
+		return nil
+	}
+	a := &Abandoned{Stage: stage, Worker: "not_started", Cleanup: "not_run"}
+	switch util.S(util.Get(state, "stages", "teardown", "status")) {
+	case "done":
+		a.Cleanup = "ran"
+	case "running", "interrupted", "error":
+		a.Cleanup = "cut"
+	}
+	if util.Truthy(util.Get(state, "stages", "execute", "status")) {
+		a.Worker, a.PID = attemptWorker(runDir, state)
+	}
+	return a
+}
+
+func attemptWorker(runDir string, state M) (string, int) {
+	if util.WorkerSettled(state) {
+		return util.WorkerHasEnded, 0
+	}
+	worker, pid := util.RecordedWorker(filepath.Join(runDir, "execute.process.json"))
+	backend := util.S(util.Get(state, "environment", "backend"))
+	contained := util.Get(util.ReadMap(filepath.Join(runDir, "environment.json")), "runner", "type") == "docker" ||
+		backend != "" && backend != "local"
+	if worker == util.WorkerHasEnded && contained { // only the client on this side has ended
+		return util.WorkerNotCertain, 0
+	}
+	return worker, pid
+}
+
+func runningStage(state M) (stage, began string) {
+	for _, name := range Stages {
+		if rec := util.MapOr(util.Get(state, "stages", name)); rec["status"] == "running" {
+			return name, util.S(util.Or(rec["started_at"], rec["at"]))
+		}
+	}
+	return "", ""
+}
+
+// stageLeft: no ajx that could have begun a stage at that time holds the
+// output folder now. A lock of another machine proves nothing.
+func stageLeft(out, began string) bool {
+	path := filepath.Join(out, ".lock")
+	if info, err := os.Lstat(path); err != nil {
+		return os.IsNotExist(err)
+	} else if info.Size() == 0 {
+		return true
+	}
+	lock := util.ReadMap(path)
+	if util.S(lock["host"]) != hostname() || hostname() == "" {
+		return false
+	}
+	if !PidAlive(lockPid(lock["pid"])) {
+		return true
+	}
+	taken, err1 := util.ParseTS(util.S(lock["at"]))
+	start, err2 := util.ParseTS(began)
+	return err1 == nil && err2 == nil && start.Before(taken)
+}
+
+// Text says what the attempt is and what repairs it. trial is the trial's
+// file as it goes on a command line.
+func (a *Abandoned) Text(runID, trial string) string {
+	worker := map[string]string{
+		"not_started":         "its worker never started",
+		util.WorkerRuns:       fmt.Sprintf("its worker STILL RUNS (pid %d), with no time limit", a.PID),
+		util.WorkerChildRuns:  fmt.Sprintf("its worker ended, but a program it started STILL RUNS (pid %d)", a.PID),
+		util.WorkerHasEnded:   "its worker has ended",
+		util.WorkerNotCertain: "ajx cannot tell whether its worker still runs",
+	}[a.Worker]
+	cleanup := map[string]string{"not_run": "its cleanup did not run", "cut": "its cleanup did not finish", "ran": "its cleanup ran"}[a.Cleanup]
+	return fmt.Sprintf("%s was abandoned during %s, the ajx that ran it is gone: %s; %s. Repair it with: ajx run %s --runs %s",
+		runID, a.Stage, worker, cleanup, trial, runID)
+}

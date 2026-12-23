@@ -792,6 +792,39 @@ func processSend(rec ProcessRecord, message map[string]string, deadline time.Tim
 	return reply, nil
 }
 
+// What RecordedWorker answers.
+const (
+	WorkerRuns       = "runs"
+	WorkerChildRuns  = "child_runs" // the worker itself ended, a process it started has not
+	WorkerHasEnded   = "ended"
+	WorkerNotCertain = "unknown"
+)
+
+// RecordedWorker says whether the worker of a launch record still runs, and
+// the pid of its owner. It only looks: it signals nothing and writes nothing.
+// A process that merely has the recorded pid is "unknown", never "runs".
+func RecordedWorker(path string) (string, int) {
+	var rec ProcessRecord
+	if readProcessJSON(path, &rec) != nil || rec.Version != 1 || rec.PID < 0 || rec.PID == 1 || len(rec.Token) != 64 || filepath.Base(rec.Socket) != "control.sock" {
+		return WorkerNotCertain, 0
+	}
+	if rec.Stopped || rec.lastWord() {
+		return WorkerHasEnded, 0
+	}
+	if reply, err := processCall(rec, "status"); err == nil {
+		if _, err := os.Stat(filepath.Join(filepath.Dir(rec.Socket), "result.json")); err == nil {
+			return WorkerChildRuns, reply.PID
+		}
+		return WorkerRuns, reply.PID
+	}
+	if host, err := os.Hostname(); err == nil && rec.Host == host && rec.PID > 1 {
+		if active, err := ProcessGroupActive(rec.PID); err == nil && !active {
+			return WorkerHasEnded, 0
+		}
+	}
+	return WorkerNotCertain, 0
+}
+
 // StopRecordedProcess asks the recorded owner to end the worker and every
 // process it started, and waits until no live group member remains.
 // RecordedFamilyEnded then says whether that is proven. Missing identity or a lost owner with live

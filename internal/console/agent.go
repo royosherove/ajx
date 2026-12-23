@@ -168,7 +168,7 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 			files[k] = filepath.Join(outDir, util.S(v))
 		}
 		runs = append(runs, M{"id": r["id"], "stage": r["current"], "complete": r["complete"], "model": r["model"],
-			"verified": util.Get(r, "verify", "outcome"), "cleanup": r["teardown"],
+			"verified": util.Get(r, "verify", "outcome"), "verified_doubt": util.Get(r, "verify", "doubt"), "cleanup": r["teardown"],
 			"exit_code": result["exit_code"], "stop_reason": result["stop_reason"], "error": result["error"],
 			"could_not_start": result["could_not_start"], "asks": asksV, "review_status": r["review_status"],
 			"files": files})

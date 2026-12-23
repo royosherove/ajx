@@ -727,7 +727,10 @@ func AskIssue(runDir, askID string, o ExportOpts) (string, M, error) {
 	if stop != "" && stop != "completed" {
 		w.add("Note: the agent's run did not complete (stop reason " + w.span(stop) + "), so the evidence may be partial.\n")
 	}
-	if verified := str(envcheck.TaskOutcome(run["task_outcome_verified"], state)); verified != "" && verified != "succeeded" {
+	verified, authErrors := str(envcheck.TaskOutcome(run["task_outcome_verified"], state)), len(util.List(run["checks_with_auth_errors"]))
+	if doubt := envcheck.VerdictDoubt(nil, authErrors, state); verified != "" && doubt != "" {
+		w.add("Note: the task's verified outcome was " + w.span(verified) + " (" + doubt + ").\n")
+	} else if verified != "" && verified != "succeeded" {
 		w.add("Note: the task's verified outcome was " + w.span(verified) + ".\n")
 	}
 

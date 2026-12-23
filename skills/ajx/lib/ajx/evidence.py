@@ -244,20 +244,7 @@ def build_digest(spec, cell, state, tel, verify, environment, include_verificati
     fence = _fence(final)
     lines += ["", "## Final message at the stopping point (verbatim declared outcome)", "", fence + "text", final, fence, ""]
     if include_verification:
-        lines += ["## Reporter verification (run by ajx AFTER the task agent stopped; not done by the task agent)", ""]
-        if verify.get("checks"):
-            lines.append(f"Result: {verify['passed']}/{verify['total']} checks passed -> "
-                         f"{task_outcome(verify['outcome'], state)}")
-            if worker_problem(state):
-                lines.append(f"Note: {worker_problem(state)}; a check that passes does not show that the worker did the task.")
-            lines.append("")
-            for c in verify["checks"]:
-                lines.append(f"- {'PASS' if c['passed'] else 'FAIL'}: {c['name']} ({c['type']}; {c.get('detail')})"
-                             + (f" scope: {c['scope']}" if c.get("scope") else "")
-                             + (" [this check's own output shows credential errors: the result reflects ajx's "
-                                "verification credentials, not the agent's work]" if c.get("auth_errors") else ""))
-        else:
-            lines.append("No verification checks were defined.")
+        lines += _verification_section(verify, state)
     if include_verification and tel.get("isolation_flags"):
         lines += ["", "## Isolation flags", ""]
         lines += [f"- {f['eid']}: {', '.join(f['reasons'])}" for f in tel["isolation_flags"]]
@@ -268,6 +255,36 @@ def build_digest(spec, cell, state, tel, verify, environment, include_verificati
     lines += ["", "## Telemetry limitations", ""]
     lines += [f"- {l}" for l in tel.get("limitations") or []] or ["- none recorded"]
     return "\n".join(lines) + "\n"
+
+
+VERIFICATION_HEADING = "## Reporter verification (run by ajx AFTER the task agent stopped; not done by the task agent)"
+
+
+def _verification_section(verify, state):
+    lines = [VERIFICATION_HEADING, ""]
+    if verify.get("checks"):
+        lines.append(f"Result: {verify['passed']}/{verify['total']} checks passed -> "
+                     f"{task_outcome(verify['outcome'], state)}")
+        if worker_problem(state):
+            lines.append(f"Note: {worker_problem(state)}; a check that passes does not show that the worker did the task.")
+        lines.append("")
+        for c in verify["checks"]:
+            lines.append(f"- {'PASS' if c['passed'] else 'FAIL'}: {c['name']} ({c['type']}; {c.get('detail')})"
+                         + (f" scope: {c['scope']}" if c.get("scope") else "")
+                         + (" [this check's own output shows credential errors: the result reflects ajx's "
+                            "verification credentials, not the agent's work]" if c.get("auth_errors") else ""))
+    else:
+        lines.append("No verification checks were defined.")
+    return lines
+
+
+def with_verification(digest, verify, state):
+    """The digest with the verdict verify.json has now: the checks can run again after the digest was made."""
+    start = digest.rfind(f"\n{VERIFICATION_HEADING}\n") + 1
+    end = digest.find("\n\n## ", start)
+    if not start or not verify or end < 0:
+        return digest
+    return digest[:start] + "\n".join(_verification_section(verify, state)) + digest[end:]
 
 
 DIGEST_MAX_EVENTS = 300

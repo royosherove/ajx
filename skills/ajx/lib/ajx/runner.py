@@ -950,9 +950,10 @@ class Run:
             except Exception as exc:  # noqa: BLE001
                 res = {"passed": False, "detail": f"check crashed: {type(exc).__name__}: {exc}"}
             # A check that could not authenticate says nothing about the agent's work, pass or fail
-            # (`! aws ... | grep -q i-` passes when aws has no credentials). stderr only: stdout is
-            # often the product's own output (a 401 page, CloudTrail records, lint codes).
-            errors = [] if check.get("allow_auth_errors") else envcheck.auth_error_lines(res.get("stderr"))
+            # (`! aws ... | grep -q i-` passes when aws has no credentials). stdout is often the product's
+            # own output (a 401 page, CloudTrail records, lint codes): it counts only where the command sends
+            # its errors there.
+            errors = [] if check.get("allow_auth_errors") else envcheck.check_auth_errors(check, res.get("stdout"), res.get("stderr"))
             results.append({"name": check["name"], "type": check["type"], "scope": check.get("scope"),
                             "definition": {k: v for k, v in check.items() if k != "name"}, **res,
                             **({"auth_errors": errors} if errors else {})})
@@ -965,6 +966,10 @@ class Run:
             "note": "ajx reporter verification, run after the task agent stopped; not part of the task",
             "checks_with_auth_errors": [r["name"] for r in results if r.get("auth_errors")],
             "checks": results})
+        try:  # `--stages verify` on a finished run: its pages must not keep the old verdict
+            render.refresh_outcome(self.run_dir)
+        except render.RefreshError as exc:
+            self.log(f"[{self.run_id}] {exc}")
 
     def _stop_runner_worker(self):
         """A runner that keeps its worker elsewhere (the docker runner's container) ends it. Raises

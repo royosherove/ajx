@@ -625,8 +625,11 @@ def _refusal(trial, log):
 
 def _verified_words(run):
     """An attempt's verified outcome for a sentence."""
-    outcome = (run.get("verify") or {}).get("outcome") or "not verified"
-    return "not verified (the worker failed)" if outcome == "worker_failed" else outcome
+    verify = run.get("verify") or {}
+    outcome, doubt = verify.get("outcome") or "not verified", verify.get("doubt")
+    if outcome == "worker_failed":
+        return "not verified (the worker failed" + (f"; {doubt}" if doubt else "") + ")"
+    return outcome + (f" ({doubt})" if doubt else "")
 
 
 def _job_summary(trial, job, code, log=None):
@@ -1016,9 +1019,11 @@ def _progress_text(rid, stage, status, d, st, mark, spec=None):
         v = read_json(d / "verify.json", {}) or {}
         if not v:
             return f"{rid}: verification recorded no results"
+        doubt = envcheck.verdict_doubt(v.get("outcome"), v.get("checks_with_auth_errors"), st)
+        passed = f"({v.get('passed')}/{v.get('total')} checks passed{'; ' if doubt else ''}{doubt})"
         if envcheck.task_outcome(v.get("outcome"), st) == "worker_failed":
-            return f"{rid}: not verified: {envcheck.worker_problem(st)} ({v.get('passed')}/{v.get('total')} checks passed)"
-        return f"{rid}: verification {v.get('outcome')} ({v.get('passed')}/{v.get('total')} checks passed)"
+            return f"{rid}: not verified: {envcheck.worker_problem(st)} {passed}"
+        return f"{rid}: verification {v.get('outcome')} {passed}"
     if stage == "teardown":
         td = (st.get("teardown") or {}).get("status")
         return f"{rid}: task cleanup " + {"ok": "ok", "failed": "failed; resources may still exist",
@@ -1216,6 +1221,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
         "verify": None if verify is None else {
             "outcome": envcheck.task_outcome(verify.get("outcome"), st), "passed": verify.get("passed"), "total": verify.get("total"),
             "auth_errors": verify.get("checks_with_auth_errors") or [],
+            "doubt": envcheck.verdict_doubt(verify.get("outcome"), verify.get("checks_with_auth_errors"), st) or None,
             "checks": [{"name": c.get("name"), "passed": c.get("passed"), "detail": _clip(c.get("detail"), 200),
                         "location": c.get("location") or (c.get("definition") or {}).get("location")}
                        for c in verify.get("checks") or []]},
@@ -1776,7 +1782,8 @@ def since(trial, cursor=0, touch=True):
         "output": {k: snap["output"][k] for k in ("dir", "started", "planned", "complete", "blocker", "blocker_kind",
                                                    "index", "pending_reports", "unstarted")},
         "runs": [{"id": r["id"], "stage": r["current"], "complete": r["complete"], "model": r.get("model"),
-                  "verified": (r.get("verify") or {}).get("outcome"), "cleanup": r["teardown"],
+                  "verified": (r.get("verify") or {}).get("outcome"),
+                  "verified_doubt": (r.get("verify") or {}).get("doubt"), "cleanup": r["teardown"],
                   "exit_code": (r.get("result") or {}).get("exit_code"),
                   "stop_reason": (r.get("result") or {}).get("stop_reason"),
                   "error": (r.get("result") or {}).get("error"),

@@ -94,6 +94,61 @@ var PermissionPatterns = []string{
 // AuthErrorPatterns are the compiled credential and permission patterns.
 var AuthErrorPatterns = compileAll(append(append([]string{}, CredentialPatterns...), PermissionPatterns...))
 
+// loosePatterns also match what a good product prints: the name of a test, a
+// request log, a page. They count on error output, not on standard output.
+var loosePatterns = append([]string{
+	`(?i)\b(token|credentials?)( has| have| is)? expired\b`,
+	`(?i)\bno (existing |valid )?credentials (found|provided|available)\b`,
+	`(?i)\bbad credentials\b`}, PermissionPatterns[2:]...)
+
+var ssoExpired = regexp.MustCompile(`(?i)\btoken has expired and refresh failed\b`)
+
+// passedTest is how test runners begin or end the line of a test that passed.
+var passedTest = regexp.MustCompile(`^\s*([✓✔√]|ok \d|(--- )?PASS(ED)?\b)|\b(PASSED|ok)\s*(\[\s*\d+%\])?$`)
+
+// CheckAuthErrors are the credential errors a shell check printed. Error
+// output counts as it is. Standard output is often the product's own, so it
+// counts only where the command sends error output there (`2>&1`), and then not:
+// the line of a passed test, a line that expect_stdout asks for, words that
+// stand in the check's own command, and words that products print too, unless a
+// program that signs in (aws, gcloud, gh, ...) runs in the command.
+func CheckAuthErrors(check M, stdout, stderr string) []string {
+	hits := AuthErrorLines(stderr)
+	cmd := util.S(check["run"])
+	if merged, _ := spec.ErrorOutput(cmd, false); check["type"] != "shell" || !merged {
+		return hits
+	}
+	wanted, err := regexp.Compile("(?m)" + util.S(check["expect_stdout"]))
+	if util.S(check["expect_stdout"]) == "" || err != nil {
+		wanted = nil
+	}
+	own, signsIn := strings.ToLower(cmd), spec.SignsIn(cmd)
+	for _, line := range SplitLines(stdout) {
+		line = strings.TrimSpace(line)
+		if passedTest.MatchString(line) || wanted != nil && wanted.MatchString(line) || !signsIn && !strictAuthError(line) {
+			continue
+		}
+		for _, p := range AuthErrorPatterns {
+			if found := p.FindString(line); found != "" && !strings.Contains(own, strings.ToLower(found)) {
+				if clipped := util.Clip(line, 240); len(hits) < 5 && !util.Contains(hits, clipped) {
+					hits = append(hits, clipped)
+				}
+				break
+			}
+		}
+	}
+	return hits
+}
+
+func strictAuthError(line string) bool {
+	for _, p := range AuthErrorPatterns {
+		if !util.Contains(loosePatterns, p.String()) && p.MatchString(line) {
+			return true
+		}
+	}
+	return ssoExpired.MatchString(line)
+}
+
 func compileAll(patterns []string) []*regexp.Regexp {
 	out := make([]*regexp.Regexp, len(patterns))
 	for i, p := range patterns {
@@ -1264,6 +1319,9 @@ func WorkerProblem(state M) string {
 // ChecksProveNothing follows a WorkerProblem wherever a "worker_failed" outcome is explained.
 const ChecksProveNothing = "the checks passed, but they do not show that the worker did the task"
 
+// ChecksJudgeWhatIsLeft follows a WorkerProblem beside checks that failed.
+const ChecksJudgeWhatIsLeft = "the checks judged only what it left behind"
+
 // TaskOutcome is the verified outcome of a run: what its checks returned,
 // except that checks that all pass after a worker that did not end well are
 // "worker_failed", never "succeeded". They can hold on the starting files
@@ -1274,6 +1332,23 @@ func TaskOutcome(outcome any, state M) any {
 		return "worker_failed"
 	}
 	return outcome
+}
+
+// VerdictDoubt is what must stand beside a verified outcome wherever it is
+// shown: checks that hit credential errors measured ajx's access, and checks
+// that failed after a worker that did not end well judged only what it left.
+// "" when the outcome needs no such words.
+func VerdictDoubt(outcome any, checksWithAuthErrors int, state M) string {
+	var parts []string
+	if checksWithAuthErrors > 0 {
+		parts = append(parts, fmt.Sprintf("%d check(s) hit credential errors", checksWithAuthErrors))
+	}
+	if outcome == "failed" || outcome == "partial" {
+		if problem := WorkerProblem(state); problem != "" {
+			parts = append(parts, problem)
+		}
+	}
+	return strings.Join(parts, "; ")
 }
 
 // errTypeName is the Python exception class name a typed error reports
