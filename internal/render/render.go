@@ -482,6 +482,9 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 	if err != nil {
 		return nil, err
 	}
+	if envcheck.NoVerdict(state) != "" {
+		verify = M{}
+	}
 	tel, err := readMap(sc, filepath.Join(runDir, "telemetry.execute.json"), M{})
 	if err != nil {
 		return nil, err
@@ -795,6 +798,9 @@ func authErrorChecks(verify, state M) []any {
 // verificationScope is what the outcome of a run rests on, with every doubt
 // first: the report, asks.md and run.json show it beside the outcome.
 func verificationScope(verify, state M) string {
+	if why := envcheck.NoVerdict(state); why != "" {
+		return why
+	}
 	if !util.Truthy(verify["checks"]) {
 		return "no checks defined"
 	}

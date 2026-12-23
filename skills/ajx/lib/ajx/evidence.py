@@ -7,7 +7,7 @@ import re
 from datetime import timedelta
 from pathlib import Path
 
-from .envcheck import CHECK_CUT, recorded_notes, task_outcome, was_cut, worker_problem
+from .envcheck import CHECK_CUT, no_verdict, recorded_notes, task_outcome, was_cut, worker_problem
 from .measure import measure as measure_events
 from .spec import takes
 from .util import SKILL_ROOT, parse_ts, read_json, seconds_between, write_json
@@ -290,6 +290,8 @@ VERIFICATION_HEADING = "## Reporter verification (run by ajx AFTER the task agen
 
 def _verification_section(verify, state):
     lines = [VERIFICATION_HEADING, ""]
+    if why := no_verdict(state):  # verify.json, if any, is the answer of an earlier check
+        return [*lines, f"No verdict: {why}"]
     if verify.get("checks"):
         lines.append(f"Result: {verify.get('passed')}/{verify.get('total')} checks passed -> "
                      f"{task_outcome(verify.get('outcome'), state)}")

@@ -508,6 +508,9 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 		}
 	}
 	verify := readMapOrNil(filepath.Join(d, "verify.json"))
+	if envcheck.NoVerdict(st) != "" {
+		verify = nil
+	}
 	runJSON := readMap(filepath.Join(d, "run.json"))
 	teardown := util.Get(st, "teardown", "status")
 	envCleanup := util.Map(st["environment_cleanup"])

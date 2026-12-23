@@ -199,6 +199,7 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
                            "listing does not establish their origin, activation, or exposure to evaluation instructions")
     inventory = {key: hr[key] for key in ("skills_visible", "skills_inventory", "slash_commands_visible",
                                         "ajx_skills_visible", "ajx_slash_commands_visible") if key in hr}
+    verify = {} if envcheck.no_verdict(state) else verify
     if ex.get("docker_note"):
         limitations.append(ex["docker_note"])
     cleanup = "teardown,release,render,archive" if state.get("environment") else "teardown,render"
@@ -401,6 +402,8 @@ def _auth_error_checks(verify, state):
 def _verification_scope(verify, state):
     """What the outcome of a run rests on, with every doubt first: the report, asks.md and run.json show it
     beside the outcome."""
+    if why := envcheck.no_verdict(state):
+        return why
     if not verify.get("checks"):
         return "no checks defined"
     doubts = [envcheck.CHECK_CUT] if envcheck.was_cut(state) else [

@@ -636,6 +636,31 @@ def preflight_failure(rec):
     return f"{why}" + (f": {detail}" if detail else "")
 
 
+def no_verdict(state):
+    """Why the checks of a run gave no result: their stage ended in an error. None: they did, or did not run. A
+    verify.json beside it is the answer of an earlier check. The native CLI's envcheck.NoVerdict is the same."""
+    stage = ((state or {}).get("stages") or {}).get("verify") or {}
+    if stage.get("status") != "error":
+        return None
+    why = str(stage.get("error") or "")
+    return "the checks gave no result: " + (why.partition("Error: ")[2] or why)[:600]
+
+
+def output_lost(state):
+    """Says that the recording of what the worker printed has a hole: the disk did not take a part of it. None: it is
+    whole. The native CLI's envcheck.OutputLost is the same."""
+    lost = ((state or {}).get("execute") or {}).get("output_lost")
+    if not isinstance(lost, dict):
+        return None
+    what = "the recording of the worker's output is not whole"
+    if lost.get("stdout_lines"):
+        what = f"{lost['stdout_lines']} line(s) of the worker's output were lost"
+    if lost.get("stderr_lines"):
+        what += f"; {lost['stderr_lines']} line(s) of its error output were lost"
+    return (f"{what} ({lost.get('error')}): the transcript is incomplete, and what is counted from it (tool calls, "
+            "failures, tokens) can be too low")
+
+
 CHECKS_PROVE_NOTHING = "the checks passed, but they do not show that the worker did the task"
 
 
