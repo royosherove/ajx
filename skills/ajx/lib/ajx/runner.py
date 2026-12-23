@@ -1855,7 +1855,8 @@ class Run:
         self._prepared = True
         # Where, never what: a later ajx can tell whether one is gone.
         self.state["sign_in_files"] = [file for file in util.noted_sign_ins(self.spec) if moved_sign_in.sound(file)]
-        self.state["sign_in_folders"], self.state["sign_ins_settled"] = util.folder_marks(), False
+        self.state["sign_in_folders"] = [mark for mark in util.folder_marks() if not util.moved_folders([mark])]   # else an earlier attempt settles it
+        self.state["sign_ins_settled"] = False
 
     def _sign_in_watch(self):
         if "sign_in_files" in self.state:

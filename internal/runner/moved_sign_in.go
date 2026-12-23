@@ -549,7 +549,9 @@ func (r *Run) watchSignIns(fresh bool) {
 	}
 	folders := []any{}
 	for _, mark := range util.FolderMarks() {
-		folders = append(folders, mark)
+		if len(util.MovedFolders([]string{mark})) == 0 { // else an earlier attempt settles it
+			folders = append(folders, mark)
+		}
 	}
 	// Where, never what: a later ajx can tell whether one is gone.
 	r.State["sign_in_files"], r.State["sign_in_folders"], r.State["sign_ins_settled"] = files, folders, false
