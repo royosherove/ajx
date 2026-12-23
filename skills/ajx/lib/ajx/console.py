@@ -36,10 +36,10 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from . import abandoned, base, envcheck, inputfiles, plan_edit, plugins, runner, spec as specmod
+from . import abandoned, base, envcheck, export as exportmod, inputfiles, plan_edit, plugins, runner, spec as specmod
 from . import model_catalog, worker_owner
 from .report_ui import LABELS, STATUSES
-from .util import SKILL_ROOT, now, parse_ts, sha256_bytes
+from .util import SKILL_ROOT, edited_page, kept_pages, now, parse_ts, sha256_bytes
 
 # This program's own launcher. A release package keeps it as bin/ajx-python; bin/ajx is the native program there.
 AJX_BIN = SKILL_ROOT / "bin" / "ajx-python"
@@ -90,6 +90,7 @@ REPORT_CSP = ("sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox
 
 class ConsoleError(Exception):
     status = 400
+    extra = {}  # more for the page, beside the message
 
 
 class Conflict(ConsoleError):
@@ -1275,6 +1276,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
         "links": {key: f"runs/{rid}/{name}" for key, name in (
             ("report", "report.html"), ("journey", "pretty-journey.html"), ("asks", "asks.md"),
             ("journey_md", "journey.md")) if (d / name).is_file()},
+        "kept_pages": kept_pages(d),
         "recovery": recovery, "abandoned": left,
     }
     return view
@@ -1385,6 +1387,7 @@ def _output(spec, out, runs):
             "resumable": bool(started) and not blocker, "pending_reports": pending, "unstarted": unstarted,
             "attempts_exist": any(r["has_state"] for r in runs),
             "index": "index.html" if (Path(out) / "index.html").is_file() else None,
+            "kept_pages": kept_pages(out),
             "unsure": since.unsure_lines() if since else []}
 
 
@@ -2137,16 +2140,28 @@ def rebuild_reports(trial, actor, on_launch=None):
     return entry
 
 
-def export(trial, actor, run_id):
+def export(trial, actor, run_id, replace=None):
+    """Write the shared copy of an attempt. A copy the person changed is replaced only when `replace` names it
+    with the hash of what it holds: the page asks first, and what was asked about is what is replaced."""
     trial = trial_file(trial, gone_ok=True)
     spec, _ = load(trial)
     out = output_dir(trial, spec)
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*-r\d+", str(run_id)):
         raise ConsoleError("export needs a run id")
+    dest = out / "share" / run_id
+    replace = replace if isinstance(replace, dict) else {}
+    pages = [(name, *edited_page(dest / name)) for _, name in exportmod.FILES]
+    changed = [{"name": name, "sha256": sha256_bytes(data)} for name, edited, data in pages if edited]
+    if any(replace.get(c["name"]) != c["sha256"] for c in changed):
+        *more, last = [c["name"] for c in changed]
+        names = f"{', '.join(more)} and {last}" if more else last
+        asked = Conflict(f"not exported: {names} in the shared folder may hold changes of yours, and an export would "
+                         "replace them")
+        asked.extra = {"changed": changed}
+        raise asked
     res = _run_cli(["export", str(out), "--run", run_id, "--force"], 120, trial.parent)
     if res["exit_code"] != 0:
         raise ConsoleError(res["output"].strip() or "export failed")
-    dest = out / "share" / run_id
     record(trial, actor, "exported", run=run_id)
     return {"output": res["output"], "dest": _short(dest),
             "files": [f"share/{run_id}/{n}" for n in ("report.html", "journey.html", "asks.md") if (dest / n).is_file()]}
@@ -2608,7 +2623,7 @@ def _handler(app):
                 status, data = result
                 return self._json(status, data)
             except ConsoleError as exc:
-                return self._json(exc.status, {"error": str(exc)})
+                return self._json(exc.status, {"error": str(exc), **exc.extra})
             except (BrokenPipeError, ConnectionResetError):
                 return None
             except Exception as exc:  # noqa: BLE001 - report, keep serving
@@ -2668,7 +2683,7 @@ def _handler(app):
             if path == "/api/report":
                 return 200, {"ok": True, "entry": rebuild_reports(t, "user", app.watch)}
             if path == "/api/export":
-                return 200, export(t, "user", body.get("run"))
+                return 200, export(t, "user", body.get("run"), body.get("replace"))
             if path == "/api/plan/preview":
                 return 200, save_plan(t, body.get("model"), dry_run=True)
             if path == "/api/plan/save":
