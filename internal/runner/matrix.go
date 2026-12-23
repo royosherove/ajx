@@ -288,6 +288,11 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 				"output directory, undo the changes (put a changed or missing file back, move a new file or a saved output away), or request only cleanup stages to recover the original attempts",
 				spec.InputList(inputs.Changed))
 		}
+		if len(inputs.Doubt) > 0 {
+			return nil, spec.Errorf("it is not known whether the attempts in this output folder are about today's files: an older ajx made them "+
+				"and recorded none, and now this is other: %s. Nothing was run or checked again; use a new output directory, put back what was "+
+				"there when this ajx first ran here, or request only cleanup stages to recover the original attempts", spec.InputList(inputs.Doubt))
+		}
 	}
 	if recovery {
 		// Unstarted repetitions own nothing; never create new attempts during recovery.
@@ -459,7 +464,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		var mu sync.Mutex
 		changed := ""
 		if recovery {
-			if changed = spec.InputList(InputsSince(sp).Changed); changed != "" {
+			if changed = spec.InputList(InputsSince(sp).Refused()); changed != "" {
 				changed = "these changed since the attempt was made: " + changed
 			}
 		}
@@ -596,7 +601,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	extracted := slices.ContainsFunc(runs, func(r *Run) bool { return r.extracted })
 	if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: o.Synthesize && !recovery,
 		KeptOnly: len(o.Stages) > 0 && !extracted, Log: log, Ctx: ctx,
-		ChangedSince: spec.InputList(since.Changed)}); err != nil {
+		ChangedSince: since.Since()}); err != nil {
 		if util.Interrupted(err) || ctx.Err() != nil {
 			return meta, &interruptError{}
 		}
@@ -616,7 +621,7 @@ func recordInputs(sp M, checked *matrixInspection, log func(string)) error {
 		if c.Record == nil {
 			log("This output folder has no record of the files and settings its attempts were made with (an older ajx made it), so " +
 				"ajx cannot tell whether a file, an [env] value, the worker's command, its permissions or its sign-in changed since. " +
-				"From now on it can.")
+				"The commands go on saying so; changes from now on are named.")
 		} else if c.Unrecorded(sp) {
 			log("This output folder has no record of the permissions, the [auth] tables and the product version command its attempts " +
 				"were made with (an older ajx made it), so ajx cannot tell whether one of them changed since. From now on it can.")

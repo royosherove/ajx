@@ -82,7 +82,8 @@
     const cls = { succeeded: "good", partial: "warn", failed: "bad", worker_failed: "warn", check_cut: "warn" }[verify.outcome] || "";
     const label = { succeeded: "Verified", partial: "Some checks failed", failed: "Checks failed", not_run: verify.total ? "Could not check" : "No checks",
                     worker_failed: "Not verified: the worker failed", check_cut: "Not verified: the last check has not finished" }[verify.outcome] || verify.outcome;
-    return h("span", { class: "badge " + cls, text: `${label} (${verify.passed}/${verify.total})` });
+    const gone = (verify.without_program || []).length > 0;
+    return h("span", { class: "badge " + (gone && cls === "good" ? "warn" : cls), text: `${label} (${verify.passed}/${verify.total})${gone ? " · program not found" : ""}` });
   }
 
   function verificationWarning(verify) {
@@ -2932,7 +2933,7 @@
       let out;
       const err = r.stages.find((x) => x.status === "error"), v = r.verify;
       const auth = Boolean(v && (v.auth_errors || []).length);
-      const checks = !v || v.outcome === "not_run" && !v.total ? "" : v.outcome === "not_run" ? "could not check" : v.outcome === "check_cut" ? "last check not finished" : auth ? `credential errors ${v.passed}/${v.total}` : v.outcome === "succeeded" ? `verified ${v.passed}/${v.total}` : `checks ${v.passed}/${v.total}`;
+      const checks = !v || v.outcome === "not_run" && !v.total ? "" : v.outcome === "not_run" ? "could not check" : v.outcome === "check_cut" ? "last check not finished" : auth ? `credential errors ${v.passed}/${v.total}` : (v.outcome === "succeeded" ? `verified ${v.passed}/${v.total}` : `checks ${v.passed}/${v.total}`) + ((v.without_program || []).length ? " · program not found" : "");
       if (r.never_ran) out = { tone: "bad", text: "never ran" };
       else if (r.complete && !err) out = { tone: auth || v && (["failed", "partial", "worker_failed", "check_cut"].includes(v.outcome) || v.outcome === "not_run" && v.total) ? "warn" : "ok",
                                                    text: ["finished", v && v.outcome === "worker_failed" ? "the worker failed" : "", checks].filter(Boolean).join(" · ") };
@@ -2985,7 +2986,7 @@
       const preparing = started.filter((r) => cur(r) === "prepare");
       const checking = started.filter((r) => cur(r) === "verify");
       const verified = started.filter((r) => r.verify && r.verify.outcome !== "check_cut" && (r.verify.outcome !== "not_run" || r.verify.total));
-      const unsure = verified.filter((r) => (r.verify.auth_errors || []).length), sure = verified.filter((r) => !unsure.includes(r));
+      const unsure = verified.filter((r) => (r.verify.auth_errors || []).length || (r.verify.without_program || []).length && r.verify.outcome !== "worker_failed"), sure = verified.filter((r) => !unsure.includes(r));
       const passed = sure.filter((r) => r.verify.outcome === "succeeded").length;
       const dead = sure.filter((r) => r.verify.outcome === "worker_failed").length, open = sure.filter((r) => r.verify.outcome === "not_run").length, failed = sure.length - passed - dead - open;
       const reporting = started.filter((r) => REPORTING.includes(cur(r)));
@@ -3926,14 +3927,16 @@
         if (v.outcome === "check_cut" && liveStage(s, r) === "verify") return ["blue", "checking", "Running the success checks again…"];
         if (v.outcome === "check_cut") return ["warn", "last check not finished", "Not verified: the last check has not finished, so an earlier result does not count. " + (r.complete ? "It cannot be asked again after the cleanup: add an attempt." : "Resume asks it again.")];
         if (auth) return ["warn", `credential errors · ${p}/${n}`, `Not verified: ${auth === 1 ? "a check" : `${auth} checks`} hit credential errors, so ${p} of ${n} passing reflects AJX's access, not only the worker's work. Inspect the checks before comparing outcomes.`];
+        const gone = (v.without_program || []).length, lacks = !gone ? "" : gone === 1 ? " A check did not find a program it needs: see below." : ` ${gone} checks did not find a program they need: see below.`;
         if (v.outcome === "worker_failed") {
           const why = res.timed_out ? "reached the time limit" : res.interrupted ? "was stopped" : "stopped with an error";
-          return ["warn", `${res.timed_out ? "time limit" : res.interrupted ? "stopped" : "worker error"} · ${p}/${n}`, `Not verified: the worker ${why}, so passing checks do not show that it did the task.`];
+          return ["warn", `${res.timed_out ? "time limit" : res.interrupted ? "stopped" : "worker error"} · ${p}/${n}`, `Not verified: the worker ${why}, so passing checks do not show that it did the task.${lacks}`];
         }
+        if (v.outcome === "succeeded" && gone) return ["warn", `verified ${p}/${n} · program not found`, `The checks passed (${p}/${n}).${lacks}`];
         if (v.outcome === "succeeded") return ["good", `verified ${p}/${n}`, n === 1 ? "Verified: the success check passed." : `Verified: all ${n} success checks passed.`];
-        const late = v.doubt ? ` But ${v.doubt}: the checks judged only what it left behind.` : "";
-        if (v.outcome === "partial") return ["warn", `${p}/${n} checks passed`, `Not verified: ${p} of ${n} success checks passed.${late}`];
-        if (v.outcome === "failed") return ["bad", `checks failed 0/${n}`, (n === 1 ? "Not verified: the success check failed." : `Not verified: none of the ${n} success checks passed.`) + late];
+        const late = v.doubt ? ` But ${v.doubt}${v.worker_problem ? ": the checks judged only what it left behind" : ""}.` : "", nf = gone ? " · program not found" : "";
+        if (v.outcome === "partial") return ["warn", `${p}/${n} checks passed${nf}`, `Not verified: ${p} of ${n} success checks passed.${late}`];
+        if (v.outcome === "failed") return ["bad", `checks failed 0/${n}${nf}`, (n === 1 ? "Not verified: the success check failed." : `Not verified: none of the ${n} success checks passed.`) + late];
         if (v.outcome === "not_run" && n) return ["warn", "could not check", n === 1 ? "Not verified: the success check could not be made." : `Not verified: no check failed, but not all ${n} could be made.`];
         if (v.outcome === "not_run") return ["warn", "no checks", "Not verified: the trial has no success checks, so nothing confirmed the result."];
         return ["", String(v.outcome || "unknown"), `Verification: ${v.outcome || "unknown"} (${p}/${n}).`];
@@ -3958,7 +3961,7 @@
         checks.length ? h("ul", { class: "rs-checks" }, checks.map((c) => h("li", { class: c.passed ? "rs-pass" : "rs-fail" },
           h("span", { class: "rs-ck", "aria-hidden": "true", text: c.passed ? "✓" : c.not_made ? "?" : "×" }), h("span", { class: "rs-sr", text: c.passed ? "Passed: " : c.not_made ? "Not made: " : "Failed: " }),
           h("span", { text: c.name || "check" }),
-          !c.passed && c.detail ? h("span", { class: "tiny rs-cd", text: c.detail }) : null,
+          (!c.passed || c.no_program) && c.detail ? h("span", { class: "tiny rs-cd", text: c.detail }) : null,
           v && (v.auth_errors || []).map(String).includes(String(c.name)) ? h("span", { class: "tiny rs-cd rs-cred", text: "hit credential errors" }) : null,
           recorded && inside && inside < checks.length && c.location === "environment" ? h("span", { class: "tiny rs-cd", text: "ran inside its environment" }) : null))) : null,
         null);

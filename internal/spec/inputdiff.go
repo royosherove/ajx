@@ -49,11 +49,158 @@ func CompareInputs(before, after string) (checked, starting InputDiff) {
 	return checked, starting
 }
 
+// SettingsDiff is what the records say about settings that no run keeps.
+type SettingsDiff struct{ Differ, Unknown []string }
+
+// The names of these settings in a compare. Their values are secret or long: only that they differ is said.
+const (
+	EnvValues     = "[env] values"
+	WorkerCommand = "worker command"
+	OwnFolders    = "own agent folders"
+	OtherInputs   = "setup and task inputs"
+	ShellStart    = "shell_startup"
+)
+
+// SettingsSide is one side of a compare: an output folder ("" when it is not
+// known) and the attempts of it that are compared.
+type SettingsSide struct {
+	Out      string
+	Attempts []string
+}
+
+// CompareSettings compares the settings that the attempts of two sides were
+// made with, each value with the share of attempts that had it.
+func CompareSettings(before, after SettingsSide) (d SettingsDiff) {
+	add := func(what string, known, same bool) {
+		if !same {
+			d.Differ = append(d.Differ, what)
+		} else if !known {
+			d.Unknown = append(d.Unknown, what)
+		}
+	}
+	sides := [2]SettingsSide{before, after}
+	var settings [2]M
+	for i, side := range sides {
+		if side.Out == "" {
+			continue
+		}
+		if record := readInputs(side.Out); record["adopted_at"] == nil {
+			settings[i] = util.MapOr(record["settings"])
+		}
+	}
+	// compared tells the values of the attempts apart: nil is "not known", "" is "not set".
+	compared := func(value func(side int, attempt string) any) (known, same bool) {
+		known = true
+		var tally [2]map[any]int
+		for i, side := range sides {
+			tally[i] = map[any]int{}
+			for _, attempt := range side.Attempts {
+				v := value(i, attempt)
+				known = known && v != nil
+				tally[i][v]++
+			}
+		}
+		if !known {
+			return false, true
+		}
+		same = len(tally[0]) == len(tally[1])
+		for v, n := range tally[0] {
+			same = same && n*len(after.Attempts) == tally[1][v]*len(before.Attempts)
+		}
+		return known, same
+	}
+	sameKey := util.S(settings[0]["key"]) != "" && util.S(settings[0]["key"]) == util.S(settings[1]["key"])
+	// Two checkouts of one trial file: the same cells have the same settings, whatever the keys of the digests are.
+	sameCells := !sameKey && util.S(settings[0]["trial_sha256"]) != "" && util.S(settings[0]["trial_sha256"]) == util.S(settings[1]["trial_sha256"])
+	if sameCells {
+		_, sameCells = compared(func(_ int, attempt string) any { return attemptCell(attempt) })
+	}
+	inPlan := func(i int, attempt string) bool { // a cell that is gone from the trial file had the settings of an earlier one
+		cells := util.MapOr(util.MapOr(util.ReadMap(filepath.Join(sides[i].Out, "matrix-plan.json"))["cells_contract"])["cells"])
+		return cells[attemptCell(attempt)] != nil
+	}
+	for _, setting := range [][2]string{{"env", EnvValues}, {"worker", WorkerCommand}} {
+		tag := func(i int, attempt string) any {
+			cell, ok := util.MapOr(settings[i]["cells"])[attemptCell(attempt)].(M)
+			if !ok {
+				return nil
+			}
+			value := util.S(cell[setting[0]])
+			switch {
+			case value != "" && sameCells && inPlan(i, attempt):
+				return "of " + attemptCell(attempt)
+			case value == "set": // there was no key to make a digest with
+				return nil
+			}
+			return value
+		}
+		known, same := compared(tag)
+		if known && !sameKey && !(sameCells && same) { // only whether it is set can be told
+			var set bool
+			_, same = compared(func(i int, attempt string) any {
+				v := tag(i, attempt) != any("")
+				set = set || v
+				return v
+			})
+			known = !set
+		}
+		add(setting[1], known, same)
+	}
+	known, same := compared(func(i int, attempt string) any {
+		if sides[i].Out == "" {
+			return nil
+		}
+		contract := util.MapOr(util.ReadMap(filepath.Join(sides[i].Out, "matrix-plan.json"))["cells_contract"])
+		cell := util.MapOr(util.MapOr(contract["cells"])[attemptCell(attempt)])
+		if value := util.S(cell["shell_startup"]); value != "" && cell["environment"] == nil {
+			return value
+		} else if value != "" { // an environment profile does not apply it
+			return "inherit"
+		}
+		return nil
+	})
+	add(ShellStart, known, same)
+	known, same = compared(func(i int, attempt string) any {
+		marks := attemptFolders(sides[i].Out, attempt)
+		if marks == nil || sides[i].Out == "" {
+			return nil
+		}
+		found := M{} // a cell that looks in more folders, all of them empty, is no other one
+		for folder, mark := range marks {
+			if mark == nil {
+				return nil
+			}
+			if mark != any("none") {
+				found[folder] = mark
+			}
+		}
+		return util.Compact(found)
+	})
+	add(OwnFolders, known, same)
+	inputs := func(out string) (M, bool) {
+		all, ok := util.ReadMap(filepath.Join(out, "matrix-plan.json"))["task_inputs"].(M)
+		rest := M{}
+		for key, value := range all {
+			if key != "verify" && key != "fixture_dir" { // compared by themselves
+				rest[key] = value
+			}
+		}
+		return rest, ok && out != ""
+	}
+	bi, okB := inputs(before.Out)
+	ai, okA := inputs(after.Out)
+	add(OtherInputs, okB && okA, !okB || !okA || util.Compact(bi) == util.Compact(ai))
+	return d
+}
+
 func readSide(out string) inputSide {
 	if out == "" {
 		return inputSide{}
 	}
 	record := readInputs(out)
+	if record["adopted_at"] != nil { // made after the attempts: it says nothing about them
+		return inputSide{}
+	}
 	files := util.MapOr(record["files"])
 	inputs, ok := util.ReadMap(filepath.Join(out, "matrix-plan.json"))["task_inputs"].(M)
 	s := inputSide{key: util.MapOr(record["settings"])["key"], during: util.MapOr(record["during"]), exported: record["ajx_files"]}

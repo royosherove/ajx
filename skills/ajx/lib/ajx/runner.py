@@ -46,7 +46,7 @@ from types import SimpleNamespace
 from . import agent_configuration, envcheck, environments, inputfiles, older, owncopy, plugins, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
-from . import check_truth, held_sign_in, known_values, leftout, util, worker_owner
+from . import check_truth, held_sign_in, known_values, leftout, shellchecks, util, worker_owner
 from .base import TEXT_EVENT_MAX, probe_command, resolve
 from .builtin.generic import IMAGE_RECORD, DockerRunner, image_id
 from .util import (check_stop, child_env, clean, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
@@ -223,7 +223,7 @@ def _record_inputs(c, spec, log):
         if c.record is None:
             log("This output folder has no record of the files and settings its attempts were made with (an older ajx "
                 "made it), so ajx cannot tell whether a file, an [env] value, the worker's command, its permissions or its "
-                "sign-in changed since. From now on it can.")
+                "sign-in changed since. The commands go on saying so; changes from now on are named.")
         elif inputfiles.unrecorded(c, spec):
             log("This output folder has no record of the permissions, the [auth] tables and the product version command its "
                 "attempts were made with (an older ajx made it), so ajx cannot tell whether one of them changed since. "
@@ -2033,6 +2033,7 @@ class Run(held_sign_in.Holder):
                                  **({"attempts_at_once": self.crowd.limit} if self.crowd else {}),  # until the task ends
                                  # tells an ajx that records a runner's container from an older one (older.worker)
                                  "runner_stop": None}
+        self.state["agent_folders"] = inputfiles.agent_folders(self.spec, self.cell)
         self.save()
         problems = specmod.setting_problems(self.spec, self.cell)
         try:
@@ -2197,6 +2198,10 @@ class Run(held_sign_in.Holder):
             if why and not res.get("not_made"):
                 res = {**res, "passed": False, "not_made": True, "detail": f"could not check: {why}"}
                 self.log(f"[{self.run_id}] could not check {check['name']!r}: {why}")
+            missing = shellchecks.program_missing(check, res) if asked and not res.get("not_made") else ""
+            if missing:
+                res = {**res, "detail": f"{res.get('detail', '')}; {missing}", "no_program": missing}
+                self.log(f"[{self.run_id}] check {check['name']}: {known_values.hide_all(missing)}")
             if note and not res.get("not_made"):
                 res = {**res, "detail": f"{res.get('detail', '')}; {note}", "note": note}
                 self.log(f"[{self.run_id}] check {check['name']}: {note}")
@@ -2225,7 +2230,8 @@ class Run(held_sign_in.Holder):
             "note": "ajx reporter verification, run after the task agent stopped; not part of the task",
             "checks_with_auth_errors": [r["name"] for r in results if r.get("auth_errors")],
             "checks_not_made": not_made,
-            "check_notes": [f"{r['name']}: {r['note']}" for r in results if r.get("note")],
+            "check_notes": [f"{r['name']}: {r[key]}" for r in results for key in ("no_program", "note") if r.get(key)],
+            "checks_without_program": [r["name"] for r in results if r.get("no_program")],
             "checks": results})
 
     def _asked_ports(self, check):
@@ -4055,6 +4061,12 @@ def refuse_output(spec, plan=None, stages=None):
             "A check, a command or the worker may depend on them, so the recorded results are not today's, and nothing "
             "was run or checked again; use a new output directory, undo the changes (put a changed or missing "
             "file back, move a new file or a saved output away), or request only cleanup stages to recover the original attempts")
+    if inputs.doubt:
+        raise specmod.SpecError(
+            "it is not known whether the attempts in this output folder are about today's files: an older ajx made them "
+            f"and recorded none, and now this is other: {inputfiles.listing(inputs.doubt)}. Nothing was run or checked again; "
+            "use a new output directory, put back what was there when this ajx first ran here, or request only cleanup "
+            "stages to recover the original attempts")
     for cell, rep in specmod.run_plan(spec) if plan is None else plan:
         Run(spec, cell, rep, None, read_only=True).refuse_place(stages)
     refuse_older_workers(spec, plan)
@@ -4183,7 +4195,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 except Exception as exc:  # noqa: BLE001 - the checks matter more
                     log(f"[{run.run_id}] the pages still show the verdict from before these checks: {exc}")
 
-        changed = inputfiles.listing(inputs_since(spec).changed) if recovery else ""
+        changed = inputfiles.listing(inputs_since(spec).refused()) if recovery else ""
         if changed:
             changed = f"these changed since the attempt was made: {changed}"
         for run in runs:
@@ -4268,7 +4280,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         # Named stages start what they name: the asks are grouped again only when one of them extracted asks.
         kept_only = bool(stages) and not any(run.extracted for run in runs)
         render.matrix_report(spec, synthesize=synthesize and not recovery, kept_only=kept_only, log=log,
-                             changed_since=inputfiles.listing(since.changed))
+                             changed_since=since.since())
     finally:
         release_lock(lock)
     return meta

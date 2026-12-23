@@ -1205,7 +1205,7 @@ def _progress_text(rid, stage, status, d, st, mark, spec=None):
         v = read_json(d / "verify.json", {}) or {}
         if not v:
             return f"{rid}: verification recorded no results"
-        doubt = envcheck.verdict_doubt(v.get("outcome"), v.get("checks_with_auth_errors"), st, v.get("check_notes"))
+        doubt = envcheck.verdict_doubt(v.get("outcome"), v.get("checks_with_auth_errors"), st, v)
         passed = f"({v.get('passed')}/{v.get('total')} checks passed{'; ' if doubt else ''}{doubt})"
         if envcheck.task_outcome(v.get("outcome"), st) == "worker_failed":
             return f"{rid}: not verified: {envcheck.worker_problem(st)} {passed}"
@@ -1431,9 +1431,10 @@ def _run_view(spec, out, rid, planned, feed_limit):
             "outcome": envcheck.task_outcome(verify.get("outcome"), st), "passed": verify.get("passed"), "total": verify.get("total"),
             # when a later check was cut, the earlier ones do not count, nor does what they met
             "auth_errors": [] if envcheck.was_cut(st) else verify.get("checks_with_auth_errors") or [],
-            "doubt": envcheck.verdict_doubt(verify.get("outcome"), verify.get("checks_with_auth_errors"), st, verify.get("check_notes")) or None,
-            "checks": [{"name": c.get("name"), "passed": c.get("passed"), "detail": _clip(c.get("detail"), 200),
-                        "not_made": bool(c.get("not_made")), "location": c.get("location") or (c.get("definition") or {}).get("location")}
+            "doubt": envcheck.verdict_doubt(verify.get("outcome"), verify.get("checks_with_auth_errors"), st, verify) or None,
+            "without_program": [] if envcheck.was_cut(st) else envcheck.without_program(verify), "worker_problem": envcheck.worker_problem(st) or "",
+            "checks": [{"name": c.get("name"), "passed": c.get("passed"), "detail": _clip(c.get("detail"), 400),
+                        "not_made": bool(c.get("not_made")), "no_program": bool(c.get("no_program")), "location": c.get("location") or (c.get("definition") or {}).get("location")}
                        for c in ([] if envcheck.was_cut(st) else verify.get("checks") or [])]},
         "teardown": teardown, "still_running": (st.get("teardown") or {}).get("still_running") or [],
         "teardown_commands": [{"cmd": _clip(c.get("cmd"), 200), "exit_code": c.get("exit_code"),
@@ -1571,9 +1572,9 @@ def _output(spec, out, runs):
         elif may_run := [f"{r['id']}: {r['worker_may_run']}" for r in runs if r["worker_may_run"]]:
             kind = "worker"
             blocker = "Worker cleanup is not confirmed. " + "\n".join(may_run)
-        elif since.changed:
+        elif since.refused():
             kind = "changed"
-            blocker = (f"This changed after this output folder was started: {inputfiles.listing(since.changed)}. The worker or a "
+            blocker = (f"This changed after this output folder was started: {inputfiles.listing(since.refused())}. The worker or a "
                        "check may depend on it, so the recorded results are not today's. Use a fresh output folder, or "
                        "undo the change.")
         elif planned and len(done) == len(planned):
