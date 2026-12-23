@@ -727,8 +727,9 @@ def reconcile(trial, entries, skip=()):
     req = _dropped_start(entries)
     # Read again now that the process is gone: its last line may be the run it started.
     now_ = read_entries(trial)[0] if req and not _alive(req["pid"]) else []
-    if _dropped_start(now_) and not active_job(trial, now_, output_dir(trial)):
-        _record_dropped(trial, "the console ended" if req.get("actor") == "user" else "the command that asked for it ended")
+    if req and _dropped_start(now_, req["pid"]) and not active_job(trial, now_, output_dir(trial)):
+        _record_dropped(trial, "the console ended" if req.get("actor") == "user" else "the command that asked for it ended",
+                        req["pid"])
         changed = True
     for e in started:
         if e["n"] in finished or int(e["pid"]) in skip or _job_alive(e):
@@ -2128,9 +2129,14 @@ def agents(ids):
 def _planned_reps(spec, entries):
     """The number of attempts the person planned. Run again raises `repetitions` for each attempt it adds; a
     fresh folder starts over with what was planned, unless somebody set the number after that."""
-    now_ = spec["trial"]["repetitions"]
+    now_, undone = spec["trial"]["repetitions"], 0
     for e in reversed(entries):
         kind = e.get("kind")
+        if undone and kind in ("attempt_added", "fresh_output"):
+            undone -= 1   # AJX took this edit back
+            continue
+        if kind == "again_undone":
+            undone += 1
         if kind == "attempt_added":
             planned = e.get("planned")
             return planned if isinstance(planned, int) and planned > 0 and e.get("repetitions") == now_ else now_
@@ -2236,33 +2242,41 @@ def _check_again(trial, actor, plan, text):
         candidate.unlink(missing_ok=True)
 
 
-def _dropped_start(entries):
+def _dropped_start(entries, pid=None):
     """A start somebody asked for that neither ran nor was refused: its process, `pid` in the entry, has to
-    say which it was before it ends."""
-    req = _last(entries, "start_requested", "restart_requested", "run_again")
-    if not req or not req.get("pid"):
-        return None
-    # An approval is written right before the launch: from there on the run speaks for itself.
-    ended = any(e["n"] > req["n"] and (e.get("kind") == "approved" or e.get("kind") == "job_started" and e.get("job") == "run" or e.get("kind") == "start_blocked"
-                                       and e.get("actor") in (req.get("actor"), "console"))   # not a refusal of somebody else's start
-                for e in entries)
-    return None if ended else req
+    say which it was before it ends. With a pid: the last one that process owes."""
+    req = None
+    for e in entries:
+        kind = e.get("kind")
+        if kind in ("start_requested", "restart_requested", "run_again"):
+            if e.get("pid") is not None and pid in (None, e["pid"]):
+                req = e
+            elif pid is None:
+                req = None
+        elif kind == "approved" or kind == "job_started" and e.get("job") == "run":
+            req = None   # an approval is written right before the launch: from there on the run speaks for itself
+        elif kind == "start_blocked" and req and (e.get("actor") == req.get("actor") or e.get("actor") == "console"
+                                                  and e.get("pid") in (None, req["pid"])):
+            req = None   # not a refusal of somebody else's start
+    return req
 
 
 def _own_start(entries):
     """Whether this process still owes such a start."""
-    return (_dropped_start(entries) or {}).get("pid") == os.getpid()
+    return _dropped_start(entries, os.getpid()) is not None
 
 
-def _record_dropped(trial, how):
-    record(trial, "console", "start_blocked", dropped=True,
-           reason=f"{how} before the run began, so nothing was started")
+def _record_dropped(trial, how, pid):
+    """The line for a start that process pid did not make; the text it still checked goes."""
+    record(trial, "console", "start_blocked", dropped=True, pid=pid, reason=f"{how} before the run began, so nothing was started")
+    for path in state_dir(trial).glob(f"again-{pid}-*"):
+        path.unlink(missing_ok=True)
 
 
 def _start_waits(trial, entries):
     """Whether the console of this trial still owes a start: closing it would drop that."""
-    req = _dropped_start(entries)
-    return bool(req) and req["pid"] == (read_json(_server_path(trial), {}) or {}).get("pid")
+    pid = (read_json(_server_path(trial), {}) or {}).get("pid")
+    return pid is not None and _dropped_start(entries, pid) is not None
 
 
 def _start_dropped(entries):
@@ -3198,7 +3212,7 @@ def _end_starts(trial, app):
     app.gate.close()
     if Path(trial).exists():
         if _own_start(read_entries(trial)[0]):
-            _record_dropped(trial, "the console was closed")
+            _record_dropped(trial, "the console was closed", os.getpid())
 
 
 def serve(trial, port=0, open_browser=False, idle=IDLE_SECONDS, announce=print, foreground=False):

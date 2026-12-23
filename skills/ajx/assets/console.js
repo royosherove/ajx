@@ -367,7 +367,8 @@
     return h("div", { class: "warnbox", "data-key": "plan-changed" }, h("b", { text: "The plan changed since you looked at it" }),
       h("ul", { class: "list" }, planChanges(s).map((c) => h("li", {}, c.text,
         c.lines.length ? h("pre", { class: "logtail", "data-scroll": "plan-lines", tabindex: "0", text: c.lines.slice(0, 200).join("\n") + (c.lines.length > 200 ? `\n… and ${c.lines.length - 200} more lines` : "") }) : null))),
-      h("p", { class: "small", style: "margin:4px 0 8px", text: "The change was not made on this page: your agent, an editor or another tab made it. Nothing starts from this page until you have seen it." }),
+      h("p", { class: "small", style: "margin:4px 0 8px", text: (Object.keys(ui.own || {}).length ? "This lists what you saved here together with what changed beside it: by your agent, an editor or another tab, or because a setting you saved leads to other files."
+        : "The change was not made on this page: your agent, an editor or another tab made it.") + " Nothing starts from this page until you have seen it." }),
       h("button", { type: "button", "data-key": "plan-seen", "data-fk": "plan-seen", onclick: () => { takeSeen(s); render(true); } }, "I have seen the changes"));
   }
 
@@ -393,7 +394,7 @@
   function droppedNotice(s) {
     const d = s.start_dropped;
     return !d || ACTIVE.includes(s.process.state) ? null : h("div", { class: "warnbox", "data-key": "start-dropped" },
-      h("b", { text: "Your last start did not happen. " }), `At ${clock(d.at)}: ${d.reason}. To start it, press the button on the Plan tab again.`);
+      h("b", { text: "Your last start did not happen. " }), `At ${clock(d.at)}: ${d.reason}. If you still want it, ask for it again on the Plan tab.`);
   }
 
   // The plan Restart names: the one the Plan tab last showed, or the one last approved (after a

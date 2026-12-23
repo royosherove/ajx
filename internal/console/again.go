@@ -52,10 +52,17 @@ func repetitions(sp M) int { return util.Int(util.Get(sp, "trial", "repetitions"
 // attempt it adds; a fresh folder starts over with what was planned, unless somebody set the number
 // after that.
 func plannedReps(sp M, entries []M) int {
-	now := repetitions(sp)
+	now, undone := repetitions(sp), 0
 	for i := len(entries) - 1; i >= 0; i-- {
 		e := entries[i]
-		switch util.S(e["kind"]) {
+		kind := util.S(e["kind"])
+		if undone > 0 && (kind == "attempt_added" || kind == "fresh_output") {
+			undone-- // AJX took this edit back
+			continue
+		}
+		switch kind {
+		case "again_undone":
+			undone++
 		case "attempt_added":
 			if n, ok := intOf(e["planned"]); ok && n > 0 && util.Int(e["repetitions"], 0) == now {
 				return n
@@ -159,36 +166,48 @@ func Starts(trial string) (start, same, fresh, reports []string) {
 const dropped = "%s before the run began, so nothing was started"
 
 // droppedStart is a start somebody asked for that neither ran nor was refused: its process, `pid` in
-// the entry, has to say which it was before it ends.
-func droppedStart(entries []M) M {
-	req := last(entries, "start_requested", "restart_requested", "run_again")
-	if req == nil || req["pid"] == nil {
-		return nil
-	}
+// the entry, has to say which it was before it ends. With a pid: the last one that process owes.
+func droppedStart(entries []M, pid any) M {
+	var req M
 	for _, e := range entries {
-		// An approval is written right before the launch: from there on the run speaks for itself.
-		if entryN(e) > entryN(req) && (e["kind"] == "approved" || e["kind"] == "job_started" && e["job"] == "run" ||
-			e["kind"] == "start_blocked" && (eq(e["actor"], req["actor"]) || e["actor"] == "console")) { // not a refusal of somebody else's start
-			return nil
+		switch util.S(e["kind"]) {
+		case "start_requested", "restart_requested", "run_again":
+			if e["pid"] != nil && (pid == nil || eq(e["pid"], pid)) {
+				req = e
+			} else if pid == nil {
+				req = nil
+			}
+		case "approved": // written right before the launch: from there on the run speaks for itself
+			req = nil
+		case "job_started":
+			if e["job"] == "run" {
+				req = nil
+			}
+		case "start_blocked": // not a refusal of somebody else's start
+			if req != nil && (eq(e["actor"], req["actor"]) || e["actor"] == "console" && (e["pid"] == nil || eq(e["pid"], req["pid"]))) {
+				req = nil
+			}
 		}
 	}
 	return req
 }
 
 // ownStart is whether this process still owes such a start.
-func ownStart(entries []M) bool {
-	req := droppedStart(entries)
-	return req != nil && eq(req["pid"], os.Getpid())
-}
+func ownStart(entries []M) bool { return droppedStart(entries, os.Getpid()) != nil }
 
-func recordDropped(trial, how string) {
-	record(trial, "console", "start_blocked", M{"reason": fmt.Sprintf(dropped, how), "dropped": true})
+// recordDropped writes the line for a start that process pid did not make, and removes the text it still checked.
+func recordDropped(trial, how string, pid any) {
+	record(trial, "console", "start_blocked", M{"reason": fmt.Sprintf(dropped, how), "dropped": true, "pid": pid})
+	left, _ := filepath.Glob(filepath.Join(StateDir(trial), "again-"+py(pid)+"-*"))
+	for _, path := range left {
+		os.Remove(path)
+	}
 }
 
 // startWaits is whether the console of this trial still owes a start: closing it would drop that.
 func startWaits(trial string, entries []M) bool {
-	req := droppedStart(entries)
-	return req != nil && eq(req["pid"], readMap(serverPath(trial))["pid"])
+	pid := readMap(serverPath(trial))["pid"]
+	return pid != nil && droppedStart(entries, pid) != nil
 }
 
 // startDropped is the last start when it was dropped, until somebody asks for another; else nil.

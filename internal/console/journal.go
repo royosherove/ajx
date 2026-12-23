@@ -307,14 +307,14 @@ func reconcile(trial string, entries []M, skip map[int]bool) bool {
 	started, finished := jobs(entries)
 	changed := false
 	// shortcut: a pid that another process has taken since hides a dropped start; keep the start time too if that is ever seen.
-	if req := droppedStart(entries); req != nil && !alive(req["pid"]) {
+	if req := droppedStart(entries, nil); req != nil && !alive(req["pid"]) {
 		// Read again now that the process is gone: its last line may be the run it started.
-		if now, _ := readEntries(trial, 0); droppedStart(now) != nil && activeJob(trial, now, outputDir(trial, nil)) == nil {
+		if now, _ := readEntries(trial, 0); droppedStart(now, req["pid"]) != nil && activeJob(trial, now, outputDir(trial, nil)) == nil {
 			how := "the console ended"
 			if req["actor"] != "user" {
 				how = "the command that asked for it ended"
 			}
-			recordDropped(trial, how)
+			recordDropped(trial, how, req["pid"])
 			changed = true
 		}
 	}

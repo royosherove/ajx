@@ -765,7 +765,7 @@ func (s *server) finish() {
 	if exists(s.app.trial) {
 		entries, _ := readEntries(s.app.trial, 0)
 		if ownStart(entries) {
-			recordDropped(s.app.trial, "the console was closed")
+			recordDropped(s.app.trial, "the console was closed", os.Getpid())
 		}
 	}
 	info := readMap(serverPath(s.app.trial))

@@ -1482,6 +1482,25 @@ class OneYesTest(ServerCase):
         console.record(self.trial, "user", "start_requested", pid=os.getpid())
         self.assertIsNone(console.snapshot(self.trial)["start_dropped"])
 
+    def test_each_process_owes_its_own_start(self):
+        gone = self._dead_pid()
+        console.record(self.trial, "user", "run_again", pid=os.getpid())
+        console.record(self.trial, "agent", "run_again", pid=gone)
+        stray = console.state_dir(self.trial) / f"again-{gone}-1-trial.toml"
+        stray.write_text("")
+        entries = lambda: console.read_entries(self.trial)[0]  # noqa: E731
+        self.assertTrue(console.reconcile(self.trial, entries()))
+        self.assertEqual((stray.exists(), console._own_start(entries())), (False, True))
+        console.record(self.trial, "user", "start_blocked", reason="not ready")
+        self.assertEqual((console._own_start(entries()), console.reconcile(self.trial, entries())), (False, False))
+
+    def test_an_edit_that_was_taken_back_does_not_count(self):
+        spec = {"trial": {"repetitions": 2}}
+        for undone in ("attempt_added", "fresh_output"):
+            self.assertEqual(console._planned_reps(spec, [
+                {"kind": "attempt_added", "repetitions": 2, "planned": 1},
+                {"kind": undone, "repetitions": 3, "planned": 1}, {"kind": "again_undone"}]), 1)
+
     def test_a_full_folder_refuses_before_anything_is_stopped_or_named(self):
         self._reps(console.MAX_ATTEMPTS)
         self.assertEqual([len(x) for x in console.starts(self.trial)[1:3]], [0, console.MAX_ATTEMPTS])

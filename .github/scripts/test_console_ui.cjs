@@ -581,12 +581,14 @@ test("Start waits after a change the person has not seen, and says what changed"
   assert.ok("disabled" in descendants(ui.runAgainBox({ ...next, output: { ...next.output, attempts_exist: true } })).find((n) => n.textContent === "Run again here").attributes);
   // While a start is checked nothing can be pressed.
   assert.equal(ui.holdNotice({ ...next, process: { state: "checking" } }), null);
+  assert.match(notice.textContent, /The change was not made on this page/);
   // A save made on this page is the person's own; one more change by somebody else is not.
   ui.ownWrite("trial", "t1", "t2");
   ui.ownWrite("prompt", "p1", "p2");
   const mine = idle({ plan: { ...next.plan, parts: parts({ trial: "t2", prompt: "p2" }) } });
   ui.markPlanSeen({ ...mine, plan: { ...mine.plan, parts: parts({ trial: "t2", prompt: "p2", plugins: "g2" }) } });
   assert.equal(page.seenPlan, SHA("a"));
+  assert.match(ui.holdNotice(next).textContent, /what you saved here together with what changed beside it/, "never says that somebody else made the person's own save");
   ui.markPlanSeen({ ...mine, plan: { ...mine.plan, parts: parts({ trial: "t9", prompt: "p2" }) } });
   assert.equal(page.seenPlan, SHA("a"));
   ui.markPlanSeen(mine);

@@ -1,6 +1,7 @@
 package console
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -265,6 +266,37 @@ func TestAStartThatReachedItsLaunchIsNotCalledDropped(t *testing.T) {
 	record(d.trial, "user", "approved", M{"plan": *d.plan()})
 	if snap, _ := snapshot(d.trial, 0, nil); snap["start_dropped"] != nil || d.count("start_blocked") != 0 {
 		t.Fatalf("%v", d.kinds())
+	}
+}
+
+func TestEachProcessOwesItsOwnStart(t *testing.T) {
+	d := newDemo(t, "0")
+	gone := deadPid(t)
+	record(d.trial, "user", "run_again", M{"pid": os.Getpid()})
+	record(d.trial, "agent", "run_again", M{"pid": gone})
+	stray := filepath.Join(StateDir(d.trial), fmt.Sprintf("again-%d-1-trial.toml", gone))
+	_ = os.WriteFile(stray, nil, 0o600)
+	entries, _ := readEntries(d.trial, 0)
+	if !reconcile(d.trial, entries, nil) || isFile(stray) {
+		t.Fatal("the killed command was not told, or left its text")
+	}
+	if entries, _ = readEntries(d.trial, 0); !ownStart(entries) {
+		t.Fatal("the page's own start was forgotten")
+	}
+	record(d.trial, "user", "start_blocked", M{"reason": "not ready"})
+	if entries, _ = readEntries(d.trial, 0); ownStart(entries) || reconcile(d.trial, entries, nil) {
+		t.Fatal("a refused start is still owed")
+	}
+}
+
+func TestAnEditThatWasTakenBackDoesNotCount(t *testing.T) {
+	d := newDemo(t, "0")
+	sp := withReps(d.spec(), 2)
+	added := M{"kind": "attempt_added", "repetitions": 2, "planned": 1}
+	for _, undone := range []string{"attempt_added", "fresh_output"} {
+		if n := plannedReps(sp, []M{added, {"kind": undone, "repetitions": 3, "planned": 1}, {"kind": "again_undone"}}); n != 1 {
+			t.Errorf("%s: %d", undone, n)
+		}
 	}
 }
 
