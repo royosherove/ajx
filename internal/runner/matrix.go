@@ -46,7 +46,7 @@ func RunMatrix(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if err := CheckStart(sp, o); err != nil {
 		return nil, err
 	}
-	l, err := AcquireMatrixLock(util.S(util.Get(sp, "trial", "output_dir")))
+	l, err := AcquireMatrixLock(util.S(util.Get(sp, "trial", "output_dir")), util.S(sp["_output_name"]))
 	if err != nil {
 		return nil, err
 	}
@@ -294,6 +294,9 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := run.placeProblem(o.Stages); err != nil { // first: a copy's worker belongs to another folder
+			return nil, err
+		}
 		if reason := util.OlderWorker(run.State, run.RunDir); reason != "" {
 			if len(ids) > 0 {
 				reason = run.RunID + ": " + reason
@@ -323,6 +326,14 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 		}
 		if len(blocked) > 0 {
 			return nil, &StageRefusalError{RunID: run.RunID, Stages: blocked}
+		}
+		if util.Contains(o.Stages, "verify") {
+			if _, refusal := run.checkAgain(); refusal != "" {
+				if len(plan) > 1 {
+					refusal += ". Nothing was done for the other attempts: name those you mean with --runs"
+				}
+				return nil, &StageRefusalError{RunID: run.RunID, Stages: []string{"verify"}, Reason: refusal}
+			}
 		}
 	}
 	return &matrixInspection{trial: trial, meta: meta, profiles: profiles,
@@ -387,6 +398,28 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 				return nil, err
 			}
 			runs = append(runs, run)
+		}
+		var mu sync.Mutex
+		changed := ""
+		if recovery {
+			if changed = spec.InputList(InputsSince(sp).Changed); changed != "" {
+				changed = "these changed since the attempt was made: " + changed
+			}
+		}
+		for _, run := range runs {
+			run.changed = changed
+			if recovery && changed == "" && run.Auth != nil {
+				if problems := run.Auth.Problems(nil); len(problems) > 0 {
+					run.changed = "its sign-in is not ready here: " + strings.Join(problems, "; ")
+				}
+			}
+			run.pages = func() {
+				mu.Lock()
+				defer mu.Unlock()
+				if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: true, KeptOnly: true, Log: func(string) {}, Ctx: ctx}); err != nil {
+					logf(fmt.Sprintf("[%s] the pages still show the verdict from before these checks: %v", run.RunID, err))
+				}
+			}
 		}
 	}
 	if !recovery {
@@ -457,8 +490,13 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		return meta, nil
 	}
 	err = runAll(ctx, runs, parallel, o.Stages, o.KeepWorkspace)
+	for _, run := range runs {
+		if left := LeftRunning(run.State, run.RunDir); left != "" && err != nil { // else the status after the run says it
+			log(fmt.Sprintf("[%s] %s", run.RunID, left))
+		}
+	}
 	since := InputsSince(sp)
-	if !recovery { // cleanup makes no verdict
+	if !recovery || slices.ContainsFunc(runs, func(r *Run) bool { return util.Contains(r.wanted, "verify") }) { // cleanup makes no verdict
 		since.NoteEnd(sp)
 	}
 	if err != nil {
@@ -467,7 +505,10 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if ctx.Err() != nil {
 		return meta, &interruptError{}
 	}
-	if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: o.Synthesize && !recovery, Log: log, Ctx: ctx,
+	// Named stages start what they name: the asks are grouped again only when one of them extracted asks.
+	extracted := slices.ContainsFunc(runs, func(r *Run) bool { return r.extracted })
+	if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: o.Synthesize && !recovery,
+		KeptOnly: len(o.Stages) > 0 && !extracted, Log: log, Ctx: ctx,
 		ChangedSince: spec.InputList(since.Changed)}); err != nil {
 		if util.Interrupted(err) || ctx.Err() != nil {
 			return meta, &interruptError{}

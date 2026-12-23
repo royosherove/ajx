@@ -13,9 +13,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	ajx "github.com/royosherove/ajx"
 	"github.com/royosherove/ajx/internal/envcheck"
@@ -36,13 +38,16 @@ type M = util.M
 var Stages = []string{"prepare", "execute", "verify", "teardown", "normalize", "narrate", "release", "extract",
 	"measure", "render", "archive"}
 
-// LeftContainer names the container a run could not confirm removed, and the
-// one command that removes it. "" when there is none, or it is kept on purpose.
+// LeftContainer names the container a run could not confirm removed, or keeps
+// for its cleanup, and the one command that ends it. "" when there is none.
 func LeftContainer(state M, runID string) string {
 	environment, cleanup := rec(state["environment"]), rec(state["environment_cleanup"])
 	name := util.S(environment["name"])
-	if name == "" || len(cleanup) == 0 || cleanup["confirmed"] == true || cleanup["status"] == "deferred_teardown" {
+	if name == "" || len(cleanup) == 0 || cleanup["confirmed"] == true {
 		return ""
+	}
+	if cleanup["status"] == "deferred_teardown" {
+		return keptContainer(name, environment, runID)
 	}
 	if strings.Contains(util.S(cleanup["error"]), "ownership labels do not match") {
 		return "container " + name + " does not carry this run's labels, so ajx did not touch it; look at it before you remove it"
@@ -52,11 +57,44 @@ func LeftContainer(state M, runID string) string {
 		docker += " --host " + util.ShellQuote(host)
 	}
 	again := " --stages release,archive`"
-	if util.Get(state, "stages", "teardown", "status") == "error" { // it never ran: a plain rerun runs it first
-		again = "`"
+	if util.Get(state, "stages", "teardown", "status") == "error" { // it never ran: it comes first
+		again = " --stages teardown,release,render,archive`"
 	}
 	return "container " + name + " is not confirmed removed and may still run: remove it with `" + docker + " rm -f " + name +
 		"`, or let ajx try again: `ajx run <trial> --runs " + runID + again
+}
+
+// keptContainer: its [[teardown]] is not done, and only that container can run
+// it again. "" once its lifetime is over.
+func keptContainer(name string, environment M, runID string) string {
+	expires, timed := util.Num(environment["expires_at"])
+	if util.S(environment["backend"]) != "container" || timed && float64(time.Now().Unix()) >= expires {
+		return ""
+	}
+	until := ""
+	if timed {
+		until = " It ends by itself at " + time.Unix(int64(expires), 0).UTC().Format("2006-01-02 15:04") + " UTC."
+	}
+	return "container " + name + " was left running on purpose: its [[teardown]] did not succeed, and only this container can run it again. " +
+		"After fixing the cause: `ajx run <trial> --runs " + runID + " --stages teardown,release,render,archive`. To end the container " +
+		"without that cleanup: `ajx run <trial> --runs " + runID + " --stages release,render,archive`." + until
+}
+
+// RepairCommand makes again what is missing of one attempt's report, and starts nothing for another
+// attempt: the named stages when what they are made from is there, else what is left of a report that
+// was stopped. "" when the attempt's task never ran. stages maps each stage to its status.
+func RepairCommand(stages M, runID, named string) string {
+	from := "measure"
+	if strings.HasPrefix(named, "extract") {
+		from = "narrate"
+	}
+	switch {
+	case stages[from] == "done":
+		return "`ajx run <trial> --runs " + runID + " --stages " + named + "`"
+	case stages["execute"] == "done" || stages["execute"] == "error" || stages["execute"] == "interrupted":
+		return "`ajx run <trial> --runs " + runID + "`"
+	}
+	return ""
 }
 
 const containerGone = "its container is removed, so the commands that ran in it cannot be repeated"
@@ -490,7 +528,15 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 			inventory[key] = value
 		}
 	}
-	for _, l := range CredentialLimitations(env, verify, rec(state["teardown"])) {
+	if note := util.S(ex["docker_note"]); note != "" {
+		limitations = append(limitations, note)
+	}
+	cleanup := "teardown,render"
+	if util.Truthy(state["environment"]) {
+		cleanup = "teardown,release,render,archive"
+	}
+	redo := fmt.Sprintf("redo with ajx run trial.toml --runs %s-r%d --stages %s", util.Str(cellM["id"]), rep, cleanup)
+	for _, l := range CredentialLimitations(env, verify, rec(state["teardown"]), redo) {
 		limitations = append(limitations, l)
 	}
 	profiles, err := profileRecords(sc, runDir, state, cellM, nil)
@@ -577,9 +623,17 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 		for _, c := range checks {
 			names = append(names, pyfmt.Str(pyfmt.Index(c, "name")))
 		}
-		scope = fmt.Sprintf("%s/%s ajx checks passed; ", pyfmt.Str(getd(verify, "passed", int64(0))),
-			pyfmt.Str(getd(verify, "total", int64(0)))) + strings.Join(names, "; ")
-		if problem := envcheck.WorkerProblem(state); problem != "" {
+		left := ""
+		if n := len(util.List(verify["checks_not_made"])); n > 0 {
+			left = fmt.Sprintf(", %d could not be made", n)
+		}
+		scope = fmt.Sprintf("%s/%s ajx checks passed%s; ", pyfmt.Str(getd(verify, "passed", int64(0))),
+			pyfmt.Str(getd(verify, "total", int64(0))), left) + strings.Join(names, "; ")
+		problem := envcheck.WorkerProblem(state)
+		if envcheck.TaskOutcome(verify["outcome"], state) == "check_cut" {
+			problem = envcheck.CheckCut
+		}
+		if problem != "" {
 			scope = problem + "; " + scope
 		}
 	}
@@ -701,10 +755,9 @@ func TeardownRecord(state, sp M) M {
 
 // CredentialLimitations are limitations for anything that makes the recorded
 // environment, verification or cleanup untrustworthy.
-func CredentialLimitations(env, verify, teardown M) []string {
+func CredentialLimitations(env, verify, teardown M, redo string) []string {
 	var out []string
 	if problem, ok := TeardownProblems[util.S(rec(teardown)["status"])]; ok {
-		redo := "redo with --stages teardown,render"
 		if TeardownGone(env) {
 			redo = containerGone
 		}
@@ -732,7 +785,8 @@ func reviewStatus(sc *pyfmt.Scope, runDir string, state M) (string, error) {
 	_, statErr := os.Stat(filepath.Join(runDir, "journey.md"))
 	jp := state["journey_provenance"]
 	journeyOK := statErr == nil && jp != nil && !pyfmt.Equal(jp, "unavailable")
-	if journeyOK && pyfmt.Equal(asks["extraction_status"], "ok") {
+	// later_extraction: a later try brought nothing, so these asks are those of before
+	if journeyOK && pyfmt.Equal(asks["extraction_status"], "ok") && !util.Truthy(asks["later_extraction"]) {
 		return "ready", nil
 	}
 	return "incomplete", nil
@@ -901,10 +955,22 @@ func AsksMarkdown(run, asksData, tel M) (md string, err error) {
 			"overlap is visible (run-level totals in measurements.json count each event once). Priorities are " +
 			"rationales, not scores.", ""}
 	status := pyfmt.Str(getd(asksData, "extraction_status", "unknown"))
+	stages := rec(run["stages"])
+	again := "Extract them again with `ajx run <trial> --runs " + pyfmt.Str(ix(run, "run_id")) + " --stages extract,measure,render`: " +
+		"one reporter model call for this attempt, and one more to group the asks when two or more attempts have some."
 	switch {
+	case stages["narrate"] != nil && stages["narrate"] != "done" && !(status == "ok" && !util.Truthy(asksData["later_extraction"])):
+		again = "Try the journey and the asks again with `ajx run <trial> --runs " + pyfmt.Str(ix(run, "run_id")) + "`: up to three model " +
+			"calls for this attempt, and one more to group the asks when two or more attempts have some."
+	case strings.HasPrefix(status, "skipped"):
+		again = "There is no journey to extract them from, so a rerun makes none."
+	}
+	switch {
+	case status == "ok" && util.Truthy(asksData["later_extraction"]):
+		lines = append(lines, "## The last extraction did not end well", "", "The asks below are those of an earlier extraction. "+again, "")
 	case !pyfmt.Equal(getd(asksData, "extraction_status", "unknown"), "ok"):
 		lines = append(lines, "## Extraction did not complete", "", "Status: **"+status+"**. No asks were extracted; this is a reporting "+
-			"failure, not evidence of a clean run. Rerun with `ajx run <trial> --stages extract,measure,render`.", "")
+			"failure, not evidence of a clean run. "+again, "")
 	case util.Truthy(asksData["no_obstacles_observed"]) && len(asks) == 0:
 		lines = append(lines, "## No obstacles observed", "", "The journey and telemetry show no supported ask. This is a legitimate result.", "")
 	case len(asks) == 0:
@@ -1031,16 +1097,27 @@ func readText(path string) (string, error) {
 	return string(data), nil
 }
 
-// markDeadWorker corrects the outcome that an older ajx saved as "succeeded"
-// for a run whose worker did not end well; it reports whether it did so.
-func markDeadWorker(run, state M) bool {
+// correctOutcome corrects a saved outcome that does not hold: an older ajx
+// saved "succeeded" for a run whose worker did not end well, or a later check
+// did not finish. It reports whether it did so.
+func correctOutcome(run, verify, state M) bool {
 	saved := run["task_outcome_verified"]
-	outcome := envcheck.TaskOutcome(saved, state)
+	now, scope := saved, pyfmt.Str(run["verification_scope"])
+	if saved == "check_cut" { // the checks can have finished since
+		now, scope = util.Or(verify["outcome"], saved), strings.TrimPrefix(scope, envcheck.CheckCut+"; ")
+	}
+	outcome := envcheck.TaskOutcome(now, state)
 	if outcome == saved {
 		return false
 	}
 	run["task_outcome_verified"] = outcome
-	run["verification_scope"] = envcheck.WorkerProblem(state) + "; " + pyfmt.Str(run["verification_scope"])
+	why := envcheck.WorkerProblem(state)
+	if outcome == "check_cut" {
+		why = envcheck.CheckCut
+	}
+	if run["verification_scope"] = scope; why != "" {
+		run["verification_scope"] = why + "; " + scope
+	}
 	return true
 }
 
@@ -1055,19 +1132,21 @@ func noteOlderWorker(run, state M, runDir string) {
 	}
 }
 
-// RefreshOutcome renders the pages of a run again when an older ajx saved it
-// as "succeeded" although its worker did not end well: the matrix links to
-// them and an export copies them. Any other run is left as it is.
+// RefreshOutcome renders the pages of a run again when the outcome they show
+// does not hold (see correctOutcome): the matrix links to them and an export
+// copies them. Any other run is left as it is.
 func RefreshOutcome(runDir string) error {
 	run, err := util.ReadMapStrict(filepath.Join(runDir, "run.json"))
-	if err != nil || !markDeadWorker(run, util.ReadMap(filepath.Join(runDir, "state.json"))) {
+	if err != nil || !correctOutcome(run, util.ReadMap(filepath.Join(runDir, "verify.json")), util.ReadMap(filepath.Join(runDir, "state.json"))) {
 		return nil // a file that cannot be read is named by its own reader
 	}
 	if err := RunReport(runDir); err != nil {
-		return fmt.Errorf("an older ajx saved this run as succeeded although its worker failed, and its pages could not be rendered again: %w", err)
+		return fmt.Errorf("the saved outcome of this run does not hold (its worker failed, or its last check has not finished), and its pages could not be rendered again: %w", err)
 	}
 	return nil
 }
+
+var digestOutcome = regexp.MustCompile(`(?m)( checks passed -> )\w+$`)
 
 // RunReport renders asks.md, report.html and pretty-journey.html for a run
 // and refreshes run.json's profile records, artifacts and review status.
@@ -1096,7 +1175,7 @@ func RunReport(runDir string, changedSince ...string) (err error) {
 	if err != nil {
 		return err
 	}
-	markDeadWorker(run, state)
+	correctOutcome(run, util.ReadMap(filepath.Join(runDir, "verify.json")), state)
 	noteOlderWorker(run, state, runDir)
 	profiles, err := profileRecords(sc, runDir, state, nil, run)
 	if err != nil {
@@ -1146,8 +1225,11 @@ func RunReport(runDir string, changedSince ...string) (err error) {
 	if err != nil {
 		return err
 	}
-	if envcheck.TaskOutcome("succeeded", state) != "succeeded" { // digest.md of an older ajx
+	switch envcheck.TaskOutcome("succeeded", state) { // the digest was made before
+	case "worker_failed":
 		digest = strings.Replace(digest, " checks passed -> succeeded\n", " checks passed -> worker_failed\n", 1)
+	case "check_cut":
+		digest = digestOutcome.ReplaceAllString(digest, "${1}check_cut")
 	}
 	summary := rec(meas["task_summary"])
 	agent, product := rec(run["agent"]), rec(run["product"])
@@ -1366,6 +1448,7 @@ func listRuns(runsDir string) ([]string, error) {
 type MatrixOpts struct {
 	Synthesize   bool
 	Fresh        bool            // make a new synthesis even when the kept one is current
+	KeptOnly     bool            // show the kept synthesis when it is current; never call the model
 	Log          func(string)    // nil = print to stdout
 	Ctx          context.Context // cancels the synthesis reporter call
 	ChangedSince string          // files that changed after the attempts were made (spec.InputList)
@@ -1484,12 +1567,12 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	var clusters []M
 	clustersSet := false
 	if o.Synthesize && (len(rows) > 1 || o.Fresh) {
-		c, err := synthesize(goCtx, sp, out, rows, o.Fresh, log)
+		c, err := synthesize(goCtx, sp, out, rows, o, log)
 		if err != nil {
 			if util.Interrupted(err) {
 				return nil, err
 			}
-			log("synthesis skipped: " + err.Error())
+			log("synthesis skipped: " + util.Hide(err.Error()))
 		} else if c != nil {
 			clusters, clustersSet = c, true
 		}
@@ -1733,10 +1816,12 @@ var synthesize = SynthesizeClusters
 
 // SynthesizeClusters groups related asks across runs. It returns the synthesis
 // an earlier report kept when nothing it was made from has changed; otherwise,
-// or with fresh, it asks the reporter (one model call) and keeps a good answer.
+// or with Fresh, it asks the reporter (one model call) and keeps a good answer.
+// With KeptOnly it never asks.
 // It returns nil when fewer than two runs have asks to compare.
-func SynthesizeClusters(goCtx context.Context, sp M, out string, rows []M, fresh bool, log func(string)) (clusters []M, err error) {
+func SynthesizeClusters(goCtx context.Context, sp M, out string, rows []M, o MatrixOpts, log func(string)) (clusters []M, err error) {
 	defer pyfmt.Recover(&err)
+	fresh := o.Fresh
 	var sc *pyfmt.Scope
 	ix := pyfmt.Index
 	var registers []string
@@ -1780,10 +1865,14 @@ func SynthesizeClusters(goCtx context.Context, sp M, out string, rows []M, fresh
 		log("synthesis: nothing it was made from has changed; the kept one is used, no model call")
 		return kept, nil
 	}
+	if o.KeptOnly {
+		log("synthesis: not made, the named stages make no model call for it; `ajx report <trial>` makes it with one")
+		return nil, nil
+	}
 	log("synthesis: one reporter model call to group the asks across runs")
 	clusters, err = newClusters(goCtx, sp, synDir, path, inputs, prompt, schema, known, log)
 	if err != nil && isKept && !util.Interrupted(err) {
-		log("synthesis: the new call failed (" + err.Error() + "); the kept one is used")
+		log("synthesis: the new call failed (" + util.Hide(err.Error()) + "); the kept one is used")
 		return kept, nil
 	}
 	return clusters, err
@@ -1791,7 +1880,9 @@ func SynthesizeClusters(goCtx context.Context, sp M, out string, rows []M, fresh
 
 // newClusters makes the reporter call and keeps its answer with the hash of its inputs.
 func newClusters(goCtx context.Context, sp M, synDir, path, inputs, prompt string, schema M, known map[string]bool, log func(string)) ([]M, error) {
-	if err := os.Mkdir(synDir, 0o777); err != nil && !os.IsExist(err) {
+	st, err := os.Stat(path)
+	own := util.OwnFolder{Ours: err == nil && st.Mode().IsRegular(), Top: filepath.Dir(synDir), Mode: 0o777, Siblings: true}
+	if _, err := own.Make(synDir); err != nil {
 		return nil, err
 	}
 	res, err := reporter.Call(goCtx, sp, synDir, "synthesize", prompt, schema)

@@ -34,10 +34,11 @@ func (s *Session) claimOutput(out string) error {
 	s.mu.Lock()
 	s.paths.out = out
 	s.mu.Unlock()
-	if err := os.MkdirAll(out, 0o755); err != nil {
-		return err
+	name := util.S(s.sp["_output_name"])
+	if s.o.Output != "" {
+		name = spec.OutputName(spec.Resolve(s.o.Trial), abs(s.o.Output))
 	}
-	lock, err := runner.AcquireMatrixLock(out)
+	lock, err := runner.AcquireMatrixLock(out, name)
 	if err != nil {
 		return err
 	}

@@ -176,6 +176,9 @@ func resultsDoc(path string) (int, util.M, error) {
 		if s["verified"] == "worker_failed" {
 			problems = append(problems, "not verified: "+util.S(s["worker_problem"])+"; "+envcheck.ChecksProveNothing)
 		}
+		if s["verified"] == "check_cut" {
+			problems = append(problems, "not verified: "+envcheck.CheckCut)
+		}
 		if s["cleanup_confirmed"] != true && s["teardown_status"] != nil {
 			problems = append(problems, "cleanup is not confirmed")
 		}
@@ -220,7 +223,7 @@ func resultsDoc(path string) (int, util.M, error) {
 	if len(runs) == 0 {
 		doc["summary"] = "No runs yet: this trial has not started. Start it in the console or with `ajx run`, then ask again."
 		if util.Get(status, "runner", "state") == "running" {
-			doc["summary"] = "No runs yet: a runner has just started on this output folder. Ask again in a moment."
+			doc["summary"] = noRunsYet("", out, nil)
 		}
 	}
 	return code, doc, nil

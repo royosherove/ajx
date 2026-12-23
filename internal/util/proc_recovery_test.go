@@ -250,6 +250,7 @@ func TestRecordedStopRejectsWrongIdentityWithoutSignaling(t *testing.T) {
 	}
 	defer func() { _ = unrelated.Process.Kill(); _ = unrelated.Wait() }()
 	defer func() { _ = writeProcessJSON(record, original) }()
+	launches.Delete(record) // as another process, which has only the file
 	for _, failure := range []string{"wrong-pid", "wrong-token", "unreachable"} {
 		bad := original
 		switch failure {

@@ -242,6 +242,7 @@ func hasPrefix(args []string, prefix ...string) bool {
 
 // fakeDocker is an in-memory Docker command boundary; it never executes Docker or shell commands.
 type fakeDocker struct {
+	events          func() string // what `docker events` prints
 	calls           [][]string
 	containers      map[string]util.M
 	order           []string
@@ -352,6 +353,11 @@ func (f *fakeDocker) call(args []string, handle util.M, timeout float64) (Docker
 		return DockerResult{Stdout: util.Compact([]any{f.image})}, nil
 	case hasPrefix(args, "info"):
 		return DockerResult{Stdout: util.Compact(f.info)}, nil
+	case args[0] == "events":
+		if f.events == nil { // an engine that keeps no log of commands
+			return DockerResult{Code: 1, Stderr: "no event log"}, nil
+		}
+		return DockerResult{Stdout: f.events()}, nil
 	case args[0] == "run":
 		f.sequence++
 		identity := fmt.Sprintf("%064x", f.sequence)

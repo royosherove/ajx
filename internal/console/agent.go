@@ -133,7 +133,8 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 		switch kind {
 		case "complete":
 			doNot = append(doNot, fmt.Sprintf("start again: every planned attempt finished. To run it again, use `ajx console again %s "+
-				"--same-folder` (one more comparable attempt) or `--fresh-folder`, with the user's approval", where))
+				"--same-folder` (starts %s) or `--fresh-folder` (starts %s), with the user's approval of that number", where,
+				Agents(util.Strings(util.Get(output, "run_again", "same_folder"))), Agents(util.Strings(util.Get(output, "run_again", "fresh_folder")))))
 		case "changed":
 			doNot = append(doNot, "start in this output folder: the task, its files or profiles changed. Offer a fresh output folder")
 		case "worker":
@@ -176,6 +177,9 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 			"files": files})
 	}
 	head := strings.TrimRight(headline(snap), ".") + "."
+	if d := util.Map(snap["start_dropped"]); d != nil {
+		head += " A start was dropped: " + util.S(d["reason"]) + "."
+	}
 	if len(messages) > 0 {
 		head += fmt.Sprintf(" %d message(s) for you.", len(messages))
 	}
@@ -196,7 +200,7 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 			"warnings_need_acceptance": util.Truthy(ready["needs_ack"]), "unchecked": util.Truthy(ready["unchecked"])},
 		"process": pick(process, "state", "job", "pid", "since", "by", "command", "stale_lock"),
 		"output": pick(output, "dir", "started", "planned", "complete", "blocker", "blocker_kind", "index",
-			"pending_reports", "unstarted"),
+			"pending_reports", "unstarted", "to_start", "run_again"),
 		"runs":    runs,
 		"console": console,
 		"do_not":  doNot,

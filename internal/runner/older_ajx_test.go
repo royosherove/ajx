@@ -142,7 +142,7 @@ func TestAnOlderHalfDoneArchiveKeepsTheFullCopy(t *testing.T) {
 	if aside, _ := filepath.Glob(target + ".*"); readFile(t, filepath.Join(target, "gone")) != "gone" || exists(source) || len(aside) > 0 {
 		t.Fatalf("the full copy did not stay in place: source there %v, aside %v", exists(source), aside)
 	}
-	if text := archiveLeftMessage([]string{"x"}, nil, true); strings.Contains(text, "complete") {
+	if text := archiveLeftMessage("a-r1", []string{"x"}, nil, nil, true); strings.Contains(text, "complete") {
 		t.Fatal(text)
 	}
 }

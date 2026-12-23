@@ -64,7 +64,8 @@ one as `asks.earlier.md`, and standard error says so. So is a page of an older A
 when the new one differs. `ajx doctor` says this before a start, for the trial's own output
 folder; `ajx ci` checks its `--output` and its result files itself.
 Reusing a directory resumes its saved attempt and does not rerun completed work.
-Keep the complete output directory as a CI artifact even when execution fails;
+Keep the complete output directory as a CI artifact even when execution fails (it holds no file that git
+ignores, but all that the agent printed);
 it contains the matrix, per-run reports, traces and cleanup results. If a task
 requires unavailable human input, retain the blocked outcome and describe the
 interaction as a gate in its report.
