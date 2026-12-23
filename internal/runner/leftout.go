@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/royosherove/ajx/internal/render"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -54,6 +55,7 @@ func (g gitAsker) ask(dir string, input []byte, env []string, args ...string) (c
 	defer cancel()
 	// The rules are read whoever owns the folder (a CI container often runs as another user); nothing in it runs.
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.fsmonitor=false", "-c", "safe.directory=*"}, args...)...)
+	util.OwnGroup(cmd) // a terminal's Ctrl-C reaches ajx, which then ends git
 	cmd.Dir, cmd.WaitDelay, cmd.Stdin = dir, time.Second, bytes.NewReader(input)
 	cmd.Env = append(slices.DeleteFunc(os.Environ(), notForUs.MatchString), append(env, "LC_ALL=C")...)
 	var stdout, stderr bytes.Buffer
@@ -169,34 +171,82 @@ func (r *repositories) of(dir string) (*ignoreRules, error) {
 	return found, nil
 }
 
-// rulesByName are the rules of the repository at top that name files wherever
-// they lie, for a folder below it that git ignores as a whole: `.env`, not
-// `/trials/` and not the rule that hides the folder itself.
-func rulesByName(top, below string) string {
-	parts, out := strings.Split(below, "/"), ""
-	files := []string{}
-	for n := range parts {
-		files = append(files, filepath.Join(top, filepath.Join(parts[:n]...), ".gitignore"))
+// rulesBelow is what a rule with a slash says about the names below path; both
+// are the parts of a name.
+func rulesBelow(rule, parts []string) [][]string {
+	if len(parts) == 0 {
+		if len(rule) == 0 || len(rule) == 1 && rule[0] == "**" {
+			return nil
+		}
+		return [][]string{rule}
 	}
-	for _, file := range append(files, filepath.Join(top, ".git", "info", "exclude")) {
+	if len(rule) == 0 {
+		return nil // it names a folder above
+	}
+	if rule[0] == "**" {
+		return append(rulesBelow(rule[1:], parts), rulesBelow(rule, parts[1:])...)
+	}
+	if ok, _ := path.Match(rule[0], parts[0]); ok {
+		return rulesBelow(rule[1:], parts[1:])
+	}
+	return nil
+}
+
+// rulesFromAbove are the rules of the repository at top for a folder below it
+// that git ignores as a whole, as that folder's own rules: `.env`, `**/.env` and
+// `/trials/x/keys/`, but not the rule that hides the folder itself.
+func (g gitAsker) rulesFromAbove(top, below string) (string, error) {
+	parts, out := strings.Split(below, "/"), ""
+	_, named, _, err := g.ask(top, nil, nil, "rev-parse", "--git-path", "info/exclude")
+	if err != nil {
+		return "", err
+	}
+	exclude := strings.TrimSuffix(string(named), "\n")
+	if !filepath.IsAbs(exclude) {
+		exclude = filepath.Join(top, exclude)
+	}
+	read := func(file string, n int) {
 		text, _ := os.ReadFile(file)
 		for _, line := range strings.Split(string(text), "\n") {
-			rule := strings.TrimRight(strings.TrimSpace(line), "/")
-			hides := func(part string) bool { ok, _ := path.Match(rule, part); return ok }
-			if rule != "" && !strings.ContainsAny(rule[:1], "#!") && !strings.Contains(rule, "/") && !slices.ContainsFunc(parts, hides) {
-				out += line + "\n"
+			rule, sign, folder := strings.TrimSpace(line), "", ""
+			if rule == "" || rule[0] == '#' {
+				continue
+			}
+			if rule[0] == '!' {
+				sign, rule = "!", rule[1:]
+			}
+			if strings.HasSuffix(rule, "/") {
+				rule, folder = strings.TrimRight(rule, "/"), "/"
+			}
+			if !strings.Contains(rule, "/") {
+				if !slices.ContainsFunc(parts, func(part string) bool { ok, _ := path.Match(rule, part); return ok }) {
+					out += sign + rule + folder + "\n"
+				}
+				continue
+			}
+			for _, rest := range rulesBelow(strings.Split(strings.TrimLeft(rule, "/"), "/"), parts[n:]) {
+				if rest[0] != "**" {
+					sign += "/"
+				}
+				out += sign + strings.Join(rest, "/") + folder + "\n"
+				sign = strings.TrimSuffix(sign, "/")
 			}
 		}
 	}
-	return out
+	read(exclude, 0) // the weakest rules first, as git reads them
+	for n := range parts {
+		read(filepath.Join(top, filepath.Join(parts[:n]...), ".gitignore"), n)
+	}
+	return out, nil
 }
 
 func under(name, folder string) (string, bool) {
 	return strings.CutPrefix(name, strings.TrimSuffix(folder, "/")+"/")
 }
 
-// look returns the paths in tree, folders whole, that are not kept, and those git tracks.
-func (g gitAsker) look(tree string, origins map[string]string, scratch string) (found, tracked map[string]bool, err error) {
+// look returns the paths in tree, folders whole, that are not kept, and those
+// the person's git tracks.
+func (g gitAsker) look(tree string, origins map[string]string, scratch string, skip func(path string) bool) (found, tracked map[string]bool, err error) {
 	type place struct{ rel, origin string }
 	known := &repositories{g, map[string]*ignoreRules{}, map[string]*ignoreRules{}}
 	found, tracked = map[string]bool{}, map[string]bool{}
@@ -219,7 +269,11 @@ func (g gitAsker) look(tree string, origins map[string]string, scratch string) (
 				}
 				if hit[name] {
 					whole = append(whole, origin) // a folder of the person's choice; the rule that hides it says nothing about its files
-					more += rulesByName(rules.top, name)
+					above, err := g.rulesFromAbove(rules.top, name)
+					if err != nil {
+						return nil, nil, err
+					}
+					more += above
 				}
 			}
 		}
@@ -245,9 +299,6 @@ func (g gitAsker) look(tree string, origins map[string]string, scratch string) (
 		if own, err = g.rules(tree, env...); err != nil {
 			return nil, nil, err
 		}
-	}
-	for name := range own.tracked {
-		tracked[name] = true
 	}
 	inside := map[string]*ignoreRules{}
 	for _, origin := range whole {
@@ -277,7 +328,7 @@ func (g gitAsker) look(tree string, origins map[string]string, scratch string) (
 				if e.Name() == "HEAD" || e.Name() == "objects" || e.Name() == "refs" {
 					bare++
 				}
-				if _, apart := origins[rel]; apart {
+				if _, apart := origins[rel]; apart || (e.IsDir() || e.Type()&os.ModeSymlink != 0) && skip(filepath.Join(tree, rel)) {
 					continue
 				}
 				if e.Name() == ".git" || googleSignIn.MatchString(e.Name()) {
@@ -341,13 +392,15 @@ func (g gitAsker) look(tree string, origins map[string]string, scratch string) (
 				return nil, nil, err
 			}
 			for name := range ignored {
-				for _, rel := range names[name] {
-					hit[rel] = true
+				for _, rel := range names[name] { // what the person's git tracks is kept, whatever the rules in the tree say
+					hit[rel] = hit[rel] || rules != own || !tracked[rel]
 				}
 			}
 		}
-		for rel := range hit {
-			found[rel] = true
+		for rel, out := range hit {
+			if out {
+				found[rel] = true
+			}
 		}
 		level = nil
 		for _, folder := range folders {
@@ -359,30 +412,102 @@ func (g gitAsker) look(tree string, origins map[string]string, scratch string) (
 	return found, tracked, nil
 }
 
-// digest is the hash of a plain file that is neither tiny nor large; ok is
-// false for all else.
-func digest(path string, sizes map[int64]bool) (sum [32]byte, size int64, ok bool) {
-	st, err := os.Lstat(path)
-	if err != nil || !st.Mode().IsRegular() || st.Size() < 8 || st.Size() >= 1<<20 || sizes != nil && !sizes[st.Size()] {
-		return sum, 0, false
-	}
+// fewFiles, shortcut: an ignored folder with more files (node_modules, a
+// build) is not searched for copies; raise it when a folder of keys is larger.
+const fewFiles = 200
+
+// copySize: a file this long is looked for under another name.
+func copySize(st fs.FileInfo) bool {
+	return st.Mode().IsRegular() && st.Size() >= 8 && st.Size() < 1<<20
+}
+
+func digest(path string) (sum [32]byte, err error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return sum, 0, false
+		return sum, err
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return sum, 0, false
-	}
+	_, err = io.Copy(h, f)
 	copy(sum[:], h.Sum(nil))
-	return sum, st.Size(), true
+	return sum, err
+}
+
+// filesOf is a file, or the files of a folder with no more than fewFiles of them.
+func filesOf(path string) (files []string) {
+	if !isDir(path) {
+		return []string{path}
+	}
+	_ = filepath.WalkDir(resolvePath(path), func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			files = append(files, p)
+		}
+		if len(files) > fewFiles {
+			files = nil
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return files
+}
+
+// findCopies adds to found the files of the workspace with the content of one of
+// theirs, the person's files that git ignores: the worker can have copied or
+// moved one. A tracked file is one only when the worker changed it.
+func findCopies(workspace, origin string, found, tracked map[string]bool, theirs []string) error {
+	sizes := map[int64][]string{}
+	err := filepath.WalkDir(workspace, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(workspace, path)
+		if found[rel] {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if st, err := d.Info(); err == nil && copySize(st) {
+			sizes[st.Size()] = append(sizes[st.Size()], rel)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	secret := map[[32]byte]bool{}
+	for _, path := range theirs {
+		if st, err := os.Stat(path); err == nil && copySize(st) && sizes[st.Size()] != nil {
+			sum, err := digest(path)
+			if err != nil {
+				return err
+			}
+			secret[sum] = true
+		}
+	}
+	if len(secret) == 0 {
+		return nil
+	}
+	for _, names := range sizes {
+		for _, rel := range names {
+			sum, err := digest(filepath.Join(workspace, rel))
+			if err != nil {
+				return err
+			}
+			if secret[sum] {
+				if own, err := digest(filepath.Join(origin, rel)); !tracked[rel] || err != nil || own != sum {
+					found[rel] = true
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // leftOut returns the paths of the workspace, folders whole, that are not kept
 // with the reports. origins maps a folder of the workspace ("" for all of it)
-// to the person's folder it is a copy of.
-func leftOut(ctx context.Context, workspace string, origins map[string]string) ([]string, error) {
+// to the person's folder it is a copy of; skip tells what of that was not copied.
+func leftOut(ctx context.Context, workspace string, origins map[string]string, skip func(path string) bool) ([]string, error) {
 	if entries, err := os.ReadDir(workspace); err != nil || len(origins) == 0 && len(entries) == 0 {
 		return nil, err
 	}
@@ -406,46 +531,26 @@ func leftOut(ctx context.Context, workspace string, origins map[string]string) (
 	if err := os.MkdirAll(filepath.Join(scratch, "info"), 0o755); err != nil {
 		return nil, err
 	}
-	found, tracked, err := g.look(workspace, origins, scratch)
+	found, tracked, err := g.look(workspace, origins, scratch, func(string) bool { return false })
 	if err != nil {
 		return nil, err
 	}
-	// A copy, or a moved file: the worker can have given it another name.
-	secret, sizes := map[[32]byte]bool{}, map[int64]bool{}
+	var theirs []string
 	for _, origin := range origins {
-		there, _, err := g.look(origin, map[string]string{"": origin}, scratch)
+		ignored, _, err := g.look(origin, map[string]string{"": origin}, scratch, skip)
 		if err != nil {
 			return nil, err
 		}
-		for rel := range there {
-			if sum, size, ok := digest(filepath.Join(origin, rel), nil); ok {
-				secret[sum], sizes[size] = true, true
+		for rel := range ignored {
+			if filepath.Base(rel) != ".git" {
+				theirs = append(theirs, filesOf(filepath.Join(origin, rel))...)
 			}
 		}
 	}
-	if len(secret) > 0 {
-		err = filepath.WalkDir(workspace, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			rel, _ := filepath.Rel(workspace, path)
-			if found[rel] && d.IsDir() {
-				return filepath.SkipDir
-			}
-			if !found[rel] && !tracked[rel] {
-				if sum, _, ok := digest(path, sizes); ok && secret[sum] {
-					found[rel] = true
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, err
-		}
+	if err := findCopies(workspace, origins[""], found, tracked, theirs); err != nil {
+		return nil, err
 	}
-	names := util.SortedKeys(found)
-	sort.Strings(names)
-	return names, nil
+	return util.SortedKeys(found), nil
 }
 
 // drop removes a file or a folder the kept copy does not hold, by the rules of
@@ -517,7 +622,11 @@ func (r *Run) leaveOut() (stays bool, err error) {
 	if r.interrupted() { // a stop is being answered: this is part of the clean-up
 		ctx = context.WithoutCancel(ctx)
 	}
-	names, err := leftOut(ctx, workspace, origins)
+	skip := func(string) bool { return false }
+	if origins[""] != "" {
+		skip = spec.FixtureLeavesOut(r.Spec)
+	}
+	names, err := leftOut(ctx, workspace, origins, skip)
 	if waits := r.stillNeeded(); err == nil && len(names) > 0 && len(waits) > 0 {
 		r.State["workspace_waits"] = true
 		if err := r.save(); err != nil {

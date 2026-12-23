@@ -1515,7 +1515,8 @@ class Run:
         if self.spec["task"]["fixture_dir"]:
             origins[""] = self.spec["task"]["fixture_dir"]
         try:
-            names = leftout.left_out(workspace, origins)
+            leaves_out = specmod.fixture_leaves_out(self.spec) if "" in origins else lambda folder, names: ()
+            names = leftout.left_out(workspace, origins, lambda folder, name: bool(leaves_out(folder, [name])))
             waits = self._still_needed() if names else []
             if waits:
                 self.state["workspace_waits"] = True
@@ -1841,6 +1842,11 @@ class Run:
                          f"repetition or delete {self.run_dir}")
                 return self.state
             if self.state.get("archived"):
+                if self.state.get("left_out") and "teardown" in stages and (self.state.get("teardown") or {}).get("status") == "ok":
+                    self.log(f"[{self.run_id}] teardown is confirmed and the kept workspace lacks files it may need; nothing is repeated")
+                    stages = [s for s in stages if s != "teardown"]
+                    if not stages:
+                        return self.state
                 if self.state.get("left_out") and "verify" in stages:
                     self.log(f"[{self.run_id}] refusing to redo ['verify'] after archive: the kept workspace lacks "
                              f"{leftout.listing(self.state['left_out'])}, so a check could give another answer now; the "

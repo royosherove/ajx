@@ -250,7 +250,8 @@ archive stage AJX leaves out of the kept copy:
   made it there (a new `.env`, a built `dist/`), and what a `.gitignore` in the
   workspace itself names. A file that git tracks is kept.
 - a file of up to 1 MB with the same content as such a file of yours, under any
-  name, for example after the agent copied `.env` or renamed its folder.
+  name, for example after the agent copied `.env` or renamed its folder. Ignored
+  folders with more than 200 files, such as `node_modules`, are not compared.
 - every `.git` folder: its settings can hold a sign-in, and its history an ignored
   file that the agent committed.
 - `gha-creds-*.json`, which Google's sign-in step for GitHub writes.
@@ -262,7 +263,7 @@ One line of the run names what was left out, and `left_out` in `state.json` hold
 the whole list. To keep everything, outside the reports, use `--keep-workspace`.
 
 - `--stages verify` is then refused for that attempt: without those files a check could
-  give another answer.
+  give another answer. A teardown that is confirmed is not repeated either.
 - While a check or the teardown has not finished well, the workspace stays under
   `workspace_root`, because they may need those files. The archive stage says so
   as an error; `--stages teardown,render` (or `verify,render`) then finishes the archive too.

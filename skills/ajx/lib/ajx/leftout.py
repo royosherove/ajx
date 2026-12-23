@@ -15,6 +15,9 @@ from fnmatch import fnmatchcase
 _NOT_FOR_US = re.compile(r"GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|"
                          r"NAMESPACE|IMPLICIT_WORK_TREE|SHALLOW_FILE|GRAFT_FILE|CEILING_DIRECTORIES|[A-Z]+_PATHSPECS)")
 _COPY_SIZES = range(8, 1 << 20)   # a file this long is looked for under another name
+# shortcut: an ignored folder with more files (node_modules, a build) is not searched for copies; raise it when a folder
+# of keys is larger.
+_FEW = 200
 
 
 class GitSilent(Exception):
@@ -99,26 +102,46 @@ class _Repositories:
         return found
 
 
-def _rules_by_name(top, below):
-    """The rules of the repository at `top` that name files wherever they lie, for a folder `below` it that git ignores as
-    a whole: `.env`, not `/trials/` and not the rule that hides the folder itself."""
-    parts, texts = below.split("/"), []
-    for file in [os.path.join(top, *parts[:n], ".gitignore") for n in range(len(parts))] + [os.path.join(top, ".git/info/exclude")]:
+def _below(rule, path):
+    """What a rule with a slash says about the names below `path`; both are lists of the parts of a name."""
+    if not path:
+        return [rule] if rule and rule != ["**"] else []
+    if not rule:
+        return []   # it names a folder above
+    if rule[0] == "**":
+        return _below(rule[1:], path) + _below(rule, path[1:])
+    return _below(rule[1:], path[1:]) if fnmatchcase(path[0], rule[0]) else []
+
+
+def _rules_from_above(top, below):
+    """The rules of the repository at `top` for a folder `below` it that git ignores as a whole, as that folder's own
+    rules: `.env`, `**/.env` and `/trials/x/keys/`, but not the rule that hides the folder itself."""
+    parts, out = below.split("/"), []
+    named = _git(["rev-parse", "--git-path", "info/exclude"], top)
+    files = [(0, os.path.join(top, os.fsdecode(named.stdout.removesuffix(b"\n"))))]   # the weakest rules first, as git reads them
+    for n, file in files + [(n, os.path.join(top, *parts[:n], ".gitignore")) for n in range(len(parts))]:
         try:
             with open(file, encoding="utf-8", errors="surrogateescape") as fh:
-                texts += fh.read().splitlines()
+                lines = fh.read().splitlines()
         except OSError:
             continue
-    out = []
-    for line in texts:
-        rule = line.strip().rstrip("/")
-        if rule and rule[0] not in "#!" and "/" not in rule and not any(fnmatchcase(part, rule) for part in parts):
-            out.append(line)
+        for line in lines:
+            rule = line.strip()
+            if not rule or rule[0] == "#":
+                continue
+            sign, rule = ("!", rule[1:]) if rule[0] == "!" else ("", rule)
+            rule, folder = rule.rstrip("/"), "/" if rule.endswith("/") else ""
+            if "/" not in rule:
+                if not any(fnmatchcase(part, rule) for part in parts):
+                    out.append(sign + rule + folder)
+                continue
+            for rest in _below(rule.lstrip("/").split("/"), parts[n:]):
+                out.append(sign + ("" if rest[0] == "**" else "/") + "/".join(rest) + folder)
     return "\n".join(out) + "\n"
 
 
-def _look(tree, origins, scratch):
-    """The paths in `tree`, folders whole, that are not kept."""
+def _look(tree, origins, scratch, skip=lambda folder, name: False):
+    """The paths in `tree`, folders whole, that are not kept, and those the person's git tracks."""
     repositories, found, more, whole, tracked = _Repositories(), set(), "", [], set()
     level = []
     for rel, origin in origins.items():
@@ -129,7 +152,7 @@ def _look(tree, origins, scratch):
             whole.append(origin)
         elif name != "." and rules.ignores([name]):
             whole.append(origin)   # a folder of the person's choice; the rule that hides it says nothing about its files
-            more += _rules_by_name(rules.top, name)
+            more += _rules_from_above(rules.top, name)
         if os.path.isdir(os.path.join(tree, rel)):
             level.append((rel, origin))
     if not any(rel == "" for rel, _ in level):
@@ -153,7 +176,7 @@ def _look(tree, origins, scratch):
             for name, entry in entries.items():
                 path = f"{rel}/{name}" if rel else name
                 folder = entry.is_dir(follow_symlinks=False)
-                if path in apart:
+                if path in apart or skip(os.path.join(tree, rel), name):
                     continue
                 if name == ".git" or re.fullmatch(r"gha-creds-.*\.json", name):   # Google's sign-in step for GitHub
                     hit.add(path)
@@ -184,11 +207,11 @@ def _look(tree, origins, scratch):
             if rel and {"HEAD", "objects", "refs"} <= entries.keys():
                 hit.add(rel)   # a repository without a work tree
         for rules, names in asked.items():
-            for name in rules.ignores(names):
-                hit.update(names.get(name, ()))
+            for name in rules.ignores(names):   # what the person's git tracks is kept, whatever the rules in the tree say
+                hit.update(p for p in names.get(name, ()) if rules is not own or p not in tracked)
         found |= hit
         level = [f for f in folders if f[0] not in hit and os.path.dirname(f[0]) not in hit]
-    return found, own.tracked | tracked
+    return found, tracked
 
 
 def _digest(path):
@@ -196,13 +219,45 @@ def _digest(path):
         return hashlib.file_digest(fh, "sha256").digest()
 
 
-def _plain_file(path):
-    return os.path.isfile(path) and not os.path.islink(path)
+def _files_in(path):
+    """A file, or the files of a folder with no more than _FEW of them."""
+    if not os.path.isdir(path):
+        return [path]
+    out = []
+    for folder, _, files in os.walk(path):
+        out += [os.path.join(folder, name) for name in files]
+        if len(out) > _FEW:
+            return []
+    return out
 
 
-def left_out(workspace, origins):
+def _copies(workspace, origins, found, tracked, theirs):
+    """The files of the workspace with the content of one of `theirs`, the person's files that git ignores: the worker
+    can have copied or moved one. A tracked file is one only when the worker changed it."""
+    sizes = {}
+    for folder, folders, files in os.walk(workspace):
+        at = os.path.relpath(folder, workspace) + "/"
+        at = "" if at == "./" else at
+        folders[:] = [f for f in folders if at + f not in found]
+        for name in files:
+            path = os.path.join(folder, name)
+            if at + name not in found and os.path.isfile(path) and not os.path.islink(path) \
+                    and os.path.getsize(path) in _COPY_SIZES:
+                sizes.setdefault(os.path.getsize(path), []).append(at + name)
+    secret = {_digest(path) for path in theirs if os.path.isfile(path) and os.path.getsize(path) in sizes}
+    out = set()
+    for name in (n for names in sizes.values() for n in names) if secret else ():
+        content = _digest(os.path.join(workspace, name))
+        if content in secret:
+            origin = os.path.join(origins.get("", ""), name)
+            if name not in tracked or not os.path.isfile(origin) or _digest(origin) != content:
+                out.add(name)
+    return out
+
+
+def left_out(workspace, origins, skip):
     """The paths of the workspace, folders whole, that are not kept with the reports. `origins` maps a folder of the
-    workspace ("" for all of it) to the person's folder it is a copy of."""
+    workspace ("" for all of it) to the person's folder it is a copy of; `skip` tells what of that was not copied."""
     if not origins and not os.listdir(workspace):
         return []
     for origin in origins.values():
@@ -216,23 +271,9 @@ def left_out(workspace, origins):
         scratch_git = os.path.join(scratch, ".git")
         os.makedirs(os.path.join(scratch_git, "info"), exist_ok=True)
         found, tracked = _look(workspace, origins, scratch_git)
-        # A copy, or a moved file: the worker can have given it another name.
-        secret = {}
-        for rel, origin in origins.items():
-            for path in _look(origin, {"": origin}, scratch_git)[0]:
-                path = os.path.join(origin, path)
-                if _plain_file(path) and os.path.getsize(path) in _COPY_SIZES:
-                    secret.setdefault(os.path.getsize(path), set()).add(_digest(path))
-        for folder, folders, files in os.walk(workspace) if secret else ():
-            rel = os.path.relpath(folder, workspace)
-            at = "" if rel == "." else rel + "/"
-            folders[:] = [f for f in folders if at + f not in found]
-            for name in files:
-                path = os.path.join(folder, name)
-                if at + name not in found and at + name not in tracked and _plain_file(path) \
-                        and os.path.getsize(path) in secret and _digest(path) in secret[os.path.getsize(path)]:
-                    found.add(at + name)
-        return sorted(found)
+        theirs = [file for origin in origins.values() for path in _look(origin, {"": origin}, scratch_git, skip)[0]
+                  if path.split("/")[-1] != ".git" for file in _files_in(os.path.join(origin, path))]
+        return sorted(found | _copies(workspace, origins, found, tracked, theirs))
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
