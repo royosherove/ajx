@@ -369,3 +369,10 @@ func TestAVeryLongJourneyIsBoundedInThePromptWithItsEnd(t *testing.T) {
 		t.Fatal(len(sent))
 	}
 }
+
+func TestAPromptHoldsNoNUL(t *testing.T) {
+	text, err := reporter.Prompt("reconstruct.md", "digest", "it printed a \x00 b")
+	if err != nil || strings.Contains(text, "\x00") || !strings.Contains(text, "a \uFFFD b") {
+		t.Fatal(err) // no command line takes one: the reporter call could not start
+	}
+}

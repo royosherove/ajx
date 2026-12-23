@@ -39,7 +39,7 @@ from pathlib import Path
 from . import base, envcheck, inputfiles, plan_edit, plugins, runner, spec as specmod
 from . import model_catalog, worker_owner
 from .report_ui import LABELS, STATUSES
-from .util import SKILL_ROOT, now, parse_ts, sha256_bytes
+from .util import SKILL_ROOT, decode, loads, now, parse_ts, sha256_bytes
 
 # This program's own launcher. A release package keeps it as bin/ajx-python; bin/ajx is the native program there.
 AJX_BIN = SKILL_ROOT / "bin" / "ajx-python"
@@ -915,8 +915,7 @@ def read_json(path, default=None):
     gives the default, and each byte that is no UTF-8 becomes one U+FFFD. The console shows a broken
     run folder; it does not stop on one. (The runner reads with util.read_json and still refuses it.)"""
     try:
-        text = Path(path).read_bytes().decode("utf-8", "surrogateescape")
-        return json.loads(re.sub("[\udc80-\udcff]", "\ufffd", text), parse_constant=_no_constant)
+        return loads(decode(Path(path).read_bytes()), parse_constant=_no_constant)
     except (OSError, ValueError, RecursionError):
         return default
 

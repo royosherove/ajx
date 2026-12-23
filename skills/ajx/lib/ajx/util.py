@@ -63,17 +63,39 @@ def skill_fingerprint():
     return "sha256:" + digest.hexdigest()[:16]
 
 
+def _whole(text):
+    """The text with half of a surrogate pair, which no file and no pipe takes, as U+FFFD."""
+    return re.sub("[\ud800-\udfff]", "\ufffd", text)
+
+
+def decode(data):
+    """An agent's bytes as the Go CLI reads them: each byte that is no UTF-8 becomes one U+FFFD."""
+    return _whole(data.decode("utf-8", "surrogateescape"))
+
+
+_HALF = re.compile(r"\\u[dD][89a-fA-F]")
+_ESCAPE = re.compile(r"\\(?:u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}|(u[dD][89a-fA-F][0-9a-fA-F]{2})|.)", re.S)
+
+
+def loads(text, **options):
+    """json.loads for text an agent had a part in. A tool that cuts a string inside an emoji writes half of
+    it (\\ud83d alone), which Python keeps and then cannot write; it becomes U+FFFD here, as in the Go CLI."""
+    if _HALF.search(text):
+        text = _ESCAPE.sub(lambda m: "\\ufffd" if m[1] else m[0], text)
+    return json.loads(_whole(text), **options)
+
+
 def read_json(path, default=None):
     path = Path(path)
     if not path.exists():
         return default
-    return json.loads(path.read_text(encoding="utf-8"))
+    return loads(path.read_text(encoding="utf-8"))
 
 
 def write_json(path, data):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    text = _whole(json.dumps(data, indent=2, ensure_ascii=False)) + "\n"   # a file an agent named can be no UTF-8 either
     # Always a new file: what already holds the name <path>.tmp, a person's file or a link, is neither
     # written over nor followed.
     tmp = path.with_suffix(path.suffix + ".tmp")
@@ -97,10 +119,11 @@ def read_jsonl(path):
     if not path.exists():
         return []
     rows = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in decode(path.read_bytes()).split("\n"):   # not splitlines(): an agent's text can hold U+2028
+        line = line.removesuffix("\r")
         if line.strip():
             try:
-                rows.append(json.loads(line))
+                rows.append(loads(line))
             except json.JSONDecodeError:
                 rows.append({"_unparsed": line})
     return rows
@@ -354,8 +377,8 @@ class _Output:
         self.lines, self.rest, self.over = lines, "", False  # rest: the start of a line that has no end yet
         self.left = math.inf  # after worker_ended(): how much more is recorded
         self.recording = threading.Lock()
-        # The same text rules as a text-mode pipe: UTF-8 with replacement, any newline form.
-        self.decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")("replace"), translate=True)
+        # Any newline form, as a text-mode pipe has it; what is no UTF-8 is replaced in _next, as decode() does.
+        self.decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")("surrogateescape"), translate=True)
         self.file = path.open("w", encoding="utf-8") if lines else path.open("wb", buffering=0)
         try:
             self.fd, self.worker_end = os.pipe()
@@ -391,7 +414,7 @@ class _Output:
             chunk = b""
         if not self.over:
             if self.lines:
-                *lines, self.rest = (self.rest + self.decoder.decode(chunk, final=not chunk)).split("\n")
+                *lines, self.rest = (self.rest + _whole(self.decoder.decode(chunk, final=not chunk))).split("\n")
                 self._write(lines + ([self.rest] if self.rest and not chunk else []))
                 self.rest = self.rest if chunk else ""
             else:

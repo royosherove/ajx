@@ -15,7 +15,7 @@ from ..base import auth_args, Auth, Harness, empty_telemetry, finish_tool, strea
 from ..agent_configuration import (configuration, ensure_reporter_context, launch_args, launch_binary,
                                    launch_context, launch_env)
 from ..plugins import register
-from ..util import copy_sign_in, note_original, original_folder, originals_last_name
+from ..util import copy_sign_in, decode, note_original, original_folder, originals_last_name
 
 _TOOL_ITEMS = ("command_execution", "file_change", "mcp_tool_call", "web_search", "todo_list")
 
@@ -94,7 +94,7 @@ class Codex(Harness):
         proc["tools_policy"] = "read-only sandbox; read-only commands may still run"
         result = self.report_result(ctx, proc)
         if response.exists():
-            result["text"] = response.read_text(encoding="utf-8")
+            result["text"] = decode(response.read_bytes())
         return result
 
     def normalize(self, ctx, stage, exclude_message_ids=()):

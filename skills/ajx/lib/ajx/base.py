@@ -26,7 +26,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-from .util import child_env, fill, read_jsonl, run_streaming
+from .util import child_env, fill, loads, read_jsonl, run_streaming
 
 
 # --------------------------------------------------------------------------- helpers
@@ -176,7 +176,7 @@ def stream_records(raw_path):
     for rec in read_jsonl(raw_path):
         line = rec.get("line", "")
         try:
-            parsed = json.loads(line)
+            parsed = loads(line)
         except (json.JSONDecodeError, TypeError):
             parsed = None
         yield rec.get("at"), parsed, line

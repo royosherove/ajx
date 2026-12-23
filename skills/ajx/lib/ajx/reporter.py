@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import plugins
 from .evidence import both_ends
-from .util import SKILL_ROOT, note_originals, read_json, write_json
+from .util import SKILL_ROOT, loads, note_originals, read_json, write_json
 
 PROMPTS = SKILL_ROOT / "prompts"
 SCHEMAS = SKILL_ROOT / "schemas"
@@ -22,7 +22,7 @@ def _prompt(name, **values):
     text = (PROMPTS / name).read_text(encoding="utf-8")
     for k, v in values.items():
         text = text.replace("{{" + k + "}}", str(v))
-    return text
+    return text.replace("\0", "\ufffd")   # an agent can print it, and no command line takes it
 
 
 def narrate_prompt(spec, cell, run_id, digest):
@@ -86,7 +86,7 @@ def _reporter_call(spec, run_dir, stage, prompt, schema=None):
             text = (result.get("text") or "").strip()
             fenced = re.fullmatch(r"```(?:json)?\s*\n(.*?)\n```", text, re.DOTALL)
             try:
-                data = json.loads(fenced.group(1) if fenced else text)
+                data = loads(fenced.group(1) if fenced else text)
             except (ValueError, TypeError):
                 data = None
         if not schema_valid(data, schema):
@@ -193,7 +193,7 @@ def extract(spec, run_dir):
     data = res["structured"] or {}
     if not data and res["text"] and not res["proc"].get("is_error"):
         try:
-            data = json.loads(res["text"])
+            data = loads(res["text"])
         except json.JSONDecodeError:
             data = {}
     extractor = {"model_ids": res["proc"].get("model_ids"), "output_tokens": res["proc"].get("output_tokens")}
