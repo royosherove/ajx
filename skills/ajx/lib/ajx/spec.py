@@ -106,18 +106,82 @@ def load(path, *, cleanup_only=False, readiness=True):
     except OSError:   # a folder on the way may not be searched
         found = False
     _need(found, f"trial file not found: {path}")
-    text = _text(_read(path, "trial file"), path, "trial file")
+    text = _text(_read(path, "trial file"), path, "trial file").removeprefix("\ufeff")   # a byte order mark is not TOML
     try:
-        raw = tomllib.loads(text.removeprefix("\ufeff"))   # a byte order mark is not TOML; Go skips it too
+        raw = tomllib.loads(text)
     except (tomllib.TOMLDecodeError, RecursionError) as exc:
         raise SpecError(str(exc)) from None
     plugins.load(path.parent)
     try:
-        return _load(path, raw, cleanup_only, readiness)
+        spec = _load(path, raw, cleanup_only, readiness)
+        older = _older_raw(text)
+        if older not in (None, raw):
+            try:
+                spec["_older"] = _load(path, older, cleanup_only, readiness)
+            except (SpecError, AttributeError, TypeError, ValueError, OverflowError):
+                pass   # the older CLI refused the file, so it recorded nothing
+        return spec
     except SpecError:
         raise
     except (AttributeError, TypeError, ValueError, OverflowError) as exc:
         raise SpecError(str(exc)) from exc
+
+
+def _older_raw(text):
+    """The trial file as an older Go CLI read it, or None when that is no different. It kept the carriage returns of a
+    file with Windows line ends inside multi-line strings and recorded them: in matrix-plan.json, and in digests. That
+    reading is only compared with such records; nothing runs from it. internal/spec/older.go is the same."""
+    if "\r\n" not in text:
+        return None
+    from .plan_edit import string_lines
+    mark = next(c for c in map(chr, range(0xE000, 0xF8FF)) if c not in text)
+    lines = text.split("\n")
+    inside = string_lines(lines) + [False]
+    for i, line in enumerate(lines):
+        if line.endswith("\r"):
+            line = line[:-1]
+            opens = line.endswith(('"""', "'''"))                                # the first line end is not in the text
+            joined = (len(line) - len(line.rstrip("\\"))) % 2 and _basic(lines, i)   # nor one after a backslash
+            lines[i] = line + (mark if inside[i + 1] and not opens and not joined else "")
+    try:
+        raw = tomllib.loads("\n".join(lines))
+    except tomllib.TOMLDecodeError:
+        return None
+    return _map_texts(raw, lambda t: t.replace(mark + "\n", "\r\n"))
+
+
+def _basic(lines, i):
+    """Whether the multi-line string open at the end of line i is one in which a backslash means something."""
+    from .plan_edit import string_lines
+    probe = [line.removesuffix("\r") for line in lines[:i]] + [lines[i].removesuffix("\r"), "'''", ""]
+    return string_lines(probe)[-1]
+
+
+def _map_texts(value, change):
+    if isinstance(value, str):
+        return change(value)
+    if isinstance(value, dict):
+        return {k: _map_texts(v, change) for k, v in value.items()}
+    return [_map_texts(v, change) for v in value] if isinstance(value, list) else value
+
+
+def as_today(spec, saved):
+    """A recorded value with each text that an older Go CLI read differently as it is read today."""
+    texts = {}
+
+    def pair(old, now):
+        if isinstance(old, str) and isinstance(now, str) and old != now:
+            texts[old] = now
+        elif isinstance(old, dict) and isinstance(now, dict):
+            for k in old:
+                pair(old[k], now.get(k))
+        elif isinstance(old, list) and isinstance(now, list):
+            for a, b in zip(old, now):
+                pair(a, b)
+
+    if spec.get("_older"):
+        pair(spec["_older"], spec)
+    return _map_texts(saved, lambda t: texts.get(t, t)) if texts else saved
 
 
 def _load(path, raw, cleanup_only, readiness):
@@ -261,6 +325,7 @@ def _load(path, raw, cleanup_only, readiness):
         "preflight": commands("preflight"),
         "reporter": reporter, "env": {str(k): str(v) for k, v in (raw.get("env") or {}).items()},
         "adapters": adapters, "auth": auth_profiles, "runner": runner, "cells": [], **profiles,
+        "_misspelt_tables": _misspelt_tables(raw),
         "_configuration_environment": environments.normalize_profiles(
             {"ajx-local": {"backend": "local"}}, base)["ajx-local"],
         "_cleanup_only": cleanup_only,
@@ -434,11 +499,92 @@ def runner_for(spec, cell):
     environment = environment_for(spec, cell)
     if environment:
         from .environments import EnvironmentRunner
-        return EnvironmentRunner(environment)
+        made = EnvironmentRunner(environment)
+        if spec.get("_older"):
+            made.older = environment_for(spec["_older"], cell)
+        return made
     conf = cell.get("runner") or spec.get("runner") or {"type": "local"}
     if isinstance(conf, str):
         conf = {"type": conf}
     return plugins.get("runner", conf.get("type", "local"))(conf)
+
+
+def setting_problems(spec, cell):
+    """What a cell asks for and ajx would drop, so the worker would run somewhere else, or with other limits, than the
+    trial file says. A trial with one loads (its recorded results stay readable), but `ajx validate`, `ajx doctor`
+    and every start refuse it. The Go CLI's SettingProblems says the same."""
+    from .builtin.generic import docker_problems
+    def right(table, want):
+        return "a [runner] table, or runner in the cell" if (table, want) == ("[trial]", "runner") else want
+
+    out = [f"{table} has no setting {key}, so ajx would not use it: write {right(table, want)}"
+           for table, items in (("cell", cell), ("[trial]", spec.get("trial") or {})) for key in sorted(items)
+           for want in ("environment", "agent_configuration", "runner") if _misspelt(key, want) or (table, key, want) == ("[trial]", "runner", "runner")]
+    out += spec.get("_misspelt_tables") or []
+    if environment_for(spec, cell):
+        return out
+    conf = cell.get("runner") or spec.get("runner") or {}
+    if isinstance(conf, str):
+        conf = {"type": conf}
+    elif not isinstance(conf, dict):
+        return [*out, 'runner must be a table, as in runner = { type = "docker", image = "..." }']
+    given = [key for key in ("image", "mounts", "args", "prefix") if conf.get(key) is not None]
+    if "type" not in conf and given:
+        kind = "wrapper" if given[0] == "prefix" else "docker"
+        out.append(f'runner has {given[0]} but no type, so the worker would run on this machine: write type = "{kind}"')
+    if _own_docker(conf):
+        out += docker_problems(conf, Path(spec["path"]).parent)
+    return out
+
+
+def _misspelt_tables(raw):
+    """Top-level tables that are close to one ajx reads."""
+    return [f"the trial file has no table [{key}], so ajx would not use it: write [{want}]" for key in sorted(raw)
+            for want in ("environments", "agent_configurations", "runner") if _misspelt(key, want)]
+
+
+def missing_mounts(spec, cell):
+    """The folders a docker cell mounts that are not there now."""
+    from .builtin import generic
+    return _of_docker(spec, cell, generic.missing_mounts)
+
+
+def mounts_beside(spec, cell):
+    """A docker cell mounts a folder named from trial.toml, which an older ajx gave docker as something else."""
+    from .builtin import generic
+    return bool(_of_docker(spec, cell, lambda conf, base: generic.mounts_beside(conf)))
+
+
+def mount_lines(spec, cell):
+    """What each mount of a docker cell is on this machine."""
+    from .builtin import generic
+    return _of_docker(spec, cell, generic.mount_lines)
+
+
+def _of_docker(spec, cell, ask):
+    conf = cell.get("runner") or spec.get("runner") or {}
+    return [] if environment_for(spec, cell) or not _own_docker(conf) else ask(conf, Path(spec["path"]).parent)
+
+
+def _own_docker(conf):
+    """The docker runner is ajx's own, not a plugin of that name."""
+    from .builtin.generic import DockerRunner
+    return isinstance(conf, dict) and conf.get("type") == "docker" and plugins.get("runner", "docker") is DockerRunner
+
+
+def _misspelt(key, want):
+    """`key` is `want` but for its case, its separators or up to two slips of a letter (one in a short name)."""
+    if key == want:
+        return False
+    a, b = re.sub(r"[_\- ]", "", key.lower()), want.replace("_", "")
+    rows = [[i + j for j in range(len(b) + 1)] for i in range(len(a) + 1)]
+    for i, x in enumerate(a):
+        for j, y in enumerate(b):
+            cost = min(rows[i][j] + (x != y), rows[i + 1][j] + 1, rows[i][j + 1] + 1)
+            if i and j and x == b[j - 1] and a[i - 1] == y:
+                cost = min(cost, rows[i - 1][j - 1] + 1)   # two letters swapped
+            rows[i + 1][j + 1] = cost
+    return rows[-1][-1] <= min(2, len(b) // 5)
 
 
 def wrapper_prefix(spec, cell):
@@ -450,13 +596,26 @@ def wrapper_prefix(spec, cell):
     return prefix() if callable(prefix) else None
 
 
+def _token_warning(spec, cell):
+    """The trial tags or cleans up with the run token, and nothing in the wrapper prefix carries it to where the worker
+    runs."""
+    name, conf = "AJX_RUN_TOKEN", cell.get("runner") or spec.get("runner")
+    texts = [spec["task"]["prompt_text"]] + [str(cmd.get("run") or "") for key in ("setup", "preflight", "verify", "teardown") for cmd in spec[key]]
+    prefix = conf.get("prefix") or []
+    prefix = prefix if isinstance(prefix, str) else " ".join(map(str, prefix))
+    if not any(name in text for text in texts) or "{run_token}" in prefix or name in prefix:
+        return ""
+    return (f"the trial uses ${name}, and a wrapper passes it to the worker only if its program passes variables on, which ssh "
+            "and sudo do not. What the worker tags would have an empty tag, and the cleanup would not find it: put {run_token} into "
+            f'the prefix, as in ["ssh", "me@host", "cd {{workspace}} && env {name}={{run_token}}"] or ["sudo", "-u", "agent", "env", "{name}={{run_token}}"]')
+
+
 def runner_warnings(spec, plan):
     """Wrapper prefixes of which ajx cannot tell how they pass the worker's command on, each with its cells."""
     planned, cells = {c["id"] for c, _ in plan}, {}
     for c in spec["cells"]:
         prefix = wrapper_prefix(spec, c)
-        text = prefix.warning() if prefix and c["id"] in planned else ""
-        if text:
+        for text in filter(None, (prefix.warning(), _token_warning(spec, c)) if prefix and c["id"] in planned else ()):
             cells.setdefault(text, []).append(c["id"])
     return [f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}: {text}" for text, ids in cells.items()]
 
