@@ -119,6 +119,17 @@ func clip(text any, limit int) string {
 	return util.Clip(s, limit-1) + "…"
 }
 
+// ends is clip for what an agent said: how it ends counts most, so the cut is
+// in the middle.
+func ends(text any, limit int) string {
+	s := pstr(text)
+	if util.RuneLen(s) <= limit {
+		return s
+	}
+	head := limit / 3
+	return util.Clip(s, head) + " […] " + util.Tail(s, limit-head-5)
+}
+
 // clipOrNil is `_clip(x, n) or None`.
 func clipOrNil(text any, limit int) any {
 	if s := clip(text, limit); s != "" {
@@ -268,9 +279,16 @@ const StateDirName = ".ajx-console"
 // StateDir is <trial-dir>/.ajx-console, created (mode 0700) when missing.
 func StateDir(trial string) string {
 	d := filepath.Join(filepath.Dir(trial), StateDirName)
-	_ = os.Mkdir(d, 0o700)
+	if _, known := knownStateDirs.Load(d); !known || !isDir(d) {
+		_, _ = util.OwnFolder{Ours: true, Mode: 0o700}.Make(d) // the page's key and what the runs printed lie here
+		knownStateDirs.Store(d, true)
+	}
 	return d
 }
+
+// knownStateDirs: where it is settled whether git leaves the folder out. A page
+// asks for the folder all the time.
+var knownStateDirs sync.Map
 
 // writePrivate writes JSON readable only by the user (the server file carries the page's session key).
 func writePrivate(path string, data any) error {
@@ -423,7 +441,7 @@ func rawTOML(trial string) M {
 
 func parseTOML(text string) (M, error) {
 	var raw map[string]any
-	if _, err := toml.Decode(text, &raw); err != nil {
+	if _, err := toml.Decode(util.TOMLText(text), &raw); err != nil {
 		return nil, err
 	}
 	return util.MapOr(util.Normalize(raw)), nil

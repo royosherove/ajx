@@ -6,6 +6,7 @@ import re
 import signal
 import stat
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -13,10 +14,11 @@ import uuid
 from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 
-from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args, empty_telemetry, fill, read_jsonl,
+from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args, empty_telemetry, fill, plain_output, read_jsonl,
                     resolve, version_of, which)
 from ..outsearch import OutputSearch
 from ..plugins import names as plugin_names, register
+from .codex import codex_account
 from ..util import child_env, context_shell, fill_all, run_shell
 from ..wrapper_prefix import Prefix
 
@@ -139,7 +141,32 @@ class Declarative(Harness):
         self.can_resume = bool(conf.get("resume"))
         self.clean_supported = "clean_args" in conf or "clean_env" in conf
         self.strip_env = tuple(conf.get("strip_env") or ())
+        # A key it has no place for changes nothing in the worker's command.
+        used = json.dumps([conf.get(k) for k in ("execute", "resume", "env", "clean_args", "clean_env")], default=str)
+        self.takes = tuple(k for k in ("model", "effort") if conf.get(f"{k}_args") or "{" + k + "}" in used)
         self.telemetry = "wall clock and stdout only (declarative adapter)"
+
+    def prompt_argument(self, text, args=()):
+        """What can go wrong with this task text as an argument: ("option" or "long", the words) or None.
+        shortcut: only Linux's limit for one argument is known here; macOS counts all arguments together, and a
+        text over that limit fails there when the worker starts."""
+        words = [*self.conf["execute"], *(args or ())]
+        for i, arg in enumerate(words):
+            if not isinstance(arg, str) or "{prompt}" not in arg:
+                continue
+            size = len(arg.replace("{prompt}", text).encode("utf-8", "replace"))
+            if sys.platform == "linux" and size > 131071:
+                return "long", (f"the task text makes an argument of {size} bytes for {self.binary}, and Linux takes at "
+                                "most 131071")
+            if arg.startswith("{prompt}") and text.startswith("-") and "--" not in words[:i]:
+                return "option", (f'the task text starts with "-" and is passed as an argument, so {self.binary} may '
+                                  "read it as an option")
+        return None
+
+    def _model(self, cell):
+        """The cell's model where it reaches the command."""
+        used = "model" in self.takes or any("{model}" in a for a in cell.get("args") or [])
+        return cell.get("model") if used else None
 
     def _values(self, ctx, prompt, sid, write=True):
         pf = ctx["run_dir"] / "prompt-input.txt"
@@ -161,7 +188,8 @@ class Declarative(Harness):
         return fill_all(argv, values) + auth_args(ctx)
 
     def _env(self, ctx, values):
-        env = {k: fill(str(v), values) for k, v in (self.conf.get("env") or {}).items()}
+        env = codex_account(ctx)  # of an adapter that wraps codex
+        env.update({k: fill(str(v), values) for k, v in (self.conf.get("env") or {}).items()})
         if ctx["cell"]["config"] == "clean":
             env.update({k: fill(str(v), values) for k, v in (self.conf.get("clean_env") or {}).items()})
         return env
@@ -192,6 +220,9 @@ class Declarative(Harness):
                         extra_env=self._env(ctx, values))
         proc["argv"] = self.safe_argv(ctx, argv, hide=(ctx["prompt_text"],))
         proc["session_id"] = self._find_session(ctx, "execute", pre)
+        problem = self.prompt_argument(ctx["prompt_text"], ctx["cell"].get("args"))
+        if problem and proc.get("exit_code") not in (0, None):
+            proc["argument_problem"] = problem[1]
         return proc
 
     def narrate(self, ctx, prompt):
@@ -206,11 +237,10 @@ class Declarative(Harness):
         return proc
 
     def normalize(self, ctx, stage, exclude_message_ids=()):
-        lines = [r.get("line", "") for r in read_jsonl(ctx["run_dir"] / f"{stage}.raw.jsonl")]
         return empty_telemetry(
             session_id=self.stage_state(ctx, stage).get("session_id"),
-            model_ids=[ctx["cell"].get("model") or "harness default (unrecorded)"],
-            final_text="\n".join(lines[-80:]) if stage == "execute" else "\n".join(lines),
+            model_ids=[self._model(ctx["cell"]) or "harness default (unrecorded)"],
+            **plain_output(ctx["run_dir"] / f"{stage}.raw.jsonl", whole=stage != "execute"),
             timestamp_source="ajx process start/stop and stdout arrival",
             limitations=[f"{self.name}: declarative adapter; no token or tool-call telemetry"])
 
@@ -222,6 +252,116 @@ class LocalRunner(Runner):
     """Run the worker directly on this machine (default)."""
 
 
+# The docker runner's own settings. internal/builtin/docker_conf.go has the same rules and words.
+_DOCKER_KEYS = ("type", "image", "mounts", "args", "local_transcripts")
+# docker options people write as a [runner] key
+_DOCKER_FLAGS = ("network", "user", "memory", "cpus", "platform", "hostname", "entrypoint", "gpus")
+_DOCKER_SWITCHES = ("read_only", "privileged", "init")   # the ones that take no value
+_VOLUME_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]+")
+_HOST_PATH = re.compile(r"(~|\.\.?)?(/|\Z)")
+
+
+def docker_problems(conf, base):
+    """What docker would not get from a [runner] table with type = "docker", or would read as something else than it
+    says. base: the folder of trial.toml."""
+    out = []
+    for key in sorted(set(conf) - set(_DOCKER_KEYS)):
+        value, flag = conf[key], "--" + key.replace("_", "-")
+        hint = 'docker\'s own options go into args, as in args = ["--network", "none"]'
+        if key == "env":
+            hint = "the worker's variables go into [env], or into env of the cell"
+        elif key in ("volumes", "mount", "volume"):
+            hint = 'folders go into mounts = ["./data:/data"]'
+        elif key in _DOCKER_SWITCHES:
+            hint = f'write args = ["{flag}"]'
+        elif isinstance(value, str) and key in _DOCKER_FLAGS:
+            hint = f'write args = ["{flag}", "{value}"]'
+        out.append(f"the docker runner has no setting {key}, so docker would not get it: {hint}")
+    if not isinstance(conf.get("image"), str) or not conf["image"].strip():
+        out.append("the docker runner needs image, the name of the image to start")
+    if not _string_list(conf.get("args")):
+        out.append('the docker runner\'s args must be a list of strings, as in args = ["--network", "none"]')
+    if not _string_list(conf.get("mounts")):
+        return [*out, 'the docker runner\'s mounts must be a list of strings, as in mounts = ["./data:/data"]']
+    for m in conf.get("mounts") or []:
+        try:
+            _mount_source(m, base)
+        except ValueError as exc:
+            out.append(str(exc))
+    return out
+
+
+def _string_list(value):
+    return value is None or isinstance(value, list) and all(isinstance(v, str) for v in value)
+
+
+def _list_of(value):
+    return [value] if isinstance(value, str) else list(value or [])
+
+
+def _mount_source(m, base):
+    """(What docker gets for the left part of a mount, the path it is or None for a volume), read as docker compose
+    reads it: ./x and ../x are beside trial.toml, ~ is the home folder, a bare name is a docker volume."""
+    parts = m.split(":")
+    if not 2 <= len(parts) <= 3 or "" in parts or not parts[1].startswith("/"):
+        raise ValueError(f'the mount "{m}" must read FOLDER:/PATH/IN/THE/CONTAINER, with :ro after it for a read-only one')
+    source = parts[0]
+    if _HOST_PATH.match(source):
+        if source[0] == "~":
+            if not os.environ.get("HOME"):
+                raise ValueError(f'the mount "{m}" needs the home folder, and HOME is not set')
+            source = os.path.expanduser("~") + source[1:]
+        source = "/" + os.path.normpath(os.path.join(base, source)).lstrip("/")
+        return source, source
+    volume = _VOLUME_NAME.fullmatch(source)
+    if volume and not os.path.lexists(os.path.join(base, source)):
+        return source, None
+    if volume:
+        raise ValueError(f'the mount "{m}" names a docker volume, and {source} is also beside trial.toml: write "./{m}" for '
+                         f'that one, or args = ["-v", "{m}"] for the volume')
+    if source[0] in "$~":
+        raise ValueError(f'the mount "{m}" starts with something ajx does not fill in: write the path itself, or start it with ~/')
+    raise ValueError(f'the mount "{m}" names neither a docker volume nor a path that ajx reads: write "./{m}" for a path '
+                     "beside trial.toml, or start it with ~/ or /")
+
+
+def missing_mounts(conf, base):
+    """The mounts whose folder is not there. docker would make an empty one in its place, owned by root."""
+    return sorted(f'the mount "{m}": {path} does not exist (a path that only docker knows goes into args = ["-v", "{m}"])' for m, path in _missing_mounts(conf, base).items())
+
+
+def _missing_mounts(conf, base):
+    """The path of each mount that is not there."""
+    out = {}
+    for m in (conf.get("mounts") or []) if _string_list(conf.get("mounts")) else []:
+        try:
+            path = _mount_source(m, base)[1]
+            if path:
+                os.stat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            out[m] = path
+        except (OSError, ValueError):
+            pass
+    return out
+
+
+def mounts_beside(conf):
+    """A mount of a folder named from trial.toml (./x, ../x). An older ajx gave docker something else for it."""
+    return _string_list(conf.get("mounts")) and any(m.startswith(".") for m in conf.get("mounts") or [])
+
+
+def mount_lines(conf, base):
+    """What each mount is on this machine: a path, or a docker volume."""
+    out = []
+    for m in (conf.get("mounts") or []) if _string_list(conf.get("mounts")) else []:
+        try:
+            source, path = _mount_source(m, base)
+        except ValueError:
+            continue
+        out.append(f'mount "{m}": {path or f"the docker volume {source}, no folder of yours"}')
+    return out
+
+
 @register("runner", "docker")
 class DockerRunner(Runner):
     """Run the worker inside a container. The workspace is bind-mounted at the same path so
@@ -230,7 +370,7 @@ class DockerRunner(Runner):
     [runner]                      # or per cell: runner = { type = "docker", image = "..." }
     type = "docker"
     image = "my-agent-image:latest"
-    mounts = ["~/.claude:/root/.claude"]   # optional extra -v mounts (e.g. harness config/transcripts)
+    mounts = ["~/.claude:/root/.claude"]   # optional extra mounts: ./x and ../x are beside trial.toml, a bare name is a docker volume
     args = ["--network", "bridge"]
     local_transcripts = false               # set true if transcripts are mounted back to the host
 
@@ -246,6 +386,7 @@ class DockerRunner(Runner):
         super().__init__(conf)
         self.local_transcripts = bool(self.conf.get("local_transcripts", False))
         self._launch_env = None  # the environment docker create ran with: the stop must reach the same daemon
+        self._container = None   # the one this ajx made and has not removed: its record can go with the run folder
         self._unstopped = None   # an unconfirmed stop, kept so one `ajx run` waits for docker once, not at every step
 
     def wrap(self, argv, ctx, env):
@@ -254,11 +395,24 @@ class DockerRunner(Runner):
         for extra in (ctx.get("config_dir"), ctx.get("cache_dir")):  # keep transcripts/caches on the host
             if extra and Path(extra).exists():
                 out += ["-v", f"{extra}:{extra}"]
-        for m in self.conf.get("mounts") or []:
-            out += ["-v", str(Path(m.split(":")[0]).expanduser()) + ":" + ":".join(m.split(":")[1:])]
+        base = Path(ctx["spec"]["path"]).parent if (ctx.get("spec") or {}).get("path") else Path(ws)
+        missing = _missing_mounts(self.conf, base)
+        # The worker tells its journey after [[teardown]], which may have removed a folder again, and also when an older
+        # ajx let it work with a setting that is refused today: it goes on without that mount.
+        execute = ((ctx.get("state") or {}).get("stages") or {}).get("execute") or {}
+        problems = docker_problems(self.conf, base) + missing_mounts(self.conf, base)
+        if problems and execute.get("status") not in ("done", "error", "interrupted"):
+            raise RuntimeError("; ".join(problems))
+        for m in _list_of(self.conf.get("mounts")):
+            try:
+                source = _mount_source(m, base)[0]
+            except ValueError:
+                continue
+            if m not in missing:
+                out += ["-v", source + m[m.index(":"):]]
         for name in sorted(env):
             out += ["-e", name]
-        out += list(self.conf.get("args") or []) + [self.conf["image"]]
+        out += _list_of(self.conf.get("args")) + [self.conf["image"]]
         return out + list(argv)
 
     def prepare_worker(self, ctx, argv, env):
@@ -294,6 +448,7 @@ class DockerRunner(Runner):
             except OSError:
                 _docker(env, 10, "rm", "-f", "-v", cid)
                 raise
+            self._container = cid
         return ["docker", "start", "-a", "-i", cid]
 
     def stop_worker(self, ctx):
@@ -303,7 +458,7 @@ class DockerRunner(Runner):
             return self._unstopped
         path = _docker_record(ctx)
         try:
-            cid = json.loads(path.read_text(encoding="utf-8"))["id"]
+            cid = self._container or json.loads(path.read_text(encoding="utf-8"))["id"]
         except FileNotFoundError:
             return None
         except (OSError, ValueError, KeyError, TypeError):
@@ -326,6 +481,7 @@ class DockerRunner(Runner):
                         last = rm_err
                 elif "no such container" in err.lower():
                     path.unlink(missing_ok=True)
+                    self._container = None
                     return {"confirmed": True, "container": cid, "status": status}
                 else:
                     last = err

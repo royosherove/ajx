@@ -233,6 +233,15 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			r.line("    WARNING %s", w)
 		}
 		r.doc["shell_syntax_warnings"] = strs(warnings)
+		plan, err := spec.RunPlan(sp, nil)
+		if err != nil {
+			return 1, err
+		}
+		settings := spec.CellWarnings(sp, plan)
+		for _, w := range settings {
+			r.line("    WARNING %s", w)
+		}
+		r.doc["cell_warnings"] = strs(settings)
 		tmp, err := doctorScratch(sp)
 		if err != nil {
 			return 1, err
@@ -243,6 +252,9 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			return 1, err
 		}
 		ok = ok && cellsOK
+		if !offline {
+			doctorCodexSignIns(sp, r)
+		}
 		r.doc["verify"] = []any{}
 		for _, cmd := range util.Maps(sp["verify"]) {
 			r.line("verify  %-10s %s", util.Str(cmd["type"]), util.Str(cmd["name"]))
@@ -312,6 +324,42 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 	r.doc["exit_code"] = 1
 	r.line("NOT READY: fix the FAILED/PROBLEMS or missing harnesses above before `ajx run`.")
 	return 1, nil
+}
+
+// doctorCodexSignIns names, once for each, the Codex sign-in files that the
+// trial uses, and says when Codex is likely to renew one in a copy.
+func doctorCodexSignIns(sp util.M, r *report) {
+	users, copied, order := map[string][]string{}, map[string][]string{}, []string{}
+	reporter := util.Copy(util.MapOr(sp["reporter"]))
+	reporter["id"], reporter["config"] = "reporter", "clean"
+	for _, cell := range append([]util.M{reporter}, util.Maps(sp["cells"])...) {
+		auth, err := spec.AuthFor(sp, cell, "")
+		if err != nil {
+			continue // doctorCells reports it
+		}
+		copier, ok := auth.(plugin.SignInCopier)
+		if !ok {
+			continue
+		}
+		file, id := copier.SignInSource(), util.Str(cell["id"])
+		if users[file] == nil {
+			order = append(order, file)
+		}
+		users[file] = append(users[file], id)
+		if util.S(cell["config"]) == "clean" || spec.EnvironmentFor(sp, cell) != nil {
+			copied[file] = append(copied[file], id)
+		}
+	}
+	for _, file := range order {
+		r.line("Codex sign-in of %s: %s", strings.Join(users[file], ", "), file)
+		r.list("codex_sign_ins", util.M{"file": file, "used_by": strs(users[file]), "copied_for": strs(copied[file])})
+		if len(copied[file]) == 0 {
+			continue
+		}
+		if due := util.RenewalDue(file); due != "" {
+			r.uncheck(strings.Join(copied[file], ", "), "sign_in_renewal", "whether the Codex sign-in stays as it is", nil, due)
+		}
+	}
 }
 
 // doctorScratch makes doctor's scratch folder: in TMPDIR, or in /tmp when an
@@ -615,6 +663,10 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			probs = auth.Problems(nil)
 		}
 		probs = append(probs, pythonPluginProblems(sp, cell)...)
+		dropped, lateMounts := spec.SettingProblems(sp, cell), spec.MissingMounts(sp, cell)
+		if setup+len(preflight) == 0 {
+			dropped, lateMounts = append(dropped, lateMounts...), nil
+		}
 		profile := spec.EnvironmentFor(sp, cell)
 		model := util.OrStr(util.S(cell["model"]), "harness default")
 		id := util.Str(cell["id"])
@@ -701,6 +753,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 					r.uncheck(id, "task_identity", "task identity", nil, whyContainer)
 				}
 			}
+			probs = append(probs, dropped...)
 			if len(probs) > 0 {
 				r.line("    PROBLEMS: %s", spec.ReprList(probs))
 				ok = false
@@ -822,18 +875,28 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		for _, w := range ws2 {
 			r.line("    WARNING %s", w)
 		}
+		probs = append(probs, dropped...)
 		if len(probs) > 0 {
 			r.line("    PROBLEMS: %s", spec.ReprList(probs))
 			ok = false
 		}
 		if profile == nil {
 			r.line("    runner=%s %s", rn.Name(), spec.Repr(rn.Describe()))
+			for _, line := range spec.MountLines(sp, cell) {
+				r.line("    %s", line)
+			}
+			if len(lateMounts) > 0 {
+				r.uncheck(id, "mounts", "mounts", nil, strings.Join(lateMounts, "; ")+". A run first does [[setup]] or "+
+					"[[preflight]], which may make it; without it no worker starts")
+			}
 		}
 		ti, _ := checks["task_identity"].(util.M)
 		if profile != nil {
 			addGroup(managed.ChildEnv(pctx.CheckEnv, pctx.UnsetEnv), cell, ti, pctx, false, unsigned)
 		} else {
-			addGroup(envcheck.CommandEnv(spec.WorkerEnv(sp, cell, auth), auth.Unset(), "doctor", sp), cell, ti, nil, false, false)
+			env := spec.WorkerEnv(sp, cell, auth)
+			spec.OwnEnv(sp, ws, env, true)
+			addGroup(envcheck.CommandEnv(env, auth.Unset(), "doctor", sp), cell, ti, nil, false, false)
 		}
 
 		cellDoc["auth"] = util.M{"profile": ab.Profile, "type": auth.Name(), "env_names": strs(util.SortedKeys(auth.Env())),

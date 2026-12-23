@@ -934,7 +934,7 @@ func ExportAskIssue(runDir, dest, askID string, force bool, o ExportOpts) (M, er
 	if err == nil && !force {
 		return nil, &Error{pyfmt.CleanPath(dest+"/"+name) + " exists; pass --force to overwrite it"}
 	}
-	if err := os.MkdirAll(dest, 0o777); err != nil {
+	if err := makeDest(runDir, dest); err != nil {
 		return nil, err
 	}
 	if err == nil && st.Mode()&os.ModeSymlink != 0 { // never write through a link into another file

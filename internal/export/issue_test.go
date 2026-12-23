@@ -938,7 +938,7 @@ func TestPlainExportBytesAreUnchanged(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got += fmt.Sprintf(" %s:%x", name, sha256.Sum256(data))
+		got += fmt.Sprintf(" %s:%x", name, sha256.Sum256([]byte(util.UnmarkPage(string(data)))))
 	}
 	const want = `["report.html","journey.html","asks.md"]{"/agent-home":1,"/agent-home/.cache":1,"/agent-home/.config/harness":3,"/agent-home/attempt":1,"/agent-home/attempts":0,"/workspace":5,"~":2}["/agent-home/.config/harness","/agent-home/.cache","/workspace","/agent-home","/agent-home/attempt","/agent-home/attempts","~"][]` +
 		" report.html:72f4bcc52205fb7487250c911f696ca7231682ea77400a4b19058c15352fdc8f" +

@@ -289,7 +289,7 @@ func executionUncached(sp M, d string, st M) M {
 	if timedOut {
 		errText = "it reached the time limit"
 	} else if nonzero && !util.Truthy(ex["interrupted"]) {
-		candidates := []string{strings.TrimSpace(pstr(tel["final_text"]))}
+		candidates := []string{ends(strings.Join(strings.Fields(pstr(tel["final_text"])), " "), 300)}
 		for i := len(items) - 1; i >= 0; i-- {
 			if items[i] != nil && items[i]["kind"] == "text" {
 				candidates = append(candidates, strings.TrimSpace(pstr(items[i]["text"])))
@@ -620,10 +620,10 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 		"review_status":       runJSON["review_status"],
 		"outputs":             files,
 		"journey":             journey,
-		"declared":            clipOrNil(runJSON["task_outcome_declared"], 400),
+		"declared":            clipOrNil(ends(runJSON["task_outcome_declared"], 400), 400),
 		"journey_provenance":  st["journey_provenance"],
 		"feed":                feedItems, "feed_note": note,
-		"links":    links,
+		"links": links, "kept_pages": util.KeptPages(d),
 		"recovery": recovery(out, rid, marks, teardown, envCleanup),
 	}
 }
@@ -705,6 +705,9 @@ func foreignLock(out string) string {
 	}
 	if info.Mode().IsRegular() && info.Size() == 0 && info.Mode().Perm()&0o200 != 0 {
 		return ""
+	}
+	if record := readMapOrNil(path); record != nil {
+		return "" // it came along in a copy of the folder that run is in
 	}
 	return "The output folder holds a lock file that cannot be read. A start is refused while it is there."
 }
@@ -834,22 +837,25 @@ func outputView(sp M, out string, runs []M) M {
 	if sp != nil && attempts {
 		currentProfiles := M{"schema_version": 1, "environments": util.MapOr(sp["environments"]),
 			"agent_configurations": util.MapOr(sp["agent_configurations"])}
-		savedContract := util.Map(meta["cells_contract"])
+		savedContract := runner.SavedContract(meta, out)
 		savedInputs, inputsRecorded := meta["task_inputs"]
 		since := inputsSince(sp, out)
 		unsure = since.UnsureLines()
+		elsewhere := runner.PlaceProblem(sp)
 		switch {
+		case elsewhere != "":
+			kind, blocker = "changed", elsewhere
 		case util.Truthy(meta["task_prompt_sha256"]) && !eq(meta["task_prompt_sha256"], util.Get(sp, "task", "prompt_sha256")):
 			kind = "changed"
 			blocker = "This output folder holds attempts of a different task prompt. Use a fresh output folder " +
 				"to run the current task; the recorded attempts keep their original prompt."
 		case util.Truthy(meta["normalized_profiles"]) &&
-			runner.ProfileContract(util.MapOr(meta["normalized_profiles"])) != runner.ProfileContract(currentProfiles):
+			runner.ProfileContract(util.MapOr(spec.AsToday(sp, meta["normalized_profiles"]))) != runner.ProfileContract(currentProfiles):
 			kind = "changed"
 			blocker = "The environment or agent profiles changed after this output folder was started. " +
 				"Use a fresh output folder."
-		case len(savedContract) > 0 && len(runner.ContractChanges(savedContract, runner.CellsContract(sp))) > 0:
-			changes := runner.ContractChanges(savedContract, runner.CellsContract(sp))
+		case len(savedContract) > 0 && len(runner.ContractChanges(util.MapOr(spec.AsToday(sp, savedContract)), runner.CellsContract(sp))) > 0:
+			changes := runner.ContractChanges(util.MapOr(spec.AsToday(sp, savedContract)), runner.CellsContract(sp))
 			if len(changes) > 3 {
 				changes = changes[:3]
 			}
@@ -860,7 +866,7 @@ func outputView(sp M, out string, runs []M) M {
 			kind = "changed"
 			blocker = "These attempts carry no record of the checks and task inputs they were made with, so no " +
 				"attempt can be added to them. Use a fresh output folder."
-		case !runner.PyEqual(savedInputs, jsonRoundTrip(runner.TaskInputs(sp))):
+		case !runner.PyEqual(spec.AsToday(sp, savedInputs), jsonRoundTrip(runner.TaskInputs(sp))):
 			kind = "changed"
 			blocker = "The success checks, the setup, preflight or cleanup commands, or the task inputs changed " +
 				"after this output folder was started. Use a fresh output folder; the recorded attempts " +
@@ -893,7 +899,7 @@ func outputView(sp M, out string, runs []M) M {
 	return M{"dir": out, "short": Short(out), "exists": isDir(out), "started": len(started),
 		"planned": len(planned), "complete": len(done), "blocker": blocker, "blocker_kind": kind,
 		"resumable": len(started) > 0 && blocker == nil, "pending_reports": pending, "unstarted": unstarted,
-		"attempts_exist": attempts, "index": index, "unsure": listOr(unsure)}
+		"attempts_exist": attempts, "index": index, "kept_pages": util.KeptPages(out), "unsure": listOr(unsure)}
 }
 
 func place(sp, cell M) M {

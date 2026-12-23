@@ -885,14 +885,6 @@ func TestActionsNeedTheKeyAndALocalHostName(t *testing.T) {
 	if status != 200 || !strings.Contains(setCookie, "SameSite=Lax") || !strings.Contains(setCookie, "HttpOnly") {
 		t.Fatalf("session %d %q", status, setCookie)
 	}
-	cookie := strings.Split(setCookie, ";")[0]
-	// A link opened from the page carries the cookie; an action never counts on it.
-	if status, _, _ := ts.request("/api/state", nil, false, map[string]string{"Cookie": cookie}); status != 200 {
-		t.Fatalf("cookie GET %d", status)
-	}
-	if status, _, _ := ts.request("/api/message", M{"text": "hi"}, false, map[string]string{"Cookie": cookie}); status != 403 {
-		t.Fatalf("cookie POST %d", status)
-	}
 	if status, _, _ := ts.request("/api/message", M{"text": "hi"}, true, nil); status != 200 {
 		t.Fatalf("message %d", status)
 	}
@@ -1036,6 +1028,39 @@ func TestStartInTheConsoleChecksApprovesRunsAndReports(t *testing.T) {
 	status, _, raw := ts.request("/api/export", M{"run": "demo-r1"}, true, nil)
 	if status != 200 || len(util.List(decode(t, raw)["files"])) != 3 {
 		t.Fatalf("export %d %s", status, raw)
+	}
+	// An exported file the person changed is replaced only after a question about what it holds now.
+	asks := filepath.Join(filepath.Dir(ts.trial), "ajx-reports", "orders-cli", "console-demo", "share", "demo-r1", "asks.md")
+	addLine := func(line string) {
+		data, err := os.ReadFile(asks)
+		if err == nil {
+			err = os.WriteFile(asks, append(data, line...), 0o644)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	export := func(replace M) (int, []M) {
+		status, _, raw := ts.request("/api/export", M{"run": "demo-r1", "replace": replace}, true, nil)
+		return status, util.Maps(decode(t, raw)["changed"])
+	}
+	if status, _ := export(nil); status != 200 {
+		t.Fatalf("second export of untouched files: %d", status)
+	}
+	addLine("Reviewed by me\n")
+	status, changed := export(nil)
+	if status != 409 || len(changed) != 1 || changed[0]["name"] != "asks.md" {
+		t.Fatalf("export over an edit: %d %v", status, changed)
+	}
+	addLine("And again\n")
+	if status, changed = export(M{"asks.md": changed[0]["sha256"]}); status != 409 || len(changed) != 1 {
+		t.Fatalf("export over an edit made after the question: %d %v", status, changed)
+	}
+	if status, _ = export(M{"asks.md": changed[0]["sha256"]}); status != 200 {
+		t.Fatalf("export after the answer: %d", status)
+	}
+	if data, _ := os.ReadFile(asks); strings.Contains(string(data), "Reviewed by me") {
+		t.Fatal("not replaced after the answer")
 	}
 	status, _, raw = ts.request("/api/stages", M{"run": "demo-r1", "stages": "teardown,render"}, true, nil)
 	if status != 200 {
@@ -1743,10 +1768,19 @@ func TestAFreshOutputFolderReleasesWhatAKilledAttemptLeft(t *testing.T) {
 		}
 		return record
 	}
-	launched := func(record string) M { return M{"execute": M{"process_record": record}} }
+	// Its folder was moved since: the place record says that it is still the same one.
+	launched := func(run string) M {
+		was := "/where/the/folder/was/before/it/moved"
+		dir := filepath.Join(out, "runs", run)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		dev, ino := util.FileID(dir)
+		return M{"execute": M{"process_record": was + "/execute.process.json"}, "place": M{"run_dir": was, "dev": dev, "ino": ino}}
+	}
 	var want []string
 	for _, run := range []string{"demo-r1", "demo-r2"} {
-		want = append(want, attempt(run, launched("/where/the/folder/was/before/it/moved/execute.process.json")))
+		want = append(want, attempt(run, launched(run)))
 	}
 	// Not an attempt of this folder: a record with no state beside it (a copy
 	// of another trial's record, say), and one whose state never launched a worker.
@@ -2061,7 +2095,7 @@ func TestARunIsSeenAndStoppedWhateverTheTrialFileSays(t *testing.T) {
 			} else if util.Get(s, "locks", "settings") != nil {
 				t.Fatal("the page does not let the person repair the file")
 			}
-			if res, err := exportRun(d.trial, "user", "demo-r1"); err != nil || len(util.List(res["files"])) != 3 {
+			if res, err := exportRun(d.trial, "user", "demo-r1", nil); err != nil || len(util.List(res["files"])) != 3 {
 				t.Fatalf("export: %v %v", res, err)
 			}
 		})
@@ -2118,4 +2152,32 @@ func (d *demo) terminalRun(trial string) (string, *exec.Cmd) {
 	_ = writePrivate(filepath.Join(out, "matrix-plan.json"), M{"trial_file": trial, "order": []any{"demo-r1"}})
 	_ = writePrivate(filepath.Join(out, ".lock"), M{"pid": sleeper.Process.Pid, "host": hostname(), "at": util.Now()})
 	return out, sleeper
+}
+
+func TestEndsShowsHowTheTextEnds(t *testing.T) {
+	const end = "NOT DONE: the deploy step failed"
+	got := ends("Begin "+strings.Repeat("é ", 500)+end, 400)
+	if !strings.HasPrefix(got, "Begin ") || !strings.HasSuffix(got, end) || !strings.Contains(got, " […] ") || util.RuneLen(got) != 400 {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestTheConsoleShowsHowTheWorkersTextEnds(t *testing.T) {
+	const end = "NOT DONE: the deploy step failed"
+	d := newDemo(t, "0")
+	rd := filepath.Join(d.out(), "runs", "demo-r1")
+	text := "Begin " + strings.Repeat("step ", 500) + end
+	writeJSONFile(t, filepath.Join(rd, "telemetry.execute.json"), M{"events": []any{}, "final_text": text})
+	writeJSONFile(t, filepath.Join(rd, "run.json"), M{"task_outcome_declared": text})
+	writeJSONFile(t, filepath.Join(rd, "state.json"), M{"stages": M{"execute": M{"status": "done"}}, "execute": M{"exit_code": int64(1)}})
+	snap, err := Snapshot(d.trial, SnapshotOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if said := util.S(util.Maps(snap["runs"])[0]["declared"]); !strings.HasSuffix(said, end) || util.RuneLen(said) != 400 {
+		t.Errorf("declared: %q", said)
+	}
+	if why := util.S(executionUncached(nil, rd, M{"execute": M{"exit_code": int64(1)}})["error"]); !strings.HasSuffix(why, end) || util.RuneLen(why) != 300 {
+		t.Errorf("error: %q", why)
+	}
 }

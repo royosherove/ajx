@@ -25,7 +25,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import spec as specmod
+from . import owncopy, spec as specmod
 from .base import AWS_CREDENTIAL_ENV, Auth, excerpt, probe_failure, unchecked_probe
 from .util import child_env, env_name_matches, run_shell
 
@@ -106,11 +106,18 @@ def shown(name, value):
     return json.dumps(value if len(value) <= 80 else value[:77] + "...")
 
 
+# The attempt's token, for the worker and for every command of the trial; and its value when the attempt has none on
+# record: no resource has that tag.
+RUN_TOKEN_VAR = "AJX_RUN_TOKEN"
+NO_RUN_TOKEN = "no-run-token-recorded"
+
+
 def check_vars(spec, run_token):
-    """Variables ajx adds for setup, preflight, verify and teardown commands, never for the worker's
-    harness: the run token that tags and finds a run's resources, and the directory holding trial.toml
-    (so a host-located command need not hard-code it)."""
-    out = {"AJX_RUN_TOKEN": run_token}
+    """Variables ajx adds for setup, preflight, verify and teardown commands: the run token that tags and finds
+    a run's resources, which the worker gets too, and the directory holding trial.toml, which it does not
+    (so a host-located command need not hard-code it). The token is never empty: `delete everything tagged ""`
+    could reach what other runs and people made."""
+    out = {RUN_TOKEN_VAR: run_token or NO_RUN_TOKEN}
     trial_file = (spec or {}).get("path")
     if trial_file:
         out["AJX_TRIAL_DIR"] = str(Path(trial_file).parent)
@@ -128,6 +135,7 @@ def scratch_workspace(spec, tmp):
     if spec["task"].get("fixture_dir"):
         shutil.copytree(spec["task"]["fixture_dir"], ws, dirs_exist_ok=True,
                         ignore=specmod.fixture_filter(spec, ws))
+        owncopy.own_copy(spec, ws)
     ws.mkdir(exist_ok=True)
     return ws
 
@@ -135,13 +143,14 @@ def scratch_workspace(spec, tmp):
 def placeholder_ctx(spec, cell, auth, runner, tmp):
     """A full run ctx (see base.py) for doctor/validate, pointing at scratch dirs instead of a run."""
     tmp = Path(tmp)
-    env = specmod.worker_env(spec, cell, auth)
+    env = {**specmod.worker_env(spec, cell, auth), RUN_TOKEN_VAR: "doctor"}
     unset = list(auth.unset())
     if not specmod.environment_for(spec, cell) and cell.get("shell_startup") == "skip":
         quiet = tmp / "no-shell-startup"
         quiet.mkdir(parents=True, exist_ok=True)
         env.update(specmod.SHELL_STARTUP_SKIP_ENV, ZDOTDIR=str(quiet))
         unset += list(specmod.SHELL_STARTUP_DROP)
+    owncopy.own_env(spec, tmp / "workspace", env, not specmod.environment_for(spec, cell) and runner.name != "docker")
     return {"spec": spec, "cell": cell, "run_dir": tmp, "workspace": tmp / "workspace",
             "config_dir": str(tmp / "harness-config"),
             "cache_dir": str(tmp / "cache"), "run_token": "doctor", "timeout": int(spec["trial"]["timeout_seconds"]),
@@ -579,7 +588,8 @@ def worker_problem(state):
     if type(code) in (int, float) and code < 0:
         return f"the worker was ended by signal {-code:.0f}"
     if type(code) in (int, float) and code != 0:
-        return f"the worker exited with an error (exit {code:.0f})"
+        cause = ex.get("argument_problem")
+        return f"the worker exited with an error (exit {code:.0f})" + (f"; {cause}" if isinstance(cause, str) else "")
     if status == "error":
         return "running the worker failed"
     if stop.startswith("exit_"):

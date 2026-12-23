@@ -83,7 +83,7 @@ user supplies, what you will handle, and what reports to expect.
 
 ### 2. Write and check the plan
 
-`ajx init <trial-dir> --product <name> --harness <chosen-cli>` scaffolds `trial.toml` and `task-prompt.md`; fill them from the brief (see `examples/trial.toml` for every option). Keep the task prompt neutral and within the supplied scope; once approved or launched, preserve its exact bytes. Its bytes are hashed. Verify checks must test the user's stated outcome, not the product's internals, and must not require evaluation knowledge. Add a `[[teardown]]` for anything the task creates outside the workspace; `$AJX_RUN_TOKEN` is available to tag and find resources, and `$AJX_TRIAL_DIR` (the directory holding `trial.toml`) lets setup, preflight, verify and teardown commands reach trial files without absolute paths. Both are exported to those commands only, never to the worker's harness; inside a container backend the host path is not mounted, so use it from host-located commands.
+`ajx init <trial-dir> --product <name> --harness <chosen-cli>` scaffolds `trial.toml` and `task-prompt.md`; fill them from the brief (see `examples/trial.toml` for every option). Keep the task prompt neutral and within the supplied scope; once approved or launched, preserve its exact bytes. Its bytes are hashed. Verify checks must test the user's stated outcome, not the product's internals, and must not require evaluation knowledge. Add a `[[teardown]]` for anything the task creates outside the workspace; `$AJX_RUN_TOKEN` tags and finds resources: the worker and every trial command see the same value, so ask for that tag in the task prompt and delete by it. `$AJX_TRIAL_DIR` (the directory holding `trial.toml`) lets setup, preflight, verify and teardown commands reach trial files without absolute paths. The trial folder is exported to those commands only, never to the worker's harness; inside a container backend the host path is not mounted, so use it from host-located commands. A `wrapper` passes the token on only if its program passes variables on (ssh and sudo do not); `ajx validate` says how to put `{run_token}` into the prefix.
 
 The scaffold sets visible limits: `timeout_seconds = 900` for the worker and,
 when the worker harness enforces a spend cap (today `claude-code`),
@@ -139,6 +139,21 @@ it, so keep answers the check compares against outside the fixture. A trial is
 refused, with the setting to change, when the fixture is itself the output
 folder, the workspace root or the temp folder, or holds a link that leads back
 to a folder that holds it.
+A workspace stands alone. A git worktree or submodule in the fixture becomes a
+repository of the workspace's own, with the same branch, history and staged
+files, so the worker's `git commit`, `reset`, `checkout` or `stash` never
+changes the user's. Worktrees of a copied clone that are outside the fixture are
+not in the copy's list. A Python environment in the fixture (`.venv`) gets its
+programs and `activate` pointed at the copy, and one that is on the user's
+`PATH` is the copy for the worker, the checks and doctor. Two parts still name
+the user's folder: a package installed in editable mode (`pip install -e .`)
+and one-file programs over 1 MB. If AJX cannot make such a copy, the attempt
+stops before the worker starts. In a workspace that
+has no repository, git finds none, also when `trial.workspace_root` is inside
+one. That last part is a variable (`GIT_CEILING_DIRECTORIES`): with a wrapper
+runner that drops variables (`sudo`, `ssh`), keep `trial.workspace_root`
+outside every repository; `ajx validate` warns of it. `git push` still reaches the remote the repository
+names.
 Do not ask the user to supply fictional records you can construct from the brief.
 Record the product version source without inspecting defects or solving the task.
 
@@ -209,9 +224,9 @@ retriable with the unchanged trial and `--stages release,render`.
 
 A teardown that ran is not a teardown that cleaned up: `ajx status` marks one that failed `FAIL`, printed credential or permission errors `AUTH` (even with exit 0), never ran `SKIP`, or was interrupted before it finished `INT` (a second Ctrl-C or a Stop during cleanup; `teardown.status` is `unfinished`), and `run`/`status` then exit 1 with a `CLEANUP NOT CONFIRMED` line. A plain rerun does not repeat cleanup, except for an attempt that stopped after `[[setup]]` had begun, before its worker started: there it only repeats the cleanup, never setup or the worker. A cut teardown of a container environment also removes the container, so it cannot be redone; when a line names a container that is not confirmed removed, give the user its `docker rm -f` command or the `ajx run ... --stages release,archive` command beside it. Tell the user at once that resources may still exist, and after the cause is fixed rerun it for that attempt only with `ajx run trial.toml --runs <attempt> --stages teardown,render` (render refreshes `run.json` and the reports; `--cells <cell>` instead repeats the teardown of every attempt of the cell).
 
-Per run the stages are: prepare (fresh directories, environment/profile checks, preflight and setup) -> execute (task prompt only) -> verify (separate check window) -> teardown -> normalize (events and digest) -> narrate (resume with adapter restrictions; labeled reconstruction if unavailable) -> release (owned environment) -> extract (fixed reporter, schema-validated asks and event references) -> measure -> render -> archive (workspace/configuration/home, with copied credentials purged).
+Per run the stages are: prepare (fresh directories, environment/profile checks, preflight and setup) -> execute (task prompt only) -> verify (separate check window) -> teardown -> normalize (events and digest) -> narrate (resume with adapter restrictions; labeled reconstruction if unavailable) -> release (owned environment) -> extract (fixed reporter, schema-validated asks and event references) -> measure -> render -> archive (the workspace without files git ignores, and the transcript a report is made from; the rest of the agent's home and configuration is removed).
 
-One `ajx run` per matrix directory: a `.lock` file refuses a second concurrent run (which would otherwise mark live workers interrupted). A stale lock from a dead process is replaced automatically.
+One `ajx run` per matrix directory: a `.lock` file refuses a second concurrent run (which would otherwise mark live workers interrupted). A stale lock from a dead process is replaced automatically. A copied or cloned trial folder never continues an attempt that the first folder has not finished: finish it there, or set a new `output_dir` in the copy.
 
 ### 4. Deliver
 

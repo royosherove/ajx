@@ -35,6 +35,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -63,6 +64,10 @@ const (
 
 // Outside are files the bundle does not carry: links to them become their text.
 var Outside = []string{"run.json", "verify.json", "environment.json", "agent-configuration.json", "../../index.html"}
+
+// Unlinked are these too, but a list item that has such a link is somebody's
+// words: only the link goes.
+var Unlinked = append(slices.Clone(Outside), "final-message.txt", "execute.raw.jsonl", "journey.md")
 
 // Error is a run that cannot be exported; the message says why and names the path.
 type Error struct{ Msg string }
@@ -305,7 +310,7 @@ var (
 	journeyHref   = regexp.MustCompile(`href="pretty-journey\.html`)
 	mdOutside     = `(?:` + quoteAll(Outside) + `)(?:#[^)]*)?`
 	mdLiOutside   = regexp.MustCompile(`(?m)^[ \t]*[-*+][ \t]+\[[^\]]*\]\(` + mdOutside + `\)[ \t]*\n?`)
-	mdLinkOutside = regexp.MustCompile(`\[([^\]]*)\]\(` + mdOutside + `\)`)
+	mdLinkOutside = regexp.MustCompile(`\[([^\]]*)\]\((?:` + quoteAll(Unlinked) + `)(?:#[^)]*)?\)`)
 	mdJourney     = regexp.MustCompile(`\]\(pretty-journey\.html`)
 )
 
@@ -325,12 +330,12 @@ func wordBoundaryAfter(text string, i int) bool {
 
 // outsideHref matches `href="<outside>(#[^"]*)?"` at offset i (the caller
 // checked the \b before "href"); it returns the offset after the closing quote.
-func outsideHref(text string, i int) int {
+func outsideHref(text string, i int, names []string) int {
 	if !strings.HasPrefix(text[i:], `href="`) {
 		return -1
 	}
 	j := i + len(`href="`)
-	for _, name := range Outside {
+	for _, name := range names {
 		if !strings.HasPrefix(text[j:], name) {
 			continue
 		}
@@ -352,7 +357,7 @@ func outsideHref(text string, i int) int {
 // anchorHead matches `<a\b[^>]*\bhref="<outside>(#[^"]*)?"` at offset i and
 // returns the possible end offsets in backtracking preference order (the
 // greedy [^>]* tries the last href first).
-func anchorHead(text string, i int) []int {
+func anchorHead(text string, i int, names []string) []int {
 	if !strings.HasPrefix(text[i:], "<a") || !wordBoundaryAfter(text, i+2) {
 		return nil
 	}
@@ -370,7 +375,7 @@ func anchorHead(text string, i int) []int {
 		if r, size := pyfmt.RuneBefore(text, p); size > 0 && pyfmt.IsWord(r) {
 			continue
 		}
-		if end := outsideHref(text, p); end >= 0 {
+		if end := outsideHref(text, p, names); end >= 0 {
 			ends = append(ends, end)
 		}
 	}
@@ -411,7 +416,7 @@ func liOutside(text string, i int) int {
 		if text[q] != '<' {
 			continue
 		}
-		for _, r := range anchorHead(text, q) {
+		for _, r := range anchorHead(text, q, Outside) {
 			e2 := nextForbidden(text, r)
 			if strings.HasPrefix(text[e2:], "</li>") {
 				return e2 + len("</li>")
@@ -422,10 +427,10 @@ func liOutside(text string, i int) int {
 }
 
 // aOutside matches Python's _A_OUTSIDE at offset i:
-// <a\b[^>]*\bhref="OUTSIDE"[^>]*>(.*?)</a>  (re.S); it returns the match end
+// <a\b[^>]*\bhref="UNLINKED"[^>]*>(.*?)</a>  (re.S); it returns the match end
 // and the link text.
 func aOutside(text string, i int) (int, string) {
-	for _, r := range anchorHead(text, i) {
+	for _, r := range anchorHead(text, i, Unlinked) {
 		gt := strings.IndexByte(text[r:], '>')
 		if gt < 0 {
 			continue
@@ -524,6 +529,15 @@ func loadRules(runDir, home string) ([]Rule, []any, error) {
 	return ReplacementRules(paths, home, util.Map(state["archived"])), warnings, nil
 }
 
+func makeDest(runDir, dest string) error {
+	if share := filepath.Dir(dest); share == filepath.Join(runDir, "..", "..", "share") { // the default place, in the output folder
+		if _, err := (util.OwnFolder{Top: filepath.Dir(share), Mode: 0o777, Siblings: true}).Make(share); err != nil {
+			return err
+		}
+	}
+	return os.MkdirAll(dest, 0o777)
+}
+
 // ExportRun writes report.html, journey.html and asks.md for one run into
 // dest (created with parents). It returns M{files, replacements, dest,
 // warnings} plus replacement_order, the labels in Python's dict order for
@@ -558,20 +572,25 @@ func ExportRun(runDir, dest string, o ExportOpts) (M, error) {
 		if !utf8.Valid(data) {
 			return nil, &Error{fmt.Sprintf("%s is not UTF-8 text: %s", pyfmt.CleanPath(runDir)+"/"+f[0], decodeError(data))}
 		}
-		text := RewritePaths(string(data), rules, counts)
+		text := RewritePaths(util.UnmarkPage(string(data)), rules, counts)
 		if strings.HasSuffix(f[1], ".md") {
 			text = RewriteMarkdownLinks(text)
 		} else {
 			text = RewriteHTMLLinks(text)
 		}
-		outputs = append(outputs, output{f[1], text})
+		outputs = append(outputs, output{f[1], util.MarkPage(text)})
 	}
-	if err := os.MkdirAll(dest, 0o777); err != nil {
+	if err := makeDest(runDir, dest); err != nil {
 		return nil, err
 	}
 	files := []any{}
 	for _, out := range outputs {
 		target := filepath.Join(dest, out.name)
+		if info, err := os.Lstat(target); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			if err := os.Remove(target); err != nil { // the link goes, what it leads to stays as it is
+				return nil, err
+			}
+		}
 		if err := os.WriteFile(target, []byte(out.text), 0o644); err != nil {
 			return nil, err
 		}

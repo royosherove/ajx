@@ -325,11 +325,7 @@ func settingsKey(trialFile string, create bool) string {
 	if _, err := rand.Read(random); err != nil {
 		return ""
 	}
-	_ = os.Mkdir(dir, 0o700)
-	if f, err := os.OpenFile(filepath.Join(dir, ".gitignore"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644); err == nil {
-		_, _ = f.WriteString("*\n") // the key must not be committed beside the digests
-		f.Close()
-	}
+	_, _ = util.OwnFolder{Ours: true, Mode: 0o700}.Make(dir) // the key must not be committed beside the digests
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, fs.ErrExist) {
 		for range 10 { // another run is writing it now
@@ -399,6 +395,11 @@ func (c *InputCheck) compareSettings(sp M) {
 	}
 	now, _ := settingsRecord(sp, false, false)
 	comparable := saved["key"] != nil && saved["key"] == now["key"]
+	olderCells := M{}
+	if older := Older(sp); comparable && older != nil {
+		record, _ := settingsRecord(older, false, false)
+		olderCells = util.MapOr(record["cells"])
+	}
 	unknown := false
 	savedCells, cells := util.MapOr(saved["cells"]), util.MapOr(now["cells"])
 	for _, setting := range settingNames {
@@ -410,7 +411,7 @@ func (c *InputCheck) compareSettings(sp M) {
 			was, is := util.MapOr(savedCells[cell])[setting[0]], util.MapOr(cells[cell])[setting[0]]
 			switch {
 			case was == nil && is == nil:
-			case was == nil || is == nil || comparable && was != is:
+			case was == nil || is == nil || comparable && was != is && was != util.MapOr(olderCells[cell])[setting[0]]:
 				changed = append(changed, cell)
 			case !comparable:
 				unknown = true

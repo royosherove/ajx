@@ -19,11 +19,13 @@ import (
 
 	ajx "github.com/royosherove/ajx"
 	"github.com/royosherove/ajx/internal/envcheck"
+	"github.com/royosherove/ajx/internal/evidence"
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/render/pyfmt"
 	"github.com/royosherove/ajx/internal/reporter"
 	"github.com/royosherove/ajx/internal/reportui"
 	"github.com/royosherove/ajx/internal/res"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -115,7 +117,14 @@ func cell(v any, limit int) string {
 		s = pyfmt.Str(v)
 	}
 	text := pyfmt.Strip(strings.ReplaceAll(pyfmt.CollapseSpace(s), "|", "\\|"))
-	if limit <= 0 || util.RuneLen(text) <= limit {
+	if limit <= 0 {
+		return text
+	}
+	return shortText(text, limit)
+}
+
+func shortText(text string, limit int) string {
+	if util.RuneLen(text) <= limit {
 		return text
 	}
 	return util.Clip(text, limit-1) + "…"
@@ -367,6 +376,61 @@ func harnessFacts(h plugin.Harness) (string, bool) {
 	return h.Name(), h.Base().CleanSupported
 }
 
+// fullApproval is what each built-in agent is started with when the cell limits nothing.
+var fullApproval = []string{"bypassPermissions", "--dangerously-bypass-approvals-and-sandbox", "--trust-all-tools", "--yolo",
+	"--force", "--allow-all-tools"}
+
+// authorizedOperations is what the worker was allowed to do, as the cell says
+// it. The recorded command decides: an older ajx could leave the cell's keys out.
+func authorizedOperations(cell M, auth plugin.Auth, argv []string) string {
+	given := util.Strings(cell["permission_args"])
+	for _, a := range argv {
+		if util.Contains(fullApproval, a) && !util.Contains(given, a) {
+			return "all tool calls auto-approved in an unnamed workspace"
+		}
+	}
+	if cell["permission_args"] != nil {
+		redact, args := plugin.AuthRedactor(auth), []any{}
+		for _, a := range util.Strings(cell["permission_args"]) {
+			args = append(args, redact(a))
+		}
+		return "tool permissions set by the cell's permission_args: " + pyfmt.Dumps(args, pyfmt.DumpOpts{})
+	}
+	if mode := util.S(cell["permission_mode"]); mode != "" && mode != "bypassPermissions" {
+		return "tool permissions set by the cell's permission_mode: " + mode
+	}
+	return "all tool calls auto-approved in an unnamed workspace"
+}
+
+// declare puts the agent's last words on the run's record, and the whole of
+// them in a file of their own.
+func declare(run M, runDir string, tel M) error {
+	shown, whole, before := evidence.FinalMessage(tel)
+	if _, ok := tel["final_text"]; !ok { // no telemetry any more: the record stays
+		return nil
+	}
+	run["task_outcome_declared"] = nil
+	if whole != "" {
+		run["task_outcome_declared"] = shown
+	}
+	delete(run, "final_message")
+	var file any
+	if shown != whole {
+		file = evidence.FinalMessageFile
+	}
+	text := whole
+	if text != "" {
+		text += "\n"
+	}
+	if err := os.WriteFile(filepath.Join(runDir, evidence.FinalMessageFile), []byte(text), 0o644); err != nil {
+		return err
+	}
+	if file != nil || before > 0 {
+		run["final_message"] = M{"characters": int64(util.RuneLen(whole)), "file": file, "earlier_lines": int64(before)}
+	}
+	return nil
+}
+
 // WriteRunJSON assembles and writes run.json for a run.
 func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness, auth plugin.Auth, rn plugin.Runner) (run M, err error) {
 	defer pyfmt.Recover(&err)
@@ -402,6 +466,14 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 	}
 	if !cleanSupported && pyfmt.Equal(pyfmt.Index(cellM, "config"), "clean") && !util.Truthy(state["agent_configuration"]) {
 		limitations = append(limitations, harnessName+" cannot disable user config; 'clean' here means only no AJX material was supplied")
+	}
+	for _, key := range []string{"model", "effort"} {
+		if util.Truthy(cellM[key]) && !spec.Takes(sp, cellM, key) {
+			limitations = append(limitations, fmt.Sprintf("%s was set for this cell, and %s does not take it: the worker ran without it", key, harnessName))
+		}
+	}
+	if util.Truthy(rec(state["extract"])["journey_cut"]) {
+		limitations = append(limitations, "the journey is very long: the asks were extracted from its beginning and its end only")
 	}
 	if flags := util.List(tel["isolation_flags"]); len(flags) > 0 {
 		limitations = append(limitations, fmt.Sprintf("isolation flags on %d tool call(s); see telemetry.execute.json", len(flags)))
@@ -454,7 +526,15 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 		mode = "ci"
 	}
 	settings := M{}
-	candidates := M{"effort": cellM["effort"], "config": pyfmt.Index(cellM, "config"),
+	modelRequested := getd(rec(ex["requested"]), "model", cellM["model"])
+	if !spec.Takes(sp, cellM, "model") {
+		modelRequested = nil
+	}
+	effort := cellM["effort"]
+	if !spec.Takes(sp, cellM, "effort") {
+		effort = nil
+	}
+	candidates := M{"effort": effort, "config": pyfmt.Index(cellM, "config"),
 		"permission_mode": hr["permission_mode"], "args": cellM["args"]}
 	for k, v := range candidates {
 		if util.Truthy(v) {
@@ -490,10 +570,6 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 	setup := []any{}
 	for _, s := range util.List(setupV) {
 		setup = append(setup, pyfmt.Index(s, "cmd"))
-	}
-	var declared any
-	if text := util.Clip(util.S(tel["final_text"]), 2000); text != "" {
-		declared = text
 	}
 	scope := "no checks defined"
 	if checks := util.List(getd(verify, "checks", []any{})); util.Truthy(verify["checks"]) {
@@ -552,7 +628,7 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 		"product": M{"name": pyfmt.Index(trial, "product"), "version": env["product_version_before"],
 			"version_after": env["product_version_after"]},
 		"agent": M{
-			"model_id": modelID, "model_requested": getd(rec(ex["requested"]), "model", cellM["model"]), "model_version": nil,
+			"model_id": modelID, "model_requested": modelRequested, "model_version": nil,
 			"harness_name": harnessName, "harness_version": rec(getd(env, "harness", M{}))["version_before"],
 			"harness_version_after": env["harness_version_after"], "settings": settings,
 		},
@@ -571,10 +647,10 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 		"constraints": M{"human_available": !pyfmt.Equal(task["human"], "unavailable"),
 			"time_limit_seconds":    pyfmt.Index(trial, "timeout_seconds"),
 			"spending_limit":        trial["max_budget_usd"],
-			"authorized_operations": []any{"all tool calls auto-approved in an unnamed workspace"}},
+			"authorized_operations": []any{authorizedOperations(cellM, auth, util.Strings(ex["argv"]))}},
 		"task_started_at": ex["started_at"], "task_stopped_at": ex["stopped_at"],
 		"task_stop_reason":      ex["stop_reason"],
-		"task_outcome_declared": declared,
+		"task_outcome_declared": nil,
 		"task_outcome_verified": envcheck.TaskOutcome(verify["outcome"], state),
 		"verification_scope":    scope,
 		"journey_provenance":    state["journey_provenance"],
@@ -593,6 +669,9 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 	}
 	for k, v := range profiles {
 		run[k] = v
+	}
+	if err := declare(run, runDir, tel); err != nil {
+		return nil, err
 	}
 	if err := pyfmt.WriteJSON(filepath.Join(runDir, "run.json"), run); err != nil {
 		return nil, err
@@ -1014,6 +1093,9 @@ func RunReport(runDir string, changedSince ...string) (err error) {
 	for k, v := range profiles {
 		run[k] = v
 	}
+	if err := declare(run, runDir, tel); err != nil {
+		return err
+	}
 	delete(run, "changed_since_this_run")
 	if text := strings.Join(changedSince, ""); text != "" {
 		run["changed_since_this_run"] = text
@@ -1035,7 +1117,7 @@ func RunReport(runDir string, changedSince ...string) (err error) {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(runDir, "asks.md"), []byte(md), 0o644); err != nil {
+	if err := util.WritePage(filepath.Join(runDir, "asks.md"), md); err != nil {
 		return err
 	}
 	review, err := reviewStatus(sc, runDir, M{"journey_provenance": run["journey_provenance"]})
@@ -1062,12 +1144,12 @@ func RunReport(runDir string, changedSince ...string) (err error) {
 	example := util.Truthy(run["example"])
 	body := reportui.RunBody(run, asksData, summary, digest, journey != "")
 	page := reportui.Page(pyfmt.Str(product["name"])+": product asks", body, subtitle, "report", example)
-	if err := os.WriteFile(filepath.Join(runDir, "report.html"), []byte(page), 0o644); err != nil {
+	if err := util.WritePage(filepath.Join(runDir, "report.html"), page); err != nil {
 		return err
 	}
 	body = reportui.JourneyBody(run, asksData, tel, summary, journey)
 	page = reportui.Page(pyfmt.Str(product["name"])+": agent journey", body, subtitle, "journey", example)
-	if err := os.WriteFile(filepath.Join(runDir, "pretty-journey.html"), []byte(page), 0o644); err != nil {
+	if err := util.WritePage(filepath.Join(runDir, "pretty-journey.html"), page); err != nil {
 		return err
 	}
 	// last: RefreshOutcome reads here whether the pages still need it
@@ -1150,7 +1232,7 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 		"config": rec(getd(agent, "settings", M{}))["config"], "auth": rec(getd(run, "auth", M{}))["type"],
 		"runner":          run["runner"],
 		"product_version": rec(getd(run, "product", M{}))["version"],
-		"declared":        util.Clip(pyfmt.Str(util.Or(run["task_outcome_declared"], "")), 160), "verified": verified, "worker_problem": workerProblem,
+		"declared":        shortText(pyfmt.Str(util.Or(run["task_outcome_declared"], "")), 160), "verified": verified, "worker_problem": workerProblem,
 		"stop_reason": run["task_stop_reason"], "elapsed_seconds": s["elapsed_seconds"],
 		"tool_calls": s["tool_calls"], "tool_status": s["tool_status"], "failed_tool_calls": s["failed_tool_calls"],
 		"retries": s["retries_after_error"], "output_tokens": s["output_tokens"], "usage_status": s["usage_status"],
@@ -1604,7 +1686,7 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 		}
 	}
 	mdText := strings.Join(md, "\n")
-	if err := os.WriteFile(filepath.Join(out, "matrix.md"), []byte(mdText+"\n"), 0o644); err != nil {
+	if err := util.WritePage(filepath.Join(out, "matrix.md"), mdText+"\n"); err != nil {
 		return nil, err
 	}
 	registers := map[string]M{}
@@ -1619,7 +1701,7 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	page := reportui.Page(reportui.OverviewTitle(ix(trial, "product"), len(rows)), body,
 		reportui.OverviewSubtitle(ix(trial, "id"), len(rows), len(cells)),
 		"matrix", util.Truthy(rec(trial)["example"]))
-	if err := os.WriteFile(filepath.Join(out, "index.html"), []byte(page), 0o644); err != nil {
+	if err := util.WritePage(filepath.Join(out, "index.html"), page); err != nil {
 		return nil, err
 	}
 	return matrix, nil
@@ -1696,7 +1778,9 @@ func SynthesizeClusters(goCtx context.Context, sp M, out string, rows []M, fresh
 
 // newClusters makes the reporter call and keeps its answer with the hash of its inputs.
 func newClusters(goCtx context.Context, sp M, synDir, path, inputs, prompt string, schema M, known map[string]bool, log func(string)) ([]M, error) {
-	if err := os.Mkdir(synDir, 0o777); err != nil && !os.IsExist(err) {
+	st, err := os.Stat(path)
+	own := util.OwnFolder{Ours: err == nil && st.Mode().IsRegular(), Top: filepath.Dir(synDir), Mode: 0o777, Siblings: true}
+	if _, err := own.Make(synDir); err != nil {
 		return nil, err
 	}
 	res, err := reporter.Call(goCtx, sp, synDir, "synthesize", prompt, schema)

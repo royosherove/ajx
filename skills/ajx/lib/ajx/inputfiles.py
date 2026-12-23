@@ -24,7 +24,7 @@ import unicodedata
 from pathlib import Path
 
 from . import spec as specmod
-from .util import now, parse_ts, read_json, write_json
+from .util import now, own_folder, parse_ts, read_json, write_json
 
 INPUTS_FILE = "input-files.json"
 # the most files one folder may hold to be compared, and how much of it is read whole: one file, and all together
@@ -277,9 +277,7 @@ def _settings_key(trial_file, create):
     if read() or not create:
         return read()
     try:
-        folder.mkdir(mode=0o700, exist_ok=True)
-        if not (folder / ".gitignore").exists():
-            (folder / ".gitignore").write_text("*\n", encoding="ascii")   # the key must not be committed beside the digests
+        own_folder(folder, ours=True, mode=0o700)   # the key must not be committed beside the digests
         try:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
@@ -324,6 +322,7 @@ def _compare_settings(c, spec):
     today, unknown = _settings_record(spec, False)[0], False
     comparable = saved.get("key") is not None and saved["key"] == today["key"]
     cells = _dict(saved.get("cells"))
+    older = _settings_record(spec["_older"], False)[0]["cells"] if comparable and spec.get("_older") else {}
     for name, words in SETTINGS:
         changed = []
         for cell in sorted(cells):
@@ -332,7 +331,7 @@ def _compare_settings(c, spec):
             was, is_ = _dict(cells[cell]).get(name), today["cells"][cell][name]
             if was is None and is_ is None:
                 continue
-            if was is None or is_ is None or comparable and was != is_:
+            if was is None or is_ is None or comparable and was not in (is_, (older.get(cell) or {}).get(name)):
                 changed.append(cell)
             elif not comparable:
                 unknown = True
