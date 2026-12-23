@@ -19,6 +19,6 @@ func programName(int) string       { return "" }
 
 type forkWatch struct{}
 
-func newForkWatch() *forkWatch          { return nil }
-func (*forkWatch) add(int) bool         { return false }
-func (*forkWatch) wait(d time.Duration) { time.Sleep(d) }
+func newForkWatch() *forkWatch                { return nil }
+func (*forkWatch) add(int) bool               { return false }
+func (*forkWatch) wait(d time.Duration) []int { time.Sleep(d); return nil }

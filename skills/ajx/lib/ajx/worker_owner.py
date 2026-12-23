@@ -34,6 +34,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import namedtuple
 from pathlib import Path
 
 ASK_SECONDS = 1.0    # from TERM to KILL; ends as soon as nothing is left
@@ -136,14 +137,14 @@ def _ps_table():
 _libproc = None
 
 
-class _Relative(tuple):
+class _Relative(namedtuple("_Relative", "id version starter ended")):
     """What the system says about one process: (id, version, starter, ended).
 
     `id` is never given twice and never changes. `version` is new at each start of a program (exec), and is
     never given twice either in one run of the system. `starter` is the version the parent had when it made
     this process: it stays when the parent ends and when this process starts another program (macOS 15.4 and
     later). `ended`: and not collected yet."""
-    id, version, starter, ended = (property(lambda self, n=n: self[n]) for n in range(4))
+    __slots__ = ()
 
     def started_by(self, parent):
         return parent.version != 0 and self.starter == parent.version and self.id > parent.id
@@ -181,13 +182,13 @@ def _relative(pid):
         calls = _calls()
         for ended in (0, 1):  # 1: also one that ended and is not collected
             if calls.proc_pidinfo(pid, 17, ended, calls.info, 56) == 56:
-                return _Relative((*struct.unpack_from("<16xQ8xII", calls.info), bool(ended)))
+                return _Relative(*struct.unpack_from("<16xQ8xII", calls.info), bool(ended))
         return None
     found = _stat(pid)
     if not found:
         return None
     own, parent, ended = found
-    return _Relative((own, own, (_stat(parent) or (0,))[0], ended))
+    return _Relative(own, own, (_stat(parent) or (0,))[0], ended)
 
 
 def _stat(pid):
@@ -498,9 +499,13 @@ class _Family:
                 self.blind = True
 
     def follow(self, forked):
-        """One look when a known process forked, or when the last one is old."""
+        """One look when one of the `forked` processes made another or started a program, or when the last is old."""
         if self.whole or self.blind or time.monotonic() < self.next_look and not forked:
             return
+        for pid in forked:  # before the list: a shell can be gone in a moment, and its version with it
+            row = _relative(pid)
+            if row and row.id in self.members:
+                self.versions.setdefault(row.version, row.id)
         began = time.monotonic()
         try:
             for _ in range(4):
@@ -524,7 +529,7 @@ class _Family:
         """End the owner's own group; look who else of the family still runs, and signal nobody else."""
         begun, others = time.monotonic(), {}
         try:
-            self.follow(True)  # first of all: a member is best known while its parent lives
+            self.follow([self.worker] if self.worker else [self.me])  # first of all: a member is best known while its parent lives
         except OSError:
             pass
         self.signal(self.me, signal.SIGTERM, group=True)
@@ -626,7 +631,7 @@ def _serve(spec, line, lines, hand):
     server.listen(8)
     line.sendall(json.dumps({"pid": family.me}).encode() + b"\n")
     started_at, proc, result, began = None, None, None, time.monotonic()
-    parent, next_check, readers = os.getppid(), 0.0, []
+    parent, next_check = os.getppid(), 0.0
 
     def close_books():
         last = {"descendants": "none" if family.whole else "unproven", "left": family.running,
@@ -663,7 +668,7 @@ def _serve(spec, line, lines, hand):
             family.collect()
             if family.code is not None and result is None:
                 result = ended(exit_code=family.code, worker_pid=proc.pid)
-            family.follow(family.forks is not None and family.forks in ready and bool(family.forks.control(None, 64, 0)))
+            family.follow([event.ident for event in family.forks.control(None, 64, 0)] if family.forks in ready else [])
         elif started_at is None and time.monotonic() > began + IDLE_SECONDS:
             return  # ajx went away before it let the worker start
         if result and os.getppid() != parent and time.monotonic() > next_check:

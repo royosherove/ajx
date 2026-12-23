@@ -265,9 +265,15 @@ func (f *family) watch(childEnded <-chan os.Signal, alone func()) {
 		go func() {
 			spare := 0.0        // seconds this may still use: a tenth of the time that passes, a fork storm or not
 			full := time.Time{} // when a full look is due
+			var forked []int
 			for last := time.Now(); ; {
 				began := time.Now()
 				f.mu.Lock()
+				for _, pid := range forked { // before the list: a shell can be gone in a moment, and its version with it
+					if r, ok := relativeOf(pid); ok && f.members[r.id] && f.versions[r.version] == 0 {
+						f.versions[r.version] = r.id
+					}
+				}
 				for i := 0; i < 4; i++ {
 					quick := began.Before(full)
 					if !quick {
@@ -286,7 +292,7 @@ func (f *family) watch(childEnded <-chan os.Signal, alone func()) {
 					if spare < 0 {
 						time.Sleep(min(50*time.Millisecond, time.Duration(-10*spare*float64(time.Second))))
 					}
-					f.forks.wait(2 * time.Second)
+					forked = f.forks.wait(2 * time.Second)
 				}
 			}
 		}()
