@@ -241,7 +241,7 @@ class NotMade(unittest.TestCase):
         attempt.environment_profile = {"backend": "container"}
         attempt.runner = mock.Mock(ended=lambda ctx: ended, host_env=lambda *_: {})
         attempt.ctx = lambda: {"workspace": folder}
-        attempt.spec = {"task": {}, "verify": [{"name": str(i), "type": "shell", "run": "x", "location": "environment", "timeout": 5}
+        attempt.spec = {"trial": {}, "task": {}, "cells": [], "verify": [{"name": str(i), "type": "shell", "run": "x", "location": "environment", "timeout": 5}
                                    for i in range(len(answers))]}
         answers = iter(answers)
 
