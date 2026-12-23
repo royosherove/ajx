@@ -179,6 +179,16 @@ func madeAt(place, rel string) string {
 	return made
 }
 
+// venvMadeAt is madeAt for the Python environment dir, which names its place in its activate script.
+func venvMadeAt(dir, rel string) string {
+	for _, m := range venvAssign.FindAllStringSubmatch(smallText(filepath.Join(dir, "bin", "activate")), -1) {
+		if made := madeAt(m[2], rel); filepath.IsAbs(m[2]) && made != "" {
+			return made
+		}
+	}
+	return ""
+}
+
 func smallText(path string) string {
 	if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() || st.Size() > 8<<20 {
 		return ""
@@ -262,10 +272,7 @@ func (b *waysBack) names(path, rel string) {
 // environment: a Python environment whose editable install leads out of the
 // starting files. One that leads into them, OwnCopy settles.
 func (b *waysBack) environment(dir, rel string) {
-	made := ""
-	if m := venvAssign.FindStringSubmatch(smallText(filepath.Join(dir, "bin", "activate"))); m != nil {
-		made = madeAt(m[2], rel)
-	}
+	made := venvMadeAt(dir, rel)
 	for _, place := range editablePlaces(dir) {
 		real, own := Resolve(place), ""
 		if clean := filepath.Clean(place); made != "" && inside(clean, made) {
@@ -308,7 +315,7 @@ func (b *waysBack) add(file string, cures *regexp.Regexp, why, cure string) {
 		b.found = append(b.found, f)
 		return
 	}
-	then := "ajx stops each attempt before its worker starts"
+	then := "ajx starts no worker with it"
 	if len(b.setup) > 0 {
 		then = "ajx looks again after [[setup]], and stops before the worker starts if it still leads there"
 	}

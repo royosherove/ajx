@@ -176,7 +176,8 @@ func (s stoppable) Read(p []byte) (int, error) {
 
 // FileExistsCheck: path = "<glob relative to workspace>"; min_count
 // (default 1); contains = "<regex>" (optional). Every component beneath the
-// workspace is opened without following worker-created links.
+// workspace is opened without following worker-created links; a folder that
+// the path names is first written as the place in the workspace it leads to.
 func FileExistsCheck(check M, ctx *plugin.Ctx) (M, error) {
 	started := util.Now()
 	minCount, err := FileCount(check)
@@ -198,6 +199,7 @@ func FileExistsCheck(check M, ctx *plugin.Ctx) (M, error) {
 		}
 		regex = re
 	}
+	pattern = throughLinks(workspace, pattern)
 	var hits, long []string
 	if info, err := os.Lstat(workspace); err == nil && info.IsDir() {
 		if root, err := os.OpenRoot(workspace); err == nil {
@@ -222,6 +224,31 @@ func FileExistsCheck(check M, ctx *plugin.Ctx) (M, error) {
 	}
 	return M{"passed": len(hits) >= minCount, "detail": detail,
 		"started_at": started, "stopped_at": util.Now()}, nil
+}
+
+// throughLinks writes the folders that pattern names, up to the first wildcard,
+// as the place in the workspace that they lead to: a linked folder of the
+// starting files is a link in the workspace too. One that leads out of it stays as it is, and no file is found there.
+func throughLinks(workspace, pattern string) string {
+	root, err := filepath.EvalSymlinks(workspace)
+	if err != nil {
+		return pattern
+	}
+	parts, at, known := strings.Split(pattern, "/"), root, 0
+	for _, part := range parts[:len(parts)-1] {
+		next, err := filepath.EvalSymlinks(filepath.Join(at, part))
+		if strings.ContainsAny(part, "*?[") || err != nil {
+			break
+		} else if next != root && !strings.HasPrefix(next, root+"/") {
+			return pattern
+		}
+		at, known = next, known+1
+	}
+	rel, err := filepath.Rel(root, at)
+	if err != nil {
+		return pattern
+	}
+	return strings.Join(append([]string{rel}, parts[known:]...), "/")
 }
 
 // fileMatches opens rel beneath root refusing symlinks at every component and

@@ -13,7 +13,7 @@ import shlex
 from dataclasses import dataclass
 
 from . import spec as specmod
-from .owncopy import ABS_LITERAL, VENV_ASSIGN, is_venv, site_files
+from .owncopy import ABS_LITERAL, is_venv, made_at, site_files, small_text, venv_made_at
 from .spec import _inside
 
 # The build tools that write down, in full, where the source is and where the build folder was made: the file in the
@@ -122,11 +122,11 @@ class _WaysBack:
         if any(above == "." or rel.startswith(above + "/") for above in self.built):
             return  # a part of a build folder that is named already
         for file, source, made, setup, again, again_here in BUILDS:
-            text = _small_text(os.path.join(folder, file))
+            text = small_text(os.path.join(folder, file))
             source, at = re.search(source, text, re.M), re.search(made, text, re.M)
             if not source or not at:
                 continue
-            made, source = _made_at(at[1], rel), source[1]
+            made, source = made_at(at[1], rel), source[1]
             if not self.persons(source, made):
                 continue
             self.built.append(rel)
@@ -149,7 +149,7 @@ class _WaysBack:
             if any(os.path.isfile(f"{folder}/{f}") for f in ("CMakeCache.txt", "config.status")):
                 return  # written by the build tool, which is looked at for itself
             folder = os.path.dirname(folder)
-        text = _small_text(path)
+        text = small_text(path)
         for person in dict.fromkeys((self.fixture, self.typed)):
             if person == "/" or person not in text:
                 continue
@@ -170,8 +170,7 @@ class _WaysBack:
     def environment(self, folder, rel):
         """A Python environment whose editable install leads out of the starting files. One that leads into them,
         owncopy settles."""
-        m = VENV_ASSIGN.search(_small_text(f"{folder}/bin/activate"))
-        made = _made_at(m[2], rel) if m else ""
+        made = venv_made_at(folder, rel)
         for place in _editable_places(folder):
             real, clean = os.path.realpath(place), os.path.normpath(place)
             if _inside(real, self.fixture) or _inside(real, folder) \
@@ -186,34 +185,16 @@ class _WaysBack:
             self.found.append(StartingFile(file, f"{file} in the workspace {why}. {cure}", stops=True))
             return
         then = ("ajx looks again after [[setup]], and stops before the worker starts if it still leads there" if self.setup
-                else "ajx stops each attempt before its worker starts")
+                else "ajx starts no worker with it")
         self.found.append(StartingFile(file, f"starting files: {file} {why}. {then}. {cure}", True,
                                        any(re.search(cures, run) for run in self.setup)))
-
-
-def _made_at(place, rel):
-    """The project's folder at the time when its part rel was at place."""
-    place = os.path.normpath(place)
-    if rel == ".":
-        return place
-    return place[:-len(rel) - 1] if os.path.isabs(place) and place.endswith("/" + rel) else ""
-
-
-def _small_text(path):
-    try:
-        if os.path.isfile(path) and os.path.getsize(path) <= 8 << 20:
-            with open(path, encoding="utf-8", errors="surrogateescape", newline="") as handle:
-                return handle.read()
-    except OSError:
-        pass
-    return ""
 
 
 def _editable_places(venv):
     """The folders outside it that a Python environment imports from."""
     out = {}
     for file in site_files(venv):
-        for line in _small_text(file).split("\n"):
+        for line in small_text(file).split("\n"):
             if file.endswith(".py") or line.startswith(("import ", "import\t")):
                 paths = [m[1] or m[2] for m in ABS_LITERAL.finditer(line)]
             else:

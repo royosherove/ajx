@@ -350,6 +350,35 @@
     "UV_PROJECT_ENVIRONMENT": "@R@/repo/.venv"
    },
    "work": "test \"$UV_PROJECT_ENVIRONMENT\" = \"$PWD/.venv\""
+  },
+  {
+   "name": "packages installed to be edited",
+   "make": "mkdir -p proj/src proj/flat proj/other && cd proj && for m in src/one flat/two other/three; do echo 'who = \"person\"' > $m.py; done && @PYTHON@ -m venv --without-pip .venv && site=$(echo .venv/lib/python*/site-packages) && echo \"$PWD/src\" > $site/one.pth && printf \"MAPPING: dict[str, str] = {'two': '%s'}\\nimport sys\\nfrom pathlib import Path\\nsys.path.append(str(Path(MAPPING['two']).parent))\\n\" \"$PWD/flat/two.py\" > $site/__editable___two_finder.py && echo 'import __editable___two_finder' > $site/__editable__.two.pth && echo \"import sys; sys.path.append('$PWD/other')\" > $site/three.pth && chmod 444 $site/one.pth",
+   "fixture": "proj",
+   "persons": [
+    "proj"
+   ],
+   "work": "for m in src/one flat/two other/three; do echo 'who = \"worker\"' > $m.py; done && t='import one, two, three; assert {one.who, two.who, three.who} == {\"worker\"}, (one, two, three)' && .venv/bin/python3 -c \"$t\" && mkdir a && mv src flat .venv a && a/.venv/bin/python3 -c \"$t\""
+  },
+  {
+   "name": "project copied by hand with its Python environment",
+   "make": "mkdir -p old/src && cd old && echo 'who = \"person\"' > src/one.py && @PYTHON@ -m venv --without-pip .venv && site=$(echo .venv/lib/python*/site-packages) && echo \"$PWD/src\" > $site/one.pth && cp -R ../old ../proj",
+   "fixture": "proj",
+   "persons": [
+    "old",
+    "proj"
+   ],
+   "work": "echo 'who = \"worker\"' > src/one.py && .venv/bin/python3 -c 'import one; assert one.who == \"worker\", one'"
+  },
+  {
+   "name": "links from one starting file to another",
+   "make": "mkdir -p proj/node_modules/.bin proj/node_modules/tool proj/packages/lib far/node_modules/.bin far/node_modules/dep && cd proj && echo person > packages/lib/who && ln -s ../packages/lib node_modules/lib && ln -s \"$PWD/packages/lib/who\" node_modules/who && for t in node_modules/tool ../far ../far/node_modules/dep; do printf '#!/bin/sh\\ncat \"$(dirname \"$(realpath \"$0\")\")/words\"\\n' > $t/cli && chmod +x $t/cli && echo here > $t/words; done && ln -s ../tool/cli node_modules/.bin/tool && ln -s ../../far node_modules/far && ln -s ../far/cli node_modules/.bin/far && ln -s ../dep/cli ../far/node_modules/.bin/dep && echo text > README && ln -s README AGENTS",
+   "fixture": "proj",
+   "persons": [
+    "proj",
+    "far"
+   ],
+   "work": "for t in node_modules/.bin/tool node_modules/.bin/far node_modules/far/node_modules/.bin/dep; do test \"$($t)\" = here; done && echo worker > packages/lib/who && test \"$(cat node_modules/lib/who)\" = worker && test \"$(cat node_modules/who)\" = worker && test ! -L node_modules/far && test ! -L AGENTS && echo w > node_modules/far/words && test -z \"$(find . -type l -lname '/*' 2>/dev/null)\""
   }
  ]
 }

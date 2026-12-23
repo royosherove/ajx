@@ -385,8 +385,9 @@ Shell checks can explicitly select either location. A cell with a legacy
 `"host"` or to use an environment profile. `ajx status` and the cleanup stages
 still read such a trial. File and HTTP checks run on
 the host; host file checks inspect collected/bind-mounted output. `file_exists`
-globs must stay beneath the workspace. Only regular files reached without
-symlinks in the workspace or any path component can satisfy a file check.
+globs must stay beneath the workspace. Only regular files can satisfy a file
+check, never a symlink to one. A linked folder that the path names (without a
+wildcard) counts when it leads to another folder of the workspace.
 
 A check on the host may start a server in the background for the checks after
 it. The check is judged by its own exit code, and ajx stops the server after

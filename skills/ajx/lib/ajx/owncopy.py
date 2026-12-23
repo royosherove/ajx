@@ -226,11 +226,7 @@ class _OwnCopy:
         code and never the worker's. The path is written as seen from the file, so it holds where the workspace is
         archived."""
         # An environment that was copied by hand into the starting files names the project it was made in.
-        made, script = "", os.path.join(src, "bin", "activate")
-        if m := VENV_ASSIGN.search(_read(script)) if os.path.isfile(script) else None:
-            end = "/" + os.path.relpath(dst, self.workspace)
-            if os.path.isabs(m[2]) and os.path.normpath(m[2]).endswith(end):
-                made = os.path.normpath(m[2])[:-len(end)]
+        made = venv_made_at(src, os.path.relpath(dst, self.workspace))
 
         def own(path):
             if not os.path.isabs(path):
@@ -288,7 +284,7 @@ class _OwnCopy:
                 continue
             texts[path] = text
             if name == "activate":
-                roots |= {value for _, value in VENV_ASSIGN.findall(text) if os.path.isabs(value)}
+                roots |= {value for _, value in _VENV_ASSIGN.findall(text) if os.path.isabs(value)}
             m = _VENV_SHEBANG.match(text) or _VENV_EXEC.match(text)
             if m and (os.path.realpath(m[1]) == src or os.path.normpath(m[1]) == own):
                 roots.add(m[1])
@@ -311,7 +307,7 @@ else
         _ajx_venv=$_ajx_dir/""" + _quoted(rel) + """; _ajx_dir=${_ajx_dir%/*}
     done
 fi
-""" + VENV_ASSIGN.sub(lambda m: m[1] + '"$_ajx_venv"', text))
+""" + _VENV_ASSIGN.sub(lambda m: m[1] + '"$_ajx_venv"', text))
             m = _VENV_SHEBANG.match(before)
             again = None if m else _VENV_EXEC.match(before)  # the second kind has its own ending
             m = m or again
@@ -368,6 +364,29 @@ def site_files(venv):
                 yield path
 
 
+def small_text(path):
+    try:
+        if os.path.isfile(path) and os.path.getsize(path) <= 8 << 20:
+            return _read(path)
+    except OSError:
+        pass
+    return ""
+
+
+def made_at(place, rel):
+    """The project's folder at the time when its part rel was at place."""
+    place = os.path.normpath(place)
+    if rel == ".":
+        return place
+    return place[:-len(rel) - 1] if os.path.isabs(place) and place.endswith("/" + rel) else ""
+
+
+def venv_made_at(folder, rel):
+    """made_at for a Python environment, which names its place in its activate script."""
+    places = (value for _, value in _VENV_ASSIGN.findall(small_text(f"{folder}/bin/activate")) if os.path.isabs(value))
+    return next(filter(None, (made_at(place, rel) for place in places)), "")
+
+
 def _replace_by_link(path, link):
     """Puts a link in the place of path, also where the copied folders are read-only."""
     parent = os.path.dirname(path)
@@ -412,7 +431,7 @@ _VENV_BESIDE = "#!/bin/sh\n'''exec' \"$(dirname -- \"$(realpath -- \"$0\")\")\"/
 # A program that needs its first line or its docstring where it is: _VENV_BESIDE is a text to Python.
 _VENV_TEXT_FIRST = re.compile(r"""(?:[ \t\f]*#[^\n]*coding[:=]|(?:[ \t\f]*(?:#[^\n]*)?\r?\n)*[rRuU]?["'])""")
 # VIRTUAL_ENV in the activate script of venv, virtualenv and uv.
-VENV_ASSIGN = re.compile(r"""^([ \t]*(?:export[ \t]+)?VIRTUAL_ENV=)["']?(.*?)["']?[ \t]*$""", re.M)
+_VENV_ASSIGN = re.compile(r"""^([ \t]*(?:export[ \t]+)?VIRTUAL_ENV=)["']?(.*?)["']?[ \t]*$""", re.M)
 
 
 def _quoted(text):

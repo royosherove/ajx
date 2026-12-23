@@ -1,0 +1,276 @@
+{
+ "comment": "Used by the Go and the Python suite: which starting files are said to lead back to the person's own folder. @P@ is that folder, @OLD@ another one that is there, @FAR@ a library's. `stops` ones stop a workspace that holds them unchanged. active: VIRTUAL_ENV is @FAR@/venv, with an editable install of @P@/src.",
+ "cases": [
+  {
+   "name": "CMake build folder",
+   "files": {
+    "CMakeLists.txt": "",
+    "build/CMakeCache.txt": "CMAKE_CACHEFILE_DIR:INTERNAL=@P@/build\nCMAKE_HOME_DIRECTORY:INTERNAL=@P@\n",
+    "build/Makefile": "X = @P@\n",
+    "build/_deps/a/CMakeCache.txt": "CMAKE_CACHEFILE_DIR:INTERNAL=@P@/build/_deps/a\nCMAKE_HOME_DIRECTORY:INTERNAL=@P@/build/_deps\n"
+   },
+   "expect": [
+    {
+     "file": "build/CMakeCache.txt",
+     "stops": true,
+     "words": [
+      "was made for @P@:",
+      "run = \"rm -rf build && cmake -S . -B build\""
+     ]
+    }
+   ]
+  },
+  {
+   "name": "CMake with a source folder and a space",
+   "files": {
+    "src/CMakeLists.txt": "",
+    "out dir/x/CMakeCache.txt": "CMAKE_CACHEFILE_DIR:INTERNAL=@P@/out dir/x\r\nCMAKE_HOME_DIRECTORY:INTERNAL=@P@/src\r\n"
+   },
+   "expect": [
+    {
+     "file": "out dir/x/CMakeCache.txt",
+     "stops": true,
+     "words": [
+      "run = \"rm -rf 'out dir/x' && cmake -S src -B 'out dir/x'\""
+     ]
+    }
+   ]
+  },
+  {
+   "name": "CMake in the source folder",
+   "files": {
+    "CMakeCache.txt": "CMAKE_CACHEFILE_DIR:INTERNAL=@P@\nCMAKE_HOME_DIRECTORY:INTERNAL=@P@\n"
+   },
+   "expect": [
+    {
+     "file": "CMakeCache.txt",
+     "stops": true,
+     "words": [
+      "\"rm -rf CMakeCache.txt CMakeFiles && cmake .\""
+     ]
+    }
+   ]
+  },
+  {
+   "name": "copied by hand",
+   "files": {
+    "build/CMakeCache.txt": "CMAKE_CACHEFILE_DIR:INTERNAL=@OLD@/build\nCMAKE_HOME_DIRECTORY:INTERNAL=@OLD@\n"
+   },
+   "expect": [
+    {
+     "file": "build/CMakeCache.txt",
+     "stops": true,
+     "words": [
+      "was made for @OLD@:"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "made in a container or for a folder that is gone",
+   "files": {
+    "build/CMakeCache.txt": "CMAKE_CACHEFILE_DIR:INTERNAL=/no/such/app/build\nCMAKE_HOME_DIRECTORY:INTERNAL=/no/such/app\n"
+   },
+   "expect": []
+  },
+  {
+   "name": "a library's build in a cargo target folder",
+   "files": {
+    "target/debug/build/z/out/build/CMakeCache.txt": "CMAKE_CACHEFILE_DIR:INTERNAL=@P@/target/debug/build/z/out/build\nCMAKE_HOME_DIRECTORY:INTERNAL=@FAR@\n"
+   },
+   "expect": []
+  },
+  {
+   "name": "Meson",
+   "files": {
+    "build/meson-info/meson-info.json": "{\"directories\": {\"source\": \"@P@\", \"build\": \"@P@/build\"}}"
+   },
+   "expect": [
+    {
+     "file": "build/meson-info/meson-info.json",
+     "stops": true,
+     "words": [
+      "\"rm -rf build && meson setup build .\""
+     ]
+    }
+   ]
+  },
+  {
+   "name": "configure by its full path",
+   "files": {
+    "configure": "",
+    "build/config.status": "ac_pwd='@P@/build'\nsrcdir='@P@'\n"
+   },
+   "expect": [
+    {
+     "file": "build/config.status",
+     "stops": true,
+     "words": [
+      "\"rm -rf build && mkdir build && cd build && ../configure\""
+     ]
+    }
+   ]
+  },
+  {
+   "name": "configure, healthy",
+   "files": {
+    "config.status": "ac_pwd='@P@'\nsrcdir='.'\n",
+    "Makefile": "abs_srcdir = @P@\n",
+    "po/Makefile": "abs_srcdir = @P@/po\n",
+    "build/config.status": "ac_pwd='@P@/build'\nsrcdir='..'\n"
+   },
+   "expect": []
+  },
+  {
+   "name": "module named in full",
+   "files": {
+    "lib/go.mod": "",
+    "app/go.mod": "replace e/lib => @P@/lib\n"
+   },
+   "expect": [
+    {
+     "file": "app/go.mod",
+     "stops": true,
+     "words": [
+      "names @P@/lib in full"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "other manifests",
+   "files": {
+    "Cargo.toml": "l = { path = \"@P@/l\" }\n",
+    ".cargo/config.toml": "target-dir = \"@P@/target\"\n",
+    "package.json": "{\"dependencies\": {\"l\": \"file://@P@/l\"}}"
+   },
+   "expect": [
+    {
+     "file": ".cargo/config.toml",
+     "stops": true,
+     "words": []
+    },
+    {
+     "file": "Cargo.toml",
+     "stops": true,
+     "words": []
+    },
+    {
+     "file": "package.json",
+     "stops": true,
+     "words": []
+    }
+   ]
+  },
+  {
+   "name": "a folder with a longer name",
+   "files": {
+    "go.mod": "replace e/lib => @P@-old/lib\n",
+    ".env": "A=/mnt@P@/x\n"
+   },
+   "expect": []
+  },
+  {
+   "name": "settings",
+   "files": {
+    ".env": "DB=sqlite://@P@/dev.db\n",
+    "compose.yaml": "volumes: ['@P@:/app']\n",
+    "README.md": "@P@\n"
+   },
+   "expect": [
+    {
+     "file": ".env",
+     "stops": false,
+     "words": [
+      "names @P@/dev.db in full"
+     ]
+    },
+    {
+     "file": "compose.yaml",
+     "stops": false,
+     "words": [
+      "names @P@ in full"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a setup command that seems to cure it",
+   "files": {
+    "build/CMakeCache.txt": "CMAKE_CACHEFILE_DIR:INTERNAL=@P@/build\nCMAKE_HOME_DIRECTORY:INTERNAL=@P@\n"
+   },
+   "expect": [
+    {
+     "file": "build/CMakeCache.txt",
+     "stops": true,
+     "words": [
+      "ajx looks again after [[setup]]"
+     ],
+     "cured": true
+    }
+   ],
+   "setup": [
+    "cmake -S . -B build"
+   ]
+  },
+  {
+   "name": "a setup command about something else",
+   "files": {
+    "build/CMakeCache.txt": "CMAKE_CACHEFILE_DIR:INTERNAL=@P@/build\nCMAKE_HOME_DIRECTORY:INTERNAL=@P@\n"
+   },
+   "expect": [
+    {
+     "file": "build/CMakeCache.txt",
+     "stops": true,
+     "words": [
+      "ajx looks again after [[setup]]"
+     ]
+    }
+   ],
+   "setup": [
+    "npm run build"
+   ]
+  },
+  {
+   "name": "not looked at",
+   "files": {
+    "node_modules/x/package.json": "\"@P@\"",
+    ".git/x/go.mod": "@P@"
+   },
+   "expect": []
+  },
+  {
+   "name": "editable install of a folder outside",
+   "files": {
+    ".venv/pyvenv.cfg": "",
+    ".venv/lib/python3.13/site-packages/a.pth": "@FAR@\n@P@/src\nimport x\n",
+    ".venv/lib/python3.13/site-packages/_a_editable_loader.py": "install('@FAR@', '/bin/sh')\n"
+   },
+   "expect": [
+    {
+     "file": ".venv",
+     "stops": false,
+     "words": [
+      "leads to @FAR@, which is not among"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "active environment outside",
+   "files": {
+    "src/a.py": ""
+   },
+   "expect": [
+    {
+     "file": "@FAR@/venv",
+     "stops": false,
+     "words": [
+      "leads to @P@/src"
+     ]
+    }
+   ],
+   "active": true
+  }
+ ]
+}

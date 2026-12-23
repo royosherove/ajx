@@ -1,0 +1,111 @@
+"""Starting files that lead back to the person's own folder are named before a start, and no worker starts while the
+workspace leads there. The cases are shared with the Go suite (internal/spec)."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "lib"))
+
+import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables; no real agent program)
+from ajx import waysback  # noqa: E402
+from ajx.builtin.generic import FileExistsCheck  # noqa: E402
+
+CASES = json.loads((HERE / "fixtures" / "waysback.json").read_text())["cases"]
+
+
+class WaysBackTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+
+    def fill(self, text):
+        for name, folder in (("@P@", "proj"), ("@OLD@", "old"), ("@FAR@", "far")):
+            text = text.replace(name, str(self.root / folder))
+        return text
+
+    def write(self, name, text):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(self.fill(text).encode())
+
+    def test_starting_files_that_lead_back_are_named(self):
+        for case in CASES:
+            with self.subTest(case["name"]):
+                self.setUp()
+                for name, text in case["files"].items():
+                    self.write(f"proj/{name}", text)
+                    self.write(f"ws/{name}", text)
+                for folder in ("old", "far", "proj/lib", "proj/src"):
+                    (self.root / folder).mkdir(parents=True, exist_ok=True)
+                env = {"VIRTUAL_ENV": "", "CONDA_PREFIX": ""}
+                if case.get("active"):
+                    self.write("far/venv/pyvenv.cfg", "")
+                    self.write("far/venv/lib/python3.13/site-packages/a.pth", "@P@/src\n")
+                    env["VIRTUAL_ENV"] = str(self.root / "far/venv")
+                spec = {"path": str(self.root / "trial/trial.toml"), "task": {"fixture_dir": str(self.root / "proj")},
+                        "setup": [{"run": run} for run in case.get("setup", [])],
+                        "trial": {"output_dir": str(self.root / "trial/ajx-reports"), "workspace_root": str(self.root / "all")}}
+                with mock.patch.dict(os.environ, env):
+                    found = waysback.starting_files(spec)
+                self.assertEqual([(f.file, f.stops, f.cured) for f in found],
+                                 [(self.fill(w["file"]), w["stops"], w.get("cured", False)) for w in case["expect"]], found)
+                back = waysback.leads_back(spec, self.root / "ws")
+                for f, want in zip(found, case["expect"]):
+                    for words in want["words"]:
+                        self.assertIn(self.fill(words), f.text)
+                    if want["stops"]:
+                        self.assertIn(want["file"] + " in the workspace", back)
+                if not any(w["stops"] for w in case["expect"]):
+                    self.assertEqual(back, "")
+                self.doCleanups()
+
+    def test_a_build_folder_stops_the_attempt_until_setup_makes_a_new_one(self):
+        self.write("proj/build/CMakeCache.txt", "CMAKE_CACHEFILE_DIR:INTERNAL=@P@/build\nCMAKE_HOME_DIRECTORY:INTERNAL=@P@\n")
+        self.write("trial/task-prompt.md", "x\n")
+        toml = ('[trial]\nid = "t"\nproduct = "p"\nworkspace_root = "../ws"\n[task]\nprompt_file = "task-prompt.md"\nfixture_dir = "../proj"\n'
+                '[[verify]]\nname = "c"\nrun = "test -e started"\n[adapters.sh1]\nversion = ["true"]\n'
+                'execute = ["/bin/sh", "-c", "touch started"]\n[[cells]]\nid = "a"\nharness = "sh1"\n')
+
+        def ajx(command):
+            done = subprocess.run([sys.executable, "-I", str(HERE.parent / "bin" / "ajx"), command, str(self.root / "trial/trial.toml"),
+                                   *(["--stages", "prepare,execute,verify"] if command == "run" else [])],
+                                  capture_output=True, text=True)
+            return done.returncode, done.stdout + done.stderr
+        self.write("trial/trial.toml", toml)
+        self.assertRegex(ajx("validate")[1], r"(?m)^WARNING starting files: build/CMakeCache.txt was made for")
+        code, said = ajx("doctor")
+        self.assertEqual(code, 1, said)
+        self.assertRegex(said, r"FAILED starting files: build/CMakeCache.txt(?s:.*)NOT READY")
+        code, said = ajx("run")
+        self.assertEqual(code, 2, said)
+        self.assertRegex(said, r"starting files: build/CMakeCache.txt was made for .*ajx starts no worker with it")
+        self.write("trial/trial.toml", toml + '[[setup]]\nrun = "true"\n')
+        self.assertRegex(ajx("run")[1], r"prepare failed: build/CMakeCache.txt in the workspace .*the worker was not started")
+        self.assertFalse(list(self.root.rglob("started")))
+        shutil.rmtree(self.root / "trial/ajx-reports")
+        self.write("trial/trial.toml", toml + '[[setup]]\nrun = "rm -rf build # and cmake -S . -B build"\n')
+        self.assertIn("NOTE starting files: build/CMakeCache.txt", ajx("doctor")[1])
+        self.assertRegex(ajx("run")[1], r"(?m)^a-r1 .*succeeded")
+
+    def test_a_file_check_follows_a_linked_folder_of_the_workspace(self):
+        for name in ("ws/packages/lib/out.txt", "far/out.txt"):
+            self.write(name, "text")
+        for link, target in (("node_modules", "packages"), ("way-out", "../far"), ("out.txt", "packages/lib/out.txt")):
+            (self.root / "ws" / link).symlink_to(target)
+        for pattern, passes in (("node_modules/lib/out.txt", True), ("node_modules/*/out.txt", True), ("way-out/out.txt", False),
+                                ("way-out/*", False), ("out.txt", False), ("packages/lib/out.txt", True)):
+            with self.subTest(pattern):
+                self.assertEqual(FileExistsCheck().run({"path": pattern}, {"workspace": self.root / "ws"})["passed"], passes)
+
+
+if __name__ == "__main__":
+    unittest.main()

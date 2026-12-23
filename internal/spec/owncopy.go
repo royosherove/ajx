@@ -675,15 +675,11 @@ var absLiteral = regexp.MustCompile(`'(/[^'\\\n]*)'|"(/[^"\\\n]*)"`)
 // holds where the workspace is archived.
 func (c ownCopy) editable(src, dst string) error {
 	// An environment that was copied by hand into the starting files names the project it was made in.
-	made := ""
-	if text, err := os.ReadFile(filepath.Join(src, "bin", "activate")); err == nil {
-		if m := venvAssign.FindSubmatch(text); m != nil && filepath.IsAbs(string(m[2])) {
-			rel, err := filepath.Rel(c.workspace, dst)
-			if root, ok := strings.CutSuffix(filepath.Clean(string(m[2])), "/"+rel); ok && err == nil {
-				made = root
-			}
-		}
+	rel, err := filepath.Rel(c.workspace, dst)
+	if err != nil {
+		return err
 	}
+	made := venvMadeAt(src, rel)
 	own := func(path string) string {
 		if !filepath.IsAbs(path) {
 			return ""
