@@ -7,6 +7,7 @@ down itself, and every test stops its own leftovers by pid."""
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -686,8 +687,8 @@ class RerunTest(unittest.TestCase):
         state = read_json(run_dir / "state.json")
         self.assertEqual(_gone(first if LINUX else first[:1], 0.2), [], done.stdout + done.stderr)
         if not LINUX:  # the child in a session of its own stays, and ajx says so
-            self.assertIn(f"may still run: {first[1]} (", state["worker_cleanup"]["reason"])
-            self.assertIn(f"may still run: {first[1]} (", done.stdout + done.stderr)
+            self.assertIn(f"UTC: {first[1]} (", state["worker_cleanup"]["reason"])
+            self.assertIn(f"UTC: {first[1]} (", done.stdout + done.stderr)
             self.assertIn("There may be others that ajx did not see", state["worker_cleanup"]["reason"])
         self.assertEqual(state["stages"]["execute"]["status"], "interrupted")
         self.assertEqual(state["worker_cleanup"]["confirmed"], LINUX)
@@ -860,16 +861,69 @@ class SignalTest(unittest.TestCase):
         rows = {pid: row for pid, row in worker_owner._proc_table().items() if row[0] == os.getpid()}
         return set(rows) | {-row[1] for row in rows.values()} - {-os.getpgrp()}
 
-    def test_the_kernel_is_nobodys_family(self):
-        """macOS lists pid 0, whose session getsid() gives as the caller's own."""
-        family, me = self.family, os.getpid()
-        family.whole, family.blind, family.own, family.kin, family.sessions = False, False, 100, {100}, {me}
-        family.forks = None
-        rows = {0: (0, 0), 1: (1, 0), 50: (50, 1), me: (100, 60), 7001: (101, 100), 7002: (102, 1), 7003: (103, 101)}
-        session = {0: me, 1: 1, 50: 50, me: me, 7001: me, 7002: 7002, 7003: 7003}
-        with mock.patch.object(worker_owner, "_relatives", return_value=rows), \
-                mock.patch.object(worker_owner.os, "getsid", session.__getitem__):
-            self.assertEqual(family.look(), {7001: 101, 7003: 103})
+    def test_only_a_members_version_makes_a_member(self):
+        """Numbers: id, version, starter, ended. The worker is 200, version 2000; its owner 199, version 1990."""
+        launchd, ajx, owner, worker = 7, 500, 1990, 2000
+        base = {50: (50, ajx, launchd, False), 199: (199, owner, ajx, False), 200: (200, worker, owner, False)}
+
+        def look(rows, family=None):
+            if family is None:
+                family = worker_owner._Family()
+                family.whole, family.blind, family.forks = False, False, None
+                family.members, family.versions = {200}, {worker: 200}
+            everyone = {pid: worker_owner._Relative(*row) for pid, row in {**base, **rows}.items()}
+            with mock.patch.object(worker_owner, "_relatives", return_value=everyone):
+                return sorted(family.look()), family
+
+        for name, rows, more in (
+                ("a child", {300: (300, 3000, worker, False)}, [300]),
+                ("an orphan that started a program", {301: (301, 3010, worker, True), 302: (302, 3999, 3010, False)}, [302]),
+                ("children in any order", {304: (304, 3040, 3030, False), 303: (303, 3030, worker, False)}, [303, 304]),
+                ("the owner's own helper", {305: (305, 3050, owner, False)}, []),
+                ("a service, and a child of the kernel", {306: (306, 3060, launchd, False), 307: (307, 3070, 0, False)}, []),
+                ("a sister of ajx", {308: (308, 3080, ajx, False)}, []),
+                ("its parent was never seen", {309: (309, 3090, 3085, False)}, []),
+                ("older than who should have started it", {310: (100, 3100, worker, False)}, [])):
+            with self.subTest(name):
+                self.assertEqual(look(rows)[0], [200, *more])
+        # A middle one that is gone at the next look, and one that started a program in between.
+        _, family = look({311: (311, 3110, worker, False)})
+        look({311: (311, 3111, worker, False)}, family)
+        self.assertEqual(look({312: (312, 3120, 3110, False), 313: (313, 3130, 3111, False)}, family)[0], [200, 312, 313])
+        self.assertEqual(look({311: (500, 5000, launchd, False)}, family)[0], [200])  # another process got its pid
+        with self.assertRaises(OSError):  # the numbers came round
+            look({400: (400, 3110, launchd, False)}, family)
+        self.assertTrue(family.blind)
+        with self.assertRaises(OSError):
+            look({401: (401, worker, launchd, False)})
+
+    def test_the_own_group_on_a_mac_is_empty_only_when_nobody_new_comes(self):
+        """Group 9 as the system lists it, one list after the other, and who of it lives."""
+        for name, lists, alive, want in (
+                ("one ends and leaves a child", [[9, 1], [9, 2]], {2}, 1), ("ended ones stay", [[9, 3], [9, 3]], set(), 0),
+                ("nobody", [[9]], set(), 0), ("a cut list", [[4]], {4}, None), ("two live", [[9, 5, 6]], {5, 6}, 2),
+                ("a chain without end", [[9, pid] for pid in range(10, 20)], set(), 1)):
+            with self.subTest(name), mock.patch.object(worker_owner.sys, "platform", "darwin"), \
+                    mock.patch.object(worker_owner, "_listed", side_effect=lists), \
+                    mock.patch.object(worker_owner, "_relative", lambda pid, alive=alive: worker_owner._Relative(pid, 1, 1, pid not in alive)):
+                self.assertEqual(worker_owner._group_members(9), want)
+
+    def test_the_kill_line_is_only_for_numbers_the_owner_gave_a_moment_ago(self):
+        record, now = Path(self.enterContext(tempfile.TemporaryDirectory())) / "r.json", int(time.time())
+        for at, command in ((now, True), (now - 3600, False), (now + 3600, False), (None, False)):
+            with self.subTest(at=at):
+                write_json(record, {"stopped": True, "left": ["123 (my prog)", "456"], "left_at": at})
+                text = worker_owner.unproven_reason(record)
+                self.assertEqual(("`ps -p 123,456`" in text, "`kill 123 456`" in text), (command, command), text)
+                self.assertIn("123 (my prog), 456. ", text)
+                self.assertEqual("UTC" in text, at is not None)
+
+    def test_the_mac_reader_only_reads(self):
+        """On a Mac the same library also sends signals to processes."""
+        text = Path(worker_owner.__file__).read_text()
+        self.assertEqual(sorted(re.findall(r"\bproc_[a-z_]+", re.sub("struct proc_[a-z]+", "", text))),
+                         ["proc_listpids"] + ["proc_pidinfo"] * 4)
+        self.assertNotIn("syscall", text)
 
     def test_the_program_name(self):
         sleeper = subprocess.Popen(["sleep", "600"], start_new_session=True)

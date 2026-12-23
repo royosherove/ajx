@@ -700,6 +700,8 @@ type ProcessRecord struct {
 	Descendants string `json:"descendants,omitempty"`
 	// Left names what ajx saw still running then and does not end itself.
 	Left []string `json:"left,omitempty"`
+	// LeftAt is when that was (Unix time).
+	LeftAt int64 `json:"left_at,omitempty"`
 }
 
 type processReply struct {
@@ -845,6 +847,7 @@ type lastWord struct {
 	Descendants string   `json:"descendants"`
 	Token       string   `json:"token"`
 	Left        []string `json:"left"`
+	LeftAt      int64    `json:"left_at"`
 }
 
 var workerLines sync.Map // control socket -> *workerLine, until its owner is stopped
@@ -1179,7 +1182,7 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 		}
 	}
 	closeBooks := func() {
-		last := lastWord{Descendants: "unproven", Token: token, Left: kin.running}
+		last := lastWord{Descendants: "unproven", Token: token, Left: kin.running, LeftAt: time.Now().Unix()}
 		if kin.whole {
 			last.Descendants = "none"
 		}

@@ -293,6 +293,8 @@ func readRun(d string) (runRow, []string, error) {
 	}
 	if row.outcome == "worker_failed" {
 		row.verified += ": " + row.problem + "; " + envcheck.ChecksProveNothing
+	} else if row.verified != "" && util.Truthy(util.Get(state, "execute", "argument_problem")) {
+		row.verified += ": " + row.problem
 	}
 	if errs := util.Strings(verify["checks_with_auth_errors"]); len(errs) > 0 {
 		row.authErrs = errs

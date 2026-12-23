@@ -1,0 +1,301 @@
+package parity
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+const agentTrial = `[trial]
+id = "t"
+product = "demo"
+workspace_root = %q
+output_dir = "out"
+timeout_seconds = 60
+shell_startup = "skip"
+
+[task]
+prompt_file = "task-prompt.md"
+
+[[verify]]
+name = "made"
+run = "test -f made.txt"
+
+[reporter]
+harness = %q
+
+[adapters.other]
+execute = ["other", "{prompt}"]
+version = ["other", "--version"]
+
+%s`
+
+// agentRun is what one CLI said and what the agents' stand-ins
+// (skills/ajx/tests/fixtures/agent-standin) got from it.
+type agentRun struct {
+	result
+	calls   []string // program, argv and whether stdin was used
+	prompts []string
+	dir     string
+}
+
+func (r agentRun) read(t *testing.T, name string) map[string]any {
+	t.Helper()
+	return readJSON(filepath.Join(r.dir, "out", "runs", "c-r1", name))
+}
+
+var runFolderRe = regexp.MustCompile(`(/ws/|AJX_RUN_TOKEN=\\")[0-9a-f]+`) // new in each run
+
+type agentCase struct {
+	bin, base, text, cells, reporter string
+	env                              []string
+}
+
+func newAgentCase(t *testing.T) *agentCase {
+	t.Helper()
+	c := &agentCase{base: realpath(t.TempDir()), text: "Create made.txt\n", reporter: "kiro-cli"}
+	c.bin = filepath.Join(c.base, "bin")
+	if err := os.Mkdir(c.bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	standin, err := os.ReadFile(filepath.Join(root, "skills", "ajx", "tests", "fixtures", "agent-standin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"kiro-cli", "gemini", "cursor-agent", "copilot", "codex", "claude", "other"} {
+		if err := os.WriteFile(filepath.Join(c.bin, name), standin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(python, filepath.Join(c.bin, "python3")); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func (c *agentCase) write(t *testing.T, which string) string {
+	t.Helper()
+	dir := filepath.Join(c.base, which)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	trial := filepath.Join(dir, "trial.toml")
+	for path, text := range map[string]string{filepath.Join(dir, "task-prompt.md"): c.text,
+		trial: fmt.Sprintf(agentTrial, filepath.Join(dir, "ws"), c.reporter, c.cells)} {
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return trial
+}
+
+func (c *agentCase) run(t *testing.T, which string, args ...string) agentRun {
+	t.Helper()
+	trial := c.write(t, which)
+	record := filepath.Join(c.base, which+".jsonl")
+	os.Remove(record)
+	args = append([]string{args[0], trial}, args[1:]...)
+	cmd := exec.Command(goBin, args...)
+	if which == "py" {
+		cmd = exec.Command(python, append([]string{"-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}, args...)...)
+	}
+	var out, errb strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	cmd.Env = append(env(c.env...), "STANDIN_REC="+record)
+	for i, pair := range cmd.Env {
+		if strings.HasPrefix(pair, "PATH=") {
+			cmd.Env[i] = "PATH=" + c.bin + ":" + strings.TrimPrefix(pair, "PATH=")
+		}
+	}
+	_ = cmd.Run()
+	r := agentRun{result: result{cmd.ProcessState.ExitCode(), out.String(), errb.String()}, dir: filepath.Dir(trial)}
+	data, _ := os.ReadFile(record)
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var call map[string]any
+		if json.Unmarshal([]byte(line), &call) != nil {
+			continue
+		}
+		r.prompts = append(r.prompts, fmt.Sprint(call["prompt"]))
+		delete(call, "env")
+		delete(call, "prompt")
+		text, _ := json.Marshal(call)
+		r.calls = append(r.calls, runFolderRe.ReplaceAllString(strings.ReplaceAll(string(text), r.dir, "<DIR>"), "$1<RUN>"))
+	}
+	return r
+}
+
+func (c *agentCase) both(t *testing.T, what string, args ...string) (py, gov agentRun) {
+	t.Helper()
+	py, gov = c.run(t, "py", args...), c.run(t, "go", args...)
+	if py.code != gov.code {
+		t.Errorf("%s: exit code python=%d go=%d\n%s\n%s", what, py.code, gov.code, py.stdout+py.stderr, gov.stdout+gov.stderr)
+	}
+	return py, gov
+}
+
+// TestParityTaskTextReachesTheAgent: a text that starts with a dash, or is too
+// long for an argument, reaches every built-in agent whole, from both CLIs.
+func TestParityTaskTextReachesTheAgent(t *testing.T) {
+	c := newAgentCase(t)
+	for _, harness := range []string{"kiro-cli", "gemini-cli", "cursor-agent", "copilot-cli", "codex"} {
+		for _, text := range []string{"Create made.txt\n", "- Create made.txt\n- Then stop\n", "---\ntitle: a\n---\nCreate made.txt\n",
+			"--model x made.txt\n", "made.txt " + strings.Repeat("é ", 70_000)} {
+			c.text, c.cells = text, fmt.Sprintf("[[cells]]\nid = \"c\"\nharness = %q\n", harness)
+			what := harness + " " + text[:5]
+			for _, which := range []string{"py", "go"} {
+				os.RemoveAll(filepath.Join(c.base, which))
+			}
+			py, gov := c.both(t, what, "run", "--stages", "prepare,execute,verify,teardown")
+			if !reflect.DeepEqual(py.calls, gov.calls) || len(gov.calls) != 1 {
+				t.Fatalf("%s: the CLIs started the agent differently:\n%.600v\n%.600v", what, py.calls, gov.calls)
+			}
+			for _, r := range []agentRun{py, gov} {
+				if strings.TrimSpace(r.prompts[0]) != strings.TrimSpace(text) {
+					t.Fatalf("%s: the agent got %.200q", what, r.prompts[0])
+				}
+				if v := r.read(t, "verify.json")["outcome"]; v != "succeeded" {
+					t.Fatalf("%s: %v\n%s", what, v, r.stdout+r.stderr)
+				}
+				argv, _ := json.Marshal(r.read(t, "state.json")["execute"].(map[string]any)["argv"])
+				if strings.Contains(string(argv), "made.txt") || strings.Contains(string(argv), "é é") {
+					t.Fatalf("%s: the record holds the prompt: %.300s", what, argv)
+				}
+			}
+		}
+	}
+}
+
+// TestParityLongRunReported: a long run of kiro-cli, told and reported by
+// kiro-cli, ends with its asks.
+func TestParityLongRunReported(t *testing.T) {
+	c := newAgentCase(t)
+	c.cells, c.env = "[[cells]]\nid = \"c\"\nharness = \"kiro-cli\"\n", []string{"STANDIN_CALLS=250"}
+	py, gov := c.both(t, "a long run", "run", "--no-synthesis")
+	for _, r := range []agentRun{py, gov} {
+		if status := r.read(t, "asks.json")["extraction_status"]; r.code != 0 || status != "ok" || len(r.calls) != 3 || len(r.prompts[2]) < 131_072 {
+			t.Fatalf("%d %v %d\n%s", r.code, status, len(r.calls), r.stdout+r.stderr)
+		}
+		if from := fmt.Sprint(r.read(t, "state.json")["journey_provenance"]); !strings.HasPrefix(from, "self-narrated") {
+			t.Fatal(from)
+		}
+	}
+}
+
+// TestParityReporterTakesOver: while no reporter call succeeded, another
+// reporter may take the folder; then it stays.
+func TestParityReporterTakesOver(t *testing.T) {
+	c := newAgentCase(t)
+	c.cells, c.env = "[[cells]]\nid = \"c\"\nharness = \"kiro-cli\"\n", []string{"STANDIN_FAIL=kiro-cli"}
+	c.both(t, "a failed reporter", "run", "--no-synthesis")
+	c.reporter = "codex"
+	py, gov := c.both(t, "another reporter", "run", "--stages", "extract,measure,render", "--no-synthesis")
+	for _, r := range []agentRun{py, gov} {
+		if r.code != 0 || r.read(t, "asks.json")["extraction_status"] != "ok" || len(r.calls) != 1 || !strings.Contains(r.calls[0], `"program":"codex"`) {
+			t.Fatalf("%d %v\n%s", r.code, r.calls, r.stdout+r.stderr)
+		}
+	}
+	c.reporter, c.env = "kiro-cli", nil
+	py, gov = c.both(t, "back again", "run", "--no-synthesis")
+	for _, r := range []agentRun{py, gov} {
+		if r.code != 2 || len(r.calls) != 0 || !strings.Contains(r.stderr, "reporter harness: 'codex' -> 'kiro-cli'") {
+			t.Fatalf("%d %v\n%s", r.code, r.calls, r.stdout+r.stderr)
+		}
+	}
+}
+
+// TestParityCellSettings: a key that does nothing is refused or named with the
+// same words by both CLIs, before any agent starts, and the settings an agent
+// takes reach it in the same way.
+func TestParityCellSettings(t *testing.T) {
+	c := newAgentCase(t)
+	cell := func(id, harness, rest string) string {
+		return fmt.Sprintf("[[cells]]\nid = %q\nharness = %q\n%s\n", id, harness, rest)
+	}
+	warned := func(r agentRun) string {
+		var out []string
+		for _, line := range strings.Split(r.stdout+r.stderr, "\n") {
+			if _, text, ok := strings.Cut(line, "WARNING "); ok {
+				out = append(out, text)
+			}
+		}
+		return strings.ReplaceAll(strings.Join(out, "\n"), r.dir, "<DIR>")
+	}
+	bullets := "- Create made.txt\n"
+	for what, x := range map[string]struct{ cells, text, refused, warning string }{
+		"mode on codex":     {cell("c", "codex", `permission_mode = "plan"`), "", "codex does not take permission_mode", ""},
+		"mode on kiro":      {cell("c", "kiro-cli", `permission_mode = "plan"`), "", "kiro-cli does not take permission_mode", ""},
+		"args on claude":    {cell("c", "claude-code", `permission_args = []`), "", "for claude-code set permission_mode", ""},
+		"mode on adapter":   {cell("c", "other", `permission_mode = "plan"`), "", "[adapters.other] has no place for permission_mode", ""},
+		"mode no text":      {cell("c", "claude-code", `permission_mode = 1`), "", "permission_mode must be a string", ""},
+		"args no list":      {cell("c", "kiro-cli", `permission_args = "-a"`), "", "permission_args must be a list of strings", ""},
+		"args not strings":  {cell("c", "kiro-cli", `permission_args = [1]`), "", "permission_args must be a list of strings", ""},
+		"near key":          {cell("c", "claude-code", `permision_mode = "plan"`), "", "did you mean 'permission_mode'?", ""},
+		"near key 2":        {cell("c", "claude-code", `Auth = "inherit"`), "", "did you mean 'auth'?", ""},
+		"unknown key":       {cell("c", "kiro-cli", "retries = 3\nzeta = 1"), "", "", "'retries' in cell c is not a cell key"},
+		"effort":            {cell("a", "gemini-cli", `effort = "low"`) + cell("b", "gemini-cli", `effort = "high"`), "", "", "effort has no effect in cells a, b"},
+		"effort and config": {cell("a", "copilot-cli", "effort = \"low\"\nconfig = \"user\"") + cell("b", "copilot-cli", ""), "", "", "cells a, b start the same command (effort and config differ"},
+		"same by default":   {cell("a", "claude-code", `permission_mode = "bypassPermissions"`) + cell("b", "claude-code", ""), "", "", "cells a, b start the same command: "},
+		"adapter keys":      {cell("a", "other", `model = "x"`) + cell("b", "other", `model = "y"`), "", "", "[adapters.other] has no model_args"},
+		"adapter place":     {cell("a", "other", "model = \"x\"\nargs = [\"--model={model}\"]") + cell("b", "other", "model = \"y\"\nargs = [\"--model={model}\"]"), "", "", "-"},
+		"dash in args":      {cell("c", "other", `args = ["{prompt}"]`), bullets, "", "cell c: the task text starts with"},
+		"near, no limit":    {cell("c", "kiro-cli", `mode = "fast"`), "", "", "so it has no effect; did you mean 'model'?"},
+		"asked for all":     {cell("c", "codex", `permission_mode = "bypassPermissions"`), "", "", "-"},
+		"dash for adapter":  {cell("c", "other", ""), bullets, "", "cell c: the task text starts with"},
+		"real differences":  {cell("a", "kiro-cli", `effort = "low"`) + cell("b", "kiro-cli", `effort = "high"`), "", "", "-"},
+	} {
+		c.cells, c.text = x.cells, x.text
+		if c.text == "" {
+			c.text = "Create made.txt\n"
+		}
+		for _, args := range [][]string{{"validate"}, {"doctor", "--offline"}, {"run", "--stages", "prepare,execute"}} {
+			for _, which := range []string{"py", "go"} {
+				os.RemoveAll(filepath.Join(c.base, which, "out"))
+			}
+			name := what + " " + args[0]
+			py, gov := c.both(t, name, args...)
+			if args[0] != "validate" || x.refused != "" {
+				diff(t, name+" stderr", strings.ReplaceAll(norm(py.stderr, nil), py.dir, "<DIR>"), strings.ReplaceAll(norm(gov.stderr, nil), gov.dir, "<DIR>"))
+			}
+			diff(t, name+" warnings", warned(py), warned(gov))
+			if x.refused != "" {
+				if gov.code != 2 || !strings.Contains(gov.stderr, "cell c: ") || !strings.Contains(gov.stderr, x.refused) || len(gov.calls)+len(py.calls) != 0 {
+					t.Errorf("%s: %d %v\n%s", name, gov.code, gov.calls, gov.stdout+gov.stderr)
+				}
+				continue
+			}
+			none := x.warning == "-"
+			if got := warned(gov); none && strings.Contains(got, "cell") || !none && !strings.Contains(got, x.warning) {
+				t.Errorf("%s: warnings %q, want %q", name, got, x.warning)
+			}
+			if !reflect.DeepEqual(py.calls, gov.calls) {
+				t.Errorf("%s: the CLIs started the agent differently:\n%v\n%v", name, py.calls, gov.calls)
+			}
+		}
+	}
+	for _, args := range []string{`["--trust-tools=fs_read"]`, `[]`, `["--trust-all-tools"]`} {
+		c.text, c.cells = "Create made.txt\n", cell("c", "kiro-cli", "permission_args = "+args)
+		for _, which := range []string{"py", "go"} {
+			os.RemoveAll(filepath.Join(c.base, which, "out"))
+		}
+		py, gov := c.both(t, "kiro "+args, "run", "--no-synthesis")
+		if !reflect.DeepEqual(py.calls, gov.calls) || len(gov.calls) != 3 {
+			t.Fatalf("kiro %s:\n%v\n%v", args, py.calls, gov.calls)
+		}
+		if strings.Contains(gov.calls[0], "--trust-all-tools") != strings.Contains(args, "all") || strings.Contains(gov.calls[0], "fs_read") != strings.Contains(args, "fs_read") {
+			t.Errorf("kiro %s: %s", args, gov.calls[0])
+		}
+		for _, key := range []string{"constraints", "agent", "limitations"} {
+			p, _ := json.Marshal(py.read(t, "run.json")[key])
+			g, _ := json.Marshal(gov.read(t, "run.json")[key])
+			if string(p) != string(g) {
+				diff(t, "run.json "+key, string(p), string(g))
+			}
+		}
+	}
+}

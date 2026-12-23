@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -307,6 +308,93 @@ func TestTheOwnerSignalsOnlyItsOwnChildren(t *testing.T) {
 		if left := strings.Count(text, "syscall.Kill") - strings.Count(text, "sendSignal = syscall.Kill") - strings.Count(text, "syscall.Kill(-pid, 0)"); left != 0 || text == "" {
 			t.Errorf("%s signals in %d more places", name, left)
 		}
+	}
+}
+
+// The only proof of descent is the version a member had. Numbers: pid, id,
+// version, starter. The worker is 200, version 2000; its owner 199, version 1990.
+func TestOnlyAMembersVersionMakesAMember(t *testing.T) {
+	const kernel, launchd, owner, worker = 0, 7, 1990, 2000
+	family := func() *family {
+		return &family{me: 199, members: map[uint64]bool{200: true}, versions: map[uint64]uint64{worker: 200}}
+	}
+	base := []relative{{50, 50, 500, launchd, false}, {199, 199, owner, 500, false}, {200, 200, worker, owner, false}}
+	for _, c := range []struct {
+		name string
+		rows []relative
+		want []int
+	}{
+		{"a child", []relative{{300, 300, 3000, worker, false}}, []int{200, 300}},
+		{"an orphan that started a program", []relative{{301, 301, 3010, worker, true}, {302, 302, 3999, 3010, false}}, []int{200, 302}},
+		{"children in any order", []relative{{304, 304, 3040, 3030, false}, {303, 303, 3030, worker, false}}, []int{200, 303, 304}},
+		{"the owner's own helper", []relative{{305, 305, 3050, owner, false}}, []int{200}},
+		{"a service, and a child of the kernel", []relative{{306, 306, 3060, launchd, false}, {307, 307, 3070, kernel, false}}, []int{200}},
+		{"a sister of ajx", []relative{{308, 308, 3080, 500, false}}, []int{200}},
+		{"its parent was never seen", []relative{{309, 309, 3090, 3085, false}}, []int{200}},
+		{"older than who should have started it", []relative{{310, 100, 3100, worker, false}}, []int{200}},
+	} {
+		live, err := family().update(append(slices.Clone(base), c.rows...))
+		if got := slices.Sorted(maps.Keys(live)); err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, %v, want %v", c.name, got, err, c.want)
+		}
+	}
+	f := family() // a middle one that is gone at the next look, and one that started a program in between
+	_, _ = f.update(append(slices.Clone(base), relative{311, 311, 3110, worker, false}))
+	_, _ = f.update(append(slices.Clone(base), relative{311, 311, 3111, worker, false}))
+	live, err := f.update(append(slices.Clone(base), relative{312, 312, 3120, 3110, false}, relative{313, 313, 3130, 3111, false}))
+	if got := slices.Sorted(maps.Keys(live)); err != nil || !slices.Equal(got, []int{200, 312, 313}) {
+		t.Errorf("after the middle one ended: %v, %v", got, err)
+	}
+	live, _ = f.update(append(slices.Clone(base), relative{311, 500, 5000, launchd, false}))
+	if got := slices.Sorted(maps.Keys(live)); !slices.Equal(got, []int{200}) {
+		t.Errorf("a pid of the family that another process got: %v", got)
+	}
+	if _, err := f.update(append(slices.Clone(base), relative{400, 400, 3110, launchd, false})); err == nil || !f.blind {
+		t.Error("the numbers came round, and ajx went on")
+	}
+	if _, err := family().update(append(slices.Clone(base), relative{401, 401, worker, launchd, false})); err == nil {
+		t.Error("one version twice, and ajx went on")
+	}
+}
+
+// The kill line is only for numbers the owner gave a moment ago.
+func TestTheWayToEndWhatIsLeft(t *testing.T) {
+	record := filepath.Join(t.TempDir(), "r.json")
+	now := time.Now().Unix()
+	for _, c := range []struct {
+		at      int64
+		command bool
+	}{{now, true}, {now - 3600, false}, {now + 3600, false}, {0, false}} {
+		if err := writeProcessJSON(record, ProcessRecord{Version: 1, Stopped: true, Left: []string{"123 (my prog)", "456"}, LeftAt: c.at}); err != nil {
+			t.Fatal(err)
+		}
+		text := UnprovenReason(record)
+		if strings.Contains(text, "`ps -p 123,456`") != c.command || strings.Contains(text, "`kill 123 456`") != c.command ||
+			!strings.Contains(text, "123 (my prog), 456. ") || strings.Contains(text, "UTC") != (c.at > 0) {
+			t.Errorf("at %d: %s", c.at-now, text)
+		}
+	}
+}
+
+// On a Mac the system call that reads about processes also sends signals, with
+// another first number. Only 1 (list) and 2 (tell) may ever be used.
+func TestTheMacReaderOnlyReads(t *testing.T) {
+	text := readText("family_darwin.go")
+	for _, one := range []string{"const listPids = 1\n", "syscall.Syscall6(syscall.SYS_PROC_INFO, listPids, uintptr(kind), uintptr(number), 0, ",
+		"const pidInfo = 2\n", "syscall.Syscall6(syscall.SYS_PROC_INFO, pidInfo, uintptr(pid), flavor, argument,\n"} {
+		if strings.Count(text, one) != 1 {
+			t.Errorf("want once: %s", one)
+		}
+	}
+	files, _ := filepath.Glob("../*/*.go")
+	files = slices.DeleteFunc(files, func(file string) bool { return strings.HasSuffix(file, "_test.go") })
+	for _, file := range files {
+		if n := strings.Count(readText(file), "SYS_PROC_INFO"); n != map[bool]int{true: 2}[strings.HasSuffix(file, "family_darwin.go")] {
+			t.Errorf("%s uses the call %d times", file, n)
+		}
+	}
+	if len(files) < 50 || strings.Count(text, "Syscall") != 2 {
+		t.Errorf("%d files, %d raw calls", len(files), strings.Count(text, "Syscall"))
 	}
 }
 

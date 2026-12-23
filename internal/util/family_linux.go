@@ -45,39 +45,60 @@ func childEnded(pid int) bool { _, ended := waitState(1, pid); return ended }
 func childless() bool { there, _ := waitState(0, 0); return !there }
 
 // relatives is what following uses in tests on Linux, where the owner is a
-// subreaper otherwise. Linux has no unique number: start time and pid stand in
-// for it, and the parent is the present one.
-func relatives() ([]relative, bool) {
+// subreaper otherwise. Linux has no such numbers: start time and pid stand in
+// for them, and the starter is the parent of now, so an orphan has none.
+func relatives(map[int]relative) ([]relative, bool) {
 	rows, err := procTable()
 	if err != nil {
 		return nil, false
 	}
 	ids := map[int]uint64{}
 	for _, r := range rows {
-		if own, ok := relativeOf(r.pid); ok && !r.ended() {
-			ids[r.pid] = own.id
+		if own, ok := numberOf(r.pid); ok && !r.ended() {
+			ids[r.pid] = own
 		}
 	}
 	var out []relative
 	for _, r := range rows {
-		if id, ok := ids[r.pid]; ok {
-			out = append(out, relative{r.pid, id, ids[r.parent]})
+		if id, ok := ids[r.pid]; ok && r.pid > 1 {
+			out = append(out, relative{r.pid, id, id, ids[r.parent], false})
 		}
 	}
 	return out, true
 }
 
 func relativeOf(pid int) (relative, bool) {
+	rows, _ := procTable()
+	for _, r := range rows {
+		if own, ok := numberOf(pid); r.pid == pid && ok {
+			parent, _ := numberOf(r.parent)
+			return relative{pid, own, own, parent, r.ended()}, true
+		}
+	}
+	return relative{}, false
+}
+
+func numberOf(pid int) (uint64, bool) {
 	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
-		return relative{}, false
+		return 0, false
 	}
 	f := strings.Fields(string(data[bytes.LastIndexByte(data, ')')+1:]))
 	if len(f) < 20 {
-		return relative{}, false
+		return 0, false
 	}
 	started, err := strconv.ParseUint(f[19], 10, 64)
-	return relative{pid: pid, id: started<<22 | uint64(pid)}, err == nil
+	return started<<22 | uint64(pid), err == nil
+}
+
+func groupMembers(group int) (n int, known bool) {
+	rows, err := procTable()
+	for _, r := range rows {
+		if r.group == group && r.pid != group && !r.ended() {
+			n++
+		}
+	}
+	return n, err == nil
 }
 
 // ProcessStart gives when a process started, as a text that no later process
@@ -116,12 +137,9 @@ func programName(pid int) string {
 	return strings.TrimSpace(string(name))
 }
 
-// startedBy: relativeOf has no parent here; the caller asks about its own.
-func startedBy(child, parent relative) bool { return child.id >= parent.id }
-
 // forkWatch needs kqueue; here the owner looks at a fixed pace.
 type forkWatch struct{}
 
-func newForkWatch() *forkWatch          { return nil }
-func (*forkWatch) add(int) bool         { return false }
-func (*forkWatch) wait(d time.Duration) { time.Sleep(d) }
+func newForkWatch() *forkWatch                { return nil }
+func (*forkWatch) add(int) bool               { return false }
+func (*forkWatch) wait(d time.Duration) []int { time.Sleep(d); return nil }
