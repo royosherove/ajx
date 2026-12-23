@@ -143,7 +143,7 @@ class WholeOutput(Folder):
         # The search child has an alarm for the case that ajx is gone; silence is not that case.
         child = subprocess.Popen([sys.executable, "-I", outsearch.__file__], stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE)
-        child.stdin.write(json.dumps(["wanted", -4]).encode() + b"\nwanted\n")  # an alarm of one second
+        child.stdin.write(json.dumps(["wanted", -4, True]).encode() + b"\nwanted\n")  # an alarm of one second
         child.stdin.flush()
         time.sleep(1.5)
         self.assertEqual(child.communicate(b"more\n", timeout=30)[0], b"found")
@@ -188,7 +188,7 @@ class WholeOutput(Folder):
         child = subprocess.Popen([sys.executable, "-I", outsearch.__file__], stdin=subprocess.PIPE,
                                  stdout=subprocess.DEVNULL)
         self.addCleanup(lambda: child.poll() is None and child.kill())
-        child.stdin.write(json.dumps(["(a+)+b", 1]).encode() + b"\n" + b"a" * 9000)
+        child.stdin.write(json.dumps(["(a+)+b", 1, True]).encode() + b"\n" + b"a" * 9000)
         child.stdin.close()
         self.assertEqual(child.wait(30), -signal.SIGALRM)
 
@@ -395,10 +395,10 @@ run = "kill -0 $(cat {self.tmp}/pid) && echo yes > {self.tmp}/teardown"
         self.assertTrue(_gone(self.pid(), 1), "the server outlived ajx")
 
     def test_checks_run_again_after_the_teardown(self):
-        self._run(self.server())
+        self._run(self.server("; echo ExpiredToken >&2"))
         self.assertTrue(_gone(self.pid(), 1))
         (self.tmp / "pid").unlink()
-        self._run(self.server(), "verify")
+        self._run(self.server("; echo ExpiredToken >&2"), "verify")
         self.addCleanup(lambda: _alive(self.pid()) and os.kill(self.pid(), signal.SIGKILL))
         self.assertTrue(_gone(self.pid(), 1), "the server outlived ajx")
 

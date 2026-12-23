@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/royosherove/ajx/internal/builtin"
+	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -34,15 +35,27 @@ create)
     [ -n "$seen" ] && printf '%s\n' "$a" >> "$d/$id.argv"
     [ "$a" = "img:1" ] && seen=1
   done
+  echo '{"Status":"created","StartedAt":"0001-01-01T00:00:00Z"}' > "$d/$id.state"
   : > "$d/$id.alive"; echo "$id" ;;
 start)
   id=$4; set --
   while IFS= read -r line; do set -- "$@" "$line"; done < "$d/$id.argv"
-  "$@"; code=$?
-  rm -f "$d/$id.alive"; exit $code ;;
+  [ -e "$d/no-program" ] && { echo "Error response from daemon: exec: no such program in the image" >&2; exit 127; }
+  echo '{"Status":"running","Running":true,"StartedAt":"2026-01-01T00:00:00Z"}' > "$d/$id.state"
+  ran() { "$@"; echo "{\"Status\":\"exited\",\"ExitCode\":$?,\"StartedAt\":\"2026-01-01T00:00:00Z\"}" > "$d/$id.new"; mv "$d/$id.new" "$d/$id.state"; }
+  if [ -e "$d/cut" ]; then # the connection is lost, the container goes on
+    # exec: a dash that runs a function with its output elsewhere keeps the old output open, so the client would not end.
+    # The worker ends once ajx has asked for its state three times, however slow the machine is.
+    ( exec > /dev/null 2>&1
+      n=0; while [ $n -lt 600 ] && [ "$(grep -c 'json .State' "$d/calls")" -lt 3 ]; do n=$((n+1)); sleep 0.05; done
+      ran "$@" ) &
+    echo "error waiting for container: unexpected EOF" >&2; exit 0
+  fi
+  ran "$@"; exit "$(sed 's/.*ExitCode":\([0-9]*\).*/\1/' "$d/$id.state")" ;;
 container)
   [ -e "$d/down" ] && down
-  [ -e "$d/$5.alive" ] && { echo "$5"; exit 0; }
+  [ -e "$d/lost" ] && [ "$4" != "{{.Id}}" ] && down
+  [ -e "$d/$5.alive" ] && { [ "$4" = "{{.Id}}" ] && echo "$5" || cat "$d/$5.state"; exit 0; }
   echo "Error response from daemon: No such container: $5" >&2; exit 1 ;;
 rm)
   [ -e "$d/down" ] && down
@@ -109,12 +122,12 @@ func TestDockerRunnerRunThatEndsByItselfLeavesNoContainer(t *testing.T) {
 		t.Fatal("the worker's output was not captured through the container")
 	}
 	calls := dockerCalls(t, dir)
-	if !strings.Contains(calls, "create --rm -i ") || !strings.Contains(calls, " --name mine img:1 sh -c ") ||
+	if !strings.Contains(calls, "create -i ") || !strings.Contains(calls, " --name mine img:1 sh -c ") ||
 		!strings.Contains(calls, "start -a -i ") {
 		t.Fatalf("the trial's own options must reach docker create:\n%s", calls)
 	}
-	if strings.Contains(calls, "\nrm ") || len(liveContainers(t, dir)) != 0 {
-		t.Fatalf("a container that ended needs no removal and leaves nothing:\n%s", calls)
+	if strings.Count(calls, "\nrm ") != 1 || len(liveContainers(t, dir)) != 0 {
+		t.Fatalf("a container that ended is removed once ajx knows how it ended:\n%s", calls)
 	}
 	if exists(filepath.Join(r.RunDir, "runner.container.json")) {
 		t.Fatal("the container record must go once the container is confirmed gone")
@@ -254,6 +267,75 @@ func TestDockerRunnerReportsAFailedCreateInDockersWords(t *testing.T) {
 	}
 	if strings.Contains(dockerCalls(t, dir), "\nrm ") {
 		t.Fatal("nothing was created, so nothing may be removed")
+	}
+}
+
+// A worker without an end of its own is no failed worker: its checks are not made.
+func TestDockerRunnerAsksDockerHowTheWorkerEnded(t *testing.T) {
+	for _, c := range []struct {
+		mode, status, exit, problem string
+		waits                       bool
+	}{
+		{mode: "cut", status: "done", exit: "0", waits: true},
+		{mode: "no-program", status: "error", problem: "the worker never started in its container: Error response from daemon: exec: no such program"},
+		{mode: "lost", status: "error", problem: "Docker gave no answer for"},
+	} {
+		t.Run(c.mode, func(t *testing.T) {
+			dir := fakeDocker(t)
+			old := builtin.DockerLostWait
+			builtin.DockerLostWait = 500 * time.Millisecond
+			t.Cleanup(func() { builtin.DockerLostWait = old })
+			tmp := resolvePath(t.TempDir())
+			path := writeTrial(t, tmp, "[runner]\ntype = \"docker\"\nimage = \"img:1\"\n[adapters.w]\nexecute = [\"sh\", \"-c\", \"echo whole > out\"]\n"+
+				"[[verify]]\nname = \"whole\"\nrun = \"grep whole out\"\n", "[[cells]]\nid = \"f\"\nharness = \"w\"\n")
+			var logs []string
+			r := newRun(t, loadSpec(t, path), func(s string) { logs = append(logs, s) })
+			if err := os.WriteFile(filepath.Join(dir, c.mode), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.Go(context.Background(), []string{"prepare", "execute", "verify", "teardown"}, false); err != nil {
+				t.Fatal(err)
+			}
+			if r.Status("execute") != c.status || c.exit != "" && fmt.Sprint(util.Get(r.State, "execute", "exit_code")) != c.exit {
+				t.Fatalf("execute %v: %v", r.Status("execute"), r.State["execute"])
+			}
+			verify, text := util.ReadMap(filepath.Join(r.RunDir, "verify.json")), strings.Join(logs, "\n")
+			if c.waits {
+				if verify["outcome"] != "succeeded" || !strings.Contains(text, "the worker still runs in its container") ||
+					util.Get(r.State, "execute", "docker_note") == nil {
+					t.Fatalf("half-made work was judged, or the person was not told: %v\n%s", verify, text)
+				}
+			} else if verify["outcome"] != "not_run" || !strings.Contains(fmt.Sprint(verify["checks"]), "could not check: "+c.problem) ||
+				!strings.Contains(text, c.problem) {
+				t.Fatalf("%v\n%s", verify, text)
+			}
+			if left := liveContainers(t, dir); len(left) != 0 {
+				t.Fatalf("left %v", left)
+			}
+		})
+	}
+}
+
+func TestDockersWordsNameNoKnownSecret(t *testing.T) {
+	util.NoteSecret("DT_TOKEN", "tok-docker-truth-1", 1)
+	var said string
+	(&plugin.Ctx{Log: func(text string) { said = text }}).Say(`exec: "tok-docker-truth-1": not found`)
+	if said != `exec: "<redacted>": not found` {
+		t.Fatal(said)
+	}
+}
+
+func TestDockerRunnerRefusesARestartPolicy(t *testing.T) {
+	dir := fakeDocker(t)
+	tmp := resolvePath(t.TempDir())
+	path := writeTrial(t, tmp, "[runner]\ntype = \"docker\"\nimage = \"img:1\"\nargs = [\"--rm\", \"--restart=always\"]\n", "[[cells]]\nid = \"f\"\nharness = \"fake\"\n")
+	r := newRun(t, loadSpec(t, path), nil)
+	if _, err := r.Go(context.Background(), []string{"prepare", "execute", "teardown"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(util.S(util.Get(r.State, "stages", "execute", "error")), "takes no restart policy (always)") ||
+		strings.Contains(readFileQuiet(filepath.Join(dir, "calls")), "create ") {
+		t.Fatalf("%v", r.State["stages"])
 	}
 }
 

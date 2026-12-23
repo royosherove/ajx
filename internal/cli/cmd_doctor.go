@@ -238,6 +238,11 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 		if err != nil {
 			return 1, err
 		}
+		unreachable := spec.HTTPCheckWarnings(sp, plan)
+		for _, w := range unreachable {
+			r.line("    WARNING %s", w)
+		}
+		r.doc["check_warnings"] = strs(unreachable)
 		settings := spec.CellWarnings(sp, plan)
 		for _, w := range settings {
 			r.line("    WARNING %s", w)
@@ -1061,7 +1066,7 @@ func authProbeFailure(p plugin.CommandProbe) string {
 	if p.Checked && !p.OK {
 		return p.Failure()
 	}
-	if len(envcheck.AuthErrorLines(p.Output)) > 0 {
+	if len(util.AuthErrorLines(p.Output)) > 0 {
 		return "credential errors in identity output"
 	}
 	return ""

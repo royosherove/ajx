@@ -11,6 +11,7 @@ import ssl
 import stat
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -22,10 +23,10 @@ from pathlib import Path
 from .. import known_values
 from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args, empty_telemetry, env_refs, fill, plain_output,
                     read_jsonl, resolve, version_of, which)
-from ..outsearch import OutputSearch
+from ..outsearch import ABSENT, NOTES, OutputSearch, names_cr, without_mark
 from ..plugins import names as plugin_names, register
 from .codex import codex_account
-from ..util import child_env, context_shell, fill_all, run_shell
+from ..util import check_stop, child_env, context_shell, fill_all, docker_client_words, end_of, now, one_line, run_shell, say
 from ..wrapper_prefix import Prefix
 
 
@@ -382,11 +383,13 @@ class DockerRunner(Runner):
 
     Stopping a docker client does not stop its container. So AJX creates the container itself
     (`docker create` with the options above), records the id docker returns in the run folder, and
-    streams `docker start -a -i <id>`. When the worker ends, hits the time limit or is cancelled,
+    streams `docker start -a -i <id>`. When that client ends, AJX asks Docker how the container ended:
+    a lost connection is not the worker's end. When the worker ends, hits the time limit or is cancelled,
     AJX removes that one container by its id and checks that it is gone.
     """
     create_wait = 120   # seconds for `docker create`
     stop_wait = 20      # seconds for one stop_worker call
+    lost_wait = 60      # seconds in which a Docker that gives no answer is asked what became of the worker
 
     def __init__(self, conf=None):
         super().__init__(conf)
@@ -434,6 +437,7 @@ class DockerRunner(Runner):
         if stopped and execution:
             execution["runner_stop"] = stopped  # an earlier "not confirmed" is no longer true
         image = str(self.conf["image"])
+        options = _without_removal(argv[2:], list(self.conf.get("args") or []), image)
         if _docker(env, 10, "image", "inspect", image)[0] != 0:
             # Pull first, where a cancel can end the docker client and leave nothing behind.
             # A failed pull is reported by create below.
@@ -441,7 +445,7 @@ class DockerRunner(Runner):
         # Not cancelled part way: a docker client killed while the daemon creates the container
         # would leave one that nothing knows about.
         with _signals_held():
-            code, out, err = _docker(env, self.create_wait, "create", *argv[2:])
+            code, out, err = _docker(env, self.create_wait, "create", *options)
             cid = (out.split() or [""])[-1]
             if code is None and "did not finish" in err:
                 err += (". If docker still makes the container, nothing starts it: look for one with status "
@@ -456,6 +460,63 @@ class DockerRunner(Runner):
                 raise
             self._container = cid
         return ["docker", "start", "-a", "-i", cid]
+
+    def settle_worker(self, ctx, argv, err_path, proc, until):
+        """Ask Docker what became of the worker's container once the docker client has ended: `docker start -a`
+        ends too when it loses Docker, and also when the container never started."""
+        if len(argv) != 5 or argv[1] != "start":
+            return ""
+        cid, waited, lost, silent, looks = argv[4], False, False, None, 0
+        while True:
+            code, out, err = _docker(self._launch_env, 10, "container", "inspect", "--format", "{{json .State}}", cid)
+            check_stop()
+            state = None
+            if code == 0:
+                try:
+                    state = json.loads(out)
+                except ValueError:
+                    err = "Docker returned invalid inspection data"
+            if not isinstance(state, dict) or not state.get("StartedAt"):
+                if "no such container" in err.lower():
+                    return "the worker's container was removed while the worker ran"
+                cause = one_line(err or "Docker returned invalid inspection data", 200)
+                if silent is None:
+                    silent, lost = time.monotonic(), True
+                    say(ctx, f"the connection to Docker was lost while the worker ran ({cause}); asking again for up to "
+                             f"{self.lost_wait} seconds")
+                elif time.monotonic() - silent > self.lost_wait or time.monotonic() > until:
+                    return (f"Docker gave no answer for {time.monotonic() - silent:.0f} seconds after the connection to it was lost, so ajx "
+                            f"does not know how the worker ended ({cause})")
+            elif str(state.get("StartedAt")).startswith("0001-"):
+                printed = end_of(err_path, 600).strip()
+                cause = state.get("Error") or printed or "Docker gives no cause"
+                if 'exec: "' in cause:  # after the names of four layers of Docker
+                    cause = cause[cause.index('exec: "'):].removesuffix(": unknown")
+                return "the worker never started in its container: " + one_line(cause, 600)
+            elif not any(state.get(key) for key in ("Running", "Paused", "Restarting")):
+                printed = end_of(err_path, 4000)
+                lost = lost or waited or docker_client_words(printed)
+                if lost and proc["exit_code"] != state.get("ExitCode") and not state.get("OOMKilled") and state.get("ExitCode") in (137, 143, 255):
+                    # Docker itself ends a container so, for example when it restarts.
+                    return (f"the worker's container was stopped while the connection to Docker was lost (exit {state['ExitCode']})")
+                if lost or proc["exit_code"] != state.get("ExitCode"):
+                    proc.update(docker_note=WORKER_OUTLIVED_DOCKER, stopped_at=now())
+                proc["exit_code"] = state.get("ExitCode")
+                return ""
+            elif not str(state.get("FinishedAt") or "0001-").startswith("0001-"):
+                return "the worker's container was restarted while the worker ran, so the task began again"
+            else:  # it can end a moment after its client: say nothing at the first look
+                silent = None
+                if looks and not waited:
+                    waited = True
+                    say(ctx, "the connection to Docker was lost, but the worker still runs in its container; ajx waits for "
+                             "its end or the time limit")
+            if time.monotonic() > until:
+                proc.update(timed_out=True, stopped_at=now())
+                return ""
+            looks += 1
+            time.sleep(min(looks * 0.3, 2))
+            check_stop()
 
     def stop_worker(self, ctx):
         """Remove the container this run recorded, by its id, and prove it is gone. None: no container
@@ -498,6 +559,26 @@ class DockerRunner(Runner):
                             f"`docker rm -f {cid[:12]}`"}
                     return self._unstopped
                 time.sleep(0.2)
+
+
+WORKER_OUTLIVED_DOCKER = ("the connection to Docker was lost while the worker ran; ajx waited for the worker's own end. "
+                          "What it printed after the loss is not in this record")
+
+
+def _without_removal(argv, args, image):
+    """Drop --rm, wrap's own and one in the trial's `args`, from the options of a container that ajx makes: a
+    container that Docker removes by itself cannot be asked how it ended. ajx removes it. Docker refuses a restart
+    policy beside --rm; so does ajx, for a worker that starts again would run the task twice."""
+    for i, arg in enumerate(args):
+        policy = arg.removeprefix("--restart=") if arg.startswith("--restart=") else (
+            args[i + 1] if arg == "--restart" and i + 1 < len(args) else None)
+        if policy not in (None, "no"):
+            raise RuntimeError(f"the docker runner takes no restart policy ({policy}): the worker would run the task again")
+    argv = list(argv[1:] if argv[:1] == ["--rm"] else argv)
+    for i in range(len(argv) - len(args)):
+        if argv[i:i + len(args) + 1] == [*args, image]:
+            return argv[:i] + [arg for arg in args if arg != "--rm" and not arg.startswith("--rm=")] + argv[i + len(args):]
+    return argv
 
 
 _DOCKER_ID = re.compile(r"[0-9a-f]{64}")
@@ -581,6 +662,8 @@ class ShellCheck(Check):
             if passed and search:
                 passed, note = search.found(res["stdout"])
                 detail += f"; {note}" if note else ""
+                if not passed and res.get("docker_note"):
+                    res["error"] = f"expect_stdout was not found, but {res['docker_note']}"
                 if note and res.get("output_held_open"):
                     detail += ("; a background process still held the output 5 seconds after the command ended, "
                                "and what it wrote later was not looked at")
@@ -591,11 +674,35 @@ class ShellCheck(Check):
 class FileExistsCheck(Check):
     """path = "<glob relative to workspace>"; min_count (default 1); contains = "<regex>" (optional)."""
 
-    @staticmethod
-    def _matches(root_fd, relative, regex):
-        """Open every component beneath the workspace without following worker-created links."""
+    LIMIT = 1_000_000_000  # how much of a file, in bytes, `contains` is looked for in; the Go CLI has the same limit
+
+    @classmethod
+    def _search(cls, fd, regex):
+        """(found, what to tell the person): in pieces when the file is long, by the search of expect_stdout."""
+        too, only = names_cr(regex.pattern)
+        if os.fstat(fd).st_size <= 1 << 20:
+            with os.fdopen(fd, encoding="utf-8", errors="replace", closefd=False, newline="") as stream:
+                text = without_mark(stream.read(), regex.pattern)
+            return bool(not only and regex.search(re.sub("\r\n?", "\n", text)) or too and regex.search(text)), ""
+        for lines in (*(() if only else (True,)), *(("raw",) if too else ())):
+            os.lseek(fd, 0, os.SEEK_SET)
+            with OutputSearch(regex.pattern, 60, lines=lines) as search:
+                left = cls.LIMIT
+                while left > 0 and (chunk := os.read(fd, min(left, 1 << 20))):
+                    search.feed(chunk)
+                    left -= len(chunk)
+                found, note = search.found()
+            if found:
+                return True, ""
+        if left <= 0 and os.fstat(fd).st_size > cls.LIMIT:
+            return False, f"only the first {cls.LIMIT // 1_000_000} MB were looked at"
+        return False, "" if note == NOTES[ABSENT] else note.replace("expect_stdout", "contains")
+
+    @classmethod
+    def _matches(cls, root_fd, relative, regex):
+        """Open every component beneath the workspace without following worker-created links. Gives (match, note)."""
         if not relative.parts or any(part in (".", "..") for part in relative.parts):
-            return False
+            return False, ""
         try:
             with ExitStack() as opened:
                 parent_fd = root_fd
@@ -607,11 +714,10 @@ class FileExistsCheck(Check):
                              dir_fd=parent_fd)
                 opened.callback(os.close, fd)
                 if not stat.S_ISREG(os.fstat(fd).st_mode):
-                    return False
-                with os.fdopen(fd, encoding="utf-8", errors="replace", closefd=False) as stream:
-                    return regex is None or regex.search(stream.read()) is not None
+                    return False, ""
+                return (True, "") if regex is None else cls._search(fd, regex)
         except (OSError, ValueError):
-            return False
+            return False, ""
 
     def run(self, check, ctx):
         from ..util import now
@@ -622,30 +728,94 @@ class FileExistsCheck(Check):
             return {"passed": False, "detail": "file_exists requires a glob beneath the workspace",
                     "started_at": started, "stopped_at": now()}
         regex = re.compile(check["contains"], re.M) if check.get("contains") else None
-        hits = []
+        hits, notes = [], []
         try:
             root_fd = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 for path in workspace.glob(pattern):
                     relative = path.relative_to(workspace)
-                    if self._matches(root_fd, relative, regex):
+                    match, note = self._matches(root_fd, relative, regex)
+                    if match:
                         hits.append(path)
+                    elif note:
+                        notes.append((note, str(relative)))
             finally:
                 os.close(root_fd)
         except OSError:
             pass  # Missing, replaced, or inaccessible workspaces cannot supply file evidence.
         passed = len(hits) >= int(check.get("min_count", 1))
         rel = [str(p.relative_to(workspace)) for p in hits[:20]]
-        return {"passed": passed, "detail": f"{len(hits)} match(es): {rel}", "started_at": started,
+        detail = f"{len(hits)} match(es): {rel}"
+        for note in dict.fromkeys(note for note, _ in notes if not passed):
+            detail += f"; {note} of {[name for other, name in notes if other == note][:5]}"
+        return {"passed": passed, "detail": detail, "started_at": started,
                 "stopped_at": now()}
 
 
 @register("check", "http")
 class HttpCheck(Check):
-    """url = "..."; expect_status (default 200); expect_body = "<regex>" (optional).
+    """url = "..."; expect_status (default 200); expect_body = "<regex>" (optional), looked for in the answer
+    whatever its status is.
 
     The url may hold ${VAR} references and a sign-in (`https://user:${PASSWORD}@host/`), sent as basic
     authentication. A record names the url as it is written in the trial file."""
+
+    BODY = 10_000_000  # how much of an answer, in bytes, is looked at; the Go CLI has the same limit
+    HEAD = 1 << 16     # as much when no text is asked for
+
+    @staticmethod
+    def _get(open_url, request, seconds, most):
+        """Send `request` and read `most` bytes, all within `seconds`: urllib counts them for each read alone.
+        Returns (status or None, body, the error that ended it early or None)."""
+        answer, body, trouble, over = [], bytearray(), [], threading.Event()
+
+        def ask():
+            try:
+                try:
+                    resp = open_url(request, timeout=seconds)
+                except urllib.error.HTTPError as exc:  # an answer too, with a status from 400 up
+                    resp = exc
+                with resp:
+                    answer.append(resp.status)
+                    while len(body) < most and not over.is_set():
+                        chunk = resp.read1(1 << 16)
+                        if not chunk:
+                            if getattr(resp, "length", None):
+                                trouble.append(ConnectionError("the connection ended early"))
+                            break
+                        body.extend(chunk)
+            except Exception as exc:  # noqa: BLE001
+                trouble.append(exc)
+
+        reader = threading.Thread(target=ask, daemon=True)
+        end = time.monotonic() + seconds
+        reader.start()
+        while reader.is_alive() and (left := end - time.monotonic()) > 0:
+            reader.join(min(left, 0.1))
+            check_stop()
+        late = reader.is_alive()
+        over.set()
+        why = TimeoutError("timed out") if late else trouble[0] if trouble else None
+        return answer[0] if answer else None, bytes(body[:most]), why
+
+    def _look(self, pattern, body, seconds, broke, url):
+        """Look for `pattern` in the answer. Returns (found, what to tell the person)."""
+        longer, body = len(body) > self.BODY, body[:self.BODY]
+        with OutputSearch(pattern, seconds, lines=False) as search:
+            search.feed(body)
+            found, note = search.found()
+        if found:
+            return True, ""
+        if longer:
+            note += f" in the first {self.BODY // 1_000_000} MB; the answer is longer, and the rest was not looked at"
+        elif broke:
+            note += "; the answer broke off"
+            if isinstance(broke, (TimeoutError, ConnectionError)) and not broke.errno:
+                note += f": {broke}"
+            elif not env_refs(url):  # its text can name the host (_why)
+                note += f": {type(broke).__name__}: {broke}"
+        return False, "; " + note.replace("expect_stdout", "expect_body")
+
 
     class _SameHost(urllib.request.HTTPRedirectHandler):
         """A redirect to the same scheme, host and port keeps the sign-in; another one does not get it."""
@@ -699,22 +869,25 @@ class HttpCheck(Check):
         proxy_policy = "disabled" if isolated else "urllib_default"
         # A fresh opener avoids both ambient proxy discovery and any global opener
         # another coordinator component installed. Never mutate urllib's global state.
+        pattern = check.get("expect_body")
         try:
             request = self._request(resolve(check["url"]))
             open_url = (urllib.request.build_opener(urllib.request.ProxyHandler({}), self._SameHost()).open if isolated
                         else urllib.request.build_opener(self._SameHost()).open if request.unredirected_hdrs
                         else urllib.request.urlopen)
-            with open_url(request, timeout=check["timeout"]) as resp:
-                status, body = resp.status, resp.read(65536).decode(errors="replace")
-        except urllib.error.HTTPError as exc:
-            status, body = exc.code, ""
         except Exception as exc:  # noqa: BLE001
-            return {"passed": False, "detail": f"request failed: {self._why(check['url'], exc)}",
+            status, broke = None, exc
+        else:
+            status, body, broke = self._get(open_url, request, check["timeout"], self.BODY + 1 if pattern else self.HEAD)
+        if status is None:
+            return {"passed": False, "detail": f"request failed: {self._why(check['url'], broke)}",
                     "proxy_policy": proxy_policy, "started_at": started, "stopped_at": now()}
-        passed = status == int(check.get("expect_status", 200))
-        if passed and check.get("expect_body"):
-            passed = re.search(check["expect_body"], body) is not None
-        return {"passed": passed, "detail": f"status={status}", "stdout": known_values.hide(body)[:2000],
+        passed, detail = status == int(check.get("expect_status", 200)), f"status={status}"
+        if passed and pattern:
+            passed, note = self._look(pattern, body, min(max(check["timeout"], 10), 60), broke, check["url"])
+            detail += note
+        return {"passed": passed, "detail": detail,
+                "stdout": known_values.hide_cut(body[:self.HEAD].decode(errors="replace"))[:2000],
                 "proxy_policy": proxy_policy, "started_at": started, "stopped_at": now()}
 
 

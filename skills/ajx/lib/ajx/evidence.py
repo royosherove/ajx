@@ -282,7 +282,8 @@ def build_digest(spec, cell, state, tel, verify, environment, include_verificati
                 lines.append(f"Note: {worker_problem(state)}; a check that passes does not show that the worker did the task.")
             lines.append("")
             for c in verify["checks"]:
-                lines.append(f"- {'PASS' if c['passed'] else 'FAIL'}: {c['name']} ({c['type']}; {c.get('detail')})"
+                mark = "PASS" if c["passed"] else "NOT MADE (no result, not a failure)" if c.get("not_made") else "FAIL"
+                lines.append(f"- {mark}: {c['name']} ({c['type']}; {c.get('detail')})"
                              + (f" scope: {c['scope']}" if c.get("scope") else "")
                              + (" [this check's own output shows credential errors: the result reflects ajx's "
                                 "verification credentials, not the agent's work]" if c.get("auth_errors") else ""))

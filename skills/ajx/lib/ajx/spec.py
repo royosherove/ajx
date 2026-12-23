@@ -964,6 +964,42 @@ def check_warnings(spec):
             if c["type"] == "shell" and not c.get("expect_exit") and not c.get("expect_stdout") and never_fails(c["run"])]
 
 
+def lifetime_warnings(spec, plan):
+    """Each container environment of the plan that can end before its attempt does: the worker's time limit and the
+    narration after it need the container, and checks inside it do too."""
+    worker = int(spec["trial"]["timeout_seconds"])
+    need, out = worker + int(spec["trial"]["narrate_timeout_seconds"]), []
+    for cell, _ in plan:
+        profile = environment_for(spec, cell) or {}
+        life = (profile.get("limits") or {}).get("lifetime_seconds") or 0
+        if profile.get("backend") == "container" and life < min(need, 86400):
+            out.append(f"the container of environment {profile['id']!r} ends after {life} seconds (lifetime_seconds), and the "
+                       f"worker may take {worker} of them (timeout_seconds): a check inside it, the cleanup or the narration "
+                       f"can come too late. Set lifetime_seconds to {min(need + 600, 86400)} or more")
+    return list(dict.fromkeys(out))
+
+
+_HERE_URL = re.compile(r"(?i)^[^:/]+://(?:[^/@]*@)?(?:localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[::1?\])(?::([^/?#]*))?(?:[/?#]|$)")
+
+
+def http_check_warnings(spec, plan):
+    """Each http check that asks this machine by a local address for a planned worker that lives in a container: no
+    port of such a container is open here. Silent when a setup command on this machine names the port, for the
+    server can then be here."""
+    cells = sorted({c["id"] for c, _ in plan if (environment_for(spec, c) or {}).get("backend") == "container"})
+    out = []
+    for check in spec["verify"] if cells else ():
+        found = _HERE_URL.match(str(check.get("url") or "")) if check["type"] == "http" else None
+        if not found or any(cmd.get("location") == "host" and (found[1] or "") in cmd["run"] for cmd in spec["setup"]):
+            continue
+        out.append(f"the http check {check['name']!r} asks {check['url']} on this machine, but the worker of "
+                   f"{'cells' if len(cells) > 1 else 'cell'} {', '.join(cells)} is in a container, and no port of it is open "
+                   "here: a server inside it is never reached, so right work counts as wrong. Ask from inside: "
+                   f"type = \"shell\", location = \"environment\", run = \"curl -fsS {check['url']}\" (with a program that "
+                   "the image has)")
+    return out
+
+
 def run_plan(spec, only_cells=None):
     """Interleaved, seeded order: every cell once for rep 1 (shuffled), then rep 2, ...
     `only_cells` may name a cell or the id of a `models = [...]` group."""

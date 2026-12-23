@@ -50,9 +50,10 @@ An older artifact may lack fields introduced by a later AJX version.
 | `state.json` | `execute.argv` | Recorded worker launch arguments, when supplied by the adapter |
 | `state.json` | `paths`, `archived` | Original per-run directories and their saved destinations; see below |
 | `run.json` | `changed_since_this_run` | When present, files or settings that changed after the run; the verdict is not about today's |
-| `verify.json` | `outcome`, `passed`, `total` | Verification outcome (`succeeded`, `partial`, `failed`, `not_run` or `worker_failed`) and number of passing/total checks. `worker_failed`: every check passed, but the worker did not end well, so they do not show that it did the task |
+| `verify.json` | `outcome`, `passed`, `total` | Verification outcome (`succeeded`, `partial`, `failed`, `not_run` or `worker_failed`; read as `check_cut` when the `verify` stage in `state.json` is not `done`, because a later check did not finish) and number of passing/total checks. `worker_failed`: every check passed, but the worker did not end well, so they do not show that it did the task |
 | `verify.json` | `worker_problem` | Why the worker did not end well (error exit, signal, time limit, interruption); `null` when it exited 0. A file from an older AJX lacks it and can say `succeeded` for such a run: read `ajx status`, or `state.execute` |
 | `verify.json` | `checks`, `checks_with_auth_errors` | Individual check evidence and credential-related problems |
+| `verify.json` | `checks_not_made` | Checks inside an environment that could not be made, or were cut by the end of the container, and checks asked after the cleanup whose answer the cleanup may have caused. They are not failures; `outcome` is `not_run` when no other check failed |
 | `measurements.json` | `task_summary.elapsed_seconds` | Task process start-to-stop duration; not total trial duration |
 | `measurements.json` | `task_summary.tool_calls`, `task_summary.tool_status` | Observed tool-call count and coverage |
 | `measurements.json` | `task_summary.failed_tool_calls`, `task_summary.retries_after_error` | Failures and subsequent same-tool calls according to normalized error signals |
@@ -161,6 +162,12 @@ the time limit and on a cancel, then deletes the file. A file that is still
 there after `ajx run` ended means the removal was not confirmed; running the
 same command again retries it. `state.execute.runner_stop` records the last
 result (`confirmed`, the container id, and `status` or `reason`).
+
+`state.execute.runner_problem` says why a worker in a container has no end of its
+own: it never started there, its container is gone, or Docker gives no answer.
+Its checks are then not made. `state.execute.docker_note` says that the
+connection to Docker was lost and ajx waited for the worker's own end; what the
+worker printed after the loss is not in `execute.raw.jsonl`.
 
 ## Locate files and interpret cleanup
 

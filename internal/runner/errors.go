@@ -11,14 +11,19 @@ import (
 	"github.com/royosherove/ajx/internal/util"
 )
 
-// StageRefusalError means an explicit request would replay an existing task.
+// StageRefusalError means an explicit request would replay an existing task,
+// or judge it by a world that ajx has cleaned up.
 // It is distinct from an idempotent resume, which may have nothing left to do.
 type StageRefusalError struct {
 	RunID  string
 	Stages []string
+	Reason string // why the checks cannot be repeated; "" for a task
 }
 
 func (e *StageRefusalError) Error() string {
+	if e.Reason != "" {
+		return e.RunID + ": " + e.Reason
+	}
 	return fmt.Sprintf("%s: refusing to redo %s: a task runs once per repetition; use a new repetition or output directory",
 		e.RunID, pyList(e.Stages))
 }

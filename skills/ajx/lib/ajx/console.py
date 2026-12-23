@@ -695,7 +695,8 @@ def _refusal(trial, log):
 def _verified_words(run):
     """An attempt's verified outcome for a sentence."""
     outcome = (run.get("verify") or {}).get("outcome") or "not verified"
-    return "not verified (the worker failed)" if outcome == "worker_failed" else outcome
+    return {"worker_failed": "not verified (the worker failed)",
+            "check_cut": "not verified (the last check has not finished)"}.get(outcome, outcome)
 
 
 def _job_summary(trial, job, code, log=None):
@@ -875,7 +876,7 @@ def check(trial, actor="user", plan=None, env=None):
             ok = False
             break
     lines = [line.strip() for s in steps for line in s["output"].splitlines()]
-    warnings = [line[len("WARNING "):] for line in lines if line.startswith("WARNING ")]
+    warnings = list(dict.fromkeys(line[len("WARNING "):] for line in lines if line.startswith("WARNING ")))  # validate and doctor can say the same
     warnings = sorted(warnings, key=lambda w: not w.startswith("NOT CHECKED "))[:12]  # those first: a start hangs on them
     problems = [line for line in lines if _PROBLEM.search(line) and not line.startswith("WARNING ")][:12]
     account = bool(spec and (spec["task"].get("identity_cmd") or spec["preflight"]))
@@ -956,7 +957,9 @@ def _recovery(run_dir, marks, teardown, env_cleanup):
             and teardown in ("failed", "auth_errors", "skipped", "unfinished"):
         stages = "teardown,release,render,archive" if cleanup.get("status") == "deferred_teardown" else "teardown,render"
         out.append({"stages": stages, "label": STAGE_SETS[stages], "command": command(stages),
-                    "why": "Cleanup was not confirmed; resources the task created may still exist."})
+                    "why": "Cleanup was not confirmed; resources the task created may still exist."
+                    + (f" Container {cleanup['name']} was left running for it." if stages != "teardown,render"
+                       and cleanup.get("name") else "")})
     elif left:
         name = cleanup.get("name")
         out.append({"stages": "release,render", "label": STAGE_SETS["release,render"], "command": command("release,render"),
@@ -1274,7 +1277,8 @@ def _run_view(spec, out, rid, planned, feed_limit):
     owned_env = bool(cell and specmod.environment_for(spec, cell))
     prepared = (marks.get("prepare") or {}).get("status")
     # Finished means a resume can do nothing more: rendered, or a preparation that cannot be retried.
-    never_ran = prepared == "interrupted" or (prepared == "error" and (owned_env or bool(st.get("setup_started"))))
+    never_ran = (prepared == "interrupted" and (owned_env or runner.setup_may_have_run(spec, st))
+                 or prepared == "error" and (owned_env or bool(st.get("setup_started"))))
     # A resume still has the cleanup of an unfinished setup to do until that is confirmed.
     cleanup_owed = never_ran and bool(st.get("setup_started")) and (
         teardown != "ok" or (marks.get("teardown") or {}).get("status") != "done"
@@ -1283,6 +1287,8 @@ def _run_view(spec, out, rid, planned, feed_limit):
     to_start = not exec_mark.get("status") and not never_ran and not (
         prepared == "running" and (owned_env or bool(st.get("setup_started"))))
     complete = (marks.get("render") or {}).get("status") == "done" or (never_ran and not cleanup_owed)
+    if complete and cell and envcheck.task_outcome("succeeded", st) == "check_cut":
+        complete = not runner.check_still_owed(spec, cell, int(rid.rpartition("-r")[2]))
     feed, note = (_feed(spec, d, feed_limit) if exec_mark.get("status") and feed_limit > 0 else ([], None))
     asks_data = read_json(d / "asks.json", None)
     outputs, truncated = (_outputs(d, st, fixture=((spec or {}).get("task") or {}).get("fixture_dir"))
@@ -1301,7 +1307,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
             "outcome": envcheck.task_outcome(verify.get("outcome"), st), "passed": verify.get("passed"), "total": verify.get("total"),
             "auth_errors": verify.get("checks_with_auth_errors") or [],
             "checks": [{"name": c.get("name"), "passed": c.get("passed"), "detail": _clip(c.get("detail"), 200),
-                        "location": c.get("location") or (c.get("definition") or {}).get("location")}
+                        "not_made": bool(c.get("not_made")), "location": c.get("location") or (c.get("definition") or {}).get("location")}
                        for c in verify.get("checks") or []]},
         "teardown": teardown,
         "teardown_commands": [{"cmd": _clip(c.get("cmd"), 200), "exit_code": c.get("exit_code"),

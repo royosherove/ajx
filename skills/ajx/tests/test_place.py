@@ -80,21 +80,28 @@ class PlaceTest(unittest.TestCase):
                     self.assertFalse((self.tmp / "resource").exists())
 
     def test_checks_run_in_this_folder_after_a_copy_or_a_rename(self):
+        # A check with a verdict is not asked again after the attempt ended. This one could not sign in at first.
         self.trial()
+        path, sign_in = self.first / "trial.toml", self.tmp / "signed-in"
+        text = path.read_text()
+        path.write_text(text.replace("; grep -q top", f"; test -e {sign_in} || {{ echo ExpiredToken >&2; exit 254; }}; grep -q top", 1))
+        self.assertNotEqual(path.read_text(), text)
         self.go(self.first, STAGES)
+        sign_in.touch()
         renamed = self.tmp / "renamed"
         shutil.copytree(self.first, self.second)
         self.first.rename(renamed)
         shutil.copytree(self.second, self.first)   # a folder of the old name: nobody may look there
         (self.first / RUN / "workspace" / "top.txt").write_text("wrong\n")
         for folder in (self.second, renamed):
-            (self.tmp / "checked").unlink()
+            (self.tmp / "checked").unlink(missing_ok=True)
             self.go(folder, ["verify", "render"])
             self.assertEqual(self.outcome(folder), "succeeded")
             self.assertEqual((self.tmp / "checked").read_text().strip(), str(folder / RUN / "workspace"))
         self.refused(self.second, "belong to that folder", ["teardown"])
         self.go(renamed, ["teardown"])
         shutil.rmtree(self.second / RUN / "workspace")   # a clone whose ignore rules left it out
+        (self.second / RUN / "verify.json").unlink()
         self.refused(self.second, "are not in this folder", ["verify"])
 
     def test_a_renamed_trial_finishes_its_own_attempt(self):

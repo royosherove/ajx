@@ -26,6 +26,7 @@ import sys
 from pathlib import Path
 
 from . import known_values, owncopy, spec as specmod
+from .auth_lines import ANSI, auth_errors_of
 from .base import AWS_CREDENTIAL_ENV, Auth, excerpt, probe_failure, unchecked_probe
 from .util import child_env, env_name_matches, run_shell
 
@@ -82,7 +83,7 @@ def auth_error_lines(*texts, limit=5):
     """Lines of command output that look like a credential or permission failure (heuristic)."""
     hits = []
     for text in texts:
-        for line in (text or "").splitlines():
+        for line in ANSI.sub("", text or "").splitlines():
             line = line.strip()
             if line and line[:240] not in hits and any(p.search(line) for p in AUTH_ERROR_PATTERNS):
                 hits.append(line[:240])
@@ -375,7 +376,7 @@ def auth_probe_failure(probe):
 def identity_result(cmd, cwd, env, shell=None, timeout=60):
     """Run an identity command as `<shell> -c` (shell None: /bin/sh, like verify and teardown)."""
     res = run_shell(cmd, cwd, timeout=timeout, env=env, shell=shell)
-    errors = auth_error_lines(res["stdout"], res["stderr"])
+    errors = auth_errors_of(res, "stdout", "stderr")
     ok = res["exit_code"] == 0 and not res["timed_out"] and not errors
     text = res["stdout"].strip() if ok else "\n".join(errors) or (res["stderr"] or res["stdout"]).strip()
     return {"cmd": cmd, "shell": f"{shell or '/bin/sh'} -c", "exit_code": res["exit_code"],
@@ -545,7 +546,7 @@ def run_preflight(commands, cwd, env, stop_on_failure=False, executor=None):
         res = executor(cmd) if executor else run_shell(cmd["run"], cwd, timeout=cmd["timeout"], env=env)
         rec = {"name": cmd["name"], **{k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at",
                                                             "stopped_at", "stdout", "stderr")},
-               "auth_errors": [] if cmd.get("allow_auth_errors") else auth_error_lines(res["stdout"], res["stderr"])}
+               "auth_errors": [] if cmd.get("allow_auth_errors") else auth_errors_of(res, "stdout", "stderr")}
         if "location" in res:
             rec["location"] = res["location"]
         rec["passed"] = res["exit_code"] == 0 and not res["timed_out"] and not rec["auth_errors"]
@@ -598,6 +599,8 @@ def worker_problem(state):
 
     ex, stage = record(state.get("execute")), record(record(state.get("stages")).get("execute"))
     stop, status, code = str(ex.get("stop_reason") or ""), stage.get("status"), ex.get("exit_code")
+    if ex.get("runner_problem"):
+        return str(ex["runner_problem"])
     if ex.get("timed_out") or stop == "timeout":
         return "the worker reached the time limit"
     if ex.get("interrupted") or "interrupted" in (stop, status):
@@ -618,7 +621,22 @@ def task_outcome(outcome, state):
     """The verified outcome of a run: what its checks returned, except that checks that all pass after a
     worker that did not end well are "worker_failed", never "succeeded". They can hold on the starting
     files ("the tests still pass"), so they do not show that the task was done. Every reader goes through
-    it, so a folder an older ajx made reads the same way."""
+    it, so a folder an older ajx made reads the same way.
+    A verdict counts only while no later check was begun: one that was cut, that failed to run or that still
+    runs leaves "check_cut", never the older verdict."""
+    stages = state.get("stages") if isinstance(state, dict) else None
+    mark = stages.get("verify") if isinstance(stages, dict) else None
+    if outcome and isinstance(mark, dict) and mark.get("status") in ("running", "interrupted", "error"):
+        return "check_cut"
+    return checked_outcome(outcome, state)
+
+
+CHECK_CUT = ("the last check has not finished, so an earlier result does not count; `ajx run <trial>` asks again, or says "
+             "why it cannot")
+
+
+def checked_outcome(outcome, state):
+    """The outcome that finished checks give."""
     return "worker_failed" if outcome == "succeeded" and worker_problem(state) else outcome
 
 

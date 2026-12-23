@@ -60,6 +60,8 @@ type Run struct {
 	wanted          []string         // the stages of this call
 	hadRoom         bool             // disk space was set aside; when it is gone, the disk was full
 	unsaved         error            // why state.json is older than State; nil when it is not
+	changed         string           // recovery: what changed since the attempt, so its checks cannot be asked
+	pages           func()           // makes the report pages again, offline
 	extracted       bool             // this call got asks from the reporter
 	retold          bool             // this call wrote a journey
 	remade          bool             // this call did narrate or extract again
@@ -374,6 +376,7 @@ func (r *Run) Ctx() *plugin.Ctx {
 		CheckEnv:                  util.MergeEnv(env, envcheck.CheckVars(r.Spec, runToken)),
 		EnvironmentProfile:        r.EnvironmentProfile,
 		AgentConfigurationProfile: r.ConfigurationProfile,
+		Log:                       func(text string) { r.Log(fmt.Sprintf("[%s] %s", r.RunID, text)) },
 	}
 	if r.EnvironmentProfile == nil { // with the docker runner these run on the host
 		spec.OwnEnv(r.Spec, workspace, ctx.CheckEnv, true)
@@ -468,7 +471,7 @@ func (r *Run) writeJSON(name string, data any) error {
 	return util.WriteRecord(filepath.Join(r.RunDir, name), data)
 }
 
-const noVerdict = "A check has nothing to look at, so none is recorded as failed and the attempt gets no verdict"
+const nothingToCheck = "A check has nothing to look at, so none is recorded as failed and the attempt gets no verdict"
 
 // filesGone is the error of a stage that needs the worker's files when they
 // are lost; nil when they are not.
@@ -580,6 +583,9 @@ func (r *Run) stagePrepare() error {
 	}
 	if util.Truthy(r.State["paths"]) { // ajx was killed in an earlier prepare: its folders are about to be forgotten
 		r.leaveNoSignIn()
+	}
+	if !r.setupStarted() {
+		r.State["setup_started"] = false // on record: until it is true, this attempt can be prepared again
 	}
 	// Unnamed random dirs: nothing in the path reveals an evaluation, a cell, or a sibling run.
 	keys := []string{"workspace", "config_dir", "cache_dir"}
@@ -791,7 +797,11 @@ func (r *Run) stagePrepare() error {
 			return err
 		}
 		if !exitZero(res) {
-			return runtimeErr("setup command failed: %s exit=%s", PyRepr(cmd["run"]), pyStr(res["exit_code"]))
+			why := "exit=" + pyStr(res["exit_code"])
+			if problem := util.S(res["error"]); problem != "" {
+				why = problem
+			}
+			return runtimeErr("setup command failed: %s %s", PyRepr(cmd["run"]), why)
 		}
 		if r.EnvironmentProfile != nil && util.S(cmd["location"]) == "host" {
 			if _, err := r.managed().RestoreWorkerOwnership(ctx); err != nil {
@@ -1030,6 +1040,9 @@ func (r *Run) stageExecute() error {
 	for k, v := range proc {
 		merged[k] = v
 	}
+	if util.S(proc["runner_problem"]) != "" {
+		stop = "unknown"
+	}
 	merged["stop_reason"] = stop
 	r.State["execute"] = merged
 	if util.Truthy(proc["argument_problem"]) {
@@ -1049,6 +1062,10 @@ func (r *Run) stageExecute() error {
 	}
 	if err := r.save(); err != nil {
 		return err
+	}
+	if util.S(merged["runner_problem"]) != "" {
+		r.Log(fmt.Sprintf("[%s] this attempt has no end of the worker, so its checks are not made. For a new attempt raise "+
+			"repetitions, or use a new output_dir", r.RunID))
 	}
 	return executeErr
 }
@@ -1071,18 +1088,42 @@ func (r *Run) stageVerify() (err error) {
 	}()
 	ctx := r.Ctx()
 	ctx.LeftRunning = func(left *util.Leftover) { r.checkLeftovers = append(r.checkLeftovers, left) }
+	first, refusal := r.checkAgain()
+	if refusal != "" {
+		return runtimeErr("%s", refusal)
+	}
+	if verify, _ := r.readMap("verify.json"); util.Truthy(verify["outcome"]) && isFile(filepath.Join(r.RunDir, "run.json")) && r.pages != nil {
+		r.pages() // from here on no page shows the older verdict, also when these checks are cut
+	}
+	back, err := r.workspaceAtHome()
+	if err != nil {
+		return err
+	}
+	defer back()
 	results := []M{}
 	started := util.Now()
-	for _, check := range util.Maps(r.Spec["verify"]) {
+	unknown := util.S(util.Get(r.State, "execute", "runner_problem")) // no end of the worker: nothing to judge
+	for i, check := range util.Maps(r.Spec["verify"]) {
+		settled := len(first) > 0 && !noVerdict(first[i])
+		if settled && !util.Truthy(first[i]["left_running"]) {
+			results = append(results, first[i]) // it judged the world the worker left; that is gone
+			continue
+		}
 		plug, err := plugin.NewCheck(util.S(check["type"]))
 		if err != nil {
 			return err // Python: plugins.get raises outside the check's own error handling
 		}
 		var res M
-		if util.Truthy(r.execState()["removed_workspace"]) {
+		servers := len(r.checkLeftovers)
+		removed := unknown == "" && util.Truthy(r.execState()["removed_workspace"])
+		if unknown != "" {
+			res = M{"passed": false, "not_made": true, "detail": "could not check: " + unknown}
+		} else if removed {
 			res = M{"passed": false, "detail": "not run: the worker removed its workspace"}
+		} else if r.needsReleased(check) {
+			res = M{"passed": false, "not_made": true, "detail": "could not check: the attempt's environment is released"}
 		} else {
-			if err := r.filesGone(ctx, noVerdict); err != nil {
+			if err := r.filesGone(ctx, nothingToCheck); err != nil {
 				return err
 			}
 			res, err = runCheck(plug, check, ctx)
@@ -1091,10 +1132,13 @@ func (r *Run) stageVerify() (err error) {
 			}
 			unstarted := res["exit_code"] == nil && !util.Truthy(res["timed_out"])
 			if !util.Truthy(res["passed"]) && (unstarted || r.swept(ctx.Workspace)) {
-				if err := r.filesGone(ctx, noVerdict); err != nil { // they went before it could start, or while it ran
+				if err := r.filesGone(ctx, nothingToCheck); err != nil { // they went before it could start, or while it ran
 					return err
 				}
 			}
+		}
+		if r.interrupted() {
+			return util.ErrInterrupted
 		}
 		if err != nil {
 			res = M{"passed": false, "detail": "check crashed: " + pyErrString(err)}
@@ -1102,12 +1146,32 @@ func (r *Run) stageVerify() (err error) {
 		if res == nil {
 			res = M{}
 		}
+		if settled { // asked only for the server it starts, which a later check may need
+			results = append(results, first[i])
+			continue
+		}
+		if len(r.checkLeftovers) > servers {
+			res["left_running"] = true
+		}
+		if why := r.couldNotCheck(check, res, ctx); why != "" && !util.Truthy(res["not_made"]) {
+			res["passed"], res["not_made"], res["detail"] = false, true, "could not check: "+why
+			r.Log(fmt.Sprintf("[%s] could not check %s: %s", r.RunID, PyRepr(check["name"]), why))
+		}
 		// A check that could not authenticate says nothing about the agent's work, pass or fail
 		// (`! aws ... | grep -q i-` passes when aws has no credentials). stderr only: stdout is
 		// often the product's own output (a 401 page, CloudTrail records, lint codes).
 		var errs []string
 		if !util.Truthy(check["allow_auth_errors"]) {
-			errs = envcheck.AuthErrorLines(util.S(res["stderr"]))
+			errs = util.CheckAuthErrorsOf(res, util.S(check["run"]))
+		}
+		if changed, cleaned := r.worldChanged(); changed && !removed && len(errs) == 0 && answersForNothing(check, res, cleaned) {
+			said := "failed"
+			if util.Truthy(res["passed"]) {
+				said = "passed"
+			}
+			res["passed"], res["not_made"] = false, true
+			res["detail"] = "could not check: before it was asked, ajx had ended or cleaned up what the worker left, " +
+				"so it means nothing that it " + said + " (" + util.Str(res["detail"]) + ")"
 		}
 		definition := M{}
 		for k, v := range check {
@@ -1119,13 +1183,14 @@ func (r *Run) stageVerify() (err error) {
 		for k, v := range res {
 			rec[k] = util.HideAll(v)
 		}
+		delete(rec, util.AuthSeen)
 		if len(errs) > 0 {
 			rec["auth_errors"] = anyList(errs)
 		}
 		results = append(results, rec)
 	}
 	passed := 0
-	withAuthErrors := []any{}
+	withAuthErrors, notMade := []any{}, []any{}
 	for _, rec := range results {
 		if util.Truthy(rec["passed"]) {
 			passed++
@@ -1133,12 +1198,15 @@ func (r *Run) stageVerify() (err error) {
 		if util.Truthy(rec["auth_errors"]) {
 			withAuthErrors = append(withAuthErrors, rec["name"])
 		}
+		if util.Truthy(rec["not_made"]) {
+			notMade = append(notMade, rec["name"])
+		}
 	}
 	total := len(results)
 	outcome := "failed"
 	switch {
-	case total == 0:
-		outcome = "not_run"
+	case total == 0 || len(notMade) > 0 && passed+len(notMade) == total:
+		outcome = "not_run" // no check failed, and not every one could be made
 	case passed == total:
 		outcome = "succeeded"
 	case passed > 0:
@@ -1146,11 +1214,11 @@ func (r *Run) stageVerify() (err error) {
 	}
 	return r.writeJSON("verify.json", M{
 		"window": M{"start": started, "end": util.Now()}, "passed": int64(passed), "total": int64(total),
-		"outcome":                 envcheck.TaskOutcome(outcome, r.State),
+		"outcome":                 envcheck.CheckedOutcome(outcome, r.State),
 		"worker_problem":          util.Or(envcheck.WorkerProblem(r.State), nil),
 		"note":                    "ajx reporter verification, run after the task agent stopped; not part of the task",
-		"checks_with_auth_errors": withAuthErrors,
-		"checks":                  mapsList(results)})
+		"checks_with_auth_errors": withAuthErrors, "checks_not_made": notMade,
+		"checks": mapsList(results)})
 }
 
 // runCheck runs a check plugin, turning a panic into a crash record (Python
@@ -1182,7 +1250,7 @@ func (r *Run) teardownSettled() bool {
 	inside := len(commands) == 0
 	for i, cmd := range commands {
 		if spec.AsToday(r.Spec, ran[i]["cmd"]) != cmd["run"] || ran[i]["location"] != cmd["location"] || !util.Truthy(cmd["allow_auth_errors"]) &&
-			len(envcheck.AuthErrorLines(util.S(ran[i]["stdout"]), util.S(ran[i]["stderr"]))) > 0 {
+			(util.Truthy(ran[i]["allowed_auth_errors"]) || len(util.AuthErrorsOf(ran[i], "stdout", "stderr")) > 0) {
 			return false
 		}
 		inside = inside || util.S(cmd["location"]) == "environment"
@@ -1268,11 +1336,14 @@ func (r *Run) stageTeardown() error {
 				unrun = util.S(res["error"])
 			}
 			rec := pick(res, "cmd", "exit_code", "timed_out", "started_at", "stopped_at", "stdout", "stderr", "location")
+			errs := anyList(util.AuthErrorsOf(res, "stdout", "stderr"))
 			if util.Truthy(cmd["allow_auth_errors"]) {
-				rec["auth_errors"] = []any{}
-			} else {
-				rec["auth_errors"] = anyList(envcheck.AuthErrorLines(util.S(res["stdout"]), util.S(res["stderr"])))
+				if len(errs) > 0 {
+					rec["allowed_auth_errors"] = errs // without the permission this cleanup is not settled
+				}
+				errs = []any{}
 			}
+			rec["auth_errors"] = errs
 			results = append(results, rec)
 			// Each finished command is on record before the next starts. One that cannot
 			// be written does not hold up the rest: the write below decides.
@@ -1706,12 +1777,16 @@ func (r *Run) stageRelease() error {
 	needed := r.teardownNeedsEnvironment()
 	// Someone stopped the teardown: a container kept for a retry would only idle until its lifetime ends.
 	cut := r.inContainer() && r.Status("teardown") == "interrupted"
-	if needed && !cut && !r.explicitRelease {
+	asker, _ := r.Runner.(interface{ Gone(*plugin.Ctx) bool })
+	if needed && !cut && !r.explicitRelease && !(asker != nil && asker.Gone(r.Ctx())) { // nothing to keep when it is gone
 		result = M{
 			"status": "deferred_teardown", "confirmed": false, "backend": r.EnvironmentProfile["backend"],
 			"reason": "Task teardown needs its original environment. Retry teardown,release,render,archive; " +
 				"explicit release,render,archive discards the environment without confirming task cleanup.",
 			"expires_at": util.Get(r.State, "environment", "expires_at"),
+		}
+		if r.inContainer() {
+			result["name"] = util.Get(r.State, "environment", "name")
 		}
 	} else {
 		mr, err := r.needManaged()
@@ -2063,6 +2138,7 @@ func prune(src string, keep map[string]bool) (kept bool, err error) {
 // package caches; repoints evidence paths.
 func (r *Run) stageArchive() error {
 	r.stopCheckLeftovers() // a stop can come before the teardown began
+	r.dropWorkspaceLink()  // left by an ajx that was killed while it asked checks again
 	if err := r.ensureWorkerStopped(); err != nil {
 		return err
 	}

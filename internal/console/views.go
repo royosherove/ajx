@@ -168,12 +168,15 @@ func recovery(dir, rid string, marks M, teardown any, envCleanup M) []any {
 	left := len(cleanup) > 0 && cleanup["confirmed"] != true && cleanup["status"] != "deferred_teardown"
 	if !(left && ended == "interrupted") && cleanup["teardown_repeatable"] != false && (ended == "done" || ended == "interrupted") && teardown != nil &&
 		(td == "failed" || td == "auth_errors" || td == "skipped" || td == "unfinished") {
-		stagesKey := "teardown,render"
+		stagesKey, why := "teardown,render", "Cleanup was not confirmed; resources the task created may still exist."
 		if cleanup["status"] == "deferred_teardown" {
 			stagesKey = "teardown,release,render,archive"
+			if name := pstr(cleanup["name"]); name != "" {
+				why += " Container " + name + " was left running for it."
+			}
 		}
 		out = append(out, M{"stages": stagesKey, "label": StageSets[stagesKey], "command": command(stagesKey),
-			"why": "Cleanup was not confirmed; resources the task created may still exist."})
+			"why": why})
 	} else if left {
 		why := "The worker's environment was not confirmed removed."
 		if name := pstr(cleanup["name"]); name != "" {
@@ -511,7 +514,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	ownedEnv := cell != nil && specEnvironmentFor(sp, cell) != nil
 	prepared := util.Get(marks, "prepare", "status")
 	// Finished means a resume can do nothing more: rendered, or a preparation that cannot be retried.
-	neverRan := prepared == "interrupted" || (prepared == "error" && (ownedEnv || util.Truthy(st["setup_started"])))
+	neverRan := (prepared == "interrupted" && (ownedEnv || runner.SetupMayHaveRun(sp, st))) || (prepared == "error" && (ownedEnv || util.Truthy(st["setup_started"])))
 	// A resume still has the cleanup of an unfinished setup to do until that is confirmed.
 	cleanupOwed := neverRan && util.Truthy(st["setup_started"]) &&
 		(teardown != "ok" || util.Get(marks, "teardown", "status") != "done" ||
@@ -519,6 +522,10 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	// A start runs the worker of an attempt that has none yet, also after a preparation that ended before its [[setup]].
 	toStart := !util.Truthy(execMark["status"]) && !neverRan && !(prepared == "running" && (ownedEnv || util.Truthy(st["setup_started"])))
 	complete := util.Get(marks, "render", "status") == "done" || (neverRan && !cleanupOwed)
+	if complete && cell != nil && envcheck.TaskOutcome("succeeded", st) == "check_cut" {
+		rep, _ := strconv.Atoi(rid[strings.LastIndex(rid, "-r")+2:])
+		complete = !runner.CheckStillOwed(sp, cell, rep)
+	}
 	feedItems, note := []any{}, any(nil)
 	if util.Truthy(execStatus) && feedLimit > 0 {
 		feedItems, note = feed(sp, d, feedLimit)
@@ -537,7 +544,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 				location = util.Get(c, "definition", "location")
 			}
 			checks = append(checks, M{"name": c["name"], "passed": c["passed"], "detail": clip(c["detail"], 200),
-				"location": location})
+				"not_made": util.Truthy(c["not_made"]), "location": location})
 		}
 		verifyView = M{"outcome": envcheck.TaskOutcome(verify["outcome"], st), "passed": verify["passed"], "total": verify["total"],
 			"auth_errors": listOr(verify["checks_with_auth_errors"]), "checks": checks}

@@ -97,6 +97,12 @@ permissions = { filesystem = "isolated", root = "forbid", package_install = "use
 limits = { cpus = 1, memory_mb = 1024, pids = 256, tmpfs_mb = 64, lifetime_seconds = 3600 }
 ```
 
+`lifetime_seconds` counts from the preparation, for everything: the worker, the
+checks inside, the cleanup and the narration. Give it more than `timeout_seconds` plus
+`narrate_timeout_seconds`; `ajx validate` warns when it is less, and `ajx init` writes
+a fitting number. A check that the end of the container cut is recorded as "could not
+check", never as failed.
+
 Images must already exist on the local Linux Docker daemon. Mutable tags,
 implicit pulls, privileged containers, arbitrary Docker arguments and remote
 daemon endpoints are unsupported. `docker_host` can select an explicit local
@@ -345,6 +351,21 @@ ends together with everything it started.
 
 HTTP checks use a fresh direct connection with ambient and global-opener proxies
 disabled, recorded as `proxy_policy = "disabled"` in verification results.
+They ask from the host. No port of an AJX container is open there, so
+`url = "http://localhost:3000/"` never reaches a server that the worker started
+in its container: right work would count as wrong. `ajx validate`, `ajx doctor`
+and the console's Start card warn about such a check, unless a `[[setup]]`
+command with `location = "host"` names the port. Ask from inside instead, with a
+program that the image has:
+
+```toml
+[[verify]]
+name = "the page answers"
+type = "shell"
+location = "environment"
+run = "curl -fsS http://localhost:3000/"
+```
+
 The coordinator's normal TLS certificate trust still applies. The `url` may hold
 `${VAR}` references and a sign-in (`https://user:${PASSWORD}@host/health`), which
 is sent as basic authentication; percent-encode a value that holds a space, `%`
@@ -383,6 +404,10 @@ inputs and retry the full sequence in the same environment:
 ```sh
 ajx run trial.toml --runs ATTEMPT --stages teardown,release,render,archive
 ```
+
+`ajx run` and `ajx status` name the container that waits, until when it lives,
+and the command that ends it without that cleanup
+(`--stages release,render,archive`).
 
 `--runs` names attempts by id (`mycell-r2`, as `ajx status` lists them) and acts on those only.
 `--cells CELL` repeats the stages for every attempt of the cell.

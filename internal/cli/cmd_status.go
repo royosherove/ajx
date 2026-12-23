@@ -176,6 +176,7 @@ type runRow struct {
 	started  bool   // a stage has a status, or the state records an attempt
 	owed     bool   // no ajx is at work, and a clean-up has no recorded end
 	died     string // ajx ended in this stage without a word (kill -9, a disk that took no record)
+	left     string // what its worker started and still runs, for the checks to come
 }
 
 // reportCut: an interruption was cleaned up, and the report still waits for a run.
@@ -303,6 +304,9 @@ func readRun(d string) (runRow, []string, error) {
 		row.redo = false // one advice: this line has the command
 		cleanup = append(cleanup, filepath.Base(d)+": "+left)
 	}
+	if row.liveness != "running" {
+		row.left = runner.LeftRunning(row.state, d)
+	}
 	verify := util.ReadMap(filepath.Join(d, "verify.json"))
 	outcome := verify["outcome"]
 	if !util.Truthy(outcome) {
@@ -320,9 +324,15 @@ func readRun(d string) (runRow, []string, error) {
 	} else if row.verified != "" && util.Truthy(util.Get(state, "execute", "argument_problem")) {
 		row.verified += ": " + row.problem
 	}
+	if row.outcome == "check_cut" {
+		row.verified += ": " + envcheck.CheckCut
+	}
 	if errs := util.Strings(verify["checks_with_auth_errors"]); len(errs) > 0 {
 		row.authErrs = errs
 		row.verified += fmt.Sprintf(" (%d check(s) hit credential errors)", len(errs))
+	}
+	if n := len(util.List(verify["checks_not_made"])); n > 0 {
+		row.verified += fmt.Sprintf(" (%d check(s) could not be made)", n)
 	}
 	return row, cleanup, nil
 }
@@ -450,6 +460,9 @@ func status(path string, tail int, _ bool) (int, error) {
 		if lost := envcheck.OutputLost(row.state); lost != "" {
 			outln("  " + filepath.Base(d) + ": " + lost)
 		}
+		if row.left != "" {
+			outln("  " + filepath.Base(d) + ": " + row.left)
+		}
 	}
 	for _, line := range cleanup {
 		outln("CLEANUP NOT CONFIRMED " + line)
@@ -521,7 +534,7 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 		}
 		rec := util.M{"run_id": filepath.Base(d), "dir": d, "stages": row.stages, "marks": strs(row.marks),
 			"verified": row.outcome, "worker_problem": nilIfEmpty(row.problem), "checks_with_auth_errors": strs(row.authErrs), "teardown_status": nilIfEmpty(row.teardown),
-			"cleanup_confirmed": confirmed, "started": row.started, "runner_state": row.liveness, "stage_errors": stageErrors(row.state),
+			"cleanup_confirmed": confirmed, "started": row.started, "runner_state": row.liveness, "left_running": nilIfEmpty(row.left), "stage_errors": stageErrors(row.state),
 			"active_stages": activeStages(row, time.Now()), "output_lost": nilIfEmpty(envcheck.OutputLost(row.state))}
 		if tail != nil && *tail > 0 {
 			rec["events"] = tailEvents(sp, row, *tail)
