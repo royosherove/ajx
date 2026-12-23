@@ -299,6 +299,8 @@ func readRun(d string) (runRow, []string, error) {
 	}
 	if row.outcome == "worker_failed" {
 		row.verified += ": " + row.problem + "; " + envcheck.ChecksProveNothing
+	} else if row.verified != "" && util.Truthy(util.Get(state, "execute", "argument_problem")) {
+		row.verified += ": " + row.problem
 	}
 	if row.outcome == "check_cut" {
 		row.verified += ": " + envcheck.CheckCut
