@@ -351,7 +351,7 @@ var conditions = []struct {
 
 // NotCompared is what a compare never looks at, though it can change a result.
 var NotCompared = []string{"the sign-in and its provider", "the spending limit", "the ajx version", "tool versions, system release, processors and memory of the machine",
-	"variables of the shell that started ajx", "your own agent settings and MCP servers", "plugin code", "what the command of a wrapper runner reaches", "how many attempts ran at the same time"}
+	"variables of the shell that started ajx", "your own agent settings and MCP servers", "plugin code and settings that a plugin does not record", "what the command of a wrapper runner reaches", "how many attempts ran at the same time"}
 
 // RunnerRest names the settings of a runner that differ between the sides.
 // It gives no value: arguments can hold a secret. known is false when some run

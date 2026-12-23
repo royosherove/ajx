@@ -24,7 +24,7 @@ func (h *swapper) Report(ctx *plugin.Ctx, _ string, _ util.M) (util.M, error) {
 	_, err := os.Stat(filepath.Join(ctx.ConfigDir, "auth.json"))
 	info, statErr := os.Stat(ctx.ConfigDir)
 	h.live = err == nil && statErr == nil && time.Since(info.ModTime()) < time.Minute
-	scratch := filepath.Dir(ctx.ConfigDir)
+	scratch := ctx.Workspace
 	h.calls++
 	if err := os.Rename(scratch, fmt.Sprint(scratch, ".old", h.calls)); err != nil {
 		return nil, err
@@ -68,7 +68,11 @@ func TestAReporterThatSwapsItsFolderDoesNotReachTheOriginal(t *testing.T) {
 	}
 	h := &swapper{BaseHarness: plugin.BaseHarness{CanReport: true}, own: filepath.Join(root, "own")}
 	plugin.RegisterHarness("swapper", "test", func() plugin.Harness { return h })
-	plugin.RegisterAuth("copied", "test", func(conf util.M) plugin.Auth { return copied{plugin.NewAuthBase(conf)} })
+	plugin.RegisterAuth("copied", "test", func(conf util.M) plugin.Auth {
+		b := plugin.NewAuthBase(conf)
+		b.StagesSignIn = true
+		return copied{b}
+	})
 	sp := util.M{"trial": util.M{}, "reporter": util.M{"harness": "swapper", "auth": "copied"}}
 	for call := 1; call <= 2; call++ { // the link of the first call is still there when the second begins
 		if _, err := reporter.ReporterCall(context.Background(), sp, filepath.Join(root, "out"), "synthesize", "x", nil); err != nil {

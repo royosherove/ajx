@@ -459,6 +459,9 @@ func (s *Session) run(ctx context.Context) int {
 	for _, line := range since.UnsureLines() { // the result files are read without the log
 		reasons = append(reasons, reason("inputs_unsure", SevWarning, line, nil))
 	}
+	for _, note := range util.RenewalNotes() {
+		reasons = append(reasons, reason("sign_in_renewed", SevWarning, note, nil))
+	}
 	reasons = append(extra, reasons...)
 	if unchecked {
 		reasons = append(reasons, reason("doctor_unchecked", SevWarning,

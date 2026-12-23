@@ -155,7 +155,7 @@ func CompareSettings(before, after SettingsSide) (d SettingsDiff) {
 		if value := util.S(cell["shell_startup"]); value != "" && cell["environment"] == nil {
 			return value
 		} else if value != "" { // an environment profile does not apply it
-			return ""
+			return "inherit"
 		}
 		return nil
 	})

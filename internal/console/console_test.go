@@ -1775,10 +1775,19 @@ func TestAFreshOutputFolderReleasesWhatAKilledAttemptLeft(t *testing.T) {
 		}
 		return record
 	}
-	launched := func(record string) M { return M{"execute": M{"process_record": record}} }
+	// Its folder was moved since: the place record says that it is still the same one.
+	launched := func(run string) M {
+		was := "/where/the/folder/was/before/it/moved"
+		dir := filepath.Join(out, "runs", run)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		dev, ino := util.FileID(dir)
+		return M{"execute": M{"process_record": was + "/execute.process.json"}, "place": M{"run_dir": was, "dev": dev, "ino": ino}}
+	}
 	var want []string
 	for _, run := range []string{"demo-r1", "demo-r2"} {
-		want = append(want, attempt(run, launched("/where/the/folder/was/before/it/moved/execute.process.json")))
+		want = append(want, attempt(run, launched(run)))
 	}
 	// Not an attempt of this folder: a record with no state beside it (a copy
 	// of another trial's record, say), and one whose state never launched a worker.

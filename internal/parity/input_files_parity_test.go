@@ -122,6 +122,7 @@ func TestParityChangeAfterAKilledSetup(t *testing.T) {
 		state["setup_started"] = true
 		delete(state, "teardown")
 		delete(state, "execute")
+		delete(state, "place") // the folder is made anew below: with it, that would be a copy
 		data, _ = json.Marshal(state)
 		if os.RemoveAll(run) != nil || os.Mkdir(run, 0o755) != nil {
 			t.Fatal("cannot empty the run folder")

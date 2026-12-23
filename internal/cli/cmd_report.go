@@ -26,11 +26,12 @@ var demoGenerate = demo.Generate
 var openConsole = consoleOpen
 
 func cmdReport(ns *Namespace) (int, error) {
+	defer tellSignIn()
 	return WithSignals(func(ctx context.Context) (int, error) { return reportCmd(ctx, ns) }) // a stop also ends the reporter call
 }
 
 func reportCmd(ctx context.Context, ns *Namespace) (int, error) {
-	sp, err := spec.Load(ns.Str("trial"), spec.LoadOpts{})
+	sp, err := spec.Load(ns.Str("trial"), spec.LoadOpts{Reads: true})
 	if err != nil {
 		return 2, err
 	}
