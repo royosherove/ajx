@@ -1228,13 +1228,15 @@ def sign_in_root(spec):
 
 
 def nearest_folders(spec, path):
-    """The folders above path to which a rename can move it, out of the output folder and of any git repository, the nearest
-    first."""
-    path, found = Path(os.path.realpath(path)), []
+    """The folders to which a rename can move path, out of the trial's folder with its reports and of any git repository, the
+    nearest first."""
+    output = Path(os.path.realpath(spec["trial"].get("output_dir") or os.path.dirname(path)))
+    top = [at for at in (output, *output.parents) if at.name == "ajx-reports"] or [output]   # all of it can be shared
+    found = []
     with suppress(OSError):
         disk = os.stat(path).st_dev
-        found = [str(at) for at in list(path.parents)[:-1] if os.stat(at).st_dev == disk
-                 and not _taken_along(at, spec["trial"].get("output_dir") or "") and os.access(at, os.W_OK | os.X_OK)]
+        found = [str(at) for at in list(top[-1].parent.parents)[:-1] if os.stat(at).st_dev == disk
+                 and not _taken_along(at, output) and os.access(at, os.W_OK | os.X_OK)]
     return found
 
 

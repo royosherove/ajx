@@ -174,10 +174,13 @@ class HeldSignInTest(unittest.TestCase):
             (folder / "example.json").write_text(sign_in(1, "EXAMPLE"))
             (folder / "changed.json").write_text(sign_in(1, folder.name))
         (self.work / "bom.json").write_bytes(b"\xef\xbb\xbf" + sign_in(4).encode())
-        for name, text in {"key": '{"OPENAI_API_KEY": "MADE-UP-KEY", "last_refresh": null}', "list": '["access_token"]', "null": '{"tokens": {"access_token": null}}', "text": 'x["access_token"]' * 3, "cut": sign_in(4)[:-1]}.items():
+        (self.work / "key.json").write_text('{"OPENAI_API_KEY": "MADE-UP-KEY", "tokens": null}')
+        (self.work / "dist").mkdir()
+        (self.work / "dist" / "again.json").write_text(sign_in(1, "EXAMPLE"))
+        for name, text in {"app": '{"OPENAI_API_KEY": "sk-your-key-here", "port": 80}', "list": '["access_token"]', "null": '{"tokens": {"access_token": null}}', "text": 'x["access_token"]' * 3, "cut": sign_in(4)[:-1]}.items():
             (self.work / name).write_text(text)
         copies, alike, _ = held_sign_in.copies_in(self.work, [], fixture=str(fixture))
-        self.assertEqual((copies, [os.path.basename(path) for path in alike]), ([], ["bom.json", "changed.json"]))
+        self.assertEqual((copies, [os.path.basename(path) for path in alike]), ([], ["bom.json", "changed.json", "key.json"]))
         self.assertIn("bom.json", held_sign_in.take_copies_out(self.work, []))
         self.assertTrue((self.work / "bom.json").exists())
 
@@ -218,21 +221,35 @@ class HeldSignInTest(unittest.TestCase):
     def test_a_report_call_that_can_only_be_renamed(self):
         """Its folder and the place for it are on two disks, and a file in it cannot be read."""
         from ajx import runner
-        scratch, other = self.root / "out" / "extract.reporter", self.root / "ws"
+        out, other = self.root / "trials" / "t" / "ajx-reports" / "p" / "t", self.root / "ws"
+        scratch = out / "extract.reporter"
         scratch.mkdir(parents=True)
         other.mkdir()
-        spec = {"trial": {"workspace_root": str(other), "output_dir": str(self.root / "out")}}
+        spec = {"trial": {"workspace_root": str(other), "output_dir": str(out)}}
         with mock.patch.object(runner, "_move_tree", side_effect=PermissionError(13, "no")):
             held_sign_in.hold_call(spec, str(scratch), "", held_sign_in.UNSURE_CALL + "x")
         self.assertFalse(scratch.exists())
-        [near] = [path for path in self.root.iterdir() if path.name.startswith("kept-report-call-")]
+        [near] = [path for path in (self.root / "trials").iterdir() if path.name.startswith("kept-report-call-")]
         self.assertTrue((near / "call").is_dir())
         self.assertNotIn("only a part", "".join(util.sign_in_notes()))
         scratch.mkdir()
         util._SIGN_IN_NOTES.clear()
         with mock.patch.object(runner, "_move_tree", side_effect=PermissionError(13, "no")), mock.patch.object(util, "nearest_folders", return_value=[]):
             held_sign_in.hold_call(spec, str(scratch), "", held_sign_in.UNSURE_CALL + "x")
-        self.assertIn("only a part", "".join(util.sign_in_notes()))
+        self.assertIn("could not take the folders", "".join(util.sign_in_notes()))
+
+    def test_a_cut_report_call_whose_note_is_gone(self):
+        scratch = self.root / "trials" / "t" / "ajx-reports" / "p" / "t" / "extract.reporter"
+        scratch.mkdir(parents=True)
+        (self.root / "ws").mkdir()
+        spec = {"trial": {"workspace_root": str(self.root / "ws"), "output_dir": str(scratch.parent)}}
+        (scratch / "extract.response.txt").write_text("a call that ended well")
+        self.assertFalse(held_sign_in.hold_left_call(spec, scratch))
+        shutil.copyfile(self.file, scratch / "a")
+        self.assertTrue(held_sign_in.hold_left_call(spec, scratch))
+        self.assertFalse(scratch.exists())
+        [kept] = (self.root / "ws").iterdir()
+        self.assertEqual((kept / "call" / "a").read_text(), sign_in(2))
 
     def test_a_report_call_that_is_at_work_is_left_alone(self):
         import subprocess

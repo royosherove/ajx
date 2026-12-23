@@ -501,6 +501,7 @@ While your sign-in is in its place, copies of it are left out of the reports, al
 workspace that `--keep-workspace` or a stopped run left. A file that AJX cannot read, as one that belongs to root, or that
 has the form of a Codex sign-in that AJX does not know, can be a sign-in too, perhaps the only file of another account. AJX
 does not delete it: the whole workspace stays outside the reports, and the run says where. The folders of a report call are then moved out.
+A sample of such a file that lies in your fixture is no reason for that; one that a `[[setup]]` makes is.
 AJX cannot tell a changed file from yours after a hard kill when it had made no copy, notices nothing when
 the sign-in was away already as `ajx` began, does not notice when only another file of `~/.codex` was moved,
 and does not find a copy that is packed, part of another file or in another form.

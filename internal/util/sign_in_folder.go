@@ -59,8 +59,8 @@ func SignInRoot(sp M) (string, error) {
 		"written; set trial.workspace_root to a folder outside of both", strings.Join(roots, ", "))
 }
 
-// NearestFolders are the folders above path to which a rename can move it, out of
-// the output folder and of any git repository, the nearest first.
+// NearestFolders are the folders to which a rename can move path, out of the
+// trial's folder with its reports and of any git repository, the nearest first.
 func NearestFolders(sp M, path string) (folders []string) {
 	disk := func(path string) (string, bool) {
 		number, err := FolderNumber(path)
@@ -68,12 +68,25 @@ func NearestFolders(sp M, path string) (folders []string) {
 		return disk, err == nil
 	}
 	mine, ok := disk(path)
-	for at := filepath.Dir(RealPath(path)); ok && at != filepath.Dir(at); at = filepath.Dir(at) {
-		if other, there := disk(at); there && other == mine && !takenAlong(at, S(Get(sp, "trial", "output_dir"))) && syscall.Access(at, 2|1) == nil {
+	output := RealPath(OrStr(S(Get(sp, "trial", "output_dir")), filepath.Dir(path)))
+	top := output // of the reports: all of it can be shared
+	for at := output; at != filepath.Dir(at); at = filepath.Dir(at) {
+		if filepath.Base(at) == "ajx-reports" {
+			top = at
+		}
+	}
+	for at := filepath.Dir(filepath.Dir(top)); ok && at != filepath.Dir(at); at = filepath.Dir(at) {
+		if other, there := disk(at); there && other == mine && !takenAlong(at, output) && syscall.Access(at, 2|1) == nil {
 			folders = append(folders, at)
 		}
 	}
 	return folders
+}
+
+// HasNote: the note in the call's own folder that names this one is there.
+func (f *ReporterFolder) HasNote() bool {
+	_, err := os.Lstat(f.pointer)
+	return err == nil
 }
 
 // ReporterFolder is the private folder that holds the sign-in of one report

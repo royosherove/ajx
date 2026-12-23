@@ -211,11 +211,11 @@ def copies_in(folder, places, *contents, fixture=""):
     """(copies, alike, unread) of the files in folder. It follows no link, and leaves out the sign-in in its place.
     copies: they hold one of contents, or what a sign-in had while this process looked. alike: they only have the form of a
     sign-in: a copy whose content is known no more, or another account, of which this can be the only file. So those never
-    go. One that fixture has too, the person's folder that this one was made from, is left out. unread: what it could not
+    go. One that lies in fixture too, the person's folder that this one was made from, is left out. unread: what it could not
     look into."""
     with _LOCK:
         sums = set(_SUMS)
-    copies, alike, own = [], [], {place.real for place in places} | {os.path.realpath(place.path) for place in places}
+    copies, form, own = [], {}, {place.real for place in places} | {os.path.realpath(place.path) for place in places}
     for data in [*contents, *(content(place.path) for place in places if not place.number)]:
         if len(data) >= 20:   # "{}" is not known by its content
             sums.add(_sum(data))
@@ -226,28 +226,34 @@ def copies_in(folder, places, *contents, fixture=""):
             return
         if known:
             copies.append(path)
-        elif not fixture or content(os.path.join(fixture, os.path.relpath(path, folder))) != data:
-            alike.append(path)
-    unread = _each_file(str(folder), visit)
-    return sorted(copies), sorted(alike), sorted(unread)
+        else:
+            form[path] = _sum(data)
+    unread, theirs = _each_file(str(folder), visit), set()
+    if fixture and form:
+        _each_file(os.path.realpath(fixture), lambda path, data: theirs.add(_sum(data)), may_open=False)
+    return sorted(copies), sorted(path for path, one in form.items() if one not in theirs), sorted(unread)
 
 
 def _looks_like_sign_in(data):
-    """data has the form of a sign-in that Codex renews. An API key is not renewed, so a copy of one is known by its content."""
-    if b'"last_refresh"' not in data:
+    """data has the form of what Codex writes: tokens with a date, or an API key with nothing beside it that Codex does not know."""
+    if b'"last_refresh"' not in data and b'"OPENAI_API_KEY"' not in data:
         return False
 
     def refuse(name):
         raise ValueError(name)
+
+    def text(value):
+        return isinstance(value, str) and value != ""
     try:
         form = json.loads(data.decode("utf-8-sig", "replace"), parse_constant=refuse)
     except (ValueError, RecursionError):
         return False
-    tokens = form.get("tokens") if isinstance(form, dict) else None
-    if not isinstance(tokens, dict):
+    if not isinstance(form, dict):
         return False
-    return any(value and isinstance(value, str) for value in [form.get("last_refresh")]) \
-        and any(value and isinstance(value, str) for value in map(tokens.get, ("access_token", "refresh_token", "id_token")))
+    tokens = form.get("tokens") if isinstance(form.get("tokens"), dict) else {}
+    if text(form.get("last_refresh")) and any(map(text, map(tokens.get, ("access_token", "refresh_token", "id_token")))):
+        return True
+    return text(form.get("OPENAI_API_KEY")) and set(form) <= {"OPENAI_API_KEY", "auth_mode", "tokens", "last_refresh"}
 
 
 def file_mark(path):
@@ -260,13 +266,13 @@ def file_mark(path):
     return f"{info.st_ino}:{info.st_mtime_ns}" if stat.S_ISREG(info.st_mode) else ""
 
 
-def _each_file(folder, visit):
+def _each_file(folder, visit, may_open=True):
     """Call visit(path, data) for the files below folder that can be a sign-in by their size. Returns what it could not look
-    into. What is the caller's own and closed to them is opened for that time."""
+    into. What is the caller's own and closed to them is opened for that time, when may_open."""
     unread, closed, folders = [], [], [folder]
 
     def opened(path, info):
-        if not stat.S_ISDIR(info.st_mode) and info.st_nlink > 1:   # the other name can be the person's file elsewhere
+        if not may_open or not stat.S_ISDIR(info.st_mode) and info.st_nlink > 1:   # the other name can be the person's file elsewhere
             return False
         try:
             os.chmod(path, stat.S_IMODE(info.st_mode) | 0o500)
@@ -318,20 +324,30 @@ def _each_file(folder, visit):
 UNSURE_CALL = "ajx cannot tell whether it is one: "   # begins what take_copies_out says
 
 
+def _listed(paths):
+    return os.fsencode(leftout.listing(paths)).decode("utf-8", "replace")
+
+
+def left_in_call(folder, places, *contents):
+    """What can be a sign-in in the folder of a report call of which nothing is noted."""
+    copies, alike, unread = copies_in(folder, places, *contents)
+    found = copies + alike + (unread if any(not place.number for place in places) else [])
+    found = [path for path in found if path != os.path.join(folder, "config", "auth.json")]   # of version 1.2.3, which goes
+    return UNSURE_CALL + _listed(found) if found else ""
+
+
 def take_copies_out(folder, places, *contents):
     """Take the copies of a sign-in out of the folder of a report call, and say so. Returns why there can still be one."""
-    def listed(paths):
-        return os.fsencode(leftout.listing(paths)).decode("utf-8", "replace")
     copies, unsure, unread = copies_in(folder, places, *contents)
     try:
         remove_copies(copies)
     except (OSError, RuntimeError):
-        return UNSURE_CALL + listed(copies)
+        return UNSURE_CALL + _listed(copies)
     if copies:
-        util.tell_sign_in(f"An agent copied your Codex sign-in into the folder of a report call. ajx took the copy out: {listed(copies)}.")
+        util.tell_sign_in(f"An agent copied your Codex sign-in into the folder of a report call. ajx took the copy out: {_listed(copies)}.")
     if any(not place.number for place in places):
         unsure += unread
-    return UNSURE_CALL + listed(unsure) if unsure else ""
+    return UNSURE_CALL + _listed(unsure) if unsure else ""
 
 
 def remove_copies(copies):
@@ -373,8 +389,10 @@ def hold_call(spec, scratch, config, why):
     try:
         try:
             root = util.sign_in_root(spec)
-        except RuntimeError:
-            root = beside
+        except RuntimeError as exc:
+            root = next(iter(util.nearest_folders(spec, scratch)), None)
+            if root is None:
+                raise OSError(str(exc)) from None
         kept = tempfile.mkdtemp(prefix="kept-report-call-", dir=root)
         _note_held_call(beside, kept)   # before anything moves: a kill can come
         if config and os.path.lexists(config) and _move_tree(config, os.path.join(kept, "config")):
@@ -427,8 +445,14 @@ def held_calls(folder):
 
 
 def tell_held_calls(folder):
+    from .runner import _reporter_folders
+    cut = any(os.path.lexists(os.path.join(scratch, AT_WORK)) for scratch in _reporter_folders(Path(folder)))
     for path in held_calls(folder):
-        if not os.path.lexists(os.path.join(path, "call")):
+        with suppress(OSError):
+            if os.path.basename(path).startswith("kept-report-call-"):
+                os.rmdir(path)   # nothing came into it
+                continue
+        if cut and not os.path.lexists(os.path.join(path, "call")):
             util.tell_sign_in("ajx could take only a part of the folders of a report call, whose agent may have moved or copied your Codex sign-in, out of the "
                               f"reports, to {path}. The rest is still in {folder}. Look for your sign-in in both, before you share the reports.")
             continue
@@ -450,8 +474,10 @@ def _at_work(path):
 def hold_left_call(spec, scratch):
     """Do that for a call that a killed ajx left. True when nothing of the call may go, also as it is still at work."""
     path = Path(scratch) / AT_WORK
-    if os.path.islink(scratch) or not os.path.lexists(path):
+    if os.path.islink(scratch) or not os.path.isdir(scratch):
         return False
+    if not os.path.lexists(path):   # no call was cut, or its agent removed the note too
+        return _hold_unnoted_call(spec, str(scratch))
     if _at_work(path):
         return True
     for kept in held_calls(os.path.dirname(scratch)):
@@ -473,6 +499,23 @@ def hold_left_call(spec, scratch):
             return True
         path.unlink(missing_ok=True)
         return False
+    finally:
+        for folder in left:
+            folder.close()
+
+
+def _hold_unnoted_call(spec, scratch):
+    """What the sign-in was as that call began is not known, so ajx deletes nothing that can be one."""
+    left = util.ReporterFolder.left(spec, scratch)
+    try:
+        config = str(left[-1].path) if left else ""
+        if any(not os.path.lexists(folder.pointer) for folder in left):
+            why = f"{UNSURE_CALL}the agent removed ajx's own notes in {scratch}"
+        else:
+            why = left_in_call(scratch, watch(spec)[0], content(os.path.join(config, "auth.json")) if config else b"")
+        if why:
+            hold_call(spec, scratch, config, why)
+        return bool(why)
     finally:
         for folder in left:
             folder.close()

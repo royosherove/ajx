@@ -686,15 +686,15 @@ func (r *Run) leaveOut(found foundInWorkspace) (stays bool, err error) {
 			strings.Join(waits, " and "), leftOutListing(names), workspace, r.RunID, strings.Join(waits, ","))
 	}
 	not, then := "take out what your git ignores", ""
-	unsure := func(path, why string) {
+	unsure := func(paths []string, why string) {
 		not = "rule out that a Codex sign-in is in it"
-		then = fmt.Sprintf(". To keep the rest, take that file out and run the trial again with `--runs %s --stages archive,render`", r.RunID)
-		err = &fs.PathError{Path: filepath.Join(workspace, path), Err: errors.New(why)}
+		then = fmt.Sprintf(". To keep the rest, take that out and run the trial again with `--runs %s --stages archive,render`", r.RunID)
+		err = &fs.PathError{Path: workspace, Err: errors.New(leftOutListing(paths) + " " + why)}
 	}
-	if i := slices.IndexFunc(found.unread, func(path string) bool { return !goes(path) }); err == nil && len(found.alike) > 0 {
-		unsure(found.alike[0], "looks like one, and is not the one that ajx knows")
-	} else if err == nil && i >= 0 {
-		unsure(found.unread[i], "cannot be read")
+	if unread := slices.DeleteFunc(slices.Clone(found.unread), goes); err == nil && len(found.alike) > 0 {
+		unsure(found.alike, "looks like one that ajx does not know")
+	} else if err == nil && len(unread) > 0 {
+		unsure(unread, "cannot be read")
 	}
 	for _, name := range names {
 		if err == nil {

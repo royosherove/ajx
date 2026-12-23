@@ -289,7 +289,7 @@ func SignInContent(file string) []byte {
 //   - copies hold one of contents, or what a sign-in had while this process looked.
 //   - alike only have the form of a sign-in: a copy whose content is known no more,
 //     or another account, of which this can be the only file. So those never go.
-//     One that fixture has too, the person's folder that dir was made from, is left out.
+//     One that lies in fixture too, the person's folder that dir was made from, is left out.
 //   - unread is what it could not look into.
 func CopiesIn(dir, fixture string, places []SignInPlace, contents ...[]byte) (copies, alike, unread []string) {
 	signInPlaces.mu.Lock()
@@ -306,27 +306,39 @@ func CopiesIn(dir, fixture string, places []SignInPlace, contents ...[]byte) (co
 			sums[sha256.Sum256(data)] = true
 		}
 	}
-	unread = eachFile(dir, func(path string, data []byte) {
+	form := map[string][32]byte{}
+	unread = eachFile(dir, true, func(path string, data []byte) {
 		known := sums[sha256.Sum256(data)]
 		if !known && !looksLikeSignIn(data) || own[RealPath(path)] {
 			return
 		}
 		if known {
 			copies = append(copies, path)
-		} else if rel, err := filepath.Rel(dir, path); fixture == "" || err != nil || !bytes.Equal(SignInContent(filepath.Join(fixture, rel)), data) {
-			alike = append(alike, path)
+		} else {
+			form[path] = sha256.Sum256(data)
 		}
 	})
+	theirs := map[[32]byte]bool{}
+	if fixture != "" && len(form) > 0 {
+		eachFile(RealPath(fixture), false, func(_ string, data []byte) {
+			theirs[sha256.Sum256(data)] = true
+		})
+	}
+	for path, sum := range form {
+		if !theirs[sum] {
+			alike = append(alike, path)
+		}
+	}
 	slices.Sort(copies)
 	slices.Sort(alike)
 	slices.Sort(unread)
 	return copies, alike, unread
 }
 
-// looksLikeSignIn: data has the form of a sign-in that Codex renews. An API key is
-// not renewed, so a copy of one is known by its content.
+// looksLikeSignIn: data has the form of what Codex writes: tokens with a date, or
+// an API key with nothing beside it that Codex does not know.
 func looksLikeSignIn(data []byte) bool {
-	if !bytes.Contains(data, []byte(`"last_refresh"`)) {
+	if !bytes.Contains(data, []byte(`"last_refresh"`)) && !bytes.Contains(data, []byte(`"OPENAI_API_KEY"`)) {
 		return false
 	}
 	var form map[string]any
@@ -334,7 +346,15 @@ func looksLikeSignIn(data []byte) bool {
 		return false
 	}
 	tokens := MapOr(form["tokens"])
-	return S(form["last_refresh"]) != "" && S(tokens["access_token"])+S(tokens["refresh_token"])+S(tokens["id_token"]) != ""
+	if S(form["last_refresh"]) != "" && S(tokens["access_token"])+S(tokens["refresh_token"])+S(tokens["id_token"]) != "" {
+		return true
+	}
+	for key := range form {
+		if key != "OPENAI_API_KEY" && key != "auth_mode" && key != "tokens" && key != "last_refresh" {
+			return false
+		}
+	}
+	return S(form["OPENAI_API_KEY"]) != ""
 }
 
 // FileMark tells later whether a file is still the one it was, without a word of
@@ -353,8 +373,8 @@ func FileMark(path string) string {
 
 // eachFile calls visit with the files below dir that can be a sign-in by their
 // size, and returns what it could not look into. What is the caller's own and
-// closed to them is opened for that time.
-func eachFile(dir string, visit func(path string, data []byte)) (unread []string) {
+// closed to them is opened for that time, when mayOpen.
+func eachFile(dir string, mayOpen bool, visit func(path string, data []byte)) (unread []string) {
 	var closed []func()
 	defer func() {
 		for _, again := range slices.Backward(closed) {
@@ -363,7 +383,7 @@ func eachFile(dir string, visit func(path string, data []byte)) (unread []string
 	}()
 	open := func(path string, info fs.FileInfo) bool {
 		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || !info.IsDir() && st.Nlink > 1 { // the other name can be the person's file elsewhere
+		if !ok || !mayOpen || !info.IsDir() && st.Nlink > 1 { // the other name can be the person's file elsewhere
 			return false
 		}
 		if os.Chmod(path, info.Mode()|0o500) != nil {
@@ -418,6 +438,25 @@ func eachFile(dir string, visit func(path string, data []byte)) (unread []string
 // UnsureCall begins what TakeCopiesOut says.
 const UnsureCall = "ajx cannot tell whether it is one: "
 
+// LeftInCall is what can be a sign-in in the folder of a report call of which
+// nothing is noted.
+func LeftInCall(dir string, places []SignInPlace, contents ...[]byte) (why string) {
+	copies, alike, unread := CopiesIn(dir, "", places, contents...)
+	all := append(copies, alike...)
+	if hasFile(places) {
+		all = append(all, unread...)
+	}
+	all = slices.DeleteFunc(all, func(path string) bool { return path == filepath.Join(dir, "config", "auth.json") }) // of version 1.2.3, which goes
+	if len(all) == 0 {
+		return ""
+	}
+	return UnsureCall + listed(all)
+}
+
+func hasFile(places []SignInPlace) bool {
+	return slices.ContainsFunc(places, func(p SignInPlace) bool { return p.Number == "" })
+}
+
 // TakeCopiesOut takes the copies of a sign-in out of the folder of a report call,
 // and says so. why is not empty when there can still be one.
 func TakeCopiesOut(dir string, places []SignInPlace, contents ...[]byte) (why string) {
@@ -428,7 +467,7 @@ func TakeCopiesOut(dir string, places []SignInPlace, contents ...[]byte) (why st
 	if len(copies) > 0 {
 		TellSignIn("An agent copied your Codex sign-in into the folder of a report call. ajx took the copy out: " + listed(copies) + ".")
 	}
-	if slices.ContainsFunc(places, func(p SignInPlace) bool { return p.Number == "" }) {
+	if hasFile(places) {
 		unsure = append(unsure, unread...)
 	}
 	if len(unsure) > 0 {

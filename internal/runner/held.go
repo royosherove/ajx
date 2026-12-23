@@ -269,11 +269,14 @@ func (r *Run) signInCopies(copied []byte) (found foundInWorkspace, err error) {
 
 // holdCall moves the folders of a report call out of the output folder, whole.
 func holdCall(sp M, scratch, config, why string) error {
+	kept, root := "", ""
 	root, err := util.SignInRoot(sp)
-	if err != nil {
-		root = filepath.Dir(scratch)
+	if near := util.NearestFolders(sp, scratch); err != nil && len(near) > 0 {
+		root, err = near[0], nil
 	}
-	kept, err := os.MkdirTemp(root, "kept-report-call-")
+	if err == nil {
+		kept, err = os.MkdirTemp(root, "kept-report-call-")
+	}
 	if err == nil { // before anything moves: a kill can come
 		err = noteHeldCall(filepath.Dir(scratch), kept)
 	}
@@ -348,8 +351,12 @@ func heldCalls(dir string) (paths []string) {
 }
 
 func tellHeldCalls(dir string) {
+	cut := slices.ContainsFunc(reporterFolders(dir), func(scratch string) bool { return lexists(filepath.Join(scratch, reporter.AtWork)) })
 	for _, path := range heldCalls(dir) {
-		if !lexists(filepath.Join(path, "call")) {
+		if strings.HasPrefix(filepath.Base(path), "kept-report-call-") && syscall.Rmdir(path) == nil { // nothing came into it
+			continue
+		}
+		if cut && !lexists(filepath.Join(path, "call")) {
 			util.TellSignIn("ajx could take only a part of the folders of a report call, whose agent may have moved or copied your Codex sign-in, out of the reports, to " + path + ". " +
 				"The rest is still in " + dir + ". Look for your sign-in in both, before you share the reports.")
 			continue
@@ -363,8 +370,11 @@ func tellHeldCalls(dir string) {
 // nothing of the call may go, also as it is still at work.
 func holdLeftCall(sp M, scratch string) bool {
 	path := filepath.Join(scratch, reporter.AtWork)
-	if st, err := os.Lstat(scratch); err != nil || !st.IsDir() || !lexists(path) {
+	if st, err := os.Lstat(scratch); err != nil || !st.IsDir() {
 		return false
+	}
+	if !lexists(path) { // no call was cut, or its agent removed the note too
+		return holdUnnotedCall(sp, scratch)
 	}
 	lock, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err == nil {
@@ -398,6 +408,32 @@ func holdLeftCall(sp M, scratch string) bool {
 	}
 	if why == "" {
 		_ = os.Remove(path)
+		return false
+	}
+	_ = holdCall(sp, scratch, config, why)
+	return true
+}
+
+// holdUnnotedCall: what the sign-in was as that call began is not known, so ajx
+// deletes nothing that can be one.
+func holdUnnotedCall(sp M, scratch string) bool {
+	config, why := "", ""
+	for _, folder := range util.LeftReporterFolders(sp, scratch) {
+		defer folder.Close()
+		config = folder.Path
+		if !folder.HasNote() {
+			why = util.UnsureCall + "the agent removed ajx's own notes in " + scratch
+		}
+	}
+	if why == "" {
+		places, _ := util.WatchSignIns(sp)
+		var copied []byte
+		if config != "" {
+			copied = util.SignInContent(filepath.Join(config, "auth.json"))
+		}
+		why = util.LeftInCall(scratch, places, copied)
+	}
+	if why == "" {
 		return false
 	}
 	_ = holdCall(sp, scratch, config, why)

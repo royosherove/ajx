@@ -2917,12 +2917,12 @@ class Run(held_sign_in.Holder):
                     f"{' and '.join(waits)} did not finish well and may need files that are not kept with the reports "
                     f"({leftout.listing(names)}), so the workspace stays at {workspace} until then. Run the trial again with "
                     f"`--runs {self.run_id} --stages {','.join(waits)},render`")
-            unsure = [(path, "looks like one, and is not the one that ajx knows") for path in alike] \
-                + [(path, "cannot be read") for path in unread if not goes(path)]
-            for path, why in unsure[:1]:
+            unread = [path for path in unread if not goes(path)]
+            if alike or unread:
+                why = f"{leftout.listing(alike)} looks like one that ajx does not know" if alike else f"{leftout.listing(unread)} cannot be read"
                 problem = "rule out that a Codex sign-in is in it"
-                then = f". To keep the rest, take that file out and run the trial again with `--runs {self.run_id} --stages archive,render`"
-                raise OSError(0, why, os.path.join(workspace, path))
+                then = f". To keep the rest, take that out and run the trial again with `--runs {self.run_id} --stages archive,render`"
+                raise OSError(0, why, workspace)
             for name in names:
                 _drop(os.path.join(workspace, name))
         except (leftout.GitSilent, OSError) as exc:
