@@ -884,7 +884,9 @@ func TestCompareSeesOtherSkillsAndSettings(t *testing.T) {
 		"no profile":        {func(run, _, _ util.M) { run["agent_configuration"] = nil }, "skills and agent profile", ""},
 		"the time limit":    {func(run, _, _ util.M) { run["constraints"] = util.M{"time_limit_seconds": 50} }, "time limit", ""},
 		"an [env] value":    {func(_, _, r util.M) { cell(r)["env"] = "e2" }, "[env] values", ""},
-		"a [runner]":        {func(_, _, r util.M) { cell(r)["runner"] = "r" }, "runner settings", ""},
+		"no start files in an environment": {func(_, p, _ util.M) {
+			util.MapOr(util.MapOr(util.MapOr(p["cells_contract"])["cells"])["c"])["environment"] = "e"
+		}, "shell_startup", ""},
 		"another key": {func(_, _, r util.M) {
 			util.MapOr(r["settings"])["key"] = "k2"
 			util.MapOr(r["settings"])["trial_sha256"] = "other"
@@ -986,6 +988,9 @@ func TestCompareSeesAnotherRunnerOrEnvironment(t *testing.T) {
 		"docker mounts, same path": {with(docker(id("a")), "mounts", []any{"../x:/d"}), with(docker(id("a")), "mounts", "../x:/d"), "", "mounted folders", ""},
 		"docker mounts, another":   {with(docker(id("a")), "mounts", []any{"../x:/d"}), with(docker(id("a")), "mounts", []any{"../y:/d"}), "mounted folders", "", "../y:/d"},
 		"a volume argument":        {docker(id("a"), "-v", "/x:/d"), docker(id("a"), "-v", "/x:/d"), "", "mounted folders", ""},
+		"docker mounts, order":     {with(docker(id("a")), "mounts", []any{"../x:/d", "../y:/e"}), with(docker(id("a")), "mounts", []any{"../y:/e", "../x:/d"}), "", "mounted folders", ""},
+		"a joined flag":            {docker(id("a"), "-iv", "/x:/d"), docker(id("a"), "-iv", "/x:/d"), "", "mounted folders", ""},
+		"a plugin's own default":   {util.M{"runner": util.M{"type": "mine"}}, util.M{"runner": util.M{"type": "mine", "sandbox": false}}, "runner settings", "", ""},
 		"an empty setting":         {docker(id("a")), with(docker(id("a")), "local_transcripts", false), "", "", ""},
 		"no mount digest":          {env(func(_, e util.M) { delete(mount(e), "sha256") }), env(func(_, e util.M) { delete(mount(e), "sha256") }), "", "mounted folders", ""},
 		"docker arguments":         {docker(id("a"), "-e", "T=hidden-one"), docker(id("a"), "-e", "T=hidden-two"), "runner settings", "", "args as recorded -> another"},

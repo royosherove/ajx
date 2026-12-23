@@ -114,6 +114,9 @@ const notSet = "s:(not set)"
 // imageID ends the name of an image that can never be another one.
 var imageID = regexp.MustCompile(`sha256:[0-9a-f]{64}$`)
 
+// volumeFlag is Docker's -v, also behind other short flags: -iv.
+var volumeFlag = regexp.MustCompile(`^-[A-Za-z]*v`)
+
 // readRunner reads where the worker ran: a [runner] or an environment profile.
 func (r *Run) readRunner(run util.M) {
 	starting := util.MapOr(run["starting_conditions"])
@@ -135,13 +138,21 @@ func (r *Run) readRunner(run util.M) {
 		own = []string{"backend", "id", "image", "network", "limits", "mounts"}
 		r.Runner, r.Network = "s:"+backend+" environment", condition(runner["network"])
 		r.Limits, r.Mounts = limits(runner["limits"]), mounts(runner, report)
-	} else if given := listed(runner["mounts"]); util.Truthy(given) { // [runner] mounts: only the paths are recorded
+	} else if given := listed(runner["mounts"]); set(given) { // [runner] mounts: only the paths are recorded
 		own = append(own, "mounts")
-		r.Mounts, r.MountsOpen = "s:"+util.Compact(given), true
+		if list, ok := given.([]any); ok { // their order says nothing
+			lines := []string{}
+			for _, mount := range list {
+				lines = append(lines, util.Compact(mount))
+			}
+			sort.Strings(lines)
+			given = strings.Join(lines, ", ")
+		}
+		r.Mounts, r.MountsOpen = condition(given), true
 	}
-	for _, arg := range util.Strings(listed(runner["args"])) {
+	for _, arg := range append(util.Strings(listed(runner["args"])), util.Strings(listed(runner["prefix"]))...) {
 		flag, _, _ := strings.Cut(arg, "=")
-		if util.Contains([]string{"--volume", "--mount", "--volumes-from", "--env-file"}, flag) || strings.HasPrefix(arg, "-v") {
+		if util.Contains([]string{"--volume", "--mount", "--volumes-from", "--env-file"}, flag) || volumeFlag.MatchString(arg) {
 			r.MountsOpen = true
 		}
 	}
@@ -155,10 +166,27 @@ func (r *Run) readRunner(run util.M) {
 	}
 	r.RunnerRest = map[string]string{}
 	for key, value := range runner {
-		if value = listed(value); !util.Contains(own, key) && util.Truthy(value) { // an empty setting is none
+		// false is the default of what docker and wrapper know; a plugin's default is its own.
+		off := value == false && (kind == "docker" || kind == "wrapper")
+		if value = listed(value); !util.Contains(own, key) && set(value) && !off {
 			r.RunnerRest[key] = util.Compact(value)
 		}
 	}
+}
+
+// set: an empty setting is none.
+func set(v any) bool {
+	switch t := v.(type) {
+	case nil:
+		return false
+	case string:
+		return t != ""
+	case []any:
+		return len(t) > 0
+	case util.M:
+		return len(t) > 0
+	}
+	return true
 }
 
 // listed is a runner's setting with a single text as the list it stands for.
@@ -323,7 +351,7 @@ var conditions = []struct {
 
 // NotCompared is what a compare never looks at, though it can change a result.
 var NotCompared = []string{"the sign-in and its provider", "the spending limit", "the ajx version", "tool versions, system release, processors and memory of the machine",
-	"variables of the shell that started ajx", "your own agent settings and MCP servers", "plugin code", "how many attempts ran at the same time"}
+	"variables of the shell that started ajx", "your own agent settings and MCP servers", "plugin code", "what the command of a wrapper runner reaches", "how many attempts ran at the same time"}
 
 // RunnerRest names the settings of a runner that differ between the sides.
 // It gives no value: arguments can hold a secret. known is false when some run

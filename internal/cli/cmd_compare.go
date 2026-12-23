@@ -261,20 +261,12 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 			differs[d.What] = true
 		}
 		rest, known, other := compare.RunnerRest(plain["before"], plain["after"])
-		var runnerDiffers bool // the digest of [runner]: it covers what the parts below cover, and what a run hides
-		settings.Differ = slices.DeleteFunc(settings.Differ, func(what string) bool {
-			runnerDiffers = runnerDiffers || what == spec.RunnerSetting
-			return what == spec.RunnerSetting
-		})
-		settings.Unknown = slices.DeleteFunc(settings.Unknown, func(what string) bool { return what == spec.RunnerSetting })
 		switch {
 		case !known:
 			unchecked = append(unchecked, compareRunnerSettings)
 		case len(rest) > 0:
 			names := strings.Join(rest, ", ")
 			differences = append(differences, util.M{"what": compareRunnerSettings, "before": []any{cut(names+" as recorded", resultsTitleMax)}, "after": []any{"another"}})
-		case runnerDiffers && !differs[compare.Image]:
-			differences = append(differences, util.M{"what": compareRunnerSettings, "before": []any{"as recorded"}, "after": []any{"another"}})
 		case other:
 			same = append(same, compareRunnerSettings)
 		}

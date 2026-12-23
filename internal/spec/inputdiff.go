@@ -56,7 +56,6 @@ type SettingsDiff struct{ Differ, Unknown []string }
 const (
 	EnvValues     = "[env] values"
 	WorkerCommand = "worker command"
-	RunnerSetting = "runner"
 	OwnFolders    = "own agent folders"
 	OtherInputs   = "setup and task inputs"
 	ShellStart    = "shell_startup"
@@ -120,7 +119,7 @@ func CompareSettings(before, after SettingsSide) (d SettingsDiff) {
 		cells := util.MapOr(util.MapOr(util.ReadMap(filepath.Join(sides[i].Out, "matrix-plan.json"))["cells_contract"])["cells"])
 		return cells[attemptCell(attempt)] != nil
 	}
-	for _, setting := range [][2]string{{"env", EnvValues}, {"worker", WorkerCommand}, {"runner", RunnerSetting}} {
+	for _, setting := range [][2]string{{"env", EnvValues}, {"worker", WorkerCommand}} {
 		tag := func(i int, attempt string) any {
 			cell, ok := util.MapOr(settings[i]["cells"])[attemptCell(attempt)].(M)
 			if !ok {
@@ -152,8 +151,11 @@ func CompareSettings(before, after SettingsSide) (d SettingsDiff) {
 			return nil
 		}
 		contract := util.MapOr(util.ReadMap(filepath.Join(sides[i].Out, "matrix-plan.json"))["cells_contract"])
-		if value := util.S(util.MapOr(util.MapOr(contract["cells"])[attemptCell(attempt)])["shell_startup"]); value != "" {
+		cell := util.MapOr(util.MapOr(contract["cells"])[attemptCell(attempt)])
+		if value := util.S(cell["shell_startup"]); value != "" && cell["environment"] == nil {
 			return value
+		} else if value != "" { // an environment profile does not apply it
+			return ""
 		}
 		return nil
 	})
