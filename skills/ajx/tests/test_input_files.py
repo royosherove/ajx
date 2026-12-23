@@ -344,7 +344,8 @@ class InputFilesTest(unittest.TestCase):
         self.assertEqual(subprocess.run(f"{run} 2>&1 | tee {self.root}/logs/run.txt", shell=True, capture_output=True, timeout=120).returncode, 0)
         for line in (f"{run} > {self.root}/logs/run.txt", f"{run} >> {self.root}/NOTES.md 2>&1", f"{run} | tee -a {self.root}/NOTES.md"):
             subprocess.run(line, shell=True, capture_output=True, timeout=120)
-            self.assertEqual((self.since().changed, self.since().unsure), ([], []), line)
+            named = ["NOTES.md (ajx's output was added)"] if "NOTES" in line else []
+            self.assertEqual((self.since().changed, self.since().unsure), ([], named), line)
         error = self.root / "logs" / "err.txt"
         subprocess.run(f"{sys.executable} -I {AJX} status {self.trial} 2> {error}", shell=True, capture_output=True, timeout=120)
         os.utime(error, (1, 1))
@@ -364,6 +365,25 @@ class InputFilesTest(unittest.TestCase):
         (self.root / "NOTES.md").write_text("notes\n")
         (self.root / "logs" / "run.txt").unlink()
         self.assertEqual((self.since().changed, self.since().unsure), ([], ["logs/run.txt (gone)"]))
+
+    def test_an_empty_file_of_a_person_stays_compared(self):
+        """`| tee` makes an empty file too: only ajx's own lines in it, or its end, are excused."""
+        empty = self.root / "errors.txt"
+        empty.touch()
+        self.run_matrix()
+        self.assertEqual((self.since().changed, self.since().unsure), ([], []))
+        empty.write_text("bad row\n")
+        self.assertEqual(self.since().changed, ["errors.txt (changed)"])
+
+    def test_an_output_saved_before_the_first_run_is_known(self):
+        log = self.root / "logs" / "s.txt"
+        log.parent.mkdir()
+        for args in ("status", "validate"):
+            subprocess.run(f"{sys.executable} -I {AJX} {args} {self.trial} > {log}", shell=True, check=True, timeout=120)
+            os.utime(log, (1, 1))
+            if args == "status":
+                self.run_matrix(began=time.time())
+        self.assertEqual((self.since().changed, self.since().unsure), ([], ["logs/s.txt (another output of ajx)"]))
 
     def test_a_check_can_read_a_saved_output(self):
         """An output that was there before the attempts: another one is named, a person's words are a change."""

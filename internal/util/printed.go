@@ -134,6 +134,10 @@ func KeepPrinted(dir string) {
 }
 
 func trimPrinted(path string) {
+	if st, err := os.Lstat(path); err != nil || st.Size() > 4*maxPrinted { // not ajx's work
+		_ = os.Remove(path)
+		return
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return

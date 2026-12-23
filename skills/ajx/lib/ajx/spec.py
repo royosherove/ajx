@@ -148,7 +148,10 @@ def _load(path, raw, cleanup_only, readiness):
     _need(trial["parallel"] >= 1, "trial.parallel must be >= 1")
     _need(trial["timeout_seconds"] >= 1 and trial["narrate_timeout_seconds"] >= 1, "timeouts must be >= 1 second")
     trial["output_dir"] = str((base / trial["output_dir"]).resolve())
-    if os.path.isfile(os.path.join(trial["output_dir"], "input-files.json")):   # a record is there to compare the trial's files with
+    # What this command prints is noted when a record is there to compare the trial's files with, or will be: before
+    # the first run only what goes straight into a file, or where the state folder is there already.
+    if os.path.isfile(os.path.join(trial["output_dir"], "input-files.json")) or os.path.isdir(base / ".ajx-console") \
+            or printed.into_a_file():
         printed.keep(base / ".ajx-console")
     trial["workspace_root"] = str(Path(trial["workspace_root"]).expanduser().resolve())
 

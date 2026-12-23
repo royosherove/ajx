@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -172,6 +173,7 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 	}
 
 	doc := util.M{"schema_version": SchemaVersion, "command": "compare"}
+	unsure := []string{} // recorded, and what is recorded cannot be compared
 	warnings, reasons, verified := []any{}, []string{}, util.M{}
 	asks := map[string][]compare.Ask{}
 	plain := map[string][]compare.Run{}
@@ -261,6 +263,7 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 				unchecked = append(unchecked, d.what)
 			}
 			if len(d.Unsure) > 0 {
+				unsure = append(unsure, d.what)
 				warnings = append(warnings, "ajx cannot tell whether these "+d.what+" were the same: "+spec.InputList(d.Unsure)+".")
 			}
 		}
@@ -332,6 +335,7 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 		"Gone means the ask was not reported again, not that it was fixed: this command sees asks, not causes.",
 		"Asks are matched by rule on the words of their title and requested behavior; no model is called. An ask written again in all new words shows as one gone and one new.")
 	doc["ok"], doc["exit_code"] = code == 0, code
+	doc["_unsure"] = strs(unsure) // for the text only
 	return code, doc, nil
 }
 
@@ -354,6 +358,8 @@ func cmdCompare(ns *Namespace) (int, error) {
 	if err != nil {
 		return code, err
 	}
+	unsure := util.Strings(doc["_unsure"])
+	delete(doc, "_unsure")
 	if ns.Bool("json") {
 		emitJSON(doc)
 		return code, nil
@@ -415,7 +421,7 @@ func cmdCompare(ns *Namespace) (int, error) {
 		settled[what] = true
 	}
 	var same, conditions []string
-	differs := func(what string) bool { return settled[what] && !util.Contains(unchecked, what) }
+	differs := func(what string) bool { return settled[what] && (util.Contains(unsure, what) || !util.Contains(unchecked, what)) }
 	for _, what := range append(compare.ConditionNames(), compareCheckFiles, compareStartingFiles, spec.EnvValues, spec.WorkerCommand,
 		spec.RunnerSetting, spec.OwnFolders, spec.OtherInputs) {
 		// A check whose file is another one is not the same check, and settings with another skill are not the same settings.
@@ -427,8 +433,11 @@ func cmdCompare(ns *Namespace) (int, error) {
 	if len(same) > 0 {
 		conditions = append(conditions, "Same on both sides: "+strings.Join(same, ", ")+".")
 	}
-	if len(unchecked) > 0 {
-		conditions = append(conditions, "Not recorded, so not checked: "+strings.Join(unchecked, ", ")+".")
+	if lacking := slices.DeleteFunc(slices.Clone(unchecked), func(what string) bool { return util.Contains(unsure, what) }); len(lacking) > 0 {
+		conditions = append(conditions, "Not recorded, so not checked: "+strings.Join(lacking, ", ")+".")
+	}
+	if maybe := slices.DeleteFunc(unsure, func(what string) bool { return !util.Contains(unchecked, what) }); len(maybe) > 0 {
+		conditions = append(conditions, "Not known, see below: "+strings.Join(maybe, ", ")+".")
 	}
 	if len(conditions) > 0 && util.Int(util.Get(doc, "before", "attempts"), 0) > 0 && util.Int(util.Get(doc, "after", "attempts"), 0) > 0 {
 		outln(strings.Join(conditions, " "))
