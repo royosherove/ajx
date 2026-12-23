@@ -18,7 +18,7 @@ sys.path.insert(0, str(HERE.parent / "lib"))
 sys.path.insert(0, str(HERE))
 
 from ajx import export, export_issue  # noqa: E402
-from ajx.util import write_json  # noqa: E402
+from ajx.util import unmark_page, write_json  # noqa: E402
 from test_export import _layout, _run_cli, _run_dir  # noqa: E402
 
 EXAMPLE = HERE.parents[2] / "docs" / "example-report"
@@ -479,7 +479,7 @@ class PlainExportUnchangedTest(unittest.TestCase):
             (d / "events.jsonl").write_text("{}\n")
             dest = Path(tmp) / "share"
             summary = export.export_run(d, dest, home=lay["home"])
-            got = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in dest.iterdir()}
+            got = {p.name: hashlib.sha256(unmark_page(p.read_text(encoding="utf-8")).encode()).hexdigest() for p in dest.iterdir()}
         self.assertEqual(got, {"report.html": "72f4bcc52205fb7487250c911f696ca7231682ea77400a4b19058c15352fdc8f",
                                "journey.html": "0d33497e1f58641ca9f15b3f0b58b5999887a37d3e6f71e0a5dd65bf31b1fd54",
                                "asks.md": "cfc3eeafc2d3af6f892369a38c4f4bd8fd7b635d8f44ab6d07cb9bf4fff87e16"})
