@@ -515,7 +515,7 @@ class InputFilesTest(unittest.TestCase):
             self.assertEqual(marks(agent_configuration="x"), {})
             self.assertEqual(marks(runner={"type": "wrapper"}), marks())
             self.assertEqual(marks(runner={"type": "wrapper", "prefix": ["nice", "-n", "5"]}), marks())
-            self.assertEqual(marks(runner={"type": "wrapper", "prefix": ["sh", "-c", 'PATH=$HOME/bin exec "$@"', "sh"]}), marks())
+            self.assertEqual(marks(runner={"type": "wrapper", "prefix": ["sh", "-c", 'cd "$HOME/x" && exec "$@"', "sh"]}), marks())
             for cell in ({"runner": {"type": "docker"}}, {"harness": "another"}, {"runner": {"type": "wrapper", "prefix": ["ssh", "host"]}},
                          {"runner": {"type": "wrapper", "prefix": ["sudo", "-u", "other"]}},
                          {"runner": {"type": "wrapper", "prefix": ["env", "KIRO_HOME=/x"]}},
