@@ -46,7 +46,7 @@ jobs:
     name: Go CLI / ubuntu-latest
     if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
     env:
       GOFLAGS: -mod=vendor
       GOPROXY: 'off'
@@ -81,7 +81,7 @@ jobs:
       - name: Parity with the Python CLI
         env:
           AJX_PARITY: '1'
-        run: go test ./internal/parity/ -run Parity -count=1 -v -timeout 18m  # Go's own limit is 10 minutes
+        run: go test ./internal/parity/ -run Parity -count=1 -v
       - name: CLI smoke test
         run: |
           "$RUNNER_TEMP/ajx" --help
