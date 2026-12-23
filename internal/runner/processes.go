@@ -93,7 +93,7 @@ func (r *Run) ensureWorkerStopped() error {
 		return r.workerStopped(false, "there is no launch record, and ajx writes it before it starts a worker; no signal sent")
 	}
 	if util.S(ex["process_record"]) != "" {
-		if r.done("execute") && util.RecordedWorkerLeft(r.processRecordPath()) {
+		if r.done("execute") && len(util.RecordedWorkerLeft(r.processRecordPath())) > 0 {
 			r.State["worker_left_running"] = true // a check that is asked later may miss it
 			if err := r.save(); err != nil {
 				return err
@@ -204,12 +204,22 @@ func (r *Run) removeOwedContainer(keep bool) error {
 // logNotStarted says why a rerun started no worker. The run folder is what a
 // cleanup is retried from: deleting it is no advice before that is done.
 func (r *Run) logNotStarted(stages []string) {
-	if !r.setupStarted() || CleanupOnly(stages) {
+	if !r.setupStarted() && r.EnvironmentProfile == nil || CleanupOnly(stages) {
 		return
 	}
 	or := ""
 	if r.done("archive") {
 		or = " or delete " + r.RunDir
+	}
+	if util.S(util.Get(r.stages(), "prepare", "error")) == cleanedUpFirst {
+		r.Log(fmt.Sprintf("[%s] the worker was not started: %s. "+
+			"For a fresh attempt, use a new output_dir%s", r.RunID, cleanedUpFirst, or))
+		return
+	}
+	if !r.setupStarted() {
+		r.Log(fmt.Sprintf("[%s] the worker was not started: an earlier run was stopped while it prepared the environment, "+
+			"and ajx makes it only once in one attempt. For a fresh attempt, use a new output_dir%s", r.RunID, or))
+		return
 	}
 	r.Log(fmt.Sprintf("[%s] the worker was not started: an earlier run stopped after [[setup]] had begun, "+
 		"and ajx never runs setup twice in one attempt. For a fresh attempt, use a new output_dir%s", r.RunID, or))

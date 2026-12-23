@@ -1144,6 +1144,8 @@ func WorkerProblem(state M) string {
 	stop, status := util.S(ex["stop_reason"]), util.S(stage["status"])
 	code, hasCode := util.Num(ex["exit_code"])
 	switch {
+	case util.S(ex["runner_problem"]) != "":
+		return util.S(ex["runner_problem"])
 	case util.Truthy(ex["timed_out"]) || stop == "timeout":
 		return "the worker reached the time limit"
 	case util.Truthy(ex["interrupted"]) || stop == "interrupted" || status == "interrupted":
@@ -1172,7 +1174,22 @@ const ChecksProveNothing = "the checks passed, but they do not show that the wor
 // "worker_failed", never "succeeded". They can hold on the starting files
 // ("the tests still pass"), so they do not show that the task was done. Every
 // reader goes through it, so a folder an older ajx made reads the same way.
+//
+// A verdict counts only while no later check was begun: one that was cut, that
+// failed to run or that still runs leaves "check_cut", never the older verdict.
 func TaskOutcome(outcome any, state M) any {
+	if status := util.S(util.Get(state, "stages", "verify", "status")); util.Truthy(outcome) &&
+		(status == "running" || status == "interrupted" || status == "error") {
+		return "check_cut"
+	}
+	return CheckedOutcome(outcome, state)
+}
+
+// CheckCut explains a "check_cut" outcome.
+const CheckCut = "the last check has not finished, so an earlier result does not count; `ajx run <trial>` asks again, or says why it cannot"
+
+// CheckedOutcome is the outcome that finished checks give.
+func CheckedOutcome(outcome any, state M) any {
 	if outcome == "succeeded" && WorkerProblem(state) != "" {
 		return "worker_failed"
 	}

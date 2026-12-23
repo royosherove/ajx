@@ -79,8 +79,8 @@ path = "where"
 run = 'test -e WORLD/go || { kill -INT $PPID; sleep 30; }; test -e "$(cat where)/where"'
 `, []step{
 			{first, "", "exit=130 <nil> <nil>/<nil> teardown=ok asked=0"},
-			{"", "go", "exit=1 <nil> <nil>/<nil> teardown=ok asked=0"},
-			{"verify,render", "", "exit=1 succeeded 1/1 teardown=ok asked=0"},
+			{"", "go", "exit=1 succeeded 1/1 teardown=ok asked=0"},
+			{"verify,render", "", "exit=2 succeeded 1/1 teardown=ok asked=0 each has its verdict from before the cleanup"},
 		}, "pwd > where"},
 		"stopped in a check when a server has ended": {`[[verify]]
 run = 'test -e WORLD/go || { kill -INT $PPID; sleep 30; }; kill -0 $(cat pid)'

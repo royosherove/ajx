@@ -228,15 +228,19 @@ func (s *Session) set(key string, v any) {
 
 func (s *Session) run(ctx context.Context) int {
 	o := s.o
+	output := "" // its links are followed once: one that is changed later must not lead the run elsewhere
+	if o.Output != "" {
+		output = spec.Resolve(o.Output)
+	}
 	// Where the result goes is known before anything can fail.
 	s.mu.Lock()
 	s.paths.result, s.paths.junit = abs(o.Result), abs(o.JUnit)
 	if o.Output != "" {
 		if s.paths.result == "" {
-			s.paths.result = filepath.Join(abs(o.Output), "ci-result.json")
+			s.paths.result = filepath.Join(output, "ci-result.json")
 		}
 		if s.paths.junit == "" {
-			s.paths.junit = filepath.Join(abs(o.Output), "junit.xml")
+			s.paths.junit = filepath.Join(output, "junit.xml")
 		}
 	}
 	s.mu.Unlock()
@@ -246,13 +250,13 @@ func (s *Session) run(ctx context.Context) int {
 	if o.Output != "" {
 		// Before the folder is claimed: a refusal for any reason must not put
 		// its result files among the trial's own.
-		if problem := spec.OutputDirProblem(o.Trial, "", abs(o.Output)); problem != "" {
+		if problem := spec.OutputDirProblem(o.Trial, "", output); problem != "" {
 			s.mu.Lock()
-			s.paths.out = abs(o.Output) // a refused output folder gets no result file
+			s.paths.out = output // a refused output folder gets no result file
 			s.mu.Unlock()
 			return s.refuseOutput(spec.Errorf("--output %s", problem))
 		}
-		if err := s.claimOutput(abs(o.Output)); err != nil {
+		if err := s.claimOutput(output); err != nil {
 			return s.refuseOutput(err)
 		}
 	}
@@ -286,7 +290,7 @@ func (s *Session) run(ctx context.Context) int {
 		return s.finish(Inconclusive, ExitInvalid, reason("invalid_config", SevInconclusive, err.Error(), nil))
 	}
 	s.sp = sp
-	out := abs(o.Output)
+	out := output
 	if out == "" {
 		out = util.S(util.Get(sp, "trial", "output_dir"))
 	}
@@ -508,7 +512,7 @@ type RunRecord struct {
 	ID, Cell       string
 	Rep            int
 	Dir            string
-	Outcome        string // passed | failed | error | missing | interrupted | untrusted | not_run | worker_failed
+	Outcome        string // passed | failed | error | missing | interrupted | untrusted | not_run | worker_failed | check_cut
 	WorkerProblem  string // why the worker did not end well ("" = it did)
 	Verify         util.M
 	StageErrors    []util.M
@@ -599,8 +603,8 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 		r.Outcome = "passed"
 	case outcome == "failed" || outcome == "partial":
 		r.Outcome = "failed"
-	case outcome == "not_run":
-		r.Outcome = "not_run"
+	case outcome == "not_run", outcome == "check_cut":
+		r.Outcome = outcome
 	case interrupted:
 		r.Outcome = "interrupted"
 	default:
@@ -685,6 +689,7 @@ var unknownReason = map[string][2]string{
 		"(a check that prints such words on purpose: set allow_auth_errors = true on it)"},
 	"not_run":       {"verification_missing", "no verification checks ran for this attempt"},
 	"worker_failed": {"worker_failed", envcheck.ChecksProveNothing},
+	"check_cut":     {"verification_cut", envcheck.CheckCut},
 }
 
 // notMade names the checks that could not be made, and why the first was not; "" when all were.

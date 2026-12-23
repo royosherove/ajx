@@ -246,6 +246,9 @@ func (r *Run) skip(stage string) bool {
 	if stage == "prepare" && r.setupStarted() && isTerminal(st) {
 		return true
 	}
+	if stage == "prepare" && st == "interrupted" {
+		return SetupMayHaveRun(r.Spec, r.State) // cut before any setup: as after a kill, it is prepared again
+	}
 	if st == "interrupted" && util.Contains(RedoWhenInterrupted, stage) {
 		return false // e.g. Stop during reporting: finish the report instead of leaving it half written
 	}
@@ -333,6 +336,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		if len(unknown) > 0 {
 			return r.State, valueErr("unknown stage(s) %s; stages are %s", pyList(unknown), pyList(Stages))
 		}
+	}
+	if err := r.cleanupCounts(stages, keepWorkspace); err != nil {
+		return r.State, err
 	}
 	if r.setupStarted() && isTerminal(r.Status("prepare")) && !r.done("prepare") && util.Contains(stages, "teardown") {
 		delete(r.stages(), "teardown") // asked for by name: repeat it, also when a signal cut it
@@ -434,22 +440,16 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	if keepWorkspace {
 		wanted = without(wanted, "archive")
 	}
-	if isTerminal(r.Status("execute")) && !r.done("teardown") && !util.Contains(wanted, "teardown") {
-		wanted = append(wanted, "teardown") // a crash between execute and teardown must still tear down
-	}
+	wanted = r.inOrder(wanted)
 	r.wanted = wanted
+	redo := []string(nil) // checks that were asked again: the report was made with the older ones
 	// A plain rerun that tells the journey or extracts the asks again (they had failed) also does
 	// again what is made from them: finished asks or a finished report would still show the failure.
 	stale := func(stage string) bool {
 		return len(stages) == 0 && (stage == "extract" && r.retold || (stage == "measure" || stage == "render") && r.remade)
 	}
 	for _, stage := range Stages {
-		if stage == "verify" && len(stages) == 0 && r.Status(stage) == "interrupted" {
-			_, refusal := r.checkAgain() // a plain rerun does not ask them again: say how to get a verdict
-			r.Log(fmt.Sprintf("[%s] %s", r.RunID, util.OrStr(refusal, "its checks were stopped before each had a verdict; "+
-				"to get one: `ajx run <trial> --runs "+r.RunID+" --stages verify,render`")))
-		}
-		if !util.Contains(wanted, stage) || r.skip(stage) && !stale(stage) {
+		if (!util.Contains(wanted, stage) || r.skip(stage) && !stale(stage)) && !util.Contains(redo, stage) {
 			continue
 		}
 		if stage == "archive" && !util.Truthy(r.State["paths"]) {
@@ -460,7 +460,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			continue
 		}
 		if stage == "verify" {
-			if _, refusal := r.checkAgain(); refusal != "" { // the checks were cut or broke, and the cleanup ran since
+			if refusal := r.checksRefused(); refusal != "" { // the checks were cut or broke, and the cleanup ran since
 				r.Log(fmt.Sprintf("[%s] %s", r.RunID, refusal))
 				continue
 			}
@@ -474,6 +474,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			if err == nil && !r.interrupted() {
 				err = r.mark(stage, "done", nil)
 			}
+		}
+		if err == nil && stage == "verify" && isFile(filepath.Join(r.RunDir, "run.json")) {
+			redo = []string{"measure", "render"}
 		}
 		if err == nil && !r.interrupted() {
 			continue
@@ -490,6 +493,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			// A lost process owner is not a normal task failure. Verification
 			// and reporting must not race a worker whose stop is uncertain.
 			if serr := r.ensureWorkerStopped(); serr != nil {
+				r.logContainer()
 				return r.State, serr
 			}
 		}

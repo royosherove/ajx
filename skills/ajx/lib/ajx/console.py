@@ -41,7 +41,7 @@ from pathlib import Path
 from . import base, envcheck, export as exportmod, inputfiles, known_values, plan_edit, plugins, runner, spec as specmod
 from . import model_catalog, worker_owner
 from .report_ui import LABELS, STATUSES
-from .util import SKILL_ROOT, edited_page, file_id, kept_pages, now, own_folder, parse_ts, sha256_bytes
+from .util import SKILL_ROOT, edited_page, file_id, kept_pages, now, own_folder, parse_ts, same_process, sha256_bytes
 
 # This program's own launcher. A release package keeps it as bin/ajx-python; bin/ajx is the native program there.
 AJX_BIN = SKILL_ROOT / "bin" / "ajx-python"
@@ -343,8 +343,10 @@ def output_dir(trial, spec=None):
     """Where this trial's runs write. The file can be edited, broken or deleted after a run started: while the
     run goes on that is the run's own folder, and with a file that cannot be read the last run's."""
     out = _configured_output(trial, spec)
-    if (_lock(out) or {}).get("alive"):
-        return out
+    lock = _lock(out, specmod.output_name(trial, _output_name(trial))) or {}
+    if lock.get("alive"):
+        at = lock.get("output")   # set when a link that led there was changed under the run
+        return Path(at) if at and Path(at).is_dir() else out
     live = _live_output(trial)
     if live or spec or _has_file(out / "matrix-plan.json"):
         return live or out
@@ -354,13 +356,18 @@ def output_dir(trial, spec=None):
 def _configured_output(trial, spec=None):
     if spec:
         return Path(spec["trial"]["output_dir"])
+    return Path(os.path.realpath(_output_name(trial)))
+
+
+def _output_name(trial):
+    """The path that the trial file names, before its links are followed."""
     raw = _raw(trial).get("trial") or {}
     base_dir = Path(trial).parent
     product, tid = str(raw.get("product") or "product"), str(raw.get("id") or "trial")
     if specmod.product_folder_problem(f"{product}/{tid}"):   # the trial is refused; its page must not read a folder elsewhere
         product, tid = "product", "trial"
     default = specmod.default_output_dir(base_dir, product, tid.lstrip("/"))
-    return (base_dir / str(raw.get("output_dir") or default)).resolve()
+    return str(base_dir / str(raw.get("output_dir") or default))
 
 
 def prompt_path(trial, spec=None):
@@ -667,7 +674,7 @@ def _own_job(trial, e):
 
 def _job_alive(e):
     verb = "report" if e.get("job") == "report" else "run"
-    return e.get("host") == socket.gethostname() and _alive(e["pid"]) and _is_ajx(e["pid"], verb) is not False
+    return e.get("host") == socket.gethostname() and same_process(e) and _is_ajx(e["pid"], verb) is not False
 
 
 _ATTEMPT_LINE = re.compile(r"(?m)^(\[[0-9:]+\] )?\[[^\]\s]+-r[0-9]+\] ")
@@ -695,7 +702,8 @@ def _refusal(trial, log):
 def _verified_words(run):
     """An attempt's verified outcome for a sentence."""
     outcome = (run.get("verify") or {}).get("outcome") or "not verified"
-    return "not verified (the worker failed)" if outcome == "worker_failed" else outcome
+    return {"worker_failed": "not verified (the worker failed)",
+            "check_cut": "not verified (the last check has not finished)"}.get(outcome, outcome)
 
 
 def _job_summary(trial, job, code, log=None):
@@ -764,12 +772,12 @@ def reconcile(trial, entries, skip=()):
     return changed
 
 
-def _lock(out):
-    info = runner.lock_record(out, read_json)
+def _lock(out, named=None):
+    info = runner.lock_record(out, read_json, named)
     if not isinstance(info, dict):
         return None
     same = info.get("host") == socket.gethostname()
-    alive = same and _alive(info.get("pid")) and (
+    alive = same and same_process(info) and (
         _is_ajx(info.get("pid"), "run") is not False or _is_ajx(info.get("pid"), "ci") is not False)
     return {**info, "alive": alive, "same_host": same}
 
@@ -803,7 +811,7 @@ def active_job(trial, entries, out):
     for e in reversed(started):
         if e["n"] not in finished and _own_job(trial, e) and _job_alive(e):
             return e
-    lock = _lock(out)
+    lock = _lock(out, specmod.output_name(trial, _output_name(trial)))
     if lock and lock["alive"]:
         return {"job": "run", "pid": lock["pid"], "at": lock.get("at"), "actor": "outside",
                 "command": "ajx run (started outside the console)", "outside": True}
@@ -818,20 +826,46 @@ def launch(trial, job, args, actor, **fields):
         proc = subprocess.Popen([sys.executable, str(AJX_BIN), *args], cwd=str(Path(trial).parent),
                                 stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
                                 start_new_session=True, env=_job_env())
-    entry = record(trial, actor, "job_started", journal_ino=file_id(state_dir(trial))[1], job=job, pid=proc.pid, host=socket.gethostname(),
+    entry = record(trial, actor, "job_started", journal_ino=file_id(state_dir(trial))[1], job=job, pid=proc.pid,
+                   started=worker_owner.process_start(proc.pid)[0], host=socket.gethostname(),
                    command=_display(args), log=log.name, **fields)
     return proc, entry
 
 
-def _run_cli(args, timeout, cwd, env=None):
-    argv = [sys.executable, str(AJX_BIN), *args]
-    try:
-        p = subprocess.run(argv, cwd=str(cwd), capture_output=True, text=True, timeout=timeout,
-                           stdin=subprocess.DEVNULL, env={**_job_env(), **(env or {})})
-        output, code, timed_out = (p.stdout or "") + (p.stderr or ""), p.returncode, False
-    except subprocess.TimeoutExpired as exc:
-        parts = [x.decode("utf-8", "replace") if isinstance(x, bytes) else (x or "") for x in (exc.stdout, exc.stderr)]
-        output, code, timed_out = "".join(parts) + f"\n(timed out after {timeout}s)", None, True
+# How long a command of _run_cli gets to end what it runs itself (doctor: the person's [[preflight]]).
+# `ajx console stop` waits for 5 seconds.
+CHECK_ENDS = 3
+
+
+def _run_cli(args, timeout, cwd, env=None, stop=None, started=None):
+    """Run `ajx <args>` to its end, or until the event `stop` is set. started is given its pid."""
+    process = subprocess.Popen([sys.executable, str(AJX_BIN), *args], cwd=str(cwd), text=True, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={**_job_env(), **(env or {})})
+    if started:
+        started(process.pid)
+    deadline, timed_out, killed = time.monotonic() + timeout, False, False
+    while True:
+        try:
+            parts = process.communicate(timeout=min(0.1, max(deadline - time.monotonic(), 0.01)))
+            break
+        except subprocess.TimeoutExpired as exc:
+            parts = exc.stdout, exc.stderr
+        if killed:  # what it left can hold its output open
+            process.wait()
+            break
+        ending = stop is not None and stop.is_set()
+        if ending or time.monotonic() >= deadline:
+            if timed_out:
+                process.kill()
+                killed = True
+            else:
+                process.terminate()  # KILL would leave its commands running
+                process.send_signal(signal.SIGCONT)  # Ctrl-Z of a foreground console freezes it too
+            timed_out, stop, deadline = True, None, time.monotonic() + (1 if killed else CHECK_ENDS)
+    output = "".join(x.decode("utf-8", "replace") if isinstance(x, bytes) else (x or "") for x in parts)
+    code = None if timed_out else process.returncode
+    if timed_out:
+        output += f"\n(timed out after {timeout}s)"
     return {"command": _display(args), "exit_code": code, "timed_out": timed_out, "output": _clip(output, 40000)}
 
 
@@ -846,7 +880,7 @@ def readiness(trial, current_plan=None):
     r = dict(r) if isinstance(r, dict) else {}
     if not r:
         return {"status": "unknown", "current": False}
-    if r.get("status") == "checking" and not _alive(r.get("pid")):
+    if r.get("status") == "checking" and not same_process(r) and not same_process(_step(r)):
         r["status"], current_plan = "unknown", None   # it never said anything about this plan
     r["current"] = bool(current_plan) and r.get("plan") == current_plan
     return r
@@ -858,16 +892,60 @@ _PROBLEM = re.compile(r"NOT READY|FAILED|PROBLEMS|WARNING|trial file error|error
 DOCTOR_UNCHECKED = 4  # `ajx doctor`: no check failed, and it could not make them all
 
 
-def check(trial, actor="user", plan=None, env=None):
-    """`ajx validate` then `ajx doctor`, recorded for the plan they checked. `env` is added to what the two get."""
+def _step(ready):
+    """The command that a check runs now: it outlives a console that is killed."""
+    return ready["step"] if isinstance(ready.get("step"), dict) else {}
+
+
+def other_check(trial):
+    """Refuse a check while one of another process runs: the person's [[preflight]] would run twice at once.
+
+    shortcut: two processes that start one in the same instant both go on; a lock that the console and doctor
+    share if that is ever seen."""
+    r = read_json(_readiness_path(trial), {})
+    if not isinstance(r, dict) or r.get("status") != "checking":
+        return
+    if same_process(r):
+        if r["pid"] != os.getpid():
+            raise Conflict(f"a readiness check is already running (pid {r['pid']}); try again when it has ended")
+        return
+    step = _step(r)
+    if same_process(step):
+        raise Conflict(f"the readiness check of a console that is gone still runs (ajx {step.get('name')}, pid "
+                       f"{step['pid']}). It ends by itself: check again then, or end it now with: kill {step['pid']}")
+
+
+_CHECKS = []  # the checks of this process: a console waits for their end
+
+
+def check(trial, actor="user", plan=None, env=None, stop=None):
+    """`ajx validate` then `ajx doctor`, recorded for the plan they checked. `env` is added to what the two get.
+    The event `stop` ends it, and what it runs."""
+    _CHECKS.append(trial)
+    try:
+        return _check(trial, actor, plan, env, stop or threading.Event())
+    finally:
+        _CHECKS.pop()
+
+
+def _check(trial, actor, plan, env, stop):
     trial = trial_file(trial)
+    other_check(trial)
     spec, _ = load(trial)
     plan = plan or plan_sha(trial, spec)
-    _write_private(_readiness_path(trial), {"status": "checking", "plan": plan, "started_at": now(), "pid": os.getpid()})
+    checking = {"status": "checking", "plan": plan, "started_at": now(), "pid": os.getpid(),
+                "started": worker_owner.process_start(os.getpid())[0]}
+    _write_private(_readiness_path(trial), checking)
     record(trial, actor, "check_started", plan=plan[:12])
     steps, ok, unchecked = [], True, False
     for name, timeout in (("validate", 120), ("doctor", 300)):
-        res = _run_cli([name, str(trial)], timeout, trial.parent, env)
+        res = _run_cli([name, str(trial)], timeout, trial.parent, env, stop, lambda pid: _write_private(
+            _readiness_path(trial), {**checking, "step": {"name": name, "pid": pid, "at": now(),  # noqa: B023
+                                                          "started": worker_owner.process_start(pid)[0]}}))
+        if stop.is_set():
+            _readiness_path(trial).unlink(missing_ok=True)
+            record(trial, "console", "check_stopped", plan=plan[:12])
+            raise Closing
         steps.append({"name": name, **res})
         if name == "doctor" and res["exit_code"] == DOCTOR_UNCHECKED:
             unchecked = True
@@ -875,7 +953,7 @@ def check(trial, actor="user", plan=None, env=None):
             ok = False
             break
     lines = [line.strip() for s in steps for line in s["output"].splitlines()]
-    warnings = [line[len("WARNING "):] for line in lines if line.startswith("WARNING ")]
+    warnings = list(dict.fromkeys(line[len("WARNING "):] for line in lines if line.startswith("WARNING ")))  # validate and doctor can say the same
     warnings = sorted(warnings, key=lambda w: not w.startswith("NOT CHECKED "))[:12]  # those first: a start hangs on them
     problems = [line for line in lines if _PROBLEM.search(line) and not line.startswith("WARNING ")][:12]
     account = bool(spec and (spec["task"].get("identity_cmd") or spec["preflight"]))
@@ -956,7 +1034,9 @@ def _recovery(run_dir, marks, teardown, env_cleanup):
             and teardown in ("failed", "auth_errors", "skipped", "unfinished"):
         stages = "teardown,release,render,archive" if cleanup.get("status") == "deferred_teardown" else "teardown,render"
         out.append({"stages": stages, "label": STAGE_SETS[stages], "command": command(stages),
-                    "why": "Cleanup was not confirmed; resources the task created may still exist."})
+                    "why": "Cleanup was not confirmed; resources the task created may still exist."
+                    + (f" Container {cleanup['name']} was left running for it." if stages != "teardown,render"
+                       and cleanup.get("name") else "")})
     elif left:
         name = cleanup.get("name")
         out.append({"stages": "release,render", "label": STAGE_SETS["release,render"], "command": command("release,render"),
@@ -1274,7 +1354,8 @@ def _run_view(spec, out, rid, planned, feed_limit):
     owned_env = bool(cell and specmod.environment_for(spec, cell))
     prepared = (marks.get("prepare") or {}).get("status")
     # Finished means a resume can do nothing more: rendered, or a preparation that cannot be retried.
-    never_ran = prepared == "interrupted" or (prepared == "error" and (owned_env or bool(st.get("setup_started"))))
+    never_ran = (prepared == "interrupted" and (owned_env or runner.setup_may_have_run(spec, st))
+                 or prepared == "error" and (owned_env or bool(st.get("setup_started"))))
     # A resume still has the cleanup of an unfinished setup to do until that is confirmed.
     cleanup_owed = never_ran and bool(st.get("setup_started")) and (
         teardown != "ok" or (marks.get("teardown") or {}).get("status") != "done"
@@ -1283,6 +1364,8 @@ def _run_view(spec, out, rid, planned, feed_limit):
     to_start = not exec_mark.get("status") and not never_ran and not (
         prepared == "running" and (owned_env or bool(st.get("setup_started"))))
     complete = (marks.get("render") or {}).get("status") == "done" or (never_ran and not cleanup_owed)
+    if complete and cell and envcheck.task_outcome("succeeded", st) == "check_cut":
+        complete = not runner.check_still_owed(spec, cell, int(rid.rpartition("-r")[2]))
     feed, note = (_feed(spec, d, feed_limit) if exec_mark.get("status") and feed_limit > 0 else ([], None))
     asks_data = read_json(d / "asks.json", None)
     outputs, truncated = (_outputs(d, st, fixture=((spec or {}).get("task") or {}).get("fixture_dir"))
@@ -1583,7 +1666,7 @@ def _pending_start(entries, ready):
 
 
 def _process(trial, entries, job, out, ready):
-    lock = _lock(out)
+    lock = _lock(out, specmod.output_name(trial, _output_name(trial)))
     last_job = _last(entries, "job_started")
     view = {"state": "idle", "stale_lock": bool(lock and lock["same_host"] and not lock["alive"]),
             "log": (job or last_job or {}).get("log"), "log_tail": _log_tail(trial, (job or last_job or {}).get("log"))}
@@ -1635,6 +1718,7 @@ def describe(e):
     labels = {
         "stop_requested": "Asked the run to stop. AJX cleans up (teardown, release, archive) before it exits.",
         "check_started": "Checking readiness (ajx validate, then ajx doctor)",
+        "check_stopped": "Ended the readiness check, because the console was closed",
         "start_requested": "Asked to check readiness, then start",
         "prompt_edited": "Changed the task prompt",
         "trial_edited": "Edited trial.toml",
@@ -1971,6 +2055,7 @@ def preflight_start(trial, plan=None):
         raise ConsoleError("the starting files or the trial's plugins are too large to fingerprint for approval "
                            "(over 2000 files or 64 MB); start this trial with `ajx run` instead")
     _ensure_idle(trial)
+    other_check(trial)
     out = output_dir(trial, spec)
     blocked = _output(spec, out, _runs(spec, out, 0))
     if blocked["blocker"]:
@@ -2021,9 +2106,10 @@ def _approve_and_launch(trial, current, ready, actor, via, quote, accept_warning
                   plan=current[:12], via=via, runs=runs or None)
 
 
-def start(trial, *, actor, via, plan=None, quote=None, accept_warnings=False, again=None, on_launch=None, gate=None):
-    """Check readiness when it is missing for this exact plan, record approval, launch `ajx run`. `gate` is
-    of the console that starts it.
+def start(trial, *, actor, via, plan=None, quote=None, accept_warnings=False, again=None, on_launch=None, gate=None,
+          stop=None):
+    """Check readiness when it is missing for this exact plan, record approval, launch `ajx run`. `gate`
+    and the event `stop` are of the console that starts it.
     The run itself refuses to start if the plan changes after approval (--expect-plan). On a task that
     acts in an account, readiness warnings must be accepted explicitly."""
     trial = trial_file(trial)
@@ -2031,7 +2117,7 @@ def start(trial, *, actor, via, plan=None, quote=None, accept_warnings=False, ag
         _, current = preflight_start(trial, plan)
         ready = readiness(trial, current)
         if not (ready["current"] and ready.get("status") == "ready"):
-            ready = check(trial, actor)
+            ready = check(trial, actor, stop=stop)
         _may_start(ready, accept_warnings)
         with gate or contextlib.nullcontext():
             if plan_sha(trial, load(trial)[0]) != current:
@@ -2047,7 +2133,7 @@ def start(trial, *, actor, via, plan=None, quote=None, accept_warnings=False, ag
 
 
 def run_again(trial, *, actor, via, mode, plan=None, quote=None, accept_warnings=False, on_launch=None, left=False,
-              gate=None):
+              gate=None, stop=None):
     """Start a new attempt of the same task: 'same-folder' adds one attempt for each worker to this output
     folder (the settings must be unchanged, so the attempts stay comparable) and starts only that; attempts
     that were left stay left, unless `left` (Restart here). 'fresh-folder' points output_dir at a new, empty
@@ -2055,7 +2141,7 @@ def run_again(trial, *, actor, via, mode, plan=None, quote=None, accept_warnings
     trial file is not changed."""
     trial = trial_file(trial)
     try:
-        proc, entry = _again(trial, actor, via, mode, plan, quote, accept_warnings, left, gate)
+        proc, entry = _again(trial, actor, via, mode, plan, quote, accept_warnings, left, gate, stop)
     except ConsoleError as exc:
         # A new attempt that was asked for and did not start leaves a line, as a refused Start does.
         record(trial, actor, "start_blocked", reason=_clip(str(exc), 1000))
@@ -2096,13 +2182,14 @@ def _again_preflight(trial, mode, plan):
     return current, file_sha, rest
 
 
-def _again(trial, actor, via, mode, plan, quote, accept_warnings, left, gate):
+def _again(trial, actor, via, mode, plan, quote, accept_warnings, left, gate, stop):
     """Check the new attempt first, and edit the trial file only when it starts. That edit changes the plan id,
     so it proves the new id is the plan the caller named plus the edit and nothing else: the file it edits is
     the one whose id matched, the file on disk afterwards is the one it wrote, and everything else the id
     covers is unchanged."""
     current, file_sha, rest = _again_preflight(trial, mode, plan)
     spec = _ensure_idle(trial)
+    other_check(trial)
     before = _file_text(trial)
     entries, _ = read_entries(trial)
     text, kind, fields = _build_again(trial, mode, spec, before, entries)
@@ -2113,7 +2200,7 @@ def _again(trial, actor, via, mode, plan, quote, accept_warnings, left, gate):
     elif left:
         named, runs = _output(spec, out, _runs(spec, out, 0))["to_start"] + named, None
     record(trial, actor, "run_again", mode=mode, from_plan=current[:12], runs=named, pid=os.getpid())
-    ready = _check_again(trial, actor, current, text)
+    ready = _check_again(trial, actor, current, text, stop)
     _may_start(ready, accept_warnings)
     changed = Conflict("the plan changed while the new attempt was being set up; nothing was started. "
                        "Look at the plan, then run again.")
@@ -2263,14 +2350,14 @@ def _write_again(trial, mode, spec, base_sha, actor):
     return {"sha256": sha, "output_dir": fields.get("output_dir"), "attempts": fields.get("attempts")}
 
 
-def _check_again(trial, actor, plan, text):
+def _check_again(trial, actor, plan, text, stop=None):
     """The setup check for the trial as run again's edit makes it. What it finds is kept for the plan the person
     named, so the page shows it and its warnings can be accepted."""
     candidate = state_dir(trial) / f"again-{os.getpid()}-{threading.get_ident()}-{Path(trial).name}"
     try:
         candidate.write_bytes(text.encode("utf-8"))
         candidate.chmod(0o600)
-        return check(trial, actor, plan, {specmod.CANDIDATE_ENV: str(candidate)})
+        return check(trial, actor, plan, {specmod.CANDIDATE_ENV: str(candidate)}, stop)
     finally:
         candidate.unlink(missing_ok=True)
 
@@ -2817,6 +2904,7 @@ class App:
         self.last_request = time.time()
         self.lock = threading.Lock()
         self.checking = threading.Event()
+        self.closing = threading.Event()  # the console ends, and a readiness check with it
         self.gate = _Gate()   # closed once the console is: nothing starts after that
         self.shutdown = lambda: None  # set by make_server
 
@@ -2867,8 +2955,9 @@ def _restart_preflight(trial, spec, mode, plan):
         raise Conflict(f"{goes_on}the plan changed since you last looked at it (you saw {shown}, it is now "
                        f"{current[:12]}). Look at the Plan tab, then restart.")
     if mode == "same-folder" and output_dir(trial, spec) != _configured_output(trial, spec):
-        raise ConsoleError(f"{goes_on}the trial file names another output folder now, so a restart here would start "
-                           "the whole trial there. Put the old output_dir back, or restart in a fresh folder.")
+        raise ConsoleError(f"{goes_on}the trial file names another output folder now, or a link on the way there was changed, "
+                           "so a restart here would start the whole trial there. "
+                           "Put the old output_dir or link back, or restart in a fresh folder.")
     try:
         _again_preflight(trial, mode, plan)
     except ConsoleError as exc:
@@ -2954,11 +3043,12 @@ def _handler(app):
                 if app.checking.is_set():
                     raise Conflict("a readiness check is already running")
                 _ensure_idle(t)
+                other_check(t)
                 app.checking.set()
 
                 def run_check():
                     try:
-                        check(t, "user")
+                        check(t, "user", stop=app.closing)
                     finally:
                         app.checking.clear()
                 app.background(run_check)
@@ -2974,7 +3064,8 @@ def _handler(app):
                 def run_start():
                     try:
                         start(t, actor="user", via="console", plan=body.get("plan"),
-                              accept_warnings=bool(body.get("accept_warnings")), on_launch=app.watch, gate=app.gate)
+                              accept_warnings=bool(body.get("accept_warnings")), on_launch=app.watch, gate=app.gate,
+                              stop=app.closing)
                     finally:
                         app.checking.clear()
                 app.background(run_start)
@@ -3041,6 +3132,7 @@ def _handler(app):
                            pid=os.getpid())
                 else:
                     _ensure_idle(t)
+                    other_check(t)
                     _again_preflight(t, mode, plan)
                 app.checking.set()
 
@@ -3054,7 +3146,7 @@ def _handler(app):
                         time.sleep(1)
                     run_again(t, actor="user", via="console", mode=mode, plan=plan,
                               accept_warnings=bool(body.get("accept_warnings")), on_launch=app.watch, left=restart,
-                              gate=app.gate)
+                              gate=app.gate, stop=app.closing)
                 finally:
                     app.checking.clear()
             app.background(after_stop)
@@ -3332,6 +3424,10 @@ def _inherited_lock(trial):
 def _end_starts(trial, app):
     """A start that still waits or checks ends with the console: the journal says so."""
     app.gate.close()
+    app.closing.set()
+    deadline = time.monotonic() + CHECK_ENDS + 1
+    while _CHECKS and time.monotonic() < deadline:
+        time.sleep(0.02)
     if Path(trial).exists():
         if _own_start(read_entries(trial)[0]):
             _record_dropped(trial, "the console was closed", os.getpid())

@@ -630,7 +630,7 @@ func leftOutListing(names []string) string {
 func (r *Run) stillNeeded() (waits []string) {
 	ran := isTerminal(r.Status("execute"))
 	// A check that is not asked again, because its cleanup ran, needs nothing.
-	if _, refusal := r.checkAgain(); refusal == "" && len(util.List(r.Spec["verify"])) > 0 && ran && r.Status("verify") != "done" {
+	if len(util.List(r.Spec["verify"])) > 0 && ran && r.Status("verify") != "done" && r.checksRefused() == "" {
 		waits = append(waits, "verify")
 	}
 	if len(util.List(r.Spec["teardown"])) > 0 && (r.setupStarted() || ran) && util.Get(r.State, "teardown", "status") != "ok" && !render.TeardownGone(r.State) {

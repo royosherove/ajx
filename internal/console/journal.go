@@ -10,7 +10,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -189,7 +191,7 @@ func jobAlive(e M) bool {
 	if e["job"] == "report" {
 		verb = "report"
 	}
-	return util.S(e["host"]) == hostname() && alive(e["pid"]) && isAjx(e["pid"], verb) != 0
+	return util.S(e["host"]) == hostname() && recordRuns(e) && isAjx(e["pid"], verb) != 0
 }
 
 var (
@@ -224,10 +226,14 @@ func refusal(trial string, log any) (reason string, touched bool) {
 
 // verifiedWords is an attempt's verified outcome for a sentence.
 func verifiedWords(run M) string {
-	if outcome := pstr(util.Get(run, "verify", "outcome")); outcome != "worker_failed" {
+	switch outcome := pstr(util.Get(run, "verify", "outcome")); outcome {
+	case "worker_failed":
+		return "not verified (the worker failed)"
+	case "check_cut":
+		return "not verified (the last check has not finished)"
+	default:
 		return util.OrStr(outcome, "not verified")
 	}
-	return "not verified (the worker failed)"
 }
 
 // jobSummary is what a finished command left behind, in words, rather than its exit code.
@@ -342,13 +348,13 @@ func reconcile(trial string, entries []M, skip map[int]bool) bool {
 	return changed
 }
 
-func lockInfo(out string) M {
-	info, err := runner.LockRecord(out)
+func lockInfo(out string, named ...string) M {
+	info, err := runner.LockRecord(out, named...)
 	if err != nil || info == nil {
 		return nil
 	}
 	same := util.S(info["host"]) == hostname()
-	isAlive := same && alive(info["pid"]) && (isAjx(info["pid"], "run") != 0 || isAjx(info["pid"], "ci") != 0)
+	isAlive := same && recordRuns(info) && (isAjx(info["pid"], "run") != 0 || isAjx(info["pid"], "ci") != 0)
 	res := util.Copy(info)
 	res["alive"] = isAlive
 	res["same_host"] = same
@@ -365,7 +371,7 @@ func activeJob(trial string, entries []M, out string) M {
 			return e
 		}
 	}
-	if lock := lockInfo(out); lock != nil && util.Truthy(lock["alive"]) {
+	if lock := lockInfo(out, lockName(trial)); lock != nil && util.Truthy(lock["alive"]) {
 		return M{"job": "run", "pid": lock["pid"], "at": lock["at"], "actor": "outside",
 			"command": "ajx run (started outside the console)", "outside": true}
 	}
@@ -393,8 +399,10 @@ func launch(trial, job string, args []string, actor string, fields M) (*exec.Cmd
 	if err := cmd.Start(); err != nil {
 		return nil, nil, err
 	}
+	since, _ := util.ProcessStart(cmd.Process.Pid)
 	_, ino := util.FileID(StateDir(trial))
-	all := M{"journal_ino": ino, "job": job, "pid": cmd.Process.Pid, "host": hostname(), "command": display(args), "log": filepath.Base(log)}
+	all := M{"journal_ino": ino, "job": job, "pid": cmd.Process.Pid, "started": since, "host": hostname(), "command": display(args),
+		"log": filepath.Base(log)}
 	for k, v := range fields {
 		all[k] = v
 	}
@@ -402,19 +410,37 @@ func launch(trial, job string, args []string, actor string, fields M) (*exec.Cmd
 	return cmd, entry, nil
 }
 
-// runCLI runs `ajx <args>` to completion and returns M{command, exit_code, timed_out, output}.
-func runCLI(args []string, timeout time.Duration, cwd string, env ...string) M {
+// checkEnds is how long a command of runCLI gets to end what it runs itself
+// (doctor: the person's [[preflight]]). `ajx console stop` waits for 5 seconds.
+const checkEnds = 3 * time.Second
+
+// runCLI runs `ajx <args>` to completion, or until ctx ends, and returns
+// M{command, exit_code, timed_out, output}. started (or nil) is given its pid.
+func runCLI(ctx context.Context, args []string, timeout time.Duration, cwd string, started func(pid int), env ...string) M {
 	argv := append(ajxCommand(), args...)
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Cancel = func() error { // KILL would leave its commands running
+		err := cmd.Process.Signal(syscall.SIGTERM)
+		// Ctrl-Z of a foreground console freezes it too: wake it, as terminate does.
+		_ = cmd.Process.Signal(syscall.SIGCONT)
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		return err
+	}
 	cmd.Dir = cwd
 	cmd.Env = append(util.EnvList(jobEnv()), env...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	cmd.WaitDelay = 5 * time.Second
-	err := cmd.Run()
+	cmd.WaitDelay = checkEnds
+	err := cmd.Start()
+	if err == nil {
+		if started != nil {
+			started(cmd.Process.Pid)
+		}
+		err = cmd.Wait()
+	}
 	output := strings.ToValidUTF8(stdout.String()+stderr.String(), "�")
 	var code any
 	timedOut := false
@@ -444,7 +470,7 @@ func readiness(trial, currentPlan string) M {
 	if len(r) == 0 {
 		return M{"status": "unknown", "current": false}
 	}
-	if r["status"] == "checking" && !alive(r["pid"]) {
+	if r["status"] == "checking" && !recordRuns(r) && !recordRuns(util.MapOr(r["step"])) {
 		r["status"], currentPlan = "unknown", "" // it never said anything about this plan
 	}
 	r["current"] = currentPlan != "" && util.S(r["plan"]) == currentPlan
@@ -457,20 +483,57 @@ var problemRe = regexp.MustCompile(`(?i)NOT READY|FAILED|PROBLEMS|WARNING|trial 
 // could not make them all.
 const doctorUnchecked = 4
 
-// check runs `ajx validate` then `ajx doctor`, recorded for the plan they checked.
-func check(trial, actor string) (M, error) {
+// checksRunning counts the checks of this process: a console waits for their end.
+var checksRunning atomic.Int32
+
+// otherCheck refuses a check while one of another process runs: the person's
+// [[preflight]] would run twice at once.
+// shortcut: two processes that start one in the same instant both go on; a lock
+// that the console and doctor share if that is ever seen.
+func otherCheck(trial string) error {
+	r := readMap(readinessPath(trial))
+	if r["status"] != "checking" {
+		return nil
+	}
+	if recordRuns(r) {
+		if pid, _ := intOf(r["pid"]); pid == os.Getpid() {
+			return nil
+		}
+		return Conflict("a readiness check is already running (pid %s); try again when it has ended", py(r["pid"]))
+	}
+	step := util.MapOr(r["step"])
+	if !recordRuns(step) {
+		return nil
+	}
+	return Conflict("the readiness check of a console that is gone still runs (ajx %s, pid %s). It ends by itself: "+
+		"check again then, or end it now with: kill %s", py(step["name"]), py(step["pid"]), py(step["pid"]))
+}
+
+// check runs `ajx validate` then `ajx doctor`, recorded for the plan they
+// checked. The end of ctx (nil: none) ends it, and what it runs.
+func check(ctx context.Context, trial, actor string) (M, error) {
 	trial, err := TrialFile(trial)
 	if err != nil {
 		return nil, err
 	}
 	sp, _ := load(trial)
-	return checkPlan(trial, actor, planSha(trial, sp))
+	return checkPlan(ctx, trial, actor, planSha(trial, sp))
 }
 
 // checkPlan is check for the plan with this id; env is added to what the two commands get.
-func checkPlan(trial, actor, plan string, env ...string) (M, error) {
+func checkPlan(ctx context.Context, trial, actor, plan string, env ...string) (M, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	checksRunning.Add(1)
+	defer checksRunning.Add(-1)
+	if err := otherCheck(trial); err != nil {
+		return nil, err
+	}
 	sp, _ := load(trial)
-	_ = writePrivate(readinessPath(trial), M{"status": "checking", "plan": plan, "started_at": util.Now(), "pid": os.Getpid()})
+	since, _ := util.ProcessStart(os.Getpid())
+	checking := M{"status": "checking", "plan": plan, "started_at": util.Now(), "pid": os.Getpid(), "started": since}
+	_ = writePrivate(readinessPath(trial), checking)
 	record(trial, actor, "check_started", M{"plan": util.Clip(plan, 12)})
 	var steps []any
 	ok, unchecked := true, false
@@ -478,7 +541,17 @@ func checkPlan(trial, actor, plan string, env ...string) (M, error) {
 		name    string
 		timeout time.Duration
 	}{{"validate", 120 * time.Second}, {"doctor", 300 * time.Second}} {
-		res := runCLI([]string{step.name, trial}, step.timeout, filepath.Dir(trial), env...)
+		res := runCLI(ctx, []string{step.name, trial}, step.timeout, filepath.Dir(trial), func(pid int) {
+			// It outlives a console that is killed: the next one finds it by this.
+			since, _ := util.ProcessStart(pid)
+			checking["step"] = M{"name": step.name, "pid": pid, "started": since, "at": util.Now()}
+			_ = writePrivate(readinessPath(trial), checking)
+		}, env...)
+		if ctx.Err() != nil {
+			_ = os.Remove(readinessPath(trial))
+			record(trial, "console", "check_stopped", M{"plan": util.Clip(plan, 12)})
+			return nil, errClosing
+		}
 		entry := M{"name": step.name}
 		for k, v := range res {
 			entry[k] = v
@@ -502,9 +575,9 @@ func checkPlan(trial, actor, plan string, env ...string) (M, error) {
 	for _, line := range lines {
 		if strings.HasPrefix(line, "WARNING NOT CHECKED ") { // these come first: a start hangs on them
 			open = append(open, line[len("WARNING "):])
-		} else if strings.HasPrefix(line, "WARNING ") {
+		} else if strings.HasPrefix(line, "WARNING ") && !slices.Contains(warnings, any(line[len("WARNING "):])) { // validate and doctor can say the same
 			warnings = append(warnings, line[len("WARNING "):])
-		} else if problemRe.MatchString(line) && len(problems) < 12 {
+		} else if !strings.HasPrefix(line, "WARNING ") && problemRe.MatchString(line) && len(problems) < 12 {
 			problems = append(problems, line)
 		}
 	}

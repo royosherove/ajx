@@ -34,6 +34,36 @@ def now():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+def say(ctx, text):
+    """Tell the person watching the run something, when anybody listens."""
+    if ctx.get("log"):
+        ctx["log"](known_values.hide(text))
+
+
+def one_line(text, limit):
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
+def end_of(path, limit):
+    """The last `limit` characters of a text file, "" when it cannot be read."""
+    try:
+        return Path(path).read_text(encoding="utf-8", errors="replace")[-limit:]
+    except OSError:
+        return ""
+
+
+_DOCKER_TROUBLE = re.compile(
+    r'(?m)^(?:time="[^"]*" level=error msg=")?(?:Error response from daemon|error during connect|'
+    r"Cannot connect to the Docker daemon|error waiting for|unexpected EOF|OCI runtime exec failed|(?:read|write) unix ).*$")
+
+
+def docker_client_words(stderr):
+    """The lines of an error output that the docker client itself writes when a container or a command did not end
+    by its own, in one line; "" when there are none. Nothing of what the program wrote is in it."""
+    return one_line(" ".join(_DOCKER_TROUBLE.findall(stderr or "")), 600)
+
+
 def parse_ts(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
@@ -42,6 +72,36 @@ def seconds_between(a, b):
     if not a or not b:
         return None
     return round((parse_ts(b) - parse_ts(a)).total_seconds(), 3)
+
+
+def same_process(record):
+    """Whether the process that a record of ajx names (pid, started, at) still runs. Its number alone says nothing:
+    after a restart of the machine or the container, or some time later, another process has it, this one perhaps.
+    `started` is what worker_owner.process_start gave when the record was made. A record of an older ajx has none;
+    what started after it was made is then another process."""
+    try:
+        pid = int(record.get("pid") or 0)
+        if pid <= 0:
+            return False
+        os.kill(pid, 0)
+    except PermissionError:
+        pass
+    except (OSError, TypeError, ValueError, OverflowError):
+        return False
+    try:  # ended, and its parent has not collected it: in a container whose first process collects nobody, for good
+        with open(f"/proc/{pid}/stat", "rb") as fh:
+            if fh.read().rpartition(b")")[2].split()[0] in (b"Z", b"X"):
+                return False
+    except (OSError, IndexError):
+        pass  # no /proc, or it ended just now
+    began, since = worker_owner.process_start(pid)
+    if not began or record.get("started"):
+        return not began or began == record["started"]
+    try:
+        made = parse_ts(str(record.get("at") or record.get("started_at"))).timestamp()
+    except (ValueError, OverflowError):
+        return True
+    return since < made + 10  # the system's own start times are rounded, and a clock is set
 
 
 def sha256_bytes(data):

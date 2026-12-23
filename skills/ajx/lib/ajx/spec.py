@@ -83,6 +83,12 @@ def default_output_dir(base, product, trial_id):
     return Path(os.path.normpath(base / "ajx-reports" / inside))
 
 
+def output_name(path, written):
+    """The name under which a run of the trial file at path is found by the output path as written, also when a link
+    in it leads elsewhere now. With the trial file in it: another trial may write by the same link."""
+    return "/" + os.path.normpath(written).lstrip("/") + "\0" + str(path)
+
+
 def output_dir_problem(trial_file, prompt_path, output_dir):
     """Why a run must not write into output_dir, or "". A run saves the plan, the reports and a copy of
     the prompt (task-prompt.md) there, so the folder must be neither the trial's own nor one where
@@ -228,7 +234,8 @@ def _load(path, raw, cleanup_only, readiness, starts):
     _need(trial["repetitions"] >= 1, "trial.repetitions must be >= 1")
     _need(trial["parallel"] >= 1, "trial.parallel must be >= 1")
     _need(trial["timeout_seconds"] >= 1 and trial["narrate_timeout_seconds"] >= 1, "timeouts must be >= 1 second")
-    trial["output_dir"] = str((base / trial["output_dir"]).resolve())
+    written = base / trial["output_dir"]
+    trial["output_dir"] = os.path.realpath(written)   # resolve() of Python 3.11 breaks on a link that leads to itself
     trial["workspace_root"] = str(Path(trial["workspace_root"]).expanduser().resolve())
 
     saved_plan = (read_json(Path(trial["output_dir"]) / "matrix-plan.json", {}) or {}) if cleanup_only else {}
@@ -347,6 +354,7 @@ def _load(path, raw, cleanup_only, readiness, starts):
         "_configuration_environment": environments.normalize_profiles(
             {"ajx-local": {"backend": "local"}}, base)["ajx-local"],
         "_cleanup_only": cleanup_only,
+        "_output_name": output_name(path, written),
     }
 
     seen = set()
@@ -979,6 +987,27 @@ def lifetime_warnings(spec, plan):
     return list(dict.fromkeys(out))
 
 
+_HERE_URL = re.compile(r"(?i)^[^:/]+://(?:[^/@]*@)?(?:localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[::1?\])(?::([^/?#]*))?(?:[/?#]|$)")
+
+
+def http_check_warnings(spec, plan):
+    """Each http check that asks this machine by a local address for a planned worker that lives in a container: no
+    port of such a container is open here. Silent when a setup command on this machine names the port, for the
+    server can then be here."""
+    cells = sorted({c["id"] for c, _ in plan if (environment_for(spec, c) or {}).get("backend") == "container"})
+    out = []
+    for check in spec["verify"] if cells else ():
+        found = _HERE_URL.match(str(check.get("url") or "")) if check["type"] == "http" else None
+        if not found or any(cmd.get("location") == "host" and (found[1] or "") in cmd["run"] for cmd in spec["setup"]):
+            continue
+        out.append(f"the http check {check['name']!r} asks {check['url']} on this machine, but the worker of "
+                   f"{'cells' if len(cells) > 1 else 'cell'} {', '.join(cells)} is in a container, and no port of it is open "
+                   "here: a server inside it is never reached, so right work counts as wrong. Ask from inside: "
+                   f"type = \"shell\", location = \"environment\", run = \"curl -fsS {check['url']}\" (with a program that "
+                   "the image has)")
+    return out
+
+
 def run_plan(spec, only_cells=None):
     """Interleaved, seeded order: every cell once for rep 1 (shuffled), then rep 2, ...
     `only_cells` may name a cell or the id of a `models = [...]` group."""
@@ -1020,7 +1049,7 @@ def _own_folders(spec):
     """The folders ajx writes for this trial, resolved: the output folder, the default report folder and the
     console's state folder beside the trial file, the workspace root and the temp folder."""
     base = Path(spec.get("path") or ".").parent
-    return (str(Path(spec["trial"]["output_dir"]).resolve()), str((base / "ajx-reports").resolve()),
+    return (os.path.realpath(spec["trial"]["output_dir"]), os.path.realpath(base / "ajx-reports"),
             str((base / ".ajx-console").resolve()), str(Path(spec["trial"]["workspace_root"]).resolve()),
             # As the Go CLI's os.TempDir(): TMPDIR or /tmp, with no probing of other folders.
             str(Path(os.environ.get("TMPDIR") or "/tmp").resolve()))

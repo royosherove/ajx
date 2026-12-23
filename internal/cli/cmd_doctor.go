@@ -238,6 +238,11 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 		if err != nil {
 			return 1, err
 		}
+		unreachable := spec.HTTPCheckWarnings(sp, plan)
+		for _, w := range unreachable {
+			r.line("    WARNING %s", w)
+		}
+		r.doc["check_warnings"] = strs(unreachable)
 		settings := spec.CellWarnings(sp, plan)
 		for _, w := range settings {
 			r.line("    WARNING %s", w)
@@ -270,7 +275,7 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			path := util.S(util.Get(sp, "trial", key))
 			problem := doctorDirectory(path)
 			if problem == "" && key == "output_dir" && !r.ci {
-				err := runner.LockError(path)
+				err := runner.LockError(path, util.S(sp["_output_name"]))
 				if err == nil {
 					st, statErr := os.Stdout.Stat()
 					err = runner.DoctorOutputError(sp, statErr == nil && st.Mode()&os.ModeNamedPipe != 0)

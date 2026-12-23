@@ -1043,8 +1043,7 @@ func otherRunner(out string) bool {
 	if pid <= 0 || pid == os.Getpid() || lock["host"] != host {
 		return false
 	}
-	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
+	return util.SameProcess(pid, util.S(lock["started"]), util.S(lock["at"]))
 }
 
 func (t *commandTimes) during(at time.Time) bool {
