@@ -1384,7 +1384,7 @@ func (r *Run) stageVerify() (err error) {
 				said = "passed"
 			}
 			res["passed"], res["not_made"] = false, true
-			res["detail"] = "could not check: before it was asked, what the worker left had been ended or cleaned up (by ajx, or by a restart), " +
+			res["detail"] = "could not check: before it was asked, what the worker or its setup left had been ended or cleaned up (by ajx, or by a restart), " +
 				"so it means nothing that it " + said + " (" + util.Str(res["detail"]) + ")"
 		}
 		rec := M{"type": check["type"], "scope": check["scope"]}

@@ -425,7 +425,7 @@ def command_values(spec, cell):
 # written anew by each run.
 OLDER_TRIAL = "older_trial_sha256"
 OLDER_PLAN = "older_planned_at"   # when that plan was written
-OLDER_RAN = "changed after this attempt began, and an older ajx ran since without a record of the first [env] and [auth] values"
+OLDER_RAN = "is newer than this attempt, so it may have changed, and an older ajx ran since without a record of the first [env] and [auth] values"
 CANNOT_TELL = "ajx cannot tell whether its commands would get the same values: "
 
 
@@ -434,10 +434,15 @@ def _gives_values(run_dir):
     itself set counts when it is not known here."""
     from .spec import CACHE_VARS
     try:
-        names = _dict(read_json(Path(run_dir) / "environment.json", {})).get("worker_env_names")
+        record = _dict(read_json(Path(run_dir) / "environment.json", {}))
     except (OSError, ValueError):
-        names = None
-    own = ("HOME", "PATH", "TMPDIR", "ENV", "BASH_ENV", "ZDOTDIR", "CLAUDE_CODE_USE_BEDROCK", *CACHE_VARS)
+        record = {}
+    names, auth = record.get("worker_env_names"), _dict(record.get("auth"))
+    own = {*CACHE_VARS}   # what ajx is known to have set itself; no name that a trial could have set too
+    if auth.get("type") and auth["type"] == auth.get("profile"):   # no table of the trial
+        own.update(auth.get("env_names") or ())
+    if _dict(_dict(record.get("env_checks")).get("shell_startup")).get("requested_mode") == "skip":
+        own.add("ZDOTDIR")
     return not isinstance(names, list) or any(n not in own and not str(n).startswith("AJX_") for n in names)
 
 

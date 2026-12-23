@@ -90,12 +90,15 @@ func (r *Run) noteWorkerLeft() {
 	if runner, ok := r.Runner.(interface{ Began(*plugin.Ctx) string }); ok && r.inContainer() {
 		r.State["container_began"] = runner.Began(r.Ctx())
 	}
+	if runner, ok := r.Runner.(interface{ WorkersLeft(*plugin.Ctx) bool }); ok && r.inContainer() {
+		r.State["container_left"] = runner.WorkersLeft(r.Ctx())
+	}
 }
 
 // endsAll notes, before everything in the attempt's container is ended (a check
 // at its time limit, a stop), that the checks still to come miss what the worker left.
 func (r *Run) endsAll() {
-	if r.done("execute") && !r.done("verify") {
+	if r.done("execute") && !r.done("verify") && r.State["container_left"] != false {
 		r.State["worker_left_running"] = true
 		_ = r.save() // a stop of ajx may not come back from here
 	}
@@ -115,11 +118,11 @@ func (r *Run) missesWorld(ctx *plugin.Ctx) {
 	}
 	left, known := r.State["worker_left"]
 	gone := util.LostSince(r.processRecordPath(), util.Strings(left), known)
-	if runner, ok := r.Runner.(interface{ Ended(*plugin.Ctx) string }); ok && r.inContainer() {
+	if runner, ok := r.Runner.(interface{ Ended(*plugin.Ctx) string }); ok && r.inContainer() && r.State["container_left"] != false {
 		gone = gone || runner.Ended(ctx) != ""
 	}
 	began := util.S(r.State["container_began"])
-	if runner, ok := r.Runner.(interface{ Began(*plugin.Ctx) string }); ok && !gone && began != "" && r.inContainer() {
+	if runner, ok := r.Runner.(interface{ Began(*plugin.Ctx) string }); ok && !gone && began != "" && r.inContainer() && r.State["container_left"] != false {
 		now := runner.Began(ctx)
 		gone = now != "" && now != began
 	}

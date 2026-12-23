@@ -51,7 +51,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `state.json` | `execute.attempts_at_once` | The most attempts of that call that were at work, with any stage, while this one did its task. The upper limit, `parallel`, when the task was cut off. Missing: an older ajx made the attempt |
 | `state.json` | `command_values` | Keyed digests of the `[env]` and `[auth]` values that the attempt's commands got, never the values: an owed cleanup is refused with others |
 | `state.json` | `worker_left` | What the worker left running for the checks (`pid (name)`), so that a later `ajx run` can tell whether it was ended |
-| `state.json` | `container_began` | When the attempt's container started, for the same question |
+| `state.json` | `container_began`, `container_left` | When the attempt's container started, and whether something of the worker or a setup still ran in it, for the same question |
 | `state.json` | `cell_contract` | The settings of the cell this attempt was made with: `ajx run` compares them with the trial file |
 | `state.json` | `execute.argv` | Recorded worker launch arguments, when supplied by the adapter |
 | `state.json` | `paths`, `archived` | Original per-run directories and their saved destinations; see below |

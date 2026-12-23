@@ -633,7 +633,7 @@ const OlderTrial = "older_trial_sha256"
 // OlderPlan is when that plan was written.
 const OlderPlan = "older_planned_at"
 
-const olderRan = "changed after this attempt began, and an older ajx ran since without a record of the first [env] and [auth] values"
+const olderRan = "is newer than this attempt, so it may have changed, and an older ajx ran since without a record of the first [env] and [auth] values"
 
 // CanPutBack: with the old trial file the cleanup would run again.
 func CanPutBack(why string) bool { return !strings.HasSuffix(why, olderRan) }
@@ -661,7 +661,13 @@ func CannotTell(why string) bool { return strings.HasPrefix(why, cannotTell) }
 func givesValues(runDir string) bool {
 	record := util.ReadMap(filepath.Join(runDir, "environment.json"))
 	names, known := record["worker_env_names"]
-	own := append([]string{"HOME", "PATH", "TMPDIR", "ENV", "BASH_ENV", "ZDOTDIR", "CLAUDE_CODE_USE_BEDROCK"}, CacheVars...)
+	own := CacheVars                                                                                // what ajx is known to have set itself; no name that a trial could have set too
+	if auth := util.MapOr(record["auth"]); auth["type"] != nil && auth["type"] == auth["profile"] { // no table of the trial
+		own = append(slices.Clone(own), util.Strings(auth["env_names"])...)
+	}
+	if util.Get(record, "env_checks", "shell_startup", "requested_mode") == "skip" {
+		own = append(slices.Clone(own), "ZDOTDIR")
+	}
 	return !known || slices.ContainsFunc(util.Strings(names), func(name string) bool {
 		return !util.Contains(own, name) && !strings.HasPrefix(name, "AJX_")
 	})

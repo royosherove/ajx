@@ -1624,7 +1624,7 @@ class Run(held_sign_in.Holder):
     def _ends_all(self):
         """Note, before everything in the attempt's container is ended (a check at its time limit, a stop), that the
         checks still to come miss what the worker left."""
-        if self.done("execute") and not self.done("verify"):
+        if self.done("execute") and not self.done("verify") and self.state.get("container_left") is not False:
             self.state["worker_left_running"] = True
             with suppress(OSError):
                 self.save()
@@ -1634,6 +1634,7 @@ class Run(held_sign_in.Holder):
         self.state["worker_left"] = worker_owner.worker_left(self.process_record)
         if self._in_container():
             self.state["container_began"] = self.runner.began(self.ctx())
+            self.state["container_left"] = self.runner.workers_left(self.ctx())
 
     def _began_again(self):
         began = self.state.get("container_began")
@@ -1649,7 +1650,7 @@ class Run(held_sign_in.Holder):
                 self.save()
         elif self.done("execute") and not self._cleanup_began():
             if (worker_owner.lost_since(self.process_record, self.state.get("worker_left"))
-                    or self._in_container() and (self.runner.ended(self.ctx()) or self._began_again())):
+                    or self._in_container() and self.state.get("container_left") is not False and (self.runner.ended(self.ctx()) or self._began_again())):
                 self.state["worker_left_running"] = True
 
     def _workspace_moved(self):
@@ -2283,7 +2284,7 @@ class Run(held_sign_in.Holder):
             res.pop(SEEN, None)
             if changed and not removed and not errors and _answers_for_nothing(check, res, cleaned):
                 res = {**res, "passed": False, "not_made": True, "detail":
-                       "could not check: before it was asked, what the worker left had been ended or cleaned up (by ajx, or by a restart), "
+                       "could not check: before it was asked, what the worker or its setup left had been ended or cleaned up (by ajx, or by a restart), "
                        f"so it means nothing that it {'passed' if res['passed'] else 'failed'} ({res['detail']})"}
             results.append({"name": name, "type": check["type"], "scope": check.get("scope"), "definition": definition,
                             **known_values.hide_all(res), "name": name, "definition": definition,

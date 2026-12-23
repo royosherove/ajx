@@ -1414,6 +1414,27 @@ func (r *EnvironmentRunner) Ended(ctx *plugin.Ctx) string {
 	}
 }
 
+// lookForWorkers ends with 3 when StopWorkers would find something to end.
+var lookForWorkers = strings.Replace(StopWorkers, "kill -s KILL \"$pid\" 2>/dev/null || :", "exit 3", 1)
+
+// WorkersLeft reports whether something of the worker, or that a setup started,
+// runs in this attempt's container; true also when that cannot be told.
+func (r *EnvironmentRunner) WorkersLeft(ctx *plugin.Ctx) bool {
+	handle, err := r.handle(ctx, true)
+	if err != nil || r.backend != "container" {
+		return r.backend == "container"
+	}
+	data, err := r.find(handle, "")
+	if err != nil || data == nil {
+		return true
+	}
+	user := util.S(handle["worker_user"])
+	seen, err := r.docker([]string{"exec", "--user", user, "--workdir", "/", util.S(data["Id"]),
+		"/usr/bin/env", "-i", "PATH=" + containerPath, "HOME=/nonexistent",
+		"/bin/sh", "-c", lookForWorkers, "ajx-look-for-workers", strings.SplitN(user, ":", 2)[0]}, handle, 5)
+	return err != nil || seen.Code != 0
+}
+
 // Began is when this attempt's container started; "" when that is not known. A
 // container that was started again has lost what ran in it.
 func (r *EnvironmentRunner) Began(ctx *plugin.Ctx) string {
