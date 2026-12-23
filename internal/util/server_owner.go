@@ -21,11 +21,13 @@ import (
 // session of its own, so ajx can tell whose it is and end it.
 const CheckMark = "AJX_CHECK"
 
+// SetupMark is its value for [[setup]] and [[preflight]] commands: what they
+// start is a service that attempts may share on purpose.
+const SetupMark = "setup"
+
 var (
 	checkMark = regexp.MustCompile(`(?:^|[\x00 ])` + CheckMark + `=([0-9A-Za-z_-]+)`)
-	// What [[setup]] or [[preflight]] started has the run token only: a service
-	// that attempts may share on purpose.
-	setupMark = regexp.MustCompile(`(?:^|[\x00 ])AJX_RUN_TOKEN=([0-9A-Za-z_-]+)`)
+	tokenMark = regexp.MustCompile(`(?:^|[\x00 ])AJX_RUN_TOKEN=([0-9A-Za-z_-]+)`) // a worker has it too
 )
 
 // seenServers are servers that came up during a check of an attempt and carry
@@ -123,14 +125,19 @@ func ServerOwner(runDir string, ip netip.Addr, port int) PortServer {
 		}
 		if dir == "" {
 			environ := processEnviron(pid)
-			check, setup := checkMark.FindStringSubmatch(environ), setupMark.FindStringSubmatch(environ)
-			// Another token beside the mark: the [[setup]] of an ajx that a check ran.
-			if setup != nil && (check == nil || setup[1] != check[1]) {
+			check, token := checkMark.FindStringSubmatch(environ), tokenMark.FindStringSubmatch(environ)
+			switch {
+			case check != nil && check[1] == SetupMark:
 				return PortServer{Pids: pids}
-			} else if check != nil {
+			case check != nil:
 				// The mark says who started it, not whose app a daemon serves by now.
 				dir, certain = runOfToken(runs, filepath.Base(runDir), check[1]), false
-			} else if r, ok := relativeOf(pid); ok {
+			case token != nil: // a worker's that left its family, as on macOS
+				if dir, certain = runOfToken(runs, filepath.Base(runDir), token[1]), false; dir == "*" {
+					return PortServer{Pids: pids}
+				}
+			}
+			if r, ok := relativeOf(pid); ok && dir == "" {
 				if run, ok := seenServers.Load(seenServer{r.id, port}); ok && filepath.Dir(run.(string)) == runs {
 					dir, certain = filepath.Base(run.(string)), false
 				}

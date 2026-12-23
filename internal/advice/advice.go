@@ -355,7 +355,7 @@ func For(sp util.M) []Item {
 			"No preflight check: the worker could start in the wrong account.")
 	case teardown == 0:
 		add("acct", acctTitle, edit("add a [[teardown]] command that deletes what the task creates"),
-			"No cleanup: what the task creates stays in the account. Tag it with $AJX_RUN_TOKEN and delete by that tag.")
+			"No cleanup: what the task creates stays in the account. Have the task text ask for the tag $AJX_RUN_TOKEN (the worker sees it too) and delete by that tag.")
 	default:
 		add("acct", acctTitle, nil, fmt.Sprintf("Preflight ×%d, cleanup ×%d, POSIX shell syntax.", preflight, teardown))
 	}

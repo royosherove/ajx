@@ -18,9 +18,10 @@ from . import worker_owner
 # The variable ajx gives a trial's host checks, with the attempt's run token as its value. What a check starts
 # inherits it, also in a session of its own, so ajx can tell whose it is and end it.
 CHECK_MARK = "AJX_CHECK"
+# Its value for [[setup]] and [[preflight]] commands: what they start is a service that attempts may share on purpose.
+SETUP_MARK = "setup"
 _CHECK_MARK = re.compile(rf"(?:^|[\x00 ]){CHECK_MARK}=([0-9A-Za-z_-]+)")
-# What [[setup]] or [[preflight]] started has the run token only: a service that attempts may share on purpose.
-_SETUP_MARK = re.compile(r"(?:^|[\x00 ])AJX_RUN_TOKEN=([0-9A-Za-z_-]+)")
+_TOKEN_MARK = re.compile(r"(?:^|[\x00 ])AJX_RUN_TOKEN=([0-9A-Za-z_-]+)")  # a worker has it too
 # Servers that came up during a check of an attempt and carry no mark (a program that rewrites its environment, as
 # nginx does): (process, port) -> the run folder. It is a guess: one process can hold ports for many (Docker's own proxy does).
 _SEEN_SERVERS = {}
@@ -211,12 +212,15 @@ def server_owner(run_dir, ip, port):
             at, steps = parent, steps + 1
         if not name:
             environ = _environ(pid)
-            check, setup = _CHECK_MARK.search(environ), _SETUP_MARK.search(environ)
-            # Another token beside the mark: the [[setup]] of an ajx that a check ran.
-            if setup and (not check or setup[1] != check[1]):
+            check, token = _CHECK_MARK.search(environ), _TOKEN_MARK.search(environ)
+            if check and check[1] == SETUP_MARK:
                 return PortServer(pids=pids)
             if check:  # the mark says who started it, not whose app a daemon serves by now
                 name, certain = _run_of_token(run_dir, check[1]), False
+            elif token:  # a worker's that left its family, as on macOS
+                name, certain = _run_of_token(run_dir, token[1]), False
+                if name == "*":
+                    return PortServer(pids=pids)
             elif (seen := _SEEN_SERVERS.get((_identity(pid), port))) and seen.parent == run_dir.parent:
                 name, certain = seen.name, False
         if not name or found not in ("", name):

@@ -19,7 +19,7 @@ sys.path.insert(0, str(HERE.parent / "lib"))
 
 from ajx import export, plugins  # noqa: E402
 from ajx.base import Harness  # noqa: E402
-from ajx.util import write_json  # noqa: E402
+from ajx.util import kept_pages, mark_page, unmark_page, write_json, write_page  # noqa: E402
 
 # Unnamed attempt directories look like secrets.token_hex(5); these are invented.
 HEX_WS, HEX_HOME, HEX_CFG, HEX_CACHE, HEX_SIBLING = "8b41708955", "1f2e3d4c5b", "a0b1c2d3e4", "f9e8d7c6b5", "9c1e0f2a3b"
@@ -243,9 +243,49 @@ class ExportRunTest(unittest.TestCase):
             real_home = str(Path.home())
             (run_dir / "asks.md").write_text(f"trial dir {real_home}/ajx/trials/demo and {lay['paths']['workspace']}\n")
             summary = export.export_run(run_dir, Path(tmp) / "share")
-            asks = (Path(tmp) / "share" / "asks.md").read_text()
-            self.assertEqual(asks, "trial dir ~/ajx/trials/demo and /workspace\n")
+            shared = Path(tmp) / "share" / "asks.md"
+            asks = shared.read_text()
+            (Path(tmp) / "theirs.md").write_text("theirs")
+            shared.unlink()
+            shared.symlink_to(Path(tmp) / "theirs.md")
+            export.export_run(run_dir, Path(tmp) / "share")
+            self.assertEqual(((Path(tmp) / "theirs.md").read_text(), shared.is_symlink()), ("theirs", False))
+            self.assertEqual(unmark_page(asks), "trial dir ~/ajx/trials/demo and /workspace\n")
             self.assertGreaterEqual(summary["replacements"]["~"], 1)
+
+    def test_a_page_a_person_changed_is_kept(self):
+        # the same mark as internal/util/page_test.go: a page of one CLI is known by the other
+        self.assertEqual(mark_page("a\n"), "a\n<!-- ajx page 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 -->\n")
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(io.StringIO()) as notes:
+            folder, page = Path(tmp), Path(tmp) / "asks.md"
+            write_page(page, "one\n")
+            write_page(page, "two\n")
+            page.write_text("")
+            write_page(page, "three\n")  # an empty file holds nothing to keep
+            page.write_text("Generated 2026-01-01T00:00:00Z\n")
+            write_page(page, "Generated 2026-02-02T00:00:00Z\n")  # an older ajx, the same page
+            self.assertEqual((notes.getvalue(), kept_pages(folder)), ("", []))
+            mine = page.read_text() + "my note\n"
+            page.write_text(mine)
+            write_page(page, "four\n")
+            page.write_text(page.read_text().replace("four", "4"))  # the mark stays, the text above it changed
+            write_page(page, "five\n")
+            page.write_bytes(b"no mark \xff\n")
+            write_page(page, "six\n")
+            self.assertEqual(kept_pages(folder), ["asks.earlier-2.md", "asks.earlier-3.md", "asks.earlier.md"])
+            self.assertEqual((folder / "asks.earlier.md").read_text(), mine)
+            self.assertEqual((folder / "asks.earlier-3.md").read_bytes(), b"no mark \xff\n")
+            self.assertEqual(unmark_page(page.read_text()), "six\n")
+            self.assertIn("was changed after ajx wrote it. That version is kept as asks.earlier.md", notes.getvalue())
+            page.chmod(0o640)
+            write_page(page, "six\n")
+            self.assertEqual(stat.S_IMODE(page.stat().st_mode), 0o640)
+            target = folder / "target.txt"
+            target.write_text("theirs")
+            page.unlink()
+            page.symlink_to(target)
+            write_page(page, "seven\n")
+            self.assertEqual((target.read_text(), unmark_page(page.read_text())), ("theirs", "seven\n"))
 
     def test_boundaries_keep_longer_names_intact(self):
         rules = export.replacement_rules({"workspace": "/w/root/8b41708955"}, "/srv/people/me")
