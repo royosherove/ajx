@@ -979,7 +979,10 @@ func TestStartInTheConsoleChecksApprovesRunsAndReports(t *testing.T) {
 		t.Fatalf("start %d %s", status, raw)
 	}
 	var snap M
-	until(t, 60*time.Second, func() bool { snap = ts.state(); return complete(snap, 1) })
+	until(t, 60*time.Second, func() bool { // the command is gone a moment before its end is written down
+		snap = ts.state()
+		return complete(snap, 1) && ts.count("job_finished") == 1
+	})
 	run := util.Maps(snap["runs"])[0]
 	if util.Get(run, "verify", "outcome") != "succeeded" || util.Get(run, "asks", "status") != "ready" ||
 		util.Int(util.Get(run, "asks", "count"), 0) != 3 || run["review_status"] != "ready" || util.Get(run, "links", "report") == nil {
