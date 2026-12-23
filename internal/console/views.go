@@ -1228,6 +1228,7 @@ func processView(trial string, entries []M, job M, out string, ready M) M {
 		}
 		view["state"], view["job"], view["pid"], view["since"], view["by"] = state, job["job"], job["pid"], job["at"], job["actor"]
 		view["command"], view["outside"] = job["command"], util.Truthy(job["outside"])
+		view["paused"] = util.Suspended(jobPid)
 		restart := last(entries, "restart_requested")
 		view["restarting"] = restart != nil && eq(restart["job_n"], job["n"])
 	} else if ready["status"] == "checking" {

@@ -215,6 +215,22 @@ class DockerRunnerCancelTest(StandInDockerCase):
         self.assertEqual(self.calls().count("\nrm -f -v "), 2)
 
 
+class DockerPullCancelTest(StandInDockerCase):
+    def test_a_cancel_ends_the_pull_of_every_parallel_run(self):
+        stand_in = self.docker / "docker"
+        stand_in.write_text(STAND_IN.replace("image) exit 0 ;;", "image) exit 1 ;;\npull) echo $$ >> \"$d/pulls\"; exec sleep 50 ;;"))
+        trial = write_trial(self.root, ["true"], extra="parallel = 2\nrepetitions = 2")
+        pulls = self.docker / "pulls"
+        began = time.monotonic()
+        code = run_cli_and_signal(trial, [signal.SIGINT], lambda: pulls.exists() and len(pulls.read_text().split()) == 2)
+        self.assertEqual(code, 130)
+        self.assertLess(time.monotonic() - began, 40)
+        self.assertNotIn("\ncreate ", self.calls())
+        for pid in map(int, pulls.read_text().split()):
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+
+
 @unittest.skipUnless(os.environ.get("AJX_TEST_CONTAINER_IMAGE"), "set AJX_TEST_CONTAINER_IMAGE to opt into real Docker")
 class RealDockerRunnerTest(unittest.TestCase):
     """The worker is a plain `sleep`: as process 1 of a container it ignores SIGTERM."""

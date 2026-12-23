@@ -113,6 +113,54 @@ class TimeLimitLeavesNothing(ShellTimeoutCase):
         self.assertEqual((res["exit_code"], res["timed_out"]), (4, False))
         self.assertTrue(_alive(self._child_pid()))
 
+    def test_a_child_in_a_group_of_its_own(self):
+        self._timed_out_and_gone(f"set -m; {self.child} & wait")
+        self.pidfile.unlink()
+        self._timed_out_and_gone(f"set -m; ({self.child} &) & sleep 612")  # its parent has ended
+
+    @unittest.skipUnless(shutil.which("timeout"), "needs timeout")
+    def test_timeout_in_the_middle_of_a_script(self):
+        self._timed_out_and_gone(f"echo a; timeout 300 {self.child}; echo b")
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("setsid"), "Linux ends these too")
+    def test_a_child_in_a_session_of_its_own_whose_parent_is_known(self):
+        self._timed_out_and_gone(f"echo a; setsid -w {self.child}; echo b")
+
+    def test_a_leftover_in_a_group_of_its_own_ends_when_it_is_stopped(self):
+        left = []
+        run_shell(f"set -m; {self.child} >/dev/null 2>&1 & while [ ! -s {self.pidfile} ]; do sleep 0.05; done",
+                  self.tmp, timeout=60, left=left)
+        self.assertTrue(_alive(self._child_pid()))
+        self.assertEqual([one.stop() for one in left], [[]])
+        self.assertTrue(_gone(self._child_pid()))
+
+    def test_nobody_else_is_signalled(self):
+        other = subprocess.Popen(["sleep", "60"], start_new_session=True)
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        self._timed_out_and_gone(f"set -m; {self.child} & wait")
+        self.assertIsNone(other.poll())
+        for session in (-1, 0, 1, os.getsid(0)):
+            self.assertEqual(util._session_members(session, False), ({}, []))
+
+    def test_what_cannot_be_ended_is_named(self):
+        real = util._Member.send
+
+        def refuse(member, signum):
+            if member.pid == self._child_pid():
+                raise PermissionError(1, "not permitted")
+            return real(member, signum)
+        stray = []
+        with mock.patch.object(util._Member, "send", refuse):
+            run_shell(f"set -m; {self.child} & wait", self.tmp, timeout=2, stray=stray.append)
+        self.assertEqual([one["pid"] for one in stray], [self._child_pid()])
+        self.assertIn("sleep", stray[0]["name"])
+        self.assertTrue(util.stray_runs(stray[0]))
+        self.assertFalse(util.stray_runs({**stray[0], "id": "1"}))
+        self._stop_leftover()
+        self.assertTrue(_gone(stray[0]["pid"]))
+        self.assertFalse(util.stray_runs(stray[0]))
+
     def test_children_that_ignore_term(self):
         self._timed_out_and_gone(f"trap '' TERM; {self.child} | cat")
 
@@ -121,8 +169,8 @@ class TimeLimitLeavesNothing(ShellTimeoutCase):
         self.assertEqual((res["stdout"], res["stderr"]), ("before\n", "oops\n"))
 
     def test_a_child_in_a_session_of_its_own_is_out_of_reach_and_does_not_hang_ajx(self):
-        # Known limit, the same in the Go CLI: such a child left the group ajx made, and ajx never
-        # signals a process outside it. ajx must still answer, without waiting for that child.
+        # Known limit, the same in the Go CLI: such a child left the session ajx made and its parent has ended, so
+        # nothing says any more whose it is, and ajx does not signal it. ajx must still answer, without waiting for that child.
         escape = self._script("escape.py", "")
         escape.write_text("import os, sys, time\nif os.fork():\n    os._exit(0)\nos.setsid()\n"
                           f"open({str(self.pidfile)!r}, 'w').write(str(os.getpid()))\ntime.sleep(613)\n")

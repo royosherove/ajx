@@ -6,11 +6,12 @@ import (
 	"os"
 
 	"github.com/royosherove/ajx/internal/cli"
+	"github.com/royosherove/ajx/internal/util"
 
 	// Built-in harness, auth, runner and check adapters register in init().
 	_ "github.com/royosherove/ajx/internal/builtin"
 )
 
 func main() {
-	os.Exit(cli.Main(os.Args[1:]))
+	util.Exit(cli.Main(os.Args[1:]))
 }

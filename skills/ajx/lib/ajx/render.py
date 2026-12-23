@@ -243,7 +243,7 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
 
 TEARDOWN_PROBLEMS = {
     "auth_errors": "teardown printed credential or permission errors",
-    "failed": "a teardown command failed or timed out",
+    "failed": "a teardown command failed or timed out, or a command that ajx stopped still runs",
     "skipped": "teardown did not run (the workspace was missing, or the worker was not confirmed stopped)",
     "unfinished": "teardown was interrupted before it finished",
 }
@@ -258,7 +258,11 @@ def teardown_gone(record):
 
 
 def teardown_problem(status, state):
-    return TEARDOWN_PROBLEMS[status] + (f"; {_CONTAINER_GONE}" if teardown_gone(state) else "")
+    problem = TEARDOWN_PROBLEMS[status]
+    if left := (state.get("teardown") or {}).get("still_running"):
+        problem = (f"a command that ajx stopped still runs and can still make things: {', '.join(left)}; end it, "
+                   "then run the teardown again")
+    return problem + (f"; {_CONTAINER_GONE}" if teardown_gone(state) else "")
 
 
 def left_container(state, run_id):

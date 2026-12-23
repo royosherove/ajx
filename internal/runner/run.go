@@ -296,6 +296,7 @@ func (r *Run) Ctx() *plugin.Ctx {
 		CheckEnv:                  util.MergeEnv(env, envcheck.CheckVars(r.Spec, runToken)),
 		EnvironmentProfile:        r.EnvironmentProfile,
 		AgentConfigurationProfile: r.ConfigurationProfile,
+		Stray:                     r.noteStray,
 	}
 	if r.EnvironmentProfile != nil && ctx.HomeDir != "" && len(archived) == 0 {
 		if mr, ok := r.Runner.(plugin.ManagedRunner); ok {
@@ -874,9 +875,32 @@ func (r *Run) stageExecute() error {
 // teardown command may still need it, nothing else.
 func (r *Run) stopCheckLeftovers() {
 	for _, left := range r.checkLeftovers {
-		left.Stop()
+		for _, s := range left.Stop() {
+			r.noteStray(s)
+		}
 	}
 	r.checkLeftovers = nil
+}
+
+// noteStray keeps what a stopped command left running, for the teardown's answer.
+func (r *Run) noteStray(s util.Stray) {
+	r.State["still_running"] = append(util.List(r.State["still_running"]), M{"pid": int64(s.PID), "id": s.ID, "name": s.Name})
+	r.Log(fmt.Sprintf("[%s] a command was stopped, but ajx could not end this process of it: %s. End it yourself", r.RunID, s.Name))
+}
+
+// strays names those of them that run now, and forgets the others.
+func (r *Run) strays() []any {
+	kept, names := []any{}, []any{}
+	for _, s := range util.Maps(r.State["still_running"]) {
+		if (util.Stray{PID: util.Int(s["pid"], 0), ID: util.S(s["id"])}).Runs() {
+			kept, names = append(kept, s), append(names, util.S(s["name"]))
+		}
+	}
+	delete(r.State, "still_running")
+	if len(kept) > 0 {
+		r.State["still_running"] = kept
+	}
+	return names
 }
 
 func (r *Run) stageVerify() (err error) {
@@ -1073,7 +1097,15 @@ func (r *Run) stageTeardown() error {
 	if err := r.writeJSON("teardown.json", mapsList(results)); err != nil {
 		return err
 	}
-	r.State["teardown"] = envcheck.TeardownSummary(results, len(teardown), ran)
+	r.stopCheckLeftovers() // first: the answer below is about them too
+	summary := envcheck.TeardownSummary(results, len(teardown), ran)
+	if left := r.strays(); len(left) > 0 {
+		// It can still make what the teardown was to remove.
+		if summary["still_running"] = left; summary["status"] == "ok" {
+			summary["status"] = "failed"
+		}
+	}
+	r.State["teardown"] = summary
 	if err := r.save(); err != nil {
 		return err
 	}

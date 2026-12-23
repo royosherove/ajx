@@ -14,6 +14,7 @@ import secrets
 import select
 import signal
 import subprocess
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -327,6 +328,9 @@ def _run_streaming(argv, cwd, out_path, err_path, timeout, env, stdin_data, grac
                 if not cap.recorded(grace, check):
                     _killpg(proc.pid, signal.SIGKILL)
                     cap.recorded(grace, check)
+                rest = Leftover(proc.pid)  # a child that ignores TERM and holds no output ends here too
+                rest._gone(1)
+                rest.kill()
         except BaseException:
             _killpg(proc.pid, signal.SIGTERM)
             _killpg(proc.pid, signal.SIGKILL)
@@ -564,10 +568,11 @@ class _Tail:
 
 
 class Leftover:
-    """What an ended command left running in the process group ajx made for it.
+    """What an ended command left running in the session ajx made for it: its process group and those that
+    `timeout` and others make.
 
-    The shell is collected, so its pid, the group's id, is the command's only while the group has a
-    member. This looks five times a second, and an empty group is never signalled again. As long as it
+    The shell is collected, so its pid, the number of both, is the command's only while they have a
+    member. This looks five times a second, and an empty one is never signalled again. As long as it
     runs, its output is read (a server that logs must not end with a broken pipe); only a tail is kept."""
 
     def __init__(self, pid):
@@ -578,7 +583,7 @@ class Leftover:
             try:
                 os.killpg(self.pid, 0)
             except ProcessLookupError:
-                self.empty = True
+                self.empty = not _session_active(self.pid)
             except PermissionError:  # macOS says this of a group whose processes have all ended
                 pass
         return not self.empty
@@ -595,20 +600,205 @@ class Leftover:
         return not self.alive()
 
     def kill(self):
-        if self.alive():
-            _killpg(self.pid, signal.SIGKILL)
+        left = end_session(self.pid) if self.alive() else []
         self.over.set()
+        return left
 
     def stop(self):
+        """TERM, and KILL for what is left after two seconds. Returns what it could not end."""
         try:
             if self.alive():
                 _killpg(self.pid, signal.SIGTERM)
+                _ask_session(self.pid)
                 self._gone(2)
-        finally:
-            if self.alive():
-                _killpg(self.pid, signal.SIGKILL)
-                self._gone(1)
-            self.over.set()
+        except BaseException:
+            self.kill()
+            raise
+        return self.kill()
+
+
+# A trial command runs as the leader of a session of its own. `timeout`, a shell with job control and others put
+# what they start into process groups of their own, so the command's group is not all of it. This finds the rest:
+#
+# - every process of the command's session. The session's number is the shell's pid, and no other process can get
+#   it while the session has a member.
+# - on Linux, every process that a found one started, also in a session of its own. The found ones are stopped
+#   first, so none can end, let go of a child's number, or start one more.
+#
+# Never by name. On Linux a process is held by a descriptor before it is looked at, so the signal cannot reach
+# another one that got its number later. Elsewhere it is looked at just before the signal. The Go CLI has the
+# same (internal/util/session.go).
+
+
+def _session_of(pid):
+    try:
+        return os.getsid(pid)
+    except OSError:
+        return 0
+
+
+def _session_table():
+    """{pid: (parent, group, state)}, or {} where it is not to be had: ps on Linux could show another pid namespace."""
+    table = worker_owner._proc_table()
+    if table is None and not sys.platform.startswith("linux"):
+        try:
+            table = worker_owner._ps_table()
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return table or {}
+
+
+def _session_active(session):
+    return any(row[2][:1] not in "ZX" and pid > 1 and _session_of(pid) == session for pid, row in _session_table().items())
+
+
+def _now_of(pid):
+    """(state, parent) on Linux; ("", 0) when it is not there."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as fh:
+            fields = fh.read().rpartition(b")")[2].split()
+        return fields[0].decode(), int(fields[1])
+    except (OSError, IndexError, ValueError):
+        return "", 0
+
+
+def _process_ended(pid):
+    """Gone, or ended and not collected."""
+    if not sys.platform.startswith("linux"):
+        return not _session_of(pid)
+    state = _now_of(pid)[0]
+    return state in ("Z", "X") or not state and not _there(pid)
+
+
+def _there(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
+class _Member:
+    """A process of a command, held until release()."""
+
+    def __init__(self, pid, session):
+        self.pid, self.session, self.fd = pid, session, -1
+        if hasattr(os, "pidfd_open"):  # Linux 5.3
+            try:
+                self.fd = os.pidfd_open(pid)
+            except OSError:
+                pass
+
+    def send(self, signum):
+        if self.fd >= 0:
+            signal.pidfd_send_signal(self.fd, signum)
+        elif _session_of(self.pid) != self.session:
+            raise ProcessLookupError
+        else:
+            os.kill(self.pid, signum)
+
+    def there(self):
+        try:
+            self.send(0)
+        except OSError:
+            return False
+        return True
+
+    def release(self):
+        if self.fd >= 0:
+            os.close(self.fd)
+            self.fd = -1
+
+
+def _session_members(session, freeze):
+    """Hold what is there of the command that led `session`: ({pid: _Member}, [pid it may not signal]). With
+    `freeze` each is stopped as it is found, and children in other sessions are found too."""
+    found, refused, seen = {}, [], {os.getpid()}
+    if session <= 1 or session == _session_of(0):
+        return found, refused
+    for _ in range(100):
+        more = False
+        for pid, row in _session_table().items():
+            if pid <= 1 or row[2][:1] in "ZX" or pid in seen:
+                continue
+            within, parent = _session_of(pid) == session, found.get(row[0])
+            if not within and (parent is None or not freeze):
+                continue
+            member = _Member(pid, session)
+            if _session_of(pid) != session:  # it is held, so this is about it and nobody else
+                if not within and member.fd < 0:  # only its parent says whose it is: named, not signalled
+                    seen.add(pid)
+                    refused.append(pid)
+                    continue
+                if within or _now_of(pid)[1] != row[0] or not parent.there():
+                    member.release()
+                    continue
+            try:
+                member.send(signal.SIGSTOP if freeze else 0)
+            except OSError as exc:
+                member.release()
+                if exc.errno == errno.EPERM:  # another user's: sudo
+                    seen.add(pid)
+                    refused.append(pid)
+                continue
+            seen.add(pid)
+            found[pid] = member
+            more = True
+        if not more or not freeze:
+            break
+    return found, refused
+
+
+def _ask_session(session):
+    """TERM once to what is left of a command outside its group."""
+    for pid, member in _session_members(session, False)[0].items():
+        try:
+            if os.getpgid(pid) != session:
+                member.send(signal.SIGTERM)
+        except OSError:
+            pass
+        member.release()
+
+
+def end_session(session):
+    """End at once every process of the command that led `session`: a child of ajx whose pid that is. Returns
+    those it could not end, as {"pid", "id", "name"}. A stop that comes meanwhile is raised afterwards: it must
+    not leave them frozen."""
+    with noted_stops():
+        return _end_session(session)
+
+
+def _end_session(session):
+    members, refused = _session_members(session, True)
+    for member in members.values():
+        try:
+            member.send(signal.SIGKILL)
+        except OSError:
+            pass
+    _killpg(session, signal.SIGKILL)
+    end = time.monotonic() + 2
+    while members:
+        for pid, member in list(members.items()):
+            late = time.monotonic() > end
+            if late or _process_ended(pid) or not member.there():
+                member.release()
+                del members[pid]
+                if late:
+                    refused.append(pid)
+        if members:
+            time.sleep(0.005)
+    left = [{"pid": pid, "id": str((worker_owner._relative(pid) or ("",))[0]), "name": worker_owner._name(pid)}
+            for pid in refused]
+    return [stray for stray in left if stray_runs(stray)]
+
+
+def stray_runs(stray):
+    """Whether a process that end_session() gave is still there."""
+    if not _there(stray["pid"]) or _process_ended(stray["pid"]):
+        return False
+    return not stray["id"] or str((worker_owner._relative(stray["pid"]) or ("",))[0]) == stray["id"]
 
 
 # The person's own sign-in: its file and its folder, noted by identity (device, inode) before an agent runs.
@@ -758,15 +948,15 @@ def noted_stops(gate=None):
         raise failed
 
 
-def run_shell(cmd, cwd, timeout=600, env=None, shell=None, watch=None, left=None, keep=8000):
+def run_shell(cmd, cwd, timeout=600, env=None, shell=None, watch=None, left=None, keep=8000, stray=None):
     """`/bin/sh -c cmd` (or `<shell> -c cmd`), non-interactive, output tails kept: the last `keep`
     characters of stdout.
 
     The command runs in a session of its own, like the Go CLI's RunShell. At the time limit, or when
-    ajx is interrupted, its whole process group is stopped: a pipe, `make`, a script's children and
-    background jobs go with the shell (also for a command of a parallel run, which the signal does
-    not reach by itself). A child that moved to a session or process group of its own is out of
-    reach; ajx then stops waiting for the output after 5 seconds.
+    ajx is interrupted, all of it is stopped (end_session): a pipe, `make`, `timeout`, a script's children
+    and background jobs go with the shell (also for a command of a parallel run, which the signal does
+    not reach by itself). `stray` is called with what ajx could not end, another user's process say (sudo).
+    A child that holds the output and that ajx cannot see is waited for 5 seconds.
 
     The answer is the command's own exit code. A background child that keeps the output open holds it
     for at most 5 seconds. What the command left running is not signalled here: a server that `[[setup]]`
@@ -777,14 +967,14 @@ def run_shell(cmd, cwd, timeout=600, env=None, shell=None, watch=None, left=None
     signal can only reach this command. After that Leftover keeps watch."""
     with noted_stops() as raise_noted:
         if threading.current_thread() is threading.main_thread():
-            return _run_shell(cmd, cwd, timeout, env, shell, raise_noted, watch, left, keep)
+            return _run_shell(cmd, cwd, timeout, env, shell, raise_noted, watch, left, keep, stray)
         # In a pool thread a stop is passed on by request_stop(). A command started after the stop is
         # cleanup (the runner starts nothing else then), so it runs to its end.
         return _run_shell(cmd, cwd, timeout, env, shell, (lambda: None) if stop_requested() else check_stop,
-                          watch, left, keep)
+                          watch, left, keep, stray)
 
 
-def _run_shell(cmd, cwd, timeout, env, shell, check, watch, left, keep):
+def _run_shell(cmd, cwd, timeout, env, shell, check, watch, left, keep, stray):
     """`check` raises when ajx was told to stop; nothing else interrupts this."""
     started = now()
     code, timed_out, tails = None, False, (_Tail(keep, watch), _Tail(4000))
@@ -798,7 +988,7 @@ def _run_shell(cmd, cwd, timeout, env, shell, check, watch, left, keep):
     rest = Leftover(proc.pid)
     readers = [threading.Thread(target=_drain, args=(stream, tail, rest.over), daemon=True)
                for stream, tail in zip((proc.stdout, proc.stderr), tails)]
-    held, stays, cut_off = False, False, False
+    held, stays, cut_off, strays = False, False, False, []
     try:
         for reader in readers:
             reader.start()
@@ -820,7 +1010,7 @@ def _run_shell(cmd, cwd, timeout, env, shell, check, watch, left, keep):
                 timed_out = left_of() <= 0
         cut_off = held and readers[0].is_alive()
         if timed_out:
-            _killpg(proc.pid, signal.SIGKILL)
+            strays = end_session(proc.pid)
             _drained(readers, time.monotonic() + 5, lambda: None)
         elif code in (-signal.SIGINT, -signal.SIGTERM, -signal.SIGHUP):
             # A stop sent to ajx's group can hit the command before it has its own session. That is the
@@ -831,8 +1021,7 @@ def _run_shell(cmd, cwd, timeout, env, shell, check, watch, left, keep):
         stays = not timed_out and (held or left is not None) and rest.alive()
     except BaseException:
         if proc.returncode is None or rest.alive():
-            _killpg(proc.pid, signal.SIGTERM)
-            _killpg(proc.pid, signal.SIGKILL)
+            strays = end_session(proc.pid)
         raise
     finally:
         if proc.returncode is None:  # stopped above: collect it
@@ -849,6 +1038,8 @@ def _run_shell(cmd, cwd, timeout, env, shell, check, watch, left, keep):
             for reader in readers:
                 if reader.ident:
                     reader.join(1)
+        for one in strays if stray else ():
+            stray(one)
     out, err = (_shell_text(bytes(tail.data), timed_out) for tail in tails)
     # Said only when it happened: 5 seconds after the command ended, its standard output was still open.
     late = {"output_held_open": True} if cut_off else {}
@@ -871,7 +1062,7 @@ def context_shell(cmd, ctx, timeout=600, location="host"):
     container. An environment-located check has that environment's trust limits.
     Legacy runners retain their original host-side lifecycle behavior: the trial loader refuses
     location = "environment" for the ones whose worker runs elsewhere.
-    `ctx["watch_stdout"]` and `ctx["left_running"]` are run_shell's `watch` and `left`.
+    `ctx["watch_stdout"]`, `ctx["left_running"]` and `ctx["stray"]` are run_shell's `watch`, `left` and `stray`.
     """
     runner = ctx.get("runner")
     managed = bool(ctx.get("environment_profile"))
@@ -882,4 +1073,4 @@ def context_shell(cmd, ctx, timeout=600, location="host"):
     env = (runner.host_env(ctx, extra, ctx.get("unset_env") or ()) if managed else
            child_env(extra, ctx.get("unset_env") or ()))
     return {**run_shell(cmd, ctx["workspace"], timeout=timeout, env=env, watch=ctx.get("watch_stdout"),
-                        left=ctx.get("left_running")), "location": "host"}
+                        left=ctx.get("left_running"), stray=ctx.get("stray")), "location": "host"}

@@ -227,7 +227,8 @@ not copied, so they are not part of the plan and do not count toward its limit o
   output folder with attempts. You can still change the number of attempts and the output folder,
   and add workers to the existing environments. To change anything else, switch to a fresh output
   folder first. While a run or command is in progress, the Plan tab is read only.
-- **Stop.** Stop sends SIGINT to `ajx run`. AJX stops the worker, runs task cleanup, releases the
+- **Stop.** Stop sends SIGINT to `ajx run`, and wakes it first when it is paused (Ctrl-Z in its terminal; the page
+  says so, and that the worker's time limit does not hold meanwhile). AJX stops the worker, runs task cleanup, releases the
   environment and archives the evidence. When the worker already finished, the button reads **Stop
   reporting**: stopping then leaves the report for **Finish the report**. A second Stop is refused
   while cleanup runs. `ajx run` treats SIGTERM and SIGHUP the same way. With `parallel` above 1,

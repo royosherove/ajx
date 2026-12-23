@@ -18,7 +18,7 @@ import (
 )
 
 // exit is replaceable in tests.
-var exit = os.Exit
+var exit = util.Exit
 
 // stepSummary appends the evaluation's Markdown summary to the file that
 // GitHub Actions names in GITHUB_STEP_SUMMARY, when it is set. It writes
@@ -111,7 +111,7 @@ func cmdCI(ns *Namespace) (int, error) {
 
 	survivePipe()
 	ch := make(chan os.Signal, 4)
-	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	signal.Notify(ch, util.StopSignals...)
 	done := make(chan struct{})
 	go func() {
 		first := true
@@ -119,6 +119,7 @@ func cmdCI(ns *Namespace) (int, error) {
 		for {
 			select {
 			case sig := <-ch:
+				util.NoteStop(sig)
 				if sig == syscall.SIGHUP {
 					hangupOutput()
 				}

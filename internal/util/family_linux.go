@@ -67,6 +67,44 @@ func relatives() ([]relative, bool) {
 	return out, true
 }
 
+// nowOf is a process's state and its parent's pid: "" and 0 when it is not there.
+func nowOf(pid int) (state string, parent int) {
+	data, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	f := strings.Fields(string(data[bytes.LastIndexByte(data, ')')+1:]))
+	if len(f) < 2 {
+		return "", 0
+	}
+	parent, _ = strconv.Atoi(f[1])
+	return f[0], parent
+}
+
+func parentOf(pid int) int { _, parent := nowOf(pid); return parent }
+
+// processEnded: gone, or ended and not collected.
+func processEnded(pid int) bool {
+	state, _ := nowOf(pid)
+	return procRow{state: state}.ended() || state == "" && !PidAlive(pid)
+}
+
+// holdProcess opens a pidfd (Linux 5.3): it means this one process for good,
+// also when the pid is another one's later. -1: not to be had here.
+func holdProcess(pid int) int {
+	const pidfdOpen = 434 // the same on every architecture, as the next one
+	fd, _, errno := syscall.Syscall(pidfdOpen, uintptr(pid), 0, 0)
+	if errno != 0 {
+		return -1
+	}
+	return int(fd)
+}
+
+func pidfdSignal(fd int, sig syscall.Signal) error {
+	const pidfdSendSignal = 424
+	if _, _, errno := syscall.Syscall6(pidfdSendSignal, uintptr(fd), uintptr(sig), 0, 0, 0, 0); errno != 0 {
+		return errno
+	}
+	return nil
+}
+
 func relativeOf(pid int) (relative, bool) {
 	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {

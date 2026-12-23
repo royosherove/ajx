@@ -865,7 +865,7 @@ name `reporter.model`, or use `--new-synthesis`. Two reports of one folder wait
 for each other, so the second one uses what the first one paid for. `ajx report`
 says on standard error whether it calls the model; standard output is only the
 path of `index.html`, or the `--json` document. SIGINT, SIGTERM and SIGHUP end
-`ajx report` and its reporter call with exit code 130, also under `nohup`.
+`ajx report` and its reporter call with exit code 130.
 
 ## Interruption
 
@@ -878,7 +878,12 @@ This is separate from the restrictions of the worker's configured environment.
 `ajx run` and `ajx ci` treat SIGINT, SIGTERM and SIGHUP alike: the worker is
 stopped, teardown runs, the environment is released and copied credentials are
 purged before the command exits with 130. A launcher that left SIGINT ignored,
-such as a background job of a non-interactive shell, does not prevent this.
+such as a background job of a non-interactive shell, does not prevent this. A
+SIGHUP that was ignored at the start stays ignored: `nohup ajx run trial.toml &`
+lives on when its terminal closes.
+After a Ctrl-C at a terminal, ajx ends by SIGINT itself once the cleanup is done:
+the shell still shows 130, and it does not go on with a loop or with what follows
+a `;`. Without a terminal (CI, a service) the exit code is a plain 130.
 After SIGHUP, output goes to `/dev/null` so cleanup cannot fail on a closed
 terminal, and a closed pipe on stdout (`ajx run trial.toml | head`) does not end
 the run before cleanup.

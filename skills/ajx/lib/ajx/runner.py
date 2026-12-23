@@ -48,7 +48,7 @@ from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import util, worker_owner
 from .base import probe_command
 from .util import (check_stop, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
-                   run_shell, sha256_bytes, skill_fingerprint, stop_requested, stop_waits, write_json)
+                   run_shell, sha256_bytes, skill_fingerprint, stop_requested, stop_waits, stray_runs, write_json)
 
 STAGES = ("prepare", "execute", "verify", "teardown", "normalize", "narrate", "release", "extract",
           "measure", "render", "archive")
@@ -696,7 +696,7 @@ class Run:
             "unset_env": unset, "runner": self.runner, "auth": self.auth,
             "check_env": {**env, **envcheck.check_vars(self.spec, self.state.get("run_token", ""))},
             "environment_profile": self.environment_profile,
-            "agent_configuration_profile": self.configuration_profile,
+            "agent_configuration_profile": self.configuration_profile, "stray": self._note_stray,
         }
         if self.environment_profile and ctx["home_dir"] and not archived:
             declared_path = env.get("PATH")
@@ -922,11 +922,25 @@ class Run:
         leftovers, self._check_leftovers = self._check_leftovers, []
         try:
             for left in leftovers:
-                left.stop()
+                for stray in left.stop():
+                    self._note_stray(stray)
         except BaseException:  # another Ctrl-C: no more waiting, but none stays
             for left in leftovers:
                 left.kill()
             raise
+
+    def _note_stray(self, stray):
+        """Keep what a stopped command left running, for the teardown's answer."""
+        self.state.setdefault("still_running", []).append(stray)
+        self.log(f"[{self.run_id}] a command was stopped, but ajx could not end this process of it: {stray['name']}. "
+                 "End it yourself")
+
+    def _strays(self):
+        """The names of those of them that run now; the others are forgotten."""
+        kept = [stray for stray in self.state.pop("still_running", ()) if stray_runs(stray)]
+        if kept:
+            self.state["still_running"] = kept
+        return [stray["name"] for stray in kept]
 
     def stage_verify(self):
         follows = True  # an interruption runs the teardown itself
@@ -1129,7 +1143,13 @@ class Run:
                          f"`ajx run <trial> --runs {self.run_id} --stages {retry}`")
             raise
         write_json(self.run_dir / "teardown.json", results)
-        self.state["teardown"] = envcheck.teardown_summary(results, len(self.spec["teardown"]), ran)
+        self._stop_check_leftovers()  # first: the answer below is about them too
+        summary = envcheck.teardown_summary(results, len(self.spec["teardown"]), ran)
+        if left := self._strays():  # it can still make what the teardown was to remove
+            summary["still_running"] = left
+            if summary["status"] == "ok":
+                summary["status"] = "failed"
+        self.state["teardown"] = summary
         self.save()
         if self.state["teardown"]["status"] != "ok":
             self.log(f"[{self.run_id}] teardown {self.state['teardown']['status']}: resources the task created may "

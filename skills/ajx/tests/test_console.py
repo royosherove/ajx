@@ -860,6 +860,13 @@ class BrokenTrialFileTest(DemoCase):
                 self.assertEqual(bool(snap["trial"]["error"]), name not in ("other id", "other folder"))
                 self.assertTrue(console.since(self.trial)["headline"].startswith("A run is in progress"))
                 self.trial.write_text(text)
+        # Ctrl-Z in the run's terminal: the page says it, and Stop wakes the run.
+        self.assertFalse(console.snapshot(self.trial)["process"]["paused"])
+        proc.send_signal(signal.SIGSTOP)
+        deadline = time.monotonic() + 10
+        while not console.snapshot(self.trial)["process"]["paused"]:
+            self.assertLess(time.monotonic(), deadline)
+        self.assertIn("time limit does not end it", console.since(self.trial)["headline"])
         self.trial.unlink()
         self.assertEqual(console.stop(self.trial, "user"), {"pid": proc.pid})
         proc.wait(10)

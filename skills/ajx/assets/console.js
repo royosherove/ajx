@@ -3159,6 +3159,7 @@
     const moved = !broken && p.job === "run" && s.trial && s.trial.output_dir && s.output.dir && s.trial.output_dir !== s.output.dir;
     const text = { idle: broken ? "AJX sees no run in progress." : "Nothing is running.", running: "AJX is running the trial.", stopping: "Stopping. AJX stops what is running, cleans up and keeps the evidence.",
                    checking: "Checking readiness.", starting: "Checking readiness, then starting.", busy: "Rebuilding the reports." }[p.state] || p.state;
+    const pausedStop = p.paused && p.state === "stopping"; // Ctrl-Z in the middle of the cleanup
     const lines = p.log_tail || [];
     const plan = restartPlan(s), failed = restartFailed(s);
     const off = !plan || (mustAccept(s.readiness) && !ui.acceptWarnings) ? true : null;
@@ -3170,10 +3171,13 @@
           ? h("div", { class: "row" },
               p.state === "running" && p.job === "run" && !broken
                 ? h("button", { "data-key": "restart", title: "Stop this run, then start a new attempt of the same task. You choose where next.", onclick: () => { ui.restartOpen = !ui.restartOpen; renderTab("live", true); } }, "Restart\u2026") : null,
-              h("button", { class: "danger", "data-key": "stop", disabled: p.state === "stopping" ? true : null,
-                            onclick: () => { if (confirm(stop.ask)) act("/api/stop", {}, "Stop requested. Cleanup runs before AJX exits."); } },
-                p.state === "stopping" ? "Stopping\u2026" : stop.label))
+              h("button", { class: "danger", "data-key": "stop", disabled: p.state === "stopping" && !pausedStop ? true : null,
+                            onclick: () => { if (pausedStop || confirm(stop.ask)) act("/api/stop", {}, "Stop requested. Cleanup runs before AJX exits."); } },
+                pausedStop ? "Go on stopping" : p.state === "stopping" ? "Stopping\u2026" : stop.label))
           : null),
+      p.paused && active ? h("div", { class: "warnbox", "data-key": "run-paused", style: "margin:8px 0" },
+        p.state === "stopping" ? "AJX is paused in its terminal (Ctrl-Z), so the stop and the cleanup wait. \u201cGo on stopping\u201d wakes it."
+          : "AJX is paused in its terminal (Ctrl-Z). The worker goes on, and its time limit does not end it until AJX goes on. Type fg in that terminal, or press Stop: it wakes AJX, stops the worker and cleans up.") : null,
       broken ? h("div", { class: "errbox", "data-key": "trial-broken", style: "margin:8px 0" },
         p.state === "running" || p.state === "stopping" ? "The trial file cannot be used now. This run goes on with the settings it started with, and you can stop it here. A new start needs a trial file that works."
           : "The trial file cannot be used, so a run that writes to a folder AJX has not seen before would not show here.",

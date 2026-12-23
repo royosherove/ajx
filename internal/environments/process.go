@@ -46,14 +46,14 @@ func AskTool(ctx context.Context, argv []string, cwd string, env map[string]stri
 
 const toolSeconds = 15
 
-// runTailProcess runs argv (never through a shell) in its own process group
+// runTailProcess runs argv (never through a shell) in its own session
 // with a timeout and bounded in-memory output: the last 8000 bytes of stdout
 // and 4000 of stderr (Python _tail_process). watch, when not nil, is given
 // every piece of the standard output. Even after a normal exit the
-// group is killed, so no local descendants are left; this kills the Docker
+// session is killed, so no local descendants are left; this kills the Docker
 // client only, and the runner separately stops container workers. Returns
 // M{exit_code, timed_out, stdout, stderr, started_at, stopped_at}; exit_code
-// is nil on a timeout. Cancelling ctx kills the group and returns
+// is nil on a timeout. Cancelling ctx kills it all and returns
 // util.ErrInterrupted with the partial record.
 func runTailProcess(ctx context.Context, argv []string, cwd string, timeout float64, env map[string]string, watch io.Writer) (util.M, error) {
 	started := util.Now()
@@ -145,7 +145,7 @@ func runTailProcess(ctx context.Context, argv []string, cwd string, timeout floa
 	}
 	stopClock()
 	// Even after a normal shell exit, do not leave local shell descendants.
-	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	strays := util.EndSession(cmd.Process.Pid)
 	if result["exit_code"] == nil {
 		<-waited
 	}
@@ -166,6 +166,9 @@ func runTailProcess(ctx context.Context, argv []string, cwd string, timeout floa
 	result["stdout"] = stdout.String()
 	result["stderr"] = stderr.String()
 	result["stopped_at"] = util.Now()
+	if result["exit_code"] == nil && len(strays) > 0 { // for the caller, not for a record
+		result["strays"] = strays
+	}
 	if interrupted {
 		result["interrupted"] = true
 		return result, util.ErrInterrupted

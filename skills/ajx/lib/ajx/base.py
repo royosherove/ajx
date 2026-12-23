@@ -24,9 +24,10 @@ import shutil
 import signal
 import subprocess
 import threading
+import time
 from pathlib import Path
 
-from .util import child_env, fill, read_jsonl, run_streaming
+from .util import check_stop, child_env, fill, read_jsonl, run_streaming
 
 
 # --------------------------------------------------------------------------- helpers
@@ -85,10 +86,21 @@ def probe_command(argv, timeout, env=None):
             raise SystemExit(128 + stop["signal"])
         if proc is None:
             return probe
-        try:
-            out, err = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            probe["timed_out"] = True
+        end, over = time.monotonic() + timeout, None
+        while True:
+            try:
+                out, err = proc.communicate(timeout=max(0, min(0.2, end - time.monotonic())))
+                break
+            except subprocess.TimeoutExpired as exc:
+                check_stop()  # one that is passed on to this pool thread
+                if over is None and proc.poll() is not None:
+                    over = time.monotonic()
+                if over is not None and time.monotonic() > over + 0.5:
+                    out, err = exc.output or b"", exc.stderr or b""  # it answered; a child it left holds the output
+                    break
+                if over is None and time.monotonic() >= end:
+                    probe["timed_out"] = True
+                    break
     finally:
         stop["held"] = True
         if proc:

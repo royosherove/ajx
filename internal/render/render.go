@@ -67,16 +67,20 @@ func TeardownGone(record M) bool {
 
 // TeardownProblem is the text of TeardownProblems for one attempt.
 func TeardownProblem(status string, state M) string {
-	if TeardownGone(state) {
-		return TeardownProblems[status] + "; " + containerGone
+	problem := TeardownProblems[status]
+	if left := util.Strings(rec(state["teardown"])["still_running"]); len(left) > 0 {
+		problem = "a command that ajx stopped still runs and can still make things: " + strings.Join(left, ", ") + "; end it, then run the teardown again"
 	}
-	return TeardownProblems[status]
+	if TeardownGone(state) {
+		return problem + "; " + containerGone
+	}
+	return problem
 }
 
 // TeardownProblems maps a teardown status to the problem it reports.
 var TeardownProblems = map[string]string{
 	"auth_errors": "teardown printed credential or permission errors",
-	"failed":      "a teardown command failed or timed out",
+	"failed":      "a teardown command failed or timed out, or a command that ajx stopped still runs",
 	"skipped":     "teardown did not run (the workspace was missing, or the worker was not confirmed stopped)",
 	"unfinished":  "teardown was interrupted before it finished",
 }

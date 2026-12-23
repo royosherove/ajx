@@ -35,7 +35,8 @@ func (s stopSignal) Error() string { return "stopped by " + s.sig.String() }
 
 // WithSignals runs fn with a context that SIGINT, SIGTERM or SIGHUP cancels.
 // A launcher that left SIGINT ignored (a background job of a non-interactive
-// shell) does not defeat it: subscribing re-enables the signal. Later
+// shell) does not defeat it: subscribing re-enables the signal. An ignored
+// SIGHUP (nohup) stays ignored. Later
 // signals are left to the runner, which uses them to cut one cleanup step
 // short, and never kill the process before cleanup finishes.
 func WithSignals(fn func(ctx context.Context) (int, error)) (int, error) {
@@ -43,12 +44,13 @@ func WithSignals(fn func(ctx context.Context) (int, error)) (int, error) {
 	defer cancel(nil)
 	survivePipe()
 	ch := make(chan os.Signal, 4)
-	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	signal.Notify(ch, util.StopSignals...)
 	done := make(chan struct{})
 	go func() {
 		for {
 			select {
 			case sig := <-ch:
+				util.NoteStop(sig)
 				if sig == syscall.SIGHUP {
 					hangupOutput()
 				}

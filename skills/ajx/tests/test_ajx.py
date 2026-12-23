@@ -539,6 +539,29 @@ harness = "fake"
         run.go(**options)
         return run
 
+    def test_teardown_is_not_ok_while_a_stopped_command_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            spec = self._setup_trial(tmp, "exit 3", "true")
+            child = subprocess.Popen(["sleep", "60"])
+            self.addCleanup(child.wait)
+            self.addCleanup(child.kill)
+            logs = []
+            run = runner.Run(spec, spec["cells"][0], 1, logs.append)
+            run.ctx()["stray"]({"pid": child.pid, "id": "", "name": "7 (deploy)"})
+            run.go()
+            self.assertEqual((run.state["teardown"]["status"], run.state["teardown"]["still_running"]), ("failed", ["7 (deploy)"]))
+            self.assertIn("7 (deploy)", " ".join(logs))
+            code, out = _run_cli(["status", str(tmp / "trial.toml")])
+            self.assertEqual(code, 1)
+            self.assertIn("CLEANUP NOT CONFIRMED f-r1: a command that ajx stopped still runs and can still make things: 7 (deploy)", out)
+            child.kill()
+            child.wait()
+            again = runner.Run(spec, spec["cells"][0], 1, logs.append)
+            again.go()
+            self.assertEqual(again.state["teardown"]["status"], "ok")
+            self.assertNotIn("still_running", again.state)
+
     def test_failed_setup_is_torn_down_once_and_never_run_again(self):
         for label, second in (("fails", "exit 3"), ("hits its time limit", "sleep 30")):
             with self.subTest(label), tempfile.TemporaryDirectory() as tmp:

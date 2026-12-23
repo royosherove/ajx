@@ -15,6 +15,7 @@ from pathlib import Path
 
 from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args, empty_telemetry, fill, read_jsonl,
                     resolve, version_of, which)
+from ..environments import _run_docker
 from ..outsearch import OutputSearch
 from ..plugins import names as plugin_names, register
 from ..util import child_env, context_shell, fill_all, run_shell
@@ -277,7 +278,7 @@ class DockerRunner(Runner):
         if _docker(env, 10, "image", "inspect", image)[0] != 0:
             # Pull first, where a cancel can end the docker client and leave nothing behind.
             # A failed pull is reported by create below.
-            _docker(env, ctx.get("timeout") or 3600, "pull", image)
+            _pull(env, ctx.get("timeout") or 3600, image)
         # Not cancelled part way: a docker client killed while the daemon creates the container
         # would leave one that nothing knows about.
         with _signals_held():
@@ -356,6 +357,14 @@ def _docker(env, limit, *args):
     except OSError as exc:
         return None, "", f"{type(exc).__name__}: {exc}"[-600:]
     return proc.returncode, proc.stdout.strip(), proc.stderr.strip()[-600:]
+
+
+def _pull(env, limit, image):
+    """`docker pull`, ended at once by a stop, also one that is passed on to a pool thread (`parallel` above 1)."""
+    try:
+        _run_docker(["docker", "pull", image], env=env, timeout=limit, grace=0, watch=True)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
 
 
 @contextmanager

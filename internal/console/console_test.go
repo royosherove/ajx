@@ -2051,6 +2051,12 @@ func TestARunIsSeenAndStoppedWhateverTheTrialFileSays(t *testing.T) {
 					t.Errorf("%s: since %v %v", name, since["headline"], err)
 				}
 			}
+			// Ctrl-Z in the run's terminal: the page says it, and Stop wakes the run.
+			_ = sleeper.Process.Signal(syscall.SIGSTOP)
+			until(t, 10*time.Second, func() bool { return util.Get(d.snap(), "process", "paused") == true })
+			if since, err := Since(d.trial, 0, false); err != nil || !strings.Contains(util.S(since["headline"]), "time limit does not end it") {
+				t.Errorf("paused: %v %v", since["headline"], err)
+			}
 			_ = os.Remove(d.trial)
 			if _, err := Stop(d.trial, "user"); err != nil {
 				t.Fatal(err)

@@ -117,7 +117,7 @@ import uuid
 from pathlib import Path, PurePosixPath
 
 from .base import Runner
-from .util import PIPE_BYTES, _Tail, check_stop, env_name_matches, noted_stops, now, stop_pressed
+from .util import PIPE_BYTES, _Tail, check_stop, end_session, env_name_matches, noted_stops, now, stop_pressed
 from .worker_owner import collect
 
 
@@ -816,15 +816,15 @@ def ask_tool(argv, cwd, env):
 _TOOL_SECONDS = 15
 
 
-def _tail_process(argv, cwd, timeout, env, watch=None):
-    """Process-group timeout plus bounded in-memory output (never shell=True). A stop is raised between two
+def _tail_process(argv, cwd, timeout, env, watch=None, stray=None):
+    """Process-session timeout plus bounded in-memory output (never shell=True). A stop is raised between two
     waits only: inside Popen it would lose the process, inside wait() its lock, and the next wait() would hang.
-    `watch` is called with every piece of the standard output."""
+    `watch` is called with every piece of the standard output, `stray` with what a stop could not end."""
     with noted_stops() as raise_noted:
-        return _tail_noted(argv, cwd, timeout, env, watch, raise_noted)
+        return _tail_noted(argv, cwd, timeout, env, watch, raise_noted, stray)
 
 
-def _tail_noted(argv, cwd, timeout, env, watch, raise_noted):
+def _tail_noted(argv, cwd, timeout, env, watch, raise_noted, stray):
     started = now()
     result = {"exit_code": None, "timed_out": False, "stdout": "", "stderr": "",
               "started_at": started, "stopped_at": None}
@@ -866,10 +866,9 @@ def _tail_noted(argv, cwd, timeout, env, watch, raise_noted):
     finally:
         # Even after a normal shell exit, do not leave local shell descendants.
         # This kills the Docker client only; the runner separately stops container workers.
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+        for one in end_session(proc.pid):
+            if stray and result["exit_code"] is None:
+                stray(one)
         collect(proc)
         for thread in readers:
             # Stopped or out of time: do not wait for the search as well.
@@ -1718,7 +1717,8 @@ class EnvironmentRunner(Runner):
         try:
             result = _tail_process(self.wrap(["/bin/sh", "-c", command], ctx, full_env),
                                    ctx["workspace"], timeout, full_env,
-                                   **({"watch": ctx["watch_stdout"]} if ctx.get("watch_stdout") else {}))
+                                   **({"watch": ctx["watch_stdout"]} if ctx.get("watch_stdout") else {}),
+                                   **({"stray": ctx["stray"]} if ctx.get("stray") and self.backend == "local" else {}))
         except BaseException as exc:
             if not isinstance(exc, Exception):
                 self.hurry()
