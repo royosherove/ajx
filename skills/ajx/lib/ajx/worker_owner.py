@@ -41,6 +41,7 @@ ASK_SECONDS = 1.0    # from TERM to KILL; ends as soon as nothing is left
 FORCE_SECONDS = 3.0  # how long the owner goes on with KILL before it says what is left
 IDLE_SECONDS = 10.0  # an owner that is never told to start the worker ends by itself
 LIMIT_ASK_SECONDS = 5.0  # the same at the time limit: an agent may still save its session
+SPARE = 0.3          # seconds of looking in a row, see _Family.follow
 _OWNERS = {}         # control socket -> the _Owner this ajx started, until it is collected
 FOLLOW = False       # tests: behave as on a system without a child subreaper
 
@@ -329,7 +330,7 @@ class _Family:
         self.watched = set()
         self.unseen = False     # a new watch was set after the last look: what it forked before is not seen yet
         self.next_look = 0.0
-        self.spare, self.last_look = 0.0, time.monotonic()
+        self.spare, self.last_look = SPARE, time.monotonic()
         if not self.blind and not self.whole and hasattr(select, "kqueue"):
             self.forks = select.kqueue()
 
@@ -519,8 +520,9 @@ class _Family:
             pass  # the next look may work; the result is never "confirmed" here
         now = time.monotonic()
         self.next_look = now + (2.0 if self.forks is not None else 0.5)
-        # In a fork storm (a build) looking may use a tenth of the time that passes.
-        self.spare = min(0.1, self.spare + (began - self.last_look) / 10) - (now - began)
+        # In a fork storm (a build) looking may use a tenth of the time that passes, and more for a moment: what
+        # starts a server is gone in milliseconds.
+        self.spare = min(SPARE, self.spare + (began - self.last_look) / 10) - (now - began)
         self.last_look = began
         if self.spare < 0:
             time.sleep(min(0.05, -10 * self.spare))
