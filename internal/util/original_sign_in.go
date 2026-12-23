@@ -25,12 +25,6 @@ type original struct {
 // NoteOriginal notes a sign-in file, and its folder as named and where its
 // links lead.
 func NoteOriginal(file string) {
-	if !trialsOwn(file) {
-		noteOriginal(file)
-	}
-}
-
-func noteOriginal(file string) {
 	originals.mu.Lock()
 	defer originals.mu.Unlock()
 	note := func(list *[]original, path string, folder bool) {

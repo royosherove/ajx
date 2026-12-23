@@ -99,7 +99,7 @@ func WatchSignIns(sp M) (places []SignInPlace, away string) {
 			}
 			noted[path] = true
 			if i == 1 {
-				noteOriginal(path) // keeps it open, for originalLives
+				NoteOriginal(path) // keeps it open, for originalLives
 			}
 			was, known := signInPlaces.known[path]
 			now, err := signInPlace(path, i == 0)
@@ -173,14 +173,11 @@ func trialsOwn(path string) bool {
 // TrialCommands is called before commands of the trial's own run, as its setup,
 // and what it returns after them.
 //   - own: the places that were not there before and that they made. Those are the
-//     trial's own from then on, also for the other attempts.
+//     trial's own from then on, also for the other attempts. A new link to a file
+//     that is older is not: that can be an account of the person.
 //   - removed: the places that were there before and are gone. No agent of this
 //     attempt ran meanwhile, so for this attempt that is no loss. An agent of
 //     another attempt can have done it: that attempt still looks for them.
-//
-// A link that they made to lead elsewhere, while what it led to is still there,
-// is own when only the trial names it. A person's own is in removed: its new
-// place is noted next.
 func TrialCommands(sp M) func() (own, removed []string) {
 	var paths []string
 	for _, file := range SignInFiles(sp) {
@@ -190,11 +187,10 @@ func TrialCommands(sp M) func() (own, removed []string) {
 			}
 		}
 	}
-	there, led := map[string]bool{}, map[string]string{}
+	there, began := map[string]bool{}, time.Now().Add(-time.Second) // a disk's clock can be behind
 	for _, path := range paths {
 		_, err := os.Lstat(path)
 		there[path] = err == nil
-		led[path], _ = filepath.EvalSymlinks(path)
 	}
 	return func() (own, removed []string) {
 		signInPlaces.mu.Lock()
@@ -207,23 +203,30 @@ func TrialCommands(sp M) func() (own, removed []string) {
 			}
 			personal := home == filepath.Join(Home(), ".codex") || home == OwnCodexHome()
 			_, known := signInPlaces.known[path] // then it was only away for a while
-			now, leads := filepath.EvalSymlinks(path)
-			_, old := os.Lstat(led[path])
-			switched := there[path] && leads == nil && now != led[path] && (led[path] == "" || old == nil)
-			if err == nil && (!there[path] && !known || switched) && !personal {
+			if err == nil && !there[path] && !known && !personal && changedSince(path, began) {
 				signInPlaces.trial[path] = true
 			}
 			if signInPlaces.trial[path] {
 				own = append(own, path)
-			} else if there[path] && errors.Is(err, fs.ErrNotExist) || switched {
+			} else if there[path] && errors.Is(err, fs.ErrNotExist) {
 				removed = append(removed, path)
-				if !personal || switched {
+				if !personal {
 					delete(signInPlaces.known, path) // it is no reason to refuse later attempts
 				}
 			}
 		}
 		return own, removed
 	}
+}
+
+// changedSince: what path leads to was made or changed since then.
+func changedSince(path string, then time.Time) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && !changeTime(st).Before(then)
 }
 
 // TrialSignIns is for a later process: the places that TrialCommands returned.

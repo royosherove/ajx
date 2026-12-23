@@ -11,6 +11,7 @@ import os
 import stat
 import tempfile
 import threading
+import time
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -140,17 +141,16 @@ def away(places, copy_of="", copied=""):
 def trial_commands(spec):
     """Called before commands of the trial's own run, as its setup, and what it returns after them: (own, removed).
     own: the places that were not there before and that they made. Those are the trial's own from then on, also for the other
-    attempts. removed: the places that were there before and are gone. No agent of this attempt ran meanwhile, so for this
-    attempt that is no loss. An agent of another attempt can have done it: that attempt still looks for them.
-    A link that they made to lead elsewhere, while what it led to is still there, is own when only the trial names it. A
-    person's own is in removed: its new place is noted next."""
-    def leads(path):
-        try:
-            return os.path.realpath(path, strict=True)
-        except OSError:
-            return ""
+    attempts. A new link to a file that is older is not: that can be an account of the person. removed: the places that were there before and are gone. No agent of this attempt ran meanwhile, so for this
+    attempt that is no loss. An agent of another attempt can have done it: that attempt still looks for them."""
     paths = list(dict.fromkeys(path for file in util.sign_in_files(spec) for path in (os.path.dirname(file), file)))
-    there, led = {path: os.path.lexists(path) for path in paths}, {path: leads(path) for path in paths}
+    there, began = {path: os.path.lexists(path) for path in paths}, time.time() - 1   # a disk's clock can be behind
+
+    def changed(path):
+        try:
+            return os.stat(path).st_ctime >= began
+        except OSError:
+            return False
 
     def done():
         own, removed = [], []
@@ -158,15 +158,14 @@ def trial_commands(spec):
             for path in paths:
                 home = os.path.dirname(path) if os.path.basename(path) == "auth.json" else path
                 personal = home in (str(Path.home() / ".codex"), util.own_codex_home())
-                switched = there[path] and leads(path) not in ("", led[path]) and (not led[path] or os.path.lexists(led[path]))
                 # One that is known was only away for a while.
-                if os.path.lexists(path) and (not there[path] and path not in _KNOWN or switched) and not personal:
+                if os.path.lexists(path) and not there[path] and path not in _KNOWN and not personal and changed(path):
                     _TRIAL.add(path)
                 if path in _TRIAL:
                     own.append(path)
-                elif there[path] and not os.path.lexists(path) or switched:
+                elif there[path] and not os.path.lexists(path):
                     removed.append(path)
-                    if not personal or switched:
+                    if not personal:
                         _KNOWN.pop(path, None)   # it is no reason to refuse later attempts
         return own, removed
     return done

@@ -6,6 +6,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -109,23 +110,16 @@ class HeldSignInTest(unittest.TestCase):
                     self.assertEqual(done(), ([str(self.file)] if own and not personal else [], [str(self.file)] if removed else []))
                     self.assertEqual(held_sign_in.watch({})[1], str(self.file) if removed and personal else "")
 
-    def test_a_link_that_the_trials_own_commands_switch(self):
-        for personal in (False, True):
-            with self.subTest(personal=personal), \
-                    mock.patch.object(util, "own_codex_home", return_value=str(self.file.parent) if personal else "/none"):
-                held_sign_in._KNOWN.clear()
-                held_sign_in._TRIAL.clear()
-                self.file.unlink()
-                for name in ("one", "two"):
-                    (self.root / name).write_text(sign_in(1, name))
-                self.file.symlink_to(self.root / "one")
-                held_sign_in.watch({})
-                done = held_sign_in.trial_commands({})
-                self.file.unlink()
-                self.file.symlink_to(self.root / "two")
-                self.assertEqual(done(), ([], [str(self.file)]) if personal else ([str(self.file)], []))
-                places, missing = held_sign_in.watch({})
-                self.assertEqual((missing, str(self.root / "two") in [place.real for place in places]), ("", personal))
+    def test_a_link_of_the_setup_to_an_account_of_the_person(self):
+        account = self.root / "account.json"
+        self.file.rename(account)
+        with mock.patch.object(util, "own_codex_home", return_value="/none"), mock.patch.object(held_sign_in.time, "time", return_value=time.time() + 5):
+            done = held_sign_in.trial_commands({})
+            self.file.symlink_to(account)
+            self.assertEqual(done(), ([], []))
+        places, _ = held_sign_in.watch({})
+        account.rename(self.work / "x")
+        self.assertTrue(held_sign_in.away(places))
 
     def test_no_attempt_begins_while_it_is_away(self):
         held_sign_in.watch({})
