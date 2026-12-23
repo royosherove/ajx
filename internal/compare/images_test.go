@@ -2,10 +2,12 @@ package compare
 
 import (
 	"math/rand"
-	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
+
+func full(c string) string { return "sha256:" + strings.Repeat(c, 64) }
 
 func imageRuns(names string) (runs []Run) {
 	for _, name := range strings.Fields(names) {
@@ -18,9 +20,7 @@ func imageRuns(names string) (runs []Run) {
 			r.Image = ""
 		}
 		if id != "" {
-			r.imageRan = "s:sha256:" + id
-		} else if strings.HasPrefix(name, "sha256:") {
-			r.imageRan = r.Image
+			r.imageRan = "s:sha256:" + strings.Repeat(id, 64)
 		}
 		runs = append(runs, r)
 	}
@@ -39,7 +39,7 @@ func TestImagesOfSeveralAttempts(t *testing.T) {
 		{"img:1 img:1", "img:2 img:2", other},
 		{"img:1 img:1", "img:2 img@d", other},
 		{"img:1 img:1", "img:1 img@d", mayBeSame},
-		{"sha256:d sha256:d", "sha256:e sha256:e img:1", other},
+		{full("d") + " " + full("d"), full("e") + " " + full("e") + " img:1", other},
 		{"img:1 img:1", "other:1 img@d", other},
 		{"mirror/img@d", "img@d img:1", other},
 		{"mirror/img@d img@d", "img:1 img:1", other},
@@ -50,6 +50,18 @@ func TestImagesOfSeveralAttempts(t *testing.T) {
 		{"img:1=d", "img:1", mayBeSame},
 		{"img:1=d", "img:2", other},
 		{"reg:5000/img", "reg:5000/img@d", mayBeSame},
+		{"sha256:aaaaaaaaaaaa=a", "node:20=a", same},
+		{"sha256:aaaaaaaaaaaa=a", full("a"), same},
+		{"sha256:aaaaaaaaaaaa", full("a"), mayBeSame},
+		{"aaaaaaaaaaaa", "node:20=a", mayBeSame},
+		{"aaaaaaaaaaaa", "node:20=b", other},
+		{"aaaaaaaaaaaa", "node:20", mayBeSame},
+		{strings.Repeat("a", 64), full("a"), same},
+		{"node", "node:latest", mayBeSame},
+		{"node", "node:20", other},
+		{"node:20", "docker.io/library/node:20", mayBeSame},
+		{"node:20", "docker.io/library/node@d", mayBeSame},
+		{"node:20", "ghcr.io/library/node:20", other},
 	} {
 		for range 8 {
 			before, after := imageRuns(c.before), imageRuns(c.after)
@@ -62,7 +74,12 @@ func TestImagesOfSeveralAttempts(t *testing.T) {
 			}
 		}
 	}
-	show, _ := images(imageRuns("a@d a@e"), imageRuns("b@e b@e"))
+	// what differs is shown, also beside names that do not
+	show, how := images(imageRuns("img:1=a r1@c"), imageRuns("img:1=b r2@c"))
+	if one, two := show(imageRuns("img:1=a")[0]), show(imageRuns("img:1=b")[0]); how != other || one == two || !strings.HasPrefix(one, "s:img:1 = sha256:a") {
+		t.Errorf("%d: %s, %s", how, one, two)
+	}
+	show, _ = images(imageRuns("a@d a@e"), imageRuns("b@e b@e"))
 	if got := show(imageRuns("b@e")[0]); got != "s:b@e" {
 		t.Errorf("shown: %s", got)
 	}
@@ -98,7 +115,12 @@ func TestPairUpAgreesWithShares(t *testing.T) {
 	if mayBeAlike([]Run{{Network: "a"}, {Network: "b"}, {}}, []Run{{Network: "c"}, {Network: "d"}, {}}, func(r Run) string { return r.Network }) {
 		t.Error("one unknown attempt cannot be two others")
 	}
-	if slices.Contains([]bool{true}, pairUp(1, 1, func(_, _ int) bool { return false })) {
-		t.Error("no match")
+	// many attempts, each with a value of its own, take no long time
+	var b, a []Run
+	for i := range 300 {
+		b, a = append(b, Run{Network: strconv.Itoa(i)}), append(a, Run{Network: strconv.Itoa(299 - i)})
+	}
+	if get := func(r Run) string { return r.Network }; !mayBeAlike(b, a, get) || mayBeAlike(b, a[1:], get) {
+		t.Error("300 attempts")
 	}
 }
