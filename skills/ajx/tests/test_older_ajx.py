@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
@@ -159,6 +160,60 @@ class OlderAjxTest(unittest.TestCase):
         write_json(self.run_dir / "verify.json", verify)   # what an older ajx recorded
         again = self.ajx("run")
         self.assertNotIn("trial file error", again.stderr)
+
+    def test_what_an_older_setup_made_is_torn_down_and_setup_does_not_run_again(self):
+        """v1.2.3, Python: a failed or cut [[setup]] left no mark in the state."""
+        for name, status, files in (("failed", "error", {"setup.json": [{"cmd": "x", "exit_code": 1}]}),
+                                    ("cut in its first command", "running", {})):
+            with self.subTest(name):
+                shutil.rmtree(self.root / "out", ignore_errors=True)
+                (self.root / "torn.log").unlink(missing_ok=True)
+                self.trial.write_text(TRIAL.format(ws=json.dumps(str(self.root / "ws")), root=self.root)
+                                      + f'[[setup]]\nrun = "echo made >> {self.root}/made.log"\n')
+                self.ajx("run", "--stages", "prepare")
+                (self.root / "made.log").unlink()
+                state = read_json(self.state_path)
+                self.assertIs(state.pop("setup_started"), True)
+                state["stages"]["prepare"]["status"] = status
+                write_json(self.state_path, state)
+                (self.run_dir / "setup.json").unlink()
+                for file, content in files.items():
+                    write_json(self.run_dir / file, content)
+                done = self.ajx("run")
+                self.assertIn("the worker was not started: an earlier run stopped after [[setup]] had begun", done.stdout)
+                self.assertFalse((self.root / "made.log").exists(), "setup ran twice in one attempt")
+                self.assertEqual((self.root / "torn.log").read_text(), "torn\n")
+
+    def test_an_archive_that_an_older_ajx_left_half_done_keeps_the_full_copy(self):
+        """v1.2.3 copied to another disk, then removed the original piece by piece and stopped at a folder it may
+        not change. What is left of the original is less than the copy."""
+        self.ajx("run", "--stages", "prepare,execute,verify,teardown")
+        state = read_json(self.state_path)
+        source, copy = Path(state["paths"]["workspace"]), self.run_dir / "workspace"
+        (source / "kept").mkdir()
+        (source / "kept" / "f").write_text("x")
+        shutil.copytree(source, copy)
+        (source / "made.txt").unlink()
+        del state["archive_tried"]
+        state["stages"]["archive"] = {"status": "error", "at": START, "error": "permission denied"}
+        write_json(self.state_path, state)
+        spec = specmod.load(self.trial)
+        run = runner.Run(spec, spec["cells"][0], 1, lambda text: None)
+        run._detect_interrupted()
+
+        def refuse():
+            raise PermissionError(13, "Permission denied")
+
+        with mock.patch.object(runner.shutil, "rmtree", lambda path, **kw: refuse() if str(path) == str(source) else None), \
+                self.assertRaises(RuntimeError) as raised:
+            run.stage_archive()
+        self.assertNotIn("complete copy", str(raised.exception))
+        self.assertIn("An older ajx tried to archive it before", str(raised.exception))
+        self.assertEqual((copy / "made.txt").read_text(), "done\n")
+        self.assertEqual(list(self.run_dir.glob("workspace.*")), [])
+        run.stage_archive()
+        self.assertFalse(source.exists())
+        self.assertEqual((copy / "made.txt").read_text(), "done\n")
 
     def test_which_attempts_are_asked_about(self):
         docker, local = {"type": "docker"}, {"type": "local"}

@@ -566,13 +566,18 @@ def _free_name(prefix):
     return f"{prefix}{n}"
 
 
-def _archive_left_message(left, differs):
+def _archive_left_message(left, differs, older_tried=False):
     """What a finished copy left behind (Go runner.archiveLeftMessage)."""
     parts = []
     if left:
+        has = (f"a complete copy is in the run folder, but the original could not be removed: {', '.join(left)}. "
+               "Nothing is lost.")
+        if older_tried:
+            has = ("the copy in the run folder holds all that is left of the original, which could not be removed: "
+                   f"{', '.join(left)}. An older ajx tried to archive it before: if it tried more than once, files may be "
+                   "missing in both.")
         parts.append(
-            "a complete copy is in the run folder, but the original could not be removed: "
-            f"{', '.join(left)}. Nothing is lost. To finish, make the original removable (`chmod -R u+w` for "
+            f"{has} To finish, make the original removable (`chmod -R u+w` for "
             "read-only folders; files made by another user, such as root in a container, need that user) and run the "
             "trial again with `--stages archive`: ajx compares the original with the copy first and removes it only "
             "when the copy holds all of it. That run is always safe to repeat.")
@@ -611,6 +616,8 @@ class Run:
         if not isinstance(self.state, dict):
             raise specmod.SpecError(f"{self.run_id}: state.json contains no run state; preserve the evidence and use a "
                                     "new output directory")
+        if older.setup_began(self.state, spec, self.run_dir):
+            self.state["setup_started"] = True
         marks = self.state.get("stages")
         if not isinstance(marks, dict):
             raise specmod.SpecError(f"{self.run_id}: state.json has no valid stages object; refusing to treat it as an "
@@ -771,6 +778,8 @@ class Run:
         # archive stage would leave these new dirs, and any copied credentials, in workspace_root.
         self.state.pop("archived", None)
         self.state["stages"].pop("archive", None)
+        self.state["archive_tried"] = False
+        self.state.setdefault("setup_started", False)   # its absence marks an older ajx (older.setup_began)
         self.state["run_token"] = _rand()
         self.save()
         if self.spec["task"]["fixture_dir"]:
@@ -1473,6 +1482,7 @@ class Run:
                 exc.add_note(f"Credential purge also failed: {type(cleanup_exc).__name__}")
             raise
         self._purge_credentials()
+        old = self.state.setdefault("archive_tried", False)   # see _take_over_older
         left, differs = [], []
         for key, dest in (("workspace", "workspace"), ("config_dir", "harness-config"), ("home_dir", "agent-home")):
             src = paths.get(key)
@@ -1484,6 +1494,10 @@ class Run:
             # remove the original. What is left of that original must never replace it.
             # (prepare clears the record, so it always belongs to these originals.)
             copied = bool(moved.get(key)) and os.path.isdir(target) and not os.path.islink(target)
+            # The older ajx copied first and then removed the original piece by piece.
+            if not copied and old and not _tree_covers(src, target) and _tree_covers(target, src, same=True):
+                copied = True
+                self.log(f"[{self.run_id}] archive: {target} holds all that is left in {src}, and more; kept it")
             if not copied:
                 if os.path.lexists(target):
                     # A copy the state does not know. Remove it only when nothing is in it
@@ -1502,7 +1516,7 @@ class Run:
                 except OSError as exc:  # shutil.Error is an OSError
                     message = f"could not move {src} into the run folder: {exc}. That folder is untouched."
                     if left or differs:
-                        message += " Also: " + _archive_left_message(left, differs)
+                        message += " Also: " + _archive_left_message(left, differs, old)
                     raise RuntimeError(message) from exc
             if moved.get(key) != target:
                 moved[key] = target
@@ -1543,7 +1557,7 @@ class Run:
             if changed:
                 write_json(self.run_dir / name, data)
         if left or differs:
-            raise RuntimeError(_archive_left_message(left, differs))
+            raise RuntimeError(_archive_left_message(left, differs, old))
 
     # ------------------------------------------------------------------ driver
 
@@ -1611,6 +1625,10 @@ class Run:
         ex = self.state.get("execute")
         if isinstance(ex, dict) and ex and not older.worker(self.state, self.run_dir):
             ex.setdefault("runner_stop", None)
+        # Every ajx since v1.2.3 writes archive_tried when it begins to archive. An archive that failed without it was
+        # the older ajx's: what is left of the original can be less than its copy.
+        if "archive_tried" not in self.state and self.status("archive") not in (None, "done"):
+            self.state["archive_tried"] = True
 
     def _detect_interrupted(self):
         # A stage that still runs was cut by a kill: since when, and when that was found. A command of the trial may

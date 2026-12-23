@@ -138,6 +138,8 @@ AJX 1.2.3 and older recorded less. What is not on record is not known, so AJX ne
 |---|---|---|
 | Python CLI, killed while the worker ran, or stopped with several attempts at once | the worker's process | `ajx run`, cleanup stages too, refuses with exit 1 before it writes or starts anything |
 | `docker` runner, stopped, killed or at its time limit, while the worker ran or while the agent narrated | the container | the same |
+| Python CLI, `[[setup]]` failed or was cut | that setup had begun | the attempt's own files say it: teardown runs once, setup does not run again, and the worker is not started. For a fresh attempt use a new `output_dir` |
+| `workspace_root` on another disk, the archive failed | how far it came | the copy in the run folder stays when it holds all that is left of the original; AJX does not call it complete, because a second try of that AJX could lose files |
 | Environment profile with a container | nothing: the container is on record | the rerun ends what runs in it, then goes on |
 
 `status`, `results`, `ci`, the reports and the console say of such an attempt that cleanup is not confirmed, although that AJX may have written "stopped" and "ok".

@@ -85,3 +85,64 @@ func TestARewrittenRecordDoesNotHideAChangedCheck(t *testing.T) {
 		t.Fatal("status and results would not say that a check changed")
 	}
 }
+
+// v1.2.3, Python: a failed [[setup]] left no mark in the state. What it made
+// is torn down, and setup does not run a second time in the attempt.
+func TestAnOlderSetupIsTornDownAndNotRepeated(t *testing.T) {
+	root := resolvePath(t.TempDir())
+	made, torn := filepath.Join(root, "made.log"), filepath.Join(root, "torn.log")
+	sp := loadSpec(t, writeTrial(t, root, "[[setup]]\nrun = \"echo made >> "+made+"\"\n[[teardown]]\nrun = \"echo torn >> "+torn+"\"\n", ""))
+	run := func(stages ...string) {
+		if _, err := RunMatrix(context.Background(), sp, MatrixOpts{Stages: stages, Log: func(string) {}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("prepare")
+	path := filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", "f-r1", "state.json")
+	state := util.ReadMap(path)
+	delete(state, "setup_started")
+	util.Map(util.Get(state, "stages", "prepare"))["status"] = "error"
+	if err := util.WriteJSON(path, state); err != nil {
+		t.Fatal(err)
+	}
+	run("prepare", "execute", "teardown")
+	if readFile(t, made) != "made\n" || readFile(t, torn) != "torn\n" || util.Get(util.ReadMap(path), "stages", "execute") != nil {
+		t.Fatalf("made %q, torn %q: %v", readFile(t, made), readFile(t, torn), statuses(util.ReadMap(path)))
+	}
+}
+
+// v1.2.3 copied to another disk, removed the original piece by piece and
+// stopped at a folder it may not change: the copy holds more than what is left.
+func TestAnOlderHalfDoneArchiveKeepsTheFullCopy(t *testing.T) {
+	root := resolvePath(t.TempDir())
+	sp := loadSpec(t, writeTrial(t, root, "", ""))
+	if _, err := RunMatrix(context.Background(), sp, MatrixOpts{Stages: []string{"prepare", "execute", "teardown"}, Log: func(string) {}}); err != nil {
+		t.Fatal(err)
+	}
+	r := newRun(t, sp, nil)
+	source, target := util.S(r.paths()["workspace"]), filepath.Join(r.RunDir, "workspace")
+	for _, name := range []string{"left", "gone"} {
+		if err := os.WriteFile(filepath.Join(source, name), []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := copyTreeLinks(source, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(source, "gone")); err != nil {
+		t.Fatal(err)
+	}
+	delete(r.State, "archive_tried")
+	if err := r.mark("archive", "error", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Go(context.Background(), []string{"archive"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if aside, _ := filepath.Glob(target + ".*"); readFile(t, filepath.Join(target, "gone")) != "gone" || exists(source) || len(aside) > 0 {
+		t.Fatalf("the full copy did not stay in place: source there %v, aside %v", exists(source), aside)
+	}
+	if text := archiveLeftMessage([]string{"x"}, nil, true); strings.Contains(text, "complete") {
+		t.Fatal(text)
+	}
+}

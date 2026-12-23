@@ -173,6 +173,12 @@ func (r *Run) detectInterrupted() error {
 			ex["runner_stop"] = nil
 		}
 	}
+	// Every ajx since v1.2.3 writes archive_tried when it begins to archive. An
+	// archive that failed without it was the older ajx's: what is left of the
+	// original can be less than its copy.
+	if _, known := r.State["archive_tried"]; !known && r.Status("archive") != "" && r.Status("archive") != "done" {
+		r.State["archive_tried"] = true
+	}
 	// A stage that still runs was cut by a kill: since when, and when that was found. A command of the
 	// trial may have written a file in that time (spec.commandTimes), whatever becomes of the stage's mark.
 	cut := util.List(r.State["cut"])
