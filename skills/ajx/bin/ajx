@@ -381,11 +381,28 @@ WHY_REPORT = "The run does not ask it again: without this sign-in the workers ru
 COPIES_FIRST = "a run first copies the sign-in of this auth profile"
 
 
-def _signs_in_hint(names):
-    """The way out for a trial whose own step makes the sign-ins."""
+def _signs_in_hint(spec, failed, late):
+    """The way out for a trial whose own step makes the sign-ins that failed; "" when none can. It keeps the
+    names that the steps give already. failed: (name, whether only a step on this machine can make it).
+    late: names whose sign-in a clean cell copies before any step."""
+    failed = [(name, host_only) for name, host_only in failed if name not in late]
+    if not failed:
+        return ""
+    names = []
+    for cmd in (cmd for key in ("preflight", "setup") for cmd in spec.get(key) or []):
+        said = cmd.get("signs_in") or []
+        names += said if isinstance(said, list) else [said]
+    names = [*dict.fromkeys(names + [name for name, _ in failed])]
     value = json.dumps(names[0] if len(names) == 1 else names, ensure_ascii=False)
     return ("A sign-in failed here, and this trial has a [[setup]] or [[preflight]]. If that step makes the sign-in, "
-            f"write `signs_in = {value}` in it: doctor then calls the sign-in NOT CHECKED, and `ajx ci` goes on.")
+            f"write `signs_in = {value}` in it: doctor then calls the sign-in NOT CHECKED, and `ajx ci` goes on."
+            + (" A step makes the reporter's sign-in only with `location = \"host\"`." if any(host for _, host in failed) else ""))
+
+
+def _sign_ins_elsewhere(problems):
+    """The problems are about a sign-in alone, and not about the trial file. The place where the worker runs may
+    have what this machine lacks."""
+    return all(p.startswith(("missing env var ", "no codex login found", "none of ")) for p in problems)
 
 
 TASK_SIGN_IN = "task"  # names the account of [task] identity_cmd in signs_in
@@ -459,7 +476,7 @@ def _piped():
 
 def cmd_doctor(args):
     offline = getattr(args, "offline", False)
-    skipped, unchecked, failed_sign_ins = [], [], []
+    skipped, unchecked, failed_sign_ins, late_sign_ins = [], [], [], []
     spec = specmod.load(args.trial) if args.trial else None
     all_cells = spec and spec["cells"]
     if spec and _cells(args):
@@ -495,7 +512,7 @@ def cmd_doctor(args):
         for warning in envcheck.shell_syntax_warnings(spec):
             print(f"    WARNING {warning}")
         with _doctor_scratch(spec) as tmp:
-            ok &= _doctor_cells(spec, Path(tmp), skipped if offline else None, unchecked, failed_sign_ins)
+            ok &= _doctor_cells(spec, Path(tmp), skipped if offline else None, unchecked, failed_sign_ins, late_sign_ins)
         for cmd in spec["verify"]:
             print(f"verify  {cmd['type']:10s} {cmd['name']}")
         print(f"workspace_root={spec['trial']['workspace_root']} output_dir={spec['trial']['output_dir']}")
@@ -524,8 +541,9 @@ def cmd_doctor(args):
         print(f"NOT FULLY CHECKED: doctor could not settle {len(unchecked)} check(s) here: {_unchecked_list(unchecked)}. Each is marked "
               "NOT CHECKED above, with what checks it. Decide on those before `ajx run`.")
         return DOCTOR_UNCHECKED
-    if failed_sign_ins:
-        print(_signs_in_hint(failed_sign_ins))
+    hint = _signs_in_hint(spec, failed_sign_ins, late_sign_ins) if spec else ""
+    if hint:
+        print(hint)
     print("READY: the checked prerequisites passed. Run only within the authorized scope." if ok else
           "NOT READY: fix the FAILED/PROBLEMS or missing harnesses above before `ajx run`.")
     return 0 if ok else 1
@@ -584,13 +602,14 @@ def _doctor_directory(path):
         return None
 
 
-def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None):
+def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None, late_sign_ins=None):
     """Per cell: model credentials, the worker's tool-shell identity and env warnings; then, per distinct
     verify/teardown environment, the same identity under /bin/sh and the [[preflight]] results.
-    `unchecked` takes each check that cannot be made here, `failed_sign_ins` what failed, for signs_in in a step that may make it. A `skipped` list means --offline: sign-in, identity, preflight and container checks are listed, not run."""
+    `unchecked` takes each check that cannot be made here, `failed_sign_ins` what failed, for signs_in in a step that may make it, `late_sign_ins` what failed and is copied before any step. A `skipped` list means --offline: sign-in, identity, preflight and container checks are listed, not run."""
     offline = skipped is not None
     unchecked = [] if unchecked is None else unchecked
     failed_sign_ins = [] if failed_sign_ins is None else failed_sign_ins
+    late_sign_ins = [] if late_sign_ins is None else late_sign_ins
     ok, memo, groups = True, {}, {}
 
     def once(key, fn):
@@ -603,8 +622,8 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None)
 
     def sign_in_failed(name, host_only=False):
         first, may = _sign_in_first(spec, name, host_only)
-        if may and not first and name not in failed_sign_ins:
-            failed_sign_ins.append(name)
+        if may and not first:
+            failed_sign_ins.append((name, host_only))
 
     rep = spec["reporter"]
     reporter_auth = specmod.auth_for(spec, {"id": "reporter", "harness": rep["harness"], "auth": rep.get("auth")})
@@ -737,7 +756,11 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None)
         first, _ = _sign_in_first(spec, auth.profile)
         if unsigned:  # the copy is made before every step; without says_where the answer needs it
             first = "" if says_where else COPIES_FIRST
-        if probs and first and not unsigned and envcheck.only_the_saved_sign_in_is_missing(auth):
+        if probs and not checks["local_runner"] and not unsigned and _sign_ins_elsewhere(probs):
+            _uncheck(unchecked, cell["id"], "saved sign-in where the worker runs",
+                     f"Not on this machine ({'; '.join(probs)}). {WHY_ELSEWHERE}")
+            probs = []
+        elif probs and first and not unsigned and envcheck.only_the_saved_sign_in_is_missing(auth):
             _uncheck(unchecked, cell["id"], "saved sign-in",
                      f"{_failed_here('; '.join(probs), '', first)}. The worker starts either way")
             probs = []
@@ -749,8 +772,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None)
         elif failure:  # how the command ended, not only what it printed: a failed sign-in can say anything
             print(f"    FAILED model identity check: {failure}")
             ok = False
-            if not unsigned:
-                sign_in_failed(auth.profile)
+            late_sign_ins.append(auth.profile) if unsigned else sign_in_failed(auth.profile)
         elif not offline and not checks["local_runner"] and envcheck.asks_identity(auth, eff):
             _uncheck(unchecked, cell["id"], "model sign-in where the worker runs", WHY_ELSEWHERE)
         checks["task_identity"] = None
@@ -799,8 +821,8 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None)
         if probs:
             print(f"    PROBLEMS: {probs}")
             ok = False
-            if envcheck.only_the_saved_sign_in_is_missing(auth) and not unsigned:  # a clean cell gets its copy before any step
-                sign_in_failed(auth.profile)
+            if envcheck.only_the_saved_sign_in_is_missing(auth):  # a clean cell gets its copy before any step
+                late_sign_ins.append(auth.profile) if unsigned else sign_in_failed(auth.profile)
         if not profile:
             print(f"    runner={rn.name} {rn.describe()}")
         if profile:

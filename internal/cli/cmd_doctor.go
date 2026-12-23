@@ -30,7 +30,8 @@ type report struct {
 	cells         []string        // doctor asks only for these cells or model groups (nil: all)
 	lines         []string
 	doc           util.M
-	failedSignIns []string // what failed, for signs_in in a [[setup]] or [[preflight]] that may make it
+	failedSignIns []failedSignIn // for signs_in in a [[setup]] or [[preflight]] that may make them
+	lateSignIns   []string       // failed ones that a run copies before any step
 }
 
 func newReport(command string, json bool) *report {
@@ -352,8 +353,8 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 		return 0, nil
 	}
 	r.doc["exit_code"] = 1
-	if len(r.failedSignIns) > 0 {
-		r.line("%s", signsInHint(r.failedSignIns))
+	if hint := r.signsInHint(sp); hint != "" {
+		r.line("%s", hint)
 	}
 	r.line("NOT READY: fix the FAILED/PROBLEMS or missing harnesses above before `ajx run`.")
 	return 1, nil
@@ -464,17 +465,50 @@ const (
 	whyReport   = "The run does not ask it again: without this sign-in the workers run and the report fails"
 )
 
-// signsInHint is the way out for a trial whose own step makes the sign-ins.
-func signsInHint(names []string) string {
-	value := strconv.Quote(names[0])
-	for _, name := range names[1:] {
-		value += ", " + strconv.Quote(name)
+// signsInHint is the way out for a trial whose own step makes the sign-ins that
+// failed; "" when none can. It keeps the names that the steps give already.
+func (r *report) signsInHint(sp util.M) string {
+	var names, words []string
+	host := ""
+	for _, key := range []string{"preflight", "setup"} {
+		for _, cmd := range util.Maps(sp[key]) {
+			names = append(names, spec.SignsIn(cmd)...)
+		}
 	}
-	if len(names) > 1 {
+	mends := false
+	for _, f := range r.failedSignIns {
+		if util.Contains(r.lateSignIns, f.name) {
+			continue // a clean cell of the same auth profile gets its copy before any step
+		}
+		mends = true
+		names = append(names, f.name)
+		if f.hostOnly {
+			host = " A step makes the reporter's sign-in only with `location = \"host\"`."
+		}
+	}
+	if !mends {
+		return ""
+	}
+	seen := map[string]bool{}
+	for _, name := range names {
+		if !seen[name] {
+			seen[name] = true
+			words = append(words, strconv.Quote(name))
+		}
+	}
+	value := strings.Join(words, ", ")
+	if len(words) > 1 {
 		value = "[" + value + "]"
 	}
 	return "A sign-in failed here, and this trial has a [[setup]] or [[preflight]]. If that step makes the sign-in, " +
-		"write `signs_in = " + value + "` in it: doctor then calls the sign-in NOT CHECKED, and `ajx ci` goes on."
+		"write `signs_in = " + value + "` in it: doctor then calls the sign-in NOT CHECKED, and `ajx ci` goes on." + host
+}
+
+// failedSignIn is a sign-in that failed: its name for signs_in, and whether
+// only a step on this machine can make it.
+type failedSignIn struct {
+	name     string
+	hostOnly bool
 }
 
 // signInFirst is what a run does to make the sign-in called name before anyone
@@ -504,8 +538,8 @@ const taskSignIn = "task"
 // signInFailed notes a failed sign-in: the verdict names the way out when the
 // trial has a step that may make it.
 func (r *report) signInFailed(sp util.M, name string, hostOnly bool) {
-	if first, may := signInFirst(sp, name, hostOnly); may && first == "" && !util.Contains(r.failedSignIns, name) {
-		r.failedSignIns = append(r.failedSignIns, name)
+	if first, may := signInFirst(sp, name, hostOnly); may && first == "" {
+		r.failedSignIns = append(r.failedSignIns, failedSignIn{name, hostOnly})
 	}
 }
 
@@ -570,6 +604,17 @@ func doctorTools(ctx context.Context, r *report, id string, profile util.M, mana
 		}
 	}
 	return problems, nil
+}
+
+// signInsElsewhere: the problems are about a sign-in alone, and not about the
+// trial file. The place where the worker runs may have what this machine lacks.
+func signInsElsewhere(problems []string) bool {
+	for _, p := range problems {
+		if !strings.HasPrefix(p, "missing env var ") && !strings.HasPrefix(p, "no codex login found") && !strings.HasPrefix(p, "none of ") {
+			return false
+		}
+	}
+	return true
 }
 
 // failedHere words an answer that a run may not get: how it failed, what it
@@ -841,7 +886,10 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		} else if unsigned { // the copy is made before every step
 			first = ""
 		}
-		if len(probs) > 0 && first != "" && onlySavedSignInMissing(auth) && !unsigned && !offline {
+		if len(probs) > 0 && signInsElsewhere(probs) && !util.Truthy(checks["local_runner"]) && !unsigned && !offline {
+			r.uncheck(id, "sign_in", "saved sign-in where the worker runs", nil, "Not on this machine ("+strings.Join(probs, "; ")+"). "+whyElsewhere)
+			probs = nil
+		} else if len(probs) > 0 && first != "" && onlySavedSignInMissing(auth) && !unsigned && !offline {
 			r.uncheck(id, "sign_in", "saved sign-in", nil, failedHere(strings.Join(probs, "; "), "", first)+". The worker starts either way")
 			probs = nil
 		}
@@ -856,7 +904,9 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			r.line("    FAILED model identity check: %s", failure)
 			ok, authOK = false, false
 			cellProblems = append(cellProblems, "model identity check failed: "+failure)
-			if !unsigned {
+			if unsigned {
+				r.lateSignIns = append(r.lateSignIns, ab.Profile)
+			} else {
 				r.signInFailed(sp, ab.Profile, false)
 			}
 		} else if !offline && !util.Truthy(checks["local_runner"]) && plugin.AsksIdentity(auth, eff) {
@@ -931,7 +981,9 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		if len(probs) > 0 {
 			r.line("    PROBLEMS: %s", spec.ReprList(probs))
 			ok = false
-			if onlySavedSignInMissing(auth) && !unsigned { // a clean cell gets its copy before any step
+			if onlySavedSignInMissing(auth) && unsigned { // a clean cell gets its copy before any step
+				r.lateSignIns = append(r.lateSignIns, ab.Profile)
+			} else if onlySavedSignInMissing(auth) {
 				r.signInFailed(sp, ab.Profile, false)
 			}
 		}
