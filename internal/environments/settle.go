@@ -148,7 +148,7 @@ func (r *EnvironmentRunner) settle(ctx *plugin.Ctx, what string, code int64, std
 	}
 	defer r.stopWith(ctx)()
 	var silent, seen time.Time
-	waited, ends := false, execEnds{}
+	waited, lost, ends := false, false, execEnds{}
 	defer func() {
 		if r.ended == nil {
 			r.ended = map[string]bool{}
@@ -182,7 +182,7 @@ func (r *EnvironmentRunner) settle(ctx *plugin.Ctx, what string, code int64, std
 			data, err = r.find(handle, "")
 		} else {
 			own = *ends.code
-			if waited || !silent.IsZero() || own != code {
+			if waited || lost || own != code {
 				note = outlivedDocker(what)
 			}
 			return own, note, "", false, nil
@@ -192,17 +192,18 @@ func (r *EnvironmentRunner) settle(ctx *plugin.Ctx, what string, code int64, std
 		}
 		if err != nil {
 			if silent.IsZero() {
-				silent = time.Now()
+				silent, lost = time.Now(), true
 				ctx.Say(fmt.Sprintf("the connection to Docker was lost while %s ran (%s); asking again for up to %.0f seconds", what,
 					util.OneLine(pyStrErr(err), 200), dockerLostWait.Seconds()))
 			}
-			if r.hurried > 0 || time.Since(silent) > dockerLostWait {
+			if r.hurried > 0 || time.Since(silent) > dockerLostWait || !until.IsZero() && time.Now().After(until) {
 				return code, "", fmt.Sprintf("Docker gave no answer after the connection to it was lost, so ajx does not know how "+
 					"%s ended (%s)", what, util.OneLine(pyStrErr(err), 200)), false, nil
 			}
 		} else if gone := r.containerGone(handle, e, data, what); gone != "" {
 			return code, "", gone, false, nil
 		} else {
+			silent = time.Time{}
 			live := util.Strings(data["ExecIDs"])
 			latest, one := ends.unnamed[ends.last]
 			switch {
@@ -226,7 +227,7 @@ func (r *EnvironmentRunner) settle(ctx *plugin.Ctx, what string, code int64, std
 				r.daemonSkew(handle)
 				continue
 			case ends.id != "" && looks < 20: // the log is written a moment after the stream closes
-			case code != 0 && util.DockerClientWords(stderr) == "":
+			case code > 0 && !waited && util.DockerClientWords(stderr) == "":
 				return code, "", "", false, nil
 			case ends.id == "" && one: // the log is too short to name the command: this one ended last
 				if waited {
@@ -252,6 +253,19 @@ func (r *EnvironmentRunner) settle(ctx *plugin.Ctx, what string, code int64, std
 		case <-time.After(pause):
 		}
 	}
+}
+
+// Gone reports that Docker knows no container of this attempt any more.
+func (r *EnvironmentRunner) Gone(ctx *plugin.Ctx) bool {
+	if r.backend != "container" {
+		return false
+	}
+	handle, err := r.handle(ctx, true)
+	if err != nil {
+		return false
+	}
+	data, err := r.find(handle, "")
+	return err == nil && data == nil
 }
 
 // containerGone says why a command that was started in the container had no end

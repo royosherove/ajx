@@ -1805,6 +1805,13 @@ class EnvironmentRunner(Runner):
         except (EnvironmentError, ValueError):
             pass
 
+    def gone(self, ctx):
+        """Docker knows no container of this attempt any more."""
+        try:
+            return self.backend == "container" and self._find(self._handle(ctx, cleanup=True), ctx) is None
+        except (EnvironmentError, ValueError):
+            return False
+
     def _container_gone(self, handle, started, data, what):
         """Why a command that was started in the container had no end of its own; "" while that same container runs."""
         state = (data or {}).get("State") or {}
@@ -1836,7 +1843,7 @@ class EnvironmentRunner(Runner):
             return {**end, "problem": str(exc)}
         started["enough"].set()
         silent = seen = None
-        waited, looks, before = False, 0, set(self._ended)
+        waited, lost, looks, before = False, False, 0, set(self._ended)
         while True:
             ends, data, error = self._exec_ends(ctx, handle, started), None, None
             started["id"] = ends["id"]  # the log forgets
@@ -1845,8 +1852,8 @@ class EnvironmentRunner(Runner):
             if code and code in new:  # it can only be one that ended since the last command
                 ends["code"] = code
             if ends["code"] not in (None, 137):
-                lost = waited or silent is not None or ends["code"] != code
-                return {**end, "exit_code": ends["code"], "note": _OUTLIVED_DOCKER.format(what=what) if lost else ""}
+                return {**end, "exit_code": ends["code"],
+                        "note": _OUTLIVED_DOCKER.format(what=what) if waited or lost or ends["code"] != code else ""}
             try:  # 137 is also how a command ends when its container does
                 data = self._find(handle, ctx)
             except EnvironmentError as exc:
@@ -1854,15 +1861,16 @@ class EnvironmentRunner(Runner):
             if error is not None:
                 cause = one_line(error, 200)
                 if silent is None:
-                    silent = time.monotonic()
+                    silent, lost = time.monotonic(), True
                     say(ctx, f"the connection to Docker was lost while {what} ran ({cause}); asking again for up to "
                              f"{_LOST_WAIT} seconds")
-                if self._hurried or time.monotonic() - silent > _LOST_WAIT:
+                if self._hurried or time.monotonic() - silent > _LOST_WAIT or time.monotonic() > until:
                     return {**end, "problem": "Docker gave no answer after the connection to it was lost, so ajx does not know "
                                               f"how {what} ended ({cause})"}
             elif gone := self._container_gone(handle, started, data, what):
                 return {**end, "problem": gone}
             else:
+                silent = None
                 live = data.get("ExecIDs") or []
                 if live and (ends["id"] is None or ends["id"] in live):
                     if seen is None:
@@ -1882,7 +1890,7 @@ class EnvironmentRunner(Runner):
                     continue
                 elif ends["id"] is not None and looks < 20:
                     pass  # the log is written a moment after the stream closes
-                elif code and not docker_client_words(stderr):
+                elif code > 0 and not waited and not docker_client_words(stderr):
                     return end
                 elif new:  # the log is too short to name the command: this one ended last
                     return {**end, "exit_code": new[-1], "note": _OUTLIVED_DOCKER.format(what=what) if waited else ""}

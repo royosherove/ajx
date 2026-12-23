@@ -165,3 +165,31 @@ func TestTheIDOfALongCommandIsLearnedWhileItRuns(t *testing.T) {
 		t.Fatal("not learned")
 	}
 }
+
+func TestADockerThatIsAwayWhenTheTimeLimitPassesGivesNoVerdict(t *testing.T) {
+	f := newContainerFixture(t)
+	r, ctx, _, _ := f.prepared(t, nil)
+	f.process.handler = func([]string) util.M { return result("", int64(1), false) }
+	f.engine.events = func() string { f.engine.unreachable = true; return "" }
+	res := r.Shell("x", ctx, 1, nil)
+	if res["timed_out"] == true || !strings.Contains(util.S(res["error"]), "Docker gave no answer") {
+		t.Fatalf("%v", res)
+	}
+}
+
+func TestAClientThatWasKilledDoesNotGiveTheCommandItsSignal(t *testing.T) {
+	f := newContainerFixture(t)
+	r, ctx, _, _ := f.prepared(t, nil)
+	f.process.handler = func([]string) util.M { return result("", int64(-9), false) }
+	res := r.Shell("x", ctx, 5, nil)
+	if res["exit_code"] != nil || !strings.Contains(util.S(res["error"]), "Docker does not say how the command ended") {
+		t.Fatalf("%v", res)
+	}
+	if r.Gone(ctx) {
+		t.Fatal("the container is there")
+	}
+	f.engine.containers, f.engine.order = map[string]util.M{}, nil
+	if !r.Gone(ctx) {
+		t.Fatal("the container is gone")
+	}
+}

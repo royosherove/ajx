@@ -2,6 +2,7 @@ package builtin
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -27,7 +28,7 @@ func (r *DockerRunner) SettleWorker(ctx *plugin.Ctx, argv []string, errPath stri
 	if len(argv) != 5 || argv[1] != "start" {
 		return "", nil
 	}
-	id, waited := argv[4], false
+	id, waited, lost := argv[4], false, false
 	var silent time.Time
 	for looks := 0; ; looks++ {
 		out, errText, err := dockerCall(ctx.Context(), 10*time.Second, r.launchEnv, "container", "inspect", "--format", "{{json .State}}", id)
@@ -41,7 +42,9 @@ func (r *DockerRunner) SettleWorker(ctx *plugin.Ctx, argv []string, errPath stri
 			OOMKilled                    bool
 		}
 		if err == nil {
-			err = json.Unmarshal([]byte(out), &state)
+			if err = json.Unmarshal([]byte(out), &state); err == nil && state.StartedAt == "" {
+				err = errors.New("no state")
+			}
 		}
 		switch {
 		case err != nil && strings.Contains(strings.ToLower(errText), "no such container"):
@@ -49,12 +52,12 @@ func (r *DockerRunner) SettleWorker(ctx *plugin.Ctx, argv []string, errPath stri
 		case err != nil:
 			cause := util.OneLine(util.OrStr(errText, "Docker returned invalid inspection data"), 200)
 			if silent.IsZero() {
-				silent = time.Now()
+				silent, lost = time.Now(), true
 				ctx.Say(fmt.Sprintf("the connection to Docker was lost while the worker ran (%s); asking again for up to %.0f seconds",
 					cause, DockerLostWait.Seconds()))
-			} else if time.Since(silent) > DockerLostWait {
+			} else if time.Since(silent) > DockerLostWait || !until.IsZero() && time.Now().After(until) {
 				return fmt.Sprintf("Docker gave no answer for %.0f seconds after the connection to it was lost, so ajx does not know "+
-					"how the worker ended (%s)", DockerLostWait.Seconds(), cause), nil
+					"how the worker ended (%s)", time.Since(silent).Seconds(), cause), nil
 			}
 		case strings.HasPrefix(state.StartedAt, "0001-"):
 			data, _ := os.ReadFile(errPath)
@@ -65,7 +68,7 @@ func (r *DockerRunner) SettleWorker(ctx *plugin.Ctx, argv []string, errPath stri
 			return "the worker never started in its container: " + util.OneLine(cause, 600), nil
 		case !state.Running && !state.Paused && !state.Restarting:
 			data, _ := os.ReadFile(errPath)
-			lost := waited || !silent.IsZero() || util.DockerClientWords(util.Tail(string(data), 4000)) != ""
+			lost = lost || waited || util.DockerClientWords(util.Tail(string(data), 4000)) != ""
 			if code := state.ExitCode; lost && !state.OOMKilled && (code == 137 || code == 143 || code == 255) {
 				// Docker itself ends a container so, for example when it restarts.
 				return fmt.Sprintf("the worker's container was stopped while the connection to Docker was lost (exit %d)", code), nil
@@ -111,7 +114,7 @@ func withoutRemoval(argv, args []string, image string) ([]string, error) {
 		if set && policy != "no" {
 			return nil, fmt.Errorf("the docker runner takes no restart policy (%s): the worker would run the task again", policy)
 		}
-		if a != "--rm" && a != "--rm=true" {
+		if a != "--rm" && !strings.HasPrefix(a, "--rm=") {
 			own = append(own, a)
 		}
 	}

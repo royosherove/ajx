@@ -130,6 +130,21 @@ class CommandInAContainerTest(fakes.TempTest):
             return ""
         self.refused("Docker gave no answer after the connection to it was lost", 1, "unexpected EOF", silent)
 
+    def test_a_docker_that_is_away_when_the_time_limit_passes_gives_no_verdict(self):
+        def silent():
+            self.engine.unreachable = True
+            return ""
+        self.client, self.engine.events = (1, ""), silent
+        with mock.patch.object(envmod, "_LOST_WAIT", 60), \
+                self.assertRaisesRegex(envmod.EnvironmentError, "Docker gave no answer"):
+            self.runner.shell("x", self.ctx, timeout=1)
+
+    def test_a_client_that_was_killed_does_not_give_the_command_its_signal(self):
+        self.refused("Docker does not say how the command ended", -9)
+        self.assertFalse(self.runner.gone(self.ctx))
+        self.engine.containers.clear()
+        self.assertTrue(self.runner.gone(self.ctx))
+
     def test_a_container_that_is_gone_is_no_failure_of_the_command(self):
         def removed():
             self.engine.containers.clear()
@@ -172,11 +187,21 @@ class WorkerInTheDockerRunnerTest(stand_in.StandInDockerCase):
     def test_a_docker_that_gives_no_answer(self):
         run, verify, said = self.run_with("lost")
         self.assertEqual((run.status("execute"), verify["outcome"]), ("error", "not_run"))
-        self.assertIn("Docker gave no answer for 0.5 seconds", said)
+        self.assertRegex(said, "Docker gave no answer for \\d seconds")
+
+    def test_an_odd_answer_is_no_state(self):
+        docker = DockerRunner({"image": "img:1"})
+        docker.lost_wait = 0.3
+        for answer in ("null", "{}", "[]", "no json"):
+            with mock.patch("ajx.builtin.generic._docker", return_value=(0, answer, "")):
+                proc = {"exit_code": 7, "timed_out": False}
+                problem = docker.settle_worker({}, ["docker", "start", "-a", "-i", "x"], self.root / "none", proc, float("inf"))
+                self.assertIn("Docker gave no answer", problem)
+                self.assertEqual(proc["exit_code"], 7)
 
     def test_a_restart_policy_is_refused(self):
         from ajx.builtin.generic import _without_removal
-        args = ["--rm=true", "--name", "img", "--restart", "no"]
+        args = ["--rm=1", "--name", "img", "--restart", "no"]
         self.assertEqual(_without_removal(["--rm", "-i", *args, "img", "--rm", "--restart=always"], args, "img"),
                          ["-i", "--name", "img", "--restart", "no", "img", "--rm", "--restart=always"])
         for args in (["--name", "img", "--restart=always"], ["--restart", "on-failure:2"]):

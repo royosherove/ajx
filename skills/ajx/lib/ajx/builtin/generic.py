@@ -305,7 +305,7 @@ class DockerRunner(Runner):
         ends too when it loses Docker, and also when the container never started."""
         if len(argv) != 5 or argv[1] != "start":
             return ""
-        cid, waited, silent, looks = argv[4], False, None, 0
+        cid, waited, lost, silent, looks = argv[4], False, False, None, 0
         while True:
             code, out, err = _docker(self._launch_env, 10, "container", "inspect", "--format", "{{json .State}}", cid)
             check_stop()
@@ -315,16 +315,16 @@ class DockerRunner(Runner):
                     state = json.loads(out)
                 except ValueError:
                     err = "Docker returned invalid inspection data"
-            if not isinstance(state, dict):
+            if not isinstance(state, dict) or not state.get("StartedAt"):
                 if "no such container" in err.lower():
                     return "the worker's container was removed while the worker ran"
-                cause = one_line(err, 200)
+                cause = one_line(err or "Docker returned invalid inspection data", 200)
                 if silent is None:
-                    silent = time.monotonic()
+                    silent, lost = time.monotonic(), True
                     say(ctx, f"the connection to Docker was lost while the worker ran ({cause}); asking again for up to "
                              f"{self.lost_wait} seconds")
-                elif time.monotonic() - silent > self.lost_wait:
-                    return (f"Docker gave no answer for {self.lost_wait} seconds after the connection to it was lost, so ajx "
+                elif time.monotonic() - silent > self.lost_wait or time.monotonic() > until:
+                    return (f"Docker gave no answer for {time.monotonic() - silent:.0f} seconds after the connection to it was lost, so ajx "
                             f"does not know how the worker ended ({cause})")
             elif str(state.get("StartedAt")).startswith("0001-"):
                 printed = Path(err_path).read_text(encoding="utf-8", errors="replace")[-600:].strip()
@@ -334,7 +334,7 @@ class DockerRunner(Runner):
                 return "the worker never started in its container: " + one_line(cause, 600)
             elif not any(state.get(key) for key in ("Running", "Paused", "Restarting")):
                 printed = Path(err_path).read_text(encoding="utf-8", errors="replace")[-4000:]
-                lost = waited or silent is not None or docker_client_words(printed)
+                lost = lost or waited or docker_client_words(printed)
                 if lost and not state.get("OOMKilled") and state.get("ExitCode") in (137, 143, 255):
                     # Docker itself ends a container so, for example when it restarts.
                     return (f"the worker's container was stopped while the connection to Docker was lost (exit {state['ExitCode']})")
@@ -415,7 +415,7 @@ def _without_removal(argv, args, image):
     argv = list(argv[1:] if argv[:1] == ["--rm"] else argv)
     for i in range(len(argv) - len(args)):
         if argv[i:i + len(args) + 1] == [*args, image]:
-            return argv[:i] + [arg for arg in args if arg not in ("--rm", "--rm=true")] + argv[i + len(args):]
+            return argv[:i] + [arg for arg in args if arg != "--rm" and not arg.startswith("--rm=")] + argv[i + len(args):]
     return argv
 
 

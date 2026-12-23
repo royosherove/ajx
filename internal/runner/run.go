@@ -1476,7 +1476,8 @@ func (r *Run) stageRelease() error {
 	needed := r.teardownNeedsEnvironment()
 	// Someone stopped the teardown: a container kept for a retry would only idle until its lifetime ends.
 	cut := r.inContainer() && r.Status("teardown") == "interrupted"
-	if needed && !cut && !r.explicitRelease {
+	asker, _ := r.Runner.(interface{ Gone(*plugin.Ctx) bool })
+	if needed && !cut && !r.explicitRelease && !(asker != nil && asker.Gone(r.Ctx())) { // nothing to keep when it is gone
 		result = M{
 			"status": "deferred_teardown", "confirmed": false, "backend": r.EnvironmentProfile["backend"],
 			"reason": "Task teardown needs its original environment. Retry teardown,release,render,archive; " +

@@ -1430,7 +1430,8 @@ class Run:
         # Someone stopped the teardown: a container kept for a retry would only idle until its lifetime ends.
         cut = self._in_container() and self.status("teardown") == "interrupted"
         with noted_stops():  # a further signal does not cut the removal; it is raised once the result is saved
-            if needed and not cut and not getattr(self, "_explicit_release", False):
+            gone = getattr(self.runner, "gone", None)  # nothing to keep then
+            if needed and not cut and not getattr(self, "_explicit_release", False) and not (gone and gone(self.ctx())):
                 result = {
                     "status": "deferred_teardown", "confirmed": False, "backend": self.environment_profile["backend"],
                     "reason": "Task teardown needs its original environment. Retry teardown,release,render,archive; "
