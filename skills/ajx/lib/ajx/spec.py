@@ -103,6 +103,32 @@ def output_dir_problem(trial_file, prompt_path, output_dir):
     return ""
 
 
+_NAMES_ATTEMPTS = re.compile(r"(ajx run (?:<trial>|trial\.toml)) --runs ")
+
+
+def name_output(spec, text):
+    """Adds --output to the commands in a text of ajx's own when the attempts are not in the folder that the trial
+    file names (`ajx ci --output`): without it `ajx run` looks for them in the trial's own folder."""
+    out, own = spec["trial"]["output_dir"], spec.get("_own_output_dir")
+    if not own or out == own:
+        return text
+    return _NAMES_ATTEMPTS.sub(lambda m: f"{m[1]} --output {shlex.quote(str(out))} --runs ", text)
+
+
+def name_output_of(out, text):
+    """name_output for the attempts in the output folder out, by what is recorded there. Not for a copy: its
+    attempts belong to the folder they were made in."""
+    if not _NAMES_ATTEMPTS.search(text):
+        return text
+    try:
+        plan = read_json(Path(out) / "matrix-plan.json", {}) or {}
+        if plan.get("output_dir") != os.path.realpath(out):
+            return text
+        return name_output(load(plan["trial_file"], cleanup_only=True, output=out), text)
+    except Exception:  # noqa: BLE001 - a saved folder is read without its trial
+        return text
+
+
 # A file with the text a trial file would have: the console checks a new attempt with it before it edits the
 # trial. It holds only for the trial beside whose .ajx-console folder it lies.
 CANDIDATE_ENV = "AJX_TRIAL_CANDIDATE"
@@ -113,11 +139,12 @@ def _candidate(path):
     return named if named.parent == path.parent / ".ajx-console" and named.name.endswith("-" + path.name) else path
 
 
-def load(path, *, cleanup_only=False, readiness=True, starts=True):
+def load(path, *, cleanup_only=False, readiness=True, starts=True, output=None):
     """Parse and validate a trial file. `readiness=False` skips only the checks that resolve the
     caller's credentials (`ajx console` validates edits without the trial's secrets exported).
     `starts=False`: for a command that starts no worker (`ajx report`), so a cell a run would refuse
     (cell_problem) does not keep finished results from being read.
+    `output` takes the place of trial.output_dir, as in the native CLI's `ajx ci --output`.
     A file that is no TOML, and a value of the wrong kind that the checks trip over, are the
     user's to fix, not a crash: both are a SpecError. A plugin that fails to load is not."""
     path = Path(path).resolve()
@@ -133,11 +160,11 @@ def load(path, *, cleanup_only=False, readiness=True, starts=True):
         raise SpecError(str(exc)) from None
     plugins.load(path.parent)
     try:
-        spec = _load(path, raw, cleanup_only, readiness, starts)
+        spec = _load(path, raw, cleanup_only, readiness, starts, output)
         older = _older_raw(text)
         if older not in (None, raw):
             try:
-                spec["_older"] = _load(path, older, cleanup_only, readiness, starts)
+                spec["_older"] = _load(path, older, cleanup_only, readiness, starts, output)
             except (SpecError, AttributeError, TypeError, ValueError, OverflowError):
                 pass   # the older CLI refused the file, so it recorded nothing
         return spec
@@ -207,7 +234,7 @@ def as_today(spec, saved):
     return _map_texts(saved, lambda t: texts.get(t, t)) if texts else saved
 
 
-def _load(path, raw, cleanup_only, readiness, starts):
+def _load(path, raw, cleanup_only, readiness, starts, output=None):
     base = path.parent
 
     trial = dict(raw.get("trial") or {})
@@ -239,6 +266,9 @@ def _load(path, raw, cleanup_only, readiness, starts):
         _need(type(budget) in (int, float) and 0 < budget < float("inf"),   # a bool and nan are no amount
               "trial.max_budget_usd must be a finite positive number; remove the line for no cap")
     written = base / trial["output_dir"]
+    own = os.path.realpath(written)
+    if output:
+        written = Path(os.path.abspath(output))
     trial["output_dir"] = os.path.realpath(written)   # resolve() of Python 3.11 breaks on a link that leads to itself
     trial["workspace_root"] = str(Path(trial["workspace_root"]).expanduser().resolve())
 
@@ -363,6 +393,7 @@ def _load(path, raw, cleanup_only, readiness, starts):
         "_configuration_environment": environments.normalize_profiles(
             {"ajx-local": {"backend": "local"}}, base)["ajx-local"],
         "_cleanup_only": cleanup_only,
+        "_own_output_dir": own,
         "_output_name": output_name(path, written),
     }
 

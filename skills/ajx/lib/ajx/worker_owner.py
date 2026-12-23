@@ -379,6 +379,24 @@ def worker_left(path):
             if owner in row[:2] and pid != owner and row[2][:1] not in "ZX"]
 
 
+def lost_since(path, left):
+    """Whether something of `left`, what worker_left gave once, runs no more, or the machine was started again since
+    the worker began: then what a [[setup]] had started is gone too. Without a boot id (a Mac) only the first can be
+    told. None: it was not recorded, and a worker that was stopped may have left something."""
+    try:
+        record = _read_record(path)
+    except WorkerStopError:
+        record = {}
+    if left is None and record.get("stopped") is True:
+        return True
+    boot, linux, _ = str(record.get("started") or "").partition(":")
+    today = process_start(os.getpid())[0].partition(":")[0]
+    if linux and boot and today and boot != today:
+        return True
+    runs = {name.partition(" ")[0] for name in worker_left(path)}   # a program can give itself another name
+    return any(str(name).partition(" ")[0] not in runs for name in left or [])
+
+
 # ------------------------------------------------------------------ the owner process
 
 

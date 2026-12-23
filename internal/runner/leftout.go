@@ -682,12 +682,12 @@ func (r *Run) leaveOut(found foundInWorkspace) (stays bool, err error) {
 		}
 	}
 	if waits := r.stillNeeded(); err == nil && len(names) > 0 && len(waits) > 0 {
-		r.State["workspace_waits"] = true
+		r.State["workspace_waits"] = anyList(waits)
 		if err := r.save(); err != nil {
 			return false, err
 		}
 		return false, runtimeErr("%s did not finish well and may need files that are not kept with the reports (%s), so the "+
-			"workspace stays at %s until then. Run the trial again with `--runs %s --stages %s,render`",
+			"workspace stays at %s until then. Run `ajx run <trial> --runs %s --stages %s,render`",
 			strings.Join(waits, " and "), leftOutListing(names), workspace, r.RunID, strings.Join(waits, ","))
 	}
 	not, then := "take out what your git ignores", ""
@@ -701,7 +701,7 @@ func (r *Run) leaveOut(found foundInWorkspace) (stays bool, err error) {
 		if holdsForeign(workspace) { // the person cannot move a file out of root's folder
 			first = fmt.Sprintf(" run `%s`,", r.takeBack(workspace))
 		}
-		then = fmt.Sprintf(". To keep the rest,%s take that out and run the trial again with `--runs %s --stages archive,render`", first, r.RunID)
+		then = fmt.Sprintf(". To keep the rest,%s take that out and run `ajx run <trial> --runs %s --stages archive,render`", first, r.RunID)
 	} else if err == nil && len(unread) > 0 {
 		unsure(unread, errUnread)
 	}
@@ -717,7 +717,7 @@ func (r *Run) leaveOut(found foundInWorkspace) (stays bool, err error) {
 			why = pe.Path + ": " + pe.Err.Error()
 		}
 		if errors.Is(err, os.ErrPermission) || errors.Is(err, errUnread) {
-			then = fmt.Sprintf(". To keep it after all: `%s`, then run the trial again with `--runs %s --stages archive,render`", r.takeBack(workspace), r.RunID)
+			then = fmt.Sprintf(". To keep it after all: `%s`, then run `ajx run <trial> --runs %s --stages archive,render`", r.takeBack(workspace), r.RunID)
 		}
 		r.Log(fmt.Sprintf("[%s] the workspace is not kept with the reports, because ajx could not %s (%s). "+
 			"It stays at %s and can hold secrets; delete it when you do not need it%s", r.RunID, not, why, workspace, then))

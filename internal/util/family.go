@@ -172,6 +172,34 @@ func RecordedWorkerLeft(record string) (left []string) {
 	return left
 }
 
+// LostSince reports whether something of left, what RecordedWorkerLeft gave
+// once, runs no more, or the machine was started again since the worker began:
+// then what a [[setup]] had started is gone too. Without a boot id (a Mac) only
+// the first can be told. known: left was recorded; else a worker that was
+// stopped may have left something.
+func LostSince(record string, left []string, known bool) bool {
+	var rec ProcessRecord
+	if readProcessJSON(record, &rec) == nil {
+		if !known && rec.Stopped {
+			return true
+		}
+		boot, _, linux := strings.Cut(rec.Started, ":")
+		own, _ := ProcessStart(os.Getpid())
+		if today, _, _ := strings.Cut(own, ":"); linux && boot != "" && today != "" && today != boot {
+			return true
+		}
+	}
+	runs := map[string]bool{}
+	for _, name := range RecordedWorkerLeft(record) {
+		pid, _, _ := strings.Cut(name, " ") // a program can give itself another name
+		runs[pid] = true
+	}
+	return slices.ContainsFunc(left, func(name string) bool {
+		pid, _, _ := strings.Cut(name, " ")
+		return !runs[pid]
+	})
+}
+
 func (r procRow) ended() bool {
 	return strings.HasPrefix(r.state, "Z") || strings.HasPrefix(r.state, "X")
 }

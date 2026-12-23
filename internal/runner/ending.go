@@ -49,10 +49,10 @@ func EndNow() (wait func(out string, limit time.Duration) (running, cleanup []st
 			switch util.S(util.Get(state, "stages", "teardown", "status")) {
 			case "done", "error":
 				if _, bad := render.TeardownProblems[util.S(util.Get(state, "teardown", "status"))]; bad {
-					cleanup = append(cleanup, id+": its cleanup failed: see teardown.json")
+					cleanup = append(cleanup, id+": its cleanup failed: see teardown.json"+repeat(state, filepath.Dir(path)))
 				}
 			case "interrupted":
-				cleanup = append(cleanup, id+": its cleanup was cut by a signal, and a rerun does not repeat it: see teardown.json")
+				cleanup = append(cleanup, id+": its cleanup was cut by a signal, and a rerun does not repeat it: see teardown.json"+repeat(state, filepath.Dir(path)))
 			case "running":
 				cleanup = append(cleanup, id+": its cleanup was ended before it finished; a rerun repeats it")
 			default:
@@ -61,6 +61,13 @@ func EndNow() (wait func(out string, limit time.Duration) (running, cleanup []st
 		}
 		return running, cleanup
 	}
+}
+
+func repeat(state M, runDir string) string {
+	if command := CleanupAgain(state, runDir); command != "" {
+		return "; repeat it with `" + command + "`"
+	}
+	return ""
 }
 
 // container gives the command that removes the container of the attempt with

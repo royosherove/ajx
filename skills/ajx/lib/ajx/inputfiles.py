@@ -413,6 +413,49 @@ def _compare_settings(c, spec):
                          "[auth] with is gone from .ajx-console)")
 
 
+def command_values(spec, cell):
+    """What an attempt keeps of the variables that the trial file gives its commands: keyed digests, never a value."""
+    now = _settings_record(spec, False)[0]
+    return {"trial_sha256": spec["sha256"], "key": now["key"],
+            "values": {name: tag for name, tag in _dict(now["cells"].get(cell["id"])).items()
+                       if name in ("env", "auth") or name.startswith("auth ")}}
+
+
+def values_change(spec, cell, kept):
+    """Why the variables that a command of the trial gets today may not be those that the attempt with these
+    command_values ran with; "" when they are the same. An older ajx kept none (None): then the record of the output
+    folder says it. What the shell itself sets is on no record. The native CLI's ValuesChange is the same."""
+    file = Path(spec["path"]).name
+    if not isinstance(kept, dict):
+        out = Path(spec["trial"]["output_dir"])
+        saved = _dict(_read(out).get("settings"))
+        kept = {**saved, "values": _dict(saved.get("cells")).get(cell["id"])}
+        if kept["values"] is None:
+            try:
+                kept["trial_sha256"] = _dict(read_json(out / "matrix-plan.json", {})).get("trial_sha256")
+            except (OSError, ValueError):
+                kept["trial_sha256"] = None
+    if kept.get("trial_sha256") in (None, spec["sha256"]):   # nothing says that the file changed
+        return ""
+    now, before = command_values(spec, cell), _dict(kept.get("values"))
+    old = command_values(spec["_older"], cell)["values"] if spec.get("_older") else {}
+    comparable, unknown = kept.get("key") is not None and kept["key"] == now["key"], ""
+    for name in sorted({*before, *now["values"]}):
+        was, is_ = before.get(name), now["values"].get(name)
+        if name != "env" and not name.startswith("auth") or was is None and is_ is None:
+            continue
+        if not before:
+            return f"{file} changed since, and an older ajx did not record its [env] and [auth] values"
+        if name != "env" and "auth" not in before:
+            continue   # nor did that one, but the folder's other records are compared without it too
+        if was is None or is_ is None or comparable and was not in (is_, old.get(name)):
+            return (f"the [env] values of {cell['id']} changed since" if name == "env"
+                    else f"[auth.{_sign_in(spec, cell)[0]}] of {cell['id']} changed since")
+        if not comparable:
+            unknown = f"{file} changed since, and the key to compare its [env] and [auth] values with is gone from .ajx-console"
+    return unknown
+
+
 def unrecorded(c, spec):
     """Whether attempts of a cell of the plan were made by an ajx that did not record their permissions and sign-in."""
     cells, used = _dict(_dict(_dict(c.record).get("settings")).get("cells")), used_cells(spec["trial"]["output_dir"])

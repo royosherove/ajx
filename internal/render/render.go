@@ -566,7 +566,7 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 	if util.Truthy(state["environment"]) {
 		cleanup = "teardown,release,render,archive"
 	}
-	redo := fmt.Sprintf("redo with ajx run trial.toml --runs %s-r%d --stages %s", util.Str(cellM["id"]), rep, cleanup)
+	redo := spec.NameOutput(sp, fmt.Sprintf("redo with ajx run trial.toml --runs %s-r%d --stages %s", util.Str(cellM["id"]), rep, cleanup))
 	counted := verify
 	if envcheck.WasCut(state) {
 		counted = nil // see authErrorChecks
@@ -1318,7 +1318,7 @@ func RunReport(runDir string, changedSince ...string) (err error) {
 	if err != nil {
 		return err
 	}
-	if err := util.WritePage(filepath.Join(runDir, "asks.md"), md); err != nil {
+	if err := util.WritePage(filepath.Join(runDir, "asks.md"), spec.NameOutputOf(filepath.Dir(filepath.Dir(runDir)), md)); err != nil {
 		return err
 	}
 	review, err := reviewStatus(sc, runDir, M{"journey_provenance": run["journey_provenance"]})

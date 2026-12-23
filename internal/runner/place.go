@@ -111,10 +111,7 @@ func (r *Run) placeProblem(stages []string) error {
 	kept := util.Truthy(r.State["paths"]) && !r.done("archive")
 	environment := util.Truthy(r.State["environment"]) && !cleanupConfirmed(r.State)
 	if r.copied {
-		cut := r.setupStarted() && !r.done("prepare")
-		owed := isTerminal(r.Status("execute")) && !r.done("teardown") && r.Status("teardown") != "interrupted" ||
-			cut && util.S(util.Get(r.State, "teardown", "status")) != "ok"
-		if kept || environment || owed || util.Contains(stages, "teardown") || util.Contains(stages, "release") {
+		if kept || environment || r.teardownRuns(stages) || util.Contains(stages, "release") {
 			from := "in " + r.madeIn
 			if resolvePath(r.madeIn) == resolvePath(r.RunDir) {
 				from = "in another folder that was at this path"

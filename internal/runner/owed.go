@@ -1,0 +1,101 @@
+package runner
+
+import (
+	"path/filepath"
+
+	"github.com/royosherove/ajx/internal/plugin"
+	"github.com/royosherove/ajx/internal/render"
+	"github.com/royosherove/ajx/internal/spec"
+	"github.com/royosherove/ajx/internal/util"
+)
+
+// What a later command must know before it asks the checks of an attempt, or
+// runs its cleanup, in the place of the ajx that made it.
+
+// teardownRuns: these stages (none: a plain run) start the [[teardown]] commands
+// of this attempt, named or owed.
+func (r *Run) teardownRuns(stages []string) bool {
+	cut := r.setupStarted() && !r.done("prepare")
+	return util.Contains(stages, "teardown") ||
+		isTerminal(r.Status("execute")) && !r.done("teardown") && r.Status("teardown") != "interrupted" ||
+		cut && util.S(util.Get(r.State, "teardown", "status")) != "ok"
+}
+
+// valuesProblem refuses a cleanup whose commands would get other variables than
+// the attempt ran with: they could remove something else, and leave what the
+// attempt made. The values themselves are kept nowhere: they can be secret.
+func (r *Run) valuesProblem(stages []string) error {
+	if r.cleanedByHand || len(util.List(r.Spec["teardown"])) == 0 ||
+		!r.done("prepare") && !r.setupStarted() || // nothing was made yet, and it is prepared with today's values
+		!r.teardownRuns(stages) || r.teardownSettled() {
+		return nil
+	}
+	first := ""
+	if note := HeldNote(r.RunDir, r.State); note != "" {
+		first = "First do what " + note + " says. "
+	}
+	why := spec.ValuesChange(r.Spec, r.Cell, util.Map(r.State["command_values"]))
+	if why == "" {
+		return nil
+	}
+	return spec.Errorf("%s", spec.NameOutput(r.Spec, r.RunID+": its cleanup was not run: "+why+
+		", so its commands could remove something else and leave what this attempt made. "+first+"Put the values back as they were when the "+
+		"attempt ran, and repeat this command; then change them again. Or remove what it made yourself, and say so: `ajx run <trial> --runs "+
+		r.RunID+" --stages "+cleanupStages(r.State)+" --cleaned-by-hand`"))
+}
+
+func cleanupStages(state M) string {
+	if util.Truthy(state["environment"]) {
+		return "teardown,release,render,archive"
+	}
+	return "teardown,render"
+}
+
+// HeldNote is the file that a person must follow before anything else is done
+// with an attempt whose agent moved their sign-in; "" when there is none.
+func HeldNote(runDir string, state M) string {
+	if note := filepath.Join(runDir, heldFile); state["sign_in_held"] == true || lexists(note) {
+		return note
+	}
+	return ""
+}
+
+// CleanupAgain is the command that repeats a cleanup which is on record as not
+// confirmed; "" when none can: nothing is recorded, or something else comes first.
+func CleanupAgain(state M, runDir string) string {
+	runID := filepath.Base(runDir)
+	_, problem := render.TeardownProblems[util.S(util.Get(state, "teardown", "status"))]
+	ended := util.S(util.Get(state, "stages", "teardown", "status"))
+	if !problem || ended != "done" && ended != "interrupted" || render.TeardownGone(state) || util.WorkerMayRun(state) || HeldNote(runDir, state) != "" {
+		return ""
+	}
+	return "ajx run <trial> --runs " + runID + " --stages " + cleanupStages(state)
+}
+
+// noteWorkerLeft records what the worker left running for the checks, so that a
+// later ajx can tell whether it still does.
+func (r *Run) noteWorkerLeft() {
+	r.State["worker_left"] = anyList(util.RecordedWorkerLeft(r.processRecordPath()))
+}
+
+// missesWorld notes, for checks that another ajx left unasked, that what they
+// look at is not there as the worker left it: ajx ended it as it gave up
+// waiting, or the machine or the container was started again meanwhile.
+func (r *Run) missesWorld(ctx *plugin.Ctx) {
+	if r.workerRan {
+		r.noteWorkerLeft() // what ended by itself meanwhile is no loss
+		_ = r.save()
+		return
+	}
+	if !r.done("execute") || r.cleanupBegan() {
+		return
+	}
+	left, known := r.State["worker_left"]
+	gone := util.LostSince(r.processRecordPath(), util.Strings(left), known)
+	if runner, ok := r.Runner.(interface{ Ended(*plugin.Ctx) string }); ok && r.inContainer() {
+		gone = gone || runner.Ended(ctx) != ""
+	}
+	if gone {
+		r.State["worker_left_running"] = true
+	}
+}

@@ -613,6 +613,68 @@ func (c *InputCheck) compareSettings(sp M) {
 	}
 }
 
+// CommandValues is what an attempt keeps of the variables that the trial file
+// gives its commands: keyed digests, never a value.
+func CommandValues(sp, cell M) M {
+	now, _ := settingsRecord(sp, false, false)
+	values := M{}
+	for name, tag := range util.MapOr(util.MapOr(now["cells"])[util.Str(cell["id"])]) {
+		if name == "env" || name == "auth" || strings.HasPrefix(name, "auth ") {
+			values[name] = tag
+		}
+	}
+	return M{"trial_sha256": sp["sha256"], "key": now["key"], "values": values}
+}
+
+// ValuesChange says why the variables that a command of the trial gets today
+// may not be those that the attempt with these CommandValues ran with; "" when
+// they are the same. An older ajx kept none (nil): then the record of the
+// output folder says it. What the shell itself sets is on no record.
+func ValuesChange(sp, cell, kept M) string {
+	id, file := util.Str(cell["id"]), filepath.Base(util.S(sp["path"]))
+	if kept == nil {
+		out := util.S(util.Get(sp, "trial", "output_dir"))
+		saved := util.MapOr(readInputs(out)["settings"])
+		kept = M{"trial_sha256": saved["trial_sha256"], "key": saved["key"], "values": util.MapOr(saved["cells"])[id]}
+		if kept["values"] == nil {
+			kept["trial_sha256"] = util.ReadMap(filepath.Join(out, "matrix-plan.json"))["trial_sha256"]
+		}
+	}
+	if kept["trial_sha256"] == nil || kept["trial_sha256"] == sp["sha256"] { // nothing says that the file changed
+		return ""
+	}
+	now, older := CommandValues(sp, cell), M{}
+	if o := Older(sp); o != nil {
+		older = util.MapOr(CommandValues(o, cell)["values"])
+	}
+	before, today := util.MapOr(kept["values"]), util.MapOr(now["values"])
+	comparable := kept["key"] != nil && kept["key"] == now["key"]
+	_, recorded := before["auth"]
+	names := util.Copy(before)
+	for name := range today {
+		names[name] = true
+	}
+	unknown := ""
+	for _, name := range util.SortedKeys(names) {
+		was, is := before[name], today[name]
+		switch {
+		case name != "env" && !strings.HasPrefix(name, "auth") || was == nil && is == nil:
+		case len(before) == 0:
+			return file + " changed since, and an older ajx did not record its [env] and [auth] values"
+		case name != "env" && !recorded: // nor did that one, but the folder's other records are compared without it too
+		case was == nil || is == nil || comparable && was != is && was != older[name]:
+			if name == "env" {
+				return "the [env] values of " + id + " changed since"
+			}
+			ref, _ := signIn(sp, cell)
+			return "[auth." + ref + "] of " + id + " changed since"
+		case !comparable:
+			unknown = file + " changed since, and the key to compare its [env] and [auth] values with is gone from " + consoleState
+		}
+	}
+	return unknown
+}
+
 // Unrecorded reports whether attempts of a cell of the plan were made by an ajx
 // that did not record their permissions and sign-in.
 func (c *InputCheck) Unrecorded(sp M) bool {

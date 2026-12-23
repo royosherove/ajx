@@ -159,6 +159,7 @@ func BuildParser() *Parser {
 	s.Opt("--cells", "", "")
 	s.Opt("--runs", "", "only these attempts, named by id as `ajx status` lists them (a-r1,b-r2); an id that is not in the plan is refused")
 	s.Opt("--stages", "", "")
+	s.Opt("--output", "DIR", runOutputHelp)
 	s.Flag("--dry-run", "start no worker: print the matrix plan as JSON and save it as matrix-plan.json in the trial's output folder")
 	s.Flag("--keep-workspace", "")
 	s.Flag("--cleaned-by-hand", cleanedByHandHelp)

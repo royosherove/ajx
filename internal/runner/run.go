@@ -106,6 +106,7 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 	}
 	r := &Run{Spec: sp, Cell: cell, Rep: rep, Log: log, Override: map[string]StageFunc{}, goctx: context.Background(), signInGone: func() {}}
 	r.RunID = fmt.Sprintf("%s-r%d", util.Str(cell["id"]), rep)
+	r.Log = func(m string) { log(spec.NameOutput(sp, m)) }
 	r.OutDir = util.S(util.Get(sp, "trial", "output_dir"))
 	r.RunDir = filepath.Join(r.OutDir, "runs", r.RunID)
 	if err := stateMissing(r.RunDir, r.RunID); err != nil {
@@ -718,7 +719,8 @@ func (r *Run) stagePrepare() error {
 	}
 	r.State["paths"] = paths
 	r.State["cell_contract"] = util.MapOr(CellsContract(r.Spec)["cells"])[util.Str(r.Cell["id"])]
-	r.madeIn, r.copied = "", false // a new attempt, made here
+	r.State["command_values"] = spec.CommandValues(r.Spec, r.Cell) // see valuesProblem
+	r.madeIn, r.copied = "", false                                 // a new attempt, made here
 	owned := []any{}
 	r.State["owned_paths"] = owned
 	if err := r.save(); err != nil {
@@ -1204,6 +1206,9 @@ func (r *Run) stageExecute() error {
 	if executeErr == nil && !exists(ctx.Workspace) && !r.swept(ctx.Workspace) {
 		merged["removed_workspace"] = true // by the worker itself: nothing of its work holds
 	}
+	if executeErr == nil {
+		r.noteWorkerLeft()
+	}
 	if lost := envcheck.OutputLost(r.State); lost != "" {
 		r.Log(fmt.Sprintf("[%s] %s", r.RunID, lost))
 	}
@@ -1278,6 +1283,7 @@ func (r *Run) stageVerify() (err error) {
 		ctx.Git = util.NewGitRules(ctx.Context(), mr.HostEnv(ctx, ctx.CheckEnv, ctx.UnsetEnv), ctx.Workspace,
 			util.S(util.Get(r.Spec, "task", "fixture_dir")))
 	}
+	r.missesWorld(ctx)
 	results := []M{}
 	started := util.Now()
 	unknown := util.S(util.Get(r.State, "execute", "runner_problem")) // no end of the worker: nothing to judge
@@ -1366,7 +1372,7 @@ func (r *Run) stageVerify() (err error) {
 				said = "passed"
 			}
 			res["passed"], res["not_made"] = false, true
-			res["detail"] = "could not check: before it was asked, ajx had ended or cleaned up what the worker left, " +
+			res["detail"] = "could not check: before it was asked, what the worker left had been ended or cleaned up (by ajx, or by a restart), " +
 				"so it means nothing that it " + said + " (" + util.Str(res["detail"]) + ")"
 		}
 		rec := M{"type": check["type"], "scope": check["scope"]}
