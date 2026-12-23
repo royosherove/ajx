@@ -998,7 +998,7 @@ def cmd_status(args):
     for d in runs:
         st = _run_state(d)
         states.append((d, st))
-        older_worker = older.note(st, d)
+        older_worker = older.note(st, d, live=bool(runner.lock_problem(out)))
         marks, bad_before = [], bad
         for s in runner.STAGES:
             v = st["stages"].get(s, {}).get("status")

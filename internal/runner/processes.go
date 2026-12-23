@@ -123,7 +123,7 @@ func (r *Run) ensureWorkerStopped() error {
 		}
 		return r.workerStopped(false, "the group of an attempt without a launch record has no live members; no signal sent")
 	}
-	if util.OlderEndUnseen(r.State) && !cleanupConfirmed(r.State) {
+	if !cleanupConfirmed(r.State) {
 		if err := r.stopEnvironmentWorker(ex); err != nil {
 			return err
 		}

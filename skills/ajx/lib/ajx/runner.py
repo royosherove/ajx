@@ -40,6 +40,7 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as wait_futures
 from contextlib import ExitStack, nullcontext
+from datetime import date, time as clock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -101,18 +102,27 @@ def same_inputs(saved, current):
     return saved == current
 
 
+def _same_check(then, now, check):
+    """A date has no JSON form of its own: the Go CLI of v1.2.3 wrote another one. A check plugin of the person's own
+    could write into its definition and give the result another name, before ajx took the definition first."""
+    dates = {k for k, v in check.items() if isinstance(v, (date, clock))}
+    if not plugins.is_builtin("check", check["type"]):
+        then = {k: v for k, v in then.items() if k in now} | {"name": now["name"]}
+    return same_inputs({k: v for k, v in then.items() if k not in dates}, {k: v for k, v in now.items() if k not in dates})
+
+
 def checked_otherwise(spec):
     """The attempts that were checked with other checks than the trial has now. Each keeps the full definition of
     its checks in verify.json, so this holds also where matrix-plan.json was written anew: the Python CLI of v1.2.3
     did that after a changed check."""
-    found, now = [], task_inputs(spec)["verify"] or []
+    found, checks, now = [], spec["verify"], task_inputs(spec)["verify"] or []
     for path in sorted(Path(spec["trial"]["output_dir"]).glob("runs/*/verify.json")):
         try:
             saved = read_json(path, {})["checks"]
             then = [{**check["definition"], "name": check["name"]} for check in saved]
         except (OSError, ValueError, RecursionError, KeyError, TypeError):
             continue  # damaged, or without definitions: nothing to compare
-        if not same_inputs(then, now):
+        if len(then) != len(now) or not all(map(_same_check, then, now, checks)):
             found.append(path.parent.name)
     return found
 
@@ -964,6 +974,8 @@ class Run:
         for check in self.spec["verify"]:
             check_stop()
             plugin = plugins.get("check", check["type"])()
+            definition = json.loads(json.dumps(check, default=str))  # as task_inputs, and before the plugin could change it
+            name = definition.pop("name")
             try:
                 res = plugin.run(check, ctx)
             except Exception as exc:  # noqa: BLE001
@@ -972,8 +984,8 @@ class Run:
             # (`! aws ... | grep -q i-` passes when aws has no credentials). stderr only: stdout is
             # often the product's own output (a 401 page, CloudTrail records, lint codes).
             errors = [] if check.get("allow_auth_errors") else envcheck.auth_error_lines(res.get("stderr"))
-            results.append({"name": check["name"], "type": check["type"], "scope": check.get("scope"),
-                            "definition": {k: v for k, v in check.items() if k != "name"}, **res,
+            results.append({"name": name, "type": check["type"], "scope": check.get("scope"), "definition": definition,
+                            **res, "name": name, "definition": definition,
                             **({"auth_errors": errors} if errors else {})})
         passed = sum(1 for r in results if r["passed"])
         total = len(results)
@@ -1063,7 +1075,7 @@ class Run:
             self._worker_stopped(False, "the group of an attempt without a launch record has no live members; "
                                         "no signal sent")
             return
-        if older.end_unseen(self.state) and not self._released():
+        if not self._released():
             self._stop_environment_worker(ex)
         stopped = (ex.get("environment_abort") or {}).get("confirmed") is True
         self._worker_stopped(False, older.STOPPED if stopped else older.ENDED)
@@ -1594,9 +1606,16 @@ class Run:
                 # Failed release and --keep-workspace retain evidence roots, never copied auth.
                 attempt("credentials", self._purge_credentials)
 
+    def _take_over_older(self):
+        """From here on this ajx records the containers of an attempt that an older one began."""
+        ex = self.state.get("execute")
+        if isinstance(ex, dict) and ex and not older.worker(self.state, self.run_dir):
+            ex.setdefault("runner_stop", None)
+
     def _detect_interrupted(self):
         # A stage that still runs was cut by a kill: since when, and when that was found. A command of the trial may
         # have written a file in that time (inputfiles._CommandTimes), whatever becomes of the stage's mark.
+        self._take_over_older()
         before = self.state["cut"] if isinstance(self.state.get("cut"), list) else []
         known = [c[0] for c in before if isinstance(c, list) and len(c) == 2]   # a cleanup leaves a cut verify as it was
         cut = [[self.state["stages"][stage].get("at"), now()] for stage in ("prepare", "verify", "teardown")
@@ -1967,6 +1986,8 @@ def refuse_output(spec, plan=None, doctor=False, piped=False):
             "A check, a command or the worker may depend on them, so the recorded results are not today's, and nothing "
             "was run or checked again; use a new output directory, undo the changes, or request only cleanup "
             "stages to recover the original attempts")
+    for cell, rep in specmod.run_plan(spec) if plan is None else plan:
+        Run(spec, cell, rep, None, read_only=True)
     refuse_older_workers(spec, plan)
     return inputs
 
@@ -1975,9 +1996,9 @@ def refuse_older_workers(spec, plan=None):
     """A worker that may still run is asked about before anything is written or started."""
     found = {}
     for cell, rep in specmod.run_plan(spec) if plan is None else plan:
-        run = Run(spec, cell, rep, None, read_only=True)
-        if reason := older.worker(run.state, run.run_dir):
-            found[run.run_id] = reason
+        run_dir = Path(spec["trial"]["output_dir"]) / "runs" / f"{cell['id']}-r{rep}"
+        if reason := older.worker(older.read(run_dir / "state.json"), run_dir):
+            found[run_dir.name] = reason
     if found:
         first, *rest = found
         raise ProcessRecoveryError(first, "\n".join([found[first], *(f"{name}: {found[name]}" for name in rest)]))

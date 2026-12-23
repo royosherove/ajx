@@ -168,6 +168,11 @@ func (r *Run) cleanupInterrupted(stage string, keepWorkspace bool) error {
 }
 
 func (r *Run) detectInterrupted() error {
+	if ex := r.execState(); len(ex) > 0 && util.OlderWorker(r.State, r.RunDir) == "" {
+		if _, known := ex["runner_stop"]; !known { // from here on this ajx records the containers of an older one's attempt
+			ex["runner_stop"] = nil
+		}
+	}
 	// A stage that still runs was cut by a kill: since when, and when that was found. A command of the
 	// trial may have written a file in that time (spec.commandTimes), whatever becomes of the stage's mark.
 	cut := util.List(r.State["cut"])

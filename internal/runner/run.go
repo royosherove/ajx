@@ -896,6 +896,9 @@ func (r *Run) stageVerify() (err error) {
 		if err != nil {
 			return err // Python: plugins.get raises outside the check's own error handling
 		}
+		definition := util.MapOr(spec.DatesAsText(check)) // as in TaskInputs, and before the check could change it
+		name := definition["name"]
+		delete(definition, "name")
 		res, err := runCheck(plug, check, ctx)
 		if util.Interrupted(err) || r.interrupted() {
 			return util.ErrInterrupted
@@ -913,16 +916,11 @@ func (r *Run) stageVerify() (err error) {
 		if !util.Truthy(check["allow_auth_errors"]) {
 			errs = envcheck.AuthErrorLines(util.S(res["stderr"]))
 		}
-		definition := M{}
-		for k, v := range check {
-			if k != "name" {
-				definition[k] = v
-			}
-		}
-		rec := M{"name": check["name"], "type": check["type"], "scope": check["scope"], "definition": definition}
+		rec := M{"type": check["type"], "scope": check["scope"]}
 		for k, v := range res {
 			rec[k] = v
 		}
+		rec["name"], rec["definition"] = name, definition
 		if len(errs) > 0 {
 			rec["auth_errors"] = anyList(errs)
 		}

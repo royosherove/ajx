@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -34,47 +35,73 @@ func OlderWayOut(runDir string) string {
 // wrote another status, or another note.
 func OlderEndUnseen(state M) bool {
 	mark := MapOr(Get(state, "stages", "execute"))
-	return mark["status"] == "running" ||
-		mark["status"] == "interrupted" && strings.HasPrefix(S(mark["note"]), "ajx was not running")
+	if mark["status"] != "interrupted" {
+		return mark["status"] == "running"
+	}
+	// A Ctrl-C in the moment of the launch could miss the worker: 1 to 2 ms, a second to be sure.
+	lived := SecondsBetween(S(Get(state, "execute", "started_at")), S(Get(state, "execute", "stopped_at")))
+	return strings.HasPrefix(S(mark["note"]), "ajx was not running") || lived != nil && *lived < 1
+}
+
+// olderContainerLeft: `docker run --rm` that ended by itself took its
+// container with it. Any other end stopped only the docker client: of the
+// worker, or of the agent that was resumed to narrate.
+func olderContainerLeft(state M) bool {
+	cut := func(proc M) bool { return Truthy(proc["timed_out"]) || Int(proc["exit_code"], 0) < 0 }
+	ex, narrate := MapOr(state["execute"]), MapOr(state["narrate"])
+	status := S(Get(state, "stages", "execute", "status"))
+	if Get(state, "worker_cleanup", "status") != "not_started" && (status == "running" || status == "interrupted" ||
+		status == "error" && S(ex["process_record"]) != "" || status == "done" && cut(ex)) {
+		return true
+	}
+	if status = S(Get(state, "stages", "narrate", "status")); status == "running" || status == "interrupted" {
+		return true
+	}
+	if narrate["reconstruction"] == true { // it took the place of the first try's record
+		why := S(Get(state, "narration_failure", "category"))
+		return why != "resume_unsupported" && why != "session_unavailable"
+	}
+	return cut(narrate)
 }
 
 // OlderWorker says why the worker of an attempt that an older ajx made may
 // still run, and how to end it; "" when nothing speaks for that. It reads
 // files only. An environment profile's container has a record of its own.
 func OlderWorker(state M, runDir string) string {
-	ex, status := Map(state["execute"]), S(Get(state, "stages", "execute", "status"))
-	if len(ex) == 0 || status == "" || OlderWorkerEnded(runDir) {
-		return ""
+	ex := MapOr(state["execute"])
+	if !Truthy(ex["started_at"]) || S(Get(state, "stages", "execute", "status")) == "" || OlderWorkerEnded(runDir) {
+		return "" // every ajx writes started_at before it starts a worker
 	}
 	if backend := S(Get(state, "environment", "backend")); backend != "" && backend != "local" {
 		return ""
 	}
-	workspace := OrStr(S(Get(state, "paths", "workspace")), filepath.Join(runDir, "workspace"))
-	launched := S(ex["process_record"]) != ""
 	if _, current := ex["runner_stop"]; !current && S(Get(ReadMap(filepath.Join(runDir, "environment.json")), "runner", "type")) == "docker" {
-		// `docker run --rm` that ended by itself took its container with it.
-		left := status == "running" || status == "interrupted" || status == "error" && launched ||
-			status == "done" && (Truthy(ex["timed_out"]) || Int(ex["exit_code"], 0) < 0)
-		_, err := os.Lstat(filepath.Join(runDir, "runner.container.json"))
-		if left && err != nil && Get(state, "worker_cleanup", "status") != "not_started" {
+		if _, err := os.Lstat(filepath.Join(runDir, "runner.container.json")); err != nil && olderContainerLeft(state) {
+			workspace := OrStr(S(Get(state, "paths", "workspace")), filepath.Join(runDir, "workspace"))
 			return "an older ajx started this worker in a docker container and kept no record of it, so the container may still " +
 				"run. Look for it with `docker ps -a --filter volume=" + ShellQuote(workspace) + "` and end it with " +
 				"`docker rm -f <id>`; " + OlderWayOut(runDir)
 		}
 	}
-	if launched || Int(ex["pid"], 0) > 1 || WorkerSettled(state) || !OlderEndUnseen(state) {
+	if S(ex["process_record"]) != "" || Int(ex["pid"], 0) > 1 || WorkerSettled(state) || !OlderEndUnseen(state) {
 		return ""
 	}
+	workspace := OrStr(S(Get(state, "archived", "workspace")), S(Get(state, "paths", "workspace")), filepath.Join(runDir, "workspace"))
+	look := "ls -l /proc/*/cwd 2>/dev/null"
+	if runtime.GOOS != "linux" {
+		look = "lsof -d cwd"
+	}
 	return fmt.Sprintf("an older ajx started this worker and kept no record of its process, so it may still run. Look for a "+
-		"process of %s that started at %s and works in %s (`ps -eo pid,lstart,args`) and end it; %s",
-		OrStr(S(Get(ex, "requested", "harness")), "the agent"), OrStr(S(ex["started_at"]), "an unknown time"), workspace, OlderWayOut(runDir))
+		"process that works in its workspace (`%s | grep -F %s`; %s started at %s) and end it; %s", look, ShellQuote(workspace),
+		OrStr(S(Get(ex, "requested", "harness")), "the agent"), S(ex["started_at"]), OlderWayOut(runDir))
 }
 
 // NoteOlderWorker makes a state that was read to be shown say what is not
 // known: the older ajx wrote "stopped" and "cleanup ok" beside a worker that
 // may still run. It returns the reason, "" when the state is left as it is.
-func NoteOlderWorker(state M, runDir string) string {
-	if Get(state, "stages", "execute", "status") == "running" { // perhaps under an older ajx that still works
+// live: an ajx is at work in this folder, so a stage that runs is no loose end.
+func NoteOlderWorker(state M, runDir string, live bool) string {
+	if live && (Get(state, "stages", "execute", "status") == "running" || Get(state, "stages", "narrate", "status") == "running") {
 		return ""
 	}
 	reason := OlderWorker(state, runDir)

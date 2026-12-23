@@ -251,7 +251,9 @@ func againPreflight(trial, mode string, plan *string) (current, fileSha, rest st
 		next, trialTable := maps.Clone(sp), maps.Clone(util.Map(sp["trial"]))
 		trialTable["repetitions"] = util.Int(trialTable["repetitions"], 1) + 1 // the attempt that is asked for
 		next["trial"] = trialTable
-		if err := runner.OutputError(next); err != nil {
+		// A restart asks while the run still works. How that run ends its worker is seen afterwards, by the start.
+		var worker *runner.ProcessRecoveryError
+		if err := runner.OutputError(next); err != nil && !(errors.As(err, &worker) && runner.LockError(out) != nil) {
 			return "", "", "", Errorf("%s", err.Error())
 		}
 	}

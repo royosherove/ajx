@@ -3,9 +3,10 @@ Python CLI recorded no process of a worker that still ran. What is not on record
 ended. The Go CLI has the same (internal/util/older.go)."""
 import os
 import shlex
+import sys
 from pathlib import Path
 
-from .util import read_json, worker_settled
+from .util import read_json, seconds_between, worker_settled
 
 # What to say of a worker whose end the older ajx, or a person, saw.
 ENDED = "an older ajx started the worker and kept no launch record; that ajx, or a person, saw it end"
@@ -13,7 +14,7 @@ ENDED = "an older ajx started the worker and kept no launch record; that ajx, or
 STOPPED = "an older ajx started the worker and kept no launch record; ajx ended what ran in its container"
 
 
-def _read(path):
+def read(path):
     try:
         value = read_json(path, {})
     except (OSError, ValueError, RecursionError):
@@ -31,7 +32,7 @@ def _path(run_dir):
 
 def ended(run_dir):
     """A person looked and wrote down that the worker has ended."""
-    return _read(_path(run_dir)).get("stopped") is True
+    return read(_path(run_dir)).get("stopped") is True
 
 
 def way_out(run_dir):
@@ -42,42 +43,71 @@ def way_out(run_dir):
 def end_unseen(state):
     """No ajx saw how the worker ended. An ajx that did see it wrote another status, or another note."""
     mark = _dict(_dict(state.get("stages")).get("execute"))
-    return mark.get("status") == "running" or (mark.get("status") == "interrupted"
-                                               and str(mark.get("note") or "").startswith("ajx was not running"))
+    if mark.get("status") != "interrupted":
+        return mark.get("status") == "running"
+    ex = _dict(state.get("execute"))
+    try:
+        lived = seconds_between(ex.get("started_at"), ex.get("stopped_at"))
+    except (AttributeError, TypeError, ValueError):
+        lived = None
+    # A Ctrl-C in the moment of the launch could miss the worker: 1 to 2 ms, a second to be sure.
+    return str(mark.get("note") or "").startswith("ajx was not running") or lived is not None and lived < 1
+
+
+def _cut(proc):
+    code = proc.get("exit_code")
+    return bool(proc.get("timed_out")) or isinstance(code, int) and code < 0
+
+
+def _container_left(state):
+    """`docker run --rm` that ended by itself took its container with it. Any other end stopped only the docker
+    client: of the worker, or of the agent that was resumed to narrate."""
+    ex, narrate, stages = _dict(state.get("execute")), _dict(state.get("narrate")), _dict(state.get("stages"))
+    status = _dict(stages.get("execute")).get("status")
+    if _dict(state.get("worker_cleanup")).get("status") != "not_started" and (
+            status in ("running", "interrupted") or status == "error" and ex.get("process_record")
+            or status == "done" and _cut(ex)):
+        return True
+    if _dict(stages.get("narrate")).get("status") in ("running", "interrupted"):
+        return True
+    if narrate.get("reconstruction") is True:   # it took the place of the first try's record
+        return _dict(state.get("narration_failure")).get("category") not in ("resume_unsupported", "session_unavailable")
+    return _cut(narrate)
 
 
 def worker(state, run_dir):
     """Why the worker of an attempt that an older ajx made may still run, and how to end it; "" when nothing speaks
     for that. It reads files only. An environment profile's container has a record of its own."""
     run_dir = Path(run_dir)
-    ex, status = _dict(state.get("execute")), _dict(_dict(state.get("stages")).get("execute")).get("status")
-    if not ex or not status or ended(run_dir) or _dict(state.get("environment")).get("backend") not in (None, "", "local"):
+    ex = _dict(state.get("execute"))
+    if not ex.get("started_at") or not _dict(_dict(state.get("stages")).get("execute")).get("status") or ended(run_dir):
+        return ""   # every ajx writes started_at before it starts a worker
+    if _dict(state.get("environment")).get("backend") not in (None, "", "local"):
         return ""
-    workspace = _dict(state.get("paths")).get("workspace") or str(run_dir / "workspace")
-    launched = bool(ex.get("process_record"))
-    if "runner_stop" not in ex and _dict(_read(run_dir / "environment.json").get("runner")).get("type") == "docker":
-        # `docker run --rm` that ended by itself took its container with it.
-        code = ex.get("exit_code")
-        left = (status in ("running", "interrupted") or status == "error" and launched
-                or status == "done" and (ex.get("timed_out") or isinstance(code, int) and code < 0))
-        if left and not os.path.lexists(run_dir / "runner.container.json") \
-                and _dict(state.get("worker_cleanup")).get("status") != "not_started":
-            return ("an older ajx started this worker in a docker container and kept no record of it, so the container may "
-                    f"still run. Look for it with `docker ps -a --filter volume={shlex.quote(workspace)}` and end it with "
-                    f"`docker rm -f <id>`; {way_out(run_dir)}")
-    if launched or ex.get("pid") or worker_settled(state) or not end_unseen(state):
+    paths = _dict(state.get("paths"))
+    if "runner_stop" not in ex and _dict(read(run_dir / "environment.json").get("runner")).get("type") == "docker" \
+            and not os.path.lexists(run_dir / "runner.container.json") and _container_left(state):
+        workspace = paths.get("workspace") or str(run_dir / "workspace")
+        return ("an older ajx started this worker in a docker container and kept no record of it, so the container may "
+                f"still run. Look for it with `docker ps -a --filter volume={shlex.quote(workspace)}` and end it with "
+                f"`docker rm -f <id>`; {way_out(run_dir)}")
+    if ex.get("process_record") or ex.get("pid") or worker_settled(state) or not end_unseen(state):
         return ""
+    workspace = _dict(state.get("archived")).get("workspace") or paths.get("workspace") or str(run_dir / "workspace")
+    look = "ls -l /proc/*/cwd 2>/dev/null" if sys.platform == "linux" else "lsof -d cwd"
     return ("an older ajx started this worker and kept no record of its process, so it may still run. Look for a process "
-            f"of {_dict(ex.get('requested')).get('harness') or 'the agent'} that started at "
-            f"{ex.get('started_at') or 'an unknown time'} and works in {workspace} (`ps -eo pid,lstart,args`) and end it; "
+            f"that works in its workspace (`{look} | grep -F {shlex.quote(workspace)}`; "
+            f"{_dict(ex.get('requested')).get('harness') or 'the agent'} started at {ex['started_at']}) and end it; "
             f"{way_out(run_dir)}")
 
 
-def note(state, run_dir):
+def note(state, run_dir, live=False):
     """Make a state that was read to be shown say what is not known: the older ajx wrote "stopped" and "cleanup ok"
-    beside a worker that may still run. Returns the reason, "" when the state is left as it is."""
-    if _dict(_dict(state.get("stages")).get("execute")).get("status") == "running":
-        return ""   # perhaps under an older ajx that still works
+    beside a worker that may still run. Returns the reason, "" when the state is left as it is.
+    `live`: an ajx is at work in this folder, so a stage that runs is no loose end."""
+    stages = _dict(state.get("stages"))
+    if live and "running" in (_dict(stages.get(stage)).get("status") for stage in ("execute", "narrate")):
+        return ""
     reason = worker(state, run_dir)
     if reason:
         state["worker_cleanup"] = {"status": "unconfirmed", "confirmed": False, "reason": reason}

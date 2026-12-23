@@ -455,6 +455,15 @@ def _saved_as_succeeded(run, state):
     return envcheck.task_outcome(saved, state) != saved
 
 
+def _note_older_worker(run, state, run_dir):
+    """A report does not call an attempt clean beside a worker of an older ajx that may still run, and takes that
+    back once a person said that it has ended."""
+    if older.note(state, run_dir):
+        run["teardown"] = {"status": (state.get("teardown") or {}).get("status"), "older_worker": True}
+    elif (run.get("teardown") or {}).get("older_worker") is True:
+        run["teardown"] = teardown_record(state, {"teardown": True})
+
+
 def refresh_outcome(run_dir):
     """Render the pages of such a run again: the matrix links to them and an export copies them. Any
     other run is left as it is."""
@@ -485,8 +494,7 @@ def run_report(run_dir, changed_since=""):
     if _saved_as_succeeded(run, state):
         run["task_outcome_verified"] = envcheck.task_outcome(run["task_outcome_verified"], state)
         run["verification_scope"] = f"{envcheck.worker_problem(state)}; {run.get('verification_scope')}"
-    if older.note(state, run_dir):
-        run["teardown"] = {"status": (state.get("teardown") or {}).get("status")}
+    _note_older_worker(run, state, run_dir)
     run.update(profile_records(run_dir, state, existing=run))
     run.pop("changed_since_this_run", None)
     if changed_since:
@@ -526,8 +534,7 @@ def _cell_row(run_dir):
     meas = read_json(run_dir / "measurements.json", {})
     asks = read_json(run_dir / "asks.json", {"asks": []})
     state = read_json(run_dir / "state.json", {"stages": {}})
-    if older.note(state, run_dir):
-        run["teardown"] = {"status": (state.get("teardown") or {}).get("status")}
+    _note_older_worker(run, state, run_dir)
     s = meas.get("task_summary", {})
     hr = s.get("harness_reported") or {}
     verified = envcheck.task_outcome(run.get("task_outcome_verified"), state)

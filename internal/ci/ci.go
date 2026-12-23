@@ -354,7 +354,9 @@ func (s *Session) run(ctx context.Context) int {
 	matrixOpts := runner.MatrixOpts{OnlyCells: o.Cells, Synthesize: !o.NoSynthesis, Log: o.Log}
 	// Refuse incompatible or damaged saved attempts before publishing anything.
 	// The same held lock covers this read-only check, execution and final writes.
-	if err := runner.ValidateMatrixLocked(sp, matrixOpts, s.lock); err != nil {
+	// A worker that may still run is no fault of the settings: the run below says it, and the result names it.
+	var worker *runner.ProcessRecoveryError
+	if err := runner.ValidateMatrixLocked(sp, matrixOpts, s.lock); err != nil && !errors.As(err, &worker) {
 		return s.refuseOutput(err)
 	}
 	s.mu.Lock()
@@ -531,7 +533,7 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 		return r
 	}
 	st := util.ReadMap(stPath)
-	util.NoteOlderWorker(st, dir)
+	util.NoteOlderWorker(st, dir, false)
 	stages := util.MapOr(st["stages"])
 	interrupted := false
 	for _, name := range runner.Stages {

@@ -70,7 +70,7 @@ func TestParityFolderOfAnOlderAjx(t *testing.T) {
 					return regexp.MustCompile(`\[\d\d:\d\d:\d\d\]`).ReplaceAllString(strings.ReplaceAll(strings.ReplaceAll(s, realpath(dir), "TRIAL"), dir, "TRIAL"), "[T]")
 				}
 				first := runCLI(t, impl, base, "status", trial)
-				if warned := strings.Contains(first.stdout, "CLEANUP NOT CONFIRMED demo-r1: an older ajx"); warned != (c.asked && c.mark["status"] != "running") {
+				if warned := strings.Contains(first.stdout, "CLEANUP NOT CONFIRMED demo-r1: an older ajx"); warned != c.asked {
 					t.Errorf("%s: status:\n%s", impl, first.stdout)
 				}
 				if !c.asked {
@@ -84,6 +84,9 @@ func TestParityFolderOfAnOlderAjx(t *testing.T) {
 					t.Errorf("%s: the refusal changed the folder", impl)
 				}
 				said[impl] = stable(rerun.stderr)
+				if ci := runCLI(t, "go", base, "ci", trial, "--allow-reuse"); ci.code != 4 || !strings.Contains(ci.stdout+ci.stderr, "may still run") {
+					t.Errorf("%s folder: ci exit %d\n%s%s", impl, ci.code, ci.stdout, ci.stderr)
+				}
 				command := olderWayOut.FindStringSubmatch(rerun.stderr)
 				if command == nil {
 					t.Fatalf("%s: no way out in %s", impl, rerun.stderr)

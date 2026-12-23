@@ -480,7 +480,8 @@ harness = "fake"
             run = runner.Run(spec, spec["cells"][0], 1, lambda m: None)
             run.go(stages=["prepare"])
             # simulate ajx dying mid-execute: planned session recorded, stage left "running"
-            run.state["execute"] = {"session_id": "fake-sid", "started_at": now(), "stopped_at": None, "stop_reason": "running"}
+            run.state["execute"] = {"session_id": "fake-sid", "started_at": now(), "stopped_at": None, "stop_reason": "running",
+                                    "process_record": str(run.process_record)}
             run.mark("execute", "running")
             (run.run_dir / "execute.raw.jsonl").write_text(json.dumps({"at": now(), "line": "partial"}) + "\n")
             run2 = runner.Run(spec, spec["cells"][0], 1, lambda m: None)

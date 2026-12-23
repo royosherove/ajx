@@ -453,7 +453,7 @@ func journalProgress(trial, out string, sp M) bool {
 	for _, name := range runDirs(out) {
 		d := filepath.Join(out, "runs", name)
 		st := readMap(filepath.Join(d, "state.json"))
-		util.NoteOlderWorker(st, d)
+		util.NoteOlderWorker(st, d, runner.LockError(out) != nil)
 		marks := util.MapOr(st["stages"])
 		for _, stage := range stages {
 			mark := util.MapOr(marks[stage])
@@ -482,7 +482,7 @@ func journalProgress(trial, out string, sp M) bool {
 func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	d := filepath.Join(out, "runs", rid)
 	st := readMap(filepath.Join(d, "state.json"))
-	older := util.NoteOlderWorker(st, d)
+	older := util.NoteOlderWorker(st, d, runner.LockError(out) != nil)
 	marks := util.MapOr(st["stages"])
 	stageViews := []any{}
 	started := false

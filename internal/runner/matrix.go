@@ -78,6 +78,12 @@ type matrixInspection struct {
 func CheckedOtherwise(sp M) []string {
 	var found []string
 	now := TaskInputs(sp)["verify"]
+	var asWritten any // the CLI of v1.2.3 wrote dates in another form there
+	if data, err := util.MarshalIndent(M{"verify": sp["verify"]}); err == nil {
+		if again, err := util.DecodeJSON(data); err == nil {
+			asWritten = util.Get(again, "verify")
+		}
+	}
 	files, _ := filepath.Glob(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", "*", "verify.json"))
 	for _, file := range files {
 		saved, ok := util.ReadMap(file)["checks"].([]any)
@@ -90,7 +96,7 @@ func CheckedOtherwise(sp M) []string {
 				then = append(then, definition)
 			}
 		}
-		if ok && !PyEqual(then, util.Or(now, []any{})) {
+		if ok && !PyEqual(then, util.Or(now, []any{})) && !PyEqual(then, asWritten) {
 			found = append(found, filepath.Base(filepath.Dir(file)))
 		}
 	}

@@ -237,7 +237,7 @@ func readRun(d string) (runRow, []string, error) {
 		return row, nil, err
 	}
 	row.state = state
-	older := util.NoteOlderWorker(state, d)
+	older := util.NoteOlderWorker(state, d, runner.LockError(filepath.Dir(filepath.Dir(d))) != nil)
 	// a state that records anything, or evidence beside it, is an attempt
 	row.started = len(state) > 1 || len(util.Map(state["stages"])) > 0
 	entries, _ := os.ReadDir(d)

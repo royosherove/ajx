@@ -1057,7 +1057,7 @@ def journal_progress(trial, out, spec=None):
     changed = False
     for d in sorted(p for p in runs.iterdir() if p.is_dir()):
         st = _run_state(d)
-        older.note(st, d)
+        older.note(st, d, live=bool(runner.lock_problem(out)))
         marks = st.get("stages") or {}
         for stage in runner.STAGES:
             mark = marks.get(stage) or {}
@@ -1182,7 +1182,7 @@ def _journey_view(d, st):
 def _run_view(spec, out, rid, planned, feed_limit):
     d = Path(out) / "runs" / rid
     st = _run_state(d)
-    may_run = older.note(st, d)
+    may_run = older.note(st, d, live=bool(runner.lock_problem(out)))
     marks = st.get("stages") or {}
     stages = [{"name": s, "status": (marks.get(s) or {}).get("status"), "at": (marks.get(s) or {}).get("at"),
                "error": _clip((marks.get(s) or {}).get("error"), 300) or None} for s in runner.STAGES]
@@ -1889,11 +1889,15 @@ def preflight_start(trial, plan=None):
 
 
 def _refuse_output(spec):
-    """What `ajx run` would refuse in the output folder, before a start."""
+    """What `ajx run` would refuse in the output folder, before a start. A restart asks while the run still works: how
+    that run ends its worker is seen afterwards, by the start."""
     try:
         runner.refuse_output(spec)
-    except (specmod.SpecError, runner.ProcessRecoveryError) as exc:
+    except specmod.SpecError as exc:
         raise ConsoleError(str(exc)) from None
+    except runner.ProcessRecoveryError as exc:
+        if not runner.lock_problem(spec["trial"]["output_dir"]):
+            raise ConsoleError(str(exc)) from None
 
 
 def preflight_chat_start(trial, plan):

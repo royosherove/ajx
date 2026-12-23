@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,17 @@ id = "a"
 harness = "sh1"
 """
 WAY_OUT = re.compile(r"then run: (echo .*older-worker\.json)")
+PLUGIN = """from ajx.plugins import register
+from ajx.base import Check
+
+
+@register("check", "mine")
+class Mine(Check):
+    def run(self, check, ctx):
+        check.setdefault("added", 1)
+        return {"passed": True, "detail": "", "name": "mine says"}
+"""
+START = "2026-01-01T00:00:00.000Z"
 SEEN = "execution interrupted; keeping captured evidence"
 UNSEEN = "ajx was not running when this run was resumed; the worker may have been killed or finished unobserved"
 
@@ -113,12 +125,49 @@ class OlderAjxTest(unittest.TestCase):
         write_json(self.run_dir / "older-worker.json", {"stopped": True})
         self.assertNotIn("NOT CONFIRMED", self.ajx("status").stdout)
 
+    def test_a_killed_run_is_shown_only_when_no_ajx_is_at_work(self):
+        self.killed_v123()
+        done = self.ajx("status")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("CLEANUP NOT CONFIRMED a-r1: an older ajx started this worker", done.stdout)
+        write_json(self.root / "out" / ".lock", {"pid": os.getpid(), "host": socket.gethostname(), "at": "x"})
+        self.assertNotIn("NOT CONFIRMED", self.ajx("status").stdout)
+
+    def test_a_report_takes_its_word_back_when_the_person_has_looked(self):
+        self.ajx("run")
+        state = read_json(self.state_path)
+        del state["execute"]["runner_stop"]
+        write_json(self.state_path, {**state, "execute": {**state["execute"], "timed_out": True}})
+        write_json(self.run_dir / "environment.json", {**read_json(self.run_dir / "environment.json"), "runner": {"type": "docker"}})
+        self.ajx("report", "--no-synthesis")
+        self.assertEqual(read_json(self.run_dir / "run.json")["teardown"]["status"], "skipped")
+        write_json(self.run_dir / "older-worker.json", {"stopped": True})
+        self.ajx("report", "--no-synthesis")
+        self.assertEqual(read_json(self.run_dir / "run.json")["teardown"]["status"], "ok")
+
+    def test_a_check_plugin_that_writes_into_its_definition_changes_nothing(self):
+        (self.root / "plugins" / "mine.py").write_text(PLUGIN)
+        self.trial.write_text(self.trial.read_text() + '\n[[verify]]\nname = "own"\ntype = "mine"\nday = 2026-01-02\n')
+        self.ajx("run")
+        again = self.ajx("run")
+        self.assertNotIn("changed", (again.stdout + again.stderr).lower())
+        verify = read_json(self.run_dir / "verify.json")
+        self.assertEqual((verify["checks"][1]["name"], verify["checks"][1]["definition"]["day"]), ("own", "2026-01-02"))
+        self.assertNotIn("added", verify["checks"][1]["definition"])
+        verify["checks"][1].update(name="mine says", definition={**verify["checks"][1]["definition"], "added": 1,
+                                                                 "day": "2026-01-02T00:00:00Z"})
+        write_json(self.run_dir / "verify.json", verify)   # what an older ajx recorded
+        again = self.ajx("run")
+        self.assertNotIn("trial file error", again.stderr)
+
     def test_which_attempts_are_asked_about(self):
         docker, local = {"type": "docker"}, {"type": "local"}
         for name, runner_, status, note, execute, extra, asked in [
             ("killed", local, "running", None, {}, {}, True),
             ("killed, then resumed by the older ajx", local, "interrupted", UNSEEN, {}, {}, True),
             ("stopped: the older ajx ended its group", local, "interrupted", SEEN, {}, {}, False),
+            ("stopped in the moment of the launch", local, "interrupted", SEEN, {"stopped_at": "2026-01-01T00:00:00.002Z"}, {}, True),
+            ("stopped later", local, "interrupted", SEEN, {"stopped_at": "2026-01-01T00:00:09.000Z"}, {}, False),
             ("ended", local, "done", None, {"pid": 7, "exit_code": 0, "reaped": True}, {}, False),
             ("did not start", local, "error", None, {}, {}, False),
             ("a launch record", local, "running", None, {"process_record": "x"}, {}, False),
@@ -130,12 +179,20 @@ class OlderAjxTest(unittest.TestCase):
             ("docker, ended", docker, "done", None, {"timed_out": False, "exit_code": 1}, {}, False),
             ("docker, did not start", docker, "error", None, {"process_record": "x"},
              {"worker_cleanup": {"status": "not_started", "confirmed": True}}, False),
+            ("docker, cut before its record was saved", docker, "running", None, {"started_at": None}, {}, False),
+            ("docker, narrating", docker, "done", None, {"exit_code": 0},
+             {"stages": {"execute": {"status": "done"}, "narrate": {"status": "running"}}}, True),
+            ("docker, narration at its limit", docker, "done", None, {"exit_code": 0}, {"narrate": {"timed_out": True}}, True),
+            ("docker, narration rebuilt", docker, "done", None, {"exit_code": 0},
+             {"narrate": {"reconstruction": True}, "narration_failure": {"category": "resume_error"}}, True),
+            ("docker, never resumed", docker, "done", None, {"exit_code": 0},
+             {"narrate": {"reconstruction": True}, "narration_failure": {"category": "session_unavailable"}}, False),
             ("docker, this ajx", docker, "interrupted", SEEN, {"process_record": "x", "runner_stop": None}, {}, False),
         ]:
             with self.subTest(name):
                 with tempfile.TemporaryDirectory() as folder:
                     write_json(Path(folder) / "environment.json", {"runner": runner_})
-                    state = {"stages": {"execute": {"status": status, "note": note}}, "execute": {"stop_reason": "x", **execute},
+                    state = {"stages": {"execute": {"status": status, "note": note}}, "execute": {"started_at": START, **execute},
                              **extra}
                     self.assertEqual(bool(older.worker(state, folder)), asked)
 

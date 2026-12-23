@@ -137,12 +137,14 @@ AJX 1.2.3 and older recorded less. What is not on record is not known, so AJX ne
 | Attempt | What is missing | What AJX does |
 |---|---|---|
 | Python CLI, killed while the worker ran, or stopped with several attempts at once | the worker's process | `ajx run`, cleanup stages too, refuses with exit 1 before it writes or starts anything |
-| `docker` runner, stopped, killed or at its time limit | the container | the same; `status`, `results`, the reports and the console say that cleanup is not confirmed, although that AJX wrote "stopped" and "ok" |
+| `docker` runner, stopped, killed or at its time limit, while the worker ran or while the agent narrated | the container | the same |
 | Environment profile with a container | nothing: the container is on record | the rerun ends what runs in it, then goes on |
 
-The message says how to look for the worker and how to end it. AJX signals no process and removes no container that it cannot identify. When the worker has ended, say so with the command in the message: it writes `{"stopped": true}` to `older-worker.json` in the attempt's folder, and the next `ajx run` finishes the attempt. An attempt whose end the older AJX saw itself (it finished, it could not start, or a single Ctrl-C ended its process group) needs none of this.
+`status`, `results`, `ci`, the reports and the console say of such an attempt that cleanup is not confirmed, although that AJX may have written "stopped" and "ok".
 
-The Python CLI of those versions also wrote the trial's current checks over the recorded ones. So AJX compares the trial's checks with the full definitions in each attempt's `verify.json` too, and refuses when one differs.
+The message says how to look for the worker and how to end it. AJX signals no process and removes no container that it cannot identify. When the worker has ended, say so with the command in the message: it writes `{"stopped": true}` to `older-worker.json` in the attempt's folder, and the next `ajx run` finishes the attempt. An attempt whose end the older AJX saw itself (it finished, it could not start, or a single Ctrl-C, later than its first second, ended its process group) needs none of this.
+
+The Python CLI of those versions also wrote the trial's current checks over the recorded ones. So AJX compares the trial's checks with the full definitions in each attempt's `verify.json` too, and refuses when one differs. Of a check plugin of your own it compares only what the trial says today: such a plugin could write into its recorded definition.
 
 ### Host commands
 
