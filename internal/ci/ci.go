@@ -672,10 +672,11 @@ func fileExists(p string) bool {
 }
 
 var unknownReason = map[string][2]string{
-	"missing":       {"run_missing", "no attempt was recorded for this planned run"},
-	"error":         {"stage_error", "the attempt stopped with a stage error before verification produced an outcome"},
-	"interrupted":   {"interrupted", "the attempt was interrupted before verification produced an outcome"},
-	"untrusted":     {"verification_untrusted", "the checks printed credential or permission errors; their outcome is not trustworthy"},
+	"missing":     {"run_missing", "no attempt was recorded for this planned run"},
+	"error":       {"stage_error", "the attempt stopped with a stage error before verification produced an outcome"},
+	"interrupted": {"interrupted", "the attempt was interrupted before verification produced an outcome"},
+	"untrusted": {"verification_untrusted", "the checks printed credential or permission errors; their outcome is not trustworthy " +
+		"(a check that prints such words on purpose: set allow_auth_errors = true on it)"},
 	"not_run":       {"verification_missing", "no verification checks ran for this attempt"},
 	"worker_failed": {"worker_failed", envcheck.ChecksProveNothing},
 	"check_cut":     {"verification_cut", envcheck.CheckCut},

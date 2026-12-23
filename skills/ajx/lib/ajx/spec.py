@@ -559,7 +559,7 @@ def lifetime_warnings(spec, plan):
     for cell, _ in plan:
         profile = environment_for(spec, cell) or {}
         life = (profile.get("limits") or {}).get("lifetime_seconds") or 0
-        if profile.get("backend") == "container" and life < need:
+        if profile.get("backend") == "container" and life < min(need, 86400):
             out.append(f"the container of environment {profile['id']!r} ends after {life} seconds (lifetime_seconds), and the "
                        f"worker may take {worker} of them (timeout_seconds): a check inside it, the cleanup or the narration "
                        f"can come too late. Set lifetime_seconds to {min(need + 600, 86400)} or more")

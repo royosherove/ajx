@@ -34,7 +34,8 @@ An older artifact may lack fields introduced by a later AJX version.
 | `run.json` | `run_id`, `ajx_version` | Run identity and producer version |
 | `run.json` | `task_prompt.sha256` | Hash of the task prompt actually supplied |
 | `run.json` | `agent.harness_name`, `agent.model_id` | Recorded worker harness and model; model can be unknown |
-| `run.json` | `task_outcome_declared` | The worker's own result statement, not independent verification |
+| `run.json` | `task_outcome_declared` | The worker's own result statement, not independent verification. Of a text over 6,000 characters or 200 lines: its beginning and its end, with a line between them that says how much is left out |
+| `run.json` | `final_message` | Present when `task_outcome_declared` is not all the worker said: `characters` in the whole text, `file` that holds it (`final-message.txt`), and `earlier_lines` that a worker with plain-text output printed before it (they are in `execute.raw.jsonl`) |
 | `run.json` | `task_outcome_verified`, `verification_scope` | Outcome and scope of the configured checks |
 | `run.json` | `review_status` | Reporting completeness; `ready` does not mean the task succeeded |
 | `run.json` | `journey_provenance` | Whether the journey was self-narrated or reconstructed |
@@ -52,7 +53,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `verify.json` | `outcome`, `passed`, `total` | Verification outcome (`succeeded`, `partial`, `failed`, `not_run` or `worker_failed`; read as `check_cut` when the `verify` stage in `state.json` is not `done`, because a later check did not finish) and number of passing/total checks. `worker_failed`: every check passed, but the worker did not end well, so they do not show that it did the task |
 | `verify.json` | `worker_problem` | Why the worker did not end well (error exit, signal, time limit, interruption); `null` when it exited 0. A file from an older AJX lacks it and can say `succeeded` for such a run: read `ajx status`, or `state.execute` |
 | `verify.json` | `checks`, `checks_with_auth_errors` | Individual check evidence and credential-related problems |
-| `verify.json` | `checks_not_made` | Checks inside an environment that could not be made, or were cut by the end of the container. They are not failures; `outcome` is `not_run` when no other check failed |
+| `verify.json` | `checks_not_made` | Checks inside an environment that could not be made, or were cut by the end of the container, and checks asked after the cleanup whose answer the cleanup may have caused. They are not failures; `outcome` is `not_run` when no other check failed |
 | `measurements.json` | `task_summary.elapsed_seconds` | Task process start-to-stop duration; not total trial duration |
 | `measurements.json` | `task_summary.tool_calls`, `task_summary.tool_status` | Observed tool-call count and coverage |
 | `measurements.json` | `task_summary.failed_tool_calls`, `task_summary.retries_after_error` | Failures and subsequent same-tool calls according to normalized error signals |

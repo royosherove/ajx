@@ -900,7 +900,7 @@ func (r *Run) stageVerify() (err error) {
 	if verify, _ := r.readMap("verify.json"); util.Truthy(verify["outcome"]) && isFile(filepath.Join(r.RunDir, "run.json")) && r.pages != nil {
 		r.pages() // from here on no page shows the older verdict, also when these checks are cut
 	}
-	home, back, err := r.workspaceAtHome()
+	back, err := r.workspaceAtHome()
 	if err != nil {
 		return err
 	}
@@ -908,7 +908,8 @@ func (r *Run) stageVerify() (err error) {
 	results := []M{}
 	started := util.Now()
 	for i, check := range util.Maps(r.Spec["verify"]) {
-		if len(first) > 0 && !noVerdict(first[i]) {
+		settled := len(first) > 0 && !noVerdict(first[i])
+		if settled && !util.Truthy(first[i]["left_running"]) {
 			results = append(results, first[i]) // it judged the world the worker left; that is gone
 			continue
 		}
@@ -916,12 +917,13 @@ func (r *Run) stageVerify() (err error) {
 		if err != nil {
 			return err // Python: plugins.get raises outside the check's own error handling
 		}
-		checkCtx := ctx
-		if home != "" && util.S(check["type"]) != "file_exists" { // that one follows no link
-			checkCtx = ctx.Clone()
-			checkCtx.Workspace, checkCtx.CheckEnv = home, util.MergeEnv(ctx.CheckEnv, map[string]string{"PWD": home})
+		var res M
+		servers := len(r.checkLeftovers)
+		if r.needsReleased(check) {
+			res = M{"passed": false, "not_made": true, "detail": "could not check: the attempt's environment is released"}
+		} else {
+			res, err = runCheck(plug, check, ctx)
 		}
-		res, err := runCheck(plug, check, checkCtx)
 		if util.Interrupted(err) || r.interrupted() {
 			return util.ErrInterrupted
 		}
@@ -931,6 +933,13 @@ func (r *Run) stageVerify() (err error) {
 		if res == nil {
 			res = M{}
 		}
+		if settled { // asked only for the server it starts, which a later check may need
+			results = append(results, first[i])
+			continue
+		}
+		if len(r.checkLeftovers) > servers {
+			res["left_running"] = true
+		}
 		if why := r.couldNotCheck(check, res, ctx); why != "" {
 			res["passed"], res["not_made"], res["detail"] = false, true, "could not check: "+why
 		}
@@ -939,11 +948,16 @@ func (r *Run) stageVerify() (err error) {
 		// often the product's own output (a 401 page, CloudTrail records, lint codes).
 		var errs []string
 		if !util.Truthy(check["allow_auth_errors"]) {
-			errs = util.AuthErrorsOf(res, "stderr")
+			errs = util.CheckAuthErrorsOf(res)
 		}
-		if r.cleanupBegan() && util.Truthy(r.State["worker_left_running"]) && !util.Truthy(res["passed"]) && !util.Truthy(res["not_made"]) {
-			res["not_made"], res["detail"] = true, "could not check: ajx has ended what the worker left running, and without it this check "+
-				"failed ("+util.Str(res["detail"])+")"
+		if changed, cleaned := r.worldChanged(); changed && len(errs) == 0 && answersForNothing(check, res, cleaned) {
+			said := "failed"
+			if util.Truthy(res["passed"]) {
+				said = "passed"
+			}
+			res["passed"], res["not_made"] = false, true
+			res["detail"] = "could not check: before it was asked, ajx had ended or cleaned up what the worker left, " +
+				"so it means nothing that it " + said + " (" + util.Str(res["detail"]) + ")"
 		}
 		definition := M{}
 		for k, v := range check {
@@ -1711,6 +1725,7 @@ func callCleanup(a plugin.Auth, ctx *plugin.Ctx) (err error) {
 // package caches; repoints evidence paths.
 func (r *Run) stageArchive() error {
 	r.stopCheckLeftovers() // a stop can come before the teardown began
+	r.dropWorkspaceLink()  // left by an ajx that was killed while it asked checks again
 	if err := r.ensureWorkerStopped(); err != nil {
 		return err
 	}
@@ -1882,14 +1897,28 @@ var NarrationRejected = map[string]string{
 	"safety_stop":        "self-narration was stopped by the model's safeguards",
 	"no_journey_heading": "self-narration did not include the # Journey account",
 	"empty_or_short":     "self-narration empty or short",
+	"cut_short":          "self-narration was cut by its adapter, so its end is missing",
 }
+
+// cutText matches how an excerpt ends that a text event holds.
+var cutText = regexp.MustCompile(`\.\.\. \[\d+ more chars\]$`)
 
 // NarrationRejection says why a self-narration cannot stand as the journey,
 // or "" when it can. A safeguard stop can leave a refusal in place of the
 // account, and an answer without the requested `# Journey` document is not one.
+// Nor is a text made of text events, which hold only the beginning of a long
+// message.
 func NarrationRejection(text string, ntel M) string {
 	if util.Truthy(util.Get(ntel, "harness_reported", "safety_stops")) {
 		return "safety_stop"
+	}
+	account := JourneyText(text)
+	for _, e := range util.Maps(ntel["events"]) {
+		t := util.S(e["text"])
+		mark := cutText.FindStringIndex(t)
+		if e["kind"] == "text" && mark != nil && util.RuneLen(t[:mark[0]]) == plugin.TextEventMax && strings.Contains(account, util.Tail(t, 100)) {
+			return "cut_short"
+		}
 	}
 	if !journeyHeading.MatchString(text) {
 		if util.RuneLen(text) >= 200 {
@@ -1897,7 +1926,7 @@ func NarrationRejection(text string, ntel M) string {
 		}
 		return "empty_or_short"
 	}
-	if util.RuneLen(JourneyText(text)) < 200 {
+	if util.RuneLen(account) < 200 {
 		return "empty_or_short"
 	}
 	return ""

@@ -66,7 +66,7 @@ run = 'test -e WORLD/signed-in || ` + expired + `; rm -f WORLD/bucket'
 		}, ""},
 		"the workspace has moved since": {`[[verify]]
 name = "a path that the worker wrote down"
-run = 'test -e WORLD/signed-in || ` + expired + `; echo x >> WORLD/asked; test "$PWD" = "$(cat where)" && cat "$(cat where)/where" && ! test -L "$(cat where)/where"'
+run = 'test -e WORLD/signed-in || ` + expired + `; echo x >> WORLD/asked; test -e "$(cat where)/where" && test -n "$(find "$PWD" -name where)"'
 [[verify]]
 name = "a file check"
 type = "file_exists"
@@ -88,6 +88,43 @@ run = 'test -e WORLD/go || { kill -INT $PPID; sleep 30; }; kill -0 $(cat pid)'
 			{first, "", "exit=130 <nil> <nil>/<nil> teardown=ok asked=0"},
 			{"verify,render", "go", "exit=1 not_run 0/1 teardown=ok asked=0"},
 		}, "sleep 60 >/dev/null 2>&1 & echo $! > pid"},
+		"a check needs the server of an earlier one": {`[[verify]]
+name = "starts it"
+run = 'echo x >> WORLD/asked; sleep 60 >/dev/null 2>&1 & echo $! > pid'
+[[verify]]
+name = "cloud"
+run = 'test -e WORLD/signed-in || ` + expired + `; kill -0 $(cat pid)'
+`, []step{
+			{first, "", "exit=0 partial 1/2 auth=1 teardown=ok asked=1"},
+			{"verify,render", "signed-in", "exit=0 succeeded 2/2 teardown=ok asked=2"},
+		}, ""},
+		"a cleanup that did a part": {`[[verify]]
+run = 'test -e WORLD/signed-in || ` + expired + `; test -e made'
+[[teardown]]
+run = 'rm -f made; test -e WORLD/signed-in || ` + expired + `'
+`, []step{
+			{first, "", "exit=1 failed 0/1 auth=1 teardown=auth_errors asked=0"},
+			{"verify,teardown,render", "signed-in", "exit=0 not_run 0/1 teardown=ok asked=0"},
+		}, "touch made"},
+		"something must be gone and ajx ended it": {`[[verify]]
+run = 'test -e WORLD/go || { kill -INT $PPID; sleep 30; }; ! kill -0 $(cat pid)'
+`, []step{
+			{first, "", "exit=130 <nil> <nil>/<nil> teardown=ok asked=0"},
+			{"verify,render", "go", "exit=1 not_run 0/1 teardown=ok asked=0"},
+		}, "sleep 60 >/dev/null 2>&1 & echo $! > pid"},
+		"an environment profile": {`[environments.box]
+backend = "local"
+[[verify]]
+run = 'test -e WORLD/signed-in || ` + expired + `; test -e WORLD/bucket'
+[[verify]]
+name = "inside"
+run = 'test -e WORLD/signed-in || ` + expired + `; test -e WORLD/bucket'
+location = "environment"
+`, []step{
+			{first + ",release", "", "exit=0 failed 0/2 auth=2 teardown=ok asked=0"},
+			{"verify,render", "signed-in", "exit=0 not_run 1/2 teardown=ok asked=0"},
+			{"verify,render", "", "exit=2 not_run 1/2 teardown=ok asked=0 they run inside the attempt's environment, and that is released"},
+		}, "true"},
 		"denied then much text": {`[[verify]]
 run = '! (echo "An error occurred (AccessDenied): no" >&2; (` + flood + `) >&2; echo) | grep -q PUBLIC'
 [[teardown]]
@@ -104,7 +141,10 @@ run = '(echo "Error: token has expired"; ` + flood + `) >&2'
 				os.MkdirAll(world, 0o755)
 				os.WriteFile(filepath.Join(world, "bucket"), nil, 0o644)
 				os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)
-				trial := filepath.Join(dir, "trial.toml")
+				trial, cell := filepath.Join(dir, "trial.toml"), ""
+				if strings.Contains(c.tables, "[environments.box]") {
+					cell = "environment = \"box\"\nauth = \"x\"\nconfig = \"clean\"\n[auth.x]\ntype = \"env\"\nisolates_config = true\n"
+				}
 				os.WriteFile(trial, []byte(`[trial]
 id = "t"
 product = "p"
@@ -116,7 +156,7 @@ execute = ["/bin/sh", "-c", "`+util.OrStr(c.worker, "true")+`"]
 `+strings.ReplaceAll(c.tables, "WORLD", world)+`[[cells]]
 id = "s"
 harness = "quick"
-`), 0o644)
+`+cell), 0o644)
 				for i, s := range c.steps {
 					if file := filepath.Join(world, s.before); s.before != "" {
 						if os.Remove(file) != nil { // toggles: there, or not
@@ -141,7 +181,7 @@ harness = "quick"
 					if _, after, refused := strings.Cut(text, "s-r1: the checks are not run: "); refused {
 						after, _, _ = strings.Cut(after, "\n")
 						said[which] += after + "\n"
-						after, _, _ = strings.Cut(after, ";")
+						after, _, _ = strings.Cut(after, "; they would")
 						got += " " + after
 					}
 					if got != s.want {
