@@ -18,7 +18,7 @@ from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args,
                     resolve, version_of, which)
 from ..outsearch import ABSENT, NOTES, OutputSearch, names_cr, without_mark
 from ..plugins import names as plugin_names, register
-from ..util import check_stop, child_env, context_shell, fill_all, docker_client_words, now, one_line, run_shell, say
+from ..util import check_stop, child_env, context_shell, fill_all, docker_client_words, end_of, now, one_line, run_shell, say
 from ..wrapper_prefix import Prefix
 
 
@@ -449,13 +449,13 @@ class DockerRunner(Runner):
                     return (f"Docker gave no answer for {time.monotonic() - silent:.0f} seconds after the connection to it was lost, so ajx "
                             f"does not know how the worker ended ({cause})")
             elif str(state.get("StartedAt")).startswith("0001-"):
-                printed = Path(err_path).read_text(encoding="utf-8", errors="replace")[-600:].strip()
+                printed = end_of(err_path, 600).strip()
                 cause = state.get("Error") or printed or "Docker gives no cause"
                 if 'exec: "' in cause:  # after the names of four layers of Docker
                     cause = cause[cause.index('exec: "'):].removesuffix(": unknown")
                 return "the worker never started in its container: " + one_line(cause, 600)
             elif not any(state.get(key) for key in ("Running", "Paused", "Restarting")):
-                printed = Path(err_path).read_text(encoding="utf-8", errors="replace")[-4000:]
+                printed = end_of(err_path, 4000)
                 lost = lost or waited or docker_client_words(printed)
                 if lost and proc["exit_code"] != state.get("ExitCode") and not state.get("OOMKilled") and state.get("ExitCode") in (137, 143, 255):
                     # Docker itself ends a container so, for example when it restarts.

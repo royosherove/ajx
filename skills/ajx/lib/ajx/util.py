@@ -43,6 +43,14 @@ def one_line(text, limit):
     return text if len(text) <= limit else text[:limit - 3] + "..."
 
 
+def end_of(path, limit):
+    """The last `limit` characters of a text file, "" when it cannot be read."""
+    try:
+        return Path(path).read_text(encoding="utf-8", errors="replace")[-limit:]
+    except OSError:
+        return ""
+
+
 _DOCKER_TROUBLE = re.compile(
     r'(?m)^(?:time="[^"]*" level=error msg=")?(?:Error response from daemon|error during connect|'
     r"Cannot connect to the Docker daemon|error waiting for|unexpected EOF|OCI runtime exec failed|(?:read|write) unix ).*$")

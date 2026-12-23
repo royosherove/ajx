@@ -119,7 +119,7 @@ from pathlib import Path, PurePosixPath
 
 from . import auth_lines
 from .base import Runner
-from .util import PIPE_BYTES, _Tail, check_stop, env_name_matches, docker_client_words, noted_stops, now, one_line, say, stop_pressed
+from .util import PIPE_BYTES, _Tail, check_stop, env_name_matches, docker_client_words, end_of, noted_stops, now, one_line, say, stop_pressed
 from .worker_owner import collect
 
 
@@ -1988,7 +1988,7 @@ class EnvironmentRunner(Runner):
         """_settle for a worker that was launched through wrap."""
         if self.backend != "container":
             return ""
-        printed = Path(err_path).read_text(encoding="utf-8", errors="replace")[-4000:]
+        printed = end_of(err_path, 4000)
         end = self._settle(ctx, "the worker", proc["exit_code"], printed, until)
         if end["problem"]:
             return end["problem"]
