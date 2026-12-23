@@ -563,13 +563,13 @@ func ExportRun(runDir, dest string, o ExportOpts) (M, error) {
 		if !utf8.Valid(data) {
 			return nil, &Error{fmt.Sprintf("%s is not UTF-8 text: %s", pyfmt.CleanPath(runDir)+"/"+f[0], decodeError(data))}
 		}
-		text := RewritePaths(string(data), rules, counts)
+		text := RewritePaths(util.UnmarkPage(string(data)), rules, counts)
 		if strings.HasSuffix(f[1], ".md") {
 			text = RewriteMarkdownLinks(text)
 		} else {
 			text = RewriteHTMLLinks(text)
 		}
-		outputs = append(outputs, output{f[1], text})
+		outputs = append(outputs, output{f[1], util.MarkPage(text)})
 	}
 	if err := os.MkdirAll(dest, 0o777); err != nil {
 		return nil, err
@@ -577,6 +577,11 @@ func ExportRun(runDir, dest string, o ExportOpts) (M, error) {
 	files := []any{}
 	for _, out := range outputs {
 		target := filepath.Join(dest, out.name)
+		if info, err := os.Lstat(target); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			if err := os.Remove(target); err != nil { // the link goes, what it leads to stays as it is
+				return nil, err
+			}
+		}
 		if err := os.WriteFile(target, []byte(out.text), 0o644); err != nil {
 			return nil, err
 		}

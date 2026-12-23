@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -141,7 +142,9 @@ func errorResponse(err error) response {
 		if status == 0 {
 			status = 400
 		}
-		return jsonResponse(status, M{"error": ce.Msg}, nil)
+		body := M{"error": ce.Msg}
+		maps.Copy(body, ce.Extra)
+		return jsonResponse(status, body, nil)
 	}
 	return jsonResponse(500, M{"error": fmt.Sprintf("%s: %s", typeName(err), err.Error())}, nil)
 }
@@ -307,7 +310,7 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 		entry, err := rebuildReports(t, "user", a.watch)
 		return 200, M{"ok": true, "entry": entry}, err
 	case "/api/export":
-		res, err := exportRun(t, "user", body["run"])
+		res, err := exportRun(t, "user", body["run"], util.MapOr(body["replace"]))
 		return 200, res, err
 	case "/api/plan/preview":
 		res, err := savePlan(t, planModel(raw), nil, nil, "user", true)
