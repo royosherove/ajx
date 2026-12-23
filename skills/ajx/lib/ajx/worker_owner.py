@@ -198,16 +198,18 @@ def group_active(group):
 
 
 def worker_left(path):
-    """Whether something the recorded worker started still runs, before it is stopped. (Not seen on a Mac: a process
-    in a session of its own.)"""
+    """What the recorded worker started and still runs, before it is stopped. (Not seen on a Mac: a process in a
+    session of its own.)"""
     try:
         record = _read_record(path)
         table = _proc_table() or _ps_table()
     except (WorkerStopError, OSError, subprocess.SubprocessError):
-        return False
+        return []
     owner = record["pid"]
-    return record.get("stopped") is not True and owner > 1 and any(
-        owner in row[:2] and pid != owner and row[2][:1] not in "ZX" for pid, row in table.items())
+    if record.get("stopped") is True or owner <= 1:
+        return []
+    return [_name(pid) for pid, row in sorted(table.items())
+            if owner in row[:2] and pid != owner and row[2][:1] not in "ZX"]
 
 
 # ------------------------------------------------------------------ the owner process

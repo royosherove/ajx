@@ -449,8 +449,8 @@ def asks_markdown(run, asks_data, tel):
 
 # ----------------------------------------------------------------------------- run report
 
-def _saved_as_succeeded(run, state):
-    """An older ajx saved "succeeded" for a run whose worker did not end well."""
+def _outcome_does_not_hold(run, state):
+    """An older ajx saved "succeeded" for a run whose worker did not end well, or a later check did not finish."""
     saved = run.get("task_outcome_verified")
     return envcheck.task_outcome(saved, state) != saved
 
@@ -462,16 +462,16 @@ def refresh_outcome(run_dir):
         run, state = (read_json(Path(run_dir) / name, None) for name in ("run.json", "state.json"))
     except (OSError, ValueError):
         return  # a file that cannot be read is named by its own reader
-    if isinstance(run, dict) and isinstance(state, dict) and _saved_as_succeeded(run, state):
+    if isinstance(run, dict) and isinstance(state, dict) and _outcome_does_not_hold(run, state):
         try:
             run_report(run_dir)
         except Exception as exc:  # noqa: BLE001 - whatever the saved files hold
-            raise RefreshError("an older ajx saved this run as succeeded although its worker failed, and its "
-                               f"pages could not be rendered again: {exc}") from exc
+            raise RefreshError("the saved outcome of this run does not hold (its worker failed, or its last check did not "
+                               f"finish), and its pages could not be rendered again: {exc}") from exc
 
 
 class RefreshError(Exception):
-    """The pages of a run still say what an older ajx got wrong."""
+    """The pages of a run still say an outcome that does not hold."""
 
 
 def run_report(run_dir, changed_since=""):
@@ -482,9 +482,10 @@ def run_report(run_dir, changed_since=""):
     tel = read_json(run_dir / "telemetry.execute.json", {"events": []})
     meas = read_json(run_dir / "measurements.json", {})
     state = read_json(run_dir / "state.json", {}) or {}
-    if _saved_as_succeeded(run, state):
+    if _outcome_does_not_hold(run, state):
         run["task_outcome_verified"] = envcheck.task_outcome(run["task_outcome_verified"], state)
-        run["verification_scope"] = f"{envcheck.worker_problem(state)}; {run.get('verification_scope')}"
+        why = envcheck.CHECK_CUT if run["task_outcome_verified"] == "check_cut" else envcheck.worker_problem(state)
+        run["verification_scope"] = f"{why}; {run.get('verification_scope')}"
     run.update(profile_records(run_dir, state, existing=run))
     run.pop("changed_since_this_run", None)
     if changed_since:
@@ -500,7 +501,10 @@ def run_report(run_dir, changed_since=""):
     journey = journey_path.read_text(encoding="utf-8") if journey_path.exists() else ""
     digest_path = run_dir / "digest.md"
     digest = digest_path.read_text(encoding="utf-8") if digest_path.exists() else ""
-    if envcheck.worker_problem(state):  # digest.md of an older ajx
+    now_is = envcheck.task_outcome("succeeded", state)  # the digest was made before
+    if now_is == "check_cut":
+        digest = re.sub(r"( checks passed -> )\w+$", r"\1check_cut", digest, flags=re.M)
+    elif now_is == "worker_failed":
         digest = digest.replace(" checks passed -> succeeded\n", " checks passed -> worker_failed\n", 1)
     summary = meas.get("task_summary") or {}
     agent = run.get("agent") or {}
@@ -720,13 +724,14 @@ def report_lock(out, log):
             os.close(fd)
 
 
-def matrix_report(spec, synthesize=True, log=print, fresh=False, changed_since=""):
-    """Write matrix.json, matrix.md and index.html. `fresh` makes a new synthesis even when the kept one is current."""
+def matrix_report(spec, synthesize=True, log=print, fresh=False, changed_since="", kept_only=False):
+    """Write matrix.json, matrix.md and index.html. `fresh` makes a new synthesis even when the kept one is current;
+    `kept_only` shows the kept one when it is current and never calls the model."""
     with report_lock(Path(spec["trial"]["output_dir"]), log):
-        return _matrix_report(spec, synthesize, log, fresh, changed_since)
+        return _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only)
 
 
-def _matrix_report(spec, synthesize, log, fresh, changed_since):
+def _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only):
     out = Path(spec["trial"]["output_dir"])
     found = _foreign_reports(out)
     if found:
@@ -774,7 +779,7 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since):
     clusters = None
     if synthesize and (len(rows) > 1 or fresh):
         try:
-            clusters = synthesize_clusters(spec, out, rows, log, fresh)
+            clusters = synthesize_clusters(spec, out, rows, log, fresh, kept_only)
         except Exception as exc:  # noqa: BLE001
             log(f"synthesis skipped: {exc}")
     matrix = {"schema_version": 1, "trial": {k: spec["trial"][k] for k in ("id", "product", "repetitions", "parallel", "order_seed")},
@@ -915,10 +920,10 @@ def _number_clusters(data, known):
     return clusters
 
 
-def synthesize_clusters(spec, out, rows, log, fresh=False):
+def synthesize_clusters(spec, out, rows, log, fresh=False, kept_only=False):
     """Group related asks across runs. The synthesis an earlier report kept is used when nothing it was
     made from has changed; otherwise, or with `fresh`, the reporter is asked (one model call) and a
-    good answer is kept. None when fewer than two runs have asks to compare."""
+    good answer is kept. With `kept_only` it is never asked. None when fewer than two runs have asks to compare."""
     from . import reporter
     registers, known = [], set()
     for r in rows:
@@ -941,6 +946,9 @@ def synthesize_clusters(spec, out, rows, log, fresh=False):
     if kept is not None and not fresh:
         log("synthesis: nothing it was made from has changed; the kept one is used, no model call")
         return kept
+    if kept_only:
+        log("synthesis: not made, the named stages make no model call for it; `ajx report <trial>` makes it with one")
+        return None
     log("synthesis: one reporter model call to group the asks across runs")
     try:
         syn_dir.mkdir(exist_ok=True)

@@ -21,7 +21,7 @@ STATUSES = {
     "untested_risk": ("Untested risk", "info"), "feature_request": ("Feature request", "info"),
     "succeeded": ("Verified success", "good"), "partial": ("Partially verified", "warn"),
     "failed": ("Verification failed", "bad"), "not_run": ("Not verified", "warn"),
-    "worker_failed": ("Not verified: the worker failed", "warn"),
+    "worker_failed": ("Not verified: the worker failed", "warn"), "check_cut": ("Not verified: the last check did not finish", "warn"),
 }
 EVENT_ID = re.compile(r"^E-\d{3,}$")
 

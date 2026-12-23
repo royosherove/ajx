@@ -364,7 +364,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	}
 	err = runAll(ctx, runs, parallel, o.Stages, o.KeepWorkspace)
 	for _, run := range runs {
-		if left := LeftRunning(run.State, run.RunDir); left != "" {
+		if left := LeftRunning(run.State, run.RunDir); left != "" && err != nil { // else the status after the run says it
 			log(fmt.Sprintf("[%s] %s", run.RunID, left))
 		}
 	}
