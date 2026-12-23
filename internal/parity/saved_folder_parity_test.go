@@ -75,7 +75,7 @@ func composeTrial(t *testing.T, check, teardown, more string) (dir, saved string
 	if !strings.Contains(check, "ps") {
 		check = "HERE/compose ps"
 	}
-	dir = printedTrial(t, "HERE/compose up; echo hi > done.txt; touch -t 2001010000 done.txt; ln -s $PWD/done.txt link", check, teardown, more)
+	dir = printedTrial(t, "HERE/compose up; ls -di . > HERE/ino; echo hi > done.txt; touch -t 2001010000 done.txt; ln -s $PWD/done.txt link", check, teardown, more)
 	put(t, dir+"compose", strings.ReplaceAll(compose, "HERE/", dir))
 	if err := os.Chmod(dir+"compose", 0o755); err != nil {
 		t.Fatal(err)
@@ -108,7 +108,7 @@ func TestParityOwedCleanupInTheFirstFolder(t *testing.T) {
 					put(t, dir+"trial.toml", strings.Replace(string(data), dir+"ws", other, 1))
 				}
 				runCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis")
-				if projects(dir) != 1 || teardownStatus(dir) != "failed" || !here(saved+"/done.txt") || here(home()) {
+				if projects(dir) != 1 || teardownStatus(dir) != "failed" || !here(saved+"/done.txt") || here(home()) != (disk == "other disk") {
 					t.Fatalf("the first run: %d projects, %s", projects(dir), teardownStatus(dir))
 				}
 				put(t, dir+"online", "")
@@ -158,11 +158,20 @@ func TestParityOwedCleanupWithoutItsFolder(t *testing.T) {
 // TestParityOwedChecksInTheFirstFolder: ajx was stopped in a check. The same
 // command asks the checks again, and they find what the worker made.
 func TestParityOwedChecksInTheFirstFolder(t *testing.T) {
-	for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
-		t.Run(order[0]+" "+order[1], func(t *testing.T) {
-			dir, saved, home := composeTrial(t, "HERE/compose ps && { test -e HERE/second || { touch HERE/at; sleep 30; }; }", "", "")
+	for _, order := range [][3]string{{"py", "go"}, {"go", "py"}, {"py", "go", "other disk"}, {"go", "py", "other disk"}} {
+		t.Run(strings.Join(order[:], " "), func(t *testing.T) {
+			// What a container has mounted is that folder, not another one of its name.
+			dir, saved, home := composeTrial(t, "HERE/compose ps && test \"$(ls -di .)\" = \"$(cat HERE/ino)\" && { test -e HERE/second || { touch HERE/at; sleep 30; }; }", "", "")
 			data, _ := os.ReadFile(dir + "trial.toml")
-			put(t, dir+"trial.toml", strings.Replace(string(data), "[[teardown]]\nrun = ''''''\n", "", 1))
+			text := strings.Replace(string(data), "[[teardown]]\nrun = ''''''\n", "", 1)
+			if order[2] != "" {
+				other := otherDisk(t, dir)
+				if other == "" {
+					t.Skip("no second file system")
+				}
+				text = strings.Replace(text, dir+"ws", other, 1)
+			}
+			put(t, dir+"trial.toml", text)
 			cmd := startCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis")
 			appears(t, dir+"at")
 			_ = cmd.Process.Signal(syscall.SIGINT)
@@ -222,7 +231,7 @@ func TestParityKilledInAnOwedCleanup(t *testing.T) {
 func TestParityOwedCleanupWithAnotherShell(t *testing.T) {
 	for _, first := range []string{"py", "go"} {
 		t.Run(first, func(t *testing.T) {
-			dir := printedTrial(t, "true", "true", "test -e HERE/online && echo ${STACK_NAME:-none} $LATER >> HERE/ran", "")
+			dir := printedTrial(t, "true", "true", "test -e HERE/online && OWN=x && echo ${STACK_NAME:-none} $LATER $OWN \\$NOT >> HERE/ran", "")
 			stack := "hunter-one"
 			run := func(which string, args ...string) result {
 				said, code := output(t, which, dir, "STACK_NAME="+stack, args...)
@@ -236,7 +245,7 @@ func TestParityOwedCleanupWithAnotherShell(t *testing.T) {
 				}
 				return err
 			})
-			const told = "WARNING the cleanup uses STACK_NAME, and its value"
+			const told = "had another value when this attempt was made: STACK_NAME. If"
 			if r := run("go", printedCleanup...); strings.Contains(r.stdout, "WARNING the cleanup") || teardownStatus(dir) != "ok" {
 				t.Errorf("the same shell: %+v", r)
 			}
@@ -245,6 +254,11 @@ func TestParityOwedCleanupWithAnotherShell(t *testing.T) {
 			same(t, "another shell", py, gov, nil)
 			if !strings.Contains(gov.stdout, told) || strings.Contains(gov.stdout, "hunter-") || teardownStatus(dir) != "ok" {
 				t.Errorf("another shell: %+v", gov)
+			}
+			_ = os.Remove(dir + ".ajx-console/settings.key")
+			py, gov = run("py", printedCleanup...), run("go", printedCleanup...)
+			if same(t, "no key", py, gov, nil); !strings.Contains(gov.stdout, "ajx cannot tell") || !strings.Contains(gov.stdout, "LATER, STACK_NAME") {
+				t.Errorf("no key: %+v", gov)
 			}
 		})
 	}

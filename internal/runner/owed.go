@@ -55,30 +55,50 @@ func (r *Run) valuesProblem(stages []string) error {
 		r.RunID+" --stages "+cleanupStages(r.State)+" --cleaned-by-hand`"))
 }
 
-var shellName = regexp.MustCompile(`\$\{?([A-Za-z_][A-Za-z0-9_]*)`)
+var (
+	shellName = regexp.MustCompile(`(?:^|[^\\])\$\{?([A-Za-z_][A-Za-z0-9_]*)`)
+	setsName  = regexp.MustCompile(`(?:^|[\s;&|({])(?:(?:for|read)\s+)?([A-Za-z_][A-Za-z0-9_]*)(?:=|\s+in\s)`)
+	shellsOwn = []string{"PATH", "PWD", "OLDPWD", "SHLVL", "_"}
+)
 
-// shellValues are keyed digests of the variables that the text of the [[teardown]]
-// commands names, as they get them now; nil for one that is not set. The trial's
-// own values are compared by valuesProblem: these can also come from the person's
-// shell.
+// shellNames are the variables that the text of the [[teardown]] commands names
+// and does not set. An environment profile says itself which ones they get.
 // shortcut: a name that only a script behind the command reads is not seen.
-func (r *Run) shellValues(ctx *plugin.Ctx, create bool) M {
-	env, values := util.ChildEnv(ctx.CheckEnv, ctx.UnsetEnv), M{}
+func (r *Run) shellNames() (names []string) {
+	if r.EnvironmentProfile != nil {
+		return nil
+	}
 	for _, cmd := range util.Maps(r.Spec["teardown"]) {
-		for _, found := range shellName.FindAllStringSubmatch(util.S(cmd["run"]), -1) {
-			if name := found[1]; !strings.HasPrefix(name, "AJX_") && !slices.Contains([]string{"PWD", "OLDPWD", "SHLVL", "_"}, name) {
-				values[name] = nil
+		text := util.S(cmd["run"])
+		skip := slices.Clone(shellsOwn)
+		for _, found := range setsName.FindAllStringSubmatch(text, -1) {
+			skip = append(skip, found[1])
+		}
+		for _, found := range shellName.FindAllStringSubmatch(text, -1) {
+			if name := found[1]; !strings.HasPrefix(name, "AJX_") && !slices.Contains(skip, name) {
+				names = append(names, name)
 			}
 		}
 	}
-	if len(values) == 0 || r.EnvironmentProfile != nil { // a profile says itself which variables its commands get
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+// shellValues are keyed digests of their values; nil for one that is not set. The
+// trial's own values are compared by valuesProblem: these can also come from the
+// person's shell.
+func (r *Run) shellValues(ctx *plugin.Ctx, create bool) M {
+	names := r.shellNames()
+	if len(names) == 0 {
 		return nil
 	}
 	key := spec.SettingsKey(spec.Resolve(util.S(r.Spec["path"])), create)
 	if key == "" {
 		return nil
 	}
-	for name := range values {
+	env, values := util.ChildEnv(ctx.CheckEnv, ctx.UnsetEnv), M{}
+	for _, name := range names {
+		values[name] = nil
 		if value, set := env[name]; set {
 			values[name] = spec.KeyedDigest(key, name+"\x00"+value)
 		}
@@ -89,23 +109,27 @@ func (r *Run) shellValues(ctx *plugin.Ctx, create bool) M {
 // tellOtherShell names the variables that the cleanup gets otherwise than the
 // attempt did. It is told, not refused: a session token is another one each day.
 func (r *Run) tellOtherShell(ctx *plugin.Ctx) {
-	before, now := util.Map(r.State["shell_values"]), r.shellValues(ctx, false)
-	if before == nil || now == nil || before["key"] != now["key"] {
+	before := util.Map(r.State["shell_values"])
+	if before == nil {
 		return
 	}
+	now, was := r.shellValues(ctx, false), util.MapOr(before["values"])
+	unknown := now == nil || now["key"] != before["key"]
 	var names []string
-	was := util.MapOr(before["values"])
-	for name, value := range util.MapOr(now["values"]) {
-		if old, known := was[name]; known && old != value {
+	for _, name := range r.shellNames() {
+		if old, known := was[name]; known && (unknown || old != util.Get(now, "values", name)) {
 			names = append(names, name)
 		}
 	}
-	if len(names) > 0 {
-		slices.Sort(names)
-		r.Log(fmt.Sprintf("[%s] WARNING the cleanup uses %s, and its value is not the one that this attempt was made with. If it names what is "+
-			"removed, the cleanup can miss what this attempt made, also when it ends well: set the old value and run "+
-			"`ajx run <trial> --runs %s --stages %s`", r.RunID, strings.Join(names, ", "), r.RunID, cleanupStages(r.State)))
+	if len(names) == 0 {
+		return
 	}
+	what := "the cleanup uses variables that had another value when this attempt was made"
+	if unknown {
+		what = "the cleanup uses variables, and ajx cannot tell whether they had the same value when this attempt was made (its key is gone from .ajx-console)"
+	}
+	r.Log(fmt.Sprintf("[%s] WARNING %s: %s. If one names what is removed, what this attempt made can stay, also when the cleanup ends well: "+
+		"look for it, and remove it yourself", r.RunID, what, strings.Join(names, ", ")))
 }
 
 func (r *Run) otherValues() string {

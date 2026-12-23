@@ -1226,13 +1226,7 @@ def _move_tree(src, dst):
     partial = f"{dst}.partial"
     _remove_own_tree(partial)
     try:
-        if os.path.islink(src):
-            os.symlink(os.readlink(src), partial)
-        elif os.path.isdir(src):
-            shutil.copytree(src, partial, symlinks=True, ignore=lambda folder, names: [
-                name for name in names if _holds_nothing(os.path.join(folder, name))])
-        else:
-            shutil.copy2(src, partial)
+        _copy_tree(src, partial)
     except BaseException:
         _remove_own_tree(partial)
         raise
@@ -1264,7 +1258,31 @@ def _reason(exc):
     return str(first[0][-1]) if isinstance(first, list) and first else str(exc)
 
 
+def _copy_whole(src, dst):
+    """Copy src to dst, which is not there and only appears whole."""
+    partial = f"{dst}.partial"
+    _remove_own_tree(partial)
+    try:
+        _copy_tree(src, partial)
+        _rename_own_tree(partial, dst)
+    except BaseException:
+        _remove_own_tree(partial)
+        raise
+
+
+def _copy_tree(src, dst):
+    if os.path.islink(src):
+        os.symlink(os.readlink(src), dst)
+    elif os.path.isdir(src):
+        shutil.copytree(src, dst, symlinks=True, ignore=lambda folder, names: [
+            name for name in names if _holds_nothing(os.path.join(folder, name))])
+    else:
+        shutil.copy2(src, dst)
+
+
 _MOVED_AWAY = ".moved"
+# What a container has mounted of a folder that was copied since is the old one.
+_ASKS_CONTAINER = re.compile(r"\b(docker|podman|nerdctl)\b")
 
 
 def _aside(path):
@@ -1547,7 +1565,8 @@ class Run(held_sign_in.Holder):
         self._gate = SimpleNamespace(open=True)  # see go()
         self.crowd = None  # the attempts of this call; None: this one runs outside run_matrix
         self._auth_cleaned = False  # the auth plugin's own cleanup was called: once per copy
-        self._away_told = False     # why _workspace_back could not
+        self._away_told = False     # _workspace_back could not, and said so
+        self._home_copied = False   # _workspace_home made a new folder, on another disk
         self._git_asked = False     # whether git leaves the run folder out is settled
         self.out_dir = Path(spec["trial"]["output_dir"])
         self.run_dir = self.out_dir / "runs" / self.run_id
@@ -2047,7 +2066,8 @@ class Run(held_sign_in.Holder):
             self.state["sign_in_copy_mark"] = held_sign_in.file_mark(os.path.join(paths["config_dir"], "auth.json"))
         if self.environment_profile:
             self.runner.restore_worker_ownership(ctx)
-        self.state["shell_values"] = self._shell_values(ctx, True)
+        if values := self._shell_values(ctx, True):
+            self.state["shell_values"] = values
         ctx["check_env"] = {**(ctx.get("check_env") or {}), check_truth.CHECK_MARK: check_truth.SETUP_MARK}
         if self.spec["preflight"]:  # same shell and env as verify/teardown: a run that cannot clean up never starts
             preflight = envcheck.run_preflight(self.spec["preflight"], ctx["workspace"], self._shell_env(ctx),
@@ -2563,6 +2583,10 @@ class Run(held_sign_in.Holder):
         To another disk the files are copied, and the saved ones stay: the first path is often in a temporary folder,
         which a restart empties."""
         home, kept = self._workspace_places()
+        if self._is_here("workspace_first") and os.path.exists(home):  # it never went
+            self.state["workspace_home"] = self.state.pop("workspace_first")
+            self.save()
+            return
         if self._at_home() or not home or not kept or home == kept \
                 or home not in (self.state.get("owned_paths") or [home]) or not os.path.exists(kept):
             return
@@ -2577,13 +2601,17 @@ class Run(held_sign_in.Holder):
                         self.log(f"[{self.run_id}] a second copy of files of the workspace could not be removed: {_reason(exc)}")
             if os.path.lexists(home):
                 foreign = f" (`{self._take_back(home)}` makes it yours)" if self._foreign_files(home) else ""
-                problem = f"something is there{foreign}: move it away, or delete it when you do not need it"
+                problem = f"something is there{foreign}: when another ajx works there now, wait for it; else move it away, or delete it when you do not need it"
             else:
                 try:
                     os.makedirs(os.path.dirname(home), exist_ok=True)
                     self.state["workspace_home"] = os.path.realpath(self.run_dir)
+                    self.state.pop("workspace_first", None)
                     self.save()
-                    _move_whole(kept, home)
+                    if self.copied:  # the first folder can want the path meanwhile, and its person clear it
+                        _copy_whole(kept, home)
+                    else:
+                        self._home_copied = _move_whole(kept, home)
                 except OSError as exc:
                     problem = _reason(exc)
                     self.state.pop("workspace_home", None)
@@ -2593,15 +2621,26 @@ class Run(held_sign_in.Holder):
             raise RuntimeError(f"the saved files cannot be put back to {home}, where the attempt worked ({problem})")
 
     def _at_home(self):
-        """The workspace of this run folder is at its first path. A copy of the folder has the same record, and the files
-        there are not its own."""
-        of = self.state.get("workspace_home")
+        """The workspace of this run folder is at its first path."""
+        return self._is_here("workspace_home")
+
+    def _is_here(self, record):
+        """The record is of this run folder. A copy of the folder has it too, and the files at the first path are not its own."""
+        of = self.state.get(record)
         return bool(of) and (not self.copied or of == os.path.realpath(self.run_dir))
 
     def _workspace_back(self):
         """Move the workspace into the run folder again, also after an ajx that was killed in between. Each folder appears
         whole and goes whole, so what is there says how far it came: ".back" is whole and the newest, and then what is
-        at the first path."""
+        at the first path.
+
+        On another disk the first folder stays too while checks or a cleanup are owed ("workspace_first"): a container that
+        mounts it would see nothing in a new one."""
+        owed = bool(self._still_needed())
+        if self._is_here("workspace_first") and not owed:
+            self.state["workspace_home"] = self.state["workspace_first"]
+        if not owed or not self._is_here("workspace_first"):
+            self.state.pop("workspace_first", None)
         if not self._at_home():
             self.state.pop("workspace_home", None)
             return
@@ -2628,7 +2667,9 @@ class Run(held_sign_in.Holder):
                     _rename_own_tree(back, kept)
                 if not there(kept):
                     return   # neither is there now: a disk that is not mounted
-                if os.path.exists(home):
+                if os.path.exists(home) and owed and not self.copied:
+                    self.state["workspace_first"] = self.state["workspace_home"]
+                elif os.path.exists(home):
                     _drop_whole(home)
                 for rest in (home + ".partial", home + _MOVED_AWAY, back + ".partial", old):
                     _remove_own_tree(rest)
@@ -2863,33 +2904,42 @@ class Run(held_sign_in.Holder):
         state = self.state.get("teardown") or {}
         return state.get("status") == "ok" or bool(state.get("own_done"))
 
+    def _shell_names(self):
+        """The variables that the text of the [[teardown]] commands names and does not set. An environment profile says
+        itself which ones they get. shortcut: a name that only a script behind the command reads is not seen."""
+        names = set()
+        for cmd in () if self.environment_profile else self.spec["teardown"]:
+            sets = re.findall(r"(?:^|[\s;&|({])(?:(?:for|read)\s+)?([A-Za-z_][A-Za-z0-9_]*)(?:=|\s+in\s)", cmd["run"])
+            names |= {name for name in re.findall(r"(?:^|[^\\])\$\{?([A-Za-z_][A-Za-z0-9_]*)", cmd["run"]) if not name.startswith("AJX_")
+                      and name not in ("PATH", "PWD", "OLDPWD", "SHLVL", "_", *sets)}
+        return sorted(names)
+
     def _shell_values(self, ctx, create):
-        """Keyed digests of the variables that the text of the [[teardown]] commands names, as they get them now; None for
-        one that is not set. The trial's own values are compared by refuse_values: these can also come from the person's shell.
-        shortcut: a name that only a script behind the command reads is not seen."""
-        names = {name for cmd in self.spec["teardown"] for name in re.findall(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)", cmd["run"])
-                 if not name.startswith("AJX_") and name not in ("PWD", "OLDPWD", "SHLVL", "_")}
-        if not names or self.environment_profile:   # a profile says itself which variables its commands get
-            return None
-        key = inputfiles.settings_key(Path(self.spec["path"]).resolve(), create)
+        """Keyed digests of their values; None for one that is not set. The trial's own values are compared by refuse_values:
+        these can also come from the person's shell."""
+        names = self._shell_names()
+        key = names and inputfiles.settings_key(Path(self.spec["path"]).resolve(), create)
         if not key:
             return None
         env = util.child_env(ctx.get("check_env"), ctx.get("unset_env") or ())
         return {"key": inputfiles.keyed_digest(key, "key"),
-                "values": {name: inputfiles.keyed_digest(key, f"{name}\0{env[name]}") if name in env else None for name in sorted(names)}}
+                "values": {name: inputfiles.keyed_digest(key, f"{name}\0{env[name]}") if name in env else None for name in names}}
 
     def _tell_other_shell(self, ctx):
         """Name the variables that the cleanup gets otherwise than the attempt did. It is told, not refused: a session token
         is another one each day."""
         before, now_ = self.state.get("shell_values"), self._shell_values(ctx, False)
-        if not before or not now_ or before.get("key") != now_["key"]:
+        if not before:
             return
-        was = before.get("values") or {}
-        names = [name for name, value in now_["values"].items() if name in was and was[name] != value]
+        was, unknown = before.get("values") or {}, not now_ or now_["key"] != before.get("key")
+        names = [name for name in self._shell_names() if name in was and (unknown or was[name] != now_["values"][name])]
         if names:
-            self.log(f"[{self.run_id}] WARNING the cleanup uses {', '.join(names)}, and its value is not the one that this attempt was "
-                     "made with. If it names what is removed, the cleanup can miss what this attempt made, also when it ends well: set the "
-                     f"old value and run `ajx run <trial> --runs {self.run_id} --stages teardown,render`")
+            what = "the cleanup uses variables that had another value when this attempt was made"
+            if unknown:
+                what = ("the cleanup uses variables, and ajx cannot tell whether they had the same value when this attempt was made (its key "
+                        "is gone from .ajx-console)")
+            self.log(f"[{self.run_id}] WARNING {what}: {', '.join(names)}. If one names what is removed, what this attempt made can stay, "
+                     "also when the cleanup ends well: look for it, and remove it yourself")
 
     def _teardown_commands(self, ctx, results):
         """Run each [[teardown]] command. False: no workspace."""
@@ -3610,6 +3660,8 @@ class Run(held_sign_in.Holder):
             if key == "workspace" and stays:
                 moved[key] = src
                 continue
+            if key == "workspace" and self._is_here("workspace_first"):
+                continue
             if key in kept_files:
                 try:
                     fd = _open_directory_nofollow(src)
@@ -3664,6 +3716,10 @@ class Run(held_sign_in.Holder):
                 self.save()  # Keep moved evidence findable even if a later cleanup step fails.
             if copied and not _tree_covers(target, src, same=True):
                 differs.append(f"{src} (copy: {target})")
+            elif copied and key == "workspace" and not older_tried and (waits := self._still_needed()):
+                self.state["workspace_first"] = os.path.realpath(self.run_dir)  # see _workspace_back
+                self.log(f"[{self.run_id}] the workspace also stays at {src} until its {' and '.join(waits)} ended well: something that was "
+                         "started there can still use it")
             elif copied:
                 try:
                     if os.path.islink(src):

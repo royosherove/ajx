@@ -34,6 +34,11 @@ func (r *Run) cleanupBegan() bool {
 // is often in a temporary folder, which a restart empties.
 func (r *Run) workspaceHome() error {
 	home, kept := util.S(r.paths()["workspace"]), util.S(r.archived()["workspace"])
+	if r.isHere("workspace_first") && exists(home) { // it never went
+		r.State["workspace_home"] = r.State["workspace_first"]
+		delete(r.State, "workspace_first")
+		return r.save()
+	}
 	if r.atHome() || home == "" || kept == "" || home == kept || !r.ownedPath(home) || !exists(kept) {
 		return nil
 	}
@@ -51,15 +56,18 @@ func (r *Run) workspaceHome() error {
 		if holdsForeign(home) {
 			foreign = fmt.Sprintf(" (`%s` makes it yours)", r.takeBack(home))
 		}
-		return why(fmt.Errorf("something is there%s: move it away, or delete it when you do not need it", foreign))
+		return why(fmt.Errorf("something is there%s: when another ajx works there now, wait for it; else move it away, or delete it when you do not need it", foreign))
 	}
 	if err := os.MkdirAll(filepath.Dir(home), 0o755); err != nil {
 		return why(err)
 	}
 	r.State["workspace_home"] = resolvePath(r.RunDir)
+	delete(r.State, "workspace_first")
 	err := r.save()
-	if err == nil {
-		_, err = moveWhole(kept, home)
+	if err == nil && r.copied { // the first folder can want the path meanwhile, and its person clear it
+		err = copyWhole(kept, home)
+	} else if err == nil {
+		r.homeCopied, err = moveWhole(kept, home)
 	}
 	if err != nil {
 		delete(r.State, "workspace_home")
@@ -69,10 +77,13 @@ func (r *Run) workspaceHome() error {
 	return nil
 }
 
-// atHome: the workspace of this run folder is at its first path. A copy of the
-// folder has the same record, and the files there are not its own.
-func (r *Run) atHome() bool {
-	of := util.S(r.State["workspace_home"])
+// atHome: the workspace of this run folder is at its first path.
+func (r *Run) atHome() bool { return r.isHere("workspace_home") }
+
+// isHere: the record is of this run folder. A copy of the folder has it too, and
+// the files at the first path are not its own.
+func (r *Run) isHere(record string) bool {
+	of := util.S(r.State[record])
 	return of != "" && (!r.copied || of == resolvePath(r.RunDir))
 }
 
@@ -80,7 +91,17 @@ func (r *Run) atHome() bool {
 // ajx that was killed in between. Each folder appears whole and goes whole, so
 // what is there says how far it came: ".back" is whole and the newest, and then
 // what is at the first path.
+//
+// On another disk the first folder stays too while checks or a cleanup are owed
+// ("workspace_first"): a container that mounts it would see nothing in a new one.
 func (r *Run) workspaceBack() {
+	owed := len(r.stillNeeded()) > 0
+	if r.isHere("workspace_first") && !owed {
+		r.State["workspace_home"] = r.State["workspace_first"]
+	}
+	if !owed || !r.isHere("workspace_first") {
+		delete(r.State, "workspace_first")
+	}
 	if !r.atHome() {
 		delete(r.State, "workspace_home")
 		return
@@ -112,7 +133,9 @@ func (r *Run) workspaceBack() {
 		return // neither is there now: a disk that is not mounted
 	}
 	if err == nil {
-		if exists(home) {
+		if exists(home) && owed && !r.copied {
+			r.State["workspace_first"] = r.State["workspace_home"]
+		} else if exists(home) {
 			err = dropWhole(home)
 		}
 		for _, rest := range []string{home + ".partial", home + movedAway, back + ".partial", old} {
@@ -140,7 +163,26 @@ func moveWhole(src, dst string) (copied bool, err error) {
 	return copied, err
 }
 
+// copyWhole copies src to dst, which is not there and only appears whole.
+func copyWhole(src, dst string) error {
+	partial := dst + ".partial"
+	err := removeOwnTree(partial)
+	if err == nil {
+		err = copyTreeLinks(src, partial)
+	}
+	if err == nil {
+		err = renameOwnTree(partial, dst)
+	}
+	if err != nil {
+		_ = removeOwnTree(partial)
+	}
+	return err
+}
+
 const movedAway = ".moved"
+
+// asksContainer: what a container has mounted of a folder that was copied since is the old one.
+var asksContainer = regexp.MustCompile(`\b(docker|podman|nerdctl)\b`)
 
 // aside is a free name beside path. Another user's files can hold the first one.
 func aside(path string) string {

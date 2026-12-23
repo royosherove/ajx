@@ -1062,8 +1062,10 @@ new output directory. For checks and a cleanup that are still owed, ajx moves th
 workspace back to its first path, and into the run folder again after them. Tools that go
 by the folder then find what the worker made: docker compose names its project after it, and
 the programs of a Python venv hold its path. When that path cannot be had, nothing is run and
-nothing is confirmed; ajx says why. A later cleanup also names each variable in its text whose
-value was another one when the attempt was made; it still runs.
+nothing is confirmed; ajx says why. When `workspace_root` is on another disk than the reports,
+the first folder also stays until the checks and the cleanup ended well: a container can have it
+mounted. A later cleanup also names each variable in its text whose value was another one when the
+attempt was made; it still runs.
 
 An answer that the cleanup may have caused is not taken as a verdict: when ajx has ended
 something that the worker left running, removed its container, or started a
