@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/royosherove/ajx/internal/runner"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 
 	_ "github.com/royosherove/ajx/internal/builtin"
@@ -304,7 +305,7 @@ func TestAbortWritesAnInconclusiveResult(t *testing.T) {
 	runFn := func(ctx context.Context, sp util.M, o runner.MatrixOpts, lock *runner.MatrixLock) (util.M, error) {
 		if code := s.Abort(5, "ajx ci t --allow-reuse", func(got string) ([]string, []string) {
 			first := util.ReadMap(filepath.Join(out, "ci-result.json"))
-			if got != out || !strings.Contains(codes(first), "cleanup_not_confirmed") {
+			if got != spec.Resolve(out) || !strings.Contains(codes(first), "cleanup_not_confirmed") {
 				t.Errorf("no result on disk before the wait: %q %v", got, first["reasons"])
 			}
 			return []string{"the agent may still run: end it with `kill -9 -12`"}, []string{"a-r1: its cleanup was ended"}
