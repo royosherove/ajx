@@ -325,11 +325,7 @@ func SettingsKey(trialFile string, create bool) string {
 	if _, err := rand.Read(random); err != nil {
 		return ""
 	}
-	_ = os.Mkdir(dir, 0o700)
-	if f, err := os.OpenFile(filepath.Join(dir, ".gitignore"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644); err == nil {
-		_, _ = f.WriteString("*\n") // the key must not be committed beside the digests
-		f.Close()
-	}
+	_, _ = util.OwnFolder{Ours: true, Mode: 0o700}.Make(dir) // the key must not be committed beside the digests
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, fs.ErrExist) {
 		for range 10 { // another run is writing it now

@@ -789,9 +789,46 @@ def _call(record, action, deadline, ask=ASK_SECONDS, wait=2):
     return reply
 
 
-def _read_record(path):
+# The workers this process started, by the path of their record. The report folder, and the record in it, can be
+# removed, renamed or replaced during a run (`git clean -fdx`): that must not make ajx forget its worker.
+_LAUNCHES = {}
+
+
+def launched(path):
+    """Whether a worker was launched for this record."""
+    return str(path) in _LAUNCHES or os.path.lexists(path)
+
+
+def _load_record(path):
+    """The record at path; the one in memory when the file is gone or belongs to another launch."""
+    known = _LAUNCHES.get(str(path))
     try:
         record = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        if known:
+            return dict(known)
+        raise
+    if known and not (isinstance(record, dict) and record.get("token") == known["token"]):
+        return dict(known)
+    return record
+
+
+def _save_record(path, record):
+    """For a worker of this process the memory counts: a file that cannot be written does not stop a stop."""
+    known = _LAUNCHES.get(str(path))
+    if not known or known["token"] != record["token"]:
+        return _write_json(path, record)
+    _LAUNCHES[str(path)] = dict(record)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        _write_json(path, record)
+    except OSError:
+        pass
+
+
+def _read_record(path):
+    try:
+        record = _load_record(path)
     except (OSError, ValueError) as exc:
         raise WorkerStopError(f"cannot read worker launch identity: {exc}") from None
     if (not isinstance(record, dict) or record.get("version") != 1 or not isinstance(record.get("pid"), int)
@@ -849,7 +886,7 @@ def unproven_reason(path):
     just after the owner said so: it can also be read from a record of last week, and then the numbers can belong
     to anybody."""
     try:
-        record = json.loads(Path(path).read_text(encoding="utf-8"))
+        record = _load_record(path)
         left, at = record.get("left") or [], record.get("left_at")
     except (OSError, ValueError, AttributeError):
         left, at = [], None
@@ -884,7 +921,7 @@ def stop_recorded(path, ask=ASK_SECONDS):
     own = _OWNERS.get(record["socket"])
     if not own and (ended := _last_word(record)):  # whatever this machine is called now, or who has that pid
         _close_record(record, ended)
-        _write_json(path, record)
+        _save_record(path, record)
         _remove_control(record)
         return record["descendants"] == "none"
     host = socket.gethostname()
@@ -906,7 +943,7 @@ def stop_recorded(path, ask=ASK_SECONDS):
                 reached = True
                 if record["pid"] == 0:
                     record["pid"] = reply["pid"]
-                    _write_json(path, record)  # kept first: this ajx can die too
+                    _save_record(path, record)  # kept first: this ajx can die too
                 _call(record, "stop", deadline, ask)
                 if own:
                     own.asked = True
@@ -924,7 +961,7 @@ def stop_recorded(path, ask=ASK_SECONDS):
                 except (OSError, ValueError):
                     pass
             _close_record(record, ended or {})
-            _write_json(path, record)
+            _save_record(path, record)
             if own:
                 del _OWNERS[record["socket"]]
                 collect(own.process)  # its group has no live member: this only collects it
@@ -937,7 +974,7 @@ def stop_recorded(path, ask=ASK_SECONDS):
                 # The start is granted only after the pid is on record: this worker never ran, and an owner
                 # without a grant ends by itself.
                 record.update(stopped=True, descendants="none")
-                _write_json(path, record)
+                _save_record(path, record)
                 return True
             if not asked:
                 raise WorkerStopError("worker owner is unreachable and its group is still active; no process was "
@@ -988,6 +1025,7 @@ class OwnedWorker:
             # It outlives this object: servers stay up for the checks.
             own = _OWNERS[self.record["socket"]] = _Owner(process, mine)
             self.pid = self.record["pid"] = process.pid
+            _LAUNCHES[self.path] = dict(self.record)
             its.close()
             its_hand.close()
             _write_json(self.path, self.record)

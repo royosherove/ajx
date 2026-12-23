@@ -222,6 +222,10 @@ class WorkerOwnershipTests(fixtures.TempTest):
         runner, ctx, handle = self.prepared()
         marker = runner._marker_path(ctx, handle)
         marker.unlink()
+        # The run that prepared it still knows, for a run folder that was removed under it. A later one does not.
+        runner.restore_worker_ownership(ctx)
+        self.changes.clear()
+        runner._marker = None
         with self.assertRaisesRegex(EnvironmentError, "not confirmed"):
             runner.restore_worker_ownership(ctx)
         self.assertEqual(self.changes, [])
@@ -496,7 +500,9 @@ auth = "test"
         self.assertTrue(run.done("archive"), run.state["stages"])
         self.assertTrue(run.state["environment_cleanup"]["confirmed"])
         self.assertEqual((run.run_dir / "workspace/host-owned.txt").read_text(), "host|setup|worker")
-        self.assertFalse((Path(run.state["archived"]["config_dir"]) / "auth.json").exists())
+        self.assertEqual(set(run.state["archived"]), {"workspace"})   # nothing of the worker's home and config folder is kept
+        self.assertFalse(any(path.exists() for path in paths.values()))
+        self.assertEqual(list(run.run_dir.rglob("auth.json")), [])
 
 
 if __name__ == "__main__":

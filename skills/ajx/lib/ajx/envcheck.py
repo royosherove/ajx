@@ -25,7 +25,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import known_values, spec as specmod
+from . import known_values, owncopy, spec as specmod
 from .base import AWS_CREDENTIAL_ENV, Auth, excerpt, probe_failure, unchecked_probe
 from .util import child_env, env_name_matches, run_shell
 
@@ -127,6 +127,7 @@ def scratch_workspace(spec, tmp):
     if spec["task"].get("fixture_dir"):
         shutil.copytree(spec["task"]["fixture_dir"], ws, dirs_exist_ok=True,
                         ignore=specmod.fixture_filter(spec, ws))
+        owncopy.own_copy(spec, ws)
     ws.mkdir(exist_ok=True)
     return ws
 
@@ -141,6 +142,7 @@ def placeholder_ctx(spec, cell, auth, runner, tmp):
         quiet.mkdir(parents=True, exist_ok=True)
         env.update(specmod.SHELL_STARTUP_SKIP_ENV, ZDOTDIR=str(quiet))
         unset += list(specmod.SHELL_STARTUP_DROP)
+    owncopy.own_env(spec, tmp / "workspace", env, not specmod.environment_for(spec, cell) and runner.name != "docker")
     return {"spec": spec, "cell": cell, "run_dir": tmp, "workspace": tmp / "workspace",
             "config_dir": str(tmp / "harness-config"),
             "cache_dir": str(tmp / "cache"), "run_token": "doctor", "timeout": int(spec["trial"]["timeout_seconds"]),

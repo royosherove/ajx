@@ -373,6 +373,11 @@ class Harness:
     def normalize(self, ctx, stage, exclude_message_ids=()):
         raise NotImplementedError
 
+    def transcripts(self, ctx):
+        """The files in config_dir or home_dir that normalize reads. Only these, and the `transcript_path` that
+        normalize returned, are kept when the attempt is archived; the rest of both folders is removed."""
+        return []
+
     def progress(self, run_dir, stage="execute", limit=10):
         """Recent human-readable events from the stage's raw stream for live status; [] when unsupported.
         Each item: {'at': iso-or-None, 'kind': 'text'|'tool'|'result', 'text': str (<= 200 chars)}"""

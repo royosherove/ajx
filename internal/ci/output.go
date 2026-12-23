@@ -34,9 +34,6 @@ func (s *Session) claimOutput(out string) error {
 	s.mu.Lock()
 	s.paths.out = out
 	s.mu.Unlock()
-	if err := os.MkdirAll(out, 0o755); err != nil {
-		return err
-	}
 	lock, err := runner.AcquireMatrixLock(out)
 	if err != nil {
 		return err

@@ -420,7 +420,9 @@ cleanup merely because the task succeeded. Retry release with the unchanged
 trial using `--stages release,render`.
 
 `--keep-workspace` retains local files for inspection, but no copied sign-in; a full run still releases
-its container. Known copied credentials are removed during archival. Real
+its container. A sign-in that `[[setup]]` made stays in the retained agent home. Without the flag the agent's
+home and configuration folder are removed during archival, but for the transcript a report
+is made from. Real
 outputs can contain sensitive data and require review before sharing.
 
 AJX makes a copy of a sign-in (`codex-chatgpt`), for a worker or for a report call, only outside the

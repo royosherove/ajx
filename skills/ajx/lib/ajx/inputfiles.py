@@ -24,7 +24,7 @@ import unicodedata
 from pathlib import Path
 
 from . import spec as specmod
-from .util import now, parse_ts, read_json, write_json
+from .util import now, own_folder, parse_ts, read_json, write_json
 
 INPUTS_FILE = "input-files.json"
 # the most files one folder may hold to be compared, and how much of it is read whole: one file, and all together
@@ -277,9 +277,7 @@ def settings_key(trial_file, create):
     if read() or not create:
         return read()
     try:
-        folder.mkdir(mode=0o700, exist_ok=True)
-        if not (folder / ".gitignore").exists():
-            (folder / ".gitignore").write_text("*\n", encoding="ascii")   # the key must not be committed beside the digests
+        own_folder(folder, ours=True, mode=0o700)   # the key must not be committed beside the digests
         try:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
