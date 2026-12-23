@@ -6,12 +6,17 @@ permissions:
   contents: read
 jobs:
   probe:
-    runs-on: macos-15-intel
-    timeout-minutes: 60
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-15]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
@@ -19,14 +24,36 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: The whole Go suite, and the parity tests of this change
+      - name: What ajx records of an ended worker
         env:
           GOFLAGS: -mod=vendor
         run: |
-          go test -count=1 ./...
-          AJX_PARITY=1 go test -count=1 ./internal/parity/ -run 'TestParityPrinted|TestParityRunOutput|TestParityOwedCleanup|TestParityChecks|TestParityFilesThat|TestParityCI'
-      - name: The whole Python suite
-        if: always()
+          go build -o "$RUNNER_TEMP/ajx-seen" ./cmd/ajx
+          cat > "$RUNNER_TEMP/seen.py" <<'EOF'
+          import json,os,re,subprocess,sys
+          S=[];src='internal/parity/printed_commands_parity_test.go'
+          d=os.path.realpath(sys.argv[1]);cli=sys.argv[2:]
+          subprocess.run(['cp','-r','skills/ajx/examples/console-demo',d],check=True)
+          t=open('internal/parity/printed_commands_parity_test.go').read()
+          body=re.search(r"strings.ReplaceAll\(`(\[trial\].*?)`\+worker",t,re.S).group(1)+'true'+"''']\n[[verify]]\nname = \"check\"\nrun = '''false'''\n[[cells]]\nid = \"a\"\nharness = \"sh1\"\n"
+          os.makedirs(d+'/fixture',exist_ok=True);open(d+'/fixture/a.txt','w').write('a\n');open(d+'/task-prompt.md','w').write('x\n')
+          open(d+'/trial.toml','w').write(body.replace('HERE/',d+'/'))
+          def show(what):
+              r=d+'/own/runs/a-r1/'
+              s=json.load(open(r+'state.json'));p=json.load(open(r+'execute.process.json'))
+              print('SEEN',what,{k:s.get(k) for k in('worker_left','worker_left_running','worker_cleanup')},{k:v for k,v in p.items() if k.lower() in('pid','stopped','descendants','started')},flush=True)
+              v=json.load(open(r+'run.json'));print('SEEN verdict',v.get('task_outcome_verified'),flush=True)
+          for more in([],['--stages','verify']):
+              x=subprocess.run(cli+['run',d+'/trial.toml','--no-synthesis']+more,capture_output=True,text=True)
+              if not os.path.exists(d+'/own/runs/a-r1/state.json'): print('SEEN no run',x.returncode,x.stderr[-600:],x.stdout[-300:])
+              else: show(' '.join(more) or 'run')
+          EOF
+          python -I "$RUNNER_TEMP/seen.py" "$RUNNER_TEMP/seen-go" "$RUNNER_TEMP/ajx-seen" || true
+          python -I "$RUNNER_TEMP/seen.py" "$RUNNER_TEMP/seen-py" python -I skills/ajx/bin/ajx || true
+      - name: The failing test on main, then here
         env:
-          AJX_TEST_LIMIT_SECONDS: '2400'
-        run: python -I -m unittest discover -s skills/ajx/tests -p 'test_*.py'
+          GOFLAGS: -mod=vendor
+        run: |
+          git worktree add "$RUNNER_TEMP/main" origin/main
+          (cd "$RUNNER_TEMP/main" && git log --oneline -1 && AJX_PARITY=1 go test -count=1 ./internal/parity/ -run 'TestParityChecksRunAgainAlone' 2>&1 | cut -c1-300) || true
+          AJX_PARITY=1 go test -count=1 ./internal/parity/ -run 'TestParityChecksRunAgainAlone' 2>&1 | cut -c1-300

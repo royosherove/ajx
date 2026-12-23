@@ -672,30 +672,34 @@ const OlderTrial = "older_trial_sha256"
 // OlderPlan is when that plan was written.
 const OlderPlan = "older_planned_at"
 
-const olderRan = "is newer than this attempt, so it may have changed, and an older ajx did not record the [env] and [auth] values of this attempt"
+const olderRan = "may have changed since this attempt read it, and an older ajx did not record the [env] and [auth] values of this attempt"
 
 // CanPutBack: with the old trial file the cleanup would run again.
 func CanPutBack(why string) bool { return !strings.HasSuffix(why, olderRan) }
 
 // olderPlanLies: the plan was written after the attempt was made, so its hash
-// can be of another trial file, unless that file is older than the attempt.
+// can be of another trial file, unless that file is older than all attempts: one
+// can have waited with values that its ajx had read before.
 func olderPlanLies(sp M, planned any, runDir string, counts func(state M) bool) bool {
-	made := "" // of the first of these attempts: a later one can have waited with values that were read before
+	made, first := "", "" // the first of these attempts, and of the folder
+	earlier := func(a, b string) string {
+		if since := util.SecondsBetween(a, b); a == "" || since != nil && *since < 0 {
+			return util.OrStr(b, a)
+		}
+		return a
+	}
 	for _, path := range util.GlobIn(filepath.Dir(runDir), "*/state.json") {
 		state := util.ReadMap(path)
-		if !counts(state) {
-			continue
-		}
 		at := util.S(util.Get(state, "stages", "prepare", "at"))
-		if first := util.SecondsBetween(made, at); made == "" || first != nil && *first < 0 {
-			made = util.OrStr(at, made)
+		if first = earlier(first, at); counts(state) {
+			made = earlier(made, at)
 		}
 	}
 	late := util.SecondsBetween(made, util.S(planned))
 	if late == nil || *late <= 0 {
 		return false
 	}
-	at, err := util.ParseTS(made)
+	at, err := util.ParseTS(first)
 	file, statErr := os.Stat(util.S(sp["path"]))
 	return err != nil || statErr != nil || changedAt(file).After(at)
 }

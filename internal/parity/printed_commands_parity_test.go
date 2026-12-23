@@ -150,7 +150,7 @@ func TestParityOwedCleanupWithOtherValues(t *testing.T) {
 		{"sign-in", `"me"`, `"you"`, "", "the [auth] table of a changed since"},
 		{"profile", `"one"`, `"two"`, "", "the [env] values of a changed since"},
 		{"an older ajx", `"one"`, `"two"`, "", "an older ajx did not record its [env] and [auth] values"},
-		{"an older ajx again", `"one"`, `"two"`, "", "is newer than this attempt, so it may have changed, and an older ajx did not record"},
+		{"an older ajx again", `"one"`, `"two"`, "", "may have changed since this attempt read it, and an older ajx did not record"},
 		{"an older ajx gone", `NAME = "one", PIN = "hunter-one"`, "", "", "an older ajx did not record its [env] and [auth] values"},
 		{"cache", "[trial]\n", "[trial]\ncache = \"shared\"\n", "", "trial.cache changed since"},
 		{"sign-in kind", "auth = \"gw\"\n", "auth = \"inherit\"\n", "", "of a changed since"},
@@ -268,6 +268,34 @@ func TestParityOwedCleanupOfALaterOlderAttempt(t *testing.T) {
 				if gov.code != 2 || !strings.Contains(gov.stderr, "its cleanup was not run") || !here(dir+"res-one") || !here(dir+"res-two") {
 					t.Fatalf("the first values: %+v", gov)
 				}
+				// Changed while that ajx ran, before it made this attempt; then it ran again.
+				put(t, dir+"trial.toml", string(one))
+				at := func(seconds int) string {
+					return time.Now().Add(time.Duration(seconds) * time.Second).UTC().Format("2006-01-02T15:04:05.000Z")
+				}
+				write := func(path string, v any) {
+					text, _ := json.Marshal(v)
+					put(t, dir+path, string(text))
+				}
+				plan := readJSON(dir + "own/matrix-plan.json")
+				planned, hash := plan["planned_at"], plan["trial_sha256"]
+				late := readJSON(dir + "own/runs/a-r1/state.json")
+				state["command_values"] = map[string]any{"key": "k"} // one that this ajx made before the change
+				write("own/runs/a-r2/state.json", state)
+				delete(state, "command_values")
+				late["stages"].(map[string]any)["prepare"].(map[string]any)["at"] = at(1)
+				write("own/runs/a-r1/state.json", late)
+				plan["planned_at"], plan["trial_sha256"] = at(2), fmt.Sprintf("%x", sha256.Sum256(one))
+				write("own/matrix-plan.json", plan)
+				py, gov = runCLI(t, "py", dir, args...), runCLI(t, "go", dir, args...)
+				same(t, "changed while it ran", py, gov, nil)
+				if gov.code != 2 || !strings.Contains(gov.stderr, "may have changed since this attempt read it") || !here(dir+"res-one") {
+					t.Fatalf("changed while it ran: %+v", gov)
+				}
+				_ = os.RemoveAll(dir + "own/runs/a-r2")
+				write("own/runs/a-r1/state.json", state)
+				plan["planned_at"], plan["trial_sha256"] = planned, hash
+				write("own/matrix-plan.json", plan)
 				put(t, dir+"trial.toml", string(two))
 				if r := runCLI(t, first, dir, args...); !strings.Contains(r.stdout, "stage teardown: done") || !here(dir+"res-one") || here(dir+"res-two") {
 					t.Errorf("its own values: %+v", r)

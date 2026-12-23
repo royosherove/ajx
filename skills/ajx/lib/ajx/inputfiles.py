@@ -472,7 +472,7 @@ def _recorded_choice(run_dir):
 # written anew by each run.
 OLDER_TRIAL = "older_trial_sha256"
 OLDER_PLAN = "older_planned_at"   # when that plan was written
-OLDER_RAN = "is newer than this attempt, so it may have changed, and an older ajx did not record the [env] and [auth] values of this attempt"
+OLDER_RAN = "may have changed since this attempt read it, and an older ajx did not record the [env] and [auth] values of this attempt"
 CANNOT_TELL = "ajx cannot tell whether its commands would get the same values: "
 
 
@@ -510,17 +510,17 @@ def _made_past(record, state):
 
 def _older_plan_lies(spec, planned, run_dir, counts):
     """The plan was written after the attempt was made, so its hash can be of another trial file, unless that file is
-    older than the attempt."""
+    older than all attempts: one can have waited with values that its ajx had read before."""
     try:
-        # of the first of these attempts: a later one can have waited with values that were read before
-        made = min((state["stages"]["prepare"]["at"] for _, _, state in _attempts(Path(run_dir).parent.parent, every=True)
-                    if counts(state) and (_dict(state.get("stages")).get("prepare") or {}).get("at")), key=parse_ts)
-        if seconds_between(made, planned) <= 0:
+        made = [(state["stages"]["prepare"]["at"], counts(state)) for _, _, state in _attempts(Path(run_dir).parent.parent, every=True)
+                if (_dict(state.get("stages")).get("prepare") or {}).get("at")]
+        first = min((at for at, _ in made), key=parse_ts)
+        if seconds_between(min((at for at, counted in made if counted), key=parse_ts), planned) <= 0:
             return False
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return False
     try:
-        return _changed_at(os.stat(spec["path"])) > parse_ts(made).timestamp()
+        return _changed_at(os.stat(spec["path"])) > parse_ts(first).timestamp()
     except OSError:
         return True
 
