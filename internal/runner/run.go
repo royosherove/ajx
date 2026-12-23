@@ -2085,17 +2085,17 @@ func (r *Run) stageArchive() error {
 	}
 	older := r.State["archive_tried"] == true
 	// The older ajx copied first and then removed the original piece by piece.
-	fuller := func(target, src string) bool {
-		return older && !treeCovers(src, target, false) && treeCovers(target, src, true)
-	}
+	holds := func(target, src string) bool { return older && treeCovers(target, src, true) }
 	var left, differs, unpruned []string
 	keptFiles, err := r.keptFiles()
 	if err != nil {
 		return err
 	}
-	stays, err := r.leaveOut()
-	if err != nil {
-		return err
+	stays := false
+	if !holds(filepath.Join(r.RunDir, "workspace"), util.S(paths["workspace"])) { // that copy stays as it is
+		if stays, err = r.leaveOut(); err != nil {
+			return err
+		}
 	}
 	for _, pair := range [][2]string{{"workspace", "workspace"}, {"config_dir", "harness-config"}, {"home_dir", "agent-home"}} {
 		key, dest := pair[0], pair[1]
@@ -2112,7 +2112,7 @@ func (r *Run) stageArchive() error {
 			}
 			continue
 		}
-		if key == "workspace" && stays && !fuller(target, src) {
+		if key == "workspace" && stays {
 			moved[key] = src
 			continue
 		}
@@ -2135,7 +2135,7 @@ func (r *Run) stageArchive() error {
 		st, statErr := os.Lstat(target)
 		copied := util.S(moved[key]) != "" && statErr == nil && st.IsDir()
 		if !copied {
-			copied = fuller(target, src)
+			copied = holds(target, src)
 			if !copied && lexists(target) {
 				// A copy the state does not know. Remove it only when nothing is in it
 				// that the folder coming in lacks (a retried prepare); else keep it. A name
@@ -2158,7 +2158,7 @@ func (r *Run) stageArchive() error {
 			}
 			var err error
 			if copied {
-				r.Log(fmt.Sprintf("[%s] archive: %s holds all that is left in %s, and more; kept it", r.RunID, target, src))
+				r.Log(fmt.Sprintf("[%s] archive: %s holds all that is left in %s; kept it", r.RunID, target, src))
 			} else if copied, err = moveTree(src, target); err != nil {
 				message := fmt.Sprintf("could not move %s into the run folder: %s. That folder is untouched.", src, pyMessage(err))
 				if len(left)+len(differs)+len(unpruned) > 0 {

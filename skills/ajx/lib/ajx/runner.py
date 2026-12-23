@@ -2602,13 +2602,14 @@ class Run:
         self._purge_credentials()
         older_tried = self.state.setdefault("archive_tried", False)   # see _take_over_older
 
-        def fuller(target, src):
+        def holds(target, src):
             """The older ajx copied first and then removed the original piece by piece."""
-            return older_tried and not _tree_covers(src, target) and _tree_covers(target, src, same=True)
+            return older_tried and _tree_covers(target, src, same=True)
 
         left, differs, unpruned = [], [], []
         kept_files = self._kept_files()
-        stays = self._leave_out()
+        old_copy = holds(str(self.run_dir / "workspace"), paths.get("workspace") or "")
+        stays = not old_copy and self._leave_out()   # that copy stays as it is
         for key, dest in (("workspace", "workspace"), ("config_dir", "harness-config"), ("home_dir", "agent-home")):
             src = paths.get(key)
             owned = self.state.get("owned_paths")
@@ -2621,7 +2622,7 @@ class Run:
                     moved[key] = target   # the person removed what the older ajx could not
                     self.log(f"[{self.run_id}] archive: {src} is gone; the copy that an older ajx made of it is in {target}")
                 continue
-            if key == "workspace" and stays and not fuller(target, src):
+            if key == "workspace" and stays:
                 moved[key] = src
                 continue
             if key in kept_files:
@@ -2641,9 +2642,9 @@ class Run:
             # remove the original. What is left of that original must never replace it.
             # (prepare clears the record, so it always belongs to these originals.)
             copied = bool(moved.get(key)) and os.path.isdir(target) and not os.path.islink(target)
-            if not copied and fuller(target, src):
+            if not copied and holds(target, src):
                 copied = True
-                self.log(f"[{self.run_id}] archive: {target} holds all that is left in {src}, and more; kept it")
+                self.log(f"[{self.run_id}] archive: {target} holds all that is left in {src}; kept it")
             if not copied:
                 if os.path.lexists(target):
                     # A copy the state does not know. Remove it only when nothing is in it

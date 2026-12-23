@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -115,7 +116,17 @@ func TestAnOlderSetupIsTornDownAndNotRepeated(t *testing.T) {
 // stopped at a folder it may not change: the copy holds more than what is left.
 func TestAnOlderHalfDoneArchiveKeepsTheFullCopy(t *testing.T) {
 	root := resolvePath(t.TempDir())
-	sp := loadSpec(t, writeTrial(t, root, "", ""))
+	fixture := filepath.Join(root, "fixture")
+	if err := os.Mkdir(fixture, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fixture, ".gitignore"), []byte("left\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "-C", fixture, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	sp := loadSpec(t, writeTrial(t, root, "fixture_dir = \"fixture\"\n", ""))
 	if _, err := RunMatrix(context.Background(), sp, MatrixOpts{Stages: []string{"prepare", "execute", "teardown"}, Log: func(string) {}}); err != nil {
 		t.Fatal(err)
 	}
@@ -141,6 +152,9 @@ func TestAnOlderHalfDoneArchiveKeepsTheFullCopy(t *testing.T) {
 	}
 	if aside, _ := filepath.Glob(target + ".*"); readFile(t, filepath.Join(target, "gone")) != "gone" || exists(source) || len(aside) > 0 {
 		t.Fatalf("the full copy did not stay in place: source there %v, aside %v", exists(source), aside)
+	}
+	if r.State["left_out"] != nil || !exists(filepath.Join(target, "left")) {
+		t.Fatalf("said to be left out: %v, but the older ajx had copied it", r.State["left_out"])
 	}
 	if text := archiveLeftMessage("a-r1", []string{"x"}, nil, nil, true); strings.Contains(text, "complete") {
 		t.Fatal(text)

@@ -265,6 +265,7 @@ class OlderAjxTest(unittest.TestCase):
             raise PermissionError(13, "Permission denied")
 
         with mock.patch.object(runner.shutil, "rmtree", lambda path, **kw: refuse() if str(path) == str(source) else None), \
+                mock.patch.object(run, "_leave_out", side_effect=AssertionError("its copy holds what git ignores")), \
                 self.assertRaises(RuntimeError) as raised:
             run.stage_archive()
         self.assertNotIn("complete copy", str(raised.exception))
