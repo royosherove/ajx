@@ -223,10 +223,10 @@ get that second name. A Codex from 0.35.0 to 0.43.0 reads no key at all: update 
 
 An `OPENAI_BASE_URL` (a gateway) goes to Codex as its setting `openai_base_url` too, because newer versions do not read the
 variable. It stands in the process list, so one that holds a user, a password or a query is refused: use `codex-provider`.
-AJX does not give Codex a gateway's key without its address. `validate`, `doctor` and `run` refuse before any start when the
-address is empty, when the trial names one anywhere (`OPENAI_BASE_URL`, a `base_url`, `--env-file`) and the auth profile has
-none, or when it names two and the profile does not settle it. Write `OPENAI_BASE_URL` in the `env` of the auth profile, with a profile of its
-own for each address; OpenAI's own is `https://api.openai.com/v1`. AJX does not see an address that is only in your own `~/.codex/config.toml`, in an
+AJX does not give Codex a gateway's key without its address, so the address belongs beside the key: write `OPENAI_BASE_URL` in
+the `env` of the auth profile, with a profile of its own for each address (OpenAI's own is `https://api.openai.com/v1`).
+`validate`, `doctor` and `run` refuse before any start when that is empty, when a cell's `env` names another one, or when the
+profile has none and the trial names one anywhere else (`OPENAI_BASE_URL`, a `base_url`, `--env-file`). AJX does not see an address that is only in your own `~/.codex/config.toml`, in an
 image, or in a script that a runner starts. A command of your own from `[adapters.*]` gets the second name only when there is no address.
 
 An agent that says it is signed out, or whose sign-in has ended, is `NOT READY`. A sign-in that is there, or a

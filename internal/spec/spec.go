@@ -1317,22 +1317,9 @@ func lostAddress(spec, cell M, auth *builtin.OpenAIAPI) string {
 	cure := ": write " + name + " in the env of [auth." + auth.Profile + "], with a profile of its own for each address (https://api.openai.com/v1 is OpenAI itself)"
 	own, set := auth.Env()[name]
 	mine, inCell := util.StrMap(cell["env"])[name]
-	all, inAll := util.StrMap(spec["env"])[name]
-	same := func(a, b string) bool { return strings.TrimSpace(a) == strings.TrimSpace(b) }
 	if set {
-		if inCell && !same(mine, own) { // in [env] it can be for the task: the profile's counts
-			return "the trial names one " + name + " for this agent, and auth " + auth.Profile + " another" + cure
-		}
-		return ""
-	}
-	if inCell || inAll {
-		if !inCell {
-			mine = all
-		}
-		for _, env := range append(util.Maps(spec["cells"]), M{"env": spec["env"]}) {
-			if other, named := util.StrMap(env["env"])[name]; named && !same(other, mine) {
-				return "the trial names more than one " + name + ", and auth " + auth.Profile + " none, so its key could go to the wrong place" + cure
-			}
+		if inCell && strings.TrimSpace(mine) != strings.TrimSpace(own) { // in [env] it can be for the task: the profile's counts
+			return "the trial names one " + name + " for this agent, and auth " + auth.Profile + " another" + cure + ", or take it out of the env of the cell"
 		}
 		return ""
 	}

@@ -632,18 +632,9 @@ def _lost_address(spec, cell, auth):
     cure = (f": write {name} in the env of [auth.{auth.profile}], with a profile of its own for each address "
             "(https://api.openai.com/v1 is OpenAI itself)")
     own, mine = auth.env(), cell.get("env") or {}
-
-    def value(env):
-        return str(env[name]).strip()
-
     if name in own:
-        if name in mine and value(mine) != value(own):   # in [env] it can be for the task: the profile's counts
-            return f"the trial names one {name} for this agent, and auth {auth.profile} another{cure}"
-        return ""
-    named = [env for env in (mine, spec.get("env") or {}, *(other.get("env") or {} for other in spec.get("cells") or [])) if name in env]
-    if named and (name in mine or name in (spec.get("env") or {})):
-        if len({value(env) for env in named}) > 1:
-            return f"the trial names more than one {name}, and auth {auth.profile} none, so its key could go to the wrong place{cure}"
+        if name in mine and str(mine[name]).strip() != own[name].strip():   # in [env] it can be for the task: the profile's counts
+            return f"the trial names one {name} for this agent, and auth {auth.profile} another{cure}, or take it out of the env of the cell"
         return ""
     profiles = [{k: v for k, v in profile.items() if k != "unset"} for profile in (spec.get("auth") or {}).values()]
     if not any(map(_names_address, [*profiles, *(spec.get(key) for key in ("env", "cells", "adapters", "runner", "reporter"))])):
