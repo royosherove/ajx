@@ -53,6 +53,9 @@ class RunParityTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("FAILED: TestParityC\n", said)
 
+    def test_a_failed_test_fails_the_run_when_go_says_0(self):
+        self.assertEqual(self.run_with('echo "--- FAIL: $name (0.10s)"')[0], 1)
+
     def test_a_part_that_fails_after_its_tests_passed_is_named(self):
         code, said = self.run_with('echo "--- PASS: $name (0.10s)"; code=1')
         self.assertEqual(code, 1)
@@ -63,12 +66,12 @@ class RunParityTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("NOT ENDED: TestParityC\n", said)
 
-    # Stands in for a process that outlives its test: it leaves a folder that cannot be emptied, and stays.
+    # Stands in for a process that outlives its test and has made its folder again.
     WRITER = ("import os,sys,time\n"
-              "os.makedirs(sys.argv[1] + '/tmp-1/kept/file')\n"
-              "os.chmod(sys.argv[1] + '/tmp-1/kept', 0o500)\n"
+              "os.makedirs(sys.argv[1] + '/tmp-1/again')\n"
               "print('ready', flush=True)\n"
               "time.sleep(60)\n")
+    TOKEN = "0a" * 32
 
     def main_with(self, case, writer):
         """Run main() with the stand-in for go and, with writer, a process that outlives the tests."""
@@ -77,18 +80,23 @@ class RunParityTest(unittest.TestCase):
             go.write_text(GO % case)
             go.chmod(0o755)
             folder.mkdir()
+            temporary = tempfile.TemporaryDirectory(dir=top)
+            temporary.cleanup()
+            temporary.name = str(folder)
             real, started = run_parity.run, []
+            if writer:  # it can win the race against the removal
+                temporary.cleanup = lambda: None
 
             def run(parts_in, parts, timeout):
                 code = real(parts_in, parts, timeout, str(go), top)
                 if writer:
-                    started.append(subprocess.Popen([sys.executable, "-I", "-c", self.WRITER, str(folder)], stdout=subprocess.PIPE))
+                    started.append(subprocess.Popen([sys.executable, "-I", "-c", self.WRITER, str(folder), self.TOKEN], stdout=subprocess.PIPE))
                     started[0].stdout.readline()
                 return code
 
             try:
                 with mock.patch.object(run_parity, "run", run), mock.patch.object(sys, "argv", ["run_parity.py"]), \
-                        mock.patch.object(run_parity.tempfile, "mkdtemp", return_value=str(folder)), contextlib.redirect_stdout(said):
+                        mock.patch.object(run_parity.tempfile, "TemporaryDirectory", return_value=temporary), contextlib.redirect_stdout(said):
                     code = run_parity.main()
                 return code, said.getvalue(), started[0].pid if started else None, folder.exists()
             finally:
@@ -96,10 +104,7 @@ class RunParityTest(unittest.TestCase):
                     process.kill()
                     process.wait()
                     process.stdout.close()
-                if started:
-                    os.chmod(folder / "tmp-1" / "kept", 0o700)
 
-    @unittest.skipIf(os.geteuid() == 0, "root can empty every folder")
     def test_the_tests_alone_decide_when_the_folder_cannot_be_removed(self):
         for case, want in (('echo "--- PASS: $name (0.10s)"', 0), ('echo "--- FAIL: $name (0.10s)"; code=1', 1), (":", 1)):
             with self.subTest(case=case):
@@ -109,7 +114,8 @@ class RunParityTest(unittest.TestCase):
                     self.assertIn(f"\n  {pid}: {sys.executable}", said.partition("STILL RUNS")[2], said)
                 self.assertTrue(left)
                 self.assertIn("NOT REMOVED: ", said)
-                self.assertIn("/parts/tmp-1/kept/file\n", said)
+                self.assertNotIn(self.TOKEN, said)
+                self.assertIn("/parts/tmp-1/again\n", said)
 
     def test_a_removed_folder_says_nothing(self):
         code, said, _, left = self.main_with('echo "--- PASS: $name (0.10s)"', writer=False)

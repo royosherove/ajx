@@ -13,13 +13,13 @@ import argparse
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
 import time
 
 PACKAGE = Path(__file__).resolve().parents[2] / "internal" / "parity"
+TOKEN = re.compile(r"\b[0-9a-f]{64}\b")  # what the process that guards a worker is asked with
 ENDED = re.compile(r"--- (PASS|FAIL|SKIP): ([^\s/]+) \(([0-9.]+)s\)$", re.M)  # no "/": subtests belong to their test
 
 
@@ -62,39 +62,42 @@ def run(folder, parts, timeout, go="go", cwd=PACKAGE):
     missing = sorted(set(names) - {name for _, name, _ in ended})
     if missing:
         print("NOT ENDED: " + ", ".join(missing))
-    return int(bool(failed or missing))
+    return int(bool(failed or missing or any(result == "FAIL" for result, _, _ in ended)))
 
 
 def users(folder):
-    """The processes that work in the folder, or have it in their command or environment (not printed); None where
-    there is no /proc to ask."""
-    proc, found = Path("/proc"), []
+    """The processes that work in the folder, or name it in their command or environment (searched, not printed);
+    None where there is no /proc to ask."""
+    proc, found, real = Path("/proc"), [], os.path.realpath(folder)
     if not Path(proc, "self", "cmdline").exists():
         return None
     for process in sorted((p for p in proc.iterdir() if p.name.isdigit() and int(p.name) != os.getpid()), key=lambda p: int(p.name)):
         try:
             command = (process / "cmdline").read_bytes()
-            if (os.fsencode(folder) in command + (process / "environ").read_bytes()
-                    or Path(os.readlink(process / "cwd")).is_relative_to(folder)):
-                found.append(f"{process.name}: {' '.join(command.replace(bytes(1), b' ').decode(errors='replace').split())[:500]}")
+            if (os.fsencode(folder) in command or Path(os.readlink(process / "cwd")).is_relative_to(real)
+                    or os.fsencode(folder) in (process / "environ").read_bytes()):
+                words = " ".join(command.replace(bytes(1), b" ").decode(errors="replace").split())
+                found.append(f"{process.name}: {TOKEN.sub('<token>', words)[:500]}")
         except OSError:  # it has ended, or belongs to someone else
             continue
     return found
 
 
-def tidy(folder):
+def tidy(temporary):
     """Remove the folder and say what stays: the tests alone decide the result."""
+    folder = temporary.name
     running = users(folder)
     if running:
         print("STILL RUNS after its test, with this run's temporary folder:" + "".join(f"\n  {line}" for line in running), flush=True)
-    shutil.rmtree(folder, ignore_errors=True)
+    temporary.cleanup()
     if not os.path.lexists(folder):
         return
     left = sorted(os.path.join(top, name) for top, folders, files in os.walk(folder) for name in folders + files)
-    print(f"NOT REMOVED: {folder}, with {len(left)} files and folders in it when looked at" + "".join(f"\n  {path}" for path in left[:20]))
+    print(f"NOT REMOVED: {folder}, with {len(left)} files and folders in it when looked at"
+          + "".join(f"\n  {os.fsencode(path).decode(errors='replace')}" for path in left[:20]))
     writers = users(folder)
-    print("who writes there:" + (" not known, there is no /proc here" if writers is None else
-                                 "".join(f"\n  {line}" for line in writers) or " no running process was found"), flush=True)
+    print("who may write there:" + (" not known, there is no /proc here" if writers is None else
+                                    "".join(f"\n  {line}" for line in writers) or " no process was found that names it"), flush=True)
 
 
 def main():
@@ -104,14 +107,14 @@ def main():
     args = parser.parse_args()
     if args.parts < 1:
         parser.error("--parts must be at least 1")
-    folder = tempfile.mkdtemp(prefix="ajx-parity-parts-")
+    temporary = tempfile.TemporaryDirectory(prefix="ajx-parity-parts-", ignore_cleanup_errors=True)
     try:
-        return run(folder, args.parts, args.timeout)
+        return run(temporary.name, args.parts, args.timeout)
     finally:
         try:
-            tidy(folder)
+            tidy(temporary)
         except (OSError, ValueError) as exc:
-            print(f"could not look at what is left in {folder}: {exc}")
+            print(f"could not look at what is left in {temporary.name}: {exc}")
 
 
 if __name__ == "__main__":
