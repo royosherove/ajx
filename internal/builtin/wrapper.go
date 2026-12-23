@@ -76,9 +76,10 @@ var (
 	redirection  = regexp.MustCompile(`\d*[<>]+&?\s*[^\s;]*`)
 	opensStep    = regexp.MustCompile(`^\s*(?:\{|if\s|while\s|until\s|!\s)`)
 	// in a script that has a function or sets "$@" itself, "$@" can be something else than the worker's command
-	otherArguments = regexp.MustCompile(`(?m)(?:^|[;&|{])\s*[\w-]+\s*\(\s*\)|\bfunction\s|\bset\s+(?:-\w+\s+)*--(?:\s|$)`)
-	continued      = regexp.MustCompile(`\\\n`)
-	notPlain       = regexp.MustCompile(`[^A-Za-z0-9_]`)
+	otherArguments = regexp.MustCompile(`(?m)(?:^|[;&|{(]|\b(?:then|else|do)\s)\s*[^\s"'()]+\s*\(\s*\)|\bfunction\s|` +
+		`\bset\s+(?:(?:[-+]\w+\s+(?:\w+\s+)?)*--(?:\s|$)|-\s)`)
+	continued = regexp.MustCompile(`\\\n`)
+	notPlain  = regexp.MustCompile(`[^A-Za-z0-9_]`)
 
 	shellBreaks = regexp.MustCompile("[\\s\\v\\x00;&|()<>'\"`$\\\\{}]+")
 	// A step that starts with a launcher (or one of keepsApart) runs the

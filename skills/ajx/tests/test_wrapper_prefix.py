@@ -212,6 +212,9 @@ class WrapperPrefixTest(unittest.TestCase):
                                ('#!/bin/sh\nset -x\nssh h "cd /srv && $*"\n', 'ssh'),
                                ('#!/bin/sh\necho "usage()"\nssh h "$@"\n', 'ssh'),
                                ('#!/bin/sh\nset -e -- nice "$@"\nssh h true; exec "$@"\n', ''),
+                               ('#!/bin/bash\nremote::run() {\n  ssh h "$@"\n}\nremote::run true\nexec "$@"\n', ''),
+                               ('#!/bin/bash\nif true; then run() {\nssh h "$@"\n}; fi\nexec "$@"\n', ''),
+                               ('#!/bin/bash\nset -o errexit -- -N h\nssh "$@"\n', ''),
                                ('#!/bin/sh\nssh h true && exec "$@"\n', ""), ('#!/usr/bin/env python3\nssh "$@"\n', ""), ('ssh h "$@"\n', "")):
                 script.write_text(text)
                 for prefix in ([str(script)], ["nice", str(script), "x"]):

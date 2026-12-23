@@ -71,8 +71,8 @@ _MASKED_VALUE = re.compile("=(?:\"_*\"|'_*')")
 _REDIRECTION = re.compile(r"[0-9]*[<>]+&?[ \t\n\r\f]*[^ \t\n\r\f;]*")
 _OPENS_STEP = re.compile(r"[ \t\n\r\f]*(?:\{|(?:if|while|until|!)[ \t\n\r\f])")
 # in a script that has a function or sets "$@" itself, "$@" can be something else than the worker's command
-_OTHER_ARGUMENTS = re.compile(r"(?m)(?:^|[;&|{])[ \t\n\r\f]*[\w-]+[ \t\n\r\f]*\([ \t\n\r\f]*\)|\bfunction[ \t\n\r\f]"
-                              r"|\bset[ \t\n\r\f]+(?:-\w+[ \t\n\r\f]+)*--(?:[ \t\n\r\f]|$)", re.A)
+_OTHER_ARGUMENTS = re.compile(r"""(?m)(?:^|[;&|{(]|\b(?:then|else|do)[ \t\n\r\f])[ \t\n\r\f]*[^ \t\n\r\f"'()]+[ \t\n\r\f]*\([ \t\n\r\f]*\)"""
+                              r"|\bfunction[ \t\n\r\f]|\bset[ \t\n\r\f]+(?:(?:[-+]\w+[ \t\n\r\f]+(?:\w+[ \t\n\r\f]+)?)*--(?:[ \t\n\r\f]|$)|-[ \t\n\r\f])", re.A)
 _OPTION_LIKE = re.compile(r"-|\d|[A-Za-z_]\w*=", re.A)
 _KEEPS_ENV = re.compile("-[A-Za-z]*E|--preserve-env|--scope")
 # sudo's options: `-i`, `-Hiu x`; and those that take the next word as their value
