@@ -641,16 +641,16 @@ func TestMatrixDryRunUnknownStageAndLock(t *testing.T) {
 		"'teardown', 'normalize', 'narrate', 'release', 'extract', 'measure', 'render', 'archive']" {
 		t.Fatalf("unknown stage: %v", err)
 	}
-	lock, err := AcquireLock(out)
+	lock, err := AcquireMatrixLock(out)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer lock.Close()
 	_, err = RunMatrix(context.Background(), sp, MatrixOpts{Log: func(string) {}})
 	var le *LockedError
 	if !errors.As(err, &le) {
 		t.Fatalf("want LockedError, got %v", err)
 	}
-	ReleaseLock(lock)
 }
 
 func TestMatrixRefusesChangedSettingsInTheSameFolder(t *testing.T) {

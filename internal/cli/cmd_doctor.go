@@ -280,10 +280,13 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			path := util.S(util.Get(sp, "trial", key))
 			problem := doctorDirectory(path)
 			if problem == "" && key == "output_dir" && !r.ci {
-				err := runner.LockError(path)
+				err := runner.LockError(path, util.S(sp["_output_name"]))
 				if err == nil {
 					st, statErr := os.Stdout.Stat()
 					err = runner.DoctorOutputError(sp, statErr == nil && st.Mode()&os.ModeNamedPipe != 0)
+					if err == nil && !offline {
+						err = runner.RefuseToday(r.ctx, sp, func(line string) { r.line("    NOTE %s", line) })
+					}
 				}
 				if err != nil {
 					problem = err.Error() // the words with which the run would refuse

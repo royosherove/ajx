@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -275,6 +276,136 @@ func inputTree(sp M, root string, skip func(real string) bool) (M, map[string]in
 // settingNames are the settings compared per cell, with the words a person reads.
 var settingNames = [][2]string{{"env", "the [env] values"}, {"worker", "the worker's command ([adapters])"}, {"runner", "[runner]"}}
 
+// ContractKeys are the cell keys that matrix-plan.json holds as they are written
+// (runner.CellsContract).
+var ContractKeys = []string{"harness", "model", "effort", "config", "auth", "args", "runner", "environment",
+	"agent_configuration", "shell_startup", "permission_mode", "permission_args"}
+
+// versionCmd is compared like the settings; without it the version is not known
+// any more, which runner.RefuseToday says, and the run goes on.
+const versionCmd = "trial product_version_cmd"
+
+// signIn is the name and the table of the sign-in a cell or the reporter uses;
+// the table is nil when it is a built-in type.
+func signIn(sp, cell M) (string, M) {
+	ref := util.Str(cell["auth"])
+	if ref == "" {
+		if h, err := HarnessFor(sp, util.Str(cell["harness"])); err == nil {
+			ref = h.Base().DefaultAuthName()
+		}
+	}
+	return ref, util.Map(util.MapOr(sp["auth"])[ref])
+}
+
+// signInSettings adds the values of the sign-in's table to values. "auth" is
+// the mark that they are recorded, key by key. A value that says nothing is no
+// value, and two keys are only what ajx itself asks or warns with.
+func signInSettings(sp, cell, values M) M {
+	values["auth"] = nil
+	_, table := signIn(sp, cell)
+	for k, v := range table {
+		empty := v == nil || v == any("")
+		if m, ok := v.(M); ok {
+			empty = len(m) == 0
+		} else if l, ok := v.([]any); ok {
+			empty = len(l) == 0
+		}
+		if k != "identity_cmd" && k != "model_env" && !empty {
+			values["auth "+k] = v
+		}
+	}
+	return values
+}
+
+// Attempt is a recorded attempt: its cell, its run folder and its state.json.
+type Attempt struct {
+	Cell, Dir string
+	State     M
+}
+
+// Attempts are those that keep something of what they were made with. One whose
+// start failed or was cut (a preflight, the setup) has no worker's result.
+func Attempts(out string) []Attempt {
+	return slices.DeleteFunc(AllAttempts(out), func(a Attempt) bool {
+		stages := util.MapOr(a.State["stages"])
+		_, executed := stages["execute"]
+		return !executed && util.Contains([]string{"error", "interrupted", "running"}, util.S(util.MapOr(stages["prepare"])["status"]))
+	})
+}
+
+// AllAttempts are those and the ones whose start failed or was cut.
+func AllAttempts(out string) []Attempt {
+	var found []Attempt
+	paths, _ := filepath.Glob(filepath.Join(out, "runs", "*", "state.json"))
+	for _, path := range paths {
+		dir := filepath.Dir(path)
+		cell := ""
+		if i := strings.LastIndex(filepath.Base(dir), "-r"); i >= 0 {
+			cell = filepath.Base(dir)[:i]
+		}
+		found = append(found, Attempt{cell, dir, util.ReadMap(path)}) // a damaged state counts
+	}
+	return found
+}
+
+// usedCells are the cells whose settings the recorded attempts depend on.
+func usedCells(out string) map[string]bool {
+	used := map[string]bool{}
+	for _, a := range Attempts(out) {
+		used[a.Cell] = true
+	}
+	return used
+}
+
+// ReporterUsed reports whether something in the output folder was written by the
+// reporter: a register of asks, a journey in the agent's place, a synthesis. A
+// reporter that could not sign in wrote nothing: its sign-in can be put right,
+// and another reporter can take over. A damaged record cannot say no.
+func ReporterUsed(out string) bool {
+	if _, err := os.Stat(filepath.Join(out, "synthesis", "clusters.json")); err == nil {
+		return true
+	}
+	states, _ := filepath.Glob(filepath.Join(out, "runs", "*", "state.json"))
+	for _, path := range states {
+		state, stateErr := util.ReadJSON(path, M{})
+		asks, asksErr := util.ReadJSON(filepath.Join(filepath.Dir(path), "asks.json"), M{})
+		saved, isMap := state.(M)
+		register, isRegister := asks.(M)
+		if stateErr != nil || asksErr != nil || !isMap || !isRegister ||
+			util.Truthy(util.Get(saved, "narrate", "reconstruction")) || register["extraction_status"] == "ok" ||
+			util.Truthy(saved["extract"]) && !util.Truthy(util.Get(saved, "extract", "is_error")) {
+			return true
+		}
+	}
+	return false
+}
+
+// Versions are the product's version before the worker of an attempt, after it,
+// and as asked outside the attempt at that time; "" when not recorded.
+type Versions struct{ Before, After, Outside string }
+
+// RecordedVersions are the Versions, by cell and attempt id, of the attempts of
+// the plan that recorded one.
+func RecordedVersions(sp M) map[string]map[string]Versions {
+	out := map[string]map[string]Versions{}
+	cells := map[string]bool{}
+	for _, c := range util.Maps(sp["cells"]) {
+		cells[util.Str(c["id"])] = true
+	}
+	for _, a := range Attempts(util.S(util.Get(sp, "trial", "output_dir"))) {
+		record := util.ReadMap(filepath.Join(a.Dir, "environment.json"))
+		before, ok := record["product_version_before"].(string)
+		if !ok || !cells[a.Cell] {
+			continue
+		}
+		if out[a.Cell] == nil {
+			out[a.Cell] = map[string]Versions{}
+		}
+		out[a.Cell][filepath.Base(a.Dir)] = Versions{before, util.S(record["product_version_after"]), util.S(record["product_version_outside"])}
+	}
+	return out
+}
+
 // inputSettings are the values, per cell, that decide what a worker and a check
 // do and that no other record in the output folder holds. nil: not set.
 func inputSettings(sp M) map[string]M {
@@ -297,6 +428,16 @@ func inputSettings(sp M) map[string]M {
 		runner := util.Or(cell["runner"], sp["runner"])
 		if m, ok := runner.(M); util.Truthy(runner) && runner != any("local") && !(ok && len(m) == 1 && m["type"] == "local") {
 			values["runner"] = runner
+		}
+		signInSettings(sp, cell, values)
+		values[versionCmd] = nil
+		if cmd := util.Get(sp, "trial", "product_version_cmd"); util.Truthy(cmd) {
+			values[versionCmd] = cmd
+		}
+		for k, v := range cell { // a plugin can read any key of its cell
+			if k != "id" && k != "group" && k != "env" && !util.Contains(ContractKeys, k) {
+				values["cell "+k] = v
+			}
 		}
 		out[util.Str(cell["id"])] = values
 	}
@@ -356,8 +497,8 @@ func KeyedDigest(key, text string) string {
 // settingsRecord is what is kept of the settings: that one is set, and its keyed
 // digest. It returns the key too; used says that something else needs one.
 func settingsRecord(sp M, create, used bool) (M, string) {
-	settings := inputSettings(sp)
-	for _, values := range settings {
+	settings, reporter := inputSettings(sp), signInSettings(sp, util.MapOr(sp["reporter"]), M{})
+	for _, values := range append(slices.Collect(maps.Values(settings)), reporter) {
 		for _, v := range values {
 			used = used || v != nil
 		}
@@ -366,8 +507,7 @@ func settingsRecord(sp M, create, used bool) (M, string) {
 	if used {
 		key = SettingsKey(Resolve(util.S(sp["path"])), create)
 	}
-	cells := M{}
-	for cell, values := range settings {
+	tagsOf := func(values M) M {
 		tags := M{}
 		for name, v := range values {
 			switch {
@@ -379,9 +519,13 @@ func settingsRecord(sp M, create, used bool) (M, string) {
 				tags[name] = KeyedDigest(key, name+"\x00"+util.PyJSON(DatesAsText(v)))
 			}
 		}
-		cells[cell] = tags
+		return tags
 	}
-	record := M{"key": nil, "cells": cells, "trial_sha256": sp["sha256"]}
+	cells := M{}
+	for cell, values := range settings {
+		cells[cell] = tagsOf(values)
+	}
+	record := M{"key": nil, "cells": cells, "reporter": tagsOf(reporter), "trial_sha256": sp["sha256"]}
 	if key != "" {
 		record["key"] = KeyedDigest(key, "key")
 	}
@@ -402,29 +546,84 @@ func (c *InputCheck) compareSettings(sp M) {
 		olderCells = util.MapOr(record["cells"])
 	}
 	unknown := false
-	savedCells, cells := util.MapOr(saved["cells"]), util.MapOr(now["cells"])
+	type pair struct {
+		who               string
+		cell, before, now M
+	}
+	var pairs []pair
+	out := util.S(util.Get(sp, "trial", "output_dir"))
+	savedCells, cells, used := util.MapOr(saved["cells"]), util.MapOr(now["cells"]), usedCells(out)
+	for _, cell := range util.Maps(sp["cells"]) {
+		id := util.Str(cell["id"])
+		if before, ok := savedCells[id]; ok && used[id] {
+			pairs = append(pairs, pair{id, cell, util.MapOr(before), util.MapOr(cells[id])})
+		}
+	}
+	slices.SortFunc(pairs, func(a, b pair) int { return strings.Compare(a.who, b.who) })
+	if before := util.Map(saved["reporter"]); before != nil && ReporterUsed(out) {
+		pairs = append(pairs, pair{"the reporter", util.MapOr(sp["reporter"]), before, util.MapOr(now["reporter"])})
+	}
+	words, names, more := map[string]string{}, []string{}, M{}
 	for _, setting := range settingNames {
-		var changed []string
-		for _, cell := range util.SortedKeys(savedCells) {
-			if _, ok := cells[cell]; !ok {
-				continue
-			}
-			was, is := util.MapOr(savedCells[cell])[setting[0]], util.MapOr(cells[cell])[setting[0]]
-			switch {
-			case was == nil && is == nil:
-			case was == nil || is == nil || comparable && was != is && was != util.MapOr(olderCells[cell])[setting[0]]:
-				changed = append(changed, cell)
-			case !comparable:
-				unknown = true
+		names, words[setting[0]] = append(names, setting[0]), setting[1]
+	}
+	for _, p := range pairs {
+		for _, tags := range []M{p.before, p.now} {
+			for name := range tags {
+				if words[name] == "" {
+					more[name] = true
+				}
 			}
 		}
-		if len(changed) > 0 {
-			c.Changed = append(c.Changed, setting[1]+" of "+strings.Join(changed, "+")+" (changed)")
+	}
+	for _, name := range append(names, util.SortedKeys(more)...) {
+		changed, order := map[string][]string{}, []string{}
+		for _, p := range pairs {
+			was, is := p.before[name], p.now[name]
+			if _, recorded := p.before["auth"]; was == nil && is == nil || is == nil && name == versionCmd || words[name] == "" && !recorded { // an older ajx made the attempts
+				continue
+			}
+			if was != nil && is != nil && !comparable {
+				unknown = true
+				continue
+			}
+			if was == is || was != nil && was == util.MapOr(olderCells[p.who])[name] {
+				continue
+			}
+			what := words[name]
+			if kind, key, _ := strings.Cut(name, " "); what == "" && kind == "auth" {
+				ref, _ := signIn(sp, p.cell)
+				what = "[auth." + ref + "] " + key
+			} else if what == "" && kind == "trial" {
+				what = key
+			} else if what == "" {
+				what = "the cell key " + key
+			}
+			if changed[what] == nil {
+				order = append(order, what)
+			}
+			changed[what] = append(changed[what], p.who)
+		}
+		for _, what := range order {
+			c.Changed = append(c.Changed, what+" of "+strings.Join(changed[what], "+")+" (changed)")
 		}
 	}
 	if unknown {
-		c.Changed = append(c.Changed, filepath.Base(util.S(sp["path"]))+" (changed, and the key to compare its [env], [adapters] and [runner] with is gone from "+consoleState+")")
+		c.Changed = append(c.Changed, filepath.Base(util.S(sp["path"]))+" (changed, and the key to compare its [env], [adapters], [runner] and [auth] with is gone from "+consoleState+")")
 	}
+}
+
+// Unrecorded reports whether attempts of a cell of the plan were made by an ajx
+// that did not record their permissions and sign-in.
+func (c *InputCheck) Unrecorded(sp M) bool {
+	cells, used := util.MapOr(util.MapOr(c.Record["settings"])["cells"]), usedCells(util.S(util.Get(sp, "trial", "output_dir")))
+	for _, cell := range util.Maps(sp["cells"]) {
+		id := util.Str(cell["id"])
+		if _, recorded := util.MapOr(cells[id])["auth"]; used[id] && !recorded {
+			return true
+		}
+	}
+	return false
 }
 
 // CheckInputs compares today's files with the record in the trial's output
@@ -817,6 +1016,9 @@ func (c *InputCheck) Save(sp M) error {
 		// A cell that is out of the plan today can come back.
 		cells := util.MapOr(settings["cells"])
 		for cell, tags := range util.MapOr(util.MapOr(c.Record["settings"])["cells"]) {
+			if now := util.Map(cells[cell]); now != nil && now[versionCmd] == nil { // so can the command
+				now[versionCmd] = util.MapOr(tags)[versionCmd]
+			}
 			if _, ok := cells[cell]; !ok {
 				for name, tag := range util.MapOr(tags) {
 					if newKey && tag != nil {
@@ -1043,8 +1245,7 @@ func otherRunner(out string) bool {
 	if pid <= 0 || pid == os.Getpid() || lock["host"] != host {
 		return false
 	}
-	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
+	return util.SameProcess(pid, util.S(lock["started"]), util.S(lock["at"]))
 }
 
 func (t *commandTimes) during(at time.Time) bool {
