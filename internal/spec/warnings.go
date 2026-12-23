@@ -158,26 +158,54 @@ func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 }
 
 // localPort finds the addresses of this machine in a shell command, with the
-// port: localhost:3000, 127.0.0.1 3000, /dev/tcp/localhost/3000,
-// https://localhost.
-var localPort = regexp.MustCompile(`(?i)(?:(https?)://(?:[^\s/@'"]*@)?)?(?:\blocalhost|\b127\.\d+\.\d+\.\d+|\b0\.0\.0\.0|\[::1?\])(?:[:\s/]+(\d{1,5})\b)?`)
+// port: localhost:3000, 127.0.0.1 3000, /dev/tcp/localhost/3000, and
+// https://localhost without one.
+var localPort = regexp.MustCompile(`(?i)(?:\blocalhost|\b127\.\d+\.\d+\.\d+|\b0\.0\.0\.0|\[::1?\])(?::|\s+)(\d{1,5})\b` +
+	`|/dev/tcp/(?:localhost|127\.\d+\.\d+\.\d+|::1)/(\d{1,5})\b` +
+	`|(https?)://(?:[^\s/@'"]*@)?(?:localhost|127\.\d+\.\d+\.\d+|\[::1\])(?:$|[^\w.:-])`)
 
-// LocalPorts are the ports of this machine that a shell command names.
-// shortcut: only an address in the command itself is read. A port in a script,
+// LocalPorts are the ports of this machine that a shell command or an address names.
+// shortcut: only an address in the text itself is read. A port in a script,
 // a variable or an option (--port 3000) is not seen; the advice on
 // parallel says that for all of them.
 func LocalPorts(command string) []int {
 	var out []int
 	for _, m := range localPort.FindAllStringSubmatch(command, -1) {
-		text := m[2]
+		text := m[1] + m[2]
 		if text == "" {
-			text = map[string]string{"http": "80", "https": "443"}[strings.ToLower(m[1])]
+			text = map[string]string{"http": "80", "https": "443"}[strings.ToLower(m[3])]
 		}
 		if port, err := strconv.Atoi(text); err == nil && port > 0 && port < 65536 && !containsInt(out, port) {
 			out = append(out, port)
 		}
 	}
 	return out
+}
+
+var (
+	commandEnds = regexp.MustCompile("[|;&()`\n]")
+	asksServer  = regexp.MustCompile(`(?:^|[\s/'"])(?:curl|wget|nc|ncat|netcat|telnet|http|https|xh)\s|/dev/tcp/`)
+)
+
+// PartMatches reports whether one of the commands that a shell line is made of matches.
+func PartMatches(command string, re *regexp.Regexp) bool {
+	for _, part := range commandEnds.Split(command, -1) {
+		if re.MatchString(part) {
+			return true
+		}
+	}
+	return false
+}
+
+// AsksPort reports whether a part of the command that names port runs a program that
+// connects to what it is given. `grep http://localhost:3000 README` does not.
+func AsksPort(command string, port int) bool {
+	for _, part := range commandEnds.Split(command, -1) {
+		if containsInt(LocalPorts(part), port) && asksServer.MatchString(part) {
+			return true
+		}
+	}
+	return false
 }
 
 func containsInt(list []int, n int) bool {
@@ -198,7 +226,8 @@ func PortWarnings(sp util.M, plan []PlanItem) []string {
 	}
 	var names []string
 	for _, c := range util.Maps(sp["verify"]) {
-		if c["type"] == "http" || c["type"] == "shell" && c["location"] != "environment" && len(LocalPorts(util.S(c["run"]))) > 0 {
+		url := util.S(c["url"])
+		if c["type"] == "http" && (len(LocalPorts(url)) > 0 || strings.HasPrefix(url, "${")) || c["type"] == "shell" && c["location"] != "environment" && len(LocalPorts(util.S(c["run"]))) > 0 {
 			names = append(names, Repr(util.Str(c["name"])))
 		}
 	}

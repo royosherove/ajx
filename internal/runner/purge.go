@@ -151,18 +151,17 @@ func purgeCredentialEntry(dir *os.Root, name string) error {
 	return nil
 }
 
-// holdsCredentialFile reports whether a file with a known sign-in name lies
-// anywhere in dir.
-func holdsCredentialFile(dir string) bool {
-	found := false
-	if dir != "" {
-		_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
-			if err == nil && !d.IsDir() && util.Contains(CredentialFiles, d.Name()) {
-				found = true
-				return filepath.SkipAll
-			}
-			return nil
-		})
+// filesIn lists the files below these folders ("" is none).
+func filesIn(dirs ...string) (files []string) {
+	for _, dir := range dirs {
+		if dir != "" {
+			_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+				if err == nil && !d.IsDir() {
+					files = append(files, path)
+				}
+				return nil
+			})
+		}
 	}
-	return found
+	return files
 }

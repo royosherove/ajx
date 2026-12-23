@@ -578,10 +578,11 @@ func (r *Run) stagePrepare() error {
 		if err := r.save(); err != nil {
 			return err
 		}
+		before := filesIn(ctx.ConfigDir, ctx.HomeDir)
 		if err := r.Auth.Prepare(ctx); err != nil {
 			return err
 		}
-		r.State["sign_in_copied"] = holdsCredentialFile(ctx.ConfigDir) || holdsCredentialFile(ctx.HomeDir)
+		r.State["sign_in_copied"] = len(filesIn(ctx.ConfigDir, ctx.HomeDir)) > len(before)
 	}
 	if r.EnvironmentProfile != nil {
 		if _, err := r.managed().RestoreWorkerOwnership(ctx); err != nil {
@@ -885,13 +886,7 @@ func (r *Run) stopCheckLeftovers() {
 		left.Stop()
 	}
 	r.checkLeftovers = nil
-	if r.checksRan {
-		r.checksRan = false
-		if left := util.EndMarked(util.S(r.State["run_token"])); len(left) > 0 {
-			r.Log(fmt.Sprintf("[%s] a [[verify]] command left programs running that ajx does not end here: %s. End them yourself: "+
-				"one that holds a port answers the next attempt's checks", r.RunID, strings.Join(left, ", ")))
-		}
-	}
+	r.endCheckServers()
 }
 
 func (r *Run) stageVerify() (err error) {
@@ -1616,14 +1611,12 @@ func (r *Run) takeBack(paths ...string) string {
 	for _, p := range paths {
 		quoted = append(quoted, util.ShellQuote(p))
 		_ = filepath.WalkDir(p, func(path string, _ fs.DirEntry, _ error) error {
-			if _, foreign = util.ForeignOwner(path); foreign {
+			if _, theirs := util.ForeignOwner(path); theirs {
+				foreign = true
 				return filepath.SkipAll
 			}
 			return nil
 		})
-		if foreign {
-			break
-		}
 	}
 	if !foreign {
 		return "chmod -R u+rwX " + strings.Join(quoted, " ")

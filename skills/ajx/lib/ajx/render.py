@@ -772,7 +772,7 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since):
     }
     if changed_since:
         consistency["changed_since_these_runs"] = changed_since
-    sharing = {c["id"] for c in spec["cells"] if specmod.shares_home(spec, c)}
+    sharing = {c["id"] for c in spec.get("cells") or [] if specmod.shares_home(spec, c)}
     if sum(r["run_id"].rpartition("-r")[0] in sharing for r in rows) > 1:
         consistency["shared_home"] = specmod.SHARED_HOME_RESULT
     clusters = None

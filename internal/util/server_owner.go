@@ -5,7 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -19,10 +21,38 @@ import (
 // session of its own, so ajx can tell whose it is and end it.
 const CheckMark = "AJX_CHECK"
 
-var runMark = regexp.MustCompile(`(?:^|[\x00 ])(?:` + CheckMark + `|AJX_RUN_TOKEN)=([0-9A-Za-z_-]+)`)
+var (
+	checkMark = regexp.MustCompile(`(?:^|[\x00 ])` + CheckMark + `=([0-9A-Za-z_-]+)`)
+	// What [[setup]] or [[preflight]] started has the run token only: a service
+	// that attempts may share on purpose.
+	setupMark = regexp.MustCompile(`(?:^|[\x00 ])AJX_RUN_TOKEN=[0-9A-Za-z_-]+`)
+)
+
+// seenServers are servers that came up during a check of an attempt and carry
+// no mark (a program that rewrites its environment, as nginx does): the
+// process's unique number -> the run folder.
+var seenServers sync.Map
+
+// NoteServers remembers who came to listen on port during a check of runDir:
+// before are the processes that listened when it began.
+func NoteServers(runDir string, port int, before []int) {
+	pids, _ := listeners(netip.Addr{}, port)
+	for _, pid := range pids {
+		if r, ok := relativeOf(pid); ok && !slices.Contains(before, pid) {
+			seenServers.LoadOrStore(r.id, runDir)
+		}
+	}
+}
+
+// Listeners are the processes that listen on port, as far as ajx can see them.
+func Listeners(port int) []int {
+	pids, _ := listeners(netip.Addr{}, port)
+	return pids
+}
 
 // ServerOwner says whose server listens on port: "attempt a-r1", "another ajx
-// run", or "" when ajx cannot tell. ip is the address that was reached; the
+// run", or "" when ajx cannot tell. A service that [[setup]] started counts as
+// nobody's: nothing listens, for this question. ip is the address that was reached; the
 // zero Addr means any address of this machine.
 func ServerOwner(runDir string, ip netip.Addr, port int) (owner string, mine, listening bool) {
 	pids, listening := listeners(ip.Unmap(), port)
@@ -62,8 +92,15 @@ func ServerOwner(runDir string, ip netip.Addr, port int) (owner string, mine, li
 			}
 		}
 		if dir == "" {
-			if m := runMark.FindStringSubmatch(processEnviron(pid)); m != nil {
+			environ := processEnviron(pid)
+			if m := checkMark.FindStringSubmatch(environ); m != nil {
 				dir = runOfToken(runs, filepath.Base(runDir), m[1])
+			} else if setupMark.MatchString(environ) {
+				return "", false, false
+			} else if r, ok := relativeOf(pid); ok {
+				if run, ok := seenServers.Load(r.id); ok && filepath.Dir(run.(string)) == runs {
+					dir = filepath.Base(run.(string))
+				}
 			}
 		}
 		if dir == "" || found != "" && found != dir {
@@ -107,16 +144,32 @@ func globQuote(path string) string {
 	return regexp.MustCompile(`[*?\[\\]`).ReplaceAllString(path, `\$0`)
 }
 
-// EndMarked ends every process that a host check of this attempt left running
-// in a session of its own: TERM, and KILL after two seconds. It names what
-// still runs: on macOS nothing gives a signal that cannot reach another
-// process by a reused number, so ajx only names them there.
-func EndMarked(token string) (left []string) {
+// EndMarked looks for what a host check of this attempt left running in a
+// session of its own. One that listens on a port the checks ask is ended (TERM,
+// and KILL after two seconds): it would answer the next attempt's checks.
+// Anything else stays, for it can be a daemon that others use by now, such as a
+// build tool's. left names what still runs. On macOS nothing gives a signal
+// that cannot reach another process by a reused number, so there ajx only names them.
+func EndMarked(token string, ports []int) (left []string) {
 	if token == "" {
 		return nil
 	}
 	mark := CheckMark + "=" + token
-	pids := markedProcesses(mark)
+	servers := func() (pids []int) {
+		marked := markedProcesses(mark)
+		if len(marked) == 0 {
+			return nil
+		}
+		for _, port := range ports {
+			for _, pid := range Listeners(port) {
+				if slices.Contains(marked, pid) && !slices.Contains(pids, pid) {
+					pids = append(pids, pid)
+				}
+			}
+		}
+		return pids
+	}
+	pids := servers()
 	for _, step := range []struct {
 		kill bool
 		wait time.Duration
@@ -124,14 +177,24 @@ func EndMarked(token string) (left []string) {
 		if len(pids) == 0 || !signalMarked(pids, mark, step.kill) {
 			break
 		}
-		for end := time.Now().Add(step.wait); len(pids) > 0 && time.Now().Before(end); pids = markedProcesses(mark) {
+		for end := time.Now().Add(step.wait); len(pids) > 0 && time.Now().Before(end); pids = stillMarked(pids, mark) {
 			time.Sleep(50 * time.Millisecond)
 		}
 	}
-	for _, pid := range pids {
+	for _, pid := range markedProcesses(mark) {
 		left = append(left, processName(pid))
 	}
 	return left
+}
+
+func stillMarked(pids []int, mark string) (live []int) {
+	marked := markedProcesses(mark)
+	for _, pid := range pids {
+		if slices.Contains(marked, pid) {
+			live = append(live, pid)
+		}
+	}
+	return live
 }
 
 func hasMark(environ, mark string) bool {

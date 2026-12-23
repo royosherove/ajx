@@ -56,9 +56,9 @@ class WhoseServer(Folder):
             try:
                 for ip in ("127.0.0.1", None):
                     self.assertEqual(check_truth.server_owner(own, ip, port), (owner, mine, True), token)
-                self.assertEqual(check_truth.end_marked("dddd4"), [])
+                self.assertEqual(check_truth.end_marked("dddd4", [port]), [])
                 self.assertTrue(_alive(pid))
-                named = check_truth.end_marked(token)
+                named = check_truth.end_marked(token, [port])
                 if token and LINUX:
                     self.assertEqual((named, _alive(pid)), ([], False))
                 elif token:
@@ -76,7 +76,8 @@ class WhoseServer(Folder):
                               ("curl http://[::1]:9000/ http://0.0.0.0:9001", [9000, 9001]),
                               ("curl https://localhost/ && curl http://localhost", [443, 80]),
                               ("curl https://example.com:8443; echo localhost", []),
-                              ("curl http://mylocalhost:3000 localhost:99999", [])):
+                              ("curl http://mylocalhost:3000 localhost:99999", []),
+                              ("curl https://localhost.example.com http://localhost/2024/x", [80])):
             self.assertEqual(spec.local_ports(command), want, command)
 
     def test_the_user_of_a_container(self):
@@ -101,7 +102,7 @@ class SafeGit(Folder):
         git(base, "init", "-q")
         git(base, "add", "a.nb")
         self.assertEqual(git(base, "-c", "user.email=a@example.com", "commit", "-qm", "x")[1], 0)
-        for key, value in (("filter.f.clean", program), ("filter.f.required", "true"), ("diff.d.textconv", program),
+        for key, value in (("filter.f.clean", program), ("filter.f.required", "true"), ("filter..clean", program), ("gpg.program", program), ("diff.d.textconv", program),
                            ("diff.external", program), ("diff.external.command", program), ("core.fsmonitor", program)):
             git(base, "config", key, str(value))
         (self.tmp / ".git" / "info" / "attributes").write_text("*.nb filter=f diff=d\n")
@@ -112,7 +113,6 @@ class SafeGit(Folder):
         self.assertEqual((code, "\n+two\n" in out), (1, True))
         self.assertEqual(git(env, "config", "user.name")[0], "somebody\n")
         self.assertFalse((self.tmp / "started").exists())
-        self.assertEqual(check_truth.safe_git_env(base, self.tmp, only_foreign=True), base)
 
 
 class Archive(Folder):

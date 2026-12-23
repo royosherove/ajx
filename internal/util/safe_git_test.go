@@ -37,13 +37,13 @@ func TestSafeGitEnvStartsNothing(t *testing.T) {
 	if out, code := run(base, "-c", "user.email=a@example.com", "commit", "-qm", "x"); code != 0 {
 		t.Fatal(out)
 	}
-	for _, s := range [][2]string{{"filter.f.clean", program}, {"filter.f.required", "true"}, {"diff.d.textconv", program},
+	for _, s := range [][2]string{{"filter.f.clean", program}, {"filter.f.required", "true"}, {"filter..clean", program}, {"gpg.program", program}, {"diff.d.textconv", program},
 		{"diff.external", program}, {"diff.external.command", program}, {"core.fsmonitor", program}} {
 		run(base, "config", s[0], s[1])
 	}
 	_ = os.WriteFile(filepath.Join(dir, ".git", "info", "attributes"), []byte("*.nb filter=f diff=d\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, "a.nb"), []byte("two\n"), 0o644)
-	env, err := SafeGitEnv(context.Background(), base, dir, false)
+	env, err := SafeGitEnv(context.Background(), base, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,8 +55,5 @@ func TestSafeGitEnvStartsNothing(t *testing.T) {
 	}
 	if status != " M a.nb\n" || code != 1 || !strings.Contains(diff, "\n+two\n") || name != "somebody\n" {
 		t.Errorf("status %q; diff exit %d %q; name %q", status, code, diff, name)
-	}
-	if same, err := SafeGitEnv(context.Background(), base, dir, true); err != nil || len(same) != len(base) {
-		t.Errorf("a repository of the person's own is touched: %v %v", same, err)
 	}
 }

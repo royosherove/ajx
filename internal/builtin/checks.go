@@ -463,17 +463,18 @@ func HTTPCheck(check M, ctx *plugin.Ctx) (M, error) {
 }
 
 // serverOf says whose server the check reached, while the connection is open:
-// {"port": 3000, "owner": "attempt a-r1" or nil when ajx cannot tell, "mine": bool}.
+// {"port": 3000, "owner": "attempt a-r1" or nil, "mine": bool, "unknown": bool}.
+// unknown: it is a server of this machine and ajx cannot tell whose.
 func serverOf(ctx *plugin.Ctx, conn net.Conn) M {
 	there, ok := conn.RemoteAddr().(*net.TCPAddr)
 	here, okHere := conn.LocalAddr().(*net.TCPAddr)
 	if !ok || !okHere {
 		return nil
 	}
-	out := M{"port": int64(there.Port), "owner": nil, "mine": false}
+	out := M{"port": int64(there.Port), "owner": nil, "mine": false, "unknown": false}
 	if there.IP.IsLoopback() || there.IP.Equal(here.IP) { // this machine
-		owner, mine, _ := util.ServerOwner(ctx.RunDir, there.AddrPort().Addr(), there.Port)
-		out["owner"], out["mine"] = util.Or(owner, nil), mine
+		owner, mine, listening := util.ServerOwner(ctx.RunDir, there.AddrPort().Addr(), there.Port)
+		out["owner"], out["mine"], out["unknown"] = util.Or(owner, nil), mine, owner == "" && listening
 	}
 	return out
 }

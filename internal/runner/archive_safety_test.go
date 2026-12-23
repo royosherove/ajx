@@ -307,25 +307,26 @@ func TestArchiveAcrossFilesystemsMovesEverythingAndKeepsLinks(t *testing.T) {
 	}
 }
 
-// A named pipe cannot be copied. The archive must say so and leave the
-// original alone; reading the pipe would wait for ever.
-func TestArchiveAcrossFilesystemsRefusesANamedPipeWithoutWaiting(t *testing.T) {
+// A named pipe holds nothing: a copy leaves it out, and does not wait for a
+// writer. What the worker closed to everybody is copied all the same.
+func TestArchiveAcrossFilesystemsLeavesANamedPipeOut(t *testing.T) {
 	tmp := resolvePath(t.TempDir())
 	root := resolvePath(otherFilesystem(t, tmp))
-	path := archiveTrial(t, tmp, root, workerFiles+"; mkfifo pipe")
+	path := archiveTrial(t, tmp, root, workerFiles+"; mkfifo pipe; mkdir closed; echo in > closed/in; chmod 000 closed/in closed")
 	goMatrix(t, path, archiveStages)
 	runDir := filepath.Join(tmp, "ajx-reports", "p", "t", "runs", "s-r1")
 	st := readMapT(t, filepath.Join(runDir, "state.json"))
-	original := util.S(util.Get(st, "paths", "workspace"))
-	message := util.S(util.Get(st, "stages", "archive", "error"))
-	if util.Get(st, "stages", "archive", "status") != "error" || !strings.Contains(message, "pipe") || !strings.Contains(message, original) {
+	if util.Get(st, "stages", "archive", "status") != "done" {
 		t.Fatalf("archive: %v", util.Get(st, "stages", "archive"))
 	}
-	if got := names(original); len(got) != len(workerNames)+1 {
-		t.Fatalf("the original was touched: %v", got)
+	if got := names(filepath.Join(runDir, "workspace")); len(got) != len(workerNames)+2 {
+		t.Fatalf("not everything but the pipe: %v", got)
 	}
-	if exists(filepath.Join(runDir, "workspace")) || exists(filepath.Join(runDir, "workspace.partial")) {
-		t.Fatal("a half copy was left in the run folder")
+	if text := readFile(t, filepath.Join(runDir, "workspace", "closed", "in")); text != "in\n" {
+		t.Fatalf("closed/in: %q", text)
+	}
+	if left := dirEntries(t, root); len(left) != 0 {
+		t.Fatalf("left in the workspace root: %v", left)
 	}
 }
 

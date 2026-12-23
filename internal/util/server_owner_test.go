@@ -69,10 +69,10 @@ os.setsid(); open("pid", "w").write(str(os.getpid())); time.sleep(600)' `+S(Str(
 				t.Errorf("token %q at %v: %q mine=%v listening=%v, want %q mine=%v", c.token, ip, owner, mine, listening, c.owner, c.mine)
 			}
 		}
-		if gone := EndMarked("dddd4"); len(gone) > 0 || !stillThere(pid) {
+		if gone := EndMarked("dddd4", []int{port}); len(gone) > 0 || !stillThere(pid) {
 			t.Fatalf("another token's end reached it: %v", gone)
 		}
-		named := EndMarked(c.token)
+		named := EndMarked(c.token, []int{port})
 		switch {
 		case c.token == "" || runtime.GOOS != "linux":
 			if c.token != "" && !strings.Contains(strings.Join(named, " "), Str(pid)) {

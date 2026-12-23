@@ -558,23 +558,39 @@ def check_warnings(spec):
 
 
 # The addresses of this machine in a shell command, with the port: localhost:3000, 127.0.0.1 3000,
-# /dev/tcp/localhost/3000, https://localhost.
-_LOCAL_PORT = re.compile(r"""(?:(https?)://(?:[^\s/@'"]*@)?)?(?:\blocalhost|\b127\.\d+\.\d+\.\d+|\b0\.0\.0\.0|\[::1?\])(?:[:\s/]+(\d{1,5})\b)?""",
-                         re.I | re.A)
+# /dev/tcp/localhost/3000, and https://localhost without one.
+_LOCAL_PORT = re.compile(
+    r"(?:\blocalhost|\b127\.\d+\.\d+\.\d+|\b0\.0\.0\.0|\[::1?\])(?::|\s+)(\d{1,5})\b"
+    r"|/dev/tcp/(?:localhost|127\.\d+\.\d+\.\d+|::1)/(\d{1,5})\b"
+    r"""|(https?)://(?:[^\s/@'"]*@)?(?:localhost|127\.\d+\.\d+\.\d+|\[::1\])(?:$|[^\w.:-])""", re.I | re.A)
+_COMMAND_ENDS = re.compile(r"[|;&()`\n]")
+_ASKS_SERVER = re.compile(r"""(?:^|[\s/'"])(?:curl|wget|nc|ncat|netcat|telnet|http|https|xh)\s|/dev/tcp/""", re.A)
 
 
 def local_ports(command):
-    """The ports of this machine that a shell command names.
-    shortcut: only an address in the command itself is read. A port in a script, a variable or an option (--port 3000)
+    """The ports of this machine that a shell command or an address names.
+    shortcut: only an address in the text itself is read. A port in a script, a variable or an option (--port 3000)
     is not seen."""
-    ports = [int(port or {"http": 80, "https": 443}.get(scheme.lower(), 0)) for scheme, port in _LOCAL_PORT.findall(command)]
+    ports = [int(one or two or {"http": 80, "https": 443}[scheme.lower()]) for one, two, scheme in _LOCAL_PORT.findall(command)]
     return [port for port in dict.fromkeys(ports) if 0 < port < 65536]
+
+
+def part_matches(command, pattern):
+    """Whether one of the commands that a shell line is made of matches."""
+    return any(pattern.search(part) for part in _COMMAND_ENDS.split(command))
+
+
+def asks_port(command, port):
+    """Whether a part of the command that names port runs a program that connects to what it is given.
+    `grep http://localhost:3000 README` does not."""
+    return any(port in local_ports(part) and _ASKS_SERVER.search(part) for part in _COMMAND_ENDS.split(command))
 
 
 def port_warnings(spec, plan):
     """The checks that another attempt's server can answer when attempts run at once."""
     parallel = int(spec["trial"].get("parallel") or 1)
-    names = [repr(c["name"]) for c in spec["verify"] if c["type"] == "http"
+    names = [repr(c["name"]) for c in spec["verify"]
+             if (c["type"] == "http" and (local_ports(c["url"]) or c["url"].startswith("${")))
              or (c["type"] == "shell" and c.get("location") != "environment" and local_ports(c["run"]))]
     if parallel < 2 or len(plan) < 2 or not names:
         return []

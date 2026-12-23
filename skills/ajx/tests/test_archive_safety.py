@@ -151,17 +151,13 @@ class ArchiveSafetyTest(unittest.TestCase):
         self.assertEqual(state["stages"]["archive"]["status"], "done")
         self.assertEqual(list(root.iterdir()), [])
 
-    def test_across_filesystems_refuses_a_named_pipe_and_leaves_the_original(self):
+    def test_across_filesystems_leaves_a_named_pipe_out(self):
         root = self.other_filesystem()
-        state, _ = self.go(self.trial(WORKER_FILES + "; mkfifo pipe", root), STAGES)
-        original = state["paths"]["workspace"]
-        archive = state["stages"]["archive"]
-        self.assertEqual(archive["status"], "error")
-        self.assertIn("pipe", archive["error"])
-        self.assertIn(original, archive["error"])
-        self.assertEqual(len(_names(original)), len(WORKER_NAMES) + 1)
-        self.assertFalse((self.run_dir / "workspace").exists())
-        self.assertFalse((self.run_dir / "workspace.partial").exists())
+        state, _ = self.go(self.trial(WORKER_FILES + "; mkfifo pipe; mkdir closed; echo in > closed/in; chmod 000 closed/in closed", root), STAGES)
+        self.assertEqual(state["stages"]["archive"]["status"], "done")
+        self.assertEqual(len(_names(self.run_dir / "workspace")), len(WORKER_NAMES) + 2)
+        self.assertEqual((self.run_dir / "workspace" / "closed" / "in").read_text(), "in\n")
+        self.assertEqual(list(Path(root).iterdir()), [])
 
     def test_sets_aside_an_earlier_copy_that_holds_more(self):
         # An older ajx failed after copying: the state does not know the copy.

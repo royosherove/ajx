@@ -479,16 +479,17 @@ class FileExistsCheck(Check):
 
 
 def _server_of(ctx, sock):
-    """Whose server a check reached, while the connection is open: {"port", "owner" (None when ajx cannot tell), "mine"}."""
+    """Whose server a check reached, while the connection is open: {"port", "owner" (or None), "mine", "unknown"}.
+    unknown: it is a server of this machine and ajx cannot tell whose."""
     from ..check_truth import server_owner
     try:
         there, here = sock.getpeername(), sock.getsockname()
     except OSError:
         return None
-    owner, mine = "", False
-    if there[0] == here[0] or there[0].startswith("127."):  # this machine
-        owner, mine, _ = server_owner(ctx["run_dir"], there[0], there[1])
-    return {"port": there[1], "owner": owner or None, "mine": mine}
+    owner, mine, listening = "", False, False
+    if ctx.get("run_dir") and (there[0] == here[0] or there[0].startswith("127.")):  # this machine
+        owner, mine, listening = server_owner(ctx["run_dir"], there[0], there[1])
+    return {"port": there[1], "owner": owner or None, "mine": mine, "unknown": listening and not owner}
 
 
 @register("check", "http")

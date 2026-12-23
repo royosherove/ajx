@@ -334,7 +334,7 @@ in `warnings[]` with `--json`.
 | Line | When | Way out |
 |---|---|---|
 | `NOTE ... use the same home folder` | two or more attempts without an environment profile | an `[environments.<name>]` profile gives each attempt a home of its own |
-| `WARNING parallel = N, and the check ...` | attempts run at once, and a check asks an `http` address or a port of this machine | `parallel = 1` |
+| `WARNING parallel = N, and the check ...` | attempts run at once, and a check asks an address of this machine | `parallel = 1` |
 | `WARNING the worker in image ... runs as root` (`doctor` and the run) | `[runner] type = "docker"` on Linux, and neither the image nor `args` names a user | `"--user", "<your uid>:<your gid>"` in `args` |
 
 `validate` also gives the console page's "Best result" checklist: `advice[]`

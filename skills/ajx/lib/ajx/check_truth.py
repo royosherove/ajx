@@ -17,7 +17,12 @@ from . import worker_owner
 # The variable ajx gives a trial's host checks, with the attempt's run token as its value. What a check starts
 # inherits it, also in a session of its own, so ajx can tell whose it is and end it.
 CHECK_MARK = "AJX_CHECK"
-_RUN_MARK = re.compile(rf"(?:^|[\x00 ])(?:{CHECK_MARK}|AJX_RUN_TOKEN)=([0-9A-Za-z_-]+)")
+_CHECK_MARK = re.compile(rf"(?:^|[\x00 ]){CHECK_MARK}=([0-9A-Za-z_-]+)")
+# What [[setup]] or [[preflight]] started has the run token only: a service that attempts may share on purpose.
+_SETUP_MARK = re.compile(r"(?:^|[\x00 ])AJX_RUN_TOKEN=[0-9A-Za-z_-]+")
+# Servers that came up during a check of an attempt and carry no mark (a program that rewrites its environment, as
+# nginx does): the process's unique number -> the run folder.
+_SEEN_SERVERS = {}
 
 
 def _ask(*argv):
@@ -140,9 +145,27 @@ def _run_of_token(run_dir, token):
     return "*"  # none of them
 
 
+def listeners(port):
+    """The processes that listen on port, as far as ajx can see them."""
+    return _listeners(None, port)[0]
+
+
+def _identity(pid):
+    found = worker_owner._relative(pid)
+    return found[0] if found else None
+
+
+def note_servers(run_dir, port, before):
+    """Remember who came to listen on port during a check of run_dir; `before` listened when it began."""
+    for pid in listeners(port):
+        if pid not in before and (number := _identity(pid)) is not None:
+            _SEEN_SERVERS.setdefault(number, Path(run_dir))
+
+
 def server_owner(run_dir, ip, port):
     """(whose server listens on port, whether it is this attempt's, whether anything listens). Whose: "attempt a-r1",
-    "another ajx run", or "" when ajx cannot tell. `ip` is the address that was reached, None for any of this machine."""
+    "another ajx run", or "" when ajx cannot tell. A service that [[setup]] started counts as nobody's: nothing listens,
+    for this question. `ip` is the address that was reached, None for any of this machine."""
     run_dir = Path(run_dir)
     pids, listening = _listeners(ip, port)
     if not pids:
@@ -168,8 +191,14 @@ def server_owner(run_dir, ip, port):
                 if not name and one in recorded and _live_worker(recorded[one]) == one:
                     name = recorded[one].parent.name
             at, steps = parent, steps + 1
-        if not name and (mark := _RUN_MARK.search(_environ(pid))):
-            name = _run_of_token(run_dir, mark[1])
+        if not name:
+            environ = _environ(pid)
+            if mark := _CHECK_MARK.search(environ):
+                name = _run_of_token(run_dir, mark[1])
+            elif _SETUP_MARK.search(environ):
+                return "", False, False
+            elif (seen := _SEEN_SERVERS.get(_identity(pid))) and seen.parent == run_dir.parent:
+                name = seen.name
         if not name or found not in ("", name):
             return "", False, True
         found = name
@@ -215,22 +244,28 @@ def _signal_marked(pids, mark, signum):
     return True
 
 
-def end_marked(token):
-    """End every process that a host check of this attempt left running in a session of its own: TERM, and KILL after
-    two seconds. Gives the names of what still runs: on macOS nothing gives a signal that cannot reach another process by a
-    reused number, so ajx only names them there."""
+def end_marked(token, ports):
+    """What a host check of this attempt left running in a session of its own. One that listens on a port the checks
+    ask is ended (TERM, and KILL after two seconds): it would answer the next attempt's checks. Anything else stays, for
+    it can be a daemon that others use by now, such as a build tool's. Gives the names of what still runs. On macOS nothing
+    gives a signal that cannot reach another process by a reused number, so there ajx only names them."""
     if not token:
         return []
     mark = f"{CHECK_MARK}={token}"
-    pids = _marked(mark)
-    for signum, wait in ((signal.SIGTERM, 2), (signal.SIGKILL, 1)):
-        if not pids or not _signal_marked(pids, mark, signum):
-            break
-        end = time.monotonic() + wait
-        while pids and time.monotonic() < end:
-            time.sleep(0.05)
-            pids = _marked(mark)
-    return [worker_owner._name(pid) for pid in pids]
+    marked = _marked(mark)
+    pids = [pid for pid in dict.fromkeys(pid for port in ports for pid in listeners(port)) if pid in marked] if marked else []
+    try:
+        for signum, wait in ((signal.SIGTERM, 2), (signal.SIGKILL, 1)):
+            if not pids or not _signal_marked(pids, mark, signum):
+                break
+            end = time.monotonic() + wait
+            while pids and time.monotonic() < end:
+                time.sleep(0.05)
+                pids = [pid for pid in pids if _has(pid, mark)]
+    except BaseException:  # another Ctrl-C: no more waiting, but none stays
+        _signal_marked(pids, mark, signal.SIGKILL)
+        raise
+    return [worker_owner._name(pid) for pid in _marked(mark)] if marked else []
 
 
 def foreign_owner(path):
@@ -247,6 +282,8 @@ def foreign_owner(path):
 # Stands in for a diff program of the repository. Git has no value that switches one off; an empty one makes
 # `git diff` fail.
 _OWN_DIFF = 'f() { diff -u -L "a/$1" -L "b/$1" "$2" "$5"; :; }; f'
+_GPG_PROGRAMS = {"gpg.program": "gpg", "gpg.openpgp.program": "gpg", "gpg.ssh.program": "ssh-keygen",
+                 "gpg.x509.program": "gpgsm"}  # git's own defaults: the person's programs, not the repository's
 _GIT_WALK_LIMIT = 60
 
 
@@ -262,64 +299,80 @@ def _with_settings(env, settings):
     return {**out, "GIT_CONFIG_COUNT": str(n), "GIT_NO_LAZY_FETCH": "1"}
 
 
-def _repositories(workspace):
-    """Every work tree under workspace, and which of them git would not read because another user owns them."""
-    repos, foreign, end = [], [], time.monotonic() + _GIT_WALK_LIMIT
-    for folder, dirs, files in os.walk(workspace):
+def _git_places(root, end):
+    """The folders of a tree from which git can find a repository: one with .git, one that is laid out as a repository
+    itself (it has a HEAD), also inside .git, and one that a link in the tree leads to."""
+    root = os.path.realpath(root)
+    places, waiting = [], [root]
+    while waiting:
+        folder = waiting.pop()
         if time.monotonic() > end:
             raise RuntimeError("the workspace is too large to look for git repositories before a check")
-        if ".git" in dirs or ".git" in files:
-            repos.append(folder)
-            if foreign_owner(folder) is not None or foreign_owner(os.path.join(folder, ".git")) is not None:
-                foreign.append(os.path.realpath(folder))  # git compares real paths
-            if ".git" in dirs:
-                dirs.remove(".git")
-    return repos, foreign
+        try:
+            with os.scandir(folder) as found:
+                entries = list(found)
+        except OSError:
+            if os.path.lexists(folder + "/."):  # git can go in there
+                raise RuntimeError(f"the folder {folder} cannot be listed, so ajx cannot make git safe for a check") from None
+            continue
+        if any(entry.name.lower() in (".git", "head") for entry in entries):  # macOS finds .GIT too
+            places.append(folder)
+        for entry in entries:
+            if entry.is_symlink():
+                if os.path.isdir(entry.path) and not (os.path.realpath(entry.path) + os.sep).startswith(root + os.sep):
+                    places.append(entry.path)
+            elif entry.is_dir(follow_symlinks=False):
+                waiting.append(entry.path)
+    return places
 
 
-def safe_git_env(env, workspace, only_foreign=False):
+def safe_git_env(env, workspace):
     """A repository that a worker could write can name programs which git starts: filters, an external diff, a file
     monitor, hooks. This switches them off for the git commands of a host check, through git's own environment
-    variables; the repository is not changed. Needs git 2.31 or newer.
-
-    `only_foreign`: for the person's own environment (no profile), where only a repository that another user owns is
-    touched. Git refuses to read that one at all, so nothing that worked before changes."""
-    repos, foreign = _repositories(workspace)
+    variables; the repository is not changed. Needs git 2.31 or newer. Raises when it cannot know what a repository
+    names: the check is then not run."""
     git = shutil.which("git", path=env.get("PATH"))
-    if (only_foreign and not foreign) or not git:
+    if not git:
         return env
+    end = time.monotonic() + _GIT_WALK_LIMIT
+    places = _git_places(workspace, end)
     settings = [("core.fsmonitor", "false"), ("core.hooksPath", "/dev/null"), ("log.showSignature", "false"),
-                ("diff.trustExitCode", "false"), *(("safe.directory", folder) for folder in foreign)]
-    drivers, external, end = set(), False, time.monotonic() + _GIT_WALK_LIMIT
+                ("diff.trustExitCode", "false")]
     # Git itself is asked, so that included files and a work tree's own configuration count too.
     # `git config --list` starts no program.
     asking = {**_with_settings(env, settings), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
-    for repo in repos:
+    named = set()
+    for place in places:
         left = end - time.monotonic()
         if left <= 0:
-            raise RuntimeError(f"the workspace holds too many git repositories ({len(repos)}) to make git safe for a check")
+            raise RuntimeError(f"the workspace holds too many git repositories ({len(places)}) to make git safe for a check")
         try:
-            listed = subprocess.run([git, "config", "--list", "--name-only", "-z"], cwd=repo, env=asking, timeout=min(left, 10),
+            listed = subprocess.run([git, "config", "--list", "--name-only", "-z"], cwd=place, env=asking, timeout=min(left, 10),
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                     start_new_session=True)
         except subprocess.TimeoutExpired:
-            raise RuntimeError(f"git did not list the settings of {repo} in time") from None
+            raise RuntimeError(f"git did not list the settings of {place} in time") from None
         if listed.returncode:
             continue  # settings git cannot read stop its other commands too
         for name in listed.stdout.decode("utf-8", "surrogateescape").split("\0"):
             kind, _, rest = name.partition(".")
-            driver = rest.rpartition(".")[0]
-            if name == "diff.external":
-                external = True
-            elif driver and kind in ("filter", "diff"):
-                drivers.add(f"{kind}.{driver}")
-    if external:
-        settings.append(("diff.external", _OWN_DIFF))
-    for driver in sorted(drivers):
-        if driver.startswith("filter."):
-            settings += [(f"{driver}.clean", ""), (f"{driver}.smudge", ""), (f"{driver}.process", ""), (f"{driver}.required", "false")]
+            driver, dot, _ = rest.rpartition(".")  # the driver's name can be empty
+            if name == "diff.external" or name in _GPG_PROGRAMS:
+                named.add(name)
+            elif dot and kind in ("filter", "diff"):
+                named.add(f"{kind}.{driver}.")
+            elif kind == "includeif" and rest.startswith("onbranch:"):
+                raise RuntimeError(f"the repository in {place} includes settings for some branches only, so ajx cannot make git "
+                                   "safe for a check")
+    for name in sorted(named):
+        if name == "diff.external":
+            settings.append((name, _OWN_DIFF))
+        elif name in _GPG_PROGRAMS:
+            settings.append((name, _GPG_PROGRAMS[name]))
+        elif name.startswith("filter."):
+            settings += [(f"{name}clean", ""), (f"{name}smudge", ""), (f"{name}process", ""), (f"{name}required", "false")]
         else:
-            settings += [(f"{driver}.command", _OWN_DIFF), (f"{driver}.textconv", "cat"), (f"{driver}.trustExitCode", "false")]
+            settings += [(f"{name}command", _OWN_DIFF), (f"{name}textconv", "cat"), (f"{name}trustExitCode", "false")]
     return _with_settings(env, settings)
 
 

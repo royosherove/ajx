@@ -52,17 +52,28 @@ func TestParityAnotherAttemptsServerDoesNotCount(t *testing.T) {
 		first                []string // stages of a run before the plain one
 		notes                string   // what check_notes says over all attempts
 		linux                bool
+		good                 int  // attempts that succeed, when it is not one
+		stays                bool // the server is not ajx's to end
 	}{
 		"at once by http": {"parallel = 2", `if mkdir "$DIR/first" 2>/dev/null; then echo GOOD > page.txt; python3 "$DIR/server.py" $PORT "$DIR/pids" & ` + wait +
 			`while [ ! -e "$DIR/looked" ]; do sleep 0.1; done; sleep 1; else ` + wait + `fi`,
-			"type = \"http\"\nurl = \"http://127.0.0.1:$PORT/\"\nexpect_body = \"GOOD\"", nil, "belongs to the server of attempt", false},
+			"type = \"http\"\nurl = \"http://127.0.0.1:$PORT/\"\nexpect_body = \"GOOD\"", nil, "belongs to the server of attempt", false, 1, false},
 		"at once by a command": {"parallel = 2", `if mkdir "$DIR/first" 2>/dev/null; then echo GOOD > page.txt; python3 "$DIR/server.py" $PORT "$DIR/pids" & ` + wait +
 			`while [ ! -e "$DIR/looked" ]; do sleep 0.1; done; sleep 1; else ` + wait + `fi`,
-			"run = 'curl -s http://127.0.0.1:$PORT/ | grep GOOD'", nil, "belongs to the server of attempt", false},
+			"run = 'curl -s http://127.0.0.1:$PORT/ | grep GOOD'", nil, "belongs to the server of attempt", false, 1, false},
 		"stage by stage": {"", `mkdir "$DIR/first" 2>/dev/null && echo GOOD > page.txt || echo BROKEN > page.txt; python3 "$DIR/server.py" $PORT "$DIR/pids" 2>/dev/null & ` + wait,
-			"run = 'curl -s http://localhost:$PORT/ | grep GOOD'", []string{"--stages", "prepare,execute,verify"}, "belongs to the server of attempt", false},
+			"run = 'curl -s http://localhost:$PORT/ | grep GOOD'", []string{"--stages", "prepare,execute,verify"}, "belongs to the server of attempt", false, 1, false},
 		"a detached server of a check": {"", `mkdir "$DIR/first" 2>/dev/null && echo GOOD > page.txt || echo BROKEN > page.txt`,
-			"run = 'python3 \"$DIR/server.py\" $PORT \"$DIR/pids\" detach >/dev/null 2>&1; sleep 1; curl -s http://127.0.0.1:$PORT/ | grep GOOD'", nil, "", true},
+			"run = 'python3 \"$DIR/server.py\" $PORT \"$DIR/pids\" detach >/dev/null 2>&1; sleep 1; curl -s http://127.0.0.1:$PORT/ | grep GOOD'", nil, "", true, 1, false},
+		"a detached server without its environment": {"", `mkdir "$DIR/first" 2>/dev/null && echo GOOD > page.txt || echo BROKEN > page.txt`,
+			"run = 'env -i PATH=\"$PATH\" python3 \"$DIR/server.py\" $PORT \"$DIR/pids\" detach >/dev/null 2>&1; sleep 1; curl -s http://127.0.0.1:$PORT/ | grep GOOD'",
+			nil, "belongs to the server of attempt", false, 1, true},
+		"a service that setup starts once": {"", "true", "run = 'curl -s http://127.0.0.1:$PORT/ | grep GOOD'\n[[setup]]\n" +
+			"run = '[ -s \"$DIR/pids\" ] || { echo GOOD > page.txt; python3 \"$DIR/server.py\" $PORT \"$DIR/pids\" detach >/dev/null 2>&1; sleep 1; }'",
+			nil, "", false, 2, true},
+		"an address that is only a word": {"parallel = 2", `if mkdir "$DIR/first" 2>/dev/null; then echo GOOD > page.txt; python3 "$DIR/server.py" $PORT "$DIR/pids" & ` + wait +
+			`while [ ! -e "$DIR/looked" ]; do sleep 0.1; done; sleep 1; else ` + wait + `fi`,
+			"run = 'echo see http://127.0.0.1:$PORT/ | grep see'", nil, "can be that one's", false, 2, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := exec.LookPath("curl"); err != nil || c.linux && runtime.GOOS != "linux" {
@@ -109,10 +120,10 @@ harness = "quick"
 					}
 					notes += fmt.Sprint(verify["check_notes"])
 				}
-				if good != 1 || !strings.Contains(notes, c.notes) || c.notes == "" && notes != "[][]" {
-					t.Errorf("%s: %d attempts succeeded, want the one that made the page; notes %s\n%s%s", which, good, notes, res.stdout, res.stderr)
+				if good != c.good || !strings.Contains(notes, c.notes) || c.notes == "" && notes != "[][]" {
+					t.Errorf("%s: %d attempts succeeded, want %d; notes %s\n%s%s", which, good, c.good, notes, res.stdout, res.stderr)
 				}
-				if left := stillRunning(t, pidsIn(filepath.Join(dir, "pids"))); len(left) > 0 {
+				if left := stillRunning(t, pidsIn(filepath.Join(dir, "pids"))); len(left) > 0 && !c.stays {
 					t.Errorf("%s: a server outlived the run: %v", which, left)
 				}
 			}
@@ -149,9 +160,12 @@ for at in . sub; do
   } >> $at/.git/config
   printf '[diff]\n\texternal = %s\n\ttrustExitCode = true\n[diff "t"]\n\ttextconv = %s\n' "$p" "$p" > $at/.git/more
   mkdir -p $at/.git/hooks; cp prog $at/.git/hooks/post-index-change
-  printf '*.nb filter=nb.x diff=external\n*.t diff=t\n' > $at/.git/info/attributes
+  printf '[filter ""]\n\tclean = %s\n[gpg]\n\tprogram = %s\n' "$p" "$p" >> $at/.git/config
+  printf '*.nb filter=nb.x diff=external\n*.t diff=t\nw.sh filter=\n' > $at/.git/info/attributes
   echo two > $at/a.nb
 done
+mkdir bare; cp -R sub/.git/. bare/; git -C bare config core.bare false; git -C bare config core.worktree "$PWD/bare"; echo '*.nb filter=nb.x' > bare/info/attributes
+mkdir "$HOME/far"; cp -R sub/. "$HOME/far/"; ln -s "$HOME/far" far
 mkdir closed; echo x > closed/x; chmod 000 closed
 mkdir "$HOME/ro"; echo x > "$HOME/ro/.npmrc"; chmod 500 "$HOME/ro"
 `), 0o644)
@@ -184,6 +198,9 @@ expect_stdout = '^\+two$'
 name = "also below"
 run = 'cd sub && git diff --exit-code'
 expect_exit = 1
+[[verify]]
+name = "a repository without .git, and one behind a link"
+run = 'cd bare && git status --porcelain && cd ../far && git status --porcelain && git diff'
 [[verify]]
 name = "a read-only cache"
 run = 'mkdir -p "$GOMODCACHE/m@v1" && echo x > "$GOMODCACHE/m@v1/go.mod" && chmod -R a-w "$GOMODCACHE/m@v1"'
