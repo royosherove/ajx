@@ -37,7 +37,9 @@ PY_LOG = '''def _log(**row):
 
 class WorkerStopError(RuntimeError):'''
 GO_LOG = '''package util
-import ("encoding/json"; "fmt"; "os"; "syscall")
+import ("encoding/json"; "fmt"; "os"; "syscall"; "time")
+var probeBegan time.Time
+var probeQuick bool
 func probeLog(row map[string]any) {
 	f, err := os.OpenFile(fmt.Sprintf("LOGS/%d.jsonl", os.Getpid()), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err == nil { data, _ := json.Marshal(row); f.Write(append(data, 10)); f.Close() }
@@ -62,13 +64,15 @@ def build(name, mutant=()):
         ("class WorkerStopError(RuntimeError):", f"LOGS = {logs!r}\n" + PY_LOG),
         ("_send = os.kill  #", "def _send(to, sig):\n    _log(signal=to)\n    os.kill(to, sig)\n\n\n_unused = 0  #"),
         ("        self.unseen = False\n        if self.forks is not None:\n            self.watched &=",
-         "        _log(list=[[pid, *row[:3]] for pid, row in everyone.items() if row.id in self.members and not row.ended])\n"
+         "        _log(quick=quick, ms=round(1000 * (time.monotonic() - _began), 2), list=[[pid, *row[:3]] for pid, row in everyone.items() if row.id in self.members and not row.ended])\n"
          "        self.unseen = False\n        if self.forks is not None:\n            self.watched &="),
+        ("        # A shell that starts a server lives for some milliseconds, and most processes are known strangers: a quick\n", "        _began = time.monotonic()\n        # A shell that starts a server lives for some milliseconds, and most processes are known strangers: a quick\n"),
         *([] if MAC else [("FOLLOW = False ", "FOLLOW = True ")]), *mutant])
     if mutant:
         return {"py": [sys.executable, "-I", tree + "/skills/ajx/bin/ajx"]}, logs
     open(tree + "/internal/util/probe_log.go", "w").write(GO_LOG.replace("LOGS", logs).replace("FOLLOW", str(not MAC).lower()))
-    patch(tree + "/internal/util/family.go", [("	f.unseen = false\n	live, watched :=", '	probeLog(map[string]any{"list": probeRows(rows, f.members)})\n	f.unseen = false\n	live, watched :=')])
+    patch(tree + "/internal/util/family.go", [("	f.unseen = false\n	live, watched :=", '	probeLog(map[string]any{"list": probeRows(rows, f.members), "ms": float64(time.Since(probeBegan).Microseconds()) / 1000, "quick": probeQuick})\n	f.unseen = false\n	live, watched :='),
+        ("	known := map[int]relative{}\n", "	probeBegan, probeQuick = time.Now(), quick\n	known := map[int]relative{}\n")])
     subprocess.run(["go", "build", "-o", root + "/ajx", "./cmd/ajx"], cwd=tree, check=True)
     return {"go": [root + "/ajx"], "py": [sys.executable, "-I", tree + "/skills/ajx/bin/ajx"]}, logs
 
@@ -90,7 +94,7 @@ s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(9); s.settimeout(
 while True:
     c=s.accept()[0]; c.recv(9); c.sendall(str(subprocess.Popen(['sleep','40'],start_new_session=True).pid).encode()); c.close()
 """
-subprocess.Popen([sys.executable, "-c", HELPER, root + "/before.sock"], start_new_session=True)   # as a tmux server that ran before
+subprocess.Popen([sys.executable, "-c", HELPER, root + "/before.sock"], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)   # as a tmux server that ran before
 
 SHELL = "/bin/zsh" if os.path.exists("/bin/zsh") else "/bin/sh"
 WORKER = """import json,os,socket,subprocess,sys,time
@@ -159,10 +163,20 @@ def judge(results, logs, ends=True):
                     hits[strangers[n]] += 1
                 elif n not in truth:
                     unknown[pid] += 1
+    for cli in sorted({r["cli"] for r in results}):   # how long one look takes, and how many are full ones
+        times = {True: [], False: []}
+        for r in results:
+            path = f"{logs}/{r['owner']}.jsonl"
+            if r["cli"] == cli and os.path.exists(path):
+                for line in open(path):
+                    row = json.loads(line)
+                    if "ms" in row:
+                        times[row["quick"]].append(row["ms"])
+        print(cli, "look, ms:", {("quick" if q else "full"): (len(t), "median", sorted(t)[len(t) // 2], "worst of 100", sorted(t)[len(t) * 99 // 100]) for q, t in times.items() if t}, flush=True)
     return lists, hits, len(unknown), sent
 
 
-def run(tag, words, logs, cases, rounds, workers=4):
+def run(tag, words, logs, cases, rounds, workers=2):
     jobs = [(cli, w, case, n, logs, tag) for n in range(rounds) for cli, w in words.items() for case in cases]
     with ThreadPoolExecutor(workers) as pool:
         return list(pool.map(lambda job: attempt(*job), jobs))
@@ -189,10 +203,10 @@ if not broken:
         ajx = subprocess.Popen(w + ["run", d + "/trial.toml", "--no-synthesis", "--stages", "prepare,execute,teardown"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         while not os.path.exists(f"{d}/{cli}"): time.sleep(0.05)
         first, wraps, forks, last, b = os.getpid(), 0, 0, 0, time.time()
-        while wraps < 2 and time.time() - b < (240 if MAC else 5):
-            pid = os.fork()
-            if pid == 0: os._exit(0)
-            os.waitpid(pid, 0); forks += 1; wraps += pid < last; last = pid
+        # Small processes, many at once: every one is a stranger, and they get the numbers that others had.
+        perl = 'my ($e,$l,$n,$w)=(time+ARGV0,0,0,0); while(time<$e&&$w<2){ my $p=fork; if(!$p){exec "/usr/bin/true" if rand()<0.02; exit} waitpid $p,0; $n++; $w++ if $p<$l-50000; $l=$p } print "$n $w\\n"'
+        storm = [subprocess.Popen(["perl", "-e", perl.replace("ARGV0", "150" if MAC else "4")], stdout=subprocess.PIPE, text=True) for _ in range(3)]
+        seen = [tuple(map(int, one.communicate()[0].split())) for one in storm]; forks, wraps = sum(n for n, _ in seen), max(w for _, w in seen)
         open(f"{d}/{cli}.go", "w").close(); ajx.wait()
         owner = json.load(open(f"{d}/ajx-reports/p/{cli}/runs/s-r1/execute.process.json"))["pid"]
         rows = [json.loads(line).get("list") for line in open(f"{logs}/{owner}.jsonl")]
@@ -212,7 +226,8 @@ else:
             "the parent number of now for the fourth field": ([('"<16xQ8xII", calls.info)', '"<16xQ8xI", calls.info), struct.unpack_from("<24xQ", calls.info)[0]')], "nobody"),
             "the wrong place (40)": ([('"<16xQ8xII", calls.info)', '"<16xQ8xI4xI", calls.info)')], "nobody"),
             "the rule of the accident: session, and pid 0 allowed": ([("[pid for pid in pids if pid > 1] if 0 in pids else None", "list(pids)"),
-                (LOOP, "                pid = next(p for p, r in everyone.items() if r is row)\n                if row.id not in self.members and (os.getsid(pid) == self.me or row.starter in self.versions):\n")], "strangers"),
+                (LOOP, "                pid = next(p for p, r in everyone.items() if r is row)\n                if row.id not in self.members and (_sid(pid) == self.me or row.starter in self.versions):\n"),
+                ("def _calls():\n", "def _sid(pid):\n    try:\n        return os.getsid(pid)\n    except OSError:\n        return -1\n\n\ndef _calls():\n")], "strangers"),
         })
     for n, (name, (mutant, want)) in enumerate(MUTANTS.items()):
         words, logs = build(f"m{n}", mutant)
