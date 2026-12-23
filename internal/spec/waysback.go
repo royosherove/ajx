@@ -233,7 +233,7 @@ func (b *waysBack) build(dir, rel string) {
 		}
 		b.add(filepath.ToSlash(filepath.Join(rel, tool.file)), tool.setup, fmt.Sprintf("was made for %s: a build there takes its source from that folder and "+
 			"may write into it, so a check would judge your source, not the worker's", source[1]),
-			fmt.Sprintf("Set it up again in the copy, with the options you use: [[setup]] run = %s. Or remove %s from the starting files", tomlText(command), drop))
+			fmt.Sprintf("Set it up again in the copy, with the options you use: add a [[setup]] with run = %s. Or remove %s from the starting files", tomlText(command), drop))
 		return
 	}
 }

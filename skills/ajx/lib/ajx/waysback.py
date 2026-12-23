@@ -138,7 +138,7 @@ class _WaysBack:
             self.add(os.path.normpath(f"{rel}/{file}"), setup,
                      f"was made for {source}: a build there takes its source from that folder and may write into it, so a check "
                      "would judge your source, not the worker's",
-                     f"Set it up again in the copy, with the options you use: [[setup]] run = {json.dumps(command, ensure_ascii=False)}. "
+                     f"Set it up again in the copy, with the options you use: add a [[setup]] with run = {json.dumps(command, ensure_ascii=False)}. "
                      f"Or remove {drop} from the starting files")
             return
 
