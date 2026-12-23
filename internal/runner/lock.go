@@ -211,8 +211,11 @@ func besidePath(name string) string {
 
 // outputNames are the names of an output folder's second lock: the folder itself
 // and named. Sorted: two starts take them in one order, so that one of them wins.
+// An empty name is none, as in Python: a folder that is asked about without its
+// trial has no other, and would share it with every such folder.
 func outputNames(output string, named []string) []string {
 	names := append([]string{resolvePath(output)}, named...)
+	names = slices.DeleteFunc(names, func(name string) bool { return name == "" })
 	slices.Sort(names)
 	return slices.Compact(names)
 }
