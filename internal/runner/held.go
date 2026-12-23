@@ -38,6 +38,7 @@ func (r *Run) watchSignIns() error {
 	}
 	r.noteSignIns(places)
 	delete(r.State, "sign_in_copy_of")
+	delete(r.State, "sign_in_copy_mark")
 	delete(r.State, "sign_ins_gone")
 	delete(r.State, "sign_in_copies")
 	return nil
@@ -53,9 +54,12 @@ func (r *Run) noteSignIns(places []util.SignInPlace) {
 func (r *Run) trialCommands() func() {
 	done := util.TrialCommands(r.Spec)
 	return func() {
-		own, removed := done()
+		own, removed, made := done()
 		if len(own) > 0 {
 			r.State["trial_sign_ins"] = anyList(own)
+		}
+		if delete(r.State, "sign_ins_made"); len(made) > 0 {
+			r.State["sign_ins_made"] = anyList(made)
 		}
 		drop := func(p util.SignInPlace) bool {
 			return util.Contains(removed, p.Path) || util.Contains(removed, filepath.Dir(p.Path))
@@ -74,7 +78,7 @@ func (r *Run) takeUpSignIns() {
 	if len(r.paths()) == 0 || r.copied || r.done("archive") {
 		return
 	}
-	util.TrialSignIns(util.Strings(r.State["trial_sign_ins"]))
+	util.TrialSignIns(util.Strings(r.State["trial_sign_ins"]), util.Strings(r.State["sign_ins_made"]))
 	held := r.State["sign_in_held"] == true
 	if !held && r.State["sign_ins_checked"] != true || lexists(filepath.Join(r.RunDir, heldFile)) {
 		return
@@ -195,8 +199,11 @@ func (r *Run) signInAway() string {
 		}
 		record = []any{M{"path": copier.SignInSource()}}
 	}
-	places := util.PlacesFrom(record)
-	if why := util.SignInAway(places, copyOf, copied); why != "" || r.State["sign_ins_checked"] == true || r.Runner.Name() == "docker" || r.inContainer() {
+	places, ours := util.PlacesFrom(record), ""
+	if mark := util.S(r.State["sign_in_copy_mark"]); mark != "" && mark == util.FileMark(copied) && util.RenewedSince(copyOf, copied) {
+		copyOf, ours = "", copied
+	}
+	if why := util.SignInAway(places, copyOf, copied); why != "" || r.State["sign_ins_checked"] == true || r.Runner.Name() == "docker" || r.inContainer() || !util.HasFile(places) {
 		return why
 	}
 	folders := []string{} // these would be deleted
@@ -208,7 +215,7 @@ func (r *Run) signInAway() string {
 	if host := util.S(r.State["host_dir"]); host != "" && noted {
 		folders = append(folders, host)
 	}
-	return util.OtherSignIn(folders, false, places)
+	return util.OtherSignIn(folders, false, ours, places)
 }
 
 // foundInWorkspace is what signInCopies found, as paths below the workspace.
@@ -232,6 +239,11 @@ func (r *Run) signInCopies(copied []byte) (found foundInWorkspace, err error) {
 		return found, nil
 	}
 	copies, alike, unread := util.CopiesIn(workspace, util.S(util.Get(r.Spec, "task", "fixture_dir")), places, copied)
+	if r.signIns == nil { // after a kill: a file that the agent moved can hold the same as ajx's own copy
+		var others []string
+		copies, others = util.SameAsInPlace(copies, places)
+		alike = append(alike, others...)
+	}
 	told := map[string]bool{}
 	for _, one := range util.Maps(r.State["sign_in_copies"]) { // found by an earlier look: what they hold may be known no more
 		path := filepath.Join(workspace, util.S(one["path"]))
@@ -253,9 +265,8 @@ func (r *Run) signInCopies(copied []byte) (found foundInWorkspace, err error) {
 	}
 	_, copier := r.Auth.(plugin.SignInCopier) // an older ajx did not note the places
 	if util.S(r.State["sign_in_copy_of"]) == "" && (noted || !copier) {
-		none := noted && len(gone) == 0 && !slices.ContainsFunc(places, func(p util.SignInPlace) bool { return p.Number == "" })
-		if none || r.Runner.Name() == "docker" || r.inContainer() {
-			unread = nil
+		if noted && len(gone) == 0 && !util.HasFile(places) || r.Runner.Name() == "docker" || r.inContainer() {
+			alike, unread = nil, nil
 		}
 	}
 	names := func(paths []string, but []string) (names []string) {
@@ -439,7 +450,14 @@ func holdLeftCall(sp M, scratch string) bool {
 	}
 	why := util.SignInAway(places, "", "")
 	if why == "" {
-		why = util.OtherSignIn(append(slices.Clone(configs), filepath.Join(scratch, "config")), util.S(record["copy_of"]) != "", places)
+		ours := ""
+		for _, config := range configs {
+			path := filepath.Join(config, "auth.json")
+			if mark := util.S(record["copy_mark"]); mark != "" && mark == util.FileMark(path) && util.RenewedSince(util.S(record["copy_of"]), path) {
+				ours = path
+			}
+		}
+		why = util.OtherSignIn(append(slices.Clone(configs), scratch), util.S(record["copy_of"]) != "", ours, places)
 	}
 	if why == "" {
 		why = util.TakeCopiesOut(scratch, places, copied...)
@@ -470,12 +488,12 @@ func holdUnnotedCall(sp M, scratch string) bool {
 		return true
 	}
 	places, _ := util.WatchSignIns(sp)
-	if why == "" && len(configs) > 0 && !slices.ContainsFunc(places, func(p util.SignInPlace) bool { return p.Number == "" }) {
+	if why == "" && len(configs) > 0 && !util.HasFile(places) {
 		why = util.UnsureCall + "your own is not in its place, and that call left " + leftOutListing(configs)
 	}
 	if why == "" {
 		copies, _, _ := util.CopiesIn(scratch, "", places)
-		if why = util.OtherSignIn(append(slices.Clone(configs), scratch), true, places); why == "" {
+		if why = util.OtherSignIn(append(slices.Clone(configs), scratch), true, "", places); why == "" {
 			copies = slices.DeleteFunc(copies, func(path string) bool { return path == filepath.Join(scratch, "config", "auth.json") }) // of version 1.2.3, which goes
 			if len(copies) > 0 {
 				why = util.UnsureCall + leftOutListing(copies)
