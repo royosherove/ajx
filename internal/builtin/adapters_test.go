@@ -140,7 +140,7 @@ func TestAdapterExecuteAndNarrateArgv(t *testing.T) {
 		{"codex", cell("codex", M{"effort": "high"}),
 			[]string{"codex", "exec", "--json", "--skip-git-repo-check", "--cd", tmp, "--model", "m1", "-c", "model_reasoning_effort=high",
 				"--dangerously-bypass-approvals-and-sandbox", "-"},
-			[]string{"codex", "exec", "resume", "sid", "--json", "--skip-git-repo-check", "--sandbox", "read-only", "--model", "m1",
+			[]string{"codex", "exec", "--sandbox", "read-only", "resume", "sid", "--json", "--skip-git-repo-check", "--model", "m1",
 				"-c", "model_reasoning_effort=high", "-"}, true, map[string]string{"CODEX_HOME": filepath.Join(tmp, "cfg")}},
 		{"kiro-cli", cell("kiro-cli", M{"effort": "low", "args": []any{"--a"}}),
 			[]string{"kiro-cli", "chat", "--output-format", "stream-json", "--trust-all-tools", "--model", "m1", "--effort", "low", "--a", "the prompt"},

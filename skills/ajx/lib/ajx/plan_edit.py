@@ -22,13 +22,13 @@ from pathlib import Path
 
 from . import plugins
 from . import model_catalog
+from .spec import said_takes
 from .spec import _ID as SLUG  # the same short-lowercase-slug rule spec.load applies to every name
 
 FOLDER_ENV = "@local"  # the implicit "fresh folder on your machine"; '@' can never be a profile name
 CHECK_TYPES = {"file_exists": "file", "shell": "cmd", "http": "http"}
 CHECK_TOML = {v: k for k, v in CHECK_TYPES.items()}
 KNOWN_MODELS = model_catalog.KNOWN_MODELS
-EFFORT = {"claude-code", "codex", "kiro-cli"}  # agents that accept an effort setting
 LABELS = {"claude-code": "Claude Code", "codex": "Codex", "kiro-cli": "Kiro CLI", "gemini-cli": "Gemini CLI",
           "cursor-agent": "Cursor Agent", "copilot-cli": "Copilot CLI"}
 # Sign-in routes the page can create: credentials are ${VAR} references to the terminal, never values.
@@ -599,6 +599,11 @@ def _isolates(name, profiles):
         return False
 
 
+def _ignores(takes):
+    """Which of model and effort an agent does not take; None: it does not say, and may read keys of its own."""
+    return None if takes is None else [key for key in ("model", "effort") if key not in takes]
+
+
 def options(trial, model):
     """What the editors may offer: agents (installed, verified), their sign-in routes, model suggestions,
     reporter agents and local container images."""
@@ -617,13 +622,20 @@ def options(trial, model):
                           "verified": bool(getattr(cls, "verified_live", False)),
                           "reporter": bool(getattr(cls, "can_report", False)),
                           "clean": bool(getattr(cls, "clean_supported", False)),
-                          "default_auth": getattr(cls, "default_auth", "inherit"), "effort": name in EFFORT,
+                          "default_auth": getattr(cls, "default_auth", "inherit"), "effort": "effort" in (said_takes(cls) or ()),
+                          "ignores": _ignores(said_takes(cls)),
                           "models": KNOWN_MODELS.get(name, []), "model_hint": model_catalog.hint(name)})
     for adapter, conf in (raw.get("adapters") or {}).items():
         # As the adapter itself answers (builtin/generic.py Declarative): clean when it declares how.
+        takes = ("model", "effort")   # a table that does not load yet: nothing is known about it
+        try:
+            from .builtin.generic import Declarative
+            takes = Declarative(adapter, conf).takes
+        except (AttributeError, IndexError, KeyError, TypeError):
+            pass
         harnesses.append({"name": adapter, "label": adapter, "installed": True, "verified": False, "reporter": False,
                           "clean": isinstance(conf, dict) and ("clean_args" in conf or "clean_env" in conf),
-                          "default_auth": "inherit", "effort": True, "models": [],
+                          "default_auth": "inherit", "effort": "effort" in takes, "ignores": _ignores(takes), "models": [],
                           "model_hint": model_catalog.hint(adapter)})
     auth = {}
     for h in harnesses:
