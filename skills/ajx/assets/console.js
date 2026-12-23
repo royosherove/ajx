@@ -3541,7 +3541,7 @@
         if (v.outcome === "succeeded") return ["good", `verified ${p}/${n}`, n === 1 ? "Verified: the success check passed." : `Verified: all ${n} success checks passed.`];
         if (v.outcome === "partial") return ["warn", `${p}/${n} checks passed`, `Not verified: ${p} of ${n} success checks passed.`];
         if (v.outcome === "failed") return ["bad", `checks failed 0/${n}`, n === 1 ? "Not verified: the success check failed." : `Not verified: none of the ${n} success checks passed.`];
-        if (v.outcome === "not_run" && n) return ["warn", "could not check", `Not verified: no check failed, but not all of the ${n} could be made.`];
+        if (v.outcome === "not_run" && n) return ["warn", "could not check", n === 1 ? "Not verified: the success check could not be made." : `Not verified: no check failed, but not all ${n} could be made.`];
         if (v.outcome === "not_run") return ["warn", "no checks", "Not verified: the trial has no success checks, so nothing confirmed the result."];
         return ["", String(v.outcome || "unknown"), `Verification: ${v.outcome || "unknown"} (${p}/${n}).`];
       }

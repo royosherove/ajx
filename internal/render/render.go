@@ -501,8 +501,12 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 		for _, c := range checks {
 			names = append(names, pyfmt.Str(pyfmt.Index(c, "name")))
 		}
-		scope = fmt.Sprintf("%s/%s ajx checks passed; ", pyfmt.Str(getd(verify, "passed", int64(0))),
-			pyfmt.Str(getd(verify, "total", int64(0)))) + strings.Join(names, "; ")
+		left := ""
+		if n := len(util.List(verify["checks_not_made"])); n > 0 {
+			left = fmt.Sprintf(", %d could not be made", n)
+		}
+		scope = fmt.Sprintf("%s/%s ajx checks passed%s; ", pyfmt.Str(getd(verify, "passed", int64(0))),
+			pyfmt.Str(getd(verify, "total", int64(0))), left) + strings.Join(names, "; ")
 		if problem := envcheck.WorkerProblem(state); problem != "" {
 			scope = problem + "; " + scope
 		}
