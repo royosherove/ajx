@@ -31,6 +31,7 @@ func TestParityMovedSignIn(t *testing.T) {
 		then      string // what the person does after the run
 		before    string // and before it
 		unread    bool   // ajx cannot look into it, so the workspace stays where it is
+		renewed   bool   // then makes the person's file a later one
 		alike     bool   // ajx knows only its form: the same
 		api       bool   // the reporter has a key of the API, so its calls get no copy
 	}{
@@ -84,6 +85,12 @@ func TestParityMovedSignIn(t *testing.T) {
 		{name: "a copy in a report call", act: `cp "$OWN" a.json`, stage: "extract", stays: true},
 		{name: "away for a while", act: `mv "$(dirname "$OWN")" b; mv b "$(dirname "$OWN")"`, stays: true},
 		{name: "killed and nothing moved", act: `:`, kill: true, stays: true},
+		{name: "killed after it went into the workspace and a new sign-in", act: `mv "$OWN" x.json`, kill: true, stays: true, renewed: true, alike: true,
+			then: `echo '{"auth_mode":"chatgpt","tokens":{"refresh_token":"NEW"},"last_refresh":"2099-02-02T00:00:00Z"}' > "$OWN"`},
+		{name: "killed and the person's own Codex renewed it", act: `:`, kill: true, stays: true, renewed: true,
+			then: `sed 's/2099-01/2099-02/' "$OWN" > "$OWN.n"; cat "$OWN.n" > "$OWN"; rm "$OWN.n"`},
+		{name: "killed in a report call and the person's own Codex renewed it", act: `:`, stage: "extract", kill: true, stays: true, renewed: true,
+			then: `sed 's/2099-01/2099-02/' "$OWN" > "$OWN.n"; cat "$OWN.n" > "$OWN"; rm "$OWN.n"`},
 	} {
 		for _, which := range []string{"py", "go"} {
 			t.Run(which+" "+c.name, func(t *testing.T) {
@@ -196,11 +203,11 @@ config = "clean"
 						return
 					}
 					data, err := os.ReadFile(at("home/.codex/auth.json"))
-					if there := err == nil && string(data) == own; c.stays && !there {
+					if there := err == nil && (string(data) == own || c.renewed && strings.Contains(string(data), "2099-02")); c.stays && !there {
 						t.Errorf("%s: the person's file in its place: %v", when, there)
 					}
 					if c.alike || c.unread && when == "the run" {
-						if _, err := os.Lstat(at("repo/t/ajx-reports/p/t/runs/c-r1/workspace")); err == nil || code != 0 || !strings.Contains(out, "could not rule out that a Codex sign-in is in it") || c.unread && !strings.Contains(out, "To keep it after all: `chmod -R u+rwX "+at("ws")) {
+						if _, err := os.Lstat(at("repo/t/ajx-reports/p/t/runs/c-r1/workspace")); err == nil || code != 0 && !c.kill || !strings.Contains(out, "could not rule out that a Codex sign-in is in it") || c.unread && !strings.Contains(out, "To keep it after all: `chmod -R u+rwX "+at("ws")) {
 							t.Errorf("%s: exit %d, stored %v\n%s", when, code, err == nil, out)
 						}
 					} else if c.stays {
