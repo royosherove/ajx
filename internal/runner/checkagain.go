@@ -1,6 +1,8 @@
 package runner
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -22,25 +24,119 @@ func (r *Run) cleanupBegan() bool {
 	return r.Status("teardown") != "" || util.Truthy(r.State["teardown"])
 }
 
-// workspaceAtHome gives an archived workspace its old path back, as a link,
-// while the checks run: what the worker made can hold that path (the programs
-// of a Python venv do). The checks themselves run in the saved folder: a tool
-// that is told to start at a link can see an empty folder. back takes the link
-// away.
-func (r *Run) workspaceAtHome() (back func(), err error) {
-	home, moved := util.S(r.paths()["workspace"]), util.S(r.archived()["workspace"])
-	if home == "" || moved == "" || home == moved || !r.ownedPath(home) {
-		return func() {}, nil
+// workspaceHome moves an archived workspace back to its first path, for checks
+// and a cleanup that are still owed: a tool can know what it made by that folder
+// (docker compose names its project after it), and what the worker made can hold
+// the path (the programs of a Python venv do). A link does not do: a tool that
+// resolves it sees the saved folder. workspaceBack ends it.
+//
+// On another disk the files are copied. Either folder only ever appears and goes
+// whole, so where both are, the saved one holds everything: see workspaceBack.
+func (r *Run) workspaceHome() error {
+	home, kept := util.S(r.paths()["workspace"]), util.S(r.archived()["workspace"])
+	if r.atHome() || home == "" || kept == "" || home == kept || !r.ownedPath(home) || !exists(kept) {
+		return nil
+	}
+	r.dropWorkspaceLink()
+	why := func(err error) error {
+		return fmt.Errorf("the saved files cannot be put back to %s, where the attempt worked (%s)", home, pyMessage(err))
+	}
+	if lexists(home) {
+		return why(errors.New("something is there: move it away, or delete it when you do not need it"))
 	}
 	if err := os.MkdirAll(filepath.Dir(home), 0o755); err != nil {
-		return nil, err
+		return why(err)
 	}
-	if err := os.Symlink(moved, home); err != nil && !lexists(home) { // else the archive could not remove it: it is still there
-		return nil, runtimeErr("the checks need the workspace at its old place, and it cannot be put there: %v", err)
+	r.State["workspace_home"] = resolvePath(r.RunDir)
+	moved, err := false, r.save()
+	if err == nil {
+		moved, err = moveWhole(kept, home)
 	}
-	return r.dropWorkspaceLink, nil
+	if !moved {
+		delete(r.State, "workspace_home")
+		_ = r.save()
+		return why(err)
+	}
+	if err != nil {
+		r.Log(fmt.Sprintf("[%s] a second copy of the workspace could not be removed: %s", r.RunID, pyMessage(err)))
+	}
+	return nil
 }
 
+// atHome: the workspace of this run folder is at its first path. A copy of the
+// folder has the same record, and the files there are not its own.
+func (r *Run) atHome() bool {
+	of := util.S(r.State["workspace_home"])
+	return of != "" && (!r.copied || of == resolvePath(r.RunDir))
+}
+
+// workspaceBack moves the workspace into the run folder again, also after an
+// ajx that was killed in between.
+func (r *Run) workspaceBack() {
+	if !r.atHome() {
+		delete(r.State, "workspace_home")
+		return
+	}
+	home, kept := util.S(r.paths()["workspace"]), util.S(r.archived()["workspace"])
+	for _, rest := range []string{home + ".partial", home + movedAway, kept + ".partial", kept + movedAway} {
+		_ = removeOwnTree(rest) // of a move that was cut
+	}
+	var err error
+	switch {
+	case !exists(home):
+	case !lexists(kept):
+		var moved bool
+		if moved, err = moveWhole(home, kept); !moved { // it stays out of the reports, as one that holds what git ignores
+			archived := util.Copy(r.archived())
+			archived["workspace"] = home
+			r.State["archived"] = archived
+			r.Log(fmt.Sprintf("[%s] the workspace could not be moved into the run folder again: %s. It stays at %s", r.RunID, pyMessage(err), home))
+			err = nil
+		}
+	case treeCovers(kept, home, true): // a move to another disk was cut
+		err = dropWhole(home)
+	default:
+		err = fmt.Errorf("%s has other files than %s", home, kept)
+	}
+	if err != nil {
+		r.Log(fmt.Sprintf("[%s] a second copy of the workspace could not be removed: %s", r.RunID, pyMessage(err)))
+	}
+	delete(r.State, "workspace_home")
+	_ = r.save()
+}
+
+// moveWhole moves src to dst, which is not there. moved with an error: only the
+// removal of src failed. Without moved src is whole.
+func moveWhole(src, dst string) (moved bool, err error) {
+	copied, err := moveTree(src, dst)
+	if errors.Is(err, os.ErrPermission) && unlockTree(src) {
+		copied, err = moveTree(src, dst) // a file the worker itself closed to everybody
+	}
+	if err != nil || !copied {
+		return err == nil, err
+	}
+	if !treeCovers(dst, src, true) {
+		return false, errors.Join(fmt.Errorf("%s changed while it was copied", src), removeOwnTree(dst))
+	}
+	return true, dropWhole(src)
+}
+
+const movedAway = ".moved"
+
+// dropWhole removes a folder under another name, so that no part of it stands under its own.
+func dropWhole(path string) error {
+	err := removeOwnTree(path + movedAway)
+	if err == nil {
+		err = renameOwnTree(path, path+movedAway)
+	}
+	if err != nil {
+		return err
+	}
+	return removeOwnTree(path + movedAway)
+}
+
+// dropWorkspaceLink removes the link that an older ajx put at the first path
+// while it asked checks again, and left when it was killed.
 func (r *Run) dropWorkspaceLink() {
 	home, moved := util.S(r.paths()["workspace"]), util.S(r.archived()["workspace"])
 	if to, err := os.Readlink(home); err == nil && to == moved && r.ownedPath(home) {

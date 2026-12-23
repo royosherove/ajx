@@ -139,7 +139,9 @@ func TestChecksRunInThisFolderAfterACopyOrARename(t *testing.T) {
 		if out := readMapT(t, filepath.Join(folder, placeRun, "verify.json"))["outcome"]; out != "succeeded" {
 			t.Fatalf("%s: %v", name, out)
 		}
-		if ran := strings.TrimSpace(readFile(t, filepath.Join(tmp, "checked"))); ran != filepath.Join(folder, placeRun, "workspace") {
+		// In the first folder of the attempt, with the files of this folder.
+		home := util.S(util.Get(readMapT(t, filepath.Join(folder, placeRun, "state.json")), "paths", "workspace"))
+		if ran := strings.TrimSpace(readFile(t, filepath.Join(tmp, "checked"))); ran != home || exists(home) || !exists(filepath.Join(folder, placeRun, "workspace", "top.txt")) {
 			t.Fatalf("%s: the check ran in %s", name, ran)
 		}
 	}

@@ -386,6 +386,9 @@ func (r *Run) Ctx() *plugin.Ctx {
 		}
 	}
 	workspace := util.OrStr(util.S(archived["workspace"]), util.S(paths["workspace"]), filepath.Join(r.RunDir, "workspace"))
+	if r.atHome() {
+		workspace = util.S(paths["workspace"])
+	}
 	spec.OwnEnv(r.Spec, workspace, env, r.EnvironmentProfile == nil && r.Runner.Name() != "docker")
 	configDir := util.OrStr(util.S(archived["config_dir"]), util.S(paths["config_dir"]))
 	runToken := util.S(r.State["run_token"])
@@ -861,6 +864,7 @@ func (r *Run) stagePrepare() error {
 	if err := r.checkInterrupt(); err != nil {
 		return err
 	}
+	r.State["shell_values"] = r.shellValues(ctx, true)
 	ctx.CheckEnv = util.MergeEnv(ctx.CheckEnv, map[string]string{util.CheckMark: util.SetupMark})
 	if pre := util.Maps(r.Spec["preflight"]); len(pre) > 0 {
 		// Same shell and env as verify/teardown: a run that cannot clean up never starts.
@@ -1281,8 +1285,6 @@ func (r *Run) stageVerify() (err error) {
 			r.stopCheckLeftovers()
 		}
 	}()
-	ctx := r.Ctx()
-	ctx.LeftRunning = func(left *util.Leftover) { r.checkLeftovers = append(r.checkLeftovers, left) }
 	first, refusal := r.checkAgain()
 	if refusal != "" {
 		return runtimeErr("%s", refusal)
@@ -1290,11 +1292,11 @@ func (r *Run) stageVerify() (err error) {
 	if verify, _ := r.readMap("verify.json"); util.Truthy(verify["outcome"]) && isFile(filepath.Join(r.RunDir, "run.json")) && r.pages != nil {
 		r.pages() // from here on no page shows the older verdict, also when these checks are cut
 	}
-	back, err := r.workspaceAtHome()
-	if err != nil {
-		return err
+	if err := r.workspaceHome(); err != nil {
+		return runtimeErr("the checks are not run: %v", err)
 	}
-	defer back()
+	ctx := r.Ctx()
+	ctx.LeftRunning = func(left *util.Leftover) { r.checkLeftovers = append(r.checkLeftovers, left) }
 	ctx.CheckEnv = util.MergeEnv(ctx.CheckEnv, map[string]string{util.CheckMark: util.S(r.State["run_token"])})
 	r.checksRan = true
 	if mr := r.managed(); r.EnvironmentProfile != nil && mr != nil {
@@ -1609,6 +1611,11 @@ func (r *Run) stageTeardown() error {
 		}
 	}
 	if len(teardown) > 0 {
+		if err := r.workspaceHome(); err != nil {
+			return runtimeErr("the cleanup was not run: %v. In another folder a tool can look for other things than the attempt made, "+
+				"and find none. Resources the task created may still exist. Put that right, then `ajx run <trial> --runs %s --stages %s`; or "+
+				"remove them yourself and add --cleaned-by-hand", err, r.RunID, retry)
+		}
 		// Until every command has finished, the cleanup is unfinished. A stop that cuts it
 		// (a second Ctrl-C, a signal) leaves this record, so nothing reads it as confirmed:
 		// a rerun does not repeat a cleanup that a signal interrupted. (After a kill of ajx
@@ -1664,6 +1671,7 @@ func (r *Run) stageTeardown() error {
 		if err := r.writeJSON("teardown.json", mapsList(results)); err != nil {
 			return r.teardownNotRun(err)
 		}
+		r.tellOtherShell(ctx)
 		for _, cmd := range teardown {
 			var res M
 			var err error
@@ -2579,7 +2587,8 @@ func prune(src string, keep map[string]bool) (kept bool, err error) {
 // package caches; repoints evidence paths.
 func (r *Run) stageArchive() error {
 	r.stopCheckLeftovers() // a stop can come before the teardown began
-	r.dropWorkspaceLink()  // left by an ajx that was killed while it asked checks again
+	r.dropWorkspaceLink()
+	r.workspaceBack()
 	if err := r.ensureWorkerStopped(); err != nil {
 		return err
 	}

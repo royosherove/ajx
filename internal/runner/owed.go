@@ -1,7 +1,11 @@
 package runner
 
 import (
+	"fmt"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
 
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/render"
@@ -49,6 +53,59 @@ func (r *Run) valuesProblem(stages []string) error {
 	return spec.Errorf("%s", spec.NameOutput(r.Spec, r.RunID+": its cleanup was not run: "+why+
 		", so its commands could remove something else and leave what this attempt made. "+first+put+" what it made yourself, and say so: `ajx run <trial> --runs "+
 		r.RunID+" --stages "+cleanupStages(r.State)+" --cleaned-by-hand`"))
+}
+
+var shellName = regexp.MustCompile(`\$\{?([A-Za-z_][A-Za-z0-9_]*)`)
+
+// shellValues are keyed digests of the variables that the text of the [[teardown]]
+// commands names, as they get them now; nil for one that is not set. The trial's
+// own values are compared by valuesProblem: these can also come from the person's
+// shell.
+// shortcut: a name that only a script behind the command reads is not seen.
+func (r *Run) shellValues(ctx *plugin.Ctx, create bool) M {
+	env, values := util.ChildEnv(ctx.CheckEnv, ctx.UnsetEnv), M{}
+	for _, cmd := range util.Maps(r.Spec["teardown"]) {
+		for _, found := range shellName.FindAllStringSubmatch(util.S(cmd["run"]), -1) {
+			if name := found[1]; !strings.HasPrefix(name, "AJX_") && !slices.Contains([]string{"PWD", "OLDPWD", "SHLVL", "_"}, name) {
+				values[name] = nil
+			}
+		}
+	}
+	if len(values) == 0 || r.EnvironmentProfile != nil { // a profile says itself which variables its commands get
+		return nil
+	}
+	key := spec.SettingsKey(spec.Resolve(util.S(r.Spec["path"])), create)
+	if key == "" {
+		return nil
+	}
+	for name := range values {
+		if value, set := env[name]; set {
+			values[name] = spec.KeyedDigest(key, name+"\x00"+value)
+		}
+	}
+	return M{"key": spec.KeyedDigest(key, "key"), "values": values}
+}
+
+// tellOtherShell names the variables that the cleanup gets otherwise than the
+// attempt did. It is told, not refused: a session token is another one each day.
+func (r *Run) tellOtherShell(ctx *plugin.Ctx) {
+	before, now := util.Map(r.State["shell_values"]), r.shellValues(ctx, false)
+	if before == nil || now == nil || before["key"] != now["key"] {
+		return
+	}
+	var names []string
+	was := util.MapOr(before["values"])
+	for name, value := range util.MapOr(now["values"]) {
+		if old, known := was[name]; known && old != value {
+			names = append(names, name)
+		}
+	}
+	if len(names) > 0 {
+		slices.Sort(names)
+		r.Log(fmt.Sprintf("[%s] WARNING the cleanup uses %s, and its value is not the one that this attempt was made with. If it names what is "+
+			"removed, the cleanup can miss what this attempt made, also when it ends well: set the old value and run "+
+			"`ajx run <trial> --runs %s --stages %s`", r.RunID, strings.Join(names, ", "), r.RunID, cleanupStages(r.State)))
+	}
 }
 
 func (r *Run) otherValues() string {

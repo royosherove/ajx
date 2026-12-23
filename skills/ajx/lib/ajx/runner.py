@@ -1244,6 +1244,38 @@ def _move_tree(src, dst):
     return True
 
 
+class _NotRemoved(OSError):
+    """The files were moved, only the old copy is still there."""
+
+
+def _move_whole(src, dst):
+    """Move src to dst, which is not there. With an error other than _NotRemoved src is whole."""
+    try:
+        copied = _move_tree(src, dst)
+    except OSError:  # perhaps a file the worker itself closed to everybody
+        if not _unlock_tree(src):
+            raise
+        copied = _move_tree(src, dst)
+    if copied:
+        if not _tree_covers(dst, src, same=True):
+            _remove_own_tree(dst)
+            raise OSError(f"{src} changed while it was copied")
+        try:
+            _drop_whole(src)
+        except OSError as exc:
+            raise _NotRemoved(str(exc)) from None
+
+
+_MOVED_AWAY = ".moved"
+
+
+def _drop_whole(path):
+    """Remove a folder under another name, so that no part of it stands under its own."""
+    _remove_own_tree(path + _MOVED_AWAY)
+    _rename_own_tree(path, path + _MOVED_AWAY)
+    _remove_own_tree(path + _MOVED_AWAY)
+
+
 def _rename_own_tree(src, dst):
     """Rename a tree ajx itself put in the run folder. macOS refuses to rename a folder its owner
     may not write, also inside one parent, and a copy has the original's mode: rename it writable,
@@ -1886,6 +1918,8 @@ class Run(held_sign_in.Holder):
         if self.spec["trial"]["cache"] == "isolated" and paths.get("cache_dir"):
             env.update({v: str(Path(paths["cache_dir"]) / v.lower()) for v in specmod.CACHE_VARS})
         workspace = archived.get("workspace") or paths.get("workspace") or str(self.run_dir / "workspace")
+        if self._at_home():
+            workspace = paths["workspace"]
         owncopy.own_env(self.spec, workspace, env, not self.environment_profile and self.runner.name != "docker")
         config_dir = archived.get("config_dir") or paths.get("config_dir", "")
         ctx = {
@@ -2005,6 +2039,7 @@ class Run(held_sign_in.Holder):
             self.state["sign_in_copy_mark"] = held_sign_in.file_mark(os.path.join(paths["config_dir"], "auth.json"))
         if self.environment_profile:
             self.runner.restore_worker_ownership(ctx)
+        self.state["shell_values"] = self._shell_values(ctx, True)
         ctx["check_env"] = {**(ctx.get("check_env") or {}), check_truth.CHECK_MARK: check_truth.SETUP_MARK}
         if self.spec["preflight"]:  # same shell and env as verify/teardown: a run that cannot clean up never starts
             preflight = envcheck.run_preflight(self.spec["preflight"], ctx["workspace"], self._shell_env(ctx),
@@ -2276,8 +2311,11 @@ class Run(held_sign_in.Holder):
         run_json = self.run_dir / "run.json"
         if run_json.is_file() and (read_json(self.run_dir / "verify.json", {}) or {}).get("outcome"):
             self._pages(self)  # from here on no page shows the older verdict, also when these checks are cut
-        with self._workspace_at_home():
-            self._ask_checks()
+        try:
+            self._workspace_home()
+        except RuntimeError as exc:
+            raise RuntimeError(f"the checks are not run: {exc}") from None
+        self._ask_checks()
 
     def _ask_checks(self):
         self._check_leftovers = []
@@ -2508,27 +2546,84 @@ class Run(held_sign_in.Holder):
     def _cleanup_began(self):
         return bool(self.status("teardown") or self.state.get("teardown"))
 
-    @contextmanager
-    def _workspace_at_home(self):
-        """Give an archived workspace its old path back, as a link, while the checks run: what the worker made can
-        hold that path (the programs of a Python venv do). The checks themselves run in the saved folder: a tool that
-        is told to start at a link can see an empty folder."""
-        home = (self.state.get("paths") or {}).get("workspace")
-        moved = (self.state.get("archived") or {}).get("workspace")
-        if home and moved and home != moved and home in self.state.get("owned_paths", [home]):
-            os.makedirs(os.path.dirname(home), exist_ok=True)
+    def _workspace_home(self):
+        """Move an archived workspace back to its first path, for checks and a cleanup that are still owed: a tool can
+        know what it made by that folder (docker compose names its project after it), and what the worker made can hold
+        the path (the programs of a Python venv do). A link does not do: a tool that resolves it sees the saved folder.
+        _workspace_back ends it.
+
+        On another disk the files are copied. Either folder only ever appears and goes whole, so where both are, the
+        saved one holds everything: see _workspace_back."""
+        home, kept = self._workspace_places()
+        if self._at_home() or not home or not kept or home == kept \
+                or home not in self.state.get("owned_paths", [home]) or not os.path.exists(kept):
+            return
+        self._drop_workspace_link()
+        problem = None
+        if os.path.lexists(home):
+            problem = "something is there: move it away, or delete it when you do not need it"
+        else:
+            with noted_stops():
+                try:
+                    os.makedirs(os.path.dirname(home), exist_ok=True)
+                    self.state["workspace_home"] = os.path.realpath(self.run_dir)
+                    self.save()
+                    _move_whole(kept, home)
+                except OSError as exc:
+                    problem = exc
+                    if isinstance(exc, _NotRemoved):
+                        self.log(f"[{self.run_id}] a second copy of the workspace could not be removed: {exc}")
+                        return
+                    self.state.pop("workspace_home", None)
+                    with suppress(OSError):
+                        self.save()
+        if problem:
+            raise RuntimeError(f"the saved files cannot be put back to {home}, where the attempt worked ({problem})")
+
+    def _at_home(self):
+        """The workspace of this run folder is at its first path. A copy of the folder has the same record, and the files
+        there are not its own."""
+        of = self.state.get("workspace_home")
+        return bool(of) and (not self.copied or of == os.path.realpath(self.run_dir))
+
+    def _workspace_back(self):
+        """Move the workspace into the run folder again, also after an ajx that was killed in between."""
+        if not self._at_home():
+            self.state.pop("workspace_home", None)
+            return
+        home, kept = self._workspace_places()
+        with noted_stops():
+            for rest in (home + ".partial", home + _MOVED_AWAY, kept + ".partial", kept + _MOVED_AWAY):
+                with suppress(OSError):
+                    _remove_own_tree(rest)  # of a move that was cut
             try:
-                os.symlink(moved, home)
+                if not os.path.exists(home):
+                    pass
+                elif not os.path.lexists(kept):
+                    try:
+                        _move_whole(home, kept)
+                    except _NotRemoved:
+                        raise
+                    except OSError as exc:
+                        # it stays out of the reports, as one that holds what git ignores
+                        self.state["archived"] = {**self.state["archived"], "workspace": home}
+                        self.log(f"[{self.run_id}] the workspace could not be moved into the run folder again: {exc}. It stays at {home}")
+                elif _tree_covers(kept, home, same=True):  # a move to another disk was cut
+                    _drop_whole(home)
+                else:
+                    raise OSError(f"{home} has other files than {kept}")
             except OSError as exc:
-                if not os.path.lexists(home):  # else the archive could not remove it: it is still there
-                    raise RuntimeError("the checks need the workspace at its old place, and it cannot be put there: "
-                                       f"{exc}") from None
-        try:
-            yield
-        finally:
-            self._drop_workspace_link()
+                self.log(f"[{self.run_id}] a second copy of the workspace could not be removed: {exc}")
+            self.state.pop("workspace_home", None)
+            with suppress(OSError):
+                self.save()
+
+    def _workspace_places(self):
+        """(its first path, its path in the reports)"""
+        return ((self.state.get("paths") or {}).get("workspace") or "", (self.state.get("archived") or {}).get("workspace") or "")
 
     def _drop_workspace_link(self):
+        """Remove the link that an older ajx put at the first path while it asked checks again, and left when it was killed."""
         home = (self.state.get("paths") or {}).get("workspace")
         moved = (self.state.get("archived") or {}).get("workspace")
         if home and moved and os.path.islink(home) and os.readlink(home) == moved \
@@ -2747,6 +2842,34 @@ class Run(held_sign_in.Holder):
         state = self.state.get("teardown") or {}
         return state.get("status") == "ok" or bool(state.get("own_done"))
 
+    def _shell_values(self, ctx, create):
+        """Keyed digests of the variables that the text of the [[teardown]] commands names, as they get them now; None for
+        one that is not set. The trial's own values are compared by refuse_values: these can also come from the person's shell.
+        shortcut: a name that only a script behind the command reads is not seen."""
+        names = {name for cmd in self.spec["teardown"] for name in re.findall(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)", cmd["run"])
+                 if not name.startswith("AJX_") and name not in ("PWD", "OLDPWD", "SHLVL", "_")}
+        if not names or self.environment_profile:   # a profile says itself which variables its commands get
+            return None
+        key = inputfiles.settings_key(Path(self.spec["path"]).resolve(), create)
+        if not key:
+            return None
+        env = util.child_env(ctx.get("check_env"), ctx.get("unset_env") or ())
+        return {"key": inputfiles.keyed_digest(key, "key"),
+                "values": {name: inputfiles.keyed_digest(key, f"{name}\0{env[name]}") if name in env else None for name in sorted(names)}}
+
+    def _tell_other_shell(self, ctx):
+        """Name the variables that the cleanup gets otherwise than the attempt did. It is told, not refused: a session token
+        is another one each day."""
+        before, now_ = self.state.get("shell_values"), self._shell_values(ctx, False)
+        if not before or not now_ or before.get("key") != now_["key"]:
+            return
+        was = before.get("values") or {}
+        names = [name for name, value in now_["values"].items() if name in was and was[name] != value]
+        if names:
+            self.log(f"[{self.run_id}] WARNING the cleanup uses {', '.join(names)}, and its value is not the one that this attempt was "
+                     "made with. If it names what is removed, the cleanup can miss what this attempt made, also when it ends well: set the "
+                     f"old value and run `ajx run <trial> --runs {self.run_id} --stages teardown,render`")
+
     def _teardown_commands(self, ctx, results):
         """Run each [[teardown]] command. False: no workspace."""
         ran = Path(ctx["workspace"]).exists()
@@ -2755,6 +2878,7 @@ class Run(held_sign_in.Holder):
         if ran:
             # the record of an earlier attempt is replaced only once this one really starts
             write_record(self.run_dir / "teardown.json", results)
+            self._tell_other_shell(ctx)
             for cmd in self.spec["teardown"]:
                 try:
                     if not ctx["run_token"] and envcheck.RUN_TOKEN_VAR in cmd["run"]:
@@ -2819,7 +2943,6 @@ class Run(held_sign_in.Holder):
         if self._teardown_settled():
             self.log(f"[{self.run_id}] teardown is confirmed and its environment is released; nothing is repeated")
             return
-        ctx = self.ctx()
         results, owed = self._owed_teardown()
         extra = {**({"owed": owed} if owed else {}), **({"own_done": True} if self._own_cleanup_done() else {})}
         if self.cleaned_by_hand:
@@ -2843,6 +2966,15 @@ class Run(held_sign_in.Holder):
         rerun = "repeats" if self._setup_cut() else "does not repeat"
         earlier = self.state.get("teardown")
         beside = self._strays()  # the stopped commands that run beside this cleanup
+        if self.spec["teardown"]:
+            try:
+                self._workspace_home()
+            except RuntimeError as exc:
+                raise RuntimeError(
+                    f"the cleanup was not run: {exc}. In another folder a tool can look for other things than the attempt made, and "
+                    f"find none. Resources the task created may still exist. Put that right, then `ajx run <trial> --runs {self.run_id} "
+                    f"--stages {retry}`; or remove them yourself and add --cleaned-by-hand") from None
+        ctx = self.ctx()
         if self.spec["teardown"]:
             # Until every command has finished, the cleanup is unfinished. A stop that cuts it
             # (a second Ctrl-C, a signal) leaves this record, so nothing reads it as confirmed:
@@ -3402,7 +3534,8 @@ class Run(held_sign_in.Holder):
         run dir so later workers cannot discover them; remove the rest of both, which can hold any sign-in;
         drop package caches; repoint evidence paths."""
         self._stop_check_leftovers()  # a stop can come before the teardown began
-        self._drop_workspace_link()  # left by an ajx that was killed while it asked checks again
+        self._drop_workspace_link()
+        self._workspace_back()
         if self._setup_cut() and (self.state.get("teardown") or {}).get("status") != "ok" \
                 and not render.teardown_gone(self.state):
             self._purge_credentials()
@@ -3747,6 +3880,7 @@ class Run(held_sign_in.Holder):
         finally:
             try:
                 self._stop_check_leftovers()  # when no teardown followed the checks
+                self._workspace_back()
             finally:
                 with noted_stops():  # a stop waits until the copy is gone
                     # Who runs stage by stage needs the sign-in once more: narrate resumes the agent's session.
@@ -3763,6 +3897,7 @@ class Run(held_sign_in.Holder):
         # A release-only request explicitly disposes of the environment. A teardown retry
         # that also names release must still retain the environment if that retry fails.
         self._explicit_release = bool(stages and "release" in stages and "teardown" not in stages)
+        self._workspace_back()  # after an ajx that was killed
         self._detect_interrupted()
         self._checks_ran = bool(self.status("verify"))  # a killed ajx could not end what its checks started
         if stages:
@@ -3862,6 +3997,8 @@ class Run(held_sign_in.Holder):
             if stage == "verify" and (refusal := self._checks_refused()):
                 self.log(f"[{self.run_id}] {refusal}")  # the checks were cut or broke, and the cleanup ran since
                 continue
+            if stage not in ("verify", "teardown"):
+                self._workspace_back()
             self._gate.open = True  # no stop is being answered here
             unstopped = None
             try:

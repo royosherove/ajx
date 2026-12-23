@@ -1,0 +1,236 @@
+package parity
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/royosherove/ajx/internal/util"
+)
+
+// compose is a stand-in for docker compose: its project is named after the
+// folder it runs in, links resolved, and `down` finds nothing in any other.
+const compose = `#!/bin/sh
+p="HERE/projects/$(basename "$(pwd -P)")"
+case $1 in
+up) mkdir -p "$p" ;;
+ps) test -d "$p" ;;
+down) test -e HERE/online || exit 1
+	rm -rf "$p" ;;
+esac
+`
+
+// otherDisk is a folder on another file system than dir; "" when there is none.
+func otherDisk(t *testing.T, dir string) string {
+	t.Helper()
+	var here, there syscall.Stat_t
+	if syscall.Stat(dir, &here) != nil || syscall.Stat("/dev/shm", &there) != nil || here.Dev == there.Dev {
+		return ""
+	}
+	other, err := os.MkdirTemp("/dev/shm", "ajx-test-")
+	if err != nil {
+		return ""
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(other) })
+	return other
+}
+
+func projects(dir string) int {
+	entries, _ := os.ReadDir(dir + "projects")
+	return len(entries)
+}
+
+func startCLI(t *testing.T, which, dir string, args ...string) *exec.Cmd {
+	t.Helper()
+	argv := []string{goBin}
+	if which == "py" {
+		argv = []string{python, "-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}
+	}
+	cmd := exec.Command(argv[0], append(argv[1:], args...)...)
+	cmd.Dir, cmd.Env = dir, env()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	return cmd
+}
+
+// output runs a CLI with one more variable and gives back all it printed.
+func output(t *testing.T, which, dir, variable string, args ...string) (string, int) {
+	t.Helper()
+	argv := []string{goBin}
+	if which == "py" {
+		argv = []string{python, "-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}
+	}
+	cmd := exec.Command(argv[0], append(argv[1:], args...)...)
+	cmd.Dir, cmd.Env = dir, env(variable)
+	said, _ := cmd.CombinedOutput()
+	return string(said), cmd.ProcessState.ExitCode()
+}
+
+func composeTrial(t *testing.T, check, teardown, more string) (dir, saved string, home func() string) {
+	t.Helper()
+	if !strings.Contains(check, "ps") {
+		check = "HERE/compose ps"
+	}
+	dir = printedTrial(t, "HERE/compose up; echo hi > done.txt; touch -t 2001010000 done.txt; ln -s $PWD/done.txt link", check, teardown, more)
+	put(t, dir+"compose", strings.ReplaceAll(compose, "HERE/", dir))
+	if err := os.Chmod(dir+"compose", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir, dir + "own/runs/a-r1/workspace", func() string {
+		return util.S(util.Get(readJSON(dir+"own/runs/a-r1/state.json"), "paths", "workspace"))
+	}
+}
+
+var printedCleanup = []string{"run", "trial.toml", "--runs", "a-r1", "--stages", "teardown,render"}
+
+func teardownStatus(dir string) string {
+	return util.S(util.Get(readJSON(dir+"own/runs/a-r1/state.json"), "teardown", "status"))
+}
+
+// TestParityOwedCleanupInTheFirstFolder: a cleanup failed and its attempt is
+// archived. The command that ajx prints finds what the attempt made, whatever
+// the disk, and the files are in the reports again after it.
+func TestParityOwedCleanupInTheFirstFolder(t *testing.T) {
+	for _, order := range [][2]string{{"py", "go"}, {"go", "py"}, {"go", "go"}, {"py", "py"}} {
+		for _, disk := range []string{"same disk", "other disk", "root gone"} {
+			t.Run(order[0]+" "+order[1]+" "+disk, func(t *testing.T) {
+				dir, saved, home := composeTrial(t, "", "HERE/compose down", "")
+				if disk == "other disk" {
+					other := otherDisk(t, dir)
+					if other == "" {
+						t.Skip("no second file system")
+					}
+					data, _ := os.ReadFile(dir + "trial.toml")
+					put(t, dir+"trial.toml", strings.Replace(string(data), dir+"ws", other, 1))
+				}
+				runCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis")
+				if projects(dir) != 1 || teardownStatus(dir) != "failed" || !here(saved+"/done.txt") || here(home()) {
+					t.Fatalf("the first run: %d projects, %s", projects(dir), teardownStatus(dir))
+				}
+				put(t, dir+"online", "")
+				if disk == "root gone" {
+					_ = os.RemoveAll(dir + "ws")
+				}
+				r := runCLI(t, order[1], dir, printedCleanup...)
+				if projects(dir) != 0 || teardownStatus(dir) != "ok" {
+					t.Errorf("the printed command: %d projects, %s\n%s%s", projects(dir), teardownStatus(dir), r.stdout, r.stderr)
+				}
+				state := readJSON(dir + "own/runs/a-r1/state.json")
+				st, err := os.Stat(saved + "/done.txt")
+				if err != nil || st.ModTime().Year() != 2020 || !here(saved+"/link") || here(home()) || state["workspace_home"] != nil {
+					t.Errorf("the files are not back: %v", err)
+				}
+				left, _ := filepath.Glob(saved + ".*")
+				if more, _ := filepath.Glob(home() + "*"); len(left)+len(more) > 0 {
+					t.Errorf("left: %v %v", left, more)
+				}
+			})
+		}
+	}
+}
+
+// TestParityOwedCleanupWithoutItsFolder: something else is at the first path, so
+// the cleanup cannot look where the attempt worked. It is refused, not ok.
+func TestParityOwedCleanupWithoutItsFolder(t *testing.T) {
+	dir, saved, home := composeTrial(t, "", "HERE/compose down", "")
+	runCLI(t, "go", dir, "run", "trial.toml", "--no-synthesis")
+	put(t, dir+"online", "")
+	put(t, home()+"/other.txt", "mine")
+	py, gov := runCLI(t, "py", dir, printedCleanup...), runCLI(t, "go", dir, printedCleanup...)
+	same(t, "refused", py, gov, nil)
+	if gov.code != 1 || !strings.Contains(gov.stdout, "the cleanup was not run") || projects(dir) != 1 || teardownStatus(dir) == "ok" ||
+		!here(saved+"/done.txt") || !here(home()+"/other.txt") {
+		t.Errorf("%d projects, %s: %+v", projects(dir), teardownStatus(dir), gov)
+	}
+	if status := runCLI(t, "go", dir, "status", "trial.toml"); status.code != 1 || !strings.Contains(status.stdout, "CLEANUP NOT CONFIRMED") {
+		t.Errorf("status: %+v", status)
+	}
+	_ = os.RemoveAll(home())
+	if runCLI(t, "py", dir, printedCleanup...); projects(dir) != 0 || teardownStatus(dir) != "ok" {
+		t.Error("the folder is free again")
+	}
+}
+
+// TestParityOwedChecksInTheFirstFolder: ajx was stopped in a check. The same
+// command asks the checks again, and they find what the worker made.
+func TestParityOwedChecksInTheFirstFolder(t *testing.T) {
+	for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
+		t.Run(order[0]+" "+order[1], func(t *testing.T) {
+			dir, saved, home := composeTrial(t, "HERE/compose ps && { test -e HERE/second || { touch HERE/at; sleep 30; }; }", "", "")
+			data, _ := os.ReadFile(dir + "trial.toml")
+			put(t, dir+"trial.toml", strings.Replace(string(data), "[[teardown]]\nrun = ''''''\n", "", 1))
+			cmd := startCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis")
+			appears(t, dir+"at")
+			_ = cmd.Process.Signal(syscall.SIGINT)
+			_ = cmd.Wait()
+			put(t, dir+"second", "")
+			r := runCLI(t, order[1], dir, "run", "trial.toml", "--no-synthesis")
+			if got := util.S(readJSON(dir + "own/runs/a-r1/verify.json")["outcome"]); got != "succeeded" || !here(saved+"/done.txt") || here(home()) {
+				t.Errorf("%s: %s%s", got, r.stdout, r.stderr)
+			}
+		})
+	}
+}
+
+// TestParityKilledInAnOwedCleanup: the files are at their first path when ajx is
+// killed. The next command goes on from there.
+func TestParityKilledInAnOwedCleanup(t *testing.T) {
+	for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
+		t.Run(order[0]+" "+order[1], func(t *testing.T) {
+			dir, saved, home := composeTrial(t, "", "test ! -e HERE/hang || { touch HERE/at; sleep 30; }; HERE/compose down", "")
+			runCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis")
+			put(t, dir+"hang", "")
+			cmd := startCLI(t, order[0], dir, printedCleanup...)
+			appears(t, dir+"at")
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			if !here(home()+"/done.txt") || here(saved) {
+				t.Fatal("the files are not at their first path")
+			}
+			_ = os.Remove(dir + "hang")
+			put(t, dir+"online", "")
+			r := runCLI(t, order[1], dir, printedCleanup...)
+			if projects(dir) != 0 || teardownStatus(dir) != "ok" || !here(saved+"/done.txt") || here(home()) {
+				t.Errorf("%d projects, %s: %s%s", projects(dir), teardownStatus(dir), r.stdout, r.stderr)
+			}
+		})
+	}
+}
+
+// TestParityOwedCleanupWithAnotherShell: a variable that only the person's shell
+// sets is another one than when the attempt was made. The cleanup says so, by
+// name, and runs.
+func TestParityOwedCleanupWithAnotherShell(t *testing.T) {
+	for _, first := range []string{"py", "go"} {
+		t.Run(first, func(t *testing.T) {
+			dir := printedTrial(t, "true", "true", "test -e HERE/online && echo ${STACK_NAME:-none} $LATER >> HERE/ran", "")
+			stack := "hunter-one"
+			run := func(which string, args ...string) result {
+				said, code := output(t, which, dir, "STACK_NAME="+stack, args...)
+				return result{code: code, stdout: said}
+			}
+			run(first, "run", "trial.toml", "--no-synthesis")
+			put(t, dir+"online", "")
+			_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+				if text, _ := os.ReadFile(path); strings.Contains(string(text), "hunter-one") {
+					t.Errorf("%s holds the value", path)
+				}
+				return err
+			})
+			const told = "WARNING the cleanup uses STACK_NAME, and its value"
+			if r := run("go", printedCleanup...); strings.Contains(r.stdout, "WARNING the cleanup") || teardownStatus(dir) != "ok" {
+				t.Errorf("the same shell: %+v", r)
+			}
+			stack = "hunter-two"
+			py, gov := run("py", printedCleanup...), run("go", printedCleanup...)
+			same(t, "another shell", py, gov, nil)
+			if !strings.Contains(gov.stdout, told) || strings.Contains(gov.stdout, "hunter-") || teardownStatus(dir) != "ok" {
+				t.Errorf("another shell: %+v", gov)
+			}
+		})
+	}
+}
