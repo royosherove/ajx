@@ -1138,6 +1138,98 @@ def renewal_notes():
     return sorted(notes)
 
 
+# What a run writes can hold a copy of a file that git ignores by its path, a sign-in, or what the agent printed. So
+# a folder that ajx makes says itself that git leaves it out. The same texts and rules as internal/util/gitignore.go.
+_IGNORE_MARK = "# ajx made this file"
+_IGNORE_ALL = (_IGNORE_MARK + ": what ajx keeps here can hold secrets, such as copies of your files and what the\n"
+               "# agent printed, so git leaves this folder out. To commit it, delete the line below and keep this file.\n*\n")
+_IGNORE_AGENT = _IGNORE_MARK + ": git leaves out the agent's own folders here, which can hold a sign-in.\n"
+_IGNORE_LOCK = threading.Lock()
+
+
+def own_folder(folder, ours=False, top=None, mode=0o777, siblings=False):
+    """Make a folder of ajx's own, and have git leave it out. A folder that was there already stays as it is, unless
+    `ours`: its name or its records say that ajx made it. A .gitignore that is there is never changed, and a folder
+    git tracks files of is a person's choice. `top`: the output folder it lies in; the choice made for that one counts.
+    `siblings`: reports tracked in a folder beside it are that choice too. Returns what a person should hear, or ""."""
+    folder, made = Path(folder), False
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        folder.mkdir(mode)
+        made = True
+    except FileExistsError:
+        if not folder.is_dir():
+            raise
+    if not (made or ours) or os.path.lexists(folder / ".gitignore") or top and _ignore_marked(top):
+        return ""
+    tracked = _tracked_by_git(top or folder, siblings)
+    if tracked:
+        return (f"git tracks reports in or beside {folder}, so ajx does not keep it out of git; look for secrets in it "
+                "before you commit it" if made else "")
+    try:
+        fh = open(folder / ".gitignore", "x", encoding="ascii")
+    except FileExistsError:   # another ajx was faster
+        return ""
+    try:
+        with fh:
+            fh.write(_IGNORE_ALL)
+    except BaseException:   # an empty one, as on a full disk, would stand for a person's choice
+        (folder / ".gitignore").unlink()
+        raise
+    return (f"git leaves {folder} out, as reports can hold secrets. To commit them, see the .gitignore in it"
+            if tracked is False else "")
+
+
+def default_output(out):
+    """`ajx-reports/<product>/<id>` is ajx's own place, also when an older ajx made it. A repository of that name is not."""
+    place = Path(out).parent.parent
+    return place.name == "ajx-reports" and not os.path.lexists(place / ".git")
+
+
+def agent_folders(root, folders):
+    """Make the workspace root. When ajx made it, inside a repository, git leaves out the agent's own folders in it.
+    The workspace is not among them: git would then find nothing in it for the agent either."""
+    root = Path(root)
+    with _IGNORE_LOCK:   # attempts prepare in parallel
+        made = not root.exists()
+        root.mkdir(parents=True, exist_ok=True)
+        if made and in_repository(root) or _ignore_marked(root):
+            with open(root / ".gitignore", "a", encoding="utf-8") as fh:
+                fh.write(("" if fh.tell() else _IGNORE_AGENT) + "".join(f"/{Path(f).name}/\n" for f in folders))
+
+
+def _ignore_marked(folder):
+    try:
+        with open(Path(folder) / ".gitignore", "rb") as fh:
+            return fh.read(len(_IGNORE_MARK)) == _IGNORE_MARK.encode()
+    except OSError:
+        return False
+
+
+def in_repository(folder):
+    folder = Path(os.path.realpath(folder))   # resolve() fails on a link to itself before Python 3.13
+    return any(os.path.lexists(above / ".git") for above in (folder, *folder.parents))
+
+
+def _tracked_by_git(folder, siblings):
+    """Whether git tracks a file in folder, or with `siblings` the reports in a folder beside it. None: git was not
+    asked or gave no answer, as outside a repository."""
+    folder = Path(os.path.realpath(folder))   # resolve() fails on a link to itself before Python 3.13
+    if not in_repository(folder.parent):
+        return None   # and no question: on a Mac without its developer tools `git` opens a window
+    env = {k: v for k, v in os.environ.items() if not re.fullmatch("GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)", k)}   # a hook's
+    try:
+        listed = subprocess.run(["git", "-c", "core.fsmonitor=false", "ls-files", "-z"], cwd=folder.parent, env=env,
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if listed.returncode != 0:
+        return None
+    names = [os.fsdecode(name).split("/") for name in listed.stdout.split(b"\0")]
+    return any(len(n) > 1 and n[0] == folder.name or siblings and len(n) == 2 and n[1] == "matrix-plan.json"
+               for n in names)
+
+
 def _drain(stream, tail, over):
     """Read a command's output until it is closed or `over` is set, then close this end: a child
     that left the group and still writes gets a broken pipe, and nothing is read for it."""

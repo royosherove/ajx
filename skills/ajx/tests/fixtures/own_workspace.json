@@ -1,6 +1,6 @@
 {
  "comment": "Used by the Go and the Python suite: what a worker does with git or a Python environment in its workspace never reaches the person's own. @R@ is the test's folder; `make` builds it (exit 77: this git cannot), `work` runs in the workspace.",
- "snapshot": "for d in @PERSONS@; do cd \"@R@/$d\" && echo \"== $d\" && if [ -e .git ]; then git log --all --oneline; git symbolic-ref HEAD; git ls-files -s; git stash list; git status --short; git worktree list; fi; find . -name .git -prune -o -name ws -prune -o -name __pycache__ -prune -o -type f -exec cksum {} + | sort; done 2>&1",
+ "snapshot": "for d in @PERSONS@; do cd \"@R@/$d\" && echo \"== $d\" && if [ -e .git ]; then git log --all --oneline; git symbolic-ref HEAD; git ls-files -s; git stash list; git status --short -- . ':!ws'; git worktree list; fi; find . -name .git -prune -o -name ws -prune -o -name __pycache__ -prune -o -type f -exec cksum {} + | sort; done 2>&1",
  "cases": [
   {
    "name": "normal clone",

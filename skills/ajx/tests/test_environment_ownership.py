@@ -500,7 +500,9 @@ auth = "test"
         self.assertTrue(run.done("archive"), run.state["stages"])
         self.assertTrue(run.state["environment_cleanup"]["confirmed"])
         self.assertEqual((run.run_dir / "workspace/host-owned.txt").read_text(), "host|setup|worker")
-        self.assertFalse((Path(run.state["archived"]["config_dir"]) / "auth.json").exists())
+        self.assertEqual(set(run.state["archived"]), {"workspace"})   # nothing of the worker's home and config folder is kept
+        self.assertFalse(any(path.exists() for path in paths.values()))
+        self.assertEqual(list(run.run_dir.rglob("auth.json")), [])
 
 
 if __name__ == "__main__":
