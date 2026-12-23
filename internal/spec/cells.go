@@ -1,0 +1,297 @@
+package spec
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/royosherove/ajx/internal/plugin"
+	"github.com/royosherove/ajx/internal/util"
+)
+
+// cellKeys are the keys of a [[cells]] table that ajx reads. "group" is ajx's
+// own, for a models list.
+var cellKeys = []string{"id", "harness", "model", "models", "effort", "config", "args", "env", "auth", "runner", "environment",
+	"agent_configuration", "shell_startup", "permission_mode", "permission_args", "group"}
+
+// limitKeys: where a misspelt key is refused, because the worker would start
+// with other rights or signed in otherwise. The keys that say where it runs are
+// SettingProblems' own.
+var limitKeys = []string{"permission_mode", "permission_args", "auth", "config"}
+
+func levenshtein(a, b []rune) int {
+	row := make([]int, len(b)+1)
+	for j := range row {
+		row[j] = j
+	}
+	for i, x := range a {
+		last := row[0]
+		row[0] = i + 1
+		for j, y := range b {
+			cost := 1
+			if x == y {
+				cost = 0
+			}
+			last, row[j+1] = row[j+1], min(row[j+1]+1, row[j]+1, last+cost)
+		}
+	}
+	return row[len(b)]
+}
+
+// nearKey is the cell key that key looks like a misspelling of, or "".
+func nearKey(key string) string {
+	plain := []rune(strings.ReplaceAll(strings.ToLower(key), "-", "_"))
+	best, found := 3, ""
+	for _, k := range cellKeys {
+		most := 2
+		if len(k) < 6 {
+			most = 1
+		}
+		if d := levenshtein(plain, []rune(k)); k != "group" && d <= most && d < best {
+			best, found = d, k
+		}
+	}
+	return found
+}
+
+func unknownKeys(cell M) []string {
+	var out []string
+	for _, key := range util.SortedKeys(cell) {
+		if !util.Contains(cellKeys, key) {
+			out = append(out, key)
+		}
+	}
+	return out
+}
+
+func declared(sp M, name string) bool {
+	_, ok := util.MapOr(sp["adapters"])[name]
+	return ok
+}
+
+// shipped: ajx knows how this agent is started, a built-in one or one declared
+// in the trial.
+func shipped(sp M, name string) bool {
+	return declared(sp, name) || plugin.Source("harness", name) == "builtin"
+}
+
+// Takes reports whether the worker's command depends on this cell key (model,
+// effort, permission_mode, permission_args). True also where ajx cannot tell:
+// an agent added by a plugin.
+func Takes(sp, cell M, key string) bool {
+	name := util.S(cell["harness"])
+	h, err := HarnessFor(sp, name)
+	if err != nil || h.Base().Takes == nil || util.Contains(h.Base().Takes, key) {
+		return true
+	}
+	return declared(sp, name) && slices.ContainsFunc(util.Strings(cell["args"]),
+		func(a string) bool { return strings.Contains(a, "{"+key+"}") })
+}
+
+// promptArgument is what can go wrong with the task text as an argument of the
+// cell's agent (builtin.Declarative.PromptArgument).
+func promptArgument(sp, cell M) (kind, problem string) {
+	h, err := HarnessFor(sp, util.S(cell["harness"]))
+	if err != nil {
+		return "", ""
+	}
+	if asked, ok := h.(interface {
+		PromptArgument(string, []string) (string, string)
+	}); ok {
+		return asked.PromptArgument(util.S(util.Get(sp, "task", "prompt_text")), util.Strings(cell["args"]))
+	}
+	return "", ""
+}
+
+// cellProblem is why a run of this cell must not start, or nil: a key that
+// limits the worker and would do nothing, a misspelt key, or a task text that
+// cannot be passed. A finished folder can still be read.
+func cellProblem(sp, cell M) error {
+	id, name := PyStr(cell["id"]), util.S(cell["harness"])
+	if shipped(sp, name) {
+		for _, key := range unknownKeys(cell) {
+			if near := nearKey(key); util.Contains(limitKeys, near) {
+				return Errorf("cell %s: %s is not a cell key, so it would do nothing; did you mean %s?", id, Repr(key), Repr(near))
+			}
+		}
+	}
+	mode, args := cell["permission_mode"], cell["permission_args"]
+	if _, ok := mode.(string); !ok && mode != nil {
+		return Errorf("cell %s: permission_mode must be a string", id)
+	}
+	if args != nil {
+		list, ok := args.([]any)
+		for _, a := range list {
+			if _, isText := a.(string); !isText {
+				ok = false
+			}
+		}
+		if !ok {
+			return Errorf("cell %s: permission_args must be a list of strings", id)
+		}
+	}
+	for _, key := range []string{"permission_mode", "permission_args"} {
+		if v := cell[key]; v == nil || v == "" || v == "bypassPermissions" || Takes(sp, cell, key) { // full approval is what it gets
+			continue
+		}
+		if declared(sp, name) {
+			return Errorf("cell %s: [adapters.%s] has no place for %s, so it would not limit the worker; put the options "+
+				"in execute or in the cell's args", id, name, key)
+		}
+		other, example := "permission_args", "a list of its own options"
+		if key == "permission_args" {
+			other, example = "permission_mode", `for example "plan"`
+		}
+		return Errorf("cell %s: %s does not take %s, so the worker would get full approval; for %s set %s "+
+			"(%s), or remove the key", id, name, key, name, other, example)
+	}
+	if kind, problem := promptArgument(sp, cell); kind == "long" {
+		return Errorf(`cell %s: %s; set prompt_via = "stdin" or use {prompt_file} in [adapters.%s]`, id, problem, name)
+	}
+	return nil
+}
+
+// workerCommand is what decides the command a cell's worker is started with,
+// without what its agent does not take.
+func workerCommand(sp, cell M) string {
+	given := func(key string, def any) any {
+		if v := cell[key]; v != nil && v != "" && Takes(sp, cell, key) {
+			return v
+		}
+		return def
+	}
+	var config, auth any
+	auth = cell["auth"]
+	if h, err := HarnessFor(sp, util.S(cell["harness"])); err == nil {
+		if h.Base().CleanSupported || EnvironmentFor(sp, cell) != nil {
+			config = cell["config"]
+		}
+		if !util.Truthy(auth) {
+			auth = h.Base().DefaultAuthName()
+		}
+	}
+	runner := util.Or(util.Or(cell["runner"], sp["runner"]), "local")
+	if name, ok := runner.(string); ok {
+		runner = M{"type": name}
+	}
+	env := M{}
+	for _, table := range []any{sp["env"], cell["env"]} {
+		for k, v := range util.MapOr(table) {
+			env[k] = PyStr(v)
+		}
+	}
+	text, _ := json.Marshal([]any{cell["harness"], given("model", nil), given("effort", nil), given("permission_mode", "bypassPermissions"),
+		given("permission_args", nil), config, cell["args"], env, auth, runner, cell["environment"], cell["agent_configuration"],
+		cell["shell_startup"]})
+	return string(text)
+}
+
+// groups keeps the cells of each text in the order the texts came up.
+type groups struct {
+	order []string
+	cells map[string][]string
+}
+
+func (g *groups) add(text, id string) {
+	if g.cells == nil {
+		g.cells = map[string][]string{}
+	}
+	if g.cells[text] == nil {
+		g.order = append(g.order, text)
+	}
+	g.cells[text] = append(g.cells[text], id)
+}
+
+func namedCells(ids []string) string {
+	if len(ids) > 1 {
+		return "cells " + strings.Join(ids, ", ")
+	}
+	return "cell " + strings.Join(ids, ", ")
+}
+
+// CellWarnings names cell settings that change nothing: a key the agent does
+// not take, an unknown key, cells that start the same command, and a task text
+// that a declared agent may read as an option.
+func CellWarnings(sp M, plan []PlanItem) []string {
+	planned := map[string]bool{}
+	for _, it := range plan {
+		planned[util.Str(it.Cell["id"])] = true
+	}
+	var ignored, unknown, options groups
+	var same []string
+	byCommand := map[string][]M{}
+	for _, c := range util.Maps(sp["cells"]) {
+		id, name := util.Str(c["id"]), util.S(c["harness"])
+		if !planned[id] {
+			continue
+		}
+		for _, key := range []string{"model", "effort"} {
+			if !util.Truthy(c[key]) || Takes(sp, c, key) {
+				continue
+			}
+			why := fmt.Sprintf("%s takes no %s setting", name, key)
+			if declared(sp, name) {
+				why = fmt.Sprintf("[adapters.%s] has no %s_args", name, key)
+			}
+			ignored.add(key+" has no effect in %s: "+why, id)
+		}
+		if shipped(sp, name) {
+			for _, key := range unknownKeys(c) {
+				if !misspelt(key, "environment") && !misspelt(key, "agent_configuration") && !misspelt(key, "runner") {
+					unknown.add(key, id)
+				}
+			}
+		}
+		if kind, problem := promptArgument(sp, c); kind == "option" {
+			options.add(fmt.Sprintf(`%s; give it the text another way in [adapters.%s]: prompt_via = "stdin" without {prompt}, `+
+				`or {prompt_file}`, problem, name), id)
+		}
+		command := workerCommand(sp, c)
+		if byCommand[command] == nil {
+			same = append(same, command)
+		}
+		byCommand[command] = append(byCommand[command], c)
+	}
+	var out []string
+	for _, text := range ignored.order {
+		out = append(out, strings.Replace(text, "%s", namedCells(ignored.cells[text]), 1))
+	}
+	for _, key := range unknown.order {
+		hint := ""
+		if near := nearKey(key); near != "" {
+			hint = "; did you mean " + Repr(near) + "?"
+		}
+		out = append(out, fmt.Sprintf("%s in %s is not a cell key that ajx knows, so it has no effect%s", Repr(key),
+			namedCells(unknown.cells[key]), hint))
+	}
+	for _, text := range options.order {
+		out = append(out, namedCells(options.cells[text])+": "+text)
+	}
+	for _, command := range same {
+		group := byCommand[command]
+		if len(group) < 2 {
+			continue
+		}
+		var ids, keys []string
+		for _, c := range group {
+			ids = append(ids, util.Str(c["id"]))
+		}
+		for _, key := range []string{"model", "effort", "config"} {
+			if slices.ContainsFunc(group, func(c M) bool { return util.S(c[key]) != util.S(group[0][key]) }) {
+				keys = append(keys, key)
+			}
+		}
+		why := ""
+		if len(keys) > 0 {
+			verb := "differs"
+			if len(keys) > 1 {
+				verb = "differ"
+			}
+			why = fmt.Sprintf(" (%s %s, and %s does not take that)", strings.Join(keys, " and "), verb, util.S(group[0]["harness"]))
+		}
+		out = append(out, fmt.Sprintf("%s start the same command%s: a difference between their results is chance, not a setting",
+			namedCells(ids), why))
+	}
+	return out
+}

@@ -131,7 +131,17 @@ func TestSaveWritesTheFileAndThePromptAndRecordsTheChange(t *testing.T) {
 
 func TestAnOutputFolderWithAttemptsTakesOnlyMoreAttemptsNewWorkersOrAnotherFolder(t *testing.T) {
 	d := newDemo(t, "0")
-	d.recordAttempt()
+	out := d.recordAttempt()
+	m := d.model()
+	psub(m, "reporter").Set("model", "demo-model")
+	original, _ := os.ReadFile(d.trial)
+	if _, err := save(d.trial, m, d.sha(), d.promptSha()); err != nil { // no reporter has reported yet: another may
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(d.trial, original, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeJSONFile(t, filepath.Join(out, "runs", "demo-r1", "asks.json"), M{"extraction_status": "ok"})
 	for i, edit := range []func(m *planedit.Dict){
 		func(m *planedit.Dict) { pworker(m, 0).Set("model", "other") },
 		func(m *planedit.Dict) { pcheck(m, 0).Set("expect_exit", int64(3)) },
@@ -144,7 +154,7 @@ func TestAnOutputFolderWithAttemptsTakesOnlyMoreAttemptsNewWorkersOrAnotherFolde
 			t.Fatalf("edit %d: %v", i, err)
 		}
 	}
-	m := d.model()
+	m = d.model()
 	psub(m, "run").Set("attempts", int64(2))
 	extra := planedit.DeepCopy(pworker(m, 0)).(*planedit.Dict)
 	extra.Set("id", "demo-two")

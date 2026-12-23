@@ -1161,7 +1161,11 @@ func WorkerProblem(state M) string {
 	case hasCode && code < 0:
 		return fmt.Sprintf("the worker was ended by signal %.0f", -code)
 	case hasCode && code != 0:
-		return fmt.Sprintf("the worker exited with an error (exit %.0f)", code)
+		problem := fmt.Sprintf("the worker exited with an error (exit %.0f)", code)
+		if cause := util.S(ex["argument_problem"]); cause != "" {
+			problem += "; " + cause
+		}
+		return problem
 	case status == "error":
 		return "running the worker failed"
 	case strings.HasPrefix(stop, "exit_"):

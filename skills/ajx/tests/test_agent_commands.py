@@ -1,0 +1,234 @@
+"""What reaches an agent: the task text as text, a long text, and the cell's own settings. The agents are
+stand-ins that read their command line as the real programs do (fixtures/agent-standin)."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "lib"))
+
+import _guard  # noqa: F401, E402  (no test starts a real agent program)
+import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables)
+from ajx import render, spec as specmod  # noqa: E402
+
+PROGRAMS = {"kiro-cli": "kiro-cli", "gemini-cli": "gemini", "cursor-agent": "cursor-agent", "copilot-cli": "copilot",
+            "codex": "codex", "other": "other"}
+OTHER = '[adapters.other]\nexecute = ["other", "{prompt}"]\nversion = ["other", "--version"]\n'
+BULLETS = "- Create made.txt\n- Then stop\n"
+FRONT = "---\ntitle: a task\n---\nCreate made.txt\n"
+
+
+class AgentCommandsTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="ajx-agent-commands-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.bin, self.record = self.root / "bin", self.root / "record.jsonl"
+        self.bin.mkdir()
+        for program in PROGRAMS.values():
+            shutil.copy(ROOT / "tests" / "fixtures" / "agent-standin", self.bin / program)
+        (self.bin / "python3").symlink_to(sys.executable)
+
+    def trial(self, cells, prompt="Create made.txt\n", reporter="kiro-cli", name="t"):
+        folder = self.root / name
+        folder.mkdir(exist_ok=True)
+        (folder / "task-prompt.md").write_text(prompt, encoding="utf-8")
+        path = folder / "trial.toml"
+        path.write_text(f"""
+[trial]
+id = "t"
+product = "demo"
+workspace_root = {json.dumps(str(self.root / "ws"))}
+output_dir = "out"
+timeout_seconds = 60
+shell_startup = "skip"
+[task]
+prompt_file = "task-prompt.md"
+[[verify]]
+name = "made"
+run = "test -f made.txt"
+[reporter]
+harness = "{reporter}"
+{OTHER}
+{cells}
+""", encoding="utf-8")
+        return path
+
+    def ajx(self, *args, **env):
+        done = subprocess.run([sys.executable, "-I", str(ROOT / "bin" / "ajx"), *map(str, args)], capture_output=True, text=True,
+                              timeout=120, stdin=subprocess.DEVNULL,
+                              env={**os.environ, "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+                                   "STANDIN_REC": str(self.record), **env})
+        return done.returncode, done.stdout + done.stderr
+
+    def calls(self):
+        lines = self.record.read_text(encoding="utf-8").splitlines() if self.record.exists() else []
+        self.record.unlink(missing_ok=True)
+        return [json.loads(line) for line in lines]
+
+    def state(self, trial, run):
+        return json.loads((trial.parent / "out" / "runs" / run / "state.json").read_text())
+
+    def test_a_text_that_starts_with_a_dash_reaches_every_agent(self):
+        for name in ("kiro-cli", "gemini-cli", "cursor-agent", "copilot-cli", "codex"):
+            for kind, text in (("bullets", BULLETS), ("front", FRONT), ("long", "- made.txt " + "word " * 40_000)):
+                with self.subTest(agent=name, text=kind):
+                    trial = self.trial(f'[[cells]]\nid = "c"\nharness = "{name}"\n', text, name=f"{name}-{kind}")
+                    code, said = self.ajx("run", trial, "--stages", "prepare,execute,verify,teardown")
+                    worker = self.calls()[0]
+                    self.assertEqual((code, worker["prompt"].strip()), (0, text.strip()), said)
+                    self.assertEqual(json.loads((trial.parent / "out/runs/c-r1/verify.json").read_text())["outcome"], "succeeded")
+                    self.assertNotIn("word word", json.dumps(self.state(trial, "c-r1")))
+
+    def test_an_ordinary_text_stays_an_argument(self):
+        for name, flag in (("kiro-cli", []), ("gemini-cli", ["-p"]), ("cursor-agent", []), ("copilot-cli", ["-p"])):
+            trial = self.trial(f'[[cells]]\nid = "c"\nharness = "{name}"\n', name=name)
+            self.ajx("run", trial, "--stages", "prepare,execute")
+            worker = self.calls()[0]
+            at = worker["argv"].index("<prompt>")
+            self.assertEqual((worker["stdin"], worker["argv"][at - len(flag):at]), (False, flag), name)
+
+    def test_the_cells_own_args_can_end_the_options(self):
+        for prompt, extra in ((BULLETS, ""), ("Create made.txt\n", 'permission_args = ["--trust-tools=fs_read"]')):
+            trial = self.trial(f'[[cells]]\nid = "c"\nharness = "kiro-cli"\nargs = ["--"]\n{extra}\n', prompt, name="d" + str(len(extra)))
+            self.ajx("run", trial, "--stages", "prepare,execute")
+            self.assertEqual(self.calls()[0]["prompt"].strip(), prompt.strip())
+
+    def test_a_plugin_that_builds_on_an_agent_answers_for_itself(self):
+        cell = '[[cells]]\nid = "{0}"\nharness = "team"\nauth = "inherit"\npermission_mode = "plan"\neffort = "{0}"\n'
+        trial = self.trial(cell.format("low") + cell.format("high"))
+        (trial.parent / "plugins").mkdir()
+        (trial.parent / "plugins" / "team.py").write_text(
+            "from ajx.builtin.gemini_cli import GeminiCli\nfrom ajx.plugins import register\n"
+            "@register('harness', 'team')\nclass Team(GeminiCli):\n    pass\n")
+        code, said = self.ajx("validate", trial)
+        self.assertEqual(code, 0, said)
+        self.assertNotIn("has no effect", said)
+        self.assertNotIn("same command", said)
+
+    def test_a_long_kiro_run_ends_with_its_asks(self):
+        trial = self.trial('[[cells]]\nid = "c"\nharness = "kiro-cli"\n')
+        code, said = self.ajx("run", trial, "--no-synthesis", STANDIN_CALLS="250")
+        worker, narrator, reporter = self.calls()
+        self.assertGreater(len(reporter["prompt"]), 131_072)
+        self.assertGreater(len(narrator["prompt"]), 131_072)
+        run = trial.parent / "out" / "runs" / "c-r1"
+        self.assertEqual((code, json.loads((run / "asks.json").read_text())["extraction_status"]), (0, "ok"), said)
+        self.assertIn("self-narrated", self.state(trial, "c-r1")["journey_provenance"])
+
+    def test_codex_tells_its_own_journey(self):
+        trial = self.trial('[[cells]]\nid = "c"\nharness = "codex"\n', reporter="codex")
+        code, said = self.ajx("run", trial, "--no-synthesis")
+        self.assertEqual((code, len(self.calls())), (0, 3), said)
+        self.assertIn("self-narrated", self.state(trial, "c-r1")["journey_provenance"])
+
+    def test_another_reporter_takes_over_until_one_has_reported(self):
+        cells = '[[cells]]\nid = "c"\nharness = "kiro-cli"\n'
+        self.trial(cells)
+        code, said = self.ajx("run", self.trial(cells), "--no-synthesis", STANDIN_FAIL="kiro-cli")
+        self.calls()
+        trial = self.trial(cells, reporter="codex")
+        run = trial.parent / "out" / "runs" / "c-r1"
+        self.assertNotEqual(json.loads((run / "asks.json").read_text())["extraction_status"], "ok", said)
+        code, said = self.ajx("run", trial, "--stages", "extract,measure,render", "--no-synthesis")
+        self.assertEqual((code, [c["program"] for c in self.calls()]), (0, ["codex"]), said)
+        self.assertEqual(json.loads((run / "asks.json").read_text())["extraction_status"], "ok")
+        self.assertEqual(json.loads((run / "run.json").read_text())["reporter"]["harness"], "codex")
+        code, said = self.ajx("run", self.trial(cells), "--no-synthesis")
+        self.assertEqual((code, self.calls()), (2, []), said)
+        self.assertIn("reporter harness: 'codex' -> 'kiro-cli'", said)
+
+    def test_a_setting_without_effect_is_named_and_is_no_difference(self):
+        trial = self.trial("".join(f'[[cells]]\nid = "{i}"\nharness = "cursor-agent"\neffort = "{e}"\n' for i, e in
+                                   (("one", "low"), ("two", "high"))))
+        words = ("effort has no effect in cells one, two: cursor-agent takes no effort setting",
+                 "cells one, two start the same command (effort differs, and cursor-agent does not take that)")
+        for args in (["validate", trial], ["doctor", "--offline", trial], ["run", trial, "--stages", "prepare,execute"],
+                     ["run", trial, "--dry-run"]):
+            said = self.ajx(*args)[1]
+            for text in words:
+                self.assertIn(text, said, args)
+        one, two = self.calls()
+        self.assertEqual(one["argv"], two["argv"])
+        self.ajx("run", trial, "--no-synthesis")
+        record = json.loads((trial.parent / "out/runs/one-r1/run.json").read_text())
+        self.assertNotIn("effort", record["agent"]["settings"])
+        self.assertIn("effort was set for this cell, and cursor-agent does not take it: the worker ran without it", record["limitations"])
+
+    def test_kiro_gets_the_permissions_of_the_cell_and_no_others(self):
+        for value, want in (('["--trust-tools=fs_read"]', ["--trust-tools=fs_read"]), ("[]", [])):
+            trial = self.trial(f'[[cells]]\nid = "c"\nharness = "kiro-cli"\npermission_args = {value}\n', name="p" + str(len(want)))
+            code, said = self.ajx("run", trial, "--no-synthesis")
+            argv = self.calls()[0]["argv"]
+            self.assertEqual((code, [a for a in argv if "trust" in a]), (0, want), said)
+            self.assertIn("--no-interactive", argv)
+            allowed = json.loads((trial.parent / "out/runs/c-r1/run.json").read_text())["constraints"]["authorized_operations"]
+            self.assertIn("permission_args: " + value, allowed[0])
+        cell = {"permission_mode": "plan"}   # a run of an older ajx, which dropped the key
+        self.assertIn("all tool calls", render.authorized_operations(cell, None, ["codex", "--dangerously-bypass-approvals-and-sandbox"]))
+        self.assertIn("plan", render.authorized_operations(cell, None, ["claude", "--permission-mode", "plan"]))
+
+    def test_a_key_that_would_not_limit_the_worker_is_refused(self):
+        for harness, line, words in (
+                ("codex", 'permission_mode = "plan"', "codex does not take permission_mode, so the worker would get full approval"),
+                ("gemini-cli", 'permission_mode = "plan"', "for gemini-cli set permission_args"),
+                ("claude-code", 'permission_args = ["--x"]', 'for claude-code set permission_mode (for example "plan")'),
+                ("other", 'permission_mode = "plan"', "[adapters.other] has no place for permission_mode"),
+                ("claude-code", 'permision_mode = "plan"', "did you mean 'permission_mode'?"),
+                ("claude-code", 'Auth = "inherit"', "did you mean 'auth'?"),
+                ("kiro-cli", 'permission-args = ["--trust-tools="]', "did you mean 'permission_args'?"),
+                ("kiro-cli", 'permission_args = "--trust-tools="', "permission_args must be a list of strings")):
+            with self.subTest(harness=harness, line=line):
+                trial = self.trial(f'[[cells]]\nid = "c"\nharness = "{harness}"\n{line}\n')
+                for args in (["validate", trial], ["doctor", "--offline", trial], ["run", trial]):
+                    code, said = self.ajx(*args)
+                    self.assertEqual(code, 2, said)
+                    self.assertIn(f"cell c: ", said)
+                    self.assertIn(words, said)
+                self.assertEqual(self.calls(), [])
+                specmod.load(trial, cleanup_only=True)   # what is finished stays readable
+                specmod.load(trial, starts=False)
+
+    def test_a_key_ajx_does_not_know_is_named(self):
+        trial = self.trial('[[cells]]\nid = "c"\nharness = "kiro-cli"\nretries = 3\nmode = "fast"\n')
+        code, said = self.ajx("validate", trial)
+        self.assertEqual(code, 0, said)
+        self.assertIn("'retries' in cell c is not a cell key that ajx knows, so it has no effect\n", said)
+        self.assertIn("'mode' in cell c is not a cell key that ajx knows, so it has no effect; did you mean 'model'?", said)
+
+    def test_a_declared_agent_that_gets_the_text_as_an_argument(self):
+        cells = '[[cells]]\nid = "c"\nharness = "other"\n'
+        trial, cause = self.trial(cells, BULLETS), 'the task text starts with "-" and is passed as an argument, so other may read it as an option'
+        for args in (["validate", trial], ["doctor", "--offline", trial]):
+            self.assertIn(f"WARNING cell c: {cause}", self.ajx(*args)[1])
+        code, said = self.ajx("run", trial, "--no-synthesis")
+        self.assertIn(f"[c-r1] the worker exited with an error (exit 2); {cause}", said)
+        self.assertIn(f"failed: the worker exited with an error (exit 2); {cause}", said)
+        path = self.trial(cells, BULLETS, name="fixed")
+        path.write_text(path.read_text().replace('"{prompt}"', '"--", "{prompt}"'))
+        self.assertNotIn("option", self.ajx("validate", path)[1])
+        self.calls()
+        self.ajx("run", path, "--no-synthesis")
+        self.assertEqual(self.calls()[0]["prompt"], BULLETS)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux limits one argument")
+    def test_a_text_too_long_for_a_declared_agent_is_refused_before_the_run(self):
+        trial = self.trial('[[cells]]\nid = "c"\nharness = "other"\n', "x" * 131_072)
+        for args in (["validate", trial], ["doctor", "--offline", trial], ["run", trial]):
+            code, said = self.ajx(*args)
+            self.assertEqual(code, 2, said)
+            self.assertIn("Linux takes at most 131071", said)
+        trial.with_name("task-prompt.md").write_text("x" * 131_071)
+        self.assertEqual(self.ajx("run", trial, "--stages", "prepare,execute")[0], 0)
+        self.assertEqual(len(self.calls()[0]["prompt"]), 131_071)
+
+
+if __name__ == "__main__":
+    unittest.main()

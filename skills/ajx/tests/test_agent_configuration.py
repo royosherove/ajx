@@ -460,7 +460,7 @@ class ProfileTests(unittest.TestCase):
                 ctx, manifest = self.prepared(harness, "none")
                 captured = self.capture(harness, ctx)
                 self.assertEqual(manifest["skills"]["entries"], [])
-                self.assertEqual(captured.get("stdin_data", ctx["prompt_text"]), ctx["prompt_text"])
+                self.assertEqual(captured.get("stdin_data") or ctx["prompt_text"], ctx["prompt_text"])
                 if harness.name == "codex":
                     self.assertIn("skills.config=[]", captured["argv"])
                     self.assertIn("skills.bundled.enabled=false", captured["argv"])
