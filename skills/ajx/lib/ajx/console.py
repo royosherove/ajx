@@ -1250,6 +1250,8 @@ def _run_view(spec, out, rid, planned, feed_limit):
             ("report", "report.html"), ("journey", "pretty-journey.html"), ("asks", "asks.md"),
             ("journey_md", "journey.md")) if (d / name).is_file()},
         "recovery": _recovery(d, marks, teardown, env_cleanup),
+        "teardown_owed": (st.get("teardown") or {}).get("owed") or [],
+        "teardown_by_hand": bool((st.get("teardown") or {}).get("by_hand")),
     }
     return view
 

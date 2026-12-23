@@ -160,6 +160,7 @@ func BuildParser() *Parser {
 	s.Opt("--stages", "", "")
 	s.Flag("--dry-run", "start no worker: print the matrix plan as JSON and save it as matrix-plan.json in the trial's output folder")
 	s.Flag("--keep-workspace", "")
+	s.Flag("--cleaned-by-hand", cleanedByHandHelp)
 	s.Flag("--no-synthesis", noSynthesisRun)
 	s.Opt("--expect-plan", "SHA", "refuse to start unless the trial still matches this approved plan id (set by `ajx console`)")
 	jsonFlag(s, "the final summary (progress lines go to stderr)")

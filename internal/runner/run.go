@@ -52,6 +52,8 @@ type Run struct {
 
 	explicitRelease bool
 	stopped         bool // this run was interrupted: what follows is clean-up
+	cleanedByHand   bool // MatrixOpts.CleanedByHand
+	owedInside      bool // a cleanup command that is still owed runs in the attempt's environment
 	goctx           context.Context
 	signInGone      func()           // ends holdsSignIn
 	authCleaned     bool             // the auth plugin's own cleanup was called: once per copy
@@ -977,6 +979,9 @@ func (r *Run) teardownSettled() bool {
 		!cleanupConfirmed(r.State) || util.WorkerMayRun(r.State) {
 		return false
 	}
+	if util.Truthy(util.Get(r.State, "teardown", "by_hand")) {
+		return true
+	}
 	saved, err := ReadJSON(filepath.Join(r.RunDir, "teardown.json"), nil)
 	ran, commands := util.Maps(saved), util.Maps(r.Spec["teardown"])
 	if err != nil || len(ran) != len(commands) {
@@ -993,17 +998,76 @@ func (r *Run) teardownSettled() bool {
 	return inside
 }
 
+// owedTeardown compares a cleanup that is not confirmed with the commands the
+// trial names now. The attempt's own commands, as recorded when it was made,
+// count: owed are those that did not end well yet and that the trial no longer
+// has. carry is what teardown.json holds about its commands that do not run now.
+func (r *Run) owedTeardown(now []M) (carry []M, owed []string) {
+	carry = []M{}
+	status := util.S(util.Get(r.State, "teardown", "status"))
+	if status == "ok" || status == "" && r.done("teardown") {
+		return carry, nil
+	}
+	key := func(run, location any) string {
+		if r.EnvironmentProfile == nil { // every command runs on this machine, whatever it says
+			return util.S(run)
+		}
+		return util.S(run) + "\x00" + util.S(location)
+	}
+	runs := map[string]bool{}
+	for _, cmd := range now {
+		runs[key(cmd["run"], cmd["location"])] = true
+	}
+	saved, _ := ReadJSON(filepath.Join(r.RunDir, "teardown.json"), nil)
+	records := util.Maps(saved)
+	plan := util.ReadMap(filepath.Join(filepath.Dir(filepath.Dir(r.RunDir)), "matrix-plan.json"))
+	wrote := util.Maps(util.Get(plan, "task_inputs", "teardown"))
+	if _, known := plan["task_inputs"]; !known { // an older ajx made the attempt
+		for _, rec := range records {
+			wrote = append(wrote, M{"run": rec["cmd"], "location": rec["location"]})
+		}
+	}
+	for _, cmd := range wrote {
+		k := key(cmd["run"], cmd["location"])
+		if runs[k] {
+			continue
+		}
+		runs[k] = true // the same command twice counts once
+		well := false
+		for _, rec := range records {
+			if key(rec["cmd"], rec["location"]) == k {
+				carry = append(carry, rec)
+				well = exitZero(rec) && !util.Truthy(rec["timed_out"]) && !util.Truthy(rec["auth_errors"])
+			}
+		}
+		if !well {
+			owed = append(owed, util.S(cmd["run"]))
+			r.owedInside = r.owedInside || util.S(cmd["location"]) == "environment"
+		}
+	}
+	return carry, owed
+}
+
 func (r *Run) stageTeardown() error {
 	defer r.stopCheckLeftovers() // also when it is cut: the archive moves the workspace next
 	if r.teardownSettled() {
 		r.Log(fmt.Sprintf("[%s] teardown is confirmed and its environment is released; nothing is repeated", r.RunID))
 		return nil
 	}
-	results := []M{}
 	teardown := util.Maps(r.Spec["teardown"])
+	results, owed := r.owedTeardown(teardown)
+	before := util.OrStr(util.S(util.Get(r.State, "teardown", "status")), "skipped")
 	retry := "teardown,render"
 	if r.EnvironmentProfile != nil {
 		retry = "teardown,release,render,archive"
+	}
+	if r.cleanedByHand {
+		if err := r.ensureWorkerStopped(); err != nil {
+			return err
+		}
+		r.State["teardown"] = M{"status": "ok", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}, "by_hand": util.Now()}
+		r.Log(fmt.Sprintf("[%s] cleanup is confirmed by hand (--cleaned-by-hand): no command ran", r.RunID))
+		return r.save()
 	}
 	if len(teardown) > 0 {
 		// Until every command has finished, the cleanup is unfinished. A stop that cuts it
@@ -1011,6 +1075,9 @@ func (r *Run) stageTeardown() error {
 		// a rerun does not repeat a cleanup that a signal interrupted. (After a kill of ajx
 		// the stage is still "running", and a rerun does repeat it.)
 		r.State["teardown"] = M{"status": "unfinished", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}}
+		if len(owed) > 0 {
+			util.MapOr(r.State["teardown"])["owed"] = anyList(owed)
+		}
 		if !exists(filepath.Join(r.RunDir, "teardown.json")) { // the notices link to it
 			if err := r.writeJSON("teardown.json", mapsList(results)); err != nil {
 				return err
@@ -1074,13 +1141,20 @@ func (r *Run) stageTeardown() error {
 		return err
 	}
 	r.State["teardown"] = envcheck.TeardownSummary(results, len(teardown), ran)
+	if len(owed) > 0 {
+		summary := util.MapOr(r.State["teardown"])
+		if summary["status"] == "ok" {
+			summary["status"] = before
+		}
+		summary["owed"] = anyList(owed)
+	}
 	if err := r.save(); err != nil {
 		return err
 	}
 	if status := util.S(util.Get(r.State, "teardown", "status")); status != "ok" {
 		r.Log(fmt.Sprintf("[%s] teardown %s: resources the task created may still exist; see teardown.json, "+
-			"then `ajx run <trial> --runs %s --stages %s`", r.RunID, pyStr(util.Get(r.State, "teardown", "status")),
-			r.RunID, retry))
+			"then `ajx run <trial> --runs %s --stages %s`%s", r.RunID, pyStr(util.Get(r.State, "teardown", "status")),
+			r.RunID, retry, render.TeardownOwed(r.State)))
 	}
 	if unrun != "" {
 		return runtimeErr("%s", unrun) // an error, not done: the container is named, and a rerun runs the teardown
@@ -1348,6 +1422,9 @@ func (r *Run) teardownNeedsEnvironment() bool {
 }
 
 func (r *Run) teardownInEnvironment() bool {
+	if r.owedInside {
+		return true
+	}
 	for _, cmd := range util.Maps(r.Spec["teardown"]) {
 		if util.S(cmd["location"]) == "environment" {
 			return true

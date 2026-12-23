@@ -623,8 +623,10 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 		"declared":            clipOrNil(runJSON["task_outcome_declared"], 400),
 		"journey_provenance":  st["journey_provenance"],
 		"feed":                feedItems, "feed_note": note,
-		"links":    links,
-		"recovery": recovery(out, rid, marks, teardown, envCleanup),
+		"links":            links,
+		"recovery":         recovery(out, rid, marks, teardown, envCleanup),
+		"teardown_owed":    listOr(util.Get(st, "teardown", "owed")),
+		"teardown_by_hand": util.Truthy(util.Get(st, "teardown", "by_hand")),
 	}
 }
 
