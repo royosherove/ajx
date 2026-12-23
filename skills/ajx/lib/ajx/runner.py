@@ -109,7 +109,7 @@ def inputs_since(spec):
     if "task_inputs" in meta and not same_inputs(specmod.as_today(spec, meta["task_inputs"]), task_inputs(spec)):
         c.changed.insert(0, f"the checks, commands or task inputs in {Path(spec['path']).name} (changed)")
     if meta.get("cells_contract"):
-        c.changed += contract_changes(specmod.as_today(spec, meta["cells_contract"]), cells_contract(spec))
+        c.changed += contract_changes(specmod.as_today(spec, saved_contract(meta, spec["trial"]["output_dir"])), cells_contract(spec))
     return c
 
 
@@ -140,6 +140,30 @@ def cells_contract(spec):
         "limits": {k: trial.get(k) for k in ("timeout_seconds", "narrate_timeout_seconds", "max_budget_usd", "cache",
                                              "shell_startup")},
     }
+
+
+def _reported(out):
+    """Whether a recorded attempt holds something the reporter made: its asks, or a journey in the agent's place.
+    A damaged record cannot say no."""
+    for path in (Path(out) / "runs").glob("*/state.json"):
+        try:
+            state, asks = read_json(path, {}), read_json(path.parent / "asks.json", {})
+            done = state.get("extract")
+            if (state.get("narrate") or {}).get("reconstruction") or asks.get("extraction_status") == "ok" \
+                    or done and not done.get("is_error"):
+                return True
+        except (OSError, ValueError, AttributeError):
+            return True
+    return False
+
+
+def saved_contract(meta, out):
+    """The recorded contract of an output folder. The reporter counts from its first result on: while every call
+    of it failed there is nothing to compare, and another one may take over in the same folder."""
+    saved = meta.get("cells_contract") or {}
+    if saved.get("reporter") and not _reported(out):
+        return {k: v for k, v in saved.items() if k != "reporter"}
+    return saved
 
 
 def contract_changes(saved, current):
@@ -950,6 +974,8 @@ class Run:
             raise
         stop = "timeout" if proc["timed_out"] else ("exit" if proc["exit_code"] == 0 else f"exit_{proc['exit_code']}")
         self.state["execute"] = {**self.state["execute"], **proc, "stop_reason": stop}
+        if proc.get("argument_problem"):
+            self.log(f"[{self.run_id}] {envcheck.worker_problem(self.state)}")
         if not self.process_record.exists():
             self._no_worker_started()
         self.save()
@@ -2005,7 +2031,7 @@ def refuse_output(spec, plan=None, doctor=False, piped=False):
             raise specmod.SpecError("matrix profiles or task changed; use a new trial output directory "
                                     "or request only cleanup stages to recover the original attempts")
     if meta.get("cells_contract") and any((out / "runs").glob("*/state.json")):
-        changed = contract_changes(specmod.as_today(spec, meta["cells_contract"]), cells_contract(spec))
+        changed = contract_changes(specmod.as_today(spec, saved_contract(meta, out)), cells_contract(spec))
         if changed:
             raise specmod.SpecError("this output folder holds attempts made with other settings ("
                                     + "; ".join(changed[:6]) + "); use a new trial output directory so the "

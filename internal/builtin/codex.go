@@ -33,6 +33,7 @@ func newCodex() plugin.Harness {
 	h.CanReport = true
 	h.CleanSupported = true // per-run CODEX_HOME (no user AGENTS.md / config / MCP)
 	h.DefaultAuth = "codex-chatgpt"
+	h.Takes = []string{"model", "effort", "permission_args"}
 	h.Telemetry = "per-turn output tokens (turn.completed), command/file/mcp items; arrival timestamps"
 	return h
 }
@@ -91,11 +92,7 @@ func (h *Codex) Execute(ctx *plugin.Ctx) (M, error) {
 	if ctx.RunToken != "" { // Codex can keep variables with TOKEN in their name from the commands it runs
 		argv = append(argv, "-c", fmt.Sprintf("shell_environment_policy.set.AJX_RUN_TOKEN=%q", ctx.RunToken))
 	}
-	if perm := cellList(ctx, "permission_args"); len(perm) > 0 {
-		argv = append(argv, perm...)
-	} else {
-		argv = append(argv, "--dangerously-bypass-approvals-and-sandbox")
-	}
+	argv = append(argv, permissionArgs(ctx, "--dangerously-bypass-approvals-and-sandbox")...)
 	argv = append(append(argv, cellList(ctx, "args")...), "-")
 	env, err := h.cleanEnv(ctx)
 	if err != nil {
@@ -123,14 +120,9 @@ func (h *Codex) Narrate(ctx *plugin.Ctx, prompt string) (M, error) {
 		return nil, nil
 	}
 	sid := util.Str(sidV)
-	var argv []string
-	if configuration(ctx) {
-		// --sandbox belongs to exec, not its resume subcommand in current CLIs.
-		argv = []string{launchBinary(ctx, h), "exec", "--sandbox", "read-only", "resume", sid,
-			"--json", "--skip-git-repo-check"}
-	} else {
-		argv = []string{"codex", "exec", "resume", sid, "--json", "--skip-git-repo-check", "--sandbox", "read-only"}
-	}
+	// --sandbox belongs to exec, not to its resume subcommand (codex-rs/exec/src/cli.rs).
+	argv := []string{launchBinary(ctx, h), "exec", "--sandbox", "read-only", "resume", sid,
+		"--json", "--skip-git-repo-check"}
 	common, err := h.commonArgs(ctx)
 	if err != nil {
 		return nil, err

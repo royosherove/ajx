@@ -460,7 +460,7 @@ def cmd_doctor(args):
             print(f"    FAILED {name}: version command failed: {failure}")
         ok &= avail and not failure
     if spec:
-        for warning in envcheck.shell_syntax_warnings(spec):
+        for warning in envcheck.shell_syntax_warnings(spec) + specmod.cell_warnings(spec, specmod.run_plan(spec)):
             print(f"    WARNING {warning}")
         with _doctor_scratch(spec) as tmp:
             ok &= _doctor_cells(spec, Path(tmp), skipped if offline else None, unchecked)
@@ -866,7 +866,7 @@ def _task_warnings(spec):
 def _trial_warnings(spec, plan):
     """The warnings about the trial as a whole, in the order validate and the dry run print them."""
     return (_task_warnings(spec) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
-            + specmod.runner_warnings(spec, plan))
+            + specmod.runner_warnings(spec, plan) + specmod.cell_warnings(spec, plan))
 
 
 def cmd_validate(args):
@@ -985,7 +985,8 @@ def _with_signals(fn, *args):
 @_tells_sign_in
 def _run(args):
     stages = [s.strip() for s in args.stages.split(",")] if args.stages else None
-    spec = specmod.load(args.trial, cleanup_only=runner.cleanup_only(stages))
+    spec = specmod.load(args.trial, cleanup_only=runner.cleanup_only(stages),
+                        starts=not stages or bool({"prepare", "execute"} & set(stages)))
     expected = getattr(args, "expect_plan", None)
     if expected == "":   # a script's unset variable: refused, never a run without the check
         raise specmod.SpecError("--expect-plan names no plan; give the approved plan id, or leave the option out")
@@ -998,6 +999,9 @@ def _run(args):
         raise specmod.SpecError("the trial changed after it was approved (trial.toml, the task prompt, the starting "
                                 "files or the trial's plugins); review it and approve it again")
     log = lambda m: print(f"[{__import__('datetime').datetime.now().strftime('%H:%M:%S')}] {m}", flush=True)  # noqa: E731
+    if not args.dry_run and not runner.cleanup_only(stages):
+        for warning in specmod.cell_warnings(spec, specmod.run_plan(spec, _cells(args))):
+            log(f"WARNING {warning}")
     # given but empty names no attempt: refused, never the whole matrix
     only_runs = None if args.runs is None else [r.strip() for r in args.runs.split(",")] if args.runs else []
     meta = runner.run_matrix(spec, only_cells=_cells(args), only_runs=only_runs, stages=stages,
@@ -1069,6 +1073,8 @@ def cmd_status(args):
         verified = verify.get("outcome") or read_json(d / "run.json", {}).get("task_outcome_verified") or ""
         if envcheck.task_outcome(verified, st) == "worker_failed":
             verified = f"worker_failed: {envcheck.worker_problem(st)}; {envcheck.CHECKS_PROVE_NOTHING}"
+        elif verified and (st.get("execute") or {}).get("argument_problem"):
+            verified += f": {envcheck.worker_problem(st)}"
         if verify.get("checks_with_auth_errors"):
             verified += f" ({len(verify['checks_with_auth_errors'])} check(s) hit credential errors)"
         print(f"{d.name:20s} " + " ".join(f"{m:>7s}" for m in marks) + f"  {verified}")
@@ -1332,7 +1338,7 @@ def cmd_report(args):
 
 @_tells_sign_in
 def _report(args):
-    spec = specmod.load(args.trial)
+    spec = specmod.load(args.trial, starts=False)
     out = Path(spec["trial"]["output_dir"])
     since = runner.inputs_since(spec)
     if since.started and since.saved:   # `ajx report trial.toml > report.txt`: not an input file

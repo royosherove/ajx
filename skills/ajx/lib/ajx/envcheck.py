@@ -586,7 +586,8 @@ def worker_problem(state):
     if type(code) in (int, float) and code < 0:
         return f"the worker was ended by signal {-code:.0f}"
     if type(code) in (int, float) and code != 0:
-        return f"the worker exited with an error (exit {code:.0f})"
+        cause = ex.get("argument_problem")
+        return f"the worker exited with an error (exit {code:.0f})" + (f"; {cause}" if isinstance(cause, str) else "")
     if status == "error":
         return "running the worker failed"
     if stop.startswith("exit_"):
