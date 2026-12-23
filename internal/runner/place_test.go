@@ -111,8 +111,17 @@ func TestACopyNeverTakesWhatBelongsToTheFirstFolder(t *testing.T) {
 }
 
 func TestChecksRunInThisFolderAfterACopyOrARename(t *testing.T) {
+	// A check with a verdict is not asked again after the attempt ended. This one could not sign in at first.
 	tmp, path := placeTrial(t, "")
+	signIn := filepath.Join(tmp, "signed-in")
+	text := strings.Replace(readFile(t, path), "; grep -q top", "; test -e "+signIn+" || { echo ExpiredToken >&2; exit 254; }; grep -q top", 1)
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	goMatrix(t, path, archiveStages)
+	if err := os.WriteFile(signIn, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	copyFolder(t, filepath.Join(tmp, "first"), filepath.Join(tmp, "second"))
 	if err := os.Rename(filepath.Join(tmp, "first"), filepath.Join(tmp, "renamed")); err != nil {
 		t.Fatal(err)
@@ -139,8 +148,10 @@ func TestChecksRunInThisFolderAfterACopyOrARename(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A clone whose ignore rules left the worker's files out has nothing to check.
-	if err := os.RemoveAll(filepath.Join(tmp, "second", placeRun, "workspace")); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"workspace", "verify.json"} {
+		if err := os.RemoveAll(filepath.Join(tmp, "second", placeRun, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	wantRefusal(t, matrixError(t, filepath.Join(tmp, "second", "trial.toml"), MatrixOpts{Stages: []string{"verify"}}), "are not in this folder")
 }

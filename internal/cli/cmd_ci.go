@@ -76,6 +76,12 @@ func stepSummary(sess *ci.Session) error {
 func cmdCI(ns *Namespace) (int, error) {
 	defer tellSignIn()
 	var rate *float64
+	// A script's unset variable: refused, never the whole trial or a run without the policy.
+	for _, o := range [][2]string{{"cells", "--cells"}, {"policy", "--policy"}, {"min_success_rate", "--min-success-rate"}} {
+		if ns.Has(o[0]) && ns.Str(o[0]) == "" {
+			return 2, usageErr(ns, "argument "+o[1]+": it is empty; give a value, or leave the option out")
+		}
+	}
 	if v := ns.Str("min_success_rate"); v != "" {
 		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
 		if err != nil {
@@ -184,7 +190,7 @@ func cmdCI(ns *Namespace) (int, error) {
 	}
 	appendStep(say)
 	if code == ci.ExitInterrupted {
-		fmt.Fprintln(Stderr, "ajx: interrupted. Captured evidence is kept; rerun the same command to finish the remaining stages. A rerun repeats an interrupted cleanup only when the worker never started: `ajx status` shows it.")
+		fmt.Fprintln(Stderr, "ajx: interrupted. Captured evidence is kept; rerun the same command with --allow-reuse to finish the remaining stages. A rerun repeats an interrupted cleanup only when the worker never started: `ajx status` shows it.")
 	}
 	return code, nil
 }

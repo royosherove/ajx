@@ -173,6 +173,8 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 			}
 			if r.verified == "worker_failed" {
 				warnings = append(warnings, fmt.Sprintf("%s: %s is not verified (%s): asks from steps it never reached may be missing.", name, id, r.problem))
+			} else if r.verified == "check_cut" {
+				warnings = append(warnings, fmt.Sprintf("%s: %s is not verified: its last check has not finished.", name, id))
 			} else if r.verified != "succeeded" {
 				outcome := "no verified outcome"
 				if r.verified != nil {

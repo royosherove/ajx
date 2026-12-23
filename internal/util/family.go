@@ -153,6 +153,25 @@ func ProcessGroupActive(pid int) (bool, error) {
 	return false, nil
 }
 
+// RecordedWorkerLeft names what the worker started and still runs, before it
+// is stopped. (Not seen on a Mac: a process in a session of its own.)
+func RecordedWorkerLeft(record string) (left []string) {
+	var rec ProcessRecord
+	if readProcessJSON(record, &rec) != nil || rec.Stopped || rec.PID <= 1 {
+		return nil
+	}
+	rows, err := procTable()
+	if err != nil {
+		rows, _ = psTable()
+	}
+	for _, r := range rows {
+		if (r.group == rec.PID || r.parent == rec.PID) && r.pid != rec.PID && !r.ended() {
+			left = append(left, processName(r.pid))
+		}
+	}
+	return left
+}
+
 func (r procRow) ended() bool {
 	return strings.HasPrefix(r.state, "Z") || strings.HasPrefix(r.state, "X")
 }

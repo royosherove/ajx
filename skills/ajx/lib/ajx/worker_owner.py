@@ -258,6 +258,21 @@ def group_active(group):
     return any(row[1] == group and row[2][:1] not in "ZX" for row in table.values())
 
 
+def worker_left(path):
+    """What the recorded worker started and still runs, before it is stopped. (Not seen on a Mac: a process in a
+    session of its own.)"""
+    try:
+        record = _read_record(path)
+        table = _proc_table() or _ps_table()
+    except (WorkerStopError, OSError, subprocess.SubprocessError):
+        return []
+    owner = record["pid"]
+    if record.get("stopped") is True or owner <= 1:
+        return []
+    return [_name(pid) for pid, row in sorted(table.items())
+            if owner in row[:2] and pid != owner and row[2][:1] not in "ZX"]
+
+
 # ------------------------------------------------------------------ the owner process
 
 

@@ -47,7 +47,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, inputfiles, owncopy, plugins, render, runner, spec as specmod, util  # noqa: E402,E501
+from ajx import __version__, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, inputfiles, known_values, owncopy, plugins, render, runner, spec as specmod, util  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_failure, unchecked_probe  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
@@ -434,6 +434,8 @@ def cmd_doctor(args):
     skipped, unchecked = [], []
     spec = specmod.load(args.trial) if args.trial else None
     plugins.load(Path(spec["path"]).parent if spec else None)
+    if spec:
+        specmod.note_secrets(spec)
     print(banner(), end="")
     print(f"python {sys.version.split()[0]}")
     names = specmod.harness_names(spec) if spec else plugins.names("harness")
@@ -461,6 +463,8 @@ def cmd_doctor(args):
         ok &= avail and not failure
     if spec:
         for warning in envcheck.shell_syntax_warnings(spec) + specmod.cell_warnings(spec, specmod.run_plan(spec)):
+            print(f"    WARNING {warning}")
+        for warning in specmod.http_check_warnings(spec, specmod.run_plan(spec)):
             print(f"    WARNING {warning}")
         with _doctor_scratch(spec) as tmp:
             ok &= _doctor_cells(spec, Path(tmp), skipped if offline else None, unchecked)
@@ -569,6 +573,14 @@ def _doctor_directory(path):
         return None
 
 
+def _problems(auth):
+    try:
+        specmod.auth_env(auth)   # problems() can name a value that env() brings
+    except Exception:  # noqa: BLE001 - a plugin's; whoever needs it says so
+        pass
+    return known_values.plugin_text(auth.problems())
+
+
 def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
     """Per cell: model credentials, the worker's tool-shell identity and env warnings; then, per distinct
     verify/teardown environment, the same identity under /bin/sh and the [[preflight]] results.
@@ -591,13 +603,13 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
     if offline:
         _skip(skipped, "reporter", "model sign-in and credentials")
         _skip(skipped, "reporter", "model identity")
-    reporter_problems = [] if offline else reporter_auth.problems()
+    reporter_problems = [] if offline else _problems(reporter_auth)
     first = _sign_in_first(spec)
     if reporter_problems and first and envcheck.only_the_saved_sign_in_is_missing(reporter_auth):
         _uncheck(unchecked, "reporter", "saved sign-in", f"{_failed_here('; '.join(reporter_problems), '', first)}. {WHY_REPORT}")
         reporter_problems = []
     if not offline:  # the report is a model call too: its sign-in is checked like a cell's
-        reporter_env = child_env(reporter_auth.env(), reporter_auth.unset())
+        reporter_env = child_env(specmod.auth_env(reporter_auth), reporter_auth.unset())
         reporter_probe = once(("auth", reporter_auth.profile, reporter_auth.harness, sig(reporter_env)),
                               lambda: envcheck.probe_auth_identity(reporter_auth, reporter_env))
         failure = envcheck.auth_probe_failure(reporter_probe)
@@ -632,7 +644,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None):
         harness = specmod.harness_for(spec, cell["harness"])
         auth = specmod.auth_for(spec, cell)
         rn = specmod.runner_for(spec, cell)
-        probs = [] if offline else auth.problems()
+        probs = [] if offline else _problems(auth)
         profile = specmod.environment_for(spec, cell)
         dropped, late_mounts = specmod.setting_problems(spec, cell), specmod.missing_mounts(spec, cell)
         if not setup and not may_log_in:
@@ -868,11 +880,13 @@ def _task_warnings(spec):
 def _trial_warnings(spec, plan):
     """The warnings about the trial as a whole, in the order validate and the dry run print them."""
     return (_task_warnings(spec) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
-            + specmod.runner_warnings(spec, plan) + specmod.cell_warnings(spec, plan))
+            + specmod.runner_warnings(spec, plan) + specmod.cell_warnings(spec, plan)
+            + specmod.lifetime_warnings(spec, plan) + specmod.http_check_warnings(spec, plan))
 
 
 def cmd_validate(args):
     spec = specmod.load(args.trial)
+    specmod.note_secrets(spec)
     plan = specmod.run_plan(spec, _cells(args))
     dropped = [f"cell {c['id']}: {problem}" for c, _ in plan for problem in specmod.setting_problems(spec, c)]
     if dropped:
@@ -986,6 +1000,9 @@ def _with_signals(fn, *args):
 
 @_tells_sign_in
 def _run(args):
+    for option, name in (("stages", "stage"), ("cells", "cell")):
+        if getattr(args, option) == "":   # a script's unset variable: refused, never everything
+            raise specmod.SpecError(f"--{option} names no {name}; give a name, or leave the option out")
     stages = [s.strip() for s in args.stages.split(",")] if args.stages else None
     spec = specmod.load(args.trial, cleanup_only=runner.cleanup_only(stages),
                         starts=not stages or bool({"prepare", "execute"} & set(stages)))
@@ -1068,8 +1085,8 @@ def cmd_status(args):
                 cleanup.append(f"{d.name}: {render.teardown_problem(td, st)}; see {d / 'teardown.json'}")
                 redo = redo or not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
             marks.append(mark)
-            # an interrupted prepare: the worker never ran
-            bad += v == "error" or (s, v) == ("prepare", "interrupted") or (s == "teardown" and mark in TEARDOWN_MARKS.values())
+            # an interrupted prepare: the worker never ran; interrupted checks: no verdict; an interrupted report: what is shown is of before, or nothing
+            bad += v == "error" or v == "interrupted" and s in ("prepare", "verify", "narrate", "extract") or (s == "teardown" and mark in TEARDOWN_MARKS.values())
         # an interruption was cleaned up, and the report still waits for a run
         stages = {name: (rec or {}).get("status") for name, rec in st["stages"].items()}
         waits = (st.get("interruption_cleanup") and stages.get("execute") and stages.get("render") != "done"
@@ -1082,10 +1099,14 @@ def cmd_status(args):
         verified = verify.get("outcome") or read_json(d / "run.json", {}).get("task_outcome_verified") or ""
         if envcheck.task_outcome(verified, st) == "worker_failed":
             verified = f"worker_failed: {envcheck.worker_problem(st)}; {envcheck.CHECKS_PROVE_NOTHING}"
+        elif envcheck.task_outcome(verified, st) == "check_cut":
+            verified = f"check_cut: {envcheck.CHECK_CUT}"
         elif verified and (st.get("execute") or {}).get("argument_problem"):
             verified += f": {envcheck.worker_problem(st)}"
         if verify.get("checks_with_auth_errors"):
             verified += f" ({len(verify['checks_with_auth_errors'])} check(s) hit credential errors)"
+        if verify.get("checks_not_made"):
+            verified += f" ({len(verify['checks_not_made'])} check(s) could not be made)"
         print(f"{d.name:20s} " + " ".join(f"{m:>7s}" for m in marks) + f"  {verified}")
         for active in _active_stages(st):
             elapsed = active["elapsed_seconds"]
@@ -1093,7 +1114,9 @@ def cmd_status(args):
             print(f"  {active['stage']}: started {active['started_at'] or 'unknown'}; elapsed {elapsed}"
                   " (stage marker age; process liveness unverified)")
         if waits:
-            print(f"  {d.name}: stopped before its report was written; run the trial again to finish it")
+            print(f"  {d.name}: stopped before its report was written; finish it with `ajx run <trial> --runs {d.name}`")
+        if not runner.lock_problem(out) and (left := runner.left_running(st, d)):
+            print(f"  {d.name}: {left}")
     for line in cleanup:
         print(f"CLEANUP NOT CONFIRMED {line}")
     if cleanup and not redo:
@@ -1225,7 +1248,7 @@ def _status_tail(spec, states, limit):
         try:
             events = list(progress(d, "execute", limit) or [])[-limit:]
         except Exception as exc:  # noqa: BLE001 - a status feed must never take status down
-            print(f"  (progress unavailable: {type(exc).__name__}: {exc})")
+            print(f"  (progress unavailable: {known_values.error(exc)})")
             continue
         if not events:
             print("  (no worker events recorded)")
@@ -1324,7 +1347,7 @@ def _export_ask_issue(args, run_dir, dest, note_export):
     note_export(summary)
     name = summary["files"][0]
     masked = ", ".join(f"{n} x {kind}" for kind, n in summary["masked"].items())
-    print("masked by pattern: " + (masked or "nothing matched"), file=sys.stderr)
+    print("masked by pattern: " + (masked or "0 values (this does not mean that the text holds no secret)"), file=sys.stderr)
     print(f"Read {name} before you paste it anywhere: AJX masks by pattern only (private keys, tokens and "
           "passwords, account and user names, home folders, e-mail addresses). It can miss a secret, and the rest of "
           "the command output stays as recorded.", file=sys.stderr)
@@ -1504,8 +1527,11 @@ def cmd_console(args):
             except consolemod.ConsoleError as exc:
                 many = f"how many run is not known: {exc}"
             return _fail(f"console stop: name a trial, or stop every console with: ajx console stop --all ({many})")
+        cursor = consolemod.journal_cursor(args.trial)
         if consolemod.stop_console(args.trial):
             print("console stopped; runs keep going")
+            if consolemod.dropped_since(args.trial, cursor):
+                print("a start was still being prepared: it was dropped, and nothing was started for it")
             return 0
         pid, other = consolemod.other_console(args.trial)
         print("no console was running for this trial" + (
@@ -1535,19 +1561,29 @@ def cmd_console(args):
         print(f"posted note #{entry['n']}" + (f" replying to #{args.reply_to}" if args.reply_to else "") + f" {where}")
         return 0
     if act == "start":
+        consolemod.check_quote(args.quote)
         consolemod.preflight_chat_start(args.trial, args.plan)
-        print("checking readiness (ajx validate, then ajx doctor) for this plan...", flush=True)
+        runs, _, _, reports = consolemod.starts(args.trial)
+        print(f"this starts {consolemod.agents(runs)}"
+              + (f" and finishes the report for {consolemod.attempt_list(reports)}" if reports else "")
+              + "; checking readiness first (ajx validate, then ajx doctor) for this plan...", flush=True)
         entry = consolemod.start(args.trial, actor="agent", via="chat", plan=args.plan, quote=args.quote,
                                  accept_warnings=args.accept_warnings)
         print(f"started {entry['command']} (pid {entry['pid']}); the console shows it live, and "
               f"`ajx console wait` returns when it changes")
         return 0
     if act == "again":
+        consolemod.check_quote(args.quote)
         mode = "same-folder" if args.same_folder else "fresh-folder"
-        print(f"run again ({mode}): checking readiness (ajx validate, then ajx doctor)...", flush=True)
+        left, same, fresh, _ = consolemod.starts(args.trial)
+        print(f"run again ({mode}): this starts {consolemod.agents(same if args.same_folder else fresh)}; "
+              "checking readiness first (ajx validate, then ajx doctor)...", flush=True)
         entry = consolemod.run_again(args.trial, actor="agent", via="chat", mode=mode, plan=args.plan,
                                      quote=args.quote, accept_warnings=args.accept_warnings)
         print(f"started {entry['command']} (pid {entry['pid']}); earlier attempts are kept as they were")
+        if args.same_folder and left:
+            print(f"not started: {consolemod.attempt_list(left)}, left from before; `ajx console start`, or Resume on "
+                  "the page, starts them")
         return 0
     return 2
 
@@ -1698,7 +1734,7 @@ def main(argv=None):
     c.add_argument("--plan", required=True, help="plan id from `since`; refuses a plan that changed meanwhile")
     where = c.add_mutually_exclusive_group(required=True)
     where.add_argument("--same-folder", action="store_true",
-                       help="one more attempt in this output folder, same settings (results stay comparable)")
+                       help="one new attempt for each worker in this output folder, same settings (results stay comparable)")
     where.add_argument("--fresh-folder", action="store_true", help="a new, empty output folder (changed settings)")
     c.add_argument("--accept-warnings", action="store_true",
                    help="only when the user accepted the readiness warnings listed by `since`, in their own words")
@@ -1721,10 +1757,10 @@ def main(argv=None):
     try:
         return args.fn(args)
     except specmod.SpecError as exc:
-        print(f"trial file error: {exc}", file=sys.stderr)
+        print(f"trial file error: {known_values.message(exc)}", file=sys.stderr)
         return 2
     except consolemod.ConsoleError as exc:
-        print(f"console: {exc}", file=sys.stderr)
+        print(f"console: {known_values.message(exc)}", file=sys.stderr)
         return 2
     except runner.LockedError as exc:
         print(f"locked: {exc}", file=sys.stderr)
@@ -1733,12 +1769,20 @@ def main(argv=None):
         print(f"cleanup unconfirmed: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        print("ajx: interrupted. Captured evidence is kept; rerun the same command to finish the remaining "
-              "stages. A rerun repeats an interrupted cleanup only when the worker never started: `ajx status` shows it.", file=sys.stderr)
+        # (an attempt that is past them refuses prepare and execute; any other list is safe to type again)
+        named = [s.strip() for s in (getattr(args, "stages", None) or "").split(",")]
+        how = ("rerun the same command without --stages to finish the remaining stages, the reports and their model calls included."
+               if "execute" in named else "rerun the same command with --runs <attempt> for an attempt that is not prepared yet."
+               if "prepare" in named else "rerun the same command to finish the remaining stages.")
+        print(f"ajx: interrupted. Captured evidence is kept; {how} A rerun repeats an interrupted cleanup only when the worker never started: `ajx status` shows it.", file=sys.stderr)
         return 130
 
 
 if __name__ == "__main__":
-    code = main()
+    try:
+        code = main()
+    except Exception as exc:  # noqa: BLE001 - as Python prints it, without a secret that ajx or a plugin's command held
+        sys.stderr.write(known_values.trace(exc))
+        code = 1
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # all is done: one more Ctrl-C must not change the exit code
     sys.exit(code)

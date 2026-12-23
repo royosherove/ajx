@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/royosherove/ajx/internal/plugin"
@@ -120,6 +122,73 @@ func CheckWarnings(sp util.M) []string {
 		if c["type"] == "shell" && !util.Truthy(c["expect_exit"]) && !util.Truthy(c["expect_stdout"]) && NeverFails(util.S(c["run"])) {
 			out = append(out, NeverFailsWarning(util.S(c["run"])))
 		}
+	}
+	return out
+}
+
+// LifetimeWarnings names each container environment of the plan that can end
+// before its attempt does: the worker's time limit and the narration after it
+// need the container, and checks inside it do too. The Python CLI's
+// lifetime_warnings says the same.
+func LifetimeWarnings(sp util.M, plan []PlanItem) []string {
+	worker := util.Int(util.Get(sp, "trial", "timeout_seconds"), 0)
+	need := worker + util.Int(util.Get(sp, "trial", "narrate_timeout_seconds"), 0)
+	var out []string
+	for _, it := range plan {
+		profile := EnvironmentFor(sp, it.Cell)
+		life := util.Int(util.Get(profile, "limits", "lifetime_seconds"), 0)
+		if util.S(profile["backend"]) != "container" || life >= min(need, 86400) {
+			continue
+		}
+		text := fmt.Sprintf("the container of environment %s ends after %d seconds (lifetime_seconds), and the worker may take %d of them "+
+			"(timeout_seconds): a check inside it, the cleanup or the narration can come too late. Set lifetime_seconds to %d or more",
+			Repr(util.Str(profile["id"])), life, worker, min(need+600, 86400))
+		if !util.Contains(out, text) {
+			out = append(out, text)
+		}
+	}
+	return out
+}
+
+var hereURL = regexp.MustCompile(`(?i)^[^:/]+://(?:[^/@]*@)?(?:localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[::1?\])(?::([^/?#]*))?(?:[/?#]|$)`)
+
+// HTTPCheckWarnings names each http check that asks this machine by a local
+// address for a planned worker that lives in a container: no port of such a
+// container is open here. It is silent when a setup command on this machine
+// names the port, for the server can then be here. The Python CLI's
+// http_check_warnings says the same.
+func HTTPCheckWarnings(sp util.M, plan []PlanItem) []string {
+	var cells []string
+	for _, it := range plan {
+		if id := util.Str(it.Cell["id"]); util.S(EnvironmentFor(sp, it.Cell)["backend"]) == "container" && !util.Contains(cells, id) {
+			cells = append(cells, id)
+		}
+	}
+	if len(cells) == 0 {
+		return nil
+	}
+	sort.Strings(cells)
+	var out []string
+	for _, c := range util.Maps(sp["verify"]) {
+		found := hereURL.FindStringSubmatch(util.S(c["url"]))
+		if c["type"] != "http" || found == nil {
+			continue
+		}
+		here := false
+		for _, cmd := range util.Maps(sp["setup"]) {
+			here = here || cmd["location"] == "host" && strings.Contains(util.S(cmd["run"]), found[1])
+		}
+		if here {
+			continue
+		}
+		word := "cell"
+		if len(cells) > 1 {
+			word = "cells"
+		}
+		out = append(out, fmt.Sprintf("the http check %s asks %s on this machine, but the worker of %s %s is in a container, and no port of it "+
+			"is open here: a server inside it is never reached, so right work counts as wrong. Ask from inside: type = \"shell\", "+
+			"location = \"environment\", run = \"curl -fsS %s\" (with a program that the image has)",
+			Repr(util.Str(c["name"])), util.S(c["url"]), word, strings.Join(cells, ", "), util.S(c["url"])))
 	}
 	return out
 }

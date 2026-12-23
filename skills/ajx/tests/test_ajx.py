@@ -441,10 +441,12 @@ harness = "fake"
             run2.go(stages=["verify"])
             self.assertEqual(run2.state["stages"]["teardown"]["status"], "done")
             self.assertEqual(run2.state["stages"]["verify"]["status"], "done")
-            first = run2.state["stages"]["verify"]["at"]
+            with self.assertRaisesRegex(specmod.SpecError, r"its \[\[teardown\]\] ran; they would now judge a world"):
+                runner.Run(spec, spec["cells"][0], 1, lambda m: None).go(stages=["verify"])
+            first = run2.state["stages"]["teardown"]["at"]
             run3 = runner.Run(spec, spec["cells"][0], 1, lambda m: None)
-            run3.go(stages=["verify"])  # explicit post-processing stage is redone, not skipped
-            self.assertNotEqual(run3.state["stages"]["verify"]["at"], first)
+            run3.go(stages=["teardown"])  # explicit post-processing stage is redone, not skipped
+            self.assertNotEqual(run3.state["stages"]["teardown"]["at"], first)
             exec_at = run3.state["stages"]["execute"]["at"]
             run4 = runner.Run(spec, spec["cells"][0], 1, lambda m: None)
             run4.go(stages=["execute"])  # a task is never re-run in place
@@ -2481,7 +2483,7 @@ class PortableReporterTest(unittest.TestCase):
                 self.assertTrue(result["proc"]["is_error"])
                 self.assertIsNone(result["structured"])
 
-    def test_failed_reextraction_invalidates_previous_register(self):
+    def test_failed_reextraction_keeps_the_good_register(self):
         from ajx import reporter
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
@@ -2490,6 +2492,15 @@ class PortableReporterTest(unittest.TestCase):
             (tmp / "digest.md").write_text("Synthetic evidence")
             write_json(tmp / "asks.json", {**self.register(), "extraction_status": "ok"})
             with mock.patch.object(reporter, "_reporter_call", side_effect=RuntimeError("fake failure")):
+                with self.assertRaises(RuntimeError):
+                    reporter.extract(spec, tmp)
+                self.assertEqual(read_json(tmp / "asks.json"), {**self.register(), "extraction_status": "ok",
+                                                                "later_extraction": "failed: reporter call raised RuntimeError"})
+                self.assertEqual(render.review_status(tmp, {"journey_provenance": "self"}), "incomplete")
+                with self.assertRaisesRegex(RuntimeError, "no journey; the asks of the earlier extraction are kept"):
+                    reporter.skip_asks(tmp, "no journey")
+                self.assertEqual(read_json(tmp / "asks.json")["extraction_status"], "ok")
+                (tmp / "asks.json").unlink()
                 with self.assertRaises(RuntimeError):
                     reporter.extract(spec, tmp)
             self.assertIn("failed:", read_json(tmp / "asks.json")["extraction_status"])

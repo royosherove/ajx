@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -224,10 +225,14 @@ func refusal(trial string, log any) (reason string, touched bool) {
 
 // verifiedWords is an attempt's verified outcome for a sentence.
 func verifiedWords(run M) string {
-	if outcome := pstr(util.Get(run, "verify", "outcome")); outcome != "worker_failed" {
+	switch outcome := pstr(util.Get(run, "verify", "outcome")); outcome {
+	case "worker_failed":
+		return "not verified (the worker failed)"
+	case "check_cut":
+		return "not verified (the last check has not finished)"
+	default:
 		return util.OrStr(outcome, "not verified")
 	}
-	return "not verified (the worker failed)"
 }
 
 // jobSummary is what a finished command left behind, in words, rather than its exit code.
@@ -313,6 +318,18 @@ func finishJob(trial string, jobN, pid int, exitCode, job, log any) bool {
 func reconcile(trial string, entries []M, skip map[int]bool) bool {
 	started, finished := jobs(entries)
 	changed := false
+	// shortcut: a pid that another process has taken since hides a dropped start; keep the start time too if that is ever seen.
+	if req := droppedStart(entries, nil); req != nil && !alive(req["pid"]) {
+		// Read again now that the process is gone: its last line may be the run it started.
+		if now, _ := readEntries(trial, 0); droppedStart(now, req["pid"]) != nil && activeJob(trial, now, outputDir(trial, nil)) == nil {
+			how := "the console ended"
+			if req["actor"] != "user" {
+				how = "the command that asked for it ended"
+			}
+			recordDropped(trial, how, req["pid"])
+			changed = true
+		}
+	}
 	for _, e := range started {
 		pid, _ := intOf(e["pid"])
 		if finished[entryN(e)] || skip[pid] || !ownJob(trial, e) || jobAlive(e) {
@@ -391,13 +408,13 @@ func launch(trial, job string, args []string, actor string, fields M) (*exec.Cmd
 }
 
 // runCLI runs `ajx <args>` to completion and returns M{command, exit_code, timed_out, output}.
-func runCLI(args []string, timeout time.Duration, cwd string) M {
+func runCLI(args []string, timeout time.Duration, cwd string, env ...string) M {
 	argv := append(ajxCommand(), args...)
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = cwd
-	cmd.Env = util.EnvList(jobEnv())
+	cmd.Env = append(util.EnvList(jobEnv()), env...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -433,7 +450,7 @@ func readiness(trial, currentPlan string) M {
 		return M{"status": "unknown", "current": false}
 	}
 	if r["status"] == "checking" && !alive(r["pid"]) {
-		r["status"] = "unknown"
+		r["status"], currentPlan = "unknown", "" // it never said anything about this plan
 	}
 	r["current"] = currentPlan != "" && util.S(r["plan"]) == currentPlan
 	return r
@@ -452,7 +469,12 @@ func check(trial, actor string) (M, error) {
 		return nil, err
 	}
 	sp, _ := load(trial)
-	plan := planSha(trial, sp)
+	return checkPlan(trial, actor, planSha(trial, sp))
+}
+
+// checkPlan is check for the plan with this id; env is added to what the two commands get.
+func checkPlan(trial, actor, plan string, env ...string) (M, error) {
+	sp, _ := load(trial)
 	_ = writePrivate(readinessPath(trial), M{"status": "checking", "plan": plan, "started_at": util.Now(), "pid": os.Getpid()})
 	record(trial, actor, "check_started", M{"plan": util.Clip(plan, 12)})
 	var steps []any
@@ -461,7 +483,7 @@ func check(trial, actor string) (M, error) {
 		name    string
 		timeout time.Duration
 	}{{"validate", 120 * time.Second}, {"doctor", 300 * time.Second}} {
-		res := runCLI([]string{step.name, trial}, step.timeout, filepath.Dir(trial))
+		res := runCLI([]string{step.name, trial}, step.timeout, filepath.Dir(trial), env...)
 		entry := M{"name": step.name}
 		for k, v := range res {
 			entry[k] = v
@@ -485,9 +507,9 @@ func check(trial, actor string) (M, error) {
 	for _, line := range lines {
 		if strings.HasPrefix(line, "WARNING NOT CHECKED ") { // these come first: a start hangs on them
 			open = append(open, line[len("WARNING "):])
-		} else if strings.HasPrefix(line, "WARNING ") {
+		} else if strings.HasPrefix(line, "WARNING ") && !slices.Contains(warnings, any(line[len("WARNING "):])) { // validate and doctor can say the same
 			warnings = append(warnings, line[len("WARNING "):])
-		} else if problemRe.MatchString(line) && len(problems) < 12 {
+		} else if !strings.HasPrefix(line, "WARNING ") && problemRe.MatchString(line) && len(problems) < 12 {
 			problems = append(problems, line)
 		}
 	}
