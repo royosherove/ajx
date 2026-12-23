@@ -498,7 +498,7 @@
                   h("p", { class: "note", text: "Fix it under Advanced, or ask your agent. Nothing can start until the trial loads." })));
     }
     if (Coach.dirty()) {
-      main.push(h("div", { class: "warnbox" }, h("b", { text: "You have changes that are not saved. " }),
+      main.push(h("div", { class: "warnbox", style: "margin-bottom:14px" }, h("b", { text: "You have changes that are not saved. " }),
         "They were made in the page's usual form, which cannot show the trial file as it is now. They come back when it can.",
         h("div", { class: "row disk-choice" }, h("button", { type: "button", onclick: () => { Coach.drop(); renderTab("plan", true); } }, "Drop those changes"))));
     }
