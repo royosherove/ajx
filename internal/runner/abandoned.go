@@ -87,6 +87,18 @@ func stageLeft(out, began string) bool {
 	return err1 == nil && err2 == nil && start.Before(taken)
 }
 
+// MayRun: its worker, or a program it started, runs or may still run.
+func (a *Abandoned) MayRun() bool {
+	return a != nil && a.Worker != util.WorkerHasEnded && a.Worker != "not_started"
+}
+
+// Short is what became of the worker, for a list.
+func (a *Abandoned) Short() string {
+	return map[string]string{"not_started": "its worker never started", util.WorkerRuns: "its worker still runs",
+		util.WorkerChildRuns: "a program its worker started still runs", util.WorkerHasEnded: "its worker has ended",
+		util.WorkerNotCertain: "its worker may still run"}[a.Worker]
+}
+
 // Text says what the attempt is and what repairs it. trial is the trial's
 // file as it goes on a command line.
 func (a *Abandoned) Text(runID, trial string) string {

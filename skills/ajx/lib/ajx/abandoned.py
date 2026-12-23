@@ -71,6 +71,18 @@ def _left(out, began):
         return False
 
 
+def may_run(found):
+    """Its worker, or a program it started, runs or may still run."""
+    return bool(found) and found["worker"] not in (worker_owner.HAS_ENDED, "not_started")
+
+
+def short(found):
+    """What became of the worker, for a list."""
+    return {"not_started": "its worker never started", worker_owner.RUNS: "its worker still runs",
+            worker_owner.CHILD_RUNS: "a program its worker started still runs", worker_owner.HAS_ENDED: "its worker has ended",
+            worker_owner.NOT_CERTAIN: "its worker may still run"}[found["worker"]]
+
+
 def text(found, run_id, trial, cli="ajx"):
     """What the attempt is and what repairs it. trial is the trial's file as it goes on a command line."""
     pid = found["pid"]

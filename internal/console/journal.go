@@ -250,6 +250,7 @@ func jobSummary(trial string, job, code, log any) string {
 		}
 	}
 	var parts []string
+	killed := false
 	func() {
 		defer func() { _ = recover() }() // a summary is a courtesy; never fail the record
 		sp, _ := load(trial)
@@ -260,6 +261,9 @@ func jobSummary(trial string, job, code, log any) string {
 			result := util.MapOr(r["result"])
 			var worker string
 			switch {
+			case r["abandoned"] != nil:
+				killed = true
+				worker = "abandoned (" + util.S(util.Get(r, "abandoned", "short")) + ")"
 			case util.Truthy(result["could_not_start"]):
 				worker = "could not start"
 			case util.Truthy(result["interrupted"]):
@@ -281,6 +285,8 @@ func jobSummary(trial string, job, code, log any) string {
 	lead := "finished with problems"
 	if reason != "" {
 		lead = "ended with an error: " + clip(reason, 1000)
+	} else if killed && job != "report" {
+		lead = "ended without cleaning up"
 	} else if code == nil || c == 0 || job == "report" {
 		lead = "finished"
 	}

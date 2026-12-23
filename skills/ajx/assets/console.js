@@ -169,7 +169,7 @@
     results: (s) => JSON.stringify([s.runs.map((r) => [r.id, r.started, r.asks, r.verify, r.links, r.review_status,
                                                        r.complete, r.declared, r.teardown, r.result, r.strengths, r.gates,
                                                        r.journey, r.journey_provenance, r.cell, r.group, r.model, r.never_ran,
-                                                       r.current, r.stages, r.execute && [r.execute.status, r.execute.interrupted]]),
+                                                       r.current, r.abandoned, r.stages, r.execute && [r.execute.status, r.execute.interrupted]]),
                                     s.output.index, s.output.blocker, s.output.unsure, s.process.state, s.process.since, ui.exports, s.vocabulary]),
     activity: (s) => JSON.stringify([s.journal, s.agent]),
   };
@@ -320,10 +320,11 @@
     const chips = [];
     if (s) {
       const p = s.process;
-      const label = { idle: "Idle", running: p.job === "stages" ? "Recovery running" : "Run in progress",
+      const left = ACTIVE.includes(p.state) ? [] : leftRunning(s);
+      const label = { idle: left.length ? "A worker was left running" : "Idle", running: p.job === "stages" ? "Recovery running" : "Run in progress",
                       stopping: "Stopping: cleaning up", checking: "Checking readiness",
                       starting: "Checking, then starting", busy: "Rebuilding reports" }[p.state] || p.state;
-      chips.push(chip(label, p.state === "stopping" ? "warn" : ACTIVE.includes(p.state) ? "live" : ""));
+      chips.push(chip(label, p.state === "stopping" || left.length ? "warn" : ACTIVE.includes(p.state) ? "live" : ""));
       const a = s.agent;
       chips.push(a.state === "watching"
         ? chip("Your agent is watching", "live", "It sees changes here within seconds.")
@@ -2509,16 +2510,20 @@
   // The stage an attempt is running now. A stage is live only while a job runs and only if that job
   // marked it: a mark an earlier, crashed run left behind is not progress, even during a later job.
   function liveStage(s, r) {
-    if (!r.current || !["running", "stopping"].includes(s.process.state)) return null;
+    if (r.abandoned || !r.current || !["running", "stopping"].includes(s.process.state)) return null;
     const at = Date.parse(runStage(r, r.current).at || ""), since = Date.parse(s.process.since || "");
     return Number.isNaN(at) || Number.isNaN(since) || at >= since - 2000 ? r.current : null;
   }
+
+  // Attempts whose ajx is gone while their worker runs, or may run.
+  const leftRunning = (s) => s.runs.filter((r) => r.abandoned && r.abandoned.may_run);
 
   function liveCounts(s) {
     const out = s.output;
     const running = s.runs.filter((r) => liveStage(s, r)).length;
     const ready = s.runs.filter((r) => r.complete && r.links.report).length;
-    return `${running} running \u00b7 ${out.complete} of ${out.planned} planned attempt(s) finished \u00b7 ${ready} report(s) ready`;
+    const left = leftRunning(s).length;
+    return `${running} running \u00b7 ${left ? `${left} abandoned with a worker that ${leftRunning(s).every((r) => r.abandoned.worker === "unknown") ? "may still run" : "still runs"} \u00b7 ` : ""}${out.complete} of ${out.planned} planned attempt(s) finished \u00b7 ${ready} report(s) ready`;
   }
 
   function nothingYet(s) {
@@ -2595,6 +2600,7 @@
     }
 
     function staleText(r) {
+      if (r.abandoned) return `abandoned during ${r.current}; ${r.abandoned.short}`;
       return L.moving ? `stopped during ${r.current} in an earlier run` : `stopped during ${r.current}; AJX is not running`;
     }
 
@@ -3113,7 +3119,7 @@
       if (L.preview && (L.preview.dir !== s.output.dir || !s.runs.some((r) => r.id === L.preview.run))) L.preview = null;
       refreshPreview(s);
       const root = L.root || (L.root = h("div", { class: "lv-page" }));
-      const head = part("head", C.stable([liveCounts(s), s.trial.error, s.trial.output_dir, s.output.dir, s.process, ui.restartOpen, ui.acceptWarnings, mustAccept(s.readiness), restartPlan(s), restartFailed(s), s.runs.map((r) => [r.current, r.started])]), "div", {},
+      const head = part("head", C.stable([liveCounts(s), leftRunning(s).map((r) => [r.id, r.abandoned.worker]), s.trial.error, s.trial.output_dir, s.output.dir, s.process, ui.restartOpen, ui.acceptWarnings, mustAccept(s.readiness), restartPlan(s), restartFailed(s), s.runs.map((r) => [r.current, r.started])]), "div", {},
         () => [h("h1", { text: "Live" }), h("p", { class: "sub", text: liveCounts(s) }), processCard(s), nothingYet(s)]);
       const map = part("map", C.stable([s.plan_model, (s.plan_options || {}).harnesses, s.output, s.process.state, s.process.since || null, s.process.job || null, s.runs.map(lean)]),
         "div", {}, () => mapCard(s));
@@ -3160,7 +3166,8 @@
     const active = ACTIVE.includes(p.state), stop = stopWords(s);
     const broken = s.trial && s.trial.error;
     const moved = !broken && p.job === "run" && s.trial && s.trial.output_dir && s.output.dir && s.trial.output_dir !== s.output.dir;
-    const text = { idle: broken ? "AJX sees no run in progress." : "Nothing is running.", running: "AJX is running the trial.", stopping: "Stopping. AJX stops what is running, cleans up and keeps the evidence.",
+    const left = active ? [] : leftRunning(s), names = left.map((r) => r.id).join(", ");
+    const text = left.length ? `AJX is gone, but ${left.every((r) => r.abandoned.worker === "unknown") ? "a worker it left may still run" : "a worker it left still runs"}: ${names}.` : { idle: broken ? "AJX sees no run in progress." : "Nothing is running.", running: "AJX is running the trial.", stopping: "Stopping. AJX stops what is running, cleans up and keeps the evidence.",
                    checking: "Checking readiness.", starting: "Checking readiness, then starting.", busy: "Rebuilding the reports." }[p.state] || p.state;
     const lines = p.log_tail || [];
     const plan = restartPlan(s), failed = restartFailed(s);
@@ -3176,7 +3183,10 @@
               h("button", { class: "danger", "data-key": "stop", disabled: p.state === "stopping" ? true : null,
                             onclick: () => { if (confirm(stop.ask)) act("/api/stop", {}, "Stop requested. Cleanup runs before AJX exits."); } },
                 p.state === "stopping" ? "Stopping\u2026" : stop.label))
-          : null),
+          : left.length ? h("button", { class: "danger", "data-key": "stop-left",
+              onclick: () => { if (confirm(`Stop the worker of ${names}?\n\nAJX ends it, runs the cleanup and keeps the evidence captured so far. No model is called. The report can be written later from the Plan tab.`)) act("/api/stop", {}, "Stopping the worker, then cleaning up\u2026"); } }, "Stop it and clean up") : null),
+      left.length ? h("div", { class: "warnbox", "data-key": "left-running", style: "margin:8px 0" },
+        "The ajx that ran it was killed or crashed. No time limit holds for this worker now, its cleanup did not run, and if it is an agent it goes on using the model.") : null,
       broken ? h("div", { class: "errbox", "data-key": "trial-broken", style: "margin:8px 0" },
         p.state === "running" || p.state === "stopping" ? "The trial file cannot be used now. This run goes on with the settings it started with, and you can stop it here. A new start needs a trial file that works."
           : "The trial file cannot be used, so a run that writes to a folder AJX has not seen before would not show here.",
@@ -3203,7 +3213,7 @@
       (p.state === "running" || p.state === "stopping") ? h("p", { class: "note", text: p.state === "stopping" && stop.cleaning.length
         ? `The run ends when the cleanup commands of ${stop.cleaning.join(", ")} are done.`
         : "Stop ends the run safely: AJX stops every running attempt, cleans up and keeps what was recorded so far. " + (p.job === "run" && !broken ? "Restart does the same, then starts a new attempt. " : "") + "You can close this page, the terminal and the chat: the run goes on." }) : null,
-      p.stale_lock && !active ? h("p", { class: "note", text: "A previous ajx run ended without releasing its lock. The next run replaces it." }) : null,
+      p.stale_lock && !active && !left.length ? h("p", { class: "note", text: "A previous ajx run ended without releasing its lock. The next run replaces it." }) : null,
       lines.length || (p.command && active) ? h("details", { "data-key": active ? "log-active" : "log-idle" }, h("summary", { text: p.command && active ? "AJX output and the command it runs" : "AJX output" }),
         p.command && active ? h("p", { class: "cmd", text: `${p.command} \u00b7 pid ${p.pid}` }) : null,
         h("pre", { class: "logtail", "data-scroll": "log", tabindex: "0", text: lines.join("\n") }),
@@ -3212,6 +3222,7 @@
 
   function runStatus(r) {
     if (!r.started) return h("span", { class: "badge", text: "not started" });
+    if (r.abandoned) return h("span", { class: "badge warn", text: `abandoned during ${r.current}; ${r.abandoned.short}` });
     if (r.current) return h("span", { class: "badge blue", text: `running: ${r.current}` });
     const err = r.stages.find((x) => x.status === "error");
     if (r.complete && !err) return h("span", { class: "badge good", text: "finished" });
@@ -3531,6 +3542,7 @@
     // ---------------------------------------------------------------- the verified outcome
     function outcome(s, r) {  // [tone, short, sentence]
       const v = r.verify, res = r.result || {}, ver = stageStatus(r, "verify");
+      if (r.abandoned && !v) return ["warn", "abandoned", `Not verified: the ajx that ran this attempt is gone, and ${r.abandoned.short}.`];
       if (r.never_ran) return ["bad", "never ran", "Never ran: its preparation failed or was stopped, so the worker did not start."];
       if (v) {
         const n = Number(v.total) || 0, p = Number(v.passed) || 0, auth = (v.auth_errors || []).length;

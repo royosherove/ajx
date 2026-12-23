@@ -595,6 +595,21 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	if sp != nil {
 		timeout = util.Get(sp, "trial", "timeout_seconds")
 	}
+	repair := recovery(out, rid, marks, teardown, envCleanup)
+	var abandoned any
+	if left := runner.AbandonedAttempt(d, st); left != nil {
+		what := M{"stage": left.Stage, "worker": left.Worker, "pid": nil, "cleanup": left.Cleanup, "may_run": left.MayRun(), "short": left.Short(),
+			"text": left.Text(rid, trialArg(sp, out))}
+		if left.PID > 0 {
+			what["pid"] = left.PID
+		}
+		abandoned = what
+		if left.MayRun() {
+			repair = append([]any{M{"stages": stopStages, "label": StageSets[stopStages],
+				"command": "ajx run <trial> --runs " + rid + " --stages " + stopStages,
+				"why":     "The ajx that ran this attempt is gone; " + left.Short() + ", with no time limit."}}, repair...)
+		}
+	}
 	files, truncated := []any{}, false
 	if started && feedLimit > 0 {
 		files, truncated = outputs(d, st, util.S(util.Get(sp, "task", "fixture_dir")))
@@ -631,8 +646,20 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 		"journey_provenance":  st["journey_provenance"],
 		"feed":                feedItems, "feed_note": note,
 		"links":    links,
-		"recovery": recovery(out, rid, marks, teardown, envCleanup),
+		"recovery": repair, "abandoned": abandoned,
 	}
+}
+
+// trialArg is the trial's file for a command that pastes from any folder.
+func trialArg(sp M, out string) string {
+	path := util.S(sp["path"])
+	if path == "" {
+		path = util.S(readMap(filepath.Join(out, "matrix-plan.json"))["trial_file"])
+	}
+	if path == "" {
+		return "<trial>"
+	}
+	return "'" + strings.ReplaceAll(path, "'", `'"'"'`) + "'"
 }
 
 func plannedIDs(sp M) []string {
@@ -1300,6 +1327,8 @@ func describe(e M) string {
 			return "Run again: one more attempt in this output folder"
 		}
 		return "Run again: a fresh output folder"
+	case "left_stopped":
+		return "Stopped the worker that a dead ajx left (" + py(e["run"]) + "). Its cleanup did not run: the trial file cannot name the attempt now"
 	case "restart_requested":
 		return "Restart: stop this run (AJX cleans up first), then run again"
 	}

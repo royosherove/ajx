@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -299,7 +300,10 @@ func prepareAgain(trial string, o AgainOpts, plan *string) (string, error) {
 // Stop sends SIGINT to the running `ajx run`: AJX stops the worker of every
 // running attempt, runs task cleanup, releases the environment and archives the
 // evidence; an attempt that waits its turn never starts. Returns M{pid}.
-func Stop(trial, actor string) (M, error) {
+// When no ajx runs, it ends the workers that a killed one left.
+func Stop(trial, actor string) (M, error) { return stopRun(trial, actor, nil) }
+
+func stopRun(trial, actor string, launched onLaunch) (M, error) {
 	trial, err := watchedTrial(trial)
 	if err != nil {
 		return nil, err
@@ -307,7 +311,10 @@ func Stop(trial, actor string) (M, error) {
 	sp, _ := load(trial)
 	entries, _ := readEntries(trial, 0)
 	job := activeJob(trial, entries, outputDir(trial, sp))
-	if job == nil || (job["job"] != "run" && job["job"] != "stages") {
+	if job == nil {
+		return stopLeft(trial, actor, sp, launched)
+	}
+	if job["job"] != "run" && job["job"] != "stages" {
 		return nil, Errorf("no run is in progress")
 	}
 	pid, _ := intOf(job["pid"])
@@ -326,6 +333,58 @@ func Stop(trial, actor string) (M, error) {
 	}
 	record(trial, actor, "stop_requested", M{"pid": pid, "job_n": job["n"]})
 	return M{"pid": pid}, nil
+}
+
+// stopLeft ends the workers of attempts whose ajx is gone. The proof that a
+// process is the worker's is the launch record's, as for every stop: nothing
+// else is signalled. `ajx run` does it, for it also runs the cleanup. When the
+// trial file cannot name the attempts any more, only the workers are ended.
+func stopLeft(trial, actor string, sp M, launched onLaunch) (M, error) {
+	out := outputDir(trial, sp)
+	planned, known := plannedIDs(sp), true
+	var ids []string
+	for _, rid := range runDirs(out) {
+		d := filepath.Join(out, "runs", rid)
+		if runner.AbandonedAttempt(d, readMap(filepath.Join(d, "state.json"))).MayRun() {
+			ids = append(ids, rid)
+			known = known && util.Contains(planned, rid)
+		}
+	}
+	names := strings.Join(ids, ", ")
+	if len(ids) == 0 {
+		return nil, Errorf("no run is in progress")
+	}
+	if known {
+		cmd, entry, err := launch(trial, "stages", []string{"run", trial, "--runs", strings.Join(ids, ","), "--stages", stopStages}, actor,
+			M{"run": names, "stages": stopStages})
+		if err != nil {
+			return nil, err
+		}
+		pid := cmd.Process.Pid
+		// It is the stop: another one must not cut its cleanup short.
+		record(trial, actor, "stop_requested", M{"pid": pid, "job_n": entry["n"]})
+		if launched != nil {
+			launched(cmd, entry)
+		}
+		return M{"pid": pid}, nil
+	}
+	var wg sync.WaitGroup
+	problems := make([]error, len(ids))
+	for i, rid := range ids {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			problems[i] = stopRecorded(filepath.Join(out, "runs", rid, "execute.process.json"))
+		}()
+	}
+	wg.Wait()
+	for i, err := range problems {
+		if err != nil {
+			return nil, Errorf("%s: %s", ids[i], err.Error())
+		}
+	}
+	record(trial, actor, "left_stopped", M{"run": names})
+	return M{"stopped": util.List(ids)}, nil
 }
 
 var runIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*-r[0-9]+$`)

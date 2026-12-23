@@ -36,7 +36,7 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from . import base, envcheck, inputfiles, plan_edit, plugins, runner, spec as specmod
+from . import abandoned, base, envcheck, inputfiles, plan_edit, plugins, runner, spec as specmod
 from . import model_catalog, worker_owner
 from .report_ui import LABELS, STATUSES
 from .util import SKILL_ROOT, now, parse_ts, sha256_bytes
@@ -56,11 +56,16 @@ MAX_TEXT = 4000
 KNOWN_MODELS = model_catalog.KNOWN_MODELS
 AGAIN_MODES = ("same-folder", "fresh-folder")
 
+# These do for an attempt that a dead ajx left what Stop does for a live one: they end its worker, with the
+# proof of its launch record, run the task cleanup, release the environment and archive the evidence. No model call.
+STOP_STAGES = "teardown,release,archive"
+
 # Recovery commands the page offers for one run. Anything else stays a CLI decision.
 STAGE_SETS = {
     "teardown,render": "Retry task cleanup",
     "teardown,release,render,archive": "Retry task cleanup in the kept environment",
     "release,render": "Release the environment",
+    STOP_STAGES: "Stop the worker and clean up",
     "extract,measure,render": "Re-run the analysis (makes reporter model calls)",
 }
 
@@ -654,11 +659,12 @@ def _job_summary(trial, job, code, log=None):
     parts = []
     for r in runs:
         result = r.get("result") or {}
-        worker = ("could not start" if result.get("could_not_start") else
+        worker = (f"abandoned ({r['abandoned']['short']})" if r["abandoned"] else "could not start" if result.get("could_not_start") else
                   "stopped" if result.get("interrupted") else _verified_words(r))
         report = {"ready": "report ready", "incomplete": "report incomplete"}.get(r.get("review_status"), "no report yet")
         parts.append(f"{r['id']} {worker}, {report}")
     lead = ("ended with an error: " + _clip(reason, 1000) if reason else
+            "ended without cleaning up" if job != "report" and any(r["abandoned"] for r in runs) else
             "finished" if code in (0, None) or job == "report" else "finished with problems")
     return lead + ((". " if reason else ": ") + "; ".join(parts) if parts else "")
 
@@ -1206,6 +1212,15 @@ def _run_view(spec, out, rid, planned, feed_limit):
     complete = (marks.get("render") or {}).get("status") == "done" or (never_ran and not cleanup_owed)
     feed, note = (_feed(spec, d, feed_limit) if exec_mark.get("status") and feed_limit > 0 else ([], None))
     asks_data = read_json(d / "asks.json", None)
+    recovery = _recovery(d, marks, teardown, env_cleanup)
+    left = abandoned.look(d, st)
+    if left:
+        left = {**left, "may_run": abandoned.may_run(left), "short": abandoned.short(left),
+                "text": abandoned.text(left, rid, _trial_argument(spec, out), CLI)}
+        if left["may_run"]:
+            recovery.insert(0, {"stages": STOP_STAGES, "label": STAGE_SETS[STOP_STAGES],
+                                "command": f"ajx run <trial> --runs {rid} --stages {STOP_STAGES}",
+                                "why": f"The ajx that ran this attempt is gone; {left['short']}, with no time limit."})
     outputs, truncated = (_outputs(d, st, fixture=((spec or {}).get("task") or {}).get("fixture_dir"))
                           if started and feed_limit > 0 else ([], False))
     view = {
@@ -1255,9 +1270,15 @@ def _run_view(spec, out, rid, planned, feed_limit):
         "links": {key: f"runs/{rid}/{name}" for key, name in (
             ("report", "report.html"), ("journey", "pretty-journey.html"), ("asks", "asks.md"),
             ("journey_md", "journey.md")) if (d / name).is_file()},
-        "recovery": _recovery(d, marks, teardown, env_cleanup),
+        "recovery": recovery, "abandoned": left,
     }
     return view
+
+
+def _trial_argument(spec, out):
+    """The trial's file for a command that pastes from any folder."""
+    path = str((spec or {}).get("path") or (read_json(Path(out) / "matrix-plan.json", {}) or {}).get("trial_file") or "")
+    return "'" + path.replace("'", "'\"'\"'") + "'" if path else "<trial>"
 
 
 def _runs(spec, out, feed_limit):
@@ -1543,6 +1564,9 @@ def describe(e):
     if k == "run_again":
         return ("Run again: one more attempt in this output folder" if e.get("mode") == "same-folder"
                 else "Run again: a fresh output folder")
+    if k == "left_stopped":
+        return (f"Stopped the worker that a dead ajx left ({e.get('run')}). Its cleanup did not run: the trial file cannot "
+                "name the attempt now")
     if k == "restart_requested":
         return "Restart: stop this run (AJX cleans up first), then run again"
     labels = {
@@ -1705,7 +1729,7 @@ def _headline(snap):
     elif proc.get("stale_lock"):
         head = "The runner is no longer active; inspect the interrupted attempt and resume cleanup before trusting its results"
     elif proc["state"] in ("running", "stopping"):
-        active = [f"{r['id']} at {r['current']}" for r in runs if r.get("current")]
+        active = [f"{r['id']} at {r['current']}" for r in runs if r.get("current") and not r["abandoned"]]
         head = ("Stopping the run" if proc["state"] == "stopping" else "A run is in progress") + \
                (": " + ", ".join(active) if active else "")
         if snap["trial"].get("error"):
@@ -1719,7 +1743,7 @@ def _headline(snap):
         for r in runs:
             if not r["started"]:
                 continue
-            verified = _verified_words(r)
+            verified = f"abandoned, {r['abandoned']['short']}" if r["abandoned"] else _verified_words(r)
             asks = r["asks"]
             parts.append(f"{r['id']}: {verified}, " + (f"{asks['count']} asks" if asks["status"] == "ready" else f"asks {asks['status']}"))
         head = f"{out['complete']} of {out['planned']} attempts finished" + ("; " + "; ".join(parts) if parts else "")
@@ -1767,7 +1791,7 @@ def since(trial, cursor=0, touch=True):
     out = Path(snap["output"]["dir"])
     return {
         "schema": SCHEMA, "trial": str(trial), "trial_error": trial_error, "since": cursor, "cursor": new_cursor,
-        "headline": _headline(snap).rstrip(".") + "." + (f" {len(messages)} message(s) for you." if messages else ""),
+        "headline": _headline(snap).rstrip(".") + "." + "".join(f" {r['abandoned']['text']}." for r in snap["runs"] if r["abandoned"]) + (f" {len(messages)} message(s) for you." if messages else ""),
         "changes": [{"n": e["n"], "at": e.get("at"), "actor": e.get("actor"), "kind": e.get("kind"),
                      "text": _clip(describe(e), 600)} for e in entries],
         "messages_for_agent": messages,
@@ -1790,7 +1814,7 @@ def since(trial, cursor=0, touch=True):
                   "could_not_start": (r.get("result") or {}).get("could_not_start"),
                   "asks": r["asks"].get("count") if r["asks"]["status"] == "ready" else r["asks"]["status"],
                   "review_status": r["review_status"],
-                  "files": {k: str(out / v) for k, v in r["links"].items()}} for r in snap["runs"] if r["started"]],
+                  "files": {k: str(out / v) for k, v in r["links"].items()}, "abandoned": r["abandoned"]} for r in snap["runs"] if r["started"]],
         "console": {"running": info is not None, "url": info["url"] if info else None,
                     "results_url": info["url"] + "&tab=results" if info else None},
         "do_not": do_not,
@@ -1997,12 +2021,15 @@ def _prepare_again(trial, actor, mode, plan):
     return info["sha"]
 
 
-def stop(trial, actor):
+def stop(trial, actor, on_launch=None):
+    """End the run in progress. When no ajx runs, end the workers that a killed one left."""
     trial = trial_file(trial, gone_ok=True)
     spec, _ = load(trial)
     entries, _ = read_entries(trial)
     job = active_job(trial, entries, output_dir(trial, spec))
-    if not job or job.get("job") not in ("run", "stages"):
+    if not job:
+        return _stop_left(trial, actor, spec, on_launch)
+    if job.get("job") not in ("run", "stages"):
         raise ConsoleError("no run is in progress")
     pid = int(job["pid"])
     last = _last(entries, "stop_requested")
@@ -2016,6 +2043,43 @@ def stop(trial, actor):
         raise ConsoleError("the run already ended") from None
     record(trial, actor, "stop_requested", pid=pid, job_n=job.get("n"))
     return {"pid": pid}
+
+
+def _stop_left(trial, actor, spec, on_launch):
+    """End the workers of attempts whose ajx is gone. The proof that a process is the worker's is the launch
+    record's, as for every stop: nothing else is signalled. `ajx run` does it, for it also runs the cleanup.
+    When the trial file cannot name the attempts any more, only the workers are ended."""
+    runs = output_dir(trial, spec) / "runs"
+    ids = [d.name for d in sorted(runs.iterdir()) if d.is_dir()
+           and abandoned.may_run(abandoned.look(d, _run_state(d)))] if runs.is_dir() else []
+    if not ids:
+        raise ConsoleError("no run is in progress")
+    planned = {f"{c['id']}-r{r}" for c, r in specmod.run_plan(spec)} if spec else set()
+    if planned.issuperset(ids):
+        proc, entry = launch(trial, "stages", ["run", str(trial), "--runs", ",".join(ids), "--stages", STOP_STAGES], actor,
+                             run=", ".join(ids), stages=STOP_STAGES)
+        # It is the stop: another one must not cut its cleanup short.
+        record(trial, actor, "stop_requested", pid=proc.pid, job_n=entry["n"])
+        if on_launch:
+            on_launch(proc, entry)
+        return {"pid": proc.pid}
+    problems = []
+
+    def end(rid):
+        try:
+            worker_owner.stop_recorded(runs / rid / "execute.process.json")
+        except (OSError, RuntimeError) as exc:
+            problems.append(f"{rid}: {exc}")
+
+    threads = [threading.Thread(target=end, args=(rid,)) for rid in ids]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    if problems:
+        raise ConsoleError("; ".join(sorted(problems)))
+    record(trial, actor, "left_stopped", run=", ".join(ids))
+    return {"stopped": ids}
 
 
 def run_stages(trial, actor, run_id, stages, on_launch=None):
@@ -2562,7 +2626,7 @@ def _handler(app):
                 return 202, {"ok": True}
             if path == "/api/stop":
                 with app.lock:  # of two Stops at once the second is refused: its signal could cut the cleanup short
-                    return 200, stop(t, "user")
+                    return 200, stop(t, "user", app.watch)
             if path in ("/api/again", "/api/restart"):
                 return self._again(t, path, body)
             if path == "/api/shutdown":

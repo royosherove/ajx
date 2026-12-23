@@ -24,7 +24,7 @@ func headline(snap M) string {
 	case state == "running" || state == "stopping":
 		var active []string
 		for _, r := range runs {
-			if util.Truthy(r["current"]) {
+			if util.Truthy(r["current"]) && r["abandoned"] == nil {
 				active = append(active, fmt.Sprintf("%s at %s", py(r["id"]), py(r["current"])))
 			}
 		}
@@ -53,6 +53,9 @@ func headline(snap M) string {
 				continue
 			}
 			verified := verifiedWords(r)
+			if short := util.S(util.Get(r, "abandoned", "short")); short != "" {
+				verified = "abandoned, " + short
+			}
 			asks := util.MapOr(r["asks"])
 			text := "asks " + py(asks["status"])
 			if asks["status"] == "ready" {
@@ -171,9 +174,14 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 			"verified": util.Get(r, "verify", "outcome"), "verified_doubt": util.Get(r, "verify", "doubt"), "cleanup": r["teardown"],
 			"exit_code": result["exit_code"], "stop_reason": result["stop_reason"], "error": result["error"],
 			"could_not_start": result["could_not_start"], "asks": asksV, "review_status": r["review_status"],
-			"files": files})
+			"files": files, "abandoned": r["abandoned"]})
 	}
 	head := strings.TrimRight(headline(snap), ".") + "."
+	for _, r := range util.Maps(snap["runs"]) {
+		if text := util.S(util.Get(r, "abandoned", "text")); text != "" {
+			head += " " + text + "."
+		}
+	}
 	if len(messages) > 0 {
 		head += fmt.Sprintf(" %d message(s) for you.", len(messages))
 	}

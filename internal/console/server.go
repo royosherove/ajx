@@ -292,7 +292,7 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 		// One at a time: of two Stops at once the second is refused, for its signal could cut the cleanup short.
 		a.lock.Lock()
 		defer a.lock.Unlock()
-		res, err := Stop(t, "user")
+		res, err := stopRun(t, "user", a.watch)
 		return 200, res, err
 	case "/api/again", "/api/restart":
 		return a.again(t, path, body)
