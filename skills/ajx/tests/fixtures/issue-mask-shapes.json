@@ -3969,6 +3969,18 @@
    "cookieParser(<secret removed>)"
   ],
   [
+   "{\"cmd\": \"expect \\\"password:\\\"\\nsend \\\"{V}\\\\r\\\"\\nDB_PIN={V}\"}",
+   "{\"cmd\": \"expect \\\"password:<secret removed>"
+  ],
+  [
+   "{\"out\": \"smtp_password = \\\"{V}\\\"\\n[\\\"twine\\\", \\\"upload\\\", \\\"-p\\\", \\\"{V}\\\"]\"}",
+   "{\"out\": \"smtp_password = <secret removed>"
+  ],
+  [
+   "masterauth\t{V}\nmysql_secure_installation\t-p{V}",
+   "masterauth\t<secret removed>\nmysql_secure_installation\t-p<secret removed>"
+  ],
+  [
    "DB_PASSWORD_VALUE=zulu tango victor",
    "DB_PASSWORD_VALUE=<secret removed>"
   ],
@@ -4143,6 +4155,30 @@
   [
    "https://h/x?code=abc&password=sunnydayqk",
    "https://h/x?code=abc&password=<secret removed>"
+  ],
+  [
+   "{\"stdout\": \"JWT={V}\\nmysql -uroot -p{V} db\", \"exit\": 0}",
+   "{\"stdout\": \"JWT=<secret removed>\\nmysql -uroot -p<secret removed> db\", \"exit\": 0}"
+  ],
+  [
+   "{\"stdout\": \"DB_CREDENTIALS={V}\\nredis-cli -a sunnydayqk ping\"}",
+   "{\"stdout\": \"DB_CREDENTIALS=<secret removed>\\nredis-cli -a <secret removed> ping\"}"
+  ],
+  [
+   "{\"stdout\":\"{\\\"name\\\": \\\"X-Api-Key\\\", \\\"value\\\": \\\"{V}\\\"}\\nmysql -h db -p{V} app\"}",
+   "{\"stdout\":\"{\\\"name\\\": \\\"X-Api-Key\\\", \\\"value\\\": <secret removed>}\\nmysql -h db -p<secret removed> app\"}"
+  ],
+  [
+   "{\"out\":\"JWT={V}\\nOTP=sunnydayqk\"}",
+   "{\"out\":\"JWT=<secret removed>\\nOTP=<secret removed>\"}"
+  ],
+  [
+   "docker login --password-stdin  <<EOF\nsunnydayqk\nEOF",
+   "docker login --password-stdin  <<EOF\n<secret removed>\nEOF"
+  ],
+  [
+   "echo {V} | vault login -; mysql -uroot -p{V} db",
+   "echo <secret removed> | vault login -; mysql -uroot -p<secret removed> db"
   ]
  ],
  "kept": [
@@ -4281,6 +4317,14 @@
   "PASS src/auth/password.test.ts\nFAIL src/auth/token.test.ts\n  \u25cf token \u203a rejects an expired token\n\n    expect(received).toBe(expected) // Object.is equality\n\n    Expected: \"expired\"\n    Received: \"valid\"\n\n      40 |   const result = check(token);\n    > 41 |   expect(result).toBe(\"expired\");",
   "usage: 12431 input tokens, 2210 output tokens, 0 cached tokens",
   "Cookie policy: we set one session cookie. Tokens are kept for 30 days.",
+  "describe('token refresh', () => {\n  const res = client.call(1)\n  expect(res.status).toBe(200)\n})",
+  "model      Input tokens  Output tokens\nsmall-v2   15320         2101\nsmall-v3   9120          88",
+  "| AUTH_TOKEN_EXPIRED | The token expired, sign in again |",
+  "token test: org.opentest4j.AssertionFailedError: expected 200",
+  "AuthTests.Login_WithWrongPassword_Returns401",
+  "unexpected token 'getUserById2'",
+  "jsonwebtoken  <=8.5.1",
+  "<label for=\"password\">Password</label>",
   "Invalid token, please login again\nConnection refused, try later\nExit code 7, see logs",
   "ok  github.com/acme/shop/auth  0.123s",
   "TypeError: createOAuth2Client is not a function",

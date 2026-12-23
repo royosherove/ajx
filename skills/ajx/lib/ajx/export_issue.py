@@ -58,10 +58,13 @@ _ACCOUNT_WORDS = ("(?:" + "|".join([_ci("user"), _ci("login"), _ci("account"), _
                   + _ci("name") + "|" + _ci("id") + "))?")
 _SEP = "\\\\{0,8}[\"']?\\]?[ \\t]*[:=][ \\t]*"
 _QUOTED = "(?:\"(?:[^\"\\\\\\n]|\\\\[^\\n])*\"|'[^'\\n]*')[^ \\t\\n,;})\\]]*"   # with what is glued to the closing quote
-_HIDDEN, _HIDDEN_BARE = "\ue001", "\ue002"   # what is hidden before the rules run: in quotes, and not
-_GONE = _HIDDEN + "[^ \\t\\n,;})\\]]*"
+# What is hidden before the rules run: in quotes, in no quotes, in quotes that are escaped (then the rest of a line
+# may be the same text, and goes with it).
+_HIDDEN, _HIDDEN_BARE, _HIDDEN_ESCAPED = "\ue001", "\ue002", "\ue003"
+_ANY_HIDDEN = re.compile("[\ue001-\ue003]")
+_GONE = "[\ue001\ue003][^ \\t\\n,;})\\]\\\\]*"
 # After name= or name: a quoted value, a YAML block, the rest of the line, or else the next line: when in doubt, mask.
-_VALUE = "(?:" + _GONE + "|" + _QUOTED + "|[|>][-+]?[ \\t]*\\n(?:[ \\t]+[^\\n]*\\n?)+|[^\\n]+|\\n[^\\n]+)"
+_VALUE = "(?:\ue001[^ \\t\\n,;})\\]\\\\]*|" + _QUOTED + "|[|>][-+]?[ \\t]*\\n(?:[ \\t]+[^\\n]*\\n?)+|[^\\n]+|\\n[^\\n]+)"
 # A value between escaped quotes, as in a JSON text inside a JSON text: \\"value\\".
 _ESCAPED = "\\\\{1,8}\"[^\"\\\\\\n]*(?:\\\\{1,8}[^\"\\\\\\n][^\"\\\\\\n]*)*\\\\{1,8}\""
 # A flag's value: quoted (to the end of the line when the quote stays open), on the next line after a
@@ -89,7 +92,7 @@ _KEY_BLOCK = _DASHES + _ci("begin") + _KEY_WORDS
 _VALUE = ("(?:\\\\{0,8}[\"']?\\n?[ \\t]*" + _KEY_BLOCK + "(?:[\\s\\S]*?" + _DASHES + _ci("end") + _KEY_WORDS + "|[\\s\\S]*)|"
           + _VALUE + ")")
 # The value of a name in the next item of a list, or in a "value" field beside a "name" field.
-_PAIR_VALUE = "(?:" + _QUOTED + "|" + _ESCAPED + "[^ \\t\\n,;})\\]\\\\]*)"
+_PAIR_VALUE = "(?:" + _GONE + "|" + _QUOTED + "|" + _ESCAPED + "[^ \\t\\n,;})\\]\\\\]*)"
 _PAIR_NAME = "(?:" + _ci("authorization") + "|" + _SECRET_WORDS + _NAME + "|-" + _ci("key") + ")"
 _HOMES = "(/" + _ci("home") + "/|/" + _ci("users") + "/)"
 _WIN_HOMES = "(\\\\{1,4}" + _ci("users") + "\\\\{1,4})"
@@ -182,7 +185,7 @@ _MARKER = re.compile(_MARKERS)
 # Later passes, over the masked text. A rule is (kept)(value) or (kept)(value)(kept): the value becomes a
 # secret marker. A rule with no group keeps its match as it is.
 _EDGE = "(?:^|[^A-Za-z0-9_.-]|\\\\[nrt])"   # the command word does not sit inside another word; it may follow a written-out line end
-_REST = "[^\\n;|&]{0,200}?"   # the rest of one command
+_REST = "(?:[^\\n;|&]|\\\\\\n){0,200}?"   # the rest of one command
 # First a value sent to a command that reads a password from its input: echo VALUE | docker login
 # --password-stdin, and the same with <<< VALUE. After echo, a lone $VARIABLE holds no value and stays.
 _READS_INPUT = "(?:" + "|".join([_ci(w) for w in ("stdin", "login", "passw", "passphrase", "secret", "token",
@@ -654,7 +657,7 @@ def _hide(text, spans, found, marker=_S):
         if start == end or _MASKED_ALREADY.fullmatch(text, start, end):
             continue
         found.append(text[start:end])
-        out.append(text[last:start] + (marker or (_HIDDEN if text[start] in "\"'" else _HIDDEN_BARE)))
+        out.append(text[last:start] + (marker or (_HIDDEN if text[start] in "\"'" else _HIDDEN_ESCAPED if text[start] == "\\" else _HIDDEN_BARE)))
         last = end
     out.append(text[last:])
     return "".join(out)
@@ -740,13 +743,13 @@ def mask(text, counts=None, found=None, named=False, known=()):
     text = shorten(text)
     before = text.count(_S)
     # What is hidden first is one character while the rules run, as they take a value up to the next blank.
-    text = text.replace(_HIDDEN, "\ufffd").replace(_HIDDEN_BARE, "\ufffd")
+    text = _ANY_HIDDEN.sub("\ufffd", text)
     text = _hide(text, issue_names.structures(text), found, None)
     if _STOP not in text:
         text = _MASK.sub(sub, _NOT_ITS_VALUE.sub("\\1" + _STOP + "\\2", text)).replace(_STOP, "")
     else:
         text = _MASK.sub(sub, text)
-    text = text.replace(_HIDDEN, _S).replace(_HIDDEN_BARE, _S)
+    text = _ANY_HIDDEN.sub(_S, text)
     if "<<" in text:
         text = _mask_here_documents(text, found)
     if "|" in text or "<<<" in text:   # every input rule needs a | or a <<<

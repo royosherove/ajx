@@ -778,6 +778,8 @@ func (k *masker) hide(text string, spans [][2]int, marker string) string {
 			b.WriteString(marker)
 		case oneOf(text, start, `"'`):
 			b.WriteString(hidden)
+		case oneOf(text, start, `\`):
+			b.WriteString(hiddenEscaped)
 		default:
 			b.WriteString(hiddenBare)
 		}

@@ -94,8 +94,10 @@ const (
 	quotedValue = `(?:"(?:[^"\\\n]|\\[^\n])*"|'[^'\n]*')[^ \t\n,;})\]]*` // with what is glued to the closing quote
 	twelve      = `[0-9]{12}`
 	hidden      = "\ue001" // what is hidden before the rules run, in quotes
-	hiddenBare  = "\ue002" // and without
-	gone        = hidden + `[^ \t\n,;})\]]*`
+	hiddenBare  = "\ue002" // in no quotes
+	// in quotes that are escaped: then the rest of a line may be the same text, and goes with it
+	hiddenEscaped = "\ue003"
+	gone          = "[\ue001\ue003]" + `[^ \t\n,;})\]\\]*`
 	// A value between escaped quotes, as in a JSON text inside a JSON text: \"value\".
 	escapedValue = `\\{1,8}"[^"\\\n]*(?:\\{1,8}[^"\\\n][^"\\\n]*)*\\{1,8}"`
 	// A command recorded as a list of arguments, ["--password", "value"]: the
@@ -139,7 +141,7 @@ var knownTokens = "(?:" + strings.Join([]string{
 // name announces, where a word does not run into them.
 var laterRes, hereRe, maskedAlreadyRe, uuidHeadRe = func() ([]*regexp.Regexp, *regexp.Regexp, *regexp.Regexp, *regexp.Regexp) {
 	edge := `(?:^|[^A-Za-z0-9_.-]|\\[nrt])` // the command word does not sit inside another word; it may follow a written-out line end
-	rest := `[^\n;|&]{0,200}?`              // the rest of one command
+	rest := `(?:[^\n;|&]|\\\n){0,200}?`     // the rest of one command
 	var readers []string
 	for _, w := range []string{"stdin", "login", "passw", "passphrase", "secret", "token", "credential", "kinit", "cryptsetup", "htpasswd", "ssh-add"} {
 		readers = append(readers, ci(w))
@@ -198,7 +200,7 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 	sep := `\\{0,8}["']?\]?[ \t]*[:=][ \t]*`
 	quoted := quotedValue
 	// After name= or name: a quoted value, a YAML block, the rest of the line, or else the next line: when in doubt, mask.
-	value := "(?:" + gone + "|" + quoted + `|[|>][-+]?[ \t]*\n(?:[ \t]+[^\n]*\n?)+|[^\n]+|\n[^\n]+)`
+	value := "(?:" + hidden + `[^ \t\n,;})\]\\]*|` + quoted + `|[|>][-+]?[ \t]*\n(?:[ \t]+[^\n]*\n?)+|[^\n]+|\n[^\n]+)`
 	// A flag's value: quoted (to the end of the line when the quote stays open), on the
 	// next line after a shell line continuation, or one word.
 	// A word that starts with << opens a here-document or is <<<, and a lone < is a redirect: not a value.
@@ -216,7 +218,7 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 	// A private key as the value of a name is masked whole, not only its first line.
 	value = `(?:\\{0,8}["']?\n?[ \t]*` + keyBlock + `(?:[\s\S]*?` + dashes + ci("end") + keyWords + `|[\s\S]*)|` + value + ")"
 	// The value of a name in the next item of a list, or in a "value" field beside a "name" field.
-	pairValue := "(?:" + quoted + "|" + escapedValue + `[^ \t\n,;})\]\\]*)`
+	pairValue := "(?:" + gone + "|" + quoted + "|" + escapedValue + `[^ \t\n,;})\]\\]*)`
 	pairName := "(?:" + ci("authorization") + "|" + secretWords + name + "|-" + ci("key") + ")"
 	homes := "(/" + ci("home") + "/|/" + ci("users") + "/)"
 	winHomes := `(\\{1,4}` + ci("users") + `\\{1,4})`
@@ -294,6 +296,8 @@ var notItsValueRe = regexp.MustCompile(`((?:(?:^|[^A-Za-z0-9_\\-]|\\[nrt])(?:[A-
 
 const nameStop = "\ue000"
 
+var anyHiddenRe = regexp.MustCompile("[\ue001-\ue003]")
+
 // Mask replaces what the patterns find with markers and counts the hits per
 // kind in counts (nil = not counted).
 func Mask(text string, counts map[string]int) string {
@@ -313,14 +317,14 @@ func (k *masker) mask(text string, named bool) string {
 	text = shorten(text)
 	before := strings.Count(text, secretMarker)
 	// What is hidden first is one character while the rules run, as they take a value up to the next blank.
-	text = strings.NewReplacer(hidden, "\ufffd", hiddenBare, "\ufffd").Replace(text)
+	text = anyHiddenRe.ReplaceAllString(text, "\ufffd")
 	text = k.hide(text, structures(text), "")
 	if !strings.Contains(text, nameStop) {
 		text = strings.ReplaceAll(k.maskFirst(notItsValueRe.ReplaceAllString(text, "${1}"+nameStop+"${2}")), nameStop, "")
 	} else {
 		text = k.maskFirst(text)
 	}
-	text = strings.NewReplacer(hidden, secretMarker, hiddenBare, secretMarker).Replace(text)
+	text = anyHiddenRe.ReplaceAllString(text, secretMarker)
 	if strings.Contains(text, "<<") {
 		text = k.maskHereDocuments(text)
 	}
