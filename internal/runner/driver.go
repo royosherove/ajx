@@ -398,7 +398,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	for _, stage := range Stages {
 		if stage == "verify" && len(stages) == 0 && r.Status(stage) == "interrupted" {
 			_, refusal := r.checkAgain() // a plain rerun does not ask them again: say how to get a verdict
-			r.Log(fmt.Sprintf("[%s] %s", r.RunID, util.OrStr(refusal, "its checks were stopped, so it has no verdict; "+
+			r.Log(fmt.Sprintf("[%s] %s", r.RunID, util.OrStr(refusal, "its checks were stopped before each had a verdict; "+
 				"to get one: `ajx run <trial> --runs "+r.RunID+" --stages verify,render`")))
 		}
 		if !util.Contains(wanted, stage) || r.skip(stage) {

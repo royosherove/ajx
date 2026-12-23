@@ -859,14 +859,20 @@ exit code 2 before anything runs. The exceptions are checks that gave no verdict
 | a check could not sign in (`AUTH`), there is no `[[teardown]]` | after you signed in: asks only the checks without a verdict |
 | a check could not sign in, and each `[[teardown]]` command could not either | the same; add `teardown`: `--stages verify,teardown,render` asks first and cleans up then |
 | Ctrl-C in a check, and there is no `[[teardown]]` | asks every check (a plain `ajx run` before it finishes the report) |
-| a `[[teardown]]` command ran, or the environment was released | refused: what the check looks at may be gone |
+| a `[[teardown]]` command ran | refused: what the check looks at may be gone |
+| the environment was released | a check with `location = "environment"` cannot be made any more; the others are asked by the rules above |
 | every check gave a verdict | refused |
 
 Where it is refused, a new verdict needs a new attempt: raise `repetitions`, or use a
 new output directory. While the checks run, the workspace has its old path again (a
 link to the saved folder), so programs that hold it, as those of a Python venv do, still
-start. A check that fails then, when ajx has ended something that the worker left
-running, counts as one that could not be made.
+start. The checks run in the saved folder.
+
+An answer that the cleanup may have caused is not taken as a verdict: when ajx has ended
+something that the worker left running, removed its container, or started a
+`[[teardown]]` command, a check that fails then counts as one that could not be made, and
+so does one that wants something gone (a `!` in its command, or another `expect_exit`
+than 0). A `file_exists` check always counts: the saved files are as the worker left them.
 
 If a sign-in may expire during a long task, run `--stages prepare,execute,verify`
 first, look, and then the rest with a plain `ajx run`.

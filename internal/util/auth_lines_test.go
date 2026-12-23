@@ -80,6 +80,10 @@ func TestRunShellSeesAnAuthErrorFarFromTheEnd(t *testing.T) {
 			t.Errorf("%s: %q, left %v", c.stream, got, res[AuthSeen])
 		}
 	}
+	tests := M{"stderr": "test_401 (T) returns 401 Unauthorized ... ok\n  ✓ says 403 Forbidden (3 ms)\nPASS AccessDenied\nExpiredToken\n"}
+	if got := CheckAuthErrorsOf(tests); len(got) != 1 || got[0] != "ExpiredToken" {
+		t.Errorf("a test suite: %q", got)
+	}
 	if got := AuthErrorsOf(M{"stderr": "x\nBad credentials"}, "stderr"); len(got) != 1 {
 		t.Errorf("a plugin's own result: %q", got)
 	}

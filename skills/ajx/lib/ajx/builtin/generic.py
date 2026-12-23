@@ -16,7 +16,7 @@ from pathlib import Path
 
 from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args, empty_telemetry, fill, read_jsonl,
                     resolve, version_of, which)
-from ..outsearch import ABSENT, NOTES, OutputSearch, without_mark
+from ..outsearch import ABSENT, NOTES, OutputSearch, newlines, without_mark
 from ..plugins import names as plugin_names, register
 from ..util import check_stop, child_env, context_shell, fill_all, run_shell
 from ..wrapper_prefix import Prefix
@@ -436,7 +436,8 @@ class FileExistsCheck(Check):
     def _search(cls, fd, regex):
         """(found, what to tell the person): in pieces when the file is long, by the search of expect_stdout."""
         if os.fstat(fd).st_size <= 1 << 20:
-            with os.fdopen(fd, encoding="utf-8", errors="replace", closefd=False) as stream:
+            with os.fdopen(fd, encoding="utf-8", errors="replace", closefd=False,
+                           newline=newlines(regex.pattern)) as stream:
                 return regex.search(without_mark(stream.read(), regex.pattern)) is not None, ""
         with OutputSearch(regex.pattern, 60) as search:
             left = cls.LIMIT
@@ -550,13 +551,9 @@ class HttpCheck(Check):
     def _look(self, pattern, body, seconds, broke):
         """Look for `pattern` in the answer. Returns (found, what to tell the person)."""
         longer, body = len(body) > self.BODY, body[:self.BODY]
-        note = "expect_body not found"
-        if len(body) <= self.HEAD:
-            found = re.search(pattern, without_mark(body.decode(errors="replace"), pattern)) is not None
-        else:
-            with OutputSearch(pattern, seconds, lines=False) as search:
-                search.feed(body)
-                found, note = search.found()
+        with OutputSearch(pattern, seconds, lines=False) as search:
+            search.feed(body)
+            found, note = search.found()
         if found:
             return True, ""
         if longer:

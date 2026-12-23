@@ -892,7 +892,7 @@ func (r *Run) stageVerify() (err error) {
 	if refusal != "" {
 		return runtimeErr("%s", refusal)
 	}
-	home, back, err := r.workspaceAtHome()
+	back, err := r.workspaceAtHome()
 	if err != nil {
 		return err
 	}
@@ -900,7 +900,8 @@ func (r *Run) stageVerify() (err error) {
 	results := []M{}
 	started := util.Now()
 	for i, check := range util.Maps(r.Spec["verify"]) {
-		if len(first) > 0 && !noVerdict(first[i]) {
+		settled := len(first) > 0 && !noVerdict(first[i])
+		if settled && !util.Truthy(first[i]["left_running"]) {
 			results = append(results, first[i]) // it judged the world the worker left; that is gone
 			continue
 		}
@@ -908,12 +909,13 @@ func (r *Run) stageVerify() (err error) {
 		if err != nil {
 			return err // Python: plugins.get raises outside the check's own error handling
 		}
-		checkCtx := ctx
-		if home != "" && util.S(check["type"]) != "file_exists" { // that one follows no link
-			checkCtx = ctx.Clone()
-			checkCtx.Workspace, checkCtx.CheckEnv = home, util.MergeEnv(ctx.CheckEnv, map[string]string{"PWD": home})
+		var res M
+		servers := len(r.checkLeftovers)
+		if r.needsReleased(check) {
+			res = M{"passed": false, "not_made": true, "detail": "could not check: the attempt's environment is released"}
+		} else {
+			res, err = runCheck(plug, check, ctx)
 		}
-		res, err := runCheck(plug, check, checkCtx)
 		if util.Interrupted(err) || r.interrupted() {
 			return util.ErrInterrupted
 		}
@@ -923,6 +925,13 @@ func (r *Run) stageVerify() (err error) {
 		if res == nil {
 			res = M{}
 		}
+		if settled { // asked only for the server it starts, which a later check may need
+			results = append(results, first[i])
+			continue
+		}
+		if len(r.checkLeftovers) > servers {
+			res["left_running"] = true
+		}
 		if why := r.couldNotCheck(check, res, ctx); why != "" {
 			res["passed"], res["not_made"], res["detail"] = false, true, "could not check: "+why
 		}
@@ -931,11 +940,16 @@ func (r *Run) stageVerify() (err error) {
 		// often the product's own output (a 401 page, CloudTrail records, lint codes).
 		var errs []string
 		if !util.Truthy(check["allow_auth_errors"]) {
-			errs = util.AuthErrorsOf(res, "stderr")
+			errs = util.CheckAuthErrorsOf(res)
 		}
-		if r.cleanupBegan() && util.Truthy(r.State["worker_left_running"]) && !util.Truthy(res["passed"]) && !util.Truthy(res["not_made"]) {
-			res["not_made"], res["detail"] = true, "could not check: ajx has ended what the worker left running, and without it this check "+
-				"failed ("+util.Str(res["detail"])+")"
+		if r.worldChanged() && len(errs) == 0 && answersForNothing(check, res) {
+			said := "failed"
+			if util.Truthy(res["passed"]) {
+				said = "passed"
+			}
+			res["passed"], res["not_made"] = false, true
+			res["detail"] = "could not check: before it was asked, ajx had ended or cleaned up what the worker left, " +
+				"so it means nothing that it " + said + " (" + util.Str(res["detail"]) + ")"
 		}
 		definition := M{}
 		for k, v := range check {
@@ -1703,6 +1717,7 @@ func callCleanup(a plugin.Auth, ctx *plugin.Ctx) (err error) {
 // package caches; repoints evidence paths.
 func (r *Run) stageArchive() error {
 	r.stopCheckLeftovers() // a stop can come before the teardown began
+	r.dropWorkspaceLink()  // left by an ajx that was killed while it asked checks again
 	if err := r.ensureWorkerStopped(); err != nil {
 		return err
 	}

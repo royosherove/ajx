@@ -105,21 +105,40 @@ var ansiCodes = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
 // authWords: a line that fits one of the patterns above holds one of these, in
 // any case. They are looked for first, because the patterns are slow and an
 // output can be long.
-var authWords = [][]byte{}
+var authWords = wordList("credential|expired|invalidclienttokenid|unrecognizedclientexception|" +
+	"invalidaccesskeyid|signaturedoesnotmatch|authfailure|invalididentitytoken|invalidauthenticationtoken|" +
+	"unauthenticated|eneedauth|config profile|unable to resolve aws account|security token included|sso session|" +
+	"authentication failed|authentication required|active account|login|aws configure|gcloud auth|logged in|" +
+	"signed in|code e401|aadsts|accessdenied|unauthorizedoperation|authorizationerror|authorizationfailed|" +
+	"permission_denied|not authorized to perform|401 unauthorized|403 forbidden|http 40")
 
-func init() {
-	for _, word := range strings.Split("credential|expired|invalidclienttokenid|unrecognizedclientexception|"+
-		"invalidaccesskeyid|signaturedoesnotmatch|authfailure|invalididentitytoken|invalidauthenticationtoken|"+
-		"unauthenticated|eneedauth|config profile|unable to resolve aws account|security token included|sso session|"+
-		"authentication failed|authentication required|active account|login|aws configure|gcloud auth|logged in|"+
-		"signed in|code e401|aadsts|accessdenied|unauthorizedoperation|authorizationerror|authorizationfailed|"+
-		"permission_denied|not authorized to perform|401 unauthorized|403 forbidden|http 40", "|") {
-		authWords = append(authWords, []byte(word))
+// authPhrases are the longer ones, for one line: few lines without an error
+// hold one of them.
+var authPhrases = wordList("nocredential|credentialserror|credentialsprovidererror|expiredtoken|invalidclienttokenid|" +
+	"unrecognizedclientexception|invalidaccesskeyid|signaturedoesnotmatch|authfailure|" +
+	"invalididentitytoken|expiredauthenticationtoken|invalidauthenticationtoken|unauthenticated|" +
+	"eneedauth|unable to locate credentials|config profile|not load credentials|valid credential sources|" +
+	"unable to resolve aws account|refresh cached credentials|security token included|token expired|" +
+	"token has expired|token have expired|token is expired|credential expired|credential has expired|" +
+	"credential have expired|credential is expired|credentials expired|credentials has expired|" +
+	"credentials have expired|credentials is expired|sso session|authentication failed|" +
+	"authentication required|active account|aws login|sso login|aws configure|gcloud auth|az login|" +
+	"gh auth login|vercel login|netlify login|firebase login|heroku login|npm login|docker login|" +
+	"fly login|flyctl login|wrangler login|doctl login|supabase login|railway login|credentials found|" +
+	"credentials provided|credentials available|determine credentials|default credentials|logged in|" +
+	"signed in|code e401|bad credentials|aadsts|accessdenied|unauthorizedoperation|authorizationerror|" +
+	"authorizationfailed|permission_denied|not authorized to perform|401 unauthorized|403 forbidden|" +
+	"http 401|http 403")
+
+func wordList(words string) (out [][]byte) {
+	for _, word := range strings.Split(words, "|") {
+		out = append(out, []byte(word))
 	}
+	return out
 }
 
 const (
-	authKept    = 100  // different lines that are kept: who asks may leave some out
+	authKept    = 1000 // different lines that are kept: who asks may leave some out
 	authWindow  = 8000 // bytes of a line that are looked at in one piece
 	authOverlap = 1000 // of them again with the next piece
 )
@@ -154,7 +173,7 @@ func (s *AuthScan) Write(p []byte) (int, error) {
 }
 
 func (s *AuthScan) look(text []byte) {
-	if !mayHoldAuthError(text) {
+	if !holdsOne(text, authWords) {
 		return
 	}
 	for _, line := range bytes.FieldsFunc(text, func(c rune) bool { return c == '\n' || c == '\r' }) {
@@ -165,12 +184,12 @@ func (s *AuthScan) look(text []byte) {
 	}
 }
 
-func mayHoldAuthError(text []byte) bool {
+func holdsOne(text []byte, words [][]byte) bool {
 	if bytes.IndexByte(text, 0x1b) >= 0 {
 		text = ansiCodes.ReplaceAll(text, nil)
 	}
 	text = bytes.ToLower(text)
-	for _, word := range authWords {
+	for _, word := range words {
 		if bytes.Contains(text, word) {
 			return true
 		}
@@ -179,7 +198,7 @@ func mayHoldAuthError(text []byte) bool {
 }
 
 func (s *AuthScan) add(line []byte) {
-	if len(s.lines) >= authKept || !mayHoldAuthError(line) {
+	if len(s.lines) >= authKept || !holdsOne(line, authPhrases) {
 		return
 	}
 	for _, found := range AuthErrorLines(toValidUTF8(string(line))) {
@@ -219,6 +238,18 @@ func NoteAuthLines(res M, stdout, stderr *AuthScan) {
 // of a command, at most 5, wherever they stood in them. For a result that was not made by
 // RunShell or an environment (a check plugin's own) the stored text is looked at.
 func AuthErrorsOf(res M, streams ...string) []string {
+	return authErrorsOf(res, false, streams...)
+}
+
+// passedTest is how test runners begin or end the line of a test that passed.
+var passedTest = regexp.MustCompile(`^\s*([✓✔√]|ok \d|(--- )?PASS(ED)?\b)|\b(PASSED|ok)\s*(\[\s*\d+%\])?$`)
+
+// CheckAuthErrorsOf is AuthErrorsOf for the error output of a check, where a
+// test suite can report. The line of a passed test ("returns 401 Unauthorized
+// ... ok") is no error.
+func CheckAuthErrorsOf(res M) []string { return authErrorsOf(res, true, "stderr") }
+
+func authErrorsOf(res M, tests bool, streams ...string) []string {
 	out := []string{}
 	seen := Map(res[AuthSeen])
 	delete(res, AuthSeen)
@@ -228,7 +259,7 @@ func AuthErrorsOf(res M, streams ...string) []string {
 			lines = AuthErrorLines(Str(res[stream]))
 		}
 		for _, line := range lines {
-			if len(out) < 5 && !Contains(out, line) {
+			if len(out) < 5 && !Contains(out, line) && !(tests && passedTest.MatchString(line)) {
 				out = append(out, line)
 			}
 		}

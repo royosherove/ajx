@@ -24,27 +24,55 @@ func (r *Run) cleanupBegan() bool {
 
 // workspaceAtHome gives an archived workspace its old path back, as a link,
 // while the checks run: what the worker made can hold that path (the programs
-// of a Python venv do). back takes the link away.
-func (r *Run) workspaceAtHome() (home string, back func(), err error) {
+// of a Python venv do). The checks themselves run in the saved folder: a tool
+// that is told to start at a link can see an empty folder. back takes the link
+// away.
+func (r *Run) workspaceAtHome() (back func(), err error) {
 	home, moved := util.S(r.paths()["workspace"]), util.S(r.archived()["workspace"])
 	if home == "" || moved == "" || home == moved || !r.ownedPath(home) {
-		return "", func() {}, nil
-	}
-	isOurs := func() bool {
-		to, err := os.Readlink(home)
-		return err == nil && to == moved
+		return func() {}, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(home), 0o755); err != nil {
-		return "", nil, err
+		return nil, err
 	}
-	if err := os.Symlink(moved, home); err != nil && !isOurs() {
-		return "", nil, runtimeErr("the checks need the workspace at its old place, and it cannot be put there: %v", err)
+	if err := os.Symlink(moved, home); err != nil && !lexists(home) { // else the archive could not remove it: it is still there
+		return nil, runtimeErr("the checks need the workspace at its old place, and it cannot be put there: %v", err)
 	}
-	return home, func() {
-		if isOurs() {
-			_ = os.Remove(home)
-		}
-	}, nil
+	return r.dropWorkspaceLink, nil
+}
+
+func (r *Run) dropWorkspaceLink() {
+	home, moved := util.S(r.paths()["workspace"]), util.S(r.archived()["workspace"])
+	if to, err := os.Readlink(home); err == nil && to == moved && r.ownedPath(home) {
+		_ = os.Remove(home)
+	}
+}
+
+// worldChanged reports whether ajx may have ended or removed something since
+// the worker stopped, that a check asked now would look for.
+func (r *Run) worldChanged() bool {
+	left, known := r.State["worker_left_running"]
+	if left == true {
+		return true
+	}
+	if !r.cleanupBegan() {
+		return false
+	}
+	cleaned, _ := ReadJSON(filepath.Join(r.RunDir, "teardown.json"), nil)
+	return len(util.List(cleaned)) > 0 || util.Truthy(r.State["environment_cleanup"]) && util.S(r.EnvironmentProfile["backend"]) != "local" ||
+		!known && r.done("execute") && util.S(util.Get(r.State, "worker_cleanup", "status")) != "not_started"
+}
+
+// answersForNothing: in a changed world a failed check does not show that the
+// worker failed, and one that wants something gone does not show that the
+// worker left it so. A file is what it was.
+// shortcut: any "!" in the command counts as "wants something gone"; read the
+// command as a shell does if that marks too many checks.
+func answersForNothing(check, res M) bool {
+	if util.S(check["type"]) == "file_exists" || util.Truthy(res["not_made"]) {
+		return false
+	}
+	return !util.Truthy(res["passed"]) || strings.Contains(util.S(check["run"]), "!") || util.Int(check["expect_exit"], 0) != 0
 }
 
 // checkAgain says whether the checks of this attempt can still be asked. They
@@ -65,9 +93,6 @@ func (r *Run) checkAgain() (first []M, refusal string) {
 			"not the worker's result. What is recorded stays. For another verdict make a new attempt: raise " +
 			"repetitions, or use a new output directory"
 	}
-	if util.Truthy(r.State["environment_cleanup"]) {
-		return refuse("the attempt's environment is released")
-	}
 	saved, err := ReadJSON(filepath.Join(r.RunDir, "teardown.json"), nil)
 	ran := util.Maps(saved)
 	if err != nil || util.S(util.Get(r.State, "teardown", "status")) == "unfinished" || len(ran) != len(util.List(saved)) {
@@ -83,17 +108,34 @@ func (r *Run) checkAgain() (first []M, refusal string) {
 		return refuse("verify.json cannot be read, and the cleanup began")
 	}
 	first = util.Maps(verify["checks"])
-	if len(first) == 0 {
+	checks := util.Maps(r.Spec["verify"])
+	if len(first) > 0 && len(first) != len(checks) {
+		return refuse("verify.json holds other checks")
+	}
+	if len(checks) == 0 {
 		return nil, ""
 	}
-	open := false
-	for _, check := range first {
-		open = open || noVerdict(check)
+	open, possible := 0, 0
+	for i, check := range checks {
+		if len(first) == 0 || noVerdict(first[i]) {
+			open++
+			if !r.needsReleased(check) {
+				possible++
+			}
+		}
 	}
-	if !open || len(first) != len(util.List(r.Spec["verify"])) {
+	switch {
+	case open == 0:
 		return refuse("each has its verdict from before the cleanup")
+	case possible == 0:
+		return refuse("they run inside the attempt's environment, and that is released")
 	}
 	return first, ""
+}
+
+// needsReleased: the check runs inside an environment that is gone.
+func (r *Run) needsReleased(check M) bool {
+	return r.EnvironmentProfile != nil && util.S(check["location"]) == "environment" && util.Truthy(r.State["environment_cleanup"])
 }
 
 // couldNotCheck says why a check inside a managed environment was not made at

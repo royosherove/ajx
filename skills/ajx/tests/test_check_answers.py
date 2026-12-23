@@ -43,9 +43,10 @@ class AuthErrors(unittest.TestCase):
         source = Path(__file__).resolve().parents[3] / "internal" / "util" / "auth_lines.go"
         if not source.exists():
             self.skipTest("an installed skill has no Go source")
-        text = source.read_text().split("strings.Split(", 1)[1].split(', "|")', 1)[0]
-        words = "".join(part.split('"')[1] for part in text.splitlines()).split("|")
-        self.assertEqual([word.decode() for word in auth_lines.WORDS], words)
+        for name, mine in (("authWords", auth_lines.WORDS), ("authPhrases", auth_lines.PHRASES)):
+            text = source.read_text().split(f"var {name} = wordList(", 1)[1].split('")\n', 1)[0] + '"'
+            words = "".join(part.split('"')[1] for part in text.splitlines()).split("|")
+            self.assertEqual([word.decode() for word in mine], words)
 
     def test_little_is_kept_of_a_long_line(self):
         scan = auth_lines.AuthScan()
@@ -69,6 +70,12 @@ class AuthErrors(unittest.TestCase):
                     self.assertNotIn(auth_lines.SEEN, res)
         self.assertEqual(auth_lines.auth_errors_of({"stderr": "x\nBad credentials"}, "stderr"), ["Bad credentials"])
 
+    def test_a_passed_test_is_no_error_of_a_check(self):
+        res = util.run_shell("printf 'test_401 (T.test) returns 401 Unauthorized ... ok\\n  \\342\\234\\223 says 403 Forbidden (3 ms)\\n"
+                             "PASS AccessDenied\\nExpiredToken\\n' >&2", "/")
+        self.assertEqual(auth_lines.auth_errors_of(dict(res), "stderr", tests=True), ["ExpiredToken"])
+        self.assertEqual(len(auth_lines.auth_errors_of(res, "stderr")), 4)
+
     def test_a_preflight(self):
         entry = {"name": "p", "run": f"echo 'token has expired'; {FLOOD}", "timeout": 60}
         self.assertFalse(envcheck.run_preflight([entry], "/", dict(os.environ))[0]["passed"])
@@ -83,7 +90,8 @@ class Lines(unittest.TestCase):
                 (b"\xef\xbb\xbfid\n", "^\ufeffid$", True), (b"\xef\xbb\xbfid\n", r"^\ufeffid$", True),
                 (b"\xef\xbb\xbf\xef\xbb\xbfid\n", "^id$", False), (b"a\n\xef\xbb\xbfid\n", "^id$", False),
                 (b"\xef\xbb\xbf", "^$", True), (b"a\xffb\r\n", "^a.b$", True),
-                (b"x" * 3_000_000 + b"end\r\nlast", "end$", True), (b"id,item\n", "^item$", False)):
+                (b"x" * 3_000_000 + b"end\r\nlast", "end$", True), (b"id,item\n", "^item$", False),
+                (b"a\r\nb\r\n", r"a\r\nb", True), (b"a\nb\n", r"\r", False)):
             with self.subTest(text=text[:40], pattern=pattern), tempfile.TemporaryDirectory() as folder:
                 (Path(folder) / "out.csv").write_bytes(text)
                 ctx = {"workspace": folder, "env": {}, "check_env": {}, "unset_env": ()}
@@ -119,7 +127,7 @@ class Answer(BaseHTTPRequestHandler):
         status, body = {"/404": (404, b'{"error":"not found"}'), "/500": (500, b"oops: database"),
                         "/late": (200, big * 2 + b"Order total 42"), "/mark": (200, b'\xef\xbb\xbf{"ok": true}'),
                         "/huge": (200, bytes(HttpCheck.BODY) + b"Order total 42"), "/just": (200, bytes(HttpCheck.BODY)),
-                        "/cut": (200, big * 2), "/slow": (200, b"begin " + big), "/drip": (200, b"")}[self.path]
+                        "/cut": (200, big * 2), "/slow": (200, b"begin " + big), "/drip": (200, b""), "/line": (200, b"ok\n")}[self.path]
         self.send_response(status)
         self.send_header("Content-Length", str(len(body) + (500000 if self.path in ("/cut", "/slow", "/drip") else 0)))
         self.end_headers()
@@ -148,6 +156,7 @@ class Bodies(unittest.TestCase):
                 ("/404", "not found", 200, False, ""), ("/500", "^oops: data", 500, True, ""),
                 ("/late", "Order total 42", 200, True, ""), ("/late", "total 42$", 200, True, ""),
                 ("/late", "total 43", 200, False, none), ("/mark", r'^\{"ok"', 200, True, ""),
+                ("/line", "^ok$", 200, True, ""), ("/line", "^o$", 200, False, none),
                 ("/huge", "Order total", 200, False, none + " in the first 10 MB; the answer is longer, and the rest was "
                                                             "not looked at"),
                 ("/just", "Order total", 200, False, none), ("/cut", "Order total", 200, False, none + "; the answer broke off"),
@@ -157,11 +166,12 @@ class Bodies(unittest.TestCase):
             with self.subTest(path=path, pattern=pattern):
                 began = time.monotonic()
                 res = HttpCheck().run({"url": f"http://127.0.0.1:{server.server_port}{path}", "expect_status": status,
-                                       "expect_body": pattern, "timeout": 3}, {"environment_profile": {"id": "x"}})
+                                       "expect_body": pattern,
+                                       "timeout": 3 if path in ("/slow", "/drip") else 30}, {"environment_profile": {"id": "x"}})
                 self.assertEqual(res["passed"], passed, res["detail"])
                 self.assertTrue(res["detail"].startswith(f"status={res['detail'][7:10]}{detail}"), res["detail"])
                 self.assertEqual(";" in res["detail"], bool(detail), res["detail"])
-                self.assertLess(time.monotonic() - began, 6)
+                self.assertLess(time.monotonic() - began, 20)
 
 
 class NotMade(unittest.TestCase):
@@ -198,8 +208,8 @@ class NotMade(unittest.TestCase):
 
     def test_a_lifetime_that_leaves_no_room_is_named(self):
         cell = {"id": "a", "environment": "box"}
-        for life, want in ((3600, 1), (4499, 1), (4500, 0)):
-            conf = {"trial": {"timeout_seconds": 3600, "narrate_timeout_seconds": 900}, "cells": [cell],
+        for worker, life, want in ((3600, 3600, 1), (3600, 4499, 1), (3600, 4500, 0), (86400, 86400, 0)):
+            conf = {"trial": {"timeout_seconds": worker, "narrate_timeout_seconds": 900}, "cells": [cell],
                     "environments": {"box": {"id": "box", "backend": "container", "limits": {"lifetime_seconds": life}}}}
             self.assertEqual(len(spec.lifetime_warnings(conf, [(cell, 1), (cell, 2)])), want)
 

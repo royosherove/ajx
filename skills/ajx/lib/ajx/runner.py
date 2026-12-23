@@ -74,6 +74,16 @@ def _no_verdict(check):
     return bool(check.get("auth_errors") or check.get("not_made"))
 
 
+def _answers_for_nothing(check, res):
+    """In a changed world a failed check does not show that the worker failed, and one that wants something gone does
+    not show that the worker left it so. A file is what it was.
+    shortcut: any "!" in the command counts as "wants something gone"; read the command as a shell does if that marks
+    too many checks."""
+    if check["type"] == "file_exists" or res.get("not_made"):
+        return False
+    return not res["passed"] or "!" in str(check.get("run") or "") or int(check.get("expect_exit") or 0) != 0
+
+
 def _narration_failure_summary(message):
     """Bound the comment summary; the structured failure retains its full message."""
     limit = 320
@@ -944,10 +954,10 @@ class Run:
                 self._stop_check_leftovers()
 
     def _run_checks(self):
-        with self._workspace_at_home() as home:
-            self._ask_checks(home)
+        with self._workspace_at_home():
+            self._ask_checks()
 
-    def _ask_checks(self, home):
+    def _ask_checks(self):
         self._check_leftovers = []
         ctx = {**self.ctx(), "left_running": self._check_leftovers}
         results = []
@@ -956,30 +966,36 @@ class Run:
         if refusal:
             raise RuntimeError(refusal)
         for i, check in enumerate(self.spec["verify"]):
-            if first and not _no_verdict(first[i]):
+            settled = first and not _no_verdict(first[i])
+            if settled and not first[i].get("left_running"):
                 results.append(first[i])  # it judged the world the worker left; that is gone
                 continue
             check_stop()
-            plugin = plugins.get("check", check["type"])()
+            plugin, servers = plugins.get("check", check["type"])(), len(self._check_leftovers)
             try:
-                res = plugin.run(check, ctx if not home or check["type"] == "file_exists" else  # that one follows no link
-                                 {**ctx, "workspace": Path(home), "check_env": {**ctx["check_env"], "PWD": home}})
+                res = ({"passed": False, "not_made": True, "detail": "could not check: the attempt's environment is released"}
+                       if self._needs_released(check) else plugin.run(check, ctx))
             except Exception as exc:  # noqa: BLE001
                 res = {"passed": False, "detail": f"check crashed: {type(exc).__name__}: {exc}"}
                 if self.environment_profile and isinstance(exc, (environments.EnvironmentError, ValueError)):
                     res["error"] = str(exc)  # the environment did not start the command
+            if settled:  # asked only for the server it starts, which a later check may need
+                results.append(first[i])
+                continue
+            if len(self._check_leftovers) > servers:
+                res = {**res, "left_running": True}
             why = self._could_not_check(check, res, ctx)
             if why:
                 res = {**res, "passed": False, "not_made": True, "detail": f"could not check: {why}"}
             # A check that could not authenticate says nothing about the agent's work, pass or fail
             # (`! aws ... | grep -q i-` passes when aws has no credentials). stderr only: stdout is
             # often the product's own output (a 401 page, CloudTrail records, lint codes).
-            errors = [] if check.get("allow_auth_errors") else auth_errors_of(res, "stderr")
+            errors = [] if check.get("allow_auth_errors") else auth_errors_of(res, "stderr", tests=True)
             res.pop(SEEN, None)
-            if (self._cleanup_began() and self.state.get("worker_left_running")
-                    and not res["passed"] and not res.get("not_made")):
-                res = {**res, "not_made": True, "detail": "could not check: ajx has ended what the worker left running, and "
-                                                          f"without it this check failed ({res['detail']})"}
+            if not errors and self._world_changed() and _answers_for_nothing(check, res):
+                res = {**res, "passed": False, "not_made": True, "detail":
+                       "could not check: before it was asked, ajx had ended or cleaned up what the worker left, so it means "
+                       f"nothing that it {'passed' if res['passed'] else 'failed'} ({res['detail']})"}
             results.append({"name": check["name"], "type": check["type"], "scope": check.get("scope"),
                             "definition": {k: v for k, v in check.items() if k != "name"}, **res,
                             **({"auth_errors": errors} if errors else {})})
@@ -1002,28 +1018,50 @@ class Run:
     @contextmanager
     def _workspace_at_home(self):
         """Give an archived workspace its old path back, as a link, while the checks run: what the worker made can
-        hold that path (the programs of a Python venv do). Gives the path, or None when it was not moved."""
+        hold that path (the programs of a Python venv do). The checks themselves run in the saved folder: a tool that
+        is told to start at a link can see an empty folder."""
         home = (self.state.get("paths") or {}).get("workspace")
         moved = (self.state.get("archived") or {}).get("workspace")
-        if not home or not moved or home == moved or home not in self.state.get("owned_paths", [home]):
-            yield None
-            return
-
-        def is_ours():
-            return os.path.islink(home) and os.readlink(home) == moved
-
-        os.makedirs(os.path.dirname(home), exist_ok=True)
-        try:
+        if home and moved and home != moved and home in self.state.get("owned_paths", [home]):
+            os.makedirs(os.path.dirname(home), exist_ok=True)
             try:
                 os.symlink(moved, home)
             except OSError as exc:
-                if not is_ours():
+                if not os.path.lexists(home):  # else the archive could not remove it: it is still there
                     raise RuntimeError("the checks need the workspace at its old place, and it cannot be put there: "
                                        f"{exc}") from None
-            yield home
+        try:
+            yield
         finally:
-            if is_ours():
-                os.unlink(home)
+            self._drop_workspace_link()
+
+    def _drop_workspace_link(self):
+        home = (self.state.get("paths") or {}).get("workspace")
+        moved = (self.state.get("archived") or {}).get("workspace")
+        if home and moved and os.path.islink(home) and os.readlink(home) == moved \
+                and home in self.state.get("owned_paths", [home]):
+            os.unlink(home)
+
+    def _world_changed(self):
+        """Whether ajx may have ended or removed something since the worker stopped, that a check asked now would
+        look for."""
+        left = self.state.get("worker_left_running")
+        if left:
+            return True
+        if not self._cleanup_began():
+            return False
+        try:
+            cleaned = read_json(self.run_dir / "teardown.json", [])
+        except (OSError, ValueError):
+            cleaned = None
+        return bool(cleaned or self.state.get("environment_cleanup") and self.environment_profile["backend"] != "local"
+                    or left is None and self.done("execute")
+                    and (self.state.get("worker_cleanup") or {}).get("status") != "not_started")
+
+    def _needs_released(self, check):
+        """The check runs inside an environment that is gone."""
+        return bool(self.environment_profile and check.get("location") == "environment"
+                    and self.state.get("environment_cleanup"))
 
     def _check_again(self):
         """Whether the checks of this attempt can still be asked. They judge the world the worker left, and the
@@ -1042,8 +1080,6 @@ class Run:
         teardown = self.state.get("teardown")
         if not self._cleanup_began():
             return None, ""
-        if self.state.get("environment_cleanup"):
-            return refuse("the attempt's environment is released")
         try:
             ran = read_json(self.run_dir / "teardown.json", []) or []
         except (OSError, ValueError):
@@ -1059,11 +1095,17 @@ class Run:
             first = (read_json(self.run_dir / "verify.json", {}) or {}).get("checks") or []
         except (OSError, ValueError, AttributeError):
             return refuse("verify.json cannot be read, and the cleanup began")
-        if not first:
+        checks = self.spec["verify"]
+        if first and len(first) != len(checks):
+            return refuse("verify.json holds other checks")
+        if not checks:
             return None, ""
-        if len(first) != len(self.spec["verify"]) or not any(map(_no_verdict, first)):
+        still = [check for i, check in enumerate(checks) if not first or _no_verdict(first[i])]
+        if not still:
             return refuse("each has its verdict from before the cleanup")
-        return first, ""
+        if all(map(self._needs_released, still)):
+            return refuse("they run inside the attempt's environment, and that is released")
+        return first or None, ""
 
     def _could_not_check(self, check, res, ctx):
         """Why a check inside a managed environment was not made at all, or was cut by the end of the container;
@@ -1126,6 +1168,7 @@ class Run:
             elif ex.get("process_record"):
                 if self.done("execute") and worker_owner.worker_left(self.process_record):
                     self.state["worker_left_running"] = True  # a check that is asked later may miss it
+                    self.save()
                 try:  # the run may have moved; the record lies beside its state
                     proven = worker_owner.stop_recorded(self.process_record)
                 except worker_owner.WorkerStopError as exc:
@@ -1135,6 +1178,8 @@ class Run:
                     ex["environment_abort"] = self.runner.abort(self.ctx())
                     if ex["environment_abort"].get("confirmed") is not True:
                         self._worker_unconfirmed("the environment did not confirm that its workers stopped")
+                if proven:
+                    self.state.setdefault("worker_left_running", False)
                 self._worker_stopped(proven, util.ENDED if proven else
                                      worker_owner.unproven_reason(self.process_record))
             elif ex.get("pid") and not ex.get("reaped"):  # an attempt of an older ajx
@@ -1515,6 +1560,7 @@ class Run:
         """Move the workspace and harness config under the run dir so later workers cannot discover
         them; purge copied credentials; drop package caches; repoint evidence paths."""
         self._stop_check_leftovers()  # a stop can come before the teardown began
+        self._drop_workspace_link()  # left by an ajx that was killed while it asked checks again
         if self._setup_cut() and (self.state.get("teardown") or {}).get("status") != "ok" \
                 and not render.teardown_gone(self.state):
             self._purge_credentials()
@@ -1811,7 +1857,7 @@ class Run:
         for stage in STAGES:
             if stage == "verify" and not stages and self.status(stage) == "interrupted":
                 # a plain rerun does not ask them again: say how to get a verdict
-                self.log(f"[{self.run_id}] " + (self._check_again()[1] or "its checks were stopped, so it has no verdict; to "
+                self.log(f"[{self.run_id}] " + (self._check_again()[1] or "its checks were stopped before each had a verdict; to "
                          f"get one: `ajx run <trial> --runs {self.run_id} --stages verify,render`"))
             if stage not in wanted or self._skip(stage):
                 continue
