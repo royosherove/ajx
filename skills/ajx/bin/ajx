@@ -527,11 +527,6 @@ def _doctor_agent(spec, cell, harness, rn, ctx, under, may_install):
     return path, "", ""
 
 
-def _one_line(text):
-    text = " ".join(text.split())
-    return text if len(text) <= 200 else text[:197] + "..."
-
-
 def _saved_sign_in_missing(auth, problems):
     """The missing file is still among problems, which may hold other faults of the cell too."""
     return envcheck.only_the_saved_sign_in_is_missing(auth) and any(p in problems for p in _problems(auth))

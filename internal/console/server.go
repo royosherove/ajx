@@ -885,6 +885,10 @@ var openBrowser = func(link string) {
 // (SIGINT, SIGTERM, SIGHUP) or the idle timeout (30 minutes without a request
 // while nothing the console started is running). Runs keep going.
 func Serve(trial string, o ServeOpts) error {
+	// Listened for before server.json says that this console is there: whoever reads that may stop it at once. And not
+	// given back: a stop sends its signal twice, and the second one must not kill what has cleaned up and only exits.
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, util.StopSignals...)
 	var lock *os.File
 	if tf, err := TrialFile(trial); err == nil {
 		lock = inheritedLock(tf)
@@ -896,9 +900,6 @@ func Serve(trial string, o ServeOpts) error {
 	if err != nil {
 		return err
 	}
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, util.StopSignals...)
-	defer signal.Stop(sigs)
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
