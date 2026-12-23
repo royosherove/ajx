@@ -5,12 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -174,9 +174,10 @@ type family struct {
 	forceGroup         bool         // the group is to get KILL, the owner with it, once its last word is said
 
 	// Without a subreaper:
-	own      uint64          // the owner's unique number: every descendant has a higher one
-	kin      map[uint64]bool // unique numbers of the owner and all its descendants ever seen
-	sessions map[int]bool    // sessions that one of them leads or led, with a live member at every look since
+	self     relative          // the owner: only to know its own child by
+	rows     []relative        // what the last look read
+	members  map[uint64]bool   // unique numbers of the worker and all its descendants ever seen
+	versions map[uint64]uint64 // every version one of them was seen with, and whose it is
 	forks    *forkWatch
 	watched  map[uint64]bool
 	unseen   bool         // a new watch was set after the last look: what it forked before is not seen yet
@@ -192,9 +193,8 @@ func newFamily(follow bool) *family {
 	me, ok := relativeOf(f.me)
 	parent, there := relativeOf(os.Getppid())
 	// The numbers are trusted only when they name what is known: our parent.
-	if !f.whole && ok && there && !foreign && me.id > parent.id && parent.id > 0 && startedBy(me, parent) {
-		f.own = me.id
-		f.kin, f.sessions = map[uint64]bool{me.id: true}, map[int]bool{f.me: true}
+	if !f.whole && ok && there && !foreign && me.startedBy(parent) {
+		f.self = me
 		f.forks = newForkWatch()
 	} else {
 		f.blind = !f.whole
@@ -210,8 +210,13 @@ func (f *family) start(cmd *exec.Cmd) error {
 		return err
 	}
 	f.worker = cmd.Process.Pid
-	if w, ok := relativeOf(f.worker); !f.whole && !f.blind && ok && !(w.id > f.own && startedBy(w, relative{f.me, f.own, 0})) {
-		f.blind = true // they do not name our own child: follow nobody
+	if !f.whole && !f.blind {
+		// The worker alone is the root: the owner starts others itself (ps).
+		if w, ok := relativeOf(f.worker); ok && w.startedBy(f.self) {
+			f.members, f.versions = map[uint64]bool{w.id: true}, map[uint64]uint64{w.version: w.id}
+		} else {
+			f.blind = true // they do not name our own child: follow nobody
+		}
 	}
 	return nil
 }
@@ -258,17 +263,32 @@ func (f *family) watch(childEnded <-chan os.Signal, alone func()) {
 	var next time.Time
 	if !f.whole && !f.blind {
 		go func() {
-			spare := 0.0 // seconds this may still use: a tenth of the time that passes, a fork storm or not
+			// Seconds this may still use: a tenth of the time that passes in a fork
+			// storm (a build), and more for a moment: what starts a server is gone in
+			// milliseconds.
+			const most = 0.3
+			spare := most
+			full := time.Time{} // when a full look is due
+			var forked []int
 			for last := time.Now(); ; {
 				began := time.Now()
 				f.mu.Lock()
+				for _, pid := range forked { // before the list: a shell can be gone in a moment, and its version with it
+					if r, ok := relativeOf(pid); ok && f.members[r.id] && f.versions[r.version] == 0 {
+						f.versions[r.version] = r.id
+					}
+				}
 				for i := 0; i < 4; i++ {
-					if _, err := f.look(); err != nil || !f.unseen {
+					quick := began.Before(full)
+					if !quick {
+						full = began.Add(2 * time.Second)
+					}
+					if _, err := f.look(quick); err != nil || !f.unseen {
 						break
 					}
 				}
 				f.mu.Unlock()
-				spare = min(0.1, spare+began.Sub(last).Seconds()/10) - time.Since(began).Seconds()
+				spare = max(-most, min(most, spare+began.Sub(last).Seconds()/10)-time.Since(began).Seconds())
 				last = began
 				if f.forks == nil {
 					time.Sleep(500 * time.Millisecond)
@@ -276,7 +296,7 @@ func (f *family) watch(childEnded <-chan os.Signal, alone func()) {
 					if spare < 0 {
 						time.Sleep(min(50*time.Millisecond, time.Duration(-10*spare*float64(time.Second))))
 					}
-					f.forks.wait(2 * time.Second)
+					forked = f.forks.wait(2 * time.Second)
 				}
 			}
 		}()
@@ -291,8 +311,12 @@ func (f *family) watch(childEnded <-chan os.Signal, alone func()) {
 		if os.Getppid() != f.parent && f.worker == 0 && time.Now().After(next) {
 			next = time.Now().Add(time.Second)
 			if !f.whole {
-				live, err := f.look()
-				none = err == nil && len(live) == 0 && f.reading.Load() == 0 // one that writes can be one it did not see
+				inside, known := groupMembers(f.me)
+				none = known && inside == 0 && f.reading.Load() == 0 // one that writes can be one it did not see
+				if !f.blind {
+					live, err := f.look(false)
+					none = none && len(live) == 0 && (err == nil || f.blind)
+				}
 			}
 			if none {
 				alone()
@@ -309,7 +333,7 @@ func (f *family) closeBooks(control, token string) {
 	if f.whole {
 		proof = "none"
 	}
-	_ = writeProcessJSON(filepath.Join(control, "ended.json"), M{"descendants": proof, "token": token, "left": f.running})
+	_ = writeProcessJSON(filepath.Join(control, "ended.json"), M{"descendants": proof, "token": token, "left": f.running, "left_at": time.Now().Unix()})
 	if f.forceGroup {
 		f.signal(f.me, true, syscall.SIGKILL)
 	}
@@ -388,7 +412,7 @@ func (f *family) children() (out []int) {
 			out = append(out, r.pid)
 		}
 	}
-	sort.Ints(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -438,69 +462,76 @@ func (f *family) endChildren(ask time.Duration) []int {
 
 // relative is a process with its unique number and that of the process that
 // started it.
+// relative is what the system says about one process. id is never given twice
+// and never changes. version is new at each start of a program (exec), and is
+// never given twice either in one run of the system. starter is the version
+// the parent had when it made this process: it stays when the parent ends and
+// when this process starts another program (macOS 15.4 and later).
 type relative struct {
-	pid        int
-	id, parent uint64
+	pid                  int
+	id, version, starter uint64
+	ended                bool // and not collected yet
 }
 
-func sessionOf(pid int) int {
-	sid, _, errno := syscall.RawSyscall(syscall.SYS_GETSID, uintptr(pid), 0, 0)
-	if errno != 0 {
-		return 0
-	}
-	return int(sid)
+func (r relative) startedBy(parent relative) bool {
+	return parent.version != 0 && r.starter == parent.version && r.id > parent.id
 }
 
-// look brings `kin` up to date and returns the live descendants, pid to unique
+// look brings members up to date and returns the live ones, pid to unique
 // number. The caller holds mu.
 //
-// One belongs to the family when it is younger than the owner and a member started it, or it is in a
-// session a member leads or led. A session holds its number while it has a
-// member, so a session that was never seen empty is still the same one.
-func (f *family) look() (map[int]uint64, error) {
-	rows, ok := relatives()
+// Only one thing makes a member: its starter is a version that a member had.
+// No session, no group, no pid, no name. On 2026-12-22 "is in the owner's
+// session" took the kernel (pid 0) for family, and so every process of a Mac.
+// One whose parent was never seen is not a member: ajx says that it can miss some.
+//
+// A shell that starts a server lives for some milliseconds, and most processes
+// are known strangers: a quick look asks about the others only. (A stranger's
+// pid that changed hands is found at the next full look.)
+func (f *family) look(quick bool) (map[int]uint64, error) {
+	known := map[int]relative{}
+	for _, r := range f.rows {
+		if quick && !f.members[r.id] {
+			known[r.pid] = r
+		}
+	}
+	rows, ok := relatives(known)
 	if !ok {
 		return nil, errors.New("no process list")
 	}
-	// Not 0 above all: macOS lists the kernel as pid 0, and getsid(0) answers
-	// for the caller itself. That once made the kernel, launchd and so every
-	// process a member of the family.
-	rows = slices.DeleteFunc(rows, func(r relative) bool { return r.pid <= 1 })
-	seen := map[uint64]bool{}
+	f.rows = rows
+	return f.update(rows)
+}
+
+func (f *family) update(rows []relative) (map[int]uint64, error) {
+	ids, versions := map[uint64]bool{}, map[uint64]bool{}
 	for _, r := range rows {
-		if seen[r.id] {
-			return nil, errors.New("two processes with one unique number")
+		if ids[r.id] || versions[r.version] {
+			return nil, errors.New("two processes with one number")
 		}
-		seen[r.id] = true
-	}
-	ids, session, used := map[int]uint64{}, map[int]int{}, map[int]bool{}
-	for _, r := range rows {
-		ids[r.pid], session[r.pid] = r.id, sessionOf(r.pid)
-		used[session[r.pid]] = true
-	}
-	for s := range f.sessions {
-		if leader, there := ids[s]; !used[s] || there && !f.kin[leader] {
-			delete(f.sessions, s)
-		}
+		ids[r.id], versions[r.version] = true, true
 	}
 	for found := true; found; {
 		found = false
 		for _, r := range rows {
-			if r.id <= f.own { // older than the owner: never one of its own
-				continue
+			if holder, known := f.versions[r.starter]; !f.members[r.id] && known && r.id > holder {
+				f.members[r.id] = true
 			}
-			if !f.kin[r.id] && (f.kin[r.parent] || f.sessions[session[r.pid]]) {
-				f.kin[r.id], found = true, true
+			if _, known := f.versions[r.version]; f.members[r.id] && !known {
+				f.versions[r.version], found = r.id, true
 			}
-			if f.kin[r.id] && session[r.pid] == r.pid && !f.sessions[r.pid] {
-				f.sessions[r.pid], found = true, true
-			}
+		}
+	}
+	for _, r := range rows {
+		if holder, known := f.versions[r.version]; known && holder != r.id {
+			f.blind = true // the numbers came round: they prove nothing any more
+			return nil, errors.New("a version of the family belongs to another process")
 		}
 	}
 	f.unseen = false
 	live, watched := map[int]uint64{}, map[uint64]bool{}
 	for _, r := range rows {
-		if !f.kin[r.id] || r.pid == f.me {
+		if !f.members[r.id] || r.ended {
 			continue
 		}
 		live[r.pid] = r.id
@@ -517,38 +548,43 @@ func (f *family) look() (map[int]uint64, error) {
 // endGroup ends the owner's own group. It looks who else of the family still
 // runs, and signals nobody else.
 func (f *family) endGroup(ask time.Duration) {
-	begun, others := time.Now(), []int(nil)
+	begun, others := time.Now(), map[int]uint64{}
 	for i := 0; i < 4 && !f.blind; i++ { // first of all: a member is best known while its parent lives
-		if _, err := f.look(); err != nil || !f.unseen {
+		if _, err := f.look(i == 0); err != nil || !f.unseen {
 			break
 		}
 	}
 	f.signal(f.me, true, syscall.SIGTERM)
 	for {
 		f.collect()
-		inside := -1 // not known
+		inside, known := groupMembers(f.me)
+		looked := f.blind
 		if !f.blind {
-			if live, err := f.look(); err == nil {
-				inside, others = 0, nil
-				for pid := range live {
-					if group, err := syscall.Getpgid(pid); err == nil && group == f.me {
-						inside++
-					} else if err == nil {
-						others = append(others, pid)
+			if live, err := f.look(false); err == nil {
+				looked = true
+				others = map[int]uint64{}
+				for pid, id := range live {
+					if group, err := syscall.Getpgid(pid); err == nil && group != f.me {
+						others[pid] = id
 					}
 				}
 			}
 		}
-		if inside == 0 || time.Since(begun) >= ask {
-			f.forceGroup = inside != 0
+		if f.blind {
+			others = nil
+		}
+		if known && inside == 0 && looked || time.Since(begun) >= ask {
+			f.forceGroup = !known || inside != 0
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	sort.Ints(others)
 	f.running = nil
-	for _, pid := range others {
-		f.running = append(f.running, processName(pid))
+	for _, pid := range slices.Sorted(maps.Keys(others)) {
+		name := processName(pid)
+		if r, ok := relativeOf(pid); ok && !r.ended && r.id == others[pid] { // still the same one
+			f.running = append(f.running, name)
+		}
 	}
 }
 
@@ -569,22 +605,42 @@ func processName(pid int) string {
 }
 
 // UnprovenReason is what to say when the end of the whole family is not proven.
+// The command that ends what is left is given only just after the owner said
+// so: this is also read from a record of last week, and then the numbers can
+// belong to anybody.
 func UnprovenReason(record string) string {
-	var rec ProcessRecord
-	if readProcessJSON(record, &rec) == nil && len(rec.Left) > 0 {
-		return "the worker's process group has ended, but these processes that it started may still run: " +
-			strings.Join(rec.Left, ", ") + ". ajx does not end them on this system: end them yourself if you do not need them. " +
-			"There may be others that ajx did not see"
+	rec, err := readLaunch(record)
+	if err != nil || len(rec.Left) == 0 {
+		return "the worker's process group has ended; ajx saw no other process of the worker, and cannot prove that there is none"
 	}
-	return "the worker's process group has ended; ajx saw no other process of the worker, and cannot prove that there is none"
+	when, way := "", "If you do not need them, look for them by name: the numbers can belong to other programs now."
+	if rec.LeftAt > 0 {
+		when = time.Unix(rec.LeftAt, 0).UTC().Format(" at 2006-01-02 15:04:05 UTC")
+	}
+	if age := time.Now().Unix() - rec.LeftAt; age >= 0 && age < 60 {
+		pids := pidsOf(rec.Left)
+		way = "If you do not need them, look first with `ps -p " + strings.Join(pids, ",") + "` (a number can belong to another program " +
+			"later), then end them yourself with `kill " + strings.Join(pids, " ") + "`."
+	}
+	return "the worker's process group has ended, but these processes that it started were still running" + when + ": " +
+		strings.Join(rec.Left, ", ") + ". ajx does not end them on this system. " + way + " There may be others that ajx did not see"
+}
+
+// pidsOf takes the numbers out of "12 (node)".
+func pidsOf(names []string) (pids []string) {
+	for _, name := range names {
+		pid, _, _ := strings.Cut(name, " ")
+		pids = append(pids, pid)
+	}
+	return pids
 }
 
 // RecordedFamilyEnded reports whether the stopped worker's owner had proof
 // that no descendant is left. False for an owner that was killed, that ran on
 // a system without such proof, or that an older ajx started.
 func RecordedFamilyEnded(record string) bool {
-	var rec ProcessRecord
-	return readProcessJSON(record, &rec) == nil && rec.Stopped && rec.Descendants == "none"
+	rec, err := readLaunch(record)
+	return err == nil && rec.Stopped && rec.Descendants == "none"
 }
 
 // lastWord is what the record's owner left when it ended; false when it left
@@ -593,11 +649,12 @@ func (rec *ProcessRecord) lastWord() bool {
 	var ended struct {
 		Descendants, Token string
 		Left               []string
+		LeftAt             int64 `json:"left_at"`
 	}
 	if readProcessJSON(filepath.Join(filepath.Dir(rec.Socket), "ended.json"), &ended) != nil || ended.Token != rec.Token {
 		return false
 	}
-	rec.Descendants, rec.Left = "unproven", ended.Left
+	rec.Descendants, rec.Left, rec.LeftAt = "unproven", ended.Left, ended.LeftAt
 	if ended.Descendants == "none" {
 		rec.Descendants = "none"
 	}
