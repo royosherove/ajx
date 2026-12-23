@@ -3,6 +3,7 @@ package compare
 import (
 	"math"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,6 +29,11 @@ type Run struct {
 	Harness, Model, Task, Checks, Reporter string
 	HarnessVersion, Settings               string
 	Profile, TimeLimit                     string
+	// Where the worker ran. ImageOpen: only the image's name is recorded, and a name can be given to another image.
+	Runner, Image, Network, Limits, Mounts, Caches, Machine string
+	ImageOpen                                               bool
+	// RunnerRest are the runner's other settings, each as compact JSON; nil: not recorded.
+	RunnerRest map[string]string
 	// ToolsPartial: the harness recorded its tool calls only in part, so the counts are a lower bound.
 	ToolsPartial                    bool
 	Elapsed, ToolCalls, FailedCalls *float64
@@ -72,6 +78,7 @@ func ReadRun(dir string) Run {
 		r.Profile = "s:" + profile(util.MapOr(manifest))
 	}
 	r.TimeLimit = condition(util.Get(run, "constraints", "time_limit_seconds"))
+	r.readRunner(run)
 	r.Task = condition(util.Get(run, "task_prompt", "sha256"))
 	r.Reporter = condition(run["reporter"])
 	if checks, ok := util.ReadMap(filepath.Join(dir, "verify.json"))["checks"].([]any); ok {
@@ -97,6 +104,80 @@ func ReadRun(dir string) Run {
 		r.FailedCalls = number(summary["failed_tool_calls"])
 	}
 	return r
+}
+
+// notSet is a setting that this kind of runner does not have.
+const notSet = "s:(not set)"
+
+// imageID ends the name of an image that can never be another one.
+var imageID = regexp.MustCompile(`sha256:[0-9a-f]{64}$`)
+
+// readRunner reads where the worker ran: a [runner] or an environment profile.
+func (r *Run) readRunner(run util.M) {
+	starting := util.MapOr(run["starting_conditions"])
+	r.Caches = condition(starting["cache_state"])
+	if system := strings.Fields(text(starting["os"])); len(system) > 0 { // without the release: that is no other kind of machine
+		r.Machine = "s:" + strings.Join(util.Uniq([]string{system[0], system[len(system)-1]}), " ")
+	}
+	runner := util.MapOr(run["runner"])
+	kind, backend := text(runner["type"]), text(runner["backend"])
+	if kind == "" && backend == "" {
+		return
+	}
+	r.Runner, r.Network, r.Limits, r.Mounts = condition(kind), notSet, notSet, notSet
+	own := []string{"type", "image"}
+	report := util.MapOr(run["execution_environment"])
+	image, _ := util.Get(report, "image", "id").(string)
+	if kind == "" {
+		// Its name says nothing about it: a renamed profile is no other one.
+		own = []string{"backend", "id", "image", "network", "limits", "mounts"}
+		r.Runner, r.Network = "s:"+backend+" environment", condition(runner["network"])
+		r.Limits, r.Mounts = limits(util.MapOr(runner["limits"])), mounts(runner, report)
+	}
+	switch image = util.OrStr(image, text(runner["image"])); {
+	case image != "":
+		r.Image, r.ImageOpen = condition(image), !imageID.MatchString(image)
+	case runner["image"] != nil:
+		r.Image, r.ImageOpen = condition(runner["image"]), true
+	default:
+		r.Image = notSet
+	}
+	r.RunnerRest = map[string]string{}
+	for key, value := range runner {
+		if !util.Contains(own, key) {
+			r.RunnerRest[key] = util.Compact(value)
+		}
+	}
+}
+
+func limits(m util.M) string {
+	parts := []string{}
+	for _, key := range util.SortedKeys(m) {
+		value := util.Compact(m[key])
+		if f, ok := util.Num(m[key]); ok { // 1 and 1.0 are one limit
+			value = strconv.FormatFloat(f, 'f', -1, 64)
+		}
+		parts = append(parts, key+" "+value)
+	}
+	return "s:" + util.OrStr(strings.Join(parts, ", "), "none")
+}
+
+// mounts are the folders given to a container, by content: the same folder in
+// another checkout is the same mount. "" when the content is not recorded.
+func mounts(runner, report util.M) string {
+	seen, isList := report["mounts"].([]any)
+	if !isList {
+		if len(util.List(runner["mounts"])) == 0 {
+			return "s:none"
+		}
+		return ""
+	}
+	parts := []string{}
+	for _, m := range util.Maps(seen) {
+		parts = append(parts, text(m["target"])+" "+text(m["access"])+" "+util.OrStr(text(m["sha256"]), "(no digest)"))
+	}
+	sort.Strings(parts)
+	return "s:" + util.OrStr(strings.Join(parts, ", "), "none")
 }
 
 // profile is the skills, plugins and hooks that ajx gave the worker, each with
@@ -183,6 +264,12 @@ const NotRecorded = "(not recorded)"
 // SkillsAndProfile: agent settings with another skill in them are not the same settings.
 const SkillsAndProfile = "skills and agent profile"
 
+// RunnerKind and Image are where the worker ran.
+const (
+	RunnerKind = "runner"
+	Image      = "image"
+)
+
 var conditions = []struct {
 	what string
 	get  func(Run) string
@@ -194,18 +281,42 @@ var conditions = []struct {
 	{"agent settings", func(r Run) string { return r.Settings }},
 	{SkillsAndProfile, func(r Run) string { return r.Profile }},
 	{"time limit", func(r Run) string { return r.TimeLimit }},
+	{RunnerKind, func(r Run) string { return r.Runner }},
+	{Image, func(r Run) string { return r.Image }},
+	{"network", func(r Run) string { return r.Network }},
+	{"memory and other limits", func(r Run) string { return r.Limits }},
+	{"mounted folders", func(r Run) string { return r.Mounts }},
+	{"package caches", func(r Run) string { return r.Caches }},
+	{"kind of machine", func(r Run) string { return r.Machine }},
 	{"task text", func(r Run) string { return r.Task }},
 	{"checks", func(r Run) string { return r.Checks }},
 	{"reporter", func(r Run) string { return r.Reporter }},
 }
 
-// ConditionNames lists the conditions Conditions compares, in its order.
-func ConditionNames() []string {
-	var out []string
-	for _, c := range conditions {
-		out = append(out, c.what)
+// NotCompared is what a compare never looks at, though it can change a result.
+var NotCompared = []string{"the sign-in and its provider", "the spending limit", "the ajx version", "tool versions and the system release of the machine",
+	"plugin code", "how many attempts ran at the same time"}
+
+// RunnerRest names the settings of a runner that differ between the sides.
+// It gives no value: arguments can hold a secret. known is false when some run
+// did not record its runner; other is true when a side has such settings.
+func RunnerRest(before, after []Run) (differ []string, known, other bool) {
+	names := map[string]bool{}
+	for _, r := range append(append([]Run{}, before...), after...) {
+		if r.RunnerRest == nil {
+			return nil, false, true
+		}
+		for name := range r.RunnerRest {
+			names[name] = true
+		}
 	}
-	return out
+	for _, name := range util.SortedKeys(names) {
+		get := func(r Run) string { return r.RunnerRest[name] }
+		if !sameShares(tally(before, get), tally(after, get), len(before), len(after)) {
+			differ = append(differ, name)
+		}
+	}
+	return differ, true, len(names) > 0
 }
 
 // tally counts the runs of a side by the value they recorded.
@@ -238,26 +349,34 @@ func shown(counts map[string]int, runs int, mark bool) []string {
 // Conditions compares what the runs of each side recorded about how they
 // ran. differ lists each condition whose values, or the share of attempts
 // with each value, are not the same on both sides; unchecked names each
-// other condition that some run did not record. The rest are the same.
-func Conditions(before, after []Run) (differ []Difference, unchecked []string) {
+// other condition that some run did not record. The rest are the same, but a
+// setting that no run has is in no list.
+func Conditions(before, after []Run) (differ []Difference, unchecked, equal []string) {
 	if len(before) == 0 || len(after) == 0 {
-		return nil, nil // a side without runs recorded nothing to compare
+		return nil, nil, nil // a side without runs recorded nothing to compare
 	}
 	for _, c := range conditions {
 		b, a := tally(before, c.get), tally(after, c.get)
-		same := len(b) == len(a)
-		for v, n := range b {
-			same = same && n*len(after) == a[v]*len(before) // the same share of attempts
-		}
 		switch {
-		case !same:
+		case !sameShares(b, a, len(before), len(after)):
 			alike := strings.Join(shown(b, len(before), false), "\x00") == strings.Join(shown(a, len(after), false), "\x00")
 			differ = append(differ, Difference{c.what, shown(b, len(before), alike), shown(a, len(after), alike)})
 		case b[""] > 0: // some attempt, in the same share on both sides, did not record it
 			unchecked = append(unchecked, c.what)
+		case b[notSet] < len(before):
+			equal = append(equal, c.what)
 		}
 	}
-	return differ, unchecked
+	return differ, unchecked, equal
+}
+
+// sameShares: each value was recorded by the same share of attempts on both sides.
+func sameShares(before, after map[string]int, runsBefore, runsAfter int) bool {
+	same := len(before) == len(after)
+	for v, n := range before {
+		same = same && n*runsAfter == after[v]*runsBefore
+	}
+	return same
 }
 
 // Metric is one measured value of the runs of each side.

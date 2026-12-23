@@ -81,6 +81,8 @@ const (
 	compareCheckFiles    = "files a check can read"
 	compareStartingFiles = "starting files"
 	compareFilesMax      = 5
+	// What a runner has beside its image: its arguments, for example.
+	compareRunnerSettings = "runner settings"
 )
 
 // outputFolderOf is the output folder of a side: <output>/runs/<run_id>. A
@@ -227,7 +229,7 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 		verified[name] = util.M{"attempts": len(sides[name]), "recorded": recorded, "succeeded": succeeded}
 	}
 
-	differ, unchecked := compare.Conditions(plain["before"], plain["after"])
+	differ, unchecked, same := compare.Conditions(plain["before"], plain["after"])
 	differences := []any{}
 	for _, d := range differ {
 		clean := func(values []string, mark bool) []any {
@@ -254,6 +256,33 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 		}
 		settings := spec.CompareSettings(spec.SettingsSide{Out: before, Attempts: attempts(sides["before"])},
 			spec.SettingsSide{Out: after, Attempts: attempts(sides["after"])})
+		differs := map[string]bool{}
+		for _, d := range differ {
+			differs[d.What] = true
+		}
+		rest, known, other := compare.RunnerRest(plain["before"], plain["after"])
+		var runnerDiffers bool // the digest of [runner]: it covers what the parts below cover, and what a run hides
+		settings.Differ = slices.DeleteFunc(settings.Differ, func(what string) bool {
+			runnerDiffers = runnerDiffers || what == spec.RunnerSetting
+			return what == spec.RunnerSetting
+		})
+		settings.Unknown = slices.DeleteFunc(settings.Unknown, func(what string) bool { return what == spec.RunnerSetting })
+		switch {
+		case !known:
+			unchecked = append(unchecked, compareRunnerSettings)
+		case differs[compare.RunnerKind]: // each kind has its own settings
+		case len(rest) > 0:
+			names := strings.Join(rest, ", ")
+			differences = append(differences, util.M{"what": compareRunnerSettings, "before": []any{cut(names+" as recorded", resultsTitleMax)}, "after": []any{"another"}})
+		case runnerDiffers && !differs[compare.Image]:
+			differences = append(differences, util.M{"what": compareRunnerSettings, "before": []any{"as recorded"}, "after": []any{"another"}})
+		case other:
+			same = append(same, compareRunnerSettings)
+		}
+		if !differs[compare.Image] && slices.ContainsFunc(append(slices.Clone(plain["before"]), plain["after"]...), func(r compare.Run) bool { return r.ImageOpen }) {
+			unchecked, unsure = append(unchecked, compare.Image), append(unsure, compare.Image)
+			warnings = append(warnings, "ajx cannot tell whether the image was the same: only its name is recorded, and a name can be given to another image. Name it by its sha256 id to be sure.")
+		}
 		for _, what := range settings.Differ {
 			differences = append(differences, util.M{"what": what, "before": []any{"as recorded"}, "after": []any{"another"}})
 		}
@@ -276,6 +305,7 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 		}
 	}
 	doc["fair"], doc["differences"], doc["not_checked"] = len(differences) == 0, differences, strs(unchecked)
+	doc["not_compared"] = strs(compare.NotCompared)
 
 	code := 0
 	group := util.M{"compared": len(reasons) == 0, "counts": nil, "gone": []any{}, "still_there": []any{}, "may_be_same": []any{}, "new": []any{}}
@@ -342,7 +372,7 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 		"Gone means the ask was not reported again, not that it was fixed: this command sees asks, not causes.",
 		"Asks are matched by rule on the words of their title and requested behavior; no model is called. An ask written again in all new words shows as one gone and one new.")
 	doc["ok"], doc["exit_code"] = code == 0, code
-	doc["_unsure"] = strs(unsure) // for the text only
+	doc["_unsure"], doc["_same"] = strs(unsure), strs(same) // for the text only
 	return code, doc, nil
 }
 
@@ -366,7 +396,9 @@ func cmdCompare(ns *Namespace) (int, error) {
 		return code, err
 	}
 	unsure := util.Strings(doc["_unsure"])
+	equal := util.Strings(doc["_same"])
 	delete(doc, "_unsure")
+	delete(doc, "_same")
 	if ns.Bool("json") {
 		emitJSON(doc)
 		return code, nil
@@ -431,8 +463,8 @@ func cmdCompare(ns *Namespace) (int, error) {
 	differs := func(what string) bool {
 		return settled[what] && (util.Contains(unsure, what) || !util.Contains(unchecked, what))
 	}
-	for _, what := range append(compare.ConditionNames(), compareCheckFiles, compareStartingFiles, spec.EnvValues, spec.WorkerCommand,
-		spec.RunnerSetting, spec.OwnFolders, spec.OtherInputs) {
+	for _, what := range append(equal, compareCheckFiles, compareStartingFiles, spec.EnvValues, spec.WorkerCommand,
+		spec.OwnFolders, spec.OtherInputs) {
 		// A check whose file is another one is not the same check, and settings with another skill are not the same settings.
 		if !settled[what] && !(what == "checks" && differs(compareCheckFiles)) &&
 			!(what == "agent settings" && (differs(compare.SkillsAndProfile) || differs(spec.OwnFolders))) {
@@ -450,6 +482,7 @@ func cmdCompare(ns *Namespace) (int, error) {
 	}
 	if len(conditions) > 0 && util.Int(util.Get(doc, "before", "attempts"), 0) > 0 && util.Int(util.Get(doc, "after", "attempts"), 0) > 0 {
 		outln(strings.Join(conditions, " "))
+		outln("Never compared: " + strings.Join(compare.NotCompared, ", ") + ".")
 	}
 	for _, w := range util.Strings(doc["warnings"]) {
 		outln("! " + w)
