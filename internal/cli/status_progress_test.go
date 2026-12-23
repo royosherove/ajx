@@ -24,6 +24,7 @@ func TestStatusShowsReportingStageElapsedWithoutWorkerEvents(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
+	atWork(t, out)
 	code, text, errText := run(t, "status", out)
 	if code != 0 || !strings.Contains(text, "extract") || !strings.Contains(text, "elapsed") || !strings.Contains(text, start) {
 		t.Fatalf("status lacks reporting progress: code=%d\n%s\n%s", code, text, errText)

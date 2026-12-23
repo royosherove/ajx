@@ -459,7 +459,14 @@ func (s *Session) run(ctx context.Context) int {
 	for _, line := range since.UnsureLines() {
 		s.o.Say("ci: " + line)
 	}
+	hidden := spec.HiddenErrorChecks(sp)
+	for _, line := range hidden {
+		s.o.Say("ci: WARNING " + line)
+	}
 	decision, code, reasons := s.evaluate()
+	for _, line := range hidden {
+		reasons = append(reasons, reason("check_errors_hidden", SevWarning, line, nil))
+	}
 	if len(since.Changed) > 0 {
 		reasons = append(reasons, reason("inputs_changed", SevWarning,
 			"files or settings changed while the attempts were made: "+spec.InputList(since.Changed), nil))
@@ -585,11 +592,18 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 		r.CleanupOK = false
 		r.Cleanup += "; environment release not confirmed"
 	}
+	if left := runner.AbandonedAttempt(dir, st); left.MayRun() {
+		r.CleanupOK = false
+		r.Cleanup += "; the ajx that ran it is gone and " + left.Short()
+	}
 	r.ReportProblems = reportProblems(dir, st)
 	r.ReportDone = len(r.ReportProblems) == 0
 	verify := util.ReadMap(filepath.Join(dir, "verify.json"))
 	if len(verify) > 0 {
 		verify["outcome"] = envcheck.TaskOutcome(verify["outcome"], st)
+		if verify["outcome"] == "check_cut" { // nor does what the earlier checks met count
+			verify["checks_with_auth_errors"], verify["checks"] = []any{}, []any{}
+		}
 	}
 	r.Verify, r.WorkerProblem = verify, envcheck.WorkerProblem(st)
 	outcome := util.S(verify["outcome"])
@@ -740,7 +754,7 @@ func (s *Session) evaluate() (string, int, []util.M) {
 			inc("verified")
 			inc("failed")
 			reasons = append(reasons, reason("verification_failed", SevWarning,
-				fmt.Sprintf("%s: %s of %s check(s) passed%s", r.ID, util.Str(r.Verify["passed"]), util.Str(r.Verify["total"]), after(r.WorkerProblem)),
+				fmt.Sprintf("%s: %s of %s check(s) passed%s", r.ID, util.Str(r.Verify["passed"]), util.Str(r.Verify["total"]), left(r.WorkerProblem)),
 				util.M{"run_id": r.ID, "cell": r.Cell}))
 		default:
 			inc("unknown")
@@ -778,6 +792,34 @@ func (s *Session) evaluate() (string, int, []util.M) {
 			}
 			reasons = append(reasons, reason("reporting_incomplete", sev,
 				r.ID+": the report was not completed ("+strings.Join(r.ReportProblems, "; ")+")", util.M{"run_id": r.ID, "cell": r.Cell}))
+		}
+	}
+	// An attempt that the trial no longer plans has no verdict here, but it can still owe its cleanup.
+	// Nor has one outside --cells: that one counts when its worker may still run.
+	others, unplanned := runner.Unplanned(s.sp, s.paths.out), map[string]bool{}
+	for _, it := range others {
+		unplanned[fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep)] = true
+	}
+	if full, err := spec.RunPlan(s.sp, nil); err == nil && len(s.o.Cells) > 0 {
+		others = append(others, full...)
+	}
+	for _, it := range others {
+		r := readRecord(s.sp, s.paths.out, it)
+		why := "is no longer in the plan"
+		if !unplanned[r.ID] {
+			if byCell[r.Cell] != nil || !runner.AbandonedAttempt(r.Dir, util.ReadMap(filepath.Join(r.Dir, "state.json"))).MayRun() {
+				continue
+			}
+			why = "is not in this evaluation"
+		}
+		if !r.CleanupOK {
+			sev := SevWarning
+			if pol.RequireCleanup {
+				sev = SevFailure
+			}
+			reasons = append(reasons, reason("cleanup_not_confirmed", sev,
+				fmt.Sprintf("%s %s, and its cleanup is %s; its worker and resources the task created may still exist: `ajx status` shows it", r.ID, why, r.Cleanup),
+				util.M{"run_id": r.ID, "cell": r.Cell}))
 		}
 	}
 	var cells []any
@@ -846,6 +888,13 @@ func (s *Session) evaluate() (string, int, []util.M) {
 		}
 	}
 	return decision, code, reasons
+}
+
+func left(problem string) string {
+	if problem == "" {
+		return ""
+	}
+	return after(problem + "; " + envcheck.ChecksJudgeWhatIsLeft)
 }
 
 // after adds a worker's problem to a sentence about its checks.
