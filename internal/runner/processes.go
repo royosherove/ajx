@@ -35,9 +35,7 @@ func (r *Run) workerUnconfirmed(reason string) error {
 	}
 	// A previous task-cleanup result alone cannot confirm worker termination.
 	r.State["teardown"] = M{"status": "skipped", "reason": "worker termination is unconfirmed"}
-	if err := r.save(); err != nil {
-		return err
-	}
+	_ = r.save() // lastSave tries again; whether the worker runs counts more
 	return &ProcessRecoveryError{RunID: r.RunID, Reason: reason}
 }
 

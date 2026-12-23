@@ -169,7 +169,7 @@ not replace plain `ajx doctor` before a run. Summarize readiness
 and any missing prerequisite. Doctor checks configuration and auth; explicit
 profiles also perform runtime checks during preparation. It does not prove the
 task will succeed. Do not launch while it reports NOT READY. On `NOT FULLY CHECKED`
-(exit code 4) no check failed, but the ones marked `NOT CHECKED` are open: tell the
+(exit code 4) the checks that its last line names are open: tell the
 user which, and launch only when they accept that. For account-bearing
 tasks, follow the identity/preflight rules in the briefing reference.
 

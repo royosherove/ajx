@@ -49,7 +49,7 @@ PHRASES = _words(
     "authorizationfailed|permission_denied|not authorized to perform|401 unauthorized|403 forbidden|"
     "http 401|http 403")
 # How test runners begin or end the line of a test that passed.
-_PASSED_TEST = re.compile(r"^\s*([✓✔√]|ok \d|(--- )?PASS(ED)?\b)|\b(PASSED|ok)\s*(\[\s*\d+%\])?$", re.A)
+PASSED_TEST = re.compile(r"^\s*([✓✔√]|ok \d|(--- )?PASS(ED)?\b)|\b(PASSED|ok)\s*(\[\s*\d+%\])?$", re.A)
 
 
 def _holds_one(data, words):
@@ -90,7 +90,7 @@ class AuthScan:
         from .envcheck import auth_error_lines
         if len(self._lines) < KEPT and _holds_one(line, PHRASES):
             for found in auth_error_lines(known_values.hide_line(ANSI.sub("", line.decode(errors="replace")))):
-                passed = bool(_PASSED_TEST.search(found))  # a long list of them must not fill the place of an error
+                passed = bool(PASSED_TEST.search(found))  # a long list of them must not fill the place of an error
                 if found not in self._lines and not (passed and self._passed >= 5):
                     self._lines.append(found)
                     self._passed += passed
@@ -149,9 +149,19 @@ def check_auth_errors_of(result, command):
     ("returns 401 Unauthorized ... ok") is no error. An error before the stored end of the output counts unless the
     command ended with 0 and does not hide the exit code of a program in it: then that code says that it worked,
     whatever a test logged."""
-    if result.get("exit_code") == 0 and not _hides_exit_code(command):
+    if _exit_code_speaks(result, command):
         result.pop(SEEN, None)
     return auth_errors_of(result, "stderr", tests=True)
+
+
+def _exit_code_speaks(result, command):
+    return result.get("exit_code") == 0 and not _hides_exit_code(command)
+
+
+def auth_lines_seen(result, command, stream):
+    """The errors that a check printed on one stream before the stored end of its output, where they count (see
+    check_auth_errors_of)."""
+    return [] if _exit_code_speaks(result, command) else list((result.get(SEEN) or {}).get(stream) or [])
 
 
 def auth_errors_of(result, *streams, tests=False):
@@ -163,5 +173,5 @@ def auth_errors_of(result, *streams, tests=False):
     seen = result.pop(SEEN, None) or {}
     lines = [line for stream in streams for line in seen.get(stream)
              or auth_error_lines(known_values.hide(ANSI.sub("", str(result.get(stream) or ""))))]
-    lines = [line for line in lines if not (tests and _PASSED_TEST.search(line))]
+    lines = [line for line in lines if not (tests and PASSED_TEST.search(line))]
     return list(dict.fromkeys(lines))[:5]

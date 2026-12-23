@@ -42,6 +42,7 @@ func EndNow() (wait func(out string, limit time.Duration) (running, cleanup []st
 				}
 				running = append(running, fmt.Sprintf("%s: %s: end it with `%s`", id, what, command))
 			}
+			util.DropRoom(filepath.Dir(path)) // the run would have given it back
 			if !util.Truthy(state["setup_started"]) && util.S(util.Get(state, "stages", "execute", "status")) == "" {
 				continue // not started: there is nothing to clean up
 			}

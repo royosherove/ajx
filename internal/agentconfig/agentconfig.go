@@ -813,10 +813,15 @@ var discoveryScopes = map[string][]string{
 }
 
 // scopeGuard checks in the execution backend, without reading any ambient settings.
-func scopeGuard(ctx *plugin.Ctx, harness string) {
+// above: look in the folders above the workspace too.
+func scopeGuard(ctx *plugin.Ctx, harness string, above bool) {
 	workspace := resolvePath(ctx.Workspace)
+	folders := []string{workspace}
+	if above {
+		folders = append(folders, parents(workspace)...)
+	}
 	var checks []checkPath
-	for _, parent := range append([]string{workspace}, parents(workspace)...) {
+	for _, parent := range folders {
 		for _, rel := range discoveryScopes[harness] {
 			checks = append(checks, checkPath{joinPath(parent, rel), "workspace:" + rel})
 		}
@@ -1380,7 +1385,7 @@ func prepare(profile util.M, ctx *plugin.Ctx, name string) util.M {
 		allowed["auth.json"] = true
 	}
 	bootstrapGuard(ctx, roots, allowed)
-	scopeGuard(ctx, name)
+	scopeGuard(ctx, name, true)
 	capability := probeFn(name, ctx)
 	env := commonEnv()
 	launch := util.M{"binary": capability["binary"], "args": []any{}, "env": env, "config": util.M{}}
@@ -1547,7 +1552,7 @@ func verified(ctx *plugin.Ctx, name string) util.M {
 	must(isNum && schema == 1 && util.S(manifest["harness"]) == name,
 		"agent configuration manifest does not match this harness; prepare a new attempt")
 	ctxRoots(ctx)
-	scopeGuard(ctx, name)
+	scopeGuard(ctx, name, true)
 	validateArgs(orEmpty(ctx.Cell["args"]), name, "cell.args")
 	validateArgs(orEmpty(ctx.Cell["permission_args"]), name, "cell.permission_args")
 	validateEnv(orEmpty(ctx.Cell["env"]), "cell.env")

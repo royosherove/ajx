@@ -226,14 +226,20 @@ func refusal(trial string, log any) (reason string, touched bool) {
 
 // verifiedWords is an attempt's verified outcome for a sentence.
 func verifiedWords(run M) string {
-	switch outcome := pstr(util.Get(run, "verify", "outcome")); outcome {
-	case "worker_failed":
-		return "not verified (the worker failed)"
-	case "check_cut":
-		return "not verified (the last check has not finished)"
-	default:
-		return util.OrStr(outcome, "not verified")
+	outcome, doubt := pstr(util.Get(run, "verify", "outcome")), pstr(util.Get(run, "verify", "doubt"))
+	if outcome == "worker_failed" {
+		if doubt != "" {
+			doubt = "; " + doubt
+		}
+		return "not verified (the worker failed" + doubt + ")"
 	}
+	if outcome == "check_cut" {
+		return "not verified (the last check has not finished)"
+	}
+	if doubt != "" {
+		doubt = " (" + doubt + ")"
+	}
+	return util.OrStr(outcome, "not verified") + doubt
 }
 
 // jobSummary is what a finished command left behind, in words, rather than its exit code.
@@ -256,6 +262,7 @@ func jobSummary(trial string, job, code, log any) string {
 		}
 	}
 	var parts []string
+	killed := false
 	func() {
 		defer func() { _ = recover() }() // a summary is a courtesy; never fail the record
 		sp, _ := load(trial)
@@ -266,6 +273,9 @@ func jobSummary(trial string, job, code, log any) string {
 			result := util.MapOr(r["result"])
 			var worker string
 			switch {
+			case r["abandoned"] != nil:
+				killed = true
+				worker = "abandoned (" + util.S(util.Get(r, "abandoned", "short")) + ")"
 			case util.Truthy(result["could_not_start"]):
 				worker = "could not start"
 			case util.Truthy(result["interrupted"]):
@@ -287,6 +297,8 @@ func jobSummary(trial string, job, code, log any) string {
 	lead := "finished with problems"
 	if reason != "" {
 		lead = "ended with an error: " + clip(reason, 1000)
+	} else if killed && job != "report" {
+		lead = "ended without cleaning up"
 	} else if code == nil || c == 0 || job == "report" {
 		lead = "finished"
 	}
@@ -479,8 +491,8 @@ func readiness(trial, currentPlan string) M {
 
 var problemRe = regexp.MustCompile(`(?i)NOT READY|FAILED|PROBLEMS|WARNING|trial file error|error:`)
 
-// doctorUnchecked is the exit code of `ajx doctor` when no check failed and it
-// could not make them all.
+// doctorUnchecked is the exit code of `ajx doctor` when nothing
+// failed for good and it could not settle every check.
 const doctorUnchecked = 4
 
 // checksRunning counts the checks of this process: a console waits for their end.
@@ -571,8 +583,11 @@ func checkPlan(ctx context.Context, trial, actor, plan string, env ...string) (M
 			lines = append(lines, strings.TrimSpace(line))
 		}
 	}
-	warnings, problems, open := []any{}, []any{}, []any{}
+	warnings, problems, open, note := []any{}, []any{}, []any{}, ""
 	for _, line := range lines {
+		if _, left, found := strings.Cut(line, " Not checked: "); found && strings.HasPrefix(line, "READY: ") {
+			note = "Not checked: " + left // what READY did not prove
+		}
 		if strings.HasPrefix(line, "WARNING NOT CHECKED ") { // these come first: a start hangs on them
 			open = append(open, line[len("WARNING "):])
 		} else if strings.HasPrefix(line, "WARNING ") && !slices.Contains(warnings, any(line[len("WARNING "):])) { // validate and doctor can say the same
@@ -593,7 +608,7 @@ func checkPlan(ctx context.Context, trial, actor, plan string, env ...string) (M
 		steps = []any{}
 	}
 	result := M{"status": status, "plan": plan, "checked_at": util.Now(), "steps": steps, "problems": problems,
-		"warnings": warnings, "needs_ack": len(warnings) > 0 && (account || unchecked), "unchecked": unchecked}
+		"warnings": warnings, "needs_ack": len(warnings) > 0 && (account || unchecked), "unchecked": unchecked, "note": note}
 	_ = writePrivate(readinessPath(trial), result)
 	entry := M{"plan": util.Clip(plan, 12), "status": status}
 	if unchecked {

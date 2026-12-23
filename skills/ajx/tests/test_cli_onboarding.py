@@ -282,7 +282,7 @@ class OnboardingTest(unittest.TestCase):
         spec = {
             "reporter": {"harness": "synthetic"},
             "cells": [{"id": "worker", "harness": "synthetic", "config": "clean"}],
-            "task": {}, "preflight": [],
+            "task": {}, "preflight": [], "setup": [],
         }
         checks = {
             "harness_settings": [], "local_runner": True, "tool_shell": "/bin/sh",
@@ -292,14 +292,15 @@ class OnboardingTest(unittest.TestCase):
         output = io.StringIO()
         patches = [
             mock.patch.object(cli.specmod, "auth_for", return_value=auth),
-            mock.patch.object(cli.specmod, "harness_for", return_value=mock.Mock()),
+            mock.patch.object(cli.specmod, "harness_for", return_value=mock.Mock(binary=None)),
             mock.patch.object(cli.specmod, "runner_for", return_value=runner),
             mock.patch.object(cli.specmod, "environment_for", return_value=None),
             mock.patch.object(cli.specmod, "worker_env", return_value={}),
             mock.patch.object(cli.envcheck, "scratch_workspace", return_value=Path("/tmp")),
             mock.patch.object(cli.envcheck, "placeholder_ctx", return_value={}),
+            mock.patch.object(cli.envcheck, "worker_view", return_value={"effective": {}}),
             mock.patch.object(cli.envcheck, "inspect_cell",
-                              return_value=(checks, {"effective": {}, "shell": "/bin/sh"})),
+                              return_value=(checks, {"effective": {}, "process": {}, "shell": "/bin/sh"})),
             mock.patch.object(cli.envcheck, "auth_identity", return_value="synthetic-model"),
             mock.patch.object(cli.envcheck, "uses_aws", return_value=True),
             mock.patch.object(cli.envcheck, "identity_result",

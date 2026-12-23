@@ -10,7 +10,7 @@ import tomllib
 import urllib.parse
 from pathlib import Path
 
-from . import known_values, plugins
+from . import erroroutput, known_values, plugins
 from .base import env_refs
 from .util import codex_home, env_name_matches, read_json, sha256_bytes, sha256_file
 
@@ -311,6 +311,10 @@ def _load(path, raw, cleanup_only, readiness, starts):
                     _need(isinstance(pattern, str) and bool(pattern) and "\x00" not in pattern
                           and not Path(pattern).is_absolute() and ".." not in Path(pattern).parts,
                           f"verify[{i}].path must be a non-empty glob beneath the workspace, without '..'")
+            if key in ("setup", "preflight"):
+                _need("signs_in" not in item or (names := item["signs_in"] if isinstance(item["signs_in"], list) else [item["signs_in"]])
+                      and all(isinstance(name, str) and name for name in names),
+                      f'{key}[{i}].signs_in must name what the step signs in: "task", an auth profile, or a list of them')
             entry.setdefault("location", "host" if key == "verify" else "environment")
             _need(entry["location"] in ("host", "environment"),
                   f"{key}[{i}].location must be host|environment")
@@ -969,8 +973,14 @@ def check_warnings(spec):
         return ["the trial has no success check, so no run can be verified and ajx ci can never end passed: "
                 f"add a [[verify]] check of the requested outcome to {spec['path']}"]
     # A check that expects another exit code or reads the output can fail.
-    return [never_fails_warning(c["run"]) for c in spec["verify"]
-            if c["type"] == "shell" and not c.get("expect_exit") and not c.get("expect_stdout") and never_fails(c["run"])]
+    out = [never_fails_warning(c["run"]) for c in spec["verify"]
+           if c["type"] == "shell" and not c.get("expect_exit") and not c.get("expect_stdout") and never_fails(c["run"])]
+    for c in spec["verify"]:
+        if c["type"] == "shell" and not c.get("allow_auth_errors"):
+            hidden = erroroutput.error_output(c["run"], bool(c.get("expect_exit")))[1]
+            if hidden:
+                out.append(erroroutput.hidden_errors_warning(c["name"], hidden))
+    return out
 
 
 def lifetime_warnings(spec, plan):

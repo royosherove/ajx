@@ -44,6 +44,105 @@ import (
 
 type M = util.M
 
+// AuthErrorPatterns are the compiled credential and permission patterns.
+var AuthErrorPatterns = compileAll(append(append([]string{}, util.CredentialPatterns...), util.PermissionPatterns...))
+
+// loosePatterns also match what a good product or its test runner prints: the
+// name of a test, a log line, a page. They count on error output, not on
+// standard output.
+var loosePatterns = append([]string{util.CredentialPatterns[0], util.CredentialPatterns[12],
+	`(?i)\b(token|credentials?)( has| have| is)? expired\b`,
+	`(?i)\bno (existing |valid )?credentials (found|provided|available)\b`,
+	`(?i)\bbad credentials\b`}, util.PermissionPatterns...)
+
+// What a program inside a script says about its sign-in, in whole sentences.
+var signInSentence = regexp.MustCompile(`(?i)\btoken has expired and refresh failed\b|\bAn error occurred \([A-Za-z.]+\) when calling the \w+ operation\b`)
+
+// CheckAuthErrors are the credential errors a shell check printed. Error
+// output counts as it is. Standard output is often the product's own, so it
+// counts only where the command sends error output there (`2>&1`), and then not:
+// the line of a passed test, words that expect_stdout asks for, and words that
+// stand in the check's own command. Unless a program that signs in (aws, gcloud,
+// gh, ...) runs in the command, only whole sentences count, not a bare error
+// code: test runners print those for good products.
+func CheckAuthErrors(check, res M) []string {
+	cmd := util.S(check["run"])
+	lines := append(util.PlainLines(util.S(res["stdout"])), util.AuthLinesSeen(res, cmd, "stdout")...)
+	hits := util.CheckAuthErrorsOf(res, cmd)
+	if merged, _ := spec.ErrorOutput(cmd, false); check["type"] != "shell" || !merged {
+		return hits
+	}
+	wanted, err := regexp.Compile("(?m)" + util.S(check["expect_stdout"]))
+	if util.S(check["expect_stdout"]) == "" || err != nil {
+		wanted = nil
+	}
+	own, signsIn := strings.ToLower(cmd), spec.SignsIn(cmd)
+	asked := func(at []int, line string) bool { // expect_stdout names these very words: not only the line, nor just anything (`.+`)
+		if code := awsErrorCode.FindStringSubmatchIndex(line); code != nil {
+			at = code[2:4] // the rest of that sentence shares words with many products ("token", "request")
+		}
+		names := false
+		for _, word := range longWord.FindAllString(strings.ToLower(util.S(check["expect_stdout"])), -1) {
+			names = names || strings.Contains(strings.ToLower(line[at[0]:at[1]]), word)
+		}
+		if !names {
+			return false
+		}
+		for _, w := range allMatches(wanted, line) {
+			if w[0] < at[1] && at[0] < w[1] {
+				return true
+			}
+		}
+		return false
+	}
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if util.PassedTest.MatchString(line) || !signsIn && !strictAuthError(line) {
+			continue
+		}
+		wantedLine, alarm := false, false
+		for _, p := range AuthErrorPatterns {
+			if at := p.FindStringIndex(line); at != nil && !strings.Contains(own, strings.ToLower(line[at[0]:at[1]])) {
+				wantedLine, alarm = wantedLine || asked(at, line), true
+			}
+		}
+		if alarm && !wantedLine {
+			if clipped := util.Clip(line, 240); len(hits) < 5 && !util.Contains(hits, clipped) {
+				hits = append(hits, clipped)
+			}
+		}
+	}
+	return hits
+}
+
+var awsErrorCode = regexp.MustCompile(`\bAn error occurred \(([A-Za-z.]+)\)`)
+
+var longWord = regexp.MustCompile(`[a-z]{4,}`)
+
+func allMatches(p *regexp.Regexp, line string) [][]int {
+	if p == nil {
+		return nil
+	}
+	return p.FindAllStringIndex(line, -1)
+}
+
+func strictAuthError(line string) bool {
+	for _, p := range AuthErrorPatterns {
+		if !util.Contains(loosePatterns, p.String()) && p.MatchString(line) {
+			return true
+		}
+	}
+	return signInSentence.MatchString(line)
+}
+
+func compileAll(patterns []string) []*regexp.Regexp {
+	out := make([]*regexp.Regexp, len(patterns))
+	for i, p := range patterns {
+		out[i] = regexp.MustCompile(p)
+	}
+	return out
+}
+
 const (
 	FixCollision = "The worker has one environment for both, so the task's value either breaks model calls or is replaced " +
 		"before the agent sees it. Give the model an explicit, isolated auth profile of its own, and give the task " +
@@ -409,6 +508,12 @@ func viewMap(view M, key string) map[string]string {
 
 // Effective is the env the worker's harness applies (view["effective"]).
 func Effective(view M) map[string]string { return viewMap(view, "effective") }
+
+// Intended are the variables that ajx itself gives the worker, without those of
+// the caller: all that a docker runner hands over.
+func Intended(view M) map[string]string {
+	return util.MergeEnv(viewMap(view, "intended"), viewMap(view, "launch"))
+}
 
 // ViewShell is the shell the agent's tool commands run in (view["shell"]).
 func ViewShell(view M) string { return util.Str(view["shell"]) }
@@ -1218,8 +1323,44 @@ func WorkerProblem(state M) string {
 	return ""
 }
 
+// NoVerdict says why the checks of a run gave no result: their stage ended in an
+// error. "" means that they did, or did not run. A verify.json beside it is the
+// answer of an earlier check.
+func NoVerdict(state M) string {
+	stage := util.MapOr(util.Get(state, "stages", "verify"))
+	if stage["status"] != "error" {
+		return ""
+	}
+	why := util.S(stage["error"])
+	if _, text, ok := strings.Cut(why, "Error: "); ok {
+		why = text
+	}
+	return "the checks gave no result: " + util.Clip(why, 600)
+}
+
+// OutputLost says that the recording of what the worker printed has a hole: the
+// disk did not take a part of it. "" means that it is whole.
+func OutputLost(state M) string {
+	lost := util.Map(util.Get(state, "execute", "output_lost"))
+	if lost == nil {
+		return ""
+	}
+	what := "the recording of the worker's output is not whole"
+	if n := util.Int(lost["stdout_lines"], 0); n > 0 {
+		what = fmt.Sprintf("%d line(s) of the worker's output were lost", n)
+	}
+	if n := util.Int(lost["stderr_lines"], 0); n > 0 {
+		what += fmt.Sprintf("; %d line(s) of its error output were lost", n)
+	}
+	return what + " (" + util.S(lost["error"]) + "): the transcript is incomplete, and what is counted from it (tool calls, " +
+		"failures, tokens) can be too low"
+}
+
 // ChecksProveNothing follows a WorkerProblem wherever a "worker_failed" outcome is explained.
 const ChecksProveNothing = "the checks passed, but they do not show that the worker did the task"
+
+// ChecksJudgeWhatIsLeft follows a WorkerProblem beside checks that failed.
+const ChecksJudgeWhatIsLeft = "the checks judged only what it left behind"
 
 // TaskOutcome is the verified outcome of a run: what its checks returned,
 // except that checks that all pass after a worker that did not end well are
@@ -1237,6 +1378,10 @@ func TaskOutcome(outcome any, state M) any {
 	return CheckedOutcome(outcome, state)
 }
 
+// WasCut reports that no verdict of this run counts, because a later check of
+// it was begun and has not finished.
+func WasCut(state M) bool { return TaskOutcome("succeeded", state) == "check_cut" }
+
 // CheckCut explains a "check_cut" outcome.
 const CheckCut = "the last check has not finished, so an earlier result does not count; `ajx run <trial>` asks again, or says why it cannot"
 
@@ -1246,6 +1391,26 @@ func CheckedOutcome(outcome any, state M) any {
 		return "worker_failed"
 	}
 	return outcome
+}
+
+// VerdictDoubt is what must stand beside a verified outcome wherever it is
+// shown: checks that hit credential errors measured ajx's access, and checks
+// that failed after a worker that did not end well judged only what it left.
+// "" when the outcome needs no such words.
+func VerdictDoubt(outcome any, checksWithAuthErrors int, state M) string {
+	if WasCut(state) {
+		return "" // nor does what the earlier checks met
+	}
+	var parts []string
+	if checksWithAuthErrors > 0 {
+		parts = append(parts, fmt.Sprintf("%d check(s) hit credential errors", checksWithAuthErrors))
+	}
+	if outcome == "failed" || outcome == "partial" {
+		if problem := WorkerProblem(state); problem != "" {
+			parts = append(parts, problem)
+		}
+	}
+	return strings.Join(parts, "; ")
 }
 
 // errTypeName is the Python exception class name a typed error reports

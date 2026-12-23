@@ -174,14 +174,17 @@ type runRow struct {
 	verified string
 	outcome  any
 	problem  string // why the worker did not end well ("" = it did)
+	doubt    string // what must stand beside the outcome
 	authErrs []string
 	teardown string
 	bad      bool
 	note     string // why it is bad, when no mark says so
 	redo     bool   // its cleanup problem can be redone with --stages teardown
 	liveness string
-	started  bool   // a stage has a status, or the state records an attempt
-	left     string // what its worker started and still runs, for the checks to come
+	started  bool              // a stage has a status, or the state records an attempt
+	owed     bool              // no ajx is at work, and a clean-up has no recorded end
+	left     *runner.Abandoned // its ajx is gone in the middle of a stage
+	servers  string            // what its worker started and still runs, for the checks to come
 }
 
 // reportCut: an interruption was cleaned up, and the report still waits for a run.
@@ -243,6 +246,12 @@ func readRun(d string) (runRow, []string, error) {
 		return row, nil, err
 	}
 	row.state = state
+	if row.left = runner.AbandonedAttempt(d, state); row.left == nil {
+		if again, err := runStateOf(d); err == nil { // it can have ended since
+			row.state = again
+			state = again
+		}
+	}
 	// a state that records anything, or evidence beside it, is an attempt
 	row.started = len(state) > 1 || len(util.Map(state["stages"])) > 0
 	entries, _ := os.ReadDir(d)
@@ -251,14 +260,15 @@ func readRun(d string) (runRow, []string, error) {
 	}
 	stages := util.MapOr(row.state["stages"])
 	row.stages = util.M{}
-	row.liveness = util.S(statusRunner(filepath.Dir(filepath.Dir(d)), nil)["state"])
+	out := filepath.Dir(filepath.Dir(d))
+	row.liveness = util.S(statusRunner(out, nil)["state"])
 	var cleanup []string
 	td := util.S(util.Get(row.state, "teardown", "status"))
 	row.teardown = td
 	for _, s := range runner.Stages {
 		v := util.S(util.Get(stages, s, "status"))
 		recorded := v
-		if v == "running" && row.liveness == "stale" {
+		if v == "running" && row.left != nil {
 			v = "interrupted"
 		}
 		row.stages[s] = nilIfEmpty(v)
@@ -272,7 +282,8 @@ func readRun(d string) (runRow, []string, error) {
 			if m, problem := TeardownMarks[td]; problem {
 				mark = m
 				row.bad = true
-				row.redo = !render.TeardownGone(row.state)
+				// With an environment, a folder made again is not the one its commands may run in.
+				row.redo = !render.TeardownGone(row.state) && !(td == "skipped" && util.Truthy(state["files_gone"]) && util.Truthy(state["environment"]))
 				cleanup = append(cleanup, fmt.Sprintf("%s: %s; see %s", filepath.Base(d), render.TeardownProblem(td, row.state),
 					filepath.Join(d, "teardown.json")))
 			}
@@ -280,6 +291,19 @@ func readRun(d string) (runRow, []string, error) {
 		row.marks = append(row.marks, mark)
 		if v == "error" || v == "interrupted" || mark == "AUTH" || mark == "FAIL" || mark == "SKIP" {
 			row.bad = true
+		}
+	}
+	if owed := cleanupOwed(out, state); owed != "" && (row.left != nil || nobodys(d, state, row.liveness)) {
+		row.owed = true
+		how := ""
+		if row.left == nil { // else its own line has the command
+			how = fmt.Sprintf(". Run `ajx run <trial> --runs %s`: it goes on where it stopped, clean-up included", filepath.Base(d))
+		}
+		cleanup = append(cleanup, filepath.Base(d)+": "+owed+how)
+	}
+	if src := util.S(util.Get(state, "paths", "workspace")); isDir(src) && row.stages["execute"] != nil && src != util.Get(state, "archived", "workspace") && !util.Truthy(state["files_gone"]) {
+		if s := row.stages["archive"]; s == "interrupted" || s == "error" && util.Get(state, "archived", "workspace") == nil {
+			row.note = filepath.Base(d) + ": the worker's files are still in " + src + "; move them into the run folder with `ajx run <trial> --runs " + filepath.Base(d) + "`"
 		}
 	}
 	if !row.bad && reportCut(row) {
@@ -291,7 +315,7 @@ func readRun(d string) (runRow, []string, error) {
 		cleanup = append(cleanup, filepath.Base(d)+": "+left)
 	}
 	if row.liveness != "running" {
-		row.left = runner.LeftRunning(row.state, d)
+		row.servers = runner.LeftRunning(row.state, d)
 	}
 	verify := util.ReadMap(filepath.Join(d, "verify.json"))
 	outcome := verify["outcome"]
@@ -302,28 +326,71 @@ func readRun(d string) (runRow, []string, error) {
 	if util.Truthy(outcome) {
 		row.verified = spec.PyStr(row.outcome)
 	}
+	judged := row.outcome
 	if row.outcome == "worker_failed" {
 		row.verified += ": " + row.problem + "; " + envcheck.ChecksProveNothing
 	} else if row.verified != "" && util.Truthy(util.Get(state, "execute", "argument_problem")) {
 		row.verified += ": " + row.problem
+		judged = nil // the worker's problem is said once
 	}
 	if row.outcome == "check_cut" {
 		row.verified += ": " + envcheck.CheckCut
 	}
-	if errs := util.Strings(verify["checks_with_auth_errors"]); len(errs) > 0 {
-		row.authErrs = errs
-		row.verified += fmt.Sprintf(" (%d check(s) hit credential errors)", len(errs))
+	if row.outcome != "check_cut" { // the earlier checks do not count, nor does what they met
+		row.authErrs = util.Strings(verify["checks_with_auth_errors"])
 	}
-	if n := len(util.List(verify["checks_not_made"])); n > 0 {
+	row.doubt = envcheck.VerdictDoubt(row.outcome, len(row.authErrs), state)
+	if beside := envcheck.VerdictDoubt(judged, len(row.authErrs), state); beside != "" {
+		row.verified += " (" + beside + ")"
+	}
+	if n := len(util.List(verify["checks_not_made"])); n > 0 && row.outcome != "check_cut" {
 		row.verified += fmt.Sprintf(" (%d check(s) could not be made)", n)
 	}
 	return row, cleanup, nil
 }
 
+// nobodys: no ajx is at work in the output folder, and none was when state was
+// read. A run holds the lock from before its first mark to after its last, so
+// marks that are the same before and after the lock was seen free (liveness)
+// are nobody's any more.
+func nobodys(dir string, state util.M, liveness string) bool {
+	if liveness != "unlocked" && liveness != "stale" {
+		return false
+	}
+	again, err := runStateOf(dir)
+	return err == nil && util.PyJSON(again["stages"]) == util.PyJSON(state["stages"])
+}
+
+// cleanupOwed says what a run that did not get to its end may have left: the trial
+// has [[teardown]] commands with no recorded end, or the attempt has a container.
+// A pause (--stages prepare,execute) is no such run.
+func cleanupOwed(out string, state util.M) string {
+	trouble := false
+	for _, s := range util.MapOr(state["stages"]) {
+		status := util.S(util.Get(s, "status"))
+		trouble = trouble || status == "running" || status == "interrupted" || status == "error"
+	}
+	due := func(stage string) bool { // `wanted`: what the last run of this attempt set out to do; an older ajx did not say
+		return trouble || util.Contains(util.Strings(state["wanted"]), stage)
+	}
+	var owed []string
+	commands := util.List(util.Get(util.ReadMap(filepath.Join(out, "matrix-plan.json")), "task_inputs", "teardown"))
+	started := util.Get(state, "stages", "prepare", "status") == "done" || util.Truthy(state["setup_started"])
+	teardown := util.S(util.Get(state, "stages", "teardown", "status"))
+	finished := teardown == "done" || teardown == "interrupted" || util.Get(state, "teardown", "status") == "ok"
+	if len(commands) > 0 && started && !finished && due("teardown") {
+		owed = append(owed, "no finished teardown is on record")
+	}
+	if name := util.S(util.Get(state, "environment", "name")); name != "" && len(util.MapOr(state["environment_cleanup"])) == 0 && due("release") {
+		owed = append(owed, "its container "+name+" may still run")
+	}
+	return strings.Join(owed, ", and ")
+}
+
 func countBad(rows []runRow) int {
 	n := 0
 	for _, r := range rows {
-		if r.note != "" {
+		if r.note != "" || r.owed {
 			n++
 		}
 		for i, s := range runner.Stages {
@@ -335,6 +402,34 @@ func countBad(rows []runRow) int {
 		}
 	}
 	return n
+}
+
+// repair is Abandoned.Repair for a command that pastes from any folder.
+func repair(left *runner.Abandoned, path, out, runID string, sp util.M) string {
+	if sp == nil {
+		path = util.S(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["trial_file"])
+		if isFile(path) {
+			sp, _ = spec.Load(path, spec.LoadOpts{CleanupOnly: true})
+		}
+	} else if isDir(path) {
+		path = filepath.Join(path, "trial.toml")
+	}
+	if !isFile(path) {
+		return left.Repair(nil, "", out, runID, true, false)
+	}
+	abs := func(p string) string {
+		if full, err := filepath.Abs(p); err == nil {
+			return full
+		}
+		return p
+	}
+	own := realDir(util.S(util.Get(sp, "trial", "output_dir"))) == realDir(out)
+	full, err := spec.Load(path, spec.LoadOpts{})
+	if err == nil {
+		util.MapOr(full["trial"])["output_dir"] = abs(out)
+		err = runner.DoctorOutputError(full, false)
+	}
+	return left.Repair(sp, abs(path), abs(out), runID, own, err != nil)
 }
 
 func clip7(s string) string { return util.Clip(s, 7) }
@@ -418,16 +513,29 @@ func status(path string, tail int, _ bool) (int, error) {
 		if row.note != "" {
 			outln("  " + row.note)
 		}
-		if row.left != "" {
-			outln("  " + filepath.Base(d) + ": " + row.left)
+		if lost := envcheck.OutputLost(row.state); lost != "" {
+			outln("  " + filepath.Base(d) + ": " + lost)
+		}
+		if row.left != nil {
+			outln("  " + row.left.Text(filepath.Base(d), repair(row.left, path, out, filepath.Base(d), sp)))
+		} else if row.servers != "" {
+			outln("  " + filepath.Base(d) + ": " + row.servers)
 		}
 	}
 	for _, line := range cleanup {
 		outln("CLEANUP NOT CONFIRMED " + line)
 	}
-	if len(cleanup) > 0 && !slices.ContainsFunc(rows, func(r runRow) bool { return r.redo }) {
+	owed := 0
+	for _, r := range rows {
+		if r.owed {
+			owed++
+		}
+	}
+	if len(cleanup) == owed {
+		// none, or each line says what to do
+	} else if !slices.ContainsFunc(rows, func(r runRow) bool { return r.redo }) {
 		outln("Resources the task created may still exist: check for them by hand.")
-	} else if len(cleanup) > 0 {
+	} else {
 		outln("Resources the task created may still exist. A plain rerun repeats this cleanup only when the worker never started. After fixing the cause: " +
 			"ajx run <trial> --runs <attempt> --stages teardown,render " +
 			"(with an environment profile: --stages teardown,release,render,archive)")
@@ -489,8 +597,12 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 		}
 		rec := util.M{"run_id": filepath.Base(d), "dir": d, "stages": row.stages, "marks": strs(row.marks),
 			"verified": row.outcome, "worker_problem": nilIfEmpty(row.problem), "checks_with_auth_errors": strs(row.authErrs), "teardown_status": nilIfEmpty(row.teardown),
-			"cleanup_confirmed": confirmed, "started": row.started, "runner_state": row.liveness, "left_running": nilIfEmpty(row.left), "stage_errors": stageErrors(row.state),
-			"active_stages": activeStages(row, time.Now())}
+			"cleanup_confirmed": confirmed, "started": row.started, "runner_state": row.liveness, "left_running": nilIfEmpty(row.servers), "stage_errors": stageErrors(row.state),
+			"active_stages": activeStages(row, time.Now()), "output_lost": nilIfEmpty(envcheck.OutputLost(row.state)), "abandoned": nil}
+		if row.left != nil {
+			rec["abandoned"] = util.M{"stage": row.left.Stage, "worker": row.left.Worker, "left": strs(row.left.Left), "cleanup": row.left.Cleanup,
+				"text": row.left.Text(filepath.Base(d), repair(row.left, path, out, filepath.Base(d), sp))}
+		}
 		if tail != nil && *tail > 0 {
 			rec["events"] = tailEvents(sp, row, *tail)
 		}

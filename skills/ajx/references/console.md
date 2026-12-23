@@ -270,7 +270,9 @@ not copied, so they are not part of the plan and do not count toward its limit o
   **Resume** runs them later. A `[[teardown]]` command that already runs when you press Stop can
   be cut short. The page then says that the cleanup is not confirmed and, unless its container is
   already removed, offers to run it again. Success checks that a stop cuts are not run again, and
-  an attempt stopped during setup never runs its worker.
+  an attempt stopped during setup never runs its worker. When the ajx of a run was killed, its worker
+  can go on with no time limit: the Live tab says so and offers **Stop it and clean up**, which ends the
+  worker, runs task cleanup and archives the evidence, with no model call.
 - **Restart.** While a run is in progress, **Restart** stops it the same way, waits for the
   cleanup, then runs again here or in a fresh folder. **Restart here** starts the new attempt and
   the attempts that did not start yet. It also finishes the report of
@@ -307,7 +309,8 @@ filesystem boundary; see [configuration inheritance](briefing.md#configuration-i
 When doctor could not check everything (`NOT CHECKED` lines, for example a sign-in that only
 a container can answer), the page does not say Ready: it lists what is open, first, and a start
 waits for the same tick, also for a task without an account.
-In `ajx console since`, `readiness.unchecked` is then `true`.
+In `ajx console since`, `readiness.unchecked` is then `true`. When doctor says READY and names what it could
+not prove (a sign-in that only the provider can confirm), the page says so beside Ready, and `readiness.note` holds it.
 
 ## Stop the console
 

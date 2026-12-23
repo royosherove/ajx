@@ -118,7 +118,7 @@ func cmdCI(ns *Namespace) (int, error) {
 	}, ci.Hooks{
 		Validate: Validate,
 		Doctor: func(trial string) (int, []string, error) {
-			code, lines, _, err := Doctor(ctx, trial, true)
+			code, lines, _, err := Doctor(ctx, trial, true, splitList(ns.Str("cells"))...)
 			return code, lines, err
 		},
 		Run: runner.RunMatrixLocked,
@@ -195,7 +195,8 @@ func cmdCI(ns *Namespace) (int, error) {
 	result := sess.Result()
 	say(ci.Summary(result))
 	for _, r := range util.Maps(result["reasons"]) {
-		if util.S(r["severity"]) != ci.SevWarning {
+		// a failed attempt is named too: its worker may not have ended well
+		if util.S(r["severity"]) != ci.SevWarning || r["code"] == "verification_failed" {
 			say("ci:   " + util.S(r["code"]) + ": " + util.S(r["message"]))
 		}
 	}
