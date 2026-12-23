@@ -14,6 +14,7 @@ import secrets
 import select
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 from contextlib import contextmanager
@@ -667,6 +668,84 @@ def copy_sign_in(src, dst):
             shutil.copyfileobj(own, copy)
             os.fchmod(copy.fileno(), stat.S_IMODE(info.st_mode))
     os.utime(dst, ns=(info.st_atime_ns, info.st_mtime_ns))
+
+
+# A copy of the person's sign-in is made only where nothing takes it along: not in the output folder, which people
+# upload, and not in a git repository, where `git add .` takes it. That holds while an agent runs, and after a hard kill.
+def _sign_in_roots(spec):
+    """The folders to try, in order."""
+    roots = []
+    for root in (str(spec["trial"].get("workspace_root") or ""), "/tmp", tempfile.gettempdir(), "/var/tmp"):
+        real = os.path.realpath(root)
+        if os.path.isabs(root) and os.path.isdir(real) and real not in roots:
+            roots.append(real)
+    return roots
+
+
+def _taken_along(folder, output):
+    """folder lies in the output folder or in a git repository."""
+    at = str(folder)
+    while True:
+        try:
+            if at == str(output) or os.path.samefile(at, output):
+                return True
+        except OSError:
+            pass
+        if os.path.lexists(os.path.join(at, ".git")):
+            return True
+        if at == os.path.dirname(at):
+            return False
+        at = os.path.dirname(at)
+
+
+def sign_in_root(spec):
+    """The folder in which ajx makes one that will hold a copy of a sign-in: trial.workspace_root, or a temporary
+    folder when that is taken along."""
+    roots = _sign_in_roots(spec)
+    for root in roots:
+        if not _taken_along(root, spec["trial"].get("output_dir") or "") and os.access(root, os.W_OK | os.X_OK):
+            return Path(root)
+    raise RuntimeError(f"no place for a copy of the sign-in: {', '.join(roots)} each lie in the output folder or in a git "
+                       "repository, or cannot be written; set trial.workspace_root to a folder outside of both")
+
+
+def _reporter_copy_prefix(scratch):
+    scratch = os.path.join(os.path.realpath(os.path.dirname(scratch)), os.path.basename(scratch))
+    return f"ajx-reporter-{sha256_bytes(os.fsencode(scratch))[:10]}-"
+
+
+def make_reporter_copy_folder(spec, scratch):
+    """Make the private folder for the sign-in of one report call. Its name comes from the call's own folder,
+    scratch, so that a later ajx finds what a killed one left."""
+    return tempfile.mkdtemp(prefix=_reporter_copy_prefix(scratch), dir=sign_in_root(spec))
+
+
+def reporter_copy_folders(spec, scratch):
+    """The folders of make_reporter_copy_folder that are still there for scratch: real folders of this user, of
+    that name only."""
+    prefix, found = _reporter_copy_prefix(scratch), []
+    for root in _sign_in_roots(spec):
+        try:
+            with os.scandir(root) as entries:
+                found += [Path(e.path) for e in entries if e.name.startswith(prefix) and e.is_dir(follow_symlinks=False)
+                          and e.stat(follow_symlinks=False).st_uid == os.geteuid()]
+        except OSError:
+            continue
+    return found
+
+
+def remove_reporter_copy_folder(folder):
+    """Remove such a folder whole, unless an agent moved the person's own sign-in into it."""
+    try:
+        if original_folder(os.lstat(folder)):
+            return
+        for at, folders, files in os.walk(folder):
+            if any(original_folder(os.lstat(os.path.join(at, name))) for name in folders) \
+                    or any(originals_last_name(os.lstat(os.path.join(at, name))) for name in files):
+                return
+    except OSError:
+        return
+    shutil.rmtree(folder, ignore_errors=True)
 
 
 def _drain(stream, tail, over):

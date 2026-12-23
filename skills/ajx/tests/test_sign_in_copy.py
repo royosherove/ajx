@@ -18,7 +18,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _guard  # noqa: E402,F401
 
-from ajx import reporter, runner, spec as specmod  # noqa: E402
+from ajx import reporter, runner, spec as specmod, util  # noqa: E402
 
 AJX = Path(__file__).resolve().parents[1] / "bin" / "ajx"
 AGENT = r'''#!/bin/sh
@@ -38,6 +38,7 @@ class SignInCopyTest(unittest.TestCase):
         holder = tempfile.TemporaryDirectory()
         self.addCleanup(holder.cleanup)
         root = Path(os.path.realpath(holder.name))
+        (root / "ws").mkdir()  # the copies of report calls lie there too: the same disk as the original
         (root / "login").mkdir()
         (root / "login" / "auth.json").write_text('{"made-up": "no sign-in"}')
         (root / "bin").mkdir()
@@ -257,7 +258,7 @@ timeout = 100
     def test_a_reporter_that_swaps_its_folder_does_not_reach_the_original(self):
         """Twice: the link of the first call is still there when the second begins. The person's folder is
         called `config` here, as the one that ajx makes for the reporter."""
-        for swap in ("config", "its parent"):
+        for swap in ("config", "the call's folder"):
             with self.subTest(swap):
                 root = self.make()
                 (root / "own").mkdir()
@@ -271,7 +272,7 @@ timeout = 100
                     config = Path(ctx["config_dir"])
                     seen.append((config / "auth.json").exists() and not config.resolve().is_relative_to(root / "own"))
                     seen.append(time.time() - config.stat().st_mtime < 60)
-                    folder, to = (config, root / "own" / "config") if swap == "config" else (config.parent, root / "own")
+                    folder, to = (config, root / "own" / "config") if swap == "config" else (Path(ctx["workspace"]), root / "own")
                     folder.rename(folder.with_name(f"old{len(seen)}"))
                     folder.symlink_to(to)
                     return {"proc": {"exit_code": 0}, "text": "", "structured": None}
@@ -286,6 +287,39 @@ timeout = 100
                         self.assertTrue((root / "own" / "config" / "auth.json").exists(),
                                         "the person's own sign-in was deleted")
                 self.assertEqual(seen, [True] * 4, "a call had no live copy of its own, or it looked old")
+
+    def test_a_sign_in_is_copied_only_where_nothing_takes_it_along(self):
+        root = self.make()
+        out, repo = root / "reports", root / "repo"
+        for folder in (out / "ws", repo / ".git", repo / "ws", root / "tree" / "ws"):
+            folder.mkdir(parents=True)
+        (root / "tree" / ".git").write_text("gitdir: elsewhere\n")  # a git worktree
+        (root / "link").symlink_to(repo / "ws")
+        for name in ("reports/ws", "reports", "repo/ws", "repo", "tree/ws", "link", "missing"):
+            spec = {"trial": {"workspace_root": str(root / name), "output_dir": str(out)}}
+            chosen = util.sign_in_root(spec)
+            self.assertFalse(chosen.is_relative_to(root), f"{name}: {chosen}")
+        spec["trial"]["workspace_root"] = str(root / "ws")
+        self.assertEqual(util.sign_in_root(spec), root / "ws")
+        with mock.patch.object(util, "_sign_in_roots", return_value=[str(repo), str(out)]):
+            with self.assertRaisesRegex(RuntimeError, "set trial.workspace_root to a folder outside of both"):
+                util.sign_in_root(spec)
+
+    def test_only_the_folders_of_its_own_call_are_found_again(self):
+        root = self.make()
+        spec = {"trial": {"workspace_root": str(root / "ws"), "output_dir": str(root / "out")}}
+        mine, other = (util.make_reporter_copy_folder(spec, root / "out" / name) for name in ("extract.reporter", "synthesize.reporter"))
+        name = Path(mine).name
+        (root / "ws" / (name + "-link")).symlink_to(root / "login")
+        (root / "ws" / (name + "-file")).write_text("x")
+        self.assertEqual(os.stat(mine).st_mode & 0o777, 0o700)
+        self.assertEqual(util.reporter_copy_folders(spec, root / "out" / "extract.reporter"), [Path(mine)])
+        util.note_original(root / "login" / "auth.json")
+        (root / "login" / "auth.json").rename(Path(mine) / "auth.json")  # as an agent can do
+        util.remove_reporter_copy_folder(mine)
+        util.remove_reporter_copy_folder(other)
+        self.assertTrue((Path(mine) / "auth.json").exists(), "the person's own sign-in was deleted")
+        self.assertFalse(Path(other).exists())
 
     def test_whatever_a_reporter_puts_in_place_of_its_folder(self):
         """Three calls in a row. Neither the person's sign-in nor another file of the person's is removed or

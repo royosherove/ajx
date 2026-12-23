@@ -406,12 +406,23 @@ def _purge_credential_tree(fd):
 
 def _reporter_folders(folder):
     """The folders ajx makes for its report calls, by its own names only."""
-    return [found for stage in ("extract", "reconstruct", "synthesize") if (found := folder / f"{stage}.reporter").exists()]
+    return [folder / f"{stage}.reporter" for stage in ("extract", "reconstruct", "synthesize")]
+
+
+def _purge_reporter_copies(spec, scratch, old, log):
+    """Remove what a killed ajx left of the report call whose folder is scratch, when `old` says so of the folder that
+    holds the copy: the private one, or one inside scratch, where ajx made it up to version 1.2.3."""
+    if old(scratch / "config"):
+        _purge_reporter_copy(scratch, log)
+    for config in util.reporter_copy_folders(spec, scratch):
+        if old(config):
+            _purge_reporter_copy(config, log)
+            util.remove_reporter_copy_folder(config)
 
 
 def _purge_reporter_copy(scratch, log):
     """A link in its place is not ajx's folder: what it leads to can be the person's own sign-in."""
-    if os.path.islink(scratch):
+    if os.path.islink(scratch) or not os.path.isdir(scratch):
         return
     try:
         fd = _open_directory_nofollow(Path(scratch).parent.resolve() / Path(scratch).name)
@@ -429,13 +440,14 @@ def _purge_old_synthesis_copy(spec, out, log):
     if (out / "synthesis").is_symlink():
         return   # it leads to a person's folder; the run refuses it next
     limit = int(spec["trial"].get("narrate_timeout_seconds") or 900) + 60
-    for scratch in _reporter_folders(out / "synthesis"):
+
+    def old(config):
         try:
-            made = (scratch / "config").stat().st_mtime  # the copy's own time is that of the original
+            return time.time() - config.stat().st_mtime > limit  # the copy's own time is that of the original
         except OSError:
-            continue
-        if time.time() - made > limit:
-            _purge_reporter_copy(scratch, log)
+            return False
+    for scratch in _reporter_folders(out / "synthesis"):
+        _purge_reporter_copies(spec, scratch, old, log)
 
 
 def _move_tree(src, dst):
@@ -727,10 +739,12 @@ class Run:
         if self.state.get("paths"):  # ajx was killed in an earlier prepare: its folders are about to be forgotten
             self._leave_no_sign_in()
         # Unnamed random dirs: nothing in the path reveals an evaluation, a cell, or a sibling run.
-        paths = {"workspace": str((root / _rand()).resolve()), "config_dir": str((root / _rand()).resolve()),
+        # The two folders that a copy of the sign-in can lie in have a root of their own.
+        sign_in_root = util.sign_in_root(self.spec) if envcheck.stages_sign_in(self.auth) else root
+        paths = {"workspace": str((root / _rand()).resolve()), "config_dir": str((sign_in_root / _rand()).resolve()),
                  "cache_dir": str((root / _rand()).resolve())}
         if self.environment_profile:
-            paths["home_dir"] = str((root / _rand()).resolve())
+            paths["home_dir"] = str((sign_in_root / _rand()).resolve())
             self.state["environment_contract_sha256"] = self.contract_sha256
         self.state["paths"] = paths
         self.state["owned_paths"] = []
@@ -1395,7 +1409,7 @@ class Run:
             self.log(f"[{self.run_id}] a copy of the sign-in may still be in "
                      f"{(self.state.get('paths') or {}).get('config_dir')}; delete it there: {exc}")
         for scratch in _reporter_folders(self.run_dir):  # a killed ajx left it; this run holds the lock
-            _purge_reporter_copy(scratch, lambda line: self.log(f"[{self.run_id}] {line}"))
+            _purge_reporter_copies(self.spec, scratch, lambda config: True, lambda line: self.log(f"[{self.run_id}] {line}"))
 
     def stage_archive(self):
         """Move the workspace and harness config under the run dir so later workers cannot discover

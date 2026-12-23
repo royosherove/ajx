@@ -453,13 +453,21 @@ func (r *Run) stagePrepare() error {
 	}
 	// Unnamed random dirs: nothing in the path reveals an evaluation, a cell, or a sibling run.
 	keys := []string{"workspace", "config_dir", "cache_dir"}
+	signInRoot := root // of the two folders that a copy of the sign-in can lie in
+	if r.Auth != nil && r.Auth.Base().StagesSignIn {
+		var err error
+		if signInRoot, err = util.SignInRoot(r.Spec); err != nil {
+			return err
+		}
+	}
 	paths := M{}
 	for _, k := range keys {
 		paths[k] = resolvePath(filepath.Join(root, randHex()))
 	}
+	paths["config_dir"] = resolvePath(filepath.Join(signInRoot, randHex()))
 	if r.EnvironmentProfile != nil {
 		keys = append(keys, "home_dir")
-		paths["home_dir"] = resolvePath(filepath.Join(root, randHex()))
+		paths["home_dir"] = resolvePath(filepath.Join(signInRoot, randHex()))
 		r.State["environment_contract_sha256"] = r.ContractSHA256
 	}
 	r.State["paths"] = paths
@@ -1579,7 +1587,7 @@ func (r *Run) leaveNoSignIn() {
 	}
 	// A killed ajx left it; this run holds the lock.
 	for _, dir := range reporterFolders(r.RunDir) {
-		purgeReporterCopy(dir, func(m string) { r.Log(fmt.Sprintf("[%s] %s", r.RunID, m)) })
+		purgeReporterCopies(r.Spec, dir, func(string) bool { return true }, func(m string) { r.Log(fmt.Sprintf("[%s] %s", r.RunID, m)) })
 	}
 }
 
@@ -1619,6 +1627,21 @@ func reporterFolders(folder string) []string {
 	return found
 }
 
+// purgeReporterCopies removes what a killed ajx left of the report call whose
+// folder is dir, when old says so of the folder that holds the copy: the
+// private one, or one inside dir, where ajx made it up to version 1.2.3.
+func purgeReporterCopies(sp M, dir string, old func(config string) bool, log func(string)) {
+	if old(filepath.Join(dir, "config")) {
+		purgeReporterCopy(dir, log)
+	}
+	for _, config := range util.ReporterCopyFolders(sp, dir) {
+		if old(config) {
+			purgeReporterCopy(config, log)
+			util.RemoveReporterCopyFolder(config)
+		}
+	}
+}
+
 // purgeReporterCopy: a link in its place is not ajx's folder. What it leads to
 // can be the person's own sign-in.
 func purgeReporterCopy(dir string, log func(string)) {
@@ -1646,14 +1669,14 @@ func purgeOldSynthesisCopy(sp M, out string, log func(string)) {
 	if limit == 0 {
 		limit = 900
 	}
-	if st, err := os.Lstat(filepath.Join(out, "synthesis")); err != nil || !st.IsDir() {
+	if st, err := os.Lstat(filepath.Join(out, "synthesis")); err == nil && !st.IsDir() {
 		return // a link leads to a person's folder; the run refuses it next
 	}
 	for _, dir := range reporterFolders(filepath.Join(out, "synthesis")) {
-		info, err := os.Stat(filepath.Join(dir, "config")) // the copy's own time is that of the original
-		if err == nil && time.Since(info.ModTime()) > time.Duration(limit+60)*time.Second {
-			purgeReporterCopy(dir, log)
-		}
+		purgeReporterCopies(sp, dir, func(config string) bool {
+			info, err := os.Stat(config) // the copy's own time is that of the original
+			return err == nil && time.Since(info.ModTime()) > time.Duration(limit+60)*time.Second
+		}, log)
 	}
 }
 

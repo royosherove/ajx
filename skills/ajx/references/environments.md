@@ -388,6 +388,15 @@ trial using `--stages release,render`.
 its container. Known copied credentials are removed during archival. Real
 outputs can contain sensitive data and require review before sharing.
 
+AJX makes a copy of a sign-in (`codex-chatgpt`), for a worker or for a report call, only outside the
+output folder and outside any git repository, so that neither an upload of the reports nor `git add .`
+takes it: in a private folder under `trial.workspace_root`, or, when that lies in one of the two, under
+`/tmp`, `TMPDIR` or `/var/tmp`. If none of them will do, the run says so and stops. The copy is removed
+when the attempt or the call ends. After a hard kill (`kill -9`) it stays there until the next `ajx run`
+of the same trial. Versions up to 1.2.3 made the copy of a report call inside the output folder: if you
+committed or uploaded that folder while a run was at work, or after a hard kill, look for an `auth.json`
+in it, and sign out and in again if there is one.
+
 On a handled interruption, AJX attempts pending task teardown and environment
 release, then archives partial evidence unless `--keep-workspace` was requested.
 Known staged credential files are purged even when release is unconfirmed or the

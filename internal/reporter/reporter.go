@@ -145,12 +145,21 @@ func reporterCtx(goCtx context.Context, sp M, runDir, stage string) (*plugin.Ctx
 			return nil, err
 		}
 	}
+	config := filepath.Join(scratch, "config")
+	if auth.Base().StagesSignIn {
+		if left, _ := os.ReadDir(config); len(left) > 0 { // what a killed ajx up to version 1.2.3 left there; the next run looks again
+			_ = auth.Cleanup(&plugin.Ctx{Go: goCtx, Spec: sp, Cell: cell, ConfigDir: config})
+		}
+		if config, err = util.MakeReporterCopyFolder(sp, scratch); err != nil {
+			return nil, err
+		}
+	}
 	timeout := util.Int(util.Get(sp, "trial", "narrate_timeout_seconds"), 0)
 	if timeout == 0 {
 		timeout = 900
 	}
 	return &plugin.Ctx{Go: goCtx, Spec: sp, Cell: cell, RunDir: runDir, Workspace: scratch,
-		ConfigDir: filepath.Join(scratch, "config"), CacheDir: "", RunToken: "", Timeout: timeout,
+		ConfigDir: config, CacheDir: "", RunToken: "", Timeout: timeout,
 		PromptText: "", State: M{}, Env: auth.Env(), UnsetEnv: auth.Unset(), Runner: localRunner(),
 		Auth: auth, StageName: stage}, nil
 }
@@ -183,11 +192,11 @@ func FullPrompt(prompt string, schema M) string {
 // marked as an error with result_subtype "invalid structured response").
 func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, schema M) (M, error) {
 	util.NoteOriginals(sp)
-	ctx, err := reporterCtx(goCtx, sp, runDir, stage)
+	h, err := spec.HarnessFor(sp, util.S(util.Get(sp, "reporter", "harness")))
 	if err != nil {
 		return nil, err
 	}
-	h, err := spec.HarnessFor(sp, util.S(util.Get(sp, "reporter", "harness")))
+	ctx, err := reporterCtx(goCtx, sp, runDir, stage)
 	if err != nil {
 		return nil, err
 	}
@@ -205,6 +214,9 @@ func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, sch
 			}
 			if cleanupErr := ctx.Auth.Cleanup(ctx); cleanupErr != nil {
 				result, err = nil, cleanupErr
+			}
+			if ctx.Auth.Base().StagesSignIn {
+				util.RemoveReporterCopyFolder(place)
 			}
 		}()
 		if err := ctx.Auth.Prepare(ctx); err != nil {

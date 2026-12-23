@@ -4,13 +4,15 @@ The reporter is a fresh restricted session, fixed per trial so report quality is
 matrix confounder. AJX validates structured results and computes measured costs itself.
 """
 
+import contextlib
 import json
 import os
 import re
 from pathlib import Path
 
 from . import plugins
-from .util import SKILL_ROOT, note_originals, read_json, write_json
+from .envcheck import stages_sign_in
+from .util import SKILL_ROOT, make_reporter_copy_folder, note_originals, read_json, remove_reporter_copy_folder, write_json
 
 PROMPTS = SKILL_ROOT / "prompts"
 SCHEMAS = SKILL_ROOT / "schemas"
@@ -43,8 +45,14 @@ def _reporter_ctx(spec, run_dir, stage):
         if folder.is_symlink():  # an agent of an earlier call put it there: only the link goes
             folder.unlink()
         folder.mkdir(exist_ok=True)
+    config = str(scratch / "config")
+    if stages_sign_in(auth):
+        if os.listdir(config):  # what a killed ajx up to version 1.2.3 left there; the next run looks again
+            with contextlib.suppress(Exception):
+                auth.cleanup({"spec": spec, "cell": cell, "config_dir": config})
+        config = make_reporter_copy_folder(spec, scratch)
     return {"spec": spec, "cell": cell, "run_dir": Path(run_dir), "workspace": scratch,
-            "config_dir": str(scratch / "config"), "cache_dir": "", "run_token": "",
+            "config_dir": config, "cache_dir": "", "run_token": "",
             "timeout": int(spec["trial"].get("narrate_timeout_seconds") or 900),
             "prompt_text": "", "state": {}, "env": auth.env(), "unset_env": auth.unset(), "runner": runner,
             "auth": auth, "stage_name": stage}
@@ -63,8 +71,8 @@ def _reporter_call(spec, run_dir, stage, prompt, schema=None):
     """Run the reporter harness once; return dict(proc, text, structured, output_tokens)."""
     from .spec import harness_for
     note_originals(spec)
-    ctx = _reporter_ctx(spec, run_dir, stage)
     harness = harness_for(spec, spec["reporter"]["harness"])
+    ctx = _reporter_ctx(spec, run_dir, stage)
     prompt = full_prompt(prompt, schema)
     place = os.path.realpath(ctx["config_dir"])
     os.utime(ctx["config_dir"])  # from now on it holds a live copy (runner._purge_old_synthesis_copy)
@@ -73,7 +81,11 @@ def _reporter_call(spec, run_dir, stage, prompt, schema=None):
         result = harness.report(ctx, prompt, schema)
     finally:
         if os.path.realpath(ctx["config_dir"]) == place:  # else the agent put a link on the way: not ajx's folder
-            ctx["auth"].cleanup(ctx)
+            try:
+                ctx["auth"].cleanup(ctx)
+            finally:
+                if stages_sign_in(ctx["auth"]):
+                    remove_reporter_copy_folder(place)
     proc = result["proc"]
     proc.update(role="reporter", harness=harness.name)
     proc["is_error"] = bool(proc.get("is_error") or proc.get("timed_out")
