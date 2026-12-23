@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -21,15 +22,24 @@ type MatrixLock struct {
 	path   string
 	token  string
 	closed bool
+	note   string // what a person should hear about the folder: whether git leaves it out
 	file   *os.File
 }
 
 // lockStep lets a test hold a coordinator between two steps. It does nothing in a build.
 var lockStep = func(string) {}
 
+// OwnOutput makes the output folder and has git leave it out. A folder that was
+// there already is the person's, unless it is in the place ajx names itself.
+func OwnOutput(output string) (string, error) {
+	ours := util.Contains(strings.Split(filepath.ToSlash(output), "/"), "ajx-reports")
+	return util.OwnFolder{Ours: ours, Siblings: true}.Make(output)
+}
+
 func AcquireMatrixLock(output string) (*MatrixLock, error) {
 	output = resolvePath(output)
-	if err := os.MkdirAll(output, 0o755); err != nil {
+	note, err := OwnOutput(output)
+	if err != nil {
 		return nil, err
 	}
 	path := filepath.Join(output, ".lock")
@@ -58,7 +68,7 @@ func AcquireMatrixLock(output string) (*MatrixLock, error) {
 				return nil, err
 			}
 		}
-		l := &MatrixLock{output: output, path: path, token: randHex(), file: f}
+		l := &MatrixLock{output: output, path: path, token: randHex(), file: f, note: note}
 		data, err := util.MarshalIndent(M{"pid": int64(os.Getpid()), "host": hostname(), "at": util.Now(), "owner_token": l.token})
 		if err == nil {
 			err = f.Truncate(0)
@@ -181,6 +191,10 @@ func RunMatrixLocked(ctx context.Context, sp M, o MatrixOpts, l *MatrixLock) (M,
 	log := o.Log
 	if log == nil {
 		log = func(string) {}
+	}
+	if l.note != "" {
+		log(l.note)
+		l.note = ""
 	}
 	util.NoteOriginals(sp)
 	purgeOldSynthesisCopy(sp, output, log)

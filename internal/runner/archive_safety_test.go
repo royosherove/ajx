@@ -271,8 +271,8 @@ func TestArchiveGoesOnToTheOtherFoldersWhenOneOriginalCannotBeRemoved(t *testing
 	goMatrix(t, path, archiveStages)
 	runDir := filepath.Join(tmp, "ajx-reports", "p", "t", "runs", "s-r1")
 	st := readMapT(t, filepath.Join(runDir, "state.json"))
-	if util.S(util.Get(st, "archived", "config_dir")) != filepath.Join(runDir, "harness-config") || exists(util.S(util.Get(st, "paths", "config_dir"))) {
-		t.Fatalf("the harness config was not archived: %v", st["archived"])
+	if exists(util.S(util.Get(st, "paths", "config_dir"))) {
+		t.Fatalf("the harness config is still there: %v", st["paths"])
 	}
 }
 

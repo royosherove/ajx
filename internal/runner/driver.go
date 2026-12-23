@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"slices"
 	"sync"
 	"syscall"
 
@@ -340,6 +341,14 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			return r.State, &StageRefusalError{RunID: r.RunID, Stages: blocked}
 		}
 		if util.Truthy(r.State["archived"]) {
+			if left := util.Strings(r.State["left_out"]); len(left) > 0 && util.Contains(stages, "verify") {
+				r.Log(fmt.Sprintf("[%s] refusing to redo ['verify'] after archive: the kept workspace lacks %s, so a check could "+
+					"give another answer now; the existing results are kept. Add a repetition to check again", r.RunID, leftOutListing(left)))
+				stages = slices.DeleteFunc(slices.Clone(stages), func(s string) bool { return s == "verify" })
+				if len(stages) == 0 {
+					return r.State, nil
+				}
+			}
 			var late, keep []string
 			for _, s := range stages {
 				if util.Contains(NotRedoableAfterArchive, s) {

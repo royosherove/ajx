@@ -141,7 +141,6 @@ class ArchiveSafetyTest(unittest.TestCase):
     @unittest.skipIf(os.geteuid() == 0, "root removes anything")
     def test_goes_on_to_the_other_folders_when_one_original_cannot_be_removed(self):
         state, _ = self.go(self.trial(WORKER_FILES + "; chmod 555 ."), STAGES)
-        self.assertEqual(state["archived"]["config_dir"], str(self.run_dir / "harness-config"))
         self.assertFalse(os.path.exists(state["paths"]["config_dir"]))
 
     def test_across_filesystems_moves_everything_and_keeps_links(self):

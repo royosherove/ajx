@@ -30,23 +30,7 @@ func randHex() string {
 	return hex.EncodeToString(b)
 }
 
-// resolvePath is Path.resolve() (non-strict): absolute, symlinks of the
-// existing prefix resolved.
-func resolvePath(p string) string {
-	abs, err := filepath.Abs(p)
-	if err != nil {
-		return p
-	}
-	if r, err := filepath.EvalSymlinks(abs); err == nil {
-		return r
-	}
-	dir, base := filepath.Split(abs)
-	dir = filepath.Clean(dir)
-	if dir == abs {
-		return abs
-	}
-	return filepath.Join(resolvePath(dir), base)
-}
+func resolvePath(p string) string { return util.RealPath(p) }
 
 func exists(p string) bool {
 	_, err := os.Stat(p)

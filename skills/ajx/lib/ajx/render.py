@@ -18,7 +18,7 @@ except ImportError:  # no kernel file lock on this platform
 
 from . import __version__, envcheck, inputfiles, mdlite, plugins, report_ui
 from .spec import SpecError
-from .util import SKILL_ROOT, now, read_json, sha256_bytes, sha256_file, skill_fingerprint, write_json
+from .util import SKILL_ROOT, now, own_folder, read_json, sha256_bytes, sha256_file, skill_fingerprint, write_json
 
 page = report_ui.page
 
@@ -943,7 +943,7 @@ def synthesize_clusters(spec, out, rows, log, fresh=False):
         return kept
     log("synthesis: one reporter model call to group the asks across runs")
     try:
-        syn_dir.mkdir(exist_ok=True)
+        own_folder(syn_dir, ours=(syn_dir / "clusters.json").is_file(), top=out, siblings=True)
         res = reporter._reporter_call(spec, syn_dir, "synthesize", prompt, schema)
         if res["proc"].get("is_error"):
             raise ValueError("reporter returned an invalid clustering response")
