@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/royosherove/ajx/internal/util"
 )
 
 // TestParityReportFolderHoldsNoSignIn: a sign-in that [[setup]] or the agent
@@ -83,7 +85,7 @@ cat > /dev/null
 mkdir -p "$CODEX_HOME/sessions/2026" "$CODEX_HOME/shell_snapshots"
 cp "$HERE/token" "$CODEX_HOME/sessions/2026/r.jsonl"; cp "$HERE/token" "$CODEX_HOME/shell_snapshots/x.sh"; cp "$HERE/token" "$CODEX_HOME/history.jsonl"
 echo '{"type":"thread.started","thread_id":"th-1"}'
-touch "$HERE/started"
+echo $$ > "$HERE/started"
 [ -z "$SLOW" ] || exec sleep 300
 echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}'
 `, 0o755)
@@ -148,6 +150,11 @@ environment = "dev"
 						}
 						time.Sleep(50 * time.Millisecond)
 					}
+					if c.slow == "kill" {
+						t.Cleanup(func() {
+							endWorker(t, at("started"), filepath.Join(repo, "ajx-reports/p/t/runs/c-r1/execute.process.json"))
+						})
+					}
 					_ = cmd.Process.Signal(map[string]syscall.Signal{"stop": syscall.SIGINT, "kill": syscall.SIGKILL}[c.slow])
 				}
 				endsWithin(t, cmd, 60*time.Second, c.name)
@@ -194,6 +201,22 @@ environment = "dev"
 				}
 			})
 		}
+	}
+}
+
+// endWorker ends the worker that a killed ajx left, by the pid the stand-in wrote, and waits for the process that
+// guards it: that one stays as long as its worker, and makes its folder again when somebody removes it.
+func endWorker(t *testing.T, pidFile, record string) {
+	for _, pid := range pidsIn(pidFile) {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	}
+	guard := util.Int(util.ReadMap(record)["pid"], 0)
+	for i := 0; guard > 1 && syscall.Kill(guard, 0) == nil; i++ {
+		if i == 200 {
+			t.Errorf("process %d, which guards a worker that has ended, still runs", guard)
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 
