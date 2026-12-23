@@ -3521,12 +3521,12 @@
               p.state === "running" && p.job === "run" && !broken
                 ? h("button", { "data-key": "restart", title: "Stop this run, then start a new attempt of the same task. You choose where next.", onclick: () => { ui.restartOpen = !ui.restartOpen; renderTab("live", true); } }, "Restart\u2026") : null,
               h("button", { class: "danger", "data-key": "stop", disabled: p.state === "stopping" && !pausedStop ? true : null,
-                            onclick: () => { if (pausedStop || confirm(stop.ask)) act("/api/stop", {}, "Stop requested. Cleanup runs before AJX exits."); } },
-                pausedStop ? "Go on stopping" : p.state === "stopping" ? "Stopping\u2026" : stop.label))
+                            onclick: () => { if (pausedStop || confirm(stop.ask)) act("/api/stop", pausedStop ? { keep_restart: true } : {}, "Stop requested. Cleanup runs before AJX exits."); } },
+                pausedStop ? (p.restarting ? "Go on stopping, then restart" : "Go on stopping") : p.state === "stopping" ? "Stopping\u2026" : stop.label))
           : gone.some((r) => !r.worker_may_run) ? h("button", { class: "danger", "data-key": "stop-left",
               onclick: () => { if (confirm(`Stop ${onlyServers(gone) ? `what the worker of ${names} started` : `the worker of ${names}`}?\n\n${broken ? "AJX ends it and keeps the evidence captured so far. The trial file cannot be used now, so its cleanup does not run: repair the file, then resume." : "AJX ends it, runs the cleanup and keeps the evidence captured so far. No model is called. The report can be written later from the Plan tab."}`)) act("/api/stop", {}, "Stopping the worker, then cleaning up\u2026"); } }, "Stop it and clean up") : null),
       p.paused && active ? h("div", { class: "warnbox", "data-key": "run-paused", style: "margin:8px 0" },
-        p.state === "stopping" ? "AJX is paused in its terminal (Ctrl-Z), so the stop and the cleanup wait. \u201cGo on stopping\u201d wakes it."
+        p.state === "stopping" ? "AJX is paused in its terminal (Ctrl-Z), so the stop and the cleanup wait. \u201cGo on stopping" + (p.restarting ? ", then restart" : "") + "\u201d wakes it."
           : "AJX is paused in its terminal (Ctrl-Z). The worker goes on, and its time limit does not end it until AJX goes on. Type fg in that terminal, or press Stop: it wakes AJX, stops the worker and cleans up.") : null,
       gone.length ? h("div", { class: "warnbox", "data-key": "left-running", style: "margin:8px 0" },
         "The ajx that ran it was killed or crashed. " + (onlyServers(gone) ? "The worker itself has ended, and what it started runs on until the cleanup."

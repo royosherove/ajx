@@ -1773,7 +1773,8 @@ def _process(trial, entries, job, out, ready, restarting=None):
         view["restarting"] = restarting
         if restarting and view["state"] == "idle":   # between the old run's end and the setup check
             view["state"] = "starting"
-    view["restart_taken_back"] = _restart_taken_back(entries)
+    asked = _last(entries, "restart_requested")   # another run can have been started since, outside the console
+    view["restart_taken_back"] = _restart_taken_back(entries) and (not job or asked.get("job_n") == job.get("n"))
     return view
 
 
@@ -3273,12 +3274,20 @@ def _handler(app):
                 return 202, {"ok": True}
             if path == "/api/stop":
                 with app.lock:  # of two Stops at once the second is refused: its signal could cut the cleanup short
+                    waits, problem, answer = app.restart is not None and not body.get("keep_restart"), None, None
                     try:
+                        answer = stop(t, "user", app.watch)
+                    except ConsoleError as exc:
+                        problem = exc
+                    # Whoever asks for a stop wants no new attempt. The run stops already, or it was paused and goes on
+                    # stopping now.
+                    if waits and app.take_back():
+                        return 200, {"restart_taken_back": True}
+                    if waits and problem:   # the new attempt began just now
                         return 200, stop(t, "user", app.watch)
-                    except ConsoleError:
-                        if app.take_back():   # the run stops already, and whoever asks for a stop wants no new attempt
-                            return 200, {"restart_taken_back": True}
-                        raise
+                    if problem:
+                        raise problem
+                    return 200, answer
             if path == "/api/restart-back":
                 if app.take_back() or _restart_taken_back(read_entries(t)[0]):   # pressed twice, or on two pages
                     return 200, {"ok": True}

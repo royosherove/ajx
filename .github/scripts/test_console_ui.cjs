@@ -334,7 +334,9 @@ test("a Restart that waits can be taken back on the page, and the page says that
     Object.assign(s.process, { state, restarting: true, restart_taken_back: false });
     assert.ok(keys().includes("restart-back"), state);
   }
-  Object.assign(s.process, { state: "stopping", restarting: false, restart_taken_back: true });
+  Object.assign(s.process, { state: "stopping", paused: true });
+  assert.match(ui.processCard(s).textContent, /Go on stopping, then restart/, "Ctrl-Z in the cleanup: the button says that a new attempt still comes");
+  Object.assign(s.process, { state: "stopping", paused: false, restarting: false, restart_taken_back: true });
   assert.ok(!keys().includes("restart-back"));
   assert.match(ui.processCard(s).textContent, /You took the restart back: no new attempt starts\. This run still ends/);
   s.process.state = "running";   // another run, started since from a terminal

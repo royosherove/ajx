@@ -321,9 +321,17 @@ func (a *app) route(method, path string, body M, raw []byte) (int, any, error) {
 		// One at a time: of two Stops at once the second is refused, for its signal could cut the cleanup short.
 		a.lock.Lock()
 		defer a.lock.Unlock()
+		waits := a.restart.Load() != nil
 		res, err := stopRun(t, "user", a.watch)
-		if _, ok := asConsoleError(err); ok && a.takeBack() { // the run stops already, and whoever asks for a stop wants no new attempt
+		if _, ok := asConsoleError(err); err != nil && !ok || !waits || util.Truthy(body["keep_restart"]) {
+			return 200, res, err
+		}
+		// Whoever asks for a stop wants no new attempt. The run stops already, or it was paused and goes on stopping now.
+		if a.takeBack() {
 			return 200, M{"restart_taken_back": true}, nil
+		}
+		if err != nil { // the new attempt began just now
+			res, err = stopRun(t, "user", a.watch)
 		}
 		return 200, res, err
 	case "/api/restart-back":

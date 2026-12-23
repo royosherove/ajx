@@ -1342,7 +1342,8 @@ func processView(trial string, entries []M, job M, out string, ready M, restarts
 			view["state"] = "starting"
 		}
 	}
-	view["restart_taken_back"] = restartTakenBack(entries)
+	// another run can have been started since, outside the console
+	view["restart_taken_back"] = restartTakenBack(entries) && (job == nil || eq(last(entries, "restart_requested")["job_n"], job["n"]))
 	return view
 }
 
