@@ -300,6 +300,12 @@ func readRun(d string) (runRow, []string, error) {
 		row.authErrs = errs
 		row.verified += fmt.Sprintf(" (%d check(s) hit credential errors)", len(errs))
 	}
+	if notes := util.Strings(verify["check_notes"]); len(notes) > 0 {
+		row.verified += "; check " + util.Clip(notes[0], 400)
+		if len(notes) > 1 {
+			row.verified += fmt.Sprintf(" (and %d more: verify.json)", len(notes)-1)
+		}
+	}
 	return row, cleanup, nil
 }
 

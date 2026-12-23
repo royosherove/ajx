@@ -712,6 +712,8 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
         out.append(changed_notice(consistency["changed_since_these_runs"]))
     if not consistency["wall_clock_comparable"]:
         out.append('<div class="notice warn"><strong>Concurrent runs.</strong> Run times are shown for context and cannot be compared.</div>')
+    if consistency.get("shared_home"):
+        out.append(f'<div class="notice"><strong>Same home folder.</strong> {esc(consistency["shared_home"])}</div>')
     if len(consistency["product_versions"]) > 1:
         out.append('<div class="notice">Multiple product versions are present. Compare equivalent tasks and starting conditions; '
                    'a version change and an agent change are separate factors.</div>')

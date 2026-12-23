@@ -380,7 +380,8 @@ func For(sp util.M) []Item {
 	const parTitle = "Attempts run one at a time"
 	if parallel := util.Int(trial["parallel"], 1); parallel > 1 {
 		add("par", parTitle, edit("set parallel = 1 under [trial]"), fmt.Sprintf(
-			"%d attempts run at once: their timings are not comparable.", parallel))
+			"%d attempts run at once: their timings are not comparable, and they share this machine's ports, "+
+				"so a check can be answered by another attempt's server.", parallel))
 	} else {
 		add("par", parTitle, nil, "One at a time, so timings are comparable.")
 	}

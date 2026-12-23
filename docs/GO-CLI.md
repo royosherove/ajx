@@ -329,6 +329,14 @@ or loaded as a plugin it says that ajx cannot tell. The text dry run prints thes
 warnings on stderr, so stdout stays the plan. `init --check` gives the
 warning about a check that can never fail too: as a note on stderr, and
 in `warnings[]` with `--json`.
+`validate`, `run --dry-run` and `doctor` also say what attempts share:
+
+| Line | When | Way out |
+|---|---|---|
+| `NOTE ... use the same home folder` | two or more attempts without an environment profile | an `[environments.<name>]` profile gives each attempt a home of its own |
+| `WARNING parallel = N, and the check ...` | attempts run at once, and a check asks an `http` address or a port of this machine | `parallel = 1` |
+| `WARNING the worker in image ... runs as root` (`doctor` and the run) | `[runner] type = "docker"` on Linux, and neither the image nor `args` names a user | `"--user", "<your uid>:<your gid>"` in `args` |
+
 `validate` also gives the console page's "Best result" checklist: `advice[]`
 holds all ten items with stable ids, and the text output ends with the items
 still to do (`ADVICE`, then one `TODO <id>: ...` line each). Advice never
@@ -337,7 +345,7 @@ changes the exit code.
 | Command | Main fields |
 |---|---|
 | `docs --json` | `topics[]` (`topic`, `path`), `source`, `quickstart`; with a topic: `topic`, `source`, `content` |
-| `validate --json` | `ok`, `trial` (`id`, `product`, `path`, `sha256`), `prompt` (`path`, `sha256`), `runs[]` (`run_id`, `cell`, `repetition`, `harness`, `model`, `config`, `auth`, `environment`, `agent_configuration`, `backend`), `verify_checks`, `setup`, `teardown`, `preflight`, `identity_cmd_set`, `output_dir`, `warnings[]` (`cell`, `text`), `profiles[]`, `advice[]` (`id`, `state`: `done` or `todo`, `title`, `text`, `fix`: null, or the `file` to edit and the `change` to make), `lines[]` |
+| `validate --json` | `ok`, `trial` (`id`, `product`, `path`, `sha256`), `prompt` (`path`, `sha256`), `runs[]` (`run_id`, `cell`, `repetition`, `harness`, `model`, `config`, `auth`, `environment`, `agent_configuration`, `backend`), `verify_checks`, `setup`, `teardown`, `preflight`, `identity_cmd_set`, `output_dir`, `warnings[]` (`cell`, `text`), `notes[]` (to know, nothing to accept), `profiles[]`, `advice[]` (`id`, `state`: `done` or `todo`, `title`, `text`, `fix`: null, or the `file` to edit and the `change` to make), `lines[]` |
 | `doctor --json` | `ready`, `exit_code`, `harnesses[]` (`name`, `checked`: host or container, `installed`, `version`, `verified_live`, `resume`, `reporter`, `clean`, `telemetry`), `reporter` (`harness`, `model`, `auth`, `problems[]`), `cells[]` (`auth`, `auth_identity`, `task_identity`, `default_aws_identity`, `aws_profile_source`, `configuration`, `shell_startup`, `aws_settings_sources`, `warnings[]`, `problems[]`, `runner`, or for environment profiles `backend`, `backend_prerequisites`, `mount_probe`), `command_environments[]` (`cells`, `task_identity`, `preflight[]`, `warnings[]`), `verify[]`, `unchecked[]`, `lines[]`; with `--offline` also `offline`, `config_ok`, `skipped[]` (`scope`, `check`, `name`, `reason`) |
 | `status --json` | `ok`, `exit_code`, `output_dir`, `stages[]`, `runs[]` (`run_id`, `dir`, `stages` (stage to status), `marks[]`, `verified`, `worker_problem` (why the worker did not end well, or `null`), `checks_with_auth_errors[]`, `teardown_status`, `cleanup_confirmed`, `started` (false for a planned run with no stage yet), `stage_errors[]`, and `events[]` with `--tail N`), `cleanup_not_confirmed[]`, `changed_since[]` (what changed after the attempts were made; `null` when that is not known) and `unsure_since[]` |
 | `results --json` | `ok`, `exit_code` (as `status`), `summary`, `output_dir`, `index`, `run_files[]` (report file names under `runs/<run_id>/`), `runs[]` (`run_id`, `state`: `finished`, `running`, `interrupted`, `error`, `unfinished` or `not_started`; `verified`, `cleanup`, `cleanup_confirmed`, `review_status`, `asks_total`, `asks[]`: the first three with `id`, `title`, `status`, `evidence[]`, `recheck`; `problems[]`, `missing_files[]` and `checks_with_auth_errors[]` only when not empty), `cleanup_not_confirmed[]`, `changed_since[]` and `unsure_since[]` only when not empty |

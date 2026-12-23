@@ -120,3 +120,5 @@ harness = "opencode"
 # id = "cc-in-docker"
 # harness = "claude-code"
 # runner = { type = "docker", image = "my/agent-sandbox:latest", mounts = ["~/.claude:/root/.claude"] }
+# On Linux an image that runs as root leaves files your checks cannot change: args = ["--user", "1000:1000"] (your
+# own `id -u`:`id -g`), if the agent in it can work as that user

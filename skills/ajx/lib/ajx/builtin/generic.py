@@ -478,6 +478,19 @@ class FileExistsCheck(Check):
                 "stopped_at": now()}
 
 
+def _server_of(ctx, sock):
+    """Whose server a check reached, while the connection is open: {"port", "owner" (None when ajx cannot tell), "mine"}."""
+    from ..check_truth import server_owner
+    try:
+        there, here = sock.getpeername(), sock.getsockname()
+    except OSError:
+        return None
+    owner, mine = "", False
+    if there[0] == here[0] or there[0].startswith("127."):  # this machine
+        owner, mine, _ = server_owner(ctx["run_dir"], there[0], there[1])
+    return {"port": there[1], "owner": owner or None, "mine": mine}
+
+
 @register("check", "http")
 class HttpCheck(Check):
     """url = "..."; expect_status (default 200); expect_body = "<regex>" (optional)."""
@@ -489,8 +502,18 @@ class HttpCheck(Check):
         proxy_policy = "disabled" if isolated else "urllib_default"
         # A fresh opener avoids both ambient proxy discovery and any global opener
         # another coordinator component installed. Never mutate urllib's global state.
-        open_url = (urllib.request.build_opener(urllib.request.ProxyHandler({})).open
-                    if isolated else urllib.request.urlopen)
+        server = []  # of the last connection: a redirect can lead to another one
+
+        class Seen:
+            def do_open(self, http_class, req, **kwargs):
+                class Connection(http_class):
+                    def connect(self):
+                        super().connect()
+                        server[:] = [_server_of(ctx, self.sock)]
+                return super().do_open(Connection, req, **kwargs)
+
+        handlers = [type("Http", (Seen, urllib.request.HTTPHandler), {}), type("Https", (Seen, urllib.request.HTTPSHandler), {})]
+        open_url = urllib.request.build_opener(*handlers, *([urllib.request.ProxyHandler({})] if isolated else [])).open
         try:
             with open_url(resolve(check["url"]), timeout=check["timeout"]) as resp:
                 status, body = resp.status, resp.read(65536).decode(errors="replace")
@@ -503,7 +526,7 @@ class HttpCheck(Check):
         if passed and check.get("expect_body"):
             passed = re.search(check["expect_body"], body) is not None
         return {"passed": passed, "detail": f"status={status}", "stdout": body[:2000],
-                "proxy_policy": proxy_policy, "started_at": started, "stopped_at": now()}
+                "server": server[0] if server else None, "proxy_policy": proxy_policy, "started_at": started, "stopped_at": now()}
 
 
 __all__ = ["Declarative", "version_of", "which"]

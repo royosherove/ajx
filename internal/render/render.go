@@ -24,6 +24,7 @@ import (
 	"github.com/royosherove/ajx/internal/reporter"
 	"github.com/royosherove/ajx/internal/reportui"
 	"github.com/royosherove/ajx/internal/res"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -635,6 +636,9 @@ func CredentialLimitations(env, verify, teardown M) []string {
 	if names := strs(rec(verify)["checks_with_auth_errors"]); len(names) > 0 {
 		out = append(out, fmt.Sprintf("verify: %d check(s) printed credential or permission errors (%s); "+
 			"their pass/fail reflects ajx's verification credentials, not only the agent's work", len(names), strings.Join(names, "; ")))
+	}
+	for _, note := range strs(rec(verify)["check_notes"]) {
+		out = append(out, "verify: "+note)
 	}
 	for _, note := range envcheck.RecordedNotes(rec(env)) {
 		out = append(out, "env: "+note)
@@ -1386,6 +1390,15 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	if o.ChangedSince != "" {
 		consistency["changed_since_these_runs"] = o.ChangedSince
 	}
+	sharing := 0
+	for _, c := range util.Maps(sp["cells"]) {
+		if spec.SharesHome(sp, c) {
+			sharing += len(byCell[pyfmt.Str(c["id"])])
+		}
+	}
+	if sharing > 1 {
+		consistency["shared_home"] = spec.SharedHomeResult
+	}
 	var clusters []M
 	clustersSet := false
 	if o.Synthesize && (len(rows) > 1 || o.Fresh) {
@@ -1440,6 +1453,9 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	}
 	if o.ChangedSince != "" {
 		md = append(md, "**"+reportui.ChangedSince+"** "+ProfileMD(o.ChangedSince)+". "+reportui.ChangedSinceHelp, "")
+	}
+	if note := consistency["shared_home"]; note != nil {
+		md = append(md, "**Same home folder.** "+util.S(note), "")
 	}
 	md = append(md,
 		"## Runs", "",

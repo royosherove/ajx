@@ -7,6 +7,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -433,7 +434,11 @@ func HTTPCheck(check M, ctx *plugin.Ctx) (M, error) {
 		return M{"passed": false, "detail": "request failed: " + pyErrorText(err),
 			"proxy_policy": proxyPolicy, "started_at": started, "stopped_at": util.Now()}, nil
 	}
-	req, err := http.NewRequestWithContext(ctx.Context(), http.MethodGet, target, nil)
+	var server any // of the last connection: a redirect can lead to another one
+	seen := httptrace.WithClientTrace(ctx.Context(), &httptrace.ClientTrace{GotConn: func(got httptrace.GotConnInfo) {
+		server = serverOf(ctx, got.Conn)
+	}})
+	req, err := http.NewRequestWithContext(seen, http.MethodGet, target, nil)
 	if err != nil {
 		return failed(err)
 	}
@@ -454,7 +459,23 @@ func HTTPCheck(check M, ctx *plugin.Ctx) (M, error) {
 		passed = err == nil && re.MatchString(body)
 	}
 	return M{"passed": passed, "detail": fmt.Sprintf("status=%d", status), "stdout": util.Clip(body, 2000),
-		"proxy_policy": proxyPolicy, "started_at": started, "stopped_at": util.Now()}, nil
+		"server": server, "proxy_policy": proxyPolicy, "started_at": started, "stopped_at": util.Now()}, nil
+}
+
+// serverOf says whose server the check reached, while the connection is open:
+// {"port": 3000, "owner": "attempt a-r1" or nil when ajx cannot tell, "mine": bool}.
+func serverOf(ctx *plugin.Ctx, conn net.Conn) M {
+	there, ok := conn.RemoteAddr().(*net.TCPAddr)
+	here, okHere := conn.LocalAddr().(*net.TCPAddr)
+	if !ok || !okHere {
+		return nil
+	}
+	out := M{"port": int64(there.Port), "owner": nil, "mine": false}
+	if there.IP.IsLoopback() || there.IP.Equal(here.IP) { // this machine
+		owner, mine, _ := util.ServerOwner(ctx.RunDir, there.AddrPort().Addr(), there.Port)
+		out["owner"], out["mine"] = util.Or(owner, nil), mine
+	}
+	return out
 }
 
 // urllibProxies is urllib.request.getproxies_environment: <scheme>_proxy

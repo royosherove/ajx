@@ -441,6 +441,12 @@ def runner_for(spec, cell):
     return plugins.get("runner", conf.get("type", "local"))(conf)
 
 
+def runner_type(spec, cell):
+    """"local", "docker", "wrapper" or a plugin's name, for a cell without an environment profile."""
+    conf = cell.get("runner") or spec.get("runner") or "local"
+    return conf if isinstance(conf, str) else conf.get("type", "local")
+
+
 def wrapper_prefix(spec, cell):
     """The parsed prefix of a cell that uses the built-in wrapper runner, else None."""
     conf = cell.get("runner") or spec.get("runner")
@@ -549,6 +555,71 @@ def check_warnings(spec):
     # A check that expects another exit code or reads the output can fail.
     return [never_fails_warning(c["run"]) for c in spec["verify"]
             if c["type"] == "shell" and not c.get("expect_exit") and not c.get("expect_stdout") and never_fails(c["run"])]
+
+
+# The addresses of this machine in a shell command, with the port: localhost:3000, 127.0.0.1 3000,
+# /dev/tcp/localhost/3000, https://localhost.
+_LOCAL_PORT = re.compile(r"""(?:(https?)://(?:[^\s/@'"]*@)?)?(?:\blocalhost|\b127\.\d+\.\d+\.\d+|\b0\.0\.0\.0|\[::1?\])(?:[:\s/]+(\d{1,5})\b)?""",
+                         re.I | re.A)
+
+
+def local_ports(command):
+    """The ports of this machine that a shell command names.
+    shortcut: only an address in the command itself is read. A port in a script, a variable or an option (--port 3000)
+    is not seen."""
+    ports = [int(port or {"http": 80, "https": 443}.get(scheme.lower(), 0)) for scheme, port in _LOCAL_PORT.findall(command)]
+    return [port for port in dict.fromkeys(ports) if 0 < port < 65536]
+
+
+def port_warnings(spec, plan):
+    """The checks that another attempt's server can answer when attempts run at once."""
+    parallel = int(spec["trial"].get("parallel") or 1)
+    names = [repr(c["name"]) for c in spec["verify"] if c["type"] == "http"
+             or (c["type"] == "shell" and c.get("location") != "environment" and local_ports(c["run"]))]
+    if parallel < 2 or len(plan) < 2 or not names:
+        return []
+    word, asks, verdict = ("checks", "ask", "their verdict") if len(names) > 1 else ("check", "asks", "its verdict")
+    return [f"parallel = {parallel}, and the {word} {', '.join(names)} {asks} the same address in every attempt: the server of "
+            f"another attempt can answer, and {verdict} is then wrong. Set parallel = 1 under [trial]"]
+
+
+def shares_home(spec, cell):
+    """A cell whose attempts all use the same home folder: the caller's, or on the far side of a wrapper that of the
+    account there. The docker runner's worker has the container's."""
+    return not environment_for(spec, cell) and runner_type(spec, cell) != "docker"
+
+
+SHARED_HOME_RESULT = (
+    "These attempts are not independent of each other: they used the same home folder, so one can have found a tool or "
+    "a setting that an earlier one installed there. An environment profile gives each attempt a home of its own.")
+
+
+def shared_home_notes(spec, plan):
+    """Attempts can find what an earlier one installed."""
+    shared = sum(shares_home(spec, cell) for cell, _ in plan)
+    if shared < 2:
+        return []
+    return [f"{shared} attempts use the same home folder: what one installs there (a tool in ~/.local/bin, a setting) "
+            "the next one finds, so it can pass or be faster for that reason. For a home per attempt, give the cells an "
+            "[environments.<name>] profile (ajx docs environments)"]
+
+
+def run_as_you():
+    """The setting that makes a container's worker use the caller's ids."""
+    return f'"--user", "{os.getuid()}:{os.getgid()}" in args'
+
+
+def docker_user(args):
+    """The user that the runner's own arguments choose, "" when they leave it to the image."""
+    user = ""
+    for i, arg in enumerate(args):
+        if arg in ("--user", "-u") and i + 1 < len(args):
+            user = args[i + 1]
+        elif arg.startswith("--user="):
+            user = arg[len("--user="):]
+        elif arg.startswith("-u") and len(arg) > 2:
+            user = arg[2:].removeprefix("=")
+    return user
 
 
 def run_plan(spec, only_cells=None):

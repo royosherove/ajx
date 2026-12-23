@@ -796,12 +796,15 @@ def check(trial, actor="user"):
             ok = False
             break
     lines = [line.strip() for s in steps for line in s["output"].splitlines()]
-    warnings = [line[len("WARNING "):] for line in lines if line.startswith("WARNING ")]
-    warnings = sorted(warnings, key=lambda w: not w.startswith("NOT CHECKED "))[:12]  # those first: a start hangs on them
-    problems = [line for line in lines if _PROBLEM.search(line) and not line.startswith("WARNING ")][:12]
+    said = list(dict.fromkeys(line for line in lines if line.startswith(("WARNING ", "NOTE "))))  # validate and doctor say some both
+    warnings = [line[len("WARNING "):] for line in said if line.startswith("WARNING ")]
+    accept = bool(warnings)
+    warnings = sorted(warnings, key=lambda w: not w.startswith("NOT CHECKED "))  # those first: a start hangs on them
+    warnings = (warnings + [line[len("NOTE "):] for line in said if line.startswith("NOTE ")])[:12]  # to know, nothing to accept
+    problems = [line for line in lines if _PROBLEM.search(line) and not line.startswith(("WARNING ", "NOTE "))][:12]
     account = bool(spec and (spec["task"].get("identity_cmd") or spec["preflight"]))
     result = {"status": "ready" if ok else "not_ready", "plan": plan, "checked_at": now(), "steps": steps,
-              "problems": problems, "warnings": warnings, "needs_ack": bool(warnings) and (account or unchecked),
+              "problems": problems, "warnings": warnings, "needs_ack": accept and (account or unchecked),
               "unchecked": unchecked}
     _write_private(_readiness_path(trial), result)
     record(trial, actor, "checked", plan=plan[:12], status=result["status"], **({"unchecked": True} if unchecked else {}))

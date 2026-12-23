@@ -313,6 +313,12 @@ func ContextShellChecked(cmd string, ctx *Ctx, timeout int, location string) (M,
 	default:
 		env = util.ChildEnv(extra, ctx.UnsetEnv)
 	}
+	if len(ctx.StageState("execute")) > 0 && (managed || ctx.Runner != nil && ctx.Runner.Name() != "local") {
+		var err error // the worker was there, and git would start what it left in its repository
+		if env, err = util.SafeGitEnv(ctx.Context(), env, ctx.Workspace, !managed); err != nil {
+			return nil, err
+		}
+	}
 	res := util.RunShell(ctx.Context(), cmd, ctx.Workspace, time.Duration(timeout)*time.Second, util.ShellOpts{Env: env, Watch: ctx.WatchStdout, Left: ctx.LeftRunning})
 	res["location"] = "host"
 	return res, nil

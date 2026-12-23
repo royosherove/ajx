@@ -16,7 +16,7 @@ try:
 except ImportError:  # no kernel file lock on this platform
     fcntl = None
 
-from . import __version__, envcheck, inputfiles, mdlite, plugins, report_ui
+from . import __version__, envcheck, inputfiles, mdlite, plugins, report_ui, spec as specmod
 from .spec import SpecError
 from .util import SKILL_ROOT, now, read_json, sha256_bytes, sha256_file, skill_fingerprint, write_json
 
@@ -301,6 +301,7 @@ def credential_limitations(env, verify, teardown):
     if names:
         out.append(f"verify: {len(names)} check(s) printed credential or permission errors ({'; '.join(names)}); "
                    "their pass/fail reflects ajx's verification credentials, not only the agent's work")
+    out += [f"verify: {note}" for note in verify.get("check_notes") or []]
     out += [f"env: {note}" for note in envcheck.recorded_notes(env)]
     ident = env.get("task_identity")
     if ident and not ident.get("ok"):
@@ -771,6 +772,9 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since):
     }
     if changed_since:
         consistency["changed_since_these_runs"] = changed_since
+    sharing = {c["id"] for c in spec["cells"] if specmod.shares_home(spec, c)}
+    if sum(r["run_id"].rpartition("-r")[0] in sharing for r in rows) > 1:
+        consistency["shared_home"] = specmod.SHARED_HOME_RESULT
     clusters = None
     if synthesize and (len(rows) > 1 or fresh):
         try:
@@ -791,6 +795,7 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since):
           + ("" if consistency["wall_clock_comparable"] else " (**concurrent runs: wall clock not comparable**)") + ".", "",
           *([f"**{inputfiles.CHANGED_SINCE}** {_profile_md(changed_since)}. {inputfiles.CHANGED_SINCE_HELP}", ""]
             if changed_since else []),
+          *([f"**Same home folder.** {consistency['shared_home']}", ""] if "shared_home" in consistency else []),
           "## Runs", "",
           "| Run | Harness | Model (observed) | Config | Environment / backend | Agent profile / skills / plugins / hooks (declared) | Environment cleanup | Verified | Declared (excerpt) | Stop | Wall clock | Tool calls | Failed | Retries | Output tokens | Asks (defects) | Gates | Journey | Report |",
           "|" + "---|" * 19]

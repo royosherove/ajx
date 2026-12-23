@@ -19,9 +19,11 @@ never authenticated.
 import hashlib
 import inspect
 import json
+import os
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -492,6 +494,38 @@ def warnings(report, auth, view):
     if report["local_runner"] and not report["tool_shell_probed"]:
         out.append(f"could not probe the agent's tool shell ({view['shell']} -c); [env] overrides are unchecked")
     return out
+
+
+def root_image_warning(spec, cell):
+    """Before the run: a container of the docker runner works as root. On Linux its files then belong to root, and a
+    check, which runs as the caller, can be refused them. None when the image has another user, when Docker does not
+    say, and on macOS, where they belong to the caller."""
+    conf = cell.get("runner") or spec.get("runner")
+    if (not sys.platform.startswith("linux") or os.geteuid() == 0 or specmod.environment_for(spec, cell)
+            or not isinstance(conf, dict) or conf.get("type") != "docker"):
+        return None
+
+    def ask(*args):
+        try:
+            res = subprocess.run(["docker", *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 timeout=10, start_new_session=True)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return res.stdout.decode("utf-8", "replace").strip() if res.returncode == 0 else None
+
+    image = str(conf.get("image") or "")
+    user = specmod.docker_user([str(arg) for arg in conf.get("args") or []])
+    if not user:
+        user = ask("image", "inspect", "--format", "{{.Config.User}}", image)
+        if user is None:
+            return None  # not here yet, or no Docker: others say that
+    if user.partition(":")[0] not in ("", "root", "0"):
+        return None
+    if "rootless" in (ask("info", "--format", "{{.SecurityOptions}}") or ""):
+        return None  # root in there is the caller out here
+    return (f"the worker in image {image} runs as root, so its files belong to root: a check that writes there or asks git "
+            f"can be refused, and right work then counts as failed. Put {specmod.run_as_you()} under [runner], if its agent "
+            "can work as that user")
 
 
 def default_identity_warning(report):

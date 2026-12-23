@@ -881,5 +881,9 @@ def context_shell(cmd, ctx, timeout=600, location="host"):
         return {**result, "location": "environment"}
     env = (runner.host_env(ctx, extra, ctx.get("unset_env") or ()) if managed else
            child_env(extra, ctx.get("unset_env") or ()))
+    if (ctx.get("state") or {}).get("execute") and (managed or getattr(runner, "name", "local") != "local"):
+        from .check_truth import safe_git_env
+        # The worker was there, and git would start what it left in its repository.
+        env = safe_git_env(env, ctx["workspace"], only_foreign=not managed)
     return {**run_shell(cmd, ctx["workspace"], timeout=timeout, env=env, watch=ctx.get("watch_stdout"),
                         left=ctx.get("left_running")), "location": "host"}

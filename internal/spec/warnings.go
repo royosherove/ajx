@@ -2,6 +2,9 @@ package spec
 
 import (
 	"fmt"
+	"os"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/royosherove/ajx/internal/plugin"
@@ -152,4 +155,111 @@ func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 		out = append(out, fmt.Sprintf("%s %s: %s", word, strings.Join(cells[text], ", "), text))
 	}
 	return out
+}
+
+// localPort finds the addresses of this machine in a shell command, with the
+// port: localhost:3000, 127.0.0.1 3000, /dev/tcp/localhost/3000,
+// https://localhost.
+var localPort = regexp.MustCompile(`(?i)(?:(https?)://(?:[^\s/@'"]*@)?)?(?:\blocalhost|\b127\.\d+\.\d+\.\d+|\b0\.0\.0\.0|\[::1?\])(?:[:\s/]+(\d{1,5})\b)?`)
+
+// LocalPorts are the ports of this machine that a shell command names.
+// shortcut: only an address in the command itself is read. A port in a script,
+// a variable or an option (--port 3000) is not seen; the advice on
+// parallel says that for all of them.
+func LocalPorts(command string) []int {
+	var out []int
+	for _, m := range localPort.FindAllStringSubmatch(command, -1) {
+		text := m[2]
+		if text == "" {
+			text = map[string]string{"http": "80", "https": "443"}[strings.ToLower(m[1])]
+		}
+		if port, err := strconv.Atoi(text); err == nil && port > 0 && port < 65536 && !containsInt(out, port) {
+			out = append(out, port)
+		}
+	}
+	return out
+}
+
+func containsInt(list []int, n int) bool {
+	for _, v := range list {
+		if v == n {
+			return true
+		}
+	}
+	return false
+}
+
+// PortWarnings names the checks that another attempt's server can answer when
+// attempts run at once.
+func PortWarnings(sp util.M, plan []PlanItem) []string {
+	parallel := util.Int(util.Get(sp, "trial", "parallel"), 1)
+	if parallel < 2 || len(plan) < 2 {
+		return nil
+	}
+	var names []string
+	for _, c := range util.Maps(sp["verify"]) {
+		if c["type"] == "http" || c["type"] == "shell" && c["location"] != "environment" && len(LocalPorts(util.S(c["run"]))) > 0 {
+			names = append(names, Repr(util.Str(c["name"])))
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	word, asks, verdict := "check", "asks", "its verdict"
+	if len(names) > 1 {
+		word, asks, verdict = "checks", "ask", "their verdict"
+	}
+	return []string{fmt.Sprintf("parallel = %d, and the %s %s %s the same address in every attempt: the server of another attempt "+
+		"can answer, and %s is then wrong. Set parallel = 1 under [trial]", parallel, word, strings.Join(names, ", "), asks, verdict)}
+}
+
+// SharesHome reports a cell whose attempts all use the same home folder: the
+// caller's, or on the far side of a wrapper that of the account there. The
+// docker runner's worker has the container's.
+func SharesHome(sp, cell util.M) bool {
+	if EnvironmentFor(sp, cell) != nil {
+		return false
+	}
+	rn, err := RunnerFor(sp, cell)
+	return err != nil || rn.Name() != "docker"
+}
+
+// SharedHomeResult says the same beside results.
+const SharedHomeResult = "These attempts are not independent of each other: they used the same home folder, so one can have found a tool or " +
+	"a setting that an earlier one installed there. An environment profile gives each attempt a home of its own."
+
+// SharedHomeNotes tells that attempts can find what an earlier one installed.
+func SharedHomeNotes(sp util.M, plan []PlanItem) []string {
+	shared := 0
+	for _, item := range plan {
+		if SharesHome(sp, item.Cell) {
+			shared++
+		}
+	}
+	if shared < 2 {
+		return nil
+	}
+	return []string{fmt.Sprintf("%d attempts use the same home folder: what one installs there (a tool in ~/.local/bin, a setting) "+
+		"the next one finds, so it can pass or be faster for that reason. For a home per attempt, give the cells an "+
+		"[environments.<name>] profile (ajx docs environments)", shared)}
+}
+
+// RunAsYou is the setting that makes a container's worker use the caller's ids.
+func RunAsYou() string { return fmt.Sprintf(`"--user", "%d:%d" in args`, os.Getuid(), os.Getgid()) }
+
+// DockerUser is the user that the runner's own arguments choose, "" when they
+// leave it to the image.
+func DockerUser(args []string) string {
+	user := ""
+	for i, arg := range args {
+		switch {
+		case (arg == "--user" || arg == "-u") && i+1 < len(args):
+			user = args[i+1]
+		case strings.HasPrefix(arg, "--user="):
+			user = arg[len("--user="):]
+		case strings.HasPrefix(arg, "-u") && len(arg) > 2 && !strings.HasPrefix(arg, "--"):
+			user = strings.TrimPrefix(arg[2:], "=")
+		}
+	}
+	return user
 }

@@ -1,0 +1,161 @@
+"""An attempt is not judged by what another one left: whose server answered, what git may start, what may keep the archive."""
+
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import _guard  # noqa: F401, E402  (no test starts a real agent program)
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+
+from ajx import check_truth, console, runner, spec, util  # noqa: E402
+
+LINUX = sys.platform.startswith("linux")
+SERVER = """import os, socket, sys, time
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen()
+if os.fork(): os._exit(0)
+os.setsid(); open("pid", "w").write(str(os.getpid())); time.sleep(600)"""
+
+
+def _alive(pid):
+    out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return bool(out) and not out.startswith("Z")
+
+
+class Folder(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(runner._remove_own_tree, self.tmp)
+
+
+class WhoseServer(Folder):
+    def test_a_server_is_known_by_the_attempt_that_started_it(self):
+        for name, token in (("a-r1", "aaaa1"), ("a-r2", "bbbb2")):
+            util.write_json(self.tmp / "runs" / name / "state.json", {"run_token": token})
+        own = self.tmp / "runs" / "a-r1"
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+        self.assertEqual(check_truth.server_owner(own, None, port), ("", False, False))
+        for token, owner, mine in (("aaaa1", "attempt a-r1", True), ("bbbb2", "attempt a-r2", False),
+                                   ("cccc3", "another ajx run", False), ("", "", False)):
+            (self.tmp / "pid").unlink(missing_ok=True)
+            env = {"PATH": os.environ["PATH"], **({check_truth.CHECK_MARK: token} if token else {})}
+            subprocess.run([sys.executable, "-c", SERVER, str(port)], cwd=self.tmp, env=env, check=True)
+            while not (self.tmp / "pid").exists() or not (self.tmp / "pid").read_text():
+                time.sleep(0.05)
+            pid = int((self.tmp / "pid").read_text())
+            try:
+                for ip in ("127.0.0.1", None):
+                    self.assertEqual(check_truth.server_owner(own, ip, port), (owner, mine, True), token)
+                self.assertEqual(check_truth.end_marked("dddd4"), [])
+                self.assertTrue(_alive(pid))
+                named = check_truth.end_marked(token)
+                if token and LINUX:
+                    self.assertEqual((named, _alive(pid)), ([], False))
+                elif token:
+                    self.assertIn(str(pid), " ".join(named))
+            finally:
+                if _alive(pid):
+                    os.kill(pid, signal.SIGKILL)
+                while _alive(pid):
+                    time.sleep(0.05)
+
+    def test_the_ports_a_command_names(self):
+        for command, want in (("curl -f http://localhost:3000/x | grep a", [3000]),
+                              ("curl http://u:p@127.0.0.1:8080 http://LOCALHOST:8081", [8080, 8081]),
+                              ("nc -z 127.0.0.1 5432; echo > /dev/tcp/localhost/6379", [5432, 6379]),
+                              ("curl http://[::1]:9000/ http://0.0.0.0:9001", [9000, 9001]),
+                              ("curl https://localhost/ && curl http://localhost", [443, 80]),
+                              ("curl https://example.com:8443; echo localhost", []),
+                              ("curl http://mylocalhost:3000 localhost:99999", [])):
+            self.assertEqual(spec.local_ports(command), want, command)
+
+    def test_the_user_of_a_container(self):
+        for args, want in (([], ""), (["--user", "1:2"], "1:2"), (["-u", "root", "--network", "none"], "root"),
+                           (["--user=me"], "me"), (["-u1000"], "1000"), (["--ulimit", "x"], "")):
+            self.assertEqual(spec.docker_user(args), want)
+
+
+@unittest.skipUnless(shutil.which("git"), "needs git")
+class SafeGit(Folder):
+    def test_a_repository_starts_nothing(self):
+        base = {"PATH": os.environ["PATH"], "HOME": str(self.tmp), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": "user.name", "GIT_CONFIG_VALUE_0": "somebody"}
+
+        def git(env, *args):
+            res = subprocess.run(["git", *args], cwd=self.tmp, env=env, capture_output=True, text=True)
+            return res.stdout, res.returncode
+        program = self.tmp / "program"
+        program.write_text(f'#!/bin/sh\necho x >> "{self.tmp}/started"\ncat\n')
+        program.chmod(0o755)
+        (self.tmp / "a.nb").write_text("one\n")
+        git(base, "init", "-q")
+        git(base, "add", "a.nb")
+        self.assertEqual(git(base, "-c", "user.email=a@example.com", "commit", "-qm", "x")[1], 0)
+        for key, value in (("filter.f.clean", program), ("filter.f.required", "true"), ("diff.d.textconv", program),
+                           ("diff.external", program), ("diff.external.command", program), ("core.fsmonitor", program)):
+            git(base, "config", key, str(value))
+        (self.tmp / ".git" / "info" / "attributes").write_text("*.nb filter=f diff=d\n")
+        (self.tmp / "a.nb").write_text("two\n")
+        env = check_truth.safe_git_env(base, self.tmp)
+        self.assertEqual(git(env, "status", "--porcelain", "a.nb"), (" M a.nb\n", 0))
+        out, code = git(env, "diff", "--exit-code")
+        self.assertEqual((code, "\n+two\n" in out), (1, True))
+        self.assertEqual(git(env, "config", "user.name")[0], "somebody\n")
+        self.assertFalse((self.tmp / "started").exists())
+        self.assertEqual(check_truth.safe_git_env(base, self.tmp, only_foreign=True), base)
+
+
+class Archive(Folder):
+    def test_a_copy_leaves_sockets_out_and_opens_what_the_worker_closed(self):
+        src = self.tmp / "s"
+        (src / "closed").mkdir(parents=True)
+        (src / "closed" / "x").write_text("x")
+        (src / "z").write_text("z")
+        os.mkfifo(src / "pipe")
+        (src / "z").chmod(0)
+        (src / "closed").chmod(0)
+        real = os.rename
+        with mock.patch.object(runner.os, "rename", lambda a, b: real(a, b) if str(a).endswith(".partial") else (_ for _ in ()).throw(OSError(18, "other disk"))):
+            self.assertRaises(OSError, runner._move_tree, str(src), str(self.tmp / "dst")) if os.geteuid() else None
+            self.assertTrue(runner._unlock_tree(src) or not os.geteuid())
+            self.assertTrue(runner._move_tree(str(src), str(self.tmp / "dst")))
+        self.assertTrue(runner._tree_covers(str(self.tmp / "dst"), str(src), same=True))
+        self.assertEqual(((self.tmp / "dst" / "closed" / "x").read_text(), (self.tmp / "dst" / "pipe").exists()), ("x", False))
+
+    def test_a_sign_in_in_a_read_only_folder_is_removed(self):
+        folder = self.tmp / "home" / "ro"
+        folder.mkdir(parents=True)
+        (folder / runner.CREDENTIAL_FILES[0]).write_text("x")
+        folder.chmod(0o500)
+        fd = os.open(self.tmp / "home", os.O_RDONLY)
+        try:
+            runner._purge_credential_tree(fd)
+        finally:
+            os.close(fd)
+        self.assertEqual(list(folder.iterdir()), [])
+
+
+class StartCard(Folder):
+    def test_what_is_only_to_know_needs_no_acceptance(self):
+        (self.tmp / "task-prompt.md").write_text("x\n")
+        trial = self.tmp / "trial.toml"
+        trial.write_text('[trial]\nid = "t"\nproduct = "p"\n[task]\nprompt_file = "task-prompt.md"\n[adapters.q]\nexecute = ["true"]\n'
+                         '[[preflight]]\nrun = "true"\n[[verify]]\nrun = "test -f x"\n[[cells]]\nid = "a"\nharness = "q"\n')
+        for lines, warnings, ack in (("NOTE shared", ["shared"], False), ("NOTE shared\n  WARNING port", ["port", "shared"], True)):
+            with mock.patch.object(console, "_run_cli", lambda *a, **k: {"exit_code": 0, "output": lines}):
+                result = console.check(trial)
+            self.assertEqual((result["warnings"], result["needs_ack"], result["problems"]), (warnings, ack, []))
+
+
+if __name__ == "__main__":
+    unittest.main()

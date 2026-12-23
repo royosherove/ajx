@@ -1,0 +1,65 @@
+package util
+
+import (
+	"context"
+	"net/netip"
+	"os/exec"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+func ask(argv ...string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	out, _ := cmd.Output()
+	return string(out)
+}
+
+// listeners asks lsof, which shows the person's own programs only. Nothing
+// there can mean another user's server, so it is never "nobody listens" for
+// an address that did answer.
+func listeners(ip netip.Addr, port int) (pids []int, listening bool) {
+	exact, wild := []int{}, []int{}
+	pid := 0
+	for _, line := range strings.Split(ask("/usr/sbin/lsof", "-nP", "-a", "-iTCP:"+strconv.Itoa(port), "-sTCP:LISTEN", "-Fpn"), "\n") {
+		if n, ok := strings.CutPrefix(line, "p"); ok {
+			pid, _ = strconv.Atoi(n)
+		}
+		name, ok := strings.CutPrefix(line, "n")
+		if !ok || pid == 0 {
+			continue
+		}
+		host := strings.Trim(name[:max(strings.LastIndexByte(name, ':'), 0)], "[]")
+		addr, _ := netip.ParseAddr(host)
+		if !ip.IsValid() || addr.IsValid() && addr.Unmap() == ip {
+			exact = append(exact, pid)
+		} else if host == "*" {
+			wild = append(wild, pid)
+		}
+	}
+	if len(exact) == 0 {
+		exact = wild
+	}
+	return exact, len(exact) > 0 || ip.IsValid()
+}
+
+func processEnviron(pid int) string {
+	return ask("/bin/ps", "-Eww", "-o", "command=", "-p", strconv.Itoa(pid))
+}
+
+func markedProcesses(mark string) (pids []int) {
+	for _, line := range strings.Split(ask("/bin/ps", "-axEww", "-o", "pid=,command="), "\n") {
+		number, text, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if pid, err := strconv.Atoi(number); err == nil && strings.Contains(text+" ", " "+mark+" ") {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
+func signalMarked([]int, string, bool) bool { return false }

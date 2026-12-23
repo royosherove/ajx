@@ -473,12 +473,19 @@ func check(trial, actor string) (M, error) {
 			lines = append(lines, strings.TrimSpace(line))
 		}
 	}
-	warnings, problems, open := []any{}, []any{}, []any{}
+	warnings, problems, open, notes := []any{}, []any{}, []any{}, []any{}
+	said := map[string]bool{} // validate and doctor say some things both
 	for _, line := range lines {
+		if said[line] {
+			continue
+		}
+		said[line] = strings.HasPrefix(line, "WARNING ") || strings.HasPrefix(line, "NOTE ")
 		if strings.HasPrefix(line, "WARNING NOT CHECKED ") { // these come first: a start hangs on them
 			open = append(open, line[len("WARNING "):])
 		} else if strings.HasPrefix(line, "WARNING ") {
 			warnings = append(warnings, line[len("WARNING "):])
+		} else if strings.HasPrefix(line, "NOTE ") { // to know, nothing to accept
+			notes = append(notes, line[len("NOTE "):])
 		} else if problemRe.MatchString(line) && len(problems) < 12 {
 			problems = append(problems, line)
 		}
@@ -486,6 +493,8 @@ func check(trial, actor string) (M, error) {
 	if warnings = append(open, warnings...); len(warnings) > 12 {
 		warnings = warnings[:12]
 	}
+	accept := len(warnings) > 0
+	warnings = append(warnings, notes...)
 	account := sp != nil && (util.Truthy(util.Get(sp, "task", "identity_cmd")) || util.Truthy(sp["preflight"]))
 	status := "not_ready"
 	if ok {
@@ -495,7 +504,7 @@ func check(trial, actor string) (M, error) {
 		steps = []any{}
 	}
 	result := M{"status": status, "plan": plan, "checked_at": util.Now(), "steps": steps, "problems": problems,
-		"warnings": warnings, "needs_ack": len(warnings) > 0 && (account || unchecked), "unchecked": unchecked}
+		"warnings": warnings, "needs_ack": accept && (account || unchecked), "unchecked": unchecked}
 	_ = writePrivate(readinessPath(trial), result)
 	entry := M{"plan": util.Clip(plan, 12), "status": status}
 	if unchecked {

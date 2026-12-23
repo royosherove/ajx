@@ -1,0 +1,254 @@
+package parity
+
+import (
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+// apartServer answers with the file its own folder holds, on the first free
+// port it is told to use, and writes down its pid.
+const apartServer = `import http.server, os, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = open("page.txt", "rb").read()
+        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def log_message(self, *a): pass
+    def address_string(self): return ""
+port, pids = sys.argv[1:3]
+if len(sys.argv) > 3 and os.fork():
+    os._exit(0)
+if len(sys.argv) > 3:
+    os.setsid()
+class S(http.server.ThreadingHTTPServer):
+    def server_bind(self):
+        http.server.socketserver.TCPServer.server_bind(self); self.server_name, self.server_port = "x", int(port)
+s = S(("127.0.0.1", int(port)), H)
+open(pids, "a").write(f"{os.getpid()}\n")
+s.serve_forever()
+`
+
+func freePort(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+// Whose server answered: another attempt's never makes a check pass, and what
+// a check leaves running, also in a session of its own, ends with its attempt.
+func TestParityAnotherAttemptsServerDoesNotCount(t *testing.T) {
+	const wait = `i=0; while [ ! -s "$DIR/pids" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done; `
+	for name, c := range map[string]struct {
+		trial, worker, check string
+		first                []string // stages of a run before the plain one
+		notes                string   // what check_notes says over all attempts
+		linux                bool
+	}{
+		"at once by http": {"parallel = 2", `if mkdir "$DIR/first" 2>/dev/null; then echo GOOD > page.txt; python3 "$DIR/server.py" $PORT "$DIR/pids" & ` + wait +
+			`while [ ! -e "$DIR/looked" ]; do sleep 0.1; done; sleep 1; else ` + wait + `fi`,
+			"type = \"http\"\nurl = \"http://127.0.0.1:$PORT/\"\nexpect_body = \"GOOD\"", nil, "belongs to the server of attempt", false},
+		"at once by a command": {"parallel = 2", `if mkdir "$DIR/first" 2>/dev/null; then echo GOOD > page.txt; python3 "$DIR/server.py" $PORT "$DIR/pids" & ` + wait +
+			`while [ ! -e "$DIR/looked" ]; do sleep 0.1; done; sleep 1; else ` + wait + `fi`,
+			"run = 'curl -s http://127.0.0.1:$PORT/ | grep GOOD'", nil, "belongs to the server of attempt", false},
+		"stage by stage": {"", `mkdir "$DIR/first" 2>/dev/null && echo GOOD > page.txt || echo BROKEN > page.txt; python3 "$DIR/server.py" $PORT "$DIR/pids" 2>/dev/null & ` + wait,
+			"run = 'curl -s http://localhost:$PORT/ | grep GOOD'", []string{"--stages", "prepare,execute,verify"}, "belongs to the server of attempt", false},
+		"a detached server of a check": {"", `mkdir "$DIR/first" 2>/dev/null && echo GOOD > page.txt || echo BROKEN > page.txt`,
+			"run = 'python3 \"$DIR/server.py\" $PORT \"$DIR/pids\" detach >/dev/null 2>&1; sleep 1; curl -s http://127.0.0.1:$PORT/ | grep GOOD'", nil, "", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := exec.LookPath("curl"); err != nil || c.linux && runtime.GOOS != "linux" {
+				t.Skip("needs curl, and for a detached server Linux")
+			}
+			for _, which := range []string{"py", "go"} {
+				dir := realpath(t.TempDir())
+				port := fmt.Sprint(freePort(t))
+				fill := strings.NewReplacer("$DIR", dir, "$PORT", port).Replace
+				os.WriteFile(filepath.Join(dir, "server.py"), []byte(apartServer), 0o644)
+				os.WriteFile(filepath.Join(dir, "worker.sh"), []byte(fill(c.worker)+"\n"), 0o644)
+				os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)
+				trial := filepath.Join(dir, "trial.toml")
+				// The second check lets the first worker go on once the idle attempt was judged.
+				os.WriteFile(trial, []byte(fill(`[trial]
+id = "t"
+product = "p"
+repetitions = 2
+workspace_root = "$DIR/ws"
+`+c.trial+`
+[task]
+prompt_file = "task-prompt.md"
+[adapters.quick]
+execute = ["/bin/sh", "$DIR/worker.sh"]
+[[verify]]
+name = "page"
+`+c.check+`
+[[verify]]
+name = "looked"
+run = 'touch "$DIR/looked"'
+[[cells]]
+id = "s"
+harness = "quick"
+`)), 0o644)
+				if c.first != nil {
+					runCLI(t, which, dir, append([]string{"run", trial}, c.first...)...)
+				}
+				res := runCLI(t, which, dir, "run", trial, "--no-synthesis")
+				good, notes := 0, ""
+				for _, r := range []string{"s-r1", "s-r2"} {
+					verify := readJSON(filepath.Join(dir, "ajx-reports", "p", "t", "runs", r, "verify.json"))
+					if verify["outcome"] == "succeeded" {
+						good++
+					}
+					notes += fmt.Sprint(verify["check_notes"])
+				}
+				if good != 1 || !strings.Contains(notes, c.notes) || c.notes == "" && notes != "[][]" {
+					t.Errorf("%s: %d attempts succeeded, want the one that made the page; notes %s\n%s%s", which, good, notes, res.stdout, res.stderr)
+				}
+				if left := stillRunning(t, pidsIn(filepath.Join(dir, "pids"))); len(left) > 0 {
+					t.Errorf("%s: a server outlived the run: %v", which, left)
+				}
+			}
+		})
+	}
+}
+
+// A worker's repository starts nothing on this machine, what git says stays
+// true, and a read-only cache or a closed folder does not stop the archive.
+func TestParityWhatAWorkerLeavesInAnEnvironmentProfile(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("needs git")
+	}
+	answers := map[string]string{}
+	for _, which := range []string{"py", "go"} {
+		dir := realpath(t.TempDir())
+		fixture := filepath.Join(dir, "fixture")
+		os.MkdirAll(filepath.Join(fixture, "sub"), 0o755)
+		for _, repo := range []string{fixture, filepath.Join(fixture, "sub")} {
+			os.WriteFile(filepath.Join(repo, "a.nb"), []byte("one\n"), 0o644)
+			for _, args := range [][]string{{"init", "-q"}, {"add", "a.nb"}, {"-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-qm", "x"}} {
+				cmd := exec.Command(git, args...)
+				cmd.Dir = repo
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("git %v: %v %s", args, err, out)
+				}
+			}
+		}
+		os.WriteFile(filepath.Join(dir, "worker.sh"), []byte(`printf '#!/bin/sh\necho "$0" >> "`+dir+`/started"\ncat\n' > prog; chmod +x prog
+for at in . sub; do
+  p="$PWD/prog"
+  { printf '[filter "nb.x"]\n\tclean = %s\n\trequired = true\n[diff "external"]\n\tcommand = %s\n[core]\n\tfsmonitor = %s\n[include]\n\tpath = more\n' "$p" "$p" "$p"
+  } >> $at/.git/config
+  printf '[diff]\n\texternal = %s\n\ttrustExitCode = true\n[diff "t"]\n\ttextconv = %s\n' "$p" "$p" > $at/.git/more
+  mkdir -p $at/.git/hooks; cp prog $at/.git/hooks/post-index-change
+  printf '*.nb filter=nb.x diff=external\n*.t diff=t\n' > $at/.git/info/attributes
+  echo two > $at/a.nb
+done
+mkdir closed; echo x > closed/x; chmod 000 closed
+mkdir "$HOME/ro"; echo x > "$HOME/ro/.npmrc"; chmod 500 "$HOME/ro"
+`), 0o644)
+		os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)
+		trial := filepath.Join(dir, "trial.toml")
+		os.WriteFile(trial, []byte(`[trial]
+id = "t"
+product = "p"
+workspace_root = "`+filepath.Join(dir, "ws")+`"
+[task]
+prompt_file = "task-prompt.md"
+fixture_dir = "fixture"
+[adapters.quick]
+execute = ["/bin/sh", "`+filepath.Join(dir, "worker.sh")+`"]
+[auth.k]
+type = "env"
+isolates_config = true
+[environments.e]
+backend = "local"
+[[verify]]
+name = "status"
+run = 'git status --porcelain --untracked-files=no; cd sub && git status --porcelain --untracked-files=no'
+expect_stdout = 'M a.nb'
+[[verify]]
+name = "a change is a change"
+run = 'git diff --exit-code'
+expect_exit = 1
+expect_stdout = '^\+two$'
+[[verify]]
+name = "also below"
+run = 'cd sub && git diff --exit-code'
+expect_exit = 1
+[[verify]]
+name = "a read-only cache"
+run = 'mkdir -p "$GOMODCACHE/m@v1" && echo x > "$GOMODCACHE/m@v1/go.mod" && chmod -R a-w "$GOMODCACHE/m@v1"'
+[[cells]]
+id = "s"
+harness = "quick"
+config = "clean"
+environment = "e"
+auth = "k"
+`), 0o644)
+		res := runCLI(t, which, dir, "run", trial, "--no-synthesis")
+		run := filepath.Join(dir, "ajx-reports", "p", "t", "runs", "s-r1")
+		os.Chmod(filepath.Join(run, "workspace", "closed"), 0o700)
+		os.Chmod(filepath.Join(run, "agent-home", "ro"), 0o700)
+		verify := readJSON(filepath.Join(run, "verify.json"))
+		answers[which] = fmt.Sprintf("outcome=%v archive=%v", verify["outcome"], strings.Contains(stageStatuses(t, run), "archive=done") ||
+			strings.Contains(stageStatuses(t, run), "archive:done"))
+		if data, err := os.ReadFile(filepath.Join(dir, "started")); err == nil {
+			t.Errorf("%s: the repository started a program on this machine:\n%s", which, data)
+		}
+		if answers[which] != "outcome=succeeded archive=true" {
+			t.Errorf("%s: %s; stages %s; checks %v\n%s%s", which, answers[which], stageStatuses(t, run), verify["checks"], res.stdout, res.stderr)
+		}
+		if left, _ := filepath.Glob(filepath.Join(dir, "ws", "*")); len(left) > 0 {
+			t.Errorf("%s: left in workspace_root: %v", which, left)
+		}
+	}
+	diff(t, "answers", answers["py"], answers["go"])
+}
+
+// validate and doctor say, before the run, what attempts share.
+func TestParityWhatAttemptsShareIsSaid(t *testing.T) {
+	for name, c := range map[string]struct {
+		trial, cell string
+		home, port  bool
+	}{
+		"one attempt":         {"", "", false, false},
+		"two":                 {"repetitions = 2", "", true, false},
+		"two at once":         {"repetitions = 2\nparallel = 2", "", true, true},
+		"a home each":         {"repetitions = 2", "config = \"clean\"\nenvironment = \"e\"\nauth = \"k\"\n", false, false},
+		"a home each at once": {"repetitions = 2\nparallel = 2", "config = \"clean\"\nenvironment = \"e\"\nauth = \"k\"\n", false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := realpath(t.TempDir())
+			os.WriteFile(filepath.Join(dir, "task-prompt.md"), []byte("x\n"), 0o644)
+			trial := filepath.Join(dir, "trial.toml")
+			os.WriteFile(trial, []byte("[trial]\nid = \"t\"\nproduct = \"p\"\n"+c.trial+"\n[task]\nprompt_file = \"task-prompt.md\"\n"+
+				"[adapters.quick]\nexecute = [\"/bin/sh\", \"-c\", \"true\"]\n[auth.k]\ntype = \"env\"\nisolates_config = true\n[environments.e]\nbackend = \"local\"\n"+
+				"[[verify]]\nname = \"page\"\nrun = \"curl -f http://user@localhost:3000/\"\n[[verify]]\nname = \"file\"\nrun = \"test -f x\"\n"+
+				"[[cells]]\nid = \"s\"\nharness = \"quick\"\n"+c.cell), 0o644)
+			for _, command := range []string{"validate", "doctor"} {
+				said := map[string]string{}
+				for _, which := range []string{"py", "go"} {
+					for _, line := range strings.Split(runCLI(t, which, dir, command, trial).stdout, "\n") {
+						if line = strings.TrimSpace(line); strings.HasPrefix(line, "NOTE ") || strings.HasPrefix(line, "WARNING parallel") {
+							said[which] += line + "\n"
+						}
+					}
+					if home, port := strings.Contains(said[which], "NOTE 2 attempts use the same home folder"),
+						strings.Contains(said[which], "the check 'page' asks"); home != c.home || port != c.port {
+						t.Errorf("%s %s: home said %v, port said %v:\n%s", which, command, home, port, said[which])
+					}
+				}
+				diff(t, command, said["py"], said["go"])
+			}
+		})
+	}
+}
