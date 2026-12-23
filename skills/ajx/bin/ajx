@@ -375,7 +375,7 @@ WHY_CONTAINER_RUNS = ("It runs inside the container, which doctor does not start
                       "and starts no worker when it fails")
 WHY_LATER = ("`ajx run` asks again in prepare, when that is done, and writes the answer to environment.json; "
              "the worker starts either way")
-WHY_ELSEWHERE = ("Only the place where the worker runs can answer. The run does not ask it either: "
+WHY_ELSEWHERE = ("Only the place where the worker runs can answer (this machine, if the runner stays on it). The run does not ask it either: "
                  "ask it there by hand")
 WHY_ASK = "The run does not ask it either. An `identity_cmd` in the [auth] profile makes doctor ask it"
 WHY_REPORT = "The run does not ask it again: without this sign-in the workers run and the report fails"
@@ -455,7 +455,8 @@ def _ask_sign_in(query, ready, identity):
             return unchecked_probe(), (sign_in.OUT, "not signed in, says its own status command")
         if own and not envcheck.auth_probe_failure(probe):
             return probe, (sign_in.GIVEN, "signed in, says its own status command")
-        return probe, (sign_in.SHOWN, "")
+        known = sign_in.asked_aws(query, bool(envcheck.auth_probe_failure(probe)))
+        return (unchecked_probe() if known[0] == sign_in.OPEN else probe), known
     if not ready:
         return probe, (sign_in.NONE, "")
     return probe, sign_in.sign_in_of(query)
@@ -762,6 +763,9 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
         (tmp / "reporter").mkdir(mode=0o700, parents=True, exist_ok=True)
         query = sign_in.Query(reporter, reporter_auth, True, envcheck.worker_view(bare, reporter, reporter_auth, at)["effective"],
                               [], reporter.binary, tmp / "reporter", run)
+        if reporter_problems and envcheck.only_the_saved_sign_in_is_missing(reporter_auth) and sign_in.sign_in_of(
+                query._replace(run=None))[0] == sign_in.GIVEN:
+            reporter_problems, reporter_ready = [], True  # a key: it needs no saved sign-in
         reporter_probe, (state, text) = _ask_sign_in(query, reporter_ready, lambda: once(
             ("auth", reporter_auth.profile, reporter_auth.harness, sig(reporter_env)),
             lambda: envcheck.probe_auth_identity(reporter_auth, reporter_env)))
@@ -893,9 +897,10 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
         here, auth_probe, state, text = checks["local_runner"], unchecked_probe(), "", ""
         query = sign_in.Query(harness, auth, cell.get("config") == "clean", eff, cell.get("args") or [], agent, ws, run)
         if not offline and (here or says_where):  # elsewhere another sign-in answers, but for a copied one
-            if probs and not unsigned and envcheck.only_the_saved_sign_in_is_missing(auth) and sign_in.sign_in_of(
-                    query._replace(clean=False))[0] == sign_in.GIVEN:
-                probs = []  # it runs with the person's own configuration, which has a sign-in in another place
+            # A clean cell sees no sign-in but the copied one and a key.
+            if probs and not profile and envcheck.only_the_saved_sign_in_is_missing(auth) and sign_in.sign_in_of(
+                    query._replace(clean=False, run=None if unsigned else run))[0] == sign_in.GIVEN:
+                probs = []  # a key, or the person's own configuration with a sign-in in another place
             auth_probe, (state, text) = _ask_sign_in(query, not probs, lambda: once(
                 ("auth", auth.profile, auth.harness, sig(ask_env)), lambda: envcheck.probe_auth_identity(auth, ask_env)))
             if not here and (auth_probe["error"] or "").startswith(NO_PROGRAM):

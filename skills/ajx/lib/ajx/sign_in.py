@@ -150,6 +150,33 @@ def _any_file(folder, *names):
     return any(os.path.exists(os.path.join(folder, name)) for name in names)
 
 
+def aws_from_settings(query):
+    """Claude Code gets its AWS sign-in from a command in its own settings: then what aws says is not the answer.
+    Only the names of the settings are looked at."""
+    folder = query.env.get("CLAUDE_CONFIG_DIR") or os.path.join(query.env.get("HOME", ""), ".claude")
+    for file in (os.path.join(folder, "settings.json"), os.path.join(query.folder, ".claude", "settings.json"),
+                 os.path.join(query.folder, ".claude", "settings.local.json")):
+        try:
+            with open(file, encoding="utf-8") as text:
+                settings = json.load(text)
+        except (OSError, ValueError, RecursionError):
+            continue
+        if isinstance(settings, dict) and (settings.get("awsCredentialExport") or settings.get("awsAuthRefresh")):
+            return True
+    return query.passes("--settings")
+
+
+_AWS_FROM_SETTINGS = "`aws sts get-caller-identity` failed, but a command in Claude Code's own settings may sign it in"
+
+
+def asked_aws(query, failed):
+    """The answer for an identity that aws gave: a failure is open when Claude Code gets its AWS sign-in from its
+    own settings."""
+    if failed and query.harness.name == "claude-code" and not query.auth.conf.get("identity_cmd") and aws_from_settings(query):
+        return OPEN, _AWS_FROM_SETTINGS
+    return SHOWN, ""
+
+
 def _claude(query):
     env, here = query.env, query.run is not None
     if env.get("CLAUDE_CODE_USE_BEDROCK"):
@@ -162,10 +189,14 @@ def _claude(query):
                 return SHOWN, said
             if probe["timed_out"] or not _AWS_SIGNED_OUT.search(probe["output"]):
                 return OPEN, f"`aws sts get-caller-identity` gave no answer ({probe_failure(probe)}): {said}"
+            if aws_from_settings(query):
+                return OPEN, _AWS_FROM_SETTINGS
             return OUT, f"`aws sts get-caller-identity` failed ({probe_failure(probe)}): {said}"
         if env.get("AWS_ACCESS_KEY_ID") and env.get("AWS_SECRET_ACCESS_KEY"):
             return _given(env, "AWS_ACCESS_KEY_ID")
         return OPEN, "Claude Code signs in to Amazon Bedrock with the AWS sign-in, and there is no `aws` program to ask"
+    if env.get("CLAUDE_CODE_USE_MANTLE"):
+        return OPEN, "Claude Code signs in with the AWS sign-in, which AJX does not ask here"
     if env.get("CLAUDE_CODE_USE_VERTEX"):
         return _google(query)
     if env.get("CLAUDE_CODE_USE_FOUNDRY"):
@@ -226,9 +257,10 @@ def _codex(query):
     there, saved = saved_env(auth, env)
     if not saved and type(auth).prepare is not Auth.prepare:
         return OPEN, "The auth plugin copies a sign-in of its own, and only a run does that"
-    if not saved:
-        if found := _given(env, "CODEX_API_KEY", "OPENAI_API_KEY"):
-            return found
+    if found := _given(env, "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"):
+        return found  # it wins over a saved sign-in
+    if not saved and env.get("OPENAI_API_KEY"):
+        return OPEN, "OPENAI_API_KEY is set, and newer Codex versions read only CODEX_API_KEY or a saved sign-in"
     if query.run is None:
         return OPEN, ""
     if saved and query.clean:  # ajx copies the file from there
@@ -270,5 +302,6 @@ def _gemini(query):
     if (here and home and not env.get("GOOGLE_GENAI_USE_GCA") and not env.get("CLOUD_SHELL")
             and not _any_file(home, ".gemini", ".env") and not _any_file(query.folder, ".gemini", ".env")):
         return OUT, (f"Gemini CLI was never signed in: there is no {os.path.join(home, '.gemini')}. "
-                     "Start `gemini` once and sign in")
+                     "Start `gemini` once and sign in"
+                     + (', or use your GEMINI_API_KEY with auth = "gemini-api"' if os.environ.get("GEMINI_API_KEY") else ""))
     return OPEN, "Gemini CLI has no command that says whether it is signed in"

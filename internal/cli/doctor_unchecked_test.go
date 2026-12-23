@@ -34,7 +34,7 @@ func TestDoctorListsWhatOnlyTheContainerCanAnswer(t *testing.T) {
 	path, marks := offlineDoctorFixture(t, "#!/bin/sh\necho synthetic-v1\n")
 	rewrite(t, path, func(text string) string {
 		text = strings.Replace(text, "[reporter]\nharness='codex'\nauth='synthetic'\n", "[environments.box]\nbackend='container'\nimage='sha256:"+
-			strings.Repeat("a", 64)+"'\n[reporter]\nharness='codex'\nauth='quiet'\n[auth.quiet]\ntype='env'\nenv={OPENAI_API_KEY='made-up'}\n", 1)
+			strings.Repeat("a", 64)+"'\n[reporter]\nharness='codex'\nauth='quiet'\n[auth.quiet]\ntype='env'\nenv={CODEX_API_KEY='made-up'}\n", 1)
 		text = strings.Replace(text, "id='worker'\n", "id='worker'\nenvironment='box'\n", 1)
 		return text + "[[preflight]]\nname='hosted'\nlocation='host'\nrun='/usr/bin/touch " + filepath.Join(marks, "hosted") + "'\n"
 	})
@@ -55,7 +55,7 @@ func TestDoctorNotFullyCheckedIsNotReadyInJSON(t *testing.T) {
 	offline(t)
 	path := headlessDoctorFixture(t, `['ajx-no-such-program']`, "#!/bin/sh\necho synthetic-v1\n", "", "")
 	rewrite(t, path, func(text string) string {
-		text = strings.Replace(text, "[reporter]\nharness='codex'\nauth='synthetic'\n", "[environments.here]\nbackend='local'\n[reporter]\nharness='codex'\nauth='quiet'\n[auth.quiet]\ntype='env'\nenv={OPENAI_API_KEY='made-up'}\n", 1)
+		text = strings.Replace(text, "[reporter]\nharness='codex'\nauth='synthetic'\n", "[environments.here]\nbackend='local'\n[reporter]\nharness='codex'\nauth='quiet'\n[auth.quiet]\ntype='env'\nenv={CODEX_API_KEY='made-up'}\n", 1)
 		return strings.Replace(text, "id='worker'\n", "id='worker'\nenvironment='here'\nenv={PATH='"+filepath.Dir(path)+":/usr/bin:/bin'}\n", 1)
 	})
 	code, out, diagnostic := run(t, "doctor", path, "--json")
@@ -86,7 +86,7 @@ func TestAStopTakesAHungProbeAlong(t *testing.T) {
 					}
 					path := headlessDoctorFixture(t, identity, "#!/bin/sh\n"+version+"\n", "", "")
 					rewrite(t, path, func(text string) string { // the reporter has nothing to ask, so the cell is asked
-						text = strings.Replace(text, "[reporter]\nharness='codex'\nauth='synthetic'\n", "[reporter]\nharness='codex'\nauth='quiet'\n[auth.quiet]\ntype='env'\nenv={OPENAI_API_KEY='made-up'}\n", 1)
+						text = strings.Replace(text, "[reporter]\nharness='codex'\nauth='synthetic'\n", "[reporter]\nharness='codex'\nauth='quiet'\n[auth.quiet]\ntype='env'\nenv={CODEX_API_KEY='made-up'}\n", 1)
 						if where == "preflight" {
 							text += "[[preflight]]\nname='reach'\nrun='" + hang + "'\n"
 						}
@@ -158,7 +158,7 @@ func TestDoctorRemovesItsScratchFolderAlsoWhenACommandMadeItReadOnly(t *testing.
 	path := headlessDoctorFixture(t, `['/bin/sh','-c','mkdir $HOME/mod && touch $HOME/mod/f && chmod 500 $HOME/mod && echo me']`,
 		"#!/bin/sh\necho synthetic-v1\n", "", "")
 	rewrite(t, path, func(text string) string {
-		text = strings.Replace(text, "[reporter]\nharness='codex'\nauth='synthetic'\n", "[environments.here]\nbackend='local'\n[reporter]\nharness='codex'\nauth='quiet'\n[auth.quiet]\ntype='env'\nenv={OPENAI_API_KEY='made-up'}\n", 1)
+		text = strings.Replace(text, "[reporter]\nharness='codex'\nauth='synthetic'\n", "[environments.here]\nbackend='local'\n[reporter]\nharness='codex'\nauth='quiet'\n[auth.quiet]\ntype='env'\nenv={CODEX_API_KEY='made-up'}\n", 1)
 		return strings.Replace(text, "id='worker'\n", "id='worker'\nenvironment='here'\nenv={PATH='"+filepath.Dir(path)+":/usr/bin:/bin'}\n", 1)
 	})
 	if code, out, diagnostic := run(t, "doctor", path); code != 0 {

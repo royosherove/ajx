@@ -203,8 +203,8 @@ No model is called, and no secret is read or printed.
 
 | Agent | What doctor asks | When it cannot tell (`NOT CHECKED`) |
 |---|---|---|
-| Claude Code | `claude auth status`; with Bedrock `aws sts get-caller-identity` | before version 2.1.325, where asking is not safe; Vertex AI and Foundry without a key; Bedrock without `aws` |
-| Codex | `codex login status`, for `codex-chatgpt` where the saved sign-in lies | a `codex-provider` without a key |
+| Claude Code | `claude auth status`; with Bedrock `aws sts get-caller-identity` | before version 2.1.325, where asking is not safe; Vertex AI and Foundry without a key; Bedrock without `aws`, or with `awsCredentialExport` or `awsAuthRefresh` in its settings |
+| Codex | `codex login status`, for `codex-chatgpt` where the saved sign-in lies | a `codex-provider` without a key; `OPENAI_API_KEY` alone, which newer versions do not read |
 | Kiro CLI | `kiro-cli whoami` | |
 | Cursor Agent | `cursor-agent status` | |
 | Gemini CLI | whether `~/.gemini` is there at all | always, when it is |

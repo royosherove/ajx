@@ -33,6 +33,15 @@ type SignIn struct {
 	Text  string
 }
 
+// AskedAWS is the answer for an identity that aws gave: a failure is open when
+// Claude Code gets its AWS sign-in from its own settings.
+func AskedAWS(q SignInQuery, failed bool) SignIn {
+	if failed && q.Harness.Name() == "claude-code" && !util.Truthy(q.Auth.Base().Conf["identity_cmd"]) && AWSFromSettings(q) {
+		return SignIn{SignInOpen, awsFromSettings}
+	}
+	return SignIn{State: SignInShown}
+}
+
 // ownStatus are the auth types that ask the agent's own status command.
 var ownStatus = map[string]bool{"kiro-login": true, "cursor-login": true}
 
@@ -185,6 +194,23 @@ var (
 	awsSignedOut = regexp.MustCompile(`(?i)credentials|expired|\bsso\b|InvalidClientTokenId|SignatureDoesNotMatch|AuthFailure|config profile .* could not be found|aws (sso )?login`)
 )
 
+// AWSFromSettings reports whether Claude Code gets its AWS sign-in from a command
+// in its own settings: then what aws says is not the answer. Only the names of
+// the settings are looked at.
+func AWSFromSettings(q SignInQuery) bool {
+	folder := util.OrStr(q.Env["CLAUDE_CONFIG_DIR"], filepath.Join(q.Env["HOME"], ".claude"))
+	for _, file := range []string{filepath.Join(folder, "settings.json"), filepath.Join(q.Dir, ".claude", "settings.json"),
+		filepath.Join(q.Dir, ".claude", "settings.local.json")} {
+		settings := util.ReadMap(file)
+		if util.Truthy(settings["awsCredentialExport"]) || util.Truthy(settings["awsAuthRefresh"]) {
+			return true
+		}
+	}
+	return q.passes("--settings")
+}
+
+const awsFromSettings = "`aws sts get-caller-identity` failed, but a command in Claude Code's own settings may sign it in"
+
 func claudeSignIn(q SignInQuery) SignIn {
 	env, here := q.Env, q.Run != nil
 	switch {
@@ -199,6 +225,8 @@ func claudeSignIn(q SignInQuery) SignIn {
 				return SignIn{SignInShown, said}
 			case p.TimedOut || !awsSignedOut.MatchString(p.Output):
 				return SignIn{SignInOpen, "`aws sts get-caller-identity` gave no answer (" + p.Failure() + "): " + said}
+			case AWSFromSettings(q):
+				return SignIn{SignInOpen, awsFromSettings}
 			default:
 				return SignIn{SignInOut, "`aws sts get-caller-identity` failed (" + p.Failure() + "): " + said}
 			}
@@ -207,6 +235,8 @@ func claudeSignIn(q SignInQuery) SignIn {
 			return given("AWS_ACCESS_KEY_ID")
 		}
 		return SignIn{SignInOpen, "Claude Code signs in to Amazon Bedrock with the AWS sign-in, and there is no `aws` program to ask"}
+	case env["CLAUDE_CODE_USE_MANTLE"] != "":
+		return SignIn{SignInOpen, "Claude Code signs in with the AWS sign-in, which AJX does not ask here"}
 	case env["CLAUDE_CODE_USE_VERTEX"] != "":
 		return googleSignIn(q)
 	case env["CLAUDE_CODE_USE_FOUNDRY"] != "":
@@ -278,10 +308,11 @@ func codexSignIn(q SignInQuery) SignIn {
 		}
 		return SignIn{SignInOpen, "AJX does not know whether this model provider needs a sign-in, and has nothing to ask"}
 	}
-	if saved == nil {
-		if v := isSet(q.Env, "CODEX_API_KEY", "OPENAI_API_KEY"); v != "" {
-			return given(v)
-		}
+	if v := isSet(q.Env, "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"); v != "" {
+		return given(v) // it wins over a saved sign-in
+	}
+	if saved == nil && q.Env["OPENAI_API_KEY"] != "" {
+		return SignIn{SignInOpen, "OPENAI_API_KEY is set, and newer Codex versions read only CODEX_API_KEY or a saved sign-in"}
 	}
 	if q.Run == nil {
 		return SignIn{State: SignInOpen}
@@ -334,7 +365,11 @@ func geminiSignIn(q SignInQuery) SignIn {
 	// Every Gemini CLI sign-in leaves this folder; these variables, and a .env file, sign in without it.
 	home := util.OrStr(env["GEMINI_CLI_HOME"], env["HOME"])
 	if here && home != "" && isSet(env, "GOOGLE_GENAI_USE_GCA", "CLOUD_SHELL") == "" && !anyFile(home, ".gemini", ".env") && !anyFile(q.Dir, ".gemini", ".env") {
-		return SignIn{SignInOut, fmt.Sprintf("Gemini CLI was never signed in: there is no %s. Start `gemini` once and sign in", filepath.Join(home, ".gemini"))}
+		text := fmt.Sprintf("Gemini CLI was never signed in: there is no %s. Start `gemini` once and sign in", filepath.Join(home, ".gemini"))
+		if os.Getenv("GEMINI_API_KEY") != "" {
+			text += ", or use your GEMINI_API_KEY with auth = \"gemini-api\""
+		}
+		return SignIn{SignInOut, text}
 	}
 	return SignIn{SignInOpen, "Gemini CLI has no command that says whether it is signed in"}
 }

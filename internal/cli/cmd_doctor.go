@@ -523,7 +523,7 @@ const (
 		"and starts no worker when it fails"
 	whyLater = "`ajx run` asks again in prepare, when that is done, and writes the answer to environment.json; " +
 		"the worker starts either way"
-	whyElsewhere = "Only the place where the worker runs can answer. The run does not ask it either: " +
+	whyElsewhere = "Only the place where the worker runs can answer (this machine, if the runner stays on it). The run does not ask it either: " +
 		"ask it there by hand"
 	whyAsk      = "The run does not ask it either. An `identity_cmd` in the [auth] profile makes doctor ask it"
 	copiesFirst = "a run first copies the sign-in of this auth profile"
@@ -711,7 +711,11 @@ func (q signInAsk) ask(ready bool) (plugin.CommandProbe, builtin.SignIn) {
 	case probe.Checked && own && authProbeFailure(probe) == "":
 		return probe, builtin.SignIn{State: builtin.SignInGiven, Text: "signed in, says its own status command"}
 	case probe.Checked:
-		return probe, builtin.SignIn{State: builtin.SignInShown}
+		in := builtin.AskedAWS(q.SignInQuery, authProbeFailure(probe) != "")
+		if in.State == builtin.SignInOpen {
+			probe = plugin.CommandProbe{}
+		}
+		return probe, in
 	case !ready:
 		return probe, builtin.SignIn{State: builtin.SignInNone}
 	}
@@ -888,6 +892,11 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		}
 		ask := signInAsk{SignInQuery: builtin.SignInQuery{Harness: h, Auth: reporterAuth, Clean: true, Env: envcheck.Effective(envcheck.WorkerView(bare, h, reporterAuth, at)),
 			Binary: h.Base().BinaryName, Dir: filepath.Join(tmp, "reporter"), Run: run}, identityEnv: env, identity: probeAuth}
+		if known := ask.SignInQuery; len(reporterProblems) > 0 && onlySavedSignInMissing(reporterAuth) {
+			if known.Run = nil; builtin.SignInOf(known).State == builtin.SignInGiven {
+				reporterProblems = nil // a key: it needs no saved sign-in
+			}
+		}
 		reporterProbe, reporterSignIn = ask.ask(len(reporterProblems) == 0)
 		r.prove("reporter", h.Name(), reporterSignIn)
 	}
@@ -1126,10 +1135,12 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			ask.identityEnv, asked = savedSignInEnv(auth, eff)
 		}
 		if !offline && (here || asked) { // elsewhere another sign-in answers, but for a copied one
-			if own := ask.SignInQuery; len(probs) > 0 && onlySavedSignInMissing(auth) && !unsigned {
-				own.Clean = false
+			if own := ask.SignInQuery; len(probs) > 0 && onlySavedSignInMissing(auth) && profile == nil {
+				if own.Clean = false; unsigned {
+					own.Run = nil // a clean cell sees no sign-in but the copied one and a key
+				}
 				if builtin.SignInOf(own).State == builtin.SignInGiven {
-					probs = nil // it runs with the person's own configuration, which has a sign-in in another place
+					probs = nil // a key, or the person's own configuration with a sign-in in another place
 				}
 			}
 			authProbe, signIn = ask.ask(len(probs) == 0)

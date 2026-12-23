@@ -179,7 +179,7 @@ improvement loops remain proposals.
 | The agent cannot find AJX | Check the complete skill folder and installation destination, then start a fresh session. Kiro custom agents need a resource entry. |
 | `ajx: command not found` | Open a new terminal, run `export PATH="$HOME/.local/bin:$PATH"`, or invoke `~/.local/bin/ajx` directly. The skill can also invoke its own `bin/ajx`. See [installation](INSTALL.md). |
 | The coordinator runs, but the worker cannot start | Check the separate CLI installation, adapter status, and selected auth route. Run `doctor` on the prepared trial. |
-| `doctor` says `READY ... Not checked: ...` | The sign-in is there. Only a model call can show that the provider still accepts it. |
+| `doctor` says `READY ... Not checked: ...` | A sign-in is there, and only a model call can show that the provider still accepts it; or AJX has no way to ask this agent. |
 | `doctor` says `NOT READY` | Resolve the named prerequisite before launching. Do not bypass it with a prompt instruction. |
 | `doctor` says `NOT FULLY CHECKED` | Some checks are open; the last line names them. Read the `WARNING NOT CHECKED` lines: each names what is open and what checks it. Decide on those, then run. |
 | The local machine cannot enforce a requested restriction | Choose a qualified container profile, or explicitly revise the scope after discussing the access limit. |
