@@ -19,7 +19,7 @@ except ImportError:  # no kernel file lock on this platform
 from . import __version__, envcheck, inputfiles, mdlite, plugins, report_ui
 from .evidence import FINAL_MESSAGE_FILE, final_message
 from .spec import SpecError
-from .util import SKILL_ROOT, now, read_json, sha256_bytes, sha256_file, skill_fingerprint, write_json
+from .util import SKILL_ROOT, now, read_json, sha256_bytes, sha256_file, skill_fingerprint, write_json, write_page
 
 page = report_ui.page
 
@@ -514,7 +514,7 @@ def run_report(run_dir, changed_since=""):
     for key in ("environment", "agent_configuration"):
         artifacts.pop(key, None)
     artifacts.update(profile_artifacts(run_dir))
-    (run_dir / "asks.md").write_text(asks_markdown(run, asks_data, tel), encoding="utf-8")
+    write_page(run_dir / "asks.md", asks_markdown(run, asks_data, tel))
     run["review_status"] = review_status(run_dir, {"journey_provenance": run.get("journey_provenance")})
     run.setdefault("artifacts", {})["pretty_journey"] = "pretty-journey.html"
     journey_path = run_dir / "journey.md"
@@ -530,11 +530,11 @@ def run_report(run_dir, changed_since=""):
                 f"{agent.get('model_id') or agent.get('model_requested') or 'default model'} / {run.get('run_id')}")
     example = bool(run.get("example"))
     body = report_ui.run_body(run, asks_data, summary, digest, bool(journey))
-    (run_dir / "report.html").write_text(page(f"{product.get('name')}: product asks", body, subtitle,
-                                               view="report", example=example), encoding="utf-8")
+    write_page(run_dir / "report.html", page(f"{product.get('name')}: product asks", body, subtitle,
+                                             view="report", example=example))
     body = report_ui.journey_body(run, asks_data, tel, summary, journey)
-    (run_dir / "pretty-journey.html").write_text(page(f"{product.get('name')}: agent journey", body, subtitle,
-                                                       view="journey", example=example), encoding="utf-8")
+    write_page(run_dir / "pretty-journey.html", page(f"{product.get('name')}: agent journey", body, subtitle,
+                                                     view="journey", example=example))
     write_json(run_dir / "run.json", run)  # last: refresh_outcome reads here whether the pages still need it
 
 
@@ -881,13 +881,13 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since):
             listing = "; ".join(f"{x['id']} {x['title']}" for x in a.get("asks") or []) or "none"
             tag = "" if a.get("extraction_status") == "ok" else f" [extraction {a.get('extraction_status', 'missing')}]"
             md.append(f"- **{r['run_id']}** ({len(a.get('asks') or [])}){tag}: {listing}")
-    (out / "matrix.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+    write_page(out / "matrix.md", "\n".join(md) + "\n")
 
     registers = {r["dir"]: read_json(runs_dir / r["dir"] / "asks.json", {"asks": []}) for r in rows}
     body = report_ui.matrix_body(spec, rows, cells, consistency, registers, "\n".join(md), clusters)
-    (out / "index.html").write_text(page(report_ui.overview_title(spec["trial"]["product"], len(rows)), body,
+    write_page(out / "index.html", page(report_ui.overview_title(spec["trial"]["product"], len(rows)), body,
                                         report_ui.overview_subtitle(spec["trial"]["id"], len(rows), len(cells)),
-                                        view="matrix", example=bool(spec["trial"].get("example"))), encoding="utf-8")
+                                        view="matrix", example=bool(spec["trial"].get("example"))))
     return matrix
 
 
