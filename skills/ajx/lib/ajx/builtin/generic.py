@@ -386,6 +386,7 @@ class DockerRunner(Runner):
         super().__init__(conf)
         self.local_transcripts = bool(self.conf.get("local_transcripts", False))
         self._launch_env = None  # the environment docker create ran with: the stop must reach the same daemon
+        self._container = None   # the one this ajx made and has not removed: its record can go with the run folder
         self._unstopped = None   # an unconfirmed stop, kept so one `ajx run` waits for docker once, not at every step
 
     def wrap(self, argv, ctx, env):
@@ -447,6 +448,7 @@ class DockerRunner(Runner):
             except OSError:
                 _docker(env, 10, "rm", "-f", "-v", cid)
                 raise
+            self._container = cid
         return ["docker", "start", "-a", "-i", cid]
 
     def stop_worker(self, ctx):
@@ -456,7 +458,7 @@ class DockerRunner(Runner):
             return self._unstopped
         path = _docker_record(ctx)
         try:
-            cid = json.loads(path.read_text(encoding="utf-8"))["id"]
+            cid = self._container or json.loads(path.read_text(encoding="utf-8"))["id"]
         except FileNotFoundError:
             return None
         except (OSError, ValueError, KeyError, TypeError):
@@ -479,6 +481,7 @@ class DockerRunner(Runner):
                         last = rm_err
                 elif "no such container" in err.lower():
                     path.unlink(missing_ok=True)
+                    self._container = None
                     return {"confirmed": True, "container": cid, "status": status}
                 else:
                     last = err

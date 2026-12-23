@@ -55,9 +55,12 @@ type Run struct {
 	goctx           context.Context
 	signInGone      func()           // ends holdsSignIn
 	prepared        bool             // by this process: it saw the person's sign-ins before the agent ran
+	gitAsked        bool             // whether git leaves the run folder out is settled
 	authCleaned     bool             // the auth plugin's own cleanup was called: once per copy
 	checkLeftovers  []*util.Leftover // what the checks left running
 	wanted          []string         // the stages of this call
+	madeIn          string           // the run folder the attempt was made in, when it is not this one now (place.go)
+	copied          bool             // this folder is a copy: the worker, folders and resources belong to madeIn
 }
 
 // NewRun loads (or starts) the state of one attempt.
@@ -129,6 +132,7 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 		return nil, spec.Errorf("%s: state.json is missing stage history for an existing attempt; refusing to replay it", r.RunID)
 	}
 	r.State = state
+	r.settlePlace()
 	if !readOnly {
 		if r.Harness, err = spec.HarnessFor(sp, util.S(cell["harness"])); err != nil {
 			return nil, err
@@ -194,7 +198,17 @@ func nilIfEmpty(m M) any {
 
 // ------------------------------------------------------------------ state
 
-func (r *Run) save() error { return util.WriteJSON(r.StatePath, r.State) }
+func (r *Run) save() error {
+	if err := r.ownFolder(); err != nil {
+		return err
+	}
+	if err := util.WriteJSON(r.StatePath, r.State); err != nil || r.gitAsked {
+		return err
+	}
+	r.gitAsked = true // after the state: a folder with another file and no state is a damaged attempt
+	_, err := util.OwnFolder{Ours: true, Top: r.OutDir, Siblings: true}.Make(r.RunDir)
+	return err
+}
 
 func (r *Run) stages() M {
 	st := util.Map(r.State["stages"])
@@ -458,7 +472,7 @@ func (r *Run) stagePrepare() error {
 		return runtimeErr("harness binary %s not found on PATH", binaryRepr(r.Harness))
 	}
 	root := util.S(util.Get(r.Spec, "trial", "workspace_root"))
-	if err := os.MkdirAll(root, 0o755); err != nil {
+	if err := util.AgentFolders(root, nil); err != nil {
 		return err
 	}
 	if util.Truthy(r.State["paths"]) { // ajx was killed in an earlier prepare: its folders are about to be forgotten
@@ -483,6 +497,14 @@ func (r *Run) stagePrepare() error {
 		paths["home_dir"] = resolvePath(filepath.Join(signInRoot, randHex()))
 		r.State["environment_contract_sha256"] = r.ContractSHA256
 	}
+	var agents []string
+	for _, k := range keys[1:] {
+		agents = append(agents, util.S(paths[k]))
+	}
+	r.State["host_dir"] = resolvePath(filepath.Join(signInRoot, randHex())) // made when a host command first needs it
+	if err := util.AgentFolders(root, append(agents, util.S(r.State["host_dir"]))); err != nil {
+		return err
+	}
 	r.State["paths"] = paths
 	files := []any{}
 	marks := util.SignInMarks()
@@ -493,6 +515,7 @@ func (r *Run) stagePrepare() error {
 	}
 	r.prepared = true
 	r.State["sign_in_files"] = files // where, never what: a later ajx can tell whether one is gone
+	r.madeIn, r.copied = "", false   // a new attempt, made here
 	owned := []any{}
 	r.State["owned_paths"] = owned
 	if err := r.save(); err != nil {
@@ -549,6 +572,7 @@ func (r *Run) stagePrepare() error {
 		if err := copyTree(fixture, workspace, leaveOut); err != nil {
 			return err
 		}
+		r.State["fixture_in_git"] = util.InRepository(fixture)
 	}
 	ctx := r.Ctx()
 	var problems []string
@@ -897,7 +921,7 @@ func (r *Run) stageExecute() error {
 	if util.Truthy(proc["argument_problem"]) {
 		r.Log(fmt.Sprintf("[%s] %s", r.RunID, envcheck.WorkerProblem(r.State)))
 	}
-	if !exists(r.processRecordPath()) {
+	if !util.Launched(r.processRecordPath()) {
 		// The live call returned without entering the process launcher.
 		delete(merged, "process_record")
 		r.State["worker_cleanup"] = M{"status": "not_started", "confirmed": true,
@@ -1634,6 +1658,13 @@ func (r *Run) leaveNoSignIn() {
 	} else if err != nil {
 		r.Log(fmt.Sprintf("[%s] a copy of the sign-in may still be in %s; delete it there: %v", r.RunID, util.S(r.paths()["config_dir"]), err))
 	}
+	if util.Get(r.State, "teardown", "status") == "ok" || r.done("teardown") && len(util.List(r.Spec["teardown"])) == 0 {
+		// With --keep-workspace no archive does it; a failed teardown needs it again.
+		if err := r.removeHostContext(); err != nil {
+			r.Log(fmt.Sprintf("[%s] a sign-in made by a host command may still be in %s; delete it there: %v",
+				r.RunID, util.OrStr(util.S(r.State["host_dir"]), filepath.Join(r.RunDir, "host-environment")), err))
+		}
+	}
 	// A killed ajx left it; this run holds the lock.
 	for _, dir := range reporterFolders(r.RunDir) {
 		log := func(m string) { r.Log(fmt.Sprintf("[%s] %s", r.RunID, m)) }
@@ -1781,8 +1812,70 @@ func callCleanup(a plugin.Auth, ctx *plugin.Ctx) (err error) {
 	return a.Cleanup(ctx)
 }
 
-// stageArchive moves the workspace and harness config under the run dir so
-// later workers cannot discover them; purges copied credentials; drops
+// removeHostContext removes the home and config folders of the commands that
+// ran on the host (HostEnv).
+func (r *Run) removeHostContext() error {
+	for _, hostContext := range []string{filepath.Join(r.RunDir, "host-environment"), util.S(r.State["host_dir"])} { // the first is that of an older ajx
+		if r.EnvironmentProfile == nil || hostContext == "" || r.copied && hostContext == r.State["host_dir"] || !exists(hostContext) {
+			continue
+		}
+		if st, err := os.Lstat(hostContext); err == nil && st.Mode()&os.ModeSymlink != 0 {
+			return runtimeErr("host check context was replaced by a symlink; refusing to archive it")
+		}
+		if err := removeOwnTree(hostContext); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// keptFiles are the files of the agent's home and config folder that a report
+// is made from, per folder and relative to it. A harness names what its
+// Normalize reads (Transcripts), or the transcript_path it returned.
+func (r *Run) keptFiles() (map[string]map[string]bool, error) {
+	var named []string
+	if h, ok := r.Harness.(interface{ Transcripts(*plugin.Ctx) []string }); ok {
+		named = h.Transcripts(r.Ctx())
+	}
+	for _, name := range []string{"telemetry.execute.json", "telemetry.narrate.json"} {
+		tel, err := ReadJSON(filepath.Join(r.RunDir, name), nil)
+		if err != nil {
+			return nil, err
+		}
+		named = append(named, util.S(util.Map(tel)["transcript_path"]))
+	}
+	kept := map[string]map[string]bool{}
+	for _, key := range []string{"config_dir", "home_dir"} {
+		kept[key] = map[string]bool{}
+		for _, root := range []string{util.S(r.paths()[key]), util.S(r.archived()[key])} {
+			for _, path := range named {
+				if rel, below := strings.CutPrefix(path, root+"/"); below && root != "" {
+					kept[key][rel] = true
+				}
+			}
+		}
+	}
+	return kept, nil
+}
+
+// prune removes from src all but the files in keep, and src itself when none
+// is left.
+func prune(src string, keep map[string]bool) (kept bool, err error) {
+	dir, err := openDirectoryNofollow(src)
+	if err != nil {
+		return false, err
+	}
+	kept, err = pruneTree(dir.root, keep, "")
+	dir.Close()
+	if err != nil || kept {
+		return kept, err
+	}
+	return false, os.Remove(src)
+}
+
+// stageArchive moves the workspace, and what a report is made from of the
+// agent's home and config folder, under the run dir so later workers cannot
+// discover them; removes the rest of both, which can hold any sign-in; drops
 // package caches; repoints evidence paths.
 func (r *Run) stageArchive() error {
 	r.stopCheckLeftovers() // a stop can come before the teardown began
@@ -1810,12 +1903,37 @@ func (r *Run) stageArchive() error {
 	if err := r.settleSignIns(true); err != nil { // nothing goes into the output folder before
 		return runtimeErr("%s", err)
 	}
-	var left, differs []string
+	var left, differs, unpruned []string
+	keptFiles, err := r.keptFiles()
+	if err != nil {
+		return err
+	}
+	stays, err := r.leaveOut()
+	if err != nil {
+		return err
+	}
 	for _, pair := range [][2]string{{"workspace", "workspace"}, {"config_dir", "harness-config"}, {"home_dir", "agent-home"}} {
 		key, dest := pair[0], pair[1]
 		src := util.S(paths[key])
 		if src == "" || !r.ownedPath(src) || !exists(src) {
 			continue
+		}
+		if key == "workspace" && stays {
+			moved[key] = src
+			continue
+		}
+		if keep, ok := keptFiles[key]; ok {
+			kept, err := prune(src, keep)
+			if err != nil {
+				reason := err.Error()
+				if pe := (*os.PathError)(nil); errors.As(err, &pe) {
+					reason = pe.Path + ": " + pe.Err.Error()
+				}
+				unpruned = append(unpruned, fmt.Sprintf("%s (%s)", src, reason))
+			}
+			if err != nil || !kept {
+				continue
+			}
 		}
 		target := filepath.Join(r.RunDir, dest)
 		// A recorded copy is complete: an earlier archive made it and then could not
@@ -1826,7 +1944,8 @@ func (r *Run) stageArchive() error {
 		if !copied {
 			if lexists(target) {
 				// A copy the state does not know. Remove it only when nothing is in it
-				// that the folder coming in lacks (a retried prepare); else keep it.
+				// that the folder coming in lacks (a retried prepare); else keep it. A name
+				// is not enough: it can be the result of another worker.
 				if treeCovers(src, target, false) {
 					if err := removeOwnTree(target); err != nil {
 						return err
@@ -1840,14 +1959,14 @@ func (r *Run) stageArchive() error {
 					if err := r.save(); err != nil {
 						return err
 					}
-					r.Log(fmt.Sprintf("[%s] archive: an earlier copy holds files the folder coming in lacks; kept it as %s", r.RunID, aside))
+					r.Log(fmt.Sprintf("[%s] archive: an earlier copy holds files the folder coming in lacks or has otherwise; kept it as %s", r.RunID, aside))
 				}
 			}
 			var err error
 			if copied, err = moveTree(src, target); err != nil {
 				message := fmt.Sprintf("could not move %s into the run folder: %s. That folder is untouched.", src, pyMessage(err))
-				if len(left)+len(differs) > 0 {
-					message += " Also: " + archiveLeftMessage(left, differs)
+				if len(left)+len(differs)+len(unpruned) > 0 {
+					message += " Also: " + archiveLeftMessage(left, differs, unpruned)
 				}
 				return runtimeErr("%s", message)
 			}
@@ -1874,21 +1993,14 @@ func (r *Run) stageArchive() error {
 	if cache := util.S(paths["cache_dir"]); cache != "" && exists(cache) && r.ownedPath(cache) {
 		_ = os.RemoveAll(cache)
 	}
-	hostContext := filepath.Join(r.RunDir, "host-environment")
-	if r.EnvironmentProfile != nil && exists(hostContext) {
-		if st, err := os.Lstat(hostContext); err == nil && st.Mode()&os.ModeSymlink != 0 {
-			return runtimeErr("host check context was replaced by a symlink; refusing to archive it")
-		}
-		if err := os.RemoveAll(hostContext); err != nil {
-			return err
-		}
+	if err := r.removeHostContext(); err != nil {
+		return err
 	}
 	r.State["archived"] = moved
 	if err := r.save(); err != nil {
 		return err
 	}
 	// evidence pointers recorded before the move
-	configDir, movedConfig := util.S(paths["config_dir"]), util.S(moved["config_dir"])
 	for _, name := range []string{"telemetry.execute.json", "telemetry.narrate.json", "run.json"} {
 		v, err := ReadJSON(filepath.Join(r.RunDir, name), nil)
 		if err != nil {
@@ -1905,9 +2017,12 @@ func (r *Run) stageArchive() error {
 		}
 		for _, holder := range holders {
 			old := util.S(holder["transcript_path"])
-			if old != "" && configDir != "" && strings.HasPrefix(old, configDir) && movedConfig != "" {
-				holder["transcript_path"] = movedConfig + old[len(configDir):]
-				changed = true
+			for _, key := range []string{"config_dir", "home_dir"} {
+				from, to := util.S(paths[key]), util.S(moved[key])
+				if old != "" && from != "" && strings.HasPrefix(old, from) && to != "" {
+					holder["transcript_path"] = to + old[len(from):]
+					changed = true
+				}
 			}
 		}
 		if changed {
@@ -1916,16 +2031,22 @@ func (r *Run) stageArchive() error {
 			}
 		}
 	}
-	if len(left)+len(differs) > 0 {
-		return runtimeErr("%s", archiveLeftMessage(left, differs))
+	if len(left)+len(differs)+len(unpruned) > 0 {
+		return runtimeErr("%s", archiveLeftMessage(left, differs, unpruned))
 	}
 	return nil
 }
 
 // archiveLeftMessage says what a finished copy left behind (Python
 // runner._archive_left_message).
-func archiveLeftMessage(left, differs []string) string {
+func archiveLeftMessage(left, differs, unpruned []string) string {
 	var parts []string
+	if len(unpruned) > 0 {
+		parts = append(parts, "ajx keeps nothing of the agent's own home and config folder but the transcript a report is made "+
+			"from, and could not remove the rest: "+strings.Join(unpruned, ", ")+". It stays there, outside the reports, and "+
+			"can hold a sign-in. Take out what is yours; then remove it, or make it removable (files made by another user, "+
+			"such as root in a container, need that user) and run the trial again with `--stages archive`.")
+	}
 	if len(left) > 0 {
 		parts = append(parts, "a complete copy is in the run folder, but the original could not be removed: "+
 			strings.Join(left, ", ")+". Nothing is lost. To finish, make the original removable (`chmod -R u+w` for "+

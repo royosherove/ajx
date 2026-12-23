@@ -466,6 +466,9 @@ func globQuote(path string) string { return globMeta.Replace(path) }
 // signInTrees are the folders of this attempt that an agent wrote to.
 func (r *Run) signInTrees() (trees []signInTree) {
 	for _, key := range []string{"config_dir", "home_dir", "workspace", "cache_dir"} {
+		if r.copied && util.S(r.archived()[key]) == "" {
+			continue // it belongs to the folder this one is a copy of
+		}
 		if original := util.S(r.paths()[key]); original != "" && r.ownedPath(original) {
 			tree := signInTree{path: util.OrStr(util.S(r.archived()[key]), original)}
 			if copier, ok := r.Auth.(plugin.SignInCopier); ok && key == "config_dir" {
