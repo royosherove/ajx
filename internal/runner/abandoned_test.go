@@ -10,6 +10,33 @@ import (
 	"github.com/royosherove/ajx/internal/util"
 )
 
+// A run whose .lock was removed still holds its second lock.
+func TestARunWithoutItsLockFileIsNotAbandoned(t *testing.T) {
+	out := t.TempDir()
+	lock, err := AcquireMatrixLock(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := filepath.Join(out, "runs", "a-r1")
+	state := M{"stages": M{"execute": M{"status": "running", "started_at": util.Now()}}}
+	if err := util.WriteJSON(filepath.Join(run, "state.json"), state); err != nil {
+		t.Fatal(err)
+	}
+	for _, content := range []string{"-", ""} {
+		os.Remove(filepath.Join(out, ".lock"))
+		if content != "-" {
+			os.WriteFile(filepath.Join(out, ".lock"), []byte(content), 0o644)
+		}
+		if found := AbandonedAttempt(run, state); found != nil {
+			t.Errorf(".lock %q: a live run is called abandoned: %+v", content, found)
+		}
+	}
+	lock.Close()
+	if AbandonedAttempt(run, state) == nil {
+		t.Error("nobody holds the folder, and the attempt still counts as running")
+	}
+}
+
 // Only a lock that an ajx at work could hold keeps a "running" stage running.
 func TestAbandonedAttempt(t *testing.T) {
 	const began = "2026-01-02T10:00:00.000Z"

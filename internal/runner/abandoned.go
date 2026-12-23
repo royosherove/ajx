@@ -88,15 +88,14 @@ func runningStage(state M) (stage, began string) {
 }
 
 // stageLeft: no ajx that could have begun a stage at that time holds the
-// output folder now. A lock of another machine proves nothing.
+// output folder now, by its .lock or by the second lock of a run whose folder
+// was removed. A lock of another machine proves nothing.
 func stageLeft(out, began string) bool {
-	path := filepath.Join(out, ".lock")
-	if info, err := os.Lstat(path); err != nil {
-		return os.IsNotExist(err)
-	} else if info.Size() == 0 {
-		return true
+	info, statErr := os.Lstat(filepath.Join(out, ".lock"))
+	lock, err := LockRecord(out)
+	if lock == nil {
+		return err == nil && (statErr == nil || os.IsNotExist(statErr)) || statErr == nil && info.Size() == 0
 	}
-	lock := util.ReadMap(path)
 	if util.S(lock["host"]) != hostname() || hostname() == "" {
 		return false
 	}

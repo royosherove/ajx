@@ -307,12 +307,15 @@ def _pid_alive(pid):
         return True
 
 
-def acquire_lock(out_dir):
+def acquire_lock(out_dir, named=None):
     """One ajx per matrix directory: a second run would mark live workers interrupted and
     archive workspaces still in use. The same steps as AcquireMatrixLock in internal/runner/lock.go:
     a kernel lock is held on .lock until release, a stale record is replaced in place, and the
-    file is never removed while acquiring, so no coordinator can remove another one's lock."""
+    file is never removed while acquiring, so no coordinator can remove another one's lock.
+    named: spec.output_name. A link on the path as written can be removed or changed during the run, and a start of
+    the same trial that finds another folder there must still be refused."""
     path = Path(out_dir) / ".lock"
+    names = _output_names(out_dir, named)
     if fcntl is None:
         raise LockedError(f"could not take {path}: this platform has no kernel file lock")
     for _ in range(5):
@@ -359,7 +362,7 @@ def acquire_lock(out_dir):
             _LOCK_FDS[str(path)] = fd
             fd = None
             try:
-                _lock_beside(path)
+                _lock_beside(path, names)
             except LockedError:
                 release_lock(path)
                 raise
@@ -388,17 +391,30 @@ def lock_copied(path, info):
 # A second lock on the same output folder, kept outside of it. The .lock goes when someone removes the folder
 # during a run (`git clean -fdx`, `rm -rf ajx-reports`), and a second run in the new folder would then end the first
 # one's worker. /tmp, not TMPDIR: every start must look in one place. The same file as in internal/runner/lock.go.
+# One file for the folder and one for the trial and its output path as written: when a link that led there is removed or
+# changed, a start comes to another folder, with a free .lock.
 # shortcut: per user and per /tmp, and none where /tmp cannot be written.
 _BESIDE_DIR = "/tmp"
 
 
-def _beside_path(out):
-    return Path(_BESIDE_DIR) / f".ajx-lock-{os.geteuid()}-{sha256_bytes(os.fsencode(os.path.realpath(out)))[:16]}"
+def _beside_path(name):
+    return Path(_BESIDE_DIR) / f".ajx-lock-{os.geteuid()}-{sha256_bytes(os.fsencode(name))[:16]}"
 
 
-def beside_record(out):
-    """The run that goes on although its output folder, and the .lock in it, were removed or replaced, or None."""
-    fd = _open_beside(_beside_path(out), os.O_RDONLY)
+def _output_names(out, named=None):
+    """The names of an output folder's second lock: the folder itself and `named`. Sorted: two starts take them in one
+    order, so that one of them wins."""
+    return sorted({os.path.realpath(out), named or os.path.realpath(out)}, key=os.fsencode)
+
+
+def beside_record(out, named=None):
+    """The run that goes on although its output folder, and the .lock in it, were removed or replaced, or a link
+    that led there was; "output" in it is the folder that run works in. Or None."""
+    return next(filter(None, map(_beside_record, _output_names(out, named))), None)
+
+
+def _beside_record(name):
+    fd = _open_beside(_beside_path(name), os.O_RDONLY)
     if fd is None:
         return None
     try:
@@ -430,31 +446,49 @@ def _open_beside(path, flags):
     return None
 
 
-def live_record(out):
+def live_record(out, named=None):
     """The record of the ajx that runs this output folder now, or None."""
-    info = lock_record(out)
+    info = lock_record(out, named=named)
     return info if info and _record_runs(info) else None
 
 
-def lock_record(out, read=read_json):
-    """The record of the run that holds `out`: that of its .lock, or, when the folder was removed or replaced under
-    a run that goes on, that of the second lock. None: neither. A .lock that is no record is given as it is."""
+def lock_record(out, read=read_json, named=None):
+    """The record of the run that holds `out`: that of its .lock, or, when the folder, or a link that led to it, was
+    removed or replaced under a run that goes on, that of the second lock. None: neither. A .lock that is no record
+    is given as it is."""
     path = Path(out) / ".lock"
     info = read(path, None)
-    if info is None or isinstance(info, dict) and lock_copied(path, info):
-        return beside_record(out)
+    if isinstance(info, dict) and lock_copied(path, info):
+        info = None
+    if info is None or isinstance(info, dict) and not _held_by(path):
+        return beside_record(out, named) or info
     return info
 
 
-def _beside_held(info):
+def _beside_held(out, info):
     if not info:  # it ended just now, or is only looked at
         return "another ajx is running this matrix or has just ended; try again"
-    return (f"another ajx (pid {info.get('pid')}) is still running this matrix: its output folder was removed "
-            "or replaced while it ran; stop it or wait")
+    return (f"another ajx (pid {info.get('pid')}) is still running this matrix{beside_why(out, info)} while it ran; "
+            "stop it or wait")
 
 
-def _lock_beside(lock):
-    path = _beside_path(lock.parent)
+def beside_why(out, info):
+    """Where the run of a second lock's record works, and what happened to `out`."""
+    at = info.get("output")
+    if at and at != os.path.realpath(out):
+        return f" in {at}: a link that led there was removed or changed"
+    return ": its output folder was removed or replaced"
+
+
+def _lock_beside(lock, names):
+    """Take the second lock under each of the names. A caller that is refused releases what was taken."""
+    _BESIDE[str(lock)] = []
+    for name in names:
+        _lock_beside_as(lock, name)
+
+
+def _lock_beside_as(lock, name):
+    path = _beside_path(name)
     for attempt in range(10):
         fd = _open_beside(path, os.O_RDWR | os.O_CREAT)
         if fd is None:
@@ -467,12 +501,12 @@ def _lock_beside(lock):
                 if attempt < 5:
                     time.sleep(0.02)  # status or a page can be looking at it
                     continue
-                raise LockedError(_beside_held(beside_record(lock.parent))) from None
+                raise LockedError(_beside_held(lock.parent, _beside_record(name))) from None
             if not os.path.samestat(os.fstat(fd), os.stat(path)):
                 continue  # its holder removed the name when it ended
             # The record only words a refusal: the kernel lock decides.
             os.ftruncate(fd, 0)
-            os.write(fd, (json.dumps(_record_of_this()) + "\n").encode())
+            os.write(fd, (json.dumps({**_record_of_this(), "output": os.path.realpath(lock.parent)}) + "\n").encode())
             kept = True
         except FileNotFoundError:
             continue
@@ -480,26 +514,24 @@ def _lock_beside(lock):
             return
         finally:
             if kept:
-                _BESIDE[str(lock)] = path, fd
+                _BESIDE[str(lock)].append((path, fd))
             else:
                 os.close(fd)
         return
 
 
-_BESIDE = {}  # lock path -> (path, open handle) of its second lock
+_BESIDE = {}  # lock path -> [(path, open handle)] of its second lock, one for each name
 
 
 def _release_beside(lock):
-    path, fd = _BESIDE.pop(str(lock), (None, None))
-    if fd is None:
-        return
-    try:
-        if os.path.samestat(os.fstat(fd), os.stat(path)):
-            path.unlink()
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
+    for path, fd in _BESIDE.pop(str(lock), ()):
+        try:
+            if os.path.samestat(os.fstat(fd), os.stat(path)):
+                path.unlink()
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
 
 
 def _record_of_this():
@@ -529,17 +561,18 @@ def _held_by(path, locked=False):
     return ""
 
 
-def lock_problem(out_dir):
+def lock_problem(out_dir, named=None):
     """Why a run would refuse out_dir now because another ajx is at work there; "" when it would not. It only
     reads the lock's record."""
     path = Path(out_dir) / ".lock"
     try:
-        if path.lstat().st_size and not lock_copied(path, _lock_record(path)):
-            return _held_by(path)
+        held = path.lstat().st_size and not lock_copied(path, _lock_record(path)) and _held_by(path)
+        if held:
+            return held
     except OSError:
         pass
-    info = beside_record(out_dir)
-    return _beside_held(info) if info else ""
+    info = beside_record(out_dir, named)
+    return _beside_held(out_dir, info) if info else ""
 
 
 def _lock_record(path):
@@ -3009,6 +3042,11 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
     if not recovery and not cleanup_only(stages):
         specmod.fixture_filter(spec)  # refuse a fixture that cannot be copied before anything is made
         refuse_start(spec, only_cells, only_runs, stages)
+    named = spec.get("_output_name")
+    # Asked before the folder is made, which would stand in the way of the link that a person puts back.
+    live = beside_record(out, named) or {}
+    if live.get("output", os.path.realpath(out)) != os.path.realpath(out):
+        raise LockedError(_beside_held(out, live))
     note = util.own_folder(out, ours=util.default_output(out), siblings=True)
     if note:
         log(note)
@@ -3028,7 +3066,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             raise specmod.SpecError(f"unknown attempt id(s) {unknown}; attempts are {known}")
         plan = [(c, r) for c, r in plan if f"{c['id']}-r{r}" in only_runs]
     parallel = int(spec["trial"]["parallel"])
-    lock = acquire_lock(out)
+    lock = acquire_lock(out, named)
     try:
         util.note_originals(spec)
         specmod.note_secrets(spec)

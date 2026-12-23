@@ -62,16 +62,20 @@ def _running(state):
 
 
 def _left(out, began):
-    """No ajx that could have begun a stage at that time holds the output folder now. A lock of another
-    machine proves nothing."""
-    path = out / ".lock"
+    """No ajx that could have begun a stage at that time holds the output folder now, by its .lock or by the
+    second lock of a run whose folder was removed. A lock of another machine proves nothing."""
+    empty = False
     try:
-        if not path.lstat().st_size:
-            return True
-    except OSError as exc:
-        return isinstance(exc, FileNotFoundError)
-    lock, host = runner._lock_record(path), socket.gethostname()
-    if not host or lock.get("host") != host:
+        empty = not (out / ".lock").lstat().st_size
+        lock = runner.lock_record(out)
+    except FileNotFoundError:
+        lock = runner.beside_record(out)
+    except (OSError, ValueError):
+        lock = runner.beside_record(out) if empty else "unreadable"
+    if not lock:
+        return True
+    host = socket.gethostname()
+    if not isinstance(lock, dict) or not host or lock.get("host") != host:
         return False
     try:
         if not lock.get("pid") or not runner._record_runs(lock):

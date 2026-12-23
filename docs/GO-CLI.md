@@ -1086,6 +1086,7 @@ ajx completion fish | source           # fish
 ```sh
 go vet ./... && go test ./...
 AJX_PARITY=1 go test ./internal/parity/ -run Parity -v    # needs Python 3.11+ (AJX_PYTHON to choose)
+python3 -I .github/scripts/run_parity.py                 # the same tests in four processes side by side, as CI runs them
 ```
 
 The parity tests build the Go binary and run both CLIs on synthetic inputs:

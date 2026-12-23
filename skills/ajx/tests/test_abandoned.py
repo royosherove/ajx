@@ -11,8 +11,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 import _guard  # noqa: F401, E402  (no test starts a real agent program)
-from ajx import abandoned, envcheck, worker_owner  # noqa: E402
-from ajx.util import write_json  # noqa: E402
+from ajx import abandoned, envcheck, runner, worker_owner  # noqa: E402
+from ajx.util import now, write_json  # noqa: E402
 
 
 class AbandonedTest(unittest.TestCase):
@@ -48,6 +48,20 @@ class AbandonedTest(unittest.TestCase):
                                   "ajx run 't' --runs a-r1", abandoned.text(found, "a-r1", abandoned.repair(found, plan, "t", temp, "a-r1", True)))
                 write_json(run / "state.json", {"stages": {"execute": {"status": "done"}}})
                 self.assertIsNone(abandoned.look(run, state), "it finished between the two reads")
+
+    def test_a_run_without_its_lock_file_is_not_abandoned(self):  # it still holds its second lock
+        with tempfile.TemporaryDirectory() as temp:
+            run, lock = Path(temp) / "runs" / "a-r1", runner.acquire_lock(temp)
+            run.mkdir(parents=True)
+            state = {"stages": {"execute": {"status": "running", "started_at": now()}}}
+            write_json(run / "state.json", state)
+            for text in (None, ""):
+                (Path(temp) / ".lock").unlink(missing_ok=True)
+                if text is not None:
+                    (Path(temp) / ".lock").write_text(text)
+                self.assertIsNone(abandoned.look(run, state), text)
+            runner.release_lock(lock)
+            self.assertTrue(abandoned.look(run, state))
 
     def test_a_cut_check_takes_the_older_doubt_along(self):  # the same table as internal/envcheck/was_cut_test.go
         doubt = "2 check(s) hit credential errors; the worker reached the time limit"
