@@ -498,6 +498,11 @@ func load(path string, o LoadOpts, read func(string) string) (M, error) {
 		"timeouts must be >= 1 second"); err != nil {
 		return nil, err
 	}
+	if budget := trial["max_budget_usd"]; budget != nil && !cleanupOnly && !o.Reads {
+		if usd, ok := util.Num(budget); !ok || !(usd > 0) || math.IsInf(usd, 0) { // !(usd > 0): NaN too
+			return nil, Errorf("trial.max_budget_usd must be a finite positive number; remove the line for no cap")
+		}
+	}
 	od, err := pathPart(trial["output_dir"])
 	if err != nil {
 		return nil, err

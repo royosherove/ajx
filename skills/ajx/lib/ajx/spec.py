@@ -234,6 +234,10 @@ def _load(path, raw, cleanup_only, readiness, starts):
     _need(trial["repetitions"] >= 1, "trial.repetitions must be >= 1")
     _need(trial["parallel"] >= 1, "trial.parallel must be >= 1")
     _need(trial["timeout_seconds"] >= 1 and trial["narrate_timeout_seconds"] >= 1, "timeouts must be >= 1 second")
+    budget = trial["max_budget_usd"]
+    if budget is not None and starts and not cleanup_only:
+        _need(type(budget) in (int, float) and 0 < budget < float("inf"),   # a bool and nan are no amount
+              "trial.max_budget_usd must be a finite positive number; remove the line for no cap")
     written = base / trial["output_dir"]
     trial["output_dir"] = os.path.realpath(written)   # resolve() of Python 3.11 breaks on a link that leads to itself
     trial["workspace_root"] = str(Path(trial["workspace_root"]).expanduser().resolve())

@@ -12,6 +12,11 @@ import (
 // loadProduct loads a trial of that product and returns its folder and output_dir.
 func loadProduct(t *testing.T, product, more string) (base, output string, err error) {
 	t.Helper()
+	return loadProductWith(t, product, more, LoadOpts{})
+}
+
+func loadProductWith(t *testing.T, product, more string, opts LoadOpts) (base, output string, err error) {
+	t.Helper()
 	base = Resolve(t.TempDir())
 	trial := "[trial]\nid = \"t\"\nproduct = \"" + product + "\"\n" + more + "\n[task]\nprompt_file = \"task.md\"\n" +
 		"[[cells]]\nid = \"a\"\nharness = \"claude-code\"\n"
@@ -20,7 +25,7 @@ func loadProduct(t *testing.T, product, more string) (base, output string, err e
 			t.Fatal(err)
 		}
 	}
-	sp, err := Load(filepath.Join(base, "trial.toml"), LoadOpts{})
+	sp, err := Load(filepath.Join(base, "trial.toml"), opts)
 	if err != nil {
 		return base, "", err
 	}
