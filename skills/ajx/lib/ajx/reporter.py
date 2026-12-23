@@ -134,6 +134,7 @@ def _reporter_call(spec, run_dir, stage, prompt, schema=None):
         recorded = {"places": held_sign_in.record(places)}
         if private and hasattr(ctx["auth"], "sign_in_source") and os.path.lexists(private.path / "auth.json"):
             recorded["copy_of"] = str(ctx["auth"].sign_in_source())
+            recorded["copy_mark"] = held_sign_in.file_mark(private.path / "auth.json")
         with held_sign_in.mark_at_work(ctx["workspace"] / held_sign_in.AT_WORK, recorded):
             result = harness.report(ctx, prompt, schema)
     except BaseException as exc:
