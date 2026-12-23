@@ -18,7 +18,7 @@ class Node {
   }
   append(child) { this.children.push(child); }
   setAttribute(name, value) { this.attributes[name] = value; }
-  addEventListener() {}
+  addEventListener(name, fn) { this[`on${name}`] = fn; }
   set textContent(value) {
     this.text = String(value);
     this.children = [];
@@ -42,16 +42,17 @@ function components() {
     "return { supported, render, stageLine, verify(s, r) { L.s = s; return verifySection(s, r); } };");
   script = script.replace(moduleReturn, "return { supported, render, outcome };");
   // The Plan tab's pure helpers: what the short list and the Start card say.
-  const shared = "shared: { envName,";
+  const shared = "shared: { changedAreas, envName,";
   assert.equal(script.split(shared).length, 2, "expected the Plan module's shared helpers");
-  script = script.replace(shared, "plan: { warnLines, gloss, totalText, budgetHint, simulated, warnKind, popRoof, cleanItem, ownSetup }, " + shared);
-  script += "\nglobalThis.components = { pageState: ui, exportRow, promptCard, settingsMoved, mustAccept, restartPlan, restartFailed, stopWords, processCard, runStage, stageStatus, verificationBadge, verificationWarning, verifyText, modelHint, Live, Results, Coach };\n})();";
+  script = script.replace(shared, "plan: { warnLines, gloss, totalText, budgetHint, simulated, warnKind, popRoof, cleanItem, ownSetup, wdiffs, unread }, " + shared);
+  script += "\nglobalThis.components = { pageState: ui, planChanges, holdNotice, ownWrite, markPlanSeen, changedLines, startState, runAgainBox, droppedNotice, owedReports, exportRow, promptCard, settingsMoved, mustAccept, restartPlan, restartFailed, stopWords, processCard, runStage, stageStatus, verificationBadge, verificationWarning, verifyText, modelHint, Live, Results, Coach };\n})();";
   const context = {
     Node, URLSearchParams, location: { hash: "" },
-    sessionStorage: { getItem: () => null },
+    sessionStorage: { getItem: () => null, setItem() {} }, fetch: () => Promise.reject(new Error("no network here")),
     document: { createElement: (tag) => new Node(tag), createTextNode: (text) => new Node("#text", text) },
   };
   vm.runInNewContext(script, context, { filename: file, timeout: 1000 });
+  context.components.context = context;
   return context.components;
 }
 
@@ -80,13 +81,15 @@ test("shared stage lookup preserves absent and first matching stage behavior", (
 test("shared verification badges retain every label, tone, and count", () => {
   for (const [outcome, label, tone] of [
     ["succeeded", "Verified", "good"], ["partial", "Some checks failed", "warn"],
-    ["failed", "Checks failed", "bad"], ["not_run", "No checks", ""],
-    ["worker_failed", "Not verified: the worker failed", "warn"], ["unrecognized", "unrecognized", ""],
+    ["failed", "Checks failed", "bad"], ["not_run", "Could not check", ""],
+    ["worker_failed", "Not verified: the worker failed", "warn"],
+    ["check_cut", "Not verified: the last check has not finished", "warn"], ["unrecognized", "unrecognized", ""],
   ]) {
     const badge = ui.verificationBadge(verify(outcome));
     assert.equal(badge.className, "badge " + tone);
     assert.equal(badge.textContent, `${label} (1/2)`);
   }
+  assert.equal(ui.verificationBadge({ outcome: "not_run", passed: 0, total: 0 }).textContent, "No checks (0/0)");
 });
 
 test("classic and live views render the same badge and credential warning", () => {
@@ -124,11 +127,108 @@ test("Results keeps stricter failed-start and credential-error outcomes", () => 
   r.result = { timed_out: true };
   assert.equal(ui.Results.outcome(s, r)[0], "warn");
   assert.match(ui.Results.outcome(s, r)[2], /^Not verified: the worker reached the time limit/);
+  v.outcome = "check_cut";
+  assert.match(ui.Results.outcome(s, r)[2], /^Not verified: the last check has not finished/);
+  v.outcome = "worker_failed";
   r.result = { error: "boom" };
   assert.match(ui.Results.outcome(s, r)[2], /^Not verified: the worker stopped with an error/);
   r.verify = null;
   r.stages = [{ name: "verify", status: "error" }];
   assert.match(ui.Results.outcome(s, r)[2], /checks failed to run/);
+});
+
+// ---------------------------------------------------------------- one yes, what it starts
+const SHA = (c) => c.repeat(64);
+const parts = (over = {}) => ({ trial: "t1", prompt: "p1", files: "f1", plugins: "g1", ...over });
+function idle(over = {}) {
+  return { trial: { path: "/t/trial.toml", short: "t/trial.toml", sha256: "t1" }, process: { state: "idle" }, readiness: {}, locks: {}, runs: [],
+           plan: { sha: SHA("a"), complete: true, approval: { state: "none" }, parts: parts() },
+           output: { started: 0, planned: 1, complete: 0, attempts_exist: false, unstarted: [], to_start: [], run_again: { same_folder: [], fresh_folder: [] } },
+           plan_model: { ...planModel(["claude-code"], "claude-code"), checks: [] }, ...over };
+}
+const press = (s, name) => {  // the question a Run again button asks, answered with no
+  const asked = [];
+  ui.context.confirm = (text) => { asked.push(text); return false; };
+  const button = descendants(ui.runAgainBox(s)).find((n) => n.tag === "button" && n.textContent === name);
+  button.onclick();
+  return asked[0];
+};
+
+test("Run again names each agent it starts, and those it leaves", () => {
+  const s = idle({ runs: [{ id: "a-r1", planned: true, started: true, complete: true }] });
+  Object.assign(s.output, { started: 1, planned: 3, attempts_exist: true, to_start: ["a-r2", "a-r3"], run_again: { same_folder: ["a-r4"], fresh_folder: ["a-r1", "a-r2", "a-r3"] } });
+  const here = press(s, "Run again here");
+  assert.match(here, /This starts 1 agent \(a-r4\)\. Model calls: 1 worker run, then up to 3 for the report, and 1 that compares the attempts\./);
+  assert.match(here, /Not started by this: a-r2, a-r3, left from before\. Resume starts them\./);
+  assert.match(press(s, "Run again in a fresh folder"), /This starts 3 agents \(a-r1, a-r2, a-r3\)\. Model calls: 3 worker runs, then up to 9 for the reports, and 1/);
+  s.output.run_again.same_folder = ["a-r4", "b-r4"];
+  assert.match(press(s, "Run again here"), /This starts 2 agents \(a-r4, b-r4\), one new attempt for each worker\./);
+  const resume = ui.startState({ ...s, output: { ...s.output, resumable: true } });
+  assert.equal(resume.label, "Resume: 2 attempt(s) left");
+  assert.match(resume.reason, /^Starts 2 agents \(a-r2, a-r3\)\./);
+});
+
+test("Start says how many agents and model calls it asks for", () => {
+  const s = idle();
+  s.output.to_start = ["a-r1", "a-r2"];
+  assert.match(ui.startState(s).calls, /^This starts 2 agents \(a-r1, a-r2\)\. Model calls: 2 worker runs, then up to 6 for the reports, and 1 that compares/);
+  s.plan_model = planModel(["console-demo"]);
+  assert.match(ui.startState(s).calls, /costs nothing/);
+});
+
+test("Start waits after a change the person has not seen, and says what changed", () => {
+  const page = ui.pageState, first = idle();
+  page.tab = "plan";
+  ui.markPlanSeen(first);
+  assert.equal(page.seenPlan, SHA("a"));
+  assert.equal(ui.startState(first).disabled, false);
+  page.seen.contents = { sha: SHA("a"), trial: "[[verify]]\nrun = \"cmp a b\"\n", prompt: "Do it.\n", files: { "a.json": "1", "b.json": "2" }, plugins: {} };
+  const next = idle({ plan: { ...first.plan, sha: SHA("b"), parts: parts({ trial: "t2", prompt: "p2", files: "f2" }) } });
+  page.nowContents = { sha: SHA("b"), trial: "[[verify]]\nrun = \"true\"\n", prompt: "Do it.\nAnd delete all.\n", files: { "a.json": "9", "c.sh": "3" }, plugins: {} };
+  ui.markPlanSeen(next);
+  assert.equal(page.seenPlan, SHA("a"), "a poll does not count as a look");
+  const held = ui.startState(next);
+  assert.equal(held.disabled, true);
+  assert.match(held.reason, /changed since you looked/);
+  const notice = ui.holdNotice(next);
+  for (const words of [/The task text changed\./, /\+ And delete all\./, /- run = "cmp a b"\n\+ run = "true"/, /a\.json changed, b\.json was removed, c\.sh was added/]) assert.match(notice.textContent, words);
+  assert.doesNotMatch(notice.textContent, /plugins changed/);
+  assert.ok("disabled" in descendants(ui.runAgainBox({ ...next, output: { ...next.output, attempts_exist: true } })).find((n) => n.textContent === "Run again here").attributes);
+  // While a start is checked nothing can be pressed.
+  assert.equal(ui.holdNotice({ ...next, process: { state: "checking" } }), null);
+  assert.match(notice.textContent, /The change was not made on this page/);
+  // A save made on this page is the person's own; one more change by somebody else is not.
+  ui.ownWrite("trial", "t1", "t2");
+  ui.ownWrite("prompt", "p1", "p2");
+  const mine = idle({ plan: { ...next.plan, parts: parts({ trial: "t2", prompt: "p2" }) } });
+  ui.markPlanSeen({ ...mine, plan: { ...mine.plan, parts: parts({ trial: "t2", prompt: "p2", plugins: "g2" }) } });
+  assert.equal(page.seenPlan, SHA("a"));
+  assert.match(ui.holdNotice(next).textContent, /what you saved here together with what changed beside it/, "never says that somebody else made the person's own save");
+  ui.markPlanSeen({ ...mine, plan: { ...mine.plan, parts: parts({ trial: "t9", prompt: "p2" }) } });
+  assert.equal(page.seenPlan, SHA("a"));
+  ui.markPlanSeen(mine);
+  assert.equal(page.seenPlan, SHA("b"));
+  // The same text written again later, by somebody else, is a change.
+  ui.markPlanSeen({ ...mine, plan: { ...mine.plan, sha: SHA("c"), parts: parts({ trial: "t1", prompt: "p1" }) } });
+  ui.markPlanSeen({ ...mine, plan: { ...mine.plan, sha: SHA("d"), parts: parts({ trial: "t2", prompt: "p1" }) } });
+  assert.equal(page.seenPlan, SHA("b"));
+  // A new approval is a look, whoever wrote the plan; one from before the last look is not.
+  const approved = (sha, at) => idle({ plan: { ...first.plan, sha: SHA(sha), parts: parts({ trial: sha }), approval: { state: "valid", at } } });
+  ui.markPlanSeen(approved("e", "10:00"));
+  assert.equal(page.seenPlan, SHA("e"));
+  ui.ownWrite("trial", "e", "t2");
+  ui.markPlanSeen({ ...mine, plan: { ...mine.plan, parts: parts({ trial: "t2" }), approval: { state: "stale", at: "10:00" } } });
+  assert.equal(page.seenPlan, SHA("b"), "the person's own save");
+  ui.markPlanSeen(approved("e", "10:00"));
+  assert.equal(page.seenPlan, SHA("b"), "the approved plan put back by somebody else");
+  page.seenPlan = page.seen = page.nowContents = undefined;
+});
+
+test("a dropped start is told until the next one", () => {
+  assert.equal(ui.droppedNotice(idle()), null);
+  const s = idle({ start_dropped: { at: "2026-01-01T00:00:00Z", reason: "the console was closed before the run began, so nothing was started" } });
+  assert.match(ui.droppedNotice(s).textContent, /Your last start did not happen\.[^]*nothing was started/);
+  assert.equal(ui.droppedNotice({ ...s, process: { state: "running" } }), null);
 });
 
 test("the plan box rules do not reserve tag space or allow a break anywhere", () => {
@@ -188,7 +288,8 @@ test("the header button that ends the console does not read as a stop for the ru
   assert.doesNotMatch(button, /"Stop[^"]*"\)\);$/);
   assert.match(button, /Runs keep going\./, "its hint says what it leaves alone");
   assert.doesNotMatch(button, /this page/, "the tab stays open; 'closing this page' is what the strip below says never stops a run");
-  assert.match(all, /confirm\(`Close this console\?[^`]*Runs keep going\./, "and so does the question it asks");
+  assert.match(all, /: `Close this console\?[^`]*Runs keep going\./, "and so does the question it asks");
+  assert.match(all, /confirm\(drops \? `Close this console now\?[^`]*Closing drops it: nothing starts/, "while a start is still checked it says that closing drops it");
 });
 
 test("a run in progress leaves no warning to accept on the Start card", () => {
@@ -288,7 +389,11 @@ test("the Restart box names the model calls that Restart here makes first", () =
   const box = (s) => descendants(ui.processCard(s)).find((n) => n.attributes["data-key"] === "restart-calls").textContent;
   const s = running({ "a-r1": "execute" }, ["a-r2"]);
   assert.match(box(s), /also finishes the report of each stopped attempt whose worker had started, and that calls the model again/);
-  assert.match(box(s), /also runs the attempts that did not start yet/);
+  s.output.to_start = ["a-r1", "a-r2"];
+  s.output.run_again = { same_folder: ["a-r3"], fresh_folder: ["a-r1", "a-r2"] };
+  const starts = descendants(ui.processCard(s)).find((n) => n.attributes["data-key"] === "restart-starts").textContent;
+  assert.match(starts, /Here starts 2 agents \(a-r2, a-r3\): the new attempt, and 1 that did not start yet\./, "the attempt that runs now is stopped, not started");
+  assert.match(starts, /In a fresh folder starts 2 agents \(a-r1, a-r2\)\./);
   const cleaning = descendants(ui.processCard(running({ "a-r1": "teardown" }, [], ["rm made"]))).find((n) => n.attributes["data-key"] === "restart-cuts");
   assert.match(cleaning.textContent, /can cut it short/, "Restart cuts a running cleanup as Stop does");
   s.plan_model.workers = [{ cli: "console-demo" }];
@@ -309,7 +414,7 @@ test("Restart names the plan the person saw, and is off when the plan changed si
   assert.equal(box.split('act("/api/restart", { mode: ').length, 3);
   assert.equal(box.split(", plan, accept_warnings: ui.acceptWarnings }").length, 3, "both Restart buttons send the plan");
   assert.ok(box.includes('"data-key": "restart-plan-changed"'), "the box says why Restart is off");
-  assert.ok(all.includes('if (ui.tab === "plan" && !document.hidden && !anyDirty(s)) ui.seenPlan = s.plan.sha;'), "only a Plan tab on screen that shows the plan on disk counts as seen");
+  assert.ok(all.includes('if (ui.tab !== "plan" || document.hidden) return;'), "only a Plan tab on screen counts as seen");
   // After the person's own restart AJX edits the trial file: the new approval is the plan to name, not the one seen before it.
   const next = "c".repeat(64);
   ui.pageState.seenPlan = sha;
@@ -392,7 +497,7 @@ test("the limit row says how much work Start asks for", () => {
   const two = planModel(["claude-code"]);
   two.workers[0].models = ["sonnet", "opus"];
   assert.match(totalText(two), /^In all: 2 runs, at most 10 min/, "one run per compared model");
-  assert.match(budgetHint(planModel(["claude-code"])), /Claude Code stops at this amount\.$/);
+  assert.match(budgetHint(planModel(["claude-code"])), /Claude Code stops at this amount\. It covers the worker's own run, not the model calls for its journey and report\.$/);
   assert.match(budgetHint(planModel(["claude-code", "kiro-cli"])), /other agents ignore it/);
   assert.match(budgetHint(planModel(["kiro-cli"])), /do not enforce a budget/);
 });
@@ -443,6 +548,25 @@ test("every plan setting still has its control in the Plan editor", () => {
   for (const box of ["task", "checks", "run", "reporter", "account", "advanced", "x-in", "x-out"]) has(`row("${box}",`, `the ${box} row`);
   has('row("worker-" + w.id', "a row for each worker");
   has('"data-n": id', "a box for each environment");
+});
+
+test("a setting the agent does not take is no difference between two workers", () => {
+  const H = (name) => ({ name, clean: name === "codex", ignores: { "cursor-agent": ["effort"], codex: [], adapter: ["model"], plugin: null }[name] });
+  const model = (cli, one, two) => ({ workers: [one, two].map((w, i) => ({ id: "w" + i, cli, config: "clean", env: "@local", ...w })),
+                                      envs: [{ id: "@local", kind: "folder" }, { id: "fresh", kind: "profile" }] });
+  const diffs = (...a) => [...ui.Coach.plan.wdiffs(model(...a), H)];
+  assert.deepEqual(diffs("cursor-agent", { effort: "low" }, { effort: "high" }), []);
+  assert.deepEqual(diffs("codex", { effort: "low" }, { effort: "high" }), ["effort"]);
+  assert.deepEqual(diffs("cursor-agent", { config: "clean" }, { config: "user" }), []);
+  assert.deepEqual(diffs("codex", { config: "clean" }, { config: "user" }), ["config"]);
+  assert.deepEqual(diffs("cursor-agent", { effort: "low", model: "a" }, { effort: "high", model: "b" }), ["model"]);
+  assert.deepEqual(diffs("adapter", { model: "a" }, { model: "b" }), []);
+  const args = { extra: { args: ["--model", "{model}"] } };
+  assert.deepEqual(diffs("adapter", { model: "a", ...args }, { model: "b", ...args }), ["model"], "the cell's own args use it");
+  assert.equal(ui.Coach.plan.unread({ cli: "adapter" }, "model", H), true);
+  assert.equal(ui.Coach.plan.unread({ cli: "adapter", ...args }, "model", H), false);
+  assert.deepEqual(diffs("codex", { extra: { note: 1 } }, { extra: { note: 2 } }), []);
+  assert.deepEqual(diffs("plugin", { extra: { note: 1 } }, { extra: { note: 2 } }), ["extra"], "a plugin may read its own keys");
 });
 
 test("the clean item never says a worker starts clean when its agent cannot", () => {

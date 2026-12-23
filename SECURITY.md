@@ -27,11 +27,13 @@ check the account after a cloud trial.
 
 ## Handling output
 
-Reports, raw event streams, identity output, archived workspaces, and harness
-configuration may contain sensitive information. AJX redacts selected credential
-values and removes known credential files, but arbitrary command output and
-task files are not guaranteed to be sanitized. Keep output private and review it
-before sharing. Agent and reporter providers receive the prompts and evidence
+Reports, raw event streams, identity output, archived workspaces, and session
+transcripts may contain sensitive information. AJX redacts selected credential
+values and keeps nothing of the agent's home and configuration folder but the
+transcript a report is made from, but arbitrary command output and
+task files are not guaranteed to be sanitized. AJX has git leave out the output
+folders it makes; see [Git and the output folder](skills/ajx/references/artifacts.md#git-and-the-output-folder).
+Keep output private and review it before sharing. Agent and reporter providers receive the prompts and evidence
 needed for their work.
 
 The repository's committed fixtures are synthetic. Gitleaks runs in CI and can

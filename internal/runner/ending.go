@@ -24,6 +24,9 @@ func EndNow() (wait func(out string, limit time.Duration) (running, cleanup []st
 		for _, path := range found {
 			id := filepath.Base(filepath.Dir(path))
 			state := util.ReadMap(path)
+			if MadeElsewhere(filepath.Dir(path), state) {
+				continue // a copy: its worker and its container belong to the folder it was made in
+			}
 			// A stopped docker client is not a stopped container: the run itself, which still goes on, ends the
 			// agent in there. It says so in its state, or its container record goes.
 			command, agent := container(path, state)

@@ -28,6 +28,9 @@ func graceTrial(t *testing.T, worker, teardown string) (at func(string) string, 
 cat > /dev/null
 echo '{"type":"thread.started","thread_id":"th-1"}'
 ` + strings.ReplaceAll(worker, "$HERE", dir) + `
+cat <<'SAID'
+{"type":"item.completed","item":{"id":"i-1","type":"agent_message","text":"{\"asks\": [], \"journey_errata\": [], \"strengths\": [], \"gates\": [], \"no_obstacles_observed\": true}"}}
+SAID
 echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}'
 `,
 		"trial.toml": `[trial]

@@ -1,0 +1,115 @@
+"""What a worker does with git or a Python environment in its workspace never reaches the repository or the
+environment the starting files came from. The cases are shared with the Go suite (internal/runner)."""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "lib"))
+
+import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables; no real agent program)
+from ajx import envcheck, plugins, runner, spec as specmod  # noqa: E402
+from ajx.base import Harness  # noqa: E402
+
+CASES = json.loads((HERE / "fixtures" / "own_workspace.json").read_text())
+GIT = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", **{f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER")
+       for what, value in (("NAME", "t"), ("EMAIL", "t@example.com"))}}
+
+
+@plugins.register("harness", "own-workspace-idle")
+class Idle(Harness):
+    plugin_name = "own-workspace-idle"
+    binary = "true"
+    clean_supported = True
+
+
+class OwnWorkspaceTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+
+    def fill(self, text):
+        for name, value in (("@R@", str(self.root)), ("@PYTHON@", sys.executable), ("@PATH@", os.environ["PATH"])):
+            text = text.replace(name, value)
+        return text
+
+    def sh(self, command):
+        return subprocess.run(["sh", "-c", command], cwd=self.root, env={**os.environ, **GIT}, capture_output=True, text=True)
+
+    def trial(self, case):
+        folder = self.root / "trial"
+        folder.mkdir()
+        (folder / "task-prompt.md").write_text("x\n")
+        (folder / "work.sh").write_text(f"set -e\n{self.fill(case['work'])}\n")
+        (folder / "trial.toml").write_text(
+            f'[trial]\nid = "t"\nproduct = "p"\nworkspace_root = "{self.root / case.get("workspace_root", "ws")}"\n'
+            f'[task]\nprompt_file = "task-prompt.md"\nfixture_dir = "../{case["fixture"]}"\n'
+            '[[setup]]\nrun = "sh \\"$AJX_TRIAL_DIR/work.sh\\""\n'
+            f'{case.get("trial", "")}[[cells]]\nid = "f"\nharness = "own-workspace-idle"\n')
+        return specmod.load(folder / "trial.toml")
+
+    def test_the_worker_never_reaches_the_persons_own(self):
+        for case in CASES["cases"]:
+            with self.subTest(case["name"]):
+                self.setUp()
+                made = self.sh(self.fill(case["make"]))
+                if made.returncode == 77:
+                    continue
+                self.assertEqual(made.returncode, 0, made.stderr)
+                snapshot = self.fill(CASES["snapshot"]).replace("@PERSONS@", " ".join(case["persons"]))
+                before = self.sh(snapshot).stdout
+                spec = self.trial(case)
+                with mock.patch.dict(os.environ, {**GIT, **{k: self.fill(v) for k, v in case.get("env", {}).items()}}):
+                    runner.run_matrix(spec, stages=["prepare", "teardown", "release", "archive"], synthesize=False,
+                                      log=lambda _: None)
+                    with tempfile.TemporaryDirectory() as tmp:   # doctor's own copy
+                        workspace = envcheck.scratch_workspace(spec, tmp)
+                        self.assertFalse((workspace / ".git").is_file())
+                setup = json.loads(next(self.root.glob("trial/ajx-reports/p/t/runs/*/setup.json")).read_text())
+                self.assertEqual([s["exit_code"] for s in setup], [0], setup)
+                self.assertEqual(self.sh(snapshot).stdout, before)
+                self.doCleanups()
+
+    def test_doctors_commands_use_the_copy(self):
+        case = next(c for c in CASES["cases"] if c["name"] == "active Python environment")
+        self.assertEqual(self.sh(self.fill(case["make"])).returncode, 0)
+        self.trial(case)
+        path = self.root / "trial" / "trial.toml"
+        path.write_text(path.read_text().replace("own-workspace-idle", "idle").replace("[[setup]]", "[[preflight]]")
+                        + '[reporter]\nharness = "idle"\n')
+        (path.parent / "plugins").mkdir()
+        (path.parent / "plugins" / "idle.py").write_text(
+            "from ajx.base import Harness\nfrom ajx.plugins import register\n\n\n@register('harness', 'idle')\n"
+            "class Idle(Harness):\n    plugin_name = 'idle'\n    binary = 'true'\n    clean_supported = can_report = True\n")
+        env = {**os.environ, **{k: self.fill(v) for k, v in case["env"].items()}}
+        done = subprocess.run([sys.executable, "-I", str(HERE.parent / "bin" / "ajx"), "doctor", str(path)], env=env,
+                              capture_output=True, text=True)
+        self.assertRegex(done.stdout, r"preflight .*: ok", done.stdout + done.stderr)
+        self.assertEqual(list((self.root / "proj/.venv").glob("changed-by-*")), [])
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_a_repository_that_cannot_be_copied_stops_the_run_before_the_worker(self):
+        case = next(c for c in CASES["cases"] if c["name"] == "worktree")
+        self.assertEqual(self.sh(self.fill(case["make"])).returncode, 0)
+        spec = self.trial(case)
+        packed = self.root / "repo/.git/objects"
+        packed.chmod(0)
+        self.addCleanup(packed.chmod, 0o755)
+        with self.assertRaisesRegex(RuntimeError, "the worker's git commands would change yours"):
+            with tempfile.TemporaryDirectory() as tmp:
+                envcheck.scratch_workspace(spec, tmp)
+        runner.run_matrix(spec, synthesize=False, log=lambda _: None)
+        state = json.loads(next(self.root.glob("trial/ajx-reports/p/t/runs/*/state.json")).read_text())
+        self.assertEqual(state["stages"]["prepare"]["status"], "error")
+        self.assertNotIn("execute", state["stages"])
+
+
+if __name__ == "__main__":
+    unittest.main()

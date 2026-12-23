@@ -91,7 +91,14 @@ func rerunCI() string {
 }
 
 func cmdCI(ns *Namespace) (int, error) {
+	defer tellSignIn()
 	var rate *float64
+	// A script's unset variable: refused, never the whole trial or a run without the policy.
+	for _, o := range [][2]string{{"cells", "--cells"}, {"policy", "--policy"}, {"min_success_rate", "--min-success-rate"}} {
+		if ns.Has(o[0]) && ns.Str(o[0]) == "" {
+			return 2, usageErr(ns, "argument "+o[1]+": it is empty; give a value, or leave the option out")
+		}
+	}
 	if v := ns.Str("min_success_rate"); v != "" {
 		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
 		if err != nil {
@@ -165,6 +172,7 @@ func cmdCI(ns *Namespace) (int, error) {
 						}
 						appendStep(func(m string) { fmt.Fprintln(Stderr, m) })
 						runner.PurgeSignInsNow()
+						tellSignIn()
 						exit(code)
 					})
 				}

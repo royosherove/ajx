@@ -233,10 +233,13 @@ func Ask(o *Options, x IO) error {
 			o.Dir = def
 		}
 	}
+	if err := askExisting(o, x, run); err != nil || o.KeepTrial {
+		return err
+	}
 	var taskField huh.Field
 	if o.TaskFile != "" {
 		taskField = huh.NewNote().Title("Task file").
-			Description(o.TaskFile + "\nThe supplied prompt will be copied verbatim.")
+			Description(o.TaskFile + "\nThe worker gets this text exactly as it is.")
 	} else {
 		taskField = huh.NewText().Title("What should the user accomplish?").
 			Description("Write it as the customer would ask. Do not mention evaluation, AJX or expected problems.\nEnter: new line · Tab: continue").
@@ -488,9 +491,15 @@ func slug(s string) string { return Slug(s) }
 // Confirm shows the summary and asks to write the files.
 func Confirm(o Options, x IO) (bool, error) {
 	ok := true
+	title, yes := "Write trial.toml and task-prompt.md?", "Write"
+	if dir, err := ResolvePath(o.Dir); err == nil && o.KeepPrompt {
+		title = "Write trial.toml? task-prompt.md stays as it is."
+	} else if there := existing(dir); err == nil && o.Force && len(there) > 0 {
+		title, yes = "Replace "+strings.Join(there, " and ")+" in "+o.Dir+"? What is there now is lost.", "Replace"
+	}
 	form := huh.NewForm(huh.NewGroup(
 		huh.NewNote().Title("Review").Description(Summary(o, false)),
-		huh.NewConfirm().Title("Write trial.toml and task-prompt.md?").Affirmative("Write").Negative("Cancel").Value(&ok),
+		huh.NewConfirm().Title(title).Affirmative(yes).Negative("Cancel").Value(&ok),
 	))
 	if err := x.apply(form).Run(); err != nil {
 		if errors.Is(err, huh.ErrUserAborted) {

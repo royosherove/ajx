@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
@@ -280,4 +282,46 @@ run = "true"
 		t.Fatal(err)
 	}
 	check(sp, true)
+}
+
+// A restarted container: the old ajx was pid 1, and so is this one. Or a
+// stranger has the number now.
+func TestARecordWhoseNumberAnotherProcessHasNowHoldsNobodyUp(t *testing.T) {
+	stranger := exec.Command("/bin/sleep", "60")
+	if err := stranger.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stranger.Process.Kill(); _ = stranger.Wait() }()
+	since, _ := util.ProcessStart(stranger.Process.Pid)
+	for _, c := range []struct {
+		name          string
+		record        M
+		live, refused bool
+	}{
+		{"own number, older ajx", M{"pid": os.Getpid(), "at": util.Now()}, false, false},
+		{"own number", M{"pid": os.Getpid(), "at": util.Now(), "started": "another boot:1"}, false, false},
+		{"a stranger's", M{"pid": stranger.Process.Pid, "at": util.Now(), "started": "another boot:1"}, false, false},
+		{"a stranger's, older ajx", M{"pid": stranger.Process.Pid, "at": "2026-01-01T00:00:00.000Z"}, false, false},
+		{"a run with no kernel lock", M{"pid": stranger.Process.Pid, "at": util.Now()}, true, true},
+		// It ran when the record was made and still does, but the kernel says that it holds nothing.
+		{"a live Go process", M{"pid": stranger.Process.Pid, "at": util.Now(), "started": since, "owner_token": "x"}, true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			out := resolvePath(t.TempDir())
+			c.record["host"] = hostname()
+			if err := util.WriteJSON(filepath.Join(out, ".lock"), c.record); err != nil {
+				t.Fatal(err)
+			}
+			if err := LockError(out); (err != nil) != c.live {
+				t.Fatalf("read as live: %v", err)
+			}
+			l, err := AcquireMatrixLock(out)
+			if (err != nil) != c.refused || err != nil && !strings.Contains(err.Error(), "Remove "+filepath.Join(out, ".lock")+" only if") {
+				t.Fatal(err)
+			}
+			if err := l.Close(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }

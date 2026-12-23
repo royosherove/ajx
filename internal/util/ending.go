@@ -142,10 +142,18 @@ func (l *Leftover) killSession() (left []string) {
 	return left
 }
 
+// sessionOf is 0 when the system does not say. Never ask it about pid 0: the answer is the caller's own.
+func sessionOf(pid int) int {
+	sid, _, errno := syscall.RawSyscall(syscall.SYS_GETSID, uintptr(pid), 0, 0)
+	if errno != 0 {
+		return 0
+	}
+	return int(sid)
+}
+
 // workerLeft says what may still run of the worker with this record; "" for nothing.
 func workerLeft(path string, stopErr error) string {
-	var rec ProcessRecord
-	_ = readProcessJSON(path, &rec)
+	rec, _ := readLaunch(path)
 	if stopErr == nil {
 		if len(rec.Left) > 0 {
 			return UnprovenReason(path)

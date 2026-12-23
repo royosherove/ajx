@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -243,10 +246,36 @@ func (r *Run) skip(stage string) bool {
 	if stage == "prepare" && r.setupStarted() && isTerminal(st) {
 		return true
 	}
+	if stage == "prepare" && st == "interrupted" {
+		return SetupMayHaveRun(r.Spec, r.State) // cut before any setup: as after a kill, it is prepared again
+	}
 	if st == "interrupted" && util.Contains(RedoWhenInterrupted, stage) {
 		return false // e.g. Stop during reporting: finish the report instead of leaving it half written
 	}
+	if stage == "extract" && r.asksOwed() || stage == "narrate" && r.journeyOwed() {
+		return false
+	}
 	return st == "done" || st == "interrupted" || (stage == "execute" && st == "error")
+}
+
+// asksOwed: the extract stage reads done, but it holds no answer and there is a journey to ask about. An
+// older ajx called a failed extraction done, also when only the journey was told again later.
+func (r *Run) asksOwed() bool {
+	asks, err := r.readMap("asks.json")
+	status := util.S(asks["extraction_status"])
+	return err == nil && (strings.HasPrefix(status, "failed") || strings.HasPrefix(status, "skipped")) && r.hasJourney()
+}
+
+// journeyOwed: narrate reads done, but the reporter had returned no text. An older ajx called that done.
+func (r *Run) journeyOwed() bool {
+	ran := r.Status("execute") == "done" || r.Status("execute") == "interrupted"
+	return ran && r.State["journey_provenance"] == JourneyUnavailable && isFile(filepath.Join(r.RunDir, "telemetry.execute.json"))
+}
+
+// hasJourney: a journey is told, by the worker or by the reporter.
+func (r *Run) hasJourney() bool {
+	told := util.S(r.State["journey_provenance"])
+	return told != "" && told != JourneyUnavailable && isFile(filepath.Join(r.RunDir, "journey.md"))
 }
 
 // Go runs the wanted stages of this attempt (Python Run.go). ctx cancellation
@@ -259,6 +288,13 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		var refused *StageRefusalError
 		if !((ended || errors.As(err, &refused)) && len(stages) > 0 && !util.Contains(stages, "archive") && r.done("prepare") && !isTerminal(r.Status("narrate"))) {
 			r.leaveNoSignIn()
+		} else if len(util.Map(r.State["archived"])) == 0 { // the process of the next stages would not know it
+			r.noteRenewal(r.liveRoot("config_dir"))
+			for _, key := range []string{"config_dir", "home_dir"} {
+				if dir := r.liveRoot(key); dir != "" {
+					util.KeepOriginal(dir)
+				}
+			}
 		}
 		r.signInGone()
 	}()
@@ -269,7 +305,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			if err == nil {
 				err = syncErr
 			} else {
-				r.Log(fmt.Sprintf("[%s] final run.json update failed: %v", r.RunID, syncErr))
+				r.Log(fmt.Sprintf("[%s] final run.json update failed: %s", r.RunID, pyMessage(syncErr)))
 			}
 		}
 	}()
@@ -277,7 +313,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		ctx = context.Background()
 	}
 	r.goctx = ctx
-	if exists(r.processRecordPath()) {
+	if !r.copied && exists(r.processRecordPath()) {
 		util.NoteRecord(r.processRecordPath()) // what an earlier ajx left of the worker ends with this one too
 	}
 	if util.Truthy(r.Spec["_cleanup_only"]) && !CleanupOnly(stages) {
@@ -303,6 +339,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		if len(unknown) > 0 {
 			return r.State, valueErr("unknown stage(s) %s; stages are %s", pyList(unknown), pyList(Stages))
 		}
+	}
+	if err := r.cleanupCounts(stages, keepWorkspace); err != nil {
+		return r.State, err
 	}
 	if r.setupStarted() && isTerminal(r.Status("prepare")) && !r.done("prepare") && util.Contains(stages, "teardown") {
 		delete(r.stages(), "teardown") // asked for by name: repeat it, also when a signal cut it
@@ -342,7 +381,30 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		if len(blocked) > 0 {
 			return r.State, &StageRefusalError{RunID: r.RunID, Stages: blocked}
 		}
+		if util.Contains(stages, "verify") {
+			if _, refusal := r.checkAgain(); refusal != "" {
+				return r.State, &StageRefusalError{RunID: r.RunID, Stages: []string{"verify"}, Reason: refusal}
+			}
+		}
+		if keepWorkspace { // archive is not done, so its mark stays
+			stages = without(stages, "archive")
+		}
 		if util.Truthy(r.State["archived"]) {
+			if util.Truthy(r.State["left_out"]) && util.Contains(stages, "teardown") && util.Get(r.State, "teardown", "status") == "ok" {
+				r.Log(fmt.Sprintf("[%s] teardown is confirmed and the kept workspace lacks files it may need; nothing is repeated", r.RunID))
+				stages = slices.DeleteFunc(slices.Clone(stages), func(s string) bool { return s == "teardown" })
+				if len(stages) == 0 {
+					return r.State, nil
+				}
+			}
+			if left := util.Strings(r.State["left_out"]); len(left) > 0 && util.Contains(stages, "verify") {
+				r.Log(fmt.Sprintf("[%s] refusing to redo ['verify'] after archive: the kept workspace lacks %s, so a check could "+
+					"give another answer now; the existing results are kept. Add a repetition to check again", r.RunID, leftOutListing(left)))
+				stages = slices.DeleteFunc(slices.Clone(stages), func(s string) bool { return s == "verify" })
+				if len(stages) == 0 {
+					return r.State, nil
+				}
+			}
 			var late, keep []string
 			for _, s := range stages {
 				if util.Contains(NotRedoableAfterArchive, s) {
@@ -359,13 +421,11 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		} else if util.Truthy(r.State["environment_cleanup"]) && util.Contains(stages, "narrate") {
 			r.Log(fmt.Sprintf("[%s] refusing to resume narration after environment release; "+
 				"keeping the existing journey", r.RunID))
-			var keep []string
-			for _, s := range stages {
-				if s != "narrate" {
-					keep = append(keep, s)
-				}
-			}
-			stages = keep
+			stages = without(stages, "narrate")
+		}
+		if len(stages) == 0 { // every named stage was refused; an empty list below means all stages
+			ended = true
+			return r.State, nil
 		}
 		for _, s := range stages { // explicitly requested post-processing stages are redone
 			delete(r.stages(), s)
@@ -376,25 +436,23 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	}
 	var wanted []string
 	for _, s := range Stages {
-		if len(stages) == 0 || util.Contains(stages, s) {
+		if len(stages) == 0 || util.Contains(stages, s) || s == "archive" && util.Truthy(r.State["workspace_waits"]) {
 			wanted = append(wanted, s)
 		}
 	}
 	if keepWorkspace {
-		var keep []string
-		for _, s := range wanted {
-			if s != "archive" {
-				keep = append(keep, s)
-			}
-		}
-		wanted = keep
+		wanted = without(wanted, "archive")
 	}
-	if isTerminal(r.Status("execute")) && !r.done("teardown") && !util.Contains(wanted, "teardown") {
-		wanted = append(wanted, "teardown") // a crash between execute and teardown must still tear down
-	}
+	wanted = r.inOrder(wanted)
 	r.wanted = wanted
+	redo := []string(nil) // checks that were asked again: the report was made with the older ones
+	// A plain rerun that tells the journey or extracts the asks again (they had failed) also does
+	// again what is made from them: finished asks or a finished report would still show the failure.
+	stale := func(stage string) bool {
+		return len(stages) == 0 && (stage == "extract" && r.retold || (stage == "measure" || stage == "render") && r.remade)
+	}
 	for _, stage := range Stages {
-		if !util.Contains(wanted, stage) || r.skip(stage) {
+		if (!util.Contains(wanted, stage) || r.skip(stage) && !stale(stage)) && !util.Contains(redo, stage) {
 			continue
 		}
 		if stage == "archive" && !util.Truthy(r.State["paths"]) {
@@ -403,6 +461,12 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		if !r.ready(stage) {
 			r.Log(fmt.Sprintf("[%s] skip %s: prerequisites %s not reached", r.RunID, stage, pyTuple(Prereqs[stage])))
 			continue
+		}
+		if stage == "verify" {
+			if refusal := r.checksRefused(); refusal != "" { // the checks were cut or broke, and the cleanup ran since
+				r.Log(fmt.Sprintf("[%s] %s", r.RunID, refusal))
+				continue
+			}
 		}
 		var err error
 		if r.interrupted() {
@@ -413,6 +477,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			if err == nil && !r.interrupted() {
 				err = r.mark(stage, "done", nil)
 			}
+		}
+		if err == nil && stage == "verify" && isFile(filepath.Join(r.RunDir, "run.json")) {
+			redo = []string{"measure", "render"}
 		}
 		if err == nil && !r.interrupted() {
 			continue
@@ -429,6 +496,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			// A lost process owner is not a normal task failure. Verification
 			// and reporting must not race a worker whose stop is uncertain.
 			if serr := r.ensureWorkerStopped(); serr != nil {
+				r.logContainer()
 				return r.State, serr
 			}
 		}
@@ -441,6 +509,10 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	}
 	ended = true
 	return r.State, nil
+}
+
+func without(stages []string, name string) []string {
+	return slices.DeleteFunc(slices.Clone(stages), func(s string) bool { return s == name })
 }
 
 // handleInterrupt is Python's `except BaseException` branch of Run.go.
