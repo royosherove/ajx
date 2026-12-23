@@ -23,7 +23,7 @@ ENDED = re.compile(r"--- (PASS|FAIL|SKIP): ([^\s/]+) \(([0-9.]+)s\)$", re.M)  # 
 def run(folder, parts, timeout, go="go", cwd=PACKAGE):
     """Run every test the package lists; return the exit code."""
     env = {**os.environ, "AJX_PARITY": "1"}
-    listed = subprocess.run([go, "test", "-list", "Parity", "-timeout", "5m", "."], cwd=cwd, env=env, stdout=subprocess.PIPE, text=True)
+    listed = subprocess.run([go, "test", "-list", "Parity", "-timeout", "5m", "."], cwd=cwd, env=env, stdout=subprocess.PIPE, text=True, errors="replace")
     names = re.findall(r"^(?:Test|Fuzz|Example)\w*$", listed.stdout, re.M)
     if listed.returncode or not names:
         print(f"parity: could not list the tests (exit code {listed.returncode})\n{listed.stdout}")
@@ -37,10 +37,10 @@ def run(folder, parts, timeout, go="go", cwd=PACKAGE):
         running.append((log, subprocess.Popen(
             [go, "test", "-run", pattern, "-count=1", "-v", "-timeout", timeout, "."],
             cwd=cwd, env={**env, "TMPDIR": str(temporary)}, stdout=log, stderr=subprocess.STDOUT)))
-    failed, ended = False, []
+    ended = []
     try:
         for _, process in running:
-            failed |= process.wait() != 0
+            process.wait()
     finally:  # also after Ctrl-C: how far each part came
         for part, (log, process) in enumerate(running, 1):
             log.seek(0)
@@ -53,10 +53,13 @@ def run(folder, parts, timeout, go="go", cwd=PACKAGE):
     for result, name, _ in ended:
         if result == "FAIL":
             print(f"FAILED: {name}")
+    failed = [f"part {part} (exit code {process.returncode})" for part, (_, process) in enumerate(running, 1) if process.returncode]
+    if failed:
+        print("FAILED: " + ", ".join(failed) + "; its output above says why")
     missing = sorted(set(names) - {name for _, name, _ in ended})
     if missing:
         print("NOT ENDED: " + ", ".join(missing))
-    return int(failed or bool(missing))
+    return int(bool(failed or missing))
 
 
 def main():

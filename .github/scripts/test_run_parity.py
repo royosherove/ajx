@@ -49,6 +49,11 @@ class RunParityTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("FAILED: TestParityC\n", said)
 
+    def test_a_part_that_fails_after_its_tests_passed_is_named(self):
+        code, said = self.run_with('echo "--- PASS: $name (0.10s)"; code=1')
+        self.assertEqual(code, 1)
+        self.assertIn("FAILED: part 1 (exit code 1)", said)
+
     def test_a_test_that_did_not_end_fails_the_run(self):
         code, said = self.run_with(":")
         self.assertEqual(code, 1)
