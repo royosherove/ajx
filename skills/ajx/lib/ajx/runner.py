@@ -314,7 +314,7 @@ _BESIDE_DIR = "/tmp"
 
 
 def _beside_path(out):
-    return Path(_BESIDE_DIR) / f".ajx-lock-{os.geteuid()}-{sha256_bytes(os.fsencode(Path(out).resolve()))[:16]}"
+    return Path(_BESIDE_DIR) / f".ajx-lock-{os.geteuid()}-{sha256_bytes(os.fsencode(os.path.realpath(out)))[:16]}"
 
 
 def beside_record(out):
@@ -840,9 +840,9 @@ def _archive_left_message(left, differs, unpruned=()):
 
 
 def _place_of(folder):
-    """The place record of a folder."""
+    """The place record of a folder. (realpath: before Python 3.13, resolve() raises on a link that leads to itself.)"""
     dev, ino = util.file_id(folder)
-    return {"run_dir": str(Path(folder).resolve()), "dev": dev, "ino": ino}
+    return {"run_dir": os.path.realpath(folder), "dev": dev, "ino": ino}
 
 
 def _copy_of(place, folder):
@@ -857,20 +857,20 @@ def _made_in(run_dir, state, spec=None):
     when it does not say."""
     record = (state.get("execute") or {}).get("process_record")
     if record:
-        return str(Path(record).parent.resolve())
+        return os.path.realpath(Path(record).parent)
     for key in ("workspace", "config_dir", "home_dir"):
         moved = (state.get("archived") or {}).get(key)
         if moved:
-            return str(Path(moved).parent.resolve())
+            return os.path.realpath(Path(moved).parent)
     # Prepared only. The plan names the trial file; an output folder inside the trial folder came along with it.
     try:
         plan = read_json(Path(run_dir).parent.parent / "matrix-plan.json", {})
     except (OSError, ValueError):
         plan = {}
-    was, here = (plan if isinstance(plan, dict) else {}).get("trial_file"), Path(run_dir).resolve()
+    was, here = (plan if isinstance(plan, dict) else {}).get("trial_file"), Path(os.path.realpath(run_dir))
     if not state.get("paths") or not was or not spec or not here.is_relative_to(Path(spec["path"]).parent):
         return ""
-    return str((Path(was).parent / here.relative_to(Path(spec["path"]).parent)).resolve())
+    return os.path.realpath(Path(was).parent / here.relative_to(Path(spec["path"]).parent))
 
 
 def _locate(run_dir, state, spec=None):
@@ -878,7 +878,7 @@ def _locate(run_dir, state, spec=None):
     this is a copy of it and not the folder itself, renamed or moved)."""
     place = state.get("place") if isinstance(state.get("place"), dict) else {}
     made = place.get("run_dir") or _made_in(run_dir, state, spec)
-    same = not made or Path(made).resolve() == Path(run_dir).resolve()
+    same = not made or os.path.realpath(made) == os.path.realpath(run_dir)
     copied = not same and state.get("place") != "here"  # a person says so: see refuse_place
     if place.get("ino"):
         copied = _copy_of(place, run_dir)
@@ -1005,7 +1005,7 @@ class Run:
             owed = (ended and self.status("teardown") not in ("done", "interrupted")
                     or self._setup_cut() and (self.state.get("teardown") or {}).get("status") != "ok")
             if kept or environment or owed or {"teardown", "release"} & set(stages or ()):
-                same = Path(self.made_in).resolve() == self.run_dir.resolve()
+                same = os.path.realpath(self.made_in) == os.path.realpath(self.run_dir)
                 gone = "Only if that folder is gone and this one took its place"
                 if not os.path.lexists(self.made_in):
                     gone = "That folder is not there now. If this is it, only renamed or moved, move it back, or"
@@ -1033,7 +1033,7 @@ class Run:
         """The live workspace lay inside the folder that was renamed, so its recorded path leads nowhere, or into
         a copy that took the old name."""
         workspace = Path(self.state["paths"].get("workspace") or "/nowhere")
-        was, here = Path(self.made_in), self.run_dir.resolve()
+        was, here = Path(self.made_in), Path(os.path.realpath(self.run_dir))
         while was.name and was.name == here.name:
             was, here = was.parent, here.parent
         if workspace.is_relative_to(was) and os.path.lexists(here / workspace.relative_to(was)):
