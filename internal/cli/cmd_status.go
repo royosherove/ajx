@@ -92,12 +92,13 @@ func inputsSince(out string, sp util.M) *spec.InputCheck {
 	if sp = trialOf(out, sp); sp == nil {
 		return nil
 	}
-	c := runner.InputsSince(sp)
-	c.NoteSaved(sp)
-	return c
+	return runner.InputsSince(sp)
 }
 
 func changedLine(changed string) string {
+	if strings.HasPrefix(changed, spec.NotKnown) {
+		return changed
+	}
 	return "CHANGED SINCE THESE RUNS: " + changed + "\n" + reportui.ChangedSinceHelp
 }
 
@@ -180,6 +181,7 @@ type runRow struct {
 	problem  string // why the worker did not end well ("" = it did)
 	doubt    string // what must stand beside the outcome
 	authErrs []string
+	lacking  []string // checks that did not find a program they need
 	teardown string
 	bad      bool
 	note     string // why it is bad, when no mark says so
@@ -380,9 +382,12 @@ func readRun(d string) (runRow, []string, error) {
 	if row.outcome != "check_cut" { // the earlier checks do not count, nor does what they met
 		row.authErrs = util.Strings(verify["checks_with_auth_errors"])
 	}
+	if row.outcome != "check_cut" {
+		row.lacking = util.Strings(verify["checks_without_program"])
+	}
 	notes := util.Strings(verify["check_notes"])
-	row.doubt = envcheck.VerdictDoubt(row.outcome, len(row.authErrs), len(notes), state)
-	if beside := envcheck.VerdictDoubt(judged, len(row.authErrs), 0, state); beside != "" {
+	row.doubt = envcheck.VerdictDoubt(row.outcome, len(row.authErrs), verify, state)
+	if beside := envcheck.VerdictDoubt(judged, len(row.authErrs), nil, state); beside != "" {
 		row.verified += " (" + beside + ")"
 	}
 	if n := len(util.List(verify["checks_not_made"])); n > 0 && row.outcome != "check_cut" {
@@ -477,7 +482,7 @@ func repair(left *runner.Abandoned, path, out, runID string, sp util.M) string {
 		return err.Error() + ". " + left.Repair(nil, abs(path), abs(out), runID, own, false)
 	}
 	util.MapOr(full["trial"])["output_dir"] = abs(out)
-	err = runner.DoctorOutputError(full, false)
+	err = runner.DoctorOutputError(full)
 	return left.Repair(sp, abs(path), abs(out), runID, own, runner.TrialRefused(err))
 }
 
@@ -648,7 +653,7 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 			confirmed = false
 		}
 		rec := util.M{"run_id": filepath.Base(d), "dir": d, "stages": row.stages, "marks": strs(row.marks),
-			"verified": row.outcome, "worker_problem": nilIfEmpty(row.problem), "checks_with_auth_errors": strs(row.authErrs), "teardown_status": nilIfEmpty(row.teardown),
+			"verified": row.outcome, "worker_problem": nilIfEmpty(row.problem), "checks_with_auth_errors": strs(row.authErrs), "checks_without_program": strs(row.lacking), "teardown_status": nilIfEmpty(row.teardown),
 			"cleanup_confirmed": confirmed, "started": row.started, "runner_state": row.liveness, "left_running": nilIfEmpty(row.servers), "stage_errors": stageErrors(row.state),
 			"active_stages": activeStages(row, time.Now()), "output_lost": nilIfEmpty(envcheck.OutputLost(row.state)), "abandoned": nil}
 		if row.left != nil {
@@ -672,8 +677,8 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 	}
 	// null: this folder has no record to compare with, or its trial file is gone
 	doc["changed_since"], doc["unsure_since"] = nil, nil
-	if c := inputsSince(out, sp); c != nil && (c.Record != nil || len(c.Changed) > 0) {
-		doc["changed_since"], doc["unsure_since"] = strs(c.Changed), strs(c.UnsureLines())
+	if c := inputsSince(out, sp); c != nil && (c.Record != nil || c.Older || len(c.Changed) > 0) {
+		doc["changed_since"], doc["unsure_since"] = changedList(c), strs(c.UnsureLines())
 		if versions := runner.ProductVersions(trialOf(out, sp)); len(versions) > 0 {
 			doc["product_versions"] = strs(versions)
 		}

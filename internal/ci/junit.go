@@ -110,6 +110,9 @@ func JUnit(result util.M) string {
 			} else if util.Truthy(c["not_made"]) {
 				mark = "could not be made"
 			}
+			if util.Truthy(c["no_program"]) {
+				mark += " (a program that it needs was not found)"
+			}
 			outLines = append(outLines, fmt.Sprintf("check %s: %s", util.Str(c["name"]), mark))
 		}
 		for _, e := range util.Maps(r["stage_errors"]) {
@@ -119,6 +122,11 @@ func JUnit(result util.M) string {
 		outLines = append(outLines, "cleanup: "+util.Str(cl["status"]))
 		if rep := util.Str(util.Get(r, "artifacts", "report")); rep != "" {
 			outLines = append(outLines, "report: "+rep)
+		}
+		for _, r := range util.Maps(result["reasons"]) {
+			if r["code"] == "inputs_unsure" {
+				outLines = append(outLines, "note: "+util.Str(r["message"]))
+			}
 		}
 		tc.out = strings.Join(outLines, "\n")
 		switch util.S(r["outcome"]) {

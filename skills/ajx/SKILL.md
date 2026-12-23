@@ -145,15 +145,34 @@ files, so the worker's `git commit`, `reset`, `checkout` or `stash` never
 changes the user's. Worktrees of a copied clone that are outside the fixture are
 not in the copy's list. A Python environment in the fixture (`.venv`) gets its
 programs and `activate` pointed at the copy, and one that is on the user's
-`PATH` is the copy for the worker, the checks and doctor. Two parts still name
-the user's folder: a package installed in editable mode (`pip install -e .`)
-and one-file programs over 1 MB. If AJX cannot make such a copy, the attempt
+`PATH` is the copy for the worker, the checks and doctor. A package installed in
+editable mode (`pip install -e .`, `uv sync`) comes from the workspace, so a
+check imports what the worker wrote. One-file programs over 1 MB still name the
+user's folder. A link from one file or folder of the fixture to another
+(`node_modules/.bin`, a workspace package in `node_modules`) is the same link in
+the workspace; a link out of the fixture, or to a Python environment, becomes a
+copy. If AJX cannot make such a copy, the attempt
 stops before the worker starts. In a workspace that
 has no repository, git finds none, also when `trial.workspace_root` is inside
 one. That last part is a variable (`GIT_CEILING_DIRECTORIES`): with a wrapper
 runner that drops variables (`sudo`, `ssh`), keep `trial.workspace_root`
 outside every repository; `ajx validate` warns of it. `git push` still reaches the remote the repository
 names.
+Some files hold the full path of the user's folder and AJX cannot settle them:
+a build folder of CMake, or of `configure` started by its full path, and a
+full path into the fixture in `go.mod`, `go.work`, `Cargo.toml`,
+`.cargo/config.toml` or `package.json`. A build there compiles the user's source
+and can write into it. `validate`, `doctor` and the start of a run name the file
+and a `[[setup]]` command that cures it (`rm -rf build && cmake -S . -B build`);
+AJX looks again after `[[setup]]` and starts no worker while the workspace still
+leads there. Without a `[[setup]]` doctor says NOT READY and `run` refuses
+(exit 2). A Meson build folder works in the copy until `meson.build` or an
+option changes, and then builds the user's source: it gets a warning with the
+same cure, and when it has gone back after the worker, the checks say "could not
+check" and give no verdict. A full path into the
+fixture in `.env`, a compose file, a hand-written `Makefile` and the like, an
+editable install of a folder outside the fixture, and an active environment
+outside it that has the project installed in editable mode, get a warning only.
 Do not ask the user to supply fictional records you can construct from the brief.
 Record the product version source without inspecting defects or solving the task.
 

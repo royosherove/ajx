@@ -49,7 +49,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, abandoned, agent_configuration, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, inputfiles, known_values, older, owncopy, plugins, render, runner, sign_in, spec as specmod, util  # noqa: E402,E501
+from ajx import __version__, abandoned, agent_configuration, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, inputfiles, known_values, older, owncopy, plugins, printed, render, runner, sign_in, spec as specmod, util, waysback  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_command, probe_failure, unchecked_probe, which  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
@@ -563,13 +563,6 @@ def _failed_here(failure, output, first):
     return f"It failed here ({failure}{': ' + output if output else ''}), but {first}"
 
 
-def _piped():
-    try:
-        return stat.S_ISFIFO(os.fstat(1).st_mode)
-    except OSError:
-        return False
-
-
 def cmd_doctor(args):
     offline = getattr(args, "offline", False)
     skipped, unchecked, failed_sign_ins, late_sign_ins, not_proven = [], [], [], [], []
@@ -615,6 +608,10 @@ def cmd_doctor(args):
             print(f"    FAILED {name}: version command failed: {failure}")
         ok &= avail and not failure
     if spec:
+        for found in waysback.starting_files(spec):
+            stops = found.stops and not spec["setup"]  # no attempt of this trial would start its worker
+            print(f"    {'FAILED' if stops else 'NOTE' if found.cured else 'WARNING'} {found.text}")
+            ok &= not stops
         for warning in envcheck.shell_syntax_warnings(spec) + specmod.cell_warnings(spec, specmod.run_plan(spec)):
             print(f"    WARNING {warning}")
         for warning in specmod.http_check_warnings(spec, specmod.run_plan(spec)):
@@ -622,7 +619,7 @@ def cmd_doctor(args):
         for warning in specmod.runner_warnings(spec, specmod.run_plan(spec)):
             print(f"    WARNING {warning}")
         plan = specmod.run_plan(spec)
-        for warning in specmod.port_warnings(spec, plan):
+        for warning in specmod.port_warnings(spec, plan) + specmod.shell_warnings(spec, plan):
             print(f"    WARNING {warning}")
         for note in specmod.shared_home_notes(spec, plan):
             print(f"    NOTE {note}")
@@ -644,7 +641,7 @@ def cmd_doctor(args):
                 try:
                     if not problem:
                         whole = {**spec, "cells": all_cells}  # the folder may hold attempts of the other cells
-                        runner.refuse_output(whole, doctor=True, piped=_piped())
+                        runner.refuse_output(whole)
                         if not offline:
                             for refuse in (runner.refuse_version, runner.refuse_image):
                                 refuse(whole, lambda line: print(f"    NOTE {line}"))
@@ -1192,10 +1189,10 @@ def _task_warnings(spec):
 
 def _trial_warnings(spec, plan):
     """The warnings about the trial as a whole, in the order validate and the dry run print them."""
-    return (_task_warnings(spec) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
+    return (_task_warnings(spec) + waysback.starting_file_warnings(spec) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
             + specmod.runner_warnings(spec, plan) + specmod.cell_warnings(spec, plan)
             + specmod.lifetime_warnings(spec, plan) + specmod.http_check_warnings(spec, plan)
-            + specmod.port_warnings(spec, plan))
+            + specmod.port_warnings(spec, plan) + specmod.shell_warnings(spec, plan))
 
 
 def cmd_validate(args):
@@ -1268,7 +1265,7 @@ def cmd_run(args):
     return _with_signals(_run, args)
 
 
-class _Lenient(io.FileIO):
+class _Lenient(printed.Noted):
     """An output whose reader can go away: `| head`, `| tee` that a Ctrl-C ends too, a closed terminal, a full
     disk. What cannot be written is dropped. Raised, it would end the run where it stands: no teardown, no
     archive, and a copied sign-in file stays."""
@@ -1294,6 +1291,17 @@ def _outlive_the_reader():
                                    line_buffering=stream.line_buffering, write_through=stream.write_through)
         setattr(sys, name, lenient)
         setattr(sys, f"__{name}__", lenient)  # Python flushes this one as it exits
+
+
+def _keep_output(args):
+    """Note what a command printed into a file before the first run (`ajx validate trial.toml > logs/plan.txt`): the
+    run then knows whose words these are. Later commands are noted when they load the trial, also in a pipe; here a
+    pipe is not enough, because these commands leave nothing in the folder."""
+    if printed.into_a_file() and (args.cmd in ("validate", "doctor", "status") or args.cmd == "run" and args.dry_run):
+        path = Path(args.trial or ".")
+        path = path / "trial.toml" if args.cmd == "status" and path.is_dir() and not (path / "runs").is_dir() else path
+        if args.trial and path.is_file():
+            printed.keep(path.resolve().parent / ".ajx-console")
 
 
 def _with_signals(fn, *args):
@@ -1337,7 +1345,9 @@ def _run(args):
                                 "files or the trial's plugins); review it and approve it again")
     log = lambda m: print(f"[{__import__('datetime').datetime.now().strftime('%H:%M:%S')}] {m}", flush=True)  # noqa: E731
     if not args.dry_run and not runner.cleanup_only(stages):
-        for warning in specmod.cell_warnings(spec, specmod.run_plan(spec, _cells(args))):
+        planned = specmod.run_plan(spec, _cells(args))
+        for warning in specmod.cell_warnings(spec, planned) + (
+                specmod.shell_warnings(spec, planned) if not stages or {"prepare", "verify"} & set(stages) else []):
             log(f"WARNING {warning}")
     # given but empty names no attempt: refused, never the whole matrix
     only_runs = None if args.runs is None else [r.strip() for r in args.runs.split(",")] if args.runs else []
@@ -1513,8 +1523,6 @@ def cmd_status(args):
               "(with an environment profile: --stages teardown,release,render,archive)")
     trial = _trial_of(out, spec)
     since = runner.inputs_since(trial) if trial else None
-    if since and since.started and since.saved:   # `ajx status trial.toml > status.txt`: not an input file
-        inputfiles.note_own_files(trial, since.saved)
     if since and since.changed:
         print(_changed_line(inputfiles.listing(since.changed)))
     for line in since.unsure_lines() if since else []:
@@ -1545,7 +1553,7 @@ def _repair(left, path, out, run_id, spec):
             return f"{exc}. {abandoned.repair(left, None, os.path.abspath(path), os.path.abspath(out), run_id, own, cli=consolemod.CLI)}"
         try:
             full["trial"]["output_dir"] = os.path.abspath(out)
-            runner.refuse_output(full, doctor=True)
+            runner.refuse_output(full)
         except runner.ProcessRecoveryError:
             pass   # the trial did not change: an attempt waits for a person, and says so itself
         except (specmod.SpecError, render.ForeignFileError, OSError, ValueError):
@@ -1566,6 +1574,8 @@ def _trial_of(out, spec):
 
 
 def _changed_line(changed):
+    if changed.startswith(inputfiles.NOT_KNOWN):
+        return changed
     return f"CHANGED SINCE THESE RUNS: {changed}\n{inputfiles.CHANGED_SINCE_HELP}"
 
 
@@ -1749,9 +1759,7 @@ def cmd_export(args):
         return _fail(f"export: --dest must not be the run directory itself ({run_dir})")
     trial = _trial_of(out, spec)
     since = runner.inputs_since(trial) if trial else None
-    if since and since.started and since.saved:   # `ajx export ... > export.txt`: not an input file
-        inputfiles.note_own_files(trial, since.saved)
-    changed = inputfiles.listing(since.changed) if since else ""
+    changed = since.since() if since else ""
     if changed:
         print(_changed_line(changed), file=sys.stderr)
     if issue:
@@ -1812,10 +1820,7 @@ def cmd_report(args):
 def _report(args):
     spec = specmod.load(args.trial, starts=False)
     out = Path(spec["trial"]["output_dir"])
-    since = runner.inputs_since(spec)
-    if since.started and since.saved:   # `ajx report trial.toml > report.txt`: not an input file
-        inputfiles.note_own_files(spec, since.saved)
-    changed = inputfiles.listing(since.changed)
+    changed = runner.inputs_since(spec).since()
 
     def log(message):
         if sys.stderr is None:  # closed by the caller; print() would use stdout, which is the path only
@@ -2197,7 +2202,10 @@ def main(argv=None):
                 stop_parser.error(f"argument --all: write it in full; {typed} is not accepted")
     args = p.parse_args(argv)
     try:
-        return args.fn(args)
+        try:
+            return args.fn(args)
+        finally:
+            _keep_output(args)
     except specmod.SpecError as exc:
         print(f"trial file error: {known_values.message(exc)}", file=sys.stderr)
         return 2
@@ -2259,6 +2267,7 @@ def _exit(code):
 
 
 if __name__ == "__main__":
+    printed.watch()
     try:
         code = main()
     except Exception as exc:  # noqa: BLE001 - as Python prints it, without a secret that ajx or a plugin's command held

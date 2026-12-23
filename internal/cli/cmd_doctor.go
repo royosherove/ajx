@@ -329,6 +329,23 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 		ok = ok && avail && len(problems) == 0
 	}
 	if sp != nil {
+		for _, problem := range otherPluginProblems(sp) {
+			r.line("    FAILED %s", problem)
+			r.list("trial_problems", problem)
+			ok = false
+		}
+		leads := []any{}
+		for _, f := range spec.StartingFiles(sp) {
+			word, stops := "WARNING", f.Stops && len(util.List(sp["setup"])) == 0
+			if stops { // no attempt of this trial would start its worker
+				word, ok = "FAILED", false
+			} else if f.Cured {
+				word = "NOTE"
+			}
+			r.line("    %s %s", word, f.Text)
+			leads = append(leads, util.M{"file": f.File, "text": f.Text, "stops_the_run": stops})
+		}
+		r.doc["starting_files"] = leads
 		warnings := envcheck.ShellSyntaxWarnings(sp)
 		for _, w := range warnings {
 			r.line("    WARNING %s", w)
@@ -353,7 +370,7 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			r.line("    WARNING %s", w)
 		}
 		r.doc["runner_warnings"] = strs(prefixes)
-		for _, w := range spec.PortWarnings(sp, plan) {
+		for _, w := range append(spec.PortWarnings(sp, plan), spec.ShellWarnings(sp, plan)...) {
 			r.line("    WARNING %s", w)
 		}
 		for _, n := range spec.SharedHomeNotes(sp, plan) {
@@ -398,10 +415,9 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			if problem == "" && key == "output_dir" && !r.ci {
 				err := runner.LockError(path, util.S(sp["_output_name"]))
 				if err == nil {
-					st, statErr := os.Stdout.Stat()
 					whole := util.Copy(sp) // the folder may hold attempts of the other cells
 					whole["cells"] = allCells
-					err = runner.DoctorOutputError(whole, statErr == nil && st.Mode()&os.ModeNamedPipe != 0)
+					err = runner.DoctorOutputError(whole)
 					if err == nil && !offline {
 						err = runner.RefuseToday(r.ctx, whole, func(line string) { r.line("    NOTE %s", line) })
 					}

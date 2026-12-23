@@ -43,10 +43,10 @@ from datetime import date, time as clock
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import agent_configuration, envcheck, environments, inputfiles, older, owncopy, plugins, reporter, render, spec as specmod
+from . import agent_configuration, envcheck, environments, inputfiles, older, owncopy, plugins, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
-from . import check_truth, held_sign_in, known_values, leftout, util, worker_owner
+from . import check_truth, held_sign_in, known_values, leftout, shellchecks, util, worker_owner
 from .base import TEXT_EVENT_MAX, probe_command, resolve
 from .builtin.generic import IMAGE_RECORD, DockerRunner, image_id
 from .util import (check_stop, child_env, clean, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
@@ -223,7 +223,7 @@ def _record_inputs(c, spec, log):
         if c.record is None:
             log("This output folder has no record of the files and settings its attempts were made with (an older ajx "
                 "made it), so ajx cannot tell whether a file, an [env] value, the worker's command, its permissions or its "
-                "sign-in changed since. From now on it can.")
+                "sign-in changed since. The commands go on saying so; changes from now on are named.")
         elif inputfiles.unrecorded(c, spec):
             log("This output folder has no record of the permissions, the [auth] tables and the product version command its "
                 "attempts were made with (an older ajx made it), so ajx cannot tell whether one of them changed since. "
@@ -1891,7 +1891,7 @@ class Run(held_sign_in.Holder):
             if self.environment_profile:
                 environment_fixture(self.spec, paths["workspace"])
             shutil.copytree(self.spec["task"]["fixture_dir"], paths["workspace"], dirs_exist_ok=True, ignore=leave_out)
-            owncopy.own_copy(self.spec, paths["workspace"])
+            owncopy.own_copy(self.spec, paths["workspace"], links=not self.environment_profile)
             self.state["fixture_in_git"] = util.in_repository(self.spec["task"]["fixture_dir"])
         ctx = self.ctx()
         problems = known_values.plugin_text(self.auth.problems())
@@ -1902,6 +1902,7 @@ class Run(held_sign_in.Holder):
             self.save()  # Durable ownership intent precedes any backend side effect.
             ctx = self.ctx()
             self.state["environment_report"] = self.runner.prepare(ctx)
+            owncopy.own_copy(self.spec, paths["workspace"], rest=False)
             write_record(self.run_dir / "environment.json",
                        {"execution_environment": self.state["environment_report"],
                         "agent_configuration": self.state.get("agent_configuration")})
@@ -1959,6 +1960,8 @@ class Run(held_sign_in.Holder):
             if not missing:
                 self._note_sign_ins(places)
         write_record(self.run_dir / "setup.json", setup_results)
+        if why := waysback.leads_back(self.spec, ctx["workspace"]):
+            raise RuntimeError(f"{why}; the worker was not started")
         if self.environment_profile:
             report = self.state.get("environment_report") or {}
             actual_platform = report.get("platform") or {}
@@ -2091,6 +2094,7 @@ class Run(held_sign_in.Holder):
                                  **({"attempts_at_once": self.crowd.limit} if self.crowd else {}),  # until the task ends
                                  # tells an ajx that records a runner's container from an older one (older.worker)
                                  "runner_stop": None}
+        self.state["agent_folders"] = inputfiles.agent_folders(self.spec, self.cell)
         self.save()
         problems = specmod.setting_problems(self.spec, self.cell)
         try:
@@ -2210,6 +2214,7 @@ class Run(held_sign_in.Holder):
         first, refusal = self._check_again()
         if refusal:
             raise RuntimeError(refusal)
+        leads_back = waysback.leads_back(self.spec, ctx["workspace"])  # a Meson build folder does when meson.build changes
         for i, check in enumerate(self.spec["verify"]):
             settled = first and not _no_verdict(first[i])
             if settled and not first[i].get("left_running"):
@@ -2219,6 +2224,7 @@ class Run(held_sign_in.Holder):
             before, asked, note = {}, False, ""
             plugin, servers = plugins.get("check", check["type"])(), len(self._check_leftovers)
             unknown = (self.state.get("execute") or {}).get("runner_problem")  # no end of the worker: nothing to judge
+            unknown = unknown or leads_back
             removed = not unknown and (self.state.get("execute") or {}).get("removed_workspace")
             if not unknown and not removed and self._needs_released(check):
                 unknown = "the attempt's environment is released"
@@ -2253,6 +2259,10 @@ class Run(held_sign_in.Holder):
             if why and not res.get("not_made"):
                 res = {**res, "passed": False, "not_made": True, "detail": f"could not check: {why}"}
                 self.log(f"[{self.run_id}] could not check {check['name']!r}: {why}")
+            missing = shellchecks.program_missing(check, res) if asked and not res.get("not_made") else ""
+            if missing:
+                res = {**res, "detail": f"{res.get('detail', '')}; {missing}", "no_program": missing}
+                self.log(f"[{self.run_id}] check {check['name']}: {known_values.hide_all(missing)}")
             if note and not res.get("not_made"):
                 res = {**res, "detail": f"{res.get('detail', '')}; {note}", "note": note}
                 self.log(f"[{self.run_id}] check {check['name']}: {note}")
@@ -2281,7 +2291,8 @@ class Run(held_sign_in.Holder):
             "note": "ajx reporter verification, run after the task agent stopped; not part of the task",
             "checks_with_auth_errors": [r["name"] for r in results if r.get("auth_errors")],
             "checks_not_made": not_made,
-            "check_notes": [f"{r['name']}: {r['note']}" for r in results if r.get("note")],
+            "check_notes": [f"{r['name']}: {r[key]}" for r in results for key in ("no_program", "note") if r.get(key)],
+            "checks_without_program": [r["name"] for r in results if r.get("no_program")],
             "checks": results})
 
     def _asked_ports(self, check):
@@ -4034,12 +4045,12 @@ def _go_parallel(runs, parallel, stages, keep_workspace):
 
 def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
     """Raise when an attempt that would start has a cell that asks for something ajx would drop, that lacks its OpenAI
-    key, or that mounts a folder that is not there. An attempt whose worker, setup or environment profile
+    key, or that mounts a folder that is not there, or whose starting files lead back to the person's folder. An attempt whose worker, setup or environment profile
     began is not asked: a rerun only cleans it up. One whose worker would still start is. A folder that [[setup]] or [[preflight]]
     may still make is asked for right before the worker starts."""
     if spec.get("_cleanup_only") or stages and not {"prepare", "execute"} & set(stages):
         return
-    found = []
+    found, begins = [], False
     for cell, rep in specmod.run_plan(spec, only_cells):
         attempt = f"{cell['id']}-r{rep}"
         state = Path(spec["trial"]["output_dir"]) / "runs" / attempt / "state.json"
@@ -4052,23 +4063,22 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
             state.get("setup_started") or state.get("environment_contract_sha256"))
         if began or only_runs is not None and attempt not in only_runs:
             continue
+        begins = True
         problems = specmod.setting_problems(spec, cell) + specmod.missing_keys(spec, cell, stages)
         if prepare == "done" or not spec["setup"] and not spec["preflight"]:
             problems += specmod.missing_mounts(spec, cell)
         if problems:
             found.append(f"cell {cell['id']}: {'; '.join(problems)}")
+    if begins and not spec["setup"]:   # else asked again after it, in prepare
+        found += [f.text for f in waysback.starting_files(spec) if f.stops]
     if found:
         raise specmod.SpecError("; ".join(sorted(set(found))))
 
 
-def refuse_output(spec, plan=None, doctor=False, piped=False, stages=None):
+def refuse_output(spec, plan=None, stages=None):
     """Raise when `ajx run` would refuse the output folder for what it holds, in the run's own words. It is the
     run's own inspection and writes nothing; doctor and the console ask it for the whole trial before a start.
-    Whether another ajx is at work there is lock_problem's answer. Returns the InputCheck.
-    `doctor`: like `ajx status` it notes, in a record that is there already, a file that its own output goes to and
-    that the attempts did not know (`2> logs/doctor.err`), and writes nothing else. `piped`: that output goes into a pipe, and
-    a file beside the trial, new or with an old answer of doctor, that was written since it began is where the pipe leads
-    (`ajx doctor trial.toml | tee logs/doctor.txt`). Once it holds the whole answer, the run knows it as doctor's."""
+    Whether another ajx is at work there is lock_problem's answer. Returns the InputCheck."""
     out = Path(spec["trial"]["output_dir"])
     found = render.foreign_files(out, spec["task"]["prompt_sha256"])
     if found:
@@ -4105,16 +4115,18 @@ def refuse_output(spec, plan=None, doctor=False, piped=False, stages=None):
             raise specmod.SpecError("this output folder holds attempts made with other settings ("
                                     + "; ".join(changed[:6]) + "); use a new trial output directory so the "
                                     "attempts stay comparable, or request only cleanup stages")
-    inputs = inputfiles.check(spec, doctor)
-    if doctor and inputs.started and inputs.saved:
-        inputfiles.note_own_files(spec, inputs.saved)
-    if piped:
-        inputs.changed = [name for name in inputs.changed if name not in inputs.fresh]
+    inputs = inputfiles.check(spec)
     if inputs.changed:
         raise specmod.SpecError(
             f"the attempts in this output folder are older than these changes: {inputfiles.listing(inputs.changed)}. "
             "A check, a command or the worker may depend on them, so the recorded results are not today's, and nothing "
-            "was run or checked again; use a new output directory, undo the changes, or request only cleanup "
+            "was run or checked again; use a new output directory, undo the changes (put a changed or missing "
+            "file back, move a new file or a saved output away), or request only cleanup stages to recover the original attempts")
+    if inputs.doubt:
+        raise specmod.SpecError(
+            "it is not known whether the attempts in this output folder are about today's files: an older ajx made them "
+            f"and recorded none, and now this is other: {inputfiles.listing(inputs.doubt)}. Nothing was run or checked again; "
+            "use a new output directory, put back what was there when this ajx first ran here, or request only cleanup "
             "stages to recover the original attempts")
     for cell, rep in specmod.run_plan(spec) if plan is None else plan:
         Run(spec, cell, rep, None, read_only=True).refuse_place(stages)
@@ -4244,7 +4256,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 except Exception as exc:  # noqa: BLE001 - the checks matter more
                     log(f"[{run.run_id}] the pages still show the verdict from before these checks: {exc}")
 
-        changed = inputfiles.listing(inputs_since(spec).changed) if recovery else ""
+        changed = inputfiles.listing(inputs_since(spec).refused()) if recovery else ""
         if changed:
             changed = f"these changed since the attempt was made: {changed}"
         for run in runs:
@@ -4253,7 +4265,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 run._changed = f"its sign-in is not ready here: {'; '.join(problems)}"
         if not stages or "execute" in stages:   # said before a worker starts, as in validate and doctor
             starts = [item for item, run in zip(plan, runs) if run.status("execute") not in TERMINAL]
-            for warning in specmod.runner_warnings(spec, starts):
+            for warning in specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) if starts else []):
                 log(f"WARNING {warning}")
         if not recovery:
             contract = cells_contract(spec)   # a cell that is out of the plan today can come back
@@ -4329,7 +4341,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         # Named stages start what they name: the asks are grouped again only when one of them extracted asks.
         kept_only = bool(stages) and not any(run.extracted for run in runs)
         render.matrix_report(spec, synthesize=synthesize and not recovery, kept_only=kept_only, log=log,
-                             changed_since=inputfiles.listing(since.changed))
+                             changed_since=since.since())
     finally:
         release_lock(lock)
     return meta

@@ -760,6 +760,22 @@ class FileExistsCheck(Check):
         except (OSError, ValueError):
             return False, ""
 
+    @staticmethod
+    def _through_links(ctx, relative):
+        """The place in the workspace that `relative` leads to, or None when a link on the way was not among the starting
+        files (the worker made it) or leads out of the workspace."""
+        root, at = os.path.realpath(ctx["workspace"]), ""
+        fixture = ((ctx.get("spec") or {}).get("task") or {}).get("fixture_dir")
+        for part in relative.parts:
+            at = os.path.join(at, part)
+            if not os.path.islink(os.path.join(root, at)):
+                continue
+            real = os.path.realpath(os.path.join(root, at))
+            if not fixture or not os.path.islink(os.path.join(fixture, at)) or not real.startswith(root + "/"):
+                return None
+            at = real[len(root) + 1:]
+        return Path(at)
+
     def run(self, check, ctx):
         from ..util import now
         started = now()
@@ -775,7 +791,8 @@ class FileExistsCheck(Check):
             try:
                 for path in workspace.glob(pattern):
                     relative = path.relative_to(workspace)
-                    match, note = self._matches(root_fd, relative, regex)
+                    place = self._through_links(ctx, relative)
+                    match, note = self._matches(root_fd, place, regex) if place else (False, "")
                     if match:
                         hits.append(path)
                     elif note:

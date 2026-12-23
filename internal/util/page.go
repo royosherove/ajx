@@ -59,7 +59,7 @@ func EditedPage(path string) (bool, []byte) {
 
 // PageNote tells the person about a page that was kept; tests replace it.
 // Standard output is a path or a JSON document, so it goes to standard error.
-var PageNote = func(line string) { fmt.Fprintln(os.Stderr, line) }
+var PageNote = func(line string) { fmt.Fprintln(Stderr, line) }
 
 // WritePage writes a report page with its mark. A page a person changed is
 // first moved to <name>.earlier<ext> beside it, and that is said.

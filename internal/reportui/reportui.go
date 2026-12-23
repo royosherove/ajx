@@ -19,6 +19,7 @@ import (
 	"github.com/royosherove/ajx/internal/measure"
 	"github.com/royosherove/ajx/internal/render/pyfmt"
 	"github.com/royosherove/ajx/internal/res"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -808,6 +809,9 @@ const (
 func changedNotice(files any) string {
 	if !util.Truthy(files) {
 		return ""
+	}
+	if text := util.S(files); strings.HasPrefix(text, spec.NotKnown) {
+		return `<div class="notice bad">` + Esc(text) + `</div>`
 	}
 	return `<div class="notice bad"><strong>` + ChangedSince + `</strong> ` + Esc(files) + `. ` + ChangedSinceHelp + `</div>`
 }
@@ -1680,6 +1684,9 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 		if util.Truthy(row["verify_auth_errors"]) {
 			out = append(out, `<div class="notice warn">Verification encountered credential errors. Inspect the checks before comparing outcomes.</div>`)
 		}
+		if util.Truthy(row["verify_without_program"]) {
+			out = append(out, `<div class="notice warn">`+Esc(row["verify_without_program"])+` check(s) did not find a program they need, so the verdict may say nothing about the work. Inspect the checks before comparing outcomes.</div>`)
+		}
 		if len(asks) > 0 {
 			var cards strings.Builder
 			for n, ask := range asks {
@@ -1763,6 +1770,10 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 		if row["output_tokens"] == nil {
 			usage = usageNote(usage)
 		}
+		lacking := ""
+		if util.Truthy(row["verify_without_program"]) {
+			lacking = `<small>a check did not find its program</small>`
+		}
 		values := []string{
 			`<a class="mono" href="` + prefix + `report.html">` + Esc(row["run_id"]) + `</a><small>` + Esc(util.Or(row["product_version"], "—")) + `</small>`,
 			Esc(row["harness"]) + `<small>` + Esc(util.Or(row["model_id"], row["model_requested"], "default")) + `</small>`,
@@ -1770,7 +1781,7 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 				`<small><a href="` + prefix + `report.html#configuration">Capabilities and limits</a></small>`,
 			dash(profiles[2]) + extensions,
 			Badge(profiles[6], cleanupTone),
-			Verdict(row["verified"], util.Truthy(row["verify_auth_errors"])), Esc(durationOr(row["elapsed_seconds"], "—")),
+			Verdict(row["verified"], util.Truthy(row["verify_auth_errors"])) + lacking, Esc(durationOr(row["elapsed_seconds"], "—")),
 			Esc(pairOr(row["tool_calls"], row["failed_tool_calls"], "—")) + `<small>` + Esc(row["tool_status"]) + `</small>`,
 			measure("output_tokens") + `<small>` + Esc(usage) + `</small>`,
 			count, measure("cost_estimate_usd"), measure("credits")}

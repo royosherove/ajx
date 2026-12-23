@@ -575,6 +575,13 @@ func TestAChangedFileBlocksTheOutputFolder(t *testing.T) {
 	if err := spec.CheckInputs(sp).Save(sp); err != nil {
 		t.Fatal(err)
 	}
+	recordPath := filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), spec.InputsFile)
+	record := util.ReadMap(recordPath)
+	delete(record, "adopted_at") // as a run writes it that made the attempts
+	if err := util.WriteJSON(recordPath, record); err != nil {
+		t.Fatal(err)
+	}
+
 	writeJSONFile(t, filepath.Join(d.out(), "runs", "demo-r1", "verify.json"), M{"window": M{"start": util.Now(), "end": util.Now()}})
 	time.Sleep(50 * time.Millisecond) // the file changes after the check, by the clock of the disk too
 	if got := util.Get(d.snap(), "output", "blocker_kind"); got != "complete" {
