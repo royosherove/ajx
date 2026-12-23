@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -105,7 +107,7 @@ func (r *Run) cleanupInterrupted(stage string, keepWorkspace bool) error {
 		r.goctx = stepCtx
 		err := func() error {
 			if tracked {
-				if err := r.mark(name, "running", nil); err != nil {
+				if err := r.begin(name); err != nil {
 					return err
 				}
 			}
@@ -124,6 +126,9 @@ func (r *Run) cleanupInterrupted(stage string, keepWorkspace bool) error {
 			result = M{"status": "error", "error": pyErrString(err)}
 		}
 		steps[name] = result
+		if name == "teardown" && result["status"] == "error" {
+			r.Log(fmt.Sprintf("[%s] teardown failed: %s", r.RunID, pyMessage(err)))
+		}
 		var serr error
 		if tracked {
 			extra := util.Copy(result)
@@ -165,10 +170,29 @@ func (r *Run) cleanupInterrupted(stage string, keepWorkspace bool) error {
 		// Failed release and --keep-workspace retain evidence roots, never copied auth.
 		attempt("credentials", func() error { return r.purgeCredentials(false) })
 	}
+	if !keepWorkspace {
+		r.filesLeft()
+	}
 	return saveErr
 }
 
 func (r *Run) detectInterrupted() error {
+	if ex := r.execState(); len(ex) > 0 && util.OlderWorker(r.State, r.RunDir) == "" {
+		if _, known := ex["runner_stop"]; !known { // from here on this ajx records the containers of an older one's attempt
+			ex["runner_stop"] = nil
+		}
+	}
+	// Every ajx since v1.2.3 writes archive_tried when it begins to archive. An
+	// archive that failed without it was the older ajx's: what is left of the
+	// original can be less than its copy.
+	// An older one that prepared again after this ajx kept its keys, but made a
+	// new run_token.
+	if !util.OlderKeyKnown(r.State, "archive_tried") && r.Status("archive") != "" && r.Status("archive") != "done" {
+		r.State["archive_tried"], r.State["archive_error"] = true, util.Get(r.stages(), "archive", "error")
+	}
+	if token := util.S(r.State["run_token"]); token != "" {
+		r.State["prepare_token"] = token
+	}
 	// A stage that still runs was cut by a kill: since when, and when that was found. A command of the
 	// trial may have written a file in that time (spec.commandTimes), whatever becomes of the stage's mark.
 	cut := util.List(r.State["cut"])
@@ -196,6 +220,12 @@ func (r *Run) detectInterrupted() error {
 			return err
 		}
 		r.Log(fmt.Sprintf("[%s] prepare was interrupted; cleaning up the recorded attempt", r.RunID))
+	}
+	if r.Status("teardown") == "running" && util.Get(r.State, "teardown", "status") == "ok" {
+		// Every command had passed; only the mark of its end is missing.
+		if err := r.mark("teardown", "done", nil); err != nil {
+			return err
+		}
 	}
 	if r.Status("execute") == "running" {
 		if err := r.ensureWorkerStopped(); err != nil {
@@ -244,16 +274,58 @@ func (r *Run) skip(stage string) bool {
 	if stage == "prepare" && r.setupStarted() && isTerminal(st) {
 		return true
 	}
-	if st == "interrupted" && util.Contains(RedoWhenInterrupted, stage) {
+	if stage == "prepare" && st == "interrupted" {
+		return SetupMayHaveRun(r.Spec, r.State) // cut before any setup: as after a kill, it is prepared again
+	}
+	if st == "interrupted" && (util.Contains(RedoWhenInterrupted, stage) || stage == "archive") { // archive can always be repeated
 		return false // e.g. Stop during reporting: finish the report instead of leaving it half written
 	}
+	if stage == "extract" && r.asksOwed() || stage == "narrate" && r.journeyOwed() {
+		return false
+	}
 	return st == "done" || st == "interrupted" || (stage == "execute" && st == "error")
+}
+
+// asksOwed: the extract stage reads done, but it holds no answer and there is a journey to ask about. An
+// older ajx called a failed extraction done, also when only the journey was told again later.
+func (r *Run) asksOwed() bool {
+	asks, err := r.readMap("asks.json")
+	status := util.S(asks["extraction_status"])
+	return err == nil && (strings.HasPrefix(status, "failed") || strings.HasPrefix(status, "skipped")) && r.hasJourney()
+}
+
+// journeyOwed: narrate reads done, but the reporter had returned no text. An older ajx called that done.
+func (r *Run) journeyOwed() bool {
+	ran := r.Status("execute") == "done" || r.Status("execute") == "interrupted"
+	return ran && r.State["journey_provenance"] == JourneyUnavailable && isFile(filepath.Join(r.RunDir, "telemetry.execute.json"))
+}
+
+// hasJourney: a journey is told, by the worker or by the reporter.
+func (r *Run) hasJourney() bool {
+	told := util.S(r.State["journey_provenance"])
+	return told != "" && told != JourneyUnavailable && isFile(filepath.Join(r.RunDir, "journey.md"))
 }
 
 // Go runs the wanted stages of this attempt (Python Run.go). ctx cancellation
 // is an interruption: the worker is stopped, cleanup runs, and the returned
 // error satisfies util.Interrupted.
 func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (state M, err error) {
+	if r.crowd != nil {
+		defer r.crowd.leaves(r)
+	}
+	if r.Status("execute") == "" && !isTerminal(r.Status("prepare")) && (len(stages) == 0 || util.Contains(stages, "prepare")) {
+		// Before anything is marked: a prepare that failed cannot always be repeated. In the folder
+		// above: a run folder that holds something and no state is refused.
+		err := r.roomIn(r.OutDir)
+		util.DropRoom(r.OutDir)
+		if err != nil {
+			return r.State, err
+		}
+	} else if r.done("prepare") && r.Status("execute") == "" && (len(stages) == 0 || util.Contains(stages, "execute")) {
+		if err := r.hasRoom(); err != nil {
+			return r.State, err
+		}
+	}
 	ended := false
 	defer func() {
 		// Who runs stage by stage needs the sign-in once more: narrate resumes the agent's session.
@@ -268,13 +340,18 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	}()
 	r.takeUpSignIns()
 	r.holdsSignIn()
+	defer func() {
+		if saveErr := r.lastSave(); saveErr != nil && err == nil {
+			err = saveErr
+		}
+	}()
 	defer r.stopCheckLeftovers() // when no teardown followed the checks
 	defer func() {
 		if syncErr := r.syncRunRecord(); syncErr != nil {
 			if err == nil {
 				err = syncErr
 			} else {
-				r.Log(fmt.Sprintf("[%s] final run.json update failed: %v", r.RunID, syncErr))
+				r.Log(fmt.Sprintf("[%s] final run.json update failed: %s", r.RunID, pyMessage(syncErr)))
 			}
 		}
 	}()
@@ -282,6 +359,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		ctx = context.Background()
 	}
 	r.goctx = ctx
+	if !r.copied && exists(r.processRecordPath()) {
+		util.NoteRecord(r.processRecordPath()) // what an earlier ajx left of the worker ends with this one too
+	}
 	if util.Truthy(r.Spec["_cleanup_only"]) && !CleanupOnly(stages) {
 		return r.State, spec.Errorf("saved cleanup profiles allow only teardown, release, render and archive")
 	}
@@ -305,6 +385,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		if len(unknown) > 0 {
 			return r.State, valueErr("unknown stage(s) %s; stages are %s", pyList(unknown), pyList(Stages))
 		}
+	}
+	if err := r.cleanupCounts(stages, keepWorkspace); err != nil {
+		return r.State, err
 	}
 	if r.setupStarted() && isTerminal(r.Status("prepare")) && !r.done("prepare") && util.Contains(stages, "teardown") {
 		delete(r.stages(), "teardown") // asked for by name: repeat it, also when a signal cut it
@@ -344,6 +427,14 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		if len(blocked) > 0 {
 			return r.State, &StageRefusalError{RunID: r.RunID, Stages: blocked}
 		}
+		if util.Contains(stages, "verify") {
+			if _, refusal := r.checkAgain(); refusal != "" {
+				return r.State, &StageRefusalError{RunID: r.RunID, Stages: []string{"verify"}, Reason: refusal}
+			}
+		}
+		if keepWorkspace { // archive is not done, so its mark stays
+			stages = without(stages, "archive")
+		}
 		if util.Truthy(r.State["archived"]) {
 			if util.Truthy(r.State["left_out"]) && util.Contains(stages, "teardown") && util.Get(r.State, "teardown", "status") == "ok" {
 				r.Log(fmt.Sprintf("[%s] teardown is confirmed and the kept workspace lacks files it may need; nothing is repeated", r.RunID))
@@ -376,13 +467,11 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		} else if util.Truthy(r.State["environment_cleanup"]) && util.Contains(stages, "narrate") {
 			r.Log(fmt.Sprintf("[%s] refusing to resume narration after environment release; "+
 				"keeping the existing journey", r.RunID))
-			var keep []string
-			for _, s := range stages {
-				if s != "narrate" {
-					keep = append(keep, s)
-				}
-			}
-			stages = keep
+			stages = without(stages, "narrate")
+		}
+		if len(stages) == 0 { // every named stage was refused; an empty list below means all stages
+			ended = true
+			return r.State, nil
 		}
 		for _, s := range stages { // explicitly requested post-processing stages are redone
 			delete(r.stages(), s)
@@ -398,20 +487,19 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		}
 	}
 	if keepWorkspace {
-		var keep []string
-		for _, s := range wanted {
-			if s != "archive" {
-				keep = append(keep, s)
-			}
-		}
-		wanted = keep
+		wanted = without(wanted, "archive")
 	}
-	if isTerminal(r.Status("execute")) && !r.done("teardown") && !util.Contains(wanted, "teardown") {
-		wanted = append(wanted, "teardown") // a crash between execute and teardown must still tear down
-	}
+	wanted = r.inOrder(wanted)
 	r.wanted = wanted
+	r.State["wanted"] = anyList(wanted) // saved with the next mark: `ajx status` tells a pause from an end without a word
+	redo := []string(nil)               // checks that were asked again: the report was made with the older ones
+	// A plain rerun that tells the journey or extracts the asks again (they had failed) also does
+	// again what is made from them: finished asks or a finished report would still show the failure.
+	stale := func(stage string) bool {
+		return len(stages) == 0 && (stage == "extract" && r.retold || (stage == "measure" || stage == "render") && r.remade)
+	}
 	for _, stage := range Stages {
-		if !util.Contains(wanted, stage) || r.skip(stage) {
+		if (!util.Contains(wanted, stage) || r.skip(stage) && !stale(stage)) && !util.Contains(redo, stage) {
 			continue
 		}
 		if stage == "archive" && !util.Truthy(r.State["paths"]) {
@@ -421,21 +509,42 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			r.Log(fmt.Sprintf("[%s] skip %s: prerequisites %s not reached", r.RunID, stage, pyTuple(Prereqs[stage])))
 			continue
 		}
+		if stage == "verify" {
+			if refusal := r.checksRefused(); refusal != "" { // the checks were cut or broke, and the cleanup ran since
+				r.Log(fmt.Sprintf("[%s] %s", r.RunID, refusal))
+				continue
+			}
+		}
 		var err error
 		if r.interrupted() {
 			// The interruption landed between stages: Python marks the next stage interrupted.
 			err = util.ErrInterrupted
-		} else if err = r.mark(stage, "running", nil); err == nil {
+		} else if err = r.begin(stage); err == nil {
 			err = r.callStage(stage)
 			if err == nil && !r.interrupted() {
+				if stage == "verify" && r.State["no_verdict"] == true { // so say the digest and the pages: make them again
+					delete(r.State, "no_verdict")
+					for _, s := range []string{"normalize", "measure", "render"} {
+						if r.stages()[s] != nil {
+							delete(r.stages(), s)
+							wanted = append(wanted, s)
+						}
+					}
+				}
 				err = r.mark(stage, "done", nil)
 			}
+		}
+		if err == nil && stage == "verify" && isFile(filepath.Join(r.RunDir, "run.json")) {
+			redo = []string{"measure", "render"}
 		}
 		if err == nil && !r.interrupted() {
 			continue
 		}
 		if util.Interrupted(err) || r.interrupted() {
 			return r.State, r.handleInterrupt(stage, keepWorkspace)
+		}
+		if stage == "verify" {
+			r.State["no_verdict"] = true
 		}
 		_ = r.mark(stage, "error", M{"error": pyErrString(err), "trace": traceText(err)})
 		r.Log(fmt.Sprintf("[%s] %s failed: %s", r.RunID, stage, pyMessage(err)))
@@ -445,7 +554,12 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		if stage == "execute" {
 			// A lost process owner is not a normal task failure. Verification
 			// and reporting must not race a worker whose stop is uncertain.
-			if serr := r.ensureWorkerStopped(); serr != nil {
+			serr := r.ensureWorkerStopped()
+			if serr != nil && util.DiskFull(serr) { // it is stopped, only not on record: the teardown is owed
+				serr = nil
+			}
+			if serr != nil {
+				r.logContainer()
 				return r.State, serr
 			}
 		}
@@ -458,6 +572,10 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	}
 	ended = true
 	return r.State, nil
+}
+
+func without(stages []string, name string) []string {
+	return slices.DeleteFunc(slices.Clone(stages), func(s string) bool { return s == name })
 }
 
 // handleInterrupt is Python's `except BaseException` branch of Run.go.
@@ -489,6 +607,61 @@ func (r *Run) handleInterrupt(stage string, keepWorkspace bool) error {
 	return ie
 }
 
+// needRoom are the stages that do not start on a full disk: they would fail half
+// way, a report call after it was paid. The others are owed and need little room.
+var needRoom = []string{"prepare", "normalize", "narrate", "extract", "measure", "render"}
+
+// begin marks a stage as running.
+func (r *Run) begin(stage string) error {
+	if err := r.mark(stage, "running", nil); err != nil {
+		if stage == "teardown" {
+			return r.teardownNotRun(err)
+		}
+		return err
+	}
+	if err := r.hasRoom(); err != nil && util.Contains(needRoom, stage) {
+		return err
+	}
+	return nil
+}
+
+// hasRoom sets disk space aside for the records of the clean-up (util.KeepRoom).
+func (r *Run) hasRoom() error {
+	if err := r.roomIn(r.RunDir); err != nil {
+		return err
+	}
+	r.hadRoom = true
+	return nil
+}
+
+func (r *Run) roomIn(dir string) error {
+	if util.KeepRoom(dir, r.hadRoom) != nil {
+		return runtimeErr("not started: the disk that holds %s is full. Make room there, then run the same command again", dir)
+	}
+	return nil
+}
+
+// lastSave writes the state once more when an earlier write of it failed, and
+// gives back the room that was kept for that.
+func (r *Run) lastSave() error {
+	defer util.DropRoom(r.RunDir)
+	if r.unsaved == nil {
+		return nil
+	}
+	err := r.save()
+	if err != nil {
+		r.Log(fmt.Sprintf("[%s] the end of this run is not on record: %v. Once it can be written again, run the same command", r.RunID, err))
+	}
+	return err
+}
+
+// filesLeft names the workspace that an archive did not get to.
+func (r *Run) filesLeft() {
+	if src := util.S(r.paths()["workspace"]); !r.done("archive") && r.Status("execute") != "" && src != "" && src != r.archived()["workspace"] && exists(src) && !util.Truthy(r.State["files_gone"]) {
+		r.Log(fmt.Sprintf("[%s] the worker's files are still in %s; run the same command again to move them into the run folder", r.RunID, src))
+	}
+}
+
 // traceText stands in for Python's traceback.format_exc()[-3000:] (the Go
 // CLI has no Python traceback; the last line has the same form).
 func traceText(err error) string {
@@ -497,7 +670,7 @@ func traceText(err error) string {
 
 // safe runs one stage, recording a failure without raising (Python _safe).
 func (r *Run) safe(stage string) error {
-	if err := r.mark(stage, "running", nil); err != nil {
+	if err := r.begin(stage); err != nil {
 		return err
 	}
 	if err := r.callStage(stage); err != nil {

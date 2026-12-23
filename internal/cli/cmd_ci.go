@@ -73,9 +73,32 @@ func stepSummary(sess *ci.Session) error {
 	return f.Close()
 }
 
+// endLimit bounds the wait for the agents and commands that --timeout-grace
+// ends. An agent gets a second from TERM to KILL, five when it had just reached its time limit.
+const endLimit = 6 * time.Second
+
+// rerunCI is the command that goes on with this evaluation: this one, with
+// --allow-reuse, because the output folder now holds attempts.
+func rerunCI() string {
+	if len(os.Args) < 3 || os.Args[1] != "ci" { // a test
+		return "ajx ci <trial> --allow-reuse"
+	}
+	args := os.Args[2:]
+	if !util.Contains(args, "--allow-reuse") {
+		args = append([]string{"--allow-reuse"}, args...)
+	}
+	return "ajx ci " + util.ShellJoin(args)
+}
+
 func cmdCI(ns *Namespace) (int, error) {
 	defer tellSignIn()
 	var rate *float64
+	// A script's unset variable: refused, never the whole trial or a run without the policy.
+	for _, o := range [][2]string{{"cells", "--cells"}, {"policy", "--policy"}, {"min_success_rate", "--min-success-rate"}} {
+		if ns.Has(o[0]) && ns.Str(o[0]) == "" {
+			return 2, usageErr(ns, "argument "+o[1]+": it is empty; give a value, or leave the option out")
+		}
+	}
 	if v := ns.Str("min_success_rate"); v != "" {
 		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
 		if err != nil {
@@ -95,7 +118,7 @@ func cmdCI(ns *Namespace) (int, error) {
 	}, ci.Hooks{
 		Validate: Validate,
 		Doctor: func(trial string) (int, []string, error) {
-			code, lines, _, err := Doctor(ctx, trial, true)
+			code, lines, _, err := Doctor(ctx, trial, true, splitList(ns.Str("cells"))...)
 			return code, lines, err
 		},
 		Run: runner.RunMatrixLocked,
@@ -132,13 +155,20 @@ func cmdCI(ns *Namespace) (int, error) {
 							return
 						default:
 						}
-						code := sess.Abort(g)
+						settle := runner.EndNow()
+						code := sess.Abort(g, rerunCI(), func(out string) ([]string, []string) {
+							runner.PurgeSignInsNow() // before the wait too: a hard kill can come
+							return settle(out, endLimit)
+						})
 						if code != ci.ExitInterrupted {
 							return
 						}
 						fmt.Fprintln(Stderr, ci.Summary(sess.Result()))
 						if p, _ := sess.Paths(); p != "" {
 							fmt.Fprintln(Stderr, "ci: result "+p)
+						}
+						for _, r := range util.Maps(sess.Result()["reasons"]) {
+							fmt.Fprintln(Stderr, "ci:   "+util.S(r["code"])+": "+util.S(r["message"]))
 						}
 						appendStep(func(m string) { fmt.Fprintln(Stderr, m) })
 						runner.PurgeSignInsNow()
@@ -156,13 +186,17 @@ func cmdCI(ns *Namespace) (int, error) {
 		}
 	}()
 	code := sess.Run(ctx)
+	if sess.Aborted() {
+		select {} // the signal's goroutine says the result and exits
+	}
 	close(done)
 	signal.Stop(ch)
 
 	result := sess.Result()
 	say(ci.Summary(result))
 	for _, r := range util.Maps(result["reasons"]) {
-		if util.S(r["severity"]) != ci.SevWarning {
+		// a failed attempt is named too: its worker may not have ended well
+		if util.S(r["severity"]) != ci.SevWarning || r["code"] == "verification_failed" {
 			say("ci:   " + util.S(r["code"]) + ": " + util.S(r["message"]))
 		}
 	}
@@ -184,7 +218,7 @@ func cmdCI(ns *Namespace) (int, error) {
 	}
 	appendStep(say)
 	if code == ci.ExitInterrupted {
-		fmt.Fprintln(Stderr, "ajx: interrupted. Captured evidence is kept; rerun the same command to finish the remaining stages. A rerun repeats an interrupted cleanup only when the worker never started: `ajx status` shows it.")
+		fmt.Fprintln(Stderr, "ajx: interrupted. Captured evidence is kept; `"+rerunCI()+"` finishes the remaining stages. A rerun repeats an interrupted cleanup only when the worker never started: `ajx status` shows it.")
 	}
 	return code, nil
 }

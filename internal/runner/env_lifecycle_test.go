@@ -80,7 +80,7 @@ func (h *envProbe) Normalize(ctx *plugin.Ctx, stage string, exclude []string) (M
 			"verification and teardown. No model provider was called."
 	}
 	return plugin.EmptyTelemetry(M{"session_id": "synthetic-environment-session", "final_text": text,
-		"stop_reason": "completed"}), nil
+		"stop_reason": "exit"}), nil
 }
 
 // copyAuth copies only the synthetic credential created by a lifecycle test.

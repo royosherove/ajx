@@ -108,3 +108,10 @@ print(json.dumps([{"render": mdlite.render(c), "inline": mdlite.inline(c)} for c
 		}
 	}
 }
+
+func TestNULAndDigitsAreTextAndNoMark(t *testing.T) {
+	want := "<p>ran <code>x</code> tail\uFFFD-n\uFFFD5\uFFFD-f \uFFFD0\uFFFD</p>"
+	if got := Render("ran `x` tail\x00-n\x005\x00-f \x000\x00"); got != want {
+		t.Fatalf("got %q", got)
+	}
+}

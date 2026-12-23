@@ -396,13 +396,17 @@ func TestResumeSkipsDoneAndRunsPendingTeardown(t *testing.T) {
 	if r2.Status("teardown") != "done" || r2.Status("verify") != "done" {
 		t.Fatalf("pending teardown not run: %v", statuses(r2.State))
 	}
-	first := util.Get(r2.State, "stages", "verify", "at")
+	requireStageRefusal(t, func() error {
+		_, err := newRun(t, sp, nil).Go(context.Background(), []string{"verify"}, false) // the teardown ran
+		return err
+	}())
+	first := util.Get(r2.State, "stages", "teardown", "at")
 	time.Sleep(5 * time.Millisecond)
 	r3 := newRun(t, sp, nil)
-	if _, err := r3.Go(context.Background(), []string{"verify"}, false); err != nil {
+	if _, err := r3.Go(context.Background(), []string{"teardown"}, false); err != nil {
 		t.Fatal(err)
 	}
-	if util.Get(r3.State, "stages", "verify", "at") == first {
+	if util.Get(r3.State, "stages", "teardown", "at") == first {
 		t.Fatal("explicit post-processing stage was not redone")
 	}
 	execAt := util.Get(r3.State, "stages", "execute", "at")
@@ -572,7 +576,9 @@ func TestArchivePurgesCopiedCredentialsAndRepointsTranscript(t *testing.T) {
 
 func TestParallelMatrixRunsBothCells(t *testing.T) {
 	tmp := resolvePath(t.TempDir())
-	path := writeTrial(t, tmp, "", "[[cells]]\nid = \"a\"\nharness = \"fake\"\n[[cells]]\nid = \"b\"\nharness = \"fake\"\n")
+	// both attempts meet in their setup and in their check, so each task surely runs while the other attempt is at work
+	meet := strings.ReplaceAll("mktemp TMP/here.XXXXXX; i=0; while [ $(ls TMP/here.* | wc -l) -lt 2 ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done", "TMP", tmp)
+	path := writeTrial(t, tmp, "[[setup]]\nrun = '''"+meet+"'''\n[[verify]]\nname = \"meet again\"\nrun = '''"+strings.ReplaceAll(meet, "/here.", "/there.")+"'''\n", "[[cells]]\nid = \"a\"\nharness = \"fake\"\n[[cells]]\nid = \"b\"\nharness = \"fake\"\n")
 	text := strings.Replace(readFile(t, path), "product = \"p\"\n", "product = \"p\"\nparallel = 2\n", 1)
 	_ = os.WriteFile(path, []byte(text), 0o644)
 	sp := loadSpec(t, path)
@@ -590,15 +596,25 @@ func TestParallelMatrixRunsBothCells(t *testing.T) {
 	if strings.Join(sortedStrings(ids), ",") != "a-r1,b-r1" {
 		t.Fatalf("runs %v", ids)
 	}
-	if util.Truthy(util.Get(mx, "plan", "wall_clock_comparable")) {
+	if util.Get(mx, "consistency", "wall_clock_comparable") != false {
 		t.Fatal("parallel matrix marked wall-clock comparable")
 	}
 	if exists(filepath.Join(out, ".lock")) {
 		t.Fatal("lock left behind")
 	}
 	plan := readMapT(t, filepath.Join(out, "matrix-plan.json"))
-	if util.Int(plan["parallel"], 0) != 2 || plan["wall_clock_comparable"] != false || len(util.List(plan["order"])) != 2 {
+	if util.Int(plan["parallel"], 0) != 2 || len(util.List(plan["order"])) != 2 {
 		t.Fatalf("matrix-plan %v", plan)
+	}
+	// parallel = 1 later says nothing about the attempts that ran together, and the new ones run alone.
+	text = strings.Replace(text, "parallel = 2\n", "parallel = 1\nrepetitions = 2\n", 1)
+	_ = os.WriteFile(path, []byte(text), 0o644)
+	if _, err := RunMatrix(context.Background(), loadSpec(t, path), MatrixOpts{Log: func(string) {}}); err != nil {
+		t.Fatal(err)
+	}
+	mx = readMapT(t, filepath.Join(out, "matrix.json"))
+	if got := util.Get(mx, "consistency", "attempts_at_once"); got != "2 (a-r1, b-r1); 1 (a-r2, b-r2)" || util.Get(mx, "consistency", "wall_clock_comparable") != false {
+		t.Fatalf("attempts at once: %v, comparable %v", got, util.Get(mx, "consistency", "wall_clock_comparable"))
 	}
 }
 
@@ -637,16 +653,16 @@ func TestMatrixDryRunUnknownStageAndLock(t *testing.T) {
 		"'teardown', 'normalize', 'narrate', 'release', 'extract', 'measure', 'render', 'archive']" {
 		t.Fatalf("unknown stage: %v", err)
 	}
-	lock, err := AcquireLock(out)
+	lock, err := AcquireMatrixLock(out)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer lock.Close()
 	_, err = RunMatrix(context.Background(), sp, MatrixOpts{Log: func(string) {}})
 	var le *LockedError
 	if !errors.As(err, &le) {
 		t.Fatalf("want LockedError, got %v", err)
 	}
-	ReleaseLock(lock)
 }
 
 func TestMatrixRefusesChangedSettingsInTheSameFolder(t *testing.T) {

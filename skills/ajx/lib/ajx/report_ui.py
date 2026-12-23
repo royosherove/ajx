@@ -22,7 +22,7 @@ STATUSES = {
     "untested_risk": ("Untested risk", "info"), "feature_request": ("Feature request", "info"),
     "succeeded": ("Verified success", "good"), "partial": ("Partially verified", "warn"),
     "failed": ("Verification failed", "bad"), "not_run": ("Not verified", "warn"),
-    "worker_failed": ("Not verified: the worker failed", "warn"),
+    "worker_failed": ("Not verified: the worker failed", "warn"), "check_cut": ("Not verified: the last check has not finished", "warn"),
 }
 JOURNEY_PAGE_MAX = 200000   # characters of the account on the journey page
 EVENT_ID = re.compile(r"^E-\d{3,}$")
@@ -53,6 +53,12 @@ def badge(text, tone=""):
 def status(value):
     text, tone = STATUSES.get(value, (value or "Unknown", ""))
     return badge(text, tone)
+
+
+def verdict(outcome, auth_errors):
+    """The badge for a verified outcome. Checks that hit credential errors measured ajx's access: neither a
+    pass nor a failure is shown for them."""
+    return badge("Not verified: credential errors", "warn") if auth_errors else status(outcome)
 
 
 def labels(names):
@@ -115,7 +121,7 @@ def _pair_or(first, second, missing=NOT_RECORDED):
 def summary_strip(run, summary):
     elapsed, tokens = summary.get("elapsed_seconds"), summary.get("output_tokens")
     items = [
-        ("Task outcome", status(run.get("task_outcome_verified")), run.get("verification_scope") or "No verification recorded"),
+        ("Task outcome", verdict(run.get("task_outcome_verified"), run.get("checks_with_auth_errors")), run.get("verification_scope") or "No verification recorded"),
         ("Product version", esc(run.get("product", {}).get("version") or NOT_RECORDED), run.get("product", {}).get("name")),
         ("Task time", esc(_duration_or(elapsed)), "From task start to task end"),
         ("Output tokens", esc(_number_or(tokens)),
@@ -401,13 +407,20 @@ def simulated_notice(run):
 
 def review_notice(run, data):
     out = [simulated_notice(run), changed_notice(run.get("changed_since_this_run"))]
-    if run.get("review_status") == "incomplete":
+    stages, told = run.get("stages") or {}, run.get("journey_provenance") not in (None, "unavailable")
+    if told and stages.get("narrate") in ("error", "interrupted"):
+        out.append('<div class="notice bad"><strong>The last try to tell the journey did not end well.</strong> '
+                   'The journey shown is the one of before.</div>')
+    if run.get("review_status") == "incomplete" and not (told and data.get("extraction_status") == "ok"):
         out.append('<div class="notice bad"><strong>Review incomplete.</strong> The journey or extraction is missing. '
                    'The number of asks cannot establish a clean result.</div>')
     if data.get("extraction_status") != "ok":
         out.append(f'<div class="notice bad"><strong>Extraction did not complete.</strong> '
                    f'{esc(data.get("extraction_status") or "No extraction recorded")}. '
                    'Regenerate extraction before using this register to prioritize fixes.</div>')
+    elif data.get("later_extraction"):
+        out.append('<div class="notice bad"><strong>The last extraction did not end well.</strong> '
+                   'The asks shown are those of an earlier extraction.</div>')
     if (run.get("teardown") or {}).get("status") in ("failed", "auth_errors", "skipped", "unfinished"):
         out.append('<div class="notice bad"><strong>Cleanup not confirmed.</strong> Resources may still exist. '
                    'Inspect this run’s <a href="teardown.json">teardown record</a>.</div>')
@@ -497,8 +510,11 @@ def asks_section(run, data):
         "verified_defect", "observed_friction", "untested_risk", "feature_request")],
         [("span", "Longest linked span"), ("tokens", "Most output tokens"),
          ("calls", "Most tool calls"), ("failed", "Most failed calls")])
+    count = f'{len(asks)} requested change{"s" if len(asks) != 1 else ""}'
+    if not asks and data.get("extraction_status") != "ok":
+        count = "Not known"
     return ('<section class="section" id="asks" data-filter-scope="asks"><div class="section-heading">'
-            f'<h2>Product asks</h2><p>{len(asks)} requested change{"s" if len(asks) != 1 else ""}</p></div>'
+            f'<h2>Product asks</h2><p>{count}</p></div>'
             '<p class="section-intro">Ordered by the reporter’s priority rationale. Costs belong to the linked events; '
             'overlapping costs are not additive.</p>' + (controls if asks else "")
             + '<div class="asks" data-items>' + "".join(ask_card(a, i) for i, a in enumerate(asks)) + "</div>"
@@ -668,7 +684,7 @@ def run_body(run, data, summary, digest, journey_exists):
                 ("Trial SHA-256", run.get("evaluation_wrapper_sha256")), ("Skill revision", run.get("ajx_skill_revision"))]
     coverage_html = '<dl class="coverage">' + "".join(f"<dt>{esc(k)}</dt><dd>{esc(v or 'Unavailable')}</dd>" for k, v in coverage) + "</dl>"
     agent = run.get("agent") or {}
-    checks = ('<h3>Task outcome</h3>' + status(run.get("task_outcome_verified"))
+    checks = ('<h3>Task outcome</h3>' + verdict(run.get("task_outcome_verified"), run.get("checks_with_auth_errors"))
               + f'<p>{esc(run.get("verification_scope"))}</p>'
               + f'<p class="small muted">Stop reason: {esc(run.get("task_stop_reason") or "Unknown")}</p>'
               + '<a href="verify.json">Inspect verification checks</a>')
@@ -714,6 +730,29 @@ def _consistency_label(key):
     return "run times can be compared" if key == "wall_clock_comparable" else key.replace("_", " ")
 
 
+def timed(rows):
+    """The number of runs with a time: one alone has nothing to be compared with."""
+    return sum(row.get("elapsed_seconds") is not None for row in rows)
+
+
+def at_once(rows):
+    """How many attempts ran at the same time while each timed run did its task, and whether the run times can be
+    compared: True when each ran alone, False when some ran beside others, None when that is not known."""
+    runs = {}
+    for row in rows:
+        n = row.get("attempts_at_once")
+        n = n if type(n) is int and n > 0 else 0
+        if n or row.get("elapsed_seconds") is not None:  # else its task did not run, or left no time to compare
+            runs.setdefault(n, []).append(str(row["run_id"]))
+    if not runs:
+        return "no run has a time", None
+    parts = []
+    for n in sorted(runs, reverse=True):
+        ids = runs[n] if len(runs[n]) <= 6 else [*runs[n][:5], f"and {len(runs[n]) - 5} more"]
+        parts.append(str(n or "not recorded") + (f" ({', '.join(ids)})" if len(runs) > 1 else ""))
+    return "; ".join(parts), False if max(runs) > 1 else None if 0 in runs else True
+
+
 def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=None):
     product = spec["trial"]["product"]
     # One run has nothing to compare it with: the page then speaks of that run.
@@ -731,8 +770,12 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
                'agent, evidence status, and measured costs.</p>']
     if consistency.get("changed_since_these_runs"):
         out.append(changed_notice(consistency["changed_since_these_runs"]))
-    if not consistency["wall_clock_comparable"]:
-        out.append('<div class="notice warn"><strong>Concurrent runs.</strong> Run times are shown for context and cannot be compared.</div>')
+    if consistency["wall_clock_comparable"] is False:
+        out.append('<div class="notice warn"><strong>Concurrent runs.</strong> Run times are shown for context and cannot be compared. '
+                   f'How many ran at the same time: {esc(consistency.get("attempts_at_once"))}.</div>')
+    elif consistency["wall_clock_comparable"] is None and timed(rows) > 1:
+        out.append('<div class="notice warn"><strong>Run times may not be comparable.</strong> '
+                   f'How many ran at the same time: {esc(consistency.get("attempts_at_once"))}.</div>')
     if len(consistency["product_versions"]) > 1:
         out.append('<div class="notice">Multiple product versions are present. Compare equivalent tasks and starting conditions; '
                    'a version change and an agent change are separate factors.</div>')
@@ -761,7 +804,7 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
                 f'<label class="select-run js-only"><input type="checkbox" data-select-run checked>{esc(row["run_id"])}</label>')
         out.append(f'<article class="run-card" data-item data-order="{i}" data-kinds="{esc(row["harness"])}" '
                    f'data-asks="{len(asks)}" data-elapsed="{esc(row.get("elapsed_seconds"))}" data-failed="{esc(row.get("failed_tool_calls"))}">'
-                   f'<header><p class="run-verdict">{status(row.get("verified"))}</p>{pick}'
+                   f'<header><p class="run-verdict">{verdict(row.get("verified"), row.get("verify_auth_errors"))}</p>{pick}'
                    f'<h3>{esc(product)}{" " + esc(version) if version else ""}</h3>'
                    f'<div class="run-config"><strong>{esc(row["harness"])}</strong><br>{esc(model)}<br>'
                    f'{esc(row.get("config"))} configuration · {esc(row["run_id"])}<br>{profile_header}</div>'
@@ -770,13 +813,16 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
                    + (f'<dd>{NOT_RECORDED}{missing_usage}</dd></div>' if tokens is None else
                       f'<dd>{esc(number(tokens))} <span class="small muted">({esc(row.get("usage_status") or "unavailable")})</span></dd></div>')
                    + f'<div><dt>Tool calls / failed</dt><dd>{esc(_pair_or(row.get("tool_calls"), row.get("failed_tool_calls")))}</dd></div>'
-                   f'<div><dt>Times a person was needed</dt><dd>{row["gates"]}</dd></div></dl></header><div class="run-asks">')
+                   f'<div><dt>Times a person was needed</dt><dd>{NOT_RECORDED if row["gates"] is None else row["gates"]}</dd></div></dl></header><div class="run-asks">')
         if row.get("review_status") == "incomplete":
             out.append('<div class="notice bad">Review incomplete. Do not interpret an empty register as a clean run.</div>')
         if row.get("teardown") in ("failed", "auth_errors", "skipped", "unfinished"):
             out.append(f'<div class="notice bad">Cleanup not confirmed. <a href="{prefix}teardown.json">Inspect cleanup</a>.</div>')
         out.append(environment_cleanup_notice(row, prefix))
-        if row.get("worker_problem"):
+        if row.get("worker_problem") and row.get("verified") != "worker_failed":
+            out.append(f'<div class="notice warn">Before the checks failed, {esc(row["worker_problem"])}: they judged only '
+                       'what it left behind.</div>')
+        elif row.get("worker_problem"):
             out.append(f'<div class="notice warn">Not verified: {esc(row["worker_problem"])}; the checks passed, but they do '
                        'not show that the worker did the task.</div>')
         if row.get("verify_auth_errors"):
@@ -816,15 +862,19 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
                   f'<small><a href="{prefix}report.html#configuration">Capabilities and limits</a></small>',
                   dash[profiles[2]] + extensions,
                   badge(profiles[6], "bad" if cleanup_problem(row.get("environment_cleanup")) else ""),
-                  status(row.get("verified")), esc(_duration_or(row.get("elapsed_seconds"), "—")),
+                  verdict(row.get("verified"), row.get("verify_auth_errors")), esc(_duration_or(row.get("elapsed_seconds"), "—")),
                   f'{esc(_pair_or(row.get("tool_calls"), row.get("failed_tool_calls"), "—"))}<small>{esc(row.get("tool_status"))}</small>',
                   f'{measure["output_tokens"]}<small>{esc(usage)}</small>',
-                  str(row["asks"]), measure["cost_estimate_usd"], measure["credits"]]
+                  "—<small>no register</small>" if row["asks"] is None else str(row["asks"]), measure["cost_estimate_usd"], measure["credits"]]
         out.append("<tr>" + "".join(f"<td>{value}</td>" for value in values) + "</tr>")
     out.append("</tbody></table></div></section>")
     if clusters:
         out.append('<section class="section"><h2>Related asks across runs</h2>'
                    '<p class="section-intro">Reporter-inferred groups. Inspect each member before treating them as the same defect.</p>')
+        unread = ", ".join(str(row["run_id"]) for row in rows if row["asks"] is None)
+        if unread:
+            out.append('<div class="notice warn">Not in these groups, because there is no register of what they asked for: '
+                       f'{esc(unread)}.</div>')
         for cluster in clusters:
             links = " ".join(f'<a href="runs/{quote(str(m["run_id"]), safe="")}/report.html#{quote(str(m["ask_id"]), safe="")}">'
                              f'{esc(m["run_id"])}/{esc(m["ask_id"])}</a>' for m in cluster["members"])

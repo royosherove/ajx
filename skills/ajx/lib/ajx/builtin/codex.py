@@ -15,7 +15,7 @@ from ..base import auth_args, Auth, Harness, empty_telemetry, finish_tool, permi
 from ..agent_configuration import (configuration, ensure_reporter_context, launch_args, launch_binary,
                                    launch_context, launch_env)
 from ..plugins import register
-from ..util import copy_sign_in, note_original, original_folder, originals_last_name, own_codex_home
+from ..util import copy_sign_in, decode, note_original, original_folder, originals_last_name, own_codex_home
 
 _TOOL_ITEMS = ("command_execution", "file_change", "mcp_tool_call", "web_search", "todo_list")
 
@@ -103,7 +103,7 @@ class Codex(Harness):
         proc["tools_policy"] = "read-only sandbox; read-only commands may still run"
         result = self.report_result(ctx, proc)
         if response.exists():
-            result["text"] = response.read_text(encoding="utf-8")
+            result["text"] = decode(response.read_bytes())
         return result
 
     def normalize(self, ctx, stage, exclude_message_ids=()):
@@ -161,6 +161,11 @@ class CodexChatGPT(Auth):
         """The person's own file, which prepare() copies. spec.auth_for put the folder that the trial names into
         codex_home, as a whole path."""
         return Path(self.conf.get("codex_home") or own_codex_home()) / "auth.json"
+
+    def saved_sign_in_env(self):
+        """Points a command at the person's own sign-in, the one that prepare copies: before that the
+        agent's folder holds none."""
+        return {"CODEX_HOME": str(self.sign_in_source().parent)}
 
     def prepare(self, ctx):
         src = self.sign_in_source()

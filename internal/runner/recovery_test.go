@@ -183,7 +183,7 @@ func TestLegacyMissingIdentityNeverSignalsOrClaimsCleanup(t *testing.T) {
 	}
 	defer func() { _ = unrelated.Process.Kill(); _ = unrelated.Wait() }()
 	for _, pid := range []int{0, unrelated.Process.Pid} {
-		r.State["execute"] = M{"pid": int64(pid), "stop_reason": "running"}
+		r.State["execute"] = M{"pid": int64(pid), "started_at": util.Now(), "stop_reason": "running"}
 		if err := r.mark("execute", "running", nil); err != nil {
 			t.Fatal(err)
 		}
@@ -280,7 +280,7 @@ run = "true"
 	}
 	next := util.DeepCopy(sp).(M)
 	util.Map(next["trial"])["repetitions"] = int64(2)
-	if _, err := RunMatrix(context.Background(), next, MatrixOpts{Log: func(string) {}, Stages: []string{"verify"}}); err != nil {
+	if _, err := RunMatrix(context.Background(), next, MatrixOpts{Log: func(string) {}, Stages: []string{"normalize"}}); err != nil {
 		t.Fatalf("unchanged task with added repetition refused: %v", err)
 	}
 }

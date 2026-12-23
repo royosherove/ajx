@@ -6,6 +6,7 @@ import contextlib
 import io
 import os
 import re
+import socket
 import stat
 import sys
 import tempfile
@@ -17,7 +18,7 @@ import _guard  # noqa: F401, E402  (no test starts a real agent program)
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
-from ajx import export, plugins  # noqa: E402
+from ajx import export, plugins, worker_owner  # noqa: E402
 from ajx.base import Harness  # noqa: E402
 from ajx.util import kept_pages, mark_page, unmark_page, write_json, write_page  # noqa: E402
 
@@ -64,7 +65,7 @@ def _report_html(lay):
 <p>Workspace {p["workspace"]} with transcript {home}/.claude/projects/{enc_ws}/sid.jsonl, settings in {p["config_dir"]}/settings.json, caches under {p["cache_dir"]}/npm, agent home {p["home_dir"]}.</p>
 <p>A stale sibling attempt {root}/{HEX_SIBLING} was visible; the trial lives in {home}/ajx/trials/demo.</p>
 <div class="links"><a class="mono" href="pretty-journey.html#E-003">E-003</a><a href="#ASK-001-detail">Inspect evidence and verification</a></div>
-<ul><li>Harness: fake (1.0)</li><li><a href="verify.json">Inspect verification checks</a> after the run</li><li>Stop: completed</li></ul>
+<ul><li>Harness: fake (1.0)</li><li><a href="verify.json">Inspect verification checks</a> after the run</li><li>Stop: exit</li></ul>
 <div class="links"><a href="environment.json">Environment evidence</a> <a href="agent-configuration.json#top">Agent configuration manifest</a><a href="run.json">Complete run evidence</a></div>
 <a href="pretty-journey.html">Open journey map and event table</a>
 </main></body></html>
@@ -103,6 +104,9 @@ def _run_dir(out, lay, run_id="f-r1", execute="done", harness="fake-tail", with_
     if with_paths:
         state["paths"] = lay["paths"]
     write_json(d / "state.json", state)
+    if execute == "running":  # without the lock of an ajx at work it is one that a dead ajx left
+        write_json(Path(out) / ".lock", {"host": socket.gethostname(), "pid": os.getpid(), "at": "2020-01-01T00:00:00.000Z",
+                                            "started": worker_owner.process_start(os.getpid())[0]})
     if run_json:
         write_json(d / "run.json", {"run_id": run_id, "agent": {"harness_name": harness}})
     (d / "report.html").write_text(_report_html(lay), encoding="utf-8")
@@ -175,7 +179,7 @@ class ExportRunTest(unittest.TestCase):
             # the list item that only existed to carry a verify.json link is gone; its neighbours stay
             self.assertNotIn("Inspect verification checks", report)
             self.assertNotIn("after the run", report)
-            self.assertIn("<ul><li>Harness: fake (1.0)</li><li>Stop: completed</li></ul>", report)
+            self.assertIn("<ul><li>Harness: fake (1.0)</li><li>Stop: exit</li></ul>", report)
             journey = texts["journey.html"]
             self.assertIn('<a href="journey.html" aria-current="page">Agent journey</a>', journey)
             self.assertIn('<a class="mono" href="report.html#ASK-001">ASK-001</a>', journey)

@@ -213,7 +213,7 @@ func runVariant(out, variant string, sp M) error {
 		stages[s] = M{"status": "done"}
 	}
 	state := M{"execute": M{"started_at": at(0), "stopped_at": at(seconds), "exit_code": int64(0),
-		"stop_reason": "completed", "timed_out": false}, "stages": stages}
+		"stop_reason": "exit", "timed_out": false, "attempts_at_once": int64(1)}, "stages": stages}
 	summary := evidence.TaskSummary(state, tel)
 	outcome := "failed"
 	if passed > 0 {
@@ -233,7 +233,7 @@ func runVariant(out, variant string, sp M) error {
 		"task_prompt":               M{"path": "task-prompt.md", "sha256": util.Get(sp, "task", "prompt_sha256")},
 		"evaluation_wrapper_sha256": util.Sha256Bytes([]byte("AJX fictional example")), "ajx_skill_revision": "example",
 		"task_outcome_verified": outcome, "task_outcome_declared": tel["final_text"],
-		"verification_scope": fmt.Sprintf("%d/2 fictional checks passed", passed), "task_stop_reason": "completed",
+		"verification_scope": fmt.Sprintf("%d/2 fictional checks passed", passed), "task_stop_reason": "exit",
 		"task_started_at": at(0), "task_stopped_at": at(seconds),
 		"journey_provenance": "FICTIONAL FIRST-PERSON ACCOUNT: hand-authored demonstration, not a real agent recollection.",
 		"review_status":      "ready", "teardown": M{"status": "none defined"},
@@ -311,7 +311,7 @@ func Generate(output string) (string, error) {
 		"output_dir": out, "repetitions": int64(1), "parallel": int64(1), "order_seed": int64(0)},
 		"task": M{"prompt_sha256": util.Sha256Bytes([]byte(Task + "\n"))}}
 	if err := pyfmt.WriteJSON(filepath.Join(out, "matrix-plan.json"),
-		M{"wall_clock_comparable": true, "note": "Synthetic, sequential examples."}); err != nil {
+		M{"note": "Synthetic, sequential examples."}); err != nil {
 		return "", err
 	}
 	for _, variant := range []string{"baseline", "revised", "headless"} {

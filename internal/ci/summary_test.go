@@ -52,8 +52,9 @@ func TestSummaryIsWrittenBesideTheResultVerdictFirst(t *testing.T) {
 	if code := s.Run(context.Background()); code != ExitPassed {
 		t.Fatalf("exit %d", code)
 	}
+	out, err := filepath.EvalSymlinks(out) // ci follows the links once, at its start
 	path := filepath.Join(out, "ci-summary.md")
-	if s.SummaryPath() != path {
+	if err != nil || s.SummaryPath() != path {
 		t.Fatalf("SummaryPath %q", s.SummaryPath())
 	}
 	data, err := os.ReadFile(path)
@@ -86,6 +87,11 @@ func TestSummaryIsWrittenBesideTheResultVerdictFirst(t *testing.T) {
 	if got := section(t, md, "Top asks"); !strings.Contains(got, "| List the valid columns | `a-r1` `ASK-001` | `observed_friction` | `E-003, E-004` |") ||
 		strings.Index(got, "List the valid") > strings.Index(got, "Say what was written") {
 		t.Errorf("top asks:\n%s", got)
+	}
+	// A reporter that failed leaves an empty register: that is not 0 asks.
+	os.WriteFile(filepath.Join(out, "runs", "b-r1", "asks.json"), []byte(`{"asks": [], "extraction_status": "failed: no valid register"}`), 0o644)
+	if got := section(t, SummaryMarkdown(s.Result()), "Top asks"); !strings.Contains(got, "in 1 of 1 runs.") || !strings.Contains(got, "Not counted: `b-r1`. No register of asks") {
+		t.Errorf("b-r1 has no register:\n%s", got)
 	}
 	if got := section(t, md, "Artifacts"); !strings.Contains(got, "`ci-result.json`") || !strings.Contains(got, "`junit.xml`") ||
 		!strings.Contains(got, "`runs/a-r1/report.html`") || !strings.Contains(got, out) {

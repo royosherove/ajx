@@ -185,7 +185,11 @@ func SummaryMarkdown(result util.M) string {
 			if r["report_complete"] != true {
 				report = "incomplete"
 			}
-			line("| %s | %s | %s | %s | %s |", mdCode(r["run_id"]), mdText(r["outcome"], summaryText), checks, cleanup, report)
+			outcome := util.Str(r["outcome"])
+			if problem := util.S(r["worker_problem"]); problem != "" {
+				outcome += ": " + problem
+			}
+			line("| %s | %s | %s | %s | %s |", mdCode(r["run_id"]), mdText(outcome, summaryText), checks, cleanup, report)
 			for _, c := range util.Maps(v["checks"]) {
 				if c["passed"] != true {
 					item := "- " + mdCode(r["run_id"]) + ": " + mdText(c["name"], summaryText)
@@ -246,12 +250,18 @@ func SummaryMarkdown(result util.M) string {
 		var asks []*ask
 		byTitle := map[string]*ask{}
 		total, withAsks := 0, 0
+		var unread []string // no register of asks: what the run asked for is not known
 		// Each run lists its asks in priority order: take every run's first ask, then every second one.
 		lists := make([][]util.M, len(shown))
 		deepest := 0
 		for i, r := range shown {
 			if p := util.S(util.Get(r, "artifacts", "run_json")); p != "" {
-				lists[i] = util.Maps(util.ReadMap(filepath.Join(filepath.Dir(p), "asks.json"))["asks"])
+				register := util.ReadMap(filepath.Join(filepath.Dir(p), "asks.json"))
+				if lists[i] = util.Maps(register["asks"]); len(lists[i]) == 0 && register["extraction_status"] != "ok" {
+					unread = append(unread, mdCode(r["run_id"]))
+				}
+			} else {
+				unread = append(unread, mdCode(r["run_id"]))
 			}
 			total += len(lists[i])
 			if len(lists[i]) > 0 {
@@ -296,7 +306,11 @@ func SummaryMarkdown(result util.M) string {
 					mdCode(util.Clip(a.status, 40)), mdCode(util.Clip(a.evidence, summaryText)))
 			}
 			line("")
-			line("Asks recorded: %d, in %d of %d runs. Each run's `asks.md` has the full text and the evidence.", total, withAsks, len(shown))
+			line("Asks recorded: %d, in %d of %d runs. Each run's `asks.md` has the full text and the evidence.", total, withAsks, len(shown)-len(unread))
+		}
+		if len(unread) > 0 {
+			line("")
+			line("Not counted: %s. No register of asks, so what it asked for is not known.", strings.Join(unread, ", "))
 		}
 	}
 

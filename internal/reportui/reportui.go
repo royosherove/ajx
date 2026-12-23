@@ -9,6 +9,8 @@ package reportui
 import (
 	"fmt"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 
 	ajx "github.com/royosherove/ajx"
@@ -37,7 +39,7 @@ var Labels = map[string][2]string{
 
 // StatusNames is the Python STATUSES order.
 var StatusNames = []string{"verified_defect", "observed_friction", "untested_risk", "feature_request",
-	"succeeded", "partial", "failed", "not_run", "worker_failed"}
+	"succeeded", "partial", "failed", "not_run", "worker_failed", "check_cut"}
 
 // Statuses maps an evidence or verification status to [text, tone].
 var Statuses = map[string][2]string{
@@ -45,7 +47,7 @@ var Statuses = map[string][2]string{
 	"untested_risk": {"Untested risk", "info"}, "feature_request": {"Feature request", "info"},
 	"succeeded": {"Verified success", "good"}, "partial": {"Partially verified", "warn"},
 	"failed": {"Verification failed", "bad"}, "not_run": {"Not verified", "warn"},
-	"worker_failed": {"Not verified: the worker failed", "warn"},
+	"worker_failed": {"Not verified: the worker failed", "warn"}, "check_cut": {"Not verified: the last check has not finished", "warn"},
 }
 
 // ExtensionHeadings are the extension-state table headings.
@@ -54,7 +56,7 @@ var ExtensionHeadings = []string{"Category / entry", "Version / content hash", "
 
 // ConsistencyKeys is the order render.matrix_report builds its consistency record in.
 var ConsistencyKeys = []string{"prompt_sha256", "product_versions", "harness_versions", "environment_profiles",
-	"environment_backends", "agent_configuration_profiles", "wall_clock_comparable", "configuration_note",
+	"environment_backends", "agent_configuration_profiles", "wall_clock_comparable", "attempts_at_once", "configuration_note",
 	"token_note", "cost_note"}
 
 var eventID = regexp.MustCompile(`^E-` + pyfmt.Digit + `{3,}$`)
@@ -114,6 +116,15 @@ func Duration(v any) string {
 // Badge is a status pill.
 func Badge(text, tone string) string {
 	return `<span class="badge ` + Esc(tone) + `">` + Esc(text) + `</span>`
+}
+
+// Verdict is the badge for a verified outcome. Checks that hit credential
+// errors measured ajx's access: neither a pass nor a failure is shown for them.
+func Verdict(outcome any, authErrors bool) string {
+	if authErrors {
+		return Badge("Not verified: credential errors", "warn")
+	}
+	return Status(outcome)
 }
 
 // Status is the badge for an evidence or verification status.
@@ -761,7 +772,13 @@ func SimulatedNotice(run M) string {
 func ReviewNotice(run, data M) string {
 	var b strings.Builder
 	b.WriteString(SimulatedNotice(run) + changedNotice(run["changed_since_this_run"]))
-	if pyfmt.Equal(run["review_status"], "incomplete") {
+	stages := rec(run["stages"])
+	told := run["journey_provenance"] != nil && !pyfmt.Equal(run["journey_provenance"], "unavailable")
+	if (stages["narrate"] == "error" || stages["narrate"] == "interrupted") && told {
+		b.WriteString(`<div class="notice bad"><strong>The last try to tell the journey did not end well.</strong> ` +
+			`The journey shown is the one of before.</div>`)
+	}
+	if pyfmt.Equal(run["review_status"], "incomplete") && !(told && pyfmt.Equal(data["extraction_status"], "ok")) {
 		b.WriteString(`<div class="notice bad"><strong>Review incomplete.</strong> The journey or extraction is missing. ` +
 			`The number of asks cannot establish a clean result.</div>`)
 	}
@@ -769,6 +786,9 @@ func ReviewNotice(run, data M) string {
 		b.WriteString(`<div class="notice bad"><strong>Extraction did not complete.</strong> ` +
 			Esc(util.Or(data["extraction_status"], "No extraction recorded")) +
 			`. Regenerate extraction before using this register to prioritize fixes.</div>`)
+	} else if util.Truthy(data["later_extraction"]) {
+		b.WriteString(`<div class="notice bad"><strong>The last extraction did not end well.</strong> ` +
+			`The asks shown are those of an earlier extraction.</div>`)
 	}
 	switch util.S(rec(util.Or(run["teardown"], M{}))["status"]) {
 	case "failed", "auth_errors", "skipped", "unfinished":
@@ -816,7 +836,7 @@ func SummaryStrip(run, summary M) string {
 		usage = util.Or(summary["usage_status"], "Coverage unavailable")
 	}
 	items := []item{
-		{"Task outcome", Status(run["task_outcome_verified"]), util.Or(run["verification_scope"], "No verification recorded")},
+		{"Task outcome", Verdict(run["task_outcome_verified"], len(util.List(run["checks_with_auth_errors"])) > 0), util.Or(run["verification_scope"], "No verification recorded")},
 		{"Product version", Esc(util.Or(product["version"], NotRecorded)), product["name"]},
 		{"Task time", Esc(elapsed), "From task start to task end"},
 		{"Output tokens", Esc(tokens), usage},
@@ -971,7 +991,11 @@ func AsksSection(run, data M) string {
 	}
 	var b strings.Builder
 	b.WriteString(`<section class="section" id="asks" data-filter-scope="asks"><div class="section-heading">`)
-	b.WriteString(fmt.Sprintf(`<h2>Product asks</h2><p>%d requested change%s</p></div>`, len(asks), plural))
+	count := fmt.Sprintf("%d requested change%s", len(asks), plural)
+	if len(asks) == 0 && !pyfmt.Equal(data["extraction_status"], "ok") {
+		count = "Not known"
+	}
+	b.WriteString(`<h2>Product asks</h2><p>` + count + `</p></div>`)
 	b.WriteString(`<p class="section-intro">Ordered by the reporter’s priority rationale. Costs belong to the linked events; ` +
 		`overlapping costs are not additive.</p>`)
 	if len(asks) > 0 {
@@ -1380,7 +1404,7 @@ func RunBody(run, data, summary M, digest string, journeyExists bool) string {
 	}
 	cov.WriteString("</dl>")
 	agent := rec(run["agent"])
-	checks := `<h3>Task outcome</h3>` + Status(run["task_outcome_verified"]) +
+	checks := `<h3>Task outcome</h3>` + Verdict(run["task_outcome_verified"], len(util.List(run["checks_with_auth_errors"])) > 0) +
 		`<p>` + Esc(run["verification_scope"]) + `</p>` +
 		`<p class="small muted">Stop reason: ` + Esc(util.Or(run["task_stop_reason"], "Unknown")) + `</p>` +
 		`<a href="verify.json">Inspect verification checks</a>`
@@ -1483,6 +1507,64 @@ func consistencyLabel(key string) string {
 	return strings.ReplaceAll(key, "_", " ")
 }
 
+// Timed counts the runs with a time: one alone has nothing to be compared with.
+func Timed(rows []M) int {
+	n := 0
+	for _, r := range rows {
+		if r["elapsed_seconds"] != nil {
+			n++
+		}
+	}
+	return n
+}
+
+// AtOnce says how many attempts ran at the same time while each timed run did
+// its task, and whether the run times can be compared: true when each ran
+// alone, false when some ran beside others, nil when that is not known.
+func AtOnce(rows []M) (text string, comparable any) {
+	runs, together, unknown := map[int][]string{}, false, false
+	var counts []int
+	for _, r := range rows {
+		n := util.Int(r["attempts_at_once"], 0)
+		if n < 1 && r["elapsed_seconds"] == nil {
+			continue // its task did not run, or left no time to compare
+		}
+		if n < 1 {
+			n, unknown = 0, true
+		}
+		together = together || n > 1
+		if runs[n] == nil {
+			counts = append(counts, n)
+		}
+		runs[n] = append(runs[n], pyfmt.Str(r["run_id"]))
+	}
+	if len(counts) == 0 {
+		return "no run has a time", nil
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(counts)))
+	var parts []string
+	for _, n := range counts {
+		part := "not recorded"
+		if n > 0 {
+			part = strconv.Itoa(n)
+		}
+		if ids := runs[n]; len(counts) > 1 {
+			if len(ids) > 6 {
+				ids = append(ids[:5:5], fmt.Sprintf("and %d more", len(ids)-5))
+			}
+			part += " (" + strings.Join(ids, ", ") + ")"
+		}
+		parts = append(parts, part)
+	}
+	if together {
+		return strings.Join(parts, "; "), false
+	}
+	if unknown {
+		return strings.Join(parts, "; "), nil
+	}
+	return strings.Join(parts, "; "), true
+}
+
 // MatrixBody is the index.html body comparing runs.
 func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, markdown string, clusters []M) string {
 	product := util.Get(spec, "trial", "product")
@@ -1504,8 +1586,12 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 	if notice := changedNotice(consistency["changed_since_these_runs"]); notice != "" {
 		out = append(out, notice)
 	}
-	if !util.Truthy(consistency["wall_clock_comparable"]) {
-		out = append(out, `<div class="notice warn"><strong>Concurrent runs.</strong> Run times are shown for context and cannot be compared.</div>`)
+	if consistency["wall_clock_comparable"] == false {
+		out = append(out, `<div class="notice warn"><strong>Concurrent runs.</strong> Run times are shown for context and cannot be compared. `+
+			`How many ran at the same time: `+Esc(consistency["attempts_at_once"])+`.</div>`)
+	} else if consistency["wall_clock_comparable"] == nil && Timed(rows) > 1 {
+		out = append(out, `<div class="notice warn"><strong>Run times may not be comparable.</strong> `+
+			`How many ran at the same time: `+Esc(consistency["attempts_at_once"])+`.</div>`)
 	}
 	if len(util.List(consistency["product_versions"])) > 1 {
 		out = append(out, `<div class="notice">Multiple product versions are present. Compare equivalent tasks and starting conditions; `+
@@ -1557,20 +1643,24 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 		if row["output_tokens"] != nil {
 			tokens = `<dd>` + Esc(Number(row["output_tokens"])) + ` <span class="small muted">(` + Esc(util.Or(row["usage_status"], "unavailable")) + `)</span></dd></div>`
 		}
+		var gates any
+		if row["gates"] != nil {
+			gates = pyfmt.Str(row["gates"])
+		}
 		pick := `<label class="select-run js-only"><input type="checkbox" data-select-run checked>` + Esc(row["run_id"]) + `</label>`
 		if single {
 			pick = `<p class="run-id">` + Esc(row["run_id"]) + `</p>`
 		}
 		out = append(out, fmt.Sprintf(`<article class="run-card" data-item data-order="%d" data-kinds="%s" `, i, Esc(row["harness"]))+
 			fmt.Sprintf(`data-asks="%d" data-elapsed="%s" data-failed="%s">`, len(asks), Esc(row["elapsed_seconds"]), Esc(row["failed_tool_calls"]))+
-			`<header><p class="run-verdict">`+Status(row["verified"])+`</p>`+pick+`<h3>`+Esc(product)+version+`</h3>`+
+			`<header><p class="run-verdict">`+Verdict(row["verified"], util.Truthy(row["verify_auth_errors"]))+`</p>`+pick+`<h3>`+Esc(product)+version+`</h3>`+
 			`<div class="run-config"><strong>`+Esc(row["harness"])+`</strong><br>`+Esc(model)+`<br>`+
 			Esc(row["config"])+` configuration · `+Esc(row["run_id"])+`<br>`+strings.Join(header, "<br>")+`</div>`+
 			`<dl class="run-facts"><div><dt>Task time</dt>`+
 			`<dd>`+Esc(durationOr(row["elapsed_seconds"], NotRecorded))+`</dd></div><div><dt>Output tokens</dt>`+
 			tokens+
 			`<div><dt>Tool calls / failed</dt><dd>`+Esc(pairOr(row["tool_calls"], row["failed_tool_calls"], NotRecorded))+`</dd></div>`+
-			`<div><dt>Times a person was needed</dt><dd>`+pyfmt.Str(row["gates"])+`</dd></div></dl></header><div class="run-asks">`)
+			`<div><dt>Times a person was needed</dt><dd>`+Esc(util.Or(gates, NotRecorded))+`</dd></div></dl></header><div class="run-asks">`)
 		if pyfmt.Equal(row["review_status"], "incomplete") {
 			out = append(out, `<div class="notice bad">Review incomplete. Do not interpret an empty register as a clean run.</div>`)
 		}
@@ -1579,7 +1669,9 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 			out = append(out, `<div class="notice bad">Cleanup not confirmed. <a href="`+prefix+`teardown.json">Inspect cleanup</a>.</div>`)
 		}
 		out = append(out, EnvironmentCleanupNotice(row, prefix))
-		if util.Truthy(row["worker_problem"]) {
+		if util.Truthy(row["worker_problem"]) && row["verified"] != "worker_failed" {
+			out = append(out, `<div class="notice warn">Before the checks failed, `+Esc(row["worker_problem"])+`: they judged only what it left behind.</div>`)
+		} else if util.Truthy(row["worker_problem"]) {
 			out = append(out, `<div class="notice warn">Not verified: `+Esc(row["worker_problem"])+`; the checks passed, but they do not show that the worker did the task.</div>`)
 		}
 		if util.Truthy(row["verify_auth_errors"]) {
@@ -1660,6 +1752,10 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 				extensions += `<small>` + kind + ` (declared): ` + Esc(profiles[3+i]) + `</small>`
 			}
 		}
+		count := `—<small>no register</small>`
+		if row["asks"] != nil {
+			count = pyfmt.Str(row["asks"])
+		}
 		usage := row["usage_status"]
 		if row["output_tokens"] == nil {
 			usage = usageNote(usage)
@@ -1671,10 +1767,10 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 				`<small><a href="` + prefix + `report.html#configuration">Capabilities and limits</a></small>`,
 			dash(profiles[2]) + extensions,
 			Badge(profiles[6], cleanupTone),
-			Status(row["verified"]), Esc(durationOr(row["elapsed_seconds"], "—")),
+			Verdict(row["verified"], util.Truthy(row["verify_auth_errors"])), Esc(durationOr(row["elapsed_seconds"], "—")),
 			Esc(pairOr(row["tool_calls"], row["failed_tool_calls"], "—")) + `<small>` + Esc(row["tool_status"]) + `</small>`,
 			measure("output_tokens") + `<small>` + Esc(usage) + `</small>`,
-			pyfmt.Str(row["asks"]), measure("cost_estimate_usd"), measure("credits")}
+			count, measure("cost_estimate_usd"), measure("credits")}
 		var tr strings.Builder
 		tr.WriteString("<tr>")
 		for _, v := range values {
@@ -1687,6 +1783,16 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 	if len(clusters) > 0 {
 		out = append(out, `<section class="section"><h2>Related asks across runs</h2>`+
 			`<p class="section-intro">Reporter-inferred groups. Inspect each member before treating them as the same defect.</p>`)
+		var unread []string
+		for _, row := range rows {
+			if row["asks"] == nil {
+				unread = append(unread, pyfmt.Str(row["run_id"]))
+			}
+		}
+		if len(unread) > 0 {
+			out = append(out, `<div class="notice warn">Not in these groups, because there is no register of what they asked for: `+
+				Esc(strings.Join(unread, ", "))+`.</div>`)
+		}
 		for _, c := range clusters {
 			var links []string
 			for _, m := range util.Maps(c["members"]) {

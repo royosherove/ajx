@@ -50,7 +50,7 @@ ajx doctor trials/my-cli/trial.toml
 ```
 
 `validate` must exit 0 and print `verify checks=1`. `doctor` should end with `READY`. Do not
-go on while it says `NOT READY`; tell the user what is missing, and show them any `WARNING`.
+go on while it says `NOT READY`; tell the user what is missing; show any `WARNING` or `Not checked`.
 
 ## 4. Hand off to the user in the console
 
@@ -75,7 +75,7 @@ ajx console since trials/my-cli --cursor 0
 Run it before each reply about the trial, with the `cursor` it returned last time. Answer
 `messages_for_agent`. The trial is done when `headline` starts with `1 of 1 attempts
 finished`; a run's `error` says why it stopped early. Then tell the user, in this order,
-from `runs[]`: was the outcome verified (`verified`), did cleanup and reporting finish
+from `runs[]`: was the outcome verified (`verified`, and any `verified_doubt`), did cleanup and reporting finish
 (`cleanup`, `review_status`), and the top asks from the file `files.asks`. Point to
 `files.report`.
 

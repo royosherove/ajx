@@ -37,6 +37,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `run.json` | `task_outcome_declared` | The worker's own result statement, not independent verification. Of a text over 6,000 characters or 200 lines: its beginning and its end, with a line between them that says how much is left out |
 | `run.json` | `final_message` | Present when `task_outcome_declared` is not all the worker said: `characters` in the whole text, `file` that holds it (`final-message.txt`), and `earlier_lines` that a worker with plain-text output printed before it (they are in `execute.raw.jsonl`) |
 | `run.json` | `task_outcome_verified`, `verification_scope` | Outcome and scope of the configured checks |
+| `run.json` | `checks_with_auth_errors` | When present, checks that hit credential errors: they measured AJX's access, so the outcome beside them proves nothing |
 | `run.json` | `review_status` | Reporting completeness; `ready` does not mean the task succeeded |
 | `run.json` | `journey_provenance` | Whether the journey was self-narrated or reconstructed |
 | `run.json` | `narration_failure` | When present, the fallback's `category`, `message`, and any recorded `stop_reason` |
@@ -47,12 +48,15 @@ An older artifact may lack fields introduced by a later AJX version.
 | `run.json` | `constraints.spending_limit` | Requested task-worker budget in USD; not total trial cost |
 | `state.json` | `stages.<stage>.status` | Live stage state, such as `running`, `done`, or `error` |
 | `state.json` | `execute.requested` | Requested harness, model, effort, configuration, and auth profile |
+| `state.json` | `execute.attempts_at_once` | The most attempts of that call that were at work, with any stage, while this one did its task. The upper limit, `parallel`, when the task was cut off. Missing: an older ajx made the attempt |
+| `state.json` | `cell_contract` | The settings of the cell this attempt was made with: `ajx run` compares them with the trial file |
 | `state.json` | `execute.argv` | Recorded worker launch arguments, when supplied by the adapter |
 | `state.json` | `paths`, `archived` | Original per-run directories and their saved destinations; see below |
 | `run.json` | `changed_since_this_run` | When present, files or settings that changed after the run; the verdict is not about today's |
-| `verify.json` | `outcome`, `passed`, `total` | Verification outcome (`succeeded`, `partial`, `failed`, `not_run` or `worker_failed`) and number of passing/total checks. `worker_failed`: every check passed, but the worker did not end well, so they do not show that it did the task |
+| `verify.json` | `outcome`, `passed`, `total` | Verification outcome (`succeeded`, `partial`, `failed`, `not_run` or `worker_failed`; read as `check_cut` when the `verify` stage in `state.json` is not `done`, because a later check did not finish) and number of passing/total checks. `worker_failed`: every check passed, but the worker did not end well, so they do not show that it did the task |
 | `verify.json` | `worker_problem` | Why the worker did not end well (error exit, signal, time limit, interruption); `null` when it exited 0. A file from an older AJX lacks it and can say `succeeded` for such a run: read `ajx status`, or `state.execute` |
 | `verify.json` | `checks`, `checks_with_auth_errors` | Individual check evidence and credential-related problems |
+| `verify.json` | `checks_not_made` | Checks inside an environment that could not be made, or were cut by the end of the container, and checks asked after the cleanup whose answer the cleanup may have caused. They are not failures; `outcome` is `not_run` when no other check failed |
 | `measurements.json` | `task_summary.elapsed_seconds` | Task process start-to-stop duration; not total trial duration |
 | `measurements.json` | `task_summary.tool_calls`, `task_summary.tool_status` | Observed tool-call count and coverage |
 | `measurements.json` | `task_summary.failed_tool_calls`, `task_summary.retries_after_error` | Failures and subsequent same-tool calls according to normalized error signals |
@@ -111,6 +115,7 @@ It does not contain the worker launch arguments; look in `state.json` at
 | `taken_at`, `probes` | Snapshot time and observed platform/tool versions |
 | `harness` | Worker name, version and adapter capabilities |
 | `product_version_before`, `product_version_after` | Product version probe results, when configured |
+| `product_version_outside` | The same command asked in a scratch copy of the starting files when the attempt began: a later run compares its own answer with this one |
 | `runner`, `config`, `cache_state` | Runner description and selected configuration/cache behavior |
 | `auth`, `task_identity`, `default_aws_identity` | Recorded authentication route and identity probe results; these can contain private output |
 | `worker_env_names`, `caller_env_names` | Selected environment variable names, not their values |
@@ -154,13 +159,21 @@ for the task process, and `state.execute` for its timing, exit and stop reason.
 Do not signal a process based only on a copied or old PID; use AJX's recovery
 commands.
 
-With the legacy `[runner] type = "docker"`, `runner.container.json` holds the
+With the legacy `[runner] type = "docker"`, `runner.image.json` names the image
+of the worker and the id it had (`null` when docker did not say it): a later run
+compares it with the image behind that name. `runner.container.json` holds the
 id of the container AJX created for the worker. It exists only while that
 container does: AJX removes the container by this id when the worker ends, at
 the time limit and on a cancel, then deletes the file. A file that is still
 there after `ajx run` ended means the removal was not confirmed; running the
 same command again retries it. `state.execute.runner_stop` records the last
 result (`confirmed`, the container id, and `status` or `reason`).
+
+`state.execute.runner_problem` says why a worker in a container has no end of its
+own: it never started there, its container is gone, or Docker gives no answer.
+Its checks are then not made. `state.execute.docker_note` says that the
+connection to Docker was lost and ajx waited for the worker's own end; what the
+worker printed after the loss is not in `execute.raw.jsonl`.
 
 ## Locate files and interpret cleanup
 
@@ -220,8 +233,8 @@ The cleanup records answer different questions:
   the named original is left (for example root-owned files from a container
   worker when `workspace_root` is on another filesystem, or directories the
   worker made read-only). Make that original removable (`chmod -R u+w`, or
-  as the user who owns the files) and run the trial again with
-  `--stages archive`: AJX
+  as the user who owns the files) and run
+  `ajx run trial.toml --runs ATTEMPT --stages archive`: AJX
   compares it with the copy and removes it only when the copy holds all of
   it. A recorded copy is never replaced by what is left of the original.
 - An archive `error` that says "the original differs from its copy in the
@@ -308,6 +321,10 @@ AJX's captured process streams, such as `execute.raw.jsonl` and
 as a string. It can contain a harness JSON event or ordinary text. Parsing the
 outer record does not parse the inner line. These files differ from
 `events.jsonl`, which already contains normalized AJX events.
+
+The recording can have a hole when the disk was full: `execute.output_lost` in
+`state.json` then holds how many lines were lost and why, and counts made from
+the recording can be too low.
 
 To inspect original lines without assuming they are JSON:
 

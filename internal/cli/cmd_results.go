@@ -19,6 +19,7 @@ const (
 	resultsTopAsks  = 3
 	resultsTitleMax = 120
 	resultsCheckMax = 160
+	resultsLeftMax  = 1200 // what may still run, with the paths and commands that end it
 	resultsIDMax    = 40
 	resultsEvidence = 8
 	resultsProblems = 8
@@ -101,7 +102,7 @@ func resultsDoc(path string) (int, util.M, error) {
 	out := util.S(status["output_dir"])
 	notConfirmed := []any{}
 	for _, line := range util.Strings(status["cleanup_not_confirmed"]) {
-		notConfirmed = append(notConfirmed, cut(line, 2*resultsCheckMax))
+		notConfirmed = append(notConfirmed, cut(line, resultsLeftMax))
 	}
 	doc := util.M{"schema_version": SchemaVersion, "command": "results", "output_dir": out, "index": nil,
 		"ok": code == 0, "exit_code": code, "cleanup_not_confirmed": notConfirmed,
@@ -111,6 +112,12 @@ func resultsDoc(path string) (int, util.M, error) {
 	}
 	if unsure := util.List(status["unsure_since"]); len(unsure) > 0 {
 		doc["unsure_since"] = unsure
+	}
+	if versions := util.List(status["product_versions"]); len(versions) > 0 {
+		doc["product_versions"] = versions
+	}
+	if images := util.List(status["images"]); len(images) > 0 {
+		doc["images"] = images
 	}
 	if isFile(filepath.Join(out, "index.html")) {
 		doc["index"] = "index.html"
@@ -134,7 +141,10 @@ func resultsDoc(path string) (int, util.M, error) {
 		}
 		register, err := util.ReadMapStrict(filepath.Join(dir, "asks.json"))
 		if list, ok := register["asks"].([]any); err == nil && ok {
-			run["asks_total"] = len(list)
+			if run["asks_total"] = len(list); len(list) == 0 && register["extraction_status"] != "ok" {
+				run["asks_total"] = nil // what the run asked for is not known: that is not 0 asks
+				problems = append(problems, cut("no register of asks: "+util.OrStr(util.S(register["extraction_status"]), "asks.json does not say that the reporter produced it"), resultsCheckMax))
+			}
 			asks := []any{}
 			for i, a := range util.Maps(list) {
 				if i == resultsTopAsks {
@@ -175,6 +185,15 @@ func resultsDoc(path string) (int, util.M, error) {
 		if s["verified"] == "worker_failed" {
 			problems = append(problems, "not verified: "+util.S(s["worker_problem"])+"; "+envcheck.ChecksProveNothing)
 		}
+		if s["worker_problem"] != nil && (s["verified"] == "failed" || s["verified"] == "partial") {
+			problems = append(problems, util.S(s["worker_problem"])+"; "+envcheck.ChecksJudgeWhatIsLeft)
+		}
+		if left := util.S(util.Get(s, "abandoned", "text")); left != "" {
+			problems = append(problems, cut(left, 4096))
+		}
+		if s["verified"] == "check_cut" {
+			problems = append(problems, "not verified: "+envcheck.CheckCut)
+		}
 		if s["cleanup_confirmed"] != true && s["teardown_status"] != nil {
 			problems = append(problems, "cleanup is not confirmed")
 		}
@@ -200,7 +219,7 @@ func resultsDoc(path string) (int, util.M, error) {
 		if state == "finished" {
 			finished++
 		}
-		if s["verified"] == "succeeded" {
+		if s["verified"] == "succeeded" && len(util.List(s["checks_with_auth_errors"])) == 0 {
 			verified++
 		}
 		if run["review_status"] == "ready" {
@@ -260,6 +279,11 @@ func cmdResults(ns *Namespace) (int, error) {
 	}
 	for _, line := range util.Strings(doc["unsure_since"]) {
 		outln(line)
+	}
+	for _, line := range []string{runner.VersionLine(util.Strings(doc["product_versions"])), runner.ImageLine(util.Strings(doc["images"]))} {
+		if line != "" {
+			outln(line)
+		}
 	}
 	for _, line := range util.Strings(doc["cleanup_not_confirmed"]) {
 		outln("cleanup not confirmed: " + line)
