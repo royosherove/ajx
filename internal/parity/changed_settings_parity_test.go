@@ -58,8 +58,6 @@ func TestParityChangedSettings(t *testing.T) {
 			}
 		}
 		for _, c := range [][3]string{
-			{"cell demo permission_mode: None -> 'plan'", "note = \"a\"", "note = \"a\"\npermission_mode = \"plan\""},
-			{"cell demo permission_args: None -> ['--ask']", "note = \"a\"", "note = \"a\"\npermission_args = [\"--ask\"]"},
 			{"the cell key note of demo (changed)", "note = \"a\"", "note = \"b\""},
 			{"the cell key note of demo (changed)", "note = \"a\"", ""},
 			{"[auth.gw] args of demo (changed)", "--provider=one", "--provider=two"},
@@ -152,8 +150,9 @@ func TestParityACellThatComesBackAndASharedFolder(t *testing.T) {
 				put(filepath.Join(out, name), string(data))
 			}
 		}
-		for i, change := range []string{"model = \"m2\"", "model = \"m1\"\nargs = [\"--x\"]", "model = \"m1\"\neffort = \"high\"", "model = \"m2\""} {
-			if i == 3 {
+		for i, change := range []string{"model = \"m2\"", "model = \"m1\"\nargs = [\"--x\"]", "model = \"m1\"\neffort = \"high\"",
+			"model = \"m1\"\npermission_mode = \"plan\"", "model = \"m1\"\npermission_args = [\"--ask\"]", "model = \"m2\""} {
+			if i == 5 {
 				forget()
 			}
 			put(trial, original+strings.Replace(two, "model = \"m1\"", change, 1))

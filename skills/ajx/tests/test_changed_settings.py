@@ -107,6 +107,8 @@ class ChangedSettingsTest(unittest.TestCase):
         saved = json.loads(state.read_text())
         self.edit("4712\" }", "4713\" }")
         self.assertEqual(self.since().changed, ["[auth.gw] env of demo+the reporter (changed)"])
+        (state.parent / "asks.json").unlink()
+        saved = {k: v for k, v in saved.items() if k not in ("execute", "narrate", "extract")}
         for status in ("running", "interrupted"):
             state.write_text(json.dumps({**saved, "stages": {"prepare": {"status": status, "at": inputfiles.now()}}}))
             self.assertEqual(self.since().changed, [])

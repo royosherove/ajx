@@ -357,15 +357,23 @@ func usedCells(out string) map[string]bool {
 	return used
 }
 
-// reporterUsed reports whether something in the output folder was written by the
-// reporter. A reporter that could not sign in wrote nothing, and its sign-in can
-// be put right.
-func reporterUsed(out string) bool {
+// ReporterUsed reports whether something in the output folder was written by the
+// reporter: a register of asks, a journey in the agent's place, a synthesis. A
+// reporter that could not sign in wrote nothing: its sign-in can be put right,
+// and another reporter can take over. A damaged record cannot say no.
+func ReporterUsed(out string) bool {
 	if _, err := os.Stat(filepath.Join(out, "synthesis", "clusters.json")); err == nil {
 		return true
 	}
-	for _, a := range Attempts(out) {
-		if util.ReadMap(filepath.Join(a.Dir, "asks.json"))["extraction_status"] == "ok" || util.Truthy(util.MapOr(a.State["narrate"])["reconstruction"]) {
+	states, _ := filepath.Glob(filepath.Join(out, "runs", "*", "state.json"))
+	for _, path := range states {
+		state, stateErr := util.ReadJSON(path, M{})
+		asks, asksErr := util.ReadJSON(filepath.Join(filepath.Dir(path), "asks.json"), M{})
+		saved, isMap := state.(M)
+		register, isRegister := asks.(M)
+		if stateErr != nil || asksErr != nil || !isMap || !isRegister ||
+			util.Truthy(util.Get(saved, "narrate", "reconstruction")) || register["extraction_status"] == "ok" ||
+			util.Truthy(saved["extract"]) && !util.Truthy(util.Get(saved, "extract", "is_error")) {
 			return true
 		}
 	}
@@ -555,7 +563,7 @@ func (c *InputCheck) compareSettings(sp M) {
 		}
 	}
 	slices.SortFunc(pairs, func(a, b pair) int { return strings.Compare(a.who, b.who) })
-	if before := util.Map(saved["reporter"]); before != nil && reporterUsed(out) {
+	if before := util.Map(saved["reporter"]); before != nil && ReporterUsed(out) {
 		pairs = append(pairs, pair{"the reporter", util.MapOr(sp["reporter"]), before, util.MapOr(now["reporter"])})
 	}
 	words, names, more := map[string]string{}, []string{}, M{}

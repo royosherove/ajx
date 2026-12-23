@@ -169,7 +169,7 @@ func CellsContract(sp M) M {
 // cells are what the attempts themselves were made with: each keeps that in its
 // state (an older ajx: the model and a few more), because the plan's own record
 // is written by every run. It is without the cells that no attempt was made
-// with: nothing depends on them.
+// with, and without a reporter that wrote nothing: nothing depends on them.
 func SavedContract(out string, meta, sp M) M {
 	saved := util.Map(meta["cells_contract"])
 	if len(saved) == 0 {
@@ -190,6 +190,9 @@ func SavedContract(out string, meta, sp M) M {
 		}
 	}
 	saved["cells"] = cells
+	if !spec.ReporterUsed(out) {
+		delete(saved, "reporter")
+	}
 	if len(util.Map(saved["trial"])) == 0 { // an older ajx recorded these two only, and beside the contract
 		about := M{}
 		for k, name := range map[string]string{"id": "trial_id", "product": "product"} {

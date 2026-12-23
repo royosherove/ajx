@@ -305,17 +305,20 @@ def used_cells(out):
     return {cell for cell, _, _ in _attempts(out)}
 
 
-def _reporter_used(out):
-    """Whether something in the output folder was written by the reporter. A reporter that could not sign in wrote
-    nothing, and its sign-in can be put right."""
+def reporter_used(out):
+    """Whether something in the output folder was written by the reporter: a register of asks, a journey in the agent's
+    place, a synthesis. A reporter that could not sign in wrote nothing: its sign-in can be put right, and another
+    reporter can take over. A damaged record cannot say no."""
     if (Path(out) / "synthesis" / "clusters.json").exists():
         return True
-    for _, run, state in _attempts(out):
+    for path in (Path(out) / "runs").glob("*/state.json"):
         try:
-            asks = _dict(read_json(run / "asks.json", {}))
-        except (OSError, ValueError, RecursionError):
-            asks = {}
-        if asks.get("extraction_status") == "ok" or _dict(state.get("narrate")).get("reconstruction"):
+            state, asks = read_json(path, {}), read_json(path.parent / "asks.json", {})
+            done = state.get("extract")
+            if (state.get("narrate") or {}).get("reconstruction") or asks.get("extraction_status") == "ok" \
+                    or done and not done.get("is_error"):
+                return True
+        except (OSError, ValueError, AttributeError, RecursionError):
             return True
     return False
 
@@ -390,7 +393,7 @@ def _compare_settings(c, spec):
     cells, used = _dict(saved.get("cells")), used_cells(spec["trial"]["output_dir"])
     pairs = [(cell["id"], cell, _dict(cells[cell["id"]]), today["cells"][cell["id"]])
              for cell in sorted(spec["cells"], key=lambda cell: cell["id"]) if cell["id"] in cells and cell["id"] in used]
-    if isinstance(saved.get("reporter"), dict) and _reporter_used(spec["trial"]["output_dir"]):
+    if isinstance(saved.get("reporter"), dict) and reporter_used(spec["trial"]["output_dir"]):
         pairs.append(("the reporter", spec["reporter"], saved["reporter"], today["reporter"]))
     older = _settings_record(spec["_older"], False)[0]["cells"] if comparable and spec.get("_older") else {}
     words = dict(SETTINGS)

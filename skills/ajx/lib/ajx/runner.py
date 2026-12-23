@@ -175,7 +175,7 @@ def cells_contract(spec):
 def saved_contract(out, meta, spec):
     """The recorded cells_contract, or {}. Its cells are what the attempts themselves were made with: each keeps that in
     its state (an older ajx: the model and a few more), because the plan's own record is written by every run. Without
-    the cells that no attempt was made with: nothing depends on them."""
+    the cells that no attempt was made with, and without a reporter that wrote nothing: nothing depends on them."""
     saved = meta.get("cells_contract") or {}
     if not saved:
         return {}
@@ -184,6 +184,8 @@ def saved_contract(out, meta, spec):
         own = table(state.get("cell_contract")) or {**table(planned.get(cid)), **table(table(state.get("execute")).get("requested"))}
         if cid not in cells or not same_inputs(own, planned.get(cid)):
             cells[cid] = own
+    if not inputfiles.reporter_used(out):
+        saved = {k: v for k, v in saved.items() if k != "reporter"}
     return specmod.as_today(spec, {**saved, "cells": cells,
             # an older ajx recorded these two only, and beside the contract
             "trial": table(saved.get("trial")) or {k: meta[name] for k, name in (("id", "trial_id"), ("product", "product")) if meta.get(name)}})
@@ -1180,6 +1182,8 @@ class Run:
             raise
         stop = "timeout" if proc["timed_out"] else ("exit" if proc["exit_code"] == 0 else f"exit_{proc['exit_code']}")
         self.state["execute"] = {**self.state["execute"], **proc, "stop_reason": stop}
+        if proc.get("argument_problem"):
+            self.log(f"[{self.run_id}] {envcheck.worker_problem(self.state)}")
         if not self.process_record.exists():
             self._no_worker_started()
         self.save()
