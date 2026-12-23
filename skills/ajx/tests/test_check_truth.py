@@ -154,11 +154,15 @@ class WholeOutput(Folder):
 
         self.addCleanup(signal.signal, signal.SIGALRM, signal.signal(signal.SIGALRM, stop))
         signal.setitimer(signal.ITIMER_REAL, 0.5)
-        began = time.monotonic()
-        with self.assertRaises(KeyboardInterrupt):
+        began, made, real = time.monotonic(), [], subprocess.Popen
+        with mock.patch.object(environments.subprocess, "Popen", side_effect=lambda *a, **o: made.append(real(*a, **o)) or made[0]), \
+                self.assertRaises(KeyboardInterrupt):
             environments._tail_process(["/bin/sh", "-c", "echo slow; sleep 30"], self.tmp, 60, dict(os.environ),
-                                       watch=lambda chunk: time.sleep(8))
-        self.assertLess(time.monotonic() - began, 5)
+                                       watch=lambda chunk: time.sleep(4))
+        self.assertLess(time.monotonic() - began, 3.5)
+        while not (made[0].stdout.closed and made[0].stderr.closed):  # an unclosed pipe is a warning at a random later moment
+            self.assertLess(time.monotonic() - began, 20)
+            time.sleep(0.05)
 
     def test_the_clock_counts_only_what_the_command_can_have_written(self):
         for size, least, most in ((10, 0.9, 5), (100, 0, 0.9)):
