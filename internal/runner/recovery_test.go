@@ -280,7 +280,7 @@ run = "true"
 	}
 	next := util.DeepCopy(sp).(M)
 	util.Map(next["trial"])["repetitions"] = int64(2)
-	if _, err := RunMatrix(context.Background(), next, MatrixOpts{Log: func(string) {}, Stages: []string{"verify"}}); err != nil {
+	if _, err := RunMatrix(context.Background(), next, MatrixOpts{Log: func(string) {}, Stages: []string{"normalize"}}); err != nil {
 		t.Fatalf("unchanged task with added repetition refused: %v", err)
 	}
 }

@@ -441,10 +441,12 @@ harness = "fake"
             run2.go(stages=["verify"])
             self.assertEqual(run2.state["stages"]["teardown"]["status"], "done")
             self.assertEqual(run2.state["stages"]["verify"]["status"], "done")
-            first = run2.state["stages"]["verify"]["at"]
+            with self.assertRaisesRegex(specmod.SpecError, r"its \[\[teardown\]\] ran; they would now judge a world"):
+                runner.Run(spec, spec["cells"][0], 1, lambda m: None).go(stages=["verify"])
+            first = run2.state["stages"]["teardown"]["at"]
             run3 = runner.Run(spec, spec["cells"][0], 1, lambda m: None)
-            run3.go(stages=["verify"])  # explicit post-processing stage is redone, not skipped
-            self.assertNotEqual(run3.state["stages"]["verify"]["at"], first)
+            run3.go(stages=["teardown"])  # explicit post-processing stage is redone, not skipped
+            self.assertNotEqual(run3.state["stages"]["teardown"]["at"], first)
             exec_at = run3.state["stages"]["execute"]["at"]
             run4 = runner.Run(spec, spec["cells"][0], 1, lambda m: None)
             run4.go(stages=["execute"])  # a task is never re-run in place
