@@ -221,6 +221,9 @@ func ContractChanges(saved, current M) []string {
 	for _, part := range []string{"reporter", "limits"} {
 		before, after := util.MapOr(saved[part]), util.MapOr(current[part])
 		for _, k := range orderedKeys(before, parts[part]) {
+			if k == "max_budget_usd" && !util.Truthy(before[k]) && !util.Truthy(after[k]) {
+				continue // 0, from before it was refused, was no cap too
+			}
 			if !PyEqual(before[k], after[k]) {
 				out = append(out, fmt.Sprintf("%s %s: %s -> %s", part, k, PyRepr(before[k]), PyRepr(after[k])))
 			}

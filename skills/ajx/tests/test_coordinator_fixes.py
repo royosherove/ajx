@@ -244,6 +244,14 @@ class StatusWithoutSecretsTest(OfflineTrialCase):
             write(value)
             specmod.load(path)
 
+    def test_a_recorded_budget_of_zero_is_no_cap(self):
+        from ajx import runner
+        for before, after, changed in ((0, None, False), (0.0, None, False), (None, 0, False), (0, 0, False),
+                                       (None, None, False), (0, 5, True), (5, None, True), (-1, None, True)):
+            with self.subTest(before=before, after=after):
+                got = runner.contract_changes({"limits": {"max_budget_usd": before}}, {"limits": {"max_budget_usd": after}})
+                self.assertEqual(bool(got), changed, got)
+
     def test_a_task_prompt_that_cannot_be_read_is_a_trial_file_error(self):
         path = bedrock_trial(self.root, auth_env=self.REFERENCES)
         prompt = (self.root / "task.md").resolve()
