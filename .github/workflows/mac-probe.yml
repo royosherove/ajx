@@ -4,7 +4,11 @@ permissions:
   contents: read
 jobs:
   probe:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-15]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -29,7 +33,7 @@ jobs:
               bad = res.failures + res.errors
               got[bad[0][1].strip().splitlines()[-1] if bad else "ok"] += 1
           print(sys.argv[3], dict(got), flush=True)
-          sys.exit(set(got) != {"ok"})
+          sys.exit(set(got) != {"ok"} if sys.argv[3] != "fault" else "ok" in got)
           PY
           git worktree add -q "$RUNNER_TEMP/old" origin/main
           for i in 1 2 3 4; do (while :; do :; done) & load="$load $!"; done
@@ -37,6 +41,14 @@ jobs:
           for p in $old; do wait $p || true; done
           for i in 1 2 3 4; do python -I "$RUNNER_TEMP/repeat.py" "$PWD" 60 new & new="$new $!"; done
           bad=0; for p in $new; do wait $p || bad=1; done
+          for f in asks-again word-dropped; do cp -R "$PWD" "$RUNNER_TEMP/$f"; done
+          owner=skills/ajx/lib/ajx/worker_owner.py
+          sed -i '' 's/    if own and own.asked:  # a Ctrl-C/    if False:  # a Ctrl-C/' "$RUNNER_TEMP/asks-again/$owner"
+          sed -i '' 's/_close_record(record, ended or {})/_close_record(record, {})/' "$RUNNER_TEMP/word-dropped/$owner"
+          for f in asks-again word-dropped; do
+            if cmp -s "$owner" "$RUNNER_TEMP/$f/$owner"; then echo "$f: not planted"; bad=1; fi
+            echo "$f:"; python -I "$RUNNER_TEMP/repeat.py" "$RUNNER_TEMP/$f" 20 fault || bad=1
+          done
           kill $load
           exit $bad
       - name: The whole test file
