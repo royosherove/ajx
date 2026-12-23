@@ -520,6 +520,8 @@ class InputFilesTest(unittest.TestCase):
                          {"runner": {"type": "wrapper", "prefix": ["sudo", "-u", "other"]}},
                          {"runner": {"type": "wrapper", "prefix": ["env", "KIRO_HOME=/x"]}},
                          {"runner": {"type": "wrapper", "prefix": ["env", "-u", "HOME"]}},
+                         {"runner": {"type": "wrapper", "prefix": ["env", "-uHOME"]}},
+                         {"runner": {"type": "wrapper", "prefix": ["env", "-SKIRO_HOME=/x"]}},
                          {"runner": {"type": "wrapper", "prefix": ["sh", "-c", 'HOME=/x exec "$@"', "sh"]}}):
                 self.assertIsNone(marks(**cell))
             other = self.root.parent / "codex-home"

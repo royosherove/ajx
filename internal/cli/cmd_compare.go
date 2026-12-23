@@ -238,7 +238,6 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 		verified[name] = util.M{"attempts": len(sides[name]), "recorded": recorded, "succeeded": succeeded}
 	}
 
-	compare.SettleImages(plain["before"], plain["after"])
 	differ, unchecked, same := compare.Conditions(plain["before"], plain["after"])
 	differences := []any{}
 	for _, d := range differ {
@@ -284,10 +283,8 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 		if !differs[compare.Mounts] && !slices.Contains(unchecked, compare.Mounts) && slices.ContainsFunc(all, func(r compare.Run) bool { return r.MountsOpen }) {
 			unchecked = append(unchecked, compare.Mounts)
 		}
-		if !differs[compare.Image] && slices.ContainsFunc(all, func(r compare.Run) bool { return r.ImageOpen }) {
-			if !slices.Contains(unchecked, compare.Image) {
-				unchecked = append(unchecked, compare.Image)
-			}
+		// Without a name at all it is one more condition that was not recorded.
+		if slices.Contains(unchecked, compare.Image) && !slices.ContainsFunc(all, func(r compare.Run) bool { return r.Image == "" }) {
 			unsure = append(unsure, compare.Image)
 			warnings = append(warnings, "ajx cannot tell whether the image was the same: for some attempt only its name is recorded, and a name can be given to another image. Name it by its sha256 id to be sure.")
 		}

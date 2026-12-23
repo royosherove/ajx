@@ -335,7 +335,7 @@ def _shell(item):
 
 
 # A variable that says where an agent's own folders are, set or unset by a prefix; not `$HOME/bin/x`.
-_HOME_NAME = re.compile(r"(^|[^A-Za-z0-9_${])(HOME|KIRO_HOME|CODEX_HOME|CLAUDE_CONFIG_DIR)($|[^A-Za-z0-9_/}])", re.ASCII)
+_HOME_NAME = re.compile(r"(^|[^A-Za-z0-9_${]|(^| )-[A-Za-z]*[uS])(HOME|KIRO_HOME|CODEX_HOME|CLAUDE_CONFIG_DIR)($|[^A-Za-z0-9_/}])|[$][{](HOME|KIRO_HOME|CODEX_HOME|CLAUDE_CONFIG_DIR):?=", re.ASCII)
 
 
 class Prefix:

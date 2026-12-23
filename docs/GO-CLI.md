@@ -458,7 +458,7 @@ each side is not proof; with more attempts the measured values are the middle
 value of each side and every ask says in how many attempts it was seen.
 
 When the sides differ in product, harness, harness version, model, agent
-settings, skills and agent profile, time limit, runner, image, network, memory and other limits, mounted
+settings, tool permissions, skills and agent profile, time limit, runner, image, network, memory and other limits, mounted
 folders (by content), package caches, kind of machine ajx ran on, task text, checks or reporter, or in the share of attempts with each
 value, the first line says so (`fair` is `false`): such a pair is not a
 fair compare. So it does when the attempts of one side ran side by side
@@ -471,7 +471,7 @@ differ. A runner's other settings (its `args`, for example) are `runner settings
 is named, never its value. A `[runner]` image given by a name is compared by
 the id it had then (`runner.image.json`). When some attempt has no recorded id, `image` is
 `not_checked[]` when the names are the same, for a name can be given to another image, and when they cannot tell (a tag beside a digest).
-The same digest is the same image. What an attempt did not record about its settings or where it ran (one that was stopped has no `run.json`) is `not_checked[]`. The folders in a `[runner]`'s `mounts`, `-v`,
+The same digest is the same image. A stopped attempt has no `run.json`: its tool permissions, skills and agent profile, time limit, runner, image, network, limits, mounted folders, package caches and kind of machine are then `not_checked[]`, and its product, harness, model, agent settings and task text count as different. The folders in a `[runner]`'s `mounts`, `-v`,
 `--mount` or `--env-file` are compared by path only, so `mounted folders` is then `not_checked[]` too. What `compare` never looks at is in `not_compared[]`, and on the
 line `Never compared:`. The pair is not fair either when the two output folders' records
 (`input-files.json`) differ in the files a check can read (every file of the trial

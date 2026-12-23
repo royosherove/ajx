@@ -14,6 +14,9 @@ func TestAPrefixThatSetsAHomeFolderIsKnown(t *testing.T) {
 		{[]string{"env", "MY_HOME=/x"}, false},
 		{[]string{"env", "KIRO_HOME=/x"}, true},
 		{[]string{"env", "-u", "HOME"}, true},
+		{[]string{"env", "-uHOME"}, true},
+		{[]string{"env", "-SKIRO_HOME=/x"}, true},
+		{[]string{"sh", "-c", `: ${HOME:=/x}; exec "$@"`, "sh"}, true},
 		{[]string{"sh", "-c", `HOME=/x exec "$@"`, "sh"}, true},
 	} {
 		if got := (&WrapperPrefix{items: c.prefix}).SetsHome(); got != c.sets {

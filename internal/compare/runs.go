@@ -4,6 +4,7 @@ import (
 	"math"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,9 +30,8 @@ type Run struct {
 	Harness, Model, Task, Checks, Reporter string
 	HarnessVersion, Settings               string
 	Profile, TimeLimit, Permissions        string
-	// Where the worker ran. ImageOpen: only the image's name is recorded, and a name can be given to another image.
+	// Where the worker ran. Image is the image's name; see sameImage.
 	Runner, Image, Network, Limits, Mounts, Caches, Machine string
-	ImageOpen                                               bool
 	imageRan                                                string // the id of the image that the [runner]'s name led to then
 	// MountsOpen: the content of a mounted folder or volume is not recorded.
 	MountsOpen bool
@@ -120,9 +120,6 @@ func ReadRun(dir string) Run {
 // notSet is a setting that this kind of runner does not have.
 const notSet = "s:(not set)"
 
-// imageID ends the name of an image that can never be another one.
-var imageID = regexp.MustCompile(`sha256:[0-9a-f]{64}$`)
-
 // imageTag ends the name of an image: "reg:5000/img" has none.
 var imageTag = regexp.MustCompile(`:[^/:]*$`)
 
@@ -170,9 +167,9 @@ func (r *Run) readRunner(run util.M) {
 	}
 	switch image = util.OrStr(image, text(runner["image"])); {
 	case image != "":
-		r.Image, r.ImageOpen = condition(image), !imageID.MatchString(image)
+		r.Image = condition(image)
 	case runner["image"] != nil:
-		r.Image, r.ImageOpen = condition(runner["image"]), true
+		r.Image = condition(runner["image"])
 	default:
 		r.Image = notSet
 	}
@@ -180,6 +177,9 @@ func (r *Run) readRunner(run util.M) {
 		if ran := util.ReadMap(filepath.Join(r.Dir, "runner.image.json")); text(ran["image"]) == text(runner["image"]) {
 			r.imageRan = condition(ran["id"])
 		}
+	}
+	if strings.HasPrefix(r.Image, "s:sha256:") { // the name is an id
+		r.imageRan = r.Image
 	}
 	r.RunnerRest = map[string]string{}
 	for key, value := range runner {
@@ -191,61 +191,137 @@ func (r *Run) readRunner(run util.M) {
 	}
 }
 
-// SettleImages puts the recorded ids in the place of the images' names. When some
-// attempt has none (an older ajx made it), all keep their names; but a tag, a
-// digest and an id of one repository do not tell two images apart, so the image
-// of such attempts is not known.
-func SettleImages(sides ...[]Run) {
-	var named []*Run
-	settled := true
-	for _, runs := range sides {
-		for i := range runs {
-			if r := &runs[i]; r.Image != "" && r.Image != notSet {
-				named = append(named, r)
-				settled = settled && (r.imageRan != "" || strings.HasPrefix(r.Image, "s:sha256:"))
+// sameness is what two attempts' records say about one condition.
+type sameness int
+
+const (
+	other sameness = iota
+	mayBeSame
+	same
+)
+
+// sameImage compares two attempts' images: by id when both ids are recorded,
+// else by name. A digest is one image, whatever repository it was taken from. A
+// name can be given to another image, and a tag, a digest and an id do not tell
+// two images apart: then it is not known.
+func sameImage(a, b Run) sameness {
+	switch {
+	case a.Image == "" || b.Image == "":
+		return mayBeSame
+	case a.Image == notSet || b.Image == notSet:
+		return likely(a.Image == b.Image, same)
+	case a.imageRan != "" && b.imageRan != "":
+		return likely(a.imageRan == b.imageRan, same)
+	case strings.HasPrefix(a.Image, "s:sha256:") || strings.HasPrefix(b.Image, "s:sha256:"):
+		return mayBeSame
+	}
+	nameA, digestA, pinnedA := strings.Cut(a.Image[2:], "@")
+	nameB, digestB, pinnedB := strings.Cut(b.Image[2:], "@")
+	switch {
+	case pinnedA && pinnedB:
+		return likely(digestA == digestB, same)
+	case pinnedA || pinnedB:
+		return likely(imageTag.ReplaceAllString(nameA, "") == imageTag.ReplaceAllString(nameB, ""), mayBeSame)
+	}
+	return likely(nameA == nameB, mayBeSame)
+}
+
+func likely(alike bool, how sameness) sameness {
+	if alike {
+		return how
+	}
+	return other
+}
+
+// pairUp: every attempt of one side can stand for one of the other side, in
+// equal shares, when only attempts that match stand for each other.
+func pairUp(before, after int, match func(b, a int) bool) bool {
+	// Each side is counted len(other side) times, so that both are as long.
+	left, open := make([]int, before), make([]int, after)
+	paired := make([][]int, before)
+	for b := range left {
+		left[b], paired[b] = after, make([]int, after)
+	}
+	for a := range open {
+		open[a] = before
+	}
+	for start := range left {
+		for left[start] > 0 {
+			// A way from start to an open place, also by moving pairs made before.
+			fromA, fromB := make([]int, after), make([]int, before)
+			for a := range fromA {
+				fromA[a] = -1
+			}
+			for b := range fromB {
+				fromB[b] = -1
+			}
+			end := -1
+			for queue := []int{start}; len(queue) > 0 && end < 0; queue = queue[1:] {
+				b := queue[0]
+				for a := 0; a < after && end < 0; a++ {
+					if fromA[a] >= 0 || !match(b, a) {
+						continue
+					}
+					fromA[a] = b
+					if open[a] > 0 {
+						end = a
+						break
+					}
+					for next := range paired {
+						if next != start && fromB[next] < 0 && paired[next][a] > 0 {
+							fromB[next] = a
+							queue = append(queue, next)
+						}
+					}
+				}
+			}
+			if end < 0 {
+				return false
+			}
+			n := min(left[start], open[end])
+			for b := fromA[end]; b != start; b = fromA[fromB[b]] {
+				n = min(n, paired[b][fromB[b]])
+			}
+			left[start] -= n
+			open[end] -= n
+			for a := end; ; {
+				b := fromA[a]
+				paired[b][a] += n
+				if b == start {
+					break
+				}
+				a = fromB[b]
+				paired[b][a] -= n
 			}
 		}
 	}
-	if settled {
-		for _, r := range named {
-			if r.imageRan != "" {
-				r.Image, r.ImageOpen = r.imageRan, false
-			}
-		}
-		return
-	}
-	shared := map[string]string{} // a digest is one image, whatever repository it was taken from
-	kinds := map[string]map[string]bool{}
-	anyID := false
-	for _, r := range named {
-		repository, digest, pinned := strings.Cut(r.Image, "@")
-		kind := "tag"
-		if pinned {
-			kind = "digest"
-			if shared[digest] == "" {
-				shared[digest] = r.Image
-			}
-			r.Image = shared[digest]
-			repository, _, _ = strings.Cut(r.Image, "@")
-		} else if strings.HasPrefix(r.Image, "s:sha256:") {
-			anyID = true
-			continue
-		}
-		repository = imageTag.ReplaceAllString(repository[2:], "")
-		if kinds[repository] == nil {
-			kinds[repository] = map[string]bool{}
-		}
-		kinds[repository][kind] = true
-	}
-	mixed := anyID && len(kinds) > 0
-	for _, kind := range kinds {
-		mixed = mixed || len(kind) > 1
-	}
-	if mixed {
-		for _, r := range named {
-			r.Image, r.ImageOpen = "", true
+	return true
+}
+
+// images compares the images of the two sides: what they show, and whether they
+// are the same.
+func images(before, after []Run) (show func(Run) string, how sameness) {
+	how = other
+	for _, want := range []sameness{same, mayBeSame} {
+		if pairUp(len(before), len(after), func(b, a int) bool { return sameImage(before[b], after[a]) >= want }) {
+			how = want
+			break
 		}
 	}
+	name := func(r Run) string { return r.Image }
+	id := func(r Run) string {
+		if r.Image != "" && r.Image != notSet && r.imageRan != "" {
+			return r.imageRan
+		}
+		return r.Image
+	}
+	lacking := func(r Run) bool { return r.Image != notSet && r.imageRan == "" }
+	if slices.ContainsFunc(before, lacking) || slices.ContainsFunc(after, lacking) {
+		if !sameShares(tally(before, name), tally(after, name), len(before), len(after)) {
+			return name, how
+		}
+	}
+	return id, how
 }
 
 // set: an empty setting is none.
@@ -496,9 +572,22 @@ func Conditions(before, after []Run) (differ []Difference, unchecked, equal []st
 		if c.what == AttemptsAtOnce {
 			continue // about the times only: see below
 		}
-		b, a := tally(before, c.get), tally(after, c.get)
+		get := c.get
+		how := other
+		if c.what == Image {
+			get, how = images(before, after)
+		}
+		b, a := tally(before, get), tally(after, get)
 		switch {
-		case c.open && b[""]+a[""] > 0 && mayBeAlike(b, a, len(before), len(after)):
+		case how == mayBeSame:
+			unchecked = append(unchecked, c.what)
+		case how == same:
+			if b[notSet] < len(before) {
+				equal = append(equal, c.what)
+			}
+		case c.what == Image:
+			differ = append(differ, Difference{c.what, shown(b, len(before), false), shown(a, len(after), false)})
+		case c.open && b[""]+a[""] > 0 && mayBeAlike(before, after, get):
 			unchecked = append(unchecked, c.what)
 		case !sameShares(b, a, len(before), len(after)):
 			alike := strings.Join(shown(b, len(before), false), "\x00") == strings.Join(shown(a, len(after), false), "\x00")
@@ -531,7 +620,7 @@ func atOnce(differ []Difference, unchecked, equal []string, before, after []Run)
 	}
 	before, after = timed(before), timed(after)
 	b, a := tally(before, get), tally(after, get)
-	if !mayBeAlike(b, a, len(before), len(after)) {
+	if !mayBeAlike(before, after, get) {
 		return append(differ, Difference{AttemptsAtOnce, shown(b, len(before), false), shown(a, len(after), false)}), unchecked, equal
 	}
 	if b[""]+a[""] > 0 {
@@ -540,15 +629,12 @@ func atOnce(differ []Difference, unchecked, equal []string, before, after []Run)
 	return differ, unchecked, append(equal, AttemptsAtOnce)
 }
 
-// mayBeAlike: some value of the attempts that recorded none would give each value the same share on both sides.
-func mayBeAlike(before, after map[string]int, runsBefore, runsAfter int) bool {
-	for _, v := range append(util.SortedKeys(before), util.SortedKeys(after)...) {
-		// the share of attempts with this value, at least and at most, over a common divisor
-		if v != "" && ((before[v]+before[""])*runsAfter < after[v]*runsBefore || (after[v]+after[""])*runsBefore < before[v]*runsAfter) {
-			return false
-		}
-	}
-	return true
+// mayBeAlike: the attempts that recorded none ("") could have had values that make the sides alike.
+func mayBeAlike(before, after []Run, get func(Run) string) bool {
+	return pairUp(len(before), len(after), func(b, a int) bool {
+		x, y := get(before[b]), get(after[a])
+		return x == "" || y == "" || x == y
+	})
 }
 
 // sameShares: each value was recorded by the same share of attempts on both sides.
