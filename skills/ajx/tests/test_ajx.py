@@ -2492,7 +2492,9 @@ class PortableReporterTest(unittest.TestCase):
             with mock.patch.object(reporter, "_reporter_call", side_effect=RuntimeError("fake failure")):
                 with self.assertRaises(RuntimeError):
                     reporter.extract(spec, tmp)
-                self.assertEqual(read_json(tmp / "asks.json")["extraction_status"], "ok")
+                self.assertEqual(read_json(tmp / "asks.json"), {**self.register(), "extraction_status": "ok",
+                                                                "later_extraction": "failed: reporter call raised RuntimeError"})
+                self.assertEqual(render.review_status(tmp, {"journey_provenance": "self"}), "incomplete")
                 with self.assertRaisesRegex(RuntimeError, "no journey; the asks of the earlier extraction are kept"):
                     reporter.skip_asks(tmp, "no journey")
                 self.assertEqual(read_json(tmp / "asks.json")["extraction_status"], "ok")

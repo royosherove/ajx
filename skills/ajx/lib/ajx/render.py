@@ -325,9 +325,8 @@ def review_status(run_dir, state):
     run_dir = Path(run_dir)
     asks = read_json(run_dir / "asks.json", {})
     journey_ok = (run_dir / "journey.md").exists() and state.get("journey_provenance") not in (None, "unavailable")
-    # good asks beside a later extraction that failed are those of before
-    last = ((state.get("stages") or {}).get("extract") or {}).get("status")
-    asks_ok = asks.get("extraction_status") == "ok" and last not in ("error", "interrupted")
+    # later_extraction: a later try brought nothing, so these asks are those of before
+    asks_ok = asks.get("extraction_status") == "ok" and not asks.get("later_extraction")
     return "ready" if journey_ok and asks_ok else "incomplete"
 
 
@@ -401,12 +400,12 @@ def asks_markdown(run, asks_data, tel):
     status, stages = asks_data.get("extraction_status", "unknown"), run.get("stages") or {}
     again = (f"Extract them again with `ajx run <trial> --runs {run['run_id']} --stages extract,measure,render`: one reporter "
              "model call for this attempt, and one more to group the asks when two or more attempts have some.")
-    if stages.get("narrate") not in (None, "done") and not (status == "ok" and stages.get("extract") == "done"):
+    if stages.get("narrate") not in (None, "done") and not (status == "ok" and not asks_data.get("later_extraction")):
         again = (f"Try the journey and the asks again with `ajx run <trial> --runs {run['run_id']}`: up to three model calls for "
                  "this attempt, and one more to group the asks when two or more attempts have some.")
     elif str(status).startswith("skipped"):
         again = "There is no journey to extract them from, so a rerun makes none."
-    if status == "ok" and stages.get("extract") in ("error", "interrupted"):
+    if status == "ok" and asks_data.get("later_extraction"):
         lines += ["## The last extraction did not end well", "", f"The asks below are those of an earlier extraction. {again}", ""]
     elif status != "ok":
         lines += ["## Extraction did not complete", "", f"Status: **{status}**. No asks were extracted; this is a reporting "
@@ -517,9 +516,7 @@ def run_report(run_dir, changed_since=""):
         artifacts.pop(key, None)
     artifacts.update(profile_artifacts(run_dir))
     (run_dir / "asks.md").write_text(asks_markdown(run, asks_data, tel), encoding="utf-8")
-    run["review_status"] = review_status(run_dir, {
-        "journey_provenance": run.get("journey_provenance"),
-        "stages": {"extract": {"status": (run.get("stages") or {}).get("extract")}}})
+    run["review_status"] = review_status(run_dir, {"journey_provenance": run.get("journey_provenance")})
     run.setdefault("artifacts", {})["pretty_journey"] = "pretty-journey.html"
     journey_path = run_dir / "journey.md"
     journey = journey_path.read_text(encoding="utf-8") if journey_path.exists() else ""

@@ -761,9 +761,8 @@ func ReviewNotice(run, data M) string {
 	var b strings.Builder
 	b.WriteString(SimulatedNotice(run) + changedNotice(run["changed_since_this_run"]))
 	stages := rec(run["stages"])
-	kept := func(stage string) bool { return stages[stage] == "error" || stages[stage] == "interrupted" }
 	told := run["journey_provenance"] != nil && !pyfmt.Equal(run["journey_provenance"], "unavailable")
-	if kept("narrate") && told {
+	if (stages["narrate"] == "error" || stages["narrate"] == "interrupted") && told {
 		b.WriteString(`<div class="notice bad"><strong>The last try to tell the journey did not end well.</strong> ` +
 			`The journey shown is the one of before.</div>`)
 	}
@@ -775,7 +774,7 @@ func ReviewNotice(run, data M) string {
 		b.WriteString(`<div class="notice bad"><strong>Extraction did not complete.</strong> ` +
 			Esc(util.Or(data["extraction_status"], "No extraction recorded")) +
 			`. Regenerate extraction before using this register to prioritize fixes.</div>`)
-	} else if kept("extract") {
+	} else if util.Truthy(data["later_extraction"]) {
 		b.WriteString(`<div class="notice bad"><strong>The last extraction did not end well.</strong> ` +
 			`The asks shown are those of an earlier extraction.</div>`)
 	}

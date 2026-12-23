@@ -846,7 +846,8 @@ An extraction that failed is an `error`: the run ends with exit code 1, and the
 attempt's `asks.md` names the command that repairs it. A plain `ajx run` asks
 again too, with one reporter call for each such attempt. When a later extraction
 fails or is stopped, the asks of an earlier good one stay, and `asks.md` and the
-report page say so. The journey has the same rule: the worker's own account is
+report page say so (`later_extraction` in `asks.json` holds how the later one
+ended). The journey has the same rule: the worker's own account is
 replaced only by a new own account, never by a reconstruction, and any told
 journey only by another one. A `narrate` that brings none is an `error`.
 

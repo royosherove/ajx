@@ -676,6 +676,7 @@ class Run:
             # The cleanup result can change after the last render (a redo that was cut, a redo
             # without render): `ajx report` and the pages it rebuilds read it from here.
             record["teardown"] = render.teardown_record(self.state, self.spec)
+            record["review_status"] = render.review_status(self.run_dir, self.state)
             write_json(path, record)
 
     def ctx(self):
@@ -1186,6 +1187,8 @@ class Run:
         ctx = self.ctx()
         tel = read_json(self.run_dir / "telemetry.execute.json")
         if self.status("execute") not in ("done", "interrupted") or tel is None:
+            if self._has_journey():
+                raise RuntimeError("telemetry.execute.json is missing; the journey of before is kept")
             self._write_journey(
                 f"# Journey unavailable\n\nThe task never ran to a recordable stopping point (execute stage status: "
                 f"{self.status('execute')}). There is no agent experience to narrate; see state.json and digest.md.",
@@ -1274,7 +1277,12 @@ class Run:
         missing = [n for n in ("journey.md", "digest.md") if not (self.run_dir / n).is_file()]
         if missing:
             return reporter.skip_asks(self.run_dir, f"{' and '.join(missing)} missing (narration did not finish)")
-        result = reporter.extract(self.spec, self.run_dir)
+        try:
+            result = reporter.extract(self.spec, self.run_dir)
+        except KeyboardInterrupt:
+            if read_json(self.run_dir / "asks.json", {}).get("later_extraction"):
+                self.log(f"[{self.run_id}] the extraction was stopped; the asks of the earlier one are kept")
+            raise
         self.state["extract"] = result["proc"]
         self.save()
         if result.get("failed"):
@@ -1632,7 +1640,7 @@ class Run:
             return True  # A failed owned attempt is evidence, not permission to allocate a replacement.
         if st == "interrupted" and stage in REDO_WHEN_INTERRUPTED:
             return False  # e.g. Stop during reporting: finish the report instead of leaving it half written
-        if stage == "extract" and self._asks_owed():
+        if stage == "extract" and self._asks_owed() or stage == "narrate" and self._journey_owed():
             return False
         return st in ("done", "interrupted") or (stage == "execute" and st == "error")
 
@@ -1644,6 +1652,11 @@ class Run:
         except (OSError, ValueError, AttributeError, RecursionError):
             return False
         return status.startswith(("failed", "skipped")) and self._has_journey()
+
+    def _journey_owed(self):
+        """Narrate reads done, but the reporter had returned no text. An older ajx called that done."""
+        return self.status("execute") in ("done", "interrupted") and (self.run_dir / "telemetry.execute.json").is_file() \
+            and self.state.get("journey_provenance") == JOURNEY_UNAVAILABLE
 
     def _has_journey(self):
         """A journey is told, by the worker or by the reporter."""

@@ -249,7 +249,7 @@ func (r *Run) skip(stage string) bool {
 	if st == "interrupted" && util.Contains(RedoWhenInterrupted, stage) {
 		return false // e.g. Stop during reporting: finish the report instead of leaving it half written
 	}
-	if stage == "extract" && r.asksOwed() {
+	if stage == "extract" && r.asksOwed() || stage == "narrate" && r.journeyOwed() {
 		return false
 	}
 	return st == "done" || st == "interrupted" || (stage == "execute" && st == "error")
@@ -261,6 +261,12 @@ func (r *Run) asksOwed() bool {
 	asks, err := r.readMap("asks.json")
 	status := util.S(asks["extraction_status"])
 	return err == nil && (strings.HasPrefix(status, "failed") || strings.HasPrefix(status, "skipped")) && r.hasJourney()
+}
+
+// journeyOwed: narrate reads done, but the reporter had returned no text. An older ajx called that done.
+func (r *Run) journeyOwed() bool {
+	ran := r.Status("execute") == "done" || r.Status("execute") == "interrupted"
+	return ran && r.State["journey_provenance"] == JourneyUnavailable && isFile(filepath.Join(r.RunDir, "telemetry.execute.json"))
 }
 
 // hasJourney: a journey is told, by the worker or by the reporter.

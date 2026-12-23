@@ -674,9 +674,8 @@ func reviewStatus(sc *pyfmt.Scope, runDir string, state M) (string, error) {
 	_, statErr := os.Stat(filepath.Join(runDir, "journey.md"))
 	jp := state["journey_provenance"]
 	journeyOK := statErr == nil && jp != nil && !pyfmt.Equal(jp, "unavailable")
-	// good asks beside a later extraction that failed are those of before
-	last := util.Get(state, "stages", "extract", "status")
-	if journeyOK && pyfmt.Equal(asks["extraction_status"], "ok") && last != "error" && last != "interrupted" {
+	// later_extraction: a later try brought nothing, so these asks are those of before
+	if journeyOK && pyfmt.Equal(asks["extraction_status"], "ok") && !util.Truthy(asks["later_extraction"]) {
 		return "ready", nil
 	}
 	return "incomplete", nil
@@ -849,14 +848,14 @@ func AsksMarkdown(run, asksData, tel M) (md string, err error) {
 	again := "Extract them again with `ajx run <trial> --runs " + pyfmt.Str(ix(run, "run_id")) + " --stages extract,measure,render`: " +
 		"one reporter model call for this attempt, and one more to group the asks when two or more attempts have some."
 	switch {
-	case stages["narrate"] != nil && stages["narrate"] != "done" && !(status == "ok" && stages["extract"] == "done"):
+	case stages["narrate"] != nil && stages["narrate"] != "done" && !(status == "ok" && !util.Truthy(asksData["later_extraction"])):
 		again = "Try the journey and the asks again with `ajx run <trial> --runs " + pyfmt.Str(ix(run, "run_id")) + "`: up to three model " +
 			"calls for this attempt, and one more to group the asks when two or more attempts have some."
 	case strings.HasPrefix(status, "skipped"):
 		again = "There is no journey to extract them from, so a rerun makes none."
 	}
 	switch {
-	case status == "ok" && (stages["extract"] == "error" || stages["extract"] == "interrupted"):
+	case status == "ok" && util.Truthy(asksData["later_extraction"]):
 		lines = append(lines, "## The last extraction did not end well", "", "The asks below are those of an earlier extraction. "+again, "")
 	case !pyfmt.Equal(getd(asksData, "extraction_status", "unknown"), "ok"):
 		lines = append(lines, "## Extraction did not complete", "", "Status: **"+status+"**. No asks were extracted; this is a reporting "+
@@ -1073,8 +1072,7 @@ func RunReport(runDir string, changedSince ...string) (err error) {
 	if err := os.WriteFile(filepath.Join(runDir, "asks.md"), []byte(md), 0o644); err != nil {
 		return err
 	}
-	review, err := reviewStatus(sc, runDir, M{"journey_provenance": run["journey_provenance"],
-		"stages": M{"extract": M{"status": rec(run["stages"])["extract"]}}})
+	review, err := reviewStatus(sc, runDir, M{"journey_provenance": run["journey_provenance"]})
 	if err != nil {
 		return err
 	}

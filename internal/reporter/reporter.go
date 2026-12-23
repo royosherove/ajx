@@ -483,17 +483,24 @@ func goodAsks(runDir string) bool {
 
 // SkipAsks records why no asks can be extracted. Good asks stay, and then it is an error.
 func SkipAsks(runDir, why string) error {
-	if goodAsks(runDir) {
+	err := WriteAsksStub(runDir, "skipped: "+why, nil)
+	if err == nil && goodAsks(runDir) {
 		return pyfmt.Errorf("RuntimeError", "%s", why+keptAsks)
 	}
-	return WriteAsksStub(runDir, "skipped: "+why, nil)
+	return err
 }
 
-// WriteAsksStub writes an empty asks.json with the given extraction status. A
-// failure never replaces good asks: then it writes nothing.
+// WriteAsksStub writes an empty asks.json with the given extraction status. It
+// never replaces good asks: they get that status as later_extraction, which
+// names them as old until a complete new answer replaces the file.
 func WriteAsksStub(runDir, status string, extractor M) error {
 	if goodAsks(runDir) {
-		return nil
+		kept, err := pyfmt.ReadJSON(filepath.Join(runDir, "asks.json"), nil)
+		if err != nil {
+			return err
+		}
+		util.MapOr(kept)["later_extraction"] = status
+		return pyfmt.WriteJSON(filepath.Join(runDir, "asks.json"), kept)
 	}
 	if len(extractor) == 0 {
 		extractor = M{}

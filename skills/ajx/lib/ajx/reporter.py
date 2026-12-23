@@ -178,14 +178,17 @@ def _good_asks(run_dir):
 
 def skip_asks(run_dir, why):
     """Record why no asks can be extracted. Good asks stay, and then it is an error."""
+    write_asks_stub(run_dir, f"skipped: {why}")
     if _good_asks(run_dir):
         raise RuntimeError(why + KEPT_ASKS)
-    write_asks_stub(run_dir, f"skipped: {why}")
 
 
 def write_asks_stub(run_dir, status, extractor=None):
-    """An empty asks.json with this extraction status. A failure never replaces good asks: then nothing is written."""
+    """An empty asks.json with this extraction status. It never replaces good asks: they get that status as
+    later_extraction, which names them as old until a complete new answer replaces the file."""
     if _good_asks(run_dir):
+        path = Path(run_dir) / "asks.json"
+        write_json(path, {**read_json(path), "later_extraction": status})
         return
     write_json(Path(run_dir) / "asks.json", {
         "asks": [], "journey_errata": [], "strengths": [], "gates": [], "no_obstacles_observed": False,

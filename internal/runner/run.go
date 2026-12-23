@@ -251,6 +251,7 @@ func (r *Run) syncRunRecord() error {
 	// The cleanup result can change after the last render (a redo that was cut, a redo
 	// without render): `ajx report` and the pages it rebuilds read it from here.
 	record["teardown"] = render.TeardownRecord(r.State, r.Spec)
+	record["review_status"] = render.ReviewStatus(r.RunDir, r.State)
 	return util.WriteJSON(path, record)
 }
 
@@ -1194,6 +1195,9 @@ func (r *Run) stageNarrate() error {
 	}
 	tel := util.Map(telV)
 	if st := r.Status("execute"); (st != "done" && st != "interrupted") || telV == nil {
+		if r.hasJourney() {
+			return runtimeErr("telemetry.execute.json is missing; the journey of before is kept")
+		}
 		return r.writeJourney(fmt.Sprintf("# Journey unavailable\n\nThe task never ran to a recordable stopping point "+
 			"(execute stage status: %s). There is no agent experience to narrate; see state.json and digest.md.",
 			r.statusRepr("execute")), JourneyUnavailable)
@@ -1376,6 +1380,9 @@ func (r *Run) stageExtract() error {
 		return reporter.SkipAsks(r.RunDir, strings.Join(missing, " and ")+" missing (narration did not finish)")
 	}
 	result, err := reporter.Extract(r.goctx, r.Spec, r.RunDir)
+	if util.Interrupted(err) && util.Truthy(util.ReadMap(filepath.Join(r.RunDir, "asks.json"))["later_extraction"]) {
+		r.Log(fmt.Sprintf("[%s] the extraction was stopped; the asks of the earlier one are kept", r.RunID))
+	}
 	if err != nil {
 		return err
 	}

@@ -169,8 +169,10 @@ func TestFailedReextractionKeepsTheGoodRegister(t *testing.T) {
 		t.Fatal("no error")
 	}
 	status := func() string { return util.S(pyfmt.ReadMap(filepath.Join(dir, "asks.json"))["extraction_status"]) }
-	if status() != "ok" {
-		t.Fatal(status())
+	kept := pyfmt.ReadMap(filepath.Join(dir, "asks.json"))
+	if status() != "ok" || len(util.List(kept["asks"])) != len(util.List(reg["asks"])) ||
+		kept["later_extraction"] != "failed: reporter call raised RuntimeError" || render.ReviewStatus(dir, M{"journey_provenance": "self"}) != "incomplete" {
+		t.Fatal(kept)
 	}
 	if err := reporter.SkipAsks(dir, "no journey"); err == nil || status() != "ok" {
 		t.Fatal("good asks were replaced, or it was not said:", err, status())
