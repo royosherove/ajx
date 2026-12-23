@@ -524,10 +524,6 @@ func loadRules(runDir, home string) ([]Rule, []any, error) {
 	return ReplacementRules(paths, home, util.Map(state["archived"])), warnings, nil
 }
 
-// ExportRun writes report.html, journey.html and asks.md for one run into
-// dest (created with parents). It returns M{files, replacements, dest,
-// warnings} plus replacement_order, the labels in Python's dict order for
-// printing. An *Error reports a missing run directory or source file;
 func makeDest(runDir, dest string) error {
 	if share := filepath.Dir(dest); share == filepath.Join(runDir, "..", "..", "share") { // the default place, in the output folder
 		if _, err := (util.OwnFolder{Top: filepath.Dir(share), Mode: 0o777, Siblings: true}).Make(share); err != nil {
@@ -537,6 +533,10 @@ func makeDest(runDir, dest string) error {
 	return os.MkdirAll(dest, 0o777)
 }
 
+// ExportRun writes report.html, journey.html and asks.md for one run into
+// dest (created with parents). It returns M{files, replacements, dest,
+// warnings} plus replacement_order, the labels in Python's dict order for
+// printing. An *Error reports a missing run directory or source file;
 // nothing is written in that case.
 func ExportRun(runDir, dest string, o ExportOpts) (M, error) {
 	if st, err := os.Stat(runDir); err != nil || !st.IsDir() {

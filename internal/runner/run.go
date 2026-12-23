@@ -471,7 +471,8 @@ func (r *Run) stagePrepare() error {
 	for _, k := range keys[1:] {
 		agents = append(agents, util.S(paths[k]))
 	}
-	if err := util.AgentFolders(root, agents); err != nil {
+	r.State["host_dir"] = resolvePath(filepath.Join(root, randHex())) // made when a host command first needs it
+	if err := util.AgentFolders(root, append(agents, util.S(r.State["host_dir"]))); err != nil {
 		return err
 	}
 	r.State["paths"] = paths
@@ -531,7 +532,6 @@ func (r *Run) stagePrepare() error {
 		if err := copyTree(fixture, workspace, leaveOut); err != nil {
 			return err
 		}
-		r.State["fixture_in_git"] = inGitRepository(fixture)
 	}
 	ctx := r.Ctx()
 	var problems []string
@@ -1594,7 +1594,7 @@ func (r *Run) leaveNoSignIn() {
 		// With --keep-workspace no archive does it; a failed teardown needs it again.
 		if err := r.removeHostContext(); err != nil {
 			r.Log(fmt.Sprintf("[%s] a sign-in made by a host command may still be in %s; delete it there: %v",
-				r.RunID, filepath.Join(r.RunDir, "host-environment"), err))
+				r.RunID, util.OrStr(util.S(r.State["host_dir"]), filepath.Join(r.RunDir, "host-environment")), err))
 		}
 	}
 	// A killed ajx left it; this run holds the lock.
@@ -1689,14 +1689,18 @@ func callCleanup(a plugin.Auth, ctx *plugin.Ctx) (err error) {
 // removeHostContext removes the home and config folders of the commands that
 // ran on the host (HostEnv).
 func (r *Run) removeHostContext() error {
-	hostContext := filepath.Join(r.RunDir, "host-environment")
-	if r.EnvironmentProfile == nil || !exists(hostContext) {
-		return nil
+	for _, hostContext := range []string{filepath.Join(r.RunDir, "host-environment"), util.S(r.State["host_dir"])} { // the first is that of an older ajx
+		if r.EnvironmentProfile == nil || hostContext == "" || !exists(hostContext) {
+			continue
+		}
+		if st, err := os.Lstat(hostContext); err == nil && st.Mode()&os.ModeSymlink != 0 {
+			return runtimeErr("host check context was replaced by a symlink; refusing to archive it")
+		}
+		if err := removeOwnTree(hostContext); err != nil {
+			return err
+		}
 	}
-	if st, err := os.Lstat(hostContext); err == nil && st.Mode()&os.ModeSymlink != 0 {
-		return runtimeErr("host check context was replaced by a symlink; refusing to archive it")
-	}
-	return removeOwnTree(hostContext)
+	return nil
 }
 
 // keptFiles are the files of the agent's home and config folder that a report

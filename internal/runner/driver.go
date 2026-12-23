@@ -382,7 +382,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	}
 	var wanted []string
 	for _, s := range Stages {
-		if len(stages) == 0 || util.Contains(stages, s) {
+		if len(stages) == 0 || util.Contains(stages, s) || s == "archive" && util.Truthy(r.State["workspace_waits"]) {
 			wanted = append(wanted, s)
 		}
 	}

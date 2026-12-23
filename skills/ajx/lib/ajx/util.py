@@ -711,6 +711,12 @@ def own_folder(folder, ours=False, top=None, mode=0o777, siblings=False):
             if tracked is False else "")
 
 
+def default_output(out):
+    """`ajx-reports/<product>/<id>` is ajx's own place, also when an older ajx made it. A repository of that name is not."""
+    place = Path(out).parent.parent
+    return place.name == "ajx-reports" and not os.path.lexists(place / ".git")
+
+
 def agent_folders(root, folders):
     """Make the workspace root. When ajx made it, inside a repository, git leaves out the agent's own folders in it.
     The workspace is not among them: git would then find nothing in it for the agent either."""
@@ -742,7 +748,7 @@ def _tracked_by_git(folder, siblings):
     folder = Path(folder).resolve()
     if not _in_repository(folder.parent):
         return None   # and no question: on a Mac without its developer tools `git` opens a window
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}   # a git hook sets these for its own use
+    env = {k: v for k, v in os.environ.items() if not re.fullmatch("GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)", k)}   # a hook's
     try:
         listed = subprocess.run(["git", "-c", "core.fsmonitor=false", "ls-files", "-z"], cwd=folder.parent, env=env,
                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=20)

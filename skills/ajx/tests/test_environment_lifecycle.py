@@ -730,7 +730,7 @@ class EnvironmentLifecycleTests(unittest.TestCase):
                 observed = json.loads(result["stdout"])
                 self.assertEqual(observed["runtime"], "coordinator")
                 self.assertNotEqual(observed["home"], ctx["home_dir"])
-                self.assertTrue(Path(observed["home"]).is_relative_to(run.run_dir))
+                self.assertTrue(Path(observed["home"]).is_relative_to(run.state["host_dir"]))   # not in the reports
                 self.assertEqual(result["location"], "host")
             finally:
                 run.stage_archive()

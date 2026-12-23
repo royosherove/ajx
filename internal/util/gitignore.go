@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -118,6 +119,9 @@ func AgentFolders(root string, folders []string) error {
 	return err
 }
 
+// hookVariable is what a git hook sets for its own repository.
+var hookVariable = regexp.MustCompile(`^GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)=`)
+
 func ignoreMarked(folder string) bool {
 	f, err := os.Open(filepath.Join(folder, ".gitignore"))
 	if err != nil {
@@ -155,7 +159,7 @@ func trackedByGit(folder string, siblings bool) (tracked, asked bool) {
 	cmd.Dir = parent
 	cmd.WaitDelay = time.Second
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "GIT_") { // a git hook sets these for its own use
+		if !hookVariable.MatchString(kv) {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}

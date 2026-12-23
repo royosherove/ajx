@@ -809,7 +809,8 @@ class Run:
         if self.environment_profile:
             paths["home_dir"] = str((root / _rand()).resolve())
             self.state["environment_contract_sha256"] = self.contract_sha256
-        util.agent_folders(root, [path for key, path in paths.items() if key != "workspace"])
+        self.state["host_dir"] = str((root / _rand()).resolve())   # made when a host command first needs it
+        util.agent_folders(root, [path for key, path in paths.items() if key != "workspace"] + [self.state["host_dir"]])
         self.state["paths"] = paths
         self.state["owned_paths"] = []
         self.save()
@@ -837,7 +838,6 @@ class Run:
                             raise RuntimeError("environment fixtures must contain only regular files and directories; "
                                                "symlinks and special files are not copied")
             shutil.copytree(self.spec["task"]["fixture_dir"], paths["workspace"], dirs_exist_ok=True, ignore=leave_out)
-            self.state["fixture_in_git"] = leftout.in_repository(self.spec["task"]["fixture_dir"])
         ctx = self.ctx()
         problems = self.auth.problems()
         if problems and self.environment_profile:
@@ -1478,57 +1478,64 @@ class Run:
                 self._remove_host_context()  # with --keep-workspace no archive does it; a failed teardown needs it again
             except (OSError, RuntimeError) as exc:
                 self.log(f"[{self.run_id}] a sign-in made by a host command may still be in "
-                         f"{self.run_dir / 'host-environment'}; delete it there: {exc}")
+                         f"{self.state.get('host_dir') or self.run_dir / 'host-environment'}; delete it there: {exc}")
         for scratch in _reporter_folders(self.run_dir):  # a killed ajx left it; this run holds the lock
             _purge_reporter_copy(scratch, lambda line: self.log(f"[{self.run_id}] {line}"))
 
     def _remove_host_context(self):
         """The home and config folders of the commands that ran on the host (environments.host_env)."""
-        host_context = self.run_dir / "host-environment"
-        if self.environment_profile and host_context.exists():
-            if host_context.is_symlink():
-                raise RuntimeError("host check context was replaced by a symlink; refusing to archive it")
-            _remove_own_tree(host_context)
+        for host_context in (self.run_dir / "host-environment", Path(self.state.get("host_dir") or self.run_dir / "none")):
+            if self.environment_profile and host_context.exists():   # the first is that of an older ajx
+                if host_context.is_symlink():
+                    raise RuntimeError("host check context was replaced by a symlink; refusing to archive it")
+                _remove_own_tree(host_context)
+
+    def _still_needed(self):
+        """What has not finished yet and runs in the workspace: it can need what is not kept with the reports."""
+        waits = []
+        if self.spec["verify"] and self.status("execute") in TERMINAL and self.status("verify") != "done":
+            waits.append("verify")
+        if self.spec["teardown"] and (self.state.get("setup_started") or self.status("execute") in TERMINAL) \
+                and (self.state.get("teardown") or {}).get("status") != "ok" and not render.teardown_gone(self.state):
+            waits.append("teardown")
+        return waits
 
     def _leave_out(self):
         """Take out of the workspace what is not kept with the reports (leftout.py), and say so once. True: that
         could not be done, so the whole workspace stays where it is, outside the reports."""
         paths = self.state.get("paths") or {}
         workspace = paths.get("workspace")
+        self.state.pop("workspace_waits", None)
         if not workspace or not os.path.isdir(workspace) or os.path.islink(workspace) \
                 or workspace not in (self.state.get("owned_paths") or [workspace]):
             return False
         origins = {f".ajx-mounts/{i}": mount["source"]
                    for i, mount in enumerate((self.state.get("environment") or {}).get("mounts") or [])
                    if mount.get("access") == "write"}
-        fixture = self.spec["task"]["fixture_dir"]
-        if fixture:
-            origins[""] = fixture
+        if self.spec["task"]["fixture_dir"]:
+            origins[""] = self.spec["task"]["fixture_dir"]
         try:
-            if self.state.get("fixture_in_git") and not leftout.in_repository(fixture):
-                raise leftout.GitSilent(f"{fixture} is in no git repository any more")
-            names = leftout.ignored(workspace, origins)
-            if names and self.spec["teardown"] and (self.state.get("teardown") or {}).get("status") != "ok" \
-                    and not render.teardown_gone(self.state):
+            names = leftout.left_out(workspace, origins)
+            waits = self._still_needed() if names else []
+            if waits:
+                self.state["workspace_waits"] = True
+                self.save()
                 raise RuntimeError(
-                    f"the teardown is not confirmed and may need files your git ignores ({leftout.listing(names)}), which are not "
-                    f"kept with the reports; the workspace stays at {workspace}. Run the trial again with "
-                    f"`--runs {self.run_id} --stages teardown,render,archive`")
+                    f"{' and '.join(waits)} did not finish well and may need files that are not kept with the reports "
+                    f"({leftout.listing(names)}), so the workspace stays at {workspace} until then. Run the trial again with "
+                    f"`--runs {self.run_id} --stages {','.join(waits)},render`")
             for name in names:
                 _drop(os.path.join(workspace, name))
-            settings = leftout.git_settings(workspace, _drop)
         except (leftout.GitSilent, OSError) as exc:
+            reason = f"{exc.filename}: {exc.strerror}" if isinstance(exc, OSError) else exc
             self.log(f"[{self.run_id}] the workspace is not kept with the reports, because ajx could not take out what your git "
-                     f"ignores ({exc}). It stays at {workspace} and can hold secrets; delete it when you do not need it")
+                     f"ignores ({reason}). It stays at {workspace} and can hold secrets; delete it when you do not need it")
             return True
         if names:
             self.state["left_out"] = sorted({*(self.state.get("left_out") or []), *names})
             self.save()
-        if names or settings:
-            self.log(f"[{self.run_id}] not kept with the reports: "
-                     + "; ".join([f"{leftout.listing(names)} (ignored by your git, or a sign-in)"] * bool(names)
-                                 + ["remotes and sign-ins in the settings of .git"] * settings)
-                     + ". The worker and the checks had all of it")
+            self.log(f"[{self.run_id}] not kept with the reports, as it can hold secrets: {leftout.listing(names)}. The worker "
+                     "and the checks had all of it; --keep-workspace keeps it, outside the reports")
         return False
 
     def _kept_files(self):
@@ -1853,7 +1860,7 @@ class Run:
             for s in stages:  # explicitly requested post-processing stages are redone
                 self.state["stages"].pop(s, None)
             self.save()
-        wanted = [s for s in STAGES if not stages or s in stages]
+        wanted = [s for s in STAGES if not stages or s in stages or s == "archive" and self.state.get("workspace_waits")]
         if keep_workspace and "archive" in wanted:
             wanted.remove("archive")
         if self.status("execute") in TERMINAL and not self.done("teardown") and "teardown" not in wanted:
@@ -2109,7 +2116,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         raise specmod.SpecError("cleanup requires an existing matrix output directory")
     if not recovery and not cleanup_only(stages):
         specmod.fixture_filter(spec)  # refuse a fixture that cannot be copied before anything is made
-    note = util.own_folder(out, ours="ajx-reports" in out.parts, siblings=True)
+    note = util.own_folder(out, ours=util.default_output(out), siblings=True)
     if note:
         log(note)
     unknown = [s for s in (stages or []) if s not in STAGES]

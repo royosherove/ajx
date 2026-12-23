@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"syscall"
 
@@ -32,8 +31,8 @@ var lockStep = func(string) {}
 // OwnOutput makes the output folder and has git leave it out. A folder that was
 // there already is the person's, unless it is in the place ajx names itself.
 func OwnOutput(output string) (string, error) {
-	ours := util.Contains(strings.Split(filepath.ToSlash(output), "/"), "ajx-reports")
-	return util.OwnFolder{Ours: ours, Siblings: true}.Make(output)
+	place := filepath.Dir(filepath.Dir(output)) // ajx-reports/<product>/<id>, unless it is a repository of that name
+	return util.OwnFolder{Ours: filepath.Base(place) == "ajx-reports" && !lexists(filepath.Join(place, ".git")), Siblings: true}.Make(output)
 }
 
 func AcquireMatrixLock(output string) (*MatrixLock, error) {

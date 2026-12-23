@@ -209,9 +209,12 @@ func TestParityKeptWorkspaceLacksWhatGitIgnores(t *testing.T) {
 	for _, c := range []struct {
 		name, teardown string
 		git            string // a stand-in for git
+		hidden         bool   // git ignores the folder that holds the starting files
 	}{
 		{name: "a run", teardown: "grep -q made-up .env"},
 		{name: "a failed teardown", teardown: "test -e $HERE/fixed && grep -q made-up .env"},
+		{name: "a failed check command", teardown: "true"}, // cut by a Ctrl-C, then asked for again
+		{name: "starting files in an ignored folder", teardown: "true", hidden: true},
 		{name: "git gives no answer", teardown: "true", git: "#!/bin/sh\necho 'fatal: made-up fault' >&2\nexit 128\n"},
 	} {
 		kept := map[string]string{}
@@ -228,16 +231,19 @@ func TestParityKeptWorkspaceLacksWhatGitIgnores(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				for _, name := range []string{".env", ".npmrc", "gha-creds-0123abcd.json", "node_modules/a/index.js", "sub/own.key", "nested/local.txt"} {
+				for _, name := range []string{".env", ".npmrc", "gha-creds-0123abcd.json", "node_modules/a/index.js", "sub/own.key", "nested/local.txt", "packages/api/.env"} {
 					write("repo/"+name, secret, 0o644)
 				}
 				write("repo/kept.key", "tracked, so git does not ignore it", 0o644)
 				write("repo/.gitignore", ".env*\n.npmrc\nnode_modules/\n*.key\nusability/ajx-reports/\ndist/\n", 0o644)
 				write("repo/nested/.gitignore", "local.txt\n", 0o644)
+				write("repo/sub/plain.txt", "tracked by nobody\n", 0o644)
 				write("repo/nested/code.txt", "code\n", 0o644)
 				write("repo/usability/task-prompt.md", "x\n", 0o644)
 				write("bin/worker", `#!/bin/sh
 grep -q made-up .env && grep -q made-up node_modules/a/index.js && echo yes > result.txt
+cp .env notes-of-mine.txt; mv packages/api packages/server
+(rm -f .git/index.lock; git -c user.name=n -c user.email=n@example.com add -A -f . && git -c user.name=n -c user.email=n@example.com commit -qm all) >/dev/null 2>&1
 echo > .gitignore
 mkdir -p dist && cp .env dist/app.js && chmod 500 dist
 `, 0o755)
@@ -259,7 +265,7 @@ execute = ["`+dir+`/bin/worker"]
 [[setup]]
 run = "cp .env .env.local"
 [[verify]]
-run = "grep yes result.txt && test -e node_modules/a/index.js && test -e .git/config"
+run = "touch $HERE/checking; if test -e $HERE/slow; then sleep 300; fi; grep yes result.txt && test -e node_modules/a/index.js && test -e .git/config -o -e $HERE/outer"
 [[teardown]]
 run = "`+c.teardown+`"
 [[cells]]
@@ -280,6 +286,17 @@ git config user.name n`)
 				if out, err := shell.CombinedOutput(); err != nil {
 					t.Fatal(err, string(out))
 				}
+				if c.hidden { // as an ignored trials/ folder: the rule that hides it says nothing about the files
+					write("outer/.gitignore", "/kept-apart/\n.env*\n.npmrc\ngha-creds-*.json\n*.key\n", 0o644)
+					move := exec.Command("/bin/sh", "-c", "cd "+dir+"/outer && git init -q . && mkdir kept-apart && mv ../repo kept-apart/repo && rm -rf kept-apart/repo/.git && ln -s outer/kept-apart/repo ../repo && printf 'node_modules/\nlocal.txt\ndist/\n' > kept-apart/repo/.gitignore")
+					move.Env = shell.Env
+					if out, err := move.CombinedOutput(); err != nil {
+						t.Fatal(err, string(out))
+					}
+				}
+				if strings.HasPrefix(c.name, "a failed check") {
+					write("slow", "", 0o644)
+				}
 				run := func(args ...string) string {
 					args = append([]string{"run", "usability/trial.toml", "--no-synthesis"}, args...)
 					if which == "py" {
@@ -289,8 +306,23 @@ git config user.name n`)
 					}
 					cmd := exec.Command(args[0], args[1:]...)
 					cmd.Dir, cmd.Env = shell.Dir, append(env(), "PATH="+filepath.Join(dir, "fake")+":"+os.Getenv("PATH"))
-					out, _ := cmd.CombinedOutput()
-					return string(out)
+					var said strings.Builder
+					cmd.Stdout, cmd.Stderr, cmd.WaitDelay = &said, &said, 5*time.Second
+					if err := cmd.Start(); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := os.Stat(filepath.Join(dir, "slow")); err == nil {
+						for i := 0; i < 400; i++ {
+							if _, err := os.Stat(filepath.Join(dir, "checking")); err == nil {
+								break
+							}
+							time.Sleep(50 * time.Millisecond)
+						}
+						_ = os.Remove(filepath.Join(dir, "slow"))
+						_ = cmd.Process.Signal(syscall.SIGINT)
+					}
+					endsWithin(t, cmd, 60*time.Second, c.name)
+					return said.String()
 				}
 				out := filepath.Join(shell.Dir, "usability", "ajx-reports", "p", "t")
 				runDir := filepath.Join(out, "runs", "c-r1")
@@ -309,7 +341,7 @@ git config user.name n`)
 				if found := secrets(); len(found) > 0 {
 					t.Errorf("the output folder holds secrets: %s\n%s", found, said)
 				}
-				if verify, _ := os.ReadFile(filepath.Join(runDir, "verify.json")); !strings.Contains(string(verify), `"outcome": "succeeded"`) {
+				if verify, _ := os.ReadFile(filepath.Join(runDir, "verify.json")); !strings.HasPrefix(c.name, "a failed check") && !strings.Contains(string(verify), `"outcome": "succeeded"`) {
 					t.Errorf("the worker or the check did not have the files: %s\n%s", verify, said)
 				}
 				workspace := filepath.Join(runDir, "workspace")
@@ -320,37 +352,34 @@ git config user.name n`)
 					}
 					return
 				case strings.Contains(c.teardown, "fixed"):
-					if _, err := os.Stat(workspace); err == nil || !strings.Contains(string(mustRead(t, filepath.Join(runDir, "state.json"))), "the teardown is not confirmed and may need files") {
+					if _, err := os.Stat(workspace); err == nil || !strings.Contains(string(mustRead(t, filepath.Join(runDir, "state.json"))), "teardown did not finish well and may need files") {
 						t.Errorf("a failed teardown lost what it may need:\n%s", said)
 					}
 					write("fixed", "", 0o644)
-					said = run("--runs", "c-r1", "--stages", "teardown,render,archive")
+					said = run("--runs", "c-r1", "--stages", "teardown,render") // as ajx says after a failed teardown
 					if found := secrets(); len(found) > 0 {
 						t.Errorf("after the teardown the output folder holds secrets: %s\n%s", found, said)
 					}
+				case strings.HasPrefix(c.name, "a failed check"):
+					said = run("--stages", "verify,render")
 				}
-				if !strings.Contains(said, "not kept with the reports: .env, .env.local, .npmrc") {
+				if first := map[bool]string{false: ".env, .env.local, .git, ", true: ".env, .env.local, .npmrc, "}[c.hidden]; !strings.Contains(said, "not kept with the reports, as it can hold secrets: "+first) {
 					t.Errorf("nothing says what was left out:\n%s", said)
 				}
-				for _, name := range []string{"kept.key", "result.txt", "nested/code.txt", ".git/HEAD"} {
-					if _, err := os.Stat(filepath.Join(workspace, name)); err != nil {
+				for _, name := range []string{"kept.key", "result.txt", "nested/code.txt", "sub/plain.txt", ".gitignore"} {
+					if _, err := os.Stat(filepath.Join(workspace, name)); err != nil && (!c.hidden || name != "kept.key") {
 						t.Errorf("not kept: %s", name)
 					}
-				}
-				status := exec.Command("git", "log", "--oneline")
-				status.Dir = workspace
-				if log, err := status.CombinedOutput(); err != nil {
-					t.Errorf("git cannot read the kept repository: %s", log)
 				}
 				again := run("--stages", "verify")
 				verify, _ := os.ReadFile(filepath.Join(runDir, "verify.json"))
 				if !strings.Contains(string(verify), `"outcome": "succeeded"`) || !strings.Contains(again, "refusing to redo ['verify'] after archive") {
 					t.Errorf("a check asked again in a folder that lacks files gave another answer:\n%s", again)
 				}
-				kept[which] = strings.Join(listFiles(t, workspace), "\n") + string(mustRead(t, filepath.Join(workspace, ".git", "config")))
+				kept[which] = strings.Join(listFiles(t, workspace), "\n")
 			})
 		}
-		diff(t, c.name+": what is kept", withoutObjects(kept["py"]), withoutObjects(kept["go"]))
+		diff(t, c.name+": what is kept", kept["py"], kept["go"])
 	}
 }
 
@@ -361,15 +390,4 @@ func mustRead(t *testing.T, path string) []byte {
 		t.Error(err)
 	}
 	return data
-}
-
-// withoutObjects drops the git objects: a commit's name holds its time.
-func withoutObjects(files string) string {
-	var out []string
-	for _, line := range strings.Split(files, "\n") {
-		if !strings.Contains(line, ".git/objects/") {
-			out = append(out, line)
-		}
-	}
-	return strings.Join(out, "\n")
 }

@@ -305,7 +305,7 @@ func insideWorker(path string, roots map[string]bool) bool {
 
 // HostEnvChecked is the private host-check environment; never use worker
 // HOME/PATH for trusted verification (Python host_env). It creates only owned
-// empty 0700 directories under run_dir/host-environment. Explicit auth/task
+// empty 0700 directories under state["host_dir"]. Explicit auth/task
 // values are retained, but startup/configuration controls are rebuilt. No
 // caller credential, proxy, shell-startup, or user config is inherited. The
 // result is for a subprocess, not a durable record.
@@ -321,7 +321,11 @@ func (r *EnvironmentRunner) HostEnvChecked(ctx *plugin.Ctx, overrides map[string
 	if err != nil {
 		return nil, err
 	}
+	// Outside the reports: a host command can sign in there. (In the run folder for a run of an older ajx.)
 	private := pathJoin(runDir, "host-environment")
+	if ctx != nil && util.S(ctx.State["host_dir"]) != "" {
+		private = util.S(ctx.State["host_dir"])
+	}
 	for root := range roots {
 		if overlaps(private, root) {
 			return nil, fail("environment.host_env", "private host context overlaps a worker-owned directory")
@@ -448,7 +452,10 @@ func (r *EnvironmentRunner) HostEnvChecked(ctx *plugin.Ctx, overrides map[string
 			return nil, fail("environment.host_env.unset", "cannot unset the private host control "+key)
 		}
 	}
-	if err := privateHostDirectories(runDir, directories); err != nil {
+	if err := os.MkdirAll(filepath.Dir(private), 0o755); err != nil {
+		return nil, err
+	}
+	if err := privateHostDirectories(filepath.Dir(private), directories); err != nil {
 		return nil, err
 	}
 	out := map[string]string{}

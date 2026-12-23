@@ -1,156 +1,241 @@
-"""What of a workspace is not kept with the reports: files the person's git ignores, and the settings of its git
-repositories, which can hold a sign-in. An output folder is uploaded, zipped and shared, and a .gitignore stops
-none of that. The worker and the checks had these files; only the kept copy lacks them. Go: internal/runner/leftout.go."""
+"""What of a workspace is not kept with the reports: what git ignores, copies of such files, and git folders, whose
+settings, hooks and history can hold a sign-in. An output folder is uploaded, zipped and shared, and a .gitignore
+stops none of that. The worker, the checks and the teardown had these files; only the kept copy lacks them.
+Go: internal/runner/leftout.go."""
 
+import hashlib
 import os
 import re
-import stat
+import shutil
 import subprocess
-from pathlib import Path
+import tempfile
+from fnmatch import fnmatchcase
+
+# What a git hook sets for its own repository, and what changes how names are read. The person's own settings stay.
+_NOT_FOR_US = re.compile(r"GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|"
+                         r"NAMESPACE|IMPLICIT_WORK_TREE|SHALLOW_FILE|GRAFT_FILE|CEILING_DIRECTORIES|[A-Z]+_PATHSPECS)")
+_COPY_SIZES = range(8, 1 << 20)   # a file this long is looked for under another name
 
 
 class GitSilent(Exception):
     """git could not be asked, so it is not known what it ignores."""
 
 
-def _git(args, folder, data=None):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}   # a git hook sets these for its own use
+def _git(args, folder, data=b"", **env):
+    base = {k: v for k, v in os.environ.items() if not _NOT_FOR_US.fullmatch(k)}
     try:
         # The rules are read whoever owns the folder (a CI container often runs as another user); nothing in it runs.
-        return subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "safe.directory=*", *args], cwd=folder,
-                              env={**env, "LC_ALL": "C"}, input=data or b"", capture_output=True, timeout=120)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise GitSilent(f"git gave no answer ({type(exc).__name__})") from None
+        return subprocess.run(["git", "-c", "core.fsmonitor=false", "-c", "safe.directory=*", *args],
+                              cwd=folder, env={**base, "LC_ALL": "C", **env}, input=data, capture_output=True, timeout=60)
+    except FileNotFoundError:
+        raise GitSilent("git is not installed") from None
+    except (OSError, subprocess.SubprocessError):
+        raise GitSilent("git gave no answer") from None
+
+
+def _said(answer):
+    return GitSilent(os.fsdecode(answer.stderr).strip().split("\n")[0] or "git gave no answer")
+
+
+def _folders_too(names):
+    """The names and every folder that leads to one."""
+    out = set()
+    for name in names:
+        while name and name not in out:
+            out.add(name)
+            name = os.path.dirname(name)
+    return out
+
+
+class _Rules:
+    """Asks git about names in one work tree. A file git tracks is not ignored, nor is a folder that holds one."""
+
+    def __init__(self, top, **env):
+        self.top, self.env, self.asked = top, env, []
+        listed = _git(["ls-files", "-z"], top, **env)
+        if listed.returncode != 0:
+            raise _said(listed)
+        self.tracked = _folders_too(os.fsdecode(n) for n in listed.stdout.split(b"\0"))
+
+    def ignores(self, names):
+        names = [n for n in names if n not in self.tracked]
+        if not names:
+            return set()
+        answer = _git(["check-ignore", "--no-index", "-z", "--stdin"], self.top, b"".join(b"./" + os.fsencode(n) + b"\0" for n in names),
+                      **self.env)
+        if answer.returncode not in (0, 1):
+            raise _said(answer)
+        return {os.fsdecode(n[2:]) for n in answer.stdout.split(b"\0") if n}   # "./": a name can begin with git's own signs
 
 
 class _Repositories:
-    """The work tree a folder belongs to, asked once per folder that holds a .git."""
+    """The rules of the repository a folder belongs to, read once."""
 
     def __init__(self):
-        self.known = {}
+        self.known, self.rules = {}, {}
 
     def of(self, folder):
         while not os.path.isdir(folder):   # the worker made it; its rules are those of the folder above
             folder = os.path.dirname(folder)
-        seen, top = [], None
-        while True:
-            if folder in self.known:
-                top = self.known[folder]
-                break
+        seen, found = [], None
+        while folder not in self.known:
             seen.append(folder)
             if os.path.lexists(os.path.join(folder, ".git")):
                 asked = _git(["rev-parse", "--show-toplevel"], folder)
                 if asked.returncode == 0:
                     top = os.fsdecode(asked.stdout.removesuffix(b"\n"))
+                    if top not in self.rules:
+                        self.rules[top] = _Rules(top)
+                    found = self.rules[top]
                     break
                 if b"not a git repository" not in asked.stderr and b"must be run in a work tree" not in asked.stderr:
-                    raise GitSilent(os.fsdecode(asked.stderr).strip().split("\n")[0])
+                    raise _said(asked)
             if folder == os.path.dirname(folder):
                 break
             folder = os.path.dirname(folder)
-        self.known.update(dict.fromkeys(seen, top))
-        return top
+        else:
+            found = self.known[folder]
+        self.known.update(dict.fromkeys(seen, found))
+        return found
 
 
-def listing(names):
-    return ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+def _rules_by_name(top, below):
+    """The rules of the repository at `top` that name files wherever they lie, for a folder `below` it that git ignores as
+    a whole: `.env`, not `/trials/` and not the rule that hides the folder itself."""
+    parts, texts = below.split("/"), []
+    for file in [os.path.join(top, *parts[:n], ".gitignore") for n in range(len(parts))] + [os.path.join(top, ".git/info/exclude")]:
+        try:
+            with open(file, encoding="utf-8", errors="surrogateescape") as fh:
+                texts += fh.read().splitlines()
+        except OSError:
+            continue
+    out = []
+    for line in texts:
+        rule = line.strip().rstrip("/")
+        if rule and rule[0] not in "#!" and "/" not in rule and not any(fnmatchcase(part, rule) for part in parts):
+            out.append(line)
+    return "\n".join(out) + "\n"
 
 
-def in_repository(folder):
+def _look(tree, origins, scratch):
+    """The paths in `tree`, folders whole, that are not kept."""
+    repositories, found, more, whole, tracked = _Repositories(), set(), "", [], set()
+    level = []
+    for rel, origin in origins.items():
+        origin = os.path.realpath(origin)
+        rules = repositories.of(origin)
+        name = os.path.relpath(origin, rules.top) if rules else ""
+        if rules is None:
+            whole.append(origin)
+        elif name != "." and rules.ignores([name]):
+            whole.append(origin)   # a folder of the person's choice; the rule that hides it says nothing about its files
+            more += _rules_by_name(rules.top, name)
+        if os.path.isdir(os.path.join(tree, rel)):
+            level.append((rel, origin))
+    if not any(rel == "" for rel, _ in level):
+        level.append(("", None))
+    # The rules in the tree itself: a repository that a command cloned there, a folder the worker renamed. Its own git
+    # settings are the worker's to write, so they are not read.
+    with open(os.path.join(scratch, "info", "exclude"), "w", encoding="utf-8", errors="surrogateescape") as fh:
+        fh.write(more)
+    env = {"GIT_DIR": scratch, "GIT_WORK_TREE": str(tree)}
+    index = os.path.join(tree, ".git", "index")
     try:
-        return _Repositories().of(os.path.realpath(folder)) is not None
-    except GitSilent:
-        return True
-
-
-def ignored(workspace, origins):
-    """The paths in the workspace, folders whole, that git ignores where the workspace came from. `origins` maps a
-    folder of the workspace ("" for all of it) to the person's folder it is a copy of. Asked by name, so a file the
-    worker or a setup command made counts too; a file git tracks does not. The copy followed links, so what a link
-    leads to is asked as well. The rules are the person's, not those the worker may have changed in its copy."""
-    repositories, found = _Repositories(), []
-    level = [(rel, os.path.realpath(origin)) for rel, origin in origins.items() if os.path.isdir(os.path.join(workspace, rel))]
+        own = _Rules(tree, **env, **({"GIT_INDEX_FILE": index} if os.path.isfile(index) else {}))
+    except GitSilent:   # an index that cannot be read tracks nothing
+        own = _Rules(tree, **env)
+    whole = {origin: _Rules(origin, GIT_DIR=scratch, GIT_WORK_TREE=origin) for origin in whole if os.path.isdir(origin)}
     apart = {rel for rel in origins if rel}
     while level:
         asked, folders, hit = {}, [], set()
         for rel, origin in level:
-            for entry in os.scandir(os.path.join(workspace, rel)):
-                path = f"{rel}/{entry.name}" if rel else entry.name
-                if entry.name == ".git" or path in apart:
+            entries = {entry.name: entry for entry in os.scandir(os.path.join(tree, rel))}
+            for name, entry in entries.items():
+                path = f"{rel}/{name}" if rel else name
+                folder = entry.is_dir(follow_symlinks=False)
+                if path in apart:
                     continue
-                if re.fullmatch(r"gha-creds-.*\.json", entry.name):   # Google's sign-in step for GitHub leaves it untracked
+                if name == ".git" or re.fullmatch(r"gha-creds-.*\.json", name):   # Google's sign-in step for GitHub
                     hit.add(path)
-                real = there = os.path.join(origin, entry.name)
-                if os.path.islink(there):
-                    real = os.path.realpath(there)
-                for name in {there, real}:
-                    top = repositories.of(os.path.dirname(name))
-                    if top and name.startswith(top.rstrip("/") + "/"):
-                        asked.setdefault(top, {}).setdefault(os.fsencode(os.path.relpath(name, top)), []).append(path)
-                if entry.is_dir(follow_symlinks=False):
-                    folders.append((path, real))
-        for top, names in asked.items():
-            answer = _git(["check-ignore", "-z", "--stdin"], top, b"".join(name + b"\0" for name in names))
-            if answer.returncode not in (0, 1):
-                raise GitSilent(os.fsdecode(answer.stderr).strip().split("\n")[0])
-            for name in answer.stdout.split(b"\0"):
-                hit.update(names.get(name, ()))
-        found += hit
-        level = [folder for folder in folders if folder[0] not in hit]
-    return sorted(found)
-
-
-# What is kept of a git folder: its history and where the work stands. Not hooks, not a credential file.
-_KEPT_IN_GIT = {"objects", "refs", "reftable", "packed-refs", "HEAD", "index", "logs", "shallow", "info", "description",
-                "modules", "worktrees", "COMMIT_EDITMSG", "MERGE_MSG", "MERGE_MODE", "SQUASH_MSG", "AUTO_MERGE",
-                "rebase-merge", "rebase-apply", "sequencer", "BISECT_LOG", "BISECT_START"}
-_KEPT_SETTINGS = {"core": {"repositoryformatversion", "filemode", "bare", "ignorecase", "precomposeunicode", "symlinks",
-                           "logallrefupdates", "autocrlf", "eol", "safecrlf", "worktree"},
-                  "extensions": {"objectformat", "compatobjectformat", "refstorage", "preciousobjects", "noop"}}
-
-
-def plain_settings(text):
-    """A git config with only what git needs to read the repository: no remote, no header, no helper, no name. None
-    when it holds nothing else."""
-    out, section, more = "", None, False
-    for line in re.sub(r"\\\r?\n", " ", text).splitlines():
-        line = line.strip()
-        if line.startswith("["):
-            head = re.match(r"\[\s*([A-Za-z0-9-]+)\s*\]\s*(.*)$", line)
-            section, line = (head[1].lower(), head[2]) if head else (None, "")
-        pair = re.fullmatch(r"([A-Za-z][A-Za-z0-9-]*)\s*=\s*([A-Za-z0-9_./+-]*)", line)
-        if pair and pair[1].lower() in _KEPT_SETTINGS.get(section, ()):
-            out += f"[{section}]\n\t{pair[1]} = {pair[2]}\n"
-        elif line:
-            more = True
-    return out if more else None
-
-
-def git_settings(workspace, remove):
-    """Cut every git folder in the workspace down to what is kept of it. Returns whether settings went."""
-    cut, folders = False, [str(workspace)]
-    while folders:
-        folder = folders.pop()
-        names = set(os.listdir(folder))
-        if os.path.basename(folder) != ".git" and not {"HEAD", "objects", "config"} <= names:
-            folders += [p for n in names if stat.S_ISDIR(os.lstat(p := os.path.join(folder, n)).st_mode)]
-            continue
-        for name in names:
-            path = os.path.join(folder, name)
-            if name == "config" and stat.S_ISREG(os.lstat(path).st_mode):
-                plain = plain_settings(Path(path).read_text(encoding="latin-1"))
-                if plain is None:
                     continue
-                remove(path)
-                Path(path).write_text(plain, encoding="latin-1")
-                cut = True
-            elif name not in _KEPT_IN_GIT and not name.endswith("_HEAD"):
-                remove(path)
-        for inner in ("modules", "worktrees"):
-            if inner in names and stat.S_ISDIR(os.lstat(path := os.path.join(folder, inner)).st_mode):
-                for name in os.listdir(path):
-                    if inner == "modules" and os.path.isdir(os.path.join(path, name)):
-                        folders.append(os.path.join(path, name))
-                    elif inner == "worktrees" and os.path.lexists(own := os.path.join(path, name, "config.worktree")):
-                        remove(own)
-    return cut
+                if any(place == path or place.startswith(path + "/") for place in apart):
+                    folders.append((path, None))
+                    continue
+                asked.setdefault(own, {}).setdefault(path, []).append(path)
+                real = None
+                if origin:
+                    real = there = os.path.join(origin, name)
+                    if os.path.islink(there):   # the copy followed it
+                        real = os.path.realpath(there)
+                    for at in {there, real}:
+                        rules = repositories.of(os.path.dirname(at))
+                        for outer, inner in whole.items():   # by the rules inside that folder alone
+                            if at.startswith(outer + "/"):
+                                asked.setdefault(inner, {}).setdefault(os.path.relpath(at, outer), []).append(path)
+                                if rules and not (rules.top + "/").startswith(outer + "/"):
+                                    rules = None
+                        if rules and at.startswith(rules.top.rstrip("/") + "/"):
+                            known = os.path.relpath(at, rules.top)
+                            asked.setdefault(rules, {}).setdefault(known, []).append(path)
+                            if known in rules.tracked:
+                                tracked.add(path)
+                if folder:
+                    folders.append((path, real))
+            if rel and {"HEAD", "objects", "refs"} <= entries.keys():
+                hit.add(rel)   # a repository without a work tree
+        for rules, names in asked.items():
+            for name in rules.ignores(names):
+                hit.update(names.get(name, ()))
+        found |= hit
+        level = [f for f in folders if f[0] not in hit and os.path.dirname(f[0]) not in hit]
+    return found, own.tracked | tracked
+
+
+def _digest(path):
+    with open(path, "rb") as fh:
+        return hashlib.file_digest(fh, "sha256").digest()
+
+
+def _plain_file(path):
+    return os.path.isfile(path) and not os.path.islink(path)
+
+
+def left_out(workspace, origins):
+    """The paths of the workspace, folders whole, that are not kept with the reports. `origins` maps a folder of the
+    workspace ("" for all of it) to the person's folder it is a copy of."""
+    if not origins and not os.listdir(workspace):
+        return []
+    for origin in origins.values():
+        if not os.path.isdir(origin):
+            raise GitSilent(f"{origin} is gone, and with it what git says about its files")
+    scratch = tempfile.mkdtemp(prefix="ajx-git-")
+    try:
+        made = _git(["init", "-q", "--template=", scratch], scratch)
+        if made.returncode != 0:
+            raise _said(made)
+        scratch_git = os.path.join(scratch, ".git")
+        os.makedirs(os.path.join(scratch_git, "info"), exist_ok=True)
+        found, tracked = _look(workspace, origins, scratch_git)
+        # A copy, or a moved file: the worker can have given it another name.
+        secret = {}
+        for rel, origin in origins.items():
+            for path in _look(origin, {"": origin}, scratch_git)[0]:
+                path = os.path.join(origin, path)
+                if _plain_file(path) and os.path.getsize(path) in _COPY_SIZES:
+                    secret.setdefault(os.path.getsize(path), set()).add(_digest(path))
+        for folder, folders, files in os.walk(workspace) if secret else ():
+            rel = os.path.relpath(folder, workspace)
+            at = "" if rel == "." else rel + "/"
+            folders[:] = [f for f in folders if at + f not in found]
+            for name in files:
+                path = os.path.join(folder, name)
+                if at + name not in found and at + name not in tracked and _plain_file(path) \
+                        and os.path.getsize(path) in secret and _digest(path) in secret[os.path.getsize(path)]:
+                    found.add(at + name)
+        return sorted(found)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def listing(names):
+    return ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")

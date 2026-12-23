@@ -763,7 +763,7 @@ report, not as proof against a worker that tries to cheat.
   interaction. `ajx ci` cannot make an interactive login unattended.
 
 Keep the whole output folder as a CI artifact, including on failure. It holds no
-file that your git ignores and no sign-in from `.git/config`
+file that your git ignores and no `.git` folder
 ([what is not kept](../skills/ajx/references/artifacts.md#what-is-not-kept-of-the-workspace)).
 It does hold what the agent read, ran and printed: give it to no one who may not see that, and
 note that anyone can download the artifacts of a public repository.
