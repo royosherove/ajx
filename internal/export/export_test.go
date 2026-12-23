@@ -373,3 +373,17 @@ func TestEncodedForms(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestExportKeepsTheWordsAndDropsOnlyTheLink(t *testing.T) {
+	for in, want := range map[string]string{
+		`<ul><li>See <a href="journey.md">the account</a>. NOT DONE</li><li><a href="verify.json">Checks</a></li></ul>`: "<ul><li>See the account. NOT DONE</li></ul>",
+		`<p><a href="final-message.txt">final-message.txt</a>.</p>`:                                                     "<p>final-message.txt.</p>",
+	} {
+		if got := RewriteHTMLLinks(in); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+	if got := RewriteMarkdownLinks("- [all](execute.raw.jsonl)\n- [run](run.json)\n"); got != "- all\n" {
+		t.Errorf("got %q", got)
+	}
+}

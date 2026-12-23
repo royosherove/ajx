@@ -335,7 +335,7 @@ def _stop_owned(record, stopped):
 
 def _run_owned(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, record, check):
     started = now()
-    with _capture(out_path, err_path, stdin_data) as cap:
+    with _capture(out_path, err_path, stdin_data, owned=True) as cap:
         try:
             try:
                 worker = worker_owner.OwnedWorker(record, argv, cwd, env, cap.stdin, cap.stdout, cap.stderr)
@@ -353,12 +353,15 @@ def _run_owned(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, r
                         break
                     time.sleep(0.02)
             except BaseException as stopped:
+                worker.hand.close()
                 _stop_owned(record, stopped)
                 raise
             if timed_out:
                 worker.stop(worker_owner.LIMIT_ASK_SECONDS)
         finally:
             cap.recorded(grace)
+    if not timed_out:
+        worker.read_on(cap.left_open())  # a server for the checks, which can be another ajx's
     return {"exit_code": -signal.SIGKILL if timed_out else done["exit_code"], "timed_out": timed_out,
             "pid": worker.pid, "worker_pid": worker.worker_pid, "process_record": str(record),
             "started_at": started if timed_out else done["started_at"],
@@ -423,27 +426,120 @@ def _run_streaming(argv, cwd, out_path, err_path, timeout, env, stdin_data, grac
             "started_at": started, "stopped_at": now()}
 
 
-class _capture:
-    """The worker's three streams: `stdin`, `stdout`, `stderr` for the launch, then launched(). At the end
-    of the block nothing more is recorded or fed; the threads close their pipe ends themselves."""
+class _Output:
+    """One output of a worker, recorded while its stage runs. Every chunk is read and recorded in one step
+    under `recording`, so when finish() finds the pipe empty, all that was written is recorded. The Go CLI
+    has the same (internal/util/capture.go)."""
 
-    def __init__(self, out_path, err_path, stdin_data):
-        self.out_path, self.err_path, self.stdin_data = Path(out_path), Path(err_path), stdin_data
-        self.over = threading.Event()   # the stage ended: record nothing more, feed nothing more
-        self.rest = ""                  # the start of a line that has no end yet
+    def __init__(self, path, lines):
+        """`lines`: one {"at", "line"} record per line; else the bytes as they are."""
+        self.lines, self.rest, self.over = lines, "", False  # rest: the start of a line that has no end yet
+        self.left = math.inf  # after worker_ended(): how much more is recorded
         self.recording = threading.Lock()
-
-    def __enter__(self):
-        self.out = self.out_path.open("w", encoding="utf-8")
+        # The same text rules as a text-mode pipe: UTF-8 with replacement, any newline form.
+        self.decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")("replace"), translate=True)
+        self.file = path.open("w", encoding="utf-8") if lines else path.open("wb", buffering=0)
         try:
-            self.stderr = self.err_path.open("w", encoding="utf-8")
-        except BaseException:
-            self.out.close()
+            self.fd, self.worker_end = os.pipe()
+        except OSError:
+            self.file.close()
             raise
-        self.read_fd, self.stdout = os.pipe()
-        self.stdin, self.feed_fd = os.pipe() if self.stdin_data is not None else (subprocess.DEVNULL, None)
+        os.set_blocking(self.fd, False)
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()  # from the launch on; it ends when every writer is gone, also when the launch fails
+
+    def _read(self):
+        """Until no writer is left: a server the worker left must not end with a broken pipe before teardown."""
+        ready = select.poll()  # not select(): that one fails on a descriptor number above 1023
+        ready.register(self.fd, select.POLLIN)
+        more = True
+        try:
+            while more:
+                ready.poll()
+                with self.recording:
+                    more = self._next() != 0
+        finally:  # also when the record cannot be written (a full disk): the worker must not wait for a reader
+            with self.recording:
+                os.close(self.fd)
+                self.fd = -1
+
+    def _next(self):
+        """Read what is there: its size, None for nothing now, 0 when no writer is left. The caller holds `recording`."""
+        try:
+            chunk = os.read(self.fd, 65536)
+        except BlockingIOError:
+            return None
+        except OSError:
+            chunk = b""
+        if not self.over:
+            if self.lines:
+                *lines, self.rest = (self.rest + self.decoder.decode(chunk, final=not chunk)).split("\n")
+                self._write(lines + ([self.rest] if self.rest and not chunk else []))
+                self.rest = self.rest if chunk else ""
+            else:
+                try:
+                    self.file.write(chunk)
+                except OSError:  # a full disk: lost, as when the worker writes there itself
+                    pass
+            self.left -= len(chunk)
+            if self.left <= 0:
+                self._end()
+        return len(chunk)
+
+    def _write(self, lines):
+        if lines:
+            self.file.write("".join(json.dumps({"at": now(), "line": line}) + "\n" for line in lines))
+            self.file.flush()
+
+    def finish(self):
+        """End the recording: first what is already in the pipe, also a line without an end. No wait for a
+        writer that is left."""
+        with self.recording:
+            got = 0
+            while self.fd >= 0 and got < PIPE_BYTES and (size := self._next()):  # one that never stops must not hold this
+                got += size
+            self._end()
+            self.file.close()
+
+    def _end(self):
+        if self.rest:
+            self._write([self.rest])
+            self.rest = ""
+        self.over = True
+
+    def worker_ended(self):
+        with self.recording:
+            self.left = LEFT_BYTES
+
+    def close_worker_end(self):
+        if self.worker_end >= 0:
+            os.close(self.worker_end)
+            self.worker_end = -1
+
+
+class _capture:
+    """The worker's three streams: `stdin`, `stdout`, `stderr` for the launch, then launched(). At the end
+    of the block nothing more is recorded or fed; the threads close their pipe ends themselves.
+    `owned`: the error output comes through a pipe too, for what a server says after the stage."""
+
+    def __init__(self, out_path, err_path, stdin_data, owned=False):
+        self.out_path, self.err_path, self.stdin_data, self.owned = Path(out_path), Path(err_path), stdin_data, owned
+        self.over = threading.Event()   # the stage ended: feed nothing more
+        self.outputs, self.err_file, self.stdin, self.feed_fd = [], None, subprocess.DEVNULL, None
+
+    def __enter__(self):
+        try:
+            self.outputs.append(_Output(self.out_path, lines=True))
+            if self.owned:
+                self.outputs.append(_Output(self.err_path, lines=False))
+            else:
+                self.err_file = self.err_path.open("wb")
+            if self.stdin_data is not None:
+                self.stdin, self.feed_fd = os.pipe()
+        except BaseException:
+            self.__exit__()
+            raise
+        self.stdout, self.stderr = self.outputs[0].worker_end, self.err_file or self.outputs[1].worker_end
         return self
 
     def launched(self):
@@ -454,32 +550,43 @@ class _capture:
             feeder.start()
 
     def recorded(self, grace, check=lambda: None):
-        """Wait for the reader, `grace` seconds at most."""
+        """Wait until the worker's output is closed, `grace` seconds at most."""
         self._close_worker_ends()
-        return _drained([self.reader], time.monotonic() + grace, check)
+        for output in self.outputs:
+            output.worker_ended()
+        begun = time.monotonic()
+        for output, wait in zip(self.outputs, (grace, min(LATE_ERRORS, grace))):  # both from the same moment on
+            while not output.over and time.monotonic() < begun + wait:
+                if _drained([output.reader], min(begun + wait, time.monotonic() + 0.1), check):
+                    break
+        return not self.outputs[0].reader.is_alive()
+
+    def left_open(self):
+        """After the end: the outputs that something the worker left still holds."""
+        return [output for output in self.outputs if output.reader.is_alive()]
 
     def _close_worker_ends(self):
-        for fd in (self.stdout, self.stdin):
-            if fd >= 0:  # not subprocess.DEVNULL
-                os.close(fd)
-        self.stdout = self.stdin = -1
+        for output in self.outputs:
+            output.close_worker_end()
+        if self.stdin >= 0:  # not subprocess.DEVNULL
+            os.close(self.stdin)
+            self.stdin = -1
 
     def __exit__(self, *_):
-        with self.recording:
-            if self.rest:  # a left process holds the pipe open, so the reader never saw the end
-                self._record(self.rest)
-            self.over.set()
         self._close_worker_ends()
+        self.over.set()
+        for output in self.outputs:
+            output.finish()
         if self.feed_fd is not None:  # the launch failed
             os.close(self.feed_fd)
-        self.stderr.close()
-        self.out.close()
+        if self.err_file:
+            self.err_file.close()
 
     def _feed(self, fd):
         data = memoryview(self.stdin_data.encode("utf-8", "replace"))
         try:
             os.set_blocking(fd, False)
-            ready = select.poll()  # not select(): that one fails on a descriptor number above 1023
+            ready = select.poll()
             ready.register(fd, select.POLLOUT)
             while data and not self.over.is_set():
                 if ready.poll(200):
@@ -492,36 +599,13 @@ class _capture:
         finally:
             os.close(fd)
 
-    def _record(self, text):
-        """The caller holds `recording`."""
-        if not self.over.is_set():
-            self.out.write(json.dumps({"at": now(), "line": text}) + "\n")
-            self.out.flush()
 
-    def _read(self):
-        # The same text rules as a text-mode pipe: UTF-8 with replacement, any newline form.
-        decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")("replace"), translate=True)
-        try:
-            while True:
-                try:
-                    chunk = os.read(self.read_fd, 65536)
-                except InterruptedError:
-                    continue
-                except OSError:
-                    break
-                with self.recording:
-                    *lines, self.rest = (self.rest + decoder.decode(chunk, final=not chunk)).split("\n")
-                    for line in lines:
-                        self._record(line)
-                    if self.rest and not chunk:
-                        self._record(self.rest)
-                        self.rest = ""
-                if not chunk:
-                    break
-        finally:
-            os.close(self.read_fd)
-
-
+# What is recorded of an output after the worker's own end, while its children get a moment to finish: a server
+# that floods must not fill the disk in that time.
+LEFT_BYTES = 64 << 20
+# How long the error output is waited for when it alone is still held: a filter behind the worker's stderr can
+# lag. A server that only holds its stderr costs the stage no more than this.
+LATE_ERRORS = 0.3
 HELD_SECONDS = 5  # how long an ended command's output is waited for when a child holds it open
 PIPE_BYTES = 1 << 18  # more than an ended command can have left in its pipe
 

@@ -2598,6 +2598,7 @@
     safety_stop: "the model's safeguards stopped the worker's own account",
     no_journey_heading: "the worker's reply did not contain the requested # Journey account",
     empty_or_short: "the worker's reply was empty or too short",
+    cut_short: "the end of the worker's own account did not reach AJX",
   };
 
   // Who wrote an attempt's journey: {kind: own | reconstruction | unavailable | other | unknown, ...}, or null
