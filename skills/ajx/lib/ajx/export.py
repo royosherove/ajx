@@ -33,6 +33,8 @@ ROOT_LABEL = "/agent-home/attempts"   # the workspace root itself, when it appea
 HOME_LABEL = "~"
 # Files the bundle does not carry: links to them become their text.
 OUTSIDE = ("run.json", "verify.json", "environment.json", "agent-configuration.json", "../../index.html")
+# These too, but a list item that has such a link is somebody's words: only the link goes.
+UNLINKED = OUTSIDE + ("final-message.txt", "execute.raw.jsonl", "journey.md")
 
 _HEX_DIR = r"[0-9a-f]{6,}"
 # A path match may not continue into a longer name (/srv/people/me must not match /srv/people/meredith or
@@ -41,15 +43,17 @@ _RAW_END = r"(?![\w-]|\.\w)"
 # Encoded spellings continue with '-' (-srv-people-me-work-8b41708955-sub), so only letters and digits end them.
 _ENCODED_END = r"(?!\w|\.\w)"
 
-_OUTSIDE_HREF = "(?:" + "|".join(re.escape(name) for name in OUTSIDE) + r')(?:#[^"]*)?'
+_OUTSIDE_HREF, _UNLINKED_HREF = ("(?:" + "|".join(re.escape(name) for name in names) + r')(?:#[^"]*)?'
+                                 for names in (OUTSIDE, UNLINKED))
 _BRAND = re.compile(r'<a class="brand" href="[^"]*">')
 _LI_OUTSIDE = re.compile(r'<li\b[^>]*>(?:(?!</li>|<li\b).)*?<a\b[^>]*\bhref="' + _OUTSIDE_HREF
                          + r'"(?:(?!</li>|<li\b).)*?</li>', re.S)
-_A_OUTSIDE = re.compile(r'<a\b[^>]*\bhref="' + _OUTSIDE_HREF + r'"[^>]*>(.*?)</a>', re.S)
+_A_OUTSIDE = re.compile(r'<a\b[^>]*\bhref="' + _UNLINKED_HREF + r'"[^>]*>(.*?)</a>', re.S)
 _JOURNEY_HREF = re.compile(r'href="pretty-journey\.html')
-_MD_OUTSIDE = "(?:" + "|".join(re.escape(name) for name in OUTSIDE) + r")(?:#[^)]*)?"
+_MD_OUTSIDE, _MD_UNLINKED = ("(?:" + "|".join(re.escape(name) for name in names) + r")(?:#[^)]*)?"
+                             for names in (OUTSIDE, UNLINKED))
 _MD_LI_OUTSIDE = re.compile(r"^[ \t]*[-*+][ \t]+\[[^\]]*\]\(" + _MD_OUTSIDE + r"\)[ \t]*\n?", re.M)
-_MD_LINK_OUTSIDE = re.compile(r"\[([^\]]*)\]\(" + _MD_OUTSIDE + r"\)")
+_MD_LINK_OUTSIDE = re.compile(r"\[([^\]]*)\]\(" + _MD_UNLINKED + r"\)")
 _MD_JOURNEY = re.compile(r"\]\(pretty-journey\.html")
 
 

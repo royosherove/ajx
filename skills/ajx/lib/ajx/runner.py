@@ -46,7 +46,7 @@ from types import SimpleNamespace
 from . import agent_configuration, envcheck, inputfiles, plugins, reporter, render, spec as specmod
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import leftout, util, worker_owner
-from .base import probe_command
+from .base import TEXT_EVENT_MAX, probe_command
 from .util import (check_stop, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
                    run_shell, sha256_bytes, skill_fingerprint, stop_requested, stop_waits, write_json)
 
@@ -319,21 +319,28 @@ SENSITIVE_NAME_HINTS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "AWS_", "GOOGLE_",
 
 JOURNEY_UNAVAILABLE = "unavailable"
 JOURNEY_HEADING = re.compile(r"^# Journey\b", re.M)
+_CUT_TEXT = re.compile(r"\.\.\. \[\d+ more chars\]\Z")   # base.excerpt, as a text event holds it
 NARRATION_REJECTED = {
     "safety_stop": "self-narration was stopped by the model's safeguards",
     "no_journey_heading": "self-narration did not include the # Journey account",
     "empty_or_short": "self-narration empty or short",
+    "cut_short": "self-narration was cut by its adapter, so its end is missing",
 }
 
 
 def narration_rejection(text, ntel):
     """Why a self-narration cannot stand as the journey, or None. A safeguard stop can leave a refusal in
-    place of the account, and an answer without the requested `# Journey` document is not one."""
+    place of the account, and an answer without the requested `# Journey` document is not one. Nor is a text
+    made of text events, which hold only the beginning of a long message."""
     if (ntel.get("harness_reported") or {}).get("safety_stops"):
         return "safety_stop"
+    account = journey_text(text)
+    if any((m := _CUT_TEXT.search(t)) and m.start() == TEXT_EVENT_MAX and t[-100:] in account for t in
+           (e.get("text") or "" for e in ntel.get("events") or [] if e.get("kind") == "text")):
+        return "cut_short"
     if not JOURNEY_HEADING.search(text):
         return "no_journey_heading" if len(text) >= 200 else "empty_or_short"
-    return "empty_or_short" if len(journey_text(text)) < 200 else None
+    return "empty_or_short" if len(account) < 200 else None
 
 
 def journey_text(text):
