@@ -263,7 +263,11 @@ func (f *family) watch(childEnded <-chan os.Signal, alone func()) {
 	var next time.Time
 	if !f.whole && !f.blind {
 		go func() {
-			spare := 0.0        // seconds this may still use: a tenth of the time that passes, a fork storm or not
+			// Seconds this may still use: a tenth of the time that passes in a fork
+			// storm (a build), and more for a moment: what starts a server is gone in
+			// milliseconds.
+			const most = 0.3
+			spare := most
 			full := time.Time{} // when a full look is due
 			var forked []int
 			for last := time.Now(); ; {
@@ -284,7 +288,7 @@ func (f *family) watch(childEnded <-chan os.Signal, alone func()) {
 					}
 				}
 				f.mu.Unlock()
-				spare = min(0.1, spare+began.Sub(last).Seconds()/10) - time.Since(began).Seconds()
+				spare = min(most, spare+began.Sub(last).Seconds()/10) - time.Since(began).Seconds()
 				last = began
 				if f.forks == nil {
 					time.Sleep(500 * time.Millisecond)
