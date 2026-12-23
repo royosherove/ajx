@@ -22,10 +22,16 @@ package export
 // network connection or files anything.
 
 import (
+	"bytes"
+	"cmp"
+	"encoding/base64"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -43,9 +49,12 @@ const (
 	maxLine                        = 200       // characters kept of one line
 	maxSpan                        = 200       // characters kept of a one-line value (title, product, ids)
 	wrapWidth                      = 100       // prose is wrapped to this width inside its block
+	maxPart                        = 10000     // characters read at each end of a longer text
 	maxEvents                      = 5         // evidence events shown in full
 	maxListed                      = 20        // further event ids named
-	followUp                       = "ajx ci trial.toml --output <new-folder>"
+	readFirst                      = "> **Read all of this text before you post it.** AJX removed what looked like a secret, but it can miss one.\n" +
+		"> A password, a token or a key may still stand below. Take it out by hand, then delete this note.\n"
+	followUp = "ajx ci trial.toml --output <new-folder>"
 )
 
 var (
@@ -84,6 +93,11 @@ const (
 	markers     = `<(?:private key|secret|account|user|email) removed>`
 	quotedValue = `(?:"(?:[^"\\\n]|\\[^\n])*"|'[^'\n]*')[^ \t\n,;})\]]*` // with what is glued to the closing quote
 	twelve      = `[0-9]{12}`
+	hidden      = "\ue001" // what is hidden before the rules run, in quotes
+	hiddenBare  = "\ue002" // in no quotes
+	// in quotes that are escaped: then the rest of a line may be the same text, and goes with it
+	hiddenEscaped = "\ue003"
+	gone          = "[\ue001\ue003]" + `[^ \t\n,;})\]\\]*`
 	// A value between escaped quotes, as in a JSON text inside a JSON text: \"value\".
 	escapedValue = `\\{1,8}"[^"\\\n]*(?:\\{1,8}[^"\\\n][^"\\\n]*)*\\{1,8}"`
 	// A command recorded as a list of arguments, ["--password", "value"]: the
@@ -127,7 +141,7 @@ var knownTokens = "(?:" + strings.Join([]string{
 // name announces, where a word does not run into them.
 var laterRes, hereRe, maskedAlreadyRe, uuidHeadRe = func() ([]*regexp.Regexp, *regexp.Regexp, *regexp.Regexp, *regexp.Regexp) {
 	edge := `(?:^|[^A-Za-z0-9_.-]|\\[nrt])` // the command word does not sit inside another word; it may follow a written-out line end
-	rest := `[^\n;|&]{0,200}?`              // the rest of one command
+	rest := `(?:[^\n;|&]|\\\n){0,200}?`     // the rest of one command
 	var readers []string
 	for _, w := range []string{"stdin", "login", "passw", "passphrase", "secret", "token", "credential", "kinit", "cryptsetup", "htpasswd", "ssh-add"} {
 		readers = append(readers, ci(w))
@@ -186,12 +200,12 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 	sep := `\\{0,8}["']?\]?[ \t]*[:=][ \t]*`
 	quoted := quotedValue
 	// After name= or name: a quoted value, a YAML block, the rest of the line, or else the next line: when in doubt, mask.
-	value := "(?:" + quoted + `|[|>][-+]?[ \t]*\n(?:[ \t]+[^\n]*\n?)+|[^\n]+|\n[^\n]+)`
+	value := "(?:" + hidden + `[^ \t\n,;})\]\\]*|` + quoted + `|[|>][-+]?[ \t]*\n(?:[ \t]+[^\n]*\n?)+|[^\n]+|\n[^\n]+)`
 	// A flag's value: quoted (to the end of the line when the quote stays open), on the
 	// next line after a shell line continuation, or one word.
 	// A word that starts with << opens a here-document or is <<<, and a lone < is a redirect: not a value.
 	// After { or [ the value is somewhere inside: the rest of the line.
-	flagValue := "(?:" + quoted + "|" + escapedValue + `[^ \t\n\]\\]*|\\{1,8}"[^\n]*|"[^"\n]*|'[^'\n]*|\\\n[ \t]*[^ \t\n]+|[{\[][^\n]*|(?:[^ \t\n\]<]|<[^ \t\n\]<])[^ \t\n\]]*)`
+	flagValue := "(?:" + gone + "|" + quoted + "|" + escapedValue + `[^ \t\n\]\\]*|\\{1,8}"[^\n]*|"[^"\n]*|'[^'\n]*|\\\n[ \t]*[^ \t\n]+|[{\[][^\n]*|(?:[^ \t\n\]<]|<[^ \t\n\]<])[^ \t\n\]]*)`
 	// "user:pass word", in quotes as a whole.
 	quotedPair := `(?:"[^"\\\n:]{1,64}:(?:[^"\\\n]|\\[^\n])*"|'[^'\n:]{1,64}:[^'\n]*'` +
 		`|\\{1,8}"[^"\\\n:]{1,64}:[^"\\\n]*(?:\\{1,8}[^"\\\n][^"\\\n]*)*\\{1,8}")`
@@ -204,7 +218,7 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 	// A private key as the value of a name is masked whole, not only its first line.
 	value = `(?:\\{0,8}["']?\n?[ \t]*` + keyBlock + `(?:[\s\S]*?` + dashes + ci("end") + keyWords + `|[\s\S]*)|` + value + ")"
 	// The value of a name in the next item of a list, or in a "value" field beside a "name" field.
-	pairValue := "(?:" + quoted + "|" + escapedValue + `[^ \t\n,;})\]\\]*)`
+	pairValue := "(?:" + gone + "|" + quoted + "|" + escapedValue + `[^ \t\n,;})\]\\]*)`
 	pairName := "(?:" + ci("authorization") + "|" + secretWords + name + "|-" + ci("key") + ")"
 	homes := "(/" + ci("home") + "/|/" + ci("users") + "/)"
 	winHomes := `(\\{1,4}` + ci("users") + `\\{1,4})`
@@ -236,7 +250,7 @@ var maskRe, maskRules = func() (*regexp.Regexp, []maskRule) {
 		{kind: "secret", pattern: "(" + exactWords + sep + ")" + value, replacement: secret},
 		// DATABASE_KEY=value, pw=value: up to the end of the word. A bare PRIMARY_KEY or CACHE_KEY names no secret.
 		{pattern: `(?:^|[^A-Za-z0-9_])(?:PRIMARY|FOREIGN|SORT|PARTITION|CACHE)_KEY`},
-		{kind: "secret", pattern: "([A-Z0-9]_KEY" + sep + "|" + ci("pw") + "=)(?:" + quoted + "|" + escapedValue + `|[^ \t\n"';|&)\\=][^ \t\n"';|&)\\]*)`, replacement: secret},
+		{kind: "secret", pattern: "([A-Z0-9]_KEY" + sep + "|" + ci("pw") + "=)(?:" + gone + "|" + quoted + "|" + escapedValue + `|[^ \t\n"';|&)\\=][^ \t\n"';|&)\\]*)`, replacement: secret},
 		// A list with one argument on a line: - --password, - value.
 		{kind: "secret", pattern: `(-[ \t]+["']?--?` + name + "(?:" + secretWords + name + "|" + exactWords + `)["']?[ \t]*\n[ \t]*-[ \t]+)[^- \t\n][^\n]*`, replacement: secret},
 		// A header as a pair, 'X-Acme-Key', 'value', or as {"name": "Authorization", "value": "..."}.
@@ -282,21 +296,50 @@ var notItsValueRe = regexp.MustCompile(`((?:(?:^|[^A-Za-z0-9_\\-]|\\[nrt])(?:[A-
 
 const nameStop = "\ue000"
 
+var anyHiddenRe = regexp.MustCompile("[\ue001-\ue003]")
+
 // Mask replaces what the patterns find with markers and counts the hits per
 // kind in counts (nil = not counted).
 func Mask(text string, counts map[string]int) string {
+	return (&masker{counts: counts}).mask(text, false)
+}
+
+// masker masks the texts of one issue.
+type masker struct {
+	counts map[string]int
+	found  []string // the values taken for a secret
+	known  []string // values that are secret wherever they stand
+}
+
+// mask: named says that the text is what a command that names a secret
+// printed.
+func (k *masker) mask(text string, named bool) string {
+	text = shorten(text)
+	before := strings.Count(text, secretMarker)
+	// What is hidden first is one character while the rules run, as they take a value up to the next blank.
+	text = anyHiddenRe.ReplaceAllString(text, "\ufffd")
+	text = k.hide(text, structures(text), "")
 	if !strings.Contains(text, nameStop) {
-		text = strings.ReplaceAll(maskFirst(notItsValueRe.ReplaceAllString(text, "${1}"+nameStop+"${2}"), counts), nameStop, "")
+		text = strings.ReplaceAll(k.maskFirst(notItsValueRe.ReplaceAllString(text, "${1}"+nameStop+"${2}")), nameStop, "")
 	} else {
-		text = maskFirst(text, counts)
+		text = k.maskFirst(text)
 	}
+	text = anyHiddenRe.ReplaceAllString(text, secretMarker)
 	if strings.Contains(text, "<<") {
-		text = maskHereDocuments(text, counts)
+		text = k.maskHereDocuments(text)
 	}
 	if strings.Contains(text, "|") || strings.Contains(text, "<<<") { // every input rule needs one of them
-		text = maskLater(laterRes[0], text, counts)
+		text = k.maskLater(laterRes[0], text)
 	}
-	return maskLater(laterRes[1], maskTools(text, counts), counts)
+	text = k.maskLater(laterRes[1], k.maskTools(text))
+	for _, value := range k.known {
+		text = strings.ReplaceAll(text, value, secretMarker)
+	}
+	text = k.hide(text, nearby(text, named), secretMarker)
+	if n := strings.Count(text, secretMarker) - before; k.counts != nil && n > 0 {
+		k.counts["secret"] += n
+	}
+	return text
 }
 
 const hereLines = 100 // how far the end word of a here-document is looked for
@@ -304,7 +347,7 @@ const hereLines = 100 // how far the end word of a here-document is looked for
 // maskHereDocuments masks the lines between <<WORD and the line that is WORD,
 // for a command that reads a password from its input. With no such line
 // within hereLines lines the text stays as it is.
-func maskHereDocuments(text string, counts map[string]int) string {
+func (k *masker) maskHereDocuments(text string) string {
 	var b strings.Builder
 	pos := 0
 	for _, m := range hereRe.FindAllStringSubmatchIndex(text, -1) {
@@ -341,9 +384,7 @@ func maskHereDocuments(text string, counts map[string]int) string {
 		if body == "" || maskedAlreadyRe.MatchString(body) {
 			continue
 		}
-		if counts != nil {
-			counts["secret"]++
-		}
+		k.found = append(k.found, body)
 		b.WriteString(text[pos:m[1]] + secretMarker)
 		pos = end - len(lineEnd)
 	}
@@ -351,7 +392,7 @@ func maskHereDocuments(text string, counts map[string]int) string {
 	return b.String()
 }
 
-func maskLater(re *regexp.Regexp, text string, counts map[string]int) string {
+func (k *masker) maskLater(re *regexp.Regexp, text string) string {
 	matches := re.FindAllStringSubmatchIndex(text, -1)
 	if len(matches) == 0 {
 		return text
@@ -367,9 +408,7 @@ func maskLater(re *regexp.Regexp, text string, counts map[string]int) string {
 		if 2*g >= len(m) || maskedAlreadyRe.MatchString(text[m[2*g+2]:m[2*g+3]]) {
 			b.WriteString(text[m[0]:m[1]]) // a rule that keeps its match, or an earlier pass has masked it
 		} else {
-			if counts != nil {
-				counts["secret"]++
-			}
+			k.found = append(k.found, text[m[2*g+2]:m[2*g+3]])
 			b.WriteString(text[m[2*g]:m[2*g+1]] + secretMarker + text[m[2*g+3]:m[1]])
 		}
 		last = m[1]
@@ -378,7 +417,7 @@ func maskLater(re *regexp.Regexp, text string, counts map[string]int) string {
 	return b.String()
 }
 
-func maskFirst(text string, counts map[string]int) string {
+func (k *masker) maskFirst(text string) string {
 	matches := maskRe.FindAllStringSubmatchIndex(text, -1)
 	if len(matches) == 0 {
 		return text
@@ -395,11 +434,15 @@ func maskFirst(text string, counts map[string]int) string {
 				b.WriteString(text[m[0]:m[1]])
 				break
 			}
-			if counts != nil {
-				counts[r.kind]++
-			}
+			kept := m[0]
 			if r.keep > 0 {
-				b.WriteString(text[m[2*r.keep]:m[2*r.keep+1]])
+				kept = m[2*r.keep+1]
+				b.WriteString(text[m[2*r.keep]:kept])
+			}
+			if r.kind == "secret" {
+				k.found = append(k.found, text[kept:m[1]])
+			} else if k.counts != nil {
+				k.counts[r.kind]++
 			}
 			b.WriteString(r.replacement)
 			break
@@ -420,7 +463,7 @@ var colorRe = regexp.MustCompile("\x1b\\[[0-9;?]{0,40}[A-Za-z]")
 // clean gives line ends as \n, drops terminal color codes, and gives control
 // and bidirectional-override characters as one U+FFFD per run.
 func clean(text string) string {
-	text = colorRe.ReplaceAllString(strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n"), "")
+	text = colorRe.ReplaceAllString(strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u00a0", " ").Replace(text), "")
 	var b strings.Builder
 	lastBad := false
 	for _, r := range text {
@@ -447,6 +490,39 @@ func keep(text string, limit int) int {
 		}
 	}
 	return limit
+}
+
+var cutAlreadyRe = regexp.MustCompile(`\.\.\. \[([0-9]{1,15}) more chars\]\z`)
+
+// shorten makes a text from the run ready for the mask. Its end may have been
+// cut already ("... [N more chars]", when the run was recorded), in the middle
+// of a secret that no longer looks like one: the piece in front of the cut
+// goes. The middle of a very long text goes too, as little of it is shown and
+// the mask reads all it is given.
+func shorten(text string) string {
+	if m := cutAlreadyRe.FindStringSubmatchIndex(text); m != nil {
+		at := strings.LastIndexAny(text[:m[0]], " \t\n\"'`") + 1
+		more, _ := strconv.Atoi(text[m[2]:m[3]])
+		text = fmt.Sprintf("%s... [%d more chars]", text[:at], more+utf8.RuneCountInString(text[at:m[0]]))
+	}
+	n := utf8.RuneCountInString(text)
+	if n <= 2*maxPart {
+		return text
+	}
+	runes := []rune(text)
+	head, tail := string(runes[:maxPart]), string(runes[n-maxPart:])
+	if at := strings.LastIndexAny(head, " \t\n"); at >= 0 {
+		head = head[:at+1]
+	} else {
+		head = string(runes[:maxPart-300])
+	}
+	// Whole lines only, and not the first of them: its name may be on the other side.
+	if parts := strings.SplitN(tail, "\n", 3); len(parts) == 3 {
+		tail = parts[2]
+	} else {
+		tail = ""
+	}
+	return fmt.Sprintf("%s\n[... %d characters cut by ajx ...]\n%s", head, n-utf8.RuneCountInString(head)-utf8.RuneCountInString(tail), tail)
 }
 
 func cutLine(line string) string {
@@ -591,12 +667,42 @@ func command(event M) string {
 type writer struct {
 	rules        []Rule
 	replacements M
-	masked       map[string]int
-	parts        []string
+	masker
+	parts []string
 }
 
-func (w *writer) quoted(text string) string {
-	return Mask(RewritePaths(clean(text), w.rules, w.replacements), w.masked)
+func newWriter(rules []Rule, known []string) *writer {
+	return &writer{rules: rules, replacements: M{}, masker: masker{counts: map[string]int{}, known: known}}
+}
+
+// knownValues are the words of the values that were hidden, to hide them where
+// no name stands beside them; as base64 too, and what they are when they are
+// base64.
+func knownValues(found []string) []string {
+	known := map[string]bool{}
+	for _, value := range found {
+		for _, word := range secretWordsOf(value) {
+			known[word] = true
+			known[base64.StdEncoding.EncodeToString([]byte(word))] = true
+			known[base64.RawStdEncoding.EncodeToString([]byte(word))] = true
+			plain, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(word, "="))
+			if err != nil || bytes.ContainsFunc(plain, func(r rune) bool { return r >= utf8.RuneSelf }) {
+				continue
+			}
+			for _, inner := range secretWordsOf(string(plain)) {
+				known[inner] = true
+			}
+		}
+	}
+	return slices.SortedFunc(maps.Keys(known), func(a, b string) int {
+		return cmp.Or(utf8.RuneCountInString(b)-utf8.RuneCountInString(a), strings.Compare(a, b))
+	})
+}
+
+func (w *writer) quoted(text string) string { return w.quotedOutput(text, false) }
+
+func (w *writer) quotedOutput(text string, named bool) string {
+	return w.mask(RewritePaths(clean(text), w.rules, w.replacements), named)
 }
 
 func (w *writer) add(text string) { w.parts = append(w.parts, text) }
@@ -636,7 +742,7 @@ func (w *writer) event(eid string, event M, found bool) {
 		}
 		if !blank(event["output"]) {
 			w.add("Output:\n")
-			w.block(str(event["output"]), false)
+			w.add(fence(cut(w.quotedOutput(str(event["output"]), namesSecret(clean(command(event)))))))
 		} else {
 			w.add("Output: none recorded.\n")
 		}
@@ -706,8 +812,29 @@ func AskIssue(runDir, askID string, o ExportOpts) (string, M, error) {
 	run := util.MapOr(readObject(filepath.Join(runDir, "run.json")))
 	state := util.MapOr(readObject(filepath.Join(runDir, "state.json")))
 	events := readEvents(filepath.Join(runDir, "events.jsonl"))
-	w := &writer{rules: rules, replacements: M{}, masked: map[string]int{}}
 
+	// Twice: a value that the first pass takes for a secret beside its name is hidden everywhere in the second.
+	w := newWriter(rules, nil)
+	w.ask(askID, ask, name, run, state, events)
+	w = newWriter(rules, knownValues(w.found))
+	w.ask(askID, ask, name, run, state, events)
+	masked, maskedOrder := M{}, []any{}
+	for _, kind := range MaskKinds {
+		if n := w.counts[kind]; n > 0 {
+			masked[kind] = int64(n)
+			maskedOrder = append(maskedOrder, kind)
+		}
+	}
+	order := []any{}
+	for _, k := range keyOrder(rules) {
+		order = append(order, k)
+	}
+	return strings.Join(w.parts, "\n"), M{"ask_id": askID, "replacements": w.replacements, "replacement_order": order,
+		"masked": masked, "masked_order": maskedOrder, "warnings": warnings}, nil
+}
+
+func (w *writer) ask(askID string, ask M, name string, run, state M, events map[string]M) {
+	w.add(readFirst)
 	w.add("# " + w.span(str(ask["title"])) + "\n")
 	product := util.MapOr(run["product"])
 	of := ""
@@ -788,19 +915,6 @@ func AskIssue(runDir, askID string, o ExportOpts) (string, M, error) {
 		"its saved attempt), then look for this ask in the new run's asks. The command starts a new run of the " +
 		"agent, which can cost money:\n")
 	w.add(fence(followUp))
-	masked, maskedOrder := M{}, []any{}
-	for _, kind := range MaskKinds {
-		if n := w.masked[kind]; n > 0 {
-			masked[kind] = int64(n)
-			maskedOrder = append(maskedOrder, kind)
-		}
-	}
-	order := []any{}
-	for _, k := range keyOrder(rules) {
-		order = append(order, k)
-	}
-	return strings.Join(w.parts, "\n"), M{"ask_id": askID, "replacements": w.replacements, "replacement_order": order,
-		"masked": masked, "masked_order": maskedOrder, "warnings": warnings}, nil
 }
 
 // ExportAskIssue writes <dest>/<ASK-ID>-issue.md (dest created with parents)
