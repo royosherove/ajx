@@ -2,12 +2,14 @@
 the Go CLI's, which has U+FFFD for each half and each such byte."""
 
 import json
+import os
 import random
 import re
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import _guard  # noqa: F401, E402  (no test starts a real agent program)
 
@@ -63,6 +65,12 @@ class OddTextTest(unittest.TestCase):
             self.skipTest("this file system takes no such name")
         got = plugins.get("check", "file_exists")().run({"path": "odd*"}, {"workspace": str(self.dir)})
         self.assertEqual((got["passed"], got["detail"]), (True, "1 match(es): ['odd" + BAD + ".txt']"))
+        (self.dir / "big").write_bytes(b"x" * (2 << 20))
+        os.rename(self.dir / "big", bytes(self.dir) + b"/odd\xff.txt")
+        check = plugins.get("check", "file_exists")
+        with mock.patch.object(check, "LIMIT", 1 << 20):
+            got = check().run({"path": "odd*", "contains": "y"}, {"workspace": str(self.dir)})
+        self.assertIn(f"looked at of ['odd{BAD}.txt']", got["detail"])
 
     def test_the_console_takes_such_a_note(self):
         trial = self.dir / "trial.toml"
