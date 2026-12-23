@@ -538,6 +538,9 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			"normalized_profiles": profiles,
 			"configurations":      configurations,
 		}
+		if checked.inputs.Started && checked.inputs.Record == nil && meta[spec.OlderTrial] == nil {
+			meta[spec.OlderTrial] = meta["trial_sha256"]
+		}
 		delete(meta, "wall_clock_comparable") // an older ajx's word for the whole folder; each attempt keeps its own
 		for k, v := range update {
 			meta[k] = v

@@ -324,7 +324,9 @@ func readRun(d string) (runRow, []string, error) {
 	if owed := cleanupOwed(out, state); owed != "" && stopped {
 		row.owed = true
 		how := ""
-		if row.left == nil { // else its own line has the command
+		if held := runner.HeldNote(d, state); row.left == nil && held != "" {
+			how = ". First do what " + held + " says"
+		} else if row.left == nil { // else its own line has the command
 			how = fmt.Sprintf(goesOn, filepath.Base(d))
 		}
 		cleanup = append(cleanup, filepath.Base(d)+": "+owed+how)
@@ -332,7 +334,10 @@ func readRun(d string) (runRow, []string, error) {
 	if src := util.S(util.Get(state, "paths", "workspace")); isDir(src) && row.stages["execute"] != nil && src != util.Get(state, "archived", "workspace") && !util.Truthy(state["files_gone"]) {
 		if s := row.stages["archive"]; s == "interrupted" || s == "error" && util.Get(state, "archived", "workspace") == nil {
 			row.note = filepath.Base(d) + ": the worker's files are still in " + src + "; move them into the run folder with `ajx run <trial> --runs " + filepath.Base(d) + "`"
-			if util.Truthy(state["workspace_waits"]) { // a plain rerun leaves them there again
+			if util.Get(state, "environment_cleanup", "status") == "deferred_teardown" {
+				row.note = filepath.Base(d) + ": the worker's files stay in " + src + " until its teardown ended well, which may need them: `ajx run <trial> --runs " +
+					filepath.Base(d) + " --stages teardown,release,render,archive`"
+			} else if util.Truthy(state["workspace_waits"]) { // a plain rerun leaves them there again
 				waits := util.OrStr(strings.Join(util.Strings(state["workspace_waits"]), ","), "teardown") // an older ajx kept no names
 				row.note = filepath.Base(d) + ": the worker's files stay in " + src + " until its " + strings.ReplaceAll(waits, ",", " and ") +
 					" ended well, which may need them: `ajx run <trial> --runs " + filepath.Base(d) + " --stages " + waits + ",render`"
@@ -342,7 +347,7 @@ func readRun(d string) (runRow, []string, error) {
 	if held := runner.HeldNote(d, state); held != "" && row.note != "" { // no command comes before that
 		row.note = filepath.Base(d) + ": the worker's files are held: your sign-in was moved or changed. First do what " + held + " says"
 	}
-	if !row.bad && reportCut(row) {
+	if !row.bad && reportCut(row) && runner.HeldNote(d, state) == "" {
 		row.bad = true
 		row.note = filepath.Base(d) + ": stopped before its report was written; finish it with `ajx run <trial> --runs " + filepath.Base(d) + "`"
 	}

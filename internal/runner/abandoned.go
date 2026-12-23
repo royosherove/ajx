@@ -24,6 +24,7 @@ type Abandoned struct {
 	Left    []string // what still runs, "12 (node)" each
 	Cleanup string   // "not_run", "cut" or "ran"
 	Older   string   // what util.OlderWorker says
+	Held    string   // the note that comes before any command (HeldNote)
 	NoRetry bool     // a setup command had begun: the attempt cannot start again
 }
 
@@ -40,7 +41,7 @@ func AbandonedAttempt(runDir string, state M) *Abandoned {
 	if again, at := runningStage(util.ReadMap(filepath.Join(runDir, "state.json"))); again != stage || at != began {
 		return nil
 	}
-	a := &Abandoned{Stage: stage, Worker: "not_started", Cleanup: "not_run", Older: util.OlderWorker(state, runDir), NoRetry: stage == "prepare" && util.Truthy(state["setup_started"])}
+	a := &Abandoned{Stage: stage, Worker: "not_started", Cleanup: "not_run", Held: HeldNote(runDir, state), Older: util.OlderWorker(state, runDir), NoRetry: stage == "prepare" && util.Truthy(state["setup_started"])}
 	switch util.S(util.Get(state, "stages", "teardown", "status")) {
 	case "done":
 		a.Cleanup = "ran"
@@ -133,8 +134,8 @@ func (a *Abandoned) command() string {
 }
 
 // Repair says how to finish this attempt, with the command. trial and out are
-// paths; own says that out is the output folder the trial file names. `ajx run`
-// only knows that one: anywhere else it would start a new attempt. An attempt
+// paths; own says that out is the output folder the trial file names: any other
+// has to be named. An attempt
 // that the trial sp no longer plans, or that a run would refuse because the
 // trial changed since (refused), can only be cleaned up. Beside the worker of
 // an older ajx no command helps before a person has looked for it.
@@ -142,6 +143,9 @@ func (a *Abandoned) Repair(sp M, trial, out, runID string, own, refused bool) st
 	quote := func(path string) string { return "'" + strings.ReplaceAll(path, "'", `'"'"'`) + "'" }
 	if a.Older != "" {
 		return "A" + strings.TrimPrefix(a.Older, "a")
+	}
+	if a.Held != "" {
+		return "First do what " + a.Held + " says, then ask again with: ajx status " + quote(out)
 	}
 	does, again := "Repair it with: ", ""
 	if a.NoRetry {
@@ -156,9 +160,6 @@ func (a *Abandoned) Repair(sp M, trial, out, runID string, own, refused bool) st
 	planned := true
 	if refused {
 		planned, again = false, "The trial changed since, so it cannot be finished: "
-		if !own {
-			again = "The trial changed since: undo that, then "
-		}
 	}
 	for _, it := range Unplanned(sp, out) {
 		if fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep) == runID {
@@ -167,18 +168,13 @@ func (a *Abandoned) Repair(sp M, trial, out, runID string, own, refused bool) st
 			}
 			if planned = false; it.Cell["harness"] == nil {
 				again += "put back the cell or model that made it, then "
-			} else if !own {
-				again += "raise `repetitions` again, then "
 			}
 		}
 	}
-	if !own { // `ajx ci` has no way to name one attempt
-		if does = "Finish it, and the attempts of its cell that did not run yet, with: "; !planned {
-			does = again + "finish it, and the attempts of its cell that did not run yet, with: "
-		}
-		return does + "ajx ci " + quote(trial) + " --output " + quote(out) + " --allow-reuse --cells " + runID[:max(strings.LastIndex(runID, "-r"), 0)]
-	}
 	command := "ajx run " + quote(trial) + " --runs " + runID
+	if !own {
+		command = "ajx run " + quote(trial) + " --output " + quote(out) + " --runs " + runID
+	}
 	if !planned && a.Cleanup == "ran" && !a.MayRun() {
 		return again + "nothing of it is left to clean up"
 	}

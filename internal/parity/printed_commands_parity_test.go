@@ -1,6 +1,7 @@
 package parity
 
 import (
+	"encoding/json"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -116,7 +117,9 @@ func TestParityPrintedCleanupOfACIFolder(t *testing.T) {
 
 func TestParityRunOutput(t *testing.T) {
 	dir := printedTrial(t, "true", "true", "true", "")
-	for _, args := range [][]string{{"--output", "x"}, {"--output", "x", "--runs", "a-r1"}, {"--output", "", "--runs", "a-r1"}} {
+	runCLI(t, "go", dir, "run", "trial.toml", "--dry-run") // a plan and no attempt: nothing is started there
+	_ = os.Rename(dir+"own", dir+"plan")
+	for _, args := range [][]string{{"--output", "plan", "--runs", "a-r1"}, {"--output", "x"}, {"--output", "x", "--runs", "a-r1"}, {"--output", "", "--runs", "a-r1"}} {
 		args = append([]string{"run", "trial.toml"}, args...)
 		py, gov := runCLI(t, "py", dir, args...), runCLI(t, "go", dir, args...)
 		same(t, strings.Join(args, " "), py, gov, nil)
@@ -133,13 +136,20 @@ func TestParityOwedCleanupWithOtherValues(t *testing.T) {
 	const tables = "auth = \"gw\"\nenv = { NAME = \"one\", PIN = \"hunter-one\" }\n[auth.gw]\ntype = \"env\"\nenv = { WHO = \"me\" }\n"
 	for _, c := range []struct{ name, old, new, more, why string }{
 		{"env", `"one"`, `"two"`, "", "the [env] values of a changed since"},
-		{"sign-in", `"me"`, `"you"`, "", "[auth.gw] of a changed since"},
+		{"sign-in", `"me"`, `"you"`, "", "the [auth] table of a changed since"},
+		{"profile", `"one"`, `"two"`, "", "the [env] values of a changed since"},
+		{"an older ajx", `"one"`, `"two"`, "", "an older ajx did not record its [env] and [auth] values"},
+		{"an older ajx gone", `NAME = "one", PIN = "hunter-one"`, "", "", "an older ajx did not record its [env] and [auth] values"},
 		{"no key", "[trial]\n", "[trial]\n# note\n", "", "the key to compare its [env] and [auth] values with is gone"},
 		{"setup failed", `"one"`, `"two"`, "[[setup]]\nrun = \"false\"\n", "the [env] values of a changed since"},
 	} {
 		for _, first := range []string{"py", "go"} {
 			t.Run(c.name+" "+first, func(t *testing.T) {
-				dir := printedTrial(t, "touch done.txt", "test -f done.txt", "test -f HERE/online && rm HERE/res-$NAME-$WHO", tables+c.more)
+				cell := tables
+				if c.name == "profile" {
+					cell = "environment = \"e\"\nconfig = \"clean\"\n" + tables + "[environments.e]\nbackend = \"local\"\n"
+				}
+				dir := printedTrial(t, "touch done.txt", "test -f done.txt", "test -f HERE/online && rm HERE/res-$NAME-$WHO", cell+c.more)
 				for _, name := range []string{"one-me", "two-me", "one-you"} {
 					put(t, dir+"res-"+name, "")
 				}
@@ -149,6 +159,16 @@ func TestParityOwedCleanupWithOtherValues(t *testing.T) {
 				put(t, dir+"trial.toml", strings.Replace(string(data), c.old, c.new, 1))
 				if c.name == "no key" {
 					_ = os.Remove(dir + ".ajx-console/settings.key")
+				}
+				if strings.HasPrefix(c.name, "an older ajx") { // what it did not write; then a plan made anew
+					_ = os.Remove(dir + "own/input-files.json")
+					state := readJSON(dir + "own/runs/a-r1/state.json")
+					delete(state, "command_values")
+					text, _ := json.Marshal(state)
+					put(t, dir+"own/runs/a-r1/state.json", string(text))
+					if r := runCLI(t, first, dir, "run", "trial.toml", "--dry-run"); r.code != 0 && c.name == "an older ajx" {
+						t.Fatalf("dry run: %+v", r)
+					}
 				}
 				_ = filepath.WalkDir(dir+"own", func(path string, d fs.DirEntry, err error) error {
 					if text, _ := os.ReadFile(path); strings.Contains(string(text), "hunter-one") {
@@ -172,7 +192,7 @@ func TestParityOwedCleanupWithOtherValues(t *testing.T) {
 					}
 				}
 				hand := regexp.MustCompile("`(ajx run [^`]+--cleaned-by-hand)`").FindStringSubmatch(runCLI(t, "go", dir, append([]string{"run", "trial.toml"}, commands[0]...)...).stderr)
-				if c.name == "sign-in" {
+				if c.name == "sign-in" || c.name == "profile" {
 					said := typed(t, first, dir, strings.Replace(hand[1], "<trial>", "trial.toml", 1))
 					if !all() || !strings.Contains(state(), "by_hand") {
 						t.Errorf("by hand: %s", said)
@@ -198,6 +218,7 @@ func TestParityChecksWithoutTheWorkersServer(t *testing.T) {
 	for _, c := range []struct{ how, check, want string }{
 		{"grace", "", `not_run`}, {"grace", "!", `not_run`}, {"boot", "", `not_run`}, {"boot", "!", `not_run`},
 		{"kill", "", `succeeded`}, {"kill", "!", `partial`},
+		{"itself", "", `partial`}, {"itself", "!", `succeeded`}, // it ended while its owner lived: the worker left it so
 	} {
 		for _, pair := range [][2]string{{"go", "go"}, {"go", "py"}, {"py", "go"}, {"py", "py"}} {
 			first, again := pair[0], pair[1]
@@ -229,7 +250,12 @@ func TestParityChecksWithoutTheWorkersServer(t *testing.T) {
 					_ = ajx.Process.Kill()
 				}
 				endsWithin(t, ajx, 60*time.Second, c.how)
+				if c.how == "itself" {
+					_ = syscall.Kill(server, syscall.SIGKILL)
+					time.Sleep(300 * time.Millisecond)
+				}
 				if c.how == "boot" {
+					_ = syscall.Kill(int(readJSON(dir + "own/runs/a-r1/execute.process.json")["pid"].(float64)), syscall.SIGKILL)
 					_ = syscall.Kill(server, syscall.SIGKILL)
 					time.Sleep(300 * time.Millisecond)
 				}
@@ -266,5 +292,35 @@ func TestParityFilesThatWaitForTheCleanup(t *testing.T) {
 		if after := runCLI(t, which, dir, "status", "trial.toml").stdout; !here(dir+"own/runs/a-r1/workspace/done.txt") || strings.Contains(after, "files stay") || strings.Contains(after, "CLEANUP NOT") {
 			t.Errorf("%s: %s\n%s", which, said, after)
 		}
+	}
+}
+
+// TestParityHeldAttemptNamesTheNoteFirst: the agent moved the person's sign-in.
+// Until they did what the note says, no line of status names a command for that
+// attempt: a teardown can delete the file.
+func TestParityHeldAttemptNamesTheNoteFirst(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		dir := printedTrial(t, "sleep 300 > /dev/null 2>&1 & echo $! > HERE/server", "true", "false", "")
+		see := func(what string) {
+			t.Helper()
+			note := dir + "own/runs/a-r1/SIGN-IN-MOVED.txt"
+			put(t, note, "made up\n")
+			py, gov := runCLI(t, "py", dir, "status", "trial.toml"), runCLI(t, "go", dir, "status", "trial.toml")
+			same(t, what, py, gov, nil)
+			if strings.Contains(gov.stdout, "ajx run") || !strings.Contains(gov.stdout, "irst do what "+note+" says") {
+				t.Errorf("%s, %s:\n%s", which, what, gov.stdout)
+			}
+			_ = os.Remove(note)
+		}
+		runCLI(t, which, dir, "run", "trial.toml", "--stages", "prepare,execute")
+		defer syscall.Kill(pidIn(dir+"server"), syscall.SIGKILL)
+		see("a server is left")
+		state := readJSON(dir + "own/runs/a-r1/state.json")
+		state["stages"].(map[string]any)["verify"] = map[string]any{"status": "running", "at": "2026-01-02T10:00:00.000Z"}
+		text, _ := json.Marshal(state)
+		put(t, dir+"own/runs/a-r1/state.json", string(text))
+		see("ajx was killed in the checks")
+		runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis")
+		see("the teardown failed")
 	}
 }

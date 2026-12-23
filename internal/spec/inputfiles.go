@@ -626,18 +626,38 @@ func CommandValues(sp, cell M) M {
 	return M{"trial_sha256": sp["sha256"], "key": now["key"], "values": values}
 }
 
+// OlderTrial is what matrix-plan.json keeps of the trial file that attempts of
+// an older ajx were made with: its own trial_sha256 is written anew by each run.
+const OlderTrial = "older_trial_sha256"
+
+const cannotTell = "ajx cannot tell whether its commands would get the same values: "
+
+// CannotTell: that answer of ValuesChange is no known change.
+func CannotTell(why string) bool { return strings.HasPrefix(why, cannotTell) }
+
+// givesValues: the trial gave the worker of this attempt variables, as far as an
+// older ajx recorded that; a name that ajx itself set counts when it is not known here.
+func givesValues(runDir string) bool {
+	record := util.ReadMap(filepath.Join(runDir, "environment.json"))
+	names, known := record["worker_env_names"]
+	return !known || slices.ContainsFunc(util.Strings(names), func(name string) bool {
+		return !util.Contains(CacheVars, name) && !strings.HasPrefix(name, "AJX_")
+	})
+}
+
 // ValuesChange says why the variables that a command of the trial gets today
 // may not be those that the attempt with these CommandValues ran with; "" when
-// they are the same. An older ajx kept none (nil): then the record of the
-// output folder says it. What the shell itself sets is on no record.
-func ValuesChange(sp, cell, kept M) string {
+// they are the same. An older ajx kept none (nil): then the records of the
+// output folder and of the attempt in runDir say it. What the shell itself sets
+// is on no record.
+func ValuesChange(sp, cell, kept M, runDir string) string {
 	id, file := util.Str(cell["id"]), filepath.Base(util.S(sp["path"]))
 	if kept == nil {
 		out := util.S(util.Get(sp, "trial", "output_dir"))
-		saved := util.MapOr(readInputs(out)["settings"])
+		saved, plan := util.MapOr(readInputs(out)["settings"]), util.ReadMap(filepath.Join(out, "matrix-plan.json"))
 		kept = M{"trial_sha256": saved["trial_sha256"], "key": saved["key"], "values": util.MapOr(saved["cells"])[id]}
-		if kept["values"] == nil {
-			kept["trial_sha256"] = util.ReadMap(filepath.Join(out, "matrix-plan.json"))["trial_sha256"]
+		if first := plan[OlderTrial]; first != nil || kept["values"] == nil {
+			kept = M{"trial_sha256": util.Or(first, plan["trial_sha256"])}
 		}
 	}
 	if kept["trial_sha256"] == nil || kept["trial_sha256"] == sp["sha256"] { // nothing says that the file changed
@@ -648,6 +668,12 @@ func ValuesChange(sp, cell, kept M) string {
 		older = util.MapOr(CommandValues(o, cell)["values"])
 	}
 	before, today := util.MapOr(kept["values"]), util.MapOr(now["values"])
+	if len(before) == 0 {
+		if givesValues(runDir) || today["env"] != nil || len(today) > 2 { // more than "env" and "auth"
+			return cannotTell + file + " changed since, and an older ajx did not record its [env] and [auth] values"
+		}
+		return ""
+	}
 	comparable := kept["key"] != nil && kept["key"] == now["key"]
 	_, recorded := before["auth"]
 	names := util.Copy(before)
@@ -659,17 +685,14 @@ func ValuesChange(sp, cell, kept M) string {
 		was, is := before[name], today[name]
 		switch {
 		case name != "env" && !strings.HasPrefix(name, "auth") || was == nil && is == nil:
-		case len(before) == 0:
-			return file + " changed since, and an older ajx did not record its [env] and [auth] values"
 		case name != "env" && !recorded: // nor did that one, but the folder's other records are compared without it too
 		case was == nil || is == nil || comparable && was != is && was != older[name]:
 			if name == "env" {
 				return "the [env] values of " + id + " changed since"
 			}
-			ref, _ := signIn(sp, cell)
-			return "[auth." + ref + "] of " + id + " changed since"
+			return "the [auth] table of " + id + " changed since"
 		case !comparable:
-			unknown = file + " changed since, and the key to compare its [env] and [auth] values with is gone from " + consoleState
+			unknown = cannotTell + file + " changed since, and the key to compare its [env] and [auth] values with is gone from " + consoleState
 		}
 	}
 	return unknown

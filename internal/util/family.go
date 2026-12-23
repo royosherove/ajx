@@ -173,31 +173,28 @@ func RecordedWorkerLeft(record string) (left []string) {
 }
 
 // LostSince reports whether something of left, what RecordedWorkerLeft gave
-// once, runs no more, or the machine was started again since the worker began:
-// then what a [[setup]] had started is gone too. Without a boot id (a Mac) only
-// the first can be told. known: left was recorded; else a worker that was
-// stopped may have left something.
+// once, was ended: by an ajx, or with its owner. What ended by itself while the
+// owner looked after it is no loss: a check that was asked at once could have
+// missed it too. A restart of the machine also ends what a [[setup]] had started,
+// so it counts whatever left holds; a Mac has no boot id, there only the owner
+// tells. known: left was recorded; else there may have been something.
 func LostSince(record string, left []string, known bool) bool {
 	var rec ProcessRecord
-	if readProcessJSON(record, &rec) == nil {
-		if !known && rec.Stopped {
-			return true
-		}
-		boot, _, linux := strings.Cut(rec.Started, ":")
-		own, _ := ProcessStart(os.Getpid())
-		if today, _, _ := strings.Cut(own, ":"); linux && boot != "" && today != "" && today != boot {
-			return true
-		}
+	if readProcessJSON(record, &rec) != nil {
+		return false
 	}
-	runs := map[string]bool{}
-	for _, name := range RecordedWorkerLeft(record) {
-		pid, _, _ := strings.Cut(name, " ") // a program can give itself another name
-		runs[pid] = true
+	boot, _, linux := strings.Cut(rec.Started, ":")
+	own, _ := ProcessStart(os.Getpid())
+	if today, _, _ := strings.Cut(own, ":"); linux && boot != "" && today != "" && today != boot {
+		return true
 	}
-	return slices.ContainsFunc(left, func(name string) bool {
-		pid, _, _ := strings.Cut(name, " ")
-		return !runs[pid]
-	})
+	if known && len(left) == 0 {
+		return false
+	}
+	if rec.Stopped {
+		return true
+	}
+	return !rec.lastWord() && RecordedWorker(record) != WorkerChildRuns
 }
 
 func (r procRow) ended() bool {

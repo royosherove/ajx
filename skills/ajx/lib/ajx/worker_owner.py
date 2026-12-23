@@ -380,21 +380,21 @@ def worker_left(path):
 
 
 def lost_since(path, left):
-    """Whether something of `left`, what worker_left gave once, runs no more, or the machine was started again since
-    the worker began: then what a [[setup]] had started is gone too. Without a boot id (a Mac) only the first can be
-    told. None: it was not recorded, and a worker that was stopped may have left something."""
+    """Whether something of `left`, what worker_left gave once, was ended: by an ajx, or with its owner. What ended by
+    itself while the owner looked after it is no loss: a check that was asked at once could have missed it too. A
+    restart of the machine also ends what a [[setup]] had started, so it counts whatever `left` holds; a Mac has no
+    boot id, there only the owner tells. None: it was not recorded, so there may have been something."""
     try:
         record = _read_record(path)
     except WorkerStopError:
-        record = {}
-    if left is None and record.get("stopped") is True:
-        return True
+        return False
     boot, linux, _ = str(record.get("started") or "").partition(":")
     today = process_start(os.getpid())[0].partition(":")[0]
     if linux and boot and today and boot != today:
         return True
-    runs = {name.partition(" ")[0] for name in worker_left(path)}   # a program can give itself another name
-    return any(str(name).partition(" ")[0] not in runs for name in left or [])
+    if left == []:
+        return False
+    return record.get("stopped") is True or not _last_word(record) and recorded_worker(path) != CHILD_RUNS
 
 
 # ------------------------------------------------------------------ the owner process

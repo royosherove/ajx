@@ -1789,6 +1789,15 @@ class EnvironmentRunner(Runner):
         except (EnvironmentError, ValueError) as exc:
             return str(exc)
 
+    def began(self, ctx):
+        """When this attempt's container started; "" when that is not known. A container that was started again has lost
+        what ran in it."""
+        try:
+            data = self._find(self._handle(ctx, cleanup=True), ctx) if self.backend == "container" else None
+        except (EnvironmentError, ValueError):
+            return ""
+        return ((data or {}).get("State") or {}).get("StartedAt") or ""
+
     def wrap(self, argv, ctx, env):
         argv = _arguments(argv, "environment.argv")
         handle = self._handle(ctx)

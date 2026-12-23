@@ -188,6 +188,9 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 					matches = matches || c["id"] == cell["id"] && contractMatches(saved, contractOf(older, c), key)
 				}
 			}
+			if !matches && util.Truthy(sp["_cleanup_only"]) && r.otherValues() != "" {
+				return r, nil // valuesProblem refuses the cleanup and says how to go on; by hand no command runs
+			}
 			if !matches {
 				return nil, spec.Errorf("%s: environment, agent configuration, or task changed; "+
 					"use a new trial output directory for a new comparison", r.RunID)

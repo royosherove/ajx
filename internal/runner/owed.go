@@ -34,14 +34,21 @@ func (r *Run) valuesProblem(stages []string) error {
 	if note := HeldNote(r.RunDir, r.State); note != "" {
 		first = "First do what " + note + " says. "
 	}
-	why := spec.ValuesChange(r.Spec, r.Cell, util.Map(r.State["command_values"]))
+	why := r.otherValues()
 	if why == "" {
 		return nil
 	}
+	put := "Put the values back as they were when the attempt ran"
+	if spec.CannotTell(why) {
+		put = "Put " + filepath.Base(util.S(r.Spec["path"])) + " back exactly as it was when the attempt ran"
+	}
 	return spec.Errorf("%s", spec.NameOutput(r.Spec, r.RunID+": its cleanup was not run: "+why+
-		", so its commands could remove something else and leave what this attempt made. "+first+"Put the values back as they were when the "+
-		"attempt ran, and repeat this command; then change them again. Or remove what it made yourself, and say so: `ajx run <trial> --runs "+
+		", so its commands could remove something else and leave what this attempt made. "+first+put+", and repeat this command; then change them again. Or remove what it made yourself, and say so: `ajx run <trial> --runs "+
 		r.RunID+" --stages "+cleanupStages(r.State)+" --cleaned-by-hand`"))
+}
+
+func (r *Run) otherValues() string {
+	return spec.ValuesChange(r.Spec, r.Cell, util.Map(r.State["command_values"]), r.RunDir)
 }
 
 func cleanupStages(state M) string {
@@ -76,6 +83,9 @@ func CleanupAgain(state M, runDir string) string {
 // later ajx can tell whether it still does.
 func (r *Run) noteWorkerLeft() {
 	r.State["worker_left"] = anyList(util.RecordedWorkerLeft(r.processRecordPath()))
+	if runner, ok := r.Runner.(interface{ Began(*plugin.Ctx) string }); ok && r.inContainer() {
+		r.State["container_began"] = runner.Began(r.Ctx())
+	}
 }
 
 // missesWorld notes, for checks that another ajx left unasked, that what they
@@ -94,6 +104,11 @@ func (r *Run) missesWorld(ctx *plugin.Ctx) {
 	gone := util.LostSince(r.processRecordPath(), util.Strings(left), known)
 	if runner, ok := r.Runner.(interface{ Ended(*plugin.Ctx) string }); ok && r.inContainer() {
 		gone = gone || runner.Ended(ctx) != ""
+	}
+	began := util.S(r.State["container_began"])
+	if runner, ok := r.Runner.(interface{ Began(*plugin.Ctx) string }); ok && !gone && began != "" && r.inContainer() {
+		now := runner.Began(ctx)
+		gone = now != "" && now != began
 	}
 	if gone {
 		r.State["worker_left_running"] = true

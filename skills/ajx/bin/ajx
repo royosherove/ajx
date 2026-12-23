@@ -1326,7 +1326,7 @@ def _run(args):
     if args.output is not None:   # it never starts a trial in a new place
         if not args.runs:
             raise specmod.SpecError("--output needs --runs with the attempts in that folder; for a new run set trial.output_dir")
-        if not args.output or not (Path(args.output) / "matrix-plan.json").is_file():
+        if not args.output or not any((Path(args.output) / "runs").glob("*/state.json")):
             raise specmod.SpecError(f"--output {shlex.quote(args.output)}: no attempts of a trial are there; name the folder that "
                                     "`ajx ci --output` was given")
     spec = specmod.load(args.trial, cleanup_only=runner.cleanup_only(stages), output=args.output,
@@ -1466,6 +1466,8 @@ def cmd_status(args):
             if since and since.changed:   # a run refuses to go on then
                 how = (". The trial changed since, so it cannot be finished: clean up with `ajx run <trial> --runs "
                        f"{d.name} --stages {abandoned.STOP_STAGES}`")
+            if held := held_sign_in.note_of(d, st):
+                how = f". First do what {held} says"
             cleanup.append(f"{d.name}: {owed}" + ("" if left else how))  # left: its own line has the command
         if container := render.left_container(st, d.name):
             cleanup.append(f"{d.name}: {container}")
@@ -1496,6 +1498,9 @@ def cmd_status(args):
             needs = st.get("workspace_waits")
             if held := held_sign_in.note_of(d, st):   # no command comes before that
                 print(f"  {d.name}: the worker's files are held: your sign-in was moved or changed. First do what {held} says")
+            elif (st.get("environment_cleanup") or {}).get("status") == "deferred_teardown":
+                print(named(f"  {d.name}: the worker's files stay in {files} until its teardown ended well, which may need them: "
+                            f"`ajx run <trial> --runs {d.name} --stages teardown,release,render,archive`"))
             elif needs:   # a plain rerun leaves them there again (an older ajx kept no names)
                 needs = needs if isinstance(needs, list) else ["teardown"]
                 print(named(f"  {d.name}: the worker's files stay in {files} until its {' and '.join(needs)} ended well, which may "
@@ -1504,7 +1509,7 @@ def cmd_status(args):
                 print(named(f"  {d.name}: the worker's files are still in {files}; move them into the run folder with `ajx run <trial> --runs {d.name}`"))
         if lost := envcheck.output_lost(st):
             print(f"  {d.name}: {lost}")
-        if waits and not older_worker:
+        if waits and not older_worker and not held_sign_in.note_of(d, st):
             print(named(f"  {d.name}: stopped before its report was written; finish it with `ajx run <trial> --runs {d.name}`"))
         if left:
             print(f"  {abandoned.text(left, d.name, _repair(left, path, out, d.name, spec))}")

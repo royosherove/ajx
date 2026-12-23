@@ -71,6 +71,33 @@ func mdCode(v any) string {
 	return "`" + strings.NewReplacer("`", "'", "|", "¦").Replace(mdSpace.ReplaceAllString(util.Str(v), " ")) + "`"
 }
 
+// ourCommand is a command of ajx's own in a message. As text it could not be
+// copied: mdText puts spaces of no width into it.
+var ourCommand = regexp.MustCompile("`ajx (?:run|ci|status) [^`\n]*`")
+
+// mdMessage is mdText that keeps ajx's own commands whole, as code.
+func mdMessage(s string) string {
+	var b strings.Builder
+	left := 2 * summaryText
+	for s != "" {
+		at := ourCommand.FindStringIndex(s)
+		if at == nil {
+			at = []int{len(s), len(s)}
+		}
+		if text := s[:at[0]]; strings.TrimSpace(text) != "" && left > 0 {
+			b.WriteString(mdText(text, left) + " ")
+			left -= len(text)
+		}
+		if command := s[at[0]:at[1]]; command != "" && !strings.Contains(command, "|") {
+			b.WriteString(command + " ")
+		} else if command != "" {
+			b.WriteString(mdText(command, summaryText) + " ")
+		}
+		s = s[at[1]:]
+	}
+	return strings.TrimSpace(b.String())
+}
+
 func orNA(v any) string {
 	if v == nil || util.Str(v) == "" {
 		return "n/a"
@@ -149,7 +176,7 @@ func SummaryMarkdown(result util.M) string {
 			if where != "" {
 				where = " (" + mdCode(where) + ")"
 			}
-			line("- **%s** %s%s: %s", mdText(r["severity"], summaryText), mdCode(r["code"]), where, mdText(r["message"], 2*summaryText))
+			line("- **%s** %s%s: %s", mdText(r["severity"], summaryText), mdCode(r["code"]), where, mdMessage(util.Str(r["message"])))
 		}
 	}
 

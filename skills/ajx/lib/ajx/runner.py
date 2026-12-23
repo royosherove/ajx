@@ -109,6 +109,9 @@ def left_running(state, run_dir):
     left = worker_owner.worker_left(Path(run_dir) / "execute.process.json")
     if not left:
         return ""
+    if held := held_sign_in.note_of(run_dir, state):
+        return ("its worker has ended, but what it started still runs until the teardown: "
+                f"{inputfiles.listing(left)}. First do what {held} says: the teardown can delete files in the workspace")
     again = f"`ajx run <trial> --runs {Path(run_dir).name}"
     return ("its worker has ended, but what it started still runs until the teardown: "
             f"{inputfiles.listing(left)}. {again}` checks, ends it and finishes the report; {again} --stages "
@@ -1494,6 +1497,8 @@ class Run(held_sign_in.Holder):
                               if c["id"] == cell["id"]]
                 if not any(contract_matches(saved, c, key) for c in
                            (contract, {**contract, "agent_configuration": self.configuration_profile}, *older_read)):
+                    if spec.get("_cleanup_only") and self._other_values():
+                        return   # refuse_values refuses the cleanup and says how to go on; by hand no command runs
                     raise specmod.SpecError(f"{self.run_id}: environment, agent configuration, or task changed; "
                                             "use a new trial output directory for a new comparison")
                 if not read_only and not self.contract_sha256.startswith("names "):
@@ -1583,6 +1588,9 @@ class Run(held_sign_in.Holder):
                 or self.status("execute") in TERMINAL and self.status("teardown") not in ("done", "interrupted")
                 or self._setup_cut() and (self.state.get("teardown") or {}).get("status") != "ok")
 
+    def _other_values(self):
+        return inputfiles.values_change(self.spec, self.cell, self.state.get("command_values"), self.run_dir)
+
     def refuse_values(self, stages):
         """Raise when the cleanup's commands would get other variables than the attempt ran with: they could remove
         something else, and leave what the attempt made. The values themselves are kept nowhere: they can be secret."""
@@ -1590,27 +1598,41 @@ class Run(held_sign_in.Holder):
             return   # nothing was made yet, and it is prepared with today's values
         if self.cleaned_by_hand or not self.spec["teardown"] or not self._teardown_runs(stages) or self._teardown_settled():
             return
-        why = inputfiles.values_change(self.spec, self.cell, self.state.get("command_values"))
+        why = self._other_values()
         if why:
             note = held_sign_in.note_of(self.run_dir, self.state)
+            put = "the values back as they were"
+            if why.startswith(inputfiles.CANNOT_TELL):
+                put = f"{Path(self.spec['path']).name} back exactly as it was"
             first = f"First do what {note} says. " if note else ""
             again = "teardown,release,render,archive" if self.state.get("environment") else "teardown,render"
             raise specmod.SpecError(specmod.name_output(
                 self.spec, f"{self.run_id}: its cleanup was not run: {why}, so its commands could remove something else and "
-                f"leave what this attempt made. {first}Put the values back as they were when the attempt ran, and repeat this command; "
+                f"leave what this attempt made. {first}Put {put} when the attempt ran, and repeat this command; "
                 "then change them again. Or remove what it made yourself, and say so: `ajx run <trial> --runs "
                 f"{self.run_id} --stages {again} --cleaned-by-hand`"))
+
+    def _note_worker_left(self):
+        """Record what the worker left running for the checks, so that a later ajx can tell whether it was ended."""
+        self.state["worker_left"] = worker_owner.worker_left(self.process_record)
+        if self._in_container():
+            self.state["container_began"] = self.runner.began(self.ctx())
+
+    def _began_again(self):
+        began = self.state.get("container_began")
+        now_began = self.runner.began(self.ctx()) if began else ""
+        return bool(now_began) and now_began != began
 
     def _misses_world(self):
         """Note, for checks that another ajx left unasked, that what they look at is not there as the worker left it:
         ajx ended it as it gave up waiting, or the machine or the container was started again meanwhile."""
         if self.worker_ran:
-            self.state["worker_left"] = worker_owner.worker_left(self.process_record)  # what ended by itself meanwhile is no loss
+            self._note_worker_left()  # what ended by itself meanwhile is no loss
             with suppress(OSError):
                 self.save()
         elif self.done("execute") and not self._cleanup_began():
             if (worker_owner.lost_since(self.process_record, self.state.get("worker_left"))
-                    or self._in_container() and self.runner.ended(self.ctx())):
+                    or self._in_container() and (self.runner.ended(self.ctx()) or self._began_again())):
                 self.state["worker_left_running"] = True
 
     def _workspace_moved(self):
@@ -1742,6 +1764,8 @@ class Run(held_sign_in.Holder):
     def _files_left(self):
         """Name the workspace that an archive did not get to."""
         src = (self.state.get("paths") or {}).get("workspace")
+        if held_sign_in.note_of(self.run_dir, self.state):
+            return   # that note names it, and comes first
         if src and self.status("execute") and not self.done("archive") and Path(src).exists() and not self.state.get("files_gone") \
                 and src != (self.state.get("archived") or {}).get("workspace"):
             self.log(f"[{self.run_id}] the worker's files are still in {src}; run the same command again to move them into "
@@ -2091,7 +2115,7 @@ class Run(held_sign_in.Holder):
             self._no_worker_started()
         if not Path(ctx["workspace"]).exists() and not self._swept(ctx["workspace"]):
             self.state["execute"]["removed_workspace"] = True  # by the worker itself: nothing of its work holds
-        self.state["worker_left"] = worker_owner.worker_left(self.process_record)  # see _misses_world
+        self._note_worker_left()
         if lost := envcheck.output_lost(self.state):
             self.log(f"[{self.run_id}] {lost}")
         self.save()
@@ -4239,6 +4263,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             for warning in specmod.runner_warnings(spec, starts):
                 log(f"WARNING {warning}")
         if not recovery:
+            meta_before = meta.get("trial_sha256")
             contract = cells_contract(spec)   # a cell that is out of the plan today can come back
             before = inputfiles._dict(meta.get("cells_contract"))
             contract["cells"] = {**inputfiles._dict(before.get("cells")), **contract["cells"]}
@@ -4265,6 +4290,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                         if specmod.agent_configuration_for(spec, c) else None,
                 } for c in spec["cells"]],
             })
+            if inputs.started and not inputs.record and meta_before:
+                meta.setdefault(inputfiles.OLDER_TRIAL, meta_before)
             meta.pop("wall_clock_comparable", None)  # an older ajx's word for the whole folder; each attempt keeps its own
             write_json(out / "matrix-plan.json", meta)
             if not dry_run:

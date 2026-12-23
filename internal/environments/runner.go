@@ -1414,6 +1414,20 @@ func (r *EnvironmentRunner) Ended(ctx *plugin.Ctx) string {
 	}
 }
 
+// Began is when this attempt's container started; "" when that is not known. A
+// container that was started again has lost what ran in it.
+func (r *EnvironmentRunner) Began(ctx *plugin.Ctx) string {
+	if r.backend != "container" {
+		return ""
+	}
+	handle, err := r.handle(ctx, true)
+	if err != nil {
+		return ""
+	}
+	data, _ := r.find(handle, "")
+	return util.S(util.Get(data, "State", "StartedAt"))
+}
+
 // ------------------------------------------------------------------ execution
 
 // Wrap returns the argv that runs argv in the prepared environment. For
