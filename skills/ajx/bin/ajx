@@ -733,6 +733,8 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
         # Elsewhere another sign-in answers, but for a copied one.
         auth_probe = unchecked_probe() if offline or not (says_where or checks["local_runner"]) else once(
             ("auth", auth.profile, auth.harness, sig(ask_env)), lambda: envcheck.probe_auth_identity(auth, ask_env))
+        if not checks["local_runner"] and (auth_probe["error"] or "").startswith(NO_PROGRAM):
+            auth_probe = unchecked_probe()  # nothing was asked: the program is where the worker runs
         checks["auth_identity"] = auth_probe["output"] or None
         if not profile:
             print(f"cell {cell['id']:16s} harness={cell['harness']} model={cell.get('model') or 'harness default'} "

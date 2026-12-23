@@ -342,6 +342,9 @@ func doctorCases() []doctorCase {
 			task: plainSetup, bins: ok, want: "NOT READY", code: 1, says: "PROBLEMS: ['missing env var AJX_NOT_SET']\n"},
 		{check: "copied sign-in", way: "it has ended, for a worker elsewhere", cells: "[runner]\nprefix = [\"env\"]\ntype = \"wrapper\"\n" + strings.Replace(copiedCells, "echo me", "exit 3; echo", 1),
 			bins: codex, want: "NOT READY", code: 1, says: "FAILED model identity check: exit 3\n"},
+		{check: "copied sign-in", way: "only the worker's place has the program that asks it", cells: "[runner]\nprefix = [\"env\"]\ntype = \"wrapper\"\n" +
+			strings.Replace(copiedCells, "[\"sh\", \"-c\", \"test -f $CODEX_HOME/auth.json && echo me from $CODEX_HOME\"]", "[\"codex-far\"]", 1),
+			bins: codex, want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED cx: model sign-in where the worker runs. "},
 		{check: "plain step", way: "the sign-in of a worker elsewhere is not asked here", cells: "[runner]\nprefix = [\"env\"]\ntype = \"wrapper\"\n" +
 			strings.Replace(claudeCells, "auth = \"mine\"\n", "", 1), task: plainSetup, bins: with("model-who", standInSilent),
 			want: "NOT FULLY CHECKED", code: 4, says: "WARNING NOT CHECKED cc: model sign-in where the worker runs. "},

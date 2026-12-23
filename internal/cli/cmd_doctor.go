@@ -850,6 +850,9 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		if !offline && (asked || util.Truthy(checks["local_runner"])) { // elsewhere another sign-in answers, but for a copied one
 			authProbe = probeAuth(auth, env)
 			asksCopy = unsigned && !asked
+			if !util.Truthy(checks["local_runner"]) && strings.HasPrefix(authProbe.Error, plugin.NoProgram) {
+				authProbe = plugin.CommandProbe{} // nothing was asked: the program is where the worker runs
+			}
 		}
 		checks["auth_identity"] = authProbe.Output
 		if profile == nil {
