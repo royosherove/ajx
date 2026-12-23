@@ -1078,7 +1078,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
             for line in specmod.mount_lines(spec, cell):
                 print(f"    {line}")
             if late_mounts:
-                uncheck(cell["id"], "mounts", f"{'; '.join(late_mounts)}. A run first does [[setup]] or "
+                _uncheck(unchecked, cell["id"], "mounts", f"{'; '.join(late_mounts)}. A run first does [[setup]] or "
                          "[[preflight]], which may make it; without it no worker starts")
         if profile:
             add_group(rn.child_env(ctx["check_env"], ctx["unset_env"]), cell, checks["task_identity"], ctx, False, unsigned)

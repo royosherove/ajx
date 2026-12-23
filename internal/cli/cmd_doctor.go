@@ -79,6 +79,11 @@ func (r *report) uncheck(scope, check, label string, name any, why string) {
 		r.skip(scope, check, label, name)
 		return
 	}
+	r.open(scope, check, label, name, why)
+}
+
+// open is uncheck for what is known without asking anybody: --offline says it too.
+func (r *report) open(scope, check, label string, name any, why string) {
 	r.line("    WARNING NOT CHECKED %s: %s. %s", scope, label, why)
 	r.list("unchecked", util.M{"scope": scope, "check": check, "name": name, "label": label, "reason": why})
 }
@@ -1422,7 +1427,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 				r.line("    %s", line)
 			}
 			if len(lateMounts) > 0 {
-				r.uncheck(id, "mounts", "mounts", nil, strings.Join(lateMounts, "; ")+". A run first does [[setup]] or "+
+				r.open(id, "mounts", "mounts", nil, strings.Join(lateMounts, "; ")+". A run first does [[setup]] or "+
 					"[[preflight]], which may make it; without it no worker starts")
 			}
 		}
