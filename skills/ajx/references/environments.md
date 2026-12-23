@@ -561,6 +561,8 @@ A sample of such a file that lies in your fixture is no reason for that; one tha
 AJX cannot tell a changed file from yours after a hard kill when it had made no copy, notices nothing when
 the sign-in was away already as `ajx` began, does not notice when only another file of `~/.codex` was moved,
 and does not find a copy that is packed, part of another file or in another form.
+A process that the agent of a report call leaves running can still write a copy into the folder of that call after
+AJX has ended. The next `ajx run` moves that folder out and says so: run it once more before you share the reports.
 
 Versions up to 1.2.3 made the copy of a report call inside the output folder: if you
 committed or uploaded that folder while a run was at work, or after a hard kill, look for an `auth.json`
