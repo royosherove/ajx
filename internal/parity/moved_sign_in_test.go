@@ -312,8 +312,12 @@ if [ $stage = extract ] && [ ! -e '` + at("acted") + `' ]; then
   touch '` + at("acted") + `'
   ` + kill + `
 fi
+answer() {
 echo '{"type":"thread.started","thread_id":"th-1"}'
 ` + codexAnswers + `echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}'
+}
+[ $stage = execute ] && { answer; exit; }
+(sleep 0.3; answer) & # as a wrapper that ends before its child: that answer counts too
 `,
 					"repo/t/trial.toml": `[trial]
 id = "t"
@@ -361,6 +365,9 @@ config = "clean"
 				}
 				if syscall.Kill(left, 0) == nil {
 					t.Errorf("process %d still runs\n%s", left, out)
+				}
+				if raw, _ := os.ReadFile(at("repo/t/ajx-reports/p/t/runs/c-r1/extract.raw.jsonl")); !strings.Contains(string(raw), "turn.completed") {
+					t.Errorf("the late answer was lost\n%s", out)
 				}
 				records, _ := filepath.Glob(at("repo/t/ajx-reports/p/t/runs/c-r1/*.process.json"))
 				for _, record := range records {

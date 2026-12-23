@@ -27,6 +27,8 @@ HELD_CALLS_FILE = "SIGN-IN-MOVED-REPORT-CALLS.txt"
 # while this process looked. _TRIAL: places that a command of the trial made: not the person's. _MADE: the same in the
 # person's own folder: looked after, until a command of the trial removes it. _ENDED: those that one removed.
 _KNOWN, _SUMS, _TRIAL, _MADE, _ENDED, _LOCK = {}, set(), set(), set(), set(), threading.Lock()
+_SETUP = set()   # all that were ever in _MADE: when one is written again, that is a setup's doing too
+_BUSY = []       # commands of trials that run now
 
 
 class SignInHeldError(RuntimeError):
@@ -128,7 +130,7 @@ def watch(spec):
                 if was and now is None and path in _ENDED:   # a teardown is removing it
                     _KNOWN.pop(path)
                     was = None
-                if was and path not in _MADE and (now is None or now.real != was.real and was.away()):
+                if was and path not in _SETUP and (now is None or now.real != was.real and was.away()):
                     away = path
                 elif now:
                     _KNOWN[path] = now
@@ -142,9 +144,9 @@ def away(places, copy_of="", copied=""):
     """The first Place.away of places. copied is the copy of the file copy_of."""
     return next(filter(None, (place.away(copied if place.path == copy_of else "") for place in places
                              if place.path not in _TRIAL and (place.path not in _ENDED or os.path.lexists(place.path))
-                             # A setup made it, and it is there. Setups of attempts that run at once can each write it, so
+                             # A setup made it, now or earlier, and it is there. Setups that run at once can each write it, so
                              # what it holds, and which file it is, tells nothing.
-                             and not (place.path in _MADE and os.path.exists(place.path)))), "")
+                             and not (place.path in _SETUP and os.path.exists(place.path)))), "")
 
 
 def trial_commands(spec):
@@ -165,24 +167,27 @@ def trial_commands(spec):
 
     with _LOCK:
         known = set(_KNOWN)   # one that is known is only away for a while. An attempt beside this one can note it from now on
-        _ENDED.update(path for path in paths if path in _MADE)   # from now on it can go at any moment, also for an attempt beside this one
+        _ENDED.update(path for path in paths if path in _SETUP)   # from now on it can go at any moment, also for an attempt beside this one
+        _BUSY.append(1)
 
     def done():
         own, removed = [], []
         with _LOCK:
+            _BUSY.pop()
             for path in paths:
                 home = os.path.dirname(path) if os.path.basename(path) == "auth.json" else path
                 personal = home in (str(Path.home() / ".codex"), util.own_codex_home())
-                if os.path.lexists(path) and not there[path] and path not in known and changed(path):
-                    _ENDED.discard(path)
+                if os.path.lexists(path) and (not there[path] and path not in known or path in _SETUP) and changed(path):
                     (_MADE if personal else _TRIAL).add(path)
+                    if personal:
+                        _SETUP.add(path)
                 if path in _TRIAL:
                     own.append(path)
                 elif there[path] and not os.path.lexists(path):
                     removed.append(path)
                     _KNOWN.pop(path, None)   # it is no reason to refuse later attempts
                     _MADE.discard(path)
-                elif os.path.lexists(path):
+                elif os.path.lexists(path) and not _BUSY:   # else a teardown beside this one can still remove it
                     _ENDED.discard(path)
             return own, removed, [path for path in paths if path in _MADE]
     return done
@@ -192,6 +197,7 @@ def trial_sign_ins(paths, made=()):
     """For a later process: what trial_commands returned as own and made."""
     with _LOCK:
         for path in made:   # gone: a teardown can have removed it, of this attempt or of another
+            _SETUP.add(path)
             (_MADE if os.path.lexists(path) else _ENDED).add(path)
         for path in paths:
             _TRIAL.add(path)
@@ -212,7 +218,8 @@ def mounts_reach(words, base, places):
     """One of words, the mounts and arguments of a container, names a folder of this machine in which one of places lies, or
     the file itself."""
     files = [os.path.realpath(place.path) for place in places if not place.number]
-    for path in (part for word in words for part in re.split("[:,=]", str(word)) if part):
+    for path in (part for word in words
+                 for part in re.split("[:,=]", str(word).removeprefix("-v")) if part):   # docker also takes -v/folder:/place
         path = os.path.expanduser(path)
         if not os.path.isabs(path):
             if not path.startswith("."):

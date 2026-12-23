@@ -39,7 +39,9 @@ var signInPlaces = struct {
 	trial map[string]bool        // places that a command of the trial made: not the person's
 	made  map[string]bool        // the same in the person's own folder: looked after, until a command of the trial removes it
 	ended map[string]bool        // those that one removed
-}{known: map[string]SignInPlace{}, sums: map[[32]byte]bool{}, trial: map[string]bool{}, made: map[string]bool{}, ended: map[string]bool{}}
+	setup map[string]bool        // all that were ever in made: when one is written again, that is a setup's doing too
+	busy  int                    // commands of trials that run now
+}{known: map[string]SignInPlace{}, sums: map[[32]byte]bool{}, trial: map[string]bool{}, made: map[string]bool{}, ended: map[string]bool{}, setup: map[string]bool{}}
 
 // readSignIn reads what can be a sign-in: a regular file, not large.
 func readSignIn(file string) ([]byte, error) {
@@ -111,7 +113,7 @@ func WatchSignIns(sp M) (places []SignInPlace, away string) {
 				delete(signInPlaces.known, path)
 				known = false
 			}
-			if known && !signInPlaces.made[path] && (err != nil || now.Real != was.Real && was.Away("") != "") {
+			if known && !signInPlaces.setup[path] && (err != nil || now.Real != was.Real && was.Away("") != "") {
 				away = path
 			} else if err == nil {
 				signInPlaces.known[path] = now
@@ -172,13 +174,13 @@ func SignInAway(places []SignInPlace, copyOf, copied string) string {
 	return ""
 }
 
-// setupsOwn: a setup made it, and it is there. Setups of attempts that run at once
+// setupsOwn: a setup made it, now or earlier, and it is there. Setups of attempts that run at once
 // can each write it, so what it holds, and which file it is, tells nothing.
 func setupsOwn(path string) bool {
 	signInPlaces.mu.Lock()
 	defer signInPlaces.mu.Unlock()
 	_, err := os.Stat(path)
-	return signInPlaces.made[path] && err == nil
+	return signInPlaces.setup[path] && err == nil
 }
 
 func trialsOwn(path string) bool {
@@ -213,14 +215,16 @@ func TrialCommands(sp M) func() (own, removed, made []string) {
 		_, err := os.Lstat(path)
 		there[path] = err == nil
 		_, known[path] = signInPlaces.known[path] // then it is only away for a while. An attempt beside this one can note it from now on
-		if signInPlaces.made[path] {              // from now on it can go at any moment, also for an attempt beside this one
+		if signInPlaces.setup[path] {             // from now on it can go at any moment, also for an attempt beside this one
 			signInPlaces.ended[path] = true
 		}
 	}
+	signInPlaces.busy++
 	signInPlaces.mu.Unlock()
 	return func() (own, removed, made []string) {
 		signInPlaces.mu.Lock()
 		defer signInPlaces.mu.Unlock()
+		signInPlaces.busy--
 		for _, path := range paths {
 			_, err := os.Lstat(path)
 			home := path
@@ -228,9 +232,9 @@ func TrialCommands(sp M) func() (own, removed, made []string) {
 				home = filepath.Dir(path)
 			}
 			personal := home == filepath.Join(Home(), ".codex") || home == OwnCodexHome()
-			if err == nil && !there[path] && !known[path] && changedSince(path, began) {
-				if delete(signInPlaces.ended, path); personal {
-					signInPlaces.made[path] = true
+			if err == nil && (!there[path] && !known[path] || signInPlaces.setup[path]) && changedSince(path, began) {
+				if personal {
+					signInPlaces.made[path], signInPlaces.setup[path] = true, true
 				} else {
 					signInPlaces.trial[path] = true
 				}
@@ -241,7 +245,7 @@ func TrialCommands(sp M) func() (own, removed, made []string) {
 				removed = append(removed, path)
 				delete(signInPlaces.known, path) // it is no reason to refuse later attempts
 				delete(signInPlaces.made, path)
-			} else if err == nil {
+			} else if err == nil && signInPlaces.busy == 0 { // else a teardown beside this one can still remove it
 				delete(signInPlaces.ended, path)
 			}
 			if signInPlaces.made[path] {
@@ -267,6 +271,7 @@ func TrialSignIns(paths, made []string) {
 	signInPlaces.mu.Lock()
 	defer signInPlaces.mu.Unlock()
 	for _, path := range made {
+		signInPlaces.setup[path] = true
 		if _, err := os.Lstat(path); err == nil {
 			signInPlaces.made[path] = true
 		} else { // a teardown can have removed it, of this attempt or of another
@@ -320,6 +325,7 @@ func RenewedSince(file, copied string) bool {
 // folder of this machine in which one of places lies, or the file itself.
 func MountsReach(words []string, base string, places []SignInPlace) bool {
 	for _, word := range words {
+		word = strings.TrimPrefix(word, "-v") // docker also takes -v/folder:/place
 		for _, path := range strings.FieldsFunc(word, func(r rune) bool { return r == ':' || r == ',' || r == '=' }) {
 			if rest, home := strings.CutPrefix(path, "~"); home {
 				path = Home() + rest

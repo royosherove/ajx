@@ -1631,6 +1631,23 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 			result = nil
 		}
 	}
+	if o.Grace <= 0 {
+		o.Grace = 3 * time.Second
+	}
+	if lost == nil && !interrupted && !timedOut && o.ReapAfterExit {
+		// A child can still write the answer: it gets a moment, then it is ended too.
+		stdout.workerEnded()
+		stderr.workerEnded()
+		late, over := context.WithTimeout(ctx, o.Grace)
+		for _, c := range []*capture{stdout, stderr} {
+			select {
+			case <-c.done:
+			case <-c.full:
+			case <-late.Done():
+			}
+		}
+		over()
+	}
 	if lost == nil && (interrupted || timedOut || o.ReapAfterExit) {
 		if interrupted || timedOut {
 			result["exit_code"], result["timed_out"] = int64(-int(syscall.SIGKILL)), timedOut
@@ -1643,9 +1660,6 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 		if lost != nil && interrupted && !granted {
 			lost = errors.Join(ErrInterrupted, lost)
 		}
-	}
-	if o.Grace <= 0 {
-		o.Grace = 3 * time.Second
 	}
 	stdout.workerEnded()
 	stderr.workerEnded()

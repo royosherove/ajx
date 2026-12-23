@@ -30,7 +30,7 @@ class HeldSignInTest(unittest.TestCase):
         self.file.parent.mkdir()
         self.work.mkdir()
         self.file.write_text(sign_in(2))
-        for target, name, value in ((held_sign_in, "_KNOWN", {}), (held_sign_in, "_SUMS", set()), (held_sign_in, "_TRIAL", set()), (held_sign_in, "_MADE", set()), (held_sign_in, "_ENDED", set()), (util, "_ORIGINAL_FILES", {}), (util, "_SIGN_IN_NOTES", []), (util, "sign_in_files", lambda spec: [str(self.file)])):
+        for target, name, value in ((held_sign_in, "_KNOWN", {}), (held_sign_in, "_SUMS", set()), (held_sign_in, "_TRIAL", set()), (held_sign_in, "_MADE", set()), (held_sign_in, "_ENDED", set()), (held_sign_in, "_SETUP", set()), (held_sign_in, "_BUSY", []), (util, "_ORIGINAL_FILES", {}), (util, "_SIGN_IN_NOTES", []), (util, "sign_in_files", lambda spec: [str(self.file)])):
             patch = mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -102,6 +102,7 @@ class HeldSignInTest(unittest.TestCase):
                     held_sign_in._KNOWN.clear()
                     held_sign_in._TRIAL.clear()
                     held_sign_in._MADE.clear()
+                    held_sign_in._SETUP.clear()
                     self.file.unlink(missing_ok=True)
                     if before:
                         self.file.write_text(sign_in(2))
@@ -129,6 +130,7 @@ class HeldSignInTest(unittest.TestCase):
                 if attempt:   # another process does the teardown
                     held_sign_in._KNOWN.clear()
                     held_sign_in._MADE.clear()
+                    held_sign_in._SETUP.clear()
                     held_sign_in.trial_sign_ins([], made)
                     held_sign_in.watch({})
                 done = held_sign_in.trial_commands({})
@@ -157,11 +159,38 @@ class HeldSignInTest(unittest.TestCase):
             self.assertEqual((held_sign_in.away(places), held_sign_in.watch({})), ("", ([], "")))
             done()
 
+    def test_a_teardown_between_two_setups(self):
+        """The next setup finds the file of the last one there; a teardown removes it; then that setup writes it anew."""
+        shutil.rmtree(self.file.parent)
+
+        def write():
+            self.file.parent.mkdir(exist_ok=True)
+            self.file.write_text(sign_in(3))
+
+        with mock.patch.object(util, "own_codex_home", return_value=str(self.file.parent)):
+            first = held_sign_in.trial_commands({})
+            write()
+            first()
+            second, teardown = held_sign_in.trial_commands({}), held_sign_in.trial_commands({})
+            shutil.rmtree(self.file.parent)
+            teardown()
+            late = held_sign_in.trial_commands({})   # another teardown: it begins while no file is there
+            write()
+            self.assertEqual(second()[2], [str(self.file.parent), str(self.file)])
+            places, _ = held_sign_in.watch({})
+            shutil.rmtree(self.file.parent)
+            self.assertEqual(held_sign_in.away(places), "")
+            late()
+            self.assertEqual((held_sign_in.away(places), held_sign_in.watch({})), ("", ([], "")))
+            held_sign_in.trial_commands({})   # the setup of the next attempt: it is not done yet
+            write()
+            self.assertEqual(held_sign_in.away(places), "")
+
     def test_a_container_that_reaches_the_sign_in(self):
         places, _ = held_sign_in.watch({})
         home, base = str(self.file.parent), str(self.root / "trial")
         for words, reached in {(f"{home}:/h:ro",): True, (f"{self.root}:/h",): True, (f"{self.file}:/a",): True, ("../own:/h",): True,
-                               ("-v", f"{self.root}:/h"): True, (f"--mount=type=bind,source={home},target=/h",): True, ("/:/host",): True,
+                               ("-v", f"{self.root}:/h"): True, (f"-v{home}:/h:ro",): True, (f"--mount=type=bind,source={home},target=/h",): True, ("/:/host",): True,
                                (f"{self.work}:/w", "cache:/c", "--network", "none"): False, (f"{home}er:/h",): False, (): False}.items():
             with self.subTest(words):
                 self.assertEqual(held_sign_in.mounts_reach(words, base, places), reached)
