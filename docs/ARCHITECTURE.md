@@ -14,7 +14,7 @@ One registry (`plugins.py`) with four kinds, all discovered from `lib/ajx/builti
 
 | Kind | Contract (`base.py`) | Built in |
 |---|---|---|
-| harness | `execute(ctx)`, `narrate(ctx, prompt)`, `report(ctx, prompt, schema)`, `normalize(ctx, stage)`, `settings_env(env)` (env the harness applies from its own settings), `tool_shell(env)`; flags `can_resume`, `can_report`, `clean_supported`, `verified_live`, `strip_env`, `default_auth` | claude-code, kiro-cli (workers verified live); codex, gemini-cli, cursor-agent, copilot-cli (documented formats, unverified); `Declarative` from `[adapters.*]`. Reporter adapters have offline command/response tests; see [harness support](HARNESS-SUPPORT.md). |
+| harness | `execute(ctx)`, `narrate(ctx, prompt)`, `report(ctx, prompt, schema)`, `normalize(ctx, stage)`, `settings_env(env)` (env the harness applies from its own settings), `tool_shell(env)`; flags `can_resume`, `can_report`, `clean_supported`, `verified_live`, `strip_env`, `default_auth`, `takes` (which of `model`, `effort`, `permission_mode`, `permission_args` it passes on) | claude-code, kiro-cli (workers verified live); codex, gemini-cli, cursor-agent, copilot-cli (documented formats, unverified); `Declarative` from `[adapters.*]`. Reporter adapters have offline command/response tests; see [harness support](HARNESS-SUPPORT.md). |
 | auth | `env()`, `unset()`, `extra_args()`, `prepare(ctx)`, `problems()`, `identity(env)`, `model_vars(env)` (vars the model's access depends on), `isolates_config` | 18 types across providers; `env` generic |
 | runner | `wrap(argv, ctx, env)` | local, docker, wrapper |
 | check | `run(check, ctx) -> {passed, detail}` | shell, file_exists, http |

@@ -51,14 +51,18 @@ type Harness interface {
 
 // BaseHarness holds the class attributes and default behavior of a harness.
 type BaseHarness struct {
-	Self              Harness
-	PluginName        string
-	BinaryName        string
-	VersionArgv       []string
-	CanResume         bool // can re-enter the worker's own session to self-narrate
-	CanReport         bool // fresh reporting call with restricted tool permissions
-	CleanSupported    bool // can run with user skills/memory/MCP/instructions disabled
-	EnforcesBudget    bool // stops a worker at [trial] max_budget_usd
+	Self           Harness
+	PluginName     string
+	BinaryName     string
+	VersionArgv    []string
+	CanResume      bool // can re-enter the worker's own session to self-narrate
+	CanReport      bool // fresh reporting call with restricted tool permissions
+	CleanSupported bool // can run with user skills/memory/MCP/instructions disabled
+	EnforcesBudget bool // stops a worker at [trial] max_budget_usd
+	// Takes: which of the cell keys model, effort, permission_mode and
+	// permission_args it passes on; nil: it does not say (ajx then claims
+	// nothing about them).
+	Takes             []string
 	VerifiedLive      bool // validated against a real installed CLI
 	DefaultAuth       string
 	StripEnv          []string // env vars (or 'PREFIX*') coupling a child to a parent agent session

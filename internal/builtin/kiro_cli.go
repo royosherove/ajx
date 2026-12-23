@@ -41,6 +41,7 @@ func newKiroCli() plugin.Harness {
 	h.CanReport = true
 	h.VerifiedLive = true
 	h.DefaultAuth = "kiro-login"
+	h.Takes = []string{"model", "effort", "permission_args"}
 	h.Telemetry = "tool calls (no independent total), credits, arrival timestamps; no tokens"
 	return h
 }
@@ -52,8 +53,22 @@ func (h *KiroCli) CleanEnvErr(ctx *plugin.Ctx) (map[string]string, error) { retu
 
 func (h *KiroCli) CleanEnv(ctx *plugin.Ctx) map[string]string { return envOr(h.cleanEnv(ctx)) }
 
+// withPrompt adds the text to argv, or returns it as stdin. kiro-cli reads
+// standard input only with --no-interactive and without a prompt argument, and
+// with --no-interactive it denies a tool that is not trusted instead of asking
+// (https://kiro.dev/docs/cli/headless/). A second --no-interactive would be an
+// error.
+func withPrompt(argv []string, text string, headless bool) ([]string, *string) {
+	args, stdin := promptArgs(text)
+	if (headless || stdin != nil) && !util.Contains(argv, "--no-interactive") && !util.Contains(argv, "--non-interactive") {
+		argv = slices.Insert(slices.Clone(argv), 2, "--no-interactive") // before the cell's own args: they can hold "--"
+	}
+	return append(argv, args...), stdin
+}
+
 func (h *KiroCli) Execute(ctx *plugin.Ctx) (M, error) {
-	argv := []string{launchBinary(ctx, h), "chat", "--output-format", "stream-json", "--trust-all-tools"}
+	argv := []string{launchBinary(ctx, h), "chat", "--output-format", "stream-json"}
+	argv = append(argv, permissionArgs(ctx, "--trust-all-tools")...)
 	if m := cellStr(ctx, "model"); m != "" {
 		argv = append(argv, "--model", m)
 	}
@@ -67,12 +82,13 @@ func (h *KiroCli) Execute(ctx *plugin.Ctx) (M, error) {
 	if err != nil {
 		return nil, err
 	}
-	argv = append(append(append(argv, cellList(ctx, "args")...), extra...), ctx.PromptText)
+	argv, stdin := withPrompt(append(append(argv, cellList(ctx, "args")...), extra...), ctx.PromptText,
+		ctx.Cell["permission_args"] != nil)
 	env, err := h.cleanEnv(ctx)
 	if err != nil {
 		return nil, err
 	}
-	proc, err := run(h, launchContext(ctx), argv, "execute", plugin.RunOpts{ExtraEnv: env})
+	proc, err := run(h, launchContext(ctx), argv, "execute", plugin.RunOpts{StdinData: stdin, ExtraEnv: env})
 	if proc == nil {
 		return proc, err
 	}
@@ -111,8 +127,8 @@ func (h *KiroCli) Narrate(ctx *plugin.Ctx, prompt string) (M, error) {
 	if err != nil {
 		return nil, err
 	}
-	full := append(append([]string{}, argv...), prompt)
-	proc, err := run(h, launchContext(ctx), full, "narrate", plugin.RunOpts{ExtraEnv: env})
+	full, stdin := withPrompt(argv, prompt, false)
+	proc, err := run(h, launchContext(ctx), full, "narrate", plugin.RunOpts{StdinData: stdin, ExtraEnv: env})
 	if proc == nil {
 		return proc, err
 	}
@@ -134,8 +150,8 @@ func (h *KiroCli) Report(ctx *plugin.Ctx, prompt string, schema M) (M, error) {
 		argv = append(argv, "--effort", e)
 	}
 	argv = append(argv, restrictedAuthArgs(ctx)...)
-	full := append(append([]string{}, argv...), prompt)
-	proc, err := run(h, ctx, full, ctx.StageName, plugin.RunOpts{})
+	full, stdin := withPrompt(argv, prompt, false)
+	proc, err := run(h, ctx, full, ctx.StageName, plugin.RunOpts{StdinData: stdin})
 	if err != nil {
 		return nil, err
 	}

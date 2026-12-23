@@ -84,8 +84,9 @@ models = ["sonnet", "opus"]       # one cell per model: cc-sonnet, cc-opus (`--c
 config = "clean"
 auth = "bedrock-sandbox"
 # permission_mode = "bypassPermissions"   # claude-code only; default bypasses prompts (headless)
-# permission_args = ["--yolo"]             # codex/gemini-cli/cursor-agent/copilot-cli override of their auto-approve flag
-# effort = "high"
+# permission_args = ["--yolo"]             # every other built-in agent: these options in place of its auto-approve flag
+#                                          # ([] = no approval option at all; kiro-cli: ["--trust-tools=fs_read"])
+# effort = "high"                          # claude-code, codex, kiro-cli
 # args = []                                # extra harness args
 # env = {}                                 # extra worker env (values are not recorded)
 

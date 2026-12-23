@@ -235,8 +235,13 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 		r.doc["shell_syntax_warnings"] = strs(warnings)
 		plan, err := spec.RunPlan(sp, nil)
 		if err != nil {
-			return 2, err
+			return 1, err
 		}
+		settings := spec.CellWarnings(sp, plan)
+		for _, w := range settings {
+			r.line("    WARNING %s", w)
+		}
+		r.doc["cell_warnings"] = strs(settings)
 		for _, w := range spec.PortWarnings(sp, plan) {
 			r.line("    WARNING %s", w)
 		}
