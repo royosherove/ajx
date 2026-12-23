@@ -50,7 +50,8 @@ ajx doctor trials/my-cli/trial.toml
 ```
 
 `validate` must exit 0 and print `verify checks=1`. `doctor` should end with `READY`. Do not
-go on while it says `NOT READY`; tell the user what is missing, and show them any `WARNING`.
+go on while it says `NOT READY`; tell the user what is missing, and show them any `WARNING`
+and what the last line says was not checked.
 
 ## 4. Hand off to the user in the console
 

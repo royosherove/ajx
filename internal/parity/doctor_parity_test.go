@@ -429,6 +429,8 @@ func doctorCases() []doctorCase {
 		// A clean codex cell gets a copy of the sign-in: it is asked where it lies now.
 		{check: "copied sign-in", way: "it works", cells: copiedCells, task: taskWho, bins: codex, want: "READY",
 			says: "harness auth identity (model credentials): me from <dir>/saved\n"},
+		{check: "copied sign-in", way: "the task uses it too", cells: copiedCells, task: "identity_cmd = \"test -f ${CODEX_HOME:-@DIR@/saved}/auth.json && echo same\"\n" + plainSetup,
+			bins: codex, want: "READY", says: "task identity (worker tool shell, "},
 		{check: "copied sign-in", way: "it has ended", cells: strings.Replace(copiedCells, "echo me", "exit 3; echo", 1), task: setup, bins: codex, want: "NOT READY", code: 1,
 			says: "FAILED model identity check: exit 3\n"},
 		{check: "copied sign-in", way: "the task's account has nothing to do with it", cells: copiedCells, task: taskWho,

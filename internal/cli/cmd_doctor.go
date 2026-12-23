@@ -499,6 +499,7 @@ type cmdGroup struct {
 	tool      []util.M
 	ctx       *plugin.Ctx // an environment profile's; nil without one
 	container bool        // what runs in the environment cannot run here
+	copied    plugin.Auth // whose sign-in a run copies here; nil for none
 	before    string      // what prepare does before the preflight and doctor does not; "" for nothing
 }
 
@@ -886,6 +887,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			groups[key] = &cmdGroup{env: env, ctx: pctx, container: container}
 			if unsigned {
 				groups[key].before = copiesFirst
+				groups[key].copied, _ = spec.AuthFor(sp, cell, "")
 			}
 			groupOrder = append(groupOrder, key)
 		}
@@ -1159,8 +1161,12 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		if identCmd != "" && local && offline {
 			r.skip(id, "task_identity", "task identity", nil)
 		} else if identCmd != "" && local {
-			ti := once("tool\x00"+identCmd+"\x00"+shell+"\x00"+envSig(eff), func() any {
-				return envcheck.IdentityResult(ctx, identCmd, ws, eff, shell)
+			env := eff
+			if unsigned { // the task may use the account that a run copies
+				env, _ = savedSignInEnv(auth, eff)
+			}
+			ti := once("tool\x00"+identCmd+"\x00"+shell+"\x00"+envSig(env), func() any {
+				return envcheck.IdentityResult(ctx, identCmd, ws, env, shell)
 			}).(util.M)
 			checks["task_identity"] = ti
 			label := fmt.Sprintf("task identity (worker tool shell, %s): ", util.Str(checks["tool_shell"]))
@@ -1282,7 +1288,11 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			ws = g.ctx.Workspace
 		}
 		if identCmd != "" && !g.container {
-			res := envcheck.IdentityResult(ctx, identCmd, ws, g.env, "")
+			env := g.env
+			if g.copied != nil {
+				env, _ = savedSignInEnv(g.copied, env)
+			}
+			res := envcheck.IdentityResult(ctx, identCmd, ws, env, "")
 			gdoc["task_identity"] = identityDoc(res)
 			if !util.Truthy(res["ok"]) && signs != "" {
 				r.uncheck(scope, "command_task_identity", "task identity in the verify/teardown shell", nil,

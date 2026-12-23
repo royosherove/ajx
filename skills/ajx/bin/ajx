@@ -765,7 +765,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
         group = groups.setdefault(sig(env), {"env": env, "cells": [], "tool": [], "ctx": ctx,
                                              "container": container, "before": ""})
         if unsigned:
-            group["before"] = COPIES_FIRST
+            group["before"], group["copied"] = COPIES_FIRST, specmod.auth_for(spec, cell)
         elif ctx and specmod.agent_configuration_for(spec, cell):
             group["before"] = "a run first installs the agent configuration of this cell"
         group["cells"].append(cell["id"])
@@ -928,8 +928,9 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
         if ident_cmd and checks["local_runner"] and offline:
             _skip(skipped, cell["id"], "task identity")
         elif ident_cmd and checks["local_runner"]:
-            checks["task_identity"] = once(("tool", ident_cmd, view["shell"], sig(eff)),
-                                           lambda: envcheck.identity_result(ident_cmd, ws, eff, view["shell"]))
+            task_env = ask_env  # the task may use the account that a run copies
+            checks["task_identity"] = once(("tool", ident_cmd, view["shell"], sig(task_env)),
+                                           lambda: envcheck.identity_result(ident_cmd, ws, task_env, view["shell"]))
             label = f"task identity (worker tool shell, {checks['tool_shell']}): "
             if checks["task_identity"]["ok"]:
                 print(f"    {label}{checks['task_identity']['output']}")
@@ -994,7 +995,8 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
             continue
         ws = group["ctx"]["workspace"] if group["ctx"] else shared_ws
         if ident_cmd and not group["container"]:
-            res = envcheck.identity_result(ident_cmd, ws, group["env"])
+            copied = group.get("copied")
+            res = envcheck.identity_result(ident_cmd, ws, sign_in.saved_env(copied, group["env"])[0] if copied else group["env"])
             if not res["ok"] and signs:
                 _uncheck(unchecked, scope, "task identity in the verify/teardown shell",
                          f"{_failed_here(_why(res), res['output'], signs)}. The run does not ask it in this shell: "
