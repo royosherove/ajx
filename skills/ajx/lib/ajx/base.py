@@ -191,6 +191,18 @@ def empty_telemetry(**overrides):
     return out
 
 
+PLAIN_LINES = 2000
+
+
+def plain_output(raw_path, whole=False):
+    """final_text of an agent that prints plain text: what it printed, or its last PLAIN_LINES lines and how
+    many came before them. The capture at raw_path keeps every line."""
+    lines = [r.get("line", "") for r in read_jsonl(raw_path)]
+    before = 0 if whole else max(len(lines) - PLAIN_LINES, 0)
+    out = {"final_text": "\n".join(lines[before:])}
+    return {**out, "final_text_lines_before": before} if before else out
+
+
 def tool_event(tid, name, raw_input, at, message_id=None):
     return {"kind": "tool", "tool_use_id": tid, "name": name, "input": summarize_input(raw_input),
             "input_raw": raw_input, "at": at, "end": None, "is_error": None, "output": "",
@@ -566,5 +578,5 @@ def which(binary):
 
 
 __all__ = ["AWS_CREDENTIAL_ENV", "Harness", "Auth", "Runner", "Check", "Path", "auth_args", "excerpt", "empty_telemetry",
-           "fill", "finish_tool", "probe_command", "probe_failure", "read_jsonl", "resolve", "stream_records", "summarize_input", "text_event",
+           "fill", "finish_tool", "plain_output", "probe_command", "probe_failure", "read_jsonl", "resolve", "stream_records", "summarize_input", "text_event",
            "tool_event", "unchecked_probe", "version_of", "which"]

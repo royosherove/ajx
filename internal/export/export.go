@@ -62,7 +62,8 @@ const (
 )
 
 // Outside are files the bundle does not carry: links to them become their text.
-var Outside = []string{"run.json", "verify.json", "environment.json", "agent-configuration.json", "../../index.html"}
+var Outside = []string{"run.json", "verify.json", "environment.json", "agent-configuration.json",
+	"final-message.txt", "execute.raw.jsonl", "journey.md", "../../index.html"}
 
 // Error is a run that cannot be exported; the message says why and names the path.
 type Error struct{ Msg string }

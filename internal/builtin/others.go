@@ -95,7 +95,7 @@ func (h *GeminiCli) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs [
 		"gemini-cli reads ~/.gemini config; cannot be made clean"}
 	calls := map[string]M{}
 	events := []any{}
-	var buf []string
+	var buf, texts []string
 	var bufAt any
 	var result M
 	toolIDs := map[string]bool{}
@@ -124,6 +124,7 @@ func (h *GeminiCli) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs [
 		}
 		if len(buf) > 0 && t != "message" {
 			events = append(events, s.textEvent(strings.Join(buf, ""), bufAt, nil))
+			texts = append(texts, pyStrip(strings.Join(buf, "")))
 			buf, bufAt = nil, nil
 		}
 		switch t {
@@ -141,14 +142,9 @@ func (h *GeminiCli) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs [
 	}
 	if len(buf) > 0 {
 		events = append(events, s.textEvent(strings.Join(buf, ""), bufAt, nil))
+		texts = append(texts, pyStrip(strings.Join(buf, "")))
 	}
 	out["events"] = events
-	var texts []string
-	for _, e := range events {
-		if em := e.(M); em["kind"] == "text" {
-			texts = append(texts, util.S(em["text"]))
-		}
-	}
 	switch {
 	case len(texts) == 0:
 		out["final_text"] = ""
@@ -292,6 +288,7 @@ func (h *CursorAgent) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs
 		"limitations": []any{"cursor-agent adapter not verified live by ajx tests", "cursor-agent exposes no token counts"}})
 	calls := map[string]M{}
 	events := []any{}
+	var texts []string
 	for _, r := range s.records(rawPath(ctx.RunDir, stage)) {
 		ev := r.evMap()
 		if !util.Truthy(ev) {
@@ -317,6 +314,7 @@ func (h *CursorAgent) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs
 			}
 			if text := strings.Join(parts, ""); pyStrip(text) != "" {
 				events = append(events, s.textEvent(text, r.at, nil))
+				texts = append(texts, pyStrip(text))
 			}
 		case "tool_call":
 			cid := ev["call_id"]
@@ -363,14 +361,11 @@ func (h *CursorAgent) Normalize(ctx *plugin.Ctx, stage string, excludeMessageIDs
 	} else {
 		out["tool_status"] = "unavailable"
 	}
-	if stage == "narrate" && !util.Truthy(out["final_text"]) {
-		var texts []string
-		for _, e := range events {
-			if em := e.(M); em["kind"] == "text" {
-				texts = append(texts, util.S(em["text"]))
-			}
-		}
+	if len(texts) > 0 && !util.Truthy(out["final_text"]) {
 		out["final_text"] = strings.Join(texts, "\n")
+		if stage == "execute" {
+			out["final_text"] = texts[len(texts)-1]
+		}
 	}
 	return out, nil
 }

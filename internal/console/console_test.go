@@ -2119,3 +2119,11 @@ func (d *demo) terminalRun(trial string) (string, *exec.Cmd) {
 	_ = writePrivate(filepath.Join(out, ".lock"), M{"pid": sleeper.Process.Pid, "host": hostname(), "at": util.Now()})
 	return out, sleeper
 }
+
+func TestEndsShowsHowTheTextEnds(t *testing.T) {
+	const end = "NOT DONE: the deploy step failed"
+	got := ends("Begin "+strings.Repeat("é ", 500)+end, 400)
+	if !strings.HasPrefix(got, "Begin ") || !strings.HasSuffix(got, end) || !strings.Contains(got, " […] ") || util.RuneLen(got) != 400 {
+		t.Fatalf("%q", got)
+	}
+}

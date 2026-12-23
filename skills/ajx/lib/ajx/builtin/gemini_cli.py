@@ -48,7 +48,7 @@ class GeminiCli(Harness):
         out = empty_telemetry(timestamp_source="gemini event timestamps (fallback: arrival)",
                               limitations=["gemini-cli adapter not verified live by ajx tests",
                                            "gemini-cli reads ~/.gemini config; cannot be made clean"])
-        calls, events, buf, buf_at, result, tool_ids = {}, [], [], None, None, set()
+        calls, events, texts, buf, buf_at, result, tool_ids = {}, [], [], [], None, None, set()
         for at, ev, _ in stream_records(ctx["run_dir"] / f"{stage}.raw.jsonl"):
             if not ev:
                 continue
@@ -64,6 +64,7 @@ class GeminiCli(Harness):
                 continue
             if buf and t != "message":
                 events.append(text_event("".join(buf), buf_at))
+                texts.append("".join(buf).strip())
                 buf, buf_at = [], None
             if t == "tool_use":
                 tid = ev.get("tool_id")
@@ -77,8 +78,8 @@ class GeminiCli(Harness):
                 result = ev
         if buf:
             events.append(text_event("".join(buf), buf_at))
+            texts.append("".join(buf).strip())
         out["events"] = events
-        texts = [e["text"] for e in events if e["kind"] == "text"]
         out["final_text"] = (texts[-1] if stage == "execute" else "\n".join(texts)) if texts else ""
         if result:
             stats = result.get("stats") or {}

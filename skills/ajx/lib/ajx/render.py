@@ -17,6 +17,7 @@ except ImportError:  # no kernel file lock on this platform
     fcntl = None
 
 from . import __version__, envcheck, inputfiles, mdlite, plugins, report_ui
+from .evidence import FINAL_MESSAGE_FILE, final_message
 from .spec import SpecError
 from .util import SKILL_ROOT, now, read_json, sha256_bytes, sha256_file, skill_fingerprint, write_json
 
@@ -31,10 +32,14 @@ def _fmt(v, unit=""):
     return f"{v}{unit}"
 
 
+def _short_text(text, limit):
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
 def _cell(value, limit=None):
     """Markdown table cell: no pipes or newlines, optional truncation."""
     text = re.sub(r"\s+", " ", str(value if value is not None else "")).replace("|", "\\|").strip()
-    return text if not limit or len(text) <= limit else text[: limit - 1] + "…"
+    return _short_text(text, limit) if limit else text
 
 
 def _run_sort_key(path):
@@ -135,6 +140,24 @@ def profile_artifacts(run_dir):
         if (Path(run_dir) / filename).is_file()}
 
 
+def declare(run, run_dir, tel):
+    """The agent's last words on the run's record; a text too long for a page is whole in a file of its own."""
+    shown, whole, before = final_message(tel)
+    if not whole:   # nothing captured, or no telemetry any more
+        run.setdefault("task_outcome_declared", None)
+        return
+    run["task_outcome_declared"] = shown
+    run.pop("final_message", None)
+    path = Path(run_dir) / FINAL_MESSAGE_FILE
+    if shown != whole:
+        path.write_text(whole + "\n", encoding="utf-8")
+    else:
+        path.unlink(missing_ok=True)
+    if shown != whole or before:
+        run["final_message"] = {"characters": len(whole), "file": FINAL_MESSAGE_FILE if shown != whole else None,
+                                "earlier_lines": before}
+
+
 def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
     run_dir = Path(run_dir)
     env = read_json(run_dir / "environment.json", {})
@@ -216,7 +239,6 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
                         "authorized_operations": ["all tool calls auto-approved in an unnamed workspace"]},
         "task_started_at": ex.get("started_at"), "task_stopped_at": ex.get("stopped_at"),
         "task_stop_reason": ex.get("stop_reason"),
-        "task_outcome_declared": (tel.get("final_text") or "")[:2000] or None,
         "task_outcome_verified": envcheck.task_outcome(verify.get("outcome"), state),
         "verification_scope": f"{problem + '; ' if problem else ''}{verify.get('passed', 0)}/{verify.get('total', 0)} ajx checks passed; "
                               + "; ".join(c["name"] for c in verify.get("checks", [])) if verify.get("checks") else "no checks defined",
@@ -237,6 +259,7 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
                       **profile_artifacts(run_dir)},
         "limitations": limitations,
     }
+    declare(run, run_dir, tel)
     write_json(run_dir / "run.json", run)
     return run
 
@@ -486,6 +509,7 @@ def run_report(run_dir, changed_since=""):
         run["task_outcome_verified"] = envcheck.task_outcome(run["task_outcome_verified"], state)
         run["verification_scope"] = f"{envcheck.worker_problem(state)}; {run.get('verification_scope')}"
     run.update(profile_records(run_dir, state, existing=run))
+    declare(run, run_dir, tel)
     run.pop("changed_since_this_run", None)
     if changed_since:
         run["changed_since_this_run"] = changed_since
@@ -535,7 +559,7 @@ def _cell_row(run_dir):
         "config": run.get("agent", {}).get("settings", {}).get("config"), "auth": run.get("auth", {}).get("type"),
         "runner": run.get("runner"),
         "product_version": run.get("product", {}).get("version"),
-        "declared": (run.get("task_outcome_declared") or "")[:160], "verified": verified,
+        "declared": _short_text(run.get("task_outcome_declared") or "", 160), "verified": verified,
         "worker_problem": envcheck.worker_problem(state) if verified == "worker_failed" else None,
         "stop_reason": run.get("task_stop_reason"), "elapsed_seconds": s.get("elapsed_seconds"),
         "tool_calls": s.get("tool_calls"), "tool_status": s.get("tool_status"), "failed_tool_calls": s.get("failed_tool_calls"),

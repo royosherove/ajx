@@ -32,7 +32,8 @@ ATTEMPT_LABEL = "/agent-home/attempt"
 ROOT_LABEL = "/agent-home/attempts"   # the workspace root itself, when it appears without an attempt below it
 HOME_LABEL = "~"
 # Files the bundle does not carry: links to them become their text.
-OUTSIDE = ("run.json", "verify.json", "environment.json", "agent-configuration.json", "../../index.html")
+OUTSIDE = ("run.json", "verify.json", "environment.json", "agent-configuration.json", "final-message.txt",
+           "execute.raw.jsonl", "journey.md", "../../index.html")
 
 _HEX_DIR = r"[0-9a-f]{6,}"
 # A path match may not continue into a longer name (/srv/people/me must not match /srv/people/meredith or

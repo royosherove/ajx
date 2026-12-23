@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -54,12 +55,12 @@ func TestNarrationAPreambleBeforeTheHeadingIsDropped(t *testing.T) {
 }
 
 func TestNarrationEveryRejectionHasALogReason(t *testing.T) {
-	for _, k := range []string{"safety_stop", "no_journey_heading", "empty_or_short"} {
+	for _, k := range []string{"safety_stop", "no_journey_heading", "empty_or_short", "cut_short"} {
 		if NarrationRejected[k] == "" {
 			t.Fatal(k)
 		}
 	}
-	if len(NarrationRejected) != 3 {
+	if len(NarrationRejected) != 4 {
 		t.Fatal(NarrationRejected)
 	}
 }
@@ -88,5 +89,16 @@ func TestTaskInputsRecordTOMLDatesAsPythonText(t *testing.T) {
 	want := []any{"03:04:05.600000", "2026-01-02 03:04:05.600000", "2026-01-02 03:04:05.600000+05:30", "2026-01-02 03:04:05.600000+00:00"}
 	if setup["when"] != "2026-01-01" || util.PyJSON(setup["at"]) != util.PyJSON(want) {
 		t.Fatalf("%v", setup)
+	}
+}
+
+func TestNarrationMadeOfCutTextEventsIsRejected(t *testing.T) {
+	event := plugin.TextEvent("# Journey: x\n\n"+strings.Repeat("detail ", 400), nil, nil)
+	tel := M{"events": []any{event}}
+	if got := NarrationRejection(event["text"].(string), tel); got != "cut_short" {
+		t.Fatalf("got %q", got)
+	}
+	if got := NarrationRejection("# Journey: x\n\n"+strings.Repeat("detail ", 400), tel); got != "" {
+		t.Fatalf("a whole account is rejected: %q", got)
 	}
 }
