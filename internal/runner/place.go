@@ -46,7 +46,7 @@ func madeIn(runDir string, state, sp M) string {
 	// Prepared only. The plan names the trial file; an output folder inside the trial folder came along with it.
 	plan := util.ReadMap(filepath.Join(filepath.Dir(filepath.Dir(runDir)), "matrix-plan.json"))
 	was, is := util.S(plan["trial_file"]), util.S(sp["path"])
-	if first := firstOf(runDir, state, was); first != "" {
+	if first := firstOf(runDir, state, plan); first != "" {
 		return first
 	}
 	if !util.Truthy(state["paths"]) || was == "" || is == "" {
@@ -60,23 +60,39 @@ func madeIn(runDir string, state, sp M) string {
 }
 
 // firstOf finds the run folder that runDir was copied from beside the trial file
-// was, under any end of runDir's own path or in the default place: the one that
-// holds the same attempt (its token). "": there is none, or only this one.
-func firstOf(runDir string, state M, was string) string {
-	here, token := resolvePath(runDir), util.S(state["run_token"])
-	if was == "" || token == "" {
+// that plan names: under any end of runDir's own path, or in the default place.
+// "": there is none, or only this one.
+func firstOf(runDir string, state, plan M) string {
+	was := util.S(plan["trial_file"])
+	if was == "" || util.S(state["run_token"]) == "" {
 		return ""
 	}
-	parts := strings.Split(here, string(filepath.Separator))
-	for i := max(len(parts)-3, 0); i > 0; i-- {
-		for _, base := range []string{"", "ajx-reports"} {
-			first := resolvePath(filepath.Join(append([]string{filepath.Dir(was), base}, parts[i:]...)...))
-			if first != here && util.S(util.ReadMap(filepath.Join(first, "state.json"))["run_token"]) == token {
-				return first
-			}
+	parts := strings.Split(resolvePath(runDir), string(filepath.Separator))
+	reports := filepath.Join(filepath.Dir(was), "ajx-reports")
+	places := []string{filepath.Join(reports, util.S(plan["product"]), util.S(plan["trial_id"]), "runs", filepath.Base(runDir))}
+	for i := len(parts) - 3; i > 0; i-- {
+		end := filepath.Join(parts[i:]...)
+		places = append(places, filepath.Join(filepath.Dir(was), end), filepath.Join(reports, end))
+	}
+	for _, first := range places {
+		if sameAttempt(first, runDir, state) {
+			return resolvePath(first)
 		}
 	}
 	return ""
+}
+
+// sameAttempt: first is another folder than runDir (not the same one under
+// another path) and holds the attempt of state, told by its token.
+func sameAttempt(first, runDir string, state M) bool {
+	return !sameFolder(first, runDir) && util.S(state["run_token"]) != "" &&
+		util.S(util.ReadMap(filepath.Join(first, "state.json"))["run_token"]) == util.S(state["run_token"])
+}
+
+func sameFolder(a, b string) bool {
+	one, err1 := os.Stat(a)
+	two, err2 := os.Stat(b)
+	return err1 == nil && err2 == nil && os.SameFile(one, two)
 }
 
 // locate compares a run folder with the one its state was made in. from is that
@@ -111,8 +127,8 @@ func MadeElsewhere(runDir string, state M) bool {
 // other folder, which may be healthy: nobody may be told to end that.
 func CopiedAttempt(runDir string, state M) string {
 	from, copied := locate(runDir, state, nil)
-	if !copied || util.S(util.Get(state, "place", "ino")) == "" && !lexists(from) {
-		return "" // an older ajx kept only the path: with nothing there, this folder was renamed or moved
+	if !copied || util.S(util.Get(state, "place", "ino")) == "" && !sameAttempt(from, runDir, state) {
+		return "" // an older ajx kept only the path: without the attempt there, this folder was renamed or moved
 	}
 	here := resolvePath(runDir)
 	mine := "Its worker and what its setup made belong to that folder, so there is nothing to stop or clean up here."

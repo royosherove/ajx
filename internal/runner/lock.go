@@ -232,7 +232,7 @@ func lockCopied(path string, record M) bool {
 	for _, run := range runs {
 		dir := filepath.Join(out, "runs", run.Name())
 		made := madeIn(dir, util.ReadMap(filepath.Join(dir, "state.json")), nil)
-		if first := filepath.Dir(filepath.Dir(made)); made != "" && first != out &&
+		if first := filepath.Dir(filepath.Dir(made)); made != "" && !sameFolder(first, out) &&
 			util.PyJSON(util.ReadMap(filepath.Join(first, ".lock"))) == util.PyJSON(record) {
 			return true
 		}

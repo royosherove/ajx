@@ -100,6 +100,18 @@ func TestParityStatusAlwaysAnswers(t *testing.T) {
 		if res := runCLI(t, impl, base, "status", filepath.Join(renamed, "out")); !strings.Contains(res.stdout, "a-r1 was abandoned during execute") {
 			t.Errorf("%s: a renamed folder of an older ajx\n%s", impl, res.stdout)
 		}
+		// Nor when a new folder with another attempt has the old name now.
+		other := util.Copy(state)
+		other["run_token"] = "another"
+		if err := util.WriteJSON(file, other); err != nil {
+			t.Fatal(err)
+		}
+		if res := runCLI(t, impl, base, "status", filepath.Join(renamed, "out")); !strings.Contains(res.stdout, "a-r1 was abandoned during execute") {
+			t.Errorf("%s: a renamed folder of an older ajx beside a new one of its old name\n%s", impl, res.stdout)
+		}
+		if err := os.RemoveAll(first); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.Rename(renamed, first); err != nil {
 			t.Fatal(err)
 		}

@@ -680,7 +680,7 @@ def lock_copied(path, info):
         except (OSError, ValueError, AttributeError, TypeError):
             continue
         first = Path(made).parent.parent if made else out
-        if first != out and _lock_record(first / ".lock") == info:
+        if not _same_folder(first, out) and _lock_record(first / ".lock") == info:
             return True
     return False
 
@@ -1458,27 +1458,42 @@ def _made_in(run_dir, state, spec=None):
         plan = read_json(Path(run_dir).parent.parent / "matrix-plan.json", {})
     except (OSError, ValueError):
         plan = {}
-    was, here = (plan if isinstance(plan, dict) else {}).get("trial_file"), Path(os.path.realpath(run_dir))
-    if was and (first := _first_of(here, state, Path(was).parent)):
+    plan = plan if isinstance(plan, dict) else {}
+    was, here = plan.get("trial_file"), Path(os.path.realpath(run_dir))
+    if first := _first_of(run_dir, state, plan):
         return first
     if not state.get("paths") or not was or not spec or not here.is_relative_to(Path(spec["path"]).parent):
         return ""
     return os.path.realpath(Path(was).parent / here.relative_to(Path(spec["path"]).parent))
 
 
-def _first_of(here, state, trial_dir):
-    """The run folder that `here` was copied from beside the trial file, under any end of its own path or in the default
-    place: the one that holds the same attempt (its token). "": there is none, or only this one."""
-    token = state.get("run_token")
-    for start in range(len(here.parts) - 3, 0, -1) if token else ():
-        for base in (trial_dir, trial_dir / "ajx-reports"):
-            first = os.path.realpath(base.joinpath(*here.parts[start:]))
-            try:
-                if first != str(here) and read_json(Path(first) / "state.json", {}).get("run_token") == token:
-                    return first
-            except (OSError, ValueError, AttributeError):
-                pass
-    return ""
+def _first_of(run_dir, state, plan):
+    """The run folder that run_dir was copied from beside the trial file that plan names: under any end of its own path,
+    or in the default place. "": there is none, or only this one."""
+    if not plan.get("trial_file") or not state.get("run_token"):
+        return ""
+    parts, beside = Path(os.path.realpath(run_dir)).parts, Path(plan["trial_file"]).parent
+    places = [beside / "ajx-reports" / str(plan.get("product")) / str(plan.get("trial_id")) / "runs" / parts[-1]]
+    for start in range(len(parts) - 3, 0, -1):
+        places += [beside.joinpath(*parts[start:]), beside.joinpath("ajx-reports", *parts[start:])]
+    return next((os.path.realpath(first) for first in places if _same_attempt(first, run_dir, state)), "")
+
+
+def _same_attempt(first, run_dir, state):
+    """`first` is another folder than run_dir (not the same one under another path) and holds the attempt of `state`,
+    told by its token."""
+    try:
+        return bool(state.get("run_token")) and not _same_folder(first, run_dir) \
+            and read_json(Path(first) / "state.json", {}).get("run_token") == state["run_token"]
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def _same_folder(one, two):
+    try:
+        return os.path.samefile(one, two)
+    except OSError:
+        return False
 
 
 def _locate(run_dir, state, spec=None):
@@ -1503,8 +1518,8 @@ def copied_attempt(run_dir, state):
     Its records name the worker of the other folder, which may be healthy: nobody may be told to end that."""
     made, copied = _locate(run_dir, state)
     place = state.get("place")
-    if not copied or not (isinstance(place, dict) and place.get("ino")) and not os.path.lexists(made):
-        return ""  # an older ajx kept only the path: with nothing there, this folder was renamed or moved
+    if not copied or not (isinstance(place, dict) and place.get("ino")) and not _same_attempt(made, run_dir, state):
+        return ""  # an older ajx kept only the path: without the attempt there, this folder was renamed or moved
     here, where = os.path.realpath(run_dir), made
     mine = "Its worker and what its setup made belong to that folder, so there is nothing to stop or clean up here."
     next_ = "How it goes there: ajx status '" + str(Path(made).parent.parent).replace("'", "'\"'\"'") + "'"
