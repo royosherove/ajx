@@ -140,7 +140,8 @@ class StatusWithoutSecretsTest(OfflineTrialCase):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             code = cli().main(["status", *argv])
         self.assertEqual(code, 0, out.getvalue())
-        return out.getvalue().splitlines()[1:]
+        # these folders are made by hand, without the record of a run
+        return [line for line in out.getvalue().splitlines()[1:] if "an older ajx made the attempts" not in line]
 
     def test_status_before_any_run_names_the_trial_file_of_a_trial_folder(self):
         path = bedrock_trial(self.root, auth_env=self.REFERENCES)
