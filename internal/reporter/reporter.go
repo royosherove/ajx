@@ -255,14 +255,11 @@ func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, sch
 		held := func() error {
 			why := util.SignInAway(places, "", "")
 			if why == "" {
-				copies, unread := util.CopiesIn(ctx.Workspace, places, nil, util.SignInContent(filepath.Join(ctx.ConfigDir, "auth.json")))
+				copies := util.CopiesIn(ctx.Workspace, places, util.SignInContent(filepath.Join(ctx.ConfigDir, "auth.json")))
 				if err := util.RemoveCopies(copies); err != nil {
 					util.TellSignIn(err.Error())
 				} else if len(copies) > 0 {
 					util.TellSignIn("An agent copied your Codex sign-in into the folder of a report call. ajx took the copy out: " + strings.Join(copies, ", ") + ".")
-				}
-				if len(unread) > 0 {
-					util.TellSignIn("ajx could not look for a copy of your Codex sign-in in this, which a report call left: " + strings.Join(unread, ", ") + ".")
 				}
 				return os.Remove(filepath.Join(ctx.Workspace, AtWork))
 			}

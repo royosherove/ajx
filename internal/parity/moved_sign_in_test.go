@@ -29,7 +29,6 @@ func TestParityMovedSignIn(t *testing.T) {
 		first     string // the stages of a run before that one
 		then      string // what the person does after the run
 		before    string // and before it
-		unread    bool   // ajx cannot look into it, so the workspace waits for the person
 		api       bool   // the reporter has a key of the API, so its calls get no copy
 	}{
 		{name: "into the workspace", act: `mv "$OWN" auth.json`},
@@ -47,10 +46,6 @@ func TestParityMovedSignIn(t *testing.T) {
 		{name: "its folder by a report call", act: `mv "$(dirname "$OWN")" "$CODEX_HOME/dot"; mkdir "$(dirname "$OWN")"`, stage: "extract"},
 		{name: "a copy", act: `cp "$OWN" auth.json; cp "$CODEX_HOME/auth.json" b`, stays: true},
 		{name: "a copy in a closed folder", act: `mkdir shut; cp "$OWN" shut/x; chmod 0 shut/x shut`, stays: true},
-		{name: "a renewed copy in a kept workspace", act: `sed -i.old s/2099-01-01/2099-03-03/ "$CODEX_HOME/auth.json"; rm "$CODEX_HOME/auth.json.old"; mkdir b; cp "$CODEX_HOME/auth.json" b/`,
-			more: []string{"--keep-workspace"}, stays: true},
-		{name: "a closed copy that ajx may not open", act: `cp "$OWN" x; ln x y; chmod 0 x`, stays: true, unread: true,
-			then: `echo '{"auth_mode":"chatgpt","tokens":{"refresh_token":"NEW"},"last_refresh":"2099-01-02T00:00:00Z"}' > "$OWN"`},
 		{name: "a second name", act: `ln "$OWN" x`, stays: true},
 		{name: "by a report call", act: `mv "$OWN" auth.json`, stage: "extract"},
 		{name: "by a report call over its copy", act: `mv -f "$OWN" "$CODEX_HOME/auth.json"`, stage: "extract"},
@@ -181,18 +176,10 @@ config = "clean"
 						}
 						return nil
 					})
-					if signIns == 0 && !c.unread || mine == 0 {
+					if signIns == 0 || mine == 0 {
 						t.Errorf("%s: the sign-in is there %d times, the person's settings %d times\n%s", when, signIns, mine, out)
 					}
 					if !ended {
-						return
-					}
-					if c.unread {
-						_, gone := os.Lstat(at("repo/t/ajx-reports/p/t/runs/c-r1/workspace"))
-						stored := gone == nil
-						if first := when == "the run"; code != 0 || stored == first || first && !strings.Contains(out, "could not look for a copy of your Codex sign-in in all of it") {
-							t.Errorf("%s: exit %d, stored %v\n%s", when, code, stored, out)
-						}
 						return
 					}
 					data, err := os.ReadFile(at("home/.codex/auth.json"))
@@ -238,11 +225,7 @@ config = "clean"
 				}
 				next := map[string]string{"py": "go", "go": "py"}[which]
 				for _, cli := range []string{next, which} {
-					var more []string
-					if c.unread {
-						more = []string{"--stages", "archive,render"}
-					}
-					code, out = ajx(cli, more...)
+					code, out = ajx(cli)
 					look("the next run, by "+cli, out, code, true)
 				}
 				if !c.stays { // the person looks, puts it back and deletes the note

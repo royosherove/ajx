@@ -86,12 +86,10 @@ def _end_call(spec, ctx, private, places, place, made, failed=None):
             raise held
         return
     try:
-        copies, unread = held_sign_in.copies_in(ctx["workspace"], places, (), held_sign_in.content(os.path.join(ctx["config_dir"], "auth.json")))
+        copies = held_sign_in.copies_in(ctx["workspace"], places, held_sign_in.content(os.path.join(ctx["config_dir"], "auth.json")))
         held_sign_in.remove_copies(copies)
         if copies:
             tell_sign_in("An agent copied your Codex sign-in into the folder of a report call. ajx took the copy out: " + ", ".join(copies) + ".")
-        if unread:
-            tell_sign_in("ajx could not look for a copy of your Codex sign-in in this, which a report call left: " + ", ".join(unread) + ".")
     except RuntimeError as exc:
         tell_sign_in(str(exc))
     with contextlib.suppress(OSError):

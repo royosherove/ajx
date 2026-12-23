@@ -207,76 +207,25 @@ def content(file):
         return b""
 
 
-def open_tree(root, least):
-    """Let the caller read what is theirs in the tree and was closed to them too. Whether it changed something. least: the
-    rights that a folder needs; with 0o500 a read-only one keeps its mode."""
-    changed = False
-    if os.path.islink(root):  # os.walk would follow it, perhaps to the person's own files
-        return changed
-
-    def unlock(path):
-        nonlocal changed
-        try:
-            info = os.lstat(path)
-            mode = info.st_mode  # a file with a second name can be the person's file elsewhere
-            need = least if stat.S_ISDIR(mode) else 0o400 if stat.S_ISREG(mode) and info.st_nlink < 2 else 0
-            if mode & need != need:
-                os.chmod(path, stat.S_IMODE(mode) | (0o700 if stat.S_ISDIR(mode) else need))
-                changed = True
-        except OSError:
-            pass
-
-    unlock(root)
-    for folder, dirs, files in os.walk(root):  # a folder must be readable before the walk lists it
-        for name in dirs + files:
-            unlock(os.path.join(folder, name))
-    return changed
-
-
-def _looks_like_sign_in(data):
-    """data has the form of a Codex sign-in."""
-    try:
-        form = json.loads(data)
-    except (ValueError, RecursionError):
-        return False
-    return isinstance(form, dict) and bool(form.get("tokens") and isinstance(form["tokens"], dict)
-                                           or form.get("OPENAI_API_KEY") and isinstance(form["OPENAI_API_KEY"], str))
-
-
-def copies_in(folder, places, before, *contents):
-    """(copies, unread): the files in folder with one of contents, or with what a sign-in had while this process looked. It
-    follows no link, and leaves out the sign-in in its place. unread is what it could not look into. In what an earlier look
-    could not read (before) the form of a sign-in is enough: what it held then may be known no more."""
+def copies_in(folder, places, *contents):
+    """The files in folder with one of contents, or with what a sign-in had while this process looked. It follows no link,
+    and leaves out the sign-in in its place."""
     with _LOCK:
         sums = set(_SUMS)
-    copies, unread, own = [], [], {place.real for place in places} | {os.path.realpath(place.path) for place in places}
+    copies, own = [], {place.real for place in places} | {os.path.realpath(place.path) for place in places}
     if os.path.islink(folder):   # an agent put it there: it can lead to the person's own folder
-        return copies, unread
+        return copies
     for data in [*contents, *(content(place.path) for place in places if not place.number)]:
         if len(data) >= 20:   # "{}" is not known by its content
             sums.add(_sum(data))
-    if not sums and not before:
-        return copies, unread
-    open_tree(folder, 0o500)   # a copy that the agent closed would be missed, and then stored
-
-    def closed(exc):
-        if isinstance(exc, PermissionError):
-            unread.append(exc.filename)
-    for at, _, names in os.walk(folder, onerror=closed):
+    for at, _, names in os.walk(folder) if sums else ():
         for name in names:
             path = os.path.join(at, name)
-            try:
+            with suppress(OSError):
                 info = os.lstat(path)
-                if not stat.S_ISREG(info.st_mode) or not 20 <= info.st_size <= 1 << 20:
-                    continue
-                data = _read(path)
-            except OSError as exc:
-                closed(OSError(exc.errno, exc.strerror, path))
-                continue
-            doubtful = any(path == one or path.startswith(one + "/") for one in before)
-            if (_sum(data) in sums or doubtful and _looks_like_sign_in(data)) and os.path.realpath(path) not in own:
-                copies.append(path)
-    return copies, unread
+                if stat.S_ISREG(info.st_mode) and 20 <= info.st_size <= 1 << 20 and _sum(_read(path)) in sums and os.path.realpath(path) not in own:
+                    copies.append(path)
+    return copies
 
 
 def remove_copies(copies):
@@ -400,7 +349,7 @@ class Holder:
         if missing:
             raise RuntimeError(f"no attempt was started: your Codex sign-in was there when ajx started, and is not now: {missing}")
         self._note_sign_ins(places)
-        for key in ("sign_in_copy_of", "sign_ins_gone", "sign_in_copies", "sign_in_unread"):
+        for key in ("sign_in_copy_of", "sign_ins_gone", "sign_in_copies"):
             self.state.pop(key, None)
 
     def _note_sign_ins(self, places):
@@ -445,21 +394,11 @@ class Holder:
 
     def _sign_ins_checked(self):
         """Write down at the end of a process that all is as it was."""
-        if not util.worker_may_run(self.state):
+        if "sign_in_places" in self.state and self.state.get("sign_ins_checked") is not True and not util.worker_may_run(self.state):
             with suppress(SignInHeldError):
                 self._refuse_when_held()
-                self._looked_for_sign_ins()
-
-    def _looked_for_sign_ins(self):
-        """Called when all is as it was, before ajx's own copy goes. Only now is it known what a copy in the workspace holds: a
-        kept workspace can be archived long after the person signed in again."""
-        if "sign_in_places" not in self.state or self.state.get("sign_ins_checked") is True or self.done("archive"):
-            return
-        self._sign_in_copies(content(os.path.join(self._live_root("config_dir"), "auth.json")))
-        if not util.worker_may_run(self.state):
-            self.state["sign_ins_checked"] = True   # before the copy goes: a later ajx must not miss it
-        with suppress(OSError):   # the copy goes also when the disk is full
-            self.save()
+                self.state["sign_ins_checked"] = True
+                self.save()
 
     def _refuse_when_held(self):
         """Raises SignInHeldError when nothing of this attempt may go."""
@@ -526,13 +465,10 @@ class Holder:
         held (copied). _leave_out takes them out. When a sign-in that was there is gone, such a copy can be the last one."""
         places = self._sign_ins if self._sign_ins is not None else places_from(self.state.get("sign_in_places"))
         workspace = self._live_root("workspace")
-        if not workspace or self.copied:
-            return []
-        before = [os.path.normpath(os.path.join(workspace, name)) for name in self.state.pop("sign_in_unread", None) or ()]
-        copies, unread = copies_in(workspace, places, before, copied)
-        if unread and (self.state.get("sign_in_copy_of") or self.runner.name != "docker" and not self._in_container()):   # else no agent could reach a sign-in
-            unread = [os.path.relpath(path, workspace) for path in unread]
-            self.state["sign_in_unread"] = [name if name.isprintable() else "." for name in unread]   # state.json holds no broken text
+        if workspace and not self.copied:
+            from .runner import _unlock_tree
+            _unlock_tree(workspace, 0o500)   # a copy in a folder the worker closed would be missed, and then stored
+        copies = copies_in(workspace, places, copied) if workspace and not self.copied else []
         for path in self.state.get("sign_ins_gone") or () if copies else ():
             if not os.path.lexists(path):
                 self._hold(f"{path} is gone, and a copy of a sign-in is in the workspace")
@@ -540,11 +476,9 @@ class Holder:
         if copies and copied and copy_of and other_content(copy_of, copied):
             self._hold(f"{copy_of} does not hold any more what it held, and a copy of that is in the workspace")
         # Found by an archive that waited: what they hold may be known no more.
-        known = self.state.get("sign_in_copies") or []
-        names = [name for name in known if os.path.lexists(os.path.join(workspace, name))]
+        names = [name for name in self.state.get("sign_in_copies") or [] if os.path.lexists(os.path.join(workspace, name))]
         names = list(dict.fromkeys([*names, *(os.path.relpath(path, workspace) for path in copies)]))
-        if set(names) - set(known):
-            self.log(f"[{self.run_id}] copies of your Codex sign-in in the workspace, which stay out of the reports: {leftout.listing(names)}")
         if names:
+            self.log(f"[{self.run_id}] copies of your Codex sign-in in the workspace, which stay out of the reports: {leftout.listing(names)}")
             self.state["sign_in_copies"] = [name for name in names if name.isprintable()]   # state.json holds no broken text
         return names
