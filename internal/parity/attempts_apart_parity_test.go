@@ -112,16 +112,17 @@ harness = "quick"
 					runCLI(t, which, dir, append([]string{"run", trial}, c.first...)...)
 				}
 				res := runCLI(t, which, dir, "run", trial, "--no-synthesis")
-				good, notes := 0, ""
+				good, notes, checks := 0, "", ""
 				for _, r := range []string{"s-r1", "s-r2"} {
 					verify := readJSON(filepath.Join(dir, "ajx-reports", "p", "t", "runs", r, "verify.json"))
 					if verify["outcome"] == "succeeded" {
 						good++
 					}
 					notes += fmt.Sprint(verify["check_notes"])
+					checks += fmt.Sprintf("\n%s %v", r, verify["checks"])
 				}
 				if good != c.good || !strings.Contains(notes, c.notes) || c.notes == "" && notes != "[][]" {
-					t.Errorf("%s: %d attempts succeeded, want %d; notes %s\n%s%s", which, good, c.good, notes, res.stdout, res.stderr)
+					t.Errorf("%s: %d attempts succeeded, want %d; notes %s%s\n%s%s", which, good, c.good, notes, checks, res.stdout, res.stderr)
 				}
 				if left := stillRunning(t, pidsIn(filepath.Join(dir, "pids"))); len(left) > 0 && !c.stays {
 					t.Errorf("%s: a server outlived the run: %v", which, left)

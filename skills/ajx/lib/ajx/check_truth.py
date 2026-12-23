@@ -123,7 +123,7 @@ def _live_worker(path):
         record = worker_owner._read_record(path)
         if record.get("stopped") or record["pid"] <= 1:
             return 0
-        worker_owner._call(record, "status", time.monotonic() + 2)
+        worker_owner._call(record, "status", time.monotonic() + 2, line=False)  # it can be another thread's attempt
         return record["pid"]
     except (OSError, ValueError, EOFError, worker_owner.WorkerStopError):
         return 0
