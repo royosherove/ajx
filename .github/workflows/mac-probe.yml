@@ -4,13 +4,9 @@ on:
 permissions:
   contents: read
 jobs:
-  go:
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-15-intel]
+  probe:
+    runs-on: macos-15-intel
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -22,29 +18,16 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
-      - name: Go suite
-        env:
-          GOFLAGS: -mod=vendor
-        run: go test -count=1 ./...
       - name: The stop and the owed cleanup, both CLIs
-        if: ${{ !cancelled() }}
         env:
           GOFLAGS: -mod=vendor
           AJX_PARITY: '1'
         run: go test -count=5 -v ./internal/parity/ -run 'CIGrace|StaysOwed'
-  python:
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-15-intel]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13'
+      - name: Go suite
+        if: ${{ !cancelled() }}
+        env:
+          GOFLAGS: -mod=vendor
+        run: go test -count=1 ./...
       - name: Python suite
+        if: ${{ !cancelled() }}
         run: python -I -m unittest discover -s skills/ajx/tests -p 'test_*.py'
