@@ -177,6 +177,7 @@ class Bodies(unittest.TestCase):
 class NotMade(unittest.TestCase):
     def attempt(self, folder, answers, ended):
         attempt = runner.Run.__new__(runner.Run)
+        attempt.log = lambda text: None
         attempt.run_dir, attempt.state, attempt.run_id = Path(folder), {"stages": {}}, "a-r1"
         attempt.environment_profile = {"backend": "container"}
         attempt.runner = mock.Mock(ended=lambda ctx: ended)
