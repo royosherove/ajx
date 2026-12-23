@@ -331,6 +331,28 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			}
 			runs = append(runs, run)
 		}
+		var mu sync.Mutex
+		changed := ""
+		if recovery {
+			if changed = spec.InputList(InputsSince(sp).Changed); changed != "" {
+				changed = "these changed since the attempt was made: " + changed
+			}
+		}
+		for _, run := range runs {
+			run.changed = changed
+			if recovery && changed == "" && run.Auth != nil {
+				if problems := run.Auth.Problems(nil); len(problems) > 0 {
+					run.changed = "its sign-in is not ready here: " + strings.Join(problems, "; ")
+				}
+			}
+			run.pages = func() {
+				mu.Lock()
+				defer mu.Unlock()
+				if err := render.MatrixReport(sp, render.MatrixOpts{Synthesize: true, KeptOnly: true, Log: func(string) {}, Ctx: ctx}); err != nil {
+					logf(fmt.Sprintf("[%s] the pages still show the verdict from before these checks: %v", run.RunID, err))
+				}
+			}
+		}
 	}
 	if !recovery {
 		order := make([]any, len(plan))
@@ -400,8 +422,13 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		return meta, nil
 	}
 	err = runAll(ctx, runs, parallel, o.Stages, o.KeepWorkspace)
+	for _, run := range runs {
+		if left := LeftRunning(run.State, run.RunDir); left != "" && err != nil { // else the status after the run says it
+			log(fmt.Sprintf("[%s] %s", run.RunID, left))
+		}
+	}
 	since := InputsSince(sp)
-	if !recovery { // cleanup makes no verdict
+	if !recovery || slices.ContainsFunc(runs, func(r *Run) bool { return util.Contains(r.wanted, "verify") }) { // cleanup makes no verdict
 		since.NoteEnd(sp)
 	}
 	if err != nil {

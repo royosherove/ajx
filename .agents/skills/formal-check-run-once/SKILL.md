@@ -242,7 +242,11 @@ Not checked. A pass says nothing about these:
   power cut can undo a saved `execute = running` after the worker started.
   The model only has a killed process, where files stay as they are.
 - the prepare stage: the model assumes prepare is done. A run whose prepare did
-  not finish never reaches execute in the code (`ready`).
+  not finish never reaches execute in the code (`ready`). One that was cut
+  before any `[[setup]]` command started is prepared again first, and one that
+  was cleaned up before its worker is closed (`cleanupCounts`,
+  `_cleanup_counts`); neither touches the execute status, which alone decides
+  about the launch.
 - what happens inside `Harness.Execute`: one call counts as one start
 - several attempts in one matrix and `parallel > 1`: each attempt has its own
   `state.json`; the model has one
@@ -256,7 +260,7 @@ Not checked. A pass says nothing about these:
   or replaced during a run, which the model does not have. Nor does it have a copied `.lock`
   (`LockCopied`, `lock_copied`: the record names another inode, so it holds nobody up).
 - early exits that only stop a run: dry run, changed trial inputs, cleanup-only
-  mode, an unfinished or failed prepare, an interrupt between two stages
+  mode, an unfinished or failed prepare, an attempt cleaned up before its worker, an interrupt between two stages
 - saves that do not change the execute status. They matter only once two
   coordinators are already inside, which `OneCoordinator` reports first.
 - `ajx demo` and the report demo, which write made-up `state.json` files of
