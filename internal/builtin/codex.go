@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -107,7 +108,12 @@ func (h *Codex) Execute(ctx *plugin.Ctx) (M, error) {
 	if err != nil {
 		return nil, err
 	}
-	proc, err := run(h, launchContext(ctx), argv, "execute", plugin.RunOpts{StdinData: strp(ctx.PromptText), ExtraEnv: env})
+	key, takeOut, err := putProviderInFolder(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer takeOut()
+	proc, err := run(h, launchContext(ctx), argv, "execute", plugin.RunOpts{StdinData: strp(ctx.PromptText), ExtraEnv: util.MergeEnv(env, key)})
 	if proc != nil {
 		proc["session_id"] = codexThread(rawPath(ctx.RunDir, "execute"))
 	}
@@ -141,7 +147,12 @@ func (h *Codex) Narrate(ctx *plugin.Ctx, prompt string) (M, error) {
 	if err != nil {
 		return nil, err
 	}
-	proc, err := run(h, launchContext(ctx), argv, "narrate", plugin.RunOpts{StdinData: strp(prompt), ExtraEnv: env})
+	key, takeOut, err := putProviderInFolder(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer takeOut()
+	proc, err := run(h, launchContext(ctx), argv, "narrate", plugin.RunOpts{StdinData: strp(prompt), ExtraEnv: util.MergeEnv(env, key)})
 	if proc != nil {
 		proc["session_id"] = sidV
 		proc["tools_disabled"] = "read-only sandbox (commands may still run read-only)"
@@ -382,12 +393,16 @@ func runnerBackend(ctx *plugin.Ctx) string {
 type OpenAIAPI struct {
 	*simpleAuth
 	// What spec.AuthFor knows of the trial.
-	Trial  []map[string]string // the cell's env, then [env]
-	Codex  bool                // the built-in agent, not a command of the trial's own
-	Unsure string              // an address is named where ajx cannot follow it
+	Trial     []map[string]string // the cell's env, then [env]
+	Codex     bool                // the built-in agent, not a command of the trial's own
+	KeepsBack string              // the program in runner.prefix that may not pass the key on, though the address on the command line gets there
+	OwnFolder bool                // the cell runs in the person's own Codex folder
+	Unsure    string              // an address is named where ajx cannot follow it
 }
 
 const openaiKey, openaiBase, codexKey = "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY"
+
+var openaiAddress = regexp.MustCompile(`^(?i:https://api\.openai\.com)(:443)?(/.*)?$`)
 
 var plainAddress = regexp.MustCompile(`^(?i:https?)://[!#-;=A-Z\[\]_a-z~]+$`) // no user, query or quote
 
@@ -408,24 +423,73 @@ func (a *OpenAIAPI) value(name string, env map[string]string, drop []string) (va
 
 // route is the key and its address, or why Codex gets neither.
 func (a *OpenAIAPI) route(env map[string]string, drop []string) (key, base, why string) {
-	key, keyNamed := a.value(openaiKey, env, drop)
+	key, _ = a.value(openaiKey, env, drop)
 	base, named := a.value(openaiBase, env, drop)
+	_, own := a.own(env)
 	switch {
 	case named && base == "":
 		why = openaiBase + " is named but empty, so ajx does not know where the key may go: write the address, " + openaiItself
 	case a.Unsure != "":
 		why = a.Unsure
 	case base != "" && !plainAddress.MatchString(base):
-		why = openaiBase + " is not a plain http address. ajx puts it on Codex's command line, so it may hold no user, password or query: use the auth type codex-provider for that"
-	case key == "" && (keyNamed || os.Getenv(openaiKey) != "" && !util.Dropped(openaiKey, drop)):
-		why = openaiKey + " is blank"
+		why = openaiBase + " is not a plain http address: write http:// or https://, a host and a path. It stands on Codex's command line, so it may hold no user, password or query. For a gateway that asks for one use the auth type codex-provider, with the secret in a variable that its env_key or env_http_headers names"
+	case base != "" && a.Codex && !openaiAddress.MatchString(base) && (a.OwnFolder || a.KeepsBack != ""):
+		why = openaiBase + " is not OpenAI's own address, and "
+		if a.OwnFolder {
+			why += `with config = "user" a Codex before 0.44.0 would send the sign-in saved in your Codex folder there: write config = "clean" in the cell`
+		} else {
+			why += a.KeepsBack + " in runner.prefix may not pass the key on, so Codex could send a sign-in of that side there: set key and address up on that side and use the auth type inherit"
+		}
+		if !named {
+			why += `, or write unset = ["` + openaiBase + `"] in [auth.` + a.Profile + "]"
+		}
+	case a.Codex && util.Dropped(codexKey, drop) && !own:
+		found := drop[slices.IndexFunc(drop, func(name string) bool { return util.Dropped(codexKey, []string{name}) })]
+		why = "`unset` takes CODEX_API_KEY away, the name by which Codex reads the key: take " + found + " out of `unset`. The key of this profile stands in place of the caller's CODEX_API_KEY anyway"
 	}
 	return key, base, why
 }
 
+// own is a CODEX_API_KEY that the profile itself names, and whether it does.
+func (a *OpenAIAPI) own(env map[string]string) (string, bool) {
+	own, named := a.Env()[codexKey]
+	if v, ok := env[codexKey]; ok && named {
+		own = v
+	}
+	return strings.TrimSpace(own), named
+}
+
+// MissingKey is why Codex may not start without a key: it would take another
+// sign-in to the address of this one. "" for none.
+func (a *OpenAIAPI) MissingKey(env map[string]string, drop []string) string {
+	name := codexKey
+	key, own := a.own(env)
+	if !own {
+		name = openaiKey
+		key, _ = a.value(openaiKey, env, drop)
+	}
+	if !a.Codex || key != "" {
+		return ""
+	}
+	var empty []string
+	for _, ref := range plugin.EnvRefs(util.S(util.MapOr(a.Conf["env"])[name])) {
+		if strings.TrimSpace(os.Getenv(ref)) == "" {
+			empty = append(empty, ref)
+		}
+	}
+	cure := "set " + util.OrStr(strings.Join(empty, ", "), name)
+	if own && len(empty) == 0 {
+		cure = "take the empty CODEX_API_KEY out of its env"
+	} else if len(empty) == 0 && strings.TrimSpace(os.Getenv(name)) != "" {
+		cure = "the trial leaves " + name + " empty or takes it away. Write " + name + ` = "${` + name + `}" in the env of [auth.` + a.Profile + "]"
+	}
+	return "auth " + a.Profile + " has no key, and Codex could use another sign-in: " + cure
+}
+
 const openaiItself = "or https://api.openai.com/v1 for OpenAI itself"
 
-// Refusal is why no call of this profile may start; "" for none.
+// Refusal is what the trial has to change before any call of this profile; ""
+// for nothing. A missing key is no part of it.
 func (a *OpenAIAPI) Refusal() string {
 	if !a.Codex {
 		return ""
@@ -437,28 +501,115 @@ func (a *OpenAIAPI) Refusal() string {
 // ForAgent gives Codex the key and the address under the names that it reads.
 func (a *OpenAIAPI) ForAgent(env map[string]string, drop []string) map[string]string {
 	key, base, why := a.route(env, drop)
+	own, named := a.own(env)
+	if named { // also as OPENAI_API_KEY: a Codex before 0.35.0 reads only that, and the caller's own is not for this address
+		key = own
+		if !a.Codex {
+			return nil
+		}
+	}
 	if why != "" || key == "" || base != "" && !a.Codex { // ajx cannot tell a command of the trial's own the address
 		return nil
 	}
-	out := map[string]string{openaiKey: key}
+	out := map[string]string{openaiKey: key, codexKey: key}
 	if base != "" {
 		out[openaiBase] = base
-	}
-	if _, own := env[codexKey]; !util.Dropped(codexKey, drop) && !(own && util.MapOr(a.Conf["env"])[codexKey] != nil) {
-		out[codexKey] = key
 	}
 	return out
 }
 
 func (a *OpenAIAPI) baseArgs(ctx *plugin.Ctx) ([]string, error) {
 	_, base, why := a.route(ctx.Env, ctx.UnsetEnv)
+	if why == "" {
+		why = a.MissingKey(ctx.Env, ctx.UnsetEnv)
+	}
 	if why != "" {
 		return nil, errors.New(why)
 	}
-	if base == "" {
-		return nil, nil
+	if folder, err := a.folderAddress(ctx); err != nil || base == "" || folder != "" {
+		return nil, err
 	}
 	return []string{"-c", `openai_base_url="` + base + `"`}, nil
+}
+
+// folderAddress is the address when it goes into the worker's own Codex folder,
+// not onto its command line: behind a prefix, in a docker runner or with a
+// runner plugin the command line always gets there, but CODEX_HOME and the key
+// may not. Then Codex would send the sign-in of that side to this address.
+// OpenAI's own is written there too: a login shell on the way can bring another
+// address or key.
+func (a *OpenAIAPI) folderAddress(ctx *plugin.Ctx) (string, error) {
+	_, base, _ := a.route(ctx.Env, ctx.UnsetEnv)
+	_, local := ctx.Runner.(*LocalRunner)
+	_, managed := ctx.Runner.(plugin.ManagedRunner)
+	if ctx.Runner == nil || local || managed || !a.Codex || a.OwnFolder {
+		return "", nil
+	}
+	if util.Contains(append(cellList(ctx, "args"), permissionArgs(ctx, "")...), "--ignore-user-config") {
+		if base != "" && !openaiAddress.MatchString(base) {
+			return "", errors.New("the cell gives Codex --ignore-user-config, and behind this runner ajx tells it OPENAI_BASE_URL in that file: take it out")
+		}
+		return "", nil
+	}
+	return util.OrStr(base, "https://api.openai.com/v1"), nil
+}
+
+// FolderNames is the variable that Codex needs beside its folder then, for
+// doctor's word about a prefix that drops some.
+func (a *OpenAIAPI) FolderNames(ctx *plugin.Ctx) []string {
+	if base, err := a.folderAddress(ctx); err != nil || base == "" { // the launch says an error
+		return nil
+	}
+	return []string{"AJX_OPENAI_API_KEY"}
+}
+
+// putProviderInFolder: while Codex runs, its own folder says where the key goes
+// (folderAddress), and under which name it finds that key: one of ajx's own,
+// which no shell profile on the way sets. takeOut ends that.
+func putProviderInFolder(ctx *plugin.Ctx) (key map[string]string, takeOut func(), err error) {
+	base := ""
+	if a, ok := ctx.Auth.(*OpenAIAPI); ok {
+		if base, err = a.folderAddress(ctx); err != nil {
+			return nil, nil, err
+		}
+		key = map[string]string{"AJX_OPENAI_API_KEY": a.ForAgent(ctx.Env, ctx.UnsetEnv)[codexKey]}
+	}
+	if base == "" {
+		return nil, func() {}, nil
+	}
+	file := filepath.Join(ctx.ConfigDir, "config.toml")
+	line := "model_provider = \"ajx\"\n" +
+		`model_providers.ajx = { name = "OpenAI", base_url = "` + base + `", env_key = "AJX_OPENAI_API_KEY", wire_api = "responses" }` + "\n"
+	put := func(first string) error {
+		if at, err := os.Lstat(ctx.ConfigDir); err != nil || !at.IsDir() {
+			return errors.New("a link stands in place of the agent's Codex folder")
+		}
+		old := ""
+		if at, err := os.Lstat(file); err == nil && at.Mode().IsRegular() {
+			data, err := os.ReadFile(file)
+			if err != nil && !errors.Is(err, os.ErrPermission) { // else a container's own user wrote it
+				return err
+			}
+			old = string(data)
+		}
+		text := first + strings.TrimPrefix(old, line)
+		if text == "" {
+			if old != "" {
+				return os.Remove(file)
+			}
+			return nil
+		}
+		out, err := os.CreateTemp(ctx.ConfigDir, "ajx-")
+		if err != nil {
+			return err
+		}
+		_, err = out.WriteString(text)
+		if err := errors.Join(err, out.Close()); err != nil {
+			return err
+		}
+		return os.Rename(out.Name(), file)
+	}
+	return key, func() { _ = put("") }, put(line) // the address is no secret
 }
 
 // Unrecorded is the caller's own address: it stays out of the records.

@@ -504,7 +504,8 @@ def _set_for_worker(spec, cell, auth, ctx, view):
     out = [("[env]", name) for table in (spec["env"], cell.get("env") or {}) for name in sorted(table)]
     if auth is not None:
         out += [("sign-in", name) for name in sorted([*auth.env(), *auth.required_env,
-                                                       *for_agent(auth, ctx["env"], ctx.get("unset_env") or ())])]
+                                                       *for_agent(auth, ctx["env"], ctx.get("unset_env") or ()),
+                                                       *getattr(auth, "folder_names", lambda _: ())(ctx)])]
     folder = str(ctx.get("config_dir") or "")
     return out + [("config folder", name) for name, value in sorted(view["launch"].items()) if folder and str(value) == folder]
 

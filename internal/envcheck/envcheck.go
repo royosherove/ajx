@@ -991,6 +991,9 @@ func setForWorker(sp, cell M, auth plugin.Auth, ctx *plugin.Ctx, view M) (out []
 	if auth != nil {
 		names := append(util.SortedKeys(auth.Env()), auth.Base().RequiredEnv...)
 		names = append(names, util.SortedKeys(plugin.ForAgent(auth, ctx.Env, ctx.UnsetEnv))...)
+		if a, ok := auth.(*builtin.OpenAIAPI); ok {
+			names = append(names, a.FolderNames(ctx)...)
+		}
 		sort.Strings(names)
 		add("sign-in", names)
 	}

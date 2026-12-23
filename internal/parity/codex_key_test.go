@@ -13,7 +13,7 @@ import (
 // source: before 0.35.0 with a saved sign-in, else OPENAI_API_KEY; from 0.44.0
 // with CODEX_API_KEY, else a saved sign-in; between them with a saved one only.
 // The address is OPENAI_BASE_URL before 0.119.0, and openai_base_url from
-// 0.115.0. It writes down which of the made-up values it used, and never one.
+// 0.115.0; a provider in its folder comes before all that. It writes down which of the made-up values it used, and never one.
 const codexByVersion = `#!/bin/sh
 here=${0%/bin/*}; minor=$(cat "$here/version")
 [ "$1" = --version ] && { echo "codex-cli 0.$minor.0"; exit 0; }
@@ -24,9 +24,13 @@ elif [ "$minor" -ge 44 ] && [ -n "$CODEX_API_KEY" ] && [ "$1" != login ]; then a
 else as=${saved:-none}; fi
 if [ "$1" = login ]; then [ "$as" = none ] && { echo "Not logged in" >&2; exit 1; }; echo "Logged in" >&2; exit 0; fi
 to=openai.com; [ "$minor" -lt 119 ] && to=${OPENAI_BASE_URL:-$to}
+own=$(sed -n 's/^model_providers.ajx = .*base_url = "\([^"]*\)", env_key = "AJX_OPENAI_API_KEY".*/\1/p' "${CODEX_HOME:-$HOME/.codex}/config.toml" 2>/dev/null)
+case " $* " in *" --ignore-user-config "*) own=;; esac
+[ -n "$own" ] && { to=$own; if [ -n "$AJX_OPENAI_API_KEY" ]; then as=$(name "$AJX_OPENAI_API_KEY"); elif [ "$minor" -ge 80 ]; then as=none; fi; }
 for a in "$@"; do case "$a" in *made-up-*) echo "A KEY ON THE COMMAND LINE" >> "$here/who";; openai_base_url=*) [ "$minor" -ge 115 ] && to=$(echo "${a#*=}" | tr -d '"');; esac
   [ "$prev" = --output-last-message ] && { response=$a; stage=$(basename "$a" .response.txt); }; prev=$a; done
 cat > /dev/null
+[ "$to" = https://api.openai.com/v1 ] && to=openai.com
 echo "$as at $to" >> "$here/who"
 [ "$as" = none ] && { echo "401 Unauthorized" >&2; exit 1; }
 echo '{"type":"thread.started","thread_id":"th-1"}'
@@ -47,6 +51,7 @@ func TestParityOpenAIKeyReachesCodex(t *testing.T) {
 		doctor                                int
 		who                                   string // of every call; "" when no call may go out
 		never                                 string // the cell that may not get the key
+		run                                   string // what run says, where doctor has its own words for a missing variable
 	}{
 		{name: "today's Codex", version: "180", who: "openai at openai.com"},
 		{name: "the first that reads it", version: "44", who: "openai at openai.com"},
@@ -92,9 +97,49 @@ func TestParityOpenAIKeyReachesCodex(t *testing.T) {
 		{name: "another product's address and one that is taken away", version: "180", more: "[env]\nANTHROPIC_BASE_URL = \"https://other.example\"\n[runner]\ntype = \"wrapper\"\nprefix = [\"env\", \"-u\", \"OPENAI_BASE_URL\"]\n",
 			doctor: 4, who: "openai at openai.com"},
 		{name: "an unset of the caller's gateway", version: "180", env: []string{"OPENAI_BASE_URL=https://gateway.example/v1"}, auth: profile + "unset = [\"OPENAI_BASE_URL\"]\n", who: "openai at openai.com"},
-		{name: "a blank key", version: "180", env: []string{"OPENAI_API_KEY=  "}, cell: "config = \"user\"\n", saved: true, doctor: 1, says: "OPENAI_API_KEY is blank"},
+		{name: "a blank key", version: "180", env: []string{"OPENAI_API_KEY=  "}, cell: "config = \"user\"\n", saved: true, doctor: 1, says: "auth a has no key", run: "auth a has no key, and Codex could use another sign-in: set OPENAI_API_KEY"},
+		{name: "no key beside another of the caller's", version: "180", env: []string{"OPENAI_API_KEY=", "CODEX_API_KEY=made-up-codex"},
+			auth: "[auth.a]\ntype = \"openai-api\"\nenv = { OPENAI_BASE_URL = \"https://gateway.example/v1\" }\n", doctor: 1, says: "missing env var OPENAI_API_KEY", run: "auth a has no key, and Codex could use another sign-in: set OPENAI_API_KEY"},
+		{name: "no key under a name of the team, and a saved sign-in", version: "180", cell: "config = \"user\"\n", saved: true,
+			auth: strings.Replace(profile, "${OPENAI_API_KEY}", "${TEAM_KEY}", 1), doctor: 1, says: "missing env var OPENAI_API_KEY", run: "auth a has no key, and Codex could use another sign-in: set TEAM_KEY"},
+		{name: "a key of the profile's own that is empty", version: "180", doctor: 1, says: "env CODEX_API_KEY references ${NO_SUCH_KEY} which is empty", run: "auth a has no key, and Codex could use another sign-in: set NO_SUCH_KEY",
+			auth: strings.Replace(profile, " }", ", OPENAI_BASE_URL = \"https://gateway.example/v1\", CODEX_API_KEY = \"${NO_SUCH_KEY}\" }\nunset = [\"CODEX_API_KEY\"]", 1)},
+		{name: "a trial that takes the caller's key away", version: "180", doctor: 1, says: "auth a has no key", run: "Write OPENAI_API_KEY = \"${OPENAI_API_KEY}\" in the env of [auth.a]",
+			auth: "[auth.a]\ntype = \"openai-api\"\nunset = [\"OPENAI_API_KEY\"]\n"},
+		{name: "a cell that blanks the key beside another of the caller's", version: "180", env: []string{"CODEX_API_KEY=made-up-codex"}, auth: "[auth.a]\ntype = \"openai-api\"\n",
+			cell: "env = { OPENAI_API_KEY = \"\" }\n", doctor: 1, says: "auth a has no key", run: "Write OPENAI_API_KEY = \"${OPENAI_API_KEY}\" in the env of [auth.a]"},
+		{name: "an unset of the name that Codex reads", version: "180", cell: "config = \"user\"\n", saved: true, auth: profile + "unset = [\"CODEX_API_KEY\"]\n",
+			doctor: 1, says: "`unset` takes CODEX_API_KEY away"},
+		{name: "a name that only ends like an address", version: "180", more: "[env]\ndatabase_url = \"postgres://db\"\nknowledge_base_url = \"http://kb\"\n", who: "openai at openai.com"},
 		{name: "an old Codex", version: "30", who: "openai at openai.com"},
 		{name: "an old Codex that takes the saved sign-in first", version: "30", cell: "config = \"user\"\n", saved: true, doctor: 4, says: "takes a sign-in saved in your Codex folder before this key: update it"},
+		{name: "a saved sign-in and a gateway", version: "30", cell: "config = \"user\"\n", saved: true, doctor: 1, says: "OPENAI_BASE_URL is not OpenAI's own address, and with config = \"user\" a Codex before 0.44.0 would send the sign-in saved in your Codex folder there",
+			auth: strings.Replace(profile, " }", ", OPENAI_BASE_URL = \"https://gateway.example/v1\" }", 1)},
+		{name: "a saved sign-in and the caller's gateway", version: "40", cell: "config = \"user\"\n", saved: true, env: []string{"OPENAI_BASE_URL=https://gateway.example/v1"},
+			doctor: 1, says: "write config = \"clean\" in the cell, or write unset = [\"OPENAI_BASE_URL\"] in [auth.a]"},
+		{name: "a gateway behind ssh", version: "180", auth: strings.Replace(profile, " }", ", OPENAI_BASE_URL = \"https://gateway.example/v1\" }", 1), more: "[runner]\ntype = \"wrapper\"\nprefix = [\"ssh\", \"user@host\", \"cd {workspace} &&\"]\n",
+			doctor: 1, says: "OPENAI_BASE_URL is not OpenAI's own address, and ssh in runner.prefix may not pass the key on"},
+		{name: "a gateway and a prefix that takes the Codex folder away", version: "180", auth: strings.Replace(profile, " }", ", OPENAI_BASE_URL = \"https://gateway.example/v1\" }", 1), more: "[runner]\ntype = \"wrapper\"\nprefix = [\"env\", \"-u\", \"CODEX_HOME\"]\n",
+			doctor: 1, says: "OPENAI_BASE_URL is not OpenAI's own address, and env in runner.prefix may not pass the key on"},
+		{name: "a gateway and a prefix that takes both away unseen", version: "180", saved: true, auth: strings.Replace(profile, " }", ", OPENAI_BASE_URL = \"https://gateway.example/v1\" }", 1),
+			more: "[runner]\ntype = \"wrapper\"\nprefix = [\"env\", \"-uCODEX_HOME\", \"-uCODEX_API_KEY\"]\n", doctor: 4},
+		{name: "a gateway and a prefix that brings another key", version: "180", auth: strings.Replace(profile, " }", ", OPENAI_BASE_URL = \"https://gateway.example/v1\" }", 1),
+			more: "[runner]\ntype = \"wrapper\"\nprefix = [\"bash\", \"-c\", \". @DIR@/keys; exec \\\"$@\\\"\", \"bash\"]\n", doctor: 4, who: "openai at https://gateway.example/v1"},
+		{name: "a prefix that drops the variables", version: "180", doctor: 4, says: "AJX_OPENAI_API_KEY (sign-in)",
+			more: "[runner]\ntype = \"wrapper\"\nprefix = [\"env\", \"-i\", \"PATH=@DIR@/bin:/usr/bin:/bin\"]\n"},
+		{name: "a prefix that brings another key and address", version: "100",
+			more:   "[runner]\ntype = \"wrapper\"\nprefix = [\"bash\", \"-c\", \". @DIR@/keys; export OPENAI_BASE_URL=https://other.example; exec \\\"$@\\\"\", \"bash\"]\n",
+			doctor: 1, says: "OPENAI_BASE_URL"},
+		{name: "a prefix that brings another key and address unseen", version: "100",
+			more: "[runner]\ntype = \"wrapper\"\nprefix = [\"bash\", \"-c\", \". @DIR@/keys2; exec \\\"$@\\\"\", \"bash\"]\n", doctor: 4, who: "openai at openai.com"},
+		{name: "a gateway and a Codex that reads no key, behind a prefix", version: "40", auth: strings.Replace(profile, " }", ", OPENAI_BASE_URL = \"https://gateway.example/v1\" }", 1),
+			more: "[runner]\ntype = \"wrapper\"\nprefix = [\"nice\"]\n", doctor: -1},
+		{name: "a gateway and a prefix that passes all on", version: "180", auth: strings.Replace(profile, " }", ", OPENAI_BASE_URL = \"https://gateway.example/v1\" }", 1), more: "[runner]\ntype = \"wrapper\"\nprefix = [\"nice\", \"-n\", \"1\"]\n",
+			doctor: 4, who: "openai at https://gateway.example/v1"},
+		{name: "a person's own settings and OpenAI's own address", version: "180", cell: "config = \"user\"\n", saved: true, env: []string{"OPENAI_BASE_URL=https://api.openai.com/v1"},
+			who: "openai at openai.com"},
+		{name: "an old Codex and a key of the profile's own", version: "30", who: "codex at https://gateway.example/v1",
+			auth: strings.Replace(profile, " }", ", OPENAI_BASE_URL = \"https://gateway.example/v1\", CODEX_API_KEY = \"made-up-codex\" }", 1)},
 		{name: "a Codex that reads no key", version: "40", doctor: 1, says: "This Codex is older than 0.44.0, the first that reads CODEX_API_KEY: update it"},
 		{name: "a plain key without the auth type", version: "180", auth: "[auth.a]\ntype = \"env\"\nenv = { OPENAI_API_KEY = \"${OPENAI_API_KEY}\" }\n", doctor: 1,
 			says: "Codex does not read OPENAI_API_KEY by itself: use the auth type openai-api, and ajx gives it that key"},
@@ -109,9 +154,10 @@ func TestParityOpenAIKeyReachesCodex(t *testing.T) {
 					auth = profile
 				}
 				seen := `run = '[ -z "$CODEX_API_KEY" ] || [ "$CODEX_API_KEY" = made-up-codex ] || echo "a check got it" >> "$AJX_TRIAL_DIR/who"'` + "\n"
-				files := map[string]string{"bin/codex": codexByVersion, "version": c.version, "task-prompt.md": "x\n",
+				files := map[string]string{"bin/codex": codexByVersion, "version": c.version, "task-prompt.md": "x\n", "keys": "export CODEX_API_KEY=made-up-codex OPENAI_API_KEY=made-up-codex\n",
+					"keys2": "export CODEX_API_KEY=made-up-codex OPENAI_BASE_URL=https://other.example\n",
 					"trial.toml": "[trial]\nid = \"t\"\nproduct = \"p\"\nworkspace_root = \"" + at("ws") + "\"\n[task]\nprompt_file = \"task-prompt.md\"\n" +
-						"[reporter]\nharness = \"codex\"\nauth = \"a\"\n" + auth + c.more + "[[setup]]\n" + seen + "[[verify]]\n" + seen + "[[teardown]]\n" + seen +
+						"[reporter]\nharness = \"codex\"\nauth = \"a\"\n" + auth + strings.ReplaceAll(c.more, "@DIR@", dir) + "[[setup]]\n" + seen + "[[verify]]\n" + seen + "[[teardown]]\n" + seen +
 						"[[cells]]\nid = \"c\"\nharness = \"codex\"\nauth = \"a\"\n" + strings.ReplaceAll(c.cell, "@DIR@", dir)}
 				if c.saved {
 					files["home/.codex/auth.json"] = "{}"
@@ -151,13 +197,19 @@ func TestParityOpenAIKeyReachesCodex(t *testing.T) {
 					}
 					return
 				}
+				if code, out = ajx("validate"); c.run != "" && code != 0 { // it does not ask for a key
+					t.Errorf("validate: exit %d\n%s", code, out)
+				}
 				if c.who == "" { // whatever is wrong: no call takes the key to an address that the trial did not mean
 					code, out = ajx("run")
 					who, _ := os.ReadFile(at("who"))
+					if regexp.MustCompile(`(saved|codex) at https`).Match(who) {
+						t.Errorf("another sign-in went to the gateway: %q\n%s", who, out)
+					}
 					if strings.Contains(c.says, "OPENAI_BASE_URL") && strings.Contains(string(who), "openai at openai.com") {
 						t.Errorf("the key went out without its address: %q\n%s", who, out)
 					}
-					if refused := c.doctor == 1 && strings.Contains(c.says, "OPENAI_BASE_URL") || strings.Contains(c.says, "is named but") || strings.Contains(c.says, "blank"); refused && (code != 2 || len(who) > 0) {
+					if refused := c.doctor == 1 && strings.Contains(c.says, "OPENAI_BASE_URL") || strings.Contains(c.says, "is named but") || c.run != "" || strings.Contains(c.says, "takes CODEX_API_KEY"); refused && (code != 2 || len(who) > 0 || !strings.Contains(out, c.run)) {
 						t.Errorf("run: exit %d, want 2 and no call: %q\n%s", code, who, out)
 					}
 					return

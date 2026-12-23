@@ -219,10 +219,17 @@ No model is called, and no secret is read or printed.
 An OpenAI API key for Codex needs the auth type `openai-api`. Codex itself reads `OPENAI_API_KEY` only before version
 0.35.0, and `CODEX_API_KEY` from 0.44.0. With that type AJX gives your `OPENAI_API_KEY` to Codex as `CODEX_API_KEY` too. It
 stands in place of a `CODEX_API_KEY` of your own and wins over a saved sign-in. Setup, preflight, checks and cleanup do not
-get that second name. A Codex from 0.35.0 to 0.43.0 reads no key at all: update it.
+get that second name. Without the key `doctor` says `NOT READY` and `run` refuses, so that Codex takes no other sign-in in its
+place; `validate` does not ask for it. A Codex from 0.35.0 to 0.43.0 reads no key at all: update it.
+With `config = "user"` an `OPENAI_BASE_URL` that is not OpenAI's own is refused: a Codex before 0.44.0 would send your saved sign-in there.
+So is one behind a `runner.prefix` that may not pass the key on (ssh, sudo, `env -i`, a script that AJX does not know): Codex could send a sign-in of that side
+there. Set key and address up on that side and use the auth type `inherit`.
 
 An `OPENAI_BASE_URL` (a gateway) goes to Codex as its setting `openai_base_url` too, because newer versions do not read the
-variable. It stands in the process list, so one that holds a user, a password or a query is refused: use `codex-provider`.
+variable. (Behind a `runner.prefix` or in a docker runner it stands, as a model provider `ajx`, in the `config.toml` of the clean Codex folder of the attempt
+while Codex runs, so it is lost together with that folder. A prefix that passes variables on
+by name has to name `CODEX_HOME` and `AJX_OPENAI_API_KEY`, the key for that provider.) It stands in the process list, so one that holds a user, a password or a query is refused: use `codex-provider`, with the secret in a
+variable that its `env_key` or `env_http_headers` names.
 AJX does not give Codex a gateway's key without its address, so the address belongs beside the key: write `OPENAI_BASE_URL` in
 the `env` of the auth profile, with a profile of its own for each address (OpenAI's own is `https://api.openai.com/v1`).
 `validate`, `doctor` and `run` refuse before any start when that is empty, when a cell's `env` names another one, or when the
