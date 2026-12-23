@@ -136,5 +136,8 @@ func (a *Abandoned) Text(runID, repair string) string {
 	if a.NoRetry {
 		does = "Its setup had begun, so its worker never starts; finish its cleanup with"
 	}
+	if strings.HasPrefix(repair, "ajx ci ") { // it has no way to name one attempt
+		does = "Finish it, and the attempts of its cell that did not run yet, with"
+	}
 	return fmt.Sprintf("%s was abandoned during %s, the ajx that ran it is gone: %s; %s. %s: %s", runID, a.Stage, worker, cleanup, does, repair)
 }

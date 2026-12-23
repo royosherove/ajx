@@ -110,4 +110,6 @@ def text(found, run_id, repair):
     if found["stage"] in ("prepare", "verify", "teardown"):
         worker += "; a command of that stage may still run"
     does = ("Its setup had begun, so its worker never starts; finish its cleanup with" if found["no_retry"] else "Repair it with")
+    if repair.startswith("ajx ci "):  # it has no way to name one attempt
+        does = "Finish it, and the attempts of its cell that did not run yet, with"
     return f"{run_id} was abandoned during {found['stage']}, the ajx that ran it is gone: {worker}; {cleanup}. {does}: {repair}"

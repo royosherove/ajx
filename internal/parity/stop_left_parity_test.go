@@ -25,7 +25,13 @@ func killedRun(t *testing.T, impl, base, trial string) (worker int) {
 	if impl == "py" {
 		argv = []string{python, "-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}
 	}
-	cmd := exec.Command(argv[0], append(argv[1:], "run", trial, "--no-synthesis", "--cells", "a")...)
+	return killedCommand(t, base, append(argv, "run", trial, "--no-synthesis", "--cells", "a")...)
+}
+
+// killedCommand starts ajx, waits for its worker and kills ajx alone.
+func killedCommand(t *testing.T, base string, argv ...string) (worker int) {
+	t.Helper()
+	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir, cmd.Env = base, env()
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -38,7 +44,7 @@ func killedRun(t *testing.T, impl, base, trial string) (worker int) {
 	cmd.Process.Kill()
 	cmd.Wait()
 	if worker == 0 || syscall.Kill(worker, 0) != nil {
-		t.Fatalf("%s: the worker did not outlive its ajx", impl)
+		t.Fatalf("%v: the worker did not outlive its ajx", argv)
 	}
 	return worker
 }
