@@ -6,6 +6,7 @@ import re
 from urllib.parse import quote
 
 from . import __version__, inputfiles, mdlite
+from .evidence import both_ends
 from .util import SKILL_ROOT, now, seconds_between
 
 # Same vocabulary as references/vocabulary.md. Labels are observations, not severity scores.
@@ -23,6 +24,7 @@ STATUSES = {
     "failed": ("Verification failed", "bad"), "not_run": ("Not verified", "warn"),
     "worker_failed": ("Not verified: the worker failed", "warn"),
 }
+JOURNEY_PAGE_MAX = 200000   # characters of the account on the journey page
 EVENT_ID = re.compile(r"^E-\d{3,}$")
 
 
@@ -627,20 +629,38 @@ def happenings(run, events, marks):
 def journey_body(run, data, tel, summary, markdown):
     events = [event for event in tel.get("events") or [] if isinstance(event.get("eid"), str) and EVENT_ID.fullmatch(event["eid"])]
     marks = annotations(markdown, data, events)
+    shown = both_ends(markdown, JOURNEY_PAGE_MAX, 4000)
+    cut = "" if shown == markdown else ('<p class="notice">This account is very long. Its beginning and its end are below. The whole account is in '
+                                        '<a href="journey.md">journey.md</a>.</p>')
     legend = "".join(f'<span>{icon} {esc(name)}</span>' for name, (icon, _) in LABELS.items())
     # Link citations only when the referenced event is available in the current evidence.
-    cited = re.sub(r"\[(E-\d{3,})\](?!\()", lambda m: f"[{m[1]}](#{m[1]})" if m[1] in marks else m[0], markdown)
+    cited = re.sub(r"\[(E-\d{3,})\](?!\()", lambda m: f"[{m[1]}](#{m[1]})" if m[1] in marks else m[0], shown)
     return (review_notice(run, data) + summary_strip(run, summary) + configuration_overview(run)
             + '<section class="section"><div class="section-heading"><h2>Journey map</h2>'
             '<a href="#account">Read the first-person account</a></div>' + journey_map(run, events, marks)
             + f'<details><summary>AJX annotation legend</summary><div class="legend">{legend}</div>'
             '<p class="small muted">A label describes an observation. It does not assign a severity or prove a cause.</p></details></section>'
             + '<section class="section" id="account"><h2>First-person account</h2>'
-            f'<p class="section-intro">{esc(run.get("journey_provenance") or "Provenance unavailable")}</p>'
-            '<article class="panel narrative">' + mdlite.render(cited or "No journey was recorded.") + "</article></section>"
+            f'<p class="section-intro">{esc(run.get("journey_provenance") or "Provenance unavailable")}</p>' + cut
+            + '<article class="panel narrative">' + mdlite.render(cited or "No journey was recorded.") + "</article></section>"
             + (happenings(run, events, marks) if events else '<div class="notice warn">No normalized event evidence is available. '
                'A narrative alone cannot supply measured event timing or costs.</div>')
             + configuration_section(run))
+
+
+def declared_outcome(run):
+    """What the agent said last, line by line, and what of it is not on this page."""
+    text, cut = run.get("task_outcome_declared"), run.get("final_message") or {}
+    if not text:
+        return "<p>Not recorded</p>"
+    notes = []
+    if cut.get("file"):
+        notes.append(f'This text has {esc(number(cut.get("characters")))} characters. Its beginning and its end are below. The whole text is in '
+                     f'<a href="{esc(cut["file"])}">{esc(cut["file"])}</a>.')
+    if cut.get("earlier_lines"):
+        notes.append(f'The agent printed {esc(number(cut["earlier_lines"]))} lines before this text. They are in '
+                     '<a href="execute.raw.jsonl">execute.raw.jsonl</a>.')
+    return (f'<p class="notice">{" ".join(notes)}</p>' if notes else "") + f'<div class="declared">{esc(text)}</div>'
 
 
 def run_body(run, data, summary, digest, journey_exists):
@@ -652,8 +672,7 @@ def run_body(run, data, summary, digest, journey_exists):
     coverage_html = '<dl class="coverage">' + "".join(f"<dt>{esc(k)}</dt><dd>{esc(v or 'Unavailable')}</dd>" for k, v in coverage) + "</dl>"
     agent = run.get("agent") or {}
     checks = ('<h3>Task outcome</h3>' + status(run.get("task_outcome_verified"))
-              + f'<p>{esc(run.get("verification_scope"))}</p><h4>Agent’s declaration at stop</h4>'
-              + f'<p>{esc(run.get("task_outcome_declared") or "Not recorded")}</p>'
+              + f'<p>{esc(run.get("verification_scope"))}</p>'
               + f'<p class="small muted">Stop reason: {esc(run.get("task_stop_reason") or "Unknown")}</p>'
               + '<a href="verify.json">Inspect verification checks</a>')
     strengths = "".join(f'<li><strong>{esc(s.get("title"))}</strong><p>{esc(s.get("how_observed"))} '
@@ -670,7 +689,9 @@ def run_body(run, data, summary, digest, journey_exists):
             + '</div><div class="panel"><h3>Times a person was needed</h3>'
             + (f"<ul>{gates}</ul>" if gates else '<p class="muted">No point where a person was needed was recorded.</p>') + "</div></div></section>"
             + '<section class="section" id="verification"><h2>Verification and coverage</h2><div class="two-columns">'
-            + f'<div class="panel">{checks}</div><div class="panel"><h3>Evidence coverage</h3>{coverage_html}</div></div></section>'
+            + f'<div class="panel">{checks}</div>'
+            + f'<div class="panel wide"><h3>Agent’s declaration at stop</h3>{declared_outcome(run)}</div>'
+            + f'<div class="panel"><h3>Evidence coverage</h3>{coverage_html}</div></div></section>'
             + '<section class="section" id="method"><h2>Method and limits</h2><div class="panel">'
             + f'<p class="small">{esc(agent.get("harness_name"))} {esc(agent.get("harness_version"))}; '
             f'model {esc(agent.get("model_id") or agent.get("model_requested") or "default")}; '

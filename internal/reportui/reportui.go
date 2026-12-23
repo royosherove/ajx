@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	ajx "github.com/royosherove/ajx"
+	"github.com/royosherove/ajx/internal/evidence"
 	"github.com/royosherove/ajx/internal/mdlite"
 	"github.com/royosherove/ajx/internal/measure"
 	"github.com/royosherove/ajx/internal/render/pyfmt"
@@ -1306,6 +1307,9 @@ func citeEvents(markdown string, marks map[string]*Mark) string {
 	return b.String()
 }
 
+// journeyPageMax bounds the account on the journey page, in characters.
+const journeyPageMax = 200000
+
 // JourneyBody is the pretty-journey.html body.
 func JourneyBody(run, data, tel, summary M, markdown string) string {
 	var events []M
@@ -1319,7 +1323,12 @@ func JourneyBody(run, data, tel, summary M, markdown string) string {
 	for _, name := range LabelNames {
 		legend.WriteString(`<span>` + Labels[name][0] + ` ` + Esc(name) + `</span>`)
 	}
-	cited := citeEvents(markdown, marks)
+	shown, cut := evidence.BothEnds(markdown, journeyPageMax, 4000, ""), ""
+	if shown != markdown {
+		cut = `<p class="notice">This account is very long. Its beginning and its end are below. The whole account is in ` +
+			`<a href="journey.md">journey.md</a>.</p>`
+	}
+	cited := citeEvents(shown, marks)
 	if cited == "" {
 		cited = "No journey was recorded."
 	}
@@ -1334,10 +1343,33 @@ func JourneyBody(run, data, tel, summary M, markdown string) string {
 		`<details><summary>AJX annotation legend</summary><div class="legend">` + legend.String() + `</div>` +
 		`<p class="small muted">A label describes an observation. It does not assign a severity or prove a cause.</p></details></section>` +
 		`<section class="section" id="account"><h2>First-person account</h2>` +
-		`<p class="section-intro">` + Esc(util.Or(run["journey_provenance"], "Provenance unavailable")) + `</p>` +
+		`<p class="section-intro">` + Esc(util.Or(run["journey_provenance"], "Provenance unavailable")) + `</p>` + cut +
 		`<article class="panel narrative">` + mdlite.Render(cited) + "</article></section>" +
 		happenings +
 		ConfigurationSection(run)
+}
+
+// declaredOutcome is what the agent said last, line by line, and what of it is
+// not on this page.
+func declaredOutcome(run M) string {
+	text, cut := run["task_outcome_declared"], rec(run["final_message"])
+	if !util.Truthy(text) {
+		return "<p>Not recorded</p>"
+	}
+	var notes []string
+	if util.Truthy(cut["file"]) {
+		notes = append(notes, `This text has `+Esc(Number(cut["characters"]))+` characters. Its beginning and its end are below. The whole text is in `+
+			`<a href="`+Esc(cut["file"])+`">`+Esc(cut["file"])+`</a>.`)
+	}
+	if util.Truthy(cut["earlier_lines"]) {
+		notes = append(notes, `The agent printed `+Esc(Number(cut["earlier_lines"]))+` lines before this text. They are in `+
+			`<a href="execute.raw.jsonl">execute.raw.jsonl</a>.`)
+	}
+	notice := ""
+	if len(notes) > 0 {
+		notice = `<p class="notice">` + strings.Join(notes, " ") + `</p>`
+	}
+	return notice + `<div class="declared">` + Esc(text) + `</div>`
 }
 
 // RunBody is the report.html body.
@@ -1355,8 +1387,7 @@ func RunBody(run, data, summary M, digest string, journeyExists bool) string {
 	cov.WriteString("</dl>")
 	agent := rec(run["agent"])
 	checks := `<h3>Task outcome</h3>` + Status(run["task_outcome_verified"]) +
-		`<p>` + Esc(run["verification_scope"]) + `</p><h4>Agent’s declaration at stop</h4>` +
-		`<p>` + Esc(util.Or(run["task_outcome_declared"], "Not recorded")) + `</p>` +
+		`<p>` + Esc(run["verification_scope"]) + `</p>` +
 		`<p class="small muted">Stop reason: ` + Esc(util.Or(run["task_stop_reason"], "Unknown")) + `</p>` +
 		`<a href="verify.json">Inspect verification checks</a>`
 	var strengths, gates strings.Builder
@@ -1401,7 +1432,9 @@ func RunBody(run, data, summary M, digest string, journeyExists bool) string {
 		`<div class="two-columns"><div class="panel"><h3>What helped</h3>` + strengthsHTML +
 		`</div><div class="panel"><h3>Times a person was needed</h3>` + gatesHTML + "</div></div></section>" +
 		`<section class="section" id="verification"><h2>Verification and coverage</h2><div class="two-columns">` +
-		`<div class="panel">` + checks + `</div><div class="panel"><h3>Evidence coverage</h3>` + cov.String() + `</div></div></section>` +
+		`<div class="panel">` + checks + `</div>` +
+		`<div class="panel wide"><h3>Agent’s declaration at stop</h3>` + declaredOutcome(run) + `</div>` +
+		`<div class="panel"><h3>Evidence coverage</h3>` + cov.String() + `</div></div></section>` +
 		`<section class="section" id="method"><h2>Method and limits</h2><div class="panel">` +
 		`<p class="small">` + Esc(agent["harness_name"]) + ` ` + Esc(agent["harness_version"]) + `; ` +
 		`model ` + Esc(util.Or(agent["model_id"], agent["model_requested"], "default")) + `; ` +
