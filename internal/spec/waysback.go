@@ -663,7 +663,7 @@ func (b *waysBack) environment(dir, rel string) {
 		}
 		cure := "Put it among the starting files if the task is about it"
 		if b.sameProject(place) { // copied by hand, and the environment does not name its place
-			cure = "It is another copy of your project: install your project again in this folder"
+			cure = "If it is another copy of your project, install your project again in this folder"
 		}
 		b.found = append(b.found, StartingFile{File: rel, Text: fmt.Sprintf("starting files: the Python environment %s has an editable install that leads to %s, "+
 			"which is not among the starting files: worker and checks use that folder itself, not a copy. %s", rel, imported(place), cure)})
@@ -697,19 +697,20 @@ func (b *waysBack) pythons(sp M) {
 		} else {
 			had[real] = true
 		}
-		for _, place := range append(editablePlaces(venv), siteLinks(venv)...) {
-			among := b.among(place)
-			if !among && !b.sameProject(place) {
-				continue
-			}
-			at, whose := imported(place), "your source"
-			if !among {
-				at, whose = at+", another copy of your project", "that one"
-			}
-			b.found = append(b.found, StartingFile{File: venv, Text: fmt.Sprintf("the %s has an editable install that leads to %s: a worker or a check "+
-				"that uses it can import %s, not the workspace's. %s", fmt.Sprintf(who, venv), at, whose, cure)})
+		places := append(editablePlaces(venv), siteLinks(venv)...)
+		whose, i := "your source", slices.IndexFunc(places, b.among)
+		if i < 0 {
+			whose, i = "that one", slices.IndexFunc(places, b.sameProject)
+		}
+		if i < 0 {
 			return
 		}
+		at := imported(places[i])
+		if whose == "that one" {
+			at += ", in another copy of your project or one of the same name"
+		}
+		b.found = append(b.found, StartingFile{File: venv, Text: fmt.Sprintf("the %s has an editable install that leads to %s: a worker or a check "+
+			"that uses it can import %s, not the workspace's. %s", fmt.Sprintf(who, venv), at, whose, cure)})
 	}
 	checks, cells := util.Maps(sp["verify"]), util.Maps(sp["cells"])
 	if len(cells) == 0 {
@@ -721,7 +722,12 @@ func (b *waysBack) pythons(sp M) {
 	here := func(cmd M, byDefault string) bool {
 		return !contained || util.OrStr(util.S(cmd["location"]), byDefault) == "host"
 	}
-	var named []string // each Python that is named in full
+	var named []string // each Python that is named in full, or lies in an environment of the project
+	for _, e := range entries {
+		if venv := filepath.Join(b.fixture, e.Name()); isVenv(venv) {
+			named = append(named, filepath.Join(venv, "bin/python3"))
+		}
+	}
 	for _, step := range []struct {
 		commands  []M
 		byDefault string
@@ -814,18 +820,20 @@ func (b *waysBack) among(path string) bool {
 	return inside(Resolve(path), b.fixture) || inside(filepath.Join(Resolve(filepath.Dir(path)), filepath.Base(path)), b.fixture)
 }
 
-// sameProject reports whether path belongs to another copy of the project (a git worktree, a copy by hand): the project
-// file above it names the project that one of the starting files names, at the same place.
+// sameProject reports whether path is a part of another copy of the project (a git worktree, a copy by hand): the project
+// file above it names the project that one of the starting files names, and the same part is there.
 func (b *waysBack) sameProject(path string) bool {
-	root, name := Resolve(path), ""
-	for name = projectName(root); name == ""; name = projectName(root) {
+	path = Resolve(path)
+	root := path
+	for projectName(root) == "" {
 		if root == "/" {
 			return false
 		}
 		root = filepath.Dir(root)
 	}
+	name, part := projectName(root), strings.TrimPrefix(path, root)
 	for at, tail := root, ""; ; at, tail = filepath.Dir(at), filepath.Join(filepath.Base(at), tail) {
-		if projectName(filepath.Join(b.fixture, tail)) == name {
+		if here := filepath.Join(b.fixture, tail); projectName(here) == name && imported(here+part) != "" {
 			return true
 		} else if at == "/" {
 			return false
@@ -833,17 +841,23 @@ func (b *waysBack) sameProject(path string) bool {
 	}
 }
 
-// projectName is the name that a Python project gives itself, "" for none.
+// projectName is the name that a Python project gives itself, "" for none. For a setup.py that puts it together, its text.
 func projectName(dir string) string {
 	for _, file := range []string{"pyproject.toml", "setup.cfg"} {
-		if m := nameLine.FindStringSubmatch(smallText(filepath.Join(dir, file))); m != nil {
-			return m[1]
+		table := ""
+		for _, line := range strings.Split(smallText(filepath.Join(dir, file)), "\n") {
+			if m := tableLine.FindStringSubmatch(line); m != nil {
+				table = m[1]
+			} else if m := nameLine.FindStringSubmatch(line); m != nil && util.Contains([]string{"project.name", "tool.poetry.name", "metadata.name"}, strings.TrimPrefix(table+"."+m[1], ".")) {
+				return m[2]
+			}
 		}
 	}
-	if m := nameArgument.FindStringSubmatch(smallText(filepath.Join(dir, "setup.py"))); m != nil {
+	text := smallText(filepath.Join(dir, "setup.py"))
+	if m := nameArgument.FindStringSubmatch(text); m != nil {
 		return m[1]
 	}
-	return ""
+	return text
 }
 
 // pythonsOf are the folders that a program in bin can have its Python packages in: the one above bin, those above the
@@ -874,8 +888,8 @@ func pythonsOf(bin string) []string {
 
 // userPythons are the folders where pip installs for the user (`pip install --user`) that this Python looks in.
 func userPythons(home, python string) []string {
-	if venv := filepath.Dir(filepath.Dir(python)); isVenv(venv) { // only with --system-site-packages: as the Python that it was made with
-		cfg := smallText(filepath.Join(venv, "pyvenv.cfg"))
+	if file := filepath.Join(filepath.Dir(filepath.Dir(python)), "pyvenv.cfg"); isFile(file) { // only with --system-site-packages: as the Python that it was made with
+		cfg := smallText(file)
 		base := cfgHome.FindStringSubmatch(cfg)
 		if base == nil || !cfgSystem.MatchString(cfg) {
 			return nil
@@ -903,8 +917,9 @@ func userPythons(home, python string) []string {
 func namedPythons(command string) (out, pythons []string) {
 	command = homeFolder.ReplaceAllString(command, "${1}"+strings.ReplaceAll(os.Getenv("HOME"), "$", "$$")+"/")
 	for _, program := range binProgram.FindAllStringSubmatchIndex(command, -1) {
-		line := command[strings.LastIndex(command[:program[0]], "\n")+1 : program[0]]
-		for _, start := range binStart.FindAllStringSubmatchIndex(line, -1) { // a name can hold a blank, so each start is tried
+		line := command[max(strings.LastIndex(command[:program[0]], "\n")+1, program[0]-4096):program[0]] // no path is longer
+		starts := binStart.FindAllStringSubmatchIndex(line, -1)
+		for _, start := range starts[max(len(starts)-8, 0):] { // a name can hold a blank, so each of the last is tried
 			venv := unquoted.Replace(line[start[2]:])
 			if !isDir(venv + "/bin") {
 				continue
@@ -933,8 +948,9 @@ var (
 	binStart      = regexp.MustCompile(`(?:^|[^\w./-])(/)`)
 	fullWord      = regexp.MustCompile(`(?:^|[^\w./-])(/[^\s"'` + "`" + `;:&|()<>$]+)`)
 	unquoted      = strings.NewReplacer(`\`, "", `"`, "", "'", "")
-	nameLine      = regexp.MustCompile(`(?m)^[ \t]*name[ \t]*=[ \t]*["']?([\w.-]+)`)
-	nameArgument  = regexp.MustCompile(`\bname\s*=\s*["']([\w.-]+)`)
+	tableLine     = regexp.MustCompile(`^[ \t]*\[+[ \t]*([^\]]*?)[ \t]*\]`)
+	nameLine      = regexp.MustCompile(`^[ \t]*((?:project\.|tool\.poetry\.)?name)[ \t]*=[ \t]*["']?([^"'\r]+)`)
+	nameArgument  = regexp.MustCompile(`(?s)\bsetup\s*\(.*?\bname\s*=\s*["']([^"']+)`)
 	cfgHome       = regexp.MustCompile(`(?m)^home[ \t]*=[ \t]*(/.*?)[ \t\r]*$`)
 	cfgSystem     = regexp.MustCompile(`(?mi)^include-system-site-packages[ \t]*=[ \t]*true`)
 	pythonVersion = regexp.MustCompile(`^python(\d+\.\d+)$`)
