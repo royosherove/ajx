@@ -293,6 +293,33 @@ func TestTheEditorKeepsTheLineEnds(t *testing.T) {
 	}
 }
 
+// A byte order mark stays in front of the file, also right before the table that a save changes.
+func TestTheEditorKeepsAByteOrderMark(t *testing.T) {
+	for _, from := range []string{"#", "[trial]"} { // after a comment, and right before a table
+		d := newDemo(t, "0")
+		text := d.text()
+		d.write("\ufeff" + text[strings.Index(text, from):])
+		m := d.model()
+		psub(m, "run").Set("minutes", int64(3))
+		if _, err := save(d.trial, m, d.sha(), d.promptSha()); err != nil {
+			t.Fatalf("the plan, %q first: %v", from, err)
+		}
+		if _, err := saveSettings(d.trial, M{"repetitions": int64(2)}, d.sha(), "user"); err != nil {
+			t.Fatalf("the settings, %q first: %v", from, err)
+		}
+		if _, err := freshOutput(d.trial, d.sha(), "user"); err != nil {
+			t.Fatalf("a fresh folder, %q first: %v", from, err)
+		}
+		if text := d.text(); !strings.HasPrefix(text, "\ufeff"+from) || strings.Count(text, "\ufeff") != 1 {
+			t.Fatalf("%q first: %q", from, text)
+		}
+		trial := d.spec()["trial"]
+		if util.Int(util.Get(trial, "timeout_seconds"), 0) != 180 || util.Int(util.Get(trial, "repetitions"), 0) != 2 {
+			t.Fatalf("%q first: %v", from, trial)
+		}
+	}
+}
+
 func TestAFailedTrialWritePutsTheOldPromptBack(t *testing.T) {
 	d := newDemo(t, "0")
 	before, _ := os.ReadFile(d.promptPath())

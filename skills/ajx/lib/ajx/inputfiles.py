@@ -1024,7 +1024,7 @@ def _other_trial(path):
     if not path.endswith(".toml"):
         return False
     try:
-        raw = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+        raw = specmod.parse_toml(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
         return False
     return isinstance(raw.get("trial"), dict) and "cells" in raw
