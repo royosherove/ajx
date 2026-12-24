@@ -2703,17 +2703,15 @@ class Run(held_sign_in.Holder):
     def _through_link(self, cmd, ctx):
         """Tell a check or cleanup command that it came to the saved folder by that link, as after a `cd` to it: docker compose
         names its project after $PWD. By the saved folder's own name it would find nothing, and say that all is well.
-        A command that uses $PWD itself keeps the folder when it has no docker, or when it walks from there: a tool that
-        starts at a link sees nothing (find "$PWD"). shortcut: not so in a script behind it."""
+        The slash at the end: a tool that starts at a bare link sees nothing (find "$PWD"). Without compose a command that
+        uses $PWD itself keeps the folder. shortcut: with it, `tar c "$PWD"`, and in bash find "$(pwd)", still see the bare link."""
         text = cmd.get("run") or ""
         home = (self.state.get("paths") or {}).get("workspace") or ""
         if not os.path.islink(home) or os.readlink(home) != str(ctx["workspace"]) \
-                or re.search(r"\b(PWD|pwd)\b", text) and "docker" not in text \
-                or re.search(r"(^|[;&|({`!\n]|\b(if|then|do|sudo)\s)\s*(find|ls|du|tar|cp|rsync)\s[^;&|\n]*"
-                             r"(\$PWD|\$\{PWD\}|\$\(pwd\)|`pwd`)\"?([\s;&|)]|$)", text) \
+                or re.search(r"(?a)\b(PWD|pwd)\b", text) and "compose" not in text \
                 or self.environment_profile and self.environment_profile["backend"] != "local":
             return ctx
-        return {**ctx, "check_env": {**(ctx.get("check_env") or ctx.get("env") or {}), "PWD": home}}
+        return {**ctx, "check_env": {**(ctx.get("check_env") or ctx.get("env") or {}), "PWD": home + "/"}}
 
     def _mount_gone(self, check, ctx):
         """A check that looks into a container, after the archive took the workspace to another disk: what the container has

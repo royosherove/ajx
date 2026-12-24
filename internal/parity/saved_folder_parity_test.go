@@ -67,19 +67,19 @@ func firstFolder(dir string) string {
 // the command that ajx prints runs it in the saved folder. docker compose finds
 // what the attempt made: the command came there by the first folder's path.
 func TestParityOwedComposeCleanup(t *testing.T) {
-	const down = "docker compose down"
+	const down, walk = "docker compose down", "test -n \"$(find \"$PWD\" -name name)\""
 	for name, c := range map[string][2]string{
 		"plain":        {"docker compose up", down},
-		"a script":     {"docker compose up", "sh HERE/down.sh"},
+		"a script":     {"docker compose up; echo x > name", "sh HERE/down.sh"},
 		"its own name": {"docker compose -p mine up", "docker compose -p mine down"},
-		"walks":        {"docker compose -p mine up; echo mine > name", "docker compose -p $(cat $(find \"$PWD\" -name name)) down"},
+		"walks":        {"docker compose up; echo x > name", walk + " && " + down},
 		"both":         {"docker compose up; docker compose -p mine up; mkdir sub; cd sub; docker compose up", down + "; docker compose -p mine down; cd sub && " + down},
 		"by its path":  {"docker compose up; echo $PWD > path", down + " && test -e \"$(cat path)/path\"'''\n[[teardown]]\nrun = '''test -n \"$(find \"$PWD\" -name path)\""},
 	} {
 		for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
 			t.Run(name+" "+order[0], func(t *testing.T) {
 				dir, projects := composeTrial(t, c[0], "true", c[1])
-				put(t, dir+"down.sh", down+"\n")
+				put(t, dir+"down.sh", "test ! -e name || "+walk+" && "+down+"\n")
 				runCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis")
 				if projects() != strings.Count(c[0], "up") || teardownStatus(dir) != "failed" || !here(dir+"own/runs/a-r1/workspace") {
 					t.Fatalf("the first run: %d projects, %s", projects(), teardownStatus(dir))
