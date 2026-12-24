@@ -191,6 +191,23 @@ class ProfileReportsTest(unittest.TestCase):
         self.assertIn("<td>—<small>no register</small></td>", page)
         self.assertIn("<h2>Product asks</h2><p>Not known</p>", (rd / "report.html").read_text(encoding="utf-8"))
 
+    def test_a_null_in_the_place_of_a_record_costs_no_report(self):
+        """A damaged file of one run: the native CLI renders the page, and so does this one."""
+        rd, _, _ = self.make_run(state_extra={"stages": {"execute": {"status": "done"}}})
+        self.make_run(rep=2)
+        for name, *keys in (("run.json", "auth"), ("run.json", "agent", "settings"), ("measurements.json", "task_summary"),
+                            ("state.json", "stages"), ("state.json", "stages", "execute"), ("asks.json", "extractor")):
+            with self.subTest(name, keys=keys):
+                saved = (rd / name).read_bytes()
+                data = record = read_json(rd / name)
+                for key in keys[:-1]:
+                    record = record[key]
+                record[keys[-1]] = None
+                write_json(rd / name, data)
+                render.run_report(rd)
+                self.assertEqual([row["run_id"] for row in self.matrix()["runs"]], ["sample-r1", "sample-r2"])
+                (rd / name).write_bytes(saved)
+
     def test_matrix_comparability_calls_a_missing_version_unknown(self):
         self.make_run(artifacts=False)
         self.matrix()

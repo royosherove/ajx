@@ -592,7 +592,7 @@ def asks_markdown(run, asks_data, tel):
     lines += configuration_markdown(run)
     lines += ["## Method and limits", "",
               f"- Journey provenance: {run.get('journey_provenance')}",
-              f"- Extraction: {status}; fresh reporter session ({asks_data.get('extractor', {}).get('model_ids')}), structured output validated against schema; event references validated against the run's events.",
+              f"- Extraction: {status}; fresh reporter session ({inputfiles._dict(asks_data.get('extractor')).get('model_ids')}), structured output validated against schema; event references validated against the run's events.",
               f"- Telemetry coverage: usage {run['evidence']['usage_coverage']}, tool calls {run['evidence']['tool_call_coverage']}, timestamps {run['evidence']['timestamp_coverage']}.",
               "- Limitations:"] + [f"  - {_profile_md(l)}" for l in run.get("limitations") or []] or ["  - none"]
     return "\n".join(lines) + "\n"
@@ -719,7 +719,9 @@ def _cell_row(run_dir):
     asks = read_json(run_dir / "asks.json", {"asks": []})
     state = read_json(run_dir / "state.json", {"stages": {}})
     _note_older_worker(run, state, run_dir)
-    s = meas.get("task_summary", {})
+    record = inputfiles._dict   # a damaged file can hold null in the place of a record: one run must not cost the whole report
+    agent, stages = record(run.get("agent")), {k: record(v) for k, v in record(state.get("stages")).items()}
+    s = record(meas.get("task_summary"))
     hr = s.get("harness_reported") or {}
     verified = envcheck.task_outcome(run.get("task_outcome_verified"), state)
     verify = read_json(run_dir / "verify.json", {})
@@ -729,16 +731,16 @@ def _cell_row(run_dir):
     auth_errors = _auth_error_checks(verify, state)
     from . import leftover   # it imports this module
     teardown = (run.get("teardown") or {}).get("status")
-    if not teardown and inputfiles._dict(state.get("stages", {}).get("teardown")).get("status") in ("done", "interrupted"):
-        teardown = inputfiles._dict(state.get("teardown")).get("status")   # stopped before its run.json: its state has it
+    if not teardown and stages.get("teardown", {}).get("status") in ("done", "interrupted"):
+        teardown = record(state.get("teardown")).get("status")   # stopped before its run.json: its state has it
     return {
         "run_id": run.get("run_id") or run_dir.name, "dir": run_dir.name,
-        "harness": run.get("agent", {}).get("harness_name"),
-        "harness_version": _strip_prefix(run.get("agent", {}).get("harness_version"), run.get("agent", {}).get("harness_name")),
-        "model_requested": run.get("agent", {}).get("model_requested"), "model_id": run.get("agent", {}).get("model_id"),
-        "config": run.get("agent", {}).get("settings", {}).get("config"), "auth": run.get("auth", {}).get("type"),
+        "harness": agent.get("harness_name"),
+        "harness_version": _strip_prefix(agent.get("harness_version"), agent.get("harness_name")),
+        "model_requested": agent.get("model_requested"), "model_id": agent.get("model_id"),
+        "config": record(agent.get("settings")).get("config"), "auth": record(run.get("auth")).get("type"),
         "runner": run.get("runner"),
-        "product_version": run.get("product", {}).get("version"),
+        "product_version": record(run.get("product")).get("version"),
         "declared": _short_text(run.get("task_outcome_declared") or "", 160), "verified": verified,
         "verified_doubt": envcheck.verdict_doubt(verified, auth_errors, state, verify) or None,
         "worker_problem": envcheck.worker_problem(state) if verified in ("worker_failed", "failed", "partial") else None,
@@ -755,8 +757,8 @@ def _cell_row(run_dir):
                               ("unavailable" if run.get("journey_provenance") == "unavailable" else
                                ("reconstruction" if run.get("journey_provenance") else None)),
         "extraction_status": asks.get("extraction_status"),
-        "review_status": run.get("review_status"), "stages": {k: v.get("status") for k, v in state.get("stages", {}).items()},
-        "errors": [f"{k}: {v.get('error')}" for k, v in state.get("stages", {}).items() if v.get("status") == "error"],
+        "review_status": run.get("review_status"), "stages": {k: v.get("status") for k, v in stages.items()},
+        "errors": [f"{k}: {v.get('error')}" for k, v in stages.items() if v.get("status") == "error"],
         "teardown": teardown,
         "cleanup_not_confirmed": TEARDOWN_PROBLEMS.get(teardown) or leftover.cleanup_left(run_dir, state) or None,
         **profile_records(run_dir, state, existing=run),
