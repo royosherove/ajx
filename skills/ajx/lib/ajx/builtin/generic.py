@@ -1,6 +1,7 @@
 """Harness-agnostic plugins: inherit/env auth, declarative harness, runners, checks."""
 
 import base64
+import fnmatch
 import http.client
 import json
 import os
@@ -782,6 +783,38 @@ class FileExistsCheck(Check):
             at = real[len(root) + 1:]
         return Path(at)
 
+    @classmethod
+    def _glob(cls, ctx, pattern, at="", around=()):
+        """The names below the workspace's folder `at` that the pattern matches. `**` goes into a link of the starting
+        files that leads out of them: the workspace has a copy of that folder, which other links can share."""
+        workspace, fixture = os.path.realpath(ctx["workspace"]), ((ctx.get("spec") or {}).get("task") or {}).get("fixture_dir")
+        top = os.path.join(workspace, at)
+        for path in Path(top).glob(pattern):
+            yield Path(at, path.relative_to(top))
+        parts = Path(pattern).parts
+        if "**" not in parts or not fixture:
+            return
+        fixture = os.path.realpath(fixture)
+
+        def left(parts, names):   # what `**` still has to find in the folder of these names
+            if parts and parts[0] == "**":
+                if not names:
+                    yield parts
+                    return
+                yield from left(parts, names[1:])
+                yield from left(parts[1:], names)
+            elif parts and names and fnmatch.fnmatchcase(names[0], parts[0]):
+                yield from left(parts[1:], names[1:])
+        for folder, folders, _ in os.walk(top):
+            for name in folders:
+                path = os.path.join(folder, name)
+                rel, inside = os.path.relpath(path, workspace), (*around, os.path.realpath(folder))
+                if not os.path.islink(path) or (os.path.realpath(os.path.join(fixture, rel)) + "/").startswith(fixture + "/") \
+                        or any(f"{outer}/".startswith(os.path.realpath(path) + "/") for outer in inside) or not cls._through_links(ctx, Path(rel)):
+                    continue
+                for more in {*left(parts, Path(path).relative_to(top).parts)}:
+                    yield from cls._glob(ctx, "/".join(more), rel, inside)
+
     def run(self, check, ctx):
         from ..util import now
         started = now()
@@ -795,12 +828,11 @@ class FileExistsCheck(Check):
         try:
             root_fd = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
-                for path in workspace.glob(pattern):
-                    relative = path.relative_to(workspace)
+                for relative in dict.fromkeys(self._glob(ctx, pattern)):
                     place = self._through_links(ctx, relative)
                     match, note = self._matches(root_fd, place, regex) if place else (False, "")
                     if match:
-                        hits.append(path)
+                        hits.append(relative)
                     elif note:
                         notes.append((note, str(relative)))
             finally:
@@ -808,7 +840,7 @@ class FileExistsCheck(Check):
         except OSError:
             pass  # Missing, replaced, or inaccessible workspaces cannot supply file evidence.
         passed = len(hits) >= int(check.get("min_count", 1))
-        rel = [whole(str(p.relative_to(workspace))) for p in hits[:20]]
+        rel = [whole(str(p)) for p in hits[:20]]
         detail = f"{len(hits)} match(es): {rel}"
         for note in dict.fromkeys(note for note, _ in notes if not passed):
             detail += f"; {note} of {[whole(name) for other, name in notes if other == note][:5]}"

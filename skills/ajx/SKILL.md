@@ -150,8 +150,13 @@ editable mode (`pip install -e .`, `uv sync`) comes from the workspace, so a
 check imports what the worker wrote. One-file programs over 1 MB still name the
 user's folder. A link from one file or folder of the fixture to another
 (`node_modules/.bin`, a workspace package in `node_modules`) is the same link in
-the workspace; a link out of the fixture, or to a Python environment, becomes a
-copy. If AJX cannot make such a copy, the attempt
+the workspace, also one to a Python environment; a link out of the fixture becomes a
+copy. Where several links lead to one folder or file outside (`npm link` of one library
+in two packages, a shared settings file), the first link's place, by name, holds the one copy and the others
+are links to it: a change through one is seen through all. A command that removes the
+first place takes the copy from the others too, as it would not in the user's folder: when a `[[setup]]` does so,
+no worker starts; when the worker does so, a check that then fails counts as not made. Git's own
+worktrees of one repository outside stay repositories of their own. If AJX cannot make such a copy, the attempt
 stops before the worker starts. In a workspace that
 has no repository, git finds none, also when `trial.workspace_root` is inside
 one. That last part is a variable (`GIT_CEILING_DIRECTORIES`): with a wrapper

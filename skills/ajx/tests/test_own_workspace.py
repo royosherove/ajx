@@ -77,6 +77,37 @@ class OwnWorkspaceTests(unittest.TestCase):
                 self.assertEqual(self.sh(snapshot).stdout, before)
                 self.doCleanups()
 
+    def test_the_one_copy_of_a_shared_folder_is_removed(self):
+        """What several links lead to has one copy, at the first link's place. When a command removes that place, the
+        others lead nowhere, as they would not in the person's project: no worker starts, and a check that fails gives no
+        verdict. The Go suite has the same table (lost_copy_test.go)."""
+        said = "a/lib and b/lib are links to one place outside your project"
+        for name, setup, worker, check, prepare, detail, outcome in (
+                ("by the setup", "rm -rf a", "true", "cat b/lib/f", said, "", None),
+                ("by the worker", "true", "rm -rf a", "cat b/lib/f", "", "could not check: " + said, "not_run"),
+                ("by the worker for a check that passes", "true", "rm -rf a", "test ! -e a", "", "exit=0", "succeeded"),
+                ("both are removed", "true", "rm -rf a b", "cat b/lib/f", "", "exit=1", "failed"),
+                ("the second alone", "rm -rf b", "echo 2 > a/lib/f", "grep 2 a/lib/f", "", "exit=0", "succeeded")):
+            with self.subTest(name):
+                self.setUp()
+                self.assertEqual(self.sh("mkdir -p far proj/a proj/b trial && echo 1 > far/f && ln -s ../../far proj/a/lib && "
+                                         "ln -s ../../far proj/b/lib && echo x > trial/task-prompt.md").returncode, 0)
+                (self.root / "trial/trial.toml").write_text(
+                    f'[trial]\nid = "t"\nproduct = "p"\nworkspace_root = "{self.root}/ws"\n[task]\nprompt_file = "task-prompt.md"\n'
+                    f'fixture_dir = "../proj"\n[[setup]]\nrun = "{setup}"\n[[verify]]\nname = "c"\nrun = "{check}"\n'
+                    f'[adapters.sh1]\nversion = ["true"]\nexecute = ["/bin/sh", "-c", "{worker}"]\n[[cells]]\nid = "a"\nharness = "sh1"\n')
+                spec = specmod.load(self.root / "trial/trial.toml")
+                run = runner.Run(spec, spec["cells"][0], 1, lambda line: None)
+                run.go(["prepare", "execute", "verify"])
+                why = run.state["stages"]["prepare"].get("error") or ""
+                self.assertTrue(prepare in why and bool(prepare) == bool(why), why)
+                verify = json.loads((run.run_dir / "verify.json").read_text()) if (run.run_dir / "verify.json").exists() else {}
+                self.assertEqual(verify.get("outcome"), outcome)
+                if outcome:
+                    self.assertIn(detail, verify["checks"][0]["detail"])
+                self.assertEqual((self.root / "far/f").read_text(), "1\n")
+                self.doCleanups()
+
     def test_a_dependency_list_in_a_read_only_folder_is_settled(self):
         """A folder that nobody may write in, as a package manager leaves it, does not stop the copy."""
         for tree in ("proj", "ws"):

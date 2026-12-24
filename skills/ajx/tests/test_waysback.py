@@ -205,12 +205,22 @@ class WaysBackTests(unittest.TestCase):
             self.write(f"{folder}/packages/lib/out.txt", "text")
             for link, target in (("node_modules", "packages"), ("way-out", "../far"), ("out.txt", "packages/lib/out.txt")):
                 (self.root / folder / link).symlink_to(target)
+        self.write("ws/one/lib/deep/shared.txt", "text")
+        self.write("lib/deep/shared.txt", "text")
+        for name in ("one", "two"):   # two links to one folder outside; its copy is at the first one's place
+            (self.root / "proj" / name).mkdir()
+            (self.root / "proj" / name / "lib").symlink_to("../../lib")
+        (self.root / "ws/two").mkdir()
+        (self.root / "ws/two/lib").symlink_to("../one/lib")
+        (self.root / "lib/around").symlink_to("deep")
+        (self.root / "ws/one/lib/around").symlink_to("..")   # the worker made a circle
         (self.root / "ws/made").symlink_to("packages")   # by the worker
         (self.root / "ws/made.txt").symlink_to("packages/lib/out.txt")
         ctx = {"workspace": self.root / "ws", "spec": {"task": {"fixture_dir": str(self.root / "proj")}}}
         for pattern, count in (("node_modules/lib/out.txt", 1), ("node_modules/*/out.txt", 1), ("node*/lib/out.txt", 1), ("way-out/out.txt", 0),
                                ("way-out/*", 0), ("out.txt", 1), ("*.txt", 1), ("made/lib/out.txt", 0), ("ma*/lib/out.txt", 0),
-                               ("made.txt", 0), ("*/lib/out.txt", 2), ("**/lib/out.txt", 1)):
+                               ("made.txt", 0), ("*/lib/out.txt", 2), ("**/lib/out.txt", 1), ("two/**/shared.txt", 1), ("**/shared.txt", 2),
+                               ("two/lib/deep/*.txt", 1), ("two/**/deep/shared.txt", 1), ("**/two/**/shared.txt", 1)):
             with self.subTest(pattern):
                 self.assertRegex(FileExistsCheck().run({"path": pattern}, ctx)["detail"], rf"^{count} match")
 

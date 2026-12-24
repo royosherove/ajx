@@ -2217,7 +2217,7 @@ class Run(held_sign_in.Holder):
             if not missing:
                 self._note_sign_ins(places)
         write_record(self.run_dir / "setup.json", setup_results)
-        if why := waysback.leads_back(self.spec, ctx["workspace"], "worker"):
+        if why := waysback.leads_back(self.spec, ctx["workspace"], "worker") or owncopy.lost_copy(self.spec, ctx["workspace"]):
             raise RuntimeError(f"{why}; the worker was not started")
         if self.environment_profile:
             report = self.state.get("environment_report") or {}
@@ -2907,8 +2907,11 @@ class Run(held_sign_in.Holder):
         return first or None, ""
 
     def _could_not_check(self, check, res, ctx):
-        """Why a check inside a managed environment was not made at all, or was cut by the end of the container;
-        "" for a check that gave an answer. That is no failure of the worker's result."""
+        """Why a check inside a managed environment was not made at all, or was cut by the end of the container, or why one
+        that failed in the workspace can pass in the person's project; "" for a check that gave an answer. That is no
+        failure of the worker's result."""
+        if not res.get("passed") and not res.get("not_made") and (why := owncopy.lost_copy(self.spec, ctx["workspace"])):
+            return why
         if not self.environment_profile or check.get("location") != "environment":
             return ""
         if res.get("error"):

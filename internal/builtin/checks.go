@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -256,6 +257,20 @@ func throughLinks(ctx *plugin.Ctx, rel string) string {
 	return at
 }
 
+// leadsOut reports whether rel is a link of the starting files to a folder
+// outside them: the workspace has a copy of that, which other links can share.
+func leadsOut(ctx *plugin.Ctx, rel string) bool {
+	if throughLinks(ctx, rel) == "" {
+		return false
+	}
+	fixture, err := filepath.EvalSymlinks(util.S(util.Get(ctx.Spec, "task", "fixture_dir")))
+	if err != nil {
+		return false
+	}
+	real, err := filepath.EvalSymlinks(filepath.Join(fixture, rel))
+	return err == nil && real != fixture && !strings.HasPrefix(real, fixture+"/")
+}
+
 // fileMatches opens rel beneath root refusing symlinks at every component and
 // anything but a regular file, then searches its text. cut: no match, and the
 // file is longer than what was looked at.
@@ -307,7 +322,7 @@ func fileMatches(ctx *plugin.Ctx, root *os.Root, rel string, regex *regexp.Regex
 }
 
 // globRelative expands a pathlib-style glob beneath the workspace without
-// following symlinks but those of the starting files (`**` follows none), returning slash-separated relative paths (deduplicated, sorted
+// following symlinks but those of the starting files (`**` only one that leads out of them), returning slash-separated relative paths (deduplicated, sorted
 // per directory).
 func globRelative(ctx *plugin.Ctx, pattern string) []string {
 	dir := ctx.Workspace
@@ -351,14 +366,23 @@ func globRelative(ctx *plugin.Ctx, pattern string) []string {
 		return list
 	}
 	var descendants func(rel string, fn func(string, bool))
+	var around []string // the folders that the links on the way are in: the worker can have made a circle
 	descendants = func(rel string, fn func(string, bool)) {
 		for _, e := range entries(rel) {
 			child := join(rel, e.Name())
-			realDir := e.IsDir() && e.Type()&os.ModeSymlink == 0
-			fn(child, realDir)
-			if realDir {
+			length := len(around)
+			enter := e.IsDir()
+			if !enter && e.Type()&os.ModeSymlink != 0 && isDir(child) && leadsOut(ctx, child) {
+				real, err := filepath.EvalSymlinks(abs(child))
+				here, _ := filepath.EvalSymlinks(abs(rel))
+				around = append(around, here)
+				enter = err == nil && !slices.ContainsFunc(around, func(dir string) bool { return strings.HasPrefix(dir+"/", real+"/") })
+			}
+			fn(child, enter)
+			if enter {
 				descendants(child, fn)
 			}
+			around = around[:length]
 		}
 	}
 	walk = func(rel string, segs []string) {
@@ -377,8 +401,8 @@ func globRelative(ctx *plugin.Ctx, pattern string) []string {
 				return
 			}
 			walk(rel, rest)
-			descendants(rel, func(child string, realDir bool) {
-				if realDir {
+			descendants(rel, func(child string, folder bool) {
+				if folder {
 					walk(child, rest)
 				}
 			})

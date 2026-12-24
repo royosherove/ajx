@@ -268,9 +268,15 @@ func (r *Run) needsReleased(check M) bool {
 var negated = regexp.MustCompile(`(^|[;&|({\n]|\b(if|while|until|then|do|else)\b)\s*!\s|\btest\s+-z\s|\[\s+-z\s`)
 
 // couldNotCheck says why a check inside a managed environment was not made at
-// all, or was cut by the end of the container; "" for a check that gave an
+// all, or was cut by the end of the container, or why one that failed in the
+// workspace can pass in the person's project; "" for a check that gave an
 // answer. That is no failure of the worker's result.
 func (r *Run) couldNotCheck(check, res M, ctx *plugin.Ctx) string {
+	if !util.Truthy(res["passed"]) && !util.Truthy(res["not_made"]) {
+		if why := spec.LostCopy(r.Spec, ctx.Workspace); why != "" {
+			return why
+		}
+	}
 	if r.EnvironmentProfile == nil || util.S(check["location"]) != "environment" {
 		return ""
 	}

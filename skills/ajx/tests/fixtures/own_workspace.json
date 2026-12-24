@@ -381,6 +381,45 @@
    "work": "for t in node_modules/.bin/tool node_modules/.bin/far node_modules/far/node_modules/.bin/dep; do test \"$($t)\" = here || exit 1; done && echo worker > packages/lib/who && test \"$(cat node_modules/lib/who)\" = worker && test \"$(cat node_modules/who)\" = worker && test ! -L node_modules/far && echo more >> README && cmp README AGENTS && echo w > node_modules/far/words && test -z \"$(find . -type l -lname '/*' 2>/dev/null)\""
   },
   {
+   "name": "links to one folder and one file outside",
+   "make": "mkdir -p proj/a/node_modules proj/b/node_modules proj/c proj/d far/lib/src far/lib/node_modules/.bin far/store && cd far && echo person > lib/src/who && echo person > conf && echo person > store/what && ln -s ../store lib/kept && ln -s src/who lib/again && ln -s ../../src/who lib/node_modules/.bin/who && mkdir lib/closed && chmod 555 lib/closed && cd ../proj && ln -s ../../../far/lib a/node_modules/lib && ln -s \"$(cd ../far && pwd)/lib\" b/node_modules/lib && ln -s ../../far/lib/src c/src && ln -s ../../far/store d/store && ln -s ../../far/conf a/conf && ln -s \"$(cd ../far && pwd)/conf\" b/conf && ln -s ../b/conf c/conf",
+   "fixture": "proj",
+   "persons": [
+    "proj",
+    "far"
+   ],
+   "work": "echo one > b/node_modules/lib/src/who && for f in a/node_modules/lib/src/who a/node_modules/lib/again b/node_modules/lib/node_modules/.bin/who c/src/who; do test \"$(cat $f)\" = one || exit 1; done && echo two >> c/conf && cmp a/conf b/conf && cmp a/conf c/conf && test \"$(tail -n 1 a/conf)\" = two && echo three > d/store/what && cmp d/store/what a/node_modules/lib/kept/what && cmp d/store/what b/node_modules/lib/kept/what && echo new > a/node_modules/lib/new && test -f b/node_modules/lib/new && test ! -L a/conf && test ! -L a/node_modules/lib && test -z \"$(find . -type l -lname '/*' 2>/dev/null)\""
+  },
+  {
+   "name": "a link to a folder before one to the folder that holds it",
+   "make": "mkdir -p proj far/lib/src && echo person > far/lib/src/who && cd proj && ln -s ../far/lib/src a && ln -s ../far/lib b && ln -s b c && ln -s ../far/lib/src/who z",
+   "fixture": "proj",
+   "persons": [
+    "proj",
+    "far"
+   ],
+   "work": "echo worker > a/who && for f in b/src/who c/src/who z; do test \"$(cat $f)\" = worker || exit 1; done && test -L a && test ! -L b"
+  },
+  {
+   "name": "one Python environment behind links at other depths",
+   "make": "mkdir -p proj/src proj/flat proj/deep proj/ap/x envs && cd proj && for m in src/one flat/two; do echo 'who = \"person\"' > $m.py; done && for v in \"$PWD/deep/env\" \"$PWD/../envs/far\"; do @PYTHON@ -m venv --without-pip \"$v\" && site=$(echo \"$v\"/lib/python*/site-packages) && echo \"$PWD/src\" > $site/one.pth && printf \"MAPPING: dict[str, str] = {'two': '%s'}\\nimport sys\\nfrom pathlib import Path\\nsys.path.append(str(Path(MAPPING['two']).parent))\\n\" \"$PWD/flat/two.py\" > $site/__editable___two_finder.py && echo 'import __editable___two_finder' > $site/__editable__.two.pth || exit 1; done && ln -s deep/env .venv && ln -s ../../deep/env ap/x/venv && ln -s ../../envs/far ap/far && ln -s ../envs/far zfar",
+   "fixture": "proj",
+   "persons": [
+    "proj",
+    "envs"
+   ],
+   "work": "for m in src/one flat/two; do echo 'who = \"worker\"' > $m.py; done && t='import sys, one, two; assert {one.who, two.who} == {\"worker\"}, (one, two); assert all(\"persons\" not in p for p in sys.path)' && for v in deep/env .venv ap/x/venv ap/far zfar; do $v/bin/python3 -c \"$t\" || exit 1; done && for v in deep/env ap/far; do echo > \"$(echo $v/lib/python*/site-packages)/installed.py\"; done && .venv/bin/python3 -c 'import installed' && ap/x/venv/bin/python3 -c 'import installed' && zfar/bin/python3 -c 'import installed' && rm deep/env/lib/python*/site-packages/installed.py && if .venv/bin/python3 -c 'import installed' 2>/dev/null; then exit 1; fi && (. ap/x/venv/bin/activate && python3 -c \"$t\") && mkdir moved && mv src flat deep ap .venv zfar moved && moved/.venv/bin/python3 -c \"$t\" && moved/zfar/bin/python3 -c \"$t\""
+  },
+  {
+   "name": "hooks and repository parts that links share",
+   "make": "mkdir -p far/hooks proj && echo person > far/hooks/note && cd proj && for r in one two; do git init -q $r && rm -rf $r/.git/hooks && ln -s ../../../far/hooks $r/.git/hooks; done && git init -q --separate-git-dir ../far/repo x && rm x/.git && ln -s ../../far/repo x/.git && mkdir y && ln -s ../../far/repo y/.git",
+   "fixture": "proj",
+   "persons": [
+    "far"
+   ],
+   "work": "echo worker > one/.git/hooks/note && cmp one/.git/hooks/note two/.git/hooks/note && git -C x commit -q --allow-empty -m worker && test \"$(git -C y log --format=%s)\" = worker"
+  },
+  {
    "name": "paths into the project in the person's shell",
    "make": "mkdir -p proj/src proj/bin real && cd proj && echo person > src/v && printf '#!/bin/sh\\necho person\\n' > bin/tool && chmod +x bin/tool && ln -s proj ../alias && ln -s proj/bin ../mybin && mkdir '../proj tools' ../proj@2 && ln -s proj ../proj-now",
    "fixture": "proj",
