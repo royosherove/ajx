@@ -24,7 +24,7 @@ type LeftWorker struct {
 	util.LeftRecord
 	Path     string
 	State    string // what util.RecordedWorker says, never util.WorkerHasEnded, or containerUp
-	OnRecord bool   // an attempt in the output folder tells of it
+	OnRecord string // the launch record in the output folder, when an attempt there tells of it
 }
 
 const containerUp = "container" // its docker client has ended, its container has not
@@ -32,7 +32,7 @@ const containerUp = "container" // its docker client has ended, its container ha
 // LeftWorkers are those that may still run for this output folder and are on no
 // record there. None while an ajx is at work in it: that one looks after its own.
 func LeftWorkers(output string, named ...string) []LeftWorker {
-	return slices.DeleteFunc(allLeftWorkers(output, false, named...), func(l LeftWorker) bool { return l.OnRecord })
+	return slices.DeleteFunc(allLeftWorkers(output, false, named...), func(l LeftWorker) bool { return l.OnRecord != "" })
 }
 
 // allLeftWorkers: with every also what is on record.
@@ -55,7 +55,7 @@ func allLeftWorkers(output string, every bool, named ...string) []LeftWorker {
 	var found []LeftWorker
 	known := launchesOnRecord(output)
 	for token, left := range files {
-		if left.OnRecord = known[token]; left.OnRecord && !every {
+		if left.OnRecord = known[token]; left.OnRecord != "" && !every {
 			continue // `ajx run` ends that one, and `ajx status` tells of it
 		}
 		if left.State = left.state(); left.State == util.WorkerHasEnded {
@@ -83,14 +83,14 @@ func readLeft(path string) (rec util.LeftRecord, ok bool) {
 	return rec, true
 }
 
-// launchesOnRecord are the tokens of the launches that an attempt in the output
-// folder itself tells of. (Those of a copy too: a run refuses it and says how to
+// launchesOnRecord are the launches that an attempt in the output folder itself
+// tells of: token -> record. (Those of a copy too: a run refuses it and says how to
 // take it over.) A folder without its state.json is no attempt any more.
-func launchesOnRecord(output string) map[string]bool {
-	tokens := map[string]bool{}
+func launchesOnRecord(output string) map[string]string {
+	tokens := map[string]string{}
 	for _, path := range append(util.GlobIn(output, "runs/*/*.process.json"), util.GlobIn(output, "synthesis/*.process.json")...) {
 		if dir := filepath.Dir(path); filepath.Base(dir) == "synthesis" || isFile(filepath.Join(dir, "state.json")) {
-			tokens[util.S(util.ReadMap(path)["token"])] = true
+			tokens[util.S(util.ReadMap(path)["token"])] = path
 		}
 	}
 	return tokens
@@ -208,7 +208,10 @@ func LeftProblem(sp M) string {
 // every: also what is on record.
 func EndLeftWorkers(output, named string, every bool, log func(string)) (ended, failed int) {
 	for _, l := range allLeftWorkers(output, every, named) {
-
+		record := l.Path
+		if l.OnRecord != "" && !util.CopiedRecord(l.OnRecord) { // the attempt keeps the proof of its end
+			record = l.OnRecord
+		}
 		name := fmt.Sprintf("%s of %s (pid %d)", l.Stage, l.Run, l.PID)
 		var err error
 		if l.contained() { // first: the record keeps its id until it is gone
@@ -217,7 +220,7 @@ func EndLeftWorkers(output, named string, every bool, log func(string)) (ended, 
 			}
 		}
 		if err == nil {
-			err = util.StopRecordedProcess(l.Path)
+			err = util.StopRecordedProcess(record)
 		}
 		if err != nil {
 			failed++
@@ -226,10 +229,12 @@ func EndLeftWorkers(output, named string, every bool, log func(string)) (ended, 
 		}
 		ended++
 		line := "ended " + name
-		if !util.RecordedFamilyEnded(l.Path) {
-			line += ": " + util.UnprovenReason(l.Path)
+		if !util.RecordedFamilyEnded(record) {
+			line += ": " + util.UnprovenReason(record)
 		}
-		if l.OnRecord {
+		if l.OnRecord != "" && l.contained() {
+			line += ". Its reports are there: `ajx run` finishes the attempt, but no cleanup can run in its container, which is removed"
+		} else if l.OnRecord != "" {
 			line += ". Its reports are there: `ajx run` runs its cleanup and finishes the attempt"
 		} else if l.Stage == "execute" {
 			line += ". Its cleanup did not run: look by hand for what it made"

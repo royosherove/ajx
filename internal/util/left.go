@@ -117,14 +117,18 @@ func ForgetLeft(token, besides string) {
 	}
 }
 
-// copiedRecord: the record came along in a copy of its folder (`cp -r`): the one
+// CopiedRecord: the record came along in a copy of its folder (`cp -r`): the one
 // it was copied from is still there.
-func copiedRecord(path string) bool {
+func CopiedRecord(path string) bool {
 	if _, own := launches.Load(path); own {
 		return false
 	}
 	var here, there ProcessRecord
-	if readProcessJSON(path, &here) != nil || here.Record == "" || here.Record == realPath(path) {
+	if readProcessJSON(path, &here) != nil || here.Record == "" {
+		return false
+	}
+	mine, err := os.Stat(path)
+	if first, firstErr := os.Stat(here.Record); err != nil || firstErr != nil || os.SameFile(mine, first) { // also through a link that was left where the folder was
 		return false
 	}
 	return readProcessJSON(here.Record, &there) == nil && there.Token == here.Token
@@ -144,7 +148,7 @@ func EndCall(record string, say func(string)) {
 	if _, err := os.Lstat(record); err != nil {
 		return
 	}
-	if copiedRecord(record) { // the call belongs to the folder it was copied from, and may be at work there
+	if CopiedRecord(record) { // the call belongs to the folder it was copied from, and may be at work there
 		_ = os.Remove(record)
 		return
 	}

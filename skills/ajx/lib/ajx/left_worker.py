@@ -33,7 +33,7 @@ def look(out, named=None, every=False):
         if state == worker_owner.HAS_ENDED:
             worker_owner.forget_left(token)
         else:
-            found.append({"path": str(path), "state": state, "on_record": token in known, "pid": record["pid"], "container": _container(record),
+            found.append({"path": str(path), "state": state, "on_record": known.get(token, ""), "pid": record["pid"], "container": _container(record),
                           "copies": str(path.with_name("*-" + path.name.rpartition("-")[2])),
                           **{key: str(record.get(key) or "").encode("utf-8", "replace").decode() for key in ("run", "stage", "at", "output", "trial")}})
     return found
@@ -52,14 +52,14 @@ def _read(path):
 
 
 def _on_record(out):
-    """The launches that an attempt in the output folder itself tells of. (Those of a copy too: a run refuses it and says how
-    to take it over.) A folder without its state.json is no attempt any more."""
-    tokens = set()
+    """{token: record} of the launches that an attempt in the output folder itself tells of. (Those of a copy too: a run
+    refuses it and says how to take it over.) A folder without its state.json is no attempt any more."""
+    tokens = {}
     for path in [*Path(out).glob("runs/*/*.process.json"), *Path(out).glob("synthesis/*.process.json")]:
         if path.parent.name != "synthesis" and not path.with_name("state.json").is_file():
             continue
         try:
-            tokens.add(json.loads(path.read_text(encoding="utf-8"))["token"])
+            tokens[json.loads(path.read_text(encoding="utf-8"))["token"]] = str(path)
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
     return tokens
@@ -145,6 +145,8 @@ def end(out, named, log, every=True):
         path, record, name = one["path"], _read(Path(one["path"])), f"{one['stage']} of {one['run']} (pid {one['pid']})"
         if not record:
             continue   # it went just now
+        if one["on_record"] and not worker_owner.copied(one["on_record"]):
+            path = one["on_record"]   # the attempt keeps the proof of its end
         try:
             if one["container"]:   # first: the record keeps its id until it is gone
                 problem = _docker(record, "rm", "-f", "-v")[1]
@@ -157,7 +159,8 @@ def end(out, named, log, every=True):
             continue
         ended += 1
         log(f"ended {name}" + ("" if proven else f": {worker_owner.unproven_reason(path)}")
-            + (". Its reports are there: `ajx run` runs its cleanup and finishes the attempt" if one["on_record"]
+            + (". Its reports are there: `ajx run` finishes the attempt, but no cleanup can run in its container, which is removed"
+               if one["on_record"] and one["container"] else ". Its reports are there: `ajx run` runs its cleanup and finishes the attempt" if one["on_record"]
                else ". Its cleanup did not run: look by hand for what it made" if one["stage"] == "execute" else ""))
         worker_owner.forget_left(record["token"])
     return ended, failed

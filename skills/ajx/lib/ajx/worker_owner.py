@@ -980,7 +980,7 @@ def copied(path):
     try:
         record = json.loads(Path(path).read_text(encoding="utf-8"))
         own = record.get("record")
-        return bool(own) and os.path.realpath(own) != os.path.realpath(path) \
+        return bool(own) and not os.path.samefile(own, path) \
             and json.loads(Path(own).read_text(encoding="utf-8"))["token"] == record["token"]
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False

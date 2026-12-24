@@ -2,6 +2,7 @@ package parity
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -152,6 +153,9 @@ func TestParityEndsALeftWorkerThatIsOnRecord(t *testing.T) {
 			if !ended(worker) || r.code != 0 || !strings.Contains(r.stdout, "ended execute of a-r1") || strings.Contains(r.stdout, "Its reports are there") == noState {
 				t.Errorf("%s, no state %v: exit %d\n%s%s", which, noState, r.code, r.stdout, r.stderr)
 			}
+			if stopped := util.ReadMap(dir + "own/runs/a-r1/execute.process.json")["stopped"]; !noState && stopped != true {
+				t.Errorf("%s: the attempt does not know that its worker has ended: stopped %v", which, stopped)
+			}
 		}
 		dir := printedTrial(t, `echo x >> HERE/starts`, "true", "true", "")
 		for i := 1; i < 9; i++ {
@@ -167,14 +171,16 @@ func TestParityEndsALeftWorkerThatIsOnRecord(t *testing.T) {
 }
 
 // TestParityLeftNarrator: what the worker's agent starts in a session of its own
-// while it tells its journey ends with that call, after a stop and after a kill.
+// while it tells its journey ends with that call, after a stop and after a kill,
+// also when the reports went to another place and a link to them stays.
 func TestParityLeftNarrator(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("elsewhere ajx can miss a process in a session of its own")
 	}
 	for _, which := range []string{"py", "go"} {
-		for _, killed := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s killed %v", which, killed), func(t *testing.T) {
+		for _, how := range []string{"stopped", "killed", "killed and linked"} {
+			t.Run(which+" "+how, func(t *testing.T) {
+				killed := how != "stopped"
 				dir := printedTrial(t, `echo session: abc123`, "true", "true", "")
 				hold := ""
 				if killed {
@@ -188,6 +194,11 @@ resume = ["/bin/sh", "-c", '''echo "{session_id}" > /dev/null; setsid sleep 300 
 				if killed {
 					killedCommand(t, dir, argv...)
 					put(t, dir+"go", "")
+				}
+				if how == "killed and linked" {
+					if err := errors.Join(os.Rename(dir+"own", dir+"big"), os.Symlink(dir+"big", dir+"own")); err != nil {
+						t.Fatal(err)
+					}
 				}
 				r := runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis")
 				pids := pidsIn(dir + "left")
