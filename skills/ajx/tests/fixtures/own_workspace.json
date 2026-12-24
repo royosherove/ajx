@@ -379,6 +379,49 @@
     "far"
    ],
    "work": "for t in node_modules/.bin/tool node_modules/.bin/far node_modules/far/node_modules/.bin/dep; do test \"$($t)\" = here || exit 1; done && echo worker > packages/lib/who && test \"$(cat node_modules/lib/who)\" = worker && test \"$(cat node_modules/who)\" = worker && test ! -L node_modules/far && echo more >> README && cmp README AGENTS && echo w > node_modules/far/words && test -z \"$(find . -type l -lname '/*' 2>/dev/null)\""
+  },
+  {
+   "name": "paths into the project in the person's shell",
+   "make": "mkdir -p proj/src proj/bin real && cd proj && echo person > src/v && printf '#!/bin/sh\\necho person\\n' > bin/tool && chmod +x bin/tool && ln -s proj ../alias && ln -s proj/bin ../mybin && mkdir '../proj tools' ../proj@2 && ln -s proj ../proj-now",
+   "fixture": "proj",
+   "persons": [
+    "proj"
+   ],
+   "env": {
+    "PATH": "@R@/mybin:@PATH@",
+    "PYTHONPATH": "@R@/proj/src/:/usr/none",
+    "NODE_PATH": "@R@/alias/src",
+    "CFLAGS": "-O2 -I@R@/proj/src -L@R@/proj-old",
+    "NODE_OPTIONS": "--require=@R@/proj/src/v",
+    "DATABASE_URL": "sqlite:///@R@/proj/src/v",
+    "A_TOKEN_LIKE": "/mnt@R@/proj/src",
+    "LATER": "@R@/proj/not/yet",
+    "LUA_PATH": "@R@/proj/src/?.lua;@R@/proj/bin/?.lua;;", "XDG_CACHE_HOME": "@R@/proj/.cache", "OPT": "-I@R@/proj-now/src", "DIRS": "@R@/proj/src @R@/proj/bin", "CPPFLAGS": "-I@R@/alias/src -I@R@/proj/src", "BESIDE": "@R@/proj tools/bin:@R@/proj@2", "GITHUB_WORKSPACE": "@R@/proj", "HOME_OF": "@R@",
+    "AJX_X": "@R@/proj"
+   },
+   "work": "echo worker > src/v && printf '#!/bin/sh\\necho worker\\n' > bin/tool && test $(tool) = worker && test $PYTHONPATH = $PWD/src/:/usr/none && test $NODE_PATH = $PWD/src && test \"$CFLAGS\" = \"-O2 -I$PWD/src -L@R@/proj-old\" && test $NODE_OPTIONS = --require=$PWD/src/v && test $DATABASE_URL = sqlite:///$PWD/src/v && test $A_TOKEN_LIKE = /mnt@R@/proj/src && test $LATER = $PWD/not/yet && test $HOME_OF = @R@ && test \"$LUA_PATH\" = \"$PWD/src/?.lua;$PWD/bin/?.lua;;\" && test $XDG_CACHE_HOME = $PWD/.cache && test \"$OPT\" = \"-I$PWD/src\" && test \"$DIRS\" = \"$PWD/src $PWD/bin\" && test \"$CPPFLAGS\" = \"-I$PWD/src -I$PWD/src\" && test \"$BESIDE\" = \"@R@/proj tools/bin:@R@/proj@2\" && test $GITHUB_WORKSPACE = $PWD && test $AJX_X = @R@/proj && rm -r src && test $PYTHONPATH = $PWD/src/:/usr/none"
+  },
+  {
+   "name": "the temporary folder is in the project",
+   "make": "mkdir -p proj/tmp && echo person > proj/tmp/state && echo x > proj/a",
+   "fixture": "proj",
+   "persons": [
+    "proj"
+   ],
+   "env": {
+    "TMPDIR": "@R@/proj/tmp",
+    "STATE": "@R@/proj/tmp/state"
+   },
+   "work": "test $TMPDIR = $PWD/tmp && test $STATE = $PWD/tmp/state && test ! -e tmp/state && echo worker > $TMPDIR/state"
+  },
+  {
+   "name": "dependency lists with full paths",
+   "make": "mkdir -p 'my#proj/obj' 'my#proj/include' && cd 'my#proj' && echo person > include/a.h && P=$(printf %s \"$PWD\" | sed 's/#/\\\\#/g') && printf 'obj/m.o: m.c \\\\\\n %s/include/a.h\\n%s/include/a.h:\\n' \"$P\" \"$P\" > obj/m.d && printf 'x = %s/include\\n' \"$P\" > obj/not.d && printf 'all: obj/m.o\\n\\nobj/m.o: ; cat include/a.h > $@\\n-include obj/m.d\\n' > Makefile && touch m.c && cat include/a.h > obj/m.o && touch -t 2001010000 include/a.h m.c && touch -t 2001010001 obj/m.o && touch -t 2001010002 obj/m.d",
+   "fixture": "my#proj",
+   "persons": [
+    "my#proj"
+   ],
+   "work": "make -q && echo worker > include/a.h && make && grep worker obj/m.o && ! grep -q '@R@/my' obj/m.d && grep -q '@R@/my' obj/not.d"
   }
  ]
 }
