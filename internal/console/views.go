@@ -537,8 +537,8 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	if prepared == "done" && !util.Truthy(execMark["status"]) && cell != nil { // cleaned up before its worker started
 		neverRan = runner.WhyNotStarted(sp, cell, rep) != nil
 	}
-	// A resume still has the cleanup of an unfinished setup to do until that is confirmed.
-	cleanupOwed := neverRan && util.Truthy(st["setup_started"]) &&
+	// A resume still has the cleanup of a setup or a prepared environment to do until that is confirmed.
+	cleanupOwed := neverRan && (prepared == "done" || util.Truthy(st["setup_started"])) &&
 		(teardown != "ok" || util.Get(marks, "teardown", "status") != "done" ||
 			util.Truthy(st["environment"]) && envCleanup["confirmed"] != true)
 	// A start runs the worker of an attempt that has none yet, also after a preparation that ended before its [[setup]].

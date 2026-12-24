@@ -1398,8 +1398,8 @@ def _run_view(spec, out, rid, planned, feed_limit):
                  # cleaned up before its worker started
                  or prepared == "done" and not exec_mark.get("status") and bool(cell)
                  and bool(leftover.why_not_started(spec, cell, int(rid.rpartition("-r")[2]))))
-    # A resume still has the cleanup of an unfinished setup to do until that is confirmed.
-    cleanup_owed = never_ran and bool(st.get("setup_started")) and (
+    # A resume still has the cleanup of a setup or a prepared environment to do until that is confirmed.
+    cleanup_owed = never_ran and (prepared == "done" or bool(st.get("setup_started"))) and (
         teardown != "ok" or (marks.get("teardown") or {}).get("status") != "done"
         or bool(st.get("environment")) and (env_cleanup or {}).get("confirmed") is not True)
     # A start runs the worker of an attempt that has none yet, also after a preparation that ended before its [[setup]].

@@ -334,8 +334,12 @@ func TestParityStartSaysItsCalls(t *testing.T) {
 // cleaned up. `ajx status` says that its worker never starts, and so does the console.
 func TestParityStartSaysNoCallsForAnAttemptThatNeverStarts(t *testing.T) {
 	for _, which := range []string{"py", "go"} {
-		for _, cleaned := range []bool{true, false} {
-			dir := printedTrial(t, "true", "true", "true", "[[setup]]\nrun = \"true\"\n")
+		for _, how := range []string{"cleaned", "paused", "container left"} { // the last: only its [[teardown]] ran, its environment is still there
+			cleaned, more := how != "paused", "[[setup]]\nrun = \"true\"\n"
+			if how == "container left" {
+				more = "environment = \"dev\"\nauth = \"none\"\n[environments.dev]\nbackend = \"local\"\n[auth.none]\ntype = \"env\"\n"
+			}
+			dir := printedTrial(t, "true", "true", "true", more)
 			runCLI(t, which, dir, "run", "trial.toml", "--stages", "prepare")
 			if cleaned {
 				runCLI(t, which, dir, "run", "trial.toml", "--stages", "teardown")
@@ -349,10 +353,13 @@ func TestParityStartSaysNoCallsForAnAttemptThatNeverStarts(t *testing.T) {
 				want = `[]`
 			}
 			if got := util.PyJSON(util.Get(doc, "output", "to_start")); got != want {
-				t.Errorf("%s, cleaned up %v: to_start %s, want %s", which, cleaned, got, want)
+				t.Errorf("%s, %s: to_start %s, want %s", which, how, got, want)
+			}
+			if done := util.Int(util.Get(doc, "output", "complete"), -1); done != map[string]int{"cleaned": 1}[how] {
+				t.Errorf("%s, %s: %d attempts complete", which, how, done)
 			}
 			if says := strings.Contains(runCLI(t, which, dir, "status", "trial.toml").stdout, "its worker never starts"); says != cleaned {
-				t.Errorf("%s, cleaned up %v: status says never starts: %v", which, cleaned, says)
+				t.Errorf("%s, %s: status says never starts: %v", which, how, says)
 			}
 		}
 	}
