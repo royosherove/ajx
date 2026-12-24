@@ -404,6 +404,7 @@ class PlaceTest(unittest.TestCase):
         with unittest.mock.patch.object(console.worker_owner, "stop_recorded", lambda path: asked.append(str(path))):
             self.trial()
             self.go(self.first, ["prepare", "execute"])
+            console.worker_owner.forget_left(read_json(self.first / RUN / "execute.process.json")["token"])
             write_json(self.first / RUN / "execute.process.json", record)
             shutil.copytree(self.first, self.second)
             console._release_abandoned(self.second / "ajx-reports" / "p" / "t")
