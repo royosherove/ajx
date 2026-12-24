@@ -1419,10 +1419,8 @@ func RunBody(run, data, summary M, digest string, journeyExists bool) string {
 	cov.WriteString("</dl>")
 	agent := rec(run["agent"])
 	var doubts strings.Builder
-	if envcheck.InDoubt(run) > 0 {
-		for _, note := range util.List(run["check_notes"]) {
-			doubts.WriteString(`<div class="notice warn">Check ` + Esc(note) + `</div>`)
-		}
+	for _, note := range envcheck.DoubtNotes(run) {
+		doubts.WriteString(`<div class="notice warn">In doubt: check ` + Esc(note) + `</div>`)
 	}
 	checks := `<h3>Task outcome</h3>` + Verdict(run["task_outcome_verified"], len(util.List(run["checks_with_auth_errors"])) > 0) + InDoubt(envcheck.InDoubt(run)) +
 		doubts.String() + `<p>` + Esc(run["verification_scope"]) + `</p>` +

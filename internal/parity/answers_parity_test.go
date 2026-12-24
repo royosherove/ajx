@@ -195,7 +195,7 @@ func TestParityDoctorAfterAFailedPreflight(t *testing.T) {
 					t.Fatal(err)
 				}
 				for _, cli := range []string{"py", "go"} {
-					if said := runCLI(t, cli, dir, "status", "trial.toml").stdout; strings.Contains(said, "only finishes its cleanup") || !strings.Contains(said, "use a new output_dir or delete ") {
+					if said := runCLI(t, cli, dir, "status", "trial.toml").stdout; strings.Contains(said, "only finishes its cleanup") || strings.Contains(said, "or delete ") || !strings.Contains(said, "use a new output_dir") {
 						t.Errorf("%s: a teardown that nothing repeats\n%s", cli, said)
 					}
 				}

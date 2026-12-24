@@ -1449,6 +1449,21 @@ func InDoubt(record M) int {
 	return max(0, len(util.List(record["check_notes"]))-len(util.List(record["checks_without_program"])))
 }
 
+// DoubtNotes are those notes in check_notes of verify.json or run.json: the
+// first one of a check without its program says only that.
+func DoubtNotes(record M) []string {
+	notes := util.Strings(record["check_notes"])
+	for _, name := range util.Strings(record["checks_without_program"]) {
+		for i, note := range notes {
+			if strings.HasPrefix(note, name+": ") {
+				notes = append(notes[:i:i], notes[i+1:]...)
+				break
+			}
+		}
+	}
+	return notes
+}
+
 // errTypeName is the Python exception class name a typed error reports
 // (TypeName), else "ValueError" for validation errors and "Exception" otherwise.
 func errTypeName(err error) string {

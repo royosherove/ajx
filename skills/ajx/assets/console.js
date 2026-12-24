@@ -80,9 +80,10 @@
   // Checks whose answer can say something else than it seems to (another program can have answered). The verdict stands.
   const inDoubt = (verify) => (verify && verify.in_doubt ? ` · ${verify.in_doubt} check(s) in doubt` : "");
 
-  // What the check itself saw; its note, which the server adds to the end, has its own place.
+  // What the check itself saw; its note, which the server puts behind it, has its own place.
   function seenBy(check) {
-    const detail = String(check.detail || ""), at = check.note ? detail.indexOf(String(check.note).slice(0, 40)) : -1;
+    const note = String(check.note || ""), detail = String(check.detail || ""), at = note ? detail.indexOf(note.slice(0, 40)) : -1;
+    if (at >= 0 && detail.includes(note)) return (detail.slice(0, at).replace(/[;\s]+$/, "") + detail.slice(at + note.length)).trim();
     return at < 0 ? detail : detail.slice(0, at).replace(/[;\s]+$/, "");
   }
 

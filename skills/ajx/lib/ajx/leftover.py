@@ -97,7 +97,10 @@ def why_not_started(spec, cell, rep, changed=False):
     if not why:
         return ""
     way = "For a fresh attempt, use a new output_dir" if changed else run.fresh_attempt()
-    if not changed and not run.cleaned_up():
+    # A plain run does not try the [[teardown]] of an environment that could not be prepared: nothing is promised of it.
+    idle = (run.environment_profile and run.status("prepare") == "error" and not run.state.get("setup_started") and run.done("archive")
+            and (not run.state.get("environment") or (run.state.get("environment_cleanup") or {}).get("confirmed") is True))
+    if not changed and not idle and not run.cleaned_up():
         way = f"`ajx run <trial> --runs {run.run_id}` only finishes its cleanup. {way}"
     return f"{run.run_id}: its worker never starts: {why}. {specmod.name_output(spec, way)}"
 

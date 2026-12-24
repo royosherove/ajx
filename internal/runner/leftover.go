@@ -129,7 +129,10 @@ func WhyNotStarted(sp, cell M, rep int) *NotStarted {
 		return nil
 	}
 	way := r.freshAttempt()
-	if !r.cleanedUp() {
+	// A plain run does not try the [[teardown]] of an environment that could not be prepared: nothing is promised of it.
+	idle := r.EnvironmentProfile != nil && r.Status("prepare") == "error" && !r.setupStarted() && r.done("archive") &&
+		(!util.Truthy(r.State["environment"]) || cleanupConfirmed(r.State))
+	if !r.cleanedUp() && !idle {
 		way = fmt.Sprintf("`ajx run <trial> --runs %s` only finishes its cleanup. %s", r.RunID, way)
 	}
 	return &NotStarted{r.RunID, why, spec.NameOutput(sp, way)}
@@ -175,13 +178,9 @@ func (r *Run) freshAttempt() string {
 	return way
 }
 
-// cleanedUp: no cleanup of this attempt is open. A [[teardown]] that failed
-// without the environment it needed, before any [[setup]], left nothing: it is
-// not tried again.
+// cleanedUp: no cleanup of this attempt is open.
 func (r *Run) cleanedUp() bool {
-	nothingMade := r.EnvironmentProfile != nil && r.Status("prepare") == "error" && !r.setupStarted()
-	return CleanupOwed(r.OutDir, r.State) == "" &&
-		(nothingMade || render.TeardownProblems[util.S(util.Get(r.State, "teardown", "status"))] == "") &&
+	return CleanupOwed(r.OutDir, r.State) == "" && render.TeardownProblems[util.S(util.Get(r.State, "teardown", "status"))] == "" &&
 		(!util.Truthy(r.State["environment"]) || cleanupConfirmed(r.State))
 }
 

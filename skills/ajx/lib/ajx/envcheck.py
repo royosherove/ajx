@@ -768,6 +768,16 @@ def in_doubt(record):
     return max(0, len(record.get("check_notes") or []) - len(without_program(record)))
 
 
+def doubt_notes(record):
+    """Those notes in check_notes of verify.json or run.json: the first one of a check without its program says only that."""
+    notes = list(record.get("check_notes") or [])
+    for name in without_program(record):
+        told = next((note for note in notes if str(note).startswith(f"{name}: ")), None)
+        if told is not None:
+            notes.remove(told)
+    return notes
+
+
 def check_notes(verify, state):
     """Those notes, "<check>: <note>" each. A program that was not found is told apart (without_program). None count
     while a later check has not finished. The native CLI's envcheck.CheckNotes is the same rule."""

@@ -138,6 +138,8 @@ test("Results keeps stricter failed-start and credential-error outcomes", () => 
     assert.match(text, /status=500(?!;)/, "why the check failed stays beside its note");
     assert.equal(text.split("another program can have answered").length, 2, "the note is said once");
   }
+  v.checks[0].detail = "could not check: it was released (status=200; another program can have answered)";
+  assert.match(ui.Live.verify(s, r).textContent, /it was released \(status=200\)/);
   v.checks[0].passed = true;
   v.auth_errors = ["synthetic check"];
   assert.match(ui.verificationBadge(v).textContent, /credential errors .* 1 check\(s\) in doubt/);

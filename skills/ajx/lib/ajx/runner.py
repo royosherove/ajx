@@ -4126,11 +4126,9 @@ class Run(held_sign_in.Holder):
                    "record: look for it by hand" if self.state.get("setup_by_older") else ""))
 
     def cleaned_up(self):
-        """No cleanup of this attempt is open. A [[teardown]] that failed without the environment it needed, before any
-        [[setup]], left nothing: it is not tried again."""
-        nothing_made = self.environment_profile and self.status("prepare") == "error" and not self.state.get("setup_started")
+        """No cleanup of this attempt is open."""
         return (not leftover.cleanup_owed(self.out_dir, self.state)
-                and (nothing_made or inputfiles._dict(self.state.get("teardown")).get("status") not in render.TEARDOWN_PROBLEMS)
+                and inputfiles._dict(self.state.get("teardown")).get("status") not in render.TEARDOWN_PROBLEMS
                 and (not self.state.get("environment") or inputfiles._dict(self.state.get("environment_cleanup")).get("confirmed") is True))
 
     def _setup_cut(self):
