@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/royosherove/ajx/internal/plugin"
@@ -26,6 +27,9 @@ var (
 	saysCompose = regexp.MustCompile(`\bcompose\b`)
 	composeFile = regexp.MustCompile(`^(.*[.-])?compose([.-].*)?\.ya?ml$`)
 )
+
+// reachesOut: the text of a check asks a server or a container.
+var reachesOut = regexp.MustCompile(`\b(?:docker|podman|nerdctl|devcontainer|curl|wget|localhost|127\.0\.0\.1)\b|\[::1\]`)
 
 const composeProject = "com.docker.compose.project"
 
@@ -59,52 +63,119 @@ func (r *Run) dockerDoubt(check M, ctx *plugin.Ctx) bool {
 	return saysDocker.MatchString(worker) || r.trialSays(saysDocker, "setup", "preflight", "verify", "teardown")
 }
 
-// composeLeft says what docker still has of this attempt after a cleanup in the
-// saved folder; "" when it has nothing. It only asks. answered: docker did.
-func (r *Run) composeLeft(ctx *plugin.Ctx) (left string, answered bool) {
-	if !r.inSavedFolder(ctx) {
-		return "", true
-	}
-	home, vars, env := util.S(r.paths()["workspace"]), util.ChildEnv(ctx.CheckEnv, ctx.UnsetEnv), []string{}
-	for name, value := range vars {
-		env = append(env, name+"="+value)
-	}
-	project, docker := filepath.Base(home), dockerIn(vars["PATH"])
-	answered = docker != ""
-	ask := func(args ...string) (lines []string) {
-		if !answered {
-			return nil
-		}
-		limit, stop := context.WithTimeout(context.Background(), 10*time.Second)
-		defer stop()
-		cmd := exec.CommandContext(limit, docker, args...)
-		cmd.Env, cmd.WaitDelay = env, time.Second // a wrapper can leave its child behind
-		out, err := cmd.Output()
-		answered = err == nil
-		return strings.FieldsFunc(string(out), func(c rune) bool { return c == '\n' })
-	}
-	containers, others := 0, []string{}
-	for _, line := range ask("ps", "-a", "--filter", "label="+composeProject, "--format", `{{.Label "`+composeProject+`"}} {{.Label "`+composeProject+`.working_dir"}}`) {
+var composeContainers = []string{"ps", "-a", "--filter", "label=" + composeProject, "--format", `{{.Label "` + composeProject + `"}} {{.Label "` + composeProject + `.working_dir"}}`}
+
+// askDocker gives the lines of docker's answer; false when it gives none.
+func askDocker(docker string, env []string, args ...string) ([]string, bool) {
+	limit, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stop()
+	cmd := exec.CommandContext(limit, docker, args...)
+	cmd.Env, cmd.WaitDelay = env, time.Second // a wrapper can leave its child behind
+	out, err := cmd.Output()
+	return strings.FieldsFunc(string(out), func(c rune) bool { return c == '\n' }), err == nil
+}
+
+// ofHome sorts the lines of composeContainers: how many containers are of a project that
+// has its name from one of the folders, and which other projects started some in there.
+func ofHome(lines, homes []string) (own int, others []string) {
+	for _, line := range lines {
 		name, folder, _ := strings.Cut(line, " ")
-		if name == project {
-			containers++
-		} else if folder == home || strings.HasPrefix(folder, home+"/") {
+		if slices.ContainsFunc(homes, func(home string) bool { return name == filepath.Base(home) }) {
+			own++
+		} else if slices.ContainsFunc(homes, func(home string) bool { return within(folder, home) }) {
 			others = append(others, name)
 		}
 	}
-	networks := len(ask("network", "ls", "-q", "--filter", "label="+composeProject+"="+project))
-	volumes := len(ask("volume", "ls", "-q", "--filter", "label="+composeProject+"="+project))
 	slices.Sort(others)
+	return own, slices.Compact(others)
+}
+
+// keepsGoneFolder: the check asks a server or a container, and a container still has the
+// workspace that was copied to another disk: it keeps the folder that is gone.
+// shortcut: a server that only a script behind the check asks is not seen.
+func (r *Run) keepsGoneFolder(check M, ctx *plugin.Ctx) bool {
+	home := util.S(r.paths()["workspace"])
+	if r.dockerSilent || !r.inSavedFolder(ctx) || check["type"] != "http" && !reachesOut.MatchString(util.S(check["run"])) || !otherDisk(filepath.Dir(home), ctx.Workspace) {
+		return false
+	}
+	docker, env := r.dockerOf(ctx)
+	if docker == "" {
+		return false
+	}
+	ids, answered := askDocker(docker, env, "ps", "-q")
+	var mounts []string
+	if len(ids) > 0 { // one can go meanwhile: then docker answers for the others and fails
+		mounts, _ = askDocker(docker, env, append([]string{"inspect", "--format", `{{range .Mounts}}{{println .Source}}{{end}}{{println "-"}}`}, ids...)...)
+		answered = len(mounts) > 0
+	}
+	r.dockerSilent = !answered // it is not waited for at each check
+	return slices.ContainsFunc(mounts, func(source string) bool { return within(strings.TrimPrefix(source, "/host_mnt"), home) })
+}
+
+func within(path, folder string) bool {
+	return path == folder || strings.HasPrefix(path, folder+"/")
+}
+
+func otherDisk(a, b string) bool {
+	var one, other syscall.Stat_t
+	return syscall.Stat(a, &one) == nil && syscall.Stat(b, &other) == nil && one.Dev != other.Dev
+}
+
+func (r *Run) dockerOf(ctx *plugin.Ctx) (docker string, env []string) {
+	vars := util.ChildEnv(ctx.CheckEnv, ctx.UnsetEnv)
+	for name, value := range vars {
+		env = append(env, name+"="+value)
+	}
+	return dockerIn(vars["PATH"]), env
+}
+
+// composeLeft says what docker still has of this attempt after a cleanup; "" when it has
+// nothing. It asks for the first folder's project when the cleanup ran in the saved one, and
+// for those of the folders that a failed preflight had. It only asks. answered: docker did.
+func (r *Run) composeLeft(ctx *plugin.Ctx) (left string, answered bool) {
+	var homes []string
+	if r.EnvironmentProfile == nil || util.S(r.EnvironmentProfile["backend"]) == "local" {
+		homes = util.Strings(r.State["earlier_workspaces"])
+	}
+	if r.inSavedFolder(ctx) {
+		homes = append(homes, util.S(r.paths()["workspace"]))
+	}
+	if len(homes) == 0 {
+		return "", true
+	}
+	docker, env := r.dockerOf(ctx)
+	if docker == "" && !r.inSavedFolder(ctx) { // the cleanup ran in its own place, and without docker no preflight used it
+		return "", true
+	}
+	answered = docker != ""
+	ask := func(args ...string) (lines []string) {
+		if answered {
+			lines, answered = askDocker(docker, env, args...)
+		}
+		return lines
+	}
+	var remove []string
+	lines, networks, volumes := ask(composeContainers...), 0, 0
+	containers, others := ofHome(lines, homes)
+	for _, home := range homes {
+		project := filepath.Base(home)
+		of := "label=" + composeProject + "=" + project
+		own, _ := ofHome(lines, []string{home})
+		nets, vols := len(ask("network", "ls", "-q", "--filter", of)), len(ask("volume", "ls", "-q", "--filter", of))
+		if networks, volumes = networks+nets, volumes+vols; own+nets+vols > 0 {
+			remove = append(remove, "`docker compose -p "+project+" down -v`")
+		}
+	}
 	switch {
 	case !answered && (r.trialSays(saysCompose, "teardown") || docker != "" && hasComposeFile(ctx.Workspace)):
 		return "docker did not answer, so ajx cannot tell whether all that docker compose made is gone; run the teardown again when docker answers, or look yourself and then add --cleaned-by-hand", false
 	case !answered:
 		return "", false
-	case containers+networks+volumes > 0:
+	case len(remove) > 0:
 		return fmt.Sprintf("docker still has what this attempt made with docker compose (containers: %d, networks: %d, volumes: %d); remove it with "+
-			"`docker compose -p %s down -v`, then run the teardown again", containers, networks, volumes, project), true
+			"%s, then run the teardown again", containers, networks, volumes, strings.Join(remove, " and ")), true
 	case len(others) > 0:
-		return "docker still has containers that docker compose started in this attempt's folder, of the project " + strings.Join(slices.Compact(others), ", ") +
+		return "docker still has containers that docker compose started in this attempt's folder, of the project " + strings.Join(others, ", ") +
 			"; others can use that project too, so look before you remove them, then run the teardown again", true
 	}
 	return "", true
@@ -143,7 +214,7 @@ func (r *Run) askedAgain(teardown []M) (bool, error) {
 	if err := r.ensureWorkerStopped(); err != nil {
 		return true, err
 	}
-	if left, answered := r.composeLeft(r.Ctx()); !answered {
+	if left, answered := r.leftBehind(r.Ctx()); !answered {
 		r.Log(fmt.Sprintf("[%s] cleanup is not confirmed: docker does not answer now. Before, %s", r.RunID, util.S(before["left_behind"])))
 	} else if left != "" {
 		before["left_behind"] = left

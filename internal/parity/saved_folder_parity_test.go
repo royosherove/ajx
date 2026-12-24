@@ -1,10 +1,12 @@
 package parity
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -49,6 +51,10 @@ func outputWith(t *testing.T, which, dir, variable string, args ...string) (stri
 // one was tried by hand (docs/GO-CLI.md says for what).
 const fakeDocker = `#!/bin/sh
 test ! -e HERE/silent || exit 1
+case "$*" in
+"ps -q") cut -s -d' ' -f2 HERE/mounts 2>/dev/null | head -1; exit ;;
+"inspect "*) cat HERE/mounts; exit 1 ;; # one of them is gone meanwhile
+esac
 case $1 in
 ps) for f in HERE/projects/*; do echo "$(basename "$f") $(cat "$f")"; done; exit ;;
 network | volume) for last; do :; done; test ! -e "HERE/projects/${last##*=}" || echo id; exit ;;
@@ -216,5 +222,171 @@ func TestParityOwedCleanupWithAnotherShell(t *testing.T) {
 				t.Errorf("no key: %+v", gov)
 			}
 		})
+	}
+}
+
+// TestParityOwedCheckBesideAContainer: the workspace was copied to another disk, and a
+// container of the worker keeps the folder that is gone. An owed check that asks a server
+// is no verdict then; every other one is.
+func TestParityOwedCheckBesideAContainer(t *testing.T) {
+	for name, c := range map[string]struct {
+		mount, check string
+		other        bool
+		want         string
+	}{
+		"it asks a server":           {"HOME/public", "curl -s http://127.0.0.1:1/", true, "not_run"},
+		"it wants an answer to fail": {"HOME", "! curl -s http://127.0.0.1:1/", true, "not_run"},
+		"another folder":             {"HOME-2", "curl -s http://127.0.0.1:1/", true, "failed"},
+		"it asks no server":          {"HOME", "make -s test", true, "failed"},
+		"right and asks no server":   {"HOME", "! grep -q x a.txt", true, "succeeded"},
+		"the folder is in its place": {"HOME", "curl -s http://127.0.0.1:1/", false, "failed"},
+	} {
+		for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
+			t.Run(name+" "+order[0], func(t *testing.T) {
+				if runtime.GOOS != "linux" {
+					t.Skip("ajx cannot tell there that all of the worker has ended, and says that first")
+				}
+				dir, path, _ := composeTrial(t, "true", "test -e HERE/second || { touch HERE/at; sleep 30; }; "+c.check, "true")
+				put(t, dir+"fixture/Makefile", "test:\n\t@false\nup:\n\tdocker compose up\n")
+				data, _ := os.ReadFile(dir + "trial.toml")
+				text := strings.Replace(string(data), "[[teardown]]\nrun = '''true'''\n", "", 1)
+				if c.other {
+					other := otherDisk(t, dir)
+					if other == "" {
+						t.Skip("no second file system")
+					}
+					text = strings.Replace(text, dir+"ws", other, 1)
+				}
+				put(t, dir+"trial.toml", text)
+				cmd := startCLIWith(t, order[0], dir, path, "run", "trial.toml", "--no-synthesis")
+				appears(t, dir+"at")
+				_ = cmd.Process.Signal(syscall.SIGINT)
+				_ = cmd.Wait()
+				put(t, dir+"second", "")
+				home := util.S(util.Get(readJSON(dir+"own/runs/a-r1/state.json"), "paths", "workspace"))
+				put(t, dir+"mounts", "/x id\n"+strings.Replace(c.mount, "HOME", home, 1)+"\n")
+				said, _ := outputWith(t, order[1], dir, path, "run", "trial.toml", "--no-synthesis")
+				if got := readJSON(dir + "own/runs/a-r1/verify.json"); got["outcome"] != c.want {
+					t.Errorf("%v\n%s", got, said)
+				}
+			})
+		}
+	}
+}
+
+// TestParityCleanupOfAnOlderAttempt: an older ajx gave the attempt a variable of the shell
+// with a path into the person's project, this one points it at the workspace. An owed
+// cleanup of such an attempt is not confirmed, whatever it reads, until the person says so:
+// also in the other CLI, in a shell without the variable, and after a new prepare.
+func TestParityCleanupOfAnOlderAttempt(t *testing.T) {
+	for name, c := range map[string]struct {
+		preflight, first string
+		variable, older  bool
+	}{
+		"in its cleanup":        {"", "run", true, true},
+		"in its preflight":      {"test -e HERE/online", "run", true, true},
+		"named first":           {"test -e HERE/online", "cleanup", true, true},
+		"without the variable":  {"", "run", false, true},
+		"one of this ajx's own": {"", "run", true, false},
+	} {
+		for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
+			t.Run(name+" "+order[0], func(t *testing.T) {
+				dir := printedTrial(t, "true", "true", "test -e HERE/online", "")
+				if c.preflight != "" {
+					data, _ := os.ReadFile(dir + "trial.toml")
+					put(t, dir+"trial.toml", string(data)+"[[preflight]]\nrun = '''"+strings.ReplaceAll(c.preflight, "HERE/", dir)+"'''\n")
+				}
+				shell := "OTHER=x"
+				if c.variable {
+					shell = "STACK_DIR=" + dir + "fixture"
+				}
+				run := func(which, variable string, args ...string) string {
+					out, _ := outputWith(t, which, dir, variable, args...)
+					return out
+				}
+				all, state := []string{"run", "trial.toml", "--no-synthesis"}, dir+"own/runs/a-r1/state.json"
+				run(order[0], shell, all...)
+				if c.older { // as an older ajx leaves it
+					made := readJSON(state)
+					delete(made, "shell_led")
+					text, _ := json.Marshal(made)
+					put(t, state, string(text))
+				}
+				if c.first != "run" { // a cleanup that fails still marks it, and the next shell has no such variable
+					run(order[1], shell, printedCleanup...)
+					shell = "OTHER=x"
+				}
+				put(t, dir+"online", "")
+				args := printedCleanup
+				if c.preflight != "" {
+					args = all
+				}
+				said := run(order[1], shell, args...)
+				const told = "an older ajx began this attempt; STACK_DIR led its commands"
+				if !c.variable || !c.older {
+					if teardownStatus(dir) != "ok" || strings.Contains(said, "older ajx began") {
+						t.Errorf("%s\n%s", teardownStatus(dir), said)
+					}
+					return
+				}
+				again := run(order[0], "OTHER=x", printedCleanup...)
+				status := run(order[1], "OTHER=x", "status", "own")
+				for _, text := range []string{said, again, status} {
+					if teardownStatus(dir) != "failed" || !strings.Contains(text, told) || strings.Contains(text, dir+"fixture") {
+						t.Errorf("%s\n%s", teardownStatus(dir), text)
+					}
+				}
+				run(order[1], shell, append(slices.Clone(printedCleanup), "--cleaned-by-hand")...)
+				run(order[0], "STACK_DIR="+dir+"fixture", printedCleanup...)
+				if status = run(order[1], shell, "status", "own"); teardownStatus(dir) != "ok" || strings.Contains(status, "older ajx began") {
+					t.Errorf("by hand: %v\n%s", readJSON(state)["teardown"], status)
+				}
+			})
+		}
+	}
+}
+
+// TestParityComposeOfAFailedPreflight: what a preflight brought up stays the attempt's
+// when it is prepared again, in another folder.
+func TestParityComposeOfAFailedPreflight(t *testing.T) {
+	for _, byName := range []string{"", "by name", "removed, and again"} {
+		for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
+			t.Run(order[0]+" "+strings.ReplaceAll(byName, ",", ""), func(t *testing.T) {
+				dir, path, projects := composeTrial(t, "true", "true", "docker compose down")
+				data, _ := os.ReadFile(dir + "trial.toml")
+				put(t, dir+"trial.toml", string(data)+"[[preflight]]\nrun = '''docker compose up; test -e "+dir+"ready'''\n")
+				outputWith(t, order[0], dir, path, "run", "trial.toml", "--no-synthesis")
+				project := func() string {
+					return filepath.Base(util.S(util.Get(readJSON(dir+"own/runs/a-r1/state.json"), "paths", "workspace")))
+				}
+				first := project()
+				if byName != "" {
+					outputWith(t, order[0], dir, path, printedCleanup...)
+				}
+				if byName == "removed, and again" { // that cleanup is confirmed, and says nothing about the next preflight
+					_ = exec.Command(dir+"bin/docker", "compose", "-p", first, "down").Run()
+					outputWith(t, order[1], dir, path, printedCleanup...)
+					if teardownStatus(dir) != "ok" {
+						t.Errorf("removed: %s", teardownStatus(dir))
+					}
+					outputWith(t, order[0], dir, path, "run", "trial.toml", "--no-synthesis")
+					first = project()
+				}
+				put(t, dir+"ready", "")
+				said, _ := outputWith(t, order[1], dir, path, "run", "trial.toml", "--no-synthesis")
+				status, _ := outputWith(t, order[0], dir, path, "status", "own")
+				remove := "docker compose -p " + first + " down -v"
+				if teardownStatus(dir) != "failed" || projects() != 1 || !strings.Contains(said, remove) || !strings.Contains(status, remove) {
+					t.Fatalf("%s, %d projects\n%s%s", teardownStatus(dir), projects(), said, status)
+				}
+				if err := exec.Command(dir+"bin/docker", strings.Fields(remove)[1:]...).Run(); err != nil {
+					t.Fatal(err)
+				}
+				outputWith(t, order[1], dir, path, printedCleanup...)
+				if teardownStatus(dir) != "ok" {
+					t.Errorf("after the removal: %s", teardownStatus(dir))
+				}
+			})
+		}
 	}
 }

@@ -392,6 +392,11 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			err = saveErr
 		}
 	}()
+	defer func() {
+		if r.State["run_dir_mode"] != nil && !r.checksOwed() { // given up, or refused: nothing runs in the saved folder any more
+			r.closeArchived(false)
+		}
+	}()
 	defer r.stopCheckLeftovers() // when no teardown followed the checks
 	defer func() {
 		if syncErr := r.syncRunRecord(); syncErr != nil {
@@ -416,6 +421,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	// A release-only request explicitly disposes of the environment. A teardown retry
 	// that also names release must still retain the environment if that retry fails.
 	r.explicitRelease = util.Contains(stages, "release") && !util.Contains(stages, "teardown")
+	if err := r.noteOlderShell(); err != nil { // before anything changes the attempt
+		return r.State, err
+	}
 	if err := r.detectInterrupted(); err != nil {
 		if r.interrupted() {
 			r.logContainer()
@@ -424,7 +432,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		return r.State, err
 	}
 	if r.State["run_dir_mode"] != nil { // left by an ajx that was killed
-		r.closeArchived()
+		r.closeArchived(r.checksOwed())
 	}
 	r.checksRan = r.Status("verify") != "" // a killed ajx could not end what its checks started
 	if len(stages) > 0 {

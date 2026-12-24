@@ -139,6 +139,45 @@ func (r *Run) tellOtherShell(ctx *plugin.Ctx) {
 		"look for it, and remove it yourself", r.RunID, what, strings.Join(names, ", ")))
 }
 
+// noteOlderShell marks an attempt that an older ajx began and whose cleanup is owed, when
+// this shell holds a variable with a path into the starting files: the older one gave it to
+// the attempt's commands as it is, this one points it at the workspace. What they made can
+// then be where the cleanup does not look. The mark stays until --cleaned-by-hand.
+func (r *Run) noteOlderShell() error {
+	if r.State["shell_led"] == true || r.State["shell_values"] != nil || r.copied || r.EnvironmentProfile != nil || !util.Truthy(r.State["paths"]) ||
+		len(util.List(r.Spec["teardown"])) == 0 || util.S(util.Get(r.State, "teardown", "status")) == "ok" ||
+		r.Status("execute") == "" && len(util.List(r.Spec["setup"]))+len(util.List(r.Spec["preflight"])) == 0 { // nothing of the trial's ran
+		return nil
+	}
+	ctx, names := r.Ctx(), util.Strings(r.State["older_shell"])
+	known := len(names)
+	for _, name := range spec.ShellLeadsBack(r.Spec, ctx.Workspace, util.ChildEnv(nil, ctx.UnsetEnv)) {
+		if strings.Contains(ctx.CheckEnv[name], ctx.Workspace) && !slices.Contains(names, name) { // else the trial sets it
+			names = append(names, name)
+		}
+	}
+	if len(names) == known {
+		return nil
+	}
+	r.State["older_shell"] = anyList(names)
+	return r.save()
+}
+
+// leftBehind says why a cleanup whose commands ended well is not confirmed: what docker
+// still has, and the mark of noteOlderShell. answered: docker did.
+func (r *Run) leftBehind(ctx *plugin.Ctx) (left string, answered bool) {
+	left, answered = r.composeLeft(ctx)
+	names := strings.Join(util.Strings(r.State["older_shell"]), ", ")
+	if names == "" {
+		return left, answered
+	}
+	if left != "" {
+		left += ". Also, "
+	}
+	return left + "an older ajx began this attempt; " + names + " led its commands to your project's folder then, and leads to the workspace now: " +
+		"look whether what it made is gone, then repeat this with --cleaned-by-hand", answered
+}
+
 func (r *Run) otherValues() string {
 	return spec.ValuesChange(r.Spec, r.Cell, util.Map(r.State["command_values"]), r.RunDir)
 }

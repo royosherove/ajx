@@ -63,6 +63,7 @@ type Run struct {
 	authCleaned     bool               // the auth plugin's own cleanup was called: once per copy
 	checkLeftovers  []*util.Leftover   // what the checks left running
 	checksRan       bool               // checks of this attempt ran since their processes were last ended
+	dockerSilent    bool               // docker gave no answer about a check
 	wanted          []string           // the stages of this call
 	projectOpen     bool               // see projectOpens
 	crowd           *crowd             // the attempts of this call; nil: this one runs outside RunMatrix
@@ -745,6 +746,12 @@ func (r *Run) stagePrepare() error {
 	if err := util.AgentFolders(root, append(agents, util.S(r.State["host_dir"]))); err != nil {
 		return err
 	}
+	if gone := util.S(r.paths()["workspace"]); util.S(util.Get(r.State, "teardown", "status")) == "ok" && util.Get(r.State, "teardown", "of_earlier") != true {
+		delete(r.State, "earlier_workspaces")
+		util.MapOr(r.State["teardown"])["of_earlier"] = true // it does not answer for what a preflight makes from now on
+	} else if gone != "" && len(util.List(r.Spec["preflight"])) > 0 { // what that made is still the attempt's: see composeLeft
+		r.State["earlier_workspaces"] = append(util.List(r.State["earlier_workspaces"]), gone)
+	}
 	r.State["paths"] = paths
 	r.State["cell_contract"] = util.MapOr(CellsContract(r.Spec)["cells"])[util.Str(r.Cell["id"])]
 	r.State["command_values"] = spec.CommandValues(r.Spec, r.Cell) // see valuesProblem
@@ -896,6 +903,7 @@ func (r *Run) stagePrepare() error {
 	if err := r.checkInterrupt(); err != nil {
 		return err
 	}
+	r.State["shell_led"] = true // this ajx points variables into the starting files at the workspace: see noteOlderShell
 	if values := r.shellValues(ctx, true); values != nil {
 		r.State["shell_values"] = values
 	}
@@ -1350,7 +1358,7 @@ func (r *Run) stageVerify() (err error) {
 		}
 	}()
 	r.openArchived()
-	defer r.closeArchived()
+	defer func() { r.closeArchived(err != nil || r.interrupted()) }()
 	ctx := r.Ctx()
 	ctx.LeftRunning = func(left *util.Leftover) { r.checkLeftovers = append(r.checkLeftovers, left) }
 	first, refusal := r.checkAgain()
@@ -1472,8 +1480,13 @@ func (r *Run) stageVerify() (err error) {
 			res["detail"] = "could not check: before it was asked, what the worker or its setup left had been ended or cleaned up (by ajx, or by a restart), " +
 				"so it means nothing that it " + said + " (" + util.Str(res["detail"]) + ")"
 		}
-		if asked && !util.Truthy(res["passed"]) && !util.Truthy(res["not_made"]) && len(errs) == 0 && r.dockerDoubt(check, ctx) {
-			res["detail"] = "could not check: it was asked in the saved folder, where docker compose looks for another project and a container can miss the files, so it means nothing that it failed (" + util.Str(res["detail"]) + ")"
+		if asked && !util.Truthy(res["not_made"]) && len(errs) == 0 && (!util.Truthy(res["passed"]) && r.dockerDoubt(check, ctx) ||
+			answersForNothing(check, res, false) && r.keepsGoneFolder(check, ctx)) {
+			said := "failed"
+			if util.Truthy(res["passed"]) {
+				said = "passed"
+			}
+			res["detail"] = "could not check: it was asked in the saved folder, where docker compose looks for another project and a container can miss the files, so it means nothing that it " + said + " (" + util.Str(res["detail"]) + ")"
 			res["passed"], res["not_made"] = false, true
 		}
 		rec := M{"type": check["type"], "scope": check["scope"]}
@@ -1641,7 +1654,7 @@ func (r *Run) ownCleanupDone() bool {
 func (r *Run) stageTeardown() error {
 	defer r.stopCheckLeftovers() // also when it is cut: the archive moves the workspace next
 	r.openArchived()
-	defer r.closeArchived()
+	defer r.closeArchived(false)
 	if r.teardownSettled() {
 		r.Log(fmt.Sprintf("[%s] teardown is confirmed and its environment is released; nothing is repeated", r.RunID))
 		return nil
@@ -1678,6 +1691,7 @@ func (r *Run) stageTeardown() error {
 			return r.save()
 		}
 		r.State["teardown"] = M{"status": "ok", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}, "by_hand": util.Now()}
+		delete(r.State, "older_shell")
 		r.Log(fmt.Sprintf("[%s] cleanup is confirmed by hand (--cleaned-by-hand): no command ran", r.RunID))
 		return r.save()
 	}
@@ -1797,7 +1811,7 @@ func (r *Run) stageTeardown() error {
 		summary["status"] = before
 	}
 	if ran && !ownDone && len(teardown) > 0 {
-		left, answered := r.composeLeft(ctx)
+		left, answered := r.leftBehind(ctx)
 		if !answered && left == "" {
 			left = known // no answer is no "gone"
 		}
@@ -2782,6 +2796,7 @@ func (r *Run) stageArchive() error {
 		if !copied {
 			copied = holds(target, src)
 			if key == "workspace" { // before it is there: from now on it lies in the open folder of the reports
+				r.holdRunDir()
 				r.closeWorkspace(src)
 			}
 			if !copied && lexists(target) {

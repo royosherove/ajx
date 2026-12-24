@@ -1084,10 +1084,20 @@ then names the project and the command that removes it (`docker compose -p <name
 all had ended well. For a project whose name the trial sets, ajx names it but gives no command, as others can use it too.
 When docker does not answer, and the cleanup speaks of compose or a compose file is in the saved folder, the cleanup is not
 confirmed either, and its commands run again the next time. (Without a docker program only the text of the cleanup counts.)
+What a failed `[[preflight]]` brought up with docker compose stays the attempt's when it is prepared again in another folder:
+ajx asks docker for that project, too.
 A shell or http check that fails in the saved folder counts as one that could not be made when a command of the trial names
-docker or compose. A name of its own for the project (`name:` in the compose file, or `-p`) lets compose find it from every
+docker or compose. So does an http check, or one whose text asks a server (`curl`, `localhost`), while a container still holds a
+workspace that had to be copied to another disk: the container keeps the folder that is gone. Such a check counts as not made
+also when it passes because something is gone (`! curl ...`). A name of its own for the project (`name:` in the compose file, or `-p`) lets compose find it from every
 folder. ajx also names each variable in the text of a cleanup whose value was another one when the attempt was made; the
 cleanup still runs.
+
+An older ajx gave an attempt the variables of your shell as they are, also those with a path into your own project
+(`COMPOSE_FILE`, `STACK_DIR`, a `PATH` with the project's `bin`; direnv sets such). This one points them at the workspace. When
+it takes up such an older attempt whose cleanup is still owed, and your shell holds such a variable, the cleanup runs but is
+not confirmed: what the attempt made can be where the cleanup no longer looks. ajx names the variable, not its value, and says
+so until you have looked yourself and repeat the command with `--cleaned-by-hand`.
 
 An answer that the cleanup may have caused is not taken as a verdict: when ajx has ended
 something that the worker left running, removed its container, or started a
