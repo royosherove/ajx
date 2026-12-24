@@ -784,6 +784,7 @@ func (r *Run) stagePrepare() error {
 	delete(r.State, "workspace_mode")
 	delete(r.State, "shared_links")
 	delete(r.State, "shared_hidden")
+	delete(r.State, "shared_copies")
 	delete(r.State, "shared_apart")
 	delete(r.State, "files_gone")
 	delete(r.stages(), "archive")

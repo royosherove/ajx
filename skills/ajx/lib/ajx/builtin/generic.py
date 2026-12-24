@@ -863,8 +863,8 @@ class FileExistsCheck(Check):
                 for relative in dict.fromkeys(self._glob(ctx, pattern)):
                     base, place = self._through_links(ctx, relative) or ("", None)
                     beside = place and base != os.path.realpath(workspace)
-                    # In the archive each link has a copy of its own.
-                    one = str(place) if beside else place and shared_as((ctx.get("state") or {}).get("shared_links"), str(place))
+                    # Once the archive began, each link has a copy of its own.
+                    one = str(place) if beside else place and shared_as((ctx.get("state") or {}).get("shared_copies"), str(place))
                     if one and "**" in Path(pattern).parts:
                         if one in seen:
                             continue   # `**` finds no file twice

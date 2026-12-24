@@ -75,9 +75,13 @@ class Outside:
                 remove_copy(path)
             else:
                 _move_into(path, to)
-            text = to if os.path.isabs(os.readlink(source)) else os.path.relpath(to, os.path.realpath(os.path.dirname(path)))
             with opened(os.path.dirname(path)):
-                os.symlink(text, path)
+                os.symlink(to, path)
+        for source, path, real in links:   # now that each folder is where it stays
+            if not os.path.isabs(os.readlink(source)):
+                with opened(os.path.dirname(path)):
+                    os.remove(path)
+                    os.symlink(os.path.relpath(self.counterpart(real), os.path.realpath(os.path.dirname(path))), path)
         self.neighbours()
 
     def neighbours(self):
@@ -241,7 +245,9 @@ def lead_back(workspace, moved, places):
     that it had while the attempt ran."""
     for place, of in sorted(places, key=lambda p: os.fsencode(p[1])):   # an outer folder first
         source, to = os.path.join(shared_folder(workspace), of), os.path.join(moved, place)
-        if os.path.exists(to) and not os.path.lexists(source):
+        # Never into the saved workspace, by way of an outer one.
+        if os.path.exists(to) and not os.path.lexists(source) \
+                and _inside(os.path.realpath(os.path.dirname(source)), os.path.realpath(shared_folder(workspace))):
             os.makedirs(os.path.dirname(source), exist_ok=True)
             os.symlink(to, source)
 

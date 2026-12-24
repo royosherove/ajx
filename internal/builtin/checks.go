@@ -225,8 +225,8 @@ func FileExistsCheck(check M, ctx *plugin.Ctx) (M, error) {
 					in = shared
 				}
 				one := place
-				if in == root { // in the archive each link has a copy of its own
-					one = util.SharedAs(ctx.State["shared_links"], place)
+				if in == root { // once the archive began, each link has a copy of its own
+					one = util.SharedAs(ctx.State["shared_copies"], place)
 				}
 				if one != "" && slices.Contains(strings.Split(pattern, "/"), "**") {
 					if seen[one] {

@@ -183,8 +183,8 @@
    "stays": false,
    "outcome": "succeeded",
    "name": "a hidden file whose link is gone",
-   "make": "mkdir -p proj/a proj/b o/s && echo 1 > o/f && echo 1 > o/s/f && ln -s ../../o proj/a/l && ln -s ../../o proj/b/l && cd proj && git init -q && echo /b/l/tok > .gitignore",
-   "worker": "echo hidden-words > b/l/tok && rm -r b",
+   "make": "mkdir -p proj/a proj/b o/s && echo 1 > o/f && echo 1 > o/s/f && ln -s ../../o proj/a/l && ln -s ../../o proj/b/l && mkdir x && echo 1 > x/f && ln -s ../x o/x && ln -s ../../x proj/a/x && cd proj && git init -q && printf '/b/l/tok\\n/b/l/x/tok\\n' > .gitignore",
+   "worker": "echo hidden-words > b/l/tok && echo hidden-words > a/x/tok && rm -r b",
    "check": "grep hidden-words a/l/tok",
    "kept": "! grep -r hidden-words . && grep 1 a/l/f"
   },
@@ -198,6 +198,28 @@
    "worker": "echo hidden-words > b/l/tok && git clean -fdXq",
    "check": "test ! -e b/l && grep hidden-words a/l/tok",
    "kept": "test -e a/l/tok"
+  },
+  {
+   "setup": "true",
+   "error": "",
+   "stays": false,
+   "outcome": "succeeded",
+   "name": "a link in the outside folder to one that sorts before it",
+   "make": "mkdir -p proj/a proj/b tok kit/in && echo 1 > tok/f && echo 1 > base && ln -s ../../tok kit/in/tok && ln -s ../base kit/conf && for p in a b; do ln -s ../../kit proj/$p/kit; done && ln -s ../../tok proj/b/tok",
+   "worker": "echo 2 > b/tok/f && echo 2 > a/kit/conf",
+   "check": "grep 2 a/kit/in/tok/f && grep 2 b/kit/in/tok/f && grep 2 b/kit/conf",
+   "kept": "grep 2 a/kit/in/tok/f && grep 2 b/kit/conf"
+  },
+  {
+   "setup": "true",
+   "error": "",
+   "stays": false,
+   "outcome": "succeeded",
+   "name": "a hidden file whose rule went with the link",
+   "make": "mkdir -p proj/a proj/b o/s && echo 1 > o/f && echo 1 > o/s/f && ln -s ../../o proj/a/l && ln -s ../../o proj/b/l && cd proj && git init -q && echo /l/tok > b/.gitignore && echo /b/l/tok2 >> .git/info/exclude && echo in/tok > ../o/.gitignore && mkdir ../o/in && ln -s ../../o/in a/in",
+   "worker": "echo hidden-words > b/l/tok && echo hidden-words > b/l/tok2 && echo hidden-words > a/in/tok && rm -r b",
+   "check": "grep hidden-words a/l/tok",
+   "kept": "! grep -r hidden-words . && grep 1 a/l/f"
   }
  ]
 }

@@ -639,9 +639,10 @@ func (r *Run) stillNeeded() (waits []string) {
 	return waits
 }
 
-// sharedPlaces are on record while the workspace is not kept yet: see spec.SharedPlaces.
-func (r *Run) sharedPlaces() (places []spec.SharedPlace) {
-	for _, one := range util.List(r.State["shared_links"]) {
+// sharedPlaces are on record: see spec.SharedPlaces. key: "shared_links", all since the start;
+// "shared_copies", those that got a copy when the archive began.
+func (r *Run) sharedPlaces(key string) (places []spec.SharedPlace) {
+	for _, one := range util.List(r.State[key]) {
 		if pair := util.Strings(one); len(pair) == 2 {
 			places = append(places, spec.SharedPlace{pair[0], pair[1]})
 		}
@@ -655,7 +656,12 @@ func (r *Run) noteSharedPlaces(workspace string) error {
 	if err != nil {
 		return err
 	}
-	all := r.sharedPlaces() // of the start, or of a call that was cut
+	r.State["shared_links"] = joinPlaces(r.sharedPlaces("shared_links"), places)
+	return r.save()
+}
+
+// joinPlaces adds to places on record, of the start or of a call that was cut.
+func joinPlaces(all, places []spec.SharedPlace) []any {
 	for _, p := range places {
 		if !slices.Contains(all, p) {
 			all = append(all, p)
@@ -665,8 +671,7 @@ func (r *Run) noteSharedPlaces(workspace string) error {
 	for _, p := range all {
 		pairs = append(pairs, []any{p[0], p[1]})
 	}
-	r.State["shared_links"] = pairs
-	return r.save()
+	return pairs
 }
 
 // noteHidden adds to the record what git ignores at a link's place that is gone
@@ -674,7 +679,7 @@ func (r *Run) noteSharedPlaces(workspace string) error {
 func (r *Run) noteHidden(workspace string) error {
 	fixture, shared := util.S(util.Get(r.Spec, "task", "fixture_dir")), util.SharedLinks(resolvePath(workspace))
 	tree := ""
-	for _, p := range r.sharedPlaces() {
+	for _, p := range r.sharedPlaces("shared_links") {
 		place, of := filepath.Join(workspace, p[0]), filepath.Join(shared, p[1])
 		if st, err := os.Lstat(filepath.Join(fixture, p[0])); err != nil || st.Mode()&os.ModeSymlink == 0 || resolvePath(place) == of {
 			continue
@@ -686,12 +691,17 @@ func (r *Run) noteHidden(workspace string) error {
 			}
 			defer os.RemoveAll(tree)
 		}
-		// The names alone, with the rules that the workspace has now.
+		// The names alone, with the rules that the workspace has now, or had at the start.
 		for dir := filepath.Dir(p[0]); ; dir = filepath.Dir(dir) {
 			if err := os.MkdirAll(filepath.Join(tree, dir), 0o755); err != nil {
 				return err
 			}
-			if rules, err := os.ReadFile(filepath.Join(workspace, dir, ".gitignore")); err == nil {
+			rules, err := os.ReadFile(filepath.Join(workspace, dir, ".gitignore"))
+			if err != nil { // it went with the link
+				rules, _ = os.ReadFile(filepath.Join(fixture, dir, ".gitignore"))
+			}
+			weak, _ := os.ReadFile(filepath.Join(fixture, dir, ".git", "info", "exclude"))
+			if rules = append(append(weak, '\n'), rules...); len(rules) > 1 {
 				_ = os.WriteFile(filepath.Join(tree, dir, ".gitignore"), rules, 0o600)
 			}
 			if dir == "." {
@@ -706,13 +716,17 @@ func (r *Run) noteHidden(workspace string) error {
 				}
 				return err
 			}
-			if d.IsDir() {
+			if isDir(path) { // also a link to one: another place fills it
 				return os.MkdirAll(at, 0o755)
 			}
 			if lexists(at) {
 				return nil
 			}
-			return os.WriteFile(at, nil, 0o600)
+			var rules []byte
+			if d.Name() == ".gitignore" {
+				rules, _ = os.ReadFile(path)
+			}
+			return os.WriteFile(at, rules, 0o600)
 		}); err != nil {
 			return err
 		}
@@ -778,7 +792,15 @@ func (r *Run) ownPlaces() (stays bool, err error) {
 		if err := r.noteHidden(workspace); err != nil {
 			return err
 		}
-		left, beside, err := spec.OwnPlaces(workspace, r.sharedPlaces())
+		now, err := spec.SharedPlaces(workspace)
+		if err != nil {
+			return err
+		}
+		r.State["shared_copies"] = joinPlaces(r.sharedPlaces("shared_copies"), now)
+		if err := r.save(); err != nil {
+			return err
+		}
+		left, beside, err := spec.OwnPlaces(workspace, r.sharedPlaces("shared_links"))
 		if beside != "" {
 			r.Log(fmt.Sprintf("[%s] archive: %s was made outside the project, beside what its links lead to. It is not kept with the reports and stays there; "+
 				"delete %s when you do not need it", r.RunID, beside, util.SharedLinks(workspace)))
@@ -842,7 +864,7 @@ func (r *Run) leaveOut(found foundInWorkspace) (stays bool, err error) {
 		})
 	}
 	torn := ""
-	if places := r.sharedPlaces(); len(places) > 0 { // one file for the worker, which can have made it where another link's rules hide it
+	if places := r.sharedPlaces("shared_links"); len(places) > 0 { // one file for the worker, which can have made it where another link's rules hide it
 		hidden := []string{} // a folder with "/" at its end
 		for _, name := range names {
 			if isDir(filepath.Join(workspace, name)) {

@@ -49,13 +49,19 @@ func (r *Run) workspaceAtHome() (back func(), err error) {
 // copy (ownPlaces), for checks and for the cleanup.
 func (r *Run) sharedAtHome() (back func(), err error) {
 	home := util.S(r.paths()["workspace"])
+	if _, given := r.State["shared_copies"]; given && home != "" && !lexists(util.SharedLinks(home)) {
+		r.State["shared_apart"] = true // an ajx that was killed just before it said so
+	}
 	if home == "" || r.State["shared_apart"] != true || !r.ownedPath(home) {
 		return func() {}, nil
+	}
+	if err := r.save(); err != nil {
+		return nil, err
 	}
 	if err := r.makeWorkspaceParent(); err != nil {
 		return nil, err
 	}
-	if err := spec.LeadBack(home, util.OrStr(util.S(r.archived()["workspace"]), home), r.sharedPlaces()); err != nil {
+	if err := spec.LeadBack(home, util.OrStr(util.S(r.archived()["workspace"]), home), r.sharedPlaces("shared_copies")); err != nil {
 		r.dropShared()
 		return nil, runtimeErr("what several links lead to cannot be put at its old place, where a command can look for it: %v", err)
 	}

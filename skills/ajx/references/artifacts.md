@@ -60,7 +60,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `project-files` | | The first look at that folder: names, sizes, times and modes, no content. It is there only until the second look |
 | `state.json` | `workspace_mode` | The mode of the workspace folder before it was closed for the reports. Owed checks, and a cleanup that starts a container, find it again |
 | `state.json` | `shared_links` | Pairs: a place in the workspace, and what in the folder `<workspace>-shared` it led to while the attempt ran. Since the archive each place has a copy of its own. Missing: no two links led to one place outside the starting files |
-| `state.json` | `shared_hidden`, `shared_apart` | What git ignores at the place of such a link that was gone when the archive began (a folder ends with `/`); and that each place has its own copy now |
+| `state.json` | `shared_hidden`, `shared_copies`, `shared_apart` | What git ignores at the place of such a link that was gone when the archive began (a folder ends with `/`); the places that got a copy then; and that all have it |
 | `state.json` | `image_user_problem` | Docker runner on Linux: who the user of the container is when that one cannot write in the workspace, and the cure; empty when it can. It stands beside a failed or partial verdict |
 | `state.json` | `run_dir_mode` | Only while checks of the attempt are owed after a stop, or owed commands run in the saved workspace: the mode of the run folder, which is closed to other users meanwhile |
 | `state.json` | `worker_left` | What the worker left running for the checks (`pid (name)`), so that a later `ajx run` can tell whether it was ended |

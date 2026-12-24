@@ -1618,6 +1618,15 @@ def copied_attempt(run_dir, state):
             f"{mine} {next_}")
 
 
+def _bytes(path):
+    """What a file holds; None when it cannot be read."""
+    try:
+        with open(path, "rb") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
 class Run(held_sign_in.Holder):
     _check_leftovers = ()  # what the checks left running (util.Leftover)
     _checks_ran = False    # checks of this attempt ran since their processes were last ended
@@ -2122,6 +2131,7 @@ class Run(held_sign_in.Holder):
         self.state.pop("workspace_mode", None)
         self.state.pop("shared_links", None)
         self.state.pop("shared_hidden", None)
+        self.state.pop("shared_copies", None)
         self.state.pop("shared_apart", None)
         self.state.pop("files_gone", None)
         self.state["stages"].pop("archive", None)
@@ -2745,10 +2755,13 @@ class Run(held_sign_in.Holder):
     def _shared_at_home(self):
         """The same for what several links lead to, once each has its copy (_own_places), for checks and for the cleanup."""
         home = self._live_root("workspace")
+        if home and "shared_copies" in self.state and not os.path.lexists(shared_links.shared_folder(home)):
+            self.state["shared_apart"] = True   # an ajx that was killed just before it said so
         if home and self.state.get("shared_apart"):
+            self.save()
             self._make_workspace_parent()
             try:
-                shared_links.lead_back(home, (self.state.get("archived") or {}).get("workspace") or home, self.state.get("shared_links") or [])
+                shared_links.lead_back(home, (self.state.get("archived") or {}).get("workspace") or home, self.state.get("shared_copies") or [])
             except OSError as exc:
                 self._drop_shared()
                 raise RuntimeError("what several links lead to cannot be put at its old place, where a command can look for it: "
@@ -3791,8 +3804,12 @@ class Run(held_sign_in.Holder):
 
     def _note_shared_places(self, workspace):
         """Adds to the record the places that lead into the workspace's folder of shared copies."""
-        known = self.state.get("shared_links") or []   # of the start, or of a call that was cut
-        self.state["shared_links"] = known + [p for p in shared_links.shared_places(workspace) if p not in known]
+        self._add_places("shared_links", workspace)
+
+    def _add_places(self, key, workspace):
+        """key: "shared_links", all since the start; "shared_copies", those that got a copy when the archive began."""
+        known = self.state.get(key) or []   # of the start, or of a call that was cut
+        self.state[key] = known + [p for p in shared_links.shared_places(workspace) if p not in known]
         self.save()
 
     def _note_hidden(self, workspace):
@@ -3803,22 +3820,28 @@ class Run(held_sign_in.Holder):
                 if os.path.islink(os.path.join(fixture, place)) and os.path.realpath(os.path.join(workspace, place)) != os.path.join(shared, of)]
         if not gone:
             return
-        with tempfile.TemporaryDirectory(prefix="ajx-git-") as tree:   # the names alone, with the rules that the workspace has now
+        with tempfile.TemporaryDirectory(prefix="ajx-git-") as tree:   # the names alone, with the rules that the workspace has now, or had
             for place, of in gone:
                 folder = place
                 while folder:
                     folder = os.path.dirname(folder)
                     os.makedirs(os.path.join(tree, folder), exist_ok=True)
-                    with suppress(OSError):
-                        shutil.copyfile(os.path.join(workspace, folder, ".gitignore"), os.path.join(tree, folder, ".gitignore"))
+                    rules = _bytes(os.path.join(workspace, folder, ".gitignore"))
+                    if rules is None:   # it went with the link
+                        rules = _bytes(os.path.join(fixture, folder, ".gitignore")) or b""
+                    weak = _bytes(os.path.join(fixture, folder, ".git/info/exclude")) or b""
+                    if weak + rules:
+                        Path(tree, folder, ".gitignore").write_bytes(weak + b"\n" + rules)
                 if os.path.isfile(of):
                     open(os.path.join(tree, place), "a").close()
                 for at, folders, files in os.walk(of):
                     into = os.path.join(tree, place) + at[len(of):]
                     os.makedirs(into, exist_ok=True)
-                    for name in [*files, *(name for name in folders if os.path.islink(os.path.join(at, name)))]:
+                    for name in folders:   # also a link to one: another place fills it
+                        os.makedirs(os.path.join(into, name), exist_ok=True)
+                    for name in files:
                         if not os.path.lexists(os.path.join(into, name)):
-                            open(os.path.join(into, name), "a").close()
+                            Path(into, name).write_bytes(_bytes(os.path.join(at, name)) or b"" if name == ".gitignore" else b"")
             leaves_out = specmod.fixture_leaves_out(self.spec)
             names = leftout.left_out(tree, {"": fixture}, lambda folder, name: bool(leaves_out(folder, [name])))
             hidden = [name + "/" if os.path.isdir(os.path.join(tree, name)) else name for name in names]
@@ -3836,6 +3859,7 @@ class Run(held_sign_in.Holder):
         def do():
             self._note_shared_places(workspace)
             self._note_hidden(workspace)
+            self._add_places("shared_copies", workspace)
             left, beside = shared_links.own_places(workspace, self.state["shared_links"])
             self.state["shared_apart"] = True
             self.save()

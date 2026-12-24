@@ -93,13 +93,19 @@ func (c *ownCopy) follow() error {
 		} else if err := removeCopy(l.to); err != nil {
 			return err
 		}
-		text, err := to, error(nil)
-		if !filepath.IsAbs(readLink(l.from)) {
-			if text, err = filepath.Rel(Resolve(filepath.Dir(l.to)), to); err != nil {
-				return err
-			}
+		if err := withOpen(filepath.Dir(l.to), func() error { return os.Symlink(to, l.to) }); err != nil {
+			return err
 		}
-		if err := withOpen(filepath.Dir(l.to), func() error { return os.Symlink(text, l.to) }); err != nil {
+	}
+	for _, l := range lead { // now that each folder is where it stays
+		if filepath.IsAbs(readLink(l.from)) {
+			continue
+		}
+		text, err := filepath.Rel(Resolve(filepath.Dir(l.to)), c.counterpart(l.real))
+		if err != nil {
+			return err
+		}
+		if err := withOpen(filepath.Dir(l.to), func() error { return errors.Join(os.Remove(l.to), os.Symlink(text, l.to)) }); err != nil {
 			return err
 		}
 	}
@@ -343,8 +349,8 @@ func LeadBack(workspace, moved string, places []SharedPlace) error {
 		from, to := filepath.Join(util.SharedLinks(workspace), p[1]), filepath.Join(moved, p[0])
 		if _, err := os.Stat(to); err != nil {
 			continue
-		} else if _, err := os.Lstat(from); err == nil {
-			continue
+		} else if _, err := os.Lstat(from); err == nil || !inside(Resolve(filepath.Dir(from)), Resolve(util.SharedLinks(workspace))) {
+			continue // there already, or by way of an outer one: never into the saved workspace
 		}
 		if err := os.MkdirAll(filepath.Dir(from), 0o755); err != nil {
 			return err
