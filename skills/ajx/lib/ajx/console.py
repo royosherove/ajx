@@ -289,7 +289,7 @@ def _seconds_since(at):
 
 def _raw(trial):
     try:
-        raw = tomllib.loads(Path(trial).read_text(encoding="utf-8"))
+        raw = specmod.parse_toml(Path(trial).read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return {}
     # `trial = 5` parses, but is no table to read a value from
@@ -2816,7 +2816,7 @@ def _write_trial(trial, text, base_sha, actor, kind, **fields):
         raise Conflict("trial.toml changed on disk (by your agent or an editor). Reload to see the new version.")
     text = _like_file(text, current)
     try:
-        tomllib.loads(text)
+        specmod.parse_toml(text)
     except tomllib.TOMLDecodeError as exc:
         raise ConsoleError(f"not valid TOML: {exc}") from None
     tmp = Path(trial).with_name(f".{Path(trial).name}.console-{os.getpid()}-{threading.get_ident()}.tmp")
@@ -2975,7 +2975,7 @@ def _validated(trial, text, prompt=None):
     relative paths resolve the same way; `prompt` (text) stands in for the task prompt file when the
     edit changes it."""
     try:
-        tomllib.loads(text)
+        specmod.parse_toml(text)
     except tomllib.TOMLDecodeError as exc:
         return None, f"not valid TOML: {exc}"
     tag = f"check-{os.getpid()}-{threading.get_ident()}"
@@ -3029,7 +3029,7 @@ def _folder_lock(trial, new_spec, before_text, text, prompt_bytes):
             if not runner.same_inputs(inputs.get(key), now.get(key)):
                 found.append(f"task {key.replace('_', ' ')}")
     elif same:  # folders made before task_inputs were recorded: compare with the current file
-        old, new = tomllib.loads(before_text), tomllib.loads(text)
+        old, new = specmod.parse_toml(before_text), specmod.parse_toml(text)
         for key, label in (("verify", "the success checks"), ("setup", "the setup commands"),
                            ("preflight", "the preflight commands"), ("teardown", "the cleanup commands")):
             if (old.get(key) or []) != (new.get(key) or []):

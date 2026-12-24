@@ -138,6 +138,11 @@ def _candidate(path):
     return named if named.parent == path.parent / ".ajx-console" and named.name.endswith("-" + path.name) else path
 
 
+def parse_toml(text):
+    """The text of a trial file as TOML; a byte order mark in front of it is not TOML."""
+    return tomllib.loads(text.removeprefix("\ufeff"))
+
+
 def load(path, *, cleanup_only=False, readiness=True, starts=True, output=None):
     """Parse and validate a trial file. `readiness=False` skips only the checks that resolve the
     caller's credentials (`ajx console` validates edits without the trial's secrets exported).

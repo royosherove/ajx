@@ -439,6 +439,38 @@ class SavePlanTest(PlanEditCase):
                         self.assertEqual(data.count(b"\r"), data.count(b"\n") if ends == b"\r\n" else 0, data)
                         self.assertEqual(data.count(b"\r\n"), data.count(b"\r"))
 
+    def test_a_byte_order_mark_before_the_trial_changes_nothing_on_the_page(self):
+        prompt, mark = self.trial.parent / "task-prompt.md", b"\xef\xbb\xbf"
+        self.record_attempt()
+        plain = self.trial.read_bytes()
+        for start in (plain, plain[plain.index(b"[trial]"):]):   # after a comment, and right before a table
+            for timeout in (b"300", b"0"):   # 0: the trial no longer loads, its runs are still there
+                text = start.replace(b"timeout_seconds = 300", b"timeout_seconds = " + timeout, 1)
+                self.trial.write_bytes(text)
+                want = console.snapshot(self.trial)
+                self.assertEqual(len(want["runs"]), 1)
+                self.trial.write_bytes(mark + text)
+                got = console.snapshot(self.trial)
+                with self.subTest(start=start[:7], timeout=timeout):
+                    self.assertEqual([r["id"] for r in got["runs"]], [r["id"] for r in want["runs"]])
+                    self.assertEqual(got["output"]["dir"], want["output"]["dir"])
+                    self.assertEqual(got["trial"]["error"], want["trial"]["error"])
+                    self.assertEqual(got["plan_model"], want["plan_model"])
+                    self.assertIsNotNone(got["plan_options"])
+            shutil.rmtree(console.output_dir(self.trial))
+            self.trial.write_bytes(mark + start)
+            model = plan_edit.read_model(self.trial)
+            model["run"]["minutes"] = 3
+            console.save_plan(self.trial, model, self.base(), sha256_bytes(prompt.read_bytes()))
+            console.save_settings(self.trial, {"repetitions": 2}, self.base())
+            console.fresh_output(self.trial, self.base())
+            data = self.trial.read_bytes()
+            self.assertEqual((data[:3], data.count(mark)), (mark, 1))
+            trial = specmod.load(self.trial, readiness=False)["trial"]
+            self.assertEqual((trial["timeout_seconds"], trial["repetitions"]), (180, 2))
+            self.trial.write_bytes(plain)
+            self.record_attempt()
+
     def test_an_output_folder_with_attempts_takes_only_more_attempts_new_workers_or_another_folder(self):
         out, original = self.record_attempt(), self.trial.read_bytes()
         model = plan_edit.read_model(self.trial)

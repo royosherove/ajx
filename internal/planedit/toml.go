@@ -205,7 +205,7 @@ func (o *orderer) dict(m map[string]any) *Dict {
 // ---------------------------------------------------------------- TOML text editing
 
 var (
-	headerRe = regexp.MustCompile(`^[` + pyfmt.WS + `]*(\[\[?)([^\[\]]+?)(\]\]?)[` + pyfmt.WS + `]*(#.*)?$`)
+	headerRe = regexp.MustCompile(`^\x{FEFF}?[` + pyfmt.WS + `]*(\[\[?)([^\[\]]+?)(\]\]?)[` + pyfmt.WS + `]*(#.*)?$`)
 	bareRe   = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 )
 

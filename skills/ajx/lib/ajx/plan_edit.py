@@ -22,7 +22,7 @@ from pathlib import Path
 
 from . import plugins
 from . import model_catalog
-from .spec import said_takes
+from .spec import parse_toml, said_takes
 from .spec import _ID as SLUG  # the same short-lowercase-slug rule spec.load applies to every name
 
 FOLDER_ENV = "@local"  # the implicit "fresh folder on your machine"; '@' can never be a profile name
@@ -59,7 +59,7 @@ class PlanError(ValueError):
 
 # --------------------------------------------------------------------------- TOML text editing
 
-_HEADER = re.compile(r"^\s*(\[\[?)([^\[\]]+?)(\]\]?)\s*(#.*)?$")
+_HEADER = re.compile(r"^\ufeff?\s*(\[\[?)([^\[\]]+?)(\]\]?)\s*(#.*)?$")
 _BARE = re.compile(r"[A-Za-z0-9_-]+")
 
 
@@ -245,7 +245,7 @@ def set_value(text, table, name, new, index=0):
         lines += [e, f"[{table}]{e}", rendered + e, ""]
     result = "\n".join(lines)
     try:
-        parsed = tomllib.loads(result)
+        parsed = parse_toml(result)
     except tomllib.TOMLDecodeError as exc:
         raise PlanError(f"could not update {table}.{name} safely ({exc}); edit trial.toml directly") from None
     if array:
@@ -376,7 +376,7 @@ def edit_entries(text, name, raws, olds, news, array):
 def _read(text, name, array):
     """The entries of `name` in the text, without the labels of an array; None when it is not valid TOML."""
     try:
-        found = tomllib.loads(text).get(name)
+        found = parse_toml(text).get(name)
     except tomllib.TOMLDecodeError:
         return None
     return [(None, x) for x in found or []] if array else list((found or {}).items())
@@ -494,7 +494,7 @@ def auto_reporter(workers, adapters=()):
 def read_model(trial, text=None):
     """The editable model of a trial file: raw values as written, not the defaults spec.load adds."""
     trial = Path(trial)
-    raw = tomllib.loads(trial.read_text(encoding="utf-8") if text is None else text)
+    raw = parse_toml(trial.read_text(encoding="utf-8") if text is None else text)
     _json_safe(raw)
     t, task, rep = raw.get("trial") or {}, raw.get("task") or {}, raw.get("reporter") or {}
     prompt_file = task.get("prompt_file") or ""
@@ -607,7 +607,7 @@ def _ignores(takes):
 def options(trial, model):
     """What the editors may offer: agents (installed, verified), their sign-in routes, model suggestions,
     reporter agents and local container images."""
-    raw = tomllib.loads(Path(trial).read_text(encoding="utf-8"))
+    raw = parse_toml(Path(trial).read_text(encoding="utf-8"))
     profiles = raw.get("auth") or {}
     harnesses = []
     for name in plugins.names("harness"):
@@ -1010,7 +1010,7 @@ def render(trial, model, text=None, current=None):
 
 
 def _render(text, model, current):
-    raw = tomllib.loads(text)
+    raw = parse_toml(text)
     _check_names(model, current)
     for (table, name), sources, compute in SCALARS:
         if all(current[a].get(b) == model[a].get(b) for a, b in sources):
@@ -1056,7 +1056,7 @@ def _render(text, model, current):
     for name, harness in added:
         text = text.rstrip("\n") + "\n\n" + "\n".join(block(f"auth.{name}", AUTH_TEMPLATES[harness][name][2]))
     try:
-        tomllib.loads(text)
+        parse_toml(text)
     except tomllib.TOMLDecodeError as exc:
         raise PlanError(f"the edit produced invalid TOML ({exc}); edit trial.toml directly") from None
     prompt = model["task"].get("prompt")
