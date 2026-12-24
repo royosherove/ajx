@@ -23,6 +23,8 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 			Files  map[string]string
 			Setup  []string
 			Newer  []string
+			Verify []string
+			Env    map[string]string
 			Active bool
 			Expect []struct {
 				File         string
@@ -78,7 +80,14 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 			for _, run := range c.Setup {
 				setup = append(setup, M{"run": run})
 			}
-			sp := M{"path": root + "/trial/trial.toml", "task": M{"fixture_dir": root + "/proj"}, "setup": setup,
+			checks, env := []any{}, M{}
+			for _, run := range c.Verify {
+				checks = append(checks, M{"run": run})
+			}
+			for name, value := range c.Env {
+				env[name] = fill(value)
+			}
+			sp := M{"verify": checks, "env": env, "path": root + "/trial/trial.toml", "task": M{"fixture_dir": root + "/proj"}, "setup": setup,
 				"trial": M{"output_dir": root + "/trial/ajx-reports", "workspace_root": root + "/all"}}
 			found := StartingFiles(sp)
 			if len(found) != len(c.Expect) {

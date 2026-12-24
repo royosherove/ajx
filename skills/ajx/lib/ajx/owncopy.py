@@ -13,6 +13,7 @@ import stat
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import ownvars
 from .spec import _inside
 
 # The entries of a repository that belong to one worktree (its index, a merge or rebase at work) or list others.
@@ -36,12 +37,12 @@ def own_copy(spec, workspace, links=True, rest=True):
     makes them once the environment is prepared."""
     fixture = spec["task"].get("fixture_dir")
     if fixture:
-        _OwnCopy(os.path.realpath(fixture), os.path.realpath(workspace), links, rest).walk()
+        _OwnCopy(os.path.realpath(fixture), os.path.realpath(workspace), os.path.normpath(fixture), links, rest).walk()
 
 
 class _OwnCopy:
-    def __init__(self, fixture, workspace, links, rest):
-        self.fixture, self.workspace = fixture, workspace  # resolved
+    def __init__(self, fixture, workspace, typed, links, rest):
+        self.fixture, self.workspace, self.typed = fixture, workspace, typed  # resolved; the fixture as the trial names it
         self.links, self.rest = links, rest
 
     def walk(self):
@@ -79,6 +80,8 @@ class _OwnCopy:
                         todo.append((target, entry.path, self.linked if _inside(target, self.fixture) else (target, entry.path)))
                 elif entry.is_dir(follow_symlinks=False):
                     todo.append((source, entry.path, self.linked))
+                elif self.rest and ownvars.LIST_NAME.search(entry.name):
+                    ownvars.own_list(entry.path, (self.fixture, self.typed), self.workspace, _rewrite)
 
     def counterpart(self, path):
         """The workspace's copy of the resolved path, "" for what was not copied."""
@@ -515,11 +518,12 @@ def _copy_into(src, dst, leave_out):
 
 # ------------------------------------------------------------------ the worker's variables
 
-def own_env(spec, workspace, env, inherits):
+def own_env(spec, workspace, env, inherits, drop=()):
     """Adds to env, the variables of a command that works in workspace, what keeps git and pip there. Git does
     not look for a repository above the workspace: with a workspace_root inside a repository it would take the
     person's. A Python environment on the PATH that was copied along is the copy; `inherits` says that the
-    command gets the person's variables."""
+    command gets the person's variables, but for those in `drop`: what they name in the starting files is the copy too
+    (ownvars)."""
     def value(name):
         return env.get(name, os.environ.get(name, "") if inherits else "")
     workspace = str(workspace)
@@ -529,6 +533,8 @@ def own_env(spec, workspace, env, inherits):
     fixture = spec["task"].get("fixture_dir")
     if not fixture:
         return
+    if inherits:
+        ownvars.own_vars(spec, fixture, workspace, env, drop)
     fixture = os.path.realpath(fixture)
 
     def copied(venv, made=False):

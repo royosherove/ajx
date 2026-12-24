@@ -15,7 +15,8 @@
      "stops": true,
      "words": [
       "was made for @P@:",
-      "run = \"rm -rf build && cmake -S . -B build\""
+      "run = \"find build -name CMakeCache.txt -exec rm -f {} + -o -name CMakeFiles -prune -exec rm -rf {} + && cmake -S . -B build\"",
+      "It removes only what the tool wrote"
      ]
     }
    ]
@@ -31,7 +32,7 @@
      "file": "out dir/x/CMakeCache.txt",
      "stops": true,
      "words": [
-      "run = \"rm -rf 'out dir/x' && cmake -S src -B 'out dir/x'\""
+      "run = \"find 'out dir/x' -name CMakeCache.txt -exec rm -f {} + -o -name CMakeFiles -prune -exec rm -rf {} + && cmake -S src -B 'out dir/x'\""
      ]
     }
    ]
@@ -46,7 +47,7 @@
      "file": "CMakeCache.txt",
      "stops": true,
      "words": [
-      "\"rm -rf CMakeCache.txt CMakeFiles && cmake .\""
+      "run = \"find . -name CMakeCache.txt -exec rm -f {} + -o -name CMakeFiles -prune -exec rm -rf {} + && cmake -S . -B .\""
      ]
     }
    ]
@@ -94,7 +95,7 @@
      "stops": false,
      "words": [
       "is right until meson.build",
-      "run = \"rm -rf build && meson setup build .\""
+      "run = \"rm -rf build/meson-private build/meson-info build/.ninja_log build/.ninja_deps && meson setup build .\""
      ]
     }
    ]
@@ -113,7 +114,7 @@
      "stops": true,
      "words": [
       "may write into it",
-      "\"rm -rf build && meson setup build .\""
+      "\"rm -rf build/meson-private build/meson-info build/.ninja_log build/.ninja_deps && meson setup build .\""
      ]
     }
    ],
@@ -136,7 +137,7 @@
      "stops": false,
      "words": [
       "is right until meson.build",
-      "run = \"rm -rf build && meson setup build .\""
+      "run = \"rm -rf build/meson-private build/meson-info build/.ninja_log build/.ninja_deps && meson setup build .\""
      ],
      "cured": true
     }
@@ -159,7 +160,7 @@
      "file": "build/config.status",
      "stops": true,
      "words": [
-      "\"rm -rf build && mkdir build && cd build && ../configure\""
+      "\"cd build && ../configure && make clean\""
      ]
     }
    ]
@@ -224,25 +225,25 @@
    "expect": []
   },
   {
-   "name": "settings",
+   "name": "files that name the folder",
    "files": {
-    ".env": "DB=sqlite://@P@/dev.db\n",
+    ".env": "# @P@/old\nDB=sqlite://@P@/dev.db\n",
     "compose.yaml": "volumes: ['@P@:/app']\n",
-    "README.md": "@P@\n"
+    "README.md": "@P@\n",
+    "tests/run.sh": "cd @P@\n",
+    "x.log": "@P@\n",
+    ".vscode/settings.json": "@P@\n",
+    "a.pyc": "\u0000@P@\n",
+    "trials/b/trial.toml": "\"@P@\"\n",
+    "out/CACHEDIR.TAG": "",
+    "out/deep/list": "@P@/src\n"
    },
    "expect": [
     {
      "file": ".env",
      "stops": false,
      "words": [
-      "names @P@/dev.db in full"
-     ]
-    },
-    {
-     "file": "compose.yaml",
-     "stops": false,
-     "words": [
-      "names @P@ in full"
+      ".env, compose.yaml, tests/run.sh name @P@/dev.db in full"
      ]
     }
    ]
@@ -324,6 +325,147 @@
     }
    ],
    "active": true
+  },
+  {
+   "name": "many files that name the folder",
+   "files": {
+    "f0.cfg": "a = -I@P@/inc\n",
+    "f1.cfg": "a = -I@P@/inc\n",
+    "f2.cfg": "a = -I@P@/inc\n",
+    "f3.cfg": "a = -I@P@/inc\n",
+    "f4.cfg": "a = -I@P@/inc\n",
+    "f5.cfg": "a = -I@P@/inc\n",
+    "f6.cfg": "a = -I@P@/inc\n",
+    "f7.cfg": "a = -I@P@/inc\n"
+   },
+   "expect": [
+    {
+     "file": "f0.cfg",
+     "stops": false,
+     "words": [
+      "f0.cfg, f1.cfg, f2.cfg, f3.cfg, f4.cfg and 3 more name @P@/inc in full"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "CMake set up in place in a subfolder",
+   "files": {
+    "native/CMakeLists.txt": "",
+    "native/CMakeCache.txt": "CMAKE_CACHEFILE_DIR:INTERNAL=@P@/native\nCMAKE_HOME_DIRECTORY:INTERNAL=@P@/native\n"
+   },
+   "expect": [
+    {
+     "file": "native/CMakeCache.txt",
+     "stops": true,
+     "words": [
+      "run = \"find native -name CMakeCache.txt -exec rm -f {} + -o -name CMakeFiles -prune -exec rm -rf {} + && cmake -S native -B native\""
+     ]
+    }
+   ]
+  },
+  {
+   "name": "build folder that reads as an option, source elsewhere",
+   "files": {
+    "-o/CMakeCache.txt": "CMAKE_CACHEFILE_DIR:INTERNAL=@P@/-o\nCMAKE_HOME_DIRECTORY:INTERNAL=@P@/src\n"
+   },
+   "expect": [
+    {
+     "file": "-o/CMakeCache.txt",
+     "stops": true,
+     "words": [
+      "run = \"find ./-o -name CMakeCache.txt -exec rm -f {} + -o -name CMakeFiles -prune -exec rm -rf {} + && cmake -S src -B ./-o\""
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Meson, and a check runs its tests",
+   "files": {
+    "build/meson-info/meson-info.json": "{\"directories\": {\"source\": \"@P@\", \"build\": \"@P@/build\"}}",
+    "meson.build": "",
+    "a b/meson.build": "",
+    "build/build.ninja": "rule REGENERATE_BUILD\nbuild build.ninja: REGENERATE_BUILD ../meson.build ../a$ b/meson.build meson-private/coredata.dat\n",
+    "build/meson-private/cmake_x/CMakeCache.txt": "CMAKE_CACHEFILE_DIR:INTERNAL=@P@/build/meson-private/cmake_x\nCMAKE_HOME_DIRECTORY:INTERNAL=@P@/build/meson-private/cmake_x\n"
+   },
+   "expect": [
+    {
+     "file": "build/meson-info/meson-info.json",
+     "stops": true,
+     "words": [
+      "may write into it"
+     ]
+    }
+   ],
+   "verify": [
+    "ninja -C build && meson test -C build"
+   ]
+  },
+  {
+   "name": "Meson, and a check builds only",
+   "files": {
+    "build/meson-info/meson-info.json": "{\"directories\": {\"source\": \"@P@\", \"build\": \"@P@/build\"}}",
+    "meson.build": "",
+    "a b/meson.build": "",
+    "build/build.ninja": "rule REGENERATE_BUILD\nbuild build.ninja: REGENERATE_BUILD ../meson.build ../a$ b/meson.build meson-private/coredata.dat\n",
+    "build/meson-private/cmake_x/CMakeCache.txt": "CMAKE_CACHEFILE_DIR:INTERNAL=@P@/build/meson-private/cmake_x\nCMAKE_HOME_DIRECTORY:INTERNAL=@P@/build/meson-private/cmake_x\n"
+   },
+   "expect": [
+    {
+     "file": "build/meson-info/meson-info.json",
+     "stops": false,
+     "words": [
+      "is right until meson.build",
+      "run = \"rm -rf build/meson-private build/meson-info build/.ninja_log build/.ninja_deps && meson setup build .\""
+     ]
+    }
+   ],
+   "verify": [
+    "ninja -C build && build/test"
+   ]
+  },
+  {
+   "name": "a full path in a comment or a script",
+   "files": {
+    "go.mod": "replace e/lib => ./lib // see @P@/lib\n// notes: @P@/NOTES\n",
+    "Cargo.toml": "# @P@\n"
+   },
+   "expect": []
+  },
+  {
+   "name": "a script in package.json",
+   "files": {
+    "package.json": "{\"scripts\": {\"edit\": \"code @P@\"}}"
+   },
+   "expect": [
+    {
+     "file": "package.json",
+     "stops": false,
+     "words": [
+      "names @P@ in full"
+     ]
+    }
+   ]
+  },
+  {
+   "name": "variables of the trial",
+   "files": {
+    "src/a": ""
+   },
+   "env": {
+    "PYTHONPATH": "/x:@P@/src",
+    "NAME": "@P@-old",
+    "HOME": "@P@"
+   },
+   "expect": [
+    {
+     "file": "PYTHONPATH",
+     "stops": false,
+     "words": [
+      "the trial sets PYTHONPATH"
+     ]
+    }
+   ]
   }
  ]
 }
