@@ -49,11 +49,12 @@ func (r *Run) workspaceAtHome() (back func(), err error) {
 // that link, as after a `cd` to it: docker compose names its project after $PWD. By
 // the saved folder's own name it would find nothing, and say that all is well.
 // The slash at the end: a tool that starts at a bare link sees nothing (find "$PWD").
-// Without compose a command that uses $PWD itself keeps the folder. shortcut: with it,
-// `tar c "$PWD"`, and in bash find "$(pwd)", still see the bare link.
-func (r *Run) throughLink(cmd M, ctx *plugin.Ctx) *plugin.Ctx {
+// Without compose in its text a check keeps the folder, and a cleanup command that uses
+// $PWD itself: a Go program walks from $PWD, without the slash. shortcut: only the text is
+// read, not a script; `tar c "$PWD"`, and in bash find "$(pwd)", still see the bare link.
+func (r *Run) throughLink(cmd M, ctx *plugin.Ctx, check bool) *plugin.Ctx {
 	home, text := util.S(r.paths()["workspace"]), util.S(cmd["run"])
-	if to, err := os.Readlink(home); err != nil || to != ctx.Workspace || usesPWD.MatchString(text) && !strings.Contains(text, "compose") || r.EnvironmentProfile != nil && util.S(r.EnvironmentProfile["backend"]) != "local" {
+	if to, err := os.Readlink(home); err != nil || to != ctx.Workspace || (check || usesPWD.MatchString(text)) && !strings.Contains(text, "compose") || r.EnvironmentProfile != nil && util.S(r.EnvironmentProfile["backend"]) != "local" {
 		return ctx
 	}
 	env, linked := ctx.CheckEnv, *ctx
@@ -64,7 +65,7 @@ func (r *Run) throughLink(cmd M, ctx *plugin.Ctx) *plugin.Ctx {
 	return &linked
 }
 
-var usesPWD = regexp.MustCompile(`\b(PWD|pwd)\b`)
+var usesPWD = regexp.MustCompile(`\b(PWD|pwd|go run)\b`)
 
 var execsInContainer = regexp.MustCompile(`\b(docker|docker-compose|podman|nerdctl)\s[^;&|\n]*\bexec\s`)
 

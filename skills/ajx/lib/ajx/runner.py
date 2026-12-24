@@ -2490,7 +2490,7 @@ class Run(held_sign_in.Holder):
                 self._files_gone(ctx, NO_VERDICT)
                 before, asked = self._ports(check), True
                 try:
-                    res = plugin.run(check, self._through_link(check, ctx))
+                    res = plugin.run(check, self._through_link(check, ctx, True))
                 except Exception as exc:  # noqa: BLE001
                     res = {"passed": False, "detail": f"check crashed: {known_values.error(exc)}"}
                     if self.environment_profile and isinstance(exc, (environments.EnvironmentError, ValueError)):
@@ -2700,15 +2700,16 @@ class Run(held_sign_in.Holder):
         finally:
             self._drop_workspace_link()
 
-    def _through_link(self, cmd, ctx):
+    def _through_link(self, cmd, ctx, check=False):
         """Tell a check or cleanup command that it came to the saved folder by that link, as after a `cd` to it: docker compose
         names its project after $PWD. By the saved folder's own name it would find nothing, and say that all is well.
-        The slash at the end: a tool that starts at a bare link sees nothing (find "$PWD"). Without compose a command that
-        uses $PWD itself keeps the folder. shortcut: with it, `tar c "$PWD"`, and in bash find "$(pwd)", still see the bare link."""
+        The slash at the end: a tool that starts at a bare link sees nothing (find "$PWD"). Without compose in
+        its text a check keeps the folder, and a cleanup command that uses $PWD itself: a Go program walks from $PWD, without the
+        slash. shortcut: only the text is read, not a script; `tar c "$PWD"`, and in bash find "$(pwd)", still see the bare link."""
         text = cmd.get("run") or ""
         home = (self.state.get("paths") or {}).get("workspace") or ""
         if not os.path.islink(home) or os.readlink(home) != str(ctx["workspace"]) \
-                or re.search(r"(?a)\b(PWD|pwd)\b", text) and "compose" not in text \
+                or (check or re.search(r"(?a)\b(PWD|pwd|go run)\b", text)) and "compose" not in text \
                 or self.environment_profile and self.environment_profile["backend"] != "local":
             return ctx
         return {**ctx, "check_env": {**(ctx.get("check_env") or ctx.get("env") or {}), "PWD": home + "/"}}

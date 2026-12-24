@@ -100,6 +100,7 @@ func TestParityOwedComposeCleanup(t *testing.T) {
 func TestParityOwedDockerCheck(t *testing.T) {
 	for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
 		for _, c := range [][3]string{{"docker compose ps", "same disk", "succeeded"}, {"docker compose exec db true", "same disk", "failed"},
+			{"sh HERE/plain.sh", "same disk", "succeeded"},
 			{"docker compose ps", "other disk", "succeeded"}, {"docker compose exec db true", "other disk", "not_run"}, {"false", "other disk", "failed"}} {
 			t.Run(strings.Join(append(c[:], order[0]), " "), func(t *testing.T) {
 				dir, _ := composeTrial(t, "docker compose up", "test -e HERE/second || { touch HERE/at; sleep 30; }; "+c[0], "")
@@ -116,6 +117,7 @@ func TestParityOwedDockerCheck(t *testing.T) {
 					text = strings.Replace(text, dir+"ws", other, 1)
 				}
 				put(t, dir+"trial.toml", text)
+				put(t, dir+"plain.sh", "test ! -L \"${PWD%/}\"\n") // a Go program walks from $PWD, and not into a link
 				cmd := startCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis")
 				appears(t, dir+"at")
 				_ = cmd.Process.Signal(syscall.SIGINT)

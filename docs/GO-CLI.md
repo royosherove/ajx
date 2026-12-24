@@ -1075,14 +1075,18 @@ new output directory. While the checks run, the workspace has its old path again
 link to the saved folder), so programs that hold it, as those of a Python venv do, still
 start. The checks run in the saved folder.
 
-A cleanup that is still owed runs in the saved folder, too, with the same link. The checks and the cleanup come there by the
-link, so `$PWD` is the first path: docker compose names its project after it, and finds what the attempt made. Only a
-command that uses `$PWD` or `pwd` itself and has no `compose` in its text gets the saved folder there. `tar c "$PWD"` packs
-only the link, and `find "$(pwd)"` in bash finds nothing, when `docker compose` stands in the same command (a `run` text of
-several lines is one command) or when a script does it: write `.` there. When `workspace_root` is on another disk than the
-reports, a container that had the workspace mounted sees no files after the archive: a check that looks into one (`docker
-exec`) and fails then says "could not check". ajx also names each variable in the text of a cleanup whose value was another
-one when the attempt was made; the cleanup still runs.
+A cleanup that is still owed runs in the saved folder, too, with the same link. docker compose names its project after
+`$PWD`, so a command with `compose` in its text gets the first path there, with a slash at its end, and finds what the
+attempt made. So does a cleanup command without `$PWD`, `pwd` and `go run`, such as `make down` or `sh down.sh`. All others
+get the saved folder. ajx reads only the text of the command, not a script. These still find nothing, and `docker compose
+down` then says that all is well: compose in a script that the command starts by `"$PWD/down.sh"`, compose after a step to
+the real folder (`pwd -P`, `realpath`, `$(CURDIR)` in a Makefile), a project name made from `${PWD##*/}`, and `sudo`, which
+drops `$PWD`. Give the project a name of its own (`name:` in the compose file, or `-p`) where you use one of these. With the
+first path, `tar c "$PWD"`, `find "$(pwd)"` in bash and a Go program that walks from its working folder see only the link:
+write `.`, or make it a command of its own. When `workspace_root` is on another disk than the reports, a container that had
+the workspace mounted sees no files after the archive: a check that looks into one (`docker exec`) and fails then says
+"could not check". ajx also names each variable in the text of a cleanup whose value was another one when the attempt was
+made; the cleanup still runs.
 
 An answer that the cleanup may have caused is not taken as a verdict: when ajx has ended
 something that the worker left running, removed its container, or started a
