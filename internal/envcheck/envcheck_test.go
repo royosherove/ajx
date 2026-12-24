@@ -541,3 +541,13 @@ func TestShellEnvProbe(t *testing.T) {
 	keys := util.SortedKeys(vars)
 	sort.Strings(keys)
 }
+
+// A report of an older ajx does not say which variables the shell's startup files set.
+func TestAReportWithoutTheShellsAnswerIsRead(t *testing.T) {
+	if got := Warnings(M{"shell_leads_back": []any{"A in x"}}, nil, M{}); len(got) != 1 {
+		t.Fatalf("with the answer: %q", got)
+	}
+	if got := Warnings(M{}, nil, M{}); len(got) != 0 {
+		t.Fatalf("without it: %q", got)
+	}
+}
