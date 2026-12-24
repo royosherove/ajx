@@ -218,6 +218,42 @@ func TestParityDoctorAfterAFailedPreflight(t *testing.T) {
 	}
 }
 
+// A [[teardown]] that was asked for by name after a failed preflight and then
+// killed is repeated by the repair that status names, and the pages say it.
+func TestParityAKilledTeardownAfterAFailedPreflightIsRepeated(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		more := "environment = \"dev\"\nauth = \"none\"\n[environments.dev]\nbackend = \"local\"\n[auth.none]\ntype = \"env\"\n[[preflight]]\nrun = \"false\"\n"
+		dir := printedTrial(t, "echo x > out.txt", "true", "if [ -e HERE/began ]; then touch HERE/cleaned; else touch HERE/began; while [ ! -e HERE/go ]; do sleep 0.1; done; touch HERE/gone; fi", more)
+		runCLI(t, "go", dir, "run", "trial.toml", "--no-synthesis", "--keep-workspace") // Python archives such an attempt at once
+		args := []string{"run", "trial.toml", "--no-synthesis", "--stages", "teardown"}
+		cmd := exec.Command(goBin, args...)
+		if which == "py" {
+			cmd = exec.Command(python, append([]string{"-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}, args...)...)
+		}
+		cmd.Dir, cmd.Env = dir, env()
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		appears(t, dir+"began")
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		put(t, dir+"go", "")
+		appears(t, dir+"gone")
+		runCLI(t, which, dir, "report", "trial.toml", "--no-synthesis")
+		if page, _ := os.ReadFile(dir + "own/index.html"); !strings.Contains(string(page), "no finished teardown is on record") {
+			t.Errorf("%s: index.html says nothing of the teardown", which)
+		}
+		if said := runCLI(t, which, dir, "status", "trial.toml").stdout; !strings.Contains(said, "its cleanup did not finish") {
+			t.Errorf("%s: status before\n%s", which, said)
+		}
+		r := runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis", "--runs", "a-r1")
+		said := runCLI(t, which, dir, "status", "trial.toml").stdout
+		if !here(dir+"cleaned") || strings.Contains(said, "abandoned") || strings.Contains(said, "NOT CONFIRMED") {
+			t.Errorf("%s: the repair\n%s%s\n%s", which, r.stdout, r.stderr, said)
+		}
+	}
+}
+
 // While the teardown of a run works, a report made beside it does not call the
 // cleanup unconfirmed.
 func TestParityPagesDuringALiveTeardown(t *testing.T) {

@@ -20,7 +20,7 @@ def cleanup_owed(out, state):
         commands = None
     owed, teardown = [], status.get("teardown")
     finished = teardown in ("done", "interrupted") or inputfiles._dict(state.get("teardown")).get("status") == "ok"
-    if commands and not finished and "teardown" in due and (status.get("prepare") == "done" or state.get("setup_started")):
+    if commands and not finished and "teardown" in due and (teardown or status.get("prepare") == "done" or state.get("setup_started")):
         owed.append("no finished teardown is on record")
     if inputfiles._dict(state.get("environment")).get("name") and not state.get("environment_cleanup") and "release" in due:
         owed.append(f"its container {state['environment']['name']} may still run")
@@ -99,7 +99,8 @@ def why_not_started(spec, cell, rep, changed=False):
     way = "For a fresh attempt, use a new output_dir" if changed else run.fresh_attempt()
     # A plain run does not try the [[teardown]] of an environment that is gone or could not be prepared: nothing is promised of it.
     idle = (run.environment_profile and run.done("archive")
-            and (render.teardown_gone(run.state) or run.status("prepare") == "error" and not run.state.get("setup_started"))
+            and (render.teardown_gone(run.state) or run.status("prepare") == "error" and not run.state.get("setup_started")
+                 and not run.teardown_open())
             and (not run.state.get("environment") or (run.state.get("environment_cleanup") or {}).get("confirmed") is True))
     if not changed and not idle and not run.cleaned_up():
         way = f"`ajx run <trial> --runs {run.run_id}` only finishes its cleanup. {way}"

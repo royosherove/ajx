@@ -3881,8 +3881,9 @@ class Run(held_sign_in.Holder):
         if not stages and self._container_owed():
             self._remove_owed_container(keep_workspace)
             return self.state
-        if self.environment_profile and self.status("prepare") == "error" and not stages:
-            # Its environment is gone and is not made again: no later stage can run, a [[teardown]] neither.
+        if self.environment_profile and self.status("prepare") == "error" and not stages and not self.teardown_open():
+            # Its environment is gone and is not made again: no later stage can run, a [[teardown]] neither,
+            # but one that was asked for by name and then cut is repeated below.
             # Stages that are named do only what they name: a kept attempt stays.
             if not self.done("archive"):
                 self._clean_up_unprepared(keep_workspace)
@@ -4125,6 +4126,10 @@ class Run(held_sign_in.Holder):
                 + (f" or delete {self.run_dir}" if self.done("archive") and self.cleaned_up() else "")
                 + (". An older ajx may have run setup more than once here; what its earlier tries made is not on "
                    "record: look for it by hand" if self.state.get("setup_by_older") else ""))
+
+    def teardown_open(self):
+        """A [[teardown]] was begun and has no end on record."""
+        return self.status("teardown") not in (None, "", "done")
 
     def cleaned_up(self):
         """No cleanup of this attempt is open."""

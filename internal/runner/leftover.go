@@ -26,8 +26,8 @@ func CleanupOwed(out string, state M) string {
 	}
 	var owed []string
 	commands := util.List(util.Get(util.ReadMap(filepath.Join(out, "matrix-plan.json")), "task_inputs", "teardown"))
-	started := util.Get(state, "stages", "prepare", "status") == "done" || util.Truthy(state["setup_started"])
 	teardown := util.S(util.Get(state, "stages", "teardown", "status"))
+	started := util.Get(state, "stages", "prepare", "status") == "done" || util.Truthy(state["setup_started"]) || teardown != ""
 	finished := teardown == "done" || teardown == "interrupted" || util.Get(state, "teardown", "status") == "ok"
 	if len(commands) > 0 && started && !finished && due("teardown") {
 		owed = append(owed, "no finished teardown is on record")
@@ -131,7 +131,7 @@ func WhyNotStarted(sp, cell M, rep int) *NotStarted {
 	way := r.freshAttempt()
 	// A plain run does not try the [[teardown]] of an environment that is gone or could not be prepared: nothing is promised of it.
 	idle := r.EnvironmentProfile != nil && r.done("archive") &&
-		(render.TeardownGone(r.State) || r.Status("prepare") == "error" && !r.setupStarted()) &&
+		(render.TeardownGone(r.State) || r.Status("prepare") == "error" && !r.setupStarted() && !r.teardownOpen()) &&
 		(!util.Truthy(r.State["environment"]) || cleanupConfirmed(r.State))
 	if !r.cleanedUp() && !idle {
 		way = fmt.Sprintf("`ajx run <trial> --runs %s` only finishes its cleanup. %s", r.RunID, way)
@@ -177,6 +177,12 @@ func (r *Run) freshAttempt() string {
 		way += ". An older ajx may have run setup more than once here; what its earlier tries made is not on record: look for it by hand"
 	}
 	return way
+}
+
+// teardownOpen: a [[teardown]] was begun and has no end on record.
+func (r *Run) teardownOpen() bool {
+	status := r.Status("teardown")
+	return status != "" && status != "done"
 }
 
 // cleanedUp: no cleanup of this attempt is open.
