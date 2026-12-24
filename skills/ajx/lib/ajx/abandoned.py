@@ -35,10 +35,12 @@ def look(run_dir, state):
         cleanup = "cut"
     # a call of its reporting agent is on record, and nobody saw its end
     call = (run_dir / "runner.container.json").is_file() or any(p.name != "execute.process.json" for p in run_dir.glob("*.process.json"))
+    made = state.get("environment") if isinstance(state.get("environment"), dict) else {}
+    box = made.get("backend") == "container" and (state.get("environment_cleanup") or {}).get("confirmed") is not True   # not confirmed removed
     if copied:  # nobody here is to be stopped or cleaned up after
-        return {"stage": stage, "worker": ELSEWHERE, "left": [], "cleanup": cleanup, "held": "", "older": "", "no_retry": False, "call": call, "copied": copied}
+        return {"stage": stage, "worker": ELSEWHERE, "left": [], "cleanup": cleanup, "held": "", "older": "", "no_retry": False, "call": call, "box": box, "copied": copied}
     worker, left = _worker(run_dir, state) if status("execute") else ("not_started", [])
-    return {"stage": stage, "worker": worker, "left": left, "cleanup": cleanup, "call": call,
+    return {"stage": stage, "worker": worker, "left": left, "cleanup": cleanup, "call": call, "box": box,
             "held": held_sign_in.note_of(run_dir), "older": older.worker(state, run_dir), "no_retry": stage == "prepare" and bool(state.get("setup_started"))}
 
 
@@ -148,7 +150,7 @@ def repair(found, spec, trial, out, run_id, own, refused="", cli="ajx"):
     if cell and "harness" not in cell:
         again += "put back the cell or model that made it, then "
     command = f"{cli} run {quoted(trial)}{'' if own else ' --output ' + quoted(out)} --runs {run_id}"
-    if again and found["cleanup"] == "ran" and found["call"] and found["stage"] in ("narrate", "extract"):   # no teardown: it ended well
+    if again and found["cleanup"] == "ran" and (found["box"] or found["call"] and found["stage"] in ("narrate", "extract")):   # no teardown: it ended well
         return f"{again}end what may still run of it with: {command} --stages release,archive"
     if again and found["cleanup"] == "ran" and not may_run(found):
         return again + "nothing of it is left to clean up"

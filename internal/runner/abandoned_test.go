@@ -91,3 +91,41 @@ func TestAbandonedAttempt(t *testing.T) {
 		}
 	}
 }
+
+// After an edit only a cleanup is named: no repeated teardown when it ended well, the
+// whole one when it did not, and "nothing" only when no call and no container is left.
+func TestWhatIsLeftOfAJourneyThatWasCut(t *testing.T) {
+	plan := M{"cells": []any{M{"id": "a", "harness": "h"}}, "trial": M{"order_seed": int64(0), "repetitions": int64(1)}}
+	box := M{"backend": "container"}
+	for _, c := range []struct {
+		teardown         string
+		environment, end any
+		call             bool
+		want             string
+	}{
+		{"ok", nil, nil, true, " --stages release,archive"},
+		{"ok", nil, nil, false, "nothing of it is left to clean up"},
+		{"failed", box, nil, true, " --stages teardown,release,archive"},
+		{"failed", nil, nil, false, " --stages teardown,release,archive"},
+		{"ok", box, nil, false, " --stages release,archive"},
+		{"ok", box, M{"confirmed": true}, false, "nothing of it is left to clean up"},
+	} {
+		out := t.TempDir()
+		run := filepath.Join(out, "runs", "a-r1")
+		state := M{"stages": M{"prepare": M{"status": "done"}, "execute": M{"status": "done"}, "teardown": M{"status": "done"}, "narrate": M{"status": "running", "at": "2026-01-02T10:00:00.000Z"}},
+			"teardown": M{"status": c.teardown}, "environment": c.environment, "environment_cleanup": c.end, "worker_cleanup": M{"status": "stopped", "confirmed": true}}
+		if err := util.WriteJSON(filepath.Join(run, "state.json"), state); err != nil {
+			t.Fatal(err)
+		}
+		if c.call {
+			if err := util.WriteJSON(filepath.Join(run, "narrate.process.json"), M{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		found := AbandonedAttempt(run, state)
+		said := found.Text("a-r1", found.Repair(plan, "t", out, "a-r1", true, "The trial"))
+		if !strings.HasSuffix(said, c.want) || strings.Contains(said, "may still run;") != c.call || strings.Contains(said, "its cleanup ran") != (c.teardown == "ok") {
+			t.Errorf("%+v: %s", c, said)
+		}
+	}
+}
