@@ -117,7 +117,9 @@ func TestParityPrintedCleanupOfACIFolder(t *testing.T) {
 					t.Fatalf("no command, or already clean:\n%s", text)
 				}
 				command := strings.NewReplacer("<trial>", "trial.toml", "<attempt>", "a-r1").Replace(found[1])
-				text = typed(t, reader, dir, command)
+				if text = typed(t, reader, dir, command); putBack(t, text) { // its files are in the reports
+					text = typed(t, reader, dir, command)
+				}
 				if after := runCLI(t, reader, dir, "status", out).stdout; here(dir+"resource") || here(dir+"own") || strings.Contains(after, "CLEANUP NOT") {
 					t.Errorf("%s\n%s\n%s", command, text, after)
 				}

@@ -43,7 +43,8 @@ def cleans_with_command(run):
     """A teardown now runs a command on this machine."""
     profile = run.environment_profile
     return not (run.cleaned_by_hand or run._teardown_settled() or run._nothing_started() or run._asks_docker_only()) and any(
-        not profile or profile["backend"] == "local" or cmd.get("location") != "environment" for cmd in run.spec["teardown"])
+        not run._needs_released(cmd) and (not profile or profile["backend"] == "local" or cmd.get("location") != "environment")
+        for cmd in run.spec["teardown"])
 
 
 def put_back(run, stages):

@@ -47,7 +47,7 @@ func (r *Run) confirmed() bool {
 func (r *Run) cleansWithCommand() bool {
 	return !r.cleanedByHand && !r.teardownSettled() && !r.nothingStarted() && !r.asksDockerOnly(util.Maps(r.Spec["teardown"])) &&
 		slices.ContainsFunc(util.Maps(r.Spec["teardown"]), func(cmd M) bool {
-			return r.EnvironmentProfile == nil || util.S(r.EnvironmentProfile["backend"]) == "local" || util.S(cmd["location"]) != "environment"
+			return !r.needsReleased(cmd) && (r.EnvironmentProfile == nil || util.S(r.EnvironmentProfile["backend"]) == "local" || util.S(cmd["location"]) != "environment")
 		})
 }
 

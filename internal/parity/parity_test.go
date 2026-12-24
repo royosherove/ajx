@@ -1960,6 +1960,9 @@ harness = "quick"
 			}
 		}
 		os.WriteFile(fast, nil, 0o644)
+		if first := runCLI(t, which, dir, "run", trial, "--no-synthesis", "--runs", "s-r1", "--stages", "teardown,render"); !putBack(t, first.stderr) {
+			t.Fatalf("%s: %+v", which, first)
+		}
 		redo := runCLI(t, which, dir, "run", trial, "--no-synthesis", "--runs", "s-r1", "--stages", "teardown,render")
 		st = runCLI(t, which, dir, "status", trial)
 		// this bare adapter has no reporter, so narrate stays ERR and the exit code 1: the cleanup itself must read done
