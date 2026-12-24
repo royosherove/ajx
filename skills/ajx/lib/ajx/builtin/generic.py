@@ -451,6 +451,11 @@ class DockerRunner(Runner):
             _pull(env, ctx.get("timeout") or 3600, image)
         if ctx.get("pulled"):   # the image is here, and nothing is started
             ctx["pulled"]()
+        # which docker: the trial can name another one by the time the container is ended
+        where = {k: env[k] for k in _DOCKER_PLACE if env.get(k)}
+        if not where:   # then docker's own choice counts, and `docker context use` changes it
+            code, name, _ = _docker(env, 5, "context", "show")
+            where = {"DOCKER_CONTEXT": name.strip()} if code == 0 and len(name.split()) == 1 else {}
         # Not cancelled part way: a docker client killed while the daemon creates the container
         # would leave one that nothing knows about.
         with _signals_held():
@@ -463,7 +468,7 @@ class DockerRunner(Runner):
                 raise RuntimeError(f"docker create did not give a container: {err or out or 'no output'}")
             self._launch_env = env
             try:
-                _docker_record(ctx).write_text(json.dumps({"id": cid}) + "\n", encoding="utf-8")
+                _docker_record(ctx).write_text(json.dumps({"id": cid, "env": where}) + "\n", encoding="utf-8")
             except OSError:
                 _docker(env, 10, "rm", "-f", "-v", cid)
                 raise
@@ -553,9 +558,10 @@ class DockerRunner(Runner):
         is recorded. Safe to call again."""
         if self._unstopped:
             return self._unstopped
-        path = _docker_record(ctx)
+        path, record = _docker_record(ctx), {}
         try:
-            cid = self._container or json.loads(path.read_text(encoding="utf-8"))["id"]
+            record = {} if self._container else json.loads(path.read_text(encoding="utf-8"))
+            cid = self._container or record["id"]
         except FileNotFoundError:
             return None
         except (OSError, ValueError, KeyError, TypeError):
@@ -566,6 +572,8 @@ class DockerRunner(Runner):
                     "then delete that file"}
         # On a resume the launch environment is rebuilt from the trial.
         env = self._launch_env or child_env(dict(ctx.get("env") or {}), ctx.get("unset_env") or ())
+        if not self._launch_env and isinstance(record.get("env"), dict):
+            env = {**{k: v for k, v in env.items() if k not in _DOCKER_PLACE}, **{k: str(v) for k, v in record["env"].items() if k in _DOCKER_PLACE and v}}
         deadline = time.monotonic() + self.stop_wait
         status, last = "gone", ""
         with _signals_held():  # a second Ctrl-C must not cut the removal short
@@ -621,6 +629,9 @@ def _without_removal(argv, args, image):
 
 
 _DOCKER_ID = re.compile(r"[0-9a-f]{64}")
+
+
+_DOCKER_PLACE = ("DOCKER_HOST", "DOCKER_CONTEXT")   # the variables that choose the docker a command talks to
 
 
 def _docker_record(ctx):

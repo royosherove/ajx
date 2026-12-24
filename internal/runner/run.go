@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/royosherove/ajx/internal/agentconfig"
 	"github.com/royosherove/ajx/internal/envcheck"
+	"github.com/royosherove/ajx/internal/environments"
 	"github.com/royosherove/ajx/internal/evidence"
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/render"
@@ -80,6 +82,7 @@ type Run struct {
 	madeIn          string             // the run folder the attempt was made in, when it is not this one now (place.go)
 	signIns         []util.SignInPlace // where the person's sign-ins were when this process took up the attempt
 	found           *foundInWorkspace  // what the last look before the end of ajx's own copy found
+	cellGone        bool               // the trial file has its cell no more; it is the one on record
 	copied          bool               // this folder is a copy: the worker, folders and resources belong to madeIn
 }
 
@@ -101,6 +104,98 @@ func stateMissing(dir, id string) error {
 		return err
 	}
 	return nil
+}
+
+// asRan is the trial and the cell for the cleanup of a recorded attempt: the cell
+// is the one it ran with, by its own record (an older ajx: by the plan's). What the
+// trial says of the cell today is only compared, also when the cell is gone.
+// What cannot be made any more, a sign-in, an adapter or a plugin that is gone,
+// stays today's. With other values no cleanup command runs (valuesProblem), and no
+// check (Run.changed).
+func asRan(sp, cell M, runID, runDir string, state M) (M, M, error) {
+	plan := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "matrix-plan.json"))
+	made := util.MapOr(spec.AsToday(sp, madeWith(state, util.MapOr(util.Get(plan, "cells_contract", "cells", util.Str(cell["id"]))))))
+	if made["harness"] == nil { // nothing is on record
+		return sp, cell, nil
+	}
+	cells, gone, ran := []any{}, !hasCell(sp, util.Str(cell["id"])), util.Copy(cell)
+	for _, k := range spec.ContractKeys {
+		if v, recorded := made[k]; v != nil {
+			ran[k] = v
+		} else if recorded {
+			delete(ran, k)
+			if !strings.HasPrefix(k, "permission_") { // these two are only there when they are written
+				ran[k] = nil
+			}
+		}
+	}
+	for _, c := range util.Maps(sp["cells"]) {
+		if util.Str(c["id"]) != util.Str(ran["id"]) {
+			cells = append(cells, c)
+		}
+	}
+	if name := util.S(util.Get(state, "environment", "id")); ran["environment"] == nil && ran["agent_configuration"] == nil &&
+		util.MapOr(sp["environments"])[name] != nil { // the plan of an older ajx has lost the cell
+		ran["environment"] = name
+	}
+	_, noAuth := spec.AuthFor(sp, ran, "")
+	_, noRunner := spec.RunnerFor(sp, ran)
+	if err := cmp.Or(noAuth, noRunner); err != nil {
+		if gone {
+			return nil, nil, spec.Errorf("%s: the trial file has neither its cell nor what that ran with any more (%s), so nothing was cleaned up. "+
+				"Put them back as they were, and repeat this command.%s", runID, err, endOnlyWorker(sp, runDir))
+		}
+		if noAuth != nil {
+			ran["harness"], ran["auth"] = cell["harness"], cell["auth"]
+		}
+		if noRunner != nil {
+			ran["runner"] = cell["runner"]
+		}
+	}
+	// The trial's own [runner] table is not in the cell. Only the docker runner finds its container.
+	did := util.Map(util.ReadMap(filepath.Join(runDir, "environment.json"))["runner"])
+	if did["type"] != "docker" && exists(filepath.Join(runDir, "runner.container.json")) {
+		did = M{"type": "docker"}
+	}
+	if did["type"] == "docker" && spec.EnvironmentFor(sp, ran) == nil {
+		if now, err := spec.RunnerFor(sp, ran); err != nil || now.Name() != "docker" {
+			ran["runner"] = did
+		}
+	}
+	sp = util.Copy(sp)
+	sp["cells"] = append(cells, ran)
+	return sp, ran, nil
+}
+
+func hasCell(sp M, id string) bool {
+	return slices.ContainsFunc(util.Maps(sp["cells"]), func(c M) bool { return util.Str(c["id"]) == id })
+}
+
+// endOnlyWorker is the way that needs nothing of the trial; "" when it knows of no
+// worker of this attempt: it has ended, or an older ajx kept no note of it.
+func endOnlyWorker(sp M, runDir string) string {
+	token := util.S(util.ReadMap(filepath.Join(runDir, "execute.process.json"))["token"])
+	if token == "" || len(util.LeftFiles("", token)) == 0 {
+		return ""
+	}
+	command, out, own := "ajx run <trial> --end-left-worker", util.S(util.Get(sp, "trial", "output_dir")), util.S(sp["_own_output_dir"])
+	if own != "" && own != out {
+		command += " --output " + util.ShellQuote(out)
+	}
+	return " To end only its worker: `" + command + "`"
+}
+
+// environmentProblem: the cleanup would work with another environment profile
+// than the attempt ran in, because neither the plan nor the trial has that one.
+func (r *Run) environmentProblem() error {
+	made := util.MapOr(r.State["environment"])
+	if len(made) == 0 || r.EnvironmentProfile != nil && environments.MadeWith(made, r.EnvironmentProfile, spec.EnvironmentFor(util.MapOr(spec.Older(r.Spec)), r.Cell)) {
+		return nil
+	}
+	name := util.S(made["id"])
+	return spec.Errorf("%s", spec.NameOutput(r.Spec, fmt.Sprintf("%s ran in the environment profile %s, and that one is neither saved in %s nor in %s as it was, "+
+		"so nothing was cleaned up. Put [environments.%s] and the cell's line `environment = \"%s\"` back as they were, and repeat this command.%s",
+		r.RunID, PyRepr(name), filepath.Join(r.OutDir, "matrix-plan.json"), filepath.Base(util.S(r.Spec["path"])), name, name, endOnlyWorker(r.Spec, r.RunDir))))
 }
 
 // loadRun also supports input validation without creating directories,
@@ -164,6 +259,13 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 		util.DropOlderTeardown(state, r.RunDir)
 	}
 	r.settlePlace()
+	if util.Truthy(sp["_cleanup_only"]) && util.Truthy(state["paths"]) {
+		r.cellGone = !hasCell(sp, util.S(cell["id"]))
+		if sp, cell, err = asRan(sp, cell, r.RunID, r.RunDir, state); err != nil {
+			return nil, err
+		}
+		r.Spec, r.Cell = sp, cell
+	}
 	if !readOnly {
 		if r.Harness, err = spec.HarnessFor(sp, util.S(cell["harness"])); err != nil {
 			return nil, err
@@ -199,9 +301,8 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 					matches = matches || c["id"] == cell["id"] && contractMatches(saved, contractOf(older, c), key)
 				}
 			}
-			if !matches && util.Truthy(sp["_cleanup_only"]) && r.otherValues() != "" &&
-				(r.EnvironmentProfile != nil) == util.Truthy(r.State["environment"]) { // else nothing would release it
-				return r, nil // valuesProblem refuses the cleanup and says how to go on; by hand no command runs
+			if !matches && util.Truthy(sp["_cleanup_only"]) {
+				return r, r.environmentProblem() // it starts nothing; valuesProblem asks about the values
 			}
 			if !matches {
 				return nil, spec.Errorf("%s: environment, agent configuration, or task changed; "+

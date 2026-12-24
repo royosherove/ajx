@@ -547,6 +547,12 @@ func (r *EnvironmentRunner) paths(ctx *plugin.Ctx) (map[string]string, error) {
 
 func (r *EnvironmentRunner) profileHash() string { return profileHashOf(r.profile) }
 
+// MadeWith: the recorded environment of an attempt was made with this profile, or
+// with older, the same one as an older Go CLI read it.
+func MadeWith(handle, profile, older util.M) bool {
+	return handle["profile_sha256"] == profileHashOf(profile) || older != nil && handle["profile_sha256"] == profileHashOf(older)
+}
+
 func profileHashOf(profile util.M) string {
 	sum := sha256.Sum256([]byte(pyDumps(profile, true)))
 	return hex.EncodeToString(sum[:])
