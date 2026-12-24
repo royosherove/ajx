@@ -184,7 +184,7 @@ func TestParityOwedComposeCleanup(t *testing.T) {
 // archived. A check that fails now is no verdict where the trial speaks of docker.
 func TestParityOwedDockerCheck(t *testing.T) {
 	for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
-		for _, c := range [][3]string{{"docker compose up", "docker compose ps", "not_run"}, {"docker compose up", "false", "not_run"},
+		for _, c := range [][3]string{{"docker compose up", "docker compose ps", "succeeded"}, {"docker compose up", "false", "not_run"},
 			{"docker compose up", "true", "succeeded"}, {"true", "false", "failed"}} {
 			t.Run(strings.Join(append(c[:], order[0]), " "), func(t *testing.T) {
 				dir, path, _ := composeTrial(t, c[0], "test -e HERE/second || { touch HERE/at; sleep 30; }; "+c[1], "true")
@@ -399,6 +399,12 @@ func TestParityComposeOfAFailedPreflight(t *testing.T) {
 				put(t, dir+"ready", "")
 				said, _ := outputWith(t, order[1], dir, path, "run", "trial.toml", "--no-synthesis")
 				status, _ := outputWith(t, order[0], dir, path, "status", "own")
+				if byName == "by name" { // that cleanup found what the preflight had made
+					if teardownStatus(dir) != "ok" || projects() != 0 {
+						t.Errorf("%s, %d projects\n%s", teardownStatus(dir), projects(), said)
+					}
+					return
+				}
 				remove := "docker compose -p " + first + " down -v"
 				if teardownStatus(dir) != "failed" || projects() != 1 || !strings.Contains(said, remove) || !strings.Contains(status, remove) {
 					t.Fatalf("%s, %d projects\n%s%s", teardownStatus(dir), projects(), said, status)
@@ -455,7 +461,11 @@ func TestParityNoOwedCommandRunsInTheReports(t *testing.T) {
 				py, code := onceWith(t, "py", dir, "A=b", args...)
 				gov, goCode := onceWith(t, "go", dir, "A=b", args...)
 				after, _ := os.ReadFile(dir + "own/runs/a-r1/state.json")
-				if py != gov || code != 2 || goCode != 2 || string(before) != string(after) || !strings.Contains(gov, "mkdir -p -m 700 ") {
+				want, untouched := 2, string(before) == string(after) && py == gov
+				if c.teardown == "" { // a plain run does all but the checks
+					want, untouched = 1, !here(dir+"own/runs/a-r1/verify.json")
+				}
+				if code != want || goCode != want || !untouched || !strings.Contains(py, "mkdir -p -m 700 ") || !strings.Contains(gov, "mkdir -p -m 700 ") {
 					t.Fatalf("%d %d\n%s\n%s", code, goCode, py, gov)
 				}
 				said, _ := outputWith(t, order[1], dir, "A=b", args...)

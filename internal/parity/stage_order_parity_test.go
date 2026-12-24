@@ -214,6 +214,9 @@ func TestParityAStopThenTheAdvisedCommand(t *testing.T) {
 						os.WriteFile(filepath.Join(world, file), nil, 0o644)
 					}
 					res := runCLI(t, which, dir, append([]string{"run", trial}, strings.Fields(s.args)...)...)
+					if putBack(t, res.stdout+res.stderr) { // the files were in the reports
+						res = runCLI(t, which, dir, append([]string{"run", trial}, strings.Fields(s.args)...)...)
+					}
 					out := res.stdout + res.stderr
 					run := filepath.Join(dir, "ajx-reports", "p", "t", "runs", "s-r1")
 					did, _ := os.ReadFile(filepath.Join(world, "did"))
