@@ -131,8 +131,7 @@ func (r *Run) closeRunDir() error {
 // one that a script or the worker started is in no text that ajx reads. The run folder is
 // closed meanwhile, but not for a user that the trial plainly works as. closeArchived ends it.
 // Only when a command names a container program or the run folder was closed all along
-// (holdRunDir): else another user can hold the folder already. missedByContainer then
-// says of a check that a container could not read it.
+// (holdRunDir): else another user can hold the folder already.
 func (r *Run) openArchived() {
 	saved := util.S(r.archived()["workspace"])
 	if saved == "" { // an ajx was killed while it moved it: it is still in its closed folder

@@ -13,6 +13,9 @@ from .spec import _inside
 
 SAYS_DOCKER = re.compile(r"(?a)\b(docker|compose)\b")
 SAYS_COMPOSE = re.compile(r"(?a)\bcompose\b")
+ASKS_CONTAINER = re.compile(r"(?a)\b(docker|podman|nerdctl|devcontainer)\b")
+# The text of a check asks a server or a container.
+_REACHES_OUT = re.compile(r"(?a)\b(?:docker|podman|nerdctl|devcontainer|curl|wget|localhost|127\.0\.0\.1)\b|\[::1\]")
 _COMPOSE_FILE = re.compile(r"(.*[.-])?compose([.-].*)?\.ya?ml", re.S)
 _PROJECT = "com.docker.compose.project"
 
@@ -38,14 +41,12 @@ def _has_compose_file(folder):
 
 def docker_doubt(run, check, ctx):
     """A failed check in the saved folder says nothing about the work when it, or another command of the trial, speaks of
-    docker, or when docker shows that it depends on a container that cannot answer truly now. A file is there or not."""
-    from . import cleanup_reads
+    docker. A file is there or not."""
     if not in_saved_folder(run, ctx) or check["type"] == "file_exists":
         return False
     argv = ((run.spec.get("adapters") or {}).get(run.cell.get("harness")) or {}).get("execute") or []
     worker = " ".join(map(str, argv)) if isinstance(argv, list) else ""
-    return bool(SAYS_DOCKER.search(worker)) or _trial_says(run, SAYS_DOCKER, "setup", "preflight", "verify", "teardown") \
-        or cleanup_reads.missed_by_container(run, check, ctx)
+    return bool(SAYS_DOCKER.search(worker)) or _trial_says(run, SAYS_DOCKER, "setup", "preflight", "verify", "teardown")
 
 
 CONTAINERS = ("ps", "-a", "--filter", f"label={_PROJECT}", "--format", f'{{{{.Label "{_PROJECT}"}}}} {{{{.Label "{_PROJECT}.working_dir"}}}}')
@@ -75,6 +76,30 @@ def of_home(lines, homes):
         elif any(_inside(folder, home) for home in homes):
             others.add(name)
     return own, sorted(others)
+
+
+def keeps_gone_folder(run, check, ctx):
+    """The check asks a server or a container, and a container still has the workspace that was copied to another disk: it
+    keeps the folder that is gone. shortcut: a server that only a script behind the check asks is not seen."""
+    if run.docker_silent or not in_saved_folder(run, ctx) or check["type"] != "http" and not _REACHES_OUT.search(check.get("run") or ""):
+        return False
+    home = run.state["paths"]["workspace"]
+    try:
+        if os.stat(os.path.dirname(home)).st_dev == os.stat(ctx["workspace"]).st_dev:
+            return False
+    except OSError:
+        return False
+    env = util.child_env(ctx.get("check_env"), ctx.get("unset_env") or ())
+    docker = docker_in(env)
+    if not docker:
+        return False
+    ids, answered = ask(docker, env, "ps", "-q")
+    mounts = []
+    if ids:   # one can go meanwhile: then docker answers for the others and fails
+        mounts = ask(docker, env, "inspect", "--format", '{{range .Mounts}}{{println .Source}}{{end}}{{println "-"}}', *ids)[0]
+        answered = bool(mounts)
+    run.docker_silent = not answered   # it is not waited for at each check
+    return any(_inside(source.removeprefix("/host_mnt"), home) for source in mounts)
 
 
 def left(run, ctx):

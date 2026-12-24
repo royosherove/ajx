@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/royosherove/ajx/internal/plugin"
@@ -26,6 +27,9 @@ var (
 	saysCompose = regexp.MustCompile(`\bcompose\b`)
 	composeFile = regexp.MustCompile(`^(.*[.-])?compose([.-].*)?\.ya?ml$`)
 )
+
+// reachesOut: the text of a check asks a server or a container.
+var reachesOut = regexp.MustCompile(`\b(?:docker|podman|nerdctl|devcontainer|curl|wget|localhost|127\.0\.0\.1)\b|\[::1\]`)
 
 const composeProject = "com.docker.compose.project"
 
@@ -50,14 +54,13 @@ func (r *Run) trialSays(it *regexp.Regexp, keys ...string) bool {
 }
 
 // dockerDoubt: a failed check in the saved folder says nothing about the work when
-// it, or another command of the trial, speaks of docker, or when docker shows that it
-// depends on a container that cannot answer truly now. A file is there or not.
+// it, or another command of the trial, speaks of docker. A file is there or not.
 func (r *Run) dockerDoubt(check M, ctx *plugin.Ctx) bool {
 	if !r.inSavedFolder(ctx) || check["type"] == "file_exists" {
 		return false
 	}
 	worker := strings.Join(util.Strings(util.Get(r.Spec, "adapters", util.S(r.Cell["harness"]), "execute")), " ")
-	return saysDocker.MatchString(worker) || r.trialSays(saysDocker, "setup", "preflight", "verify", "teardown") || r.missedByContainer(check, ctx)
+	return saysDocker.MatchString(worker) || r.trialSays(saysDocker, "setup", "preflight", "verify", "teardown")
 }
 
 var composeContainers = []string{"ps", "-a", "--filter", "label=" + composeProject, "--format", `{{.Label "` + composeProject + `"}} {{.Label "` + composeProject + `.working_dir"}}`}
@@ -87,6 +90,45 @@ func ofHome(lines, homes []string) (own int, others []string) {
 	return own, slices.Compact(others)
 }
 
+// keepsGoneFolder: the check asks a server or a container, and a container still has the
+// workspace that was copied to another disk: it keeps the folder that is gone.
+// shortcut: a server that only a script behind the check asks is not seen.
+func (r *Run) keepsGoneFolder(check M, ctx *plugin.Ctx) bool {
+	home := util.S(r.paths()["workspace"])
+	if r.dockerSilent || !r.inSavedFolder(ctx) || check["type"] != "http" && !reachesOut.MatchString(util.S(check["run"])) || !otherDisk(filepath.Dir(home), ctx.Workspace) {
+		return false
+	}
+	docker, env := r.dockerOf(ctx)
+	if docker == "" {
+		return false
+	}
+	ids, answered := askDocker(docker, env, "ps", "-q")
+	var mounts []string
+	if len(ids) > 0 { // one can go meanwhile: then docker answers for the others and fails
+		mounts, _ = askDocker(docker, env, append([]string{"inspect", "--format", `{{range .Mounts}}{{println .Source}}{{end}}{{println "-"}}`}, ids...)...)
+		answered = len(mounts) > 0
+	}
+	r.dockerSilent = !answered // it is not waited for at each check
+	return slices.ContainsFunc(mounts, func(source string) bool { return within(strings.TrimPrefix(source, "/host_mnt"), home) })
+}
+
+func within(path, folder string) bool {
+	return path == folder || strings.HasPrefix(path, folder+"/")
+}
+
+func otherDisk(a, b string) bool {
+	var one, other syscall.Stat_t
+	return syscall.Stat(a, &one) == nil && syscall.Stat(b, &other) == nil && one.Dev != other.Dev
+}
+
+func (r *Run) dockerOf(ctx *plugin.Ctx) (docker string, env []string) {
+	vars := util.ChildEnv(ctx.CheckEnv, ctx.UnsetEnv)
+	for name, value := range vars {
+		env = append(env, name+"="+value)
+	}
+	return dockerIn(vars["PATH"]), env
+}
+
 // composeLeft says what docker still has of this attempt after a cleanup; "" when it has
 // nothing. It asks for the first folder's project when the cleanup ran in the saved one, and
 // for those of the folders that a failed preflight had. It only asks. answered: docker did.
@@ -101,11 +143,7 @@ func (r *Run) composeLeft(ctx *plugin.Ctx) (left string, answered bool) {
 	if len(homes) == 0 {
 		return "", true
 	}
-	vars, env := util.ChildEnv(ctx.CheckEnv, ctx.UnsetEnv), []string{}
-	for name, value := range vars {
-		env = append(env, name+"="+value)
-	}
-	docker := dockerIn(vars["PATH"])
+	docker, env := r.dockerOf(ctx)
 	answered = docker != ""
 	ask := func(args ...string) (lines []string) {
 		if answered {

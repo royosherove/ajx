@@ -53,8 +53,8 @@ An older artifact may lack fields introduced by a later AJX version.
 | `state.json` | `shell_values` | Keyed digests of the variables that the text of the `[[teardown]]` commands names, never the values: a later cleanup says which are others |
 | `state.json` | `teardown.left_behind` | What docker still had of the attempt after a cleanup in the saved folder, that docker did not answer, or that the cleanup of an older ajx's attempt cannot be judged. The cleanup is not confirmed |
 | `state.json` | `earlier_workspaces` | Folders of this attempt whose `[[preflight]]` failed: docker compose may have named a project after each |
-| `state.json` | `shell_led`, `shell_unsure` | That variables into the starting files led to the workspace; and, for an attempt that an older ajx made, the names of those that its cleanup can read |
-| `state.json` | `older_containers` | Containers that docker compose made in your project folder while an older ajx ran the attempt, each with its project |
+| `state.json` | `shell_led` | This ajx prepared the attempt: variables of your shell with a path into the starting files led to the workspace |
+| `state.json` | `older_shell` | Names of such variables, for an attempt that an older ajx began and whose cleanup was still owed. Its cleanup is not confirmed until `--cleaned-by-hand` |
 | `state.json` | `workspace_mode` | The mode of the workspace folder before it was closed for the reports. Owed checks, and a cleanup that starts a container, find it again |
 | `state.json` | `image_user_problem` | Docker runner on Linux: who the user of the container is when that one cannot write in the workspace, and the cure; empty when it can. It stands beside a failed or partial verdict |
 | `state.json` | `run_dir_mode` | Only while checks of the attempt are owed after a stop, or owed commands run in the saved workspace: the mode of the run folder, which is closed to other users meanwhile |

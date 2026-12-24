@@ -745,7 +745,6 @@ func (r *Run) stagePrepare() error {
 	if gone := util.S(r.paths()["workspace"]); util.S(util.Get(r.State, "teardown", "status")) == "ok" {
 		delete(r.State, "earlier_workspaces")
 	} else if gone != "" && len(util.List(r.Spec["preflight"])) > 0 { // what that made is still the attempt's: see composeLeft
-		r.noteOlderContainers(r.Ctx())
 		r.State["earlier_workspaces"] = append(util.List(r.State["earlier_workspaces"]), gone)
 	}
 	r.State["paths"] = paths
@@ -1476,13 +1475,8 @@ func (r *Run) stageVerify() (err error) {
 			res["detail"] = "could not check: before it was asked, what the worker or its setup left had been ended or cleaned up (by ajx, or by a restart), " +
 				"so it means nothing that it " + said + " (" + util.Str(res["detail"]) + ")"
 		}
-		doubt := r.dockerDoubt
-		if util.Truthy(res["passed"]) { // one that wants something gone passes beside a container that cannot answer
-			doubt = func(check M, ctx *plugin.Ctx) bool {
-				return negated.MatchString(util.S(check["run"])) && r.inSavedFolder(ctx) && r.missedByContainer(check, ctx)
-			}
-		}
-		if asked && !util.Truthy(res["not_made"]) && len(errs) == 0 && doubt(check, ctx) {
+		if asked && !util.Truthy(res["not_made"]) && len(errs) == 0 && (!util.Truthy(res["passed"]) && r.dockerDoubt(check, ctx) ||
+			answersForNothing(check, res, false) && r.keepsGoneFolder(check, ctx)) {
 			said := "failed"
 			if util.Truthy(res["passed"]) {
 				said = "passed"
@@ -1692,8 +1686,7 @@ func (r *Run) stageTeardown() (err error) {
 			return r.save()
 		}
 		r.State["teardown"] = M{"status": "ok", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}, "by_hand": util.Now()}
-		delete(r.State, "shell_unsure")
-		delete(r.State, "older_containers")
+		delete(r.State, "older_shell")
 		r.Log(fmt.Sprintf("[%s] cleanup is confirmed by hand (--cleaned-by-hand): no command ran", r.RunID))
 		return r.save()
 	}
@@ -1813,7 +1806,6 @@ func (r *Run) stageTeardown() (err error) {
 		summary["status"] = before
 	}
 	if ran && !ownDone && len(teardown) > 0 {
-		r.noteOlderShell(ctx)
 		left, answered := r.leftBehind(ctx)
 		if !answered && left == "" {
 			left = known // no answer is no "gone"

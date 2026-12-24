@@ -11,7 +11,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -43,7 +42,7 @@ func outputWith(t *testing.T, which, dir, variable string, args ...string) (stri
 		argv = []string{python, "-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}
 	}
 	cmd := exec.Command(argv[0], append(argv[1:], args...)...)
-	cmd.Dir, cmd.Env = dir, env(strings.Split(variable, "\x00")...)
+	cmd.Dir, cmd.Env = dir, env(variable)
 	said, _ := cmd.CombinedOutput()
 	return string(said), cmd.ProcessState.ExitCode()
 }
@@ -54,8 +53,7 @@ func outputWith(t *testing.T, which, dir, variable string, args ...string) (stri
 const fakeDocker = `#!/bin/sh
 test ! -e HERE/silent || exit 1
 case "$*" in
-*.ID*) cat HERE/older 2>/dev/null; exit ;;
-"ps -aq") cut -s -d' ' -f1 HERE/older 2>/dev/null; cut -s -d' ' -f2 HERE/mounts 2>/dev/null | head -1; exit ;;
+"ps -q") cut -s -d' ' -f2 HERE/mounts 2>/dev/null | head -1; exit ;;
 "inspect "*) cat HERE/mounts; exit 1 ;; # one of them is gone meanwhile
 esac
 case $1 in
@@ -228,33 +226,29 @@ func TestParityOwedCleanupWithAnotherShell(t *testing.T) {
 	}
 }
 
-// TestParityOwedCheckBesideAContainer: no text of the trial speaks of docker, and an owed
-// check fails. It is no verdict only when docker shows that it depends on a container of
-// the worker which cannot answer truly now.
+// TestParityOwedCheckBesideAContainer: the workspace was copied to another disk, and a
+// container of the worker keeps the folder that is gone. An owed check that asks a server
+// is no verdict then; every other one is.
 func TestParityOwedCheckBesideAContainer(t *testing.T) {
 	for name, c := range map[string]struct {
-		script, mount string
-		check         string
-		other         bool
-		want          string
+		mount, check string
+		other        bool
+		want         string
 	}{
-		"compose in a script":              {"docker compose up", "", "make -s test", false, "not_run"},
-		"compose for something else":       {"true", "", "make -s test", false, "failed"},
-		"the folder that went":             {"true", "HOME/public", "make -s test", true, "not_run"},
-		"another folder":                   {"true", "HOME-2", "make -s test", true, "failed"},
-		"a check that asks no server":      {"true", "HOME", "grep -q x a.txt", true, "failed"},
-		"a passing one for something gone": {"true", "HOME", "! curl -s http://127.0.0.1:1/", true, "not_run"},
-		"the folder in its place":          {"true", "HOME", "make -s test", false, "failed"},
+		"it asks a server":           {"HOME/public", "curl -s http://127.0.0.1:1/", true, "not_run"},
+		"it wants an answer to fail": {"HOME", "! curl -s http://127.0.0.1:1/", true, "not_run"},
+		"another folder":             {"HOME-2", "curl -s http://127.0.0.1:1/", true, "failed"},
+		"it asks no server":          {"HOME", "make -s test", true, "failed"},
+		"right and asks no server":  {"HOME", "! grep -q x a.txt", true, "succeeded"},
+		"the folder is in its place": {"HOME", "curl -s http://127.0.0.1:1/", false, "failed"},
 	} {
 		for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
 			t.Run(name+" "+order[0], func(t *testing.T) {
 				if runtime.GOOS != "linux" {
 					t.Skip("ajx cannot tell there that all of the worker has ended, and says that first")
 				}
-				dir, path, _ := composeTrial(t, "sh work.sh", "test -e HERE/second || { touch HERE/at; sleep 30; }; "+c.check, "true")
-				put(t, dir+"fixture/work.sh", c.script+"\n")
-				put(t, dir+"fixture/Makefile", "test:\n\t@sh run.sh\n")
-				put(t, dir+"fixture/run.sh", "docker compose ps\n")
+				dir, path, _ := composeTrial(t, "true", "test -e HERE/second || { touch HERE/at; sleep 30; }; "+c.check, "true")
+				put(t, dir+"fixture/Makefile", "test:\n\t@false\nup:\n\tdocker compose up\n")
 				data, _ := os.ReadFile(dir + "trial.toml")
 				text := strings.Replace(string(data), "[[teardown]]\nrun = '''true'''\n", "", 1)
 				if c.other {
@@ -282,113 +276,71 @@ func TestParityOwedCheckBesideAContainer(t *testing.T) {
 }
 
 // TestParityCleanupOfAnOlderAttempt: an older ajx gave the attempt a variable of the shell
-// with a path into the person's project, this one points it at the workspace. When the
-// cleanup can read it, the cleanup is not confirmed, until the person says so.
+// with a path into the person's project, this one points it at the workspace. An owed
+// cleanup of such an attempt is not confirmed, whatever it reads, until the person says so:
+// also in the other CLI, in a shell without the variable, and after a new prepare.
 func TestParityCleanupOfAnOlderAttempt(t *testing.T) {
 	for name, c := range map[string]struct {
-		variable, down string
-		unsure, bare   bool
+		preflight, first string
+		variable, older  bool
 	}{
-		"in its text":            {"STACK_DIR", "test -d $STACK_DIR", true, true},
-		"in a script":            {"STACK_DIR", "make -s down", true, false},
-		"read by compose":        {"COMPOSE_FILE", "docker compose down", true, true},
-		"nobody reads it":        {"STACK_DIR", "true; : STACK_DIRS", false, false},
-		"no script has it":       {"STACK_DIR", "sh other.sh", false, true},
-		"no script asks compose": {"COMPOSE_FILE", "sh other.sh", false, true},
-		"no script is started":   {"COMPOSE_FILE", "docker rm -f x || true", false, false},
+		"in its cleanup":        {"", "run", true, true},
+		"in its preflight":      {"test -e HERE/online", "run", true, true},
+		"named first":           {"test -e HERE/online", "cleanup", true, true},
+		"without the variable":  {"", "run", false, true},
+		"one of this ajx's own": {"", "run", true, false},
 	} {
 		for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
 			t.Run(name+" "+order[0], func(t *testing.T) {
-				dir, path, _ := composeTrial(t, "true", "true", "test -e HERE/online && "+c.down)
-				if !c.bare {
-					put(t, dir+"fixture/Makefile", "down:\n\t@sh ops/down.sh\n")
-					put(t, dir+"fixture/ops/down.sh", ". \"$(dirname \"$0\")/lib.sh\"\n")
-					put(t, dir+"fixture/ops/lib.sh", "test -d \"$STACK_DIR\"\n")
+				dir := printedTrial(t, "true", "true", "test -e HERE/online", "")
+				if c.preflight != "" {
+					data, _ := os.ReadFile(dir + "trial.toml")
+					put(t, dir+"trial.toml", string(data)+"[[preflight]]\nrun = '''"+strings.ReplaceAll(c.preflight, "HERE/", dir)+"'''\n")
 				}
-				put(t, dir+"fixture/other.sh", "true\n")
-				put(t, dir+"fixture/README.md", "STACK_DIR, COMPOSE_FILE, docker compose\n")
-				led := func(which string, args ...string) string {
-					out, _ := outputWith(t, which, dir, path, args...)
+				shell := "OTHER=x"
+				if c.variable {
+					shell = "STACK_DIR=" + dir + "fixture"
+				}
+				run := func(which, variable string, args ...string) string {
+					out, _ := outputWith(t, which, dir, variable, args...)
 					return out
 				}
-				with := func(which string, args ...string) string {
-					out, _ := outputWith(t, which, dir, path+"\x00"+c.variable+"="+dir+"fixture", args...)
-					return out
+				all, state := []string{"run", "trial.toml", "--no-synthesis"}, dir+"own/runs/a-r1/state.json"
+				run(order[0], shell, all...)
+				if c.older { // as an older ajx leaves it
+					made := readJSON(state)
+					delete(made, "shell_led")
+					text, _ := json.Marshal(made)
+					put(t, state, string(text))
 				}
-				with(order[0], "run", "trial.toml", "--no-synthesis")
-				state := dir + "own/runs/a-r1/state.json"
+				if c.first != "run" { // a cleanup that fails still marks it, and the next shell has no such variable
+					run(order[1], shell, printedCleanup...)
+					shell = "OTHER=x"
+				}
 				put(t, dir+"online", "")
-				made := readJSON(state)
-				delete(made, "shell_led") // as an older ajx leaves it
-				delete(made, "shell_values")
-				text, _ := json.Marshal(made)
-				put(t, state, string(text))
-				said := with(order[1], printedCleanup...)
-				if !c.unsure {
-					if teardownStatus(dir) != "ok" || strings.Contains(said, "older ajx made this attempt and let") {
+				args := printedCleanup
+				if c.preflight != "" {
+					args = all
+				}
+				said := run(order[1], shell, args...)
+				const told = "an older ajx began this attempt; STACK_DIR led its commands"
+				if !c.variable || !c.older {
+					if teardownStatus(dir) != "ok" || strings.Contains(said, "older ajx began") {
 						t.Errorf("%s\n%s", teardownStatus(dir), said)
 					}
 					return
 				}
-				told := "let its commands use " + c.variable + " as"
-				again := led(order[0], printedCleanup...) // in a shell without it
-				status := led(order[1], "status", "own")
+				again := run(order[0], "OTHER=x", printedCleanup...)
+				status := run(order[1], "OTHER=x", "status", "own")
 				for _, text := range []string{said, again, status} {
 					if teardownStatus(dir) != "failed" || !strings.Contains(text, told) || strings.Contains(text, dir+"fixture") {
 						t.Errorf("%s\n%s", teardownStatus(dir), text)
 					}
 				}
-				led(order[1], append(slices.Clone(printedCleanup), "--cleaned-by-hand")...)
-				with(order[1], printedCleanup...)
-				if teardownStatus(dir) != "ok" {
-					t.Errorf("by hand: %v", readJSON(state)["teardown"])
-				}
-			})
-		}
-	}
-}
-
-// TestParityOlderAttemptInThePersonsProject: an older ajx let docker compose work in the
-// person's own folder. What it made there while the attempt ran keeps the cleanup from
-// being confirmed, also when this shell has no such variable; what the person made at
-// another time does not.
-func TestParityOlderAttemptInThePersonsProject(t *testing.T) {
-	for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
-		for _, failed := range []bool{false, true} {
-			t.Run(fmt.Sprint(order[0], failed), func(t *testing.T) {
-				dir, path, _ := composeTrial(t, "true", "true", "test -e HERE/online")
-				if failed {
-					data, _ := os.ReadFile(dir + "trial.toml")
-					put(t, dir+"trial.toml", string(data)+"[[preflight]]\nrun = '''test -e "+dir+"online'''\n")
-				}
-				outputWith(t, order[0], dir, path, "run", "trial.toml", "--no-synthesis")
-				made := time.Now()
-				state := dir + "own/runs/a-r1/state.json"
-				old := readJSON(state)
-				delete(old, "shell_led")
-				text, _ := json.Marshal(old)
-				put(t, state, string(text))
-				line := func(id string, at time.Time, project, folder string) string {
-					return id + at.Format(" 2006-01-02 15:04:05 -0700 MST|") + project + "|" + folder + "\n"
-				}
-				theirs := line("aa", made, "mine", dir+"fixture")
-				rest := line("bb", made.Add(-time.Hour), "earlier", dir+"fixture") + line("cc", made.Add(time.Hour), "later", dir+"fixture") + line("dd", made, "else", dir+"fixture-2")
-				put(t, dir+"older", theirs+rest)
-				put(t, dir+"online", "")
-				args := printedCleanup
-				if failed {
-					args = []string{"run", "trial.toml", "--no-synthesis"}
-				}
-				said, _ := outputWith(t, order[1], dir, path, args...)
-				status, _ := outputWith(t, order[0], dir, path, "status", "own")
-				const told = "ran this attempt, of the project mine. ajx"
-				if teardownStatus(dir) != "failed" || !strings.Contains(said, told) || !strings.Contains(status, told) {
-					t.Fatalf("%s\n%s%s", teardownStatus(dir), said, status)
-				}
-				put(t, dir+"older", rest)
-				outputWith(t, order[0], dir, path, printedCleanup...)
-				if teardownStatus(dir) != "ok" {
-					t.Errorf("after the removal: %v", readJSON(state)["teardown"])
+				run(order[1], shell, append(slices.Clone(printedCleanup), "--cleaned-by-hand")...)
+				run(order[0], "STACK_DIR="+dir+"fixture", printedCleanup...)
+				if status = run(order[1], shell, "status", "own"); teardownStatus(dir) != "ok" || strings.Contains(status, "older ajx began") {
+					t.Errorf("by hand: %v\n%s", readJSON(state)["teardown"], status)
 				}
 			})
 		}

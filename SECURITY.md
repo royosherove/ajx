@@ -65,7 +65,7 @@ It stays open, or open to some, in these cases:
   prepared for it (who held the saved folder open since before) can read it then,
   and files in its subfolders also later. In other commands the workspace stays
   closed, so a container of another user that only a script of yours starts is
-  refused there; a check that fails so counts as "could not check".
+  refused there.
 
 When something that AJX cannot see works as another user, such as a script that
 calls `sudo -u`, a database or web server that reads files of the workspace
