@@ -1065,32 +1065,47 @@ exit code 2 before anything runs. The exceptions are checks that gave no verdict
 | no cleanup yet (`--stages prepare,execute,verify`) | asks every check again |
 | a check could not sign in (`AUTH`), there is no `[[teardown]]` | after you signed in: asks only the checks without a verdict |
 | a check could not sign in, and each `[[teardown]]` command could not either | the same; add `teardown`: `--stages verify,teardown,render` asks first and cleans up then |
-| Ctrl-C in a check, and there is no `[[teardown]]` | asks what has no verdict yet; a plain `ajx run` does the same and finishes the report |
+| Ctrl-C in a check, and there is no `[[teardown]]` | asks what has no verdict yet; a plain `ajx run` does the same and finishes the report. First it names the command that puts the files back (below) |
 | a `[[teardown]]` command ran | refused: what the check looks at may be gone |
 | the environment was released | a check with `location = "environment"` cannot be made any more; the others are asked by the rules above |
 | every check gave a verdict | refused |
 
 Where it is refused, a new verdict needs a new attempt: raise `repetitions`, or use a
-new output directory. While the checks run, the workspace has its old path again (a
-link to the saved folder), so programs that hold it, as those of a Python venv do, still
-start. The checks run in the saved folder.
+new output directory.
 
-A cleanup that is still owed runs in the saved folder, too. docker compose names its project after the folder it works in,
-so there it looks for a project named `workspace`, finds nothing and says that all is well. ajx changes no command for this.
-After such a cleanup it asks docker, and only asks: does it still have containers, networks or volumes of the project that
-the first folder gave, or containers that docker compose started in that folder? If so, the cleanup is not confirmed. ajx
+After the archive the worker's files are in the reports, in `<run folder>/workspace`. No command of a trial runs there, neither
+a check nor a cleanup that is still owed: the folder has another name than the first one, and it mostly lies inside your
+project. docker compose names its project after the folder, and compose, npm, cargo and others look for their project file in
+the folders above it, so such a command could remove your own stack, or let your own server answer a check. ajx stops before
+anything runs (exit code 2) and names one command that puts the files back at their first place:
+
+```
+mkdir -p -m 700 <workspace_root>/<folder> && mkdir <first place> && cp -a <run folder>/workspace/. <first place>/
+```
+
+Repeat the ajx command after it. What is owed then runs there, with the first path, name and `$PWD`. The command has `sudo`
+before `cp` when a container's user made files that you cannot read, and first moves aside what is at that place. ajx itself
+copies, moves and removes nothing for this, and leaves that folder, with all that the commands write, to you: delete it when
+you need it no more. A folder there that lacks files of the saved one, or has fewer than the last command left, is not used.
+In a copy of the trial folder (`cp -r`) nothing owed runs: the first place belongs to the folder it was copied from. A
+`file_exists` or `http` check runs no command, so it is asked without this. (With a `workspace_root` inside your project the first place
+lies in it as well, and tools that look above find your files there, as they did when the attempt was made: use one outside.) For a cleanup there is the other way as well:
+remove what the task made yourself, and repeat the command with `--cleaned-by-hand`.
+
+After such a cleanup ajx asks docker, and only asks: does it still have containers, networks or volumes of the project that
+the first folder gave, or containers that docker compose started in that folder or in the saved one (an older ajx ran commands
+there)? If so, the cleanup is not confirmed. ajx
 then names the project and the command that removes it (`docker compose -p <name> down -v`, volumes included; not where
 `COMPOSE_FILE` is set, which names other files). The next run of the teardown asks docker again, and repeats no command when
 all had ended well. For a project whose name the trial sets, ajx names it but gives no command, as others can use it too.
-When docker does not answer, and the cleanup speaks of compose or a compose file is in the saved folder, the cleanup is not
+When docker does not answer, and the cleanup speaks of compose or a compose file is in the workspace, the cleanup is not
 confirmed either, and its commands run again the next time. (Without a docker program only the text of the cleanup counts.)
 What a failed `[[preflight]]` brought up with docker compose stays the attempt's when it is prepared again in another folder:
 ajx asks docker for that project, too.
-A shell or http check that fails in the saved folder counts as one that could not be made when a command of the trial names
+A shell or http check that fails after the archive counts as one that could not be made when a command of the trial names
 docker or compose. So does an http check, or one whose text asks a server (`curl`, `localhost`), while a container still holds a
-workspace that had to be copied to another disk: the container keeps the folder that is gone. Such a check counts as not made
-also when it passes because something is gone (`! curl ...`). A name of its own for the project (`name:` in the compose file, or `-p`) lets compose find it from every
-folder. ajx also names each variable in the text of a cleanup whose value was another one when the attempt was made; the
+workspace that had to be copied to another disk, or that you put back: the container keeps the folder it began with. Such a check counts as not made
+also when it passes because something is gone (`! curl ...`). ajx also names each variable in the text of a cleanup whose value was another one when the attempt was made; the
 cleanup still runs.
 
 An older ajx gave an attempt the variables of your shell as they are, also those with a path into your own project

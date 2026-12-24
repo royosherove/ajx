@@ -34,7 +34,31 @@ func startCLIWith(t *testing.T, which, dir, variable string, args ...string) *ex
 	return cmd
 }
 
+// outputWith does what a person does: when ajx names the command that puts the files of an
+// attempt back at their first place, it is run word for word, and the ajx command again.
 func outputWith(t *testing.T, which, dir, variable string, args ...string) (string, int) {
+	t.Helper()
+	said, code := onceWith(t, which, dir, variable, args...)
+	if putBack(t, said) {
+		said, code = onceWith(t, which, dir, variable, args...)
+	}
+	return said, code
+}
+
+func putBack(t *testing.T, said string) (done bool) {
+	t.Helper()
+	for _, line := range strings.Split(said, "\n") {
+		if strings.HasPrefix(line, "  ") && strings.Contains(line, "mkdir -p -m 700 ") {
+			if out, err := exec.Command("/bin/sh", "-c", line).CombinedOutput(); err != nil {
+				t.Fatalf("%s: %v\n%s", line, err, out)
+			}
+			done = true
+		}
+	}
+	return done
+}
+
+func onceWith(t *testing.T, which, dir, variable string, args ...string) (string, int) {
 	t.Helper()
 	argv := []string{goBin}
 	if which == "py" {
@@ -84,13 +108,13 @@ func composeTrial(t *testing.T, up, check, teardown string) (dir, path string, p
 }
 
 // TestParityOwedComposeCleanup: a cleanup failed, its attempt is archived, and the
-// command that ajx prints runs it in the saved folder. docker compose looks for
-// another project there. ajx changes no command, and says ok only when docker has
-// nothing left of the attempt.
+// command that ajx prints runs it again. ajx changes no command, and says ok only when
+// docker has nothing left of the attempt.
 func TestParityOwedComposeCleanup(t *testing.T) {
 	for name, c := range map[string]struct{ up, down, told string }{
-		"plain":            {"docker compose up", "docker compose down", "OWN"},
-		"a script":         {"docker compose up", "sh HERE/down.sh", "OWN"},
+		"plain":            {"docker compose up", "docker compose down", ""},
+		"a script":         {"docker compose up", "sh HERE/down.sh", ""},
+		"nothing at all":   {"docker compose up", "true", "OWN"},
 		"no answer":        {"docker compose up", "(docker compose down || true)", "docker did not answer"},
 		"its own name":     {"docker compose -p mine up", "docker compose -p mine down", ""},
 		"nothing removes":  {"docker compose -p mine up", "true", "of the project mine; others can use"},
@@ -98,7 +122,7 @@ func TestParityOwedComposeCleanup(t *testing.T) {
 	} {
 		for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
 			t.Run(name+" "+order[0], func(t *testing.T) {
-				dir, path, projects := composeTrial(t, c.up, "true", `test -e HERE/online && echo ran >> HERE/ran && test "$PWD" = "$(pwd -P)" && test -z "$(ls HERE/ws)" && `+c.down)
+				dir, path, projects := composeTrial(t, c.up, "true", `test -e HERE/online && echo ran >> HERE/ran && test "$PWD" = "$(pwd -P)" && test "$(basename "$PWD")" != workspace && `+c.down)
 				put(t, dir+"down.sh", "docker compose down\n")
 				outputWith(t, order[0], dir, path, "run", "trial.toml", "--no-synthesis")
 				state := readJSON(dir + "own/runs/a-r1/state.json")
@@ -174,7 +198,7 @@ func TestParityOwedDockerCheck(t *testing.T) {
 				put(t, dir+"second", "")
 				said, _ := outputWith(t, order[1], dir, path, "run", "trial.toml", "--no-synthesis")
 				verify, _ := os.ReadFile(dir + "own/runs/a-r1/verify.json")
-				want, words := c[2], "could not check: it was asked in the saved folder"
+				want, words := c[2], "could not check: it was asked after the files went into the reports"
 				if runtime.GOOS != "linux" && want != "succeeded" { // ajx cannot tell there that all of the worker has ended, and says that first
 					want, words = "not_run", "could not check: "
 				}
@@ -225,8 +249,8 @@ func TestParityOwedCleanupWithAnotherShell(t *testing.T) {
 	}
 }
 
-// TestParityOwedCheckBesideAContainer: the workspace was copied to another disk, and a
-// container of the worker keeps the folder that is gone. An owed check that asks a server
+// TestParityOwedCheckBesideAContainer: the workspace was copied to another disk, or put back
+// since, and a container of the worker keeps the folder that was there first. An owed check that asks a server
 // is no verdict then; every other one is.
 func TestParityOwedCheckBesideAContainer(t *testing.T) {
 	for name, c := range map[string]struct {
@@ -239,7 +263,7 @@ func TestParityOwedCheckBesideAContainer(t *testing.T) {
 		"another folder":             {"HOME-2", "curl -s http://127.0.0.1:1/", true, "failed"},
 		"it asks no server":          {"HOME", "make -s test", true, "failed"},
 		"right and asks no server":   {"HOME", "! grep -q x a.txt", true, "succeeded"},
-		"the folder is in its place": {"HOME", "curl -s http://127.0.0.1:1/", false, "failed"},
+		"the folder was put back":    {"HOME", "curl -s http://127.0.0.1:1/", false, "not_run"},
 	} {
 		for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
 			t.Run(name+" "+order[0], func(t *testing.T) {
@@ -385,6 +409,69 @@ func TestParityComposeOfAFailedPreflight(t *testing.T) {
 				outputWith(t, order[1], dir, path, printedCleanup...)
 				if teardownStatus(dir) != "ok" {
 					t.Errorf("after the removal: %s", teardownStatus(dir))
+				}
+			})
+		}
+	}
+}
+
+// TestParityNoOwedCommandRunsInTheReports: the person's own things are one named `workspace`
+// and what a tool finds in the folders above the reports (climb stands for compose, npm, cargo).
+func TestParityNoOwedCommandRunsInTheReports(t *testing.T) {
+	const climb = `d=$PWD; until test -e "$d/project.file" || test "$d" = /; do d=$(dirname "$d"); done; `
+	for name, c := range map[string]struct{ check, teardown, want string }{
+		"a cleanup by name":     {"true", `rm -r HERE/things/"$(basename "$PWD")"`, "ok"},
+		"a cleanup that climbs": {"true", climb + `test "$d" != / && rm -r "$d/things"`, "failed"},
+		"a check that climbs":   {climb + `test -e "$d/things/workspace"`, "", "failed"},
+		"a right check":         {"test -e made", "", "succeeded"},
+	} {
+		for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
+			t.Run(name+" "+order[0], func(t *testing.T) {
+				check, teardown := c.check, "test -e HERE/second && { "+c.teardown+"; }"
+				if c.teardown == "" {
+					check = "test -e HERE/second || { touch HERE/at; sleep 30; }; " + check
+				}
+				dir := printedTrial(t, `touch made; mkdir -p HERE/things/"$(basename "$PWD")"`, check, teardown, "")
+				put(t, dir+"things/workspace/of-the-person", "")
+				put(t, dir+"own/project.file", "") // above the reports of the attempt, not above its first place
+				put(t, dir+"own/things/workspace/of-the-person", "")
+				if c.teardown == "" {
+					data, _ := os.ReadFile(dir + "trial.toml")
+					before, after, _ := strings.Cut(string(data), "[[teardown]]\n")
+					_, after, _ = strings.Cut(after, "\n")
+					put(t, dir+"trial.toml", before+after)
+				}
+				args := []string{"run", "trial.toml", "--no-synthesis"}
+				cmd := startCLIWith(t, order[0], dir, "A=b", args...)
+				if c.teardown == "" {
+					appears(t, dir+"at")
+					_ = cmd.Process.Signal(syscall.SIGINT)
+				} else {
+					args = printedCleanup
+				}
+				_ = cmd.Wait()
+				put(t, dir+"second", "")
+				before, _ := os.ReadFile(dir + "own/runs/a-r1/state.json")
+				py, code := onceWith(t, "py", dir, "A=b", args...)
+				gov, goCode := onceWith(t, "go", dir, "A=b", args...)
+				after, _ := os.ReadFile(dir + "own/runs/a-r1/state.json")
+				if py != gov || code != 2 || goCode != 2 || string(before) != string(after) || !strings.Contains(gov, "mkdir -p -m 700 ") {
+					t.Fatalf("%d %d\n%s\n%s", code, goCode, py, gov)
+				}
+				said, _ := outputWith(t, order[1], dir, "A=b", args...)
+				state := readJSON(dir + "own/runs/a-r1/state.json")
+				got := teardownStatus(dir)
+				if c.teardown == "" {
+					got = util.S(readJSON(dir + "own/runs/a-r1/verify.json")["outcome"])
+				}
+				if runtime.GOOS != "linux" && c.teardown == "" && c.want == "failed" {
+					c.want = "not_run" // ajx cannot tell there that all of the worker has ended, and says that first
+				}
+				if got != c.want || !here(dir+"things/workspace/of-the-person") || !here(dir+"own/things/workspace/of-the-person") || !here(dir+"own/runs/a-r1/workspace/made") {
+					t.Errorf("%s: %v\n%s", got, state["teardown"], said)
+				}
+				if own := filepath.Base(util.S(util.Get(state, "paths", "workspace"))); c.want == "ok" && here(dir+"things/"+own) {
+					t.Error("the attempt's own thing is still there")
 				}
 			})
 		}

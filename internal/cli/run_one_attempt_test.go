@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -174,6 +175,12 @@ func TestRunOneAttemptLeavesTheOtherAttemptsAlone(t *testing.T) {
 			}
 
 			os.Remove(record)
+			code, _, said := run(t, "run", trial, "--runs", "a-r2", "--stages", "teardown,render")
+			_, back, _ := strings.Cut(said, "command:\n")
+			back, _, _ = strings.Cut(back, "\n")
+			if out, err := exec.Command("/bin/sh", "-c", back).CombinedOutput(); code != 2 || back == "" || err != nil {
+				t.Fatalf("%d, the way out %q: %v %s", code, back, err, out)
+			}
 			if code, stdout, stderr := run(t, "run", trial, "--runs", "a-r2", "--stages", "teardown,render"); code != 0 {
 				t.Fatalf("cleanup of one attempt: %d\n%s\n%s", code, stdout, stderr)
 			}

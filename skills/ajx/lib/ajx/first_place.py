@@ -1,0 +1,184 @@
+"""Where a check or a cleanup that is still owed runs once the workspace is in the reports.
+
+The archive puts the workspace into the reports, as <run folder>/workspace. That folder has another name than the first one,
+and it lies in the person's project: docker compose, npm, cargo and others take their project from the name of the folder or
+from the folders above it, and would work on the person's own things. So no command of a trial runs there. What is owed runs
+at the first place of the workspace, when the person has put the files back there: ajx names the command, and moves, copies
+and removes nothing itself. (Go: internal/runner/firstplace.go.)"""
+import os
+import shlex
+import stat
+from contextlib import contextmanager
+
+from . import closed_folder
+from . import spec as specmod
+
+
+def saved_apart(run):
+    """The workspace is in the reports, and not where the worker had it."""
+    saved = (run.state.get("archived") or {}).get("workspace")
+    return bool(saved) and saved != (run.state.get("paths") or {}).get("workspace")
+
+
+def asks_command(run, first):
+    """A check runs a command of the trial (or a plugin, which can). first: the recorded checks, where one with a verdict is
+    not asked again."""
+    return any(check["type"] not in ("file_exists", "http") and not run._needs_released(check)
+               and (not first or first[i].get("auth_errors") or first[i].get("not_made") or first[i].get("left_running"))
+               for i, check in enumerate(run.spec["verify"]))
+
+
+def cleans_with_command(run):
+    """A teardown now runs a command on this machine."""
+    profile = run.environment_profile
+    return not (run.cleaned_by_hand or run._teardown_settled() or run._nothing_started() or run._asks_docker_only()) and any(
+        not profile or profile["backend"] == "local" or cmd.get("location") != "environment" for cmd in run.spec["teardown"])
+
+
+def put_back(run, stages):
+    """Why these stages (none: a plain run) must wait until the person has put the files of the workspace back at their first
+    place, and with which command; "": they need not."""
+    if not saved_apart(run):
+        return ""
+    saved, home = run.state["archived"]["workspace"], (run.state.get("paths") or {}).get("workspace") or ""
+    stages = stages or ()
+    cleans = run._teardown_runs(stages) and cleans_with_command(run)
+    asks = ("verify" in stages or (not stages or run._teardown_runs(stages)) and run.status("execute") in ("done", "error", "interrupted") and not run._skip("verify")) \
+        and not run._checks_refused() and asks_command(run, run._check_again()[0]) \
+        and not (run.state.get("execute") or {}).get("runner_problem") and os.path.exists(saved)
+    if not cleans and not asks or not run.copied and at_first_place(run):
+        return ""
+    what = "its checks were not asked and its cleanup was not run" if cleans and asks else \
+        "its cleanup was not run" if cleans else "its checks were not asked"
+    why = (f"{run.run_id}: {what}. The worker's files are in the reports now ({saved}), and a command that runs there can reach your own "
+           "things: the folder has another name, and tools like docker compose or npm look in the folders above it. ")
+    stages_again = "teardown,release,render,archive" if run.state.get("environment") else "teardown,render"
+    by_hand = (f". Or remove yourself what the task made, and say so: `ajx run <trial> --runs {run.run_id} --stages {stages_again} "
+               "--cleaned-by-hand`") if cleans else ""
+    if run.copied:
+        return why + ("This is a copy, and the first place of the files belongs to the folder it was copied from: ask there, or use a new "
+                      f'output_dir. Only if this folder took its place: set "place" to "here" in {run.state_path} and run again')
+    if not home or os.path.dirname(home) == home:
+        return why + "Their first place is not on record, so ajx cannot name it. For a verdict use a new output_dir" + by_hand
+    return (why + f"Put them back at their first place, then repeat this command:\n  {back_command(saved, home)}\n"
+            "ajx works there then, and leaves that folder to you" + by_hand)
+
+
+def back_command(saved, home):
+    """Puts the files back. It never writes into a folder that is there."""
+    quote, first = shlex.quote, ""
+    if os.path.islink(home):   # by an older ajx that was killed
+        first = f"rm {quote(home)} && "
+    elif os.path.lexists(home):
+        n = 1
+        while os.path.lexists(f"{home}.old-{n}"):
+            n += 1
+        first = f"mv {quote(home)} {quote(f'{home}.old-{n}')} && "
+    first += f"mkdir -p -m 700 {quote(os.path.dirname(home))} && mkdir {quote(home)}"
+    if not os.path.isdir(saved):
+        return first
+    return f"{first} && {'' if _readable(saved) else 'sudo '}cp -a {quote(saved)}/. {quote(home)}/"
+
+
+def _readable(folder):
+    """False when a container's user made something in there that the person cannot copy."""
+    closed = []
+    for root, _, files in os.walk(folder, onerror=closed.append):
+        for name in files:
+            path = os.path.join(root, name)
+            if stat.S_ISREG(os.lstat(path).st_mode):
+                try:
+                    os.close(os.open(path, os.O_RDONLY | os.O_NOFOLLOW))
+                except OSError:
+                    return False
+    return not closed
+
+
+def at_first_place(run):
+    """A real folder is there that holds all that the reports have of the workspace. Once it was used, it is known by its
+    inode, and must not have fewer files than the last command left (a cleaner of temporary folders takes old ones)."""
+    home = (run.state.get("paths") or {}).get("workspace") or ""
+    try:
+        info = os.lstat(home)
+    except OSError:
+        return False
+    if not stat.S_ISDIR(info.st_mode):
+        return False
+    known = run.state.get("first_place") or {}
+    if known.get("ino") == str(info.st_ino) and known.get("dev") == str(info.st_dev):
+        return known.get("entries") is None or _entries(home) >= known["entries"]
+    saved = run.state["archived"]["workspace"]
+    return not os.path.exists(saved) or _holds_all(home, saved)
+
+
+def _entries(folder):
+    return 1 + sum(len(folders) + len(files) for _, folders, files in os.walk(folder))
+
+
+def _holds_all(src, old):
+    """Each name under old is under src too, as the same kind of thing and as large. What the person may not list is taken as
+    copied: cp says when it was not."""
+    try:
+        was = os.lstat(old)
+    except OSError:
+        return False
+    kind = stat.S_IFMT(was.st_mode)
+    try:
+        now = os.lstat(src)
+    except OSError:
+        return kind in (stat.S_IFSOCK, stat.S_IFIFO)
+    if stat.S_IFMT(now.st_mode) != kind or stat.S_ISREG(kind) and now.st_size != was.st_size:
+        return False
+    if not stat.S_ISDIR(kind):
+        return True
+    try:
+        names = os.listdir(old)
+    except OSError:
+        return True
+    return all(_holds_all(os.path.join(src, name), os.path.join(old, name)) for name in names)
+
+
+def use(run, stages):
+    """Let this run work in the folder that was put back. From then on it is the person's: no archive, of an older ajx either,
+    takes it for the original and removes it."""
+    if why := put_back(run, stages):
+        raise specmod.SpecError(why)
+    if not saved_apart(run) or run.copied or not at_first_place(run):
+        return
+    home = run.state["paths"]["workspace"]
+    run._make_workspace_parent()
+    if run.done("archive"):
+        owned = run.state.get("owned_paths")
+        run.state["owned_paths"] = [path for path in (sorted(run.state["paths"].values()) if owned is None else owned) if path != home]
+    if run.state["paths"].get("workspace_parent") or not closed_folder.admits(os.path.dirname(home))[1]:
+        run._open_workspace(home)   # a container of another user can need it, as the first time
+    run.first_place = home
+    run.save()
+
+
+@contextmanager
+def noted(run):
+    """Note what the commands of a stage leave in the folder that was put back."""
+    home = run.first_place
+    if not home:
+        yield
+        return
+    info = os.stat(home)
+    mark = {"dev": str(info.st_dev), "ino": str(info.st_ino)}
+    run.state["first_place"] = mark   # no number: it can be cut
+    run.save()
+    try:
+        yield
+    finally:
+        if os.path.isdir(home):
+            run.state["first_place"] = {**mark, "entries": _entries(home)}
+        run.save()
+        run.log(f"[{run.run_id}] the commands ran in {home}, and what they wrote is there. ajx leaves that folder to you: delete it "
+                "when you need it no more")
+
+
+def never_in_reports(run, commands):
+    """The last guard: a stage that would run a command of the trial in the reports."""
+    if commands and saved_apart(run) and not run.first_place:
+        raise specmod.SpecError(put_back(run, ("verify", "teardown"))
+                                or "no command of the trial runs in the reports; run the same command again")
