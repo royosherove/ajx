@@ -597,13 +597,16 @@ func namer(out string, sp util.M) func(string) string {
 	return func(text string) string { return spec.NameOutputOf(out, text) }
 }
 
-// leftWorkers says that the worker of a killed ajx may still run although its
-// reports are gone from here; "": none is known.
+// leftWorkers says that an agent of a killed ajx may still run and that no attempt
+// here tells of it; "": none is known.
 func leftWorkers(out string, sp util.M) string {
+	problem, call := "", ""
 	if sp == nil {
-		return runner.LeftText(runner.LeftWorkers(out), "", false)
+		problem, call = runner.LeftTexts(out, "", "", false)
+	} else {
+		problem, call = runner.LeftProblem(sp)
 	}
-	return runner.LeftProblem(sp)
+	return strings.TrimSpace(problem + " " + call)
 }
 
 // noRunsYet explains an empty table and, for a trial file, names the next commands.

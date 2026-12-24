@@ -995,9 +995,13 @@ func outputView(sp M, out string, runs []M) M {
 				"comparable conditions) or use a fresh output folder."
 		}
 	}
-	if sp != nil && (kind == nil || kind == "complete") {
-		if left := runner.LeftProblem(sp); left != "" {
-			kind, blocker = "left_worker", strings.ToUpper(left[:1])+left[1:]
+	leftWorker, leftCall := "", ""
+	if sp != nil {
+		leftWorker, leftCall = runner.LeftProblem(sp)
+	}
+	if kind == nil || kind == "complete" {
+		if leftWorker != "" {
+			kind, blocker = "left_worker", strings.ToUpper(leftWorker[:1])+leftWorker[1:]
 		}
 	}
 	pending, unstarted, toStart := []any{}, []any{}, []any{}
@@ -1024,7 +1028,7 @@ func outputView(sp M, out string, runs []M) M {
 		calls = startCalls(sp, runs)
 	}
 	return M{"dir": out, "short": Short(out), "exists": isDir(out), "started": len(started),
-		"planned": len(planned), "complete": len(done), "blocker": blocker, "blocker_kind": kind,
+		"planned": len(planned), "complete": len(done), "blocker": blocker, "blocker_kind": kind, "left_call": util.Or(leftCall, nil),
 		"resumable": len(started) > 0 && blocker == nil, "pending_reports": pending, "unstarted": unstarted, "to_start": toStart,
 		"start_calls": calls, "attempts_exist": attempts, "index": index, "kept_pages": util.KeptPages(out), "unsure": listOr(unsure)}
 }

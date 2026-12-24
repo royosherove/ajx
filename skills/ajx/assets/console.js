@@ -486,10 +486,11 @@
       const p = s.process;
       const left = ACTIVE.includes(p.state) ? [] : leftRunning(s);
       const lost = !ACTIVE.includes(p.state) && s.output.blocker_kind === "left_worker";   // its reports are gone, so no attempt tells of it
-      const label = { idle: left.length || lost ? "A worker was left running" : "Idle", running: p.job === "stages" ? "Recovery running" : "Run in progress",
+      const call = !ACTIVE.includes(p.state) && s.output.left_call;   // it compares the attempts, so no attempt tells of it either
+      const label = { idle: left.length || lost ? "A worker was left running" : call ? "A model call was left running" : "Idle", running: p.job === "stages" ? "Recovery running" : "Run in progress",
                       stopping: "Stopping: cleaning up", checking: "Checking readiness",
                       starting: "Checking, then starting", busy: "Rebuilding reports" }[p.state] || p.state;
-      chips.push(chip(label, p.state === "stopping" || left.length || lost ? "warn" : ACTIVE.includes(p.state) ? "live" : ""));
+      chips.push(chip(label, p.state === "stopping" || left.length || lost || call ? "warn" : ACTIVE.includes(p.state) ? "live" : ""));
       const a = s.agent;
       chips.push(a.state === "watching"
         ? chip("Your agent is watching", "live", "It sees changes here within seconds.")
@@ -3525,7 +3526,7 @@
     const active = ACTIVE.includes(p.state), stop = stopWords(s);
     const broken = s.trial && s.trial.error;
     const moved = !broken && p.job === "run" && s.trial && s.trial.output_dir && s.output.dir && s.trial.output_dir !== s.output.dir;
-    const worker = !active && ["worker", "left_worker"].includes(s.output.blocker_kind) ? s.output.blocker : null;
+    const worker = active ? null : [["worker", "left_worker"].includes(s.output.blocker_kind) ? s.output.blocker : "", s.output.left_call].filter(Boolean).join("\n") || null;
     const dead = active ? [] : s.runs.filter((r) => r.abandoned), gone = active ? [] : leftRunning(s);
     const jobs = s.journal.entries.filter((e) => e.kind === "job_finished" || e.kind === "job_started").slice(-2);
     const tried = gone.length && jobs.length === 2 && jobs[1].kind === "job_finished" && jobs[0].text.startsWith("Started: Stop the worker") ? jobs[1].text : "";

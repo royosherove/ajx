@@ -108,11 +108,18 @@ func AcquireMatrixLock(output string, named ...string) (*MatrixLock, error) {
 			l.Close()
 			return nil, err
 		}
-		_, trial, _ := strings.Cut(strings.Join(named, ""), "\x00")
-		l.let = util.HoldOutput(util.HeldOutput{Names: names, Output: output, Trial: trial}, filepath.Clean(given), output)
+		l.let = NoteLaunches(given, named...)
 		return l, nil
 	}
 	return nil, &LockedError{"matrix lock changed while acquiring ownership; retry"}
+}
+
+// NoteLaunches has each agent that this process starts for the output folder noted
+// outside of it (util.HoldOutput); done ends that.
+func NoteLaunches(output string, named ...string) (done func()) {
+	_, trial, _ := strings.Cut(strings.Join(named, ""), "\x00")
+	at := resolvePath(output)
+	return util.HoldOutput(util.HeldOutput{Names: outputNames(output, named), Output: at, Trial: trial}, filepath.Clean(output), at)
 }
 
 // lockRecord adds who holds the lock: this process, and since when it runs.
@@ -467,6 +474,7 @@ func RunMatrixLocked(ctx context.Context, sp M, o MatrixOpts, l *MatrixLock) (M,
 	}
 	util.NoteOriginals(sp)
 	spec.NoteSecrets(sp)
+	EndLeftComparison(sp, log)
 	purgeOldSynthesisCopy(sp, output, log)
 	return runMatrixLocked(ctx, sp, o)
 }

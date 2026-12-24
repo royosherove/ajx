@@ -3,10 +3,13 @@ package util
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 )
 
 // A copy of the launch record of each agent, outside of the output folder: a
@@ -88,6 +91,7 @@ func LeftName(name, token string) string {
 // copyLaunch keeps the copies of a launch: one for each name by which a start
 // finds the output folder.
 func copyLaunch(path string, rec ProcessRecord, container *LeftContainer) {
+	dropEndedCopies()
 	heldOutputs.Range(func(folder, value any) bool {
 		if !strings.HasPrefix(path, folder.(string)+string(filepath.Separator)) {
 			return true
@@ -103,6 +107,29 @@ func copyLaunch(path string, rec ProcessRecord, container *LeftContainer) {
 		}
 		return false
 	})
+}
+
+// dropEndedCopies removes the copies whose worker ended while nobody looked: the
+// person may never ask for that folder again. A launch waits for it, and there can
+// be hundreds: it takes only what is plain at once, and asks no owner anything.
+func dropEndedCopies() {
+	host, _ := os.Hostname()
+	for _, path := range LeftFiles("", "") {
+		var old LeftRecord
+		if readProcessJSON(path, &old) != nil || old.PID <= 1 || old.Container != nil || lineTo(old.ProcessRecord) != nil {
+			continue // (of a container only docker knows, and who asks for its folder asks docker)
+		}
+		over := old.lastWord()
+		if !over && old.Host == host && syscall.Kill(-old.PID, 0) == syscall.ESRCH {
+			owner, err := net.DialTimeout("unix", old.Socket, 300*time.Millisecond) // another container can share /tmp, not the numbers
+			if over = err != nil; !over {
+				owner.Close()
+			}
+		}
+		if over {
+			_ = os.Remove(path)
+		}
+	}
 }
 
 // ForgetLeft removes the copies of a launch that has ended, but not the file besides.

@@ -36,6 +36,7 @@ import sys
 import tempfile
 import time
 from collections import namedtuple
+from datetime import datetime
 from pathlib import Path
 
 START_SECONDS = 10   # how long ajx waits for a new owner before the attempt ends in an error
@@ -836,6 +837,10 @@ def _serve(spec, line, lines, hand):
             family.collect()
             if family.code is not None and result is None:
                 result = ended(exit_code=family.code, worker_pid=proc.pid)
+                try:
+                    _write_json(os.path.join(control, "result.json"), result)  # for an ajx that comes later
+                except OSError:
+                    pass
             family.follow([event.ident for event in family.forks.control(None, 64, 0)] if family.forks in ready else [])
         elif started_at is None and time.monotonic() > began + IDLE_SECONDS:
             return  # ajx went away before it let the worker start
@@ -1028,8 +1033,38 @@ def left_files(name=None, token=None):
     return sorted(folder.glob(left_name(name, token))) if os.path.lexists(folder) and _own_folder(folder) else []
 
 
+def _drop_ended_copies():
+    """Remove the copies whose worker ended while nobody looked: the person may never ask for that folder again. A launch
+    waits for it, and there can be hundreds: it takes only what is plain at once, and asks no owner anything."""
+    for path in left_files():
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+            if record["pid"] <= 1 or record.get("container") or record["socket"] in _OWNERS:
+                continue   # of a container only docker knows, and who asks for its folder asks docker
+            if _last_word(record) or record["host"] == socket.gethostname() and _nobody_there(record):
+                path.unlink()
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+            continue
+
+
+def _nobody_there(record):
+    try:
+        os.killpg(record["pid"], 0)
+        return False
+    except ProcessLookupError:
+        pass
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:   # another container can share /tmp, not the numbers
+        client.settimeout(0.3)
+        try:
+            client.connect(record["socket"])
+            return False
+        except OSError:
+            return True
+
+
 def _copy_record(path, record, container):
     """Keep the copies of a launch: one for each name by which a start finds the output folder."""
+    _drop_ended_copies()
     for folder, held in OUTPUTS.items():
         if path.startswith(folder + os.sep):
             whole = {**record, "output": held["output"], "trial": held["trial"], "run": os.path.basename(os.path.dirname(path)),
@@ -1114,6 +1149,26 @@ def _last_word(record):
     except (OSError, ValueError):
         return None  # it runs, was killed, or is an older one
     return ended if isinstance(ended, dict) and ended.get("token") == record["token"] else None
+
+
+def _task_span(record):
+    """When the worker began and when it ended by itself, as its owner left it beside its socket, or None."""
+    try:
+        result = json.loads(Path(record["socket"]).with_name("result.json").read_text(encoding="utf-8"))
+        span = {key: result[key] for key in ("started_at", "stopped_at")}
+        began, ended = (datetime.fromisoformat(at.replace("Z", "+00:00")) for at in span.values())
+        return span if began <= ended else None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def recorded_task(path):
+    """That, from the launch record of a stopped worker, or {}."""
+    try:
+        span = _load_record(path).get("task")
+    except (OSError, ValueError, AttributeError):
+        span = None
+    return span if isinstance(span, dict) else {}
 
 
 def _close_record(record, ended):
@@ -1208,6 +1263,8 @@ def stop_recorded(path, ask=ASK_SECONDS):
     if record.get("stopped") is True:
         return record.get("descendants") == "none"
     own = _OWNERS.get(record["socket"])
+    if not own and (span := _task_span(record)):   # asked first: what ends from here on was ended, and its folder goes
+        record["task"] = span
     if not own and (ended := _last_word(record)):  # whatever this machine is called now, or who has that pid
         _close_record(record, ended)
         if _noted(path, record):
@@ -1296,7 +1353,9 @@ class OwnedWorker:
         self.folder = self.folder or tempfile.mkdtemp(prefix=".ajx-worker-", dir="/tmp")
         self.record = {"version": 1, "pid": 0, "host": socket.gethostname(), "token": secrets.token_hex(32),
                        "socket": os.path.join(self.folder, "control.sock"), "stopped": False,
-                       "record": os.path.realpath(self.path)}
+                       "record": os.path.realpath(self.path),
+                       # While this ajx runs, nothing of it is left over.
+                       "by": {"pid": os.getpid(), "started": process_start(os.getpid())[0], "at": _stamp()}}
         self.worker_pid = 0
         own = None
         mine, its = socket.socketpair()

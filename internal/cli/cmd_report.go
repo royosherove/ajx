@@ -16,6 +16,7 @@ import (
 	"github.com/royosherove/ajx/internal/demo"
 	"github.com/royosherove/ajx/internal/export"
 	"github.com/royosherove/ajx/internal/render"
+	"github.com/royosherove/ajx/internal/runner"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -40,6 +41,8 @@ func reportCmd(ctx context.Context, ns *Namespace) (int, error) {
 	since := inputsSince(out, sp, true)
 	changed := since.Since()
 	log := func(m string) { fmt.Fprintln(Stderr, m) } // stdout is the path or the JSON document only
+	runner.EndLeftComparison(sp, log)
+	defer runner.NoteLaunches(out, util.S(sp["_output_name"]))()
 	unlock, err := render.LockReport(ctx, out, log)
 	if err != nil {
 		return 1, err

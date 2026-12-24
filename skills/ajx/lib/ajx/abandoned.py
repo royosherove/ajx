@@ -50,14 +50,18 @@ def _worker(run_dir, state):
         left = []  # whose they are is not proven
     if state["stages"]["execute"].get("status") != "running" and not record.is_file():
         worker = worker_owner.HAS_ENDED  # it came back, and no launch is on record
+    if worker == worker_owner.HAS_ENDED and contained(run_dir, state):
+        return worker_owner.NOT_CERTAIN, []  # only the client on this side has ended
+    return worker, left
+
+
+def contained(run_dir, state):
+    """The worker is in a container, and the process on record is its docker client."""
     try:
         kind = ((util.read_json(run_dir / "environment.json", {}) or {}).get("runner") or {}).get("type")
     except (OSError, ValueError, AttributeError):
         kind = None
-    backend = (state.get("environment") or {}).get("backend")
-    if worker == worker_owner.HAS_ENDED and (kind == "docker" or backend not in (None, "", "local")):
-        return worker_owner.NOT_CERTAIN, []  # only the client on this side has ended
-    return worker, left
+    return kind == "docker" or (state.get("environment") or {}).get("backend") not in (None, "", "local")
 
 
 def _running(state):
