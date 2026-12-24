@@ -171,7 +171,7 @@ func TestParityTaskTimeAfterAKill(t *testing.T) {
 // left worker. The end that it caused is not the end of the task.
 func TestParityTaskTimeWhenTheStopIsCut(t *testing.T) {
 	if runtime.GOOS != "linux" {
-		t.Skip("on a Mac the worker's shell did not get to its trap, which this test waits for")
+		t.Skip("on a Mac the worker's shell ends without its trap, on main too, and this test waits for the trap")
 	}
 	for _, first := range []string{"py", "go"} {
 		t.Run(first, func(t *testing.T) {
