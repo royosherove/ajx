@@ -182,19 +182,19 @@ func TestParityOwedChecksFindTheFirstModes(t *testing.T) {
 			}
 			_ = os.Remove(dir + "at")
 			waits := runCLI(t, order[1], dir, "run", "trial.toml", "--no-synthesis")
-			if !putBack(t, waits.stdout) || waits.code != 1 || here(dir+"at") || modeOf(t, filepath.Dir(saved)) != 0o700 {
-				t.Fatalf("a plain run beside owed checks: %+v", waits)
+			if !putBack(t, waits.stdout) || waits.code != 1 || here(dir+"at") || modeOf(t, filepath.Dir(saved)) != modeOf(t, open+"own/runs") || modeOf(t, saved) != 0o700 {
+				t.Fatalf("after a plain run the reports are open and the saved workspace is not: %+v", waits)
 			}
 			cmd = startCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis")
 			appears(t, dir+"at")
 			_ = cmd.Process.Kill()
 			_ = cmd.Wait()
-			if modeOf(t, filepath.Dir(saved)) != 0o700 || modeOf(t, saved) != 0o755 {
-				t.Error("not as it is while a check runs")
+			if modeOf(t, saved) != 0o700 {
+				t.Error("open while a check runs elsewhere")
 			}
 			runCLI(t, order[1], dir, "run", "trial.toml", "--no-synthesis", "--stages", "normalize")
-			if modeOf(t, filepath.Dir(saved)) != 0o700 || modeOf(t, saved) != 0o700 {
-				t.Error("a killed ajx left it, and the next one did not end it")
+			if modeOf(t, saved) != 0o700 {
+				t.Error("open after a kill")
 			}
 			put(t, dir+"second", "")
 			r := runCLI(t, order[1], dir, "run", "trial.toml", "--no-synthesis")
