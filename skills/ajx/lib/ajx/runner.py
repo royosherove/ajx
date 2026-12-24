@@ -2191,7 +2191,7 @@ class Run(held_sign_in.Holder):
             if not missing:
                 self._note_sign_ins(places)
         write_record(self.run_dir / "setup.json", setup_results)
-        if why := waysback.leads_back(self.spec, ctx["workspace"]):
+        if why := waysback.leads_back(self.spec, ctx["workspace"], True):
             raise RuntimeError(f"{why}; the worker was not started")
         if self.environment_profile:
             report = self.state.get("environment_report") or {}
@@ -2464,7 +2464,7 @@ class Run(held_sign_in.Holder):
         first, refusal = self._check_again()
         if refusal:
             raise RuntimeError(refusal)
-        leads_back = waysback.leads_back(self.spec, ctx["workspace"])  # a Meson build folder does when meson.build changes
+        leads_back = waysback.leads_back(self.spec, ctx["workspace"])
         for i, check in enumerate(self.spec["verify"]):
             settled = first and not _no_verdict(first[i])
             if settled and not first[i].get("left_running"):

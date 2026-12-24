@@ -3,10 +3,10 @@ package spec
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -22,10 +22,11 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 			Name   string
 			Files  map[string]string
 			Setup  []string
-			Newer  []string
+			Old    []string
+			Links  map[string]string
 			Active bool
 			Expect []struct {
-				File         string
+				File, Own    string
 				Stops, Cured bool
 				Words        []string
 			}
@@ -50,17 +51,8 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 				write(filepath.Join(root, "proj", name), text)
 				write(filepath.Join(root, "ws", name), text)
 			}
-			past := time.Now().Add(-time.Hour)
-			for name := range c.Files {
-				at := past
-				if util.Contains(c.Newer, name) {
-					at = past.Add(time.Minute)
-				}
-				for _, tree := range []string{"proj", "ws"} {
-					if err := os.Chtimes(filepath.Join(root, tree, name), at, at); err != nil {
-						t.Fatal(err)
-					}
-				}
+			for _, name := range c.Old {
+				write(filepath.Join(root, "old", name), "")
 			}
 			for _, dir := range []string{"old", "far", "proj/lib", "proj/src"} {
 				if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
@@ -74,6 +66,11 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 				write(filepath.Join(root, "far/venv/lib/python3.13/site-packages/a.pth"), "@P@/src\n")
 				t.Setenv("VIRTUAL_ENV", root+"/far/venv")
 			}
+			for name, to := range c.Links {
+				if err := os.Symlink(fill(to), filepath.Join(root, name)); err != nil {
+					t.Fatal(err)
+				}
+			}
 			setup := []any{}
 			for _, run := range c.Setup {
 				setup = append(setup, M{"run": run})
@@ -84,7 +81,11 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 			if len(found) != len(c.Expect) {
 				t.Fatalf("found %+v", found)
 			}
-			back := LeadsBack(sp, filepath.Join(root, "ws"))
+			ws := root + "/ws"
+			if err := OwnCopy(sp, ws, false); err != nil {
+				t.Fatal(err)
+			}
+			back := LeadsBack(sp, ws, true)
 			stops := false
 			for i, want := range c.Expect {
 				if found[i].File != fill(want.File) || found[i].Stops != want.Stops || found[i].Cured != want.Cured {
@@ -96,8 +97,24 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 					}
 				}
 				stops = stops || want.Stops
-				if want.Stops && !strings.Contains(back, want.File+" in the workspace") {
+				named := want.File + " in the workspace"
+				if want.Own != "" {
+					named = want.Own + " in the workspace is empty: "
+					entries, _ := os.ReadDir(filepath.Join(ws, want.Own))
+					if gone := !isDir(filepath.Join(ws, want.Own)); len(entries) > 0 || isFile(filepath.Join(ws, want.Own)) {
+						t.Errorf("the copy still holds what is in %s", want.Own)
+					} else if gone {
+						named = "" // a file
+					}
+					if err := os.RemoveAll(filepath.Join(ws, want.Own)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if want.Stops && !strings.Contains(back, named) {
 					t.Errorf("the workspace's %s is not named: %q", want.File, back)
+				}
+				if again := LeadsBack(sp, ws, true); want.Own != "" && strings.Contains(again, want.Own+" in") {
+					t.Errorf("%s is gone, and still named: %q", want.Own, again)
 				}
 			}
 			if !stops && back != "" {
@@ -120,7 +137,70 @@ func TestABuildFolderMadeInTheWorkspaceIsItsOwn(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if why := LeadsBack(util.M{"task": util.M{"fixture_dir": root + "/proj"}}, ws); why != "" {
+	if why := LeadsBack(util.M{"task": util.M{"fixture_dir": root + "/proj"}}, ws, true); why != "" {
 		t.Error(why)
+	}
+}
+
+// What main printed as cures until now stands in people's own [[setup]]: it goes on working, word for word.
+func TestTheSetupsThatAjxPrintedBeforeGoOnWorking(t *testing.T) {
+	data, err := os.ReadFile("../../skills/ajx/tests/fixtures/waysback.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shared struct {
+		Setups []struct {
+			Files map[string]string
+			Run   string
+		}
+		Tools map[string]string
+	}
+	if err := json.Unmarshal(data, &shared); err != nil {
+		t.Fatal(err)
+	}
+	if len(shared.Setups) != 5 {
+		t.Fatalf("%d setups", len(shared.Setups))
+	}
+	for _, c := range shared.Setups {
+		t.Run(c.Run, func(t *testing.T) {
+			root := Resolve(t.TempDir())
+			write := func(path, text string, mode os.FileMode) {
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(strings.ReplaceAll(text, "@P@", root+"/proj")), mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for name, text := range shared.Tools {
+				write(filepath.Join(root, "bin", name), text, 0o755)
+			}
+			for _, tree := range []string{"proj", "ws"} {
+				write(filepath.Join(root, tree, "configure"), shared.Tools["configure"], 0o755)
+				for name, text := range c.Files {
+					write(filepath.Join(root, tree, name), text, 0o644)
+				}
+			}
+			sp := M{"path": root + "/t/trial.toml", "task": M{"fixture_dir": root + "/proj"}, "setup": []any{M{"run": c.Run}},
+				"trial": M{"output_dir": root + "/t/out", "workspace_root": root + "/all"}}
+			found := StartingFiles(sp)
+			if len(found) != 1 || !found[0].Stops || !found[0].Cured {
+				t.Fatalf("found %+v", found)
+			}
+			if err := OwnCopy(sp, root+"/ws", true); err != nil {
+				t.Fatal(err)
+			}
+			if LeadsBack(sp, root+"/ws", true) == "" {
+				t.Error("nothing stops the start without the setup")
+			}
+			cmd := exec.Command("sh", "-c", c.Run)
+			cmd.Dir, cmd.Env = root+"/ws", append(os.Environ(), "PATH="+root+"/bin:"+os.Getenv("PATH"))
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%v %s", err, out)
+			}
+			if why := LeadsBack(sp, root+"/ws", true); why != "" {
+				t.Errorf("after the setup: %s", why)
+			}
+		})
 	}
 }

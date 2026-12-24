@@ -167,18 +167,22 @@ trial sets. What the shell's own startup files set again for the worker gets a w
 AJX does not see a variable that names a folder above the fixture (`PYTHONPATH=~/work`).
 Dependency lists that a compiler wrote (`.d` files) with full paths name the
 workspace's files.
-Some files hold the full path of the user's folder and AJX cannot settle them:
-a build folder of CMake, or of `configure` started by its full path, and a
-full path into the fixture in `go.mod`, `go.work`, `Cargo.toml`,
-`.cargo/config.toml` or `package.json`. A build there compiles the user's source
-and can write into it. `validate`, `doctor` and the start of a run name the file
-and a `[[setup]]` command that cures it (`rm -rf build && cmake -S . -B build`);
-AJX looks again after `[[setup]]` and starts no worker while the workspace still
-leads there. Without a `[[setup]]` doctor says NOT READY and `run` refuses
-(exit 2). A Meson build folder works in the copy until `meson.build` or an
-option changes, and then builds the user's source: it gets a warning with the
-same cure, and when it has gone back after the worker, the checks say "could not
-check" and give no verdict. A full path into the
+What a build tool made in the user's folder keeps that folder's path: a build, a test or an install in
+a copy of it would use the user's files, and could change them. AJX reads what CMake,
+Meson, `configure`, cargo, node-gyp and ninja wrote down. When a path there leads to the
+user's folder, no worker starts: `validate`, `doctor` and the start of a run name it
+(without a `[[setup]]` doctor says NOT READY and `run` refuses, exit 2). AJX never says how to build.
+A build folder of its own starts empty in the copy, also of files the user put there.
+Take it out with a `[[setup]]` (`rm -rf build`) and set it up the way the user does, in the
+same `[[setup]]` or in the check, with the same options: a build without its tests lets
+every worker pass. A `[[setup]]` that already does so goes on working. A build among the source (`./configure --prefix="$PWD/inst"`, `cmake .`), of a
+source outside the fixture, or in a library that a link leads to: set `task.fixture_dir`
+to a clean copy of the project (`git clone <project> <new folder>`; a plain `cp -r` takes the old
+build along), or clean the project first.
+A full path into the fixture in `go.mod`, `go.work`, `Cargo.toml`, `.cargo/config.toml`,
+`package.json`, `build.ninja`, or as `binaryDir` or `installDir` in a CMake presets file
+stops the start too: write the path as seen from the project, or change it with a `[[setup]]`. AJX looks again
+after `[[setup]]`. A full path into the
 fixture in `.env`, a compose file, a hand-written `Makefile` and the like, an
 editable install of a folder outside the fixture, and an active environment
 outside it that has the project installed in editable mode, get a warning only.
