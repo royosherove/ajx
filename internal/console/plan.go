@@ -331,7 +331,7 @@ func savePlan(trial string, model any, baseSha, promptSha any, actor string, dry
 // ---------------------------------------------------------------- the worker's files and journey
 
 var skipOutputs = map[string]bool{".git": true, "node_modules": true, "__pycache__": true, ".venv": true, "venv": true,
-	".mypy_cache": true, ".pytest_cache": true}
+	".mypy_cache": true, ".pytest_cache": true, util.SharedLinks: true}
 
 // workspaceDir is the run's workspace: the archived copy (always in the run folder), the live folder, or <run>/workspace.
 func workspaceDir(d string, st M) string {

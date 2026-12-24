@@ -28,6 +28,7 @@ from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args,
 from ..environments import _run_docker
 from ..outsearch import ABSENT, NOTES, OutputSearch, names_cr, without_mark
 from ..plugins import names as plugin_names, register
+from ..shared_links import SHARED_LINKS
 from .codex import codex_account
 from ..util import check_stop, child_env, context_shell, fill_all, docker_client_words, end_of, now, one_line, run_shell, say, whole, write_json
 from ..wrapper_prefix import Prefix
@@ -772,13 +773,13 @@ class FileExistsCheck(Check):
         """The place in the workspace that `relative` leads to, or None when a link on the way was not among the starting
         files (the worker made it) or leads out of the workspace."""
         root, at = os.path.realpath(ctx["workspace"]), ""
-        fixture = ((ctx.get("spec") or {}).get("task") or {}).get("fixture_dir")
+        fixture = typed = ((ctx.get("spec") or {}).get("task") or {}).get("fixture_dir")   # typed: the same way in the person's folder
         for part in relative.parts:
-            at = os.path.join(at, part)
+            at, typed = os.path.join(at, part), typed and os.path.join(typed, part)
             if not os.path.islink(os.path.join(root, at)):
                 continue
             real = os.path.realpath(os.path.join(root, at))
-            if not fixture or not os.path.islink(os.path.join(fixture, at)) or not real.startswith(root + "/"):
+            if not fixture or not (os.path.islink(os.path.join(fixture, at)) or os.path.islink(typed)) or not real.startswith(root + "/"):
                 return None
             at = real[len(root) + 1:]
         return Path(at)
@@ -786,15 +787,16 @@ class FileExistsCheck(Check):
     @classmethod
     def _glob(cls, ctx, pattern, at="", around=()):
         """The names below the workspace's folder `at` that the pattern matches. `**` goes into a link of the starting
-        files that leads out of them: the workspace has a copy of that folder, which other links can share."""
-        workspace, fixture = os.path.realpath(ctx["workspace"]), ((ctx.get("spec") or {}).get("task") or {}).get("fixture_dir")
+        files that shares its folder with others. What is in SHARED_LINKS is seen at each link's place."""
+        workspace = os.path.realpath(ctx["workspace"])
         top = os.path.join(workspace, at)
         for path in Path(top).glob(pattern):
-            yield Path(at, path.relative_to(top))
+            if (rel := Path(at, path.relative_to(top))).parts[:1] != (SHARED_LINKS,):
+                yield rel
         parts = Path(pattern).parts
-        if "**" not in parts or not fixture:
+        if "**" not in parts or not os.path.isdir(os.path.join(workspace, SHARED_LINKS)):
             return
-        fixture = os.path.realpath(fixture)
+        head = parts.index("**")
 
         def left(parts, names):   # what `**` still has to find in the folder of these names
             if parts and parts[0] == "**":
@@ -805,15 +807,20 @@ class FileExistsCheck(Check):
                 yield from left(parts[1:], names)
             elif parts and names and fnmatch.fnmatchcase(names[0], parts[0]):
                 yield from left(parts[1:], names[1:])
-        for folder, folders, _ in os.walk(top):
-            for name in folders:
-                path = os.path.join(folder, name)
-                rel, inside = os.path.relpath(path, workspace), (*around, os.path.realpath(folder))
-                if not os.path.islink(path) or (os.path.realpath(os.path.join(fixture, rel)) + "/").startswith(fixture + "/") \
-                        or any(f"{outer}/".startswith(os.path.realpath(path) + "/") for outer in inside) or not cls._through_links(ctx, Path(rel)):
-                    continue
-                for more in {*left(parts, Path(path).relative_to(top).parts)}:
-                    yield from cls._glob(ctx, "/".join(more), rel, inside)
+        for base in Path(top).glob("/".join(parts[:head])) if head else (Path(top),):
+            for folder, folders, _ in os.walk(base):
+                if folder == workspace and SHARED_LINKS in folders:
+                    folders.remove(SHARED_LINKS)
+                for name in folders:
+                    path = os.path.join(folder, name)
+                    if not os.path.islink(path):
+                        continue
+                    rel, inside = os.path.relpath(path, workspace), (*around, os.path.realpath(folder))
+                    if any(f"{outer}/".startswith(os.path.realpath(path) + "/") for outer in inside) \
+                            or (cls._through_links(ctx, Path(rel)) or Path()).parts[:1] != (SHARED_LINKS,):
+                        continue
+                    for more in {*left(parts[head:], Path(path).relative_to(base).parts)}:
+                        yield from cls._glob(ctx, "/".join(more), rel, inside)
 
     def run(self, check, ctx):
         from ..util import now
@@ -824,12 +831,16 @@ class FileExistsCheck(Check):
             return {"passed": False, "detail": "file_exists requires a glob beneath the workspace",
                     "started_at": started, "stopped_at": now()}
         regex = re.compile(check["contains"], re.M) if check.get("contains") else None
-        hits, notes = [], []
+        hits, notes, seen = [], [], set()
         try:
             root_fd = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 for relative in dict.fromkeys(self._glob(ctx, pattern)):
                     place = self._through_links(ctx, relative)
+                    if place and place.parts[:1] == (SHARED_LINKS,) and "**" in Path(pattern).parts:
+                        if place in seen:
+                            continue   # `**` finds no file twice
+                        seen.add(place)
                     match, note = self._matches(root_fd, place, regex) if place else (False, "")
                     if match:
                         hits.append(relative)

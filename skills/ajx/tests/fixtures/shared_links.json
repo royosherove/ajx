@@ -1,0 +1,135 @@
+{
+ "comment": "Used by the Go and the Python suite: what several links of the starting files lead to is one in the workspace while an attempt runs, and has a copy at each link's place in the reports. `kept` runs in the kept workspace.",
+ "cases": [
+  {
+   "setup": "true",
+   "error": "",
+   "name": "a change through one link",
+   "make": "mkdir -p proj/a proj/b o/s && echo 1 > o/f && echo 1 > o/s/f && ln -s ../../o proj/a/l && ln -s ../../o proj/b/l",
+   "worker": "echo 2 > a/l/f",
+   "check": "grep 2 b/l/f",
+   "outcome": "succeeded",
+   "kept": "grep 2 a/l/f && grep 2 b/l/f && test ! -L a/l && test ! -L b/l"
+  },
+  {
+   "setup": "true",
+   "error": "",
+   "name": "work that breaks it through the other link",
+   "make": "mkdir -p proj/a proj/b o/s && echo 1 > o/f && echo 1 > o/s/f && ln -s ../../o proj/a/l && ln -s ../../o proj/b/l",
+   "worker": "echo 2 > b/l/f",
+   "check": "grep 1 a/l/f",
+   "outcome": "failed",
+   "kept": "grep 2 a/l/f"
+  },
+  {
+   "setup": "true",
+   "error": "",
+   "name": "the first link is removed",
+   "make": "mkdir -p proj/a proj/b o/s && echo 1 > o/f && echo 1 > o/s/f && ln -s ../../o proj/a/l && ln -s ../../o proj/b/l",
+   "worker": "rm -rf a",
+   "check": "grep 1 b/l/f",
+   "outcome": "succeeded",
+   "kept": "test ! -e a && grep 1 b/l/f"
+  },
+  {
+   "setup": "rm -rf a",
+   "error": "",
+   "name": "the first link is removed by the setup",
+   "make": "mkdir -p proj/a proj/b o/s && echo 1 > o/f && echo 1 > o/s/f && ln -s ../../o proj/a/l && ln -s ../../o proj/b/l",
+   "worker": "true",
+   "check": "grep 1 b/l/f",
+   "outcome": "succeeded",
+   "kept": "grep 1 b/l/f"
+  },
+  {
+   "setup": "true",
+   "error": "",
+   "name": "the first link becomes a folder",
+   "make": "mkdir -p proj/a proj/b o/s && echo 1 > o/f && echo 1 > o/s/f && ln -s ../../o proj/a/l && ln -s ../../o proj/b/l",
+   "worker": "rm a/l && mkdir a/l && echo 2 > a/l/f",
+   "check": "grep 1 b/l/f",
+   "outcome": "succeeded",
+   "kept": "grep 2 a/l/f && grep 1 b/l/f"
+  },
+  {
+   "setup": "true",
+   "error": "",
+   "name": "a save by rename",
+   "make": "mkdir -p proj/a proj/b && echo 1 > conf && ln -s ../../conf proj/a/conf && ln -s ../../conf proj/b/conf",
+   "worker": "cp a/conf a/new && echo 2 > a/new && mv a/new a/conf",
+   "check": "grep 1 b/conf",
+   "outcome": "succeeded",
+   "kept": "grep 2 a/conf && grep 1 b/conf && test ! -L b/conf"
+  },
+  {
+   "setup": "true",
+   "error": "",
+   "name": "the first link lies in an ignored folder",
+   "make": "mkdir -p proj/node_modules proj/packages o && cd proj && git init -q && echo node_modules > .gitignore && ln -s ../../o node_modules/lib && ln -s ../../o packages/lib && echo 1 > ../o/f",
+   "worker": "echo 2 > packages/lib/f && echo 2 > packages/lib/new",
+   "check": "grep 2 node_modules/lib/new && test -z \"$(git status --porcelain | grep shared)\"",
+   "outcome": "succeeded",
+   "kept": "grep 2 packages/lib/f && grep 2 packages/lib/new && test ! -e node_modules/lib"
+  },
+  {
+   "setup": "true",
+   "error": "",
+   "name": "a secret that one link's rules hide",
+   "make": "mkdir -p proj/a proj/b o/s && echo 1 > o/f && echo 1 > o/s/f && ln -s ../../o proj/a/l && ln -s ../../o proj/b/l && cd proj && git init -q && printf '.env\\nsecrets/\\n' > b/.gitignore",
+   "worker": "echo hidden-words-1 > b/l/.env && mkdir b/l/secrets && echo hidden-words-2 > b/l/secrets/s && echo 2 > b/l/open",
+   "check": "test -e a/l/.env",
+   "outcome": "succeeded",
+   "kept": "grep 2 a/l/open && grep 2 b/l/open && ! grep -r hidden-words ."
+  },
+  {
+   "setup": "true",
+   "error": "",
+   "name": "git clean and a commit",
+   "make": "mkdir -p proj/a proj/b && echo 1 > conf && cd proj && git init -q && ln -s ../../conf a/conf && ln -s ../../conf b/conf && git add . && git commit -qm i",
+   "worker": "echo 2 > a/conf && touch x && git clean -fdxq && git add -A && git commit -qm w",
+   "check": "grep 2 b/conf && test ! -e x && test -z \"$(git ls-files | grep shared)\"",
+   "outcome": "succeeded",
+   "kept": "grep 2 a/conf && grep 2 b/conf"
+  },
+  {
+   "setup": "true",
+   "error": "",
+   "name": "links in links and closed folders and a circle",
+   "make": "mkdir -p proj/a proj/b o/s && echo 1 > o/f && echo 1 > o/s/f && ln -s ../../o proj/a/l && ln -s ../../o proj/b/l && mkdir x && echo 1 > x/f && ln -s ../x o/x && ln -s f o/again && ln -s ../../x proj/b/x && chmod 555 o/s",
+   "worker": "echo 2 > b/x/f && ln -s ../l a/l/s2 && ln -s . a/l/round && ln -s ../b a/l/out",
+   "check": "grep 2 a/l/x/f && grep 2 b/l/x/f && test ! -w a/l/s -o \"$(id -u)\" = 0",
+   "outcome": "succeeded",
+   "kept": "grep 2 a/l/x/f && grep 2 b/l/x/f && test ! -L a/l/x && test -L a/l/again && test \"$(readlink a/l/again)\" = f && chmod 755 a/l/s b/l/s"
+  },
+  {
+   "setup": "true",
+   "error": "",
+   "name": "packages that pnpm put side by side",
+   "make": "mkdir -p proj/a/node_modules proj/b/node_modules s/dom/node_modules/dom s/re/node_modules/re && ln -s ../../re/node_modules/re s/dom/node_modules/re && echo 1 > s/re/node_modules/re/f && for p in a b; do ln -s ../../../s/dom/node_modules/dom proj/$p/node_modules/dom && ln -s ../../../s/re/node_modules/re proj/$p/node_modules/re; done",
+   "worker": "echo 2 > a/node_modules/re/f",
+   "check": "cd -P b/node_modules/dom && grep 2 ../re/f",
+   "outcome": "succeeded",
+   "kept": "grep 2 b/node_modules/re/f"
+  },
+  {
+   "setup": "true",
+   "error": "",
+   "name": "one Python environment outside",
+   "make": "mkdir -p proj/src proj/b/deep && cd proj && echo 'who = 1' > src/one.py && @PYTHON@ -m venv --without-pip ../env && rm -f ../env/.gitignore && site=$(echo ../env/lib/python*/site-packages) && echo \"$PWD/src\" > $site/one.pth && ln -s ../env .venv && ln -s ../../../env b/deep/v",
+   "worker": "echo 'who = 2' > src/one.py",
+   "check": "for v in .venv b/deep/v; do $v/bin/python3 -c 'import one; assert one.who == 2' || exit 1; done",
+   "outcome": "succeeded",
+   "kept": "for v in .venv b/deep/v; do test ! -L $v && $v/bin/python3 -c 'import one; assert one.who == 2' || exit 1; done"
+  },
+  {
+   "setup": "true",
+   "error": "Rename it",
+   "name": "the name is taken",
+   "make": "mkdir -p proj/a proj/b o/s && echo 1 > o/f && echo 1 > o/s/f && ln -s ../../o proj/a/l && ln -s ../../o proj/b/l && mkdir proj/.shared-links",
+   "worker": "true",
+   "check": "true",
+   "outcome": "",
+   "kept": ""
+  }
+ ]
+}

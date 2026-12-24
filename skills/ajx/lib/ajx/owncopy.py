@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import ownvars
+from .shared_links import GIT_INNER, Outside, is_repository, link_step, remove_copy
 from .spec import _inside
 
 # The entries of a repository that belong to one worktree (its index, a merge or rebase at work) or list others.
@@ -27,10 +28,6 @@ GIT_SHARED = ("HEAD", "annex", "branches", "config", "description", "git-crypt",
 # The parts below the shared ones that each worktree has for itself.
 GIT_PRIVATE = ("info/sparse-checkout", "logs/HEAD", "logs/refs/bisect", "logs/refs/rewritten",
                "logs/refs/worktree", "refs/bisect", "refs/rewritten", "refs/worktree")
-
-
-# The folders of a repository in which no link is looked for.
-GIT_INNER = ("objects", "refs", "worktrees")
 
 
 def own_copy(spec, workspace, links=True, rest=True):
@@ -51,71 +48,17 @@ class _OwnCopy:
     def __init__(self, fixture, workspace, typed, links, rest):
         self.fixture, self.workspace, self.typed = fixture, workspace, typed  # resolved; the fixture as the trial names it
         self.links, self.rest = links, rest
-        self.targets = []  # where each link leads, once per link
-        # What links lead to and was not copied at its own place, and the one place in the workspace that keeps a copy
-        # of it. None is in another one.
-        self.outside = {}
-        self.follow()
-
-    def follow(self):
-        """Finds what links lead out to. The first link's place, by name, keeps the copy, and relink makes each other
-        link lead there: what is one for the person is one in the workspace. Of a folder and one in it, the outer is
-        the copy.
-        shortcut: files with two names (hard links), a folder mounted at two places and links that differ only in case
-        on a Mac are not seen as one."""
-        out = set()
-
-        def find(source, _):
-            real = os.path.realpath(source)
-            self.targets.append(real)
-            if _inside(real, self.fixture) and os.path.lexists(self.workspace + real[len(self.fixture):]) or real in out:
-                return None
-            out.add(real)
-            return real
-        self.each_link(self.fixture, self.workspace, find)
-        for real in sorted(out, key=os.fsencode):   # an outer folder before what is in it
-            if not self.around(real):
-                self.outside[real] = ""
-
-        def place(source, path):
-            real = os.path.realpath(source)
-            if self.outside.get(real) != "":
-                return None
-            step = _link_step(source)
-            if (_inside(step, self.fixture) or self.around(step)) and os.path.islink(step) and step != source:
-                return None   # a link to another link of the starting files: that one keeps the copy
-            self.outside[real] = path
-            return real
-        self.each_link(self.fixture, self.workspace, place)
-
-    def around(self, path):
-        return next((real for real in self.outside if _inside(path, real)), None)
-
-    def each_link(self, src, dst, visit):
-        """Calls visit for each link below the resolved folder src that was copied to dst, by name, and goes on in the
-        folder that visit returns."""
-        try:
-            entries = sorted(os.scandir(src), key=lambda e: os.fsencode(e.name))
-        except OSError:
-            return   # what cannot be read was not copied either
-        repository = _is_repository(dst)
-        for entry in entries:
-            to = os.path.join(dst, entry.name)
-            if not os.path.lexists(to) or entry.name == ".git" and not os.path.isdir(to):
-                continue   # left out of the copy; git_file
-            follow = visit(entry.path, to) if entry.is_symlink() else entry.path
-            if follow and os.path.isdir(follow) and not (repository and entry.name in GIT_INNER):
-                self.each_link(follow, to, visit)
-
-    def reached(self, src):
-        """Whether a link leads to the folder src, or to one that holds it, beside the place of its copy: a program can
-        then see it at another place."""
-        return sum(_inside(src, target) for target in self.targets) > (0 if _inside(src, self.fixture) else 1)
+        self.outside = Outside(fixture, workspace, links)
 
     def walk(self):
         """Visits every folder of the workspace with the resolved folder it is a copy of. The copy followed
         links: relink puts them back."""
-        todo = [(self.fixture, self.workspace)]
+        todo, shared = [(self.fixture, self.workspace)], self.outside.shared
+        for real, at in self.outside.places.items() if shared else ():
+            if os.path.isdir(at):
+                todo.append((real, at))
+            elif self.rest and ownvars.LIST_NAME.search(os.path.basename(at)):
+                ownvars.own_list(at, (self.fixture, self.typed), self.workspace)
         while todo:
             src, dst = todo.pop()
             if self.rest and is_venv(dst):
@@ -124,7 +67,7 @@ class _OwnCopy:
                 except (OSError, shutil.Error) as exc:
                     raise RuntimeError(f"the starting files hold a Python environment ({src}) that ajx cannot give "
                                        f"the workspace a copy of its own of: {exc}") from exc
-            if _is_repository(dst):
+            if is_repository(dst):
                 if not self.rest:
                     continue
                 with _unsafe(src):  # a .git folder, a bare repository
@@ -139,6 +82,8 @@ class _OwnCopy:
                 continue
             for entry in sorted(os.scandir(dst), key=lambda e: e.name):
                 source = os.path.join(src, entry.name)
+                if entry.path == shared or entry.is_symlink():
+                    continue   # Outside placed it
                 if entry.name == ".git" and not entry.is_dir():
                     if self.rest:
                         with _unsafe(source):
@@ -150,38 +95,30 @@ class _OwnCopy:
                     todo.append((source, entry.path))
                 elif self.rest and ownvars.LIST_NAME.search(entry.name):
                     ownvars.own_list(entry.path, (self.fixture, self.typed), self.workspace)
-
-    def counterpart(self, path):
-        """The workspace's copy of the resolved path, "" for what was not copied."""
-        for root, copied in (*self.outside.items(), (self.fixture, self.workspace)):
-            if copied and _inside(path, root):
-                return copied + path[len(root):]
-        return ""
+        self.outside.apart()
 
     def relink(self, source, path):
         """Makes `path`, the copy of what the link `source` leads to, a link again when the workspace has its own copy
         of that. Two copies are not one: a program in node_modules/.bin finds its files only through the link, and a
-        package of the same project that is linked into node_modules would stay as it was before the worker's change.
-        Where it cannot be one again, no worker may start."""
+        package of the same project that is linked into node_modules would stay as it was before the worker's change."""
         text, info = os.readlink(source), os.lstat(path)
         folder = stat.S_ISDIR(info.st_mode)
         if not self.links or stat.S_ISLNK(info.st_mode):
             return False
         # The last place first. One step alone leads into a folder outside the fixture that was copied (npm link).
         step = os.path.normpath(os.path.join(os.path.dirname(source), text))
-        for target in (os.path.realpath(source), os.path.join(os.path.realpath(os.path.dirname(step)), os.path.basename(step)), step):
-            own = self.counterpart(target)
+        places = [os.path.realpath(source), link_step(source), step]
+        if self.outside.shared and self.outside.around(places[0]):
+            # A link to a link that leads there: what is done to that one counts for both.
+            places.reverse()
+        for target in places:
+            own = self.outside.counterpart(target)
             if not os.path.exists(target) or not os.path.samefile(source, target):
                 continue  # ".." after a link: another place than it reads
             if not own or _inside(path, own) or not (os.path.isdir if folder else os.path.isfile)(own):
                 continue  # left out of the copy
             _replace_by_link(path, os.path.relpath(own, os.path.dirname(path)))
             return True
-        real = os.path.realpath(source)
-        own = self.counterpart(real)
-        if own and not _inside(path, own):
-            raise RuntimeError(f"{source} in the starting files leads to {real}, and so does another link or folder there. ajx cannot "
-                               "make them one in the workspace too: a change through one would not be seen through the other")
         return False
 
     # ------------------------------------------------------------------ git
@@ -316,7 +253,7 @@ class _OwnCopy:
         def own(path):
             if not os.path.isabs(path):
                 return ""
-            if copied := self.counterpart(os.path.realpath(path)):
+            if copied := self.outside.counterpart(os.path.realpath(path)):
                 return copied
             path = os.path.normpath(path)
             copied = self.workspace + path[len(made):]
@@ -341,7 +278,7 @@ class _OwnCopy:
                     to = os.path.relpath(copied, site)
                     if file.endswith(".egg-link"):
                         to = copied   # pip compares it, as text, with the full path of what is installed
-                    elif self.reached(src):   # Python would read ".." as seen from the link
+                    elif self.outside.reached(src):   # Python would read ".." as seen from the link
                         to = ("import os, sys; sys.path.append(os.path.realpath(os.path.join("
                               f"sys._getframe(1).f_locals['sitedir'], {to!r})))")
                     lines[i] = to + line[len(path):]
@@ -478,54 +415,13 @@ def venv_made_at(folder, rel):
     return next(filter(None, (made_at(place, rel) for place in places)), "")
 
 
-def lost_copy(spec, workspace):
-    """Why a link of the starting files leads nowhere in the workspace while the person's still would, "" for none: the one
-    copy of what several links lead to went with the first link's place (`rm -rf a/node_modules`)."""
-    fixture = spec["task"].get("fixture_dir")
-    if not fixture:
-        return ""
-    fixture, workspace = os.path.realpath(fixture), os.path.realpath(workspace)
-    for folder, folders, files in os.walk(workspace):
-        folders.sort()
-        for name in sorted(folders + files):
-            path = os.path.join(folder, name)
-            if not os.path.islink(path) or os.path.exists(path):
-                continue
-            rel = os.path.relpath(path, workspace)
-            source, first = os.path.join(fixture, rel), _link_step(path)
-            # One that led to another starting file, or link, leads nowhere for the person too when that goes.
-            if not os.path.islink(source) or not os.path.exists(source) or not _inside(first, workspace) \
-                    or _inside(_link_step(source), fixture):
-                continue
-            at = os.path.relpath(first, workspace)
-            return (f"{at} and {rel} are links to one place outside your project ({os.path.realpath(source)}). The workspace has one "
-                    f"copy of it, at {at}, and a command there removed that, so {rel} leads nowhere; in your project it still would "
-                    "lead there")
-    return ""
-
-
-def _is_repository(folder):
-    return os.path.isfile(f"{folder}/HEAD") and os.path.isdir(f"{folder}/objects") and os.path.isdir(f"{folder}/refs")
-
-
-def _link_step(link):
-    """Where one step of the link leads, its folder resolved."""
-    step = os.path.normpath(os.path.join(os.path.dirname(link), os.readlink(link)))
-    return os.path.join(os.path.realpath(os.path.dirname(step)), os.path.basename(step))
-
-
 def _replace_by_link(path, link):
     """Puts a link in the place of path, also where the copied folders are read-only."""
     parent = os.path.dirname(path)
     mode = stat.S_IMODE(os.stat(parent).st_mode)
     os.chmod(parent, mode | 0o700)
     try:
-        if os.path.isdir(path):
-            for folder, _, _ in os.walk(path):
-                os.chmod(folder, 0o700)
-            shutil.rmtree(path)
-        else:
-            os.remove(path)
+        remove_copy(path)
         os.symlink(link, path)
     finally:
         os.chmod(parent, mode)

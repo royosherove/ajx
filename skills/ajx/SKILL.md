@@ -152,11 +152,10 @@ user's folder. A link from one file or folder of the fixture to another
 (`node_modules/.bin`, a workspace package in `node_modules`) is the same link in
 the workspace, also one to a Python environment; a link out of the fixture becomes a
 copy. Where several links lead to one folder or file outside (`npm link` of one library
-in two packages, a shared settings file), the first link's place, by name, holds the one copy and the others
-are links to it: a change through one is seen through all. A command that removes the
-first place takes the copy from the others too, as it would not in the user's folder: when a `[[setup]]` does so,
-no worker starts; when the worker does so, a check that then fails counts as not made. Git's own
-worktrees of one repository outside stay repositories of their own. If AJX cannot make such a copy, the attempt
+in two packages, a shared settings file), it is one in the workspace too: while the attempt runs, what links lead to
+outside lies in `.shared-links` at the top of the workspace, out of its git, and each link leads there. So a change
+through one link is seen through all. In the reports each link's place has a copy of its own. A
+`file_exists` check with `**` counts such a file once. If AJX cannot make such a copy, the attempt
 stops before the worker starts. In a workspace that
 has no repository, git finds none, also when `trial.workspace_root` is inside
 one. That last part is a variable (`GIT_CEILING_DIRECTORIES`): with a wrapper

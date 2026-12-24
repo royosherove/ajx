@@ -388,7 +388,7 @@
     "proj",
     "far"
    ],
-   "work": "echo one > b/node_modules/lib/src/who && for f in a/node_modules/lib/src/who a/node_modules/lib/again b/node_modules/lib/node_modules/.bin/who c/src/who; do test \"$(cat $f)\" = one || exit 1; done && echo two >> c/conf && cmp a/conf b/conf && cmp a/conf c/conf && test \"$(tail -n 1 a/conf)\" = two && echo three > d/store/what && cmp d/store/what a/node_modules/lib/kept/what && cmp d/store/what b/node_modules/lib/kept/what && echo new > a/node_modules/lib/new && test -f b/node_modules/lib/new && test ! -L a/conf && test ! -L a/node_modules/lib && test -z \"$(find . -type l -lname '/*' 2>/dev/null)\""
+   "work": "echo one > b/node_modules/lib/src/who && for f in a/node_modules/lib/src/who a/node_modules/lib/again b/node_modules/lib/node_modules/.bin/who c/src/who; do test \"$(cat $f)\" = one || exit 1; done && echo two >> c/conf && cmp a/conf b/conf && cmp a/conf c/conf && test \"$(tail -n 1 a/conf)\" = two && echo three > d/store/what && cmp d/store/what a/node_modules/lib/kept/what && cmp d/store/what b/node_modules/lib/kept/what && echo new > a/node_modules/lib/new && test -f b/node_modules/lib/new && rm -r a && cat b/conf b/node_modules/lib/new"
   },
   {
    "name": "a link to a folder before one to the folder that holds it",
@@ -398,7 +398,7 @@
     "proj",
     "far"
    ],
-   "work": "echo worker > a/who && for f in b/src/who c/src/who z; do test \"$(cat $f)\" = worker || exit 1; done && test -L a && test ! -L b"
+   "work": "echo worker > a/who && for f in b/src/who c/src/who z; do test \"$(cat $f)\" = worker || exit 1; done && test -L a && test -L b"
   },
   {
    "name": "one Python environment behind links at other depths",
@@ -408,7 +408,7 @@
     "proj",
     "envs"
    ],
-   "work": "for m in src/one flat/two; do echo 'who = \"worker\"' > $m.py; done && t='import sys, one, two; assert {one.who, two.who} == {\"worker\"}, (one, two); assert all(\"persons\" not in p for p in sys.path)' && for v in deep/env .venv ap/x/venv ap/far zfar; do $v/bin/python3 -c \"$t\" || exit 1; done && for v in deep/env ap/far; do echo > \"$(echo $v/lib/python*/site-packages)/installed.py\"; done && .venv/bin/python3 -c 'import installed' && ap/x/venv/bin/python3 -c 'import installed' && zfar/bin/python3 -c 'import installed' && rm deep/env/lib/python*/site-packages/installed.py && if .venv/bin/python3 -c 'import installed' 2>/dev/null; then exit 1; fi && (. ap/x/venv/bin/activate && python3 -c \"$t\") && mkdir moved && mv src flat deep ap .venv zfar moved && moved/.venv/bin/python3 -c \"$t\" && moved/zfar/bin/python3 -c \"$t\""
+   "work": "for m in src/one flat/two; do echo 'who = \"worker\"' > $m.py; done && t='import sys, one, two; assert {one.who, two.who} == {\"worker\"}, (one, two); assert all(\"persons\" not in p for p in sys.path)' && for v in deep/env .venv ap/x/venv ap/far zfar; do $v/bin/python3 -c \"$t\" || exit 1; done && for v in deep/env ap/far; do echo > \"$(echo $v/lib/python*/site-packages)/installed.py\"; done && .venv/bin/python3 -c 'import installed' && ap/x/venv/bin/python3 -c 'import installed' && zfar/bin/python3 -c 'import installed' && rm deep/env/lib/python*/site-packages/installed.py && if .venv/bin/python3 -c 'import installed' 2>/dev/null; then exit 1; fi && (. ap/x/venv/bin/activate && python3 -c \"$t\") && mkdir moved && mv src flat deep ap .venv moved && moved/.venv/bin/python3 -c \"$t\""
   },
   {
    "name": "hooks and repository parts that links share",

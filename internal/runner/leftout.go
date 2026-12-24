@@ -639,6 +639,50 @@ func (r *Run) stillNeeded() (waits []string) {
 	return waits
 }
 
+// sharedPlaces are on record while the workspace is not kept yet: see spec.SharedPlaces.
+func (r *Run) sharedPlaces() (places []spec.SharedPlace) {
+	for _, one := range util.List(r.State["shared_links"]) {
+		if pair := util.Strings(one); len(pair) == 2 {
+			places = append(places, spec.SharedPlace{pair[0], pair[1]})
+		}
+	}
+	return places
+}
+
+// ownPlaces gives each link of the starting files that shared a folder with
+// others a copy of its own: from here on a file goes by its place. stays: that
+// could not be done, so the whole workspace stays where it is.
+func (r *Run) ownPlaces() (stays bool, err error) {
+	workspace := r.liveRoot("workspace")
+	if workspace == "" || !isDir(filepath.Join(workspace, util.SharedLinks)) {
+		return false, nil
+	}
+	do := func() error {
+		places, err := spec.SharedPlaces(workspace)
+		if err != nil {
+			return err
+		}
+		all := util.List(r.State["shared_links"]) // of a call that was cut
+		for _, p := range places {
+			all = append(all, []any{p[0], p[1]})
+		}
+		r.State["shared_links"] = all
+		if err := r.save(); err != nil {
+			return err
+		}
+		return spec.OwnPlaces(workspace)
+	}
+	if err = do(); errors.Is(err, os.ErrPermission) && unlockTree(workspace) {
+		err = do()
+	}
+	if err != nil {
+		r.Log(fmt.Sprintf("[%s] the workspace is not kept with the reports, because ajx could not give each link its own copy of what several links lead to (%v). "+
+			"It stays at %s and can hold secrets; delete it when you do not need it", r.RunID, err, workspace))
+		return true, nil
+	}
+	return false, nil
+}
+
 var errUnread = errors.New("cannot be read")
 
 // leaveOut takes out of the workspace what is not kept with the reports, and
@@ -675,6 +719,13 @@ func (r *Run) leaveOut(found foundInWorkspace) (stays bool, err error) {
 		return slices.ContainsFunc(names, func(name string) bool {
 			return path == name || strings.HasPrefix(path, strings.TrimSuffix(name, "/")+"/")
 		})
+	}
+	for _, name := range slices.Clone(names) { // one file for the worker, which can have made it where another link's rules hide it
+		for _, other := range spec.SamePlaces(r.sharedPlaces(), name) {
+			if !goes(other) && lexists(filepath.Join(workspace, other)) {
+				names = append(names, other)
+			}
+		}
 	}
 	for _, path := range found.copies {
 		if !goes(path) {

@@ -207,8 +207,16 @@ func FileExistsCheck(check M, ctx *plugin.Ctx) (M, error) {
 	var hits, long []string
 	if info, err := os.Lstat(workspace); err == nil && info.IsDir() {
 		if root, err := os.OpenRoot(workspace); err == nil {
+			seen := map[string]bool{}
 			for _, rel := range globRelative(ctx, pattern) {
-				hit, cut := fileMatches(ctx, root, throughLinks(ctx, rel), regex)
+				place := throughLinks(ctx, rel)
+				if strings.HasPrefix(place, util.SharedLinks+"/") && slices.Contains(strings.Split(pattern, "/"), "**") {
+					if seen[place] {
+						continue // `**` finds no file twice
+					}
+					seen[place] = true
+				}
+				hit, cut := fileMatches(ctx, root, place, regex)
 				if hit {
 					hits = append(hits, rel)
 				} else if cut {
@@ -238,14 +246,15 @@ func throughLinks(ctx *plugin.Ctx, rel string) string {
 		return ""
 	}
 	fixture, at := util.S(util.Get(ctx.Spec, "task", "fixture_dir")), ""
+	typed := fixture // the same way in the person's folder
 	for _, part := range strings.Split(rel, "/") {
-		at = filepath.Join(at, part)
+		at, typed = filepath.Join(at, part), filepath.Join(typed, part)
 		if st, err := os.Lstat(filepath.Join(root, at)); err != nil {
 			return ""
 		} else if st.Mode()&os.ModeSymlink == 0 {
 			continue
 		}
-		if st, err := os.Lstat(filepath.Join(fixture, at)); fixture == "" || err != nil || st.Mode()&os.ModeSymlink == 0 {
+		if fixture == "" || !isLink(filepath.Join(fixture, at)) && !isLink(typed) {
 			return ""
 		}
 		real, err := filepath.EvalSymlinks(filepath.Join(root, at))
@@ -257,18 +266,15 @@ func throughLinks(ctx *plugin.Ctx, rel string) string {
 	return at
 }
 
+func isLink(path string) bool {
+	st, err := os.Lstat(path)
+	return err == nil && st.Mode()&os.ModeSymlink != 0
+}
+
 // leadsOut reports whether rel is a link of the starting files to a folder
-// outside them: the workspace has a copy of that, which other links can share.
+// outside them that other links lead to, too.
 func leadsOut(ctx *plugin.Ctx, rel string) bool {
-	if throughLinks(ctx, rel) == "" {
-		return false
-	}
-	fixture, err := filepath.EvalSymlinks(util.S(util.Get(ctx.Spec, "task", "fixture_dir")))
-	if err != nil {
-		return false
-	}
-	real, err := filepath.EvalSymlinks(filepath.Join(fixture, rel))
-	return err == nil && real != fixture && !strings.HasPrefix(real, fixture+"/")
+	return strings.HasPrefix(throughLinks(ctx, rel), util.SharedLinks+"/")
 }
 
 // fileMatches opens rel beneath root refusing symlinks at every component and
@@ -322,7 +328,7 @@ func fileMatches(ctx *plugin.Ctx, root *os.Root, rel string, regex *regexp.Regex
 }
 
 // globRelative expands a pathlib-style glob beneath the workspace without
-// following symlinks but those of the starting files (`**` only one that leads out of them), returning slash-separated relative paths (deduplicated, sorted
+// following symlinks but those of the starting files (`**` only one that shares its folder with others, and it finds no file twice there), returning slash-separated relative paths (deduplicated, sorted
 // per directory).
 func globRelative(ctx *plugin.Ctx, pattern string) []string {
 	dir := ctx.Workspace
@@ -363,6 +369,9 @@ func globRelative(ctx *plugin.Ctx, pattern string) []string {
 	}
 	entries := func(rel string) []os.DirEntry {
 		list, _ := os.ReadDir(abs(rel))
+		if rel == "" { // what is in it is seen at each link's place
+			list = slices.DeleteFunc(list, func(e os.DirEntry) bool { return e.Name() == util.SharedLinks })
+		}
 		return list
 	}
 	var descendants func(rel string, fn func(string, bool))

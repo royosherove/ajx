@@ -41,6 +41,7 @@ from pathlib import Path
 from . import abandoned, base, envcheck, export as exportmod, inputfiles, known_values, left_worker, leftover, older, plan_edit, plugins, runner, spec as specmod
 from . import model_catalog, worker_owner
 from .report_ui import LABELS, STATUSES
+from .shared_links import SHARED_LINKS
 from .util import (SKILL_ROOT, clean, decode, edited_page, file_id, kept_pages, loads, now, own_folder, parse_ts, same_process,
                    sha256_bytes, whole, worker_may_run)
 
@@ -1266,7 +1267,7 @@ def journal_progress(trial, out, spec=None):
     return changed
 
 
-SKIP_OUTPUTS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache"}
+SKIP_OUTPUTS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache", SHARED_LINKS}
 
 
 def _workspace(d, st):

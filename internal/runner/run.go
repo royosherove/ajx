@@ -782,6 +782,7 @@ func (r *Run) stagePrepare() error {
 	// archive stage would leave these new dirs, and any copied credentials, in workspace_root.
 	delete(r.State, "archived")
 	delete(r.State, "workspace_mode")
+	delete(r.State, "shared_links")
 	delete(r.State, "files_gone")
 	delete(r.stages(), "archive")
 	r.State["archive_tried"] = false
@@ -1003,7 +1004,7 @@ func (r *Run) stagePrepare() error {
 	if len(setupResults) > 0 {
 		setupDone()
 	}
-	if why := util.OrStr(spec.LeadsBack(r.Spec, ctx.Workspace, "worker"), spec.LostCopy(r.Spec, ctx.Workspace)); why != "" {
+	if why := spec.LeadsBack(r.Spec, ctx.Workspace, "worker"); why != "" {
 		return runtimeErr("%s; the worker was not started", why)
 	}
 	var probes M
@@ -2722,6 +2723,10 @@ func (r *Run) stageArchive() error {
 			return err
 		}
 	}
+	stays, err := r.ownPlaces() // before anybody looks for a sign-in in the workspace
+	if err != nil {
+		return err
+	}
 	copied := util.SignInContent(filepath.Join(r.liveRoot("config_dir"), "auth.json")) // Codex can have renewed it
 	r.found = nil
 	if err := r.purgeCredentials(false); err != nil {
@@ -2738,9 +2743,8 @@ func (r *Run) stageArchive() error {
 	if err != nil {
 		return err
 	}
-	stays := false
 	oldCopy := filepath.Join(r.RunDir, "workspace") // stays as it is; what changed in the original since is told, not taken out
-	if !(older && util.S(moved["workspace"]) == oldCopy) && !holds(oldCopy, util.S(paths["workspace"])) {
+	if !stays && !(older && util.S(moved["workspace"]) == oldCopy) && !holds(oldCopy, util.S(paths["workspace"])) {
 		found := r.found // just now, before ajx's own copy went
 		if found == nil {
 			now, err := r.signInCopies(copied)

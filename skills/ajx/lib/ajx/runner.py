@@ -43,7 +43,7 @@ from datetime import date, time as clock
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import project_files
+from . import project_files, shared_links
 from . import agent_configuration, closed_folder, compose_left, envcheck, environments, image_user, inputfiles, older, owncopy, ownvars, plugins, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
@@ -2120,6 +2120,7 @@ class Run(held_sign_in.Holder):
         # archive stage would leave these new dirs, and any copied credentials, in workspace_root.
         self.state.pop("archived", None)
         self.state.pop("workspace_mode", None)
+        self.state.pop("shared_links", None)
         self.state.pop("files_gone", None)
         self.state["stages"].pop("archive", None)
         self.state["archive_tried"] = False
@@ -2217,7 +2218,7 @@ class Run(held_sign_in.Holder):
             if not missing:
                 self._note_sign_ins(places)
         write_record(self.run_dir / "setup.json", setup_results)
-        if why := waysback.leads_back(self.spec, ctx["workspace"], "worker") or owncopy.lost_copy(self.spec, ctx["workspace"]):
+        if why := waysback.leads_back(self.spec, ctx["workspace"], "worker"):
             raise RuntimeError(f"{why}; the worker was not started")
         if self.environment_profile:
             report = self.state.get("environment_report") or {}
@@ -2907,11 +2908,8 @@ class Run(held_sign_in.Holder):
         return first or None, ""
 
     def _could_not_check(self, check, res, ctx):
-        """Why a check inside a managed environment was not made at all, or was cut by the end of the container, or why one
-        that failed in the workspace can pass in the person's project; "" for a check that gave an answer. That is no
-        failure of the worker's result."""
-        if not res.get("passed") and not res.get("not_made") and (why := owncopy.lost_copy(self.spec, ctx["workspace"])):
-            return why
+        """Why a check inside a managed environment was not made at all, or was cut by the end of the container;
+        "" for a check that gave an answer. That is no failure of the worker's result."""
         if not self.environment_profile or check.get("location") != "environment":
             return ""
         if res.get("error"):
@@ -3754,6 +3752,30 @@ class Run(held_sign_in.Holder):
             waits.append("teardown")
         return waits
 
+    def _own_places(self):
+        """Give each link of the starting files that shared a folder with others a copy of its own: from here on a file goes
+        by its place. False: that could not be done, so the whole workspace stays where it is."""
+        workspace = self._live_root("workspace")
+        if not workspace or not os.path.isdir(os.path.join(workspace, shared_links.SHARED_LINKS)):
+            return True
+
+        def do():
+            self.state["shared_links"] = [*(self.state.get("shared_links") or []), *shared_links.shared_places(workspace)]
+            self.save()
+            shared_links.own_places(workspace)
+        try:
+            try:
+                do()
+            except PermissionError:
+                if not _unlock_tree(workspace):
+                    raise
+                do()
+        except OSError as exc:
+            self.log(f"[{self.run_id}] the workspace is not kept with the reports, because ajx could not give each link its own copy of what "
+                     f"several links lead to ({exc}). It stays at {workspace} and can hold secrets; delete it when you do not need it")
+            return False
+        return True
+
     def _leave_out(self, copies=(), alike=(), unread=()):
         """Take out of the workspace what is not kept with the reports (leftout.py), and say so once. True: that
         could not be done, so the whole workspace stays where it is, outside the reports."""
@@ -3784,6 +3806,9 @@ class Run(held_sign_in.Holder):
 
             def goes(path):
                 return any(path == name or path.startswith(name.rstrip("/") + "/") for name in names)
+            for name in list(names):   # one file for the worker, which can have made it where another link's rules hide it
+                names += [other for other in shared_links.same_places(self.state.get("shared_links") or [], name)
+                          if not goes(other) and os.path.lexists(os.path.join(workspace, other))]
             names = [*names, *(path for path in copies if not goes(path))]
             waits = self._still_needed() if names else []
             if waits:
@@ -3857,6 +3882,7 @@ class Run(held_sign_in.Holder):
             except BaseException as cleanup_exc:
                 exc.add_note(f"Credential purge also failed: {type(cleanup_exc).__name__}")
             raise
+        own_places = self._own_places()   # before anybody looks for a sign-in in the workspace
         copied = held_sign_in.content(os.path.join(self._live_root("config_dir"), "auth.json"))   # Codex can have renewed it
         self._found = None
         self._purge_credentials()
@@ -3869,7 +3895,7 @@ class Run(held_sign_in.Holder):
         left, differs, unpruned = [], [], []
         kept_files = self._kept_files()
         old_copy = str(self.run_dir / "workspace")   # stays as it is; what changed in the original since is told, not taken out
-        stays = not (older_tried and moved.get("workspace") == old_copy) \
+        stays = not own_places or not (older_tried and moved.get("workspace") == old_copy) \
             and not holds(old_copy, paths.get("workspace") or "") and self._leave_out(*(self._found or self._sign_in_copies(copied)))
         for key, dest in (("workspace", "workspace"), ("config_dir", "harness-config"), ("home_dir", "agent-home")):
             src = paths.get(key)

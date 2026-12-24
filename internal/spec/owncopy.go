@@ -43,170 +43,47 @@ func (c ownCopy) of(sp M, workspace string) error {
 		return nil
 	}
 	c.fixture, c.workspace, c.typed = Resolve(fixture), Resolve(workspace), filepath.Clean(fixture)
-	c.follow()
-	return c.walk(c.fixture, c.workspace)
+	if c.links {
+		if err := c.follow(); err != nil {
+			return err
+		}
+	}
+	if err := c.walk(c.fixture, c.workspace); err != nil {
+		return err
+	}
+	if c.shared != "" {
+		for _, real := range util.SortedKeys(c.outside) {
+			if at := c.outside[real]; isDir(at) {
+				if err := c.walk(real, at); err != nil {
+					return err
+				}
+			} else if c.rest && listName.MatchString(filepath.Base(at)) {
+				if err := c.ownList(at); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return c.apart()
 }
 
 type ownCopy struct {
-	fixture, workspace string        // resolved
-	typed              string        // the fixture as the trial names it
-	outside            []outsideCopy // see follow; none is in another one
-	targets            []string      // where each link leads, once per link
-	links, rest        bool          // what to settle: links; repositories and Python environments
+	fixture, workspace string            // resolved
+	typed              string            // the fixture as the trial names it
+	outside            map[string]string // what links lead out to, resolved, and its copy; none is in another one
+	shared             string            // the folder of these copies, "" when each is at its one link's place
+	targets            []string          // where each link leads, once per link
+	links, rest        bool              // what to settle: links; repositories and Python environments
 }
-
-// outsideCopy is a file or folder that links lead to and that was not copied at
-// its own place, and the one place in the workspace that keeps a copy of it.
-type outsideCopy struct{ real, at string }
 
 // counterpart is the workspace's copy of the resolved path, "" for what was not copied.
 func (c ownCopy) counterpart(path string) string {
-	for _, o := range c.outside {
-		if o.at != "" && inside(path, o.real) {
-			return filepath.Join(o.at, strings.TrimPrefix(path, o.real))
-		}
-	}
-	if inside(path, c.fixture) {
+	if root := c.around(path); root != "" && c.outside[root] != "" {
+		return filepath.Join(c.outside[root], strings.TrimPrefix(path, root))
+	} else if inside(path, c.fixture) {
 		return filepath.Join(c.workspace, strings.TrimPrefix(path, c.fixture))
 	}
 	return ""
-}
-
-// follow finds what links lead out to. The first link's place, by name, keeps
-// the copy, and relink makes each other link lead there: what is one for the
-// person is one in the workspace. Of a folder and one in it, the outer is the copy.
-//
-// shortcut: files with two names (hard links), a folder mounted at two places
-// and links that differ only in case on a Mac are not seen as one.
-func (c *ownCopy) follow() {
-	exists := func(path string) bool { _, err := os.Lstat(path); return err == nil }
-	var out []string
-	seen := map[string]bool{}
-	c.eachLink(c.fixture, c.workspace, func(from, to string) string {
-		real := Resolve(from)
-		c.targets = append(c.targets, real)
-		if inside(real, c.fixture) && exists(filepath.Join(c.workspace, strings.TrimPrefix(real, c.fixture))) || seen[real] {
-			return ""
-		}
-		seen[real], out = true, append(out, real)
-		return real
-	})
-	sort.Strings(out) // an outer folder before what is in it
-	for _, real := range out {
-		if c.around(real) == nil {
-			c.outside = append(c.outside, outsideCopy{real: real})
-		}
-	}
-	c.eachLink(c.fixture, c.workspace, func(from, to string) string {
-		real := Resolve(from)
-		o := c.around(real)
-		if o == nil || o.real != real || o.at != "" {
-			return ""
-		}
-		if step := linkStep(from); inside(step, c.fixture) || c.around(step) != nil {
-			if st, err := os.Lstat(step); err == nil && st.Mode()&os.ModeSymlink != 0 && step != from {
-				return "" // a link to another link of the starting files: that one keeps the copy
-			}
-		}
-		o.at = to
-		return real
-	})
-}
-
-func (c *ownCopy) around(path string) *outsideCopy {
-	for i := range c.outside {
-		if inside(path, c.outside[i].real) {
-			return &c.outside[i]
-		}
-	}
-	return nil
-}
-
-// linkStep is where one step of the link leads, its folder resolved.
-func linkStep(link string) string {
-	step, _ := os.Readlink(link)
-	if !filepath.IsAbs(step) {
-		step = filepath.Join(filepath.Dir(link), step)
-	}
-	return filepath.Join(Resolve(filepath.Dir(step)), filepath.Base(step))
-}
-
-// eachLink calls visit for each link below the resolved folder src that was
-// copied to dst, by name, and goes on in the folder that visit returns.
-func (c ownCopy) eachLink(src, dst string, visit func(from, to string) string) {
-	entries, _ := os.ReadDir(src) // what cannot be read was not copied either
-	repository := isRepository(dst)
-	for _, e := range entries {
-		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
-		if _, err := os.Lstat(to); err != nil || e.Name() == ".git" && !isDir(to) {
-			continue // left out of the copy; gitFile
-		}
-		next := ""
-		if e.Type()&os.ModeSymlink != 0 {
-			next = visit(from, to)
-		} else if e.IsDir() {
-			next = from
-		}
-		if next != "" && isDir(next) && !(repository && util.Contains(gitInner, e.Name())) {
-			c.eachLink(next, to, visit)
-		}
-	}
-}
-
-// gitInner are the folders of a repository in which no link is looked for.
-var gitInner = []string{"objects", "refs", "worktrees"}
-
-func isRepository(dir string) bool {
-	return isFile(filepath.Join(dir, "HEAD")) && isDir(filepath.Join(dir, "objects")) && isDir(filepath.Join(dir, "refs"))
-}
-
-// reached reports whether a link leads to the folder src, or to one that holds
-// it, beside the place of its copy: a program can then see it at another place.
-func (c ownCopy) reached(src string) bool {
-	ways := 0
-	for _, target := range c.targets {
-		if inside(src, target) {
-			ways++
-		}
-	}
-	if !inside(src, c.fixture) {
-		ways-- // the place of the copy
-	}
-	return ways > 0
-}
-
-// LostCopy is why a link of the starting files leads nowhere in the workspace
-// while the person's still would, "" for none: the one copy of what several
-// links lead to went with the first link's place (`rm -rf a/node_modules`).
-func LostCopy(sp M, workspace string) (why string) {
-	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
-	if fixture == "" {
-		return ""
-	}
-	fixture, workspace = Resolve(fixture), Resolve(workspace)
-	_ = filepath.WalkDir(workspace, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.Type()&os.ModeSymlink == 0 {
-			return nil
-		}
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			return nil
-		}
-		rel, _ := filepath.Rel(workspace, path)
-		from := filepath.Join(fixture, rel)
-		first := linkStep(path)
-		if st, err := os.Lstat(from); err != nil || st.Mode()&os.ModeSymlink == 0 || !inside(first, workspace) {
-			return nil
-		}
-		// One that led to another starting file, or link, leads nowhere for the person too when that goes.
-		if _, err := os.Stat(from); err != nil || inside(linkStep(from), fixture) {
-			return nil
-		}
-		at, _ := filepath.Rel(workspace, first)
-		why = fmt.Sprintf("%s and %s are links to one place outside your project (%s). The workspace has one copy of it, at %s, and a command there "+
-			"removed that, so %s leads nowhere; in your project it still would lead there", at, rel, Resolve(from), at, rel)
-		return filepath.SkipAll
-	})
-	return why
 }
 
 // walk visits dst, the copy of the resolved folder src. The copy followed links: relink puts them back.
@@ -253,6 +130,9 @@ func (c ownCopy) walk(src, dst string) error {
 	}
 	for _, e := range entries {
 		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
+		if to == c.shared || e.Type()&os.ModeSymlink != 0 {
+			continue // follow placed it
+		}
 		if e.Name() == ".git" && !e.IsDir() {
 			if !c.rest {
 				continue
@@ -282,7 +162,7 @@ func (c ownCopy) walk(src, dst string) error {
 // the workspace has its own copy of that. Two copies are not one: a program in
 // node_modules/.bin finds its files only through the link, and a package of the
 // same project that is linked into node_modules would stay as it was before the
-// worker's change. Where it cannot be one again, no worker may start.
+// worker's change.
 func (c ownCopy) relink(from, to string) (bool, error) {
 	text, err := os.Readlink(from)
 	if err != nil || !c.links {
@@ -301,7 +181,11 @@ func (c ownCopy) relink(from, to string) (bool, error) {
 	if !filepath.IsAbs(step) {
 		step = filepath.Join(filepath.Dir(from), step)
 	}
-	for _, target := range []string{Resolve(from), filepath.Join(Resolve(filepath.Dir(step)), filepath.Base(step)), step} {
+	places := []string{Resolve(from), linkStep(from), step}
+	if c.shared != "" && c.around(places[0]) != "" { // a link to a link that leads there: what is done to that one counts for both
+		places[0], places[2] = places[2], places[0]
+	}
+	for _, target := range places {
 		own := c.counterpart(target)
 		if own == "" || inside(to, own) {
 			continue
@@ -318,10 +202,6 @@ func (c ownCopy) relink(from, to string) (bool, error) {
 		}
 		return true, replaceByLink(to, link)
 	}
-	if own := c.counterpart(Resolve(from)); own != "" && !inside(to, own) {
-		return false, fmt.Errorf("%s in the starting files leads to %s, and so does another link or folder there. ajx cannot make them one "+
-			"in the workspace too: a change through one would not be seen through the other", from, Resolve(from))
-	}
 	return false, nil
 }
 
@@ -336,18 +216,25 @@ func replaceByLink(path, link string) error {
 		return err
 	}
 	defer os.Chmod(parent, st.Mode().Perm())
-	if err := filepath.WalkDir(path, func(p string, d os.DirEntry, err error) error {
-		if err == nil && d.IsDir() {
-			err = os.Chmod(p, 0o700)
-		}
-		return err
-	}); err != nil {
-		return err
-	}
-	if err := os.RemoveAll(path); err != nil {
+	if err := removeCopy(path); err != nil {
 		return err
 	}
 	return os.Symlink(link, path)
+}
+
+// removeCopy removes a part of the workspace, also from and with folders that nobody may write in.
+func removeCopy(path string) error {
+	return withOpen(filepath.Dir(path), func() error {
+		if err := filepath.WalkDir(path, func(p string, d os.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				err = os.Chmod(p, 0o700)
+			}
+			return err
+		}); err != nil {
+			return err
+		}
+		return os.RemoveAll(path)
+	})
 }
 
 func isDir(path string) bool {
