@@ -129,8 +129,9 @@ func WhyNotStarted(sp, cell M, rep int) *NotStarted {
 		return nil
 	}
 	way := r.freshAttempt()
-	// A plain run does not try the [[teardown]] of an environment that could not be prepared: nothing is promised of it.
-	idle := r.EnvironmentProfile != nil && r.Status("prepare") == "error" && !r.setupStarted() && r.done("archive") &&
+	// A plain run does not try the [[teardown]] of an environment that is gone or could not be prepared: nothing is promised of it.
+	idle := r.EnvironmentProfile != nil && r.done("archive") &&
+		(render.TeardownGone(r.State) || r.Status("prepare") == "error" && !r.setupStarted()) &&
 		(!util.Truthy(r.State["environment"]) || cleanupConfirmed(r.State))
 	if !r.cleanedUp() && !idle {
 		way = fmt.Sprintf("`ajx run <trial> --runs %s` only finishes its cleanup. %s", r.RunID, way)

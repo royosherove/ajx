@@ -194,9 +194,18 @@ func TestParityDoctorAfterAFailedPreflight(t *testing.T) {
 				if err := util.WriteJSON(dir+"own/runs/a-r1/state.json", state); err != nil {
 					t.Fatal(err)
 				}
-				for _, cli := range []string{"py", "go"} {
-					if said := runCLI(t, cli, dir, "status", "trial.toml").stdout; strings.Contains(said, "only finishes its cleanup") || strings.Contains(said, "or delete ") || !strings.Contains(said, "use a new output_dir") {
-						t.Errorf("%s: a teardown that nothing repeats\n%s", cli, said)
+				for _, gone := range []bool{false, true} { // also: [[setup]] and [[teardown]] failed in a container that is removed
+					if gone {
+						state["setup_started"], state["environment"] = true, util.M{"name": "ajx-not-there", "backend": "container"}
+						state["environment_cleanup"] = util.M{"status": "removed", "confirmed": true, "teardown_repeatable": false}
+						if err := util.WriteJSON(dir+"own/runs/a-r1/state.json", state); err != nil {
+							t.Fatal(err)
+						}
+					}
+					for _, cli := range []string{"py", "go"} {
+						if said := runCLI(t, cli, dir, "status", "trial.toml").stdout; strings.Contains(said, "only finishes its cleanup") || strings.Contains(said, "or delete ") || !strings.Contains(said, "use a new output_dir") {
+							t.Errorf("%s: gone %v: a teardown that nothing repeats\n%s", cli, gone, said)
+						}
 					}
 				}
 				os.RemoveAll(dir + "own/runs/a-r1") // what it names
