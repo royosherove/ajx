@@ -44,3 +44,31 @@ jobs:
         env:
           AJX_TEST_LIMIT_SECONDS: '2400'
         run: python -I -m unittest discover -s skills/ajx/tests -p 'test_*.py'
+  kept:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: One test on main, on the head that failed, on this head
+        env:
+          GOFLAGS: -mod=vendor
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          for at in 7739f7ebc1b372a5ce6d3fadf16af3c0e29799ba 2b5013c884c80b90ac631c21f584e13898a402d6 "$HEAD_SHA"; do
+            git checkout -q "$at"
+            for n in 1 2 3; do
+              if go test -count=1 ./internal/cli -run TestNamedStagesStartOnlyWhatTheyName > out.txt 2>&1; then echo "KEPT ${at:0:7} try $n: pass"
+              else echo "KEPT ${at:0:7} try $n: FAIL"; cut -c1-200 out.txt | head -4; fi
+            done
+          done
