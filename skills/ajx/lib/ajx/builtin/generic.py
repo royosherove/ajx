@@ -451,6 +451,11 @@ class DockerRunner(Runner):
             _pull(env, ctx.get("timeout") or 3600, image)
         if ctx.get("pulled"):   # the image is here, and nothing is started
             ctx["pulled"]()
+        # which docker: the trial can name another one by the time the container is ended
+        where = {k: env[k] for k in _DOCKER_PLACE if env.get(k)}
+        if not where:   # then docker's own choice counts, and `docker context use` changes it
+            code, name, _ = _docker(env, 5, "context", "show")
+            where = {"DOCKER_CONTEXT": name.strip()} if code == 0 and len(name.split()) == 1 else {}
         # Not cancelled part way: a docker client killed while the daemon creates the container
         # would leave one that nothing knows about.
         with _signals_held():
@@ -463,11 +468,6 @@ class DockerRunner(Runner):
                 raise RuntimeError(f"docker create did not give a container: {err or out or 'no output'}")
             self._launch_env = env
             try:
-                # which docker: the trial can name another one by the time the container is ended
-                where = {k: env[k] for k in _DOCKER_PLACE if env.get(k)}
-                if not where:   # then docker's own choice counts, and `docker context use` changes it
-                    code, name, _ = _docker(env, 5, "context", "show")
-                    where = {"DOCKER_CONTEXT": name.strip()} if code == 0 and name.strip() else {}
                 _docker_record(ctx).write_text(json.dumps({"id": cid, "env": where}) + "\n", encoding="utf-8")
             except OSError:
                 _docker(env, 10, "rm", "-f", "-v", cid)

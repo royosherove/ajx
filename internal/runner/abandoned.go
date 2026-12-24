@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/royosherove/ajx/internal/render"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -25,6 +26,7 @@ type Abandoned struct {
 	Older   string   // what util.OlderWorker says
 	Held    string   // the note that comes before any command (HeldNote)
 	NoRetry bool     // a setup command had begun: the attempt cannot start again
+	Call    bool     // a call of its reporting agent is on record, and nobody saw its end
 	Copied  string   // what CopiedAttempt says: nobody here is to be stopped or cleaned up after
 }
 
@@ -49,12 +51,19 @@ func AbandonedAttempt(runDir string, state M) *Abandoned {
 	switch util.S(util.Get(state, "stages", "teardown", "status")) {
 	case "done":
 		a.Cleanup = "ran"
+		if _, problem := render.TeardownProblems[util.S(util.Get(state, "teardown", "status"))]; problem { // it ended, and not well
+			a.Cleanup = "cut"
+		}
 	case "running", "interrupted", "error":
 		a.Cleanup = "cut"
 	}
 	if copied != "" {
 		a.Worker, a.Copied, a.Older, a.NoRetry = "elsewhere", copied, "", false
 		return a
+	}
+	a.Call = isFile(filepath.Join(runDir, "runner.container.json"))
+	for _, record := range util.GlobIn(runDir, "*.process.json") {
+		a.Call = a.Call || filepath.Base(record) != "execute.process.json"
 	}
 	if util.Truthy(util.Get(state, "stages", "execute", "status")) {
 		a.Worker, a.Left = attemptWorker(runDir, state)
@@ -138,6 +147,9 @@ func (a *Abandoned) command() string {
 	case "prepare", "verify", "teardown":
 		return "; a command of that stage may still run"
 	case "narrate", "extract":
+		if !a.Call {
+			return ""
+		}
 		return "; a call of its reporting agent may still run"
 	}
 	return ""
@@ -185,7 +197,7 @@ func (a *Abandoned) Repair(sp M, trial, out, runID string, own bool, refused str
 	if !own {
 		command = "ajx run " + quote(trial) + " --output " + quote(out) + " --runs " + runID
 	}
-	if !planned && a.Cleanup == "ran" && (a.Stage == "narrate" || a.Stage == "extract") { // no teardown: it ended well
+	if !planned && a.Cleanup == "ran" && a.Call && (a.Stage == "narrate" || a.Stage == "extract") { // no teardown: it ended well
 		return again + "end what may still run of it with: " + command + " --stages release,archive"
 	}
 	if !planned && a.Cleanup == "ran" && !a.MayRun() {

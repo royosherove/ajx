@@ -209,6 +209,17 @@ func (r *DockerRunner) PrepareWorker(ctx *plugin.Ctx, argv []string, env map[str
 	if ctx.Pulled != nil {
 		ctx.Pulled()
 	}
+	where := M{} // which docker: the trial can name another one by the time the container is ended
+	for _, name := range dockerPlace {
+		if env[name] != "" {
+			where[name] = env[name]
+		}
+	}
+	if len(where) == 0 { // then docker's own choice counts, and `docker context use` changes it
+		if name, _, err := dockerCall(nil, 5*time.Second, env, "context", "show"); err == nil && len(strings.Fields(name)) == 1 {
+			where["DOCKER_CONTEXT"] = name
+		}
+	}
 	// Not cancelled part way: a docker client killed while the daemon creates
 	// the container would leave one that nothing knows about.
 	began := time.Now()
@@ -226,17 +237,6 @@ func (r *DockerRunner) PrepareWorker(ctx *plugin.Ctx, argv []string, env map[str
 	}
 	id := lines[len(lines)-1]
 	r.launchEnv = env
-	where := M{} // which docker: the trial can name another one by the time the container is ended
-	for _, name := range dockerPlace {
-		if env[name] != "" {
-			where[name] = env[name]
-		}
-	}
-	if len(where) == 0 { // then docker's own choice counts, and `docker context use` changes it
-		if name, _, err := dockerCall(nil, 5*time.Second, env, "context", "show"); err == nil && name != "" {
-			where["DOCKER_CONTEXT"] = name
-		}
-	}
 	data, _ := json.Marshal(M{"id": id, "env": where})
 	if err := os.WriteFile(dockerRecordPath(ctx), append(data, '\n'), 0o600); err != nil {
 		_, _, _ = dockerCall(nil, 10*time.Second, env, "rm", "-f", "-v", id)

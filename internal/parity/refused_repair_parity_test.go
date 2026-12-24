@@ -116,6 +116,31 @@ resume = ["/bin/sh", "-c", '''echo "{session_id}" > /dev/null; echo $$ > HERE/wo
 	}
 }
 
+// TestParityAFailedCleanupBeforeTheJourneyIsRepeated: the same after a cleanup that
+// failed. Then the command runs it again; and once nothing is left, status says so.
+func TestParityAFailedCleanupBeforeTheJourneyIsRepeated(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		dir := printedTrial(t, "echo session: abc123", "true", "[ -e HERE/ok ]", "")
+		trial := strings.Replace(readFile(dir+"trial.toml"), "[[verify]]", strings.ReplaceAll(`session_id_regex = "session: ([a-z0-9]+)"
+resume = ["/bin/sh", "-c", '''echo "{session_id}" > /dev/null; echo $$ > HERE/worker.pid; sleep 300''']
+[[verify]]`, "HERE/", dir), 1)
+		put(t, dir+"trial.toml", trial)
+		teller := killedCommand(t, dir, append(ajxArgv(which), "run", "trial.toml", "--no-synthesis")...)
+		put(t, dir+"trial.toml", strings.Replace(trial, "harness = \"sh1\"", "harness = \"sh1\"\nmodel = \"m\"", 1))
+		put(t, dir+"ok", "")
+		said := runCLI(t, which, dir, "status", "trial.toml").stdout
+		if strings.Contains(said, "--stages release,archive") || strings.Contains(said, "its cleanup ran") {
+			t.Errorf("%s:\n%s", which, said)
+		}
+		out := typed(t, which, dir, cleansUp.FindString(said))
+		if after := runCLI(t, which, dir, "status", "trial.toml").stdout; !ended(teller) || strings.Contains(after, "NOT CONFIRMED") ||
+			!strings.Contains(after, "nothing of it is left to clean up") || strings.Contains(after, "may still run") {
+			_ = syscall.Kill(teller, syscall.SIGKILL)
+			t.Errorf("%s:\n%s\n%s", which, out, after)
+		}
+	}
+}
+
 // TestParityCleanupAfterAPluginIsGone: the runner that a cell named was a plugin,
 // and both are gone. Its worker is ended and cleaned up after all the same.
 func TestParityCleanupAfterAPluginIsGone(t *testing.T) {
