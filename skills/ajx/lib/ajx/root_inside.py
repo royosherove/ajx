@@ -31,21 +31,21 @@ def problem(spec):
     """Why no new attempt may start; "" when the root does not lie in the person's project."""
     root = os.path.realpath(spec["trial"]["workspace_root"])
     project, outside, _ = _around(spec, root)
-    if not project:
-        return ""
+    return _refusal(root, project, outside) if project else ""
+
+
+def _refusal(root, project, outside):
     return (f'trial.workspace_root ({root}) is inside {project}{FINDS}your own project and change it. Set workspace_root = "/tmp", '
             f"or a folder outside {outside}. Attempts made before keep their folder")
 
 
-def beside_files(spec, profile):
+def beside_files(spec):
     """A root below folders with files that are no project by the rule above. The refusal itself is for attempts that
-    were made before: no other gets here."""
-    if not starts_here(spec, profile):
-        return ""
-    if refusal := problem(spec):
-        return refusal
+    were made before, and for doctor."""
     root = os.path.realpath(spec["trial"]["workspace_root"])
-    files = _around(spec, root)[2]
+    project, outside, files = _around(spec, root)
+    if project:
+        return _refusal(root, project, outside)
     return (f"trial.workspace_root ({root}) is inside {files}{FINDS}a project of yours among them and change it. Is there one? "
             "Then set workspace_root to a folder outside") if files else ""
 
@@ -118,7 +118,9 @@ def _loose(folder):
 def _around_home(folder, root, trial, fixture):
     """folder is above the home folder, and the root or all of the trial is in there: what lies loose beside home folders
     is not the person's."""
-    home = os.path.realpath(os.environ.get("HOME") or "")
+    if not os.environ.get("HOME"):
+        return False
+    home = os.path.realpath(os.environ["HOME"])
     return not _same(folder, home) and _holds(folder, home) and (
         _holds(home, root) or _holds(home, trial) and (not fixture or _holds(home, fixture)))
 

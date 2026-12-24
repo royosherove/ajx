@@ -97,7 +97,7 @@ func CheckStart(sp M, o MatrixOpts) error {
 		id := util.Str(it.Cell["id"])
 		state := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", fmt.Sprintf("%s-r%d", id, it.Rep), "state.json"))
 		prepare := util.S(util.Get(state, "stages", "prepare", "status"))
-		if hasBegun(state) {
+		if hasBegun(sp, state) {
 			continue
 		}
 		begins = true
@@ -126,9 +126,10 @@ func CheckStart(sp M, o MatrixOpts) error {
 }
 
 // hasBegun: the worker, the setup or the environment profile of the attempt began.
-func hasBegun(state M) bool {
+// One that was cut before that is prepared again, in a new folder (Run.skip).
+func hasBegun(sp, state M) bool {
 	prepare, execute := util.S(util.Get(state, "stages", "prepare", "status")), util.S(util.Get(state, "stages", "execute", "status"))
-	return isTerminal(execute) || execute == "running" || prepare == "interrupted" || prepare != "done" &&
+	return isTerminal(execute) || execute == "running" || prepare == "interrupted" && SetupMayHaveRun(sp, state) || prepare != "done" &&
 		(util.Truthy(state["setup_started"]) || util.Truthy(state["environment_contract_sha256"]))
 }
 
@@ -139,7 +140,7 @@ func PreparedInside(sp M, plan []spec.PlanItem) []string {
 	for _, it := range plan {
 		id := fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep)
 		state := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", id, "state.json"))
-		if util.S(util.Get(state, "stages", "prepare", "status")) != "done" || hasBegun(state) {
+		if util.S(util.Get(state, "stages", "prepare", "status")) != "done" || hasBegun(sp, state) {
 			continue
 		}
 		if text := spec.PreparedInside(sp, it.Cell, id, util.S(util.Get(state, "paths", "workspace"))); text != "" {
@@ -159,11 +160,12 @@ func RootProblem(sp M, plan []spec.PlanItem) string {
 	for _, it := range plan {
 		id := fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep)
 		state := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", id, "state.json"))
-		if !hasBegun(state) {
+		if !hasBegun(sp, state) {
 			if util.S(util.Get(state, "stages", "prepare", "status")) != "done" {
 				fresh = append(fresh, it.Cell)
 			}
-		} else if util.S(util.Get(state, "stages", "archive", "status")) != "done" {
+		} else if util.S(util.Get(state, "stages", "archive", "status")) != "done" &&
+			util.S(util.Get(state, "teardown", "status")) != "ok" { // else its folder was kept
 			open = append(open, id)
 			if util.S(util.Get(state, "stages", "execute", "status")) == "running" {
 				running = "; a worker may still run"

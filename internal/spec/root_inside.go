@@ -37,19 +37,24 @@ func RootInside(sp M, cells ...M) string {
 	if project == "" {
 		return ""
 	}
+	return refusal(root, project, outside)
+}
+
+func refusal(root, project, outside string) string {
 	return fmt.Sprintf("trial.workspace_root (%s) is inside %s%syour own project and change it. Set workspace_root = \"/tmp\", or a folder "+
 		"outside %s. Attempts made before keep their folder", root, project, finds, outside)
 }
 
 // besideFiles warns of a workspace root below folders with files that are no
 // project by the rule above. The refusal itself is for attempts that were made
-// before: no other gets here.
-func besideFiles(sp, cell M) string {
-	if refusal := RootInside(sp, cell); refusal != "" || !startsHere(sp, cell) {
-		return refusal
-	}
+// before, and for doctor.
+func besideFiles(sp M) string {
 	root := Resolve(util.S(util.Get(sp, "trial", "workspace_root")))
-	if _, _, files := around(sp, root); files != "" {
+	project, outside, files := around(sp, root)
+	if project != "" {
+		return refusal(root, project, outside)
+	}
+	if files != "" {
 		return fmt.Sprintf("trial.workspace_root (%s) is inside %s%sa project of yours among them and change it. Is there one? Then set "+
 			"workspace_root to a folder outside", root, files, finds)
 	}
@@ -142,6 +147,9 @@ func loose(dir string) bool {
 // aroundHome: dir is above the home folder, and the root or all of the trial is
 // in there: what lies loose beside home folders is not the person's.
 func aroundHome(dir, root, trial, fixture string) bool {
+	if util.Home() == "" {
+		return false
+	}
 	home := Resolve(util.Home())
 	return !sameFile(dir, home) && holds(dir, home) && (holds(home, root) || holds(home, trial) && (fixture == "" || holds(home, fixture)))
 }

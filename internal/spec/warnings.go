@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/util"
@@ -261,12 +262,16 @@ func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 	}
 	var order []string
 	cells := map[string][]string{}
+	beside := sync.OnceValue(func() string { return besideFiles(sp) })
 	for _, c := range util.Maps(sp["cells"]) {
 		prefix, err := wrapperPrefix(sp, c)
 		if err != nil || !planned[util.Str(c["id"])] {
 			continue
 		}
-		texts := []string{openWorkspace(sp, c), besideFiles(sp, c)}
+		texts := []string{openWorkspace(sp, c)}
+		if startsHere(sp, c) {
+			texts = append(texts, beside())
+		}
 		if EnvironmentFor(sp, c) == nil {
 			texts = append(texts, deeperWorkspace(sp))
 		}

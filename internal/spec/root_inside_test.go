@@ -61,6 +61,9 @@ func TestWhereTheWorkspaceRootMayLie(t *testing.T) {
 				}
 			}
 			t.Setenv("HOME", at(util.OrStr(c.Home, "home")))
+			if c.Home == "-" {
+				t.Setenv("HOME", "")
+			}
 			if c.Tmpdir != "" {
 				t.Setenv("TMPDIR", at(c.Tmpdir))
 			}
@@ -88,7 +91,13 @@ func TestWhereTheWorkspaceRootMayLie(t *testing.T) {
 				t.Fatal(err)
 			}
 			cell := util.Maps(sp["cells"])[0]
-			refusal, warning := RootInside(sp, cell), besideFiles(sp, cell)
+			if !startsHere(sp, cell) {
+				if c.Refuse != "" || c.Warn != "" || RootInside(sp, cell) != "" {
+					t.Error("a cell that starts nothing here was asked, or the case is wrong")
+				}
+				return
+			}
+			refusal, warning := RootInside(sp, cell), besideFiles(sp)
 			if c.Refuse == "" && refusal != "" || c.Refuse != "" && !strings.Contains(refusal, "or a folder outside "+at(c.Refuse)+". ") {
 				t.Errorf("refused with %q, want a folder outside %q", refusal, c.Refuse)
 			}

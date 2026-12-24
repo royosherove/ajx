@@ -381,6 +381,13 @@ class EditTest(DemoCase):
             self.assertEqual(specmod.load(trial, readiness=False)["trial"]["workspace_root"],
                              str(self.tmp / "my demo" / ".ajx-workspaces"))
 
+    def test_run_again_in_the_project_is_refused_before_anything_stops(self):
+        (self.tmp / ".git").mkdir()
+        plan = console.plan_info(self.trial, console.load(self.trial)[0])["sha"]
+        for mode in console.AGAIN_MODES:
+            with self.assertRaisesRegex(console.ConsoleError, "is inside the git repository"):
+                console._again_preflight(self.trial, mode, plan)
+
     def test_set_value_keeps_comments_and_replaces_commented_examples(self):
         text = console.set_value(self.SAMPLE, "trial", "timeout_seconds", 120)
         self.assertIn("timeout_seconds = 120  # keep this note", text)

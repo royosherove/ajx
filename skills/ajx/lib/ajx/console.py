@@ -2328,6 +2328,8 @@ def _again_preflight(trial, mode, plan):
         if reps > MAX_ATTEMPTS:
             raise _too_many()
         _refuse_output(_with_reps(spec, reps))
+    elif inside := specmod.root_problem(spec, specmod.run_plan(spec)):   # before a restart stops the run
+        raise ConsoleError(inside)
     return current, file_sha, rest
 
 

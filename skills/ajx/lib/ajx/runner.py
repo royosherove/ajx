@@ -4632,9 +4632,10 @@ def _go_parallel(runs, parallel, stages, keep_workspace):
         future.result()
 
 
-def _has_begun(state, prepare, execute):
-    """The worker, the setup or the environment profile of the attempt began."""
-    return execute in (*TERMINAL, "running") or prepare == "interrupted" or prepare != "done" and bool(
+def _has_begun(spec, state, prepare, execute):
+    """The worker, the setup or the environment profile of the attempt began. One that was cut before that is prepared
+    again, in a new folder (Run._skip)."""
+    return execute in (*TERMINAL, "running") or prepare == "interrupted" and setup_may_have_run(spec, state) or prepare != "done" and bool(
         state.get("setup_started") or state.get("environment_contract_sha256"))
 
 
@@ -4654,7 +4655,7 @@ def prepared_inside(spec, plan):
     for cell, rep in plan:
         run_id = f"{cell['id']}-r{rep}"
         state, prepare, execute, _ = _stages_of(spec, run_id)
-        if prepare == "done" and not _has_begun(state, prepare, execute):
+        if prepare == "done" and not _has_begun(spec, state, prepare, execute):
             found.append(root_inside.prepared_inside(spec, specmod.environment_for(spec, cell), run_id,
                                                      str((state.get("paths") or {}).get("workspace") or "")))
     return [text for text in found if text]
@@ -4667,10 +4668,10 @@ def root_problem(spec, plan):
     for cell, rep in plan:
         run_id = f"{cell['id']}-r{rep}"
         state, prepare, execute, archive = _stages_of(spec, run_id)
-        if not _has_begun(state, prepare, execute):
+        if not _has_begun(spec, state, prepare, execute):
             if prepare != "done":
                 fresh.append((cell, rep))
-        elif archive != "done":
+        elif archive != "done" and (state.get("teardown") or {}).get("status") != "ok":   # else its folder was kept
             open_.append(run_id)
             running = "; a worker may still run" if execute == "running" else running
     inside = specmod.root_problem(spec, fresh)
@@ -4701,7 +4702,7 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
             prepare, execute = ((state.get("stages") or {}).get(name, {}).get("status") for name in ("prepare", "execute"))
         except (OSError, ValueError, TypeError, AttributeError):   # a damaged record is refused by itself
             state, prepare, execute = {}, None, None
-        if _has_begun(state, prepare, execute) or only_runs is not None and attempt not in only_runs:
+        if _has_begun(spec, state, prepare, execute) or only_runs is not None and attempt not in only_runs:
             continue
         begins = True
         problems = specmod.setting_problems(spec, cell) + specmod.missing_keys(spec, cell, stages)

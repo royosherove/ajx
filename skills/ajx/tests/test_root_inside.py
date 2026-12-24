@@ -12,7 +12,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables; no real agent program)
-from ajx import root_inside, spec as specmod  # noqa: E402
+from ajx import root_inside, runner, spec as specmod  # noqa: E402
 
 CASES = json.loads((HERE / "fixtures" / "root_inside.json").read_text())["cases"]
 
@@ -47,7 +47,7 @@ class RootInsideTests(unittest.TestCase):
         self.put(folder / "trial.toml", (
             f'[trial]\nid = "t"\nproduct = "p"\nworkspace_root = "{case["root"].replace("@R@", str(top))}"\n{trial}'
             f'[task]\nprompt_file = "task-prompt.md"\n{task}{case.get("text", "").replace("@R@", str(top))}{cells}'))
-        env = {"HOME": str(top / case.get("home", "home")), **({"TMPDIR": str(top / case["tmpdir"])} if case.get("tmpdir") else {})}
+        env = {"HOME": "" if case.get("home") == "-" else str(top / case.get("home", "home")), **({"TMPDIR": str(top / case["tmpdir"])} if case.get("tmpdir") else {})}
         before = os.getcwd()
         os.chdir(top / case.get("cwd", ""))
         try:
@@ -55,7 +55,7 @@ class RootInsideTests(unittest.TestCase):
                 spec = specmod.load(folder / "trial.toml")
                 cell = spec["cells"][0]
                 return (specmod.root_problem(spec, [(cell, 1)]),
-                        root_inside.beside_files(spec, specmod.environment_for(spec, cell)))
+                        root_inside.beside_files(spec) if root_inside.starts_here(spec, specmod.environment_for(spec, cell)) else "")
         finally:
             os.chdir(before)
 
@@ -73,6 +73,12 @@ class RootInsideTests(unittest.TestCase):
                         self.assertIn(f"{top / case['warn']}, which holds files", warning)
                     else:
                         self.assertEqual(warning, "")
+
+    def test_an_attempt_cut_before_its_setup_is_a_new_one(self):
+        """It is prepared again in a new folder, so it is asked where that lies. The Go suite has the same cases."""
+        for state, begun in (({"setup_started": False}, False), ({"setup_started": True}, True),
+                             ({"environment_contract_sha256": "x", "setup_started": False}, True)):
+            self.assertEqual(bool(runner._has_begun({"setup": [{}]}, state, "interrupted", None)), begun, state)
 
 
 if __name__ == "__main__":
