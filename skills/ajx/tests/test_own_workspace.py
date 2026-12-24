@@ -86,7 +86,8 @@ class OwnWorkspaceTests(unittest.TestCase):
         ro = self.root / "ws/ro"
         ro.chmod(0o555)
         self.addCleanup(ro.chmod, 0o755)
-        owncopy.own_copy({"task": {"fixture_dir": str(self.root / "proj")}}, self.root / "ws")
+        owncopy.own_copy({"path": str(self.root / "trial.toml"), "task": {"fixture_dir": str(self.root / "proj")}, "setup": [],
+                          "trial": {"output_dir": str(self.root / "out"), "workspace_root": str(self.root / "all")}}, self.root / "ws")
         self.assertEqual((ro / "m.d").read_text(), f"m.o: {self.root}/ws/a.h\n")
         self.assertEqual((ro / "m.d").stat().st_mode & 0o777, 0o444)
 

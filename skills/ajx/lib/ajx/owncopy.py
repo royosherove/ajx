@@ -37,6 +37,9 @@ def own_copy(spec, workspace, links=True, rest=True):
     makes them once the environment is prepared."""
     fixture = spec["task"].get("fixture_dir")
     if fixture:
+        if rest:
+            from . import waysback  # it imports this module
+            waysback.take_out(spec, workspace)
         _OwnCopy(os.path.realpath(fixture), os.path.realpath(workspace), os.path.normpath(fixture), links, rest).walk()
 
 
