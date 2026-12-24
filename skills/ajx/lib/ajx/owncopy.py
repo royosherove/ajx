@@ -250,7 +250,7 @@ class _OwnCopy:
                 return copied
             path = os.path.normpath(path)
             copied = self.workspace + path[len(made):]
-            return copied if made and _inside(path, made) and imported(copied) else ""
+            return copied if made and _inside(path, made) and (os.path.exists(copied) or imported(copied)) else ""
         for file in site_files(dst):
             site, code, before = os.path.dirname(file), file.endswith(".py"), _read(file)
 
@@ -377,7 +377,7 @@ def paths_in(folder):
     """The paths of what is in a folder, none for one that cannot be read."""
     try:
         return [os.path.join(folder, name) for name in sorted(os.listdir(folder), key=os.fsencode)]
-    except OSError:
+    except (OSError, ValueError):   # a NUL in the name
         return []
 
 
@@ -392,7 +392,7 @@ def site_files(venv):
 
 def site_links(venv):
     """Where links in an environment's site-packages lead (`flit install --symlink`)."""
-    return [link_target(path) for path in _site_entries(venv) if os.path.islink(path)]
+    return [to for to in (link_target(path) for path in _site_entries(venv) if os.path.islink(path)) if imported(to)]
 
 
 def link_target(path):
@@ -401,9 +401,9 @@ def link_target(path):
 
 
 def imported(path):
-    """What Python imports from path: a folder or a file .py, or the module that a finder of setuptools names without its
+    """What Python imports from path: a folder, a file .py or .so, or the module that a finder of setuptools names without its
     ending. "" for nothing."""
-    if os.path.isdir(path) or path.endswith(".py") and os.path.exists(path):
+    if os.path.isdir(path) or path.endswith((".py", ".so")) and os.path.exists(path):
         return path
     if os.path.isfile(path + ".py"):
         return path + ".py"

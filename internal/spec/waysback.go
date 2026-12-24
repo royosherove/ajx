@@ -658,7 +658,7 @@ func (b *waysBack) environment(dir, rel string) {
 				return nil
 			})
 		}
-		if inside(real, b.fixture) || inside(real, dir) || own != "" && imported(own) != "" {
+		if _, err := os.Stat(own); inside(real, b.fixture) || inside(real, dir) || own != "" && (err == nil || imported(own) != "") {
 			continue
 		}
 		b.found = append(b.found, StartingFile{File: rel, Text: fmt.Sprintf("starting files: the Python environment %s has an editable install that leads to %s, "+
@@ -686,10 +686,11 @@ func (b *waysBack) pythons(sp M) {
 	}
 	own := func(dir string) bool { return inside(Resolve(dir), b.fixture) || inside(filepath.Clean(dir), typed) }
 	look := func(venv, who, cure string) {
-		if had[Resolve(venv)] {
+		if real := Resolve(venv); real == "/" || had[real] { // "/" where /bin is a link: that is /usr
 			return
+		} else {
+			had[real] = true
 		}
-		had[Resolve(venv)] = true
 		for _, place := range append(editablePlaces(venv), siteLinks(venv)...) {
 			if b.among(place) {
 				b.found = append(b.found, StartingFile{File: venv, Text: fmt.Sprintf("the %s has an editable install that leads to %s: a worker or a check "+
@@ -698,31 +699,59 @@ func (b *waysBack) pythons(sp M) {
 			}
 		}
 	}
-	for _, cmd := range append(util.Maps(sp["setup"]), util.Maps(sp["verify"])...) {
-		for _, bin := range namedBins(util.S(cmd["run"])) {
-			for _, venv := range pythonsOf(bin) {
-				look(venv, "Python environment %s, which a command of the trial names in full,", "Install your project in an environment among the starting files "+
-					"(the workspace then gets its own), and write its path as seen from the project")
-			}
-		}
-	}
-	cells := util.Maps(sp["cells"])
+	checks, cells := util.Maps(sp["verify"]), util.Maps(sp["cells"])
 	if len(cells) == 0 {
 		cells = []M{{}}
 	}
-	const instead = ". If the task needs your project installed, install it in an environment among the starting files and use that one (the workspace then gets its own)"
-	for _, cell := range cells {
-		profile := EnvironmentFor(sp, cell)
-		if profile != nil && util.S(profile["backend"]) != "local" {
-			continue // a container has none of this machine's
+	container := func(cell M) bool { return util.S(util.Get(EnvironmentFor(sp, cell), "backend")) == "container" }
+	contained := !slices.ContainsFunc(cells, func(cell M) bool { return !container(cell) })
+	// here reports whether the command runs on this machine.
+	here := func(cmd M, byDefault string) bool {
+		return !contained || util.OrStr(util.S(cmd["location"]), byDefault) == "host"
+	}
+	for _, step := range []struct {
+		commands  []M
+		byDefault string
+	}{{util.Maps(sp["setup"]), "environment"}, {checks, "host"}} {
+		for _, cmd := range step.commands {
+			if !here(cmd, step.byDefault) {
+				continue
+			}
+			for _, venv := range namedPythons(util.S(cmd["run"])) {
+				look(venv, "Python environment %s, whose program a command of the trial names in full,", "Install your project in an environment among the "+
+					"starting files (the workspace then gets its own), and write its path as seen from the project")
+			}
 		}
+	}
+	// What the worker's and the checks' shells have: with an environment profile the worker has only what the trial declares,
+	// and a check on this machine the PATH that ajx has.
+	type shell struct {
+		cell            M
+		inherits, users bool // the person's variables; what pip installed for the user
+	}
+	var shells []shell
+	for _, cell := range cells {
+		if profile := EnvironmentFor(sp, cell); profile == nil {
+			shells = append(shells, shell{cell, true, true})
+		} else {
+			if !container(cell) {
+				shells = append(shells, shell{cell, false, false})
+			}
+			if slices.ContainsFunc(checks, func(cmd M) bool { return util.OrStr(util.S(cmd["location"]), "host") == "host" }) {
+				shells = append(shells, shell{nil, true, false})
+			}
+		}
+	}
+	const instead = ". If the task needs your project installed, install it in an environment among the starting files and use that one (the workspace then gets its own)"
+	read := map[string]bool{}
+	for _, sh := range shells {
 		value := func(name string) string {
-			for _, declared := range []M{util.Map(cell["env"]), util.Map(sp["env"])} {
-				if v, ok := declared[name]; ok {
+			for _, declared := range []M{util.Map(sh.cell["env"]), util.Map(sp["env"])} {
+				if v, ok := declared[name]; ok && sh.cell != nil {
 					return PyStr(v)
 				}
 			}
-			if profile != nil {
+			if !sh.inherits {
 				return ""
 			}
 			return os.Getenv(name)
@@ -732,28 +761,27 @@ func (b *waysBack) pythons(sp M) {
 				look(venv, "active Python environment %s", "Deactivate it before you start ajx"+instead)
 			}
 		}
-		python := ""
-		var venvs []string
-		for _, bin := range strings.Split(value("PATH"), ":") {
-			if !filepath.IsAbs(bin) {
+		bins, python := slices.DeleteFunc(strings.Split(value("PATH"), ":"), func(bin string) bool { return !filepath.IsAbs(bin) }), ""
+		for _, bin := range bins {
+			for _, name := range []string{"python3", "python"} {
+				if python == "" && isFile(filepath.Join(bin, name)) {
+					python = filepath.Join(bin, name)
+				}
+			}
+		}
+		if home := value("HOME"); sh.users && python != "" && filepath.IsAbs(home) && !isVenv(filepath.Dir(filepath.Dir(python))) {
+			for _, venv := range userPythons(home, python) {
+				look(venv, "folder %s, where pip installs for your user,", "Uninstall your project there before you start ajx (python3 -m pip uninstall)"+instead)
+			}
+		}
+		for _, bin := range bins {
+			if own(bin) || read[bin] {
 				continue
 			}
-			if python == "" && (isFile(filepath.Join(bin, "python3")) || isFile(filepath.Join(bin, "python"))) {
-				python = filepath.Dir(filepath.Clean(bin))
+			read[bin] = true
+			for _, venv := range pythonsOf(bin) {
+				look(venv, "Python environment %s, whose programs are on your PATH,", "Take it off the PATH, or uninstall your project from it, before you start ajx"+instead)
 			}
-			if !own(bin) {
-				venvs = append(venvs, pythonsOf(bin)...)
-			}
-		}
-		if home := value("HOME"); python != "" && !isVenv(python) && filepath.IsAbs(home) { // it also uses what pip installed for the user
-			mac, _ := os.ReadDir(filepath.Join(home, "Library/Python"))
-			venvs = append(venvs, filepath.Join(home, ".local"))
-			for _, version := range mac {
-				venvs = append(venvs, filepath.Join(home, "Library/Python", version.Name()))
-			}
-		}
-		for _, venv := range venvs {
-			look(venv, "Python environment %s, whose programs are on your PATH,", "Take it off the PATH, or uninstall your project from it, before you start ajx"+instead)
 		}
 	}
 }
@@ -789,16 +817,39 @@ func pythonsOf(bin string) []string {
 	return out
 }
 
-// namedBins are the folders called bin that a command names by a full path, or as seen from the home folder.
-func namedBins(command string) []string {
-	home := os.Getenv("HOME")
-	command = homeFolder.ReplaceAllString(command, "${1}"+strings.ReplaceAll(home, "$", "$$")+"/")
+// userPythons are the folders where pip installs for the user (`pip install --user`) that this Python looks in.
+func userPythons(home, python string) []string {
+	local, mac := filepath.Join(home, ".local"), filepath.Join(home, "Library/Python")
+	if m := pythonVersion.FindStringSubmatch(filepath.Base(Resolve(python))); m != nil {
+		out := []string{filepath.Join(mac, m[1])}
+		if isDir(filepath.Join(local, "lib/python"+m[1])) {
+			out = append(out, local)
+		}
+		return out
+	}
+	out := []string{local}
+	versions, _ := os.ReadDir(mac)
+	for _, v := range versions {
+		out = append(out, filepath.Join(mac, v.Name()))
+	}
+	return out
+}
+
+// namedPythons are the folders above each program in a folder bin that a command names by a full path, or as seen from the
+// home folder, and above what a link there leads to.
+func namedPythons(command string) []string {
+	command = homeFolder.ReplaceAllString(command, "${1}"+strings.ReplaceAll(os.Getenv("HOME"), "$", "$$")+"/")
 	var out []string
-	for _, end := range binFolder.FindAllStringIndex(command, -1) {
-		line := command[strings.LastIndex(command[:end[0]], "\n")+1 : end[0]]
+	for _, program := range binProgram.FindAllStringSubmatchIndex(command, -1) {
+		line := command[strings.LastIndex(command[:program[0]], "\n")+1 : program[0]]
 		for _, start := range binStart.FindAllStringSubmatchIndex(line, -1) { // a name can hold a blank, so each start is tried
-			if bin := unquoted.Replace(line[start[2]:]) + "/bin"; isDir(bin) {
-				out = append(out, bin)
+			venv := unquoted.Replace(line[start[2]:])
+			if !isDir(venv + "/bin") {
+				continue
+			}
+			out = append(out, venv)
+			if link := venv + "/bin/" + command[max(program[2], 0):max(program[3], 0)]; !isVenv(venv) && linkTarget(link) != "" {
+				out = append(out, filepath.Dir(filepath.Dir(linkTarget(link))), filepath.Dir(filepath.Dir(Resolve(link))))
 			}
 		}
 	}
@@ -806,17 +857,18 @@ func namedBins(command string) []string {
 }
 
 var (
-	homeFolder = regexp.MustCompile(`(^|[^\w./-])(?:~|\$HOME|\$\{HOME\})"?/`)
-	binFolder  = regexp.MustCompile(`/bin(?:[^\w.-]|$)`)
-	binStart   = regexp.MustCompile(`(?:^|[^\w./-])(/)`)
-	unquoted   = strings.NewReplacer(`\`, "", `"`, "", "'", "")
+	homeFolder    = regexp.MustCompile(`(^|[^\w./-])(?:~|\$HOME|\$\{HOME\})"?/`)
+	binProgram    = regexp.MustCompile(`/bin(?:["']?/([\w.+-]*)|[^\w.-]|$)`)
+	binStart      = regexp.MustCompile(`(?:^|[^\w./-])(/)`)
+	unquoted      = strings.NewReplacer(`\`, "", `"`, "", "'", "")
+	pythonVersion = regexp.MustCompile(`^python(\d+\.\d+)$`)
 )
 
-// imported is what Python imports from path: a folder or a file .py, or the module that a finder of setuptools names
+// imported is what Python imports from path: a folder, a file .py or .so, or the module that a finder of setuptools names
 // without its ending. "" for nothing.
 func imported(path string) string {
 	st, err := os.Stat(path)
-	if err == nil && (st.IsDir() || strings.HasSuffix(path, ".py")) {
+	if err == nil && (st.IsDir() || strings.HasSuffix(path, ".py") || strings.HasSuffix(path, ".so")) {
 		return path
 	}
 	if isFile(path + ".py") {

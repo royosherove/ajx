@@ -192,9 +192,8 @@ counts as one in the fixture. A full path into the fixture in any other text fil
 editable install of a folder outside the fixture, and a Python environment outside it that
 has the project installed in editable mode and that a run can use (it is active, a program of it is
 on the `PATH`, or a `[[setup]]` or `[[verify]]` command names it in full), get a warning only: the
-way out is an environment of the project's own in the fixture. An environment that a login shell, `conda run`
-or a script turns on is not seen. A path inside
-a program is not seen. After the attempts `run`, `status`, `results` and the report say when
+way out is an environment of the project's own in the fixture. An environment that a login shell,
+`conda run` or a script turns on is not seen, nor is a path inside a program. After the attempts `run`, `status`, `results` and the report say when
 something changed in the fixture itself meanwhile (`project_folder` in `state.json`), whoever did it.
 Do not ask the user to supply fictional records you can construct from the brief.
 Record the product version source without inspecting defects or solving the task.

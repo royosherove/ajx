@@ -721,7 +721,7 @@ func (c ownCopy) editable(src, dst string) error {
 		}
 		if path = filepath.Clean(path); made != "" && inside(path, made) {
 			copied := filepath.Join(c.workspace, strings.TrimPrefix(path, made))
-			if imported(copied) != "" {
+			if _, err := os.Stat(copied); err == nil || imported(copied) != "" {
 				return copied
 			}
 		}
@@ -795,7 +795,7 @@ func siteLinks(venv string) []string {
 	for _, site := range siteFolders(venv) {
 		files, _ := os.ReadDir(site)
 		for _, f := range files {
-			if to := linkTarget(filepath.Join(site, f.Name())); to != "" {
+			if to := linkTarget(filepath.Join(site, f.Name())); to != "" && imported(to) != "" {
 				out = append(out, to)
 			}
 		}
