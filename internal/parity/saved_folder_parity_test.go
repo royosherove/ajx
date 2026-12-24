@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -167,7 +168,11 @@ func TestParityOwedDockerCheck(t *testing.T) {
 				put(t, dir+"second", "")
 				said, _ := outputWith(t, order[1], dir, path, "run", "trial.toml", "--no-synthesis")
 				verify, _ := os.ReadFile(dir + "own/runs/a-r1/verify.json")
-				if got := util.S(readJSON(dir + "own/runs/a-r1/verify.json")["outcome"]); got != c[2] || (c[2] == "not_run") != strings.Contains(string(verify), "could not check: it was asked in the saved folder") {
+				want, words := c[2], "could not check: it was asked in the saved folder"
+				if runtime.GOOS != "linux" && want != "succeeded" { // ajx cannot tell there that all of the worker has ended, and says that first
+					want, words = "not_run", "could not check: "
+				}
+				if got := util.S(readJSON(dir + "own/runs/a-r1/verify.json")["outcome"]); got != want || (want == "not_run") != strings.Contains(string(verify), words) {
 					t.Errorf("%s: %s\n%s", got, verify, said)
 				}
 			})

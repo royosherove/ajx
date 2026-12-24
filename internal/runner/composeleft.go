@@ -52,8 +52,11 @@ func (r *Run) trialSays(it *regexp.Regexp, keys ...string) bool {
 // dockerDoubt: a failed check in the saved folder says nothing about the work when
 // it, or another command of the trial, speaks of docker. A file is there or not.
 func (r *Run) dockerDoubt(check M, ctx *plugin.Ctx) bool {
+	if !r.inSavedFolder(ctx) || check["type"] == "file_exists" {
+		return false
+	}
 	worker := strings.Join(util.Strings(util.Get(r.Spec, "adapters", util.S(r.Cell["harness"]), "execute")), " ")
-	return r.inSavedFolder(ctx) && check["type"] != "file_exists" && (saysDocker.MatchString(worker) || r.trialSays(saysDocker, "setup", "preflight", "verify", "teardown"))
+	return saysDocker.MatchString(worker) || r.trialSays(saysDocker, "setup", "preflight", "verify", "teardown")
 }
 
 // composeLeft says what docker still has of this attempt after a cleanup in the

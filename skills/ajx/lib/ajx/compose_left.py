@@ -38,10 +38,11 @@ def _has_compose_file(folder):
 def docker_doubt(run, check, ctx):
     """A failed check in the saved folder says nothing about the work when it, or another command of the trial, speaks of
     docker. A file is there or not."""
+    if not in_saved_folder(run, ctx) or check["type"] == "file_exists":
+        return False
     argv = ((run.spec.get("adapters") or {}).get(run.cell.get("harness")) or {}).get("execute") or []
     worker = " ".join(map(str, argv)) if isinstance(argv, list) else ""
-    return in_saved_folder(run, ctx) and check["type"] != "file_exists" and bool(SAYS_DOCKER.search(worker)
-                                             or _trial_says(run, SAYS_DOCKER, "setup", "preflight", "verify", "teardown"))
+    return bool(SAYS_DOCKER.search(worker)) or _trial_says(run, SAYS_DOCKER, "setup", "preflight", "verify", "teardown")
 
 
 def _ask(docker, env, *args):
