@@ -52,6 +52,10 @@ func TestAFirstLookThatAStoppedAjxLeftCounts(t *testing.T) {
 	if err == nil {
 		err = look.Save(filepath.Join(r.RunDir, projectFile))
 	}
+	util.Map(r.State["project_folder"])["not_looked"] = stoppedBefore
+	if err == nil {
+		err = r.save()
+	}
 	if err == nil {
 		err = os.WriteFile(root+"/p/w", nil, 0o644)
 	}
@@ -59,6 +63,18 @@ func TestAFirstLookThatAStoppedAjxLeftCounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	if record, _ := run("teardown"); strings.Join(util.Strings(record["files"]), ",") != "w (new)" || record["paused"] != true || record["not_looked"] != nil {
+		t.Errorf("%v", record)
+	}
+}
+
+func TestAnAttemptThatAnOlderAjxBeganIsNotCalledClean(t *testing.T) {
+	_, run := projectAttempt(t, "true", "true")
+	_, r := run("prepare", "execute")
+	delete(r.State, "project_folder")
+	if err := r.save(); err != nil {
+		t.Fatal(err)
+	}
+	if record, _ := run("teardown"); record["not_looked"] != "an older ajx ran a part of it" {
 		t.Errorf("%v", record)
 	}
 }

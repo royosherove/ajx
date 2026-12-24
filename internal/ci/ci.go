@@ -531,6 +531,11 @@ func (s *Session) run(ctx context.Context) int {
 	for _, line := range since.UnsureLines() { // the result files are read without the log
 		reasons = append(reasons, reason("inputs_unsure", SevWarning, line, nil))
 	}
+	for _, r := range reasons { // else only the result files have it
+		if r["code"] == "project_folder_changed" {
+			s.o.Say("ci: " + util.S(r["message"]))
+		}
+	}
 	for _, note := range util.RenewalNotes() {
 		reasons = append(reasons, reason("sign_in_renewed", SevWarning, note, nil))
 	}

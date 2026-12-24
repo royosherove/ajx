@@ -21,7 +21,8 @@ type projectShared struct {
 		One     string
 		Several *string
 	}
-	File string
+	Merged []struct{ Before, After, Both []string }
+	File   string
 }
 
 // The cases are shared with the Python suite (test_project_files.py).
@@ -93,13 +94,21 @@ func TestTheWordsOfAProjectThatChanged(t *testing.T) {
 	}
 }
 
+func TestTwoLooksComeToOne(t *testing.T) {
+	for _, c := range sharedProject(t).Merged {
+		if got := MergeProjectChanges(c.Before, c.After); !reflect.DeepEqual(got, c.Both) {
+			t.Errorf("%q, want %q", got, c.Both)
+		}
+	}
+}
+
 func TestEitherCLIReadsTheFirstLook(t *testing.T) {
 	text, path := sharedProject(t).File, filepath.Join(t.TempDir(), "look")
 	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	look, err := ReadProjectFiles(path)
-	if err != nil || look.Folder != "/p" || !reflect.DeepEqual(look.marks, map[string]string{"a b": "f 644 1 5 6", "l": "l x"}) {
+	if err != nil || look.Folder != "/p" || !reflect.DeepEqual(look.marks, map[string]string{"a b": "f 644 1 5 6 1", "l": "l x"}) {
 		t.Errorf("%+v %v", look, err)
 	}
 	if err := os.WriteFile(path, []byte(text[:len(text)-2]), 0o644); err != nil {

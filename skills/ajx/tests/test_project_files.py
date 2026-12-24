@@ -55,10 +55,22 @@ class ProjectFilesTests(unittest.TestCase):
         said = project_files.lines((name, {"project_folder": record}, name == "b-r1") for name, record in states.items())
         self.assertEqual(said, ["a-r1, a-r2: " + SHARED["notes"][2]["several"]])
 
+    def test_two_looks_come_to_one(self):
+        for case in SHARED["merged"]:
+            self.assertEqual(project_files.merged(case["before"], case["after"]), case["both"])
+
+    def test_an_attempt_that_an_older_ajx_began_is_not_called_clean(self):
+        self.attempt("true")
+        run = runner.Run(self.spec, self.spec["cells"][0], 1, lambda line: None)
+        run.go(["prepare", "execute"])
+        del run.state["project_folder"]
+        run.save()
+        self.assertEqual(self.go("teardown")["not_looked"], "an older ajx ran a part of it")
+
     def test_either_cli_reads_the_first_look(self):
         self.write("look", SHARED["file"])
         found = project_files.read(self.root / "look")
-        self.assertEqual((found.folder, found.marks), ("/p", {"a b": "f 644 1 5 6", "l": "l x"}))
+        self.assertEqual((found.folder, found.marks), ("/p", {"a b": "f 644 1 5 6 1", "l": "l x"}))
         self.write("look", SHARED["file"][:-2])
         with self.assertRaisesRegex(ValueError, "damaged"):
             project_files.read(self.root / "look")
@@ -90,7 +102,9 @@ class ProjectFilesTests(unittest.TestCase):
     def test_a_first_look_that_a_stopped_ajx_left_counts(self):
         self.attempt("true")
         self.go("prepare", "execute")
-        self.write("look", "")
+        run = runner.Run(self.spec, self.spec["cells"][0], 1, lambda line: None)
+        run.state["project_folder"]["not_looked"] = project_files.STOPPED
+        run.save()
         project_files.save(project_files.look(self.spec), self.first)
         self.write("p/w", "")
         record = self.go("teardown")

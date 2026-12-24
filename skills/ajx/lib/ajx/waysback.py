@@ -32,7 +32,9 @@ RECORDS = (
     ("CMakeUserPresets.json", None, None, PRESET),
 )
 CONFIG_FILES = re.compile(r'^config_files="([^"]*)"', re.M)
-PATH_FLAG = re.compile(r"""(?:^|[\s"'=])-(?:[IL]|isystem\s*|iquote\s*|include\s+|D\w+=[\\"']*)(?:\$[({]abs_(?:top_)?(?:src|build)dir[)}]|(/[^\s"'\\]+))""", re.A)
+PATH_FLAG = re.compile(r"""(?:^|[\s"'=])-(?:[IL]|isystem|iquote|idirafter|include)\s*["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))""", re.A)
+NO_COMPILER = re.compile(r"^\s*#|\b(?:perl|PERL|TEST_LOG_DRIVER)\b", re.A)
+PATH_NAME = re.compile(r"""^(\w+)[ \t]*[:?]?=[ \t]*["']?(?:\$[({]abs_(?:top_)?(?:src|build)dir[)}]|(/[^\s"'\\]+))\S*[ \t]*$""", re.M | re.A)
 BUILD_TOOL = r"\b(?:rm|cmake|configure|meson|cargo)\b"
 # What a cargo target keeps of the project's path: in a program (env!), in a build script's word to the linker, as the source
 # of a build that a build script made.
@@ -277,10 +279,14 @@ class _WaysBack:
         each does, leads nowhere."""
         for file in dict.fromkeys(["Makefile", *" ".join(CONFIG_FILES.findall(status)).split()]):
             name = file.split(":")[0]
-            for line in small_text(f"{folder}/{name}").split("\n") if name.lower().endswith("makefile") else ():
-                for place in PATH_FLAG.findall(line):
-                    if not line.startswith("#") and self.persons(place or at, made):
-                        return place or at
+            text = small_text(f"{folder}/{name}") if name.lower().endswith("makefile") else ""
+            places = dict.fromkeys(("abs_srcdir", "abs_top_srcdir", "abs_builddir", "abs_top_builddir"), at)
+            places.update((variable, place or at) for variable, place in PATH_NAME.findall(text))
+            for line in text.split("\n"):
+                for variable, place in PATH_FLAG.findall(line):
+                    place = place or places.get(variable, "")
+                    if place and not NO_COMPILER.search(line) and self.persons(place, made):
+                        return place
         return ""
 
     def own(self, thing, file, place, folder, note=""):

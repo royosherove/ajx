@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
@@ -33,7 +34,7 @@ func (r *Run) projectOpens(mark func() error) error {
 	r.projectOpen = true
 	was := util.Map(r.State["project_folder"])
 	if exists(path) { // an ajx that was stopped
-		if was != nil {
+		if was != nil && was["not_looked"] == stoppedBefore {
 			was["paused"] = true
 		}
 		return mark()
@@ -42,6 +43,9 @@ func (r *Run) projectOpens(mark func() error) error {
 	if was != nil { // an earlier command of the person ran a part of this attempt
 		record["earlier"] = M{"count": was["count"], "files": was["files"], "not_looked": was["not_looked"], "paused": was["paused"]}
 		record["since"], record["count"], record["files"] = was["since"], was["count"], was["files"]
+	}
+	if was == nil && slices.ContainsFunc(commandStages, func(s string) bool { return r.Status(s) != "" }) {
+		record["earlier"] = M{"not_looked": "an older ajx ran a part of it"}
 	}
 	r.State["project_folder"] = record
 	if err := mark(); err != nil { // the state is on disk before any other file
@@ -89,19 +93,12 @@ func (r *Run) projectCloses() {
 	}
 	left := LeftRunning(r.State, r.RunDir) != ""
 	if left {
-		why = "something that its worker started still runs, so ajx looks again when it is ended"
+		why = "something that its worker started still runs, so ajx looks again at the next `ajx run` of this attempt"
 	}
 	earlier := util.MapOr(record["earlier"])
-	count := len(files)
-	for i, name := range util.Strings(earlier["files"]) {
-		if !slices.Contains(files, name) {
-			files, count = append(files, name), count+1
-		}
-		if n := util.Int(earlier["count"], 0); i == maxProjectNames-1 {
-			count += max(0, n-maxProjectNames) // more than it kept the names of
-		}
-	}
-	slices.Sort(files)
+	had := util.Strings(earlier["files"])
+	files = spec.MergeProjectChanges(had, files)
+	count := len(files) + max(0, util.Int(earlier["count"], 0)-len(had)) // more than it kept the names of
 	if len(files) > maxProjectNames {
 		files = files[:maxProjectNames]
 	}
@@ -138,6 +135,21 @@ func ProjectLines(ids []string, states []M, live []bool) (lines []string) {
 				order = append(order, note)
 			}
 			who[note] = append(who[note], ids[i])
+		}
+	}
+	if len(order) > 2 { // a watcher writes other files each time: said once, and each attempt's own list is on its record
+		var ids2, files []string
+		for i, state := range states {
+			if record := util.Map(state["project_folder"]); util.Int(record["count"], 0) > 0 {
+				ids2, files = append(ids2, ids[i]), util.Uniq(append(files, util.Strings(record["files"])...))
+			}
+		}
+		if len(ids2) > 2 {
+			slices.Sort(files)
+			lines = append(lines, spec.InputList(ids2)+": "+spec.ProjectNote(M{"count": int64(len(files)), "files": anyList(files)}, true))
+			order = slices.DeleteFunc(order, func(note string) bool {
+				return strings.HasPrefix(note, "Your project") && !strings.Contains(note, "ajx could not see")
+			})
 		}
 	}
 	for _, note := range order {
