@@ -180,8 +180,11 @@ func RootProblem(sp M, plan []spec.PlanItem) string {
 		inside += ". First, before you change the trial file, finish what was begun (" + strings.Join(open, ", ") + running + "): " +
 			strings.Replace(spec.NameOutput(sp, "ajx run <trial> --runs "+strings.Join(open, ",")), "<trial>", util.ShellQuote(util.S(sp["path"])), 1)
 	}
-	if left := LeftProblem(sp); left != "" {
-		inside += ". Also: " + left
+	problem, call := LeftProblem(sp)
+	for _, left := range []string{problem, call} {
+		if left != "" {
+			inside += ". Also: " + left
+		}
 	}
 	return inside
 }

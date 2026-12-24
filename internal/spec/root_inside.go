@@ -115,7 +115,7 @@ func around(sp M, root string) (project, outside, files string) {
 			continue
 		}
 		_, err := os.Lstat(filepath.Join(dir, ".git"))
-		home, about := homeFolder(dir), holds(dir, trial) || fixture != "" && holds(dir, fixture)
+		home, about := isHome(dir), holds(dir, trial) || fixture != "" && holds(dir, fixture)
 		names := yourFiles(sp, dir, trial, output, root)
 		switch {
 		case fixture != "" && sameFile(dir, fixture):
@@ -161,9 +161,9 @@ func aroundHome(dir, root, trial, fixture string) bool {
 	return !sameFile(dir, home) && holds(dir, home) && (holds(home, root) || holds(home, trial) && (fixture == "" || holds(home, fixture)))
 }
 
-// homeFolder: the person's home folder, or the one of another person. A folder
+// isHome: the person's home folder, or the one of another person. A folder
 // below /home that is nobody's home (a container's /home/app) is none.
-func homeFolder(dir string) bool {
+func isHome(dir string) bool {
 	homes := []string{util.Home()}
 	if me, err := user.Current(); err == nil { // sudo and a test change HOME
 		homes = append(homes, me.HomeDir)

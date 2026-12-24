@@ -4803,8 +4803,7 @@ def root_problem(spec, plan):
                    + specmod.name_output(spec, f"ajx run <trial> --runs {','.join(open_)}").replace("<trial>", shlex.quote(spec["path"]), 1))
     if inside:
         from . import left_worker
-        if left := left_worker.problem_of(spec):
-            inside += f". Also: {left}"
+        inside += "".join(f". Also: {left}" for left in left_worker.problems_of(spec) if left)
     return inside
 
 
