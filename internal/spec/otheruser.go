@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/royosherove/ajx/internal/util"
@@ -15,6 +16,7 @@ var (
 	sudoLike     = map[string]bool{"sudo": true, "doas": true, "pkexec": true}
 	sudoUser     = regexp.MustCompile(`^(?:-[ABbEeHiKklNnPSsVv]*u=?|--user(?:=|$))(.*)$`)
 	sudoValue    = regexp.MustCompile(`^(?:-[ABbEeHiKklNnPSsVv]*[gpCDhRrtTU]|--(?:group|prompt|close-from|chdir|host|chroot|role|type|command-timeout|other-user))$`)
+	suCommand    = regexp.MustCompile(`\b((?:su|runuser)(?:[ \t]+-[^ \t]*)*?)[ \t]+-c[ \t]+(?:"[^"]*"|'[^']*'|[^ \t]+)`)
 	switches     = map[string]bool{"su": true, "runuser": true, "gosu": true, "su-exec": true, "setuidgid": true}
 	sshLike      = map[string]bool{"ssh": true, "slogin": true, "autossh": true}
 	sshHost      = regexp.MustCompile(`^(?:ssh://)?([^@/]+)@`)
@@ -29,9 +31,9 @@ var (
 // shortcut: only the text is read, not a script that it starts.
 // (Python: closed_folder.switches_user, with the same cases in fixtures/other-user.json.)
 func switchesUser(text, me string, prefix bool) string {
-	words := betweenWords.Split(text, -1)
+	words := betweenWords.Split(suCommand.ReplaceAllString(text, "$1 -c="), -1)
 	another := func(name string) bool {
-		return name != "" && name != me && name != "root" && name != "0" && name != "#0"
+		return !util.Contains([]string{"", me, strconv.Itoa(os.Getuid()), "root", "0", "#0", "$USER", "${USER}", "$LOGNAME", "$"}, name)
 	}
 	at := func(i int) string {
 		if i < len(words) {
@@ -61,9 +63,6 @@ func switchesUser(text, me string, prefix bool) string {
 				if at(k) == "-u" || at(k) == "--user" {
 					k++
 					break
-				}
-				if at(k) == "-c" {
-					k = len(words)
 				}
 			}
 			if another(at(k)) {
@@ -140,16 +139,17 @@ var workspaceName = regexp.MustCompile(`^[0-9a-f]{10}$`)
 
 // deeperWorkspace: there are files beside the workspaces, which `../x` does not
 // reach from a workspace that lies one folder deeper: a workspace_root in the
-// person's project. A folder that everybody can write to, such as /tmp, is not one.
+// person's project. A shared temporary folder is not one.
 func deeperWorkspace(sp M) string {
 	root := util.S(util.Get(sp, "trial", "workspace_root"))
 	st, err := os.Stat(root)
-	if err != nil || st.Mode().Perm()&0o002 != 0 {
+	if err != nil || st.Mode()&os.ModeSticky != 0 {
 		return ""
 	}
+	output := Resolve(util.S(util.Get(sp, "trial", "output_dir")))
 	entries, _ := os.ReadDir(root)
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), ".") || workspaceName.MatchString(e.Name()) {
+		if util.Contains([]string{".git", ".gitignore", ".DS_Store"}, e.Name()) || workspaceName.MatchString(e.Name()) || inside(output, filepath.Join(Resolve(root), e.Name())) {
 			continue
 		}
 		if _, more := util.Admits(root); !more {

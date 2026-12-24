@@ -2009,7 +2009,7 @@ class Run(held_sign_in.Holder):
             "unset_env": unset, "runner": self.runner, "auth": self.auth,
             "check_env": {**env, **envcheck.check_vars(self.spec, self.state.get("run_token", ""))},
             "environment_profile": self.environment_profile, "log": lambda text: self.log(f"[{self.run_id}] {text}"),
-            "agent_configuration_profile": self.configuration_profile, "stray": self._note_stray, "ends_all": self._ends_all,
+            "agent_configuration_profile": self.configuration_profile, "stray": self._note_stray, "pulled": self._image_pulled, "ends_all": self._ends_all,
         }
         if not self.environment_profile:  # with the docker runner these run on the host
             owncopy.own_env(self.spec, workspace, ctx["check_env"], True)
@@ -2238,8 +2238,8 @@ class Run(held_sign_in.Holder):
             self.state["image_user_problem"] = beside
         return warning
 
-    def _image_pulled(self, ctx):
-        if "image_user_problem" not in self.state and (warning := self._image_user(ctx)):
+    def _image_pulled(self):
+        if "image_user_problem" not in self.state and (warning := self._image_user(self.ctx())):
             self.log(f"[{self.run_id}] env warning: {warning}")
 
     def _prepare_auth(self, ctx):
@@ -2306,7 +2306,6 @@ class Run(held_sign_in.Holder):
                                             "reason": "the workspace was gone before the worker started"}
             raise
         self.log(f"[{self.run_id}] executing task with {self.harness.name} model={self.cell.get('model') or 'harness default'}")
-        ctx["pulled"] = lambda: self._image_pulled(ctx)
         # Record what we can before launching so a crash mid-run still leaves a findable session.
         planned = self.harness.plan(ctx) or {}
         self.worker_ran = True

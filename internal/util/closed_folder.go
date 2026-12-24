@@ -16,8 +16,8 @@ import (
 
 // Admits says who can get to folder, by the modes of it and of all folders above
 // it. others: every user of the machine. more: somebody whom no person chose: every
-// user, or the caller's own first group, which on a Mac is everybody's. Without
-// more a folder in there needs no closing: the way to it is closed, or open only
+// user, or the caller's own first group, which on a Mac is everybody's (not one with
+// the caller's own number, as Linux makes for each user). Without more a folder in there needs no closing: the way to it is closed, or open only
 // to a group that a person chose.
 func Admits(folder string) (others, more bool) {
 	others, more = true, true
@@ -27,7 +27,7 @@ func Admits(folder string) (others, more bool) {
 			mine := ok && (own.Uid == 0 || int(own.Uid) == os.Geteuid()) // else its owner is another user who gets in
 			if mine && st.Mode().Perm()&0o001 == 0 {
 				others = false
-				if st.Mode().Perm()&0o010 == 0 || int(own.Gid) != os.Getegid() || st.Mode()&fs.ModeSetgid != 0 {
+				if st.Mode().Perm()&0o010 == 0 || int(own.Gid) != os.Getegid() || os.Getegid() == os.Geteuid() || st.Mode()&fs.ModeSetgid != 0 {
 					more = false
 				}
 			}

@@ -134,7 +134,7 @@ class ArchiveSafetyTest(unittest.TestCase):
         archive = state["stages"]["archive"]
         self.assertEqual((state.get("archived") or {}).get("workspace"), str(self.run_dir / "workspace"), archive)
         self.check_archived_copy("run")
-        self.assertEqual(stat.S_IMODE(os.lstat(self.run_dir / "workspace").st_mode), 0o500)  # the original's mode, closed to other users
+        self.assertEqual(stat.S_IMODE(os.lstat(self.run_dir / "workspace").st_mode), 0o555)  # the original's mode
         self.assertIn("Nothing is lost", archive["error"])
         self.assertFalse((self.run_dir / "workspace.partial").exists())
 

@@ -36,8 +36,8 @@ make lie in closed folders as well. Containers that have the workspace mounted a
 not affected, whatever user they run as.
 
 The workspace then lies one folder deeper, so `../x` does not lead to files that
-you keep in `workspace_root`. `validate`, `doctor` and `run` say so when there are
-such files. Close that folder, or one above it, to others, and the workspaces lie
+you keep in `workspace_root`, nor `../../x` to those beside it. `validate`,
+`doctor` and `run` say so when there are files in `workspace_root` itself. Close that folder, or one above it, to others, and the workspaces lie
 directly in it.
 
 It stays open, or open to some, in these cases:

@@ -857,7 +857,7 @@ def runner_warnings(spec, plan):
             continue
         texts = [prefix.warning(), _token_warning(spec, c), _workspace_in_repository(spec)] if prefix else []
         for text in filter(None, [*texts, closed_folder.warning(spec, c, environment_for(spec, c)),
-                                   "" if environment_for(spec, c) else closed_folder.deeper(spec["trial"]["workspace_root"])]):
+                                   "" if environment_for(spec, c) else closed_folder.deeper(spec)]):
             cells.setdefault(text, []).append(c["id"])
     return [f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}: {text}" for text, ids in cells.items()]
 

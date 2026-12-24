@@ -9,6 +9,7 @@ _BETWEEN_WORDS = re.compile("[ \t\r\n;&|()\"'`]+")
 _SUDO = {"sudo", "doas", "pkexec"}
 _SUDO_USER = re.compile(r"(?:-[ABbEeHiKklNnPSsVv]*u=?|--user(?:=|$))(.*)")
 _SUDO_VALUE = re.compile(r"-[ABbEeHiKklNnPSsVv]*[gpCDhRrtTU]|--(?:group|prompt|close-from|chdir|host|chroot|role|type|command-timeout|other-user)")
+_SU_COMMAND = re.compile(r"""\b((?:su|runuser)(?:[ \t]+-[^ \t]*)*?)[ \t]+-c[ \t]+(?:"[^"]*"|'[^']*'|[^ \t]+)""")
 _SWITCHES = {"su", "runuser", "gosu", "su-exec", "setuidgid"}
 _SSH = {"ssh", "slogin", "autossh"}
 _SSH_HOST = re.compile(r"(?:ssh://)?([^@/]+)@")
@@ -21,7 +22,7 @@ _AS_USER = re.compile(r"(?:--uid|User|--property=User|--reuid|--userspec)(?:=([^
 def admits(folder):
     """Who can get to folder, by the modes of it and of all folders above it: (others, more). others: every user of the
     machine. more: somebody whom no person chose: every user, or the caller's own first group, which on a Mac is
-    everybody's. Without more a folder in there needs no closing: the way to it is closed, or open only to a group that a
+    everybody's (not one with the caller's own number, as Linux makes for each user). Without more a folder in there needs no closing: the way to it is closed, or open only to a group that a
     person chose."""
     others, more, at = True, True, os.path.realpath(folder)
     while True:
@@ -32,7 +33,7 @@ def admits(folder):
         # one of somebody else: its owner is another user who gets in
         if info and info.st_uid in (0, os.geteuid()) and not info.st_mode & 0o001:
             others = False
-            more = more and bool(info.st_mode & 0o010 and info.st_gid == os.getegid() and not info.st_mode & stat.S_ISGID)
+            more = more and bool(info.st_mode & 0o010 and info.st_gid == os.getegid() != os.geteuid() and not info.st_mode & stat.S_ISGID)
         if at == os.path.dirname(at):
             return others, more
         at = os.path.dirname(at)
@@ -68,10 +69,10 @@ def switches_user(text, me, prefix):
     """The program in text that starts something as another user than the caller and root; "" when none does. Cases for
     both CLIs: fixtures/other-user.json.
     shortcut: only the text is read, not a script that it starts."""
-    words = _BETWEEN_WORDS.split(text)
+    words = _BETWEEN_WORDS.split(_SU_COMMAND.sub(r"\1 -c=", text))
 
     def another(name):
-        return name not in ("", me, "root", "0", "#0")
+        return name not in ("", me, str(os.getuid()), "root", "0", "#0", "$USER", "${USER}", "$LOGNAME", "$")
 
     def at(i):
         return words[i] if i < len(words) else ""
@@ -94,7 +95,7 @@ def switches_user(text, me, prefix):
                 if at(k) in ("-u", "--user"):
                     k += 1
                     break
-                k = len(words) if at(k) == "-c" else k + 1
+                k += 1
             if another(at(k)):
                 return name
         elif name in ("setpriv", "systemd-run", "chroot"):
@@ -139,15 +140,18 @@ def other_user(spec, cell, profile):
     return "", ""
 
 
-def deeper(root):
+def deeper(spec):
     """Files beside the workspaces, which `../x` does not reach from a workspace that lies one folder deeper: a
-    workspace_root in the person's project. A folder that everybody can write to, such as /tmp, is not one."""
+    workspace_root in the person's project. A shared temporary folder is not one."""
+    root = spec["trial"]["workspace_root"]
+    output = os.path.realpath(spec["trial"].get("output_dir") or "/") + os.sep
     try:
         mode, names = os.stat(root).st_mode, sorted(os.listdir(root))
     except OSError:
         return ""
-    beside = [name for name in names if not name.startswith(".") and not re.fullmatch("[0-9a-f]{10}", name)]
-    if mode & 0o002 or not beside or not admits(root)[1]:
+    beside = [name for name in names if name not in (".git", ".gitignore", ".DS_Store") and not re.fullmatch("[0-9a-f]{10}", name)
+              and not output.startswith(os.path.join(os.path.realpath(root), name) + os.sep)]
+    if mode & stat.S_ISVTX or not beside or not admits(root)[1]:
         return ""
     return (f"other users of this machine can enter trial.workspace_root ({root}), so each workspace lies one folder deeper in it, in a closed "
             f"one: a path such as ../{beside[0]} does not lead from the workspace to what is in that folder. When the work needs such a "

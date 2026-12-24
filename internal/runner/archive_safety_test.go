@@ -252,7 +252,7 @@ func TestArchiveCopyOfAReadOnlyWorkspaceLandsWhereSuchARenameIsRefused(t *testin
 		t.Fatalf("the copy did not land: %q", message)
 	}
 	checkArchivedCopy(t, "run", runDir)
-	if info, err := os.Lstat(filepath.Join(runDir, "workspace")); err != nil || info.Mode().Perm() != 0o500 {
+	if info, err := os.Lstat(filepath.Join(runDir, "workspace")); err != nil || info.Mode().Perm() != 0o555 {
 		t.Fatalf("the copy does not have the original's mode: %v %v", info, err)
 	}
 	if !strings.Contains(message, "Nothing is lost") || lexists(filepath.Join(runDir, "workspace.partial")) {

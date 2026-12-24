@@ -45,20 +45,22 @@ class ClosedFolderTests(unittest.TestCase):
     def test_who_can_get_to_a_folder(self):
         with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
             os.chown(tmp, -1, os.getegid())   # on a Mac it has the group of the folder above
-            for mode, want in ((0o755, (True, True)), (0o750, (False, True)), (0o700, (False, False)), (0o2750, (False, False))):
+            for mode, want in ((0o755, (True, True)), (0o750, (False, os.getegid() != os.geteuid())), (0o700, (False, False)), (0o2750, (False, False))):
                 os.chmod(tmp, mode)
                 self.assertEqual(closed_folder.admits(tmp), want, oct(mode))
 
     def test_files_beside_a_deeper_workspace_are_said(self):
         with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
             os.chmod(tmp, 0o755)
+            spec = {"trial": {"workspace_root": tmp, "output_dir": tmp + "/out/x"}}
+            (Path(tmp) / "out").mkdir()
             (Path(tmp) / "0123456789").mkdir()
-            self.assertEqual(closed_folder.deeper(tmp), "")
+            self.assertEqual(closed_folder.deeper(spec), "")
             (Path(tmp) / "lib").mkdir()
-            self.assertIn("a path such as ../lib does not lead", closed_folder.deeper(tmp))
+            self.assertIn("a path such as ../lib does not lead", closed_folder.deeper(spec))
             for mode in (0o1777, 0o700):
                 os.chmod(tmp, mode)
-                self.assertEqual(closed_folder.deeper(tmp), "")
+                self.assertEqual(closed_folder.deeper(spec), "")
 
     def test_an_open_workspace_is_said(self):
         with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:   # every user can get there; TMPDIR on a Mac is closed

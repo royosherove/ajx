@@ -92,3 +92,37 @@ func TestParityImageUserThatCannotWrite(t *testing.T) {
 		})
 	}
 }
+
+// TestParityImageUserAfterThePull: Docker does not have the image before the run.
+// The word comes after the pull and before the worker starts, and stands beside
+// the verdict.
+func TestParityImageUserAfterThePull(t *testing.T) {
+	if runtime.GOOS != "linux" || os.Geteuid() == 0 {
+		t.Skip("all files belong to the caller, or the caller is root")
+	}
+	const id = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	for _, which := range []string{"py", "go"} {
+		dir := printedTrial(t, "true", "test -e made", "true", "[runner]\ntype = \"docker\"\nimage = \"img:1\"\n")
+		put(t, dir+"bin/docker", strings.ReplaceAll(`#!/bin/sh
+case "$1 $2" in
+"image inspect") test -e HERE/pulled || exit 1; case "$*" in *User*) echo 54321:54321 ;; *) echo sha256:one ;; esac ;;
+pull*) touch HERE/pulled ;;
+create*) echo `+id+` ;;
+start*) touch HERE/started ;;
+rm*) touch HERE/removed ;;
+"container inspect") test ! -e HERE/removed || { echo "Error: No such container: x" >&2; exit 1; }; case "$*" in *State*) echo '{"Status":"exited","ExitCode":0,"StartedAt":"2026-01-01T00:00:00Z"}' ;; *) echo sha256:one ;; esac ;;
+*) echo 1 ;;
+esac
+`, "HERE/", dir))
+		for path, mode := range map[string]os.FileMode{"bin/docker": 0o755, "fixture": 0o755} {
+			if err := os.Chmod(dir+path, mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out, _ := output(t, which, dir, "PATH="+dir+"bin:"+os.Getenv("PATH"), "run", "trial.toml", "--no-synthesis")
+		if !here(dir+"started") || strings.Count(out, "works as user 54321:54321, who cannot write in the workspace") != 1 ||
+			!strings.Contains(out, "failed (the worker's container worked as user 54321:54321") {
+			t.Errorf("%s: %s", which, out)
+		}
+	}
+}

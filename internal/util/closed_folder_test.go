@@ -49,7 +49,7 @@ func TestClosedModeFollowsTheFolderAround(t *testing.T) {
 		}
 	}
 	others, more := Admits(top)
-	for mode, want := range map[fs.FileMode][2]bool{0o755: {others, more}, 0o750: {false, more}, // the caller's own first group: on a Mac, everybody
+	for mode, want := range map[fs.FileMode][2]bool{0o755: {others, more}, 0o750: {false, more && os.Getegid() != os.Geteuid()}, // the caller's own first group: on a Mac, everybody
 		0o700: {}, 0o750 | fs.ModeSetgid: {}} {
 		if err := os.Chmod(top, mode); err != nil {
 			t.Fatal(err)

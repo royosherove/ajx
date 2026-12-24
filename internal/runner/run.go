@@ -411,6 +411,7 @@ func (r *Run) Ctx() *plugin.Ctx {
 		EnvironmentProfile:        r.EnvironmentProfile,
 		AgentConfigurationProfile: r.ConfigurationProfile,
 		Stray:                     r.noteStray,
+		Pulled:                    r.imagePulled,
 		EndsAll:                   r.endsAll,
 		Log:                       func(text string) { r.Log(fmt.Sprintf("[%s] %s", r.RunID, text)) },
 	}
@@ -804,7 +805,7 @@ func (r *Run) stagePrepare() error {
 			return err
 		}
 		if into != workspace {
-			if err := errors.Join(os.Chmod(into, 0o700), os.Rename(into, workspace)); err != nil {
+			if err := errors.Join(os.Chmod(into, 0o700), os.Remove(workspace), os.Rename(into, workspace)); err != nil {
 				return err
 			}
 		}
@@ -1128,6 +1129,14 @@ func (r *Run) imageUser(ctx *plugin.Ctx) string {
 	return warning
 }
 
+func (r *Run) imagePulled() {
+	if _, asked := r.State["image_user_problem"]; !asked {
+		if warning := r.imageUser(r.Ctx()); warning != "" {
+			r.Log(fmt.Sprintf("[%s] env warning: %s", r.RunID, warning))
+		}
+	}
+}
+
 // pyOrEmpty is str(value or "").
 func pyOrEmpty(v any) string {
 	if !util.Truthy(v) {
@@ -1205,13 +1214,6 @@ func (r *Run) stageExecute() error {
 		model = pyStr(r.Cell["model"])
 	}
 	r.Log(fmt.Sprintf("[%s] executing task with %s model=%s", r.RunID, r.Harness.Name(), model))
-	ctx.Pulled = func() { // no image, no answer in prepare
-		if _, asked := r.State["image_user_problem"]; !asked {
-			if warning := r.imageUser(ctx); warning != "" {
-				r.Log(fmt.Sprintf("[%s] env warning: %s", r.RunID, warning))
-			}
-		}
-	}
 	// Record what we can before launching so a crash mid-run still leaves a findable session.
 	planned := r.Harness.Plan(ctx)
 	requested := M{}
