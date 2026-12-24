@@ -17,7 +17,7 @@ func teardownStatus(dir string) string {
 	return util.S(util.Get(readJSON(dir+"own/runs/a-r1/state.json"), "teardown", "status"))
 }
 
-func output(t *testing.T, which, dir, variable string, args ...string) (string, int) {
+func outputWith(t *testing.T, which, dir, variable string, args ...string) (string, int) {
 	t.Helper()
 	argv := []string{goBin}
 	if which == "py" {
@@ -140,7 +140,7 @@ func TestParityOwedCleanupWithAnotherShell(t *testing.T) {
 			dir := printedTrial(t, "true", "true", "test -e HERE/online && OWN=x && LATER=${LATER:-y} && echo $OWN$STACK_NAME $LATER \\$NOT >> HERE/ran", "")
 			stack := "hunter-one"
 			run := func(which string, args ...string) result {
-				said, code := output(t, which, dir, "STACK_NAME="+stack, args...)
+				said, code := outputWith(t, which, dir, "STACK_NAME="+stack, args...)
 				return result{code: code, stdout: said}
 			}
 			run(first, "run", "trial.toml", "--no-synthesis")
