@@ -809,6 +809,9 @@ func (r *Run) stagePrepare() error {
 		}
 		r.State["fixture_in_git"] = util.InRepository(fixture)
 	}
+	if why := spec.LeadsBack(r.Spec, workspace, "setup"); why != "" {
+		return runtimeErr("%s; no [[setup]] and no worker was started", why)
+	}
 	ctx := r.Ctx()
 	var problems []string
 	if r.Auth != nil {
@@ -960,6 +963,9 @@ func (r *Run) stagePrepare() error {
 			if problem := util.S(res["error"]); problem != "" {
 				why = problem
 			}
+			if left := spec.LeadsBack(r.Spec, ctx.Workspace, "worker"); left != "" { // it may have asked for what was taken out
+				why += "; " + left
+			}
 			return runtimeErr("setup command failed: %s %s", PyRepr(cmd["run"]), why)
 		}
 		if r.EnvironmentProfile != nil && util.S(cmd["location"]) == "host" {
@@ -975,7 +981,7 @@ func (r *Run) stagePrepare() error {
 	if len(setupResults) > 0 {
 		setupDone()
 	}
-	if why := spec.LeadsBack(r.Spec, ctx.Workspace); why != "" {
+	if why := spec.LeadsBack(r.Spec, ctx.Workspace, "worker"); why != "" {
 		return runtimeErr("%s; the worker was not started", why)
 	}
 	var probes M
@@ -1356,8 +1362,8 @@ func (r *Run) stageVerify() (err error) {
 	results := []M{}
 	started := util.Now()
 	unknown := util.S(util.Get(r.State, "execute", "runner_problem")) // no end of the worker: nothing to judge
-	if unknown == "" { // a Meson build folder goes back to its source when meson.build changes
-		unknown = spec.LeadsBack(r.Spec, ctx.Workspace)
+	if unknown == "" {
+		unknown = spec.LeadsBack(r.Spec, ctx.Workspace, "check")
 	}
 	for i, check := range util.Maps(r.Spec["verify"]) {
 		settled := len(first) > 0 && !noVerdict(first[i])

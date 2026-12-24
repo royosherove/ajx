@@ -2124,6 +2124,8 @@ class Run(held_sign_in.Holder):
                 os.rename(into, paths["workspace"])
             owncopy.own_copy(self.spec, paths["workspace"], links=not self.environment_profile)
             self.state["fixture_in_git"] = util.in_repository(self.spec["task"]["fixture_dir"])
+        if why := waysback.leads_back(self.spec, paths["workspace"], "setup"):
+            raise RuntimeError(f"{why}; no [[setup]] and no worker was started")
         ctx = self.ctx()
         problems = known_values.plugin_text(self.auth.problems())
         if problems and self.environment_profile:
@@ -2183,7 +2185,8 @@ class Run(held_sign_in.Holder):
                                                                "stopped_at", "stdout", "stderr", "location")})
                     write_record(self.run_dir / "setup.json", setup_results)
                     if res["exit_code"] != 0:
-                        raise RuntimeError(f"setup command failed: {cmd['run']!r} exit={res['exit_code']}")
+                        left = waysback.leads_back(self.spec, ctx["workspace"], "worker")   # it may have asked for what was taken out
+                        raise RuntimeError(f"setup command failed: {cmd['run']!r} exit={res['exit_code']}{left and '; ' + left}")
                     if self.environment_profile and cmd["location"] == "host":
                         self.runner.restore_worker_ownership(ctx)
         finally:   # also when one fails
@@ -2191,7 +2194,7 @@ class Run(held_sign_in.Holder):
             if not missing:
                 self._note_sign_ins(places)
         write_record(self.run_dir / "setup.json", setup_results)
-        if why := waysback.leads_back(self.spec, ctx["workspace"]):
+        if why := waysback.leads_back(self.spec, ctx["workspace"], "worker"):
             raise RuntimeError(f"{why}; the worker was not started")
         if self.environment_profile:
             report = self.state.get("environment_report") or {}
@@ -2464,7 +2467,7 @@ class Run(held_sign_in.Holder):
         first, refusal = self._check_again()
         if refusal:
             raise RuntimeError(refusal)
-        leads_back = waysback.leads_back(self.spec, ctx["workspace"])  # a Meson build folder does when meson.build changes
+        leads_back = waysback.leads_back(self.spec, ctx["workspace"], "check")
         for i, check in enumerate(self.spec["verify"]):
             settled = first and not _no_verdict(first[i])
             if settled and not first[i].get("left_running"):
@@ -4477,8 +4480,8 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
             problems += specmod.missing_mounts(spec, cell)
         if problems:
             found.append(f"cell {cell['id']}: {'; '.join(problems)}")
-    if begins and not spec["setup"]:   # else asked again after it, in prepare
-        found += [f.text for f in waysback.starting_files(spec) if f.stops]
+    if begins:   # without early: asked again after [[setup]], in prepare
+        found += [f.text for f in waysback.starting_files(spec) if f.early or f.stops and not spec["setup"]]
     if found:
         raise specmod.SpecError("; ".join(sorted(set(found))))
 
