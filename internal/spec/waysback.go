@@ -876,7 +876,7 @@ func (b *waysBack) projectNames(rel string) []string {
 		for _, line := range strings.Split(strings.TrimPrefix(smallText(filepath.Join(b.fixture, rel, file)), "\ufeff"), "\n") {
 			value := ""
 			if m := tableLine.FindStringSubmatch(line); m != nil {
-				table, next = m[1], false
+				table, next = strings.Trim(m[1], " \t\"'"), false
 			} else if m := nameLine.FindStringSubmatch(line); m != nil && ownName[strings.TrimPrefix(table+"."+m[1], ".")] {
 				value = m[2]
 				next = strings.TrimSpace(value) == ""
@@ -889,12 +889,15 @@ func (b *waysBack) projectNames(rel string) []string {
 		}
 	}
 	text := smallText(filepath.Join(b.fixture, rel, "setup.py"))
+	asked := map[string]bool{"": true}
 	for _, m := range nameArgument.FindAllStringSubmatch(text, -1) {
-		if m[1] == "" { // Extension(name=...) names another thing
-			names = append(names, plainName(m[2]))
+		if m[1] != "" { // Extension(name=...) names another thing
+			continue
 		}
-		if m[3] != "" {
-			for _, set := range regexp.MustCompile(`(?m)^`+m[3]+`\b[^=\n]*=[ \t]*\(?u?["']([\w.-]+)`).FindAllStringSubmatch(text, -1) {
+		names = append(names, plainName(m[2]))
+		if !asked[m[3]] {
+			asked[m[3]] = true
+			for _, set := range regexp.MustCompile(`(?m)^[ \t]*`+m[3]+`\b[^=\n]*=[ \t]*\(?[ \t\r\n]*[ur]?["']([\w.-]+)`).FindAllStringSubmatch(text, -1) {
 				names = append(names, plainName(set[1]))
 			}
 		}
@@ -999,10 +1002,10 @@ var (
 	unquoted      = strings.NewReplacer(`\`, "", `"`, "", "'", "")
 	metadataName  = regexp.MustCompile(`(?m)^Name:[ \t]*([\w.-]+)`)
 	nameParts     = regexp.MustCompile(`[-_.]+`)
-	tableLine     = regexp.MustCompile(`^[ \t]*\[+[ \t]*["']?([^\]"',]*?)["']?[ \t]*\]+[ \t\r]*(?:#.*)?$`)
+	tableLine     = regexp.MustCompile(`^[ \t]*\[+([^\],]*)\]+[ \t\r]*(?:#.*)?$`)
 	nameLine      = regexp.MustCompile(`^[ \t]*["']?([\w.-]*(?:name|module))["']?[ \t]*[=:](.*)`)
 	nameValue     = regexp.MustCompile(`^[ \t]*["']?([\w.-]+)["']?[ \t\r]*(?:[#;].*)?$`)
-	nameArgument  = regexp.MustCompile(`(\bExtension[ \t\r\n]*\([ \t\r\n]*)?\bname[ \t\r\n]*=[ \t\r\n]*(?:\(?u?["']([\w.-]+)|([A-Za-z_]\w*))`)
+	nameArgument  = regexp.MustCompile(`(\w*Extension[ \t\r\n]*\([ \t\r\n]*)?(?:\bname[ \t\r\n]*=|["']name["'][ \t\r\n]*:)[ \t\r\n]*(?:\(?[ \t\r\n]*[ur]?["']([\w.-]+)|([A-Za-z_]\w*))`)
 	ownName       = map[string]bool{"project.name": true, "tool.poetry.name": true, "tool.flit.metadata.module": true, "tool.flit.metadata.dist-name": true, "metadata.name": true}
 	cfgHome       = regexp.MustCompile(`(?m)^home[ \t]*=[ \t]*(/.*?)[ \t\r]*$`)
 	cfgSystem     = regexp.MustCompile(`(?mi)^include-system-site-packages[ \t]*=[ \t]*true`)

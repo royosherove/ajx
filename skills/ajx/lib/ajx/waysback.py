@@ -466,7 +466,7 @@ class _WaysBack:
             for line in small_text(os.path.join(self.fixture, rel, file)).removeprefix("\ufeff").split("\n"):
                 value = ""
                 if found := TABLE_LINE.match(line):
-                    table, below = found[1], False
+                    table, below = found[1].strip(" \t\"'"), False
                 elif (found := NAME_LINE.match(line)) and f"{table}.{found[1]}".removeprefix(".") in OWN_NAME:
                     value = found[2]
                     below = not value.strip()
@@ -475,11 +475,10 @@ class _WaysBack:
                 if found := NAME_VALUE.match(value):
                     names.add(_plain_name(found[1]))
         text = small_text(os.path.join(self.fixture, rel, "setup.py"))
-        for other, name, variable in NAME_ARGUMENT.findall(text):
-            if name and not other:   # Extension(name=...) names another thing
-                names.add(_plain_name(name))
-            if variable:
-                names.update(map(_plain_name, re.findall(rf"""^{variable}\b[^=\n]*=[ \t]*\(?u?["']([\w.-]+)""", text, re.M | re.A)))
+        found = [(name, variable) for other, name, variable in NAME_ARGUMENT.findall(text) if not other]   # Extension(name=...) names another thing
+        names.update(_plain_name(name) for name, _ in found if name)
+        for variable in {variable for _, variable in found if variable}:
+            names.update(map(_plain_name, re.findall(rf"""^[ \t]*{variable}\b[^=\n]*=[ \t]*\(?[ \t\r\n]*[ur]?["']([\w.-]+)""", text, re.M | re.A)))
         return names
 
     def add(self, file, cures, why, cure):
@@ -493,10 +492,10 @@ class _WaysBack:
                                        bool(cures and re.search(cures, self.setup)), not cures))
 
 
-TABLE_LINE = re.compile(r"""[ \t]*\[+[ \t]*["']?([^\]"',]*?)["']?[ \t]*\]+[ \t\r]*(?:#.*)?\Z""")
+TABLE_LINE = re.compile(r"[ \t]*\[+([^\],]*)\]+[ \t\r]*(?:#.*)?\Z")
 NAME_LINE = re.compile(r"""[ \t]*["']?([\w.-]*(?:name|module))["']?[ \t]*[=:](.*)""", re.A)
 NAME_VALUE = re.compile(r"""[ \t]*["']?([\w.-]+)["']?[ \t\r]*(?:[#;].*)?\Z""", re.A)
-NAME_ARGUMENT = re.compile(r"""(\bExtension[ \t\r\n]*\([ \t\r\n]*)?\bname[ \t\r\n]*=[ \t\r\n]*(?:\(?u?["']([\w.-]+)|([A-Za-z_]\w*))""", re.A)
+NAME_ARGUMENT = re.compile(r"""(\w*Extension[ \t\r\n]*\([ \t\r\n]*)?(?:\bname[ \t\r\n]*=|["']name["'][ \t\r\n]*:)[ \t\r\n]*(?:\(?[ \t\r\n]*[ur]?["']([\w.-]+)|([A-Za-z_]\w*))""", re.A)
 OWN_NAME = ("project.name", "tool.poetry.name", "tool.flit.metadata.module", "tool.flit.metadata.dist-name", "metadata.name")
 ODD = "".join(map(chr, range(0xdc80, 0xdd00)))   # ninja puts a number behind each path
 NOTE = "# ajx took out what was in"
