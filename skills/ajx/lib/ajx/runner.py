@@ -2529,7 +2529,7 @@ class Run(held_sign_in.Holder):
                 res = {**res, "passed": False, "not_made": True, "detail":
                        "could not check: before it was asked, what the worker or its setup left had been ended or cleaned up (by ajx, or by a restart), "
                        f"so it means nothing that it {'passed' if res['passed'] else 'failed'} ({res['detail']})"}
-            if asked and not res["passed"] and not res.get("not_made") and not errors and compose_left.docker_doubt(self, ctx):
+            if asked and not res["passed"] and not res.get("not_made") and not errors and compose_left.docker_doubt(self, check, ctx):
                 res = {**res, "passed": False, "not_made": True, "detail":
                        f"could not check: it was asked in the saved folder, where docker compose looks for another project and a container can miss the files, so it means nothing that it failed ({res['detail']})"}
             results.append({"name": name, "type": check["type"], "scope": check.get("scope"), "definition": definition,
@@ -3118,9 +3118,10 @@ class Run(held_sign_in.Holder):
 
     def _asked_again(self, ctx):
         """All commands of a cleanup ended well, and only what docker still had kept it from being confirmed: docker is asked
-        again, and no command is repeated."""
+        again, and no command is repeated. (Not after a cleanup beside a silent docker: what it was to remove can be there still.)"""
         before = self.state.get("teardown") or {}
-        if not before.get("left_behind") or any(before.get(key) for key in ("failed", "auth_errors", "still_running", "owed")):
+        known = before.get("left_behind") or ""
+        if not known or known.startswith("docker did not answer") or any(before.get(key) for key in ("failed", "auth_errors", "still_running", "owed")):
             return False
         try:
             saved = read_json(self.run_dir / "teardown.json", []) or []
@@ -3130,7 +3131,10 @@ class Run(held_sign_in.Holder):
         if any(cmd["run"] not in ran for cmd in self.spec["teardown"]):
             return False
         self._ensure_worker_stopped()
-        if left := compose_left.left(self, ctx):
+        left, answered = compose_left.left(self, ctx)
+        if not answered:
+            self.log(f"[{self.run_id}] cleanup is not confirmed: docker does not answer now. Before, {known}")
+        elif left:
             before["left_behind"] = left
             self.log(f"[{self.run_id}] cleanup is not confirmed: {left}")
         else:
@@ -3227,7 +3231,7 @@ class Run(held_sign_in.Holder):
         summary = envcheck.teardown_summary(results, len(self.spec["teardown"]), ran)
         if owed and summary["status"] == "ok":
             summary["status"] = (earlier or {}).get("status") or "skipped"
-        if ran and self.spec["teardown"] and "own_done" not in extra and (left := compose_left.left(self, ctx)):
+        if ran and self.spec["teardown"] and "own_done" not in extra and (left := compose_left.left(self, ctx)[0]):
             summary.update(left_behind=left, status="failed" if summary["status"] == "ok" else summary["status"])
             self.log(f"[{self.run_id}] cleanup is not confirmed: {left}")
         self.state["teardown"] = summary

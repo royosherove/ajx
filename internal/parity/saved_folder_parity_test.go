@@ -84,10 +84,10 @@ func TestParityOwedComposeCleanup(t *testing.T) {
 	for name, c := range map[string]struct{ up, down, told string }{
 		"plain":            {"docker compose up", "docker compose down", "OWN"},
 		"a script":         {"docker compose up", "sh HERE/down.sh", "OWN"},
-		"no answer":        {"docker compose up", "docker compose down && touch HERE/silent", "docker did not answer"},
+		"no answer":        {"docker compose up", "(docker compose down || true)", "docker did not answer"},
 		"its own name":     {"docker compose -p mine up", "docker compose -p mine down", ""},
 		"nothing removes":  {"docker compose -p mine up", "true", "of the project mine; others can use"},
-		"no docker at all": {"true", "touch HERE/silent", ""},
+		"no docker at all": {"true", "true", ""},
 	} {
 		for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
 			t.Run(name+" "+order[0], func(t *testing.T) {
@@ -100,6 +100,10 @@ func TestParityOwedComposeCleanup(t *testing.T) {
 					t.Fatalf("the first run: %v", state["teardown"])
 				}
 				put(t, dir+"online", "")
+				silent, runs := name == "no answer" || name == "no docker at all", "ran\n"
+				if silent {
+					put(t, dir+"silent", "")
+				}
 				said, _ := outputWith(t, order[1], dir, path, printedCleanup...) // it exits 1 in any case: this trial has no reporter
 				if c.told == "" {
 					if teardownStatus(dir) != "ok" || strings.Contains(said, "not confirmed") {
@@ -109,9 +113,12 @@ func TestParityOwedComposeCleanup(t *testing.T) {
 				}
 				remove := "docker compose -p " + own + " down -v"
 				told := strings.ReplaceAll(c.told, "OWN", "`"+remove+"`")
+				if silent { // what the cleanup was to remove can be there still: it runs again
+					runs = "ran\nran\n"
+				}
 				again, _ := outputWith(t, order[0], dir, path, printedCleanup...) // docker is asked, nothing is repeated
 				ran, _ := os.ReadFile(dir + "ran")
-				if teardownStatus(dir) != "failed" || !strings.Contains(said, told) || !strings.Contains(again, told) || string(ran) != "ran\n" {
+				if teardownStatus(dir) != "failed" || !strings.Contains(said, told) || !strings.Contains(again, told) || string(ran) != runs {
 					t.Errorf("%s, ran %q\n%s%s", teardownStatus(dir), ran, said, again)
 				}
 				for _, which := range order {
@@ -121,12 +128,20 @@ func TestParityOwedComposeCleanup(t *testing.T) {
 						t.Errorf("%s status or the report does not say it:\n%s%s", which, status, page)
 					}
 				}
+				put(t, dir+"silent", "") // no answer is no "gone"
+				outputWith(t, order[1], dir, path, printedCleanup...)
+				if teardownStatus(dir) != "failed" {
+					t.Errorf("a silent docker: %s", teardownStatus(dir))
+				}
 				_ = os.Remove(dir + "silent")
+				if silent {
+					runs += "ran\nran\n"
+				}
 				if remove = strings.Replace(remove, own+" down", map[bool]string{true: "mine", false: own}[projects() > 0 && here(dir+"projects/mine")]+" down", 1); exec.Command(dir+"bin/docker", strings.Fields(remove)[1:]...).Run() != nil || projects() != 0 {
 					t.Fatalf("%d projects are left", projects())
 				}
 				said, _ = outputWith(t, order[1], dir, path, printedCleanup...)
-				if ran, _ = os.ReadFile(dir + "ran"); teardownStatus(dir) != "ok" || string(ran) != "ran\n" || !here(dir+"projects/other") {
+				if ran, _ = os.ReadFile(dir + "ran"); teardownStatus(dir) != "ok" || string(ran) != runs || !here(dir+"projects/other") {
 					t.Errorf("after the removal: %s, ran %q\n%s", teardownStatus(dir), ran, said)
 				}
 			})
@@ -144,6 +159,7 @@ func TestParityOwedDockerCheck(t *testing.T) {
 				dir, path, _ := composeTrial(t, c[0], "test -e HERE/second || { touch HERE/at; sleep 30; }; "+c[1], "true")
 				data, _ := os.ReadFile(dir + "trial.toml") // without a cleanup: after one, no check is asked again
 				put(t, dir+"trial.toml", strings.Replace(string(data), "[[teardown]]\nrun = '''true'''\n", "", 1))
+				put(t, dir+"fixture/compose.yaml", "services: {}\n") // the product's own says nothing about a check
 				cmd := startCLIWith(t, order[0], dir, path, "run", "trial.toml", "--no-synthesis")
 				appears(t, dir+"at")
 				_ = cmd.Process.Signal(syscall.SIGINT)

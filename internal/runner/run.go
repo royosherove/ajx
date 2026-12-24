@@ -1764,7 +1764,7 @@ func (r *Run) stageTeardown() error {
 		summary["status"] = before
 	}
 	if ran && !ownDone && len(teardown) > 0 {
-		if left := r.composeLeft(ctx); left != "" {
+		if left, _ := r.composeLeft(ctx); left != "" {
 			if summary["left_behind"] = left; summary["status"] == "ok" {
 				summary["status"] = "failed"
 			}
