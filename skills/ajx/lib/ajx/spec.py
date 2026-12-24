@@ -233,6 +233,34 @@ def as_today(spec, saved):
     return _map_texts(saved, lambda t: texts.get(t, t)) if texts else saved
 
 
+def today(spec):
+    """What the trial says now of the task prompt and the named profiles, however it was loaded: a load for a cleanup
+    takes them from the saved plan. "prompt_sha256" is None when the file cannot be read; "<table>_problem" says why a
+    run cannot use the profiles."""
+    return spec.get("_today") or {
+        "prompt": spec["task"]["prompt_path"], "prompt_sha256": spec["task"]["prompt_sha256"],
+        "environments": spec.get("environments") or {}, "agent_configurations": spec.get("agent_configurations") or {}}
+
+
+def _today(raw, base):
+    from . import agent_configuration, environments
+    now = {"prompt": None, "prompt_sha256": None}
+    try:
+        now["prompt"] = str((base / raw["task"]["prompt_file"]).resolve())
+        now["prompt_sha256"] = sha256_file(now["prompt"])
+    except (OSError, ValueError, TypeError, RuntimeError):
+        pass
+    for key, module in (("environments", environments), ("agent_configurations", agent_configuration)):
+        if not isinstance(raw.get(key, {}), dict):
+            now[f"{key}_problem"] = f"{key} must contain named profile tables"
+            continue
+        try:
+            now[key] = module.normalize_profiles(raw.get(key, {}), base)
+        except (TypeError, ValueError, OSError) as exc:
+            now[f"{key}_problem"] = str(exc)
+    return now
+
+
 def _load(path, raw, cleanup_only, readiness, starts, output=None):
     base = path.parent
 
@@ -396,6 +424,8 @@ def _load(path, raw, cleanup_only, readiness, starts, output=None):
         "_cleanup_only": cleanup_only,
         "_own_output_dir": own,
         "_output_name": output_name(path, written),
+        # the cleanup works with what is saved; what the trial says today is only compared
+        "_today": _today(raw, base) if saved_profiles is not None else None,
     }
 
     seen = set()

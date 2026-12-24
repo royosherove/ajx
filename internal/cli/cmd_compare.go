@@ -311,7 +311,11 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 			}
 		}
 	}
+	// true: every condition was compared and is the same. false: one is another. null: ajx cannot tell.
 	doc["fair"], doc["differences"], doc["not_checked"] = len(differences) == 0, differences, strs(unchecked)
+	if len(differences) == 0 && (len(unchecked) > 0 || len(sides["before"]) == 0 || len(sides["after"]) == 0) {
+		doc["fair"] = nil
+	}
 	doc["not_compared"] = strs(compare.NotCompared)
 
 	code := 0
@@ -423,7 +427,7 @@ func cmdCompare(ns *Namespace) (int, error) {
 		emitJSON(doc)
 		return code, nil
 	}
-	if doc["fair"] != true {
+	if doc["fair"] == false {
 		var what []string
 		for _, d := range util.Maps(doc["differences"]) {
 			what = append(what, util.S(d["what"]))

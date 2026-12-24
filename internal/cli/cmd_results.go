@@ -19,6 +19,7 @@ const (
 	resultsTopAsks  = 3
 	resultsTitleMax = 120
 	resultsCheckMax = 160
+	resultsNoteMax  = 400  // what makes a check's answer doubtful, as in status
 	resultsLeftMax  = 1200 // what may still run, with the paths and commands that end it
 	resultsIDMax    = 40
 	resultsEvidence = 8
@@ -212,6 +213,12 @@ func resultsDoc(path string) (int, util.M, error) {
 		if names := util.Strings(s["checks_without_program"]); len(names) > 0 {
 			run["checks_without_program"] = s["checks_without_program"]
 			problems = append(problems, cut("a program was not found, so the verdict may say nothing about the work, in checks: "+strings.Join(names, ", "), resultsCheckMax))
+		}
+		if notes := util.Strings(s["check_notes"]); len(notes) > 0 { // beside the verdict, which stands
+			run["check_notes"] = s["check_notes"]
+			for _, note := range notes {
+				problems = append(problems, "check "+cut(note, resultsNoteMax))
+			}
 		}
 		if len(problems) > resultsProblems {
 			problems = append(problems[:resultsProblems:resultsProblems], fmt.Sprintf("and %d more", len(problems)-resultsProblems))

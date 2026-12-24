@@ -822,6 +822,9 @@ def matrix_body(spec, rows, cells, consistency, registers, markdown, clusters=No
             out.append('<div class="notice bad">Review incomplete. Do not interpret an empty register as a clean run.</div>')
         if row.get("teardown") in ("failed", "auth_errors", "skipped", "unfinished"):
             out.append(f'<div class="notice bad">Cleanup not confirmed. <a href="{prefix}teardown.json">Inspect cleanup</a>.</div>')
+        elif row.get("cleanup_not_confirmed"):   # it never ended, so it has no record
+            out.append(f'<div class="notice bad">Cleanup not confirmed: {esc(row["cleanup_not_confirmed"])}. Resources may still exist; '
+                       '<code>ajx status</code> says what is left now.</div>')
         out.append(environment_cleanup_notice(row, prefix))
         if row.get("worker_problem") and row.get("verified") != "worker_failed":
             out.append(f'<div class="notice warn">Before the checks failed, {esc(row["worker_problem"])}: they judged only '

@@ -318,7 +318,11 @@ program it was waiting for. `trial.workspace_root` and `trial.output_dir`
 must be folders a run can write to (also with `--offline`), and `doctor` names
 what a run would refuse in the output folder, with the run's own words: a file AJX
 did not write under a name it writes, an attempt's folder without its `state.json`,
-attempts older than a changed file or setting, or another `ajx` at work there. Only the Go CLI
+attempts older than a changed file or setting, or another `ajx` at work there. It also says when a run
+would start no worker there: an attempt whose `[[setup]]` had begun and did not finish is never set up
+twice, so `doctor` is `NOT READY` and names the way on (a new `output_dir`, or that attempt's folder
+deleted once its cleanup is done), as `status` does. With other attempts left to run it says so in one
+line and stays ready. Only the Go CLI
 checks its coordinator and names Python plugins it cannot load.
 `doctor --offline` checks configuration only. It runs no sign-in, model or task
 identity, preflight or container-engine command, prints one `SKIPPED (--offline)`
@@ -383,10 +387,10 @@ changes the exit code.
 |---|---|
 | `docs --json` | `topics[]` (`topic`, `path`), `source`, `quickstart`; with a topic: `topic`, `source`, `content` |
 | `validate --json` | `ok`, `trial` (`id`, `product`, `path`, `sha256`), `prompt` (`path`, `sha256`), `runs[]` (`run_id`, `cell`, `repetition`, `harness`, `model`, `config`, `auth`, `environment`, `agent_configuration`, `backend`), `verify_checks`, `setup`, `teardown`, `preflight`, `identity_cmd_set`, `output_dir`, `warnings[]` (`cell`, `text`), `notes[]` (to know, nothing to accept), `profiles[]`, `advice[]` (`id`, `state`: `done` or `todo`, `title`, `text`, `fix`: null, or the `file` to edit and the `change` to make), `lines[]` |
-| `doctor --json` | `ready`, `exit_code`, `harnesses[]` (`name`, `checked`: host, environment, runner or container, `installed`, `version`, `verified_live`, `resume`, `reporter`, `clean`, `telemetry`), `reporter` (`harness`, `model`, `auth`, `problems[]`), `cells[]` (`auth`, `auth_identity`, `task_identity`, `default_aws_identity`, `aws_profile_source`, `configuration`, `shell_startup`, `aws_settings_sources`, `warnings[]`, `problems[]`, `runner`, or for environment profiles `backend`, `backend_prerequisites`, `mount_probe`), `command_environments[]` (`cells`, `task_identity`, `preflight[]`, `warnings[]`), `verify[]`, `codex_sign_ins[]` (`file`, `used_by[]`, `copied_for[]`), `unchecked[]`, `runner_warnings[]` (a runner prefix ajx cannot judge), `sign_ins_not_proven[]`, `lines[]`; with `--offline` also `offline`, `config_ok`, `skipped[]` (`scope`, `check`, `name`, `reason`) |
-| `status --json` | `ok`, `exit_code`, `output_dir`, `stages[]`, `runs[]` (`run_id`, `dir`, `stages` (stage to status), `marks[]`, `verified`, `worker_problem` (why the worker did not end well, or `null`), `output_lost` (what the disk did not take of the worker's output, or `null`), `checks_with_auth_errors[]`, `teardown_status`, `cleanup_confirmed`, `started` (false for a planned run with no stage yet), `abandoned` (`null`, or `stage`, `worker`: `runs`, `child_runs`, `ended`, `unknown` or `not_started`, `left[]`: what still runs, as `12 (node)`, `cleanup`: `not_run`, `cut` or `ran`, and `text`: the ajx that ran this attempt is gone in the middle of that stage), `stage_errors[]`, and `events[]` with `--tail N`), `cleanup_not_confirmed[]`, `changed_since[]` (what changed after the attempts were made; `null` when that is not known), `unsure_since[]` and, when recorded, `product_versions[]` and `images[]` (of the docker runner, with their ids) |
-| `results --json` | `ok`, `exit_code` (as `status`), `summary`, `output_dir`, `index`, `run_files[]` (report file names under `runs/<run_id>/`), `runs[]` (`run_id`, `state`: `finished`, `running`, `interrupted`, `error`, `unfinished` or `not_started`; `verified`, `cleanup`, `cleanup_confirmed`, `review_status`, `asks_total`, `asks[]`: the first three with `id`, `title`, `status`, `evidence[]`, `recheck`; `problems[]`, `missing_files[]` and `checks_with_auth_errors[]` only when not empty), `cleanup_not_confirmed[]`, `changed_since[]`, `unsure_since[]`, `product_versions[]` (what the product was when the attempts ran) and `images[]` only when not empty |
-| `compare --json` | `ok`, `exit_code`, `before` and `after` (`path`, `attempts`, `asks`: distinct asks, `null` when unknown; `runs[]`: `run_id`, `state`, `asks_known`, `asks`, `verified`, `verified_doubt` (what stands beside the outcome, or `null`), `harness`, `model`, `product_version`), `fair`, `differences[]` (`what`, `before[]`, `after[]`), `not_checked[]`, `not_compared[]`, `warnings[]`, `asks` (`compared`, `counts.before`: `gone`, `still_there`, `may_be_same`; `counts.after`: `new`, `still_there`, `may_be_same`; `gone[]` and `new[]`: asks with `id`, `run_id`, `title`, `requested_behavior`, `recheck`, `attempts`, `seen_in[]`; `still_there[]` and `may_be_same[]`: pairs with `before`, `after`, `title_similarity`, `behavior_similarity`, `overall_similarity`, and for a doubtful pair `before_also_still_there`, `after_also_still_there`), `measured` (`attempts`, `verified`: per side `attempts`, `recorded`, `succeeded`; `metrics[]`: `name`, `before` and `after` with `values[]` and `median`, `change`), `caveats[]` |
+| `doctor --json` | `ready`, `exit_code`, `harnesses[]` (`name`, `checked`: host, environment, runner or container, `installed`, `version`, `verified_live`, `resume`, `reporter`, `clean`, `telemetry`), `reporter` (`harness`, `model`, `auth`, `problems[]`), `cells[]` (`auth`, `auth_identity`, `task_identity`, `default_aws_identity`, `aws_profile_source`, `configuration`, `shell_startup`, `aws_settings_sources`, `warnings[]`, `problems[]`, `runner`, or for environment profiles `backend`, `backend_prerequisites`, `mount_probe`), `command_environments[]` (`cells`, `task_identity`, `preflight[]`, `warnings[]`), `verify[]`, `codex_sign_ins[]` (`file`, `used_by[]`, `copied_for[]`), `unchecked[]`, `runner_warnings[]` (a runner prefix ajx cannot judge), `never_started[]` (attempts whose worker a run never starts, with the way on; only when there are some), `sign_ins_not_proven[]`, `lines[]`; with `--offline` also `offline`, `config_ok`, `skipped[]` (`scope`, `check`, `name`, `reason`) |
+| `status --json` | `ok`, `exit_code`, `output_dir`, `stages[]`, `runs[]` (`run_id`, `dir`, `stages` (stage to status), `marks[]`, `verified`, `worker_problem` (why the worker did not end well, or `null`), `output_lost` (what the disk did not take of the worker's output, or `null`), `checks_with_auth_errors[]`, `check_notes[]` (what makes a check's answer say something else than it seems to), `teardown_status`, `cleanup_confirmed`, `started` (false for a planned run with no stage yet), `abandoned` (`null`, or `stage`, `worker`: `runs`, `child_runs`, `ended`, `unknown` or `not_started`, `left[]`: what still runs, as `12 (node)`, `cleanup`: `not_run`, `cut` or `ran`, and `text`: the ajx that ran this attempt is gone in the middle of that stage), `never_started` (why `ajx run` never starts its worker, with the way on, or `null`), `stage_errors[]`, and `events[]` with `--tail N`), `cleanup_not_confirmed[]`, `changed_since[]` (what changed after the attempts were made; `null` when that is not known), `unsure_since[]` and, when recorded, `product_versions[]` and `images[]` (of the docker runner, with their ids) |
+| `results --json` | `ok`, `exit_code` (as `status`), `summary`, `output_dir`, `index`, `run_files[]` (report file names under `runs/<run_id>/`), `runs[]` (`run_id`, `state`: `finished`, `running`, `interrupted`, `error`, `unfinished` or `not_started`; `verified`, `cleanup`, `cleanup_confirmed`, `review_status`, `asks_total`, `asks[]`: the first three with `id`, `title`, `status`, `evidence[]`, `recheck`; `problems[]`, `missing_files[]`, `check_notes[]` and `checks_with_auth_errors[]` only when not empty), `cleanup_not_confirmed[]`, `changed_since[]`, `unsure_since[]`, `product_versions[]` (what the product was when the attempts ran) and `images[]` only when not empty |
+| `compare --json` | `ok`, `exit_code`, `before` and `after` (`path`, `attempts`, `asks`: distinct asks, `null` when unknown; `runs[]`: `run_id`, `state`, `asks_known`, `asks`, `verified`, `verified_doubt` (what stands beside the outcome, or `null`), `harness`, `model`, `product_version`), `fair` (`true`: every condition was compared and is the same; `false`: one differs; `null`: none is known to differ, and what is in `not_checked[]` could), `differences[]` (`what`, `before[]`, `after[]`), `not_checked[]`, `not_compared[]`, `warnings[]`, `asks` (`compared`, `counts.before`: `gone`, `still_there`, `may_be_same`; `counts.after`: `new`, `still_there`, `may_be_same`; `gone[]` and `new[]`: asks with `id`, `run_id`, `title`, `requested_behavior`, `recheck`, `attempts`, `seen_in[]`; `still_there[]` and `may_be_same[]`: pairs with `before`, `after`, `title_similarity`, `behavior_similarity`, `overall_similarity`, and for a doubtful pair `before_also_still_there`, `after_also_still_there`), `measured` (`attempts`, `verified`: per side `attempts`, `recorded`, `succeeded`; `metrics[]`: `name`, `before` and `after` with `values[]` and `median`, `change`), `caveats[]` |
 | `run --json` | `ok`, `exit_code`, `output_dir`, `matrix_report`, `markdown`, `order[]`, `status` (the `status --json` document); with `--dry-run`, `plan` (the matrix plan) and `warnings[]` (`cell`, `text`) |
 | `report --json` | `index`, `matrix_markdown`, `matrix_json`, `runs_rendered[]`, `synthesis`, `changed_since[]` |
 | `export --json` | `run_id`, `dest`, `files[]`, `replacements` (label to count), `replacement_order[]`, `warnings[]`, `changed_since[]` (as `status`; not with `--ask`); with `--ask ASK-001 --format issue` (one ask as `<dest>/ASK-001-issue.md`, a Markdown text for a tracker or a coding agent) also `ask_id`, `format`, `masked` (kind to count) and `masked_order[]`. That text is masked by pattern only (private keys, tokens and passwords, account and user names, home folders, e-mail addresses): the count goes to standard error. Every pattern can miss a secret, so the text says so at its top and must be read before it is pasted anywhere. What is hidden: the value that belongs to a name such as password, token, secret or key, however the two are written (`NAME=VALUE`, a flag, a "value" field beside a "name" field, the lines under a name, a table column, an XML element, a Kubernetes Secret, an SQL statement); a word that looks like a secret (letters and digits mixed) near such a name or in what a command that names one printed; common token shapes; the password argument of everyday tools (`mysql -pVALUE`, `redis-cli -a VALUE`, `vault login VALUE`); a value sent to a login command's input; and the same value again elsewhere in the text. This also hides some harmless words near such names. Not covered: a password made of letters alone, or that reads like words, in a sentence, or where it stands again with no name; a random value of lowercase letters and digits alone (`openssl rand -hex 32`) with no name near it; and a password that a tool AJX does not know takes without a name. AJX never files it |
@@ -473,6 +477,9 @@ value, the first line says so (`fair` is `false`): such a pair is not a
 fair compare. So it does when the attempts of one side ran side by side
 (`parallel`) and those of the other did not: then the times have no `change`,
 because attempts that run at the same time can slow each other down.
+Where the record does not say which model ran (its transcript is on another machine, behind `ssh` for
+example), the models that were asked for are compared: `model asked for`. A condition that could not be
+compared is in `not_checked[]`, and `fair` is then `null`, never `true`.
 The two output folders' records
 also tell whether the `[env]` values, the worker's command, `shell_startup` (not applied in an environment), the setup and task
 inputs and your own agent folders (`~/.kiro/skills`) were others; ajx says only that they
@@ -671,7 +678,7 @@ counts as success.
 | `plan` | `sha256` (the plan ID the AJX Console approves: trial file, task prompt, starting files and the trial's plugins; `null` when those files are too large to fingerprint, over 2000 files or 64 MB), `runs[]`, `cells[]`, `verify_checks`, `only_cells[]` |
 | `policy` | the effective policy and the file's `path` and `sha256` |
 | `validate`, `doctor` | their warnings and output lines; doctor's `ready` and `file` |
-| `runs[]` | per planned attempt: `run_id`, `cell`, `repetition`, `harness`, `model`, `outcome` (`passed`, `failed`, `missing`, `error`, `interrupted`, `untrusted`, `not_run`, `worker_failed`, `check_cut`), `worker_problem` (why the worker did not end well, or `null`), `stages`, `stage_errors[]`, `execute_seconds`, `verification` (`outcome`, `passed`, `total`, `checks[]`, `checks_with_auth_errors[]`, `checks_without_program[]`), `cleanup` (`status`, `confirmed`), `report_complete`, `artifacts` (report, journey, asks, run/verify/state JSON, measurements) |
+| `runs[]` | per planned attempt: `run_id`, `cell`, `repetition`, `harness`, `model`, `outcome` (`passed`, `failed`, `missing`, `error`, `interrupted`, `untrusted`, `not_run`, `worker_failed`, `check_cut`), `worker_problem` (why the worker did not end well, or `null`), `stages`, `stage_errors[]`, `execute_seconds`, `verification` (`outcome`, `passed`, `total`, `checks[]`, `checks_with_auth_errors[]`, `checks_without_program[]`, `check_notes[]`), `cleanup` (`status`, `confirmed`), `report_complete`, `artifacts` (report, journey, asks, run/verify/state JSON, measurements) |
 | `cells[]` | `cell`, `planned`, `passed`, `failed`, `unknown`, `success_rate`, `target`, `status` |
 | `coverage` | counts: `planned`, `recorded`, `verified`, `passed`, `failed`, `unknown`, `cleanup_confirmed`, `reports_complete` |
 | `artifacts` | `output_dir`, `matrix_report`, `matrix_json`, `matrix_markdown`, `result`, `junit`, `doctor` |
@@ -680,7 +687,8 @@ Reason codes: `invalid_config`, `output_not_fresh`, `not_ready`, `locked`,
 `interrupted`, `run_error`, `incomplete`, `run_missing`, `stage_error`,
 `verification_missing`, `verification_cut`, `verification_untrusted`, `worker_failed`, `verification_failed`
 (warning), `check_errors_hidden` (warning), `check_failure_passed_over` (warning),
-`check_program_missing` (warning), `success_rate_below_target`, `insufficient_evidence`,
+`check_program_missing` (warning), `check_note` (warning: what a check saw can make its answer say something else than it
+seems to, for example that a program from before the attempt can have answered it; the decision stands), `success_rate_below_target`, `insufficient_evidence`,
 `insufficient_repetitions`, `no_checks`, `cleanup_not_confirmed`, `still_running`,
 `reporting_incomplete`, `artifact_write_error`.
 
@@ -704,7 +712,7 @@ One `testsuites` document with two suites:
 - `ajx.<trial-id>.runs`: one test case per planned attempt (`classname`
   `ajx.<trial-id>.<cell>`, name the run ID, time the worker's wall clock). A
   failed verification is a `<failure>`; an attempt without a trustworthy outcome
-  is an `<error>`. `<system-out>` lists the checks, stage errors, cleanup status
+  is an `<error>`. `<system-out>` lists the checks, the notes on them, stage errors, cleanup status
   and the report's path.
 - `ajx.<trial-id>.acceptance`: one test case per cell's success-rate target, plus
   "verification checks defined", "cleanup confirmed" and "evaluation completed".
@@ -722,7 +730,7 @@ and messages are cut to one line and escaped, so reported text cannot add
 links, HTML, images, issue or commit references or `@mentions`. The escaping
 puts invisible characters into such text: copy commands, paths and numbers
 from `asks.md` and `ci-result.json`, not from the summary. It lists at most 25 attempts, 12
-reasons, 12 failed checks and 5 asks, and is cut at 60,000 bytes so that it
+reasons, 12 failed checks, 12 notes on checks and 5 asks, and is cut at 60,000 bytes so that it
 fits a comment. `ci-result.json` has every attempt, reason and check; each
 run's `asks.md` has its asks.
 
@@ -907,6 +915,7 @@ The same refusal, with the names of what changed, comes after a change to:
 - what the worker may do: `permission_mode`, `permission_args`, or any other key of its `[[cells]]` entry;
 - the `[auth.NAME]` table that the cell or the reporter uses (`type`, `args`, `env` and every other
   key but `identity_cmd` and `model_env`, with which ajx only asks and warns). ajx names the key, never its value;
+- the task prompt, also when its file is outside the trial folder, or a named `[environments.NAME]` or `[agent_configurations.NAME]`;
 - the trial's `id`, `product` or `product_version_cmd`, or another trial folder that writes into the same
   `output_dir`. Give each trial its own.
 
@@ -927,7 +936,8 @@ print the recorded version.
 The same three compare the image of `[runner] type = "docker"`: each attempt keeps the id of the image its worker ran in
 (`runner.image.json` in its run folder), and a tag that leads to another image today is refused. When docker cannot be
 asked, the attempts have no recorded id, or attempts of the folder ran in both images (the trial builds them), or an attempt was cut
-or failed after its setup began, ajx says so in one line and goes on. An image behind a `wrapper`
+or failed after its setup began, ajx says so in one line and goes on. The cleanup of an attempt that was cut is not refused:
+the refusal and `status` name the command, `--stages teardown,release,archive`. An image behind a `wrapper`
 prefix (`docker exec`) is not seen.
 
 Windows line ends in `trial.toml` or a CI policy mean what plain ones mean: a

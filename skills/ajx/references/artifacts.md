@@ -70,6 +70,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `measurements.json` | `task_summary.output_tokens`, `task_summary.usage_status` | Observed output-token usage and coverage |
 | `measurements.json` | `task_summary.harness_reported` | Adapter-specific facts; fields and availability vary |
 | `measurements.json` | `phase_measurements` | Separate task, verification, narration, and reporting windows |
+| `matrix.json` | `runs[].cleanup_not_confirmed` | Why the cleanup of an attempt is not confirmed, also of one that was stopped or killed before its report (`null`: nothing is open). `index.html` and `matrix.md` say the same; `ajx status` says what is left now |
 | `events.jsonl` | `eid`, `kind`, `at` | Normalized evidence identity, event kind, and timestamp |
 | `events.jsonl` | `input` | Compact tool-input display summary |
 | `telemetry.execute.json` | `events[].input_raw` | Original structured tool input where the adapter captured it |

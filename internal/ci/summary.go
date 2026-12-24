@@ -197,7 +197,7 @@ func SummaryMarkdown(result util.M) string {
 		line("")
 		line("| Run | Outcome | Checks passed | Cleanup | Report |")
 		line("|---|---|---|---|---|")
-		var failed []string
+		var failed, notes []string
 		for _, r := range shown {
 			v := util.MapOr(r["verification"])
 			checks := "n/a"
@@ -216,7 +216,14 @@ func SummaryMarkdown(result util.M) string {
 			if problem := util.S(r["worker_problem"]); problem != "" {
 				outcome += ": " + problem
 			}
-			line("| %s | %s | %s | %s | %s |", mdCode(r["run_id"]), mdText(outcome, summaryText), checks, cleanup, report)
+			outcome = mdText(outcome, summaryText)
+			if n := len(util.List(v["check_notes"])); n > 0 { // their words are below the table
+				outcome += fmt.Sprintf(" (%d check(s) have a note)", n)
+			}
+			line("| %s | %s | %s | %s | %s |", mdCode(r["run_id"]), outcome, checks, cleanup, report)
+			for _, note := range util.Strings(v["check_notes"]) {
+				notes = append(notes, "- "+mdCode(r["run_id"])+": "+mdText(note, 2*summaryText))
+			}
 			for _, c := range util.Maps(v["checks"]) {
 				if c["passed"] != true {
 					item := "- " + mdCode(r["run_id"]) + ": " + mdText(c["name"], summaryText)
@@ -237,6 +244,16 @@ func SummaryMarkdown(result util.M) string {
 					len(failed)-summaryFailed, resultFile))
 			}
 			line("%s", strings.Join(failed, "\n"))
+		}
+
+		if len(notes) > 0 {
+			line("")
+			line("Notes on checks (the verdict stands, and can say something else than it seems to):")
+			line("")
+			if len(notes) > summaryFailed {
+				notes = append(notes[:summaryFailed:summaryFailed], fmt.Sprintf("- %d more notes are in %s.", len(notes)-summaryFailed, resultFile))
+			}
+			line("%s", strings.Join(notes, "\n"))
 		}
 
 		line("")

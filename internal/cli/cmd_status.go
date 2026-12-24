@@ -182,6 +182,7 @@ type runRow struct {
 	problem  string // why the worker did not end well ("" = it did)
 	doubt    string // what must stand beside the outcome
 	authErrs []string
+	notes    []string // what envcheck.CheckNotes says
 	lacking  []string // checks that did not find a program they need
 	teardown string
 	bad      bool
@@ -447,6 +448,7 @@ func readRun(d string) (runRow, []string, error) {
 		row.lacking = util.Strings(verify["checks_without_program"])
 	}
 	notes := util.Strings(verify["check_notes"])
+	row.notes = envcheck.CheckNotes(verify, state)
 	row.doubt = envcheck.VerdictDoubt(row.outcome, len(row.authErrs), verify, state)
 	if beside := envcheck.VerdictDoubt(judged, len(row.authErrs), nil, state); beside != "" {
 		row.verified += " (" + beside + ")"
@@ -741,7 +743,7 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 			confirmed = false
 		}
 		rec := util.M{"run_id": filepath.Base(d), "dir": d, "stages": row.stages, "marks": strs(row.marks),
-			"verified": row.outcome, "worker_problem": nilIfEmpty(row.problem), "checks_with_auth_errors": strs(row.authErrs), "checks_without_program": strs(row.lacking), "teardown_status": nilIfEmpty(row.teardown),
+			"verified": row.outcome, "worker_problem": nilIfEmpty(row.problem), "checks_with_auth_errors": strs(row.authErrs), "checks_without_program": strs(row.lacking), "check_notes": strs(row.notes), "teardown_status": nilIfEmpty(row.teardown),
 			"cleanup_confirmed": confirmed, "started": row.started, "runner_state": row.liveness, "left_running": nilIfEmpty(name(onlyCleansUp(row.servers, d, refused))), "stage_errors": stageErrors(row.state),
 			"active_stages": activeStages(row, time.Now()), "output_lost": nilIfEmpty(envcheck.OutputLost(row.state)), "never_started": nilIfEmpty(neverStarted(trial, row, refused)), "abandoned": nil}
 		if row.left != nil {

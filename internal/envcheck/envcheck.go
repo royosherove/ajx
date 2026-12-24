@@ -1428,6 +1428,21 @@ func VerdictDoubt(outcome any, checksWithAuthErrors int, verify, state M) string
 	return strings.Join(parts, "; ")
 }
 
+// CheckNotes are the notes of checks whose answer can say something else than it
+// seems to, "<check>: <note>" each. A program that was not found is told apart
+// (checks_without_program). nil while a later check has not finished.
+func CheckNotes(verify, state M) (notes []string) {
+	if WasCut(state) {
+		return nil
+	}
+	for _, c := range util.Maps(verify["checks"]) {
+		if note := util.S(c["note"]); note != "" {
+			notes = append(notes, util.Str(c["name"])+": "+note)
+		}
+	}
+	return notes
+}
+
 // errTypeName is the Python exception class name a typed error reports
 // (TypeName), else "ValueError" for validation errors and "Exception" otherwise.
 func errTypeName(err error) string {

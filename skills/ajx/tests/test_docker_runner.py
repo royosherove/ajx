@@ -142,8 +142,16 @@ class DockerRunnerImageTest(StandInDockerCase):
         for extra in ("", "repetitions = 2"):
             with self.assertRaisesRegex(specmod.SpecError, "c-r1: img:1 sha256:one -> sha256:two"):
                 self.said(extra)
+        self.assertTrue(runner.image_refused(self.spec))
+        state = json.loads((run / "state.json").read_text())   # its ajx was killed while the worker worked
+        cut = {**state, "stages": {"prepare": state["stages"]["prepare"], "execute": {"status": "running", "at": state["stages"]["execute"]["at"]}}}
+        (run / "state.json").write_text(json.dumps({**cut, "teardown": None, "worker_cleanup": None}))
+        with self.assertRaisesRegex(specmod.SpecError, "still owed here works: `ajx run <trial> --runs c-r1 --stages teardown,release,archive`"):
+            runner.refuse_today(self.spec, lambda line: None)
+        (run / "state.json").write_text(json.dumps(state))
         (self.docker / "image").unlink()
         (self.docker / "image-fails").touch()   # not asked is not another
+        self.assertFalse(runner.image_refused(self.spec))
         said = self.said()
         self.assertEqual(len(said), 1, said)
         self.assertIn("docker does not name it now: Cannot connect to the Docker daemon", said[0])

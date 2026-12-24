@@ -723,6 +723,9 @@ def _cell_row(run_dir):
     execute = state.get("execute") if isinstance(state.get("execute"), dict) else {}
     unread = not asks.get("asks") and asks.get("extraction_status") != "ok"
     auth_errors = _auth_error_checks(verify, state)
+    from . import leftover   # it imports this module
+    # stopped before its run.json: its state has it
+    teardown = (run.get("teardown") or {}).get("status") or (state.get("teardown") or {}).get("status")
     return {
         "run_id": run.get("run_id") or run_dir.name, "dir": run_dir.name,
         "harness": run.get("agent", {}).get("harness_name"),
@@ -749,7 +752,8 @@ def _cell_row(run_dir):
         "extraction_status": asks.get("extraction_status"),
         "review_status": run.get("review_status"), "stages": {k: v.get("status") for k, v in state.get("stages", {}).items()},
         "errors": [f"{k}: {v.get('error')}" for k, v in state.get("stages", {}).items() if v.get("status") == "error"],
-        "teardown": (run.get("teardown") or {}).get("status"),
+        "teardown": teardown,
+        "cleanup_not_confirmed": TEARDOWN_PROBLEMS.get(teardown) or leftover.cleanup_left(run_dir, state) or None,
         **profile_records(run_dir, state, existing=run),
         "artifacts": profile_artifacts(run_dir),
         "attempts_at_once": execute.get("attempts_at_once"),
@@ -1025,10 +1029,10 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only):
     if unread:
         md += ["", "No register of asks (what these runs asked for is not known; that is not the same as no asks):", ""]
         md += [f"- {_profile_md(r['run_id'])}: {_profile_md(r['extraction_status'] or 'asks.json is missing or does not say that the reporter wrote it')}" for r in unread]
-    cleanup = [r for r in rows if r["teardown"] in TEARDOWN_PROBLEMS]
+    cleanup = [r for r in rows if r["cleanup_not_confirmed"]]
     if cleanup:
-        md += ["", "Cleanup not confirmed (resources the task created may still exist; see each run's teardown.json):", ""]
-        md += [f"- {r['run_id']}: {TEARDOWN_PROBLEMS[r['teardown']]}" for r in cleanup]
+        md += ["", "Cleanup not confirmed (resources the task created may still exist; see each run's teardown.json, and `ajx status` for what is left now):", ""]
+        md += [f"- {r['run_id']}: {_profile_md(r['cleanup_not_confirmed'])}" for r in cleanup]
     environment_cleanup = [r for r in rows if report_ui.cleanup_problem(r.get("environment_cleanup"))]
     if environment_cleanup:
         md += ["", "Environment cleanup not confirmed (owned resources may still exist; see each run's run.json):", ""]

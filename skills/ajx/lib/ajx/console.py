@@ -1480,20 +1480,22 @@ _REFUSED = {}  # (output folder, trial id) -> (when, how long it took, answer): 
 
 
 def _refused(spec, out):
-    """`ajx run` would refuse to go on in out, because the trial changed. Asked as seldom as _inputs_since."""
+    """What changed since the attempts in out, so that `ajx run` would refuse to go on: "The trial", "The docker image", or
+    "" for nothing. Asked as seldom as _inputs_since."""
     if not spec:
-        return False
+        return ""
     key = (str(out), spec["sha256"])
     known = _REFUSED.get(key)
     if known and time.monotonic() - known[0] < 5 * known[1]:
         return known[2]
-    start, answer = time.monotonic(), False
+    start, answer = time.monotonic(), ""
     try:
         runner.refuse_output(spec)
+        answer = "The docker image" if runner.image_refused(spec) else ""
     except runner.ProcessRecoveryError:
         pass   # the trial did not change: an attempt waits for a person to look for its worker
     except Exception:  # noqa: BLE001 - whatever it is, the run would stop there too
-        answer = True
+        answer = "The trial"
     _REFUSED.clear()
     _REFUSED[key] = (time.monotonic(), time.monotonic() - start, answer)
     return answer
