@@ -185,6 +185,9 @@ func (a *Abandoned) Repair(sp M, trial, out, runID string, own bool, refused str
 	if !own {
 		command = "ajx run " + quote(trial) + " --output " + quote(out) + " --runs " + runID
 	}
+	if !planned && a.Cleanup == "ran" && (a.Stage == "narrate" || a.Stage == "extract") { // no teardown: it ended well
+		return again + "end what may still run of it with: " + command + " --stages release,archive"
+	}
 	if !planned && a.Cleanup == "ran" && !a.MayRun() {
 		return again + "nothing of it is left to clean up"
 	}

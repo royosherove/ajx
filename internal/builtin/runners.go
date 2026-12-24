@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -233,6 +232,11 @@ func (r *DockerRunner) PrepareWorker(ctx *plugin.Ctx, argv []string, env map[str
 			where[name] = env[name]
 		}
 	}
+	if len(where) == 0 { // then docker's own choice counts, and `docker context use` changes it
+		if name, _, err := dockerCall(nil, 5*time.Second, env, "context", "show"); err == nil && name != "" {
+			where["DOCKER_CONTEXT"] = name
+		}
+	}
 	data, _ := json.Marshal(M{"id": id, "env": where})
 	if err := os.WriteFile(dockerRecordPath(ctx), append(data, '\n'), 0o600); err != nil {
 		_, _, _ = dockerCall(nil, 10*time.Second, env, "rm", "-f", "-v", id)
@@ -289,9 +293,10 @@ func (r *DockerRunner) StopWorker(ctx *plugin.Ctx) M {
 		env = util.ChildEnv(ctx.Env, ctx.UnsetEnv)
 		if rec.Env != nil {
 			for _, name := range dockerPlace {
-				delete(env, name)
+				if delete(env, name); rec.Env[name] != "" {
+					env[name] = rec.Env[name]
+				}
 			}
-			maps.Copy(env, rec.Env)
 		}
 	}
 	deadline := time.Now().Add(DockerStopWait)

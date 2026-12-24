@@ -27,6 +27,7 @@ d="$FAKE_DOCKER"
 printf '%s\n' "$*" >> "$d/calls"
 down() { echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock." >&2; exit 1; }
 case "$1" in
+context) echo here ;;
 image)
   [ -e "$d/image-fails" ] && down
   cat "$d/image" 2>/dev/null || echo sha256:one ;;
@@ -223,7 +224,7 @@ func TestCleanupEndsTheContainerAlsoWhenTheRunnerIsOutOfTheTrialFile(t *testing.
 	path := util.S(r.Spec["path"])
 	text := strings.Replace(readFile(t, path), "[runner]\ntype = \"docker\"\nimage = \"img:1\"\nargs = [\"--name\", \"mine\"]\n", "", 1) + "[env]\nDOCKER_HOST = \"unix:///another\"\n"
 	// That other docker knows nothing of the container, and is not believed.
-	other := strings.Replace(standInDocker, `case "$1" in`, "[ -z \"$DOCKER_HOST\" ] || { echo 'No such container' >&2; exit 1; }\ncase \"$1\" in", 1)
+	other := strings.Replace(standInDocker, `case "$1" in`, "[ -z \"$DOCKER_HOST\" ] && [ \"$DOCKER_CONTEXT\" = here ] || { echo 'No such container' >&2; exit 1; }\ncase \"$1\" in", 1)
 	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(other), 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -144,6 +144,8 @@ def repair(found, spec, trial, out, run_id, own, refused="", cli="ajx"):
     if cell and "harness" not in cell:
         again += "put back the cell or model that made it, then "
     command = f"{cli} run {quoted(trial)}{'' if own else ' --output ' + quoted(out)} --runs {run_id}"
+    if again and found["cleanup"] == "ran" and found["stage"] in ("narrate", "extract"):   # no teardown: it ended well
+        return f"{again}end what may still run of it with: {command} --stages release,archive"
     if again and found["cleanup"] == "ran" and not may_run(found):
         return again + "nothing of it is left to clean up"
     return f"{again}end its worker and clean up with: {command} --stages {STOP_STAGES}" if again else does + command

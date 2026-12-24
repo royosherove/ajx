@@ -465,6 +465,9 @@ class DockerRunner(Runner):
             try:
                 # which docker: the trial can name another one by the time the container is ended
                 where = {k: env[k] for k in _DOCKER_PLACE if env.get(k)}
+                if not where:   # then docker's own choice counts, and `docker context use` changes it
+                    code, name, _ = _docker(env, 5, "context", "show")
+                    where = {"DOCKER_CONTEXT": name.strip()} if code == 0 and name.strip() else {}
                 _docker_record(ctx).write_text(json.dumps({"id": cid, "env": where}) + "\n", encoding="utf-8")
             except OSError:
                 _docker(env, 10, "rm", "-f", "-v", cid)
@@ -570,7 +573,7 @@ class DockerRunner(Runner):
         # On a resume the launch environment is rebuilt from the trial.
         env = self._launch_env or child_env(dict(ctx.get("env") or {}), ctx.get("unset_env") or ())
         if not self._launch_env and isinstance(record.get("env"), dict):
-            env = {**{k: v for k, v in env.items() if k not in _DOCKER_PLACE}, **{k: str(v) for k, v in record["env"].items() if k in _DOCKER_PLACE}}
+            env = {**{k: v for k, v in env.items() if k not in _DOCKER_PLACE}, **{k: str(v) for k, v in record["env"].items() if k in _DOCKER_PLACE and v}}
         deadline = time.monotonic() + self.stop_wait
         status, last = "gone", ""
         with _signals_held():  # a second Ctrl-C must not cut the removal short

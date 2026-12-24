@@ -92,6 +92,30 @@ func TestParityACheckNeverRunsWithoutTheValuesOfAGoneCell(t *testing.T) {
 	}
 }
 
+// TestParityAKilledJourneyCanBeEndedAfterAnEdit: the cleanup ran already, but the
+// agent that told its journey goes on. The command for it repeats no cleanup, so
+// other values do not hold it up.
+func TestParityAKilledJourneyCanBeEndedAfterAnEdit(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		for _, edit := range [][2]string{{"harness = \"sh1\"", "harness = \"sh1\"\nmodel = \"m\""}, {"\"one\"", "\"two\""}, {"id = \"a\"", "id = \"b\""}} {
+			dir := printedTrial(t, "echo session: abc123", "true", "echo x >> HERE/cleaned", "env = { WHAT = \"one\" }\n")
+			trial := strings.Replace(readFile(dir+"trial.toml"), "[[verify]]", strings.ReplaceAll(`session_id_regex = "session: ([a-z0-9]+)"
+resume = ["/bin/sh", "-c", '''echo "{session_id}" > /dev/null; echo $$ > HERE/worker.pid; sleep 300''']
+[[verify]]`, "HERE/", dir), 1)
+			put(t, dir+"trial.toml", trial)
+			teller := killedCommand(t, dir, append(ajxArgv(which), "run", "trial.toml", "--no-synthesis")...)
+			put(t, dir+"trial.toml", strings.Replace(trial, edit[0], edit[1], 1))
+			said := runCLI(t, which, dir, "status", "trial.toml").stdout
+			command := regexp.MustCompile(`ajx run '[^']+' --runs a-r1 --stages release,archive`).FindString(said)
+			out := typed(t, which, dir, command)
+			if command == "" || !ended(teller) || readFile(dir+"cleaned") != "x\n" {
+				_ = syscall.Kill(teller, syscall.SIGKILL)
+				t.Errorf("%s %v: cleaned %q\n%s\n%s", which, edit, readFile(dir+"cleaned"), said, out)
+			}
+		}
+	}
+}
+
 // TestParityCleanupAfterAPluginIsGone: the runner that a cell named was a plugin,
 // and both are gone. Its worker is ended and cleaned up after all the same.
 func TestParityCleanupAfterAPluginIsGone(t *testing.T) {

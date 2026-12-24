@@ -30,6 +30,7 @@ d="$FAKE_DOCKER"
 printf '%s\n' "$*" >> "$d/calls"
 down() { echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock." >&2; exit 1; }
 case "$1" in
+context) echo here ;;
 image)
   [ -e "$d/image-fails" ] && down
   cat "$d/image" 2>/dev/null || echo sha256:one ;;
@@ -241,6 +242,16 @@ class DockerRunnerStopTest(StandInDockerCase):
         spec = specmod.load(trial, cleanup_only=True)
         self.assertFalse(spec["runner"].get("image"))
         runner.Run(spec, spec["cells"][0], 1, lambda _: None).go(["teardown", "release", "archive"])
+        self.assertEqual(self.alive(), [])
+
+    def test_the_docker_that_holds_the_container_is_asked_after_docker_context_use(self):
+        with mock.patch.object(DockerRunner, "stop_wait", 1):
+            run = self.make_run(["sleep", "60"], extra="timeout_seconds = 1")
+            (self.docker / "stuck").write_text("")
+            run.go()
+        (self.docker / "stuck").unlink()
+        (self.docker / "docker").write_text(STAND_IN.replace('case "$1" in', '[ "$DOCKER_CONTEXT" = here ] || { echo "No such container" >&2; exit 1; }\ncase "$1" in', 1))
+        self.make_run(["sleep", "60"]).go(["teardown", "release", "archive"])
         self.assertEqual(self.alive(), [])
 
     def test_the_container_of_a_killed_run_is_ended_before_its_cleanup_is_refused(self):
