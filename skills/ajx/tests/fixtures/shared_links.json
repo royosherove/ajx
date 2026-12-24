@@ -220,6 +220,50 @@
    "worker": "echo hidden-words > b/l/tok && echo hidden-words > b/l/tok2 && echo hidden-words > a/in/tok && rm -r b",
    "check": "grep hidden-words a/l/tok",
    "kept": "! grep -r hidden-words . && grep 1 a/l/f"
+  },
+  {
+   "setup": "true",
+   "error": "behind the link a/l: package.json in the workspace names ",
+   "stays": false,
+   "outcome": "",
+   "name": "a shared folder that leads back to the project",
+   "make": "mkdir -p proj/a proj/b o/s && echo 1 > o/f && echo 1 > o/s/f && ln -s ../../o proj/a/l && ln -s ../../o proj/b/l && mkdir proj/core && printf '{\"dependencies\":{\"core\":\"file:%s/core\"}}' \"$PWD/proj\" > o/package.json",
+   "worker": "touch started",
+   "check": "true",
+   "kept": ""
+  },
+  {
+   "setup": "true",
+   "error": "",
+   "stays": false,
+   "outcome": "succeeded",
+   "name": "packages that were installed above a linked one",
+   "make": "mkdir -p proj/a/node_modules/re proj/b/node_modules/re m/kit m/node_modules/re && echo 1 > proj/a/node_modules/re/f && echo 1 > proj/b/node_modules/re/f && for p in a b; do ln -s ../../../m/kit proj/$p/node_modules/kit; done",
+   "worker": "echo 2 > a/node_modules/kit/n",
+   "check": "cd -P b/node_modules/kit && test -e n && while test ! -e node_modules/re/f; do test \"$PWD\" != / && cd .. || exit 1; done",
+   "kept": "test -e b/node_modules/kit/n && test ! -L a/node_modules/re"
+  },
+  {
+   "setup": "true",
+   "error": "",
+   "stays": false,
+   "outcome": "succeeded",
+   "name": "one link by way of links that the worker turns",
+   "make": "mkdir -p proj/bin proj/next r/1 && echo 1 > r/1/app && echo 2 > proj/next/app && ln -s ../r/1 proj/stable && ln -s stable proj/current && ln -s ../current/app proj/bin/app",
+   "worker": "ln -sfn next current",
+   "check": "grep 2 bin/app && grep 1 stable/app",
+   "kept": "grep 2 bin/app"
+  },
+  {
+   "setup": "true",
+   "error": "",
+   "stays": false,
+   "outcome": "succeeded",
+   "name": "an environment beside a shared folder",
+   "make": "mkdir -p proj/a proj/b o/s && echo 1 > o/f && echo 1 > o/s/f && ln -s ../../o proj/a/l && ln -s ../../o proj/b/l && cd proj && @PYTHON@ -m venv --without-pip .venv",
+   "worker": "true",
+   "check": ".venv/bin/python3 -c 1",
+   "kept": "test \"$(ls ../../../../../../ws | wc -l)\" = 0"
   }
  ]
 }

@@ -133,7 +133,7 @@ class OwnWorkspaceTests(unittest.TestCase):
                 shared.mkdir()
             argv = DockerRunner({"image": "i"}).wrap(["x"], {"workspace": str(self.root / "ws"), "spec": {"path": str(self.root / "t.toml")}}, {})
             self.assertEqual(f"{shared}:{shared}" in argv, there, argv)
-        for prefix, word in ((["nice", "-n", "5"], ""), (["ssh", "h", "cd {workspace} &&"], ""), (["env", "ROOT={workspace}"], ""), (["/usr/bin/bwrap", "--dev", "/dev"], "/usr/bin/bwrap"),
+        for prefix, word in ((["nice", "-n", "5"], ""), (["ssh", "h", "cd {workspace} &&"], ""), (["env", "ROOT={workspace}"], ""), (["env", "-C", "{workspace}"], ""), (["docker", "exec", "-v", "{workspace}:/w"], "{workspace}:/w"), (["/usr/bin/bwrap", "--dev", "/dev"], "/usr/bin/bwrap"),
                              (["box", "--bind={workspace}"], "--bind={workspace}")):
             self.assertEqual(WrapperRunner({"prefix": prefix}).shows_only(), word)
 

@@ -2165,7 +2165,7 @@ class Run(held_sign_in.Holder):
             raise RuntimeError(f"several links in the starting files lead to one place outside them, and the runner ({shows_only}) can hide that "
                                "from the worker: ajx keeps it beside the workspace, not in it. Put it among the starting files, or let only one "
                                "link lead there; no [[setup]] and no worker was started")
-        if why := waysback.leads_back(self.spec, paths["workspace"], "setup"):
+        if why := shared_links.leads_back(self.spec, paths["workspace"], "setup", self.state.get("shared_links")):
             raise RuntimeError(f"{why}; no [[setup]] and no worker was started")
         ctx = self.ctx()
         problems = known_values.plugin_text(self.auth.problems())
@@ -2231,7 +2231,7 @@ class Run(held_sign_in.Holder):
                                                                "stopped_at", "stdout", "stderr", "location")})
                     write_record(self.run_dir / "setup.json", setup_results)
                     if res["exit_code"] != 0:
-                        left = waysback.leads_back(self.spec, ctx["workspace"], "worker")   # it may have asked for what was taken out
+                        left = shared_links.leads_back(self.spec, ctx["workspace"], "worker", self.state.get("shared_links"))   # it may have asked for what was taken out
                         raise RuntimeError(f"setup command failed: {cmd['run']!r} exit={res['exit_code']}{left and '; ' + left}")
                     if self.environment_profile and cmd["location"] == "host":
                         self.runner.restore_worker_ownership(ctx)
@@ -2240,7 +2240,7 @@ class Run(held_sign_in.Holder):
             if not missing:
                 self._note_sign_ins(places)
         write_record(self.run_dir / "setup.json", setup_results)
-        if why := waysback.leads_back(self.spec, ctx["workspace"], "worker"):
+        if why := shared_links.leads_back(self.spec, ctx["workspace"], "worker", self.state.get("shared_links")):
             raise RuntimeError(f"{why}; the worker was not started")
         if self.environment_profile:
             report = self.state.get("environment_report") or {}
@@ -2513,7 +2513,7 @@ class Run(held_sign_in.Holder):
         first, refusal = self._check_again()
         if refusal:
             raise RuntimeError(refusal)
-        leads_back = waysback.leads_back(self.spec, ctx["workspace"], "check")
+        leads_back = shared_links.leads_back(self.spec, ctx["workspace"], "check", self.state.get("shared_links"))
         for i, check in enumerate(self.spec["verify"]):
             settled = first and not _no_verdict(first[i])
             if settled and not first[i].get("left_running"):
@@ -3345,7 +3345,7 @@ class Run(held_sign_in.Holder):
                     with suppress(held_sign_in.SignInHeldError):   # before these commands: what they change is no agent's doing
                         self._refuse_when_held()
                 # The cleanup that belongs to a run goes on as ever: nobody is there to ask.
-                if self.spec["teardown"] and cleanup_only(self._wanted) and os.path.exists(ctx["workspace"]) and (why := waysback.leads_back(self.spec, ctx["workspace"], "teardown", (self.state.get("paths") or {}).get("workspace") or "")):
+                if self.spec["teardown"] and cleanup_only(self._wanted) and os.path.exists(ctx["workspace"]) and (why := shared_links.leads_back(self.spec, ctx["workspace"], "teardown", self.state.get("shared_links"), self._was_at(ctx["workspace"]))):
                     raise RuntimeError(f"{why}; no [[teardown]] command was started, and what the task created may still exist. Set that right in "
                                        f"{ctx['workspace']}, then `ajx run <trial> --runs {self.run_id} --stages {retry}`. Or remove yourself what was "
                                        "made, and add --cleaned-by-hand to that command")
@@ -3812,6 +3812,11 @@ class Run(held_sign_in.Holder):
         self.state[key] = known + [p for p in shared_links.shared_places(workspace) if p not in known]
         self.save()
 
+    def _was_at(self, workspace):
+        """Where the workspace was while the attempt ran, "" when it still is there."""
+        first = (self.state.get("paths") or {}).get("workspace") or ""
+        return first if first != str(workspace) else ""
+
     def _note_hidden(self, workspace):
         """Adds to the record what git ignores at a link's place that is gone by now: what was made through it is still there
         through the other links."""
@@ -3910,8 +3915,15 @@ class Run(held_sign_in.Holder):
                     raise
                 names = look()
 
+            known = set()
+
             def goes(path):
-                return any(path == name or path.startswith(name.rstrip("/") + "/") for name in names)
+                known.update(name.rstrip("/") for name in names[len(known):])
+                while path and path != "/":
+                    if path in known:
+                        return True
+                    path = os.path.dirname(path)
+                return False
             torn, places = "", self.state.get("shared_links") or []
             hidden = [name + "/" if os.path.isdir(os.path.join(workspace, name)) else name for name in names] if places else []
             hidden += self.state.get("shared_hidden") or [] if places else []

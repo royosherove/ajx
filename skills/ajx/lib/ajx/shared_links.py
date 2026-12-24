@@ -83,6 +83,26 @@ class Outside:
                     os.remove(path)
                     os.symlink(os.path.relpath(self.counterpart(real), os.path.realpath(os.path.dirname(path))), path)
         self.neighbours()
+        self.fallback(links)
+
+    def fallback(self, links):
+        """Lets a package find what the project has beside the links to it: with a copy at the link's place it did, and outside
+        it finds what was installed above it, which no link leads to. The packages of the project come last, after all that
+        was copied."""
+        own, seen = os.path.join(self.shared, "node_modules"), set()
+        if os.path.lexists(own):
+            return
+        for _, path, _ in sorted(links, key=lambda link: os.fsencode(link[2])):
+            folder = os.path.realpath(os.path.dirname(path)) if os.path.isdir(path) else ""
+            while folder and _inside(folder, self.workspace) and folder not in seen:
+                seen.add(folder)
+                source = os.path.join(folder, "node_modules")
+                for name in _packages_in(source):
+                    place = os.path.join(own, name)
+                    if not os.path.lexists(place):
+                        os.makedirs(os.path.dirname(place), exist_ok=True)
+                        os.symlink(os.path.relpath(os.path.join(source, name), os.path.dirname(place)), place)
+                folder = os.path.dirname(folder)
 
     def neighbours(self):
         """Puts a package beside those that it has beside it outside, when they were copied too: pnpm gives each package
@@ -95,10 +115,7 @@ class Outside:
             if os.path.basename(folder) != "node_modules" or folder in seen:
                 continue
             seen.add(folder)
-            names = []
-            for name in _names(folder):
-                names += [name, *(os.path.join(name, inner) for inner in (_names(os.path.join(folder, name)) if name.startswith("@") else ()))]
-            for name in names:
+            for name in _packages_in(folder):
                 to, place = self.counterpart(os.path.realpath(os.path.join(folder, name))), os.path.join(own, name)
                 if to and os.path.lexists(to) and not os.path.lexists(place):
                     os.makedirs(os.path.dirname(place), exist_ok=True)
@@ -148,6 +165,8 @@ class Outside:
             to = os.path.join(dst, entry.name)
             if not os.path.lexists(to) or entry.name == ".git" and not os.path.isdir(to):
                 continue   # left out of the copy; git_file
+            if entry.name.startswith("python") and os.path.basename(dst) == "bin" and _is_venv(os.path.dirname(dst)) and not os.path.isdir(to):
+                continue   # owncopy makes it a link to the interpreter again
             follow = visit(entry.path, to) if entry.is_symlink() else entry.path
             if follow and os.path.isdir(follow) and not (repository and entry.name in GIT_INNER):
                 self.each_link(follow, to, visit)
@@ -163,6 +182,22 @@ def _names(folder):
         return sorted(os.listdir(folder))
     except OSError:
         return []
+
+
+def _packages_in(folder):
+    """The names in a node_modules, those of a scope one by one."""
+    out = []
+    for name in _names(folder):
+        if name.startswith("@"):
+            out += [os.path.join(name, inner) for inner in _names(os.path.join(folder, name))]
+        elif not name.startswith("."):
+            out.append(name)
+    return out
+
+
+def _is_venv(folder):
+    from .owncopy import is_venv   # it imports this module
+    return is_venv(folder)
 
 
 def is_repository(folder):
@@ -238,6 +273,26 @@ def shared_places(workspace):
 def shared_as(places, name):
     """What name, a path in the workspace, was in the shared folder while the attempt ran, "" for nothing."""
     return next((of + name[len(place):] for place, of in places or () if (name + "/").startswith(place + "/")), "")
+
+
+def leads_back(spec, workspace, next, places, was=""):
+    """waysback.leads_back for the workspace and for what lies in the shared folder. Not looked at there is what only links in
+    a node_modules lead to, as in a workspace."""
+    from . import waysback   # it imports owncopy, which imports this module
+    shared = shared_folder(os.path.realpath(workspace))
+    if was or not os.path.isdir(shared):
+        return waysback.leads_back(spec, workspace, next, was)
+    out, looked = [waysback.leads_back(spec, workspace, next, shared)], set()
+    for place, of in places or ():
+        at = os.path.join(shared, of)
+        if not os.path.isdir(at):   # a file: with what lies beside it
+            at = os.path.dirname(at)
+        if at in looked or "/node_modules/" in f"/{place}" or not os.path.isdir(at):
+            continue
+        looked.add(at)
+        if why := waysback.leads_back(spec, at, next, workspace):
+            out.append(f"behind the link {place}: {why}")
+    return "; ".join(dict.fromkeys(filter(None, out)))
 
 
 def lead_back(workspace, moved, places):

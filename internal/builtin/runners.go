@@ -85,14 +85,16 @@ func registerRunners() {
 	})
 }
 
-// onlyNames is a word of a prefix that names the workspace and hides nothing: a folder to start in, a variable.
-var onlyNames = regexp.MustCompile(`^(?:cd |\w+=)`)
+// givesView is an option that hands folders to a box: --bind, -v, --mount.
+var givesView = regexp.MustCompile(`(?i)^-v$|bind|mount|volume`)
 
 // ShowsOnly is the word of the prefix that can give the worker a view of the
 // workspace without what lies beside it, "" for none.
 func (r *WrapperRunner) ShowsOnly() string {
-	for _, word := range util.Strings(r.Conf["prefix"]) {
-		if strings.Contains(word, "{workspace}") && !onlyNames.MatchString(word) || sandboxes[filepath.Base(word)] {
+	words := util.Strings(r.Conf["prefix"])
+	for i, word := range words {
+		mounts := strings.Contains(word, "{workspace}") && (strings.Contains(word, "{workspace}:") || givesView.MatchString(word) || i > 0 && givesView.MatchString(words[i-1]))
+		if mounts || sandboxes[filepath.Base(word)] {
 			return word
 		}
 	}

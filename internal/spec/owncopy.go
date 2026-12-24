@@ -182,7 +182,7 @@ func (c ownCopy) relink(from, to string) (bool, error) {
 		step = filepath.Join(filepath.Dir(from), step)
 	}
 	places := []string{Resolve(from), linkStep(from), step}
-	if c.shared != "" && c.around(places[0]) != "" { // a link to a link that leads there: what is done to that one counts for both
+	if c.around(places[0]) != "" { // a link to a link that leads there: what is done to that one counts for both
 		places[0], places[2] = places[2], places[0]
 	}
 	for _, target := range places {

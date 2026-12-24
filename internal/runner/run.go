@@ -840,7 +840,7 @@ func (r *Run) stagePrepare() error {
 		return runtimeErr("several links in the starting files lead to one place outside them, and the runner (%s) can hide that from the worker: "+
 			"ajx keeps it beside the workspace, not in it. Put it among the starting files, or let only one link lead there; no [[setup]] and no worker was started", box.ShowsOnly())
 	}
-	if why := spec.LeadsBack(r.Spec, workspace, "setup"); why != "" {
+	if why := spec.SharedLeadsBack(r.Spec, workspace, "setup", r.sharedPlaces("shared_links"), ""); why != "" {
 		return runtimeErr("%s; no [[setup]] and no worker was started", why)
 	}
 	ctx := r.Ctx()
@@ -1002,7 +1002,7 @@ func (r *Run) stagePrepare() error {
 			if problem := util.S(res["error"]); problem != "" {
 				why = problem
 			}
-			if left := spec.LeadsBack(r.Spec, ctx.Workspace, "worker"); left != "" { // it may have asked for what was taken out
+			if left := spec.SharedLeadsBack(r.Spec, ctx.Workspace, "worker", r.sharedPlaces("shared_links"), ""); left != "" { // it may have asked for what was taken out
 				why += "; " + left
 			}
 			return runtimeErr("setup command failed: %s %s", PyRepr(cmd["run"]), why)
@@ -1020,7 +1020,7 @@ func (r *Run) stagePrepare() error {
 	if len(setupResults) > 0 {
 		setupDone()
 	}
-	if why := spec.LeadsBack(r.Spec, ctx.Workspace, "worker"); why != "" {
+	if why := spec.SharedLeadsBack(r.Spec, ctx.Workspace, "worker", r.sharedPlaces("shared_links"), ""); why != "" {
 		return runtimeErr("%s; the worker was not started", why)
 	}
 	var probes M
@@ -1407,7 +1407,7 @@ func (r *Run) stageVerify() (err error) {
 	started := util.Now()
 	unknown := util.S(util.Get(r.State, "execute", "runner_problem")) // no end of the worker: nothing to judge
 	if unknown == "" {
-		unknown = spec.LeadsBack(r.Spec, ctx.Workspace, "check")
+		unknown = spec.SharedLeadsBack(r.Spec, ctx.Workspace, "check", r.sharedPlaces("shared_links"), "")
 	}
 	for i, check := range util.Maps(r.Spec["verify"]) {
 		settled := len(first) > 0 && !noVerdict(first[i])
@@ -1790,7 +1790,7 @@ func (r *Run) stageTeardown() error {
 	}
 	why := "" // the cleanup that belongs to a run goes on as ever: nobody is there to ask
 	if ran && len(teardown) > 0 && CleanupOnly(r.wanted) {
-		why = spec.LeadsBack(r.Spec, ctx.Workspace, "teardown", util.S(util.Get(r.State, "paths", "workspace")))
+		why = spec.SharedLeadsBack(r.Spec, ctx.Workspace, "teardown", r.sharedPlaces("shared_links"), r.wasAt(ctx.Workspace))
 	}
 	if why != "" {
 		return runtimeErr("%s; no [[teardown]] command was started, and what the task created may still exist. Set that right in %s, then "+

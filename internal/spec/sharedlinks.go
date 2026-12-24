@@ -109,7 +109,65 @@ func (c *ownCopy) follow() error {
 			return err
 		}
 	}
-	return c.neighbours()
+	if err := c.neighbours(); err != nil {
+		return err
+	}
+	return c.fallback(lead)
+}
+
+// fallback lets a package find what the project has beside the links to it: with
+// a copy at the link's place it did, and outside it finds what was installed
+// above it, which no link leads to. The packages of the project come last, after all that was copied.
+func (c *ownCopy) fallback(lead []startingLink) error {
+	own := filepath.Join(c.shared, "node_modules")
+	if _, err := os.Lstat(own); err == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	for _, l := range lead {
+		if !isDir(l.to) {
+			continue
+		}
+		for dir := Resolve(filepath.Dir(l.to)); inside(dir, c.workspace) && !seen[dir]; dir = filepath.Dir(dir) {
+			seen[dir] = true
+			from := filepath.Join(dir, "node_modules")
+			for _, name := range packagesIn(from) {
+				place := filepath.Join(own, name)
+				if _, err := os.Lstat(place); err == nil {
+					continue
+				}
+				if err := os.MkdirAll(filepath.Dir(place), 0o755); err != nil {
+					return err
+				}
+				text, err := filepath.Rel(filepath.Dir(place), filepath.Join(from, name))
+				if err != nil {
+					return err
+				}
+				if err := os.Symlink(text, place); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// packagesIn are the names in a node_modules, those of a scope one by one.
+func packagesIn(folder string) (names []string) {
+	entries, _ := os.ReadDir(folder)
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), "@") {
+			if !strings.HasPrefix(e.Name(), ".") {
+				names = append(names, e.Name())
+			}
+			continue
+		}
+		inner, _ := os.ReadDir(filepath.Join(folder, e.Name()))
+		for _, i := range inner {
+			names = append(names, filepath.Join(e.Name(), i.Name()))
+		}
+	}
+	return names
 }
 
 func readLink(link string) string { text, _ := os.Readlink(link); return text }
@@ -127,18 +185,7 @@ func (c *ownCopy) neighbours() error {
 			continue
 		}
 		seen[folder] = true
-		entries, _ := os.ReadDir(folder)
-		var names []string
-		for _, e := range entries {
-			names = append(names, e.Name())
-			if strings.HasPrefix(e.Name(), "@") {
-				inner, _ := os.ReadDir(filepath.Join(folder, e.Name()))
-				for _, i := range inner {
-					names = append(names, filepath.Join(e.Name(), i.Name()))
-				}
-			}
-		}
-		for _, name := range names {
+		for _, name := range packagesIn(folder) {
 			real, place := Resolve(filepath.Join(folder, name)), filepath.Join(own, name)
 			to := c.counterpart(real)
 			if _, err := os.Lstat(to); to == "" || err != nil || to == place {
@@ -224,6 +271,9 @@ func (c ownCopy) eachLink(src, dst string, visit func(from, to string) string) {
 		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
 		if _, err := os.Lstat(to); err != nil || e.Name() == ".git" && !isDir(to) {
 			continue // left out of the copy; gitFile
+		}
+		if c.rest && strings.HasPrefix(e.Name(), "python") && filepath.Base(dst) == "bin" && isVenv(filepath.Dir(dst)) && !isDir(to) {
+			continue // venv makes it a link to the interpreter again
 		}
 		next := ""
 		if e.Type()&os.ModeSymlink != 0 {
@@ -338,6 +388,38 @@ func OwnPlaces(workspace string, known []SharedPlace) (left error, beside string
 		left = errors.Join(left, removeCopy(path))
 	}
 	return left, beside, nil
+}
+
+// SharedLeadsBack is LeadsBack for the workspace and for what lies in
+// SharedLinks. Not looked at there is what only links in a node_modules lead to, as in a workspace.
+func SharedLeadsBack(sp M, workspace, next string, places []SharedPlace, was string) string {
+	shared := util.SharedLinks(Resolve(workspace))
+	if was != "" || !isDir(shared) {
+		return LeadsBack(sp, workspace, next, was)
+	}
+	out, seen := []string{}, map[string]bool{"": true}
+	add := func(why, link string) {
+		if link != "" && why != "" {
+			why = "behind the link " + link + ": " + why
+		}
+		if !seen[why] {
+			seen[why], out = true, append(out, why)
+		}
+	}
+	add(LeadsBack(sp, workspace, next, shared), "")
+	looked := map[string]bool{}
+	for _, p := range places {
+		at := filepath.Join(shared, p[1])
+		if !isDir(at) { // a file: with what lies beside it
+			at = filepath.Dir(at)
+		}
+		if looked[at] || strings.Contains("/"+p[0], "/node_modules/") || !isDir(at) {
+			continue
+		}
+		looked[at] = true
+		add(LeadsBack(sp, at, next, workspace, shared), p[0])
+	}
+	return strings.Join(out, "; ")
 }
 
 // LeadBack puts links in SharedLinks's old place, to the copies in moved, the

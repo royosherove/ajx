@@ -662,6 +662,10 @@ def _signals_held():
         signal.pthread_sigmask(signal.SIG_SETMASK, held)
 
 
+# An option that hands folders to a box: --bind, -v, --mount.
+_GIVES_VIEW = re.compile(r"^-v$|bind|mount|volume", re.I)
+
+
 @register("runner", "wrapper")
 class WrapperRunner(Runner):
     """Any argv prefix: ssh, a CI sandbox, firejail, `sandbox-exec`, a devcontainer exec...
@@ -688,8 +692,12 @@ class WrapperRunner(Runner):
 
     def shows_only(self):
         """The word of the prefix that can give the worker a view of the workspace without what lies beside it, "" for none."""
-        return next((word for word in map(str, self.conf.get("prefix") or []) if "{workspace}" in word and not re.match(r"cd |\w+=", word)
-                     or os.path.basename(word) in SANDBOXES), "")
+        words = [str(word) for word in self.conf.get("prefix") or []]
+        for i, word in enumerate(words):
+            if os.path.basename(word) in SANDBOXES or "{workspace}" in word and (
+                    "{workspace}:" in word or _GIVES_VIEW.search(word) or i and _GIVES_VIEW.search(words[i - 1])):
+                return word
+        return ""
 
     def wrap(self, argv, ctx, env):
         return self.prefix().command(argv, {"workspace": str(ctx["workspace"]), "run_token": ctx.get("run_token", "")})

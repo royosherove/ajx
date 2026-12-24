@@ -107,7 +107,7 @@ class _OwnCopy:
         # The last place first. One step alone leads into a folder outside the fixture that was copied (npm link).
         step = os.path.normpath(os.path.join(os.path.dirname(source), text))
         places = [os.path.realpath(source), link_step(source), step]
-        if self.outside.shared and self.outside.around(places[0]):
+        if self.outside.around(places[0]):
             # A link to a link that leads there: what is done to that one counts for both.
             places.reverse()
         for target in places:

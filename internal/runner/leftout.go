@@ -777,6 +777,14 @@ func (r *Run) notAsBefore(workspace, folder string, goes func(string) bool) (mad
 	return made
 }
 
+// wasAt is where the workspace was while the attempt ran, "" when it still is there.
+func (r *Run) wasAt(now string) string {
+	if first := util.S(util.Get(r.State, "paths", "workspace")); first != now {
+		return first
+	}
+	return ""
+}
+
 // ownPlaces gives each link of the starting files that shared a folder with
 // others a copy of its own: from here on a file goes by its place. stays: that
 // could not be done, so the whole workspace stays where it is.
@@ -858,10 +866,16 @@ func (r *Run) leaveOut(found foundInWorkspace) (stays bool, err error) {
 	if errors.Is(err, os.ErrPermission) && unlockTree(workspace) { // perhaps a file the worker itself closed to everybody
 		names, err = leftOut(ctx, workspace, origins, skip)
 	}
+	known := map[string]bool{}
 	goes := func(path string) bool {
-		return slices.ContainsFunc(names, func(name string) bool {
-			return path == name || strings.HasPrefix(path, strings.TrimSuffix(name, "/")+"/")
-		})
+		for ; len(known) < len(names); known[strings.TrimSuffix(names[len(known)], "/")] = true {
+		}
+		for ; path != "." && path != "/"; path = filepath.Dir(path) {
+			if known[path] {
+				return true
+			}
+		}
+		return false
 	}
 	torn := ""
 	if places := r.sharedPlaces("shared_links"); len(places) > 0 { // one file for the worker, which can have made it where another link's rules hide it
