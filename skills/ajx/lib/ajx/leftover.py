@@ -98,9 +98,11 @@ def why_not_started(spec, cell, rep, changed=False):
         return ""
     way = "For a fresh attempt, use a new output_dir" if changed else run.fresh_attempt()
     # A plain run does not try the [[teardown]] of an environment that is gone or could not be prepared: nothing is promised of it.
-    idle = (run.environment_profile and run.done("archive")
-            and (render.teardown_gone(run.state) or run.status("prepare") == "error" and not run.state.get("setup_started")
-                 and not run.teardown_open())
+    # A [[teardown]] that ended and failed is repeated by its named stages only, and only before a plain run puts its folder away.
+    unprepared = (run.environment_profile and run.status("prepare") == "error" and not run.state.get("setup_started")
+                  and not run.teardown_open())
+    idle = (unprepared and inputfiles._dict(run.state.get("teardown")).get("status") in render.TEARDOWN_PROBLEMS
+            or run.environment_profile and run.done("archive") and (render.teardown_gone(run.state) or unprepared)
             and (not run.state.get("environment") or (run.state.get("environment_cleanup") or {}).get("confirmed") is True))
     if not changed and not idle and not run.cleaned_up():
         way = f"`ajx run <trial> --runs {run.run_id}` only finishes its cleanup. {way}"

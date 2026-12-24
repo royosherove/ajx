@@ -218,38 +218,96 @@ func TestParityDoctorAfterAFailedPreflight(t *testing.T) {
 	}
 }
 
-// A [[teardown]] that was asked for by name after a failed preflight and then
-// killed is repeated by the repair that status names, and the pages say it.
-func TestParityAKilledTeardownAfterAFailedPreflightIsRepeated(t *testing.T) {
-	for _, which := range []string{"py", "go"} {
-		more := "environment = \"dev\"\nauth = \"none\"\n[environments.dev]\nbackend = \"local\"\n[auth.none]\ntype = \"env\"\n[[preflight]]\nrun = \"false\"\n"
-		dir := printedTrial(t, "echo x > out.txt", "true", "if [ -e HERE/began ]; then touch HERE/cleaned; else touch HERE/began; while [ ! -e HERE/go ]; do sleep 0.1; done; touch HERE/gone; fi", more)
-		runCLI(t, "go", dir, "run", "trial.toml", "--no-synthesis", "--keep-workspace") // Python archives such an attempt at once
-		args := []string{"run", "trial.toml", "--no-synthesis", "--stages", "teardown"}
-		cmd := exec.Command(goBin, args...)
-		if which == "py" {
-			cmd = exec.Command(python, append([]string{"-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}, args...)...)
-		}
-		cmd.Dir, cmd.Env = dir, env()
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		appears(t, dir+"began")
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		put(t, dir+"go", "")
-		appears(t, dir+"gone")
-		runCLI(t, which, dir, "report", "trial.toml", "--no-synthesis")
-		if page, _ := os.ReadFile(dir + "own/index.html"); !strings.Contains(string(page), "no finished teardown is on record") {
-			t.Errorf("%s: index.html says nothing of the teardown", which)
-		}
-		if said := runCLI(t, which, dir, "status", "trial.toml").stdout; !strings.Contains(said, "its cleanup did not finish") {
-			t.Errorf("%s: status before\n%s", which, said)
-		}
-		r := runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis", "--runs", "a-r1")
-		said := runCLI(t, which, dir, "status", "trial.toml").stdout
-		if !here(dir+"cleaned") || strings.Contains(said, "abandoned") || strings.Contains(said, "NOT CONFIRMED") {
-			t.Errorf("%s: the repair\n%s%s\n%s", which, r.stdout, r.stderr, said)
+// A [[teardown]] asked for by name after a failed preflight, with a kept
+// workspace: every way it can end, what status, doctor and run then say, and
+// what the printed command does. ajx promises a cleanup exactly when the printed
+// command runs one.
+func TestParityANamedTeardownPromisesWhatACommandDoes(t *testing.T) {
+	const promise = "only finishes its cleanup"
+	more := "environment = \"dev\"\nauth = \"none\"\n[environments.dev]\nbackend = \"local\"\n[auth.none]\ntype = \"env\"\n[[preflight]]\nrun = \"false\"\n"
+	for _, c := range []struct {
+		end     string
+		plain   bool // the plain run is promised to finish the cleanup, and does
+		named   bool // --stages teardown,... is printed, and runs the teardown (not after Ctrl-C here: the folder is put away)
+		repeats bool // the plain run runs the teardown again
+	}{
+		{"never begun", true, false, false},
+		{"done", true, false, false},
+		{"failed", false, true, false},
+		{"error", true, false, true},
+		{"interrupt", false, true, false},
+		{"terminated", false, true, false},
+		{"killed", true, false, true},
+	} {
+		for _, which := range []string{"py", "go"} {
+			for _, way := range []string{"plain", "named"} {
+				t.Run(c.end+"/"+which+"/"+way, func(t *testing.T) {
+					t.Parallel()
+					first := map[string]string{"failed": "exit 3", "interrupt": "sleep 60", "terminated": "sleep 60", "killed": "sleep 60"}[c.end]
+					dir := printedTrial(t, "true", "true", "echo x >> HERE/ran; [ -e HERE/ok ] || "+util.OrStr(first, "true"), more)
+					ran := func() int {
+						data, _ := os.ReadFile(dir + "ran")
+						return strings.Count(string(data), "x")
+					}
+					runDir := dir + "own/runs/a-r1/"
+					runCLI(t, "go", dir, "run", "trial.toml", "--no-synthesis", "--keep-workspace") // Python puts such an attempt away at once
+					if c.end == "error" {                                                           // what it did cannot be recorded
+						if err := os.Mkdir(runDir+"teardown.json", 0o755); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if stop := map[string]os.Signal{"interrupt": os.Interrupt, "terminated": syscall.SIGTERM, "killed": os.Kill}[c.end]; stop != nil {
+						cmd, _ := startRun(t, which, dir, "--stages", "teardown")
+						appears(t, dir+"ran")
+						_ = cmd.Process.Signal(stop)
+						_ = cmd.Wait()
+					} else if c.end != "never begun" {
+						runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis", "--stages", "teardown")
+					}
+					if c.end == "error" {
+						_ = os.Remove(runDir + "teardown.json")
+					}
+					put(t, dir+"ok", "") // the cause is mended
+					mark := util.S(util.Get(util.ReadMap(runDir+"state.json"), "stages", "teardown", "status"))
+					if want := map[string]string{"done": "done", "failed": "done", "error": "error", "interrupt": "interrupted", "terminated": "interrupted", "killed": "running"}[c.end]; mark != want {
+						t.Fatalf("the teardown stage is %q, want %q", mark, want)
+					}
+
+					status, doctor := runCLI(t, which, dir, "status", "trial.toml").stdout, runCLI(t, which, dir, "doctor", "trial.toml", "--offline").stdout
+					repair := strings.Contains(status, "Repair it with: ajx run ") && strings.Contains(status, "--runs a-r1")
+					if (strings.Contains(status, promise) || repair) != c.plain || strings.Contains(doctor, promise) != c.plain {
+						t.Errorf("a plain run is promised: want %v\n%s\n%s", c.plain, status, doctor)
+					}
+					if strings.Contains(status, "--stages teardown,release,render,archive") != c.named {
+						t.Errorf("the named stages are printed: want %v\n%s", c.named, status)
+					}
+					if c.end == "killed" {
+						runCLI(t, which, dir, "report", "trial.toml", "--no-synthesis")
+						if page, _ := os.ReadFile(dir + "own/index.html"); !strings.Contains(string(page), "no finished teardown is on record") {
+							t.Error("index.html says nothing of the killed teardown")
+						}
+					}
+
+					before, args := ran(), []string{"run", "trial.toml", "--no-synthesis", "--runs", "a-r1"}
+					if way == "named" {
+						args = append(args, "--stages", "teardown,release,render,archive")
+					}
+					r := runCLI(t, which, dir, args...)
+					after := runCLI(t, which, dir, "status", "trial.toml").stdout
+					clean := !strings.Contains(after, "NOT CONFIRMED") && !strings.Contains(after, "abandoned") &&
+						util.Get(util.ReadMap(runDir+"state.json"), "stages", "archive", "status") == "done"
+					if way == "plain" && (clean != c.plain || ran()-before != map[bool]int{true: 1}[c.repeats]) {
+						t.Errorf("the plain run: clean %v, want %v; the teardown ran %d times\n%s%s\n%s", clean, c.plain, ran()-before, r.stdout, r.stderr, after)
+					}
+					if way == "named" && c.named && mark != "interrupted" && (!clean || ran() != before+1) {
+						t.Errorf("the named stages: clean %v; the teardown ran %d times\n%s%s\n%s", clean, ran()-before, r.stdout, r.stderr, after)
+					}
+					// All is done that a command can do: nothing more is promised, by run neither.
+					if said := r.stdout + r.stderr + after; strings.Contains(said, promise) || strings.Contains(said, "Repair it with") {
+						t.Errorf("a promise after the last command\n%s%s\n%s", r.stdout, r.stderr, after)
+					}
+				})
+			}
 		}
 	}
 }

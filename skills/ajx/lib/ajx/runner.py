@@ -4128,8 +4128,9 @@ class Run(held_sign_in.Holder):
                    "record: look for it by hand" if self.state.get("setup_by_older") else ""))
 
     def teardown_open(self):
-        """A [[teardown]] was begun and has no end on record."""
-        return self.status("teardown") not in (None, "", "done")
+        """A [[teardown]] was begun and has no end on record. One that a signal cut has one: a plain run does not repeat
+        it here."""
+        return self.status("teardown") in ("running", "error")
 
     def cleaned_up(self):
         """No cleanup of this attempt is open."""

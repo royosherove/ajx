@@ -130,9 +130,11 @@ func WhyNotStarted(sp, cell M, rep int) *NotStarted {
 	}
 	way := r.freshAttempt()
 	// A plain run does not try the [[teardown]] of an environment that is gone or could not be prepared: nothing is promised of it.
-	idle := r.EnvironmentProfile != nil && r.done("archive") &&
-		(render.TeardownGone(r.State) || r.Status("prepare") == "error" && !r.setupStarted() && !r.teardownOpen()) &&
-		(!util.Truthy(r.State["environment"]) || cleanupConfirmed(r.State))
+	// A [[teardown]] that ended and failed is repeated by its named stages only, and only before a plain run puts its folder away.
+	unprepared := r.EnvironmentProfile != nil && r.Status("prepare") == "error" && !r.setupStarted() && !r.teardownOpen()
+	idle := unprepared && render.TeardownProblems[util.S(util.Get(r.State, "teardown", "status"))] != "" ||
+		r.EnvironmentProfile != nil && r.done("archive") && (render.TeardownGone(r.State) || unprepared) &&
+			(!util.Truthy(r.State["environment"]) || cleanupConfirmed(r.State))
 	if !r.cleanedUp() && !idle {
 		way = fmt.Sprintf("`ajx run <trial> --runs %s` only finishes its cleanup. %s", r.RunID, way)
 	}
@@ -179,10 +181,11 @@ func (r *Run) freshAttempt() string {
 	return way
 }
 
-// teardownOpen: a [[teardown]] was begun and has no end on record.
+// teardownOpen: a [[teardown]] was begun and has no end on record. One that a
+// signal cut has one: a plain run does not repeat it here.
 func (r *Run) teardownOpen() bool {
 	status := r.Status("teardown")
-	return status != "" && status != "done"
+	return status == "running" || status == "error"
 }
 
 // cleanedUp: no cleanup of this attempt is open.
