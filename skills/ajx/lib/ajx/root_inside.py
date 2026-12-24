@@ -13,6 +13,8 @@ import re
 import stat
 import sys
 
+_MAC_TEMP = re.compile(r"(?:/private)?/var/folders/[^/]+/[^/]+/T")   # the temporary folder that a Mac gives each person
+_OWN_REPORT = re.compile(r"index\.html|matrix(?:-plan)?\.json|ci-[\w-]+\.json|junit\.xml|input-files\.json", re.A)   # what ajx writes there
 FINDS = ": a tool that the worker, a check or the cleanup starts there (docker compose, npm, cargo) would find "
 
 
@@ -52,10 +54,11 @@ def prepared_inside(spec, profile, run_id, workspace):
     """An attempt that was prepared before in a folder inside the person's project, when trial.workspace_root is
     another one now."""
     folder = os.path.realpath(os.path.dirname(workspace))
-    if not workspace or not starts_here(spec, profile) or _holds(os.path.realpath(spec["trial"]["workspace_root"]), folder):
+    if not workspace or not starts_here(spec, profile):
         return ""
     project, _, files = _around(spec, folder)
-    if not project and not files:
+    now, _, beside = _around(spec, os.path.realpath(spec["trial"]["workspace_root"]))
+    if not project + files or project + files == now + beside:   # the second: said of trial.workspace_root
         return ""
     return (f"{run_id} was prepared in {workspace}, and its worker starts there. That is inside {project or files}{FINDS}your own "
             "project and change it. For an attempt elsewhere, set another trial.output_dir")
@@ -69,17 +72,15 @@ def _around(spec, root):
     project, outside, beside, folder = "", "", [], root
     while folder != os.path.dirname(folder):
         here, folder = folder, os.path.dirname(folder)
-        if any(_same(here, os.path.realpath(place)) for place in ("/tmp", "/var/tmp", "/home", "/Users")):
+        if any(_same(here, os.path.realpath(place)) for place in ("/tmp", "/var/tmp", "/home", "/Users")) or _MAC_TEMP.fullmatch(here):
             continue
-        home, about, names = _home(here), _holds(here, trial) or bool(fixture) and _holds(here, fixture), []
-        # The reports are ajx's own files. A console demo keeps its workspaces in its own folder.
-        if (about or not _same(here, output)) and not (_same(here, trial) and root == os.path.join(here, ".ajx-workspaces")):
-            names = _your_files(spec, here, trial)
+        home, about = _home(here), _holds(here, trial) or bool(fixture) and _holds(here, fixture)
+        names = _your_files(spec, here, trial, output, root)
         if fixture and _same(here, fixture):
             project, outside = f"the folder of the starting files, {here}", here
         elif os.path.lexists(os.path.join(here, ".git")) and not home:
             project, outside = f"the git repository {here}", here
-        elif names and about and not (home or _loose(here) or _same(here, trial) or _same(here, output)):
+        elif names and about and not (home or _loose(here) or _around_home(here, root, trial, fixture) or _same(here, trial) or _same(here, output)):
             project, outside = f"{here}, which holds this trial or its starting files beside other files ({', '.join(names)})", here
         elif names:
             beside.append(f"{here}, which holds files ({', '.join(names)})")
@@ -114,6 +115,14 @@ def _loose(folder):
     return _same(folder, os.path.realpath(os.environ.get("TMPDIR") or "/tmp"))
 
 
+def _around_home(folder, root, trial, fixture):
+    """folder is above the home folder, and the root or all of the trial is in there: what lies loose beside home folders
+    is not the person's."""
+    home = os.path.realpath(os.environ.get("HOME") or "")
+    return not _same(folder, home) and _holds(folder, home) and (
+        _holds(home, root) or _holds(home, trial) and (not fixture or _holds(home, fixture)))
+
+
 def _home(folder):
     """The person's home folder, or the one of another person. A folder below /home that is nobody's home (a container's
     /home/app) is none."""
@@ -131,17 +140,20 @@ def _home(folder):
     return sys.platform == "darwin" and _same(above, "/Users") or any(home and _same(folder, os.path.realpath(home)) for home in homes)
 
 
-def _your_files(spec, folder, trial):
+def _your_files(spec, folder, trial, output, root):
     """Up to three files in folder that can be a tool's project file: not hidden, not empty, not text for people (.md,
     .txt), not a trial file, and not this trial's prompt."""
     try:
         names = sorted(os.listdir(folder), key=os.fsencode)
     except OSError:
         return []
-    found = []
+    found, reports = [], _same(folder, output)
+    demo = _same(folder, trial) and root == os.path.join(folder, ".ajx-workspaces")   # the console demo's own folder
     for name in names:
         path = os.path.join(folder, name)
         if name.startswith(".") or os.path.splitext(name)[1].lower() in (".md", ".txt") or not _filled(path):
+            continue
+        if reports and _OWN_REPORT.fullmatch(name) or demo and name == "expected.csv":
             continue
         if _same(folder, trial) and any(p and _same(path, str(p)) for p in (spec.get("path"), spec["task"].get("prompt_path"))):
             continue

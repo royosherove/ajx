@@ -4638,25 +4638,44 @@ def _has_begun(state, prepare, execute):
         state.get("setup_started") or state.get("environment_contract_sha256"))
 
 
+def _stages_of(spec, run_id):
+    """The saved state of an attempt, and how far its stages prepare, execute and archive are."""
+    try:
+        state = read_json(Path(spec["trial"]["output_dir"]) / "runs" / run_id / "state.json", {}) or {}
+        return state, *((state.get("stages") or {}).get(name, {}).get("status") for name in ("prepare", "execute", "archive"))
+    except (OSError, ValueError, TypeError, AttributeError):   # a damaged record is refused by itself
+        return {}, None, None, None
+
+
+def prepared_inside(spec, plan):
+    """A warning for each attempt whose worker would start for the first time in a folder that an earlier ajx prepared
+    inside the person's project."""
+    found = []
+    for cell, rep in plan:
+        run_id = f"{cell['id']}-r{rep}"
+        state, prepare, execute, _ = _stages_of(spec, run_id)
+        if prepare == "done" and not _has_begun(state, prepare, execute):
+            found.append(root_inside.prepared_inside(spec, specmod.environment_for(spec, cell), run_id,
+                                                     str((state.get("paths") or {}).get("workspace") or "")))
+    return [text for text in found if text]
+
+
 def root_problem(spec, plan):
     """Why no new attempt of the plan may start in trial.workspace_root (root_inside). One that has its folder goes on
     there. It also says what has to be ended first: a refused run looks for no worker that was left."""
-    fresh, open_ = [], []
+    fresh, open_, running = [], [], ""
     for cell, rep in plan:
         run_id = f"{cell['id']}-r{rep}"
-        try:
-            state = read_json(Path(spec["trial"]["output_dir"]) / "runs" / run_id / "state.json", {}) or {}
-            prepare, execute, archive = ((state.get("stages") or {}).get(name, {}).get("status") for name in ("prepare", "execute", "archive"))
-        except (OSError, ValueError, TypeError, AttributeError):   # a damaged record is refused by itself
-            state, prepare, execute, archive = {}, None, None, None
+        state, prepare, execute, archive = _stages_of(spec, run_id)
         if not _has_begun(state, prepare, execute):
             if prepare != "done":
                 fresh.append((cell, rep))
         elif archive != "done":
             open_.append(run_id)
+            running = "; a worker may still run" if execute == "running" else running
     inside = specmod.root_problem(spec, fresh)
     if inside and open_:
-        inside += (f". First, before you change the trial file, finish what was begun ({', '.join(open_)}; a worker may still run): "
+        inside += (f". First, before you change the trial file, finish what was begun ({', '.join(open_)}{running}): "
                    + specmod.name_output(spec, f"ajx run <trial> --runs {','.join(open_)}").replace("<trial>", shlex.quote(spec["path"]), 1))
     if inside:
         from . import left_worker
@@ -4872,11 +4891,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             starts = [item for item, run in zip(plan, runs) if run.status("execute") not in TERMINAL]
             for warning in specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) if starts else []):
                 log(f"WARNING {warning}")
-            for run in runs:
-                if run.status("prepare") == "done" and run.status("execute") not in TERMINAL:
-                    if text := root_inside.prepared_inside(spec, specmod.environment_for(spec, run.cell), run.run_id,
-                                                           str((run.state.get("paths") or {}).get("workspace") or "")):
-                        log(f"WARNING {text}")
+            for warning in prepared_inside(spec, plan) if not dry_run else ():
+                log(f"WARNING {warning}")
         if not recovery:
             meta_before = meta.get("trial_sha256"), meta.get("planned_at")
             contract = cells_contract(spec)   # a cell that is out of the plan today can come back

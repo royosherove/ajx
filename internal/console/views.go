@@ -718,7 +718,7 @@ func refused(sp M, out string) string {
 	if !ok || time.Since(a.at) >= 5*a.took {
 		start := time.Now()
 		a = runRefusal{}
-		if err := runner.OutputError(sp); runner.TrialRefused(err) {
+		if err := runner.DoctorOutputError(sp); runner.TrialRefused(err) {
 			a.what = "The trial"
 		} else if err == nil && runner.ImageRefused(sp) {
 			a.what = "The docker image"

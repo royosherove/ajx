@@ -60,11 +60,12 @@ func besideFiles(sp, cell M) string {
 // the person's project, when trial.workspace_root is another one now.
 func PreparedInside(sp, cell M, id, workspace string) string {
 	folder := Resolve(filepath.Dir(workspace))
-	if workspace == "" || !startsHere(sp, cell) || holds(Resolve(util.S(util.Get(sp, "trial", "workspace_root"))), folder) {
+	if workspace == "" || !startsHere(sp, cell) {
 		return ""
 	}
 	project, _, files := around(sp, folder)
-	if project == "" && files == "" {
+	now, _, beside := around(sp, Resolve(util.S(util.Get(sp, "trial", "workspace_root"))))
+	if project+files == "" || project+files == now+beside { // the second: said of trial.workspace_root
 		return ""
 	}
 	return fmt.Sprintf("%s was prepared in %s, and its worker starts there. That is inside %s%syour own project and change it. For an attempt "+
@@ -98,23 +99,19 @@ func around(sp M, root string) (project, outside, files string) {
 	output := Resolve(util.S(util.Get(sp, "trial", "output_dir")))
 	var beside []string
 	for dir := root; dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-		if sameFile(dir, "/tmp") || sameFile(dir, "/var/tmp") || sameFile(dir, Resolve("/home")) || sameFile(dir, Resolve("/Users")) {
+		if sameFile(dir, "/tmp") || sameFile(dir, "/var/tmp") || sameFile(dir, Resolve("/home")) || sameFile(dir, Resolve("/Users")) || macTemp.MatchString(dir) {
 			continue
 		}
 		_, err := os.Lstat(filepath.Join(dir, ".git"))
 		home, about := homeFolder(dir), holds(dir, trial) || fixture != "" && holds(dir, fixture)
-		var names []string
-		// The reports are ajx's own files. A console demo keeps its workspaces in its own folder.
-		if (about || !sameFile(dir, output)) && !(sameFile(dir, trial) && root == filepath.Join(dir, demoWorkspaces)) {
-			names = yourFiles(sp, dir, trial)
-		}
+		names := yourFiles(sp, dir, trial, output, root)
 		switch {
 		case fixture != "" && sameFile(dir, fixture):
 			project, outside = "the folder of the starting files, "+dir, dir
 		case err == nil && !home:
 			project, outside = "the git repository "+dir, dir
 		case len(names) == 0:
-		case about && !home && !loose(dir) && !sameFile(dir, trial) && !sameFile(dir, output):
+		case about && !home && !loose(dir) && !aroundHome(dir, root, trial, fixture) && !sameFile(dir, trial) && !sameFile(dir, output):
 			project, outside = dir+", which holds this trial or its starting files beside other files ("+strings.Join(names, ", ")+")", dir
 		default:
 			beside = append(beside, dir+", which holds files ("+strings.Join(names, ", ")+")")
@@ -142,6 +139,13 @@ func loose(dir string) bool {
 	return err == nil && st.Mode()&os.ModeSticky != 0 || sameFile(dir, Resolve(os.TempDir()))
 }
 
+// aroundHome: dir is above the home folder, and the root or all of the trial is
+// in there: what lies loose beside home folders is not the person's.
+func aroundHome(dir, root, trial, fixture string) bool {
+	home := Resolve(util.Home())
+	return !sameFile(dir, home) && holds(dir, home) && (holds(home, root) || holds(home, trial) && (fixture == "" || holds(home, fixture)))
+}
+
 // homeFolder: the person's home folder, or the one of another person. A folder
 // below /home that is nobody's home (a container's /home/app) is none.
 func homeFolder(dir string) bool {
@@ -161,17 +165,27 @@ func homeFolder(dir string) bool {
 		slices.ContainsFunc(homes, func(home string) bool { return home != "" && sameFile(dir, Resolve(home)) })
 }
 
+// macTemp is the temporary folder that a Mac gives each person.
+var macTemp = regexp.MustCompile(`^(?:/private)?/var/folders/[^/]+/[^/]+/T$`)
+
+// ownReport are the files that ajx writes into an output folder.
+var ownReport = regexp.MustCompile(`^(?:index\.html|matrix(?:-plan)?\.json|ci-[\w-]+\.json|junit\.xml|input-files\.json)$`)
+
 var trialTable = regexp.MustCompile(`(?m)^[ \t]*\[trial\]`)
 
 // yourFiles names up to three files in dir that can be a tool's project file:
 // not hidden, not empty, not text for people (.md, .txt), not a trial
 // file, and not this trial's prompt.
-func yourFiles(sp M, dir, trial string) []string {
+func yourFiles(sp M, dir, trial, output, root string) []string {
+	own := func(name string) bool {
+		return sameFile(dir, output) && ownReport.MatchString(name) ||
+			name == "expected.csv" && sameFile(dir, trial) && root == filepath.Join(dir, demoWorkspaces) // the console demo's
+	}
 	var found []string
 	entries, _ := os.ReadDir(dir) // sorted
 	for _, e := range entries {
 		name, path := e.Name(), filepath.Join(dir, e.Name())
-		if ext := strings.ToLower(filepath.Ext(name)); strings.HasPrefix(name, ".") || ext == ".md" || ext == ".txt" {
+		if ext := strings.ToLower(filepath.Ext(name)); strings.HasPrefix(name, ".") || ext == ".md" || ext == ".txt" || own(name) {
 			continue
 		}
 		if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() || st.Size() == 0 {

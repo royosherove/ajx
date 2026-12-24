@@ -120,3 +120,17 @@ func TestParityRootInTheProjectNamesWhatToFinishFirst(t *testing.T) {
 		}
 	}
 }
+
+// TestParityCIGoesOnInTheProject: an attempt that ci made in another output
+// folder is known there: ci finishes it and starts nothing new.
+func TestParityCIGoesOnInTheProject(t *testing.T) {
+	dir := printedTrial(t, "echo x >> HERE/started; echo x > out.txt", "test -s out.txt", "true", "")
+	trial := dir + "trial.toml"
+	args := []string{"ci", trial, "--output", dir + "elsewhere", "--no-synthesis"}
+	first := runCLI(t, "go", dir, args...)
+	put(t, dir+".git/HEAD", "")
+	again := runCLI(t, "go", dir, append(args, "--allow-reuse")...)
+	if started, _ := os.ReadFile(dir + "started"); again.code != first.code || again.code == 2 || string(started) != "x\n" {
+		t.Errorf("exit %d, then %d; started %q\n%s", first.code, again.code, started, again.stdout+again.stderr)
+	}
+}

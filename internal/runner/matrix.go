@@ -132,12 +132,30 @@ func hasBegun(state M) bool {
 		(util.Truthy(state["setup_started"]) || util.Truthy(state["environment_contract_sha256"]))
 }
 
+// PreparedInside warns of each attempt whose worker would start for the first
+// time in a folder that an earlier ajx prepared inside the person's project.
+func PreparedInside(sp M, plan []spec.PlanItem) []string {
+	var found []string
+	for _, it := range plan {
+		id := fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep)
+		state := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", id, "state.json"))
+		if util.S(util.Get(state, "stages", "prepare", "status")) != "done" || hasBegun(state) {
+			continue
+		}
+		if text := spec.PreparedInside(sp, it.Cell, id, util.S(util.Get(state, "paths", "workspace"))); text != "" {
+			found = append(found, text)
+		}
+	}
+	return found
+}
+
 // RootProblem is why no new attempt of the plan may start in trial.workspace_root
 // (spec.RootInside). One that has its folder goes on there. It also says what has
 // to be ended first: a refused run looks for no worker that was left.
 func RootProblem(sp M, plan []spec.PlanItem) string {
 	var fresh []M
 	var open []string
+	running := ""
 	for _, it := range plan {
 		id := fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep)
 		state := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", id, "state.json"))
@@ -147,6 +165,9 @@ func RootProblem(sp M, plan []spec.PlanItem) string {
 			}
 		} else if util.S(util.Get(state, "stages", "archive", "status")) != "done" {
 			open = append(open, id)
+			if util.S(util.Get(state, "stages", "execute", "status")) == "running" {
+				running = "; a worker may still run"
+			}
 		}
 	}
 	inside := spec.RootInside(sp, fresh...)
@@ -154,7 +175,7 @@ func RootProblem(sp M, plan []spec.PlanItem) string {
 		return ""
 	}
 	if len(open) > 0 {
-		inside += ". First, before you change the trial file, finish what was begun (" + strings.Join(open, ", ") + "; a worker may still run): " +
+		inside += ". First, before you change the trial file, finish what was begun (" + strings.Join(open, ", ") + running + "): " +
 			strings.Replace(spec.NameOutput(sp, "ajx run <trial> --runs "+strings.Join(open, ",")), "<trial>", util.ShellQuote(util.S(sp["path"])), 1)
 	}
 	if left := LeftProblem(sp); left != "" {
@@ -616,12 +637,8 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		if len(starts) > 0 {
 			warnings = append(warnings, spec.StartingFileWarnings(sp)...)
 		}
-		for _, run := range runs {
-			if run.done("prepare") && !isTerminal(run.Status("execute")) {
-				if text := spec.PreparedInside(sp, run.Cell, run.RunID, util.S(run.paths()["workspace"])); text != "" {
-					warnings = append(warnings, text)
-				}
-			}
+		if !o.DryRun {
+			warnings = append(warnings, PreparedInside(sp, plan)...)
 		}
 		for _, w := range warnings {
 			log("WARNING " + w)

@@ -365,7 +365,7 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			r.line("    WARNING %s", w)
 		}
 		r.doc["cell_warnings"] = strs(settings)
-		prefixes := spec.RunnerWarnings(sp, plan)
+		prefixes := append(spec.RunnerWarnings(sp, plan), runner.PreparedInside(sp, plan)...)
 		for _, w := range prefixes {
 			r.line("    WARNING %s", w)
 		}

@@ -617,7 +617,7 @@ def cmd_doctor(args):
             print(f"    WARNING {warning}")
         for warning in specmod.http_check_warnings(spec, specmod.run_plan(spec)):
             print(f"    WARNING {warning}")
-        for warning in specmod.runner_warnings(spec, specmod.run_plan(spec)):
+        for warning in specmod.runner_warnings(spec, specmod.run_plan(spec)) + runner.prepared_inside(spec, specmod.run_plan(spec)):
             print(f"    WARNING {warning}")
         plan = specmod.run_plan(spec)
         for warning in specmod.port_warnings(spec, plan) + specmod.shell_warnings(spec, plan):
@@ -1198,7 +1198,7 @@ def _task_warnings(spec):
 
 def _trial_warnings(spec, plan):
     """The warnings about the trial as a whole, in the order validate and the dry run print them."""
-    return (_task_warnings(spec) + waysback.starting_file_warnings(spec) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
+    return (_task_warnings(spec) + waysback.starting_file_warnings(spec) + runner.prepared_inside(spec, plan) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
             + specmod.runner_warnings(spec, plan) + specmod.cell_warnings(spec, plan)
             + specmod.lifetime_warnings(spec, plan) + specmod.http_check_warnings(spec, plan)
             + specmod.port_warnings(spec, plan) + specmod.shell_warnings(spec, plan))

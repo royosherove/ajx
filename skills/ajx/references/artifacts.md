@@ -351,7 +351,7 @@ default `/tmp` is always fine. When a container engine shares only your home
 folder, take a folder there that is in no project, such as `~/ajx-workspaces`.
 
 - Your home folder is no project, also when it is a git repository. Files in it, in the
-  trial's own folder (when no trial file names them), or in another folder above
+  trial's own folder, or in another folder above
   `workspace_root`, get a warning that names them: look whether one is a project file.
 - With a container profile (`backend = "container"`) and no command with
   `location = "host"`, nothing starts in the workspace on this machine, so any
