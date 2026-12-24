@@ -191,6 +191,14 @@ class WaysBackTests(unittest.TestCase):
                     self.assertTrue(self.fill(why) in said and bool(why) == bool(said), said)
                 self.doCleanups()
 
+    def test_an_archived_workspace_does_not_lead_to_where_it_was(self):
+        for name, place in (("a", "ws/1"), ("b", "ws/lib")):
+            self.write(f"archived/{name}/CMakeCache.txt", f"CMAKE_CACHEFILE_DIR:INTERNAL=@P@/{place}/b\nCMAKE_HOME_DIRECTORY:INTERNAL=@P@/{place}\n")
+        self.write("proj/ws/lib/x", "")
+        spec = {"task": {"fixture_dir": str(self.root / "proj")}, "setup": []}
+        self.assertEqual(waysback.leads_back(spec, self.root / "archived/a", "teardown", str(self.root / "proj/ws/1")), "")
+        self.assertIn("leads to", waysback.leads_back(spec, self.root / "archived/b", "teardown", str(self.root / "proj/ws/1")))
+
     def test_a_file_check_follows_the_links_of_the_starting_files(self):
         self.write("far/out.txt", "text")
         for folder in ("ws", "proj"):

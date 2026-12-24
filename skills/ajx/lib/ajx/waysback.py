@@ -8,7 +8,6 @@ starts empty in the copy. What is written to (a place to install in, a preset's 
 [[setup]], which would write there already. ajx never says how to build: whatever it said would be wrong for somebody. The
 Go CLI does the same (internal/spec/waysback.go)."""
 
-import glob
 import json
 import os
 import re
@@ -42,7 +41,7 @@ SOURCE_FILES = re.compile(r"(?:^|/)(?:go\.mod|go\.work|Cargo\.toml|\.cargo/confi
 # They only tell what was, or are ajx's or git's own (owncopy): nothing works with a path in them.
 PAST_FILES = re.compile(
     r"(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.cache|\.tox|\.nox|\.next|\.nuxt|\.turbo|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info)/|"
-    r"(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|\.git|trial\.toml|\.\w+_history|\.[\w.]+cache|tags|TAGS|clover\.xml|l?cov(?:erage)?[\w.-]*\.(?:json|xml|info|out)|(?:TEST-|junit)[^/]*\.xml))\Z", re.A)
+    r"(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|\.git|trial\.toml|\.\w+_history|\.[\w.]+cache|tags|TAGS|clover\.xml|l?cov(?:erage)?(?:[._-][\w.-]*)?\.(?:json|xml|info|out)|(?:TEST-|junit)[^/]*\.xml))\Z", re.A)
 # What CMake and configure write among the source when they build there.
 MADE_FILES = re.compile(
     r"(?:^|/)(?:CMakeFiles|_deps|[\w.-]+-prefix|\.deps|\.libs)/|(?:\.(?:l?a|lo|pc|ninja)|(?:^|/)(?:GNUm|[Mm])akefile(?:\.in)?|(?:^|/)(?:libtool|configmake\.h|config\.status|CMakeCache\.txt|"
@@ -88,14 +87,14 @@ def starting_file_warnings(spec):
     return [f.text for f in starting_files(spec) if not f.cured]
 
 
-def leads_back(spec, workspace, next):
+def leads_back(spec, workspace, next, was=""):
     """Why nothing may start in the prepared workspace, "" for none: what leads to the person's own folder. next: "setup":
     only what a command there would write to; "worker": and what take_out emptied and nobody set up again; "check"; "teardown":
-    not where a tool only takes source from."""
+    not where a tool only takes source from. was: where the workspace was before it was archived."""
     fixture = spec["task"].get("fixture_dir")
     if not fixture:
         return ""
-    look = _WaysBack(fixture, os.path.realpath(workspace), True, lambda folder, names: (), "", spaces=os.path.realpath(spec["trial"]["workspace_root"]))
+    look = _WaysBack(fixture, os.path.realpath(workspace), True, lambda folder, names: (), "", was=was and os.path.realpath(was))
     look.walk()
     out = [f.text for f in look.found if f.early or f.stops and next != "setup" and (next != "teardown" or not SOURCE_FILES.search(f.file))]
     for f in starting_files(spec, False) if next == "worker" else ():
@@ -122,12 +121,12 @@ def take_out(spec, workspace):
 
 
 class _WaysBack:
-    def __init__(self, fixture, root, copied, leave_out, setup, texts=False, spaces=""):
+    def __init__(self, fixture, root, copied, leave_out, setup, texts=False, was=""):
         self.fixture, self.typed = os.path.realpath(fixture), os.path.normpath(fixture)  # the person's folder
         self.root = root  # the folder looked at: the same, or a workspace
         self.copied, self.leave_out, self.setup = copied, leave_out, setup
         self.texts = texts  # see starting_files
-        self.spaces = spaces  # where the workspaces are made
+        self.was = was  # see leads_back
         self.links = []     # the folders outside the project that the links on the way here lead to
         self.told = []      # what a preset that is named includes
         self.naming = []    # the files that name the person's folder, and the path they name
@@ -171,8 +170,10 @@ class _WaysBack:
     def packages(self, folder, rel):
         """Names each link in node_modules (npm link) to a folder outside the project that holds a build. Only a word: most
         packages are used as they are."""
-        for pattern in ("*", "@*/*"):
-            for link in sorted(glob.glob(f"{glob.escape(folder)}/{pattern}"), key=os.fsencode):
+        inner = lambda path: sorted(os.scandir(path), key=lambda e: os.fsencode(e.name)) if os.access(path, os.R_OK | os.X_OK) else []  # noqa: E731
+        scopes = [e.path for e in inner(folder) if e.name.startswith("@") and e.is_dir(follow_symlinks=False)]
+        for place in (folder, *scopes):
+            for link in (e.path for e in inner(place)):
                 to = os.path.realpath(link)
                 if not os.path.islink(link) or not os.path.isdir(link) or _inside(to, self.fixture) or _inside(self.fixture, to):
                     continue
@@ -194,8 +195,8 @@ class _WaysBack:
         return any(_inside(real, os.path.realpath(root)) for root in (self.fixture, made, *self.links) if root and os.path.exists(root))
 
     def its_own(self, real):
-        """The place is in a workspace: this one, or where it was before it was archived."""
-        return self.copied and (_inside(real, self.root) or not _inside(self.fixture, self.spaces) and _inside(real, self.spaces))
+        """The place is in this workspace, or where it was before it was archived."""
+        return self.copied and (_inside(real, self.root) or bool(self.was) and _inside(real, self.was))
 
     def build(self, folder, rel):
         """Names what a build tool made in folder, or wrote down there, when it leads back. True: look no further in it."""

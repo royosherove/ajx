@@ -77,7 +77,7 @@ var (
 	sourceFiles = regexp.MustCompile(`(?:^|/)(?:go\.mod|go\.work|Cargo\.toml|\.cargo/config(?:\.toml)?|package\.json)$`)
 	// pastFiles only tell what was, or are ajx's or git's own (OwnCopy): nothing works with a path in them.
 	pastFiles = regexp.MustCompile(`(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.cache|\.tox|\.nox|\.next|\.nuxt|\.turbo|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info)/|` +
-		`(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|\.git|trial\.toml|\.\w+_history|\.[\w.]+cache|tags|TAGS|clover\.xml|l?cov(?:erage)?[\w.-]*\.(?:json|xml|info|out)|(?:TEST-|junit)[^/]*\.xml))$`)
+		`(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|\.git|trial\.toml|\.\w+_history|\.[\w.]+cache|tags|TAGS|clover\.xml|l?cov(?:erage)?(?:[._-][\w.-]*)?\.(?:json|xml|info|out)|(?:TEST-|junit)[^/]*\.xml))$`)
 	// madeFiles are what CMake and configure write among the source when they build there.
 	madeFiles = regexp.MustCompile(`(?:^|/)(?:CMakeFiles|_deps|[\w.-]+-prefix|\.deps|\.libs)/|(?:\.(?:l?a|lo|pc|ninja)|(?:^|/)(?:GNUm|[Mm])akefile(?:\.in)?|(?:^|/)(?:libtool|configmake\.h|config\.status|CMakeCache\.txt|compile_commands\.json|install_manifest\.txt|DartConfiguration\.tcl|(?:cmake_install|CTestTestfile|CPack\w*Config)\.cmake))$`)
 	madeText  = regexp.MustCompile(`(?i)generated (?:automatically )?(?:by|from)[^\n]*(?:config|cmake|\.in\b)`)
@@ -130,13 +130,13 @@ func StartingFileWarnings(sp M) []string {
 // LeadsBack is why nothing may start in the prepared workspace, "" for none: what
 // leads to the person's own folder. next: "setup": only what a command there would
 // write to; "worker": and what takeOut emptied and nobody set up again; "check";
-// "teardown": not where a tool only takes source from.
-func LeadsBack(sp M, workspace, next string) string {
+// "teardown": not where a tool only takes source from. was: where the workspace was before it was archived.
+func LeadsBack(sp M, workspace, next string, was ...string) string {
 	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
 	if fixture == "" {
 		return ""
 	}
-	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(workspace), spaces: Resolve(util.S(util.Get(sp, "trial", "workspace_root"))), copied: true, leaveOut: func(string) bool { return false }}
+	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(workspace), copied: true, was: was, leaveOut: func(string) bool { return false }}
 	b.look(b.root)
 	var out []string
 	for _, f := range b.found {
@@ -186,8 +186,8 @@ func takeOut(sp M, workspace string) error {
 type waysBack struct {
 	fixture, typed string // the person's folder, resolved and as the trial names it
 	root           string // the folder looked at: the same, or a workspace
-	spaces         string // where the workspaces are made
 	copied         bool
+	was            []string // see LeadsBack
 	leaveOut       func(path string) bool
 	setup          string
 	texts          bool     // see startingFiles
@@ -297,9 +297,9 @@ func (b *waysBack) persons(place, made string) bool {
 	return false
 }
 
-// itsOwn: place is in a workspace: this one, or where it was before it was archived.
+// itsOwn: place is in this workspace, or where it was before it was archived.
 func (b *waysBack) itsOwn(place string) bool {
-	return b.copied && (inside(Resolve(place), b.root) || !inside(b.fixture, b.spaces) && inside(Resolve(place), b.spaces))
+	return b.copied && (inside(Resolve(place), b.root) || slices.ContainsFunc(b.was, func(was string) bool { return was != "" && inside(Resolve(place), Resolve(was)) }))
 }
 
 // buildMadeAt is the folder that a build was in, when it was at place and is at
@@ -534,7 +534,7 @@ func (b *waysBack) own(thing, file, place, dir, note string) {
 		named = "./" + thing
 	}
 	// Who removes it all before anything else misses nothing; to anybody else it is said.
-	b.add(file, regexp.MustCompile(`\A\s*rm[ \t]+-\w*[rR][^;&|\n]*[ \t]["']?(?:\./)?`+regexp.QuoteMeta(thing)+`/?["']?(?:\s|[;&|]|$)`), "leads to "+place, "The copy starts without what is in "+thing+also+". Add a [[setup]] with run = "+
+	b.add(file, regexp.MustCompile(`\A\s*rm[ \t]+-\w*[rR][^;&|\n]*[ \t]["']?(?:\./)?`+literal(thing)+`/?["']?(?:\s|[;&|]|$)`), "leads to "+place, "The copy starts without what is in "+thing+also+". Add a [[setup]] with run = "+
 		tomlText("rm -rf "+util.ShellQuote(named))+", then "+then)
 	f := &b.found[len(b.found)-1]
 	f.own, f.note = thing, note
@@ -555,7 +555,7 @@ func (b *waysBack) names(path, rel, own string) {
 			continue
 		}
 		// shortcut: only a path that is written out in the file; one put together from variables is not seen.
-		found := regexp.MustCompile(`(?m)(?:^|[^\w./-]|://|(-[A-Za-z]+))(` + regexp.QuoteMeta(folder) + "(?:/[^\\s\"'`,;:()<>]*)?)(?:[^\\w.-]|$)")
+		found := regexp.MustCompile(`(?m)(?:^|[^\w./-]|://|(-[A-Za-z]+))(` + literal(folder) + "(?:/[^\\s\"'`,;:()<>]*)?)(?:[^\\w.-]|$)")
 		for _, m := range found.FindAllStringSubmatch(text, -1) {
 			if b.itsOwn(m[2]) || own != "" && inside(Resolve(m[2]), Resolve(own)) {
 				continue
@@ -566,7 +566,7 @@ func (b *waysBack) names(path, rel, own string) {
 				}
 				return
 			}
-			b.add(rel, regexp.MustCompile(regexp.QuoteMeta(filepath.Base(rel))), fmt.Sprintf("names %s in full: the tool takes its source from there, so a check "+
+			b.add(rel, regexp.MustCompile(literal(filepath.Base(rel))), fmt.Sprintf("names %s in full: the tool takes its source from there, so a check "+
 				"would judge your source, not the worker's", m[2]),
 				"Write the path as seen from "+rel+", or change it in the copy with [[setup]]")
 			return
@@ -669,6 +669,9 @@ func (b *waysBack) add(file string, cures *regexp.Regexp, why, cure string) {
 	f.Text = "starting files: " + file + " " + why + ". " + then + ". " + cure
 	b.found = append(b.found, f)
 }
+
+// literal is a pattern for just s, also when that is not UTF-8.
+func literal(s string) string { return regexp.QuoteMeta(string([]rune(s))) }
 
 func tomlText(s string) string {
 	data, _ := json.Marshal(s)

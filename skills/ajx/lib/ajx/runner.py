@@ -3226,7 +3226,7 @@ class Run(held_sign_in.Holder):
                     with suppress(held_sign_in.SignInHeldError):   # before these commands: what they change is no agent's doing
                         self._refuse_when_held()
                 # The cleanup that belongs to a run goes on as ever: nobody is there to ask.
-                if self.spec["teardown"] and cleanup_only(self._wanted) and os.path.exists(ctx["workspace"]) and (why := waysback.leads_back(self.spec, ctx["workspace"], "teardown")):
+                if self.spec["teardown"] and cleanup_only(self._wanted) and os.path.exists(ctx["workspace"]) and (why := waysback.leads_back(self.spec, ctx["workspace"], "teardown", (self.state.get("paths") or {}).get("workspace") or "")):
                     raise RuntimeError(f"{why}; no [[teardown]] command was started, and what the task created may still exist. Set that right in "
                                        f"{ctx['workspace']}, then `ajx run <trial> --runs {self.run_id} --stages {retry}`. Or remove yourself what was "
                                        "made, and add --cleaned-by-hand to that command")

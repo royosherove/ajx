@@ -1745,7 +1745,7 @@ func (r *Run) stageTeardown() error {
 	}
 	why := "" // the cleanup that belongs to a run goes on as ever: nobody is there to ask
 	if ran && len(teardown) > 0 && CleanupOnly(r.wanted) {
-		why = spec.LeadsBack(r.Spec, ctx.Workspace, "teardown")
+		why = spec.LeadsBack(r.Spec, ctx.Workspace, "teardown", util.S(util.Get(r.State, "paths", "workspace")))
 	}
 	if why != "" {
 		return runtimeErr("%s; no [[teardown]] command was started, and what the task created may still exist. Set that right in %s, then "+
