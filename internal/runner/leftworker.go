@@ -236,9 +236,9 @@ func EndLeftWorkers(output, named string, every bool, log func(string)) (ended, 
 			line += ": " + util.UnprovenReason(record)
 		}
 		if l.OnRecord != "" && l.contained() {
-			line += ". Its reports are there: `ajx run` finishes the attempt, but no cleanup can run in its container, which is removed"
+			line += ". Its reports are there: `ajx status` names the command that finishes it, but no cleanup can run in its container, which is removed"
 		} else if l.OnRecord != "" {
-			line += ". Its reports are there: `ajx run` runs its cleanup and finishes the attempt"
+			line += ". Its reports are there: `ajx status` names the command that runs its cleanup"
 		} else if l.Stage == "execute" {
 			line += ". Its cleanup did not run: look by hand for what it made"
 		}

@@ -252,12 +252,30 @@ const theImage = "The docker image"
 
 const goesOn = ". Run `ajx run <trial> --runs %s`: it goes on where it stopped, clean-up included"
 
-// onlyCleansUp corrects such lines once a run refuses to go on: the trial, or the docker runner's image, changed since.
-func onlyCleansUp(line, dir string, refused func() string) string {
+// onlyCleansUp corrects such lines once a run refuses to go on: the trial, or the docker runner's image, changed since,
+// or the trial no longer plans the attempt.
+func onlyCleansUp(line, dir string, trial util.M, refused func() string) string {
 	if !strings.Contains(line, "`ajx run <trial> --runs ") {
 		return line
 	}
-	what := refused()
+	what := ""
+	for _, it := range runner.Unplanned(trial, filepath.Dir(filepath.Dir(dir))) {
+		if fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep) == filepath.Base(dir) {
+			what = "The trial"
+		}
+	}
+	if what == "" {
+		what = refused()
+	}
+	if what == "" && trial != nil {
+		full, err := spec.Load(util.S(trial["path"]), spec.LoadOpts{SkipReadiness: true})
+		if err == nil {
+			util.MapOr(full["trial"])["output_dir"] = filepath.Dir(filepath.Dir(dir))
+			if runner.MadeOtherwise(full, filepath.Base(dir)) {
+				what = "The trial"
+			}
+		}
+	}
 	if what == "" {
 		return line
 	}
@@ -671,7 +689,7 @@ func status(path string, tail int, skills bool) (int, error) {
 		}
 		rows = append(rows, row)
 		for _, line := range c {
-			cleanup = append(cleanup, onlyCleansUp(line, d, refused))
+			cleanup = append(cleanup, onlyCleansUp(line, d, trial, refused))
 		}
 		var marks []string
 		for _, m := range row.marks {
@@ -687,7 +705,7 @@ func status(path string, tail int, skills bool) (int, error) {
 				util.S(active["stage"]), util.Str(util.Or(active["started_at"], "unknown")), elapsed, row.liveness)
 		}
 		if row.note != "" {
-			outln("  " + name(onlyCleansUp(row.note, d, refused)))
+			outln("  " + name(onlyCleansUp(row.note, d, trial, refused)))
 		}
 		if text := neverStarted(trial, row, refused); text != "" {
 			outln("  " + text)
@@ -698,7 +716,7 @@ func status(path string, tail int, skills bool) (int, error) {
 		if row.left != nil {
 			outln("  " + row.left.Text(filepath.Base(d), repair(row.left, path, out, filepath.Base(d), sp, image)))
 		} else if row.servers != "" {
-			outln("  " + name(onlyCleansUp(filepath.Base(d)+": "+row.servers, d, refused)))
+			outln("  " + name(onlyCleansUp(filepath.Base(d)+": "+row.servers, d, trial, refused)))
 		}
 	}
 	for _, line := range projectLines(rows) {
@@ -770,7 +788,7 @@ func statusDoc(path string, tail *int, skills bool) (int, util.M, error) {
 		}
 		rows = append(rows, row)
 		for _, line := range c {
-			cleanup = append(cleanup, name(onlyCleansUp(line, d, refused)))
+			cleanup = append(cleanup, name(onlyCleansUp(line, d, trial, refused)))
 		}
 		confirmed := row.teardown == "ok" && row.stages["teardown"] == "done" &&
 			row.stages["execute"] != "running" &&
@@ -783,7 +801,7 @@ func statusDoc(path string, tail *int, skills bool) (int, util.M, error) {
 		}
 		rec := util.M{"run_id": filepath.Base(d), "dir": d, "stages": row.stages, "marks": strs(row.marks),
 			"verified": row.outcome, "worker_problem": nilIfEmpty(row.problem), "checks_with_auth_errors": strs(row.authErrs), "checks_without_program": strs(row.lacking), "check_notes": strs(row.notes), "teardown_status": nilIfEmpty(row.teardown),
-			"cleanup_confirmed": confirmed, "started": row.started, "runner_state": row.liveness, "left_running": nilIfEmpty(name(onlyCleansUp(row.servers, d, refused))), "stage_errors": stageErrors(row.state),
+			"cleanup_confirmed": confirmed, "started": row.started, "runner_state": row.liveness, "left_running": nilIfEmpty(name(onlyCleansUp(row.servers, d, trial, refused))), "stage_errors": stageErrors(row.state),
 			"active_stages": activeStages(row, time.Now()), "output_lost": nilIfEmpty(envcheck.OutputLost(row.state)), "never_started": nilIfEmpty(neverStarted(trial, row, refused)), "abandoned": nil, "project_folder": nil}
 		if record := util.Map(row.state["project_folder"]); record != nil {
 			rec["project_folder"] = record
