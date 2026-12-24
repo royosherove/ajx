@@ -531,6 +531,11 @@ func (s *Session) run(ctx context.Context) int {
 	for _, line := range since.UnsureLines() { // the result files are read without the log
 		reasons = append(reasons, reason("inputs_unsure", SevWarning, line, nil))
 	}
+	for _, r := range reasons { // else only the result files have it
+		if r["code"] == "project_folder_changed" {
+			s.o.Say("ci: " + util.S(r["message"]))
+		}
+	}
 	for _, note := range util.RenewalNotes() {
 		reasons = append(reasons, reason("sign_in_renewed", SevWarning, note, nil))
 	}
@@ -584,6 +589,7 @@ type RunRecord struct {
 	Rep            int
 	Dir            string
 	Outcome        string // passed | failed | error | missing | interrupted | untrusted | not_run | worker_failed | check_cut
+	Project        any    // what changed in the project's folder meanwhile (runner.ProjectLines)
 	OutputLost     string // the recording of the worker's output has a hole ("" = it is whole)
 	WorkerProblem  string // why the worker did not end well ("" = it did)
 	Verify         util.M
@@ -679,6 +685,7 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 	}
 	r.Notes = envcheck.CheckNotes(verify, st)
 	r.Verify, r.WorkerProblem, r.OutputLost = verify, envcheck.WorkerProblem(st), envcheck.OutputLost(st)
+	r.Project = st["project_folder"]
 	outcome := util.S(verify["outcome"])
 	switch {
 	case verificationHasAuthErrors(verify):
@@ -825,7 +832,8 @@ func (s *Session) evaluate() (string, int, []util.M) {
 	pol := s.policy
 	var reasons []util.M
 	byCell := map[string][]RunRecord{}
-	var cellOrder []string
+	var cellOrder, ids []string
+	var looks []util.M
 	var runs []any
 	cov := util.M{"planned": len(s.plan), "recorded": 0, "verified": 0, "passed": 0, "failed": 0, "unknown": 0,
 		"cleanup_confirmed": 0, "reports_complete": 0}
@@ -836,6 +844,7 @@ func (s *Session) evaluate() (string, int, []util.M) {
 			cellOrder = append(cellOrder, r.Cell)
 		}
 		byCell[r.Cell] = append(byCell[r.Cell], r)
+		ids, looks = append(ids, r.ID), append(looks, util.M{"project_folder": r.Project})
 		runs = append(runs, r.doc())
 		if r.Outcome != "missing" {
 			inc("recorded")
@@ -898,6 +907,9 @@ func (s *Session) evaluate() (string, int, []util.M) {
 			reasons = append(reasons, reason("reporting_incomplete", sev,
 				r.ID+": the report was not completed ("+strings.Join(r.ReportProblems, "; ")+")", util.M{"run_id": r.ID, "cell": r.Cell}))
 		}
+	}
+	for _, line := range runner.ProjectLines(ids, looks, make([]bool, len(ids))) {
+		reasons = append(reasons, reason("project_folder_changed", SevWarning, line, nil))
 	}
 	// An attempt that the trial no longer plans has no verdict here, but it can still owe its cleanup.
 	// Nor has one outside --cells: that one counts when its worker may still run.

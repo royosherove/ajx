@@ -782,7 +782,7 @@ func SimulatedNotice(run M) string {
 // ReviewNotice names a simulated run and warns about an incomplete review, failed extraction or unconfirmed cleanup.
 func ReviewNotice(run, data M) string {
 	var b strings.Builder
-	b.WriteString(SimulatedNotice(run) + changedNotice(run["changed_since_this_run"]))
+	b.WriteString(SimulatedNotice(run) + changedNotice(run["changed_since_this_run"]) + projectNotice(run["project_folder"]))
 	stages := rec(run["stages"])
 	told := run["journey_provenance"] != nil && !pyfmt.Equal(run["journey_provenance"], "unavailable")
 	if (stages["narrate"] == "error" || stages["narrate"] == "interrupted") && told {
@@ -815,6 +815,15 @@ const (
 	ChangedSince     = "Changed since these runs:"
 	ChangedSinceHelp = "The results are from before that change, and the worker or a check may depend on it. To check today's files and settings, run in a new output directory."
 )
+
+// projectNotice says what changed in the person's own folder during the attempt, or that ajx could not look.
+func projectNotice(record any) string {
+	note := spec.ProjectNote(record, false)
+	if note == "" {
+		return ""
+	}
+	return `<div class="notice">` + Esc(note) + `</div>`
+}
 
 func changedNotice(files any) string {
 	if !util.Truthy(files) {

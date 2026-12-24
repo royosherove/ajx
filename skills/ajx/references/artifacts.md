@@ -52,6 +52,8 @@ An older artifact may lack fields introduced by a later AJX version.
 | `state.json` | `command_values` | Keyed digests of the `[env]` and `[auth]` values that the attempt's commands got, never the values: an owed cleanup is refused with others |
 | `state.json` | `shell_values` | Keyed digests of the variables that the text of the `[[teardown]]` commands names, never the values: a later cleanup says which are others |
 | `state.json` | `teardown.left_behind` | What docker still had of the attempt after a cleanup in the saved folder, or that docker did not answer. The cleanup is not confirmed |
+| `state.json`, `run.json` | `project_folder` | What was added, changed or gone in the folder of the starting files while the attempt's commands ran: `count`, `files[]` (100 at most), `since`, `until`, `quiet` (caches, what an editor leaves and new hard links, not named), `paused` (ajx was stopped in between), `not_looked` (why ajx cannot say). It changes no verdict. Missing: no starting files, or an older ajx |
+| `project-files` | | The first look at that folder: names, sizes, times and modes, no content. It is there only until the second look |
 | `state.json` | `workspace_mode` | The mode of the workspace folder before it was closed for the reports. Owed checks and a cleanup that start a container find it again |
 | `state.json` | `image_user_problem` | Docker runner on Linux: who the user of the container is when that one cannot write in the workspace, and the cure; empty when it can. It stands beside a failed or partial verdict |
 | `state.json` | `run_dir_mode` | Only while owed checks or a cleanup that start a container run in the saved workspace: the mode of the run folder, which is closed to other users meanwhile |

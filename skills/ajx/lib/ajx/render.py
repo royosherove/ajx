@@ -292,6 +292,7 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
                       "events": "events.jsonl", "verify": "verify.json" if verify else None,
                       **profile_artifacts(run_dir)},
         "limitations": limitations,
+        **({"project_folder": state["project_folder"]} if state.get("project_folder") else {}),
     }
     declare(run, run_dir, tel)
     write_json(run_dir / "run.json", run)

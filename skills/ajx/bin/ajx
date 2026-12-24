@@ -50,7 +50,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, abandoned, agent_configuration, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, held_sign_in, image_user, inputfiles, known_values, left_worker, leftover, older, owncopy, plugins, printed, render, runner, sign_in, spec as specmod, util, waysback  # noqa: E402,E501
+from ajx import __version__, abandoned, agent_configuration, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, held_sign_in, image_user, inputfiles, known_values, left_worker, leftover, older, owncopy, plugins, printed, project_files, render, runner, sign_in, spec as specmod, util, waysback  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_command, probe_failure, unchecked_probe, which  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
@@ -1587,6 +1587,8 @@ def cmd_status(args):
             bad += bad == bad_before
             if not left:
                 print(f"  {copied}")
+    for line in project_files.lines((d.name, st, runner.at_work(out)) for d, st in states):
+        print(line)
     for line in cleanup:
         print(named(f"CLEANUP NOT CONFIRMED {line}"))
     if cleanup and not redo and len(cleanup) == waiting:

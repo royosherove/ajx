@@ -324,6 +324,9 @@ func CopyTree(src, dst string, leaveOut func(path string) bool) error {
 }
 
 func copyFile(src, dst string, st os.FileInfo) error {
+	if st.Mode()&os.ModeNamedPipe != 0 { // to open it would wait for ever
+		return fmt.Errorf("`%s` is a named pipe", src)
+	}
 	in, err := os.Open(src)
 	if err != nil {
 		return err
