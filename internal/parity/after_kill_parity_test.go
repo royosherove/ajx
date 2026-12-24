@@ -163,3 +163,30 @@ func TestParityTaskTimeAfterAKill(t *testing.T) {
 		}
 	}
 }
+
+// TestParityTaskTimeWhenTheStopIsCut: the second ajx is killed while it ends the
+// left worker. The end that it caused is not the end of the task.
+func TestParityTaskTimeWhenTheStopIsCut(t *testing.T) {
+	for _, first := range []string{"py", "go"} {
+		t.Run(first, func(t *testing.T) {
+			t.Parallel()
+			// The worker ends at once when it is asked, what it started does not.
+			dir := printedTrial(t, `(trap "" TERM; echo $$ > HERE/worker.pid; while :; do sleep 0.1; done) & trap "echo > HERE/asked; exit 1" TERM; while :; do sleep 0.1; done`, "true", "true", "")
+			worker := killedCommand(t, dir, append(ajxArgv(first), "run", "trial.toml", "--no-synthesis")...)
+			defer func() { _ = syscall.Kill(worker, syscall.SIGKILL) }()
+			end := exec.Command(ajxArgv("go")[0], "run", "trial.toml", "--end-left-worker")
+			end.Dir, end.Env = dir, env()
+			if err := end.Start(); err != nil {
+				t.Fatal(err)
+			}
+			appears(t, dir+"asked")
+			time.Sleep(300 * time.Millisecond)
+			_, _ = end.Process.Kill(), end.Wait()
+			time.Sleep(3 * time.Second)
+			out := runCLI(t, "py", dir, "run", "trial.toml", "--no-synthesis")
+			if execute := util.MapOr(util.ReadMap(dir + "own/runs/a-r1/state.json")["execute"]); execute["interrupted"] != true || execute["stopped_at"] != nil {
+				t.Errorf("%v to %v\n%s%s", execute["started_at"], execute["stopped_at"], out.stdout, out.stderr)
+			}
+		})
+	}
+}
