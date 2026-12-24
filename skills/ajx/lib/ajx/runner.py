@@ -3231,9 +3231,13 @@ class Run(held_sign_in.Holder):
         summary = envcheck.teardown_summary(results, len(self.spec["teardown"]), ran)
         if owed and summary["status"] == "ok":
             summary["status"] = (earlier or {}).get("status") or "skipped"
-        if ran and self.spec["teardown"] and "own_done" not in extra and (left := compose_left.left(self, ctx)[0]):
-            summary.update(left_behind=left, status="failed" if summary["status"] == "ok" else summary["status"])
-            self.log(f"[{self.run_id}] cleanup is not confirmed: {left}")
+        if ran and self.spec["teardown"] and "own_done" not in extra:
+            left, answered = compose_left.left(self, ctx)
+            if not answered:
+                left = left or (earlier or {}).get("left_behind")   # no answer is no "gone"
+            if left:
+                summary.update(left_behind=left, status="failed" if summary["status"] == "ok" else summary["status"])
+                self.log(f"[{self.run_id}] cleanup is not confirmed: {left}")
         self.state["teardown"] = summary
 
         def still_runs():  # it can still make what the teardown was to remove, and so could one that ended meanwhile

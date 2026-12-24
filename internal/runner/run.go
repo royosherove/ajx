@@ -1637,6 +1637,7 @@ func (r *Run) stageTeardown() error {
 	}
 	results, owed := r.owedTeardown(teardown)
 	before := util.OrStr(util.S(util.Get(r.State, "teardown", "status")), "skipped")
+	known := util.S(util.Get(r.State, "teardown", "left_behind"))
 	ownDone := r.ownCleanupDone()
 	retry := "teardown,render"
 	if r.EnvironmentProfile != nil {
@@ -1764,7 +1765,11 @@ func (r *Run) stageTeardown() error {
 		summary["status"] = before
 	}
 	if ran && !ownDone && len(teardown) > 0 {
-		if left, _ := r.composeLeft(ctx); left != "" {
+		left, answered := r.composeLeft(ctx)
+		if !answered && left == "" {
+			left = known // no answer is no "gone"
+		}
+		if left != "" {
 			if summary["left_behind"] = left; summary["status"] == "ok" {
 				summary["status"] = "failed"
 			}
