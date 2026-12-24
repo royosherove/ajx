@@ -12,14 +12,14 @@ import (
 var (
 	betweenWords = regexp.MustCompile("[ \t\r\n;&|()\"'`]+")
 	sudoLike     = map[string]bool{"sudo": true, "doas": true, "pkexec": true}
-	sudoUser     = regexp.MustCompile(`^(?:-[A-Za-z]*u|--user)(?:=(.+))?$`)
-	sudoValue    = regexp.MustCompile(`^(?:-[A-Za-z]*[gpCDhRrtTU]|--(?:group|prompt|close-from|chdir|host|chroot|role|type|command-timeout|other-user))$`)
+	sudoUser     = regexp.MustCompile(`^(?:-[ABbEeHiKklNnPSsVv]*u=?|--user(?:=|$))(.*)$`)
+	sudoValue    = regexp.MustCompile(`^(?:-[ABbEeHiKklNnPSsVv]*[gpCDhRrtTU]|--(?:group|prompt|close-from|chdir|host|chroot|role|type|command-timeout|other-user))$`)
 	switches     = map[string]bool{"su": true, "runuser": true, "gosu": true, "su-exec": true, "setuidgid": true}
 	sshLike      = map[string]bool{"ssh": true, "slogin": true, "autossh": true}
-	sshUser      = regexp.MustCompile(`^(?:([^@/=]+)@[^@]+|-oUser=(.+)|User=(.+))$`)
+	sshUser      = regexp.MustCompile(`^(?:(?:ssh://)?([^@/=]+)@[^@]+|-l(.+)|(?:-o)?User=(.+))$`)
 	containerCLI = map[string]bool{"docker": true, "podman": true, "nerdctl": true, "kubectl": true, "oc": true, "devcontainer": true}
 	mountsIt     = regexp.MustCompile(`\{workspace\}:|(?:source|src)=\{workspace\}`)
-	asUser       = regexp.MustCompile(`^(?:--uid(?:=.*)?|User=.+|--property=User=.+|--reuid(?:=.*)?)$`)
+	asUser       = regexp.MustCompile(`^(?:--uid(?:=.*)?|User=.+|--property=User=.+|--reuid(?:=.*)?|--userspec(?:=.*)?)$`)
 )
 
 // switchesUser names the program in text that starts something as another user
@@ -41,7 +41,7 @@ func switchesUser(text, me string, prefix bool) string {
 		name := filepath.Base(word)
 		switch {
 		case sudoLike[name]:
-			for k := i + 1; strings.HasPrefix(at(k), "-"); k++ {
+			for k := i + 1; strings.HasPrefix(at(k), "-") || strings.Contains(at(k), "="); k++ { // or a variable for the program
 				if m := sudoUser.FindStringSubmatch(at(k)); m != nil {
 					if another(util.OrStr(m[1], at(k+1))) {
 						return name
@@ -51,8 +51,6 @@ func switchesUser(text, me string, prefix bool) string {
 					}
 				} else if sudoValue.MatchString(at(k)) {
 					k++
-				} else if strings.HasPrefix(at(k), "-u") && another(at(k)[2:]) {
-					return name
 				}
 			}
 		case switches[name]:
@@ -69,7 +67,7 @@ func switchesUser(text, me string, prefix bool) string {
 			if another(at(k)) {
 				return name
 			}
-		case name == "setpriv" || name == "systemd-run":
+		case name == "setpriv" || name == "systemd-run" || name == "chroot":
 			for k := i + 1; k < len(words); k++ {
 				if asUser.MatchString(words[k]) {
 					return name
@@ -105,6 +103,12 @@ func OtherUser(sp, cell M) (program, where string) {
 		}
 		if program := switchesUser(text, me, true); program != "" {
 			return program, "runner.prefix"
+		}
+	}
+	if adapter := util.S(cell["harness"]); conf["type"] != "docker" {
+		argv := util.Strings(util.Get(sp, "adapters", adapter, "execute"))
+		if program := switchesUser(strings.Join(argv, " "), me, true); program != "" {
+			return program, "[adapters." + adapter + "]"
 		}
 	}
 	for _, key := range []string{"setup", "preflight", "verify", "teardown"} {

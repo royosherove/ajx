@@ -876,6 +876,9 @@ func verificationScope(verify, state M) string {
 	if doubt := envcheck.VerdictDoubt(nil, len(authErrorChecks(verify, state)), verify, state); doubt != "" {
 		scope = doubt + "; " + scope
 	}
+	if closed := pyfmt.Str(state["image_user_problem"]); util.Truthy(state["image_user_problem"]) && (verify["outcome"] == "failed" || verify["outcome"] == "partial") {
+		scope = closed + "; " + scope
+	}
 	if problem := envcheck.WorkerProblem(state); problem != "" {
 		scope = problem + "; " + scope
 	}

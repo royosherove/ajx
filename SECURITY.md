@@ -37,12 +37,16 @@ that have the workspace mounted are not affected, whatever user they run as.
 It stays open, or open to some, in these cases:
 
 - A `runner.prefix` that plainly works as another user (`sudo -u x`, `su x`,
-  `ssh x@host`, `docker exec`), or a command of the trial with `sudo -u x` or
-  `su x`. That user must get in, and every other one then can too, if they know
-  the random path. `validate`, `doctor` and `run` say so before a worker starts.
+  `ssh x@host`, `docker exec`), or an `[adapters.x]` command or another command of
+  the trial with `sudo -u x` or `su x`. That user must get in, and every other one
+  then can too, if they know the random path. `validate`, `doctor` and `run` say so
+  before a worker starts.
 - A `workspace_root` or an output folder that you gave to a group, and that others
-  cannot enter: your choice counts. In a shared folder with the setgid bit
-  (`chmod g+s`), the group can enter too.
+  cannot enter: your choice counts. When others can enter it too, the group can
+  still enter the workspaces of a `workspace_root` with the setgid bit
+  (`chmod g+s`), but not the saved workspaces in the output folder.
+- A saved workspace that a container gave to another user (`chown`), where AJX may
+  not change it. The run says so, with the command that closes it.
 - An attempt that an older AJX made, while its own checks or cleanup are still owed.
 
 When something that AJX cannot see works as another user, such as a script that

@@ -50,7 +50,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, abandoned, agent_configuration, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, held_sign_in, inputfiles, known_values, older, owncopy, plugins, printed, render, runner, sign_in, spec as specmod, util, waysback  # noqa: E402,E501
+from ajx import __version__, abandoned, agent_configuration, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, held_sign_in, image_user, inputfiles, known_values, older, owncopy, plugins, printed, render, runner, sign_in, spec as specmod, util, waysback  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_command, probe_failure, unchecked_probe, which  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
@@ -1079,7 +1079,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
             print("    default AWS identity in the agent's tool shell (any aws/SDK call without --profile): "
                   + (d["output"] if d["ok"] else f"none ({_why(d)}: {d['output']})"))
         for w in envcheck.warnings(checks, auth, view) + [envcheck.default_identity_warning(checks),
-                                                               None if offline else envcheck.root_image_warning(spec, cell)]:
+                                                               None if offline else image_user.problem(spec, cell, "")[0]]:
             if w:
                 print(f"    WARNING {w}")
         probs = probs + dropped

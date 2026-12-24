@@ -43,7 +43,7 @@ from datetime import date, time as clock
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import agent_configuration, closed_folder, envcheck, environments, inputfiles, older, owncopy, plugins, waysback, reporter, render, spec as specmod
+from . import agent_configuration, closed_folder, envcheck, environments, image_user, inputfiles, older, owncopy, plugins, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import check_truth, held_sign_in, known_values, leftout, shellchecks, util, worker_owner
@@ -1274,7 +1274,8 @@ def _copy_tree(src, dst):
     if os.path.islink(src):
         os.symlink(os.readlink(src), dst)
     elif os.path.isdir(src):
-        shutil.copytree(src, dst, symlinks=True, ignore=lambda folder, names: [
+        os.mkdir(dst, 0o700)   # closed while it fills: it gets its mode at the end
+        shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=True, ignore=lambda folder, names: [
             name for name in names if _holds_nothing(os.path.join(folder, name))])
     else:
         shutil.copy2(src, dst)
@@ -2201,7 +2202,7 @@ class Run(held_sign_in.Holder):
         if problems:
             self.log(f"[{self.run_id}] auth warnings: {problems}")
         for warning in envcheck.warnings(checks, self.auth, view) + [envcheck.default_identity_warning(checks),
-                                                                     envcheck.root_image_warning(self.spec, self.cell)]:
+                                                                     self._image_user(ctx)]:
             if warning:
                 self.log(f"[{self.run_id}] env warning: {warning}")
         if checks["task_identity"] and not checks["task_identity"]["ok"]:
@@ -2214,6 +2215,17 @@ class Run(held_sign_in.Holder):
                 raise RuntimeError(f"the worker was not started: the disk that holds {self.run_dir} is full. This attempt "
                                    "cannot be prepared again: make room there, then use a new output_dir") from None
             raise
+
+    def _image_user(self, ctx):
+        """Record whether the user of the docker runner's image can work in the workspace, and give the words for it. Before
+        the first pull of the image nobody can tell: then it is asked again after the worker."""
+        if self.environment_profile or self.runner.name != "docker":
+            return ""
+        warning, beside, known = image_user.problem(self.spec, self.cell, str(ctx["workspace"]))
+        self.state.pop("image_user_problem", None)
+        if known:
+            self.state["image_user_problem"] = beside
+        return warning
 
     def _prepare_auth(self, ctx):
         """Note the files that the auth profile puts into the attempt's folders: its own cleanup can fail."""
@@ -2315,6 +2327,8 @@ class Run(held_sign_in.Holder):
         if not Path(ctx["workspace"]).exists() and not self._swept(ctx["workspace"]):
             self.state["execute"]["removed_workspace"] = True  # by the worker itself: nothing of its work holds
         self._note_worker_left()
+        if "image_user_problem" not in self.state and (warning := self._image_user(ctx)):
+            self.log(f"[{self.run_id}] env warning: {warning}")
         if lost := envcheck.output_lost(self.state):
             self.log(f"[{self.run_id}] {lost}")
         self.save()
@@ -2713,7 +2727,12 @@ class Run(held_sign_in.Holder):
                 return
             self.state["workspace_mode"] = info.st_mode & 0o777
             self.save()   # first: a cut in between must not lose it
-            os.chmod(path, info.st_mode & 0o700)
+            try:
+                os.chmod(path, info.st_mode & 0o700)
+            except OSError:
+                if path.startswith(str(self.run_dir)):
+                    self.log(f"[{self.run_id}] {path} belongs to another user, so ajx cannot close it to other users of this machine. "
+                             f"To close it: `{self._take_back(path)}`, then `chmod 700 {shlex.quote(path)}`")
 
     def _open_workspace(self, path):
         if mode := self.state.get("workspace_mode"):
@@ -2777,6 +2796,7 @@ class Run(held_sign_in.Holder):
                         else:
                             beside(kept)
                     _rename_own_tree(back, kept)
+                    self._close_workspace(kept)
                 if not there(kept):
                     return   # neither is there now: a disk that is not mounted
                 if os.path.exists(home):
@@ -3830,6 +3850,8 @@ class Run(held_sign_in.Holder):
                     if left or differs or unpruned:
                         message += " Also: " + _archive_left_message(self.run_id, left, differs, unpruned, older_tried)
                     raise RuntimeError(message) from exc
+            if key == "workspace":   # a copy of one that belongs to another user now, who alone could close it
+                self._close_workspace(target)
             if moved.get(key) != target:
                 moved[key] = target
                 self.state["archived"] = dict(moved)

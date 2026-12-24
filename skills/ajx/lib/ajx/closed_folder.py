@@ -7,14 +7,14 @@ import stat
 
 _BETWEEN_WORDS = re.compile("[ \t\r\n;&|()\"'`]+")
 _SUDO = {"sudo", "doas", "pkexec"}
-_SUDO_USER = re.compile(r"(?:-[A-Za-z]*u|--user)(?:=(.+))?")
-_SUDO_VALUE = re.compile(r"-[A-Za-z]*[gpCDhRrtTU]|--(?:group|prompt|close-from|chdir|host|chroot|role|type|command-timeout|other-user)")
+_SUDO_USER = re.compile(r"(?:-[ABbEeHiKklNnPSsVv]*u=?|--user(?:=|$))(.*)")
+_SUDO_VALUE = re.compile(r"-[ABbEeHiKklNnPSsVv]*[gpCDhRrtTU]|--(?:group|prompt|close-from|chdir|host|chroot|role|type|command-timeout|other-user)")
 _SWITCHES = {"su", "runuser", "gosu", "su-exec", "setuidgid"}
 _SSH = {"ssh", "slogin", "autossh"}
-_SSH_USER = re.compile(r"([^@/=]+)@[^@]+|-oUser=(.+)|User=(.+)")
+_SSH_USER = re.compile(r"(?:ssh://)?([^@/=]+)@[^@]+|-l(.+)|(?:-o)?User=(.+)")
 _CONTAINERS = {"docker", "podman", "nerdctl", "kubectl", "oc", "devcontainer"}
 _MOUNTS_IT = re.compile(r"\{workspace\}:|(?:source|src)=\{workspace\}")
-_AS_USER = re.compile(r"--uid(?:=.*)?|User=.+|--property=User=.+|--reuid(?:=.*)?")
+_AS_USER = re.compile(r"--uid(?:=.*)?|User=.+|--property=User=.+|--reuid(?:=.*)?|--userspec(?:=.*)?")
 
 
 def admits(folder):
@@ -80,15 +80,13 @@ def switches_user(text, me, prefix):
         name = os.path.basename(word)
         if name in _SUDO:
             k = i + 1
-            while at(k).startswith("-"):
+            while at(k).startswith("-") or "=" in at(k):   # or a variable for the program
                 if found := _SUDO_USER.fullmatch(at(k)):
                     if another(found[1] or at(k + 1)):
                         return name
                     k += not found[1]
                 elif _SUDO_VALUE.fullmatch(at(k)):
                     k += 1
-                elif at(k).startswith("-u") and another(at(k)[2:]):
-                    return name
                 k += 1
         elif name in _SWITCHES:
             k = i + 1
@@ -99,7 +97,7 @@ def switches_user(text, me, prefix):
                 k = len(words) if at(k) == "-c" else k + 1
             if another(at(k)):
                 return name
-        elif name in ("setpriv", "systemd-run"):
+        elif name in ("setpriv", "systemd-run", "chroot"):
             if any(map(_AS_USER.fullmatch, words[i + 1:])):
                 return name
         elif prefix and name in _SSH:
@@ -123,6 +121,10 @@ def other_user(spec, cell, profile):
         prefix = conf.get("prefix") or []
         if program := switches_user(prefix if isinstance(prefix, str) else " ".join(map(str, prefix)), me, True):
             return program, "runner.prefix"
+    if not isinstance(conf, dict) or conf.get("type") != "docker":
+        argv = ((spec.get("adapters") or {}).get(cell.get("harness")) or {}).get("execute") or []
+        if program := switches_user(" ".join(map(str, argv)) if isinstance(argv, list) else "", me, True):
+            return program, f"[adapters.{cell['harness']}]"
     for key in ("setup", "preflight", "verify", "teardown"):
         for cmd in spec.get(key) or []:
             if program := switches_user(str(cmd.get("run") or ""), me, False):

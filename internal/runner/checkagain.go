@@ -117,7 +117,10 @@ func (r *Run) closeWorkspace(path string) {
 	}
 	r.State["workspace_mode"] = int64(st.Mode().Perm())
 	_ = r.save() // first: a cut in between must not lose it
-	_ = os.Chmod(path, st.Mode().Perm()&^0o077)
+	if os.Chmod(path, st.Mode().Perm()&^0o077) != nil && strings.HasPrefix(path, r.RunDir) {
+		r.Log(fmt.Sprintf("[%s] %s belongs to another user, so ajx cannot close it to other users of this machine. "+
+			"To close it: `%s`, then `chmod 700 %s`", r.RunID, path, r.takeBack(path), util.ShellQuote(path)))
+	}
 }
 
 func (r *Run) openWorkspace(path string) {
@@ -190,6 +193,7 @@ func (r *Run) workspaceBack() {
 		}
 		if err == nil {
 			err = renameOwnTree(back, kept)
+			r.closeWorkspace(kept)
 		}
 	}
 	if err == nil && !lexists(kept) {

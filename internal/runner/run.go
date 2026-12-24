@@ -1081,7 +1081,7 @@ func (r *Run) stagePrepare() error {
 		r.Log(fmt.Sprintf("[%s] auth warnings: %s", r.RunID, pyList(problems)))
 	}
 	for _, warning := range append(envcheck.Warnings(checks, r.Auth, view), envcheck.DefaultIdentityWarning(checks),
-		envcheck.RootImageWarning(ctx.Context(), r.Spec, r.Cell)) {
+		r.imageUser(ctx)) {
 		if warning != "" {
 			r.Log(fmt.Sprintf("[%s] env warning: %s", r.RunID, warning))
 		}
@@ -1097,6 +1097,21 @@ func (r *Run) stagePrepare() error {
 		r.Log(fmt.Sprintf("[%s] task identity check failed in the worker's tool shell: %s", r.RunID, pyStr(ti["output"])))
 	}
 	return nil
+}
+
+// imageUser records whether the user of the docker runner's image can work in
+// the workspace, and gives the words for it. Before the first pull of the image
+// nobody can tell: then it is asked again after the worker.
+func (r *Run) imageUser(ctx *plugin.Ctx) string {
+	if r.EnvironmentProfile != nil || r.Runner.Name() != "docker" {
+		return ""
+	}
+	warning, beside, known := envcheck.ImageUserProblem(ctx.Context(), r.Spec, r.Cell, ctx.Workspace)
+	delete(r.State, "image_user_problem")
+	if known {
+		r.State["image_user_problem"] = beside
+	}
+	return warning
 }
 
 // pyOrEmpty is str(value or "").
@@ -1245,6 +1260,11 @@ func (r *Run) stageExecute() error {
 	}
 	if executeErr == nil {
 		r.noteWorkerLeft()
+		if _, asked := r.State["image_user_problem"]; !asked {
+			if warning := r.imageUser(ctx); warning != "" {
+				r.Log(fmt.Sprintf("[%s] env warning: %s", r.RunID, warning))
+			}
+		}
 	}
 	if lost := envcheck.OutputLost(r.State); lost != "" {
 		r.Log(fmt.Sprintf("[%s] %s", r.RunID, lost))
@@ -2743,6 +2763,9 @@ func (r *Run) stageArchive() error {
 				}
 				return runtimeErr("%s", message)
 			}
+		}
+		if key == "workspace" { // a copy of one that belongs to another user now, who alone could close it
+			r.closeWorkspace(target)
 		}
 		if util.S(moved[key]) != target {
 			moved[key] = target
