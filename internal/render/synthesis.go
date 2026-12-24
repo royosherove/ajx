@@ -79,6 +79,7 @@ func LockReport(ctx context.Context, out string, log func(string)) (func(), erro
 		return nil, ctx.Err()
 	}
 	if st, err := os.Stat(filepath.Join(out, "runs")); err != nil || !st.IsDir() {
+		EndLeftCall(out, false, log)
 		return func() {}, nil // no runs, no synthesis: leave no file in a folder that may be another tool's
 	}
 	f, err := os.OpenFile(filepath.Join(out, ".report.lock"), os.O_RDONLY|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o644)

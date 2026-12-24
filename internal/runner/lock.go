@@ -474,7 +474,6 @@ func RunMatrixLocked(ctx context.Context, sp M, o MatrixOpts, l *MatrixLock) (M,
 	}
 	util.NoteOriginals(sp)
 	spec.NoteSecrets(sp)
-	endLeftComparison(output, util.S(sp["_output_name"]), false, log)
-	purgeOldSynthesisCopy(sp, output, log)
+	clearReports(sp, output, log)
 	return runMatrixLocked(ctx, sp, o)
 }

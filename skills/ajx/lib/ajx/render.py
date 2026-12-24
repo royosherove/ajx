@@ -937,8 +937,8 @@ def report_lock(out, log):
                 holds = True
             except OSError:
                 pass
-            from . import left_worker   # it imports the runner, which imports this module
-            left_worker.end_comparison(out, None, log, holds)   # what a killed report left
+        from . import left_worker   # it imports the runner, which imports this module
+        left_worker.end_comparison(out, None, log, holds)   # what a killed report left
         yield
     finally:
         if fd is not None:

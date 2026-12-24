@@ -108,9 +108,11 @@ func TestParityLeftComparison(t *testing.T) {
 					if err := os.Remove(at("hold")); err != nil {
 						t.Fatal(err)
 					}
-					var code int
-					if out, code = ajx(other, "run", "trial.toml", "--no-synthesis"); code != 0 {
-						t.Errorf("%s run, reports gone: exit %d\n%s", other, code, out)
+					for _, command := range map[string][]string{"py": {"run", "report"}, "go": {"report", "run"}}[first] { // the first one ends it
+						text, code := ajx(other, command, "trial.toml", "--no-synthesis")
+						if out += text; code != 0 {
+							t.Errorf("%s %s, reports gone: exit %d\n%s", other, command, code, text)
+						}
 					}
 				case "itself":
 					_, _ = syscall.Kill(call, syscall.SIGKILL), syscall.Kill(child, syscall.SIGKILL)

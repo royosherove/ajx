@@ -9,6 +9,7 @@ import re
 import socket
 import subprocess
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -85,19 +86,41 @@ def _add_comparisons(out, files):
 
 def _report_at_work(out):
     """Somebody holds the lock of the report (render.report_lock)."""
+    with _report_lock_now(out, fcntl.LOCK_SH) as free:
+        return not free
+
+
+@contextmanager
+def _report_lock_now(out, how):
+    """Take that lock if nobody has it: False when somebody has. There is none before the first report."""
     try:
         fd = os.open(Path(out) / ".report.lock", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
-        return False
+        yield True
+        return
     try:
-        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return True
-    except OSError:
-        pass
+        try:
+            fcntl.flock(fd, how | fcntl.LOCK_NB)
+            free = True
+        except BlockingIOError:
+            free = False
+        except OSError:
+            free = True
+        yield free
     finally:
         os.close(fd)
-    return False
+
+
+def clear_reports(out, named, log, purge):
+    """Take away what killed reports left in the output folder (purge does the rest), unless another one is at work there: that
+    one does it, and its own call has the same record."""
+    for _ in range(5):   # status can be looking at the lock
+        with _report_lock_now(out, fcntl.LOCK_EX) as free:
+            if free:
+                end_comparison(out, named, log, holds=True)
+                purge()
+                return
+        time.sleep(0.02)
 
 
 def _read(path):
@@ -188,7 +211,7 @@ def text(left, trial="", own=None, cli="ajx"):
     if _comparison(left[0]):
         return (f"{', '.join(names)} {runs}, with no time limit. The ajx that started it is gone, and nothing uses its "
                 f"answer. End it with: {command(left, trial, own, cli)}"
-                + (" (`ajx run` and `ajx report` end it too, before they go on)." if own else ".") + "".join(unsure))
+                + (" (`ajx run` and `ajx report` end it too, before they go on)." if own and len(unsure) < len(left) else ".") + "".join(unsure))
     return (f"{', '.join(names)} {runs}, with no time limit. The ajx that started it is gone, and its reports in {left[0]['output']} were "
             f"removed, moved or replaced since. A start now would be a second one beside it. End it with: "
             f"{command(left, trial, own, cli)} (or put the moved folder back: `ajx run` then ends it and finishes that attempt).{''.join(unsure)}")
@@ -224,6 +247,13 @@ def end_comparison(out, named, log, holds=False):
     """End the call of a killed report before another report or run goes on. One that gives no answer is left to end(), which
     waits for it."""
     _end([one for one in look(out, named, holds=holds) if _comparison(one) and one["state"] != worker_owner.NOT_CERTAIN], log)
+
+
+def end_lost_comparison(spec, log):
+    """That for a call whose record went with the reports. (The others end under the lock of the report: a new call has the
+    same record.)"""
+    _end([one for one in look(spec["trial"]["output_dir"], spec.get("_output_name"))
+          if _comparison(one) and not one["on_record"] and one["state"] != worker_owner.NOT_CERTAIN], log)
 
 
 def _end(left, log):

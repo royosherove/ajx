@@ -112,12 +112,34 @@ func comparisonsOnRecord(output string, files map[string]LeftWorker) {
 
 // reportAtWork: somebody holds the lock of the report (render.LockReport).
 func reportAtWork(output string) bool {
+	free, busy := lockReportNow(output, syscall.LOCK_SH)
+	free()
+	return busy
+}
+
+// lockReportNow takes that lock if nobody has it. There is none before the first report.
+func lockReportNow(output string, how int) (free func(), busy bool) {
 	f, err := os.OpenFile(filepath.Join(output, ".report.lock"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return false
+		return func() {}, false
 	}
-	defer f.Close()
-	return errors.Is(syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB), syscall.EWOULDBLOCK)
+	return func() { f.Close() }, errors.Is(syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB), syscall.EWOULDBLOCK)
+}
+
+// clearReports takes away what killed reports left in the output folder, unless
+// another one is at work there: that one does it, and its own call has the same record.
+func clearReports(sp M, output string, log func(string)) {
+	for range 5 { // status can be looking at the lock
+		free, busy := lockReportNow(output, syscall.LOCK_EX)
+		if !busy {
+			endLeftComparison(output, util.S(sp["_output_name"]), true, log)
+			purgeOldSynthesisCopy(sp, output, log)
+			free()
+			return
+		}
+		free()
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // readLeft is the launch record in a file that is surely this user's.
@@ -258,7 +280,7 @@ func LeftText(left []LeftWorker, trial string, own bool) string {
 	}
 	if left[0].comparison() {
 		too := "."
-		if own {
+		if own && len(unsure) < len(left) {
 			too = " (`ajx run` and `ajx report` end it too, before they go on)."
 		}
 		return fmt.Sprintf("%s %s, with no time limit. The ajx that started it is gone, and nothing uses its answer. End it with: %s%s%s",
@@ -295,6 +317,15 @@ func EndLeftWorkers(output, named string, every bool, log func(string)) (ended, 
 func endLeftComparison(output, named string, holds bool, log func(string)) {
 	left := allLeftWorkers(output, false, holds, named)
 	endLeft(slices.DeleteFunc(left, func(l LeftWorker) bool { return !l.comparison() || l.State == util.WorkerNotCertain }), log)
+}
+
+// EndLostComparison does that for a call whose record went with the reports. (The
+// others end under the lock of the report: a new call has the same record.)
+func EndLostComparison(sp M, log func(string)) {
+	left := LeftWorkers(util.S(util.Get(sp, "trial", "output_dir")), util.S(sp["_output_name"]))
+	endLeft(slices.DeleteFunc(left, func(l LeftWorker) bool {
+		return !l.comparison() || l.OnRecord != "" || l.State == util.WorkerNotCertain
+	}), log)
 }
 
 func init() {
