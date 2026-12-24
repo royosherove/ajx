@@ -685,13 +685,20 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	}
 }
 
-var refusals = map[string]inputsAnswer{} // under inputsMu; check is set when a run would be refused
+type runRefusal struct {
+	at   time.Time
+	took time.Duration
+	what string
+}
 
-// refused: `ajx run` would refuse to go on in out, because the trial changed.
-// Asked as seldom as inputsSince.
-func refused(sp M, out string) bool {
+var refusals = map[string]runRefusal{} // under inputsMu
+
+// refused is what changed since the attempts in out, so that `ajx run` would
+// refuse to go on: "The trial", "The docker image", or "" for nothing. Asked as
+// seldom as inputsSince.
+func refused(sp M, out string) string {
 	if sp == nil {
-		return false
+		return ""
 	}
 	key := out + "\x00" + util.S(sp["sha256"])
 	inputsMu.Lock()
@@ -699,15 +706,18 @@ func refused(sp M, out string) bool {
 	inputsMu.Unlock()
 	if !ok || time.Since(a.at) >= 5*a.took {
 		start := time.Now()
-		if a = (inputsAnswer{}); runner.TrialRefused(runner.OutputError(sp)) {
-			a.check = &spec.InputCheck{}
+		a = runRefusal{}
+		if err := runner.OutputError(sp); runner.TrialRefused(err) {
+			a.what = "The trial"
+		} else if err == nil && runner.ImageRefused(sp) {
+			a.what = "The docker image"
 		}
 		a.at, a.took = time.Now(), time.Since(start)
 		inputsMu.Lock()
-		refusals = map[string]inputsAnswer{key: a}
+		refusals = map[string]runRefusal{key: a}
 		inputsMu.Unlock()
 	}
-	return a.check != nil
+	return a.what
 }
 
 // trialPath is the trial's file, also when it cannot be read now.

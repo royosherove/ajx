@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/royosherove/ajx/internal/envcheck"
@@ -246,20 +247,48 @@ func runStateOf(d string) (util.M, error) {
 	}
 }
 
+const theImage = "The docker image"
+
 const goesOn = ". Run `ajx run <trial> --runs %s`: it goes on where it stopped, clean-up included"
 
-// onlyCleansUp corrects such lines once the trial changed: a run refuses to go on then.
-func onlyCleansUp(line, dir string, c *spec.InputCheck) string {
-	if c == nil || len(c.Refused()) == 0 {
+// onlyCleansUp corrects such lines once a run refuses to go on: the trial, or the docker runner's image, changed since.
+func onlyCleansUp(line, dir string, refused func() string) string {
+	if !strings.Contains(line, "`ajx run <trial> --runs ") {
+		return line
+	}
+	what := refused()
+	if what == "" {
 		return line
 	}
 	plain := "`ajx run <trial> --runs " + filepath.Base(dir)
+	ends := what + " changed since, so it gets no verdict: " + plain + " --stages teardown` ends it"
+	if what == theImage { // the checks do not run in it
+		ends = what + " changed since, so it cannot be finished: " + plain + " --stages teardown` checks and ends it"
+	}
 	return strings.NewReplacer(
-		fmt.Sprintf(goesOn, filepath.Base(dir)), ". The trial changed since, so it cannot be finished: clean up with "+plain+" --stages "+runner.StopStages+"`",
+		fmt.Sprintf(goesOn, filepath.Base(dir)), ". "+what+" changed since, so it cannot be finished: clean up with "+plain+" --stages "+runner.StopStages+"`",
 		"move them into the run folder with "+plain+"`", "move them into the run folder with "+plain+" --stages archive`",
-		"finish it with "+plain+"`", "the trial changed since, so it cannot be finished",
+		"finish it with "+plain+"`", strings.ToLower(what[:1])+what[1:]+" changed since, so it cannot be finished",
 		plain+"` checks, ends it and finishes the report; "+plain+" --stages teardown` only checks and ends it",
-		"The trial changed since, so it gets no verdict: "+plain+" --stages teardown` ends it").Replace(line)
+		ends).Replace(line)
+}
+
+// runRefuses is what changed since the attempts, so that `ajx run` refuses to go
+// on: "The trial", "The docker image", or "" for nothing. The image is asked
+// once, and only when a command that is printed hangs on it.
+func runRefuses(trial util.M, since *spec.InputCheck) (image, any func() string) {
+	image = sync.OnceValue(func() string {
+		if trial != nil && runner.ImageRefused(trial) {
+			return theImage
+		}
+		return ""
+	})
+	return image, func() string {
+		if since != nil && len(since.Refused()) > 0 {
+			return "The trial"
+		}
+		return image()
+	}
 }
 
 func readRun(d string) (runRow, []string, error) {
@@ -335,7 +364,7 @@ func readRun(d string) (runRow, []string, error) {
 		}
 	}
 	elsewhere := false // what its records name belongs to the folder it was copied from
-	if owed := cleanupOwed(out, state); owed != "" && stopped {
+	if owed := runner.CleanupOwed(out, state); owed != "" && stopped {
 		row.owed = copied == ""
 		how := ""
 		if held := runner.HeldNote(d); row.left == nil && held != "" {
@@ -446,32 +475,6 @@ func nobodys(dir string, state util.M, liveness string) bool {
 	return err == nil && util.PyJSON(again["stages"]) == util.PyJSON(state["stages"])
 }
 
-// cleanupOwed says what a run that did not get to its end may have left: the trial
-// has [[teardown]] commands with no recorded end, or the attempt has a container.
-// A pause (--stages prepare,execute) is no such run.
-func cleanupOwed(out string, state util.M) string {
-	trouble := false
-	for _, s := range util.MapOr(state["stages"]) {
-		status := util.S(util.Get(s, "status"))
-		trouble = trouble || status == "running" || status == "interrupted" || status == "error"
-	}
-	due := func(stage string) bool { // `wanted`: what the last run of this attempt set out to do; an older ajx did not say
-		return trouble || util.Contains(util.Strings(state["wanted"]), stage)
-	}
-	var owed []string
-	commands := util.List(util.Get(util.ReadMap(filepath.Join(out, "matrix-plan.json")), "task_inputs", "teardown"))
-	started := util.Get(state, "stages", "prepare", "status") == "done" || util.Truthy(state["setup_started"])
-	teardown := util.S(util.Get(state, "stages", "teardown", "status"))
-	finished := teardown == "done" || teardown == "interrupted" || util.Get(state, "teardown", "status") == "ok"
-	if len(commands) > 0 && started && !finished && due("teardown") {
-		owed = append(owed, "no finished teardown is on record")
-	}
-	if name := util.S(util.Get(state, "environment", "name")); name != "" && len(util.MapOr(state["environment_cleanup"])) == 0 && due("release") {
-		owed = append(owed, "its container "+name+" may still run")
-	}
-	return strings.Join(owed, ", and ")
-}
-
 func countBad(rows []runRow) int {
 	n := 0
 	for _, r := range rows {
@@ -490,7 +493,7 @@ func countBad(rows []runRow) int {
 }
 
 // repair is Abandoned.Repair for a command that pastes from any folder.
-func repair(left *runner.Abandoned, path, out, runID string, sp util.M) string {
+func repair(left *runner.Abandoned, path, out, runID string, sp util.M, image func() string) string {
 	if sp == nil {
 		path = util.S(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["trial_file"])
 		if isFile(path) {
@@ -500,7 +503,7 @@ func repair(left *runner.Abandoned, path, out, runID string, sp util.M) string {
 		path = filepath.Join(path, "trial.toml")
 	}
 	if !isFile(path) {
-		return left.Repair(nil, "", out, runID, true, false)
+		return left.Repair(nil, "", out, runID, true, "")
 	}
 	abs := func(p string) string {
 		if full, err := filepath.Abs(p); err == nil {
@@ -511,11 +514,43 @@ func repair(left *runner.Abandoned, path, out, runID string, sp util.M) string {
 	own := realDir(util.S(util.Get(sp, "trial", "output_dir"))) == realDir(out)
 	full, err := spec.Load(path, spec.LoadOpts{})
 	if err != nil { // no change of the trial: the file, or what it needs here, has to be put right first
-		return err.Error() + ". " + left.Repair(nil, abs(path), abs(out), runID, own, false)
+		return err.Error() + ". " + left.Repair(nil, abs(path), abs(out), runID, own, "")
 	}
 	util.MapOr(full["trial"])["output_dir"] = abs(out)
 	err = runner.DoctorOutputError(full)
-	return left.Repair(sp, abs(path), abs(out), runID, own, runner.TrialRefused(err))
+	refused := ""
+	if runner.TrialRefused(err) {
+		refused = "The trial"
+	} else if err == nil {
+		refused = image()
+	}
+	return left.Repair(sp, abs(path), abs(out), runID, own, refused)
+}
+
+// neverStarted is what WhyNotStarted says of the attempt of a row; "" beside a
+// line that says more: it was abandoned, or its older worker may still run.
+func neverStarted(sp util.M, row runRow, refused func() string) string {
+	if sp == nil || row.left != nil || row.older || row.liveness == "running" || row.liveness == "unknown" {
+		return ""
+	}
+	plan, err := spec.RunPlan(sp, nil)
+	if err != nil {
+		return ""
+	}
+	for _, it := range plan {
+		if fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep) != filepath.Base(row.dir) {
+			continue
+		}
+		n := runner.WhyNotStarted(sp, it.Cell, it.Rep)
+		if n == nil {
+			return ""
+		}
+		if refused() != "" { // a run refuses this folder, also without that attempt
+			return n.RunID + ": its worker never starts: " + n.Why + ". For a fresh attempt, use a new output_dir"
+		}
+		return n.Text()
+	}
+	return ""
 }
 
 func clip7(s string) string { return util.Clip(s, 7) }
@@ -588,7 +623,9 @@ func status(path string, tail int, _ bool) (int, error) {
 	var rows []runRow
 	var cleanup []string
 	name := namer(out, sp)
-	since := inputsSince(out, sp)
+	trial := trialOf(out, sp)
+	since := inputsSince(out, trial)
+	image, refused := runRefuses(trial, since)
 	for _, d := range dirs {
 		row, c, err := readRun(d)
 		if err != nil {
@@ -596,7 +633,7 @@ func status(path string, tail int, _ bool) (int, error) {
 		}
 		rows = append(rows, row)
 		for _, line := range c {
-			cleanup = append(cleanup, onlyCleansUp(line, d, since))
+			cleanup = append(cleanup, onlyCleansUp(line, d, refused))
 		}
 		var marks []string
 		for _, m := range row.marks {
@@ -612,15 +649,18 @@ func status(path string, tail int, _ bool) (int, error) {
 				util.S(active["stage"]), util.Str(util.Or(active["started_at"], "unknown")), elapsed, row.liveness)
 		}
 		if row.note != "" {
-			outln("  " + name(onlyCleansUp(row.note, d, since)))
+			outln("  " + name(onlyCleansUp(row.note, d, refused)))
+		}
+		if text := neverStarted(trial, row, refused); text != "" {
+			outln("  " + text)
 		}
 		if lost := envcheck.OutputLost(row.state); lost != "" {
 			outln("  " + filepath.Base(d) + ": " + lost)
 		}
 		if row.left != nil {
-			outln("  " + row.left.Text(filepath.Base(d), repair(row.left, path, out, filepath.Base(d), sp)))
+			outln("  " + row.left.Text(filepath.Base(d), repair(row.left, path, out, filepath.Base(d), sp, image)))
 		} else if row.servers != "" {
-			outln("  " + name(onlyCleansUp(filepath.Base(d)+": "+row.servers, d, since)))
+			outln("  " + name(onlyCleansUp(filepath.Base(d)+": "+row.servers, d, refused)))
 		}
 	}
 	for _, line := range cleanup {
@@ -679,7 +719,9 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 	var cleanup []any
 	var rows []runRow
 	name := namer(out, sp)
-	since := inputsSince(out, sp)
+	trial := trialOf(out, sp)
+	since := inputsSince(out, trial)
+	image, refused := runRefuses(trial, since)
 	for _, d := range dirs {
 		row, c, err := readRun(d)
 		if err != nil {
@@ -687,7 +729,7 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 		}
 		rows = append(rows, row)
 		for _, line := range c {
-			cleanup = append(cleanup, name(onlyCleansUp(line, d, since)))
+			cleanup = append(cleanup, name(onlyCleansUp(line, d, refused)))
 		}
 		confirmed := row.teardown == "ok" && row.stages["teardown"] == "done" &&
 			row.stages["execute"] != "running" &&
@@ -700,11 +742,11 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 		}
 		rec := util.M{"run_id": filepath.Base(d), "dir": d, "stages": row.stages, "marks": strs(row.marks),
 			"verified": row.outcome, "worker_problem": nilIfEmpty(row.problem), "checks_with_auth_errors": strs(row.authErrs), "checks_without_program": strs(row.lacking), "teardown_status": nilIfEmpty(row.teardown),
-			"cleanup_confirmed": confirmed, "started": row.started, "runner_state": row.liveness, "left_running": nilIfEmpty(name(onlyCleansUp(row.servers, d, since))), "stage_errors": stageErrors(row.state),
-			"active_stages": activeStages(row, time.Now()), "output_lost": nilIfEmpty(envcheck.OutputLost(row.state)), "abandoned": nil}
+			"cleanup_confirmed": confirmed, "started": row.started, "runner_state": row.liveness, "left_running": nilIfEmpty(name(onlyCleansUp(row.servers, d, refused))), "stage_errors": stageErrors(row.state),
+			"active_stages": activeStages(row, time.Now()), "output_lost": nilIfEmpty(envcheck.OutputLost(row.state)), "never_started": nilIfEmpty(neverStarted(trial, row, refused)), "abandoned": nil}
 		if row.left != nil {
 			rec["abandoned"] = util.M{"stage": row.left.Stage, "worker": row.left.Worker, "left": strs(row.left.Left), "cleanup": row.left.Cleanup,
-				"text": row.left.Text(filepath.Base(d), repair(row.left, path, out, filepath.Base(d), sp))}
+				"text": row.left.Text(filepath.Base(d), repair(row.left, path, out, filepath.Base(d), sp, image))}
 		}
 		if tail != nil && *tail > 0 {
 			rec["events"] = tailEvents(sp, row, *tail)

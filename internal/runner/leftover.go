@@ -1,0 +1,202 @@
+package runner
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/royosherove/ajx/internal/render"
+	"github.com/royosherove/ajx/internal/spec"
+	"github.com/royosherove/ajx/internal/util"
+)
+
+// What an attempt that did not get to its end still owes, and whether a run can
+// go on with it: one answer for `ajx run`, status, doctor and the pages.
+
+func init() { render.CleanupLeft = cleanupLeft } // render cannot import this package
+
+// CleanupOwed says what a run that did not get to its end may have left: the trial
+// has [[teardown]] commands with no recorded end, or the attempt has a container.
+// A pause (--stages prepare,execute) is no such run.
+func CleanupOwed(out string, state M) string {
+	trouble := inTrouble(state)
+	due := func(stage string) bool { // `wanted`: what the last run of this attempt set out to do; an older ajx did not say
+		return trouble || util.Contains(util.Strings(state["wanted"]), stage)
+	}
+	var owed []string
+	commands := util.List(util.Get(util.ReadMap(filepath.Join(out, "matrix-plan.json")), "task_inputs", "teardown"))
+	started := util.Get(state, "stages", "prepare", "status") == "done" || util.Truthy(state["setup_started"])
+	teardown := util.S(util.Get(state, "stages", "teardown", "status"))
+	finished := teardown == "done" || teardown == "interrupted" || util.Get(state, "teardown", "status") == "ok"
+	if len(commands) > 0 && started && !finished && due("teardown") {
+		owed = append(owed, "no finished teardown is on record")
+	}
+	if name := util.S(util.Get(state, "environment", "name")); name != "" && len(util.MapOr(state["environment_cleanup"])) == 0 && due("release") {
+		owed = append(owed, "its container "+name+" may still run")
+	}
+	return strings.Join(owed, ", and ")
+}
+
+// owedCleanups are the attempts here whose cleanup never ended, or whose worker may still run.
+func owedCleanups(out string) (owed []string) {
+	for _, a := range spec.AllAttempts(out) {
+		if cleanupLeft(a.Dir, a.State) != "" && util.OlderWorker(a.State, a.Dir) == "" {
+			owed = append(owed, filepath.Base(a.Dir))
+		}
+	}
+	return owed
+}
+
+func inTrouble(state M) bool {
+	for _, s := range util.MapOr(state["stages"]) {
+		if status := util.S(util.Get(s, "status")); status == "running" || status == "interrupted" || status == "error" {
+			return true
+		}
+	}
+	return false
+}
+
+// cleanupLeft is what the pages say of the cleanup of an attempt that no ajx
+// will finish by itself, beside the result of a teardown that ended; "" for
+// nothing. What a copy names belongs to the folder it was copied from.
+func cleanupLeft(runDir string, state M) string {
+	out := filepath.Dir(filepath.Dir(runDir))
+	left := AbandonedAttempt(runDir, state)
+	if CopiedAttempt(runDir, state) != "" || left == nil && !leftAlone(out, runDir, state) {
+		return ""
+	}
+	if older := util.OlderWorker(state, runDir); older != "" {
+		return older
+	}
+	var said []string
+	if owed := CleanupOwed(out, state); owed != "" {
+		said = append(said, owed)
+	}
+	if left.MayRun() {
+		said = append(said, left.Short())
+	}
+	return strings.Join(said, "; ")
+}
+
+// leftAlone: no ajx is at work on this attempt. A run marks what it works on, so
+// an attempt whose marks are all older than its lock is not touched by it. The
+// run that asks here writes its pages after its attempts: one with a stage that
+// was cut or failed is not worked on any more.
+func leftAlone(out, runDir string, state M) bool {
+	again := util.ReadMap(filepath.Join(runDir, "state.json"))
+	lock, err := LockRecord(out)
+	if err != nil || util.PyJSON(again["stages"]) != util.PyJSON(state["stages"]) { // it goes on
+		return false
+	}
+	if lock == nil {
+		return true
+	}
+	if util.S(lock["host"]) != hostname() || hostname() == "" {
+		return false
+	}
+	if !RecordRuns(lock) || lockPid(lock["pid"]) == os.Getpid() && inTrouble(state) {
+		return true
+	}
+	taken, err := util.ParseTS(util.S(lock["at"]))
+	if err != nil {
+		return false
+	}
+	for _, s := range util.MapOr(state["stages"]) {
+		if at, err := util.ParseTS(util.S(util.Get(s, "at"))); err != nil || !at.Before(taken) {
+			return false
+		}
+	}
+	return true
+}
+
+// NotStarted is why `ajx run` never starts the worker of an attempt that has
+// none yet, and the way on; "" when it does, or when the worker began.
+type NotStarted struct{ RunID, Why, Way string }
+
+// WhyNotStarted reads one attempt of the plan; it changes nothing. nil: a run
+// can start its worker, or it began already.
+func WhyNotStarted(sp, cell M, rep int) *NotStarted {
+	r, err := loadRun(sp, cell, rep, func(string) {}, true)
+	if err != nil || r.copied || r.Status("execute") != "" {
+		return nil
+	}
+	why := r.whyNotStarted()
+	if why == "" {
+		return nil
+	}
+	way := r.freshAttempt()
+	if !r.cleanedUp() {
+		way = fmt.Sprintf("`ajx run <trial> --runs %s` only finishes its cleanup. %s", r.RunID, way)
+	}
+	return &NotStarted{r.RunID, why, spec.NameOutput(sp, way)}
+}
+
+// whyNotStarted is the same rule that Go follows: [[setup]] and an environment
+// are made only once in one attempt, and what a cleanup took away is not made again.
+func (r *Run) whyNotStarted() string {
+	const setup = "an earlier run stopped after [[setup]] had begun, and ajx never runs setup twice in one attempt"
+	prepare := r.Status("prepare")
+	switch {
+	case prepare == "":
+		return ""
+	case prepare == "done":
+		moved := util.Truthy(r.State["archived"]) || util.Truthy(r.State["environment_cleanup"])
+		if !moved && (!r.cleanupBegan() || r.done("teardown") && len(util.List(r.Spec["teardown"])) == 0) ||
+			!SetupMayHaveRun(r.Spec, r.State) && r.EnvironmentProfile == nil {
+			return ""
+		}
+		return cleanedUpFirst
+	case util.S(util.Get(r.stages(), "prepare", "error")) == cleanedUpFirst && (r.setupStarted() || r.EnvironmentProfile != nil):
+		return cleanedUpFirst
+	case r.setupStarted(), prepare == "interrupted" && r.EnvironmentProfile == nil && SetupMayHaveRun(r.Spec, r.State):
+		return setup
+	case r.EnvironmentProfile != nil && prepare != "error":
+		return "an earlier run was stopped while it prepared the environment, and ajx makes it only once in one attempt"
+	}
+	return ""
+}
+
+// freshAttempt names the way on. The run folder is what a cleanup is retried
+// from: deleting it is no advice before that is done.
+func (r *Run) freshAttempt() string {
+	way := "For a fresh attempt, use a new output_dir"
+	if r.done("archive") && r.cleanedUp() {
+		way += " or delete " + r.RunDir
+	}
+	if util.Truthy(r.State["setup_by_older"]) {
+		way += ". An older ajx may have run setup more than once here; what its earlier tries made is not on record: look for it by hand"
+	}
+	return way
+}
+
+// cleanedUp: no cleanup of this attempt is open.
+func (r *Run) cleanedUp() bool {
+	return CleanupOwed(r.OutDir, r.State) == "" && render.TeardownProblems[util.S(util.Get(r.State, "teardown", "status"))] == "" &&
+		(!util.Truthy(r.State["environment"]) || cleanupConfirmed(r.State))
+}
+
+// AttemptsNotStarted are the attempts of the plan that `ajx run` never starts
+// (WhyNotStarted), and how many it can start or is not done with.
+func AttemptsNotStarted(sp M) (never []*NotStarted, others int) {
+	plan, err := spec.RunPlan(sp, nil)
+	if err != nil {
+		return nil, 0
+	}
+	for _, it := range plan {
+		if n := WhyNotStarted(sp, it.Cell, it.Rep); n != nil {
+			never = append(never, n)
+			continue
+		}
+		state := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep), "state.json"))
+		if util.S(util.Get(state, "stages", "render", "status")) != "done" {
+			others++
+		}
+	}
+	return never, others
+}
+
+// Text is what a command says that starts nothing.
+func (n *NotStarted) Text() string {
+	return n.RunID + ": its worker never starts: " + n.Why + ". " + n.Way
+}

@@ -823,6 +823,10 @@ func load(path string, o LoadOpts, read func(string) string) (M, error) {
 		"_misspelt_tables":           misspeltTables(raw),
 	}
 
+	if hasSaved { // the cleanup works with what is saved; what the trial says today is only compared (Today)
+		spec["_today"] = today(raw, task["prompt_file"], base)
+	}
+
 	_, rawHasRunner := raw["runner"]
 	seen := map[string]bool{}
 	var cells []any
@@ -1549,4 +1553,42 @@ func NoteSecrets(spec M) {
 		}
 		WorkerEnv(spec, cell, auth)
 	}
+}
+
+// today is what a trial that was loaded for a cleanup says now of the task
+// prompt and the named profiles, which come from the saved plan there: "prompt",
+// its file; "prompt_sha256", nil when it cannot be read; the profiles, or
+// "<table>_problem", why a run cannot use them.
+func today(raw M, promptFile any, base string) M {
+	now := M{"prompt": nil, "prompt_sha256": nil}
+	if pf, err := pathPart(promptFile); err == nil {
+		now["prompt"] = Resolve(joinBase(base, pf))
+		if data, err := os.ReadFile(util.S(now["prompt"])); err == nil {
+			now["prompt_sha256"] = util.Sha256Bytes(data)
+		}
+	}
+	for key, normalize := range map[string]func(M, string) (M, error){"environments": environments.NormalizeProfiles, "agent_configurations": agentconfig.NormalizeProfiles} {
+		table, isTable := raw[key].(M)
+		if _, given := raw[key]; given && !isTable {
+			now[key+"_problem"] = key + " must contain named profile tables"
+			continue
+		}
+		profiles, err := normalize(table, base)
+		if err != nil {
+			now[key+"_problem"] = profileError(err, "").Error()
+			continue
+		}
+		now[key] = util.MapOr(profiles)
+	}
+	return now
+}
+
+// Today is what the trial file says now of the task prompt and the named
+// profiles, as today gives it, however the trial was loaded.
+func Today(sp M) M {
+	if now := util.Map(sp["_today"]); now != nil {
+		return now
+	}
+	return M{"prompt": util.Get(sp, "task", "prompt_path"), "prompt_sha256": util.Get(sp, "task", "prompt_sha256"),
+		"environments": util.MapOr(sp["environments"]), "agent_configurations": util.MapOr(sp["agent_configurations"])}
 }

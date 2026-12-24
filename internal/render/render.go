@@ -1381,6 +1381,10 @@ func RunReport(runDir string, changedSince ...string) (err error) {
 
 // ---------------------------------------------------------------- matrix
 
+// CleanupLeft is what an attempt that did not get to its end still owes
+// (package runner sets it: it knows who is at work); "" for nothing.
+var CleanupLeft = func(runDir string, state M) string { return "" }
+
 func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 	run, err := readMap(sc, filepath.Join(runDir, "run.json"), M{})
 	if err != nil {
@@ -1458,6 +1462,14 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 	if text := envcheck.VerdictDoubt(verified, authErrors, verify, state); text != "" {
 		doubt = text
 	}
+	teardown := rec(util.Or(run["teardown"], M{}))["status"]
+	if teardown == nil { // stopped before its run.json: its state has it
+		teardown = rec(state["teardown"])["status"]
+	}
+	var notConfirmed any
+	if text := util.OrStr(TeardownProblems[util.S(teardown)], CleanupLeft(runDir, state)); text != "" {
+		notConfirmed = text
+	}
 	row := M{
 		"run_id": util.Or(run["run_id"], filepath.Base(runDir)), "dir": filepath.Base(runDir),
 		"harness":         agent["harness_name"],
@@ -1479,7 +1491,7 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 		"extraction_status":     asks["extraction_status"],
 		"review_status":         run["review_status"], "stages": stages,
 		"errors":             errs,
-		"teardown":           rec(util.Or(run["teardown"], M{}))["status"],
+		"teardown":           teardown, "cleanup_not_confirmed": notConfirmed,
 		"artifacts":          ProfileArtifacts(runDir),
 		"attempts_at_once":   rec(state["execute"])["attempts_at_once"],
 		"verify_auth_errors": int64(authErrors), "verify_without_program": int64(len(checksWithoutProgram(verify, state))),
@@ -1834,14 +1846,14 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 	}
 	var cleanupRows []M
 	for _, r := range rows {
-		if _, ok := TeardownProblems[util.S(r["teardown"])]; ok {
+		if r["cleanup_not_confirmed"] != nil {
 			cleanupRows = append(cleanupRows, r)
 		}
 	}
 	if len(cleanupRows) > 0 {
-		md = append(md, "", "Cleanup not confirmed (resources the task created may still exist; see each run's teardown.json):", "")
+		md = append(md, "", "Cleanup not confirmed (resources the task created may still exist; see each run's teardown.json, and `ajx status` for what is left now):", "")
 		for _, r := range cleanupRows {
-			md = append(md, "- "+pyfmt.Str(r["run_id"])+": "+TeardownProblems[util.S(r["teardown"])])
+			md = append(md, "- "+pyfmt.Str(r["run_id"])+": "+ProfileMD(r["cleanup_not_confirmed"]))
 		}
 	}
 	var envCleanup []M

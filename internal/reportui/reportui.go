@@ -1674,6 +1674,10 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 		switch util.S(row["teardown"]) {
 		case "failed", "auth_errors", "skipped", "unfinished":
 			out = append(out, `<div class="notice bad">Cleanup not confirmed. <a href="`+prefix+`teardown.json">Inspect cleanup</a>.</div>`)
+		default:
+			if row["cleanup_not_confirmed"] != nil { // it never ended, so it has no record
+				out = append(out, `<div class="notice bad">Cleanup not confirmed: `+Esc(row["cleanup_not_confirmed"])+`. Resources may still exist; <code>ajx status</code> says what is left now.</div>`)
+			}
 		}
 		out = append(out, EnvironmentCleanupNotice(row, prefix))
 		if util.Truthy(row["worker_problem"]) && row["verified"] != "worker_failed" {
