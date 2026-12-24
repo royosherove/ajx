@@ -63,6 +63,7 @@ type Run struct {
 	authCleaned     bool               // the auth plugin's own cleanup was called: once per copy
 	checkLeftovers  []*util.Leftover   // what the checks left running
 	checksRan       bool               // checks of this attempt ran since their processes were last ended
+	dockerSilent    bool               // docker gave no answer about a check
 	wanted          []string           // the stages of this call
 	crowd           *crowd             // the attempts of this call; nil: this one runs outside RunMatrix
 	hadRoom         bool               // disk space was set aside; when it is gone, the disk was full
@@ -741,6 +742,7 @@ func (r *Run) stagePrepare() error {
 	if gone := util.S(r.paths()["workspace"]); util.S(util.Get(r.State, "teardown", "status")) == "ok" {
 		delete(r.State, "earlier_workspaces")
 	} else if gone != "" && len(util.List(r.Spec["preflight"])) > 0 { // what that made is still the attempt's: see composeLeft
+		r.noteOlderContainers(r.Ctx())
 		r.State["earlier_workspaces"] = append(util.List(r.State["earlier_workspaces"]), gone)
 	}
 	r.State["paths"] = paths
@@ -1344,7 +1346,7 @@ func (r *Run) stageVerify() (err error) {
 			r.stopCheckLeftovers()
 		}
 	}()
-	r.openArchived(true)
+	r.openArchived()
 	defer func() { r.closeArchived(err != nil) }()
 	ctx := r.Ctx()
 	ctx.LeftRunning = func(left *util.Leftover) { r.checkLeftovers = append(r.checkLeftovers, left) }
@@ -1467,8 +1469,18 @@ func (r *Run) stageVerify() (err error) {
 			res["detail"] = "could not check: before it was asked, what the worker or its setup left had been ended or cleaned up (by ajx, or by a restart), " +
 				"so it means nothing that it " + said + " (" + util.Str(res["detail"]) + ")"
 		}
-		if asked && !util.Truthy(res["passed"]) && !util.Truthy(res["not_made"]) && len(errs) == 0 && r.dockerDoubt(check, ctx) {
-			res["detail"] = "could not check: it was asked in the saved folder, where docker compose looks for another project and a container can miss the files, so it means nothing that it failed (" + util.Str(res["detail"]) + ")"
+		doubt := r.dockerDoubt
+		if util.Truthy(res["passed"]) { // one that wants something gone passes beside a container that cannot answer
+			doubt = func(check M, ctx *plugin.Ctx) bool {
+				return negated.MatchString(util.S(check["run"])) && r.inSavedFolder(ctx) && r.missedByContainer(check, ctx)
+			}
+		}
+		if asked && !util.Truthy(res["not_made"]) && len(errs) == 0 && doubt(check, ctx) {
+			said := "failed"
+			if util.Truthy(res["passed"]) {
+				said = "passed"
+			}
+			res["detail"] = "could not check: it was asked in the saved folder, where docker compose looks for another project and a container can miss the files, so it means nothing that it " + said + " (" + util.Str(res["detail"]) + ")"
 			res["passed"], res["not_made"] = false, true
 		}
 		rec := M{"type": check["type"], "scope": check["scope"]}
@@ -1635,7 +1647,7 @@ func (r *Run) ownCleanupDone() bool {
 
 func (r *Run) stageTeardown() (err error) {
 	defer r.stopCheckLeftovers() // also when it is cut: the archive moves the workspace next
-	r.openArchived(false)
+	r.openArchived()
 	defer func() { r.closeArchived(err != nil) }()
 	if r.teardownSettled() {
 		r.Log(fmt.Sprintf("[%s] teardown is confirmed and its environment is released; nothing is repeated", r.RunID))
@@ -1673,6 +1685,8 @@ func (r *Run) stageTeardown() (err error) {
 			return r.save()
 		}
 		r.State["teardown"] = M{"status": "ok", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}, "by_hand": util.Now()}
+		delete(r.State, "shell_unsure")
+		delete(r.State, "older_containers")
 		r.Log(fmt.Sprintf("[%s] cleanup is confirmed by hand (--cleaned-by-hand): no command ran", r.RunID))
 		return r.save()
 	}

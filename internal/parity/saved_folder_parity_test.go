@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -52,8 +53,9 @@ func outputWith(t *testing.T, which, dir, variable string, args ...string) (stri
 // one was tried by hand (docs/GO-CLI.md says for what).
 const fakeDocker = `#!/bin/sh
 test ! -e HERE/silent || exit 1
-case "$1 $2" in
-"ps -aq") cut -s -d' ' -f2 HERE/mounts 2>/dev/null | head -1; exit ;;
+case "$*" in
+*.ID*) cat HERE/older 2>/dev/null; exit ;;
+"ps -aq") cut -s -d' ' -f1 HERE/older 2>/dev/null; cut -s -d' ' -f2 HERE/mounts 2>/dev/null | head -1; exit ;;
 "inspect "*) cat HERE/mounts; exit 1 ;; # one of them is gone meanwhile
 esac
 case $1 in
@@ -232,21 +234,24 @@ func TestParityOwedCleanupWithAnotherShell(t *testing.T) {
 func TestParityOwedCheckBesideAContainer(t *testing.T) {
 	for name, c := range map[string]struct {
 		script, mount string
+		check         string
 		other         bool
 		want          string
 	}{
-		"compose in a script":        {"docker compose up", "", false, "not_run"},
-		"compose for something else": {"true", "", false, "failed"},
-		"the folder that went":       {"true", "HOME/public", true, "not_run"},
-		"another folder":             {"true", "HOME-2", true, "failed"},
-		"the folder in its place":    {"true", "HOME", false, "failed"},
+		"compose in a script":              {"docker compose up", "", "make -s test", false, "not_run"},
+		"compose for something else":       {"true", "", "make -s test", false, "failed"},
+		"the folder that went":             {"true", "HOME/public", "make -s test", true, "not_run"},
+		"another folder":                   {"true", "HOME-2", "make -s test", true, "failed"},
+		"a check that asks no server":      {"true", "HOME", "grep -q x a.txt", true, "failed"},
+		"a passing one for something gone": {"true", "HOME", "! curl -s http://127.0.0.1:1/", true, "not_run"},
+		"the folder in its place":          {"true", "HOME", "make -s test", false, "failed"},
 	} {
 		for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
 			t.Run(name+" "+order[0], func(t *testing.T) {
 				if runtime.GOOS != "linux" {
 					t.Skip("ajx cannot tell there that all of the worker has ended, and says that first")
 				}
-				dir, path, _ := composeTrial(t, "sh work.sh", "test -e HERE/second || { touch HERE/at; sleep 30; }; make -s test", "true")
+				dir, path, _ := composeTrial(t, "sh work.sh", "test -e HERE/second || { touch HERE/at; sleep 30; }; "+c.check, "true")
 				put(t, dir+"fixture/work.sh", c.script+"\n")
 				put(t, dir+"fixture/Makefile", "test:\n\t@sh run.sh\n")
 				put(t, dir+"fixture/run.sh", "docker compose ps\n")
@@ -282,21 +287,24 @@ func TestParityOwedCheckBesideAContainer(t *testing.T) {
 func TestParityCleanupOfAnOlderAttempt(t *testing.T) {
 	for name, c := range map[string]struct {
 		variable, down string
-		unsure         bool
+		unsure, bare   bool
 	}{
-		"in its text":          {"STACK_DIR", "test -d $STACK_DIR", true},
-		"in a script":          {"STACK_DIR", "make -s down", true},
-		"read by compose":      {"COMPOSE_FILE", "docker compose down", true},
-		"nobody reads it":      {"STACK_DIR", "true; : STACK_DIRS", false},
-		"a script without it":  {"STACK_DIR", "sh other.sh", false},
-		"compose without need": {"COMPOSE_FILE", "sh other.sh", false},
+		"in its text":            {"STACK_DIR", "test -d $STACK_DIR", true, true},
+		"in a script":            {"STACK_DIR", "make -s down", true, false},
+		"read by compose":        {"COMPOSE_FILE", "docker compose down", true, true},
+		"nobody reads it":        {"STACK_DIR", "true; : STACK_DIRS", false, false},
+		"no script has it":       {"STACK_DIR", "sh other.sh", false, true},
+		"no script asks compose": {"COMPOSE_FILE", "sh other.sh", false, true},
+		"no script is started":   {"COMPOSE_FILE", "docker rm -f x || true", false, false},
 	} {
 		for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
 			t.Run(name+" "+order[0], func(t *testing.T) {
 				dir, path, _ := composeTrial(t, "true", "true", "test -e HERE/online && "+c.down)
-				put(t, dir+"fixture/Makefile", "down:\n\t@sh ops/down.sh\n")
-				put(t, dir+"fixture/ops/down.sh", ". \"$(dirname \"$0\")/lib.sh\"\n")
-				put(t, dir+"fixture/ops/lib.sh", "test -d \"$STACK_DIR\"\n")
+				if !c.bare {
+					put(t, dir+"fixture/Makefile", "down:\n\t@sh ops/down.sh\n")
+					put(t, dir+"fixture/ops/down.sh", ". \"$(dirname \"$0\")/lib.sh\"\n")
+					put(t, dir+"fixture/ops/lib.sh", "test -d \"$STACK_DIR\"\n")
+				}
 				put(t, dir+"fixture/other.sh", "true\n")
 				put(t, dir+"fixture/README.md", "STACK_DIR, COMPOSE_FILE, docker compose\n")
 				led := func(which string, args ...string) string {
@@ -334,6 +342,53 @@ func TestParityCleanupOfAnOlderAttempt(t *testing.T) {
 				with(order[1], printedCleanup...)
 				if teardownStatus(dir) != "ok" {
 					t.Errorf("by hand: %v", readJSON(state)["teardown"])
+				}
+			})
+		}
+	}
+}
+
+// TestParityOlderAttemptInThePersonsProject: an older ajx let docker compose work in the
+// person's own folder. What it made there while the attempt ran keeps the cleanup from
+// being confirmed, also when this shell has no such variable; what the person made at
+// another time does not.
+func TestParityOlderAttemptInThePersonsProject(t *testing.T) {
+	for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
+		for _, failed := range []bool{false, true} {
+			t.Run(fmt.Sprint(order[0], failed), func(t *testing.T) {
+				dir, path, _ := composeTrial(t, "true", "true", "test -e HERE/online")
+				if failed {
+					data, _ := os.ReadFile(dir + "trial.toml")
+					put(t, dir+"trial.toml", string(data)+"[[preflight]]\nrun = '''test -e "+dir+"online'''\n")
+				}
+				outputWith(t, order[0], dir, path, "run", "trial.toml", "--no-synthesis")
+				made := time.Now()
+				state := dir + "own/runs/a-r1/state.json"
+				old := readJSON(state)
+				delete(old, "shell_led")
+				text, _ := json.Marshal(old)
+				put(t, state, string(text))
+				line := func(id string, at time.Time, project, folder string) string {
+					return id + at.Format(" 2006-01-02 15:04:05 -0700 MST|") + project + "|" + folder + "\n"
+				}
+				theirs := line("aa", made, "mine", dir+"fixture")
+				rest := line("bb", made.Add(-time.Hour), "earlier", dir+"fixture") + line("cc", made.Add(time.Hour), "later", dir+"fixture") + line("dd", made, "else", dir+"fixture-2")
+				put(t, dir+"older", theirs+rest)
+				put(t, dir+"online", "")
+				args := printedCleanup
+				if failed {
+					args = []string{"run", "trial.toml", "--no-synthesis"}
+				}
+				said, _ := outputWith(t, order[1], dir, path, args...)
+				status, _ := outputWith(t, order[0], dir, path, "status", "own")
+				const told = "ran this attempt, of the project mine. ajx"
+				if teardownStatus(dir) != "failed" || !strings.Contains(said, told) || !strings.Contains(status, told) {
+					t.Fatalf("%s\n%s%s", teardownStatus(dir), said, status)
+				}
+				put(t, dir+"older", rest)
+				outputWith(t, order[0], dir, path, printedCleanup...)
+				if teardownStatus(dir) != "ok" {
+					t.Errorf("after the removal: %v", readJSON(state)["teardown"])
 				}
 			})
 		}

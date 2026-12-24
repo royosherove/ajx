@@ -105,8 +105,8 @@ func (r *Run) runOwed() bool {
 // they are made. So nobody else can get hold of the saved workspace before openArchived
 // opens it: who holds a closed folder can read it as soon as it is open.
 func (r *Run) holdRunDir() {
-	if other, _ := spec.OtherUser(r.Spec, r.Cell); other == "" && r.EnvironmentProfile == nil && r.closesSaved() && r.runOwed() {
-		_ = r.closeRunDir()
+	if other, _ := spec.OtherUser(r.Spec, r.Cell); other == "" && r.EnvironmentProfile == nil && r.closesSaved() && r.runOwed() && r.closeRunDir() == nil {
+		r.Log(fmt.Sprintf("[%s] other users of this machine cannot open %s until what this attempt still owes is done", r.RunID, r.RunDir))
 	}
 }
 
@@ -130,9 +130,10 @@ func (r *Run) closeRunDir() error {
 // a cleanup that are still owed run in it: a container of another user can need them, and
 // one that a script or the worker started is in no text that ajx reads. The run folder is
 // closed meanwhile, but not for a user that the trial plainly works as. closeArchived ends it.
-// A cleanup only when its text names a container program or the run folder was closed all
-// along (holdRunDir): a refused one says that it failed, and says nothing false.
-func (r *Run) openArchived(checks bool) {
+// Only when a command names a container program or the run folder was closed all along
+// (holdRunDir): else another user can hold the folder already. missedByContainer then
+// says of a check that a container could not read it.
+func (r *Run) openArchived() {
 	saved := util.S(r.archived()["workspace"])
 	if saved == "" { // an ajx was killed while it moved it: it is still in its closed folder
 		r.openWorkspace(util.S(r.paths()["workspace"]))
@@ -142,7 +143,7 @@ func (r *Run) openArchived(checks bool) {
 		return
 	}
 	other, _ := spec.OtherUser(r.Spec, r.Cell)
-	if other == "" && !checks && r.State["run_dir_mode"] == nil && !slices.ContainsFunc(append(util.Maps(r.Spec["verify"]), util.Maps(r.Spec["teardown"])...), func(cmd M) bool {
+	if other == "" && r.State["run_dir_mode"] == nil && !slices.ContainsFunc(append(util.Maps(r.Spec["verify"]), util.Maps(r.Spec["teardown"])...), func(cmd M) bool {
 		return asksContainer.MatchString(util.S(cmd["run"]))
 	}) {
 		return
