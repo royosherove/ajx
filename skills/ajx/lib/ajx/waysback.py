@@ -126,6 +126,7 @@ class _WaysBack:
         self.was = was  # see leads_back
         self.links = []     # the folders outside the project that the links on the way here lead to
         self.told = []      # what a preset that is named includes
+        self.called = {}    # see project_names
         self.naming = []    # the files that name the person's folder, and the path they name
         self.built, self.found = [], []
 
@@ -451,12 +452,35 @@ class _WaysBack:
 
     def copy_of(self, name, root):
         """Whether an editable install is one of another copy of the project (a git worktree, a copy by hand), or of a part of
-        it: a project file at the same place among the starting files has the name that the installer wrote down."""
-        named = re.compile(r"""(?:name|\bmodule)["']?[ \t\r\n]*[=:][ \t\r\n]*["']?""" + "[-_.]+".join(map(re.escape, re.split("[-_.]+", name)))
-                           + r"""["']?[ \t\r]*(?:[\n,)}#;]|\Z)""", re.I | re.A)
+        it: the project file at the same place among the starting files has the name that the installer wrote down."""
         parts = os.path.realpath(root).strip("/").split("/")
-        return any(named.search(small_text(os.path.join(self.fixture, *parts[i:], file)))
-                   for i in range(len(parts), -1, -1) for file in ("pyproject.toml", "setup.cfg", "setup.py"))
+        return any(_plain_name(name) in self.project_names("/".join(parts[i:])) for i in range(len(parts), -1, -1))
+
+    def project_names(self, rel):
+        """The names that the Python project in the folder rel of the starting files gives itself."""
+        if rel in self.called:
+            return self.called[rel]
+        names = self.called[rel] = set()
+        for file in ("pyproject.toml", "setup.cfg"):
+            table, below = "", False
+            for line in small_text(os.path.join(self.fixture, rel, file)).removeprefix("\ufeff").split("\n"):
+                value = ""
+                if found := TABLE_LINE.match(line):
+                    table, below = found[1], False
+                elif (found := NAME_LINE.match(line)) and f"{table}.{found[1]}".removeprefix(".") in OWN_NAME:
+                    value = found[2]
+                    below = not value.strip()
+                elif below:   # setup.cfg can have it on the line below
+                    value, below = line, not line.strip()
+                if found := NAME_VALUE.match(value):
+                    names.add(_plain_name(found[1]))
+        text = small_text(os.path.join(self.fixture, rel, "setup.py"))
+        for other, name, variable in NAME_ARGUMENT.findall(text):
+            if name and not other:   # Extension(name=...) names another thing
+                names.add(_plain_name(name))
+            if variable:
+                names.update(map(_plain_name, re.findall(rf"""^{variable}\b[^=\n]*=[ \t]*\(?u?["']([\w.-]+)""", text, re.M | re.A)))
+        return names
 
     def add(self, file, cures, why, cure):
         """cures: the commands that may settle it; None: none may start."""
@@ -469,6 +493,11 @@ class _WaysBack:
                                        bool(cures and re.search(cures, self.setup)), not cures))
 
 
+TABLE_LINE = re.compile(r"""[ \t]*\[+[ \t]*["']?([^\]"',]*?)["']?[ \t]*\]+[ \t\r]*(?:#.*)?\Z""")
+NAME_LINE = re.compile(r"""[ \t]*["']?([\w.-]*(?:name|module))["']?[ \t]*[=:](.*)""", re.A)
+NAME_VALUE = re.compile(r"""[ \t]*["']?([\w.-]+)["']?[ \t\r]*(?:[#;].*)?\Z""", re.A)
+NAME_ARGUMENT = re.compile(r"""(\bExtension[ \t\r\n]*\([ \t\r\n]*)?\bname[ \t\r\n]*=[ \t\r\n]*(?:\(?u?["']([\w.-]+)|([A-Za-z_]\w*))""", re.A)
+OWN_NAME = ("project.name", "tool.poetry.name", "tool.flit.metadata.module", "tool.flit.metadata.dist-name", "metadata.name")
 ODD = "".join(map(chr, range(0xdc80, 0xdd00)))   # ninja puts a number behind each path
 NOTE = "# ajx took out what was in"
 LEADS = ": a build, a test or an install in a copy would use or change files there, not the worker's"
@@ -517,6 +546,11 @@ def _shell_path(rel):
     return shlex.quote(f"./{rel}" if rel.startswith("-") else rel)
 
 
+def _plain_name(name):
+    """The name of a Python project as installers compare it."""
+    return re.sub("[-_.]+", "-", name).lower()
+
+
 def _installs(venv):
     """The editable installs of an environment: the name of each project as the installer wrote it down, and its folder."""
     out = []
@@ -527,7 +561,7 @@ def _installs(venv):
             try:
                 url = json.loads(small_text(f"{path}/direct_url.json"))
                 place = urllib.parse.urlsplit(url["url"]) if url["dir_info"]["editable"] is True else None
-            except (ValueError, KeyError, TypeError, AttributeError):
+            except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
                 continue
             name = re.search(r"^Name:[ \t]*([\w.-]+)", small_text(f"{path}/METADATA"), re.M | re.A)
             if name and place and place.scheme == "file":

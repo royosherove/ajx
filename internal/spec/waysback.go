@@ -98,7 +98,7 @@ func startingFiles(sp M, texts bool) []StartingFile {
 	if fixture == "" {
 		return nil
 	}
-	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(fixture), leaveOut: FixtureLeavesOut(sp), texts: texts}
+	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(fixture), leaveOut: FixtureLeavesOut(sp), texts: texts, called: map[string][]string{}}
 	for _, cmd := range util.Maps(sp["setup"]) {
 		b.setup += util.S(cmd["run"]) + "\n"
 	}
@@ -187,8 +187,9 @@ type waysBack struct {
 	texts          bool     // see startingFiles
 	links          []string // the folders outside the project that the links on the way here lead to
 	built          []string
-	told           []string    // what a preset that is named includes
-	naming         [][2]string // the files that name the person's folder, and the path they name
+	told           []string            // what a preset that is named includes
+	called         map[string][]string // see projectNames
+	naming         [][2]string         // the files that name the person's folder, and the path they name
 	found          []StartingFile
 }
 
@@ -853,23 +854,59 @@ func editableInstalls(venv string) []install {
 }
 
 // copyOf reports whether i is an install of another copy of the project (a git worktree, a copy by hand), or of a part of
-// it: a project file at the same place among the starting files has the name that the installer wrote down.
+// it: the project file at the same place among the starting files has the name that the installer wrote down.
 func (b *waysBack) copyOf(i install) bool {
-	parts := nameParts.Split(i.name, -1)
-	for n, part := range parts {
-		parts[n] = literal(part)
-	}
-	named := regexp.MustCompile(`(?i)(?:name|\bmodule)["']?[ \t\r\n]*[=:][ \t\r\n]*["']?` + strings.Join(parts, "[-_.]+") + `["']?[ \t\r]*(?:[\n,)}#;]|$)`)
 	for at, tail := Resolve(i.root), ""; ; at, tail = filepath.Dir(at), filepath.Join(filepath.Base(at), tail) {
-		for _, file := range []string{"pyproject.toml", "setup.cfg", "setup.py"} {
-			if named.MatchString(smallText(filepath.Join(b.fixture, tail, file))) {
-				return true
-			}
-		}
-		if at == "/" {
+		if slices.Contains(b.projectNames(tail), plainName(i.name)) {
+			return true
+		} else if at == "/" {
 			return false
 		}
 	}
+}
+
+// projectNames are the names that the Python project in the folder rel of the starting files gives itself.
+func (b *waysBack) projectNames(rel string) []string {
+	if names, ok := b.called[rel]; ok {
+		return names
+	}
+	names := []string{}
+	for _, file := range []string{"pyproject.toml", "setup.cfg"} {
+		table, next := "", false
+		for _, line := range strings.Split(strings.TrimPrefix(smallText(filepath.Join(b.fixture, rel, file)), "\ufeff"), "\n") {
+			value := ""
+			if m := tableLine.FindStringSubmatch(line); m != nil {
+				table, next = m[1], false
+			} else if m := nameLine.FindStringSubmatch(line); m != nil && ownName[strings.TrimPrefix(table+"."+m[1], ".")] {
+				value = m[2]
+				next = strings.TrimSpace(value) == ""
+			} else if next { // setup.cfg can have it on the line below
+				value, next = line, strings.TrimSpace(line) == ""
+			}
+			if m := nameValue.FindStringSubmatch(value); m != nil {
+				names = append(names, plainName(m[1]))
+			}
+		}
+	}
+	text := smallText(filepath.Join(b.fixture, rel, "setup.py"))
+	for _, m := range nameArgument.FindAllStringSubmatch(text, -1) {
+		if m[1] == "" { // Extension(name=...) names another thing
+			names = append(names, plainName(m[2]))
+		}
+		if m[3] != "" {
+			for _, set := range regexp.MustCompile(`(?m)^`+m[3]+`\b[^=\n]*=[ \t]*\(?u?["']([\w.-]+)`).FindAllStringSubmatch(text, -1) {
+				names = append(names, plainName(set[1]))
+			}
+		}
+	}
+	names = slices.DeleteFunc(names, func(name string) bool { return name == "" })
+	b.called[rel] = names
+	return names
+}
+
+// plainName is the name of a Python project as installers compare it.
+func plainName(name string) string {
+	return strings.ToLower(nameParts.ReplaceAllString(name, "-"))
 }
 
 // pythonsOf are the folders that a program in bin can have its Python packages in: the one above bin, those above the
@@ -962,6 +999,11 @@ var (
 	unquoted      = strings.NewReplacer(`\`, "", `"`, "", "'", "")
 	metadataName  = regexp.MustCompile(`(?m)^Name:[ \t]*([\w.-]+)`)
 	nameParts     = regexp.MustCompile(`[-_.]+`)
+	tableLine     = regexp.MustCompile(`^[ \t]*\[+[ \t]*["']?([^\]"',]*?)["']?[ \t]*\]+[ \t\r]*(?:#.*)?$`)
+	nameLine      = regexp.MustCompile(`^[ \t]*["']?([\w.-]*(?:name|module))["']?[ \t]*[=:](.*)`)
+	nameValue     = regexp.MustCompile(`^[ \t]*["']?([\w.-]+)["']?[ \t\r]*(?:[#;].*)?$`)
+	nameArgument  = regexp.MustCompile(`(\bExtension[ \t\r\n]*\([ \t\r\n]*)?\bname[ \t\r\n]*=[ \t\r\n]*(?:\(?u?["']([\w.-]+)|([A-Za-z_]\w*))`)
+	ownName       = map[string]bool{"project.name": true, "tool.poetry.name": true, "tool.flit.metadata.module": true, "tool.flit.metadata.dist-name": true, "metadata.name": true}
 	cfgHome       = regexp.MustCompile(`(?m)^home[ \t]*=[ \t]*(/.*?)[ \t\r]*$`)
 	cfgSystem     = regexp.MustCompile(`(?mi)^include-system-site-packages[ \t]*=[ \t]*true`)
 	pythonVersion = regexp.MustCompile(`^python(\d+\.\d+)$`)
