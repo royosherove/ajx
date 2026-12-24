@@ -1306,6 +1306,7 @@ func (r *Run) stageVerify() (err error) {
 			util.S(util.Get(r.Spec, "task", "fixture_dir")))
 	}
 	r.missesWorld(ctx)
+	ctx = r.withProject(ctx)
 	results := []M{}
 	started := util.Now()
 	unknown := util.S(util.Get(r.State, "execute", "runner_problem")) // no end of the worker: nothing to judge
@@ -1337,8 +1338,6 @@ func (r *Run) stageVerify() (err error) {
 			res = M{"passed": false, "detail": "not run: the worker removed its workspace"}
 		} else if r.needsReleased(check) {
 			res = M{"passed": false, "not_made": true, "detail": "could not check: the attempt's environment is released"}
-		} else if r.asksDocker(check, ctx) {
-			res = M{"passed": false, "not_made": true, "detail": "could not check: the attempt is archived, so the folder that a container of it had mounted is gone from its place, and what docker says now means nothing"}
 		} else {
 			if err := r.filesGone(ctx, nothingToCheck); err != nil {
 				return err
@@ -1406,6 +1405,10 @@ func (r *Run) stageVerify() (err error) {
 			res["passed"], res["not_made"] = false, true
 			res["detail"] = "could not check: before it was asked, what the worker or its setup left had been ended or cleaned up (by ajx, or by a restart), " +
 				"so it means nothing that it " + said + " (" + util.Str(res["detail"]) + ")"
+		}
+		if asked && r.asksDocker(check, ctx) && !util.Truthy(res["not_made"]) && len(errs) == 0 && answersForNothing(check, res, cleaned) {
+			res["detail"] = "could not check: the attempt is archived, so a container of it can see its folder no more (" + util.Str(res["detail"]) + ")"
+			res["passed"], res["not_made"] = false, true
 		}
 		rec := M{"type": check["type"], "scope": check["scope"]}
 		for k, v := range res {
@@ -1678,7 +1681,7 @@ func (r *Run) stageTeardown() error {
 				res = M{"cmd": cmd["run"], "exit_code": nil, "timed_out": false, "started_at": at, "stopped_at": at, "stdout": "",
 					"stderr":   "ajx did not run this command: the attempt has no run token on record, so it could only delete by a wrong tag",
 					"location": cmd["location"]}
-			} else if res, err = r.command(cmd, r.withProject(cmd, ctx), "environment"); err != nil {
+			} else if res, err = r.command(cmd, r.withProject(ctx), "environment"); err != nil {
 				return cut(err)
 			}
 			if r.stopped && unrun == "" { // go on: a command on this machine can still run

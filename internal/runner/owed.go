@@ -2,7 +2,6 @@ package runner
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -59,7 +58,7 @@ func (r *Run) valuesProblem(stages []string) error {
 var (
 	shellName = regexp.MustCompile(`\\.|\$\{?!?([A-Za-z_][A-Za-z0-9_]*)`)
 	setsName  = regexp.MustCompile(`(?:^|[\s;&|({])(?:([A-Za-z_][A-Za-z0-9_]*)=([^\s;&|)]*)|for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s|read\s+(?:-\w+\s+)*([A-Za-z_][A-Za-z0-9_]*))`)
-	shellsOwn = []string{"PATH", "PWD", "OLDPWD", "SHLVL", "_"}
+	shellsOwn = []string{"PATH", "PWD", "OLDPWD", "SHLVL", "_", "VIRTUAL_ENV", "GIT_CEILING_DIRECTORIES"} // the last two by ajx, too
 )
 
 // shellNames are the variables that the text of the [[teardown]] commands names
@@ -219,62 +218,37 @@ func (r *Run) missesWorld(ctx *plugin.Ctx) {
 	}
 }
 
-var (
-	// what an owed command says itself about where compose looks, or another program behind it
-	composeOption = regexp.MustCompile(`\bdocker[- ]compose\b[^;&|\n]*?\s(-f|--file|--project-directory|--env-file)(?:=|\s+)["']?(?:\$\{?PWD\}?/)?([^\s"';&|]+)`)
-	movesFolder   = regexp.MustCompile(`(?:^|[\s;&|(])(?:cd|pushd)\s`)
-	namesProject  = regexp.MustCompile(`(?m)^(?:name\s*:|\s*(?:export\s+)?COMPOSE_(?:PROJECT_NAME|FILE)\s*=)`)
-	notInProject  = regexp.MustCompile(`[^a-z0-9_-]+`)
-)
+// projectOwner lists what docker compose made under a project name.
+const projectOwner = `for c in "ps -a" "network ls" "volume ls"; do docker $c -q --filter label=com.docker.compose.project=%s; done 2>/dev/null`
 
-// withProject gives an owed cleanup command the project name that docker compose
-// made of the first folder: the saved one has another name, under which compose
-// finds nothing and says that all is well. ctx stays as it is when the name comes
-// from elsewhere, as compose has it: the variable would beat a compose file's own
-// name, .env, and the folder of a file that -f names.
-// shortcut: what a script behind the command does (another folder, -f) is not seen.
-func (r *Run) withProject(cmd M, ctx *plugin.Ctx) *plugin.Ctx {
-	home, text := util.S(r.paths()["workspace"]), util.S(cmd["run"])
-	env := util.ChildEnv(ctx.CheckEnv, ctx.UnsetEnv)
-	if r.EnvironmentProfile != nil || home == "" || home == ctx.Workspace || env["COMPOSE_PROJECT_NAME"] != "" || env["COMPOSE_FILE"] != "" || movesFolder.MatchString(text) {
+// withProject is for owed checks and an owed cleanup, which run in the saved
+// folder. docker compose names its project after the folder: there it would look
+// for another project, find nothing and say that all is well. The name of the
+// first folder is random: what docker has under it is this attempt's, and then
+// these commands get it. Else compose took a name from elsewhere (-p, .env, the
+// compose file, a folder below), which the variable would beat.
+func (r *Run) withProject(ctx *plugin.Ctx) *plugin.Ctx {
+	home := util.S(r.paths()["workspace"])
+	name := strings.TrimLeft(notInProject.ReplaceAllString(strings.ToLower(filepath.Base(home)), ""), "_-")
+	if r.EnvironmentProfile != nil || home == "" || home == ctx.Workspace || name == "" || !isDir(ctx.Workspace) {
 		return ctx
 	}
-	settings, own := []string{".env"}, []string{}
-	for _, option := range composeOption.FindAllStringSubmatch(text, -1) {
-		switch path := filepath.Clean(option[2]); {
-		case option[1] == "--env-file":
-			settings = append(settings, path)
-		case option[1] == "--project-directory" && path != ".", option[1] != "--project-directory" && len(own) == 0 && filepath.Dir(path) != ".":
-			return ctx
-		case isFile(filepath.Join(ctx.Workspace, path)):
-			own = append(own, path)
-		}
-	}
-	if len(own) == 0 {
-		own = []string{"compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"}
-	}
-	found := false
-	for i, name := range append(settings, own...) {
-		data, err := os.ReadFile(filepath.Join(ctx.Workspace, name))
-		if err == nil && namesProject.Match(data) {
-			return ctx
-		}
-		found = found || err == nil && i >= len(settings)
-	}
-	project := strings.TrimLeft(notInProject.ReplaceAllString(strings.ToLower(filepath.Base(home)), ""), "_-")
-	if !found || project == "" {
+	if res, err := r.contextShell(fmt.Sprintf(projectOwner, name), ctx, 20, "host"); err != nil || strings.TrimSpace(util.S(res["stdout"])) == "" {
 		return ctx
 	}
 	named := *ctx
-	named.CheckEnv = util.MergeEnv(ctx.CheckEnv, map[string]string{"COMPOSE_PROJECT_NAME": project})
+	named.CheckEnv = util.MergeEnv(ctx.CheckEnv, map[string]string{"COMPOSE_PROJECT_NAME": name})
 	return &named
 }
 
-// asksDocker: a check that is asked again after the archive, and that talks to a
+var (
+	notInProject = regexp.MustCompile(`[^a-z0-9_-]+`)
+	runsDocker   = regexp.MustCompile(`\b(docker|docker-compose|podman|nerdctl)\s+\S`)
+)
+
+// asksDocker: a check that is asked again after the archive, and that asks a
 // container: what that has mounted was the first folder.
 func (r *Run) asksDocker(check M, ctx *plugin.Ctx) bool {
 	home := util.S(r.paths()["workspace"])
-	return r.EnvironmentProfile == nil && home != "" && home != ctx.Workspace && talksToDocker.MatchString(util.S(check["run"]))
+	return r.EnvironmentProfile == nil && home != "" && home != ctx.Workspace && runsDocker.MatchString(util.S(check["run"]))
 }
-
-var talksToDocker = regexp.MustCompile(`\b(docker|podman|nerdctl)\b`)

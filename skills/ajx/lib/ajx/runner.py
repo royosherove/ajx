@@ -2381,6 +2381,7 @@ class Run(held_sign_in.Holder):
                 env = {}
             ctx["git"] = check_truth.GitRules(env, ctx["workspace"], self.spec["task"].get("fixture_dir"))
         self._misses_world()
+        ctx = self._with_project(ctx)
         results = []
         started = now()
         first, refusal = self._check_again()
@@ -2401,9 +2402,6 @@ class Run(held_sign_in.Holder):
             removed = not unknown and (self.state.get("execute") or {}).get("removed_workspace")
             if not unknown and not removed and self._needs_released(check):
                 unknown = "the attempt's environment is released"
-            if not unknown and not removed and self._asks_docker(check, ctx):
-                unknown = ("the attempt is archived, so the folder that a container of it had mounted is gone from its plac"
-                           "e, and what docker says now means nothing")
             definition = json.loads(json.dumps(check, default=str))  # as task_inputs, and before the plugin could change it
             name = definition.pop("name")
             if unknown:
@@ -2452,6 +2450,9 @@ class Run(held_sign_in.Holder):
                 res = {**res, "passed": False, "not_made": True, "detail":
                        "could not check: before it was asked, what the worker or its setup left had been ended or cleaned up (by ajx, or by a restart), "
                        f"so it means nothing that it {'passed' if res['passed'] else 'failed'} ({res['detail']})"}
+            if asked and self._asks_docker(check, ctx) and not res.get("not_made") and not errors and _answers_for_nothing(check, res, cleaned):
+                res = {**res, "passed": False, "not_made": True, "detail":
+                       f"could not check: the attempt is archived, so a container of it can see its folder no more ({res['detail']})"}
             results.append({"name": name, "type": check["type"], "scope": check.get("scope"), "definition": definition,
                             **known_values.hide_all(res), "name": name, "definition": definition,
                             **({"auth_errors": errors} if errors else {})})
@@ -2853,7 +2854,7 @@ class Run(held_sign_in.Holder):
                 if not name or name not in used.findall(value):   # NAME=${NAME:-x} is the person's, too
                     sets |= {name, *others}
             names |= {name for name in used.findall(cmd["run"]) if name and not name.startswith("AJX_")
-                      and name not in ("PATH", "PWD", "OLDPWD", "SHLVL", "_", *sets)}
+                      and name not in ("PATH", "PWD", "OLDPWD", "SHLVL", "_", "VIRTUAL_ENV", "GIT_CEILING_DIRECTORIES", *sets)}
         return sorted(names)
 
     def _shell_values(self, ctx, create):
@@ -2883,44 +2884,25 @@ class Run(held_sign_in.Holder):
             self.log(f"[{self.run_id}] WARNING {what}: {', '.join(names)}. If one names what is removed, what this attempt made can stay, "
                      "also when the cleanup ends well: look for it, and remove it yourself")
 
-    def _with_project(self, cmd, ctx):
-        """Give an owed cleanup command the project name that docker compose made of the first folder: the saved one has
-        another name, under which compose finds nothing and says that all is well. ctx stays as it is when the name comes
-        from elsewhere, as compose has it: the variable would beat a compose file's own name, .env, and the folder of a file
-        that -f names. shortcut: what a script behind the command does (another folder, -f) is not seen."""
-        home, folder, text = (self.state.get("paths") or {}).get("workspace"), str(ctx["workspace"]), cmd["run"]
-        env = util.child_env(ctx.get("check_env"), ctx.get("unset_env") or ())
-        if self.environment_profile or not home or home == folder or env.get("COMPOSE_PROJECT_NAME") or env.get("COMPOSE_FILE") \
-                or re.search(r"(?:^|[\s;&|(])(?:cd|pushd)\s", text):
+    def _with_project(self, ctx):
+        """For owed checks and an owed cleanup, which run in the saved folder. docker compose names its project after the
+        folder: there it would look for another project, find nothing and say that all is well. The name of the first folder is
+        random: what docker has under it is this attempt's, and then these commands get it. Else compose took a name from
+        elsewhere (-p, .env, the compose file, a folder below), which the variable would beat."""
+        home = (self.state.get("paths") or {}).get("workspace") or ""
+        name = re.sub(r"[^a-z0-9_-]+", "", os.path.basename(home).lower()).lstrip("_-")
+        if self.environment_profile or not name or home == str(ctx["workspace"]) or not os.path.isdir(ctx["workspace"]):
             return ctx
-        own, settings = [], [".env"]
-        for option, path in re.findall(r"\bdocker[- ]compose\b[^;&|\n]*?\s(-f|--file|--project-directory|--env-file)(?:=|\s+)[\"']?"
-                                       r"(?:\$\{?PWD\}?/)?([^\s\"';&|]+)", text):
-            path = os.path.normpath(path)
-            if option == "--env-file":
-                settings.append(path)
-            elif path != "." if option == "--project-directory" else not own and os.path.dirname(path):
-                return ctx
-            elif os.path.isfile(os.path.join(folder, path)):
-                own.append(path)
-        found = False
-        for name in [*settings, *(own or ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"))]:
-            with suppress(OSError):
-                with open(os.path.join(folder, name), encoding="utf-8", errors="replace") as file:
-                    if re.search(r"(?m)^(?:name\s*:|\s*(?:export\s+)?COMPOSE_(?:PROJECT_NAME|FILE)\s*=)", file.read()):
-                        return ctx
-                found = found or name not in settings
-        project = re.sub(r"[^a-z0-9_-]+", "", os.path.basename(home).lower()).lstrip("_-")
-        if not found or not project:
-            return ctx
-        return {**ctx, "check_env": {**(ctx.get("check_env") or {}), "COMPOSE_PROJECT_NAME": project}}
+        found = context_shell('for c in "ps -a" "network ls" "volume ls"; do docker $c -q --filter label=com.docker.compose.project='
+                              f"{name}; done 2>/dev/null", ctx, timeout=20, location="host")
+        return {**ctx, "check_env": {**(ctx.get("check_env") or {}), "COMPOSE_PROJECT_NAME": name}} if (found["stdout"] or "").strip() else ctx
 
     def _asks_docker(self, check, ctx):
-        """A check that is asked again after the archive, and that talks to a container: what that has mounted was the first
+        """A check that is asked again after the archive, and that asks a container: what that has mounted was the first
         folder."""
         home = (self.state.get("paths") or {}).get("workspace")
         return bool(not self.environment_profile and home and home != str(ctx["workspace"])
-                    and re.search(r"\b(docker|podman|nerdctl)\b", check.get("run") or ""))
+                    and re.search(r"\b(docker|docker-compose|podman|nerdctl)\s+\S", check.get("run") or ""))
 
     def _teardown_commands(self, ctx, results):
         """Run each [[teardown]] command. False: no workspace."""
@@ -2939,7 +2921,7 @@ class Run(held_sign_in.Holder):
                                "stdout": "", "stderr": "ajx did not run this command: the attempt has no run token on record, "
                                "so it could only delete by a wrong tag", "location": cmd["location"]}
                     else:
-                        res = self._command(cmd, self._with_project(cmd, ctx))
+                        res = self._command(cmd, self._with_project(ctx))
                 except (ValueError, environments.EnvironmentError) as exc:
                     # The environment refuses the attempt's paths, as once it is archived, or its container is gone.
                     gone = getattr(self.runner, "gone", None)
