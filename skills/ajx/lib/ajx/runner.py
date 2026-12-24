@@ -2239,7 +2239,8 @@ class Run(held_sign_in.Holder):
         return warning
 
     def _image_pulled(self):
-        if "image_user_problem" not in self.state and (warning := self._image_user(self.ctx())):
+        # not when it tells its journey
+        if "image_user_problem" not in self.state and self.status("execute") == "running" and (warning := self._image_user(self.ctx())):
             self.log(f"[{self.run_id}] env warning: {warning}")
 
     def _prepare_auth(self, ctx):

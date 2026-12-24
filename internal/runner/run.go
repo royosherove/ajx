@@ -1130,7 +1130,7 @@ func (r *Run) imageUser(ctx *plugin.Ctx) string {
 }
 
 func (r *Run) imagePulled() {
-	if _, asked := r.State["image_user_problem"]; !asked {
+	if _, asked := r.State["image_user_problem"]; !asked && r.Status("execute") == "running" { // not when it tells its journey
 		if warning := r.imageUser(r.Ctx()); warning != "" {
 			r.Log(fmt.Sprintf("[%s] env warning: %s", r.RunID, warning))
 		}

@@ -12,7 +12,8 @@ import (
 )
 
 var (
-	betweenWords = regexp.MustCompile("[ \t\r\n;&|()\"'`]+")
+	betweenWords = regexp.MustCompile("[ \t()\"'`]+")
+	betweenSteps = regexp.MustCompile("[\r\n;&|]+")
 	sudoLike     = map[string]bool{"sudo": true, "doas": true, "pkexec": true}
 	sudoUser     = regexp.MustCompile(`^(?:-[ABbEeHiKklNnPSsVv]*u=?|--user(?:=|$))(.*)$`)
 	sudoValue    = regexp.MustCompile(`^(?:-[ABbEeHiKklNnPSsVv]*[gpCDhRrtTU]|--(?:group|prompt|close-from|chdir|host|chroot|role|type|command-timeout|other-user))$`)
@@ -31,9 +32,9 @@ var (
 // shortcut: only the text is read, not a script that it starts.
 // (Python: closed_folder.switches_user, with the same cases in fixtures/other-user.json.)
 func switchesUser(text, me string, prefix bool) string {
-	words := betweenWords.Split(suCommand.ReplaceAllString(text, "$1 -c="), -1)
+	words := betweenWords.Split(betweenSteps.ReplaceAllString(suCommand.ReplaceAllString(text, "$1 -c="), " ; "), -1)
 	another := func(name string) bool {
-		return !util.Contains([]string{"", me, strconv.Itoa(os.Getuid()), "root", "0", "#0", "$USER", "${USER}", "$LOGNAME", "$"}, name)
+		return !util.Contains([]string{"", ";", me, strconv.Itoa(os.Getuid()), "#" + strconv.Itoa(os.Getuid()), "root", "0", "#0", "$USER", "${USER}", "$LOGNAME", "${LOGNAME}", "$", "whoami"}, name)
 	}
 	at := func(i int) string {
 		if i < len(words) {

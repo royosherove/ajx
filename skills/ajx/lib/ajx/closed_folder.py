@@ -5,7 +5,8 @@ import os
 import re
 import stat
 
-_BETWEEN_WORDS = re.compile("[ \t\r\n;&|()\"'`]+")
+_BETWEEN_WORDS = re.compile("[ \t()\"'`]+")
+_BETWEEN_STEPS = re.compile("[\r\n;&|]+")
 _SUDO = {"sudo", "doas", "pkexec"}
 _SUDO_USER = re.compile(r"(?:-[ABbEeHiKklNnPSsVv]*u=?|--user(?:=|$))(.*)")
 _SUDO_VALUE = re.compile(r"-[ABbEeHiKklNnPSsVv]*[gpCDhRrtTU]|--(?:group|prompt|close-from|chdir|host|chroot|role|type|command-timeout|other-user)")
@@ -69,10 +70,10 @@ def switches_user(text, me, prefix):
     """The program in text that starts something as another user than the caller and root; "" when none does. Cases for
     both CLIs: fixtures/other-user.json.
     shortcut: only the text is read, not a script that it starts."""
-    words = _BETWEEN_WORDS.split(_SU_COMMAND.sub(r"\1 -c=", text))
+    words = _BETWEEN_WORDS.split(_BETWEEN_STEPS.sub(" ; ", _SU_COMMAND.sub(r"\1 -c=", text)))
 
     def another(name):
-        return name not in ("", me, str(os.getuid()), "root", "0", "#0", "$USER", "${USER}", "$LOGNAME", "$")
+        return name not in ("", ";", me, str(os.getuid()), f"#{os.getuid()}", "root", "0", "#0", "$USER", "${USER}", "$LOGNAME", "${LOGNAME}", "$", "whoami")
 
     def at(i):
         return words[i] if i < len(words) else ""
