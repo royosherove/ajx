@@ -636,17 +636,18 @@
     if (r.current && r.needs_ack && (r.warnings || []).length && !ui.acceptWarnings) {
       return { disabled: true, label: "Check and start", reason: `${r.unchecked ? "The setup check could not check everything." : "This task acts in an account."} To start, tick “I accept these warnings for this run” above.` };
     }
-    const go = toStart(s), owed = owedReports(s), calls = callsText(s, go, owed, finished(s));
+    const go = toStart(s), owed = owedReports(s), cut = (s.runs || []).some((x) => x.abandoned && owed.includes(x.id) && x.execute.status === "running");
+    const calls = out.start_calls ? out.start_calls.text : callsText(s, go, owed, finished(s));
     if (out.resumable) {
       if (go.length) {
         return { disabled: false, label: `Resume: ${go.length} attempt(s) left`,
                  reason: `Starts ${agentsText(go)}${owed.length ? `, and finishes the report for ${someIds(owed)}` : ""}. ${calls} Finished or stopped attempts are never run again.` };
       }
-      if ((out.pending_reports || []).length) {
-        return { disabled: false, label: `Finish the report for ${someIds(out.pending_reports)}`,
-                 reason: `The worker already stopped. This writes the missing report and starts no agent for the task (Run again does). ${calls}` };
+      if (owed.length) {
+        return { disabled: false, label: `Finish the report for ${someIds(owed)}`,
+                 reason: `${cut ? "AJX was ended while the worker ran. This ends what is left of the worker, runs the cleanup," : "The worker already stopped. This"} writes the missing report and starts no agent for the task (Run again does). ${calls}` };
       }
-      return { disabled: false, label: "Resume", reason: "Finishes the remaining stages; a finished or stopped attempt is never run again." };
+      return { disabled: false, label: "Resume", reason: `Finishes the remaining stages; a finished or stopped attempt is never run again. ${calls}`.trim() };
     }
     return {
       disabled: false, label: ready ? "Start" : "Check and start",
@@ -973,7 +974,7 @@
   function runAgainBox(s) {
     const out = s.output, t = s.trial;
     if (!out.attempts_exist || ACTIVE.includes(s.process.state)) return null;
-    const worker = out.blocker_kind === "worker", changed = worker || out.blocker_kind === "changed";
+    const worker = ["worker", "left_worker"].includes(out.blocker_kind), changed = worker || out.blocker_kind === "changed";
     const held = planHeld(s), same = againIds(s, "same_folder"), fresh = againIds(s, "fresh_folder"), left = toStart(s);
     const blocked = Boolean(s.trial.error) || !s.plan.complete || held || !s.output.run_again || (s.readiness.current && s.readiness.needs_ack && (s.readiness.warnings || []).length && !ui.acceptWarnings);
     const edits = anyDirty(s), why = edits ? "Save or discard your changes first." : held ? "The plan changed since you looked at it. Read what changed first." : null;

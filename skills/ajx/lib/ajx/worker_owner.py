@@ -21,6 +21,7 @@ Run as a script this file is the owner. It is started with `python -I`, so it im
 library and nothing from ajx."""
 
 import errno
+import hashlib
 import json
 import os
 import secrets
@@ -981,8 +982,60 @@ def _load_record(path):
     return record
 
 
+# A copy of the launch record of each agent, outside of the output folder: a person can remove or move the reports of a
+# killed ajx while its worker goes on (`rm -rf ajx-reports`, `git clean -fdx`), and a start must still know of it. It goes
+# when the worker is on record as ended. The same files as in internal/util/left.go, in a folder of their own: /tmp can hold
+# thousands of others, and the page asks every second. /tmp, not TMPDIR: every start must look in one place.
+# shortcut: none where /tmp cannot be written, and none that a trial finds after its own folder got another name.
+LEFT_DIR = "/tmp"
+OUTPUTS = {}   # output folder that this process holds -> {"names", "output", "trial"}: runner.acquire_lock
+
+
+def left_folder():
+    return Path(LEFT_DIR) / f".ajx-left-{os.geteuid()}"
+
+
+def left_name(name=None, token=None):
+    """The name of the copy of one launch for one name of its folder; a pattern when one of them is left out."""
+    key = lambda text: "*" if text is None else hashlib.sha256(os.fsencode(text)).hexdigest()[:16]  # noqa: E731
+    return f"{key(name)}-{key(token)}.json"
+
+
+def left_files(name=None, token=None):
+    """The copies for one name of an output folder, or those of one launch."""
+    folder = left_folder()
+    # anybody can put something under a name in /tmp
+    return sorted(folder.glob(left_name(name, token))) if os.path.lexists(folder) and _own_folder(folder) else []
+
+
+def _copy_record(path, record, container):
+    """Keep the copies of a launch: one for each name by which a start finds the output folder."""
+    for folder, held in OUTPUTS.items():
+        if path.startswith(folder + os.sep):
+            whole = {**record, "output": held["output"], "trial": held["trial"], "run": os.path.basename(os.path.dirname(path)),
+                     "stage": os.path.basename(path).removesuffix(".process.json"), "at": _stamp(), **({"container": container} if container else {})}
+            for name in held["names"]:
+                try:
+                    if _own_folder(left_folder()):
+                        _write_synced(str(left_folder() / left_name(name, record["token"])), whole)
+                except OSError:
+                    pass
+            return
+
+
+def forget_left(token, besides=""):
+    for path in left_files(token=token):
+        if str(path) != str(besides):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+
 def _save_record(path, record):
     """For a worker of this process the memory counts: a file that cannot be written does not stop a stop."""
+    if record.get("stopped") is True:
+        forget_left(record["token"], path)
     known = _LAUNCHES.get(str(path))
     if not known or known["token"] != record["token"]:
         return _write_json(path, record)
@@ -1059,6 +1112,14 @@ def _noted(path, record):
             raise
         return False
     return True
+
+
+def names_left(path):
+    """Whether the owner named something that it did not end (a Mac)."""
+    try:
+        return bool(_load_record(path).get("left"))
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 def unproven_reason(path):
@@ -1201,7 +1262,7 @@ def stop_recorded(path, ask=ASK_SECONDS):
 class OwnedWorker:
     """A worker started through an owner, for run_streaming."""
 
-    def __init__(self, path, argv, cwd, env, stdin, stdout, stderr):
+    def __init__(self, path, argv, cwd, env, stdin, stdout, stderr, container=None):
         self.path = str(path)
         if os.path.lexists(self.path):
             raise WorkerStopError("refusing to replace an existing worker launch record")
@@ -1242,6 +1303,7 @@ class OwnedWorker:
             its.close()
             its_hand.close()
             _write_json(self.path, self.record)
+            _copy_record(self.path, self.record, container)
             try:
                 mine.settimeout(START_SECONDS)
                 mine.sendall(spec.encode() + b"\n")

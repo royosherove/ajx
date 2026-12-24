@@ -12,6 +12,7 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -182,6 +183,13 @@ func (r *Run) detectInterrupted() error {
 			ex["runner_stop"] = nil
 		}
 	}
+	if !r.copied {
+		for _, record := range util.GlobIn(r.RunDir, "*.process.json") {
+			if record != r.processRecordPath() { // a model call that a killed ajx left at work: this one would run beside it
+				util.EndCall(record, r.Log)
+			}
+		}
+	}
 	// Every ajx since v1.2.3 writes archive_tried when it begins to archive. An
 	// archive that failed without it was the older ajx's: what is left of the
 	// original can be less than its copy.
@@ -289,9 +297,47 @@ func (r *Run) skip(stage string) bool {
 // asksOwed: the extract stage reads done, but it holds no answer and there is a journey to ask about. An
 // older ajx called a failed extraction done, also when only the journey was told again later.
 func (r *Run) asksOwed() bool {
-	asks, err := r.readMap("asks.json")
+	return asksFailed(r.RunDir) && r.hasJourney()
+}
+
+func asksFailed(runDir string) bool {
+	asks, err := util.ReadMapStrict(filepath.Join(runDir, "asks.json"))
 	status := util.S(asks["extraction_status"])
-	return err == nil && (strings.HasPrefix(status, "failed") || strings.HasPrefix(status, "skipped")) && r.hasJourney()
+	return err == nil && (strings.HasPrefix(status, "failed") || strings.HasPrefix(status, "skipped"))
+}
+
+// ReportCalls is how many model calls a plain start makes at most for the report
+// of this attempt: the worker's own account, one by the reporter when that is no
+// journey, and the asks. The rules are those of skip, stageNarrate and stageExtract.
+func ReportCalls(h plugin.Harness, state M, runDir string, toStart bool) int {
+	own := 0
+	if h.Base().CanResume {
+		own = 1
+	}
+	if toStart {
+		return own + 2
+	}
+	status := func(stage string) string { return util.S(util.Get(state, "stages", stage, "status")) }
+	execute, told := status("execute"), util.S(state["journey_provenance"])
+	if execute != "running" && execute != "done" && execute != "interrupted" {
+		return 0 // no worker ran, so there is nothing to tell
+	}
+	calls, has := 0, told != "" && told != JourneyUnavailable && isFile(filepath.Join(runDir, "journey.md"))
+	if status("narrate") != "done" || told == JourneyUnavailable && isFile(filepath.Join(runDir, "telemetry.execute.json")) {
+		switch {
+		case !has || !strings.HasPrefix(told, "self-narrated"):
+			calls = 1
+			if util.Truthy(util.Get(state, "execute", "session_id")) || execute == "running" {
+				calls += own
+			}
+		case !util.Truthy(state["archived"]) && !util.Truthy(state["environment_cleanup"]):
+			calls = own
+		}
+	}
+	if calls > 0 || has && (status("extract") != "done" || asksFailed(runDir)) {
+		calls++
+	}
+	return calls
 }
 
 // journeyOwed: narrate reads done, but the reporter had returned no text. An older ajx called that done.

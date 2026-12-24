@@ -162,6 +162,25 @@ func Starts(trial string) (start, same, fresh, reports []string) {
 	return util.Strings(view["to_start"]), same, fresh, util.Strings(view["pending_reports"])
 }
 
+// StartSays is what `ajx console start` says before it starts: the agents, and
+// every model call that the start can make.
+func StartSays(trial string) string {
+	runs, _, _, reports := Starts(trial)
+	line := "this starts " + Agents(runs)
+	if len(reports) > 0 {
+		line += " and finishes the report for " + AttemptList(reports)
+	}
+	if trial, err := TrialFile(trial); err == nil {
+		if sp, _ := load(trial); sp != nil {
+			out := outputDir(trial, sp)
+			if calls := util.S(util.Get(outputView(sp, out, runViews(sp, out, 0)), "start_calls", "text")); calls != "" {
+				line += ". " + strings.TrimSuffix(calls, ".")
+			}
+		}
+	}
+	return line
+}
+
 // ---------------------------------------------------------------- a start that its process did not live to make
 
 const dropped = "%s before the run began, so nothing was started"

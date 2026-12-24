@@ -119,6 +119,9 @@ func resultsDoc(path string) (int, util.M, error) {
 	if images := util.List(status["images"]); len(images) > 0 {
 		doc["images"] = images
 	}
+	if left := util.S(status["left_worker"]); left != "" {
+		doc["left_worker"] = left
+	}
 	if isFile(filepath.Join(out, "index.html")) {
 		doc["index"] = "index.html"
 	}
@@ -243,6 +246,8 @@ func resultsDoc(path string) (int, util.M, error) {
 		doc["summary"] = "No runs yet: this trial has not started. Start it in the console or with `ajx run`, then ask again."
 		if util.Get(status, "runner", "state") == "running" {
 			doc["summary"] = noRunsYet("", out, nil)
+		} else if left := util.S(status["left_worker"]); left != "" {
+			doc["summary"] = "No runs recorded here, but " + left
 		}
 	}
 	return code, doc, nil

@@ -170,6 +170,21 @@ test("Run again names each agent it starts, and those it leaves", () => {
   assert.match(resume.reason, /^Starts 2 agents \(a-r2, a-r3\)\./);
 });
 
+test("After AJX was killed under the worker, Resume names each model call that it makes", () => {
+  const text = "Model calls: up to 3 for the report.";
+  const s = idle({ runs: [{ id: "a-r1", planned: true, started: true, complete: false, execute: { status: "running" }, abandoned: { may_run: true } }] });
+  Object.assign(s.output, { started: 1, resumable: true, pending_reports: ["a-r1"], start_calls: { workers: 0, reports: 3, compares: 0, text } });
+  const start = ui.startState(s);
+  assert.equal(start.label, "Finish the report for a-r1");
+  assert.match(start.reason, /^AJX was ended while the worker ran\. This ends what is left of the worker, .* starts no agent for the task .* Model calls: up to 3 for the report\.$/);
+  s.runs[0].execute.status = "interrupted";
+  assert.match(ui.startState(s).reason, /^The worker already stopped\. .* Model calls: up to 3 for the report\.$/);
+  s.runs = [];
+  assert.ok(ui.startState(s).reason.endsWith(text), "a call for a report that is there already is named too");
+  Object.assign(s.output, { resumable: false, blocker_kind: "left_worker", blocker: "The worker of a-r1 STILL RUNS" });
+  assert.deepEqual([ui.startState(s).disabled, ui.startState(s).reason], [true, "The worker of a-r1 STILL RUNS"]);
+});
+
 test("Start says how many agents and model calls it asks for", () => {
   const s = idle();
   s.output.to_start = ["a-r1", "a-r2"];

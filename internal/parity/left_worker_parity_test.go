@@ -1,0 +1,226 @@
+package parity
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/royosherove/ajx/internal/util"
+)
+
+func ajxArgv(which string) []string {
+	if which == "py" {
+		return []string{python, "-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}
+	}
+	return []string{goBin}
+}
+
+// ended waits until a process is gone.
+func ended(pid int) bool {
+	for i := 0; i < 400 && syscall.Kill(pid, 0) == nil; i++ {
+		time.Sleep(25 * time.Millisecond)
+	}
+	return syscall.Kill(pid, 0) != nil
+}
+
+// TestParityWorkerWhoseReportsAreGone: ajx is killed and the person removes or
+// moves the reports. Every command knows of the worker that goes on, starts no
+// second one and names the command that ends it, whichever CLI is asked.
+func TestParityWorkerWhoseReportsAreGone(t *testing.T) {
+	for _, first := range []string{"py", "go"} {
+		for _, moved := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s moved %v", first, moved), func(t *testing.T) {
+				dir := printedTrial(t, `echo x >> HERE/starts; echo $$ > HERE/worker.pid; [ -e HERE/quick ] || sleep 300`, "true", "true", "")
+				starts := func() int { return strings.Count(readFile(dir+"starts"), "x") }
+				stranger := exec.Command("sleep", "300")
+				if err := stranger.Start(); err != nil {
+					t.Fatal(err)
+				}
+				go stranger.Wait()
+				defer stranger.Process.Kill()
+				worker := killedCommand(t, dir, append(ajxArgv(first), "run", "trial.toml", "--no-synthesis")...)
+				defer func() { _ = syscall.Kill(worker, syscall.SIGKILL) }()
+				if moved {
+					if err := os.Rename(dir+"own", dir+"away"); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.RemoveAll(dir + "own"); err != nil {
+					t.Fatal(err)
+				}
+				said := map[string][]string{}
+				for _, which := range []string{"py", "go"} {
+					tell := func(what string, code int, args ...string) {
+						t.Helper()
+						r := runCLI(t, which, dir, args...)
+						text := r.stdout + r.stderr
+						if r.code != code || !strings.Contains(text, "he worker of a-r1, started ") || !strings.Contains(text, " STILL RUNS, with no time limit.") ||
+							strings.Contains(text, "start with: ajx run") {
+							t.Errorf("%s %s: exit %d\n%s", which, what, r.code, text)
+						}
+						if what == "status" || what == "run" || what == "start" {
+							said[what] = append(said[what], text)
+						}
+					}
+					tell("status", 1, "status", "trial.toml")
+					tell("run", 3, "run", "trial.toml", "--no-synthesis")
+					tell("doctor", 1, "doctor", "trial.toml", "--offline")
+					if which == "go" {
+						tell("ci", 3, "ci", "trial.toml", "--output", "own")
+						tell("results", 1, "results", "trial.toml")
+					}
+					var doc util.M
+					r := runCLI(t, which, dir, "console", "since", "trial.toml", "--cursor", "0")
+					if err := json.Unmarshal([]byte(r.stdout), &doc); err != nil {
+						t.Fatal(err, r.stderr)
+					}
+					if util.Get(doc, "output", "blocker_kind") != "left_worker" || !strings.Contains(util.S(doc["headline"]), "STILL RUNS") {
+						t.Errorf("%s since: %v %v", which, doc["headline"], doc["output"])
+					}
+					tell("start", 2, "console", "start", "trial.toml", "--plan", util.S(util.Get(doc, "plan", "sha")), "--quote", "yes")
+					if here(dir + "own") {
+						t.Errorf("%s made the output folder in the place of the one that was moved", which)
+					}
+				}
+				for what, texts := range said {
+					diff(t, what, texts[0], texts[1])
+				}
+				if moved { // put back, the folder tells of its own worker again
+					if err := os.Rename(dir+"away", dir+"own"); err != nil {
+						t.Fatal(err)
+					}
+					for _, which := range []string{"py", "go"} {
+						r := runCLI(t, which, dir, "status", "trial.toml")
+						if !strings.Contains(r.stdout, "a-r1 was abandoned during execute") || strings.Contains(r.stdout, "--end-left-worker") {
+							t.Errorf("%s status of the folder put back:\n%s", which, r.stdout)
+						}
+					}
+					if err := os.Rename(dir+"own", dir+"away"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				other := map[string]string{"py": "go", "go": "py"}[first]
+				command := regexp.MustCompile(`ajx run '[^']+' --end-left-worker`).FindString(said["status"][0])
+				if out := typed(t, other, dir, command); !strings.Contains(out, "ended execute of a-r1 (pid ") || !ended(worker) {
+					t.Errorf("%s: %q did not end the worker\n%s", other, command, out)
+				}
+				if out := typed(t, first, dir, command); !strings.Contains(out, "nothing to end") {
+					t.Errorf("%s: the second time\n%s", first, out)
+				}
+				if syscall.Kill(stranger.Process.Pid, 0) != nil {
+					t.Error("a process of the person was ended")
+				}
+				if starts() != 1 {
+					t.Errorf("%d workers were started", starts())
+				}
+				put(t, dir+"quick", "")
+				if r := runCLI(t, other, dir, "run", "trial.toml", "--no-synthesis"); starts() != 2 {
+					t.Errorf("a start after that: exit %d, %d workers\n%s%s", r.code, starts(), r.stdout, r.stderr)
+				}
+				if out := typed(t, other, dir, command); !strings.Contains(out, "nothing to end") { // a whole run leaves no copy of its records
+					t.Errorf("after a whole run\n%s", out)
+				}
+			})
+		}
+	}
+}
+
+// TestParityLeftNarrator: what the worker's agent starts in a session of its own
+// while it tells its journey ends with that call, after a stop and after a kill.
+func TestParityLeftNarrator(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("elsewhere ajx can miss a process in a session of its own")
+	}
+	for _, which := range []string{"py", "go"} {
+		for _, killed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s killed %v", which, killed), func(t *testing.T) {
+				dir := printedTrial(t, `echo session: abc123`, "true", "true", "")
+				hold := ""
+				if killed {
+					hold = `[ -e HERE/go ] || { echo $$ > HERE/worker.pid; sleep 300; }; `
+				}
+				trial := strings.Replace(readFile(dir+"trial.toml"), "[[verify]]", strings.ReplaceAll(`session_id_regex = "session: ([a-z0-9]+)"
+resume = ["/bin/sh", "-c", '''echo "{session_id}" > /dev/null; setsid sleep 300 > /dev/null 2>&1 & echo $! >> HERE/left; `+hold+`printf '# Journey: x\n\n'; for i in 1 2 3 4 5 6 7 8 9; do echo "I made the file and looked at it again [E-001]."; done''']
+[[verify]]`, "HERE/", dir), 1)
+				put(t, dir+"trial.toml", trial)
+				argv := append(ajxArgv(which), "run", "trial.toml", "--no-synthesis")
+				if killed {
+					killedCommand(t, dir, argv...)
+					put(t, dir+"go", "")
+				}
+				r := runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis")
+				pids := pidsIn(dir + "left")
+				if want := map[bool]int{false: 1, true: 2}[killed]; len(pids) != want {
+					t.Fatalf("%d narrate calls, want %d\n%s%s", len(pids), want, r.stdout, r.stderr)
+				}
+				for _, pid := range pids {
+					if !ended(pid) {
+						_ = syscall.Kill(pid, syscall.SIGKILL)
+						t.Errorf("process %d of a narrate call runs on\n%s", pid, r.stdout)
+					}
+				}
+				run := dir + "own/runs/a-r1/"
+				if !strings.Contains(readFile(run+"journey.md"), "I made the file") {
+					t.Errorf("the journey was lost\n%s", r.stdout)
+				}
+				if here(run + "narrate.process.json") {
+					t.Error("the record of the call stays in the reports")
+				}
+			})
+		}
+	}
+}
+
+// TestParityStartSaysItsCalls: after `kill -9` under the worker, `console since`
+// and `console start` name the report calls that the start makes.
+func TestParityStartSaysItsCalls(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		at, environ := graceTrial(t, `case " $* " in *" resume "*) echo n >> $HERE/calls;; *output-last-message*) echo r >> $HERE/calls;; *) echo $$ > $HERE/worker.pid; [ -e $HERE/quick ] || sleep 300;; esac`, "true")
+		dir := at("")
+		if err := os.MkdirAll(at("home/.codex"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		put(t, at("home/.codex/auth.json"), `{"tokens":{"refresh_token":"MADE-UP"},"last_refresh":"2099-01-01T00:00:00Z"}`)
+		argv := append([]string{"env", "-i"}, append(append(environ, "HOME="+at("home")), ajxArgv(which)...)...)
+		worker := killedCommand(t, dir, append(argv, "run", "trial.toml")...)
+		defer func() { _ = syscall.Kill(worker, syscall.SIGKILL) }()
+		ajx := func(args ...string) string {
+			cmd := exec.Command(argv[0], append(append([]string{}, argv[1:]...), args...)...)
+			cmd.Dir = dir
+			out, _ := cmd.CombinedOutput()
+			return string(out)
+		}
+		var doc util.M
+		if err := json.Unmarshal([]byte(ajx("console", "since", "trial.toml", "--cursor", "0")), &doc); err != nil {
+			t.Fatal(err)
+		}
+		if got := util.PyJSON(util.Get(doc, "output", "pending_reports")); got != `["c-r1"]` {
+			t.Errorf("%s: pending_reports %s", which, got)
+		}
+		calls := util.MapOr(util.Get(doc, "output", "start_calls"))
+		if calls["text"] != "Model calls: up to 3 for the report." || util.Int(calls["reports"], 0) != 3 {
+			t.Errorf("%s: start_calls %v", which, calls)
+		}
+		out := ajx("console", "start", "trial.toml", "--plan", util.S(util.Get(doc, "plan", "sha")), "--quote", "yes", "--accept-warnings")
+		if !strings.Contains(out, "this starts no agent and finishes the report for c-r1. Model calls: up to 3 for the report; checking") {
+			t.Errorf("%s: %s", which, out)
+		}
+		state := at("ajx-reports/p/t/runs/c-r1/state.json")
+		for i := 0; i < 600 && util.S(util.Get(util.ReadMap(state), "stages", "archive", "status")) != "done"; i++ {
+			time.Sleep(50 * time.Millisecond)
+		}
+		if strings.Contains(out, "not ready") {
+			t.Fatal(ajx("doctor", "trial.toml"))
+		}
+		if made := strings.Fields(readFile(at("calls"))); len(made) == 0 || len(made) > 3 {
+			t.Errorf("%s: said up to 3 calls, made %v\n%s", which, made, out)
+		}
+	}
+}

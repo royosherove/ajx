@@ -49,6 +49,8 @@ func headline(snap M) string {
 		return "Checking readiness"
 	case state == "busy":
 		return "Rebuilding the reports"
+	case out["blocker_kind"] == "left_worker":
+		return util.S(out["blocker"])
 	case util.Truthy(out["started"]):
 		var parts []string
 		for _, r := range runs {
@@ -146,7 +148,7 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 				Agents(util.Strings(util.Get(output, "run_again", "same_folder"))), Agents(util.Strings(util.Get(output, "run_again", "fresh_folder")))))
 		case "changed":
 			doNot = append(doNot, "start in this output folder: the task, its files or profiles changed. Offer a fresh output folder")
-		case "worker":
+		case "worker", "left_worker":
 			doNot = append(doNot, "start in this output folder or say that its worker has ended: only the user can look. Show them the blocker")
 		}
 	}
@@ -214,7 +216,7 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 			"warnings_need_acceptance": util.Truthy(ready["needs_ack"]), "unchecked": util.Truthy(ready["unchecked"]), "note": util.S(ready["note"])},
 		"process": pick(process, "state", "job", "pid", "since", "by", "command", "stale_lock", "unplaced"),
 		"output": pick(output, "dir", "started", "planned", "complete", "blocker", "blocker_kind", "index",
-			"pending_reports", "unstarted", "to_start", "run_again"),
+			"pending_reports", "unstarted", "to_start", "start_calls", "run_again"),
 		"runs":    runs,
 		"console": console,
 		"do_not":  doNot,

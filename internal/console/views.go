@@ -650,10 +650,17 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	if feedLimit > 0 {
 		journey = journeyView(d, st)
 	}
+	reportCalls := 0 // the most model calls that a start makes for its report
+	if cell != nil && planned && !neverRan {
+		if h, err := spec.HarnessFor(sp, util.S(cell["harness"])); err == nil {
+			reportCalls = runner.ReportCalls(h, st, d, toStart)
+		}
+	}
 	return M{
 		"id": rid, "planned": planned, "started": started, "has_state": isFile(filepath.Join(d, "state.json")),
 		"complete": complete, "never_ran": neverRan, "to_start": toStart, "current": current,
-		"stages": stageViews,
+		"report_calls": reportCalls,
+		"stages":       stageViews,
 		"execute": M{"status": execStatus, "started_at": execStarted, "stopped_at": execution_["stopped_at"],
 			"elapsed": elapsed, "timeout_seconds": timeout, "timed_out": execution_["timed_out"],
 			"stop_reason": execution_["stop_reason"], "interrupted": util.Truthy(execution_["interrupted"])},
@@ -974,9 +981,16 @@ func outputView(sp M, out string, runs []M) M {
 				"comparable conditions) or use a fresh output folder."
 		}
 	}
+	if sp != nil && (kind == nil || kind == "complete") {
+		if left := runner.LeftProblem(sp); left != "" {
+			kind, blocker = "left_worker", strings.ToUpper(left[:1])+left[1:]
+		}
+	}
 	pending, unstarted, toStart := []any{}, []any{}, []any{}
 	for _, r := range started {
-		if !util.Truthy(r["complete"]) && isTerminal(pstr(util.Get(r, "execute", "status"))) {
+		// An attempt whose ajx was killed under the worker too: a start finishes its report as after Ctrl-C.
+		execute := pstr(util.Get(r, "execute", "status"))
+		if !util.Truthy(r["complete"]) && (isTerminal(execute) || execute == "running" && r["abandoned"] != nil) {
 			pending = append(pending, r["id"])
 		}
 	}
@@ -988,14 +1002,67 @@ func outputView(sp M, out string, runs []M) M {
 			toStart = append(toStart, r["id"])
 		}
 	}
-	var index any
+	var index, calls any
 	if isFile(filepath.Join(out, "index.html")) {
 		index = "index.html"
+	}
+	if sp != nil && blocker == nil {
+		calls = startCalls(sp, out, runs)
 	}
 	return M{"dir": out, "short": Short(out), "exists": isDir(out), "started": len(started),
 		"planned": len(planned), "complete": len(done), "blocker": blocker, "blocker_kind": kind,
 		"resumable": len(started) > 0 && blocker == nil, "pending_reports": pending, "unstarted": unstarted, "to_start": toStart,
-		"attempts_exist": attempts, "index": index, "kept_pages": util.KeptPages(out), "unsure": listOr(unsure)}
+		"start_calls": calls, "attempts_exist": attempts, "index": index, "kept_pages": util.KeptPages(out), "unsure": listOr(unsure)}
+}
+
+// startCalls is every model call that a start can make, counted from what is on
+// record: the worker of each attempt that has none yet, the calls for its report,
+// and one that compares the attempts.
+func startCalls(sp M, out string, runs []M) M {
+	demo := util.Get(sp, "reporter", "harness") == "console-demo"
+	for _, cell := range util.Maps(sp["cells"]) {
+		demo = demo && cell["harness"] == "console-demo"
+	}
+	if demo {
+		return M{"workers": 0, "reports": 0, "compares": 0, "text": "The demo calls no model, so this costs nothing."}
+	}
+	workers, owed, reports, asks, compares := 0, 0, 0, 0, 0
+	for _, r := range runs {
+		if util.Truthy(r["planned"]) && util.Truthy(r["to_start"]) {
+			workers++
+		}
+		calls := util.Int(r["report_calls"], 0)
+		if reports += calls; calls > 0 {
+			owed++
+		}
+		if calls > 0 || util.Int(util.Get(r, "asks", "count"), 0) > 0 {
+			asks++
+		}
+	}
+	if asks > 1 && (owed > 0 || !isFile(filepath.Join(out, "synthesis", "clusters.json"))) {
+		compares = 1
+	}
+	many := func(n int) string {
+		if n == 1 {
+			return ""
+		}
+		return "s"
+	}
+	var parts []string
+	if workers > 0 {
+		parts = append(parts, fmt.Sprintf("%d worker run%s", workers, many(workers)))
+	}
+	if reports > 0 {
+		parts = append(parts, fmt.Sprintf("up to %d for the report%s", reports, many(owed)))
+	}
+	text := strings.Join(parts, ", then ")
+	if compares > 0 {
+		if text != "" {
+			text += ", and "
+		}
+		text += "1 that compares the attempts"
+	}
+	return M{"workers": workers, "reports": reports, "compares": compares, "text": "Model calls: " + util.OrStr(text, "none") + "."}
 }
 
 func place(sp, cell M) M {

@@ -221,7 +221,8 @@ unattended runs or when the user asks to stay in chat. Then follow
   To repeat a finished trial, run `ajx console again <trial> --same-folder` (one
   new comparable attempt for each worker) or `--fresh-folder` (changed settings),
   with the same `--plan` and `--quote`. Before you ask, read how many agents each
-  starts in `since` (`output.to_start`, `output.run_again`) and name that number.
+  starts in `since` (`output.to_start`, `output.run_again`) and name that number,
+  and for `console start` the model calls in `output.start_calls.text` too.
   Add `--accept-warnings` only when the user accepted the
   listed readiness warnings in their own words.
 - Watch only when asked, with `ajx console wait`. A run started in the console

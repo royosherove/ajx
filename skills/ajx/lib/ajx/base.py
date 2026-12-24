@@ -28,11 +28,37 @@ import threading
 import time
 from pathlib import Path
 
-from . import known_values
-from .util import check_stop, child_env, end_session, fill, loads, now, read_jsonl, run_streaming
+from . import known_values, worker_owner
+from .util import check_stop, child_env, end_session, fill, loads, now, read_jsonl, run_streaming, say, tell_sign_in
 
 
 # --------------------------------------------------------------------------- helpers
+
+def end_call(record, ctx=None):
+    """End what the agent of a call left running (record: its launch record), before anybody looks at its folder. On a Mac
+    it can miss a process that moved to a session of its own."""
+    if not os.path.lexists(record):
+        return
+    try:
+        if not worker_owner.stop_recorded(record) and worker_owner.names_left(record):
+            say(ctx or {}, f"{Path(record).name.partition('.')[0]}: {worker_owner.unproven_reason(record)}")
+    except (OSError, RuntimeError) as exc:
+        tell_sign_in(f"ajx could not end all that the agent of a report call started ({exc}): it can still write into {os.path.dirname(record)}.")
+    try:
+        os.unlink(record)
+    except OSError:
+        pass
+
+
+def _container_of(runner, argv, env):
+    """The container that an agent runs in, when the process that ajx starts is only its docker client; None: there is none."""
+    started = getattr(runner, "_started", None)
+    if isinstance(started, dict) and started.get("container"):
+        return {"id": started["container"], "env": {"DOCKER_HOST": runner.profile["docker_host"]}}
+    if list(argv[:4]) == ["docker", "start", "-a", "-i"]:
+        return {"id": argv[4], "env": {key: env[key] for key in ("DOCKER_HOST", "DOCKER_CONTEXT") if env.get(key)}}
+    return None
+
 
 # What the AWS SDKs and CLI read to pick credentials, account and region (not output settings
 # such as AWS_PAGER): a Bedrock-backed harness shares exactly these with an AWS task.
@@ -319,6 +345,11 @@ class Harness:
         stop = getattr(ctx["runner"], "stop_worker", None)
         settle = getattr(ctx["runner"], "settle_worker", None)
         limit = timeout or ctx["timeout"]
+        # Every agent runs under an owner, which ends all that it started. The worker's is the runner's to end: what it left
+        # stays up for the checks. That of every other call ends here, with the call.
+        record, call = ctx.get("process_record"), None
+        if stage != "execute":
+            record = call = Path(ctx["run_dir"]) / f"{stage}.process.json"
         try:
             if prepare:
                 full_argv = prepare(ctx, full_argv, full_env)
@@ -326,7 +357,11 @@ class Harness:
             proc = run_streaming(full_argv, ctx["workspace"], ctx["run_dir"] / f"{stage}.raw.jsonl",
                                  ctx["run_dir"] / f"{stage}.stderr.txt", timeout or ctx["timeout"],
                                  env=full_env, stdin_data=stdin_data, reap_after_exit=(stage != "execute"),
-                                 record=ctx.get("process_record"))
+                                 record=record, container=_container_of(ctx["runner"], full_argv, full_env))
+            if call:
+                end_call(call, ctx)
+                if proc.pop("process_record", None):   # of the owner, which is over
+                    proc["pid"] = proc.pop("worker_pid", None)
             if settle and not proc["timed_out"]:
                 # The launched command is only the client of the place where the worker runs.
                 problem = settle(ctx, full_argv, ctx["run_dir"] / f"{stage}.stderr.txt", proc,
@@ -338,6 +373,8 @@ class Harness:
                                                        stop_reason="unknown", stopped_at=now())
                     raise RuntimeError(problem)
         except BaseException as interrupted:
+            if call:
+                end_call(call, ctx)
             if environment:
                 try:
                     if not isinstance(interrupted, Exception) and hasattr(ctx["runner"], "hurry"):

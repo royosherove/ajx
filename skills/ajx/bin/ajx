@@ -50,7 +50,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, abandoned, agent_configuration, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, held_sign_in, inputfiles, known_values, older, owncopy, plugins, printed, render, runner, sign_in, spec as specmod, util, waysback  # noqa: E402,E501
+from ajx import __version__, abandoned, agent_configuration, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, held_sign_in, inputfiles, known_values, left_worker, older, owncopy, plugins, printed, render, runner, sign_in, spec as specmod, util, waysback  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_command, probe_failure, unchecked_probe, which  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
@@ -638,7 +638,7 @@ def cmd_doctor(args):
         for key in ("workspace_root", "output_dir"):
             problem = _doctor_directory(str(spec["trial"][key]))
             if not problem and key == "output_dir":
-                problem = runner.lock_problem(spec["trial"][key], spec["_output_name"])
+                problem = runner.lock_problem(spec["trial"][key], spec["_output_name"]) or left_worker.problem_of(spec, consolemod.CLI)
                 try:
                     if not problem:
                         whole = {**spec, "cells": all_cells}  # the folder may hold attempts of the other cells
@@ -1325,12 +1325,28 @@ def _with_signals(fn, *args):
             signal.signal(sig, handler)
 
 
+def _end_left_worker(args):
+    if args.cells or args.runs is not None or args.stages or args.dry_run or args.keep_workspace or args.cleaned_by_hand \
+            or args.no_synthesis or args.expect_plan is not None:
+        raise specmod.SpecError("--end-left-worker starts nothing, so it goes with no option but --output")
+    if args.output == "":   # a script's unset variable
+        raise specmod.SpecError("--output names no folder; give the output folder of that worker, or leave the option out")
+    spec = specmod.load(args.trial, cleanup_only=True, output=args.output)
+    out = spec["trial"]["output_dir"]
+    ended, failed = left_worker.end(out, spec["_output_name"], print)
+    if not ended and not failed:
+        print(f"nothing to end: ajx knows of no worker that a killed ajx left without its reports in {out}")
+    return 1 if failed else 0
+
+
 @_tells_sign_in
 def _run(args):
     for option, name in (("stages", "stage"), ("cells", "cell")):
         if getattr(args, option) == "":   # a script's unset variable: refused, never everything
             raise specmod.SpecError(f"--{option} names no {name}; give a name, or leave the option out")
     stages = [s.strip() for s in args.stages.split(",")] if args.stages else None
+    if args.end_left_worker:
+        return _end_left_worker(args)
     if args.output is not None:   # it never starts a trial in a new place
         if not args.runs:
             raise specmod.SpecError("--output needs --runs with the attempts in that folder; for a new run set trial.output_dir")
@@ -1399,12 +1415,15 @@ def cmd_status(args):
                                     f"{(exc.strerror or str(exc)).lower()}") from None
     print(f"{'run':20s} " + " ".join(f"{s[:7]:>7s}" for s in runner.STAGES) + "  verified")
     live = runner.live_record(out, spec and spec["_output_name"]) or {}
+    left_alone = left_worker.problem_of(spec, consolemod.CLI) if spec else left_worker.text(left_worker.look(out), cli=consolemod.CLI)
     if live.get("output", os.path.realpath(out)) != os.path.realpath(out):
         print(f"ajx (pid {live['pid']}) is running this matrix now{runner.beside_why(out, live)} while it ran. "
               "Stop it or wait before you start another.")
     elif live and not runs:
         print(f"No runs recorded here, but ajx (pid {live['pid']}) is running this matrix now: it has just started, or its "
               "output folder was removed or replaced while it ran. Stop it or wait before you start another.")
+    elif left_alone:
+        print(f"{'' if runs else 'No runs recorded here, but '}{left_alone}")
     elif not runs and spec:
         trial = os.path.abspath(path)   # absolute, so the commands paste from any folder
         print(f"No runs yet. Check the plan with: {consolemod.CLI} validate {_quoted(trial)}\n"
@@ -1413,7 +1432,7 @@ def cmd_status(args):
         print("No runs yet.")
     if not live and (problem := runner.lock_unusable(out) or runner.lock_unread(out)):
         print(f"{problem}.")
-    bad, cleanup, states, redo, waiting = 0, [], [], False, 0
+    bad, cleanup, states, redo, waiting = int(bool(left_alone)), [], [], False, 0
     try:
         inputs = (read_json(out / "matrix-plan.json", {}) or {}).get("task_inputs") or {}
     except (OSError, ValueError, AttributeError):
@@ -2042,10 +2061,7 @@ def cmd_console(args):
     if act == "start":
         consolemod.check_quote(args.quote)
         consolemod.preflight_chat_start(args.trial, args.plan)
-        runs, _, _, reports = consolemod.starts(args.trial)
-        print(f"this starts {consolemod.agents(runs)}"
-              + (f" and finishes the report for {consolemod.attempt_list(reports)}" if reports else "")
-              + "; checking readiness first (ajx validate, then ajx doctor) for this plan...", flush=True)
+        print(f"{consolemod.start_says(args.trial)}; checking readiness first (ajx validate, then ajx doctor) for this plan...", flush=True)
         entry = consolemod.start(args.trial, actor="agent", via="chat", plan=args.plan, quote=args.quote,
                                  accept_warnings=args.accept_warnings)
         print(f"started {entry['command']} (pid {entry['pid']}); the console shows it live, and "
@@ -2152,6 +2168,8 @@ def main(argv=None):
     s.add_argument("--no-synthesis", action="store_true", help="no synthesis at the end. Without this, one more reporter model call groups the asks when two or more runs have asks and no kept synthesis fits them. The calls that narrate each run and extract its asks are made either way")
     s.add_argument("--expect-plan", metavar="SHA", help="refuse to start unless the trial still matches this approved "
                    "plan id (set by `ajx console`)")
+    s.add_argument("--end-left-worker", action="store_true", help="start nothing: end the worker that a killed ajx left at work and "
+                   "whose reports were removed or moved since. `ajx status` names it. With --output: the folder of that worker")
     s.set_defaults(fn=cmd_run)
     s = sub.add_parser("status"); s.add_argument("trial")
     s.add_argument("--tail", type=int, metavar="N",

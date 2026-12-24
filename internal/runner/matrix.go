@@ -47,6 +47,12 @@ func RunMatrix(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	if err := CheckStart(sp, o); err != nil {
 		return nil, err
 	}
+	if !o.DryRun && (len(o.Stages) == 0 || util.Contains(o.Stages, "prepare") || util.Contains(o.Stages, "execute")) { // it can start a worker
+		// Asked before the folder is made, which would stand in the way of one that a person puts back.
+		if left := LeftProblem(sp); left != "" {
+			return nil, &LockedError{left}
+		}
+	}
 	l, err := AcquireMatrixLock(util.S(util.Get(sp, "trial", "output_dir")), util.S(sp["_output_name"]))
 	if err != nil {
 		return nil, err
