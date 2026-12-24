@@ -44,7 +44,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import project_files
-from . import agent_configuration, closed_folder, compose_left, envcheck, environments, image_user, inputfiles, older, owncopy, ownvars, plugins, waysback, reporter, render, spec as specmod
+from . import agent_configuration, closed_folder, compose_left, envcheck, environments, first_place, image_user, inputfiles, older, owncopy, ownvars, plugins, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import check_truth, held_sign_in, known_values, leftout, leftover, shellchecks, util, worker_owner
@@ -1694,6 +1694,8 @@ class Run(held_sign_in.Holder):
     _check_leftovers = ()  # what the checks left running (util.Leftover)
     _checks_ran = False    # checks of this attempt ran since their processes were last ended
     docker_silent = False  # docker gave no answer about a check
+    waits, waiting = "", {}  # what a plain run must leave to the person: see first_place.use
+    first_place = ""  # where the person put an archived workspace back: see first_place.use
     _wanted = STAGES  # the stages of this call
     cleaned_by_hand = False  # see run_matrix
     cell_gone = False  # the trial file has its cell no more; it is the one on record
@@ -2123,7 +2125,7 @@ class Run(held_sign_in.Holder):
             unset += list(specmod.SHELL_STARTUP_DROP)
         if self.spec["trial"]["cache"] == "isolated" and paths.get("cache_dir"):
             env.update({v: str(Path(paths["cache_dir"]) / v.lower()) for v in specmod.CACHE_VARS})
-        workspace = archived.get("workspace") or paths.get("workspace") or str(self.run_dir / "workspace")
+        workspace = self.first_place or archived.get("workspace") or paths.get("workspace") or str(self.run_dir / "workspace")
         drop = (*unset, *self.harness.strip_env)
         owncopy.own_env(self.spec, workspace, env, not self.environment_profile and self.runner.name != "docker", drop)
         config_dir = archived.get("config_dir") or paths.get("config_dir", "")
@@ -2213,6 +2215,8 @@ class Run(held_sign_in.Holder):
         # ctx() prefers archived paths (this worker would land inside the report dir), and a done
         # archive stage would leave these new dirs, and any copied credentials, in workspace_root.
         self.state.pop("archived", None)
+        self.state.pop("first_place", None)
+        self.first_place = ""
         self.state.pop("workspace_mode", None)
         self.state.pop("files_gone", None)
         self.state["stages"].pop("archive", None)
@@ -2564,7 +2568,8 @@ class Run(held_sign_in.Holder):
         run_json = self.run_dir / "run.json"
         if run_json.is_file() and (read_json(self.run_dir / "verify.json", {}) or {}).get("outcome"):
             self._pages(self)  # from here on no page shows the older verdict, also when these checks are cut
-        with self._workspace_at_home():
+        first_place.never_in_reports(self, first_place.asks_command(self, self._check_again()[0]) and first_place.saved_there(self))
+        with first_place.for_checks(self), first_place.noted(self):
             self._ask_checks()
 
     def _ask_checks(self):
@@ -2651,7 +2656,7 @@ class Run(held_sign_in.Holder):
                     not res["passed"] and compose_left.docker_doubt(self, check, ctx)
                     or _answers_for_nothing(check, res, False) and compose_left.keeps_gone_folder(self, check, ctx)):
                 res = {**res, "passed": False, "not_made": True, "detail":
-                       f"could not check: it was asked in the saved folder, where docker compose looks for another project and a container can miss the files, so it means nothing that it {'passed' if res['passed'] else 'failed'} ({res['detail']})"}
+                       f"could not check: it was asked after the files went into the reports, and a container can miss them there, so it means nothing that it {'passed' if res['passed'] else 'failed'} ({res['detail']})"}
             results.append({"name": name, "type": check["type"], "scope": check.get("scope"), "definition": definition,
                             **known_values.hide_all(res), "name": name, "definition": definition,
                             **({"auth_errors": errors} if errors else {})})
@@ -2801,26 +2806,6 @@ class Run(held_sign_in.Holder):
     def _cleanup_began(self):
         return bool(self.status("teardown") or self.state.get("teardown"))
 
-    @contextmanager
-    def _workspace_at_home(self):
-        """Give an archived workspace its old path back, as a link, while the checks run: what the worker made can
-        hold that path (the programs of a Python venv do). The checks themselves run in the saved folder: a tool that
-        is told to start at a link can see an empty folder."""
-        home = (self.state.get("paths") or {}).get("workspace")
-        moved = (self.state.get("archived") or {}).get("workspace")
-        if home and moved and home != moved and home in self.state.get("owned_paths", [home]):
-            self._make_workspace_parent()
-            try:
-                os.symlink(moved, home)
-            except OSError as exc:
-                if not os.path.lexists(home):  # else the archive could not remove it: it is still there
-                    raise RuntimeError("the checks need the workspace at its old place, and it cannot be put there: "
-                                       f"{exc}") from None
-        try:
-            yield
-        finally:
-            self._drop_workspace_link()
-
     def _make_workspace_parent(self):
         """Make the folder that keeps other users of the machine out of the workspace. (There is none where
         nobody else can get to workspace_root, with an environment profile, which closes the workspace itself, and in an
@@ -2896,9 +2881,9 @@ class Run(held_sign_in.Holder):
 
     @contextmanager
     def _archived_open(self):
-        """Give the workspace the modes of the starting files again while checks or a cleanup that are still owed run in
-        it: a container of another user can need them, and one that a script or the worker started is in no text that ajx
-        reads. The run folder is closed meanwhile, but not for a user that the trial plainly works as. Only when a command
+        """Give the workspace the modes of the starting files again while checks or a cleanup that are still owed
+        run: no command runs in it, but a container of another user can still hold it, and one that a script or the worker
+        started is in no text that ajx reads. The run folder is closed meanwhile, but not for a user that the trial plainly works as. Only when a command
         names a container program or the run folder was closed all along (_hold_run_dir): else another user can hold the
         folder already."""
         saved = (self.state.get("archived") or {}).get("workspace") or ""
@@ -3284,20 +3269,31 @@ class Run(held_sign_in.Holder):
                 return False
         return not commands or any(cmd.get("location") == "environment" for cmd in commands)
 
-    def _asked_again(self, ctx):
-        """All commands of a cleanup ended well, and only what docker still had kept it from being confirmed: docker is asked
-        again, and no command is repeated. (Not after a cleanup beside a silent docker: what it was to remove can be there still.)"""
+    def _asks_docker_only(self):
+        """All commands of a cleanup ended well, and only what docker still had kept it from being confirmed. (Not after a
+        cleanup beside a silent docker: what it was to remove can be there still.)"""
         before = self.state.get("teardown") or {}
         known = before.get("left_behind") or ""
         if not known or known.startswith("docker did not answer") or any(before.get(key) for key in ("failed", "auth_errors", "still_running", "owed")):
             return False
+        return self._all_ran()
+
+    def _all_ran(self):
+        """Each [[teardown]] command that the trial has now is on record."""
         try:
             saved = read_json(self.run_dir / "teardown.json", []) or []
         except (OSError, ValueError):
             saved = []
         ran = [specmod.as_today(self.spec, rec.get("cmd")) for rec in saved if isinstance(rec, dict)]
-        if any(cmd["run"] not in ran for cmd in self.spec["teardown"]):
+        by_hand = [specmod.as_today(self.spec, text) for text in (self.state.get("teardown") or {}).get("by_hand_for") or ()]
+        return all(cmd["run"] in (*ran, *by_hand) for cmd in self.spec["teardown"])
+
+    def _asked_again(self, ctx):
+        """Docker is asked again, and no command is repeated."""
+        if not self._asks_docker_only():
             return False
+        before = self.state["teardown"]
+        known = before["left_behind"]
         self._ensure_worker_stopped()
         left, answered = self._left_behind(ctx)
         if not answered:
@@ -3324,8 +3320,24 @@ class Run(held_sign_in.Holder):
             self.log(f"[{self.run_id}] teardown is confirmed and its environment is released; nothing is repeated")
             return
         ctx = self.ctx()
-        if not self.cleaned_by_hand and self._asked_again(ctx):
-            return
+        if not self.cleaned_by_hand:
+            if self._asked_again(ctx):
+                return
+            if first_place.saved_apart(self) and not self.first_place and first_place.confirmed(self):
+                self.log(f"[{self.run_id}] teardown is confirmed, and the worker's files are in the reports now: no command ran again")
+                return
+            first_place.never_in_reports(self, first_place.cleans_with_command(self))
+            with first_place.noted(self):
+                self._clean_up_now(ctx)
+        else:
+            self._clean_up_now(ctx)
+
+    def _nothing_started(self):
+        """No command of the trial was started, so a cleanup has nothing to do."""
+        return bool(self.spec["teardown"] and self.state.get("commands_started") is False and self.status("prepare") == "error"
+                    and not self.state.get("setup_started") and not (self.run_dir / "preflight.json").exists())   # by an older ajx since
+
+    def _clean_up_now(self, ctx):
         results, owed = self._owed_teardown()
         extra = {**({"owed": owed} if owed else {}), **({"own_done": True} if self._own_cleanup_done() else {})}
         if self.cleaned_by_hand:
@@ -3341,14 +3353,14 @@ class Run(held_sign_in.Holder):
                          "and can still make things. End it, look again at what it made, then repeat this")
                 self.save()
                 return
-            self.state["teardown"] = {"status": "ok", "commands": 0, "failed": [], "auth_errors": [], "by_hand": now()}
+            self.state["teardown"] = {"status": "ok", "commands": 0, "failed": [], "auth_errors": [], "by_hand": now(),
+                                      "by_hand_for": [cmd["run"] for cmd in self.spec["teardown"]]}
             self.state.pop("older_shell", None)
             self.log(f"[{self.run_id}] cleanup is confirmed by hand (--cleaned-by-hand): no command ran")
             self.save()
             return
         retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
-        if self.spec["teardown"] and self.state.get("commands_started") is False and self.status("prepare") == "error" \
-                and not self.state.get("setup_started") and not (self.run_dir / "preflight.json").exists():   # by an older ajx since
+        if self._nothing_started():
             self.state["teardown"] = {"status": "ok", "commands": 0, "failed": [], "auth_errors": []}
             self.log(f"[{self.run_id}] no command of this attempt was started, so there is nothing to clean up: no [[teardown]] command ran")
             self.save()
@@ -4320,6 +4332,7 @@ class Run(held_sign_in.Holder):
             if unknown:
                 raise ValueError(f"unknown stage(s) {unknown}; stages are {list(STAGES)}")
         self.refuse_values(stages)
+        first_place.use(self, stages)
         self._cleanup_counts(stages, keep_workspace)
         if self.status("prepare") in TERMINAL and self._setup_cut():
             if stages and "teardown" in stages:
@@ -4400,6 +4413,10 @@ class Run(held_sign_in.Holder):
             if not self._ready(stage):
                 self.log(f"[{self.run_id}] skip {stage}: prerequisites {PREREQS.get(stage)} not reached")
                 continue
+            if self.waiting.get(stage):
+                if stage == "verify":
+                    self.state["no_verdict"] = True   # the digest and the pages are made again once there is one
+                continue
             if stage == "verify" and (refusal := self._checks_refused()):
                 self.log(f"[{self.run_id}] {refusal}")  # the checks were cut or broke, and the cleanup ran since
                 continue
@@ -4450,6 +4467,9 @@ class Run(held_sign_in.Holder):
                 self._gate.open = False
                 self._answer_stop(exc, stage, keep_workspace)
                 raise
+        if self.waits:
+            self.log(self.waits)
+            self._close_archived()   # the reports are done, and nobody knows when the person comes back
         return self.state
 
     # The order inside one attempt, however its stages are named and in however many commands: setup, worker,
@@ -4801,7 +4821,15 @@ def refuse_output(spec, plan=None, stages=None):
         if run.status("execute") != "running":   # else its worker is ended first
             run.refuse_values(stages)
     refuse_older_workers(spec, plan)
+    refuse_in_reports([Run(spec, c, r, None, read_only=True) for c, r in (specmod.run_plan(spec) if plan is None else plan)], stages)
     return inputs
+
+
+def refuse_in_reports(runs, stages):
+    """No command of a trial runs in the reports. All at once, so that one look and one paste do. (A plain run does the rest
+    and says it.)"""
+    if back := [why for run in runs if run.status("execute") != "running" and (why := first_place.must_put_back(run, stages))]:
+        raise specmod.SpecError("\n".join(back))
 
 
 def refuse_older_workers(spec, plan=None):
@@ -4921,6 +4949,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 run.refuse_values(stages)
         if recovery:
             refuse_older_workers(spec, plan)   # after the place: a copy's worker belongs to another folder
+            refuse_in_reports(runs, stages)
             log("Recovering original attempts with cleanup and offline rendering only.")
         for run in runs if "verify" in (stages or ()) else ():  # before anything is done for the others
             replay = any(s in NOT_REDOABLE and run.status(s) in TERMINAL for s in stages)  # passes over this attempt

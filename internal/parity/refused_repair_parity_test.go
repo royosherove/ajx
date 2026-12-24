@@ -128,6 +128,9 @@ func TestParityTheSignInOfTheAttemptIsUsed(t *testing.T) {
 		runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis")
 		put(t, dir+"online", "")
 		put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), "auth = \"gw\"", "auth = \"other\"", 1))
+		if first := runCLI(t, which, dir, "run", "trial.toml", "--runs", "a-r1", "--stages", "teardown,render"); !putBack(t, first.stderr) {
+			t.Fatalf("%s: %+v", which, first)
+		}
 		r := runCLI(t, which, dir, "run", "trial.toml", "--runs", "a-r1", "--stages", "teardown,render")
 		if here(dir+"res-me") || !here(dir+"res-you") || strings.Contains(r.stdout, "NOT CONFIRMED") {
 			t.Errorf("%s: mine there %v, the other there %v\n%s%s", which, here(dir+"res-me"), here(dir+"res-you"), r.stdout, r.stderr)

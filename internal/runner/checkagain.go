@@ -26,25 +26,6 @@ func (r *Run) cleanupBegan() bool {
 	return r.Status("teardown") != "" || util.Truthy(r.State["teardown"])
 }
 
-// workspaceAtHome gives an archived workspace its old path back, as a link,
-// while the checks run: what the worker made can hold that path (the programs
-// of a Python venv do). The checks themselves run in the saved folder: a tool
-// that is told to start at a link can see an empty folder. back takes the link
-// away.
-func (r *Run) workspaceAtHome() (back func(), err error) {
-	home, moved := util.S(r.paths()["workspace"]), util.S(r.archived()["workspace"])
-	if home == "" || moved == "" || home == moved || !r.ownedPath(home) {
-		return func() {}, nil
-	}
-	if err := r.makeWorkspaceParent(); err != nil {
-		return nil, err
-	}
-	if err := os.Symlink(moved, home); err != nil && !lexists(home) { // else the archive could not remove it: it is still there
-		return nil, runtimeErr("the checks need the workspace at its old place, and it cannot be put there: %v", err)
-	}
-	return r.dropWorkspaceLink, nil
-}
-
 // makeWorkspaceParent makes the folder that keeps other users of the machine out
 // of the workspace. (There is none where nobody else can get to workspace_root, with
 // an environment profile, which closes the workspace itself, and in an attempt of an older ajx.)
@@ -125,8 +106,8 @@ func (r *Run) closeRunDir() error {
 }
 
 // openArchived gives the workspace the modes of the starting files again while checks or
-// a cleanup that are still owed run in it: a container of another user can need them, and
-// one that a script or the worker started is in no text that ajx reads. The run folder is
+// a cleanup that are still owed run: no command runs in it, but a container of another user can
+// still hold it, and one that a script or the worker started is in no text that ajx reads. The run folder is
 // closed meanwhile, but not for a user that the trial plainly works as. closeArchived ends it.
 // Only when a command names a container program or the run folder was closed all along
 // (holdRunDir): else another user can hold the folder already.

@@ -55,10 +55,13 @@ type Run struct {
 	Override map[string]StageFunc
 
 	explicitRelease bool
-	workerRan       bool // by this process
-	stopped         bool // this run was interrupted: what follows is clean-up
-	cleanedByHand   bool // MatrixOpts.CleanedByHand
-	owedInside      bool // a cleanup command that is still owed runs in the attempt's environment
+	workerRan       bool   // by this process
+	stopped         bool   // this run was interrupted: what follows is clean-up
+	cleanedByHand   bool   // MatrixOpts.CleanedByHand
+	waits           string // what a plain run must leave to the person: see useFirstPlace
+	waiting         map[string]bool
+	firstPlace      string // where the person put an archived workspace back: see useFirstPlace
+	owedInside      bool   // a cleanup command that is still owed runs in the attempt's environment
 	goctx           context.Context
 	signInGone      func()             // ends holdsSignIn
 	gitAsked        bool               // whether git leaves the run folder out is settled
@@ -491,7 +494,7 @@ func (r *Run) Ctx() *plugin.Ctx {
 			env[v] = filepath.Join(util.S(paths["cache_dir"]), strings.ToLower(v))
 		}
 	}
-	workspace := util.OrStr(util.S(archived["workspace"]), util.S(paths["workspace"]), filepath.Join(r.RunDir, "workspace"))
+	workspace := util.OrStr(r.firstPlace, util.S(archived["workspace"]), util.S(paths["workspace"]), filepath.Join(r.RunDir, "workspace"))
 	drop := append(append([]string{}, unset...), r.Harness.Base().StripEnv...)
 	spec.OwnEnv(r.Spec, workspace, env, r.EnvironmentProfile == nil && r.Runner.Name() != "docker", drop)
 	configDir := util.OrStr(util.S(archived["config_dir"]), util.S(paths["config_dir"]))
@@ -882,6 +885,8 @@ func (r *Run) stagePrepare() error {
 	// Ctx() prefers archived paths (this worker would land inside the report dir), and a done
 	// archive stage would leave these new dirs, and any copied credentials, in workspace_root.
 	delete(r.State, "archived")
+	delete(r.State, "first_place")
+	r.firstPlace = ""
 	delete(r.State, "workspace_mode")
 	delete(r.State, "files_gone")
 	delete(r.stages(), "archive")
@@ -1460,6 +1465,10 @@ func (r *Run) stageVerify() (err error) {
 	}()
 	r.openArchived()
 	defer func() { r.closeArchived(err != nil || r.interrupted()) }()
+	if place := r.firstPlace; r.savedApart() && !exists(util.S(r.archived()["workspace"])) {
+		r.firstPlace = "" // with the saved files gone, a folder there can serve a cleanup, but proves nothing about the work
+		defer func() { r.firstPlace = place }()
+	}
 	ctx := r.Ctx()
 	ctx.LeftRunning = func(left *util.Leftover) { r.checkLeftovers = append(r.checkLeftovers, left) }
 	first, refusal := r.checkAgain()
@@ -1469,11 +1478,10 @@ func (r *Run) stageVerify() (err error) {
 	if verify, _ := r.readMap("verify.json"); util.Truthy(verify["outcome"]) && isFile(filepath.Join(r.RunDir, "run.json")) && r.pages != nil {
 		r.pages() // from here on no page shows the older verdict, also when these checks are cut
 	}
-	back, err := r.workspaceAtHome()
-	if err != nil {
+	if err := r.neverInReports(r.asksCommand(first) && exists(ctx.Workspace)); err != nil {
 		return err
 	}
-	defer back()
+	defer r.inFirstPlace()()
 	ctx.CheckEnv = util.MergeEnv(ctx.CheckEnv, map[string]string{util.CheckMark: util.S(r.State["run_token"])})
 	r.checksRan = true
 	if mr := r.managed(); r.EnvironmentProfile != nil && mr != nil {
@@ -1587,7 +1595,7 @@ func (r *Run) stageVerify() (err error) {
 			if util.Truthy(res["passed"]) {
 				said = "passed"
 			}
-			res["detail"] = "could not check: it was asked in the saved folder, where docker compose looks for another project and a container can miss the files, so it means nothing that it " + said + " (" + util.Str(res["detail"]) + ")"
+			res["detail"] = "could not check: it was asked after the files went into the reports, and a container can miss them there, so it means nothing that it " + said + " (" + util.Str(res["detail"]) + ")"
 			res["passed"], res["not_made"] = false, true
 		}
 		rec := M{"type": check["type"], "scope": check["scope"]}
@@ -1752,6 +1760,20 @@ func (r *Run) ownCleanupDone() bool {
 	return state["status"] == "ok" || util.Truthy(state["own_done"])
 }
 
+func runsOf(commands []M) []any {
+	runs := []any{}
+	for _, cmd := range commands {
+		runs = append(runs, cmd["run"])
+	}
+	return runs
+}
+
+// nothingStarted: no command of the trial was started, so a cleanup has nothing to do.
+func (r *Run) nothingStarted() bool {
+	return len(util.Maps(r.Spec["teardown"])) > 0 && r.State["commands_started"] == false && r.Status("prepare") == "error" &&
+		!r.setupStarted() && !exists(filepath.Join(r.RunDir, "preflight.json")) // by an older ajx since
+}
+
 func (r *Run) stageTeardown() error {
 	defer r.stopCheckLeftovers() // also when it is cut: the archive moves the workspace next
 	r.openArchived()
@@ -1765,6 +1787,14 @@ func (r *Run) stageTeardown() error {
 		if asked, err := r.askedAgain(teardown); asked {
 			return err
 		}
+		if r.savedApart() && r.firstPlace == "" && r.confirmed() {
+			r.Log(fmt.Sprintf("[%s] teardown is confirmed, and the worker's files are in the reports now: no command ran again", r.RunID))
+			return nil
+		}
+		if err := r.neverInReports(r.cleansWithCommand()); err != nil {
+			return err
+		}
+		defer r.inFirstPlace()()
 	}
 	results, owed := r.owedTeardown(teardown)
 	before := util.OrStr(util.S(util.Get(r.State, "teardown", "status")), "skipped")
@@ -1791,13 +1821,12 @@ func (r *Run) stageTeardown() error {
 				"End it, look again at what it made, then repeat this", r.RunID, strings.Join(util.Strings(left), ", ")))
 			return r.save()
 		}
-		r.State["teardown"] = M{"status": "ok", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}, "by_hand": util.Now()}
+		r.State["teardown"] = M{"status": "ok", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}, "by_hand": util.Now(), "by_hand_for": runsOf(teardown)}
 		delete(r.State, "older_shell")
 		r.Log(fmt.Sprintf("[%s] cleanup is confirmed by hand (--cleaned-by-hand): no command ran", r.RunID))
 		return r.save()
 	}
-	if len(teardown) > 0 && r.State["commands_started"] == false && r.Status("prepare") == "error" &&
-		!r.setupStarted() && !exists(filepath.Join(r.RunDir, "preflight.json")) { // by an older ajx since
+	if r.nothingStarted() {
 		r.State["teardown"] = M{"status": "ok", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}}
 		r.Log(fmt.Sprintf("[%s] no command of this attempt was started, so there is nothing to clean up: no [[teardown]] command ran", r.RunID))
 		return r.save()

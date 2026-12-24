@@ -60,6 +60,19 @@ func matrixError(t *testing.T, path string, o MatrixOpts) error {
 	return err
 }
 
+// putBackAsPrinted runs the command that ajx names instead of running an owed command of the trial in the reports.
+func putBackAsPrinted(t *testing.T, err error) {
+	t.Helper()
+	wantRefusal(t, err, "mkdir -p -m 700 ")
+	for _, line := range strings.Split(err.Error(), "\n") {
+		if strings.HasPrefix(line, "  ") {
+			if said, err := exec.Command("/bin/sh", "-c", line).CombinedOutput(); err != nil {
+				t.Fatalf("%s: %v\n%s", line, err, said)
+			}
+		}
+	}
+}
+
 func wantRefusal(t *testing.T, err error, words string) {
 	t.Helper()
 	if err == nil || !spec.IsError(err) || !strings.Contains(err.Error(), words) {
@@ -111,7 +124,7 @@ func TestACopyNeverTakesWhatBelongsToTheFirstFolder(t *testing.T) {
 	}
 }
 
-func TestChecksRunInThisFolderAfterACopyOrARename(t *testing.T) {
+func TestOwedChecksAfterACopyOrARename(t *testing.T) {
 	// A check with a verdict is not asked again after the attempt ended. This one could not sign in at first.
 	tmp, path := placeTrial(t, "")
 	signIn := filepath.Join(tmp, "signed-in")
@@ -132,19 +145,20 @@ func TestChecksRunInThisFolderAfterACopyOrARename(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(tmp, "first", placeRun, "workspace", "top.txt"), []byte("wrong\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"second", "renamed"} {
-		folder := filepath.Join(tmp, name)
-		_ = os.Remove(filepath.Join(tmp, "checked"))
-		goMatrix(t, filepath.Join(folder, "trial.toml"), []string{"verify", "render"})
-		if out := readMapT(t, filepath.Join(folder, placeRun, "verify.json"))["outcome"]; out != "succeeded" {
-			t.Fatalf("%s: %v", name, out)
-		}
-		if ran := strings.TrimSpace(readFile(t, filepath.Join(tmp, "checked"))); ran != filepath.Join(folder, placeRun, "workspace") {
-			t.Fatalf("%s: the check ran in %s", name, ran)
-		}
+	_ = os.Remove(filepath.Join(tmp, "checked"))
+	verify := MatrixOpts{Stages: []string{"verify", "render"}}
+	wantRefusal(t, matrixError(t, filepath.Join(tmp, "second", "trial.toml"), verify), "the first place of the files belongs to the folder it was copied from")
+	renamed := filepath.Join(tmp, "renamed")
+	putBackAsPrinted(t, matrixError(t, filepath.Join(renamed, "trial.toml"), verify))
+	goMatrix(t, filepath.Join(renamed, "trial.toml"), verify.Stages)
+	if out := readMapT(t, filepath.Join(renamed, placeRun, "verify.json"))["outcome"]; out != "succeeded" {
+		t.Fatal(out)
+	}
+	if ran := strings.TrimSpace(readFile(t, filepath.Join(tmp, "checked"))); ran != util.S(util.Get(readMapT(t, filepath.Join(renamed, placeRun, "state.json")), "paths", "workspace")) {
+		t.Fatalf("the check ran in %s", ran)
 	}
 	// The copy's teardown would remove what the first folder's setup made; the renamed folder is that folder.
-	wantRefusal(t, matrixError(t, filepath.Join(tmp, "second", "trial.toml"), MatrixOpts{Stages: []string{"teardown"}}), "belong to that folder")
+	wantRefusal(t, matrixError(t, filepath.Join(tmp, "second", "trial.toml"), MatrixOpts{Stages: []string{"teardown"}}), "Use that folder")
 	if err := matrixError(t, filepath.Join(tmp, "renamed", "trial.toml"), MatrixOpts{Stages: []string{"teardown"}}); err != nil {
 		t.Fatal(err)
 	}
