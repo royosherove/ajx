@@ -495,7 +495,7 @@ class _WaysBack:
 TABLE_LINE = re.compile(r"[ \t]*\[+([^\],]*)\]+[ \t\r]*(?:#.*)?\Z")
 NAME_LINE = re.compile(r"""[ \t]*["']?([\w.-]*(?:name|module))["']?[ \t]*[=:](.*)""", re.A)
 NAME_VALUE = re.compile(r"""[ \t]*["']?([\w.-]+)["']?[ \t\r]*(?:[#;].*)?\Z""", re.A)
-NAME_ARGUMENT = re.compile(r"""(\w*Extension[ \t\r\n]*\([ \t\r\n]*)?(?:\bname[ \t\r\n]*=|["']name["'][ \t\r\n]*:)[ \t\r\n]*(?:\(?[ \t\r\n]*[ur]?["']([\w.-]+)|([A-Za-z_]\w*))""", re.A)
+NAME_ARGUMENT = re.compile(r"""(\b\w*Extension[ \t\r\n]*\([ \t\r\n]*)?(?:\bname[ \t\r\n]*=|["']name["'][ \t\r\n]*:)[ \t\r\n]*(?:\(?[ \t\r\n]*[ur]?["']([\w.-]+)|([A-Za-z_]\w*))""", re.A)
 OWN_NAME = ("project.name", "tool.poetry.name", "tool.flit.metadata.module", "tool.flit.metadata.dist-name", "metadata.name")
 ODD = "".join(map(chr, range(0xdc80, 0xdd00)))   # ninja puts a number behind each path
 NOTE = "# ajx took out what was in"

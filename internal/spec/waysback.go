@@ -1005,7 +1005,7 @@ var (
 	tableLine     = regexp.MustCompile(`^[ \t]*\[+([^\],]*)\]+[ \t\r]*(?:#.*)?$`)
 	nameLine      = regexp.MustCompile(`^[ \t]*["']?([\w.-]*(?:name|module))["']?[ \t]*[=:](.*)`)
 	nameValue     = regexp.MustCompile(`^[ \t]*["']?([\w.-]+)["']?[ \t\r]*(?:[#;].*)?$`)
-	nameArgument  = regexp.MustCompile(`(\w*Extension[ \t\r\n]*\([ \t\r\n]*)?(?:\bname[ \t\r\n]*=|["']name["'][ \t\r\n]*:)[ \t\r\n]*(?:\(?[ \t\r\n]*[ur]?["']([\w.-]+)|([A-Za-z_]\w*))`)
+	nameArgument  = regexp.MustCompile(`(\b\w*Extension[ \t\r\n]*\([ \t\r\n]*)?(?:\bname[ \t\r\n]*=|["']name["'][ \t\r\n]*:)[ \t\r\n]*(?:\(?[ \t\r\n]*[ur]?["']([\w.-]+)|([A-Za-z_]\w*))`)
 	ownName       = map[string]bool{"project.name": true, "tool.poetry.name": true, "tool.flit.metadata.module": true, "tool.flit.metadata.dist-name": true, "metadata.name": true}
 	cfgHome       = regexp.MustCompile(`(?m)^home[ \t]*=[ \t]*(/.*?)[ \t\r]*$`)
 	cfgSystem     = regexp.MustCompile(`(?mi)^include-system-site-packages[ \t]*=[ \t]*true`)
