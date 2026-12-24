@@ -149,6 +149,11 @@ func TestParityEndsALeftWorkerThatIsOnRecord(t *testing.T) {
 					}
 				}
 			}
+			if !noState { // a copy that the person made beside it
+				if out, err := exec.Command("cp", "-r", dir+"own/runs/a-r1", dir+"own/runs/a-r1-old").CombinedOutput(); err != nil {
+					t.Fatal(err, string(out))
+				}
+			}
 			r := runCLI(t, which, dir, "run", "trial.toml", "--end-left-worker")
 			if !ended(worker) || r.code != 0 || !strings.Contains(r.stdout, "ended execute of a-r1") || strings.Contains(r.stdout, "Its reports are there") == noState {
 				t.Errorf("%s, no state %v: exit %d\n%s%s", which, noState, r.code, r.stdout, r.stderr)
@@ -232,7 +237,7 @@ func TestParityModelCallWhoseReportsGo(t *testing.T) {
 			dir := printedTrial(t, `echo session: abc123`, "true", "true", "")
 			act := `rm -rf HERE/own/runs/a-r1/narrate.process.json`
 			if copied {
-				act = `cp -r HERE/own HERE/x; echo > HERE/worker.pid.new; while [ ! -e HERE/go ]; do sleep 0.05; done`
+				act = `cp -al HERE/own HERE/x || cp -r HERE/own HERE/x; echo > HERE/worker.pid.new; while [ ! -e HERE/go ]; do sleep 0.05; done`
 			}
 			trial := strings.Replace(readFile(dir+"trial.toml"), "[[verify]]", strings.ReplaceAll(`session_id_regex = "session: ([a-z0-9]+)"
 resume = ["/bin/sh", "-c", '''echo "{session_id}" > /dev/null; (setsid sleep 300 || exec sleep 300) > /dev/null 2>&1 & echo $! >> HERE/left; `+act+`; printf '# Journey: x\n\n'; for i in 1 2 3 4 5 6 7 8 9; do echo "I made the file and looked at it again [E-001]."; done''']

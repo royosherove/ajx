@@ -90,7 +90,10 @@ func launchesOnRecord(output string) map[string]string {
 	tokens := map[string]string{}
 	for _, path := range append(util.GlobIn(output, "runs/*/*.process.json"), util.GlobIn(output, "synthesis/*.process.json")...) {
 		if dir := filepath.Dir(path); filepath.Base(dir) == "synthesis" || isFile(filepath.Join(dir, "state.json")) {
-			tokens[util.S(util.ReadMap(path)["token"])] = path
+			token := util.S(util.ReadMap(path)["token"])
+			if tokens[token] == "" || !util.CopiedRecord(path) { // not that of a copy beside it (`cp -r runs/a-r1 runs/a-r1-old`)
+				tokens[token] = path
+			}
 		}
 	}
 	return tokens

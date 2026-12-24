@@ -127,8 +127,10 @@ func CopiedRecord(path string) bool {
 	if readProcessJSON(path, &here) != nil || here.Record == "" {
 		return false
 	}
-	mine, err := os.Stat(path)
-	if first, firstErr := os.Stat(here.Record); err != nil || firstErr != nil || os.SameFile(mine, first) { // also through a link that was left where the folder was
+	// The folders, not the files: a link that was left where the folder was leads to
+	// the same one, and `cp -al` makes a second one with the same files.
+	mine, err := os.Stat(filepath.Dir(path))
+	if first, firstErr := os.Stat(filepath.Dir(here.Record)); err != nil || firstErr != nil || os.SameFile(mine, first) {
 		return false
 	}
 	return readProcessJSON(here.Record, &there) == nil && there.Token == here.Token

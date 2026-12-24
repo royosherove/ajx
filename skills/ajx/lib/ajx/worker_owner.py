@@ -980,7 +980,9 @@ def copied(path):
     try:
         record = json.loads(Path(path).read_text(encoding="utf-8"))
         own = record.get("record")
-        return bool(own) and not os.path.samefile(own, path) \
+        # The folders, not the files: a link that was left where the folder was leads to the same one, and `cp -al` makes a
+        # second one with the same files.
+        return bool(own) and not os.path.samefile(os.path.dirname(own), os.path.dirname(path)) \
             and json.loads(Path(own).read_text(encoding="utf-8"))["token"] == record["token"]
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False

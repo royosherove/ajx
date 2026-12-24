@@ -59,7 +59,9 @@ def _on_record(out):
         if path.parent.name != "synthesis" and not path.with_name("state.json").is_file():
             continue
         try:
-            tokens[json.loads(path.read_text(encoding="utf-8"))["token"]] = str(path)
+            token = json.loads(path.read_text(encoding="utf-8"))["token"]
+            if token not in tokens or not worker_owner.copied(path):   # not that of a copy beside it (`cp -r runs/a-r1 runs/a-r1-old`)
+                tokens[token] = str(path)
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
     return tokens
