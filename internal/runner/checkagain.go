@@ -1,12 +1,15 @@
 package runner
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 
 	"github.com/royosherove/ajx/internal/plugin"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -32,7 +35,7 @@ func (r *Run) workspaceAtHome() (back func(), err error) {
 	if home == "" || moved == "" || home == moved || !r.ownedPath(home) {
 		return func() {}, nil
 	}
-	if err := os.MkdirAll(filepath.Dir(home), 0o755); err != nil {
+	if err := r.makeWorkspaceParent(); err != nil {
 		return nil, err
 	}
 	if err := os.Symlink(moved, home); err != nil && !lexists(home) { // else the archive could not remove it: it is still there
@@ -41,10 +44,93 @@ func (r *Run) workspaceAtHome() (back func(), err error) {
 	return r.dropWorkspaceLink, nil
 }
 
+// makeWorkspaceParent makes the folder that keeps other users of the machine out
+// of the workspace. (There is none where nobody else can get to workspace_root, with
+// an environment profile, which closes the workspace itself, and in an attempt of an older ajx.)
+func (r *Run) makeWorkspaceParent() error {
+	parent := util.S(r.paths()["workspace_parent"])
+	if parent == "" {
+		return os.MkdirAll(filepath.Dir(util.S(r.paths()["workspace"])), 0o755)
+	}
+	root := filepath.Dir(parent)
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return err
+	}
+	other, _ := spec.OtherUser(r.Spec, r.Cell)
+	return util.MakeClosed(parent, util.ClosedMode(root, other != ""))
+}
+
+// dropWorkspaceParent removes that folder once nothing is in it.
+func (r *Run) dropWorkspaceParent() {
+	if parent := util.S(r.paths()["workspace_parent"]); parent != "" && r.ownedPath(parent) {
+		_ = os.Remove(parent)
+	}
+}
+
+func (r *Run) closesSaved() bool {
+	_, more := util.Admits(filepath.Dir(r.RunDir)) // else the output folder itself says who gets in
+	return more
+}
+
+// closeWorkspace closes the folder of a workspace that goes into the reports,
+// where no closed folder is above it. openWorkspace gives it its mode back.
+func (r *Run) closeWorkspace(path string) {
+	st, err := os.Lstat(path)
+	if err != nil || !st.IsDir() || st.Mode().Perm()&0o077 == 0 || !r.closesSaved() {
+		return
+	}
+	r.State["workspace_mode"] = int64(st.Mode().Perm())
+	_ = r.save() // first: a cut in between must not lose it
+	if os.Chmod(path, st.Mode().Perm()&^0o077) != nil && strings.HasPrefix(path, r.RunDir) {
+		r.Log(fmt.Sprintf("[%s] %s belongs to another user, so ajx cannot close it to other users of this machine. "+
+			"To close it: `%s`, then `chmod 700 %s`", r.RunID, path, r.takeBack(path), util.ShellQuote(path)))
+	}
+}
+
+func (r *Run) openWorkspace(path string) {
+	if mode := util.Int(r.State["workspace_mode"], 0); mode != 0 {
+		_ = os.Chmod(path, os.FileMode(mode)&0o777)
+	}
+}
+
+// openArchived gives the saved workspace the modes of the starting files again while
+// checks or a cleanup that are still owed run in it: a container of another user can
+// need them. Its run folder is closed meanwhile, or, for a trial that plainly works as
+// another user, not: that one must get in. back ends it, also what a killed ajx left.
+func (r *Run) openArchived() (back func()) {
+	saved := util.S(r.archived()["workspace"])
+	if util.Int(r.State["workspace_mode"], 0) == 0 || !strings.HasPrefix(saved, r.RunDir) || !isDir(saved) {
+		return func() {}
+	}
+	if other, _ := spec.OtherUser(r.Spec, r.Cell); other == "" {
+		var st syscall.Stat_t // the setgid bit stays
+		err := syscall.Stat(r.RunDir, &st)
+		if err == nil && r.State["run_dir_mode"] == nil {
+			r.State["run_dir_mode"] = int64(st.Mode & 0o7777)
+			err = r.save() // first: a cut in between must not lose it
+		}
+		if err == nil {
+			err = syscall.Chmod(r.RunDir, uint32(st.Mode)&0o7700)
+		}
+		if err != nil {
+			return func() {}
+		}
+	}
+	r.openWorkspace(saved)
+	return func() {
+		r.closeWorkspace(saved)
+		if mode := util.Int(r.State["run_dir_mode"], 0); mode != 0 && syscall.Chmod(r.RunDir, uint32(mode)&0o7777) == nil {
+			delete(r.State, "run_dir_mode")
+			_ = r.save()
+		}
+	}
+}
+
 func (r *Run) dropWorkspaceLink() {
 	home, moved := util.S(r.paths()["workspace"]), util.S(r.archived()["workspace"])
 	if to, err := os.Readlink(home); err == nil && to == moved && r.ownedPath(home) {
 		_ = os.Remove(home)
+		r.dropWorkspaceParent()
 	}
 }
 

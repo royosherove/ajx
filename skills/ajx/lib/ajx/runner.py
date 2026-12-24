@@ -43,7 +43,7 @@ from datetime import date, time as clock
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import agent_configuration, envcheck, environments, inputfiles, older, owncopy, plugins, waysback, reporter, render, spec as specmod
+from . import agent_configuration, closed_folder, envcheck, environments, image_user, inputfiles, older, owncopy, plugins, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import check_truth, held_sign_in, known_values, leftout, leftover, shellchecks, util, worker_owner
@@ -1302,10 +1302,11 @@ def _unlock_tree(root):
     return changed
 
 
-def _move_tree(src, dst):
+def _move_tree(src, dst, closed=False):
     """Move src to dst, which must not exist. A rename is tried first. When that is refused (another
     filesystem, a folder that may not change its parent) the tree is copied through dst + ".partial",
-    so dst only ever appears complete. True means src is still there, for the caller to remove."""
+    so dst only ever appears complete. True means src is still there, for the caller to remove.
+    closed: a copy is closed to other users from its first file on."""
     try:
         os.rename(src, dst)
         return False
@@ -1313,19 +1314,27 @@ def _move_tree(src, dst):
         pass
     partial = f"{dst}.partial"
     _remove_own_tree(partial)
+    inner = partial
     try:
         if os.path.islink(src):
             os.symlink(os.readlink(src), partial)
         elif os.path.isdir(src):
-            shutil.copytree(src, partial, symlinks=True, ignore=lambda folder, names: [
+            if closed:   # copytree gives a folder the mode of src only at the end, and of an open one before
+                os.mkdir(partial, 0o700)
+                inner = os.path.join(partial, "copy")
+            shutil.copytree(src, inner, symlinks=True, ignore=lambda folder, names: [
                 name for name in names if _holds_nothing(os.path.join(folder, name))])
+            if closed:
+                os.chmod(inner, stat.S_IMODE(os.lstat(inner).st_mode) & 0o700)
         else:
             shutil.copy2(src, partial)
     except BaseException:
         _remove_own_tree(partial)
         raise
     try:
-        _rename_own_tree(partial, dst)
+        _rename_own_tree(inner, dst)
+        if inner != partial:
+            os.rmdir(partial)
     except OSError:
         _remove_own_tree(partial)  # the original is whole; leave no stray copy
         raise
@@ -1987,7 +1996,7 @@ class Run(held_sign_in.Holder):
             "unset_env": unset, "runner": self.runner, "auth": self.auth,
             "check_env": {**env, **envcheck.check_vars(self.spec, self.state.get("run_token", ""))},
             "environment_profile": self.environment_profile, "log": lambda text: self.log(f"[{self.run_id}] {text}"),
-            "agent_configuration_profile": self.configuration_profile, "stray": self._note_stray, "ends_all": self._ends_all,
+            "agent_configuration_profile": self.configuration_profile, "stray": self._note_stray, "pulled": self._image_pulled, "ends_all": self._ends_all,
         }
         if not self.environment_profile:  # with the docker runner these run on the host
             owncopy.own_env(self.spec, workspace, ctx["check_env"], True)
@@ -2025,27 +2034,35 @@ class Run(held_sign_in.Holder):
         # Unnamed random dirs: nothing in the path reveals an evaluation, a cell, or a sibling run.
         # The two folders that a copy of the sign-in can lie in have a root of their own.
         sign_in_root = util.sign_in_root(self.spec) if envcheck.stages_sign_in(self.auth) else root
-        paths = {"workspace": str((root / _rand()).resolve()), "config_dir": str((sign_in_root / _rand()).resolve()),
+        paths = {"config_dir": str((sign_in_root / _rand()).resolve()),
                  "cache_dir": str((root / _rand()).resolve())}
+        workspace = str((root / _rand()).resolve())
+        if closed_folder.admits(root)[1] and not self.environment_profile:
+            paths = {"workspace_parent": workspace, **paths}
+            workspace = os.path.join(workspace, _rand())
+        paths["workspace"] = workspace
         if self.environment_profile:
             paths["home_dir"] = str((sign_in_root / _rand()).resolve())
             self.state["environment_contract_sha256"] = self.contract_sha256
         self.state["host_dir"] = str((sign_in_root / _rand()).resolve())   # made when a host command first needs it
-        util.agent_folders(root, [path for key, path in paths.items() if key != "workspace"] + [self.state["host_dir"]])
+        util.agent_folders(root, [path for key, path in paths.items() if not key.startswith("workspace")] + [self.state["host_dir"]])
         self.state["paths"] = paths
         self.state["cell_contract"] = cells_contract(self.spec)["cells"].get(self.cell["id"])
         self.state["command_values"] = inputfiles.command_values(self.spec, self.cell)  # see refuse_values
         self.made_in, self.copied = "", False  # a new attempt, made here
         self.state["owned_paths"] = []
         self.save()
-        for p in paths.values():
+        for key, p in paths.items():
             Path(p).mkdir(mode=0o700, parents=True, exist_ok=False)
+            if key == "workspace_parent":
+                self._make_workspace_parent()
             self.state["owned_paths"].append(p)
             self.save()
         # A retry after a failed prepare (say, a preflight) must not reuse the first attempt's archive:
         # ctx() prefers archived paths (this worker would land inside the report dir), and a done
         # archive stage would leave these new dirs, and any copied credentials, in workspace_root.
         self.state.pop("archived", None)
+        self.state.pop("workspace_mode", None)
         self.state.pop("files_gone", None)
         self.state["stages"].pop("archive", None)
         self.state["archive_tried"] = False
@@ -2058,7 +2075,14 @@ class Run(held_sign_in.Holder):
             leave_out = specmod.fixture_filter(self.spec, paths["workspace"])
             if self.environment_profile:
                 environment_fixture(self.spec, paths["workspace"])
-            shutil.copytree(self.spec["task"]["fixture_dir"], paths["workspace"], dirs_exist_ok=True, ignore=leave_out)
+            into = paths["workspace"]
+            if self.environment_profile:   # it is closed itself then, and never open before that
+                into = os.path.join(paths["cache_dir"], "workspace")
+                os.mkdir(into, 0o700)
+            shutil.copytree(self.spec["task"]["fixture_dir"], into, dirs_exist_ok=True, ignore=leave_out)
+            if into != paths["workspace"]:
+                os.chmod(into, 0o700)
+                os.rename(into, paths["workspace"])
             owncopy.own_copy(self.spec, paths["workspace"], links=not self.environment_profile)
             self.state["fixture_in_git"] = util.in_repository(self.spec["task"]["fixture_dir"])
         ctx = self.ctx()
@@ -2175,7 +2199,7 @@ class Run(held_sign_in.Holder):
         if problems:
             self.log(f"[{self.run_id}] auth warnings: {problems}")
         for warning in envcheck.warnings(checks, self.auth, view) + [envcheck.default_identity_warning(checks),
-                                                                     envcheck.root_image_warning(self.spec, self.cell)]:
+                                                                     self._image_user(ctx)]:
             if warning:
                 self.log(f"[{self.run_id}] env warning: {warning}")
         if checks["task_identity"] and not checks["task_identity"]["ok"]:
@@ -2188,6 +2212,22 @@ class Run(held_sign_in.Holder):
                 raise RuntimeError(f"the worker was not started: the disk that holds {self.run_dir} is full. This attempt "
                                    "cannot be prepared again: make room there, then use a new output_dir") from None
             raise
+
+    def _image_user(self, ctx):
+        """Record whether the user of the docker runner's image can work in the workspace, and give the words for it. Before
+        the first pull of the image nobody can tell: then it is asked again after the pull (_image_pulled)."""
+        if self.environment_profile or self.runner.name != "docker":
+            return ""
+        warning, beside, known = image_user.problem(self.spec, self.cell, str(ctx["workspace"]))
+        self.state.pop("image_user_problem", None)
+        if known:
+            self.state["image_user_problem"] = beside
+        return warning
+
+    def _image_pulled(self):
+        # not when it tells its journey
+        if "image_user_problem" not in self.state and self.status("execute") == "running" and (warning := self._image_user(self.ctx())):
+            self.log(f"[{self.run_id}] env warning: {warning}")
 
     def _prepare_auth(self, ctx):
         """Note the files that the auth profile puts into the attempt's folders: its own cleanup can fail."""
@@ -2354,7 +2394,8 @@ class Run(held_sign_in.Holder):
     def stage_verify(self):
         follows = True  # an interruption runs the teardown itself
         try:
-            self._run_checks()
+            with self._archived_open():
+                self._run_checks()
             follows = "teardown" in self._wanted
         finally:
             if not follows or self._skip("teardown"):  # what a server writes as it ends belongs to this stage
@@ -2604,7 +2645,7 @@ class Run(held_sign_in.Holder):
         home = (self.state.get("paths") or {}).get("workspace")
         moved = (self.state.get("archived") or {}).get("workspace")
         if home and moved and home != moved and home in self.state.get("owned_paths", [home]):
-            os.makedirs(os.path.dirname(home), exist_ok=True)
+            self._make_workspace_parent()
             try:
                 os.symlink(moved, home)
             except OSError as exc:
@@ -2616,12 +2657,87 @@ class Run(held_sign_in.Holder):
         finally:
             self._drop_workspace_link()
 
+    def _make_workspace_parent(self):
+        """Make the folder that keeps other users of the machine out of the workspace. (There is none where
+        nobody else can get to workspace_root, with an environment profile, which closes the workspace itself, and in an
+        attempt of an older ajx.)"""
+        parent = self.state["paths"].get("workspace_parent")
+        if not parent:
+            os.makedirs(os.path.dirname(self.state["paths"]["workspace"]), exist_ok=True)
+            return
+        root = os.path.dirname(parent)
+        os.makedirs(root, exist_ok=True)
+        other = closed_folder.other_user(self.spec, self.cell, self.environment_profile)[0]
+        closed_folder.make(parent, closed_folder.mode_in(root, bool(other)))
+
+    def _drop_workspace_parent(self):
+        """Remove that folder once nothing is in it."""
+        parent = (self.state.get("paths") or {}).get("workspace_parent")
+        if parent and parent in self.state.get("owned_paths", [parent]):
+            with suppress(OSError):
+                os.rmdir(parent)
+
+    def _closes_saved(self):
+        return closed_folder.admits(self.run_dir.parent)[1]   # else the output folder itself says who gets in
+
+    def _close_workspace(self, path):
+        """Close the folder of a workspace that goes into the reports, where no closed folder is above it.
+        _open_workspace gives it its mode back."""
+        with suppress(OSError):
+            info = os.lstat(path)
+            if not stat.S_ISDIR(info.st_mode) or not info.st_mode & 0o077 \
+                    or not self._closes_saved():
+                return
+            self.state["workspace_mode"] = info.st_mode & 0o777
+            self.save()   # first: a cut in between must not lose it
+            try:
+                os.chmod(path, info.st_mode & 0o700)
+            except OSError:
+                if path.startswith(str(self.run_dir)):
+                    self.log(f"[{self.run_id}] {path} belongs to another user, so ajx cannot close it to other users of this machine. "
+                             f"To close it: `{self._take_back(path)}`, then `chmod 700 {shlex.quote(path)}`")
+
+    def _open_workspace(self, path):
+        if mode := self.state.get("workspace_mode"):
+            with suppress(OSError):
+                os.chmod(path, mode)
+
+    @contextmanager
+    def _archived_open(self):
+        """Give the saved workspace the modes of the starting files again while checks or a cleanup that are still owed
+        run in it: a container of another user can need them. Its run folder is closed meanwhile, or, for a trial that
+        plainly works as another user, not: that one must get in. The end also ends what a killed ajx left."""
+        saved = (self.state.get("archived") or {}).get("workspace") or ""
+        opened = bool(self.state.get("workspace_mode")) and saved.startswith(str(self.run_dir)) and os.path.isdir(saved)
+        if opened and not closed_folder.other_user(self.spec, self.cell, self.environment_profile)[0]:
+            try:
+                now_mode = stat.S_IMODE(os.stat(self.run_dir).st_mode)   # the setgid bit stays
+                if "run_dir_mode" not in self.state:
+                    self.state["run_dir_mode"] = now_mode
+                    self.save()   # first: a cut in between must not lose it
+                os.chmod(self.run_dir, now_mode & 0o7700)
+            except OSError:
+                opened = False
+        if opened:
+            self._open_workspace(saved)
+        try:
+            yield
+        finally:
+            if opened:
+                self._close_workspace(saved)
+                if mode := self.state.get("run_dir_mode"):
+                    with suppress(OSError):
+                        os.chmod(self.run_dir, mode)
+                        del self.state["run_dir_mode"]
+                        self.save()
+
     def _drop_workspace_link(self):
         home = (self.state.get("paths") or {}).get("workspace")
         moved = (self.state.get("archived") or {}).get("workspace")
         if home and moved and os.path.islink(home) and os.readlink(home) == moved \
                 and home in self.state.get("owned_paths", [home]):
             os.unlink(home)
+            self._drop_workspace_parent()
 
     def _world_changed(self):
         """(changed, cleaned): whether ajx may have ended or removed something since the worker stopped, that a check
@@ -2899,7 +3015,8 @@ class Run(held_sign_in.Holder):
 
     def stage_teardown(self):
         try:
-            self._run_teardown()
+            with self._archived_open():
+                self._run_teardown()
         finally:
             self._stop_check_leftovers()  # also when it was cut: the archive moves the workspace next
 
@@ -3559,6 +3676,8 @@ class Run(held_sign_in.Holder):
             # remove the original. What is left of that original must never replace it.
             # (prepare clears the record, so it always belongs to these originals.)
             copied = bool(moved.get(key)) and os.path.isdir(target) and not os.path.islink(target)
+            if key == "workspace" and not copied:   # before it is there: from now on it lies in the open folder of the reports
+                self._close_workspace(src)
             if not copied and holds(target, src):
                 copied = True
                 self.log(f"[{self.run_id}] archive: {target} holds all that is left in {src}; kept it")
@@ -3578,18 +3697,22 @@ class Run(held_sign_in.Holder):
                                  f"or has otherwise; kept it as {aside}")
                 try:
                     try:
-                        copied = _move_tree(src, target)
+                        copied = _move_tree(src, target, closed=key == "workspace" and self._closes_saved())
                     except OSError:  # perhaps a file the worker itself closed to everybody
                         if not _unlock_tree(src):
                             raise
-                        copied = _move_tree(src, target)
+                        copied = _move_tree(src, target, closed=key == "workspace" and self._closes_saved())
                 except OSError as exc:  # shutil.Error is an OSError
+                    if key == "workspace":
+                        self._open_workspace(src)
                     message = f"could not move {src} into the run folder: {exc}. That folder is untouched."
                     if isinstance(exc, PermissionError) or "Permission denied" in str(exc):
                         message += f" To finish: `{self._take_back(src)}`, then run the trial again."
                     if left or differs or unpruned:
                         message += " Also: " + _archive_left_message(self.run_id, left, differs, unpruned, older_tried)
                     raise RuntimeError(message) from exc
+            if key == "workspace":   # a copy of one that belongs to another user now, who alone could close it
+                self._close_workspace(target)
             if moved.get(key) != target:
                 moved[key] = target
                 self.state["archived"] = dict(moved)
@@ -3611,6 +3734,7 @@ class Run(held_sign_in.Holder):
                 _remove_own_tree(paths["cache_dir"])  # a Go module cache is read-only
             except OSError:
                 pass
+        self._drop_workspace_parent()
         self._remove_host_context()
         self.state["archived"] = moved
         self.save()

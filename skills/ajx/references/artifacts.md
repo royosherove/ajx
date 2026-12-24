@@ -50,6 +50,9 @@ An older artifact may lack fields introduced by a later AJX version.
 | `state.json` | `execute.requested` | Requested harness, model, effort, configuration, and auth profile |
 | `state.json` | `execute.attempts_at_once` | The most attempts of that call that were at work, with any stage, while this one did its task. The upper limit, `parallel`, when the task was cut off. Missing: an older ajx made the attempt |
 | `state.json` | `command_values` | Keyed digests of the `[env]` and `[auth]` values that the attempt's commands got, never the values: an owed cleanup is refused with others |
+| `state.json` | `workspace_mode` | The mode of the workspace folder before it was closed for the reports. Checks and a cleanup that are still owed find it again |
+| `state.json` | `image_user_problem` | Docker runner on Linux: who the user of the container is when that one cannot write in the workspace, and the cure; empty when it can. It stands beside a failed or partial verdict |
+| `state.json` | `run_dir_mode` | Only while owed checks or a cleanup run in the saved workspace: the mode of the run folder, which is closed to other users meanwhile |
 | `state.json` | `worker_left` | What the worker left running for the checks (`pid (name)`), so that a later `ajx run` can tell whether it was ended |
 | `state.json` | `container_began`, `container_left` | When the attempt's container started, and whether something of the worker or a setup still ran in it, for the same question |
 | `state.json` | `cell_contract` | The settings of the cell this attempt was made with: `ajx run` compares them with the trial file |
@@ -194,7 +197,8 @@ by its key, not by its random directory name:
 
 | Key | Role | Usual destination recorded in `archived` |
 |---|---|---|
-| `workspace` | Task working files | `<run-dir>/workspace`, without what your git ignores (`left_out` in `state.json`) |
+| `workspace` | Task working files | `<run-dir>/workspace`, without what your git ignores (`left_out` in `state.json`), closed to other users of the machine where they can get to it |
+| `workspace_parent` | The folder around `workspace` that lets no other user of the machine in. Missing where nobody else can get to `workspace_root`, with an environment profile, and when an older AJX made the attempt | No archive entry; AJX removes it when it is empty |
 | `config_dir` | Per-run harness configuration directory; actual use depends on adapter and auth | `<run-dir>/harness-config`, holding only the transcript a report is made from; no entry when there is none |
 | `cache_dir` | Package-cache directory used when isolated caches are selected | No archive entry; AJX attempts to remove it |
 | `home_dir` | Agent home for an explicit environment | No archive entry; AJX removes it (`<run-dir>/agent-home` only when a plugin names a transcript in it) |
