@@ -474,6 +474,9 @@ func RunMatrixLocked(ctx context.Context, sp M, o MatrixOpts, l *MatrixLock) (M,
 	}
 	util.NoteOriginals(sp)
 	spec.NoteSecrets(sp)
-	clearReports(sp, output, log)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	clearReports(ctx, sp, output, log)
 	return runMatrixLocked(ctx, sp, o)
 }

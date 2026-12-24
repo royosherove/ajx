@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import runner, util, worker_owner
+from . import reporter, runner, util, worker_owner
 
 
 COMPARISON = "the model call that compares the attempts"
@@ -22,7 +22,7 @@ CONTAINER_UP = "container"   # its docker client has ended, its container has no
 
 def look(out, named=None, every=False, holds=False):
     """[{path, state, run, stage, pid, at, output, trial, container}] of what may still run for this output folder and that no
-    attempt there tells of; with `every` also what one tells of. [] while an ajx is at work in it: that one looks after its own.
+    attempt there tells of; with `every` also what one tells of. While an ajx is at work in it, that one looks after its own.
     `holds`: this process has the lock of the report, so no other report is at work."""
     files = {}
     for name in runner._output_names(out, named):
@@ -31,13 +31,14 @@ def look(out, named=None, every=False, holds=False):
             if record:
                 files.setdefault(record["token"], (path, record))
     _add_comparisons(out, files)
-    if not files or (runner.live_record(out, named) or {"pid": os.getpid()})["pid"] != os.getpid():
+    if not files:
         return []
+    at_work = (runner.live_record(out, named) or {"pid": os.getpid()})["pid"] != os.getpid()
     known, found, reports = _on_record(out), [], not holds and _report_at_work(out)
     for token, (path, record) in sorted(files.items(), key=lambda item: str(item[1][1].get("at"))):
         # `ajx report` holds no lock on the folder. Its own lock goes with the folder when that is moved, and its number says
         # nothing in another container.
-        if _started_by_a_living(record) or _comparison(record) and reports:
+        if _started_by_a_living(record) or (reports if _comparison(record) else at_work):
             continue
         if token in known and not _comparison(record) and not every:
             continue   # `ajx run` ends that one, and `ajx status` tells of it
@@ -112,14 +113,21 @@ def _report_lock_now(out, how):
 
 
 def clear_reports(out, named, log, purge):
-    """Take away what killed reports left in the output folder (purge does the rest), unless another one is at work there: that
-    one does it, and its own call has the same record."""
-    for _ in range(5):   # status can be looking at the lock
+    """Take away what killed reports left in the output folder (purge does the rest). Two at once would meet: a new call has the
+    same record. So it waits for a report that writes its pages or ends the old call, and leaves the rest to one that makes a
+    call: that one has cleared the place for it."""
+    began = time.monotonic()
+    while time.monotonic() < began + 30:
         with _report_lock_now(out, fcntl.LOCK_EX) as free:
             if free:
                 end_comparison(out, named, log, holds=True)
                 purge()
                 return
+        for scratch in runner._reporter_folders(Path(out) / "synthesis"):
+            lock = reporter.lock_call(scratch)
+            if lock is None:
+                return
+            lock.close()
         time.sleep(0.02)
 
 

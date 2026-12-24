@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/royosherove/ajx/internal/render"
+	"github.com/royosherove/ajx/internal/reporter"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -40,7 +41,7 @@ const comparisonCall = "the model call that compares the attempts"
 const containerUp = "container" // its docker client has ended, its container has not
 
 // LeftWorkers are those that may still run for this output folder and that no
-// attempt there tells of. None while an ajx is at work in it: that one looks after its own.
+// attempt there tells of. While an ajx is at work in it, that one looks after its own.
 func LeftWorkers(output string, named ...string) []LeftWorker {
 	return allLeftWorkers(output, false, false, named...)
 }
@@ -61,16 +62,15 @@ func allLeftWorkers(output string, every, holds bool, named ...string) []LeftWor
 	if len(files) == 0 {
 		return nil
 	}
-	if live, _ := LockRecord(resolvePath(output), named...); live != nil && RecordRuns(live) && lockPid(live["pid"]) != os.Getpid() {
-		return nil
-	}
+	live, _ := LockRecord(resolvePath(output), named...)
+	atWork := live != nil && RecordRuns(live) && lockPid(live["pid"]) != os.Getpid()
 	var found []LeftWorker
 	known := launchesOnRecord(output)
 	reports := !holds && reportAtWork(output)
 	for token, left := range files {
 		// `ajx report` holds no lock on the folder. Its own lock goes with the folder when that is moved, and its
 		// number says nothing in another container.
-		if left.By.Runs() || left.comparison() && reports {
+		if left.By.Runs() || left.comparison() && reports || !left.comparison() && atWork {
 			continue
 		}
 		if left.OnRecord = util.OrStr(known[token], left.OnRecord); left.OnRecord != "" && !left.comparison() && !every {
@@ -126,10 +126,12 @@ func lockReportNow(output string, how int) (free func(), busy bool) {
 	return func() { f.Close() }, errors.Is(syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB), syscall.EWOULDBLOCK)
 }
 
-// clearReports takes away what killed reports left in the output folder, unless
-// another one is at work there: that one does it, and its own call has the same record.
-func clearReports(sp M, output string, log func(string)) {
-	for range 5 { // status can be looking at the lock
+// clearReports takes away what killed reports left in the output folder. Two at
+// once would meet: a new call has the same record. So it waits for a report that
+// writes its pages or ends the old call, and leaves the rest to one that makes a
+// call: that one has cleared the place for it.
+func clearReports(ctx context.Context, sp M, output string, log func(string)) {
+	for began := time.Now(); ctx.Err() == nil && time.Since(began) < 30*time.Second; {
 		free, busy := lockReportNow(output, syscall.LOCK_EX)
 		if !busy {
 			endLeftComparison(output, util.S(sp["_output_name"]), true, log)
@@ -138,6 +140,12 @@ func clearReports(sp M, output string, log func(string)) {
 			return
 		}
 		free()
+		for _, scratch := range reporterFolders(filepath.Join(output, "synthesis")) {
+			calls, unlock := reporter.LockCall(scratch)
+			if unlock(); calls {
+				return
+			}
+		}
 		time.Sleep(20 * time.Millisecond)
 	}
 }

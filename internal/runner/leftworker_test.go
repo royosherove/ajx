@@ -114,15 +114,15 @@ func TestAComparisonOnRecord(t *testing.T) {
 		more M
 		told bool
 	}{
-		"its ajx is gone":       {M{"by": gone}, true},
-		"its ajx is at work":    {M{"by": runs}, false},
-		"of another machine":    {M{"by": gone, "host": "elsewhere"}, false},
-		"a copy":                {M{"by": gone, "record": "FIRST"}, false},
-		"of an older ajx":       {M{}, true},
-		"an older ajx at work":  {M{"lock": true}, false},
-		"in another container":  {M{"by": gone, "lock": true}, false}, // its number says nothing here
-		"it has ended":          {M{"by": gone, "stopped": true}, false},
-		"in a run that goes on": {M{"by": gone, "run": true}, false},
+		"its ajx is gone":      {M{"by": gone}, true},
+		"its ajx is at work":   {M{"by": runs}, false},
+		"of another machine":   {M{"by": gone, "host": "elsewhere"}, false},
+		"a copy":               {M{"by": gone, "record": "FIRST"}, false},
+		"of an older ajx":      {M{}, true},
+		"an older ajx at work": {M{"lock": true}, false},
+		"in another container": {M{"by": gone, "lock": true}, false}, // its number says nothing here
+		"it has ended":         {M{"by": gone, "stopped": true}, false},
+		"beside another run":   {M{"by": gone, "beside": true}, true},
 	} {
 		out := filepath.Join(t.TempDir(), "out")
 		record := M{"version": 1, "pid": owner.Process.Pid, "host": host, "started": started, "token": strings.Repeat("b", 64),
@@ -152,7 +152,7 @@ func TestAComparisonOnRecord(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if record["run"] == true { // the parent stands for another ajx
+		if record["beside"] == true { // the parent stands for another ajx
 			text, _ := json.Marshal(M{"pid": os.Getppid(), "host": host, "at": util.Now()})
 			_ = os.WriteFile(filepath.Join(out, ".lock"), text, 0o644)
 		}
