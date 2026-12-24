@@ -2491,7 +2491,7 @@ class Run(held_sign_in.Holder):
                 self._files_gone(ctx, NO_VERDICT)
                 before, asked = self._ports(check), True
                 try:
-                    res = plugin.run(check, self._through_link(check, ctx, True))
+                    res = plugin.run(check, self._through_link(check, ctx))
                 except Exception as exc:  # noqa: BLE001
                     res = {"passed": False, "detail": f"check crashed: {known_values.error(exc)}"}
                     if self.environment_profile and isinstance(exc, (environments.EnvironmentError, ValueError)):
@@ -2701,26 +2701,36 @@ class Run(held_sign_in.Holder):
         finally:
             self._drop_workspace_link()
 
-    def _through_link(self, cmd, ctx, check=False):
-        """Tell a check or cleanup command that it came to the saved folder by that link, as after a `cd` to it: docker compose
-        names its project after $PWD. By the saved folder's own name it would find nothing, and say that all is well.
-        The slash at the end: a tool that starts at a bare link sees nothing (find "$PWD"). Without compose in
-        its text a check keeps the folder, and a cleanup command that uses $PWD itself: a Go program walks from $PWD, without the
-        slash. shortcut: only the text is read, not a script; `tar c "$PWD"`, and in bash find "$(pwd)", still see the bare link."""
-        text = cmd.get("run") or ""
+    def _through_link(self, cmd, ctx):
+        """Tell a command with compose in its text that it came to the saved folder by that link, as after a `cd` to it: docker
+        compose names its project after $PWD. By the saved folder's own name it would find nothing, and say that all is well.
+        The slash at the end: a tool that starts at a bare link sees nothing (find "$PWD"). No other command gets it: a Go
+        program, or a script that asks for its own folder, drops the slash and works on the link alone. _tell_other_project
+        says what that leaves."""
         home = (self.state.get("paths") or {}).get("workspace") or ""
-        if not os.path.islink(home) or os.readlink(home) != str(ctx["workspace"]) \
-                or (check or re.search(r"(?a)\b(PWD|pwd|go run)\b", text)) and "compose" not in text \
+        if not os.path.islink(home) or os.readlink(home) != str(ctx["workspace"]) or "compose" not in (cmd.get("run") or "") \
                 or self.environment_profile and self.environment_profile["backend"] != "local":
             return ctx
         return {**ctx, "check_env": {**(ctx.get("check_env") or ctx.get("env") or {}), "PWD": home + "/"}}
+
+    def _tell_other_project(self, ctx):
+        """A cleanup in the saved folder whose text does not say compose, where a compose file is. Behind a script or make it
+        would look for another project."""
+        home = (self.state.get("paths") or {}).get("workspace") or ""
+        if not home or home == str(ctx["workspace"]) or all("compose" in (cmd.get("run") or "") for cmd in self.spec["teardown"]) \
+                or not any(re.search(r"compose.*\.ya?ml\Z", name) for name in os.listdir(ctx["workspace"])):
+            return
+        name = os.path.basename(home)
+        self.log(f"[{self.run_id}] NOTE this cleanup runs in the saved folder. If a script or make in it starts docker compose, that looks for a "
+                 "project named workspace, finds nothing and says that all is well. Unless its file gives a name, this attempt's project is "
+                 f"{name}: look with `docker compose -p {name} ps -a`, and remove it with `docker compose -p {name} down`")
 
     def _mount_gone(self, check, ctx):
         """A check that looks into a container, after the archive took the workspace to another disk: what the container has
         mounted is the first folder, and that is removed. (On one disk it is the saved folder, by another name.)"""
         home = (self.state.get("paths") or {}).get("workspace")
         if not home or home == str(ctx["workspace"]) or not re.search(
-                r"\b(docker|docker-compose|podman|nerdctl)\s[^;&|\n]*\bexec\s", check.get("run") or ""):
+                r"(?a)\b(docker|podman|nerdctl)([\s-]compose)?(\s+-\S+(\s+[^-\s]\S*)?)*\s+exec\s", check.get("run") or ""):
             return False
         try:
             return os.stat(os.path.dirname(home)).st_dev != os.stat(ctx["workspace"]).st_dev
@@ -3061,7 +3071,7 @@ class Run(held_sign_in.Holder):
             return None
         env = util.child_env(ctx.get("check_env"), ctx.get("unset_env") or ())
         return {"key": inputfiles.keyed_digest(key, "key"),
-                "values": {name: inputfiles.keyed_digest(key, name + "\0" + env[name].replace(str(ctx["workspace"]), "")) if name in env else None for name in names}}
+                "values": {name: inputfiles.keyed_digest(key, name + "\0" + env[name].replace(str(ctx["workspace"]), "\0")) if name in env else None for name in names}}
 
     def _tell_other_shell(self, ctx):
         """Name the variables that the cleanup gets otherwise than the attempt did. It is told, not refused: a session token
@@ -3088,6 +3098,7 @@ class Run(held_sign_in.Holder):
             # the record of an earlier attempt is replaced only once this one really starts
             write_record(self.run_dir / "teardown.json", results)
             self._tell_other_shell(ctx)
+            self._tell_other_project(ctx)
             for cmd in self.spec["teardown"]:
                 try:
                     if not ctx["run_token"] and envcheck.RUN_TOKEN_VAR in cmd["run"]:

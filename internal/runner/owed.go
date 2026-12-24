@@ -107,7 +107,7 @@ func (r *Run) shellValues(ctx *plugin.Ctx, create bool) M {
 	for _, name := range names {
 		values[name] = nil
 		if value, set := env[name]; set {
-			values[name] = spec.KeyedDigest(key, name+"\x00"+strings.ReplaceAll(value, ctx.Workspace, ""))
+			values[name] = spec.KeyedDigest(key, name+"\x00"+strings.ReplaceAll(value, ctx.Workspace, "\x00"))
 		}
 	}
 	return M{"key": spec.KeyedDigest(key, "key"), "values": values}

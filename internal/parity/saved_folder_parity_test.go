@@ -70,7 +70,6 @@ func TestParityOwedComposeCleanup(t *testing.T) {
 	const down, walk = "docker compose down", "test -n \"$(find \"$PWD\" -name name)\""
 	for name, c := range map[string][2]string{
 		"plain":        {"docker compose up", down},
-		"a script":     {"docker compose up; echo x > name", "sh HERE/down.sh"},
 		"its own name": {"docker compose -p mine up", "docker compose -p mine down"},
 		"walks":        {"docker compose up; echo x > name", walk + " && " + down},
 		"both":         {"docker compose up; docker compose -p mine up; mkdir sub; cd sub; docker compose up", down + "; docker compose -p mine down; cd sub && " + down},
@@ -79,7 +78,6 @@ func TestParityOwedComposeCleanup(t *testing.T) {
 		for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
 			t.Run(name+" "+order[0], func(t *testing.T) {
 				dir, projects := composeTrial(t, c[0], "true", c[1])
-				put(t, dir+"down.sh", "test ! -e name || "+walk+" && "+down+"\n")
 				runCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis")
 				if projects() != strings.Count(c[0], "up") || teardownStatus(dir) != "failed" || !here(dir+"own/runs/a-r1/workspace") {
 					t.Fatalf("the first run: %d projects, %s", projects(), teardownStatus(dir))
@@ -94,6 +92,26 @@ func TestParityOwedComposeCleanup(t *testing.T) {
 	}
 }
 
+// TestParityOwedCleanupByAScript: ajx does not see whether a script starts docker
+// compose. The script works in the saved folder, not on a link to it, and ajx says
+// what compose would miss, and how to remove it.
+func TestParityOwedCleanupByAScript(t *testing.T) {
+	for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
+		t.Run(order[0], func(t *testing.T) {
+			dir, _ := composeTrial(t, "docker compose up", "true", "test -e HERE/online && sh HERE/down.sh")
+			put(t, dir+"fixture/compose.yaml", "services: {}\n")
+			put(t, dir+"down.sh", "test ! -L \"${PWD%/}\" && docker compose down\n")
+			first := runCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis")
+			put(t, dir+"online", "")
+			r := runCLI(t, order[1], dir, printedCleanup...)
+			told := "`docker compose -p " + filepath.Base(firstFolder(dir)) + " down`"
+			if strings.Contains(first.stdout, "NOTE this cleanup") || !strings.Contains(r.stdout, told) || teardownStatus(dir) != "ok" {
+				t.Errorf("%s\n%s%s", teardownStatus(dir), r.stdout, r.stderr)
+			}
+		})
+	}
+}
+
 // TestParityOwedDockerCheck: ajx was stopped in a check, and the attempt is
 // archived. A check finds what the worker made. One that looks into a container
 // is no verdict when the workspace went to another disk: the container sees no files.
@@ -101,7 +119,7 @@ func TestParityOwedDockerCheck(t *testing.T) {
 	for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
 		for _, c := range [][3]string{{"docker compose ps", "same disk", "succeeded"}, {"docker compose exec db true", "same disk", "failed"},
 			{"sh HERE/plain.sh", "same disk", "succeeded"},
-			{"docker compose ps", "other disk", "succeeded"}, {"docker compose exec db true", "other disk", "not_run"}, {"false", "other disk", "failed"}} {
+			{"docker compose ps", "other disk", "succeeded"}, {"docker compose exec db true", "other disk", "not_run"}, {"docker run x bundle exec y | false", "other disk", "failed"}} {
 			t.Run(strings.Join(append(c[:], order[0]), " "), func(t *testing.T) {
 				dir, _ := composeTrial(t, "docker compose up", "test -e HERE/second || { touch HERE/at; sleep 30; }; "+c[0], "")
 				data, _ := os.ReadFile(dir + "trial.toml")

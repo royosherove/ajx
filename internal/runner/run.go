@@ -1392,7 +1392,7 @@ func (r *Run) stageVerify() (err error) {
 				return err
 			}
 			before, asked = r.ports(check), true
-			res, err = runCheck(plug, check, r.throughLink(check, ctx, true))
+			res, err = runCheck(plug, check, r.throughLink(check, ctx))
 			if util.Interrupted(err) || r.interrupted() {
 				return util.ErrInterrupted
 			}
@@ -1724,6 +1724,7 @@ func (r *Run) stageTeardown() error {
 			return r.teardownNotRun(err)
 		}
 		r.tellOtherShell(ctx)
+		r.tellOtherProject(ctx)
 		if back, err := r.workspaceAtHome(); err == nil {
 			defer back()
 		}
@@ -1735,7 +1736,7 @@ func (r *Run) stageTeardown() error {
 				res = M{"cmd": cmd["run"], "exit_code": nil, "timed_out": false, "started_at": at, "stopped_at": at, "stdout": "",
 					"stderr":   "ajx did not run this command: the attempt has no run token on record, so it could only delete by a wrong tag",
 					"location": cmd["location"]}
-			} else if res, err = r.command(cmd, r.throughLink(cmd, ctx, false), "environment"); err != nil {
+			} else if res, err = r.command(cmd, r.throughLink(cmd, ctx), "environment"); err != nil {
 				return cut(err)
 			}
 			if r.stopped && unrun == "" { // go on: a command on this machine can still run

@@ -45,16 +45,15 @@ func (r *Run) workspaceAtHome() (back func(), err error) {
 	return r.dropWorkspaceLink, nil
 }
 
-// throughLink tells a check or cleanup command that it came to the saved folder by
-// that link, as after a `cd` to it: docker compose names its project after $PWD. By
-// the saved folder's own name it would find nothing, and say that all is well.
+// throughLink tells a command with compose in its text that it came to the saved
+// folder by that link, as after a `cd` to it: docker compose names its project after
+// $PWD. By the saved folder's own name it would find nothing, and say that all is well.
 // The slash at the end: a tool that starts at a bare link sees nothing (find "$PWD").
-// Without compose in its text a check keeps the folder, and a cleanup command that uses
-// $PWD itself: a Go program walks from $PWD, without the slash. shortcut: only the text is
-// read, not a script; `tar c "$PWD"`, and in bash find "$(pwd)", still see the bare link.
-func (r *Run) throughLink(cmd M, ctx *plugin.Ctx, check bool) *plugin.Ctx {
-	home, text := util.S(r.paths()["workspace"]), util.S(cmd["run"])
-	if to, err := os.Readlink(home); err != nil || to != ctx.Workspace || (check || usesPWD.MatchString(text)) && !strings.Contains(text, "compose") || r.EnvironmentProfile != nil && util.S(r.EnvironmentProfile["backend"]) != "local" {
+// No other command gets it: a Go program, or a script that asks for its own folder,
+// drops the slash and works on the link alone. tellOtherProject says what that leaves.
+func (r *Run) throughLink(cmd M, ctx *plugin.Ctx) *plugin.Ctx {
+	home := util.S(r.paths()["workspace"])
+	if to, err := os.Readlink(home); err != nil || to != ctx.Workspace || !strings.Contains(util.S(cmd["run"]), "compose") || r.EnvironmentProfile != nil && util.S(r.EnvironmentProfile["backend"]) != "local" {
 		return ctx
 	}
 	env, linked := ctx.CheckEnv, *ctx
@@ -65,9 +64,24 @@ func (r *Run) throughLink(cmd M, ctx *plugin.Ctx, check bool) *plugin.Ctx {
 	return &linked
 }
 
-var usesPWD = regexp.MustCompile(`\b(PWD|pwd|go run)\b`)
+// tellOtherProject: a cleanup in the saved folder whose text does not say compose, where
+// a compose file is. Behind a script or make it would look for another project.
+func (r *Run) tellOtherProject(ctx *plugin.Ctx) {
+	home := util.S(r.paths()["workspace"])
+	hidden := slices.ContainsFunc(util.Maps(r.Spec["teardown"]), func(cmd M) bool { return !strings.Contains(util.S(cmd["run"]), "compose") })
+	files, _ := os.ReadDir(ctx.Workspace)
+	if home == "" || home == ctx.Workspace || !hidden || !slices.ContainsFunc(files, func(f os.DirEntry) bool { return composeFile.MatchString(f.Name()) }) {
+		return
+	}
+	name := filepath.Base(home)
+	r.Log(fmt.Sprintf("[%s] NOTE this cleanup runs in the saved folder. If a script or make in it starts docker compose, that looks for a project "+
+		"named workspace, finds nothing and says that all is well. Unless its file gives a name, this attempt's project is %s: "+
+		"look with `docker compose -p %s ps -a`, and remove it with `docker compose -p %s down`", r.RunID, name, name, name))
+}
 
-var execsInContainer = regexp.MustCompile(`\b(docker|docker-compose|podman|nerdctl)\s[^;&|\n]*\bexec\s`)
+var composeFile = regexp.MustCompile(`compose.*\.ya?ml$`)
+
+var execsInContainer = regexp.MustCompile(`\b(docker|podman|nerdctl)([\s-]compose)?(\s+-\S+(\s+[^-\s]\S*)?)*\s+exec\s`)
 
 // mountGone: a check that looks into a container, after the archive took the
 // workspace to another disk: what the container has mounted is the first folder,

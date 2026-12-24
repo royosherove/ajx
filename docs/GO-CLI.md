@@ -1077,12 +1077,12 @@ start. The checks run in the saved folder.
 
 A cleanup that is still owed runs in the saved folder, too, with the same link. docker compose names its project after
 `$PWD`, so a command with `compose` in its text gets the first path there, with a slash at its end, and finds what the
-attempt made. So does a cleanup command without `$PWD`, `pwd` and `go run`, such as `make down` or `sh down.sh`. All others
-get the saved folder. ajx reads only the text of the command, not a script. These still find nothing, and `docker compose
-down` then says that all is well: compose in a script that the command starts by `"$PWD/down.sh"`, compose after a step to
-the real folder (`pwd -P`, `realpath`, `$(CURDIR)` in a Makefile), a project name made from `${PWD##*/}`, and `sudo`, which
-drops `$PWD`. Give the project a name of its own (`name:` in the compose file, or `-p`) where you use one of these. With the
-first path, `tar c "$PWD"`, `find "$(pwd)"` in bash and a Go program that walks from its working folder see only the link:
+attempt made. All other commands get the saved folder, as ajx reads only the text of the command: when `make down` or a
+script starts docker compose, that looks for a project named `workspace`, finds nothing and says that all is well. When a
+compose file is in the saved folder, ajx says so before such a cleanup, with the name of the project. It is the same,
+without a word, when compose is in the text but works from the real folder (`cd -P`, `realpath`) or by `sudo`, which drops
+`$PWD`. A name of its own for the project (`name:` in the compose file, or `-p`) prevents all of this. In a command with
+`compose` in it, `tar c "$PWD"`, `find "$(pwd)"` and a program that walks from its working folder can see only the link:
 write `.`, or make it a command of its own. When `workspace_root` is on another disk than the reports, a container that had
 the workspace mounted sees no files after the archive: a check that looks into one (`docker exec`) and fails then says
 "could not check". ajx also names each variable in the text of a cleanup whose value was another one when the attempt was
