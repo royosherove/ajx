@@ -82,7 +82,7 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 				if err := os.Symlink(fill(to), filepath.Join(root, name)); err != nil {
 					t.Fatal(err)
 				}
-				t.Setenv("PATH", root+"/far/bin")
+				t.Setenv("PATH", root+"/far/commands")
 			}
 			setup := []any{}
 			for _, run := range c.Setup {

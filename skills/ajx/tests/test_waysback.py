@@ -65,7 +65,7 @@ class WaysBackTests(unittest.TestCase):
                     env["VIRTUAL_ENV"] = str(self.root / "far/venv")
                 for name, to in case.get("links", {}).items():
                     (self.root / name).symlink_to(self.fill(to))
-                    env["PATH"] = str(self.root / "far/bin")
+                    env["PATH"] = str(self.root / "far/commands")
                 spec = {"path": str(self.root / "trial/trial.toml"), "task": {"fixture_dir": str(self.root / "proj"), "prompt_text": case.get("prompt")},
                         "setup": [{"run": run} for run in case.get("setup", [])],
                         "verify": [{"run": run} for run in case.get("verify", [])], "env": {k: self.fill(v) for k, v in case.get("env", {}).items()},
