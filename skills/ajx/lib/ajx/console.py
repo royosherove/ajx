@@ -38,7 +38,7 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from . import abandoned, base, envcheck, export as exportmod, inputfiles, known_values, older, plan_edit, plugins, runner, spec as specmod
+from . import abandoned, base, envcheck, export as exportmod, inputfiles, known_values, left_worker, leftover, older, plan_edit, plugins, runner, spec as specmod
 from . import model_catalog, worker_owner
 from .report_ui import LABELS, STATUSES
 from .util import (SKILL_ROOT, clean, decode, edited_page, file_id, kept_pages, loads, now, own_folder, parse_ts, same_process,
@@ -1394,9 +1394,12 @@ def _run_view(spec, out, rid, planned, feed_limit):
     prepared = (marks.get("prepare") or {}).get("status")
     # Finished means a resume can do nothing more: rendered, or a preparation that cannot be retried.
     never_ran = (prepared == "interrupted" and (owned_env or runner.setup_may_have_run(spec, st))
-                 or prepared == "error" and (owned_env or bool(st.get("setup_started"))))
-    # A resume still has the cleanup of an unfinished setup to do until that is confirmed.
-    cleanup_owed = never_ran and bool(st.get("setup_started")) and (
+                 or prepared == "error" and (owned_env or bool(st.get("setup_started")))
+                 # cleaned up before its worker started
+                 or prepared == "done" and not exec_mark.get("status") and bool(cell)
+                 and bool(leftover.why_not_started(spec, cell, int(rid.rpartition("-r")[2]))))
+    # A resume still has the cleanup of a setup or a prepared environment to do until that is confirmed.
+    cleanup_owed = never_ran and (prepared == "done" or bool(st.get("setup_started"))) and (
         teardown != "ok" or (marks.get("teardown") or {}).get("status") != "done"
         or bool(st.get("environment")) and (env_cleanup or {}).get("confirmed") is not True)
     # A start runs the worker of an attempt that has none yet, also after a preparation that ended before its [[setup]].
@@ -1422,6 +1425,8 @@ def _run_view(spec, out, rid, planned, feed_limit):
     view = {
         "id": rid, "planned": planned, "started": started, "has_state": (d / "state.json").is_file(),
         "complete": complete, "never_ran": never_ran, "to_start": to_start, "current": current,
+        # the most model calls that a start makes for its report
+        "report_calls": runner.report_calls(specmod.harness_for(spec, cell["harness"]), st, d, to_start) if cell and planned and not never_ran else 0,
         "stages": stages,
         "execute": {"status": exec_mark.get("status"), "started_at": exec_started,
                     "stopped_at": execution.get("stopped_at"),
@@ -1586,16 +1591,37 @@ def _output(spec, out, runs):
             kind = "complete"
             blocker = ("Every planned attempt in this output folder has finished. Add another attempt (same folder, "
                        "comparable conditions) or use a fresh output folder.")
-    pending = [r["id"] for r in started if not r["complete"] and r["execute"]["status"] in runner.TERMINAL]
+    if spec and kind in (None, "complete") and (left := left_worker.problem_of(spec, CLI)):
+        kind, blocker = "left_worker", left[0].upper() + left[1:]
+    # An attempt whose ajx was killed under the worker too: a start finishes its report as after Ctrl-C.
+    pending = [r["id"] for r in started if not r["complete"]
+               and (r["execute"]["status"] in runner.TERMINAL or r["execute"]["status"] == "running" and r["abandoned"])]
     unstarted = [r["id"] for r in planned if not r["has_state"]]
     return {"dir": str(out), "short": _short(out), "exists": Path(out).is_dir(), "started": len(started),
             "planned": len(planned), "complete": len(done), "blocker": blocker, "blocker_kind": kind,
             "resumable": bool(started) and not blocker, "pending_reports": pending, "unstarted": unstarted,
             "to_start": [r["id"] for r in planned if r["to_start"]],
+            "start_calls": _start_calls(spec, runs) if spec and not blocker else None,
             "attempts_exist": any(r["has_state"] for r in runs),
             "index": "index.html" if (Path(out) / "index.html").is_file() else None,
             "kept_pages": kept_pages(out),
             "unsure": since.unsure_lines() if since else []}
+
+
+def _start_calls(spec, runs):
+    """Every model call that a start can make, counted from what is on record: the worker of each attempt that has none
+    yet, the calls for its report, and one that compares the attempts."""
+    if {c["harness"] for c in spec["cells"]} | {spec["reporter"]["harness"]} == {"console-demo"}:
+        return {"workers": 0, "reports": 0, "compares": 0, "text": "The demo calls no model, so this costs nothing."}
+    workers, owed = sum(r["to_start"] for r in runs if r["planned"]), [r for r in runs if r["report_calls"]]
+    reports = sum(r["report_calls"] for r in owed)
+    compares = int(sum(bool(r["report_calls"] or r["asks"].get("count")) for r in runs) > 1)   # none when the kept one still fits
+    parts = [f"{workers} worker run{'' if workers == 1 else 's'}"] if workers else []
+    parts += [f"up to {reports} for the report{'' if len(owed) == 1 else 's'}"] if reports else []
+    text = ", then ".join(parts)
+    if compares:
+        text += (", and " if text else "") + "1 that compares the attempts"
+    return {"workers": workers, "reports": reports, "compares": compares, "text": f"Model calls: {text or 'none'}."}
 
 
 def _place(spec, cell):
@@ -2005,6 +2031,8 @@ def _headline(snap):
         head = "Checking readiness" + (" before starting" if proc["state"] == "starting" else "")
     elif proc["state"] == "busy":
         head = "Rebuilding the reports"
+    elif out["blocker_kind"] == "left_worker":
+        head = out["blocker"]
     elif out["started"]:
         parts = []
         for r in runs:
@@ -2050,7 +2078,7 @@ def since(trial, cursor=0, touch=True):
                       f"(starts {agents(snap['output']['run_again']['fresh_folder'])}), with the user's approval of that number")
     elif kind == "changed":
         do_not.append("start in this output folder: the task, its files or profiles changed. Offer a fresh output folder")
-    elif kind == "worker":
+    elif kind in ("worker", "left_worker"):
         do_not.append("start in this output folder or say that its worker has ended: only the user can look. Show them the blocker")
     if snap["output"]["started"] and kind != "changed":
         do_not.append("edit the task prompt, models or limits for this output folder; to change them, offer "
@@ -2075,7 +2103,8 @@ def since(trial, cursor=0, touch=True):
                       "unchecked": bool(snap["readiness"].get("unchecked")), "note": snap["readiness"].get("note") or ""},
         "process": {k: snap["process"].get(k) for k in ("state", "job", "pid", "since", "by", "command", "stale_lock", "unplaced")},
         "output": {k: snap["output"][k] for k in ("dir", "started", "planned", "complete", "blocker", "blocker_kind",
-                                                   "index", "pending_reports", "unstarted", "to_start", "run_again")},
+                                                   "index", "pending_reports", "unstarted", "to_start", "start_calls",
+                                                   "run_again")},
         "runs": [{"id": r["id"], "stage": r["current"], "complete": r["complete"], "model": r.get("model"),
                   "verified": (r.get("verify") or {}).get("outcome"),
                   "verified_doubt": (r.get("verify") or {}).get("doubt"), "cleanup": r["teardown"],
@@ -2426,6 +2455,27 @@ def starts(trial):
     view = _output(spec, out, _runs(spec, out, 0))
     same, fresh = (_again_runs(spec, out, mode, entries)[1] for mode in ("same-folder", "fresh-folder"))
     return view["to_start"], same, fresh, view["pending_reports"]
+
+
+def end_output(trial, output=None):
+    """(the output folder, its other name) of a trial whose left worker is to be ended. The trial need not load for that:
+    its prompt or its files can be gone with the reports."""
+    trial = trial_file(trial)
+    if not _raw(trial):
+        specmod.load(trial)   # it says why the file cannot be read
+    written = os.path.abspath(output) if output else _output_name(trial)
+    return written if output else os.path.realpath(written), specmod.output_name(trial, written)
+
+
+def start_says(trial):
+    """What `ajx console start` says before it starts: the agents, and every model call that the start can make."""
+    runs, _, _, reports = starts(trial)
+    trial = trial_file(trial)
+    spec, _ = load(trial)
+    out = output_dir(trial, spec)
+    calls = _output(spec, out, _runs(spec, out, 0))["start_calls"] if spec else None
+    return (f"this starts {agents(runs)}" + (f" and finishes the report for {attempt_list(reports)}" if reports else "")
+            + (f". {calls['text'][:-1]}" if calls else ""))
 
 
 # Run again's own edit is written only when the run starts: the setup check before that reads the text from a
@@ -2947,7 +2997,8 @@ def _release_abandoned(out):
         except (OSError, RuntimeError):
             pass
 
-    threads = []
+    threads = [threading.Thread(target=left_worker.end, args=(out, None, lambda line: None, False))]   # one whose reports are gone, too
+    threads[0].start()
     for record in Path(out).glob("runs/*/execute.process.json"):
         try:
             state = read_json(record.with_name("state.json"), {}) or {}

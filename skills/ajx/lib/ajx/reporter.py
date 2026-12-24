@@ -11,11 +11,11 @@ import os
 import re
 from pathlib import Path
 
-from . import held_sign_in, known_values, plugins, worker_owner
+from . import base, held_sign_in, known_values, plugins
 from .envcheck import stages_sign_in
 from .evidence import both_ends
 from .util import (SKILL_ROOT, ReporterFolder, clean, files_in, files_made, loads, note_originals, note_renewal, read_json, remove_files,
-                   tell_sign_in, write_json)
+                   write_json)
 
 PROMPTS = SKILL_ROOT / "prompts"
 SCHEMAS = SKILL_ROOT / "schemas"
@@ -75,23 +75,14 @@ def full_prompt(prompt, schema=None):
 
 
 def _call_record(scratch):
-    """The launch record of the agent of the call whose folder is scratch. It lies beside that folder, which the agent can
-    empty."""
+    """The launch record of the agent of the call whose folder is scratch (Harness.run makes it). It lies beside that folder,
+    which the agent can empty."""
     return Path(str(scratch).removesuffix(".reporter") + ".process.json")
 
 
 def end_call(scratch):
-    """End what the agent of a call left running, before anybody looks at its folder. On a Mac it can miss a process that
-    moved to a session of its own."""
-    record = _call_record(scratch)
-    if not os.path.lexists(record):
-        return
-    try:
-        worker_owner.stop_recorded(record)
-    except (OSError, RuntimeError) as exc:
-        tell_sign_in(f"ajx could not end all that the agent of a report call started ({exc}): it can still write into {os.path.dirname(scratch)}.")
-    with contextlib.suppress(OSError):
-        record.unlink()
+    """base.end_call for the call whose folder is scratch: a killed ajx can have left it."""
+    base.end_call(_call_record(scratch))
 
 
 class _NoLock:
@@ -183,8 +174,6 @@ def _reporter_call(spec, run_dir, stage, prompt, schema=None):
         result = _locked_call(spec, harness, ctx, private, places, place, prompt, schema)
     result.update(clean({k: result.get(k) for k in (("text", "structured") if schema else ("text",))}))   # a plugin can parse by itself
     proc = result["proc"]
-    if proc.pop("process_record", None):   # of the owner, which is over
-        proc["pid"] = proc.pop("worker_pid", None)
     proc.update(role="reporter", harness=harness.name)
     proc["is_error"] = bool(proc.get("is_error") or proc.get("timed_out")
                             or proc.get("exit_code") not in (None, 0))
@@ -216,9 +205,8 @@ def _locked_call(spec, harness, ctx, private, places, place, prompt, schema):
         if private and hasattr(ctx["auth"], "sign_in_source") and os.path.lexists(private.path / "auth.json"):
             recorded["copy_of"] = str(ctx["auth"].sign_in_source())
             recorded["copy_mark"] = held_sign_in.file_mark(private.path / "auth.json")
-        # Its owner ends all that the agent started.
         with held_sign_in.mark_at_work(ctx["workspace"] / held_sign_in.AT_WORK, recorded):
-            result = harness.report({**ctx, "process_record": _call_record(ctx["workspace"])}, prompt, schema)
+            result = harness.report(ctx, prompt, schema)
     except BaseException as exc:
         _end_call(spec, ctx, private, places, place, made, exc)
         raise

@@ -67,7 +67,7 @@ func TestWrapperPrefixIsRefusedOrWarnedAboutBeforeARun(t *testing.T) {
 	for prefix, want := range map[string]string{
 		`["my-box", "hidden"]`:                 "cell a: ajx cannot tell whether runner.prefix (my-box ...) keeps",
 		`["ssh", "h", "cd {workspace} &&"]`:    "",
-		`["sudo", "-u", "x"]`:                  "",
+		`["sudo", "-u", "x"]`:                  "cell a: sudo in runner.prefix works as another user, who must get into the workspace",
 		`["my-box", "x"]` + "\nshell_join = 1": "",
 	} {
 		sp := mustLoad(t, write(t, dir, "[runner]\ntype = \"wrapper\"\nprefix = "+prefix+"\n"))

@@ -169,7 +169,7 @@ func TestAnOlderHalfDoneArchiveKeepsTheFullCopy(t *testing.T) {
 		t.Fatalf("said to be left out: %v, but the older ajx had copied it", r.State["left_out"])
 	}
 	changed := filepath.Join(source, "left") // the original could not be removed, and something wrote to it since
-	if err := os.Mkdir(source, 0o755); err != nil {
+	if err := os.MkdirAll(source, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(changed, []byte("changed since"), 0o644); err != nil {

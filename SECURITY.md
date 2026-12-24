@@ -25,6 +25,53 @@ preflight to verify the task identity during preparation. Teardown attempts do
 not guarantee that every resource was removed; investigate failed cleanup and
 check the account after a cloud trial.
 
+## Who can read a workspace
+
+A workspace holds copies of your starting files with the modes they have, and
+`trial.workspace_root` is `/tmp` when you set nothing. Where other users of the
+machine can get to that folder, AJX makes each workspace inside one more folder
+that only you can enter, and closes the copy in the reports too. They cannot read
+the files, also with `--keep-workspace`. The copies that `validate` and `doctor`
+make lie in closed folders as well. Containers that have the workspace mounted are
+not affected, whatever user they run as, but for the last case below.
+
+The workspace then lies one folder deeper, so `../x` does not lead to files that
+you keep in `workspace_root`, nor `../../x` to those beside it. `validate`,
+`doctor` and `run` say so when there are files in `workspace_root` itself. Close
+that folder, or one above it, to others, and the workspaces lie directly in it.
+
+It stays open, or open to some, in these cases:
+
+- A `runner.prefix` that plainly works as another user (`sudo -u x`, `su x`,
+  `ssh x@host`, `docker exec`), or an `[adapters.x]` command or another command of
+  the trial with `sudo -u x` or `su x`. That user must get in, and every other one
+  then can too, if they know the random path, or while owed checks or a cleanup run
+  in the saved workspace. `validate`, `doctor` and `run` say so before a worker
+  starts.
+- A `workspace_root` or an output folder that you gave to a group, and that others
+  cannot enter: your choice counts. When others can enter it too, the group can
+  still enter the workspaces of a `workspace_root` with the setgid bit
+  (`chmod g+s`), but not the saved workspaces in the output folder.
+- A saved workspace that a container gave to another user (`chown`), where AJX may
+  not change it. The run says so, with the command that closes it.
+- An attempt that an older AJX made.
+- A saved workspace while owed checks or a cleanup that name `docker`, `podman`,
+  `nerdctl` or `devcontainer` run in it: a container of another user can need its
+  modes. AJX closes the folder of that run meanwhile, but a user who prepared for
+  it (who held the saved folder open since before) can read it then, and files in
+  its subfolders also later. In other owed commands the workspace stays closed, so
+  a container of another user that only a script of yours starts is refused there.
+
+When something that AJX cannot see works as another user, such as a script that
+calls `sudo -u`, a database or web server that reads files of the workspace
+itself, or a running container of another user that has all of `workspace_root`
+mounted, it is refused ("Permission denied"). Set `workspace_root` to a folder
+that only you and that user's group can enter, or open the workspace yourself with
+`[[setup]] run = "chmod a+x .."`.
+
+The other files of a run (logs, reports, the event stream) have the ordinary modes
+of new files. Keep the output folder where others cannot enter.
+
 ## Handling output
 
 Reports, raw event streams, identity output, archived workspaces, and session

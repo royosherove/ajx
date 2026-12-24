@@ -2256,3 +2256,9 @@ func pySplitLines(s string) []string {
 	}
 	return out
 }
+
+// WorkerContainer is Docker's id of the container that the last command made by
+// Wrap runs in, and the daemon that has it; "": it runs here.
+func (r *EnvironmentRunner) WorkerContainer() (id, host string) {
+	return r.started.container, util.S(r.profile["docker_host"])
+}

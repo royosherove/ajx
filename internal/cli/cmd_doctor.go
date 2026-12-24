@@ -414,6 +414,9 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			problem := doctorDirectory(path)
 			if problem == "" && key == "output_dir" && !r.ci {
 				err := runner.LockError(path, util.S(sp["_output_name"]))
+				if left := runner.LeftProblem(sp); err == nil && left != "" {
+					err = errors.New(left)
+				}
 				if err == nil {
 					whole := util.Copy(sp) // the folder may hold attempts of the other cells
 					whole["cells"] = allCells
@@ -1472,7 +1475,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			ws2 = append(ws2, w)
 		}
 		if !offline {
-			if w := envcheck.RootImageWarning(ctx, sp, cell); w != "" {
+			if w, _, _ := envcheck.ImageUserProblem(ctx, sp, cell, ""); w != "" {
 				ws2 = append(ws2, w)
 			}
 		}

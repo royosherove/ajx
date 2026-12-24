@@ -10,7 +10,7 @@ import tomllib
 import urllib.parse
 from pathlib import Path
 
-from . import erroroutput, known_values, plugins, printed, shellchecks
+from . import closed_folder, erroroutput, known_values, plugins, printed, shellchecks
 from .base import env_refs
 from .util import codex_home, env_name_matches, read_json, sha256_bytes, sha256_file
 
@@ -885,12 +885,15 @@ def _token_warning(spec, cell):
 
 def runner_warnings(spec, plan):
     """Wrapper prefixes of which ajx cannot tell how they pass the worker's command on, or that may let git
-    leave the workspace, each with its cells."""
+    leave the workspace, and workspaces that stay open to other users, each with its cells."""
     planned, cells = {c["id"] for c, _ in plan}, {}
     for c in spec["cells"]:
         prefix = wrapper_prefix(spec, c)
-        for text in filter(None, (prefix.warning(), _token_warning(spec, c), _workspace_in_repository(spec))
-                           if prefix and c["id"] in planned else ()):
+        if c["id"] not in planned:
+            continue
+        texts = [prefix.warning(), _token_warning(spec, c), _workspace_in_repository(spec)] if prefix else []
+        for text in filter(None, [*texts, closed_folder.warning(spec, c, environment_for(spec, c)),
+                                   "" if environment_for(spec, c) else closed_folder.deeper(spec)]):
             cells.setdefault(text, []).append(c["id"])
     return [f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}: {text}" for text, ids in cells.items()]
 

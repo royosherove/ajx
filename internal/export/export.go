@@ -153,6 +153,9 @@ func ReplacementRules(paths M, home string, archived M) []Rule {
 	root := ""
 	if ws, ok := paths["workspace"].(string); ok && strings.Trim(ws, "/") != "" {
 		root = pyfmt.Parent(ws)
+		if parent, ok := paths["workspace_parent"].(string); ok && parent != "" {
+			root = pyfmt.Parent(parent)
+		}
 	}
 	var attempts []Rule
 	if strings.Trim(root, "/") != "" {

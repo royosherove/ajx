@@ -271,7 +271,8 @@ func unlockTree(root string) (changed bool) {
 // When that is refused (another filesystem, a folder that may not change its
 // parent) the tree is copied through dst+".partial", so dst only ever appears
 // complete. copied reports that src is still there, for the caller to remove.
-func moveTree(src, dst string) (copied bool, err error) {
+// closed: a copy is closed to other users from its first file on.
+func moveTree(src, dst string, closed bool) (copied bool, err error) {
 	if renameTree(src, dst) == nil {
 		return false, nil
 	}
@@ -279,13 +280,29 @@ func moveTree(src, dst string) (copied bool, err error) {
 	if err := removeOwnTree(partial); err != nil {
 		return false, err
 	}
-	if err := copyTreeLinks(src, partial); err != nil {
+	inner := partial
+	if closed {
+		inner = filepath.Join(partial, "copy") // it gets the mode of src, which can be open
+		err = os.Mkdir(partial, 0o700)
+	}
+	if err == nil {
+		err = copyTreeLinks(src, inner)
+	}
+	if err == nil && closed {
+		if st, _ := os.Lstat(inner); st != nil && st.IsDir() {
+			err = os.Chmod(inner, st.Mode().Perm()&0o700)
+		}
+	}
+	if err != nil {
 		_ = removeOwnTree(partial)
 		return false, err
 	}
-	if err := renameOwnTree(partial, dst); err != nil {
+	if err := renameOwnTree(inner, dst); err != nil {
 		_ = removeOwnTree(partial) // the original is whole; leave no stray copy
 		return false, err
+	}
+	if closed {
+		_ = os.Remove(partial)
 	}
 	return true, nil
 }

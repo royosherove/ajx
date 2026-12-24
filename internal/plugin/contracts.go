@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -193,11 +194,29 @@ func (b *BaseHarness) Run(ctx *Ctx, argv []string, stage string, o RunOpts) (M, 
 			return nil, err
 		}
 	}
+	// Every agent runs under an owner, which ends all that it started. The worker's
+	// is the runner's to end: what it left stays up for the checks. That of every
+	// other call ends here, with the call.
+	goCtx, call := ctx.Context(), ""
+	if stage != "execute" {
+		call = ctx.RunDir + "/" + stage + ".process.json"
+		goCtx = util.WithProcessRecord(goCtx, call)
+		defer util.EndCall(call, ctx.Say) // also when the call panics
+	}
 	began := time.Now()
-	proc, err := util.RunStreaming(ctx.Context(), fullArgv, ctx.Workspace,
+	proc, err := util.RunStreaming(goCtx, fullArgv, ctx.Workspace,
 		ctx.RunDir+"/"+stage+".raw.jsonl", ctx.RunDir+"/"+stage+".stderr.txt",
 		time.Duration(timeout)*time.Second,
-		util.StreamOpts{Env: fullEnv, StdinData: o.StdinData, ReapAfterExit: stage != "execute"})
+		util.StreamOpts{Env: fullEnv, StdinData: o.StdinData, ReapAfterExit: stage != "execute",
+			Container: containerOf(ctx.Runner, fullArgv, fullEnv)})
+	if call != "" {
+		util.EndCall(call, ctx.Say)
+		if proc != nil && proc["process_record"] != nil { // of the owner, which is over
+			proc["pid"] = proc["worker_pid"]
+			delete(proc, "worker_pid")
+			delete(proc, "process_record")
+		}
+	}
 	problem := ""
 	if settler != nil && err == nil && !util.Truthy(proc["timed_out"]) {
 		var until time.Time
@@ -242,6 +261,26 @@ func (b *BaseHarness) Run(ctx *Ctx, argv []string, stage string, o RunOpts) (M, 
 	}
 	proc["argv"] = toAny(b.SafeArgv(ctx, argv, hide))
 	return proc, nil
+}
+
+// containerOf is the container that an agent runs in, when the process that ajx
+// starts is only its docker client; nil: there is none.
+func containerOf(runner Runner, argv []string, env map[string]string) *util.LeftContainer {
+	if r, ok := runner.(interface{ WorkerContainer() (id, host string) }); ok {
+		if id, host := r.WorkerContainer(); id != "" {
+			return &util.LeftContainer{ID: id, Env: map[string]string{"DOCKER_HOST": host}}
+		}
+	}
+	if len(argv) == 5 && slices.Equal(argv[:4], []string{"docker", "start", "-a", "-i"}) {
+		in := &util.LeftContainer{ID: argv[4], Env: map[string]string{}}
+		for _, name := range []string{"DOCKER_HOST", "DOCKER_CONTEXT"} {
+			if env[name] != "" {
+				in.Env[name] = env[name]
+			}
+		}
+		return in
+	}
+	return nil
 }
 
 func toAny(items []string) []any {

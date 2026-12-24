@@ -501,7 +501,7 @@ class ParallelStopTest(unittest.TestCase):
                 self.assertEqual(len(_pids(self.pids)), 2, "the attempt that waited its turn must not start")
                 self.assertEqual((folder / "teardown-ran").read_text().count("teardown"), 2)
 
-    def stop_in_setup(self, setup, began="ws/*/setup-began"):
+    def stop_in_setup(self, setup, began="ws/**/setup-began"):
         proc = self.start(_trial(self.tmp, self.pids, parallel=2, cells=2, extra=setup))
         deadline = time.monotonic() + LIMIT
         while len(list(self.tmp.glob(began))) < 2:
@@ -553,7 +553,7 @@ class ParallelStopTest(unittest.TestCase):
         proc = self.start(_trial(self.tmp, self.pids, parallel=1, cells=1,
                                  extra='[[setup]]\nrun = "echo setup >> setup-began; sleep 55 | cat"\n'))
         deadline = time.monotonic() + LIMIT
-        while not list(self.tmp.glob("ws/*/setup-began")):
+        while not list(self.tmp.glob("ws/**/setup-began")):
             self.assertLess(time.monotonic(), deadline, "the setup command did not start")
             time.sleep(0.05)
         proc.send_signal(signal.SIGTERM)
