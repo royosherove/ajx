@@ -156,7 +156,7 @@ func SummaryMarkdown(result util.M) string {
 		noted += len(util.List(util.Get(r, "verification", "check_notes")))
 	}
 	if noted > 0 {
-		head = append(head, fmt.Sprintf("**%d note(s) on checks, see below**", noted))
+		head = append(head, fmt.Sprintf("**%d check(s) in doubt, see below**", noted))
 	}
 	for _, c := range util.Maps(result["cells"]) {
 		if target, ok := util.Num(c["target"]); ok && target < 1 {
@@ -228,7 +228,7 @@ func SummaryMarkdown(result util.M) string {
 			}
 			outcome = mdText(outcome, summaryText)
 			if n := len(util.List(v["check_notes"])); n > 0 { // their words are below the table
-				outcome += fmt.Sprintf(" (%d check(s) have a note)", n)
+				outcome += fmt.Sprintf(" (%d check(s) in doubt)", n)
 			}
 			line("| %s | %s | %s | %s | %s |", mdCode(r["run_id"]), outcome, checks, cleanup, report)
 			for _, note := range util.Strings(v["check_notes"]) {
@@ -258,7 +258,7 @@ func SummaryMarkdown(result util.M) string {
 
 		if len(notes) > 0 {
 			line("")
-			line("Notes on checks (the verdict stands, and can say something else than it seems to):")
+			line("Checks in doubt (the verdict stands, and can say something else than it seems to):")
 			line("")
 			if len(notes) > summaryFailed {
 				notes = notes[:summaryFailed:summaryFailed]

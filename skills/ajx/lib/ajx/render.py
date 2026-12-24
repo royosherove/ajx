@@ -275,6 +275,7 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
         "verification_scope": _verification_scope(verify, state),
         **({"checks_with_auth_errors": _auth_error_checks(verify, state)} if _auth_error_checks(verify, state) else {}),
         **({"checks_without_program": _checks_without_program(verify, state)} if _checks_without_program(verify, state) else {}),
+        **({"check_notes": verify["check_notes"]} if verify.get("check_notes") and not envcheck.was_cut(state) else {}),
         "journey_provenance": state.get("journey_provenance"),
         "narration_failure": state.get("narration_failure"),
         "reporter": {k: spec["reporter"].get(k) for k in ("harness", "model", "effort")},
@@ -618,6 +619,9 @@ def _refresh_verdict(run, verify, state):
     if _auth_error_checks(verify, state):
         run["checks_with_auth_errors"] = _auth_error_checks(verify, state)
     run.pop("checks_without_program", None)
+    run.pop("check_notes", None)
+    if verify.get("check_notes") and not envcheck.was_cut(state):
+        run["check_notes"] = verify["check_notes"]
     if _checks_without_program(verify, state):
         run["checks_without_program"] = _checks_without_program(verify, state)
     limitations, now_text = [], _verify_limitation({} if envcheck.was_cut(state) else verify)
@@ -759,6 +763,7 @@ def _cell_row(run_dir):
         "artifacts": profile_artifacts(run_dir),
         "attempts_at_once": execute.get("attempts_at_once"),
         "verify_auth_errors": len(auth_errors), "verify_without_program": len(_checks_without_program(verify, state)),
+        "check_notes": envcheck.check_notes(verify, state),
         "limitations": len(run.get("limitations") or []),
     }
 

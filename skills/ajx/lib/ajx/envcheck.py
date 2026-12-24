@@ -763,6 +763,18 @@ def without_program(verify):
     return names if isinstance(names, list) else []
 
 
+def in_doubt(record):
+    """How many checks have a note that makes their answer doubtful; record is verify.json or run.json."""
+    return max(0, len(record.get("check_notes") or []) - len(without_program(record)))
+
+
+def check_notes(verify, state):
+    """Those notes, "<check>: <note>" each. A program that was not found is told apart (without_program). None count
+    while a later check has not finished. The native CLI's envcheck.CheckNotes is the same rule."""
+    checks = verify.get("checks") if isinstance(verify, dict) and not was_cut(state) else None
+    return [f"{str(c.get('name') or '')[:120]}: {c['note']}" for c in checks or [] if isinstance(c, dict) and c.get("note")]
+
+
 def verdict_doubt(outcome, checks_with_auth_errors, state, verify=None):
     """What must stand beside a verified outcome wherever it is shown: checks that hit credential errors
     measured ajx's access, and checks that failed after a worker that did not end well judged only what it
@@ -773,10 +785,10 @@ def verdict_doubt(outcome, checks_with_auth_errors, state, verify=None):
     count = len(checks_with_auth_errors or [])
     problem = worker_problem(state) if outcome in ("failed", "partial") else None
     missing = len(without_program(verify or {}))
-    notes = len((verify or {}).get("check_notes") or []) - missing
+    notes = in_doubt(verify or {})
     return "; ".join(([f"{count} check(s) hit credential errors"] if count else [])
                      + ([f"{missing} check(s) did not find a program they need"] if missing else [])
-                     + ([f"{notes} check(s) have a note on what they saw"] if notes > 0 else []) + ([problem] if problem else []))
+                     + ([f"{notes} check(s) in doubt, see the note"] if notes > 0 else []) + ([problem] if problem else []))
 
 
 def teardown_summary(results, defined, ran):

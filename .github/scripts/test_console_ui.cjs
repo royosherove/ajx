@@ -125,6 +125,14 @@ test("Results keeps stricter failed-start and credential-error outcomes", () => 
   assert.match(ui.Results.outcome(s, r)[2], /credential errors/);
   v.auth_errors = [];
   assert.equal(ui.Results.outcome(s, r)[0], "good");
+  // a check in doubt: the verdict stands, and each place says it beside it
+  Object.assign(v, { in_doubt: 1, doubt: "1 check(s) in doubt, see the note" });
+  v.checks[0].note = "another program can have answered";
+  assert.deepEqual([...ui.Results.outcome(s, r)], ["warn", "verified 1/2 · 1 check(s) in doubt", "Verified: all 2 success checks passed. But 1 check(s) in doubt, see the note."]);
+  assert.equal(ui.verificationBadge(v).textContent, "Verified (1/2) · 1 check(s) in doubt");
+  assert.match(ui.verificationBadge(v).className, /warn/);
+  assert.match(ui.Live.verify(s, r).textContent, /In doubt: another program can have answered/);
+  delete v.in_doubt; delete v.doubt; delete v.checks[0].note;
   v.outcome = "worker_failed";
   r.result = { timed_out: true };
   assert.equal(ui.Results.outcome(s, r)[0], "warn");

@@ -124,7 +124,7 @@ func resultsDoc(path string) (int, util.M, error) {
 		doc["index"] = "index.html"
 	}
 	runs := []any{}
-	finished, verified, ready, attention := 0, 0, 0, 0
+	finished, verified, doubtful, ready, attention := 0, 0, 0, 0, 0
 	for _, s := range util.Maps(status["runs"]) {
 		dir := util.S(s["dir"])
 		state, problems := runState(s)
@@ -217,7 +217,7 @@ func resultsDoc(path string) (int, util.M, error) {
 		if notes := util.Strings(s["check_notes"]); len(notes) > 0 { // beside the verdict, which stands
 			run["check_notes"] = s["check_notes"]
 			for _, note := range notes {
-				problems = append(problems, "check "+cut(note, resultsNoteMax))
+				problems = append(problems, "in doubt: check "+cut(note, resultsNoteMax))
 			}
 		}
 		if len(problems) > resultsProblems {
@@ -232,6 +232,9 @@ func resultsDoc(path string) (int, util.M, error) {
 		}
 		if s["verified"] == "succeeded" && len(util.List(s["checks_with_auth_errors"])) == 0 && len(util.List(s["checks_without_program"])) == 0 {
 			verified++
+			if len(util.List(s["check_notes"])) > 0 {
+				doubtful++
+			}
 		}
 		if run["review_status"] == "ready" {
 			ready++
@@ -239,7 +242,11 @@ func resultsDoc(path string) (int, util.M, error) {
 		runs = append(runs, run)
 	}
 	doc["runs"] = runs
-	summary := fmt.Sprintf("%d of %d runs finished; %d verified; %d reports ready", finished, len(runs), verified, ready)
+	beside := ""
+	if doubtful > 0 {
+		beside = fmt.Sprintf(" (%d in doubt)", doubtful)
+	}
+	summary := fmt.Sprintf("%d of %d runs finished; %d verified%s; %d reports ready", finished, len(runs), verified, beside, ready)
 	if attention == 1 {
 		summary += "; 1 needs attention"
 	} else if attention > 1 {

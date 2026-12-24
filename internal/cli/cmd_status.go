@@ -457,7 +457,7 @@ func readRun(d string) (runRow, []string, error) {
 		row.verified += fmt.Sprintf(" (%d check(s) could not be made)", n)
 	}
 	if len(notes) > 0 && row.outcome != "check_cut" {
-		row.verified += "; check " + util.Clip(notes[0], 400)
+		row.verified += "; in doubt: check " + util.Clip(notes[0], 400)
 		if len(notes) > 1 {
 			row.verified += fmt.Sprintf(" (and %d more: verify.json)", len(notes)-1)
 		}

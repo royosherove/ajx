@@ -77,13 +77,16 @@
     return runStage(run, name).status || null;
   }
 
+  // Checks whose answer can say something else than it seems to (another program can have answered). The verdict stands.
+  const inDoubt = (verify) => (verify && verify.in_doubt ? ` · ${verify.in_doubt} check(s) in doubt` : "");
+
   function verificationBadge(verify) {
     if ((verify.auth_errors || []).length) return h("span", { class: "badge warn", text: `Not verified: credential errors (${verify.passed}/${verify.total})` });
     const cls = { succeeded: "good", partial: "warn", failed: "bad", worker_failed: "warn", check_cut: "warn" }[verify.outcome] || "";
     const label = { succeeded: "Verified", partial: "Some checks failed", failed: "Checks failed", not_run: verify.total ? "Could not check" : "No checks",
                     worker_failed: "Not verified: the worker failed", check_cut: "Not verified: the last check has not finished" }[verify.outcome] || verify.outcome;
     const gone = (verify.without_program || []).length > 0;
-    return h("span", { class: "badge " + (gone && cls === "good" ? "warn" : cls), text: `${label} (${verify.passed}/${verify.total})${gone ? " · program not found" : ""}` });
+    return h("span", { class: "badge " + ((gone || verify.in_doubt) && cls === "good" ? "warn" : cls), text: `${label} (${verify.passed}/${verify.total})${gone ? " · program not found" : ""}${inDoubt(verify)}` });
   }
 
   function verificationWarning(verify) {
@@ -2946,9 +2949,9 @@
       let out;
       const err = r.stages.find((x) => x.status === "error"), v = r.verify;
       const auth = Boolean(v && (v.auth_errors || []).length);
-      const checks = !v || v.outcome === "not_run" && !v.total ? "" : v.outcome === "not_run" ? "could not check" : v.outcome === "check_cut" ? "last check not finished" : auth ? `credential errors ${v.passed}/${v.total}` : (v.outcome === "succeeded" ? `verified ${v.passed}/${v.total}` : `checks ${v.passed}/${v.total}`) + ((v.without_program || []).length ? " · program not found" : "");
+      const checks = !v || v.outcome === "not_run" && !v.total ? "" : v.outcome === "not_run" ? "could not check" : v.outcome === "check_cut" ? "last check not finished" : auth ? `credential errors ${v.passed}/${v.total}` : (v.outcome === "succeeded" ? `verified ${v.passed}/${v.total}` : `checks ${v.passed}/${v.total}`) + ((v.without_program || []).length ? " · program not found" : "") + inDoubt(v);
       if (r.never_ran) out = { tone: "bad", text: "never ran" };
-      else if (r.complete && !err) out = { tone: auth || v && (["failed", "partial", "worker_failed", "check_cut"].includes(v.outcome) || v.outcome === "not_run" && v.total) ? "warn" : "ok",
+      else if (r.complete && !err) out = { tone: auth || v && (v.in_doubt || ["failed", "partial", "worker_failed", "check_cut"].includes(v.outcome) || v.outcome === "not_run" && v.total) ? "warn" : "ok",
                                                    text: ["finished", v && v.outcome === "worker_failed" ? "the worker failed" : "", checks].filter(Boolean).join(" · ") };
       else if (r.execute.interrupted) out = { tone: "warn", text: r.complete ? "stopped; report written" : "stopped; resume to write the report" };
       else if (err) out = { tone: "bad", text: `error in ${err.name}` };
@@ -3002,6 +3005,7 @@
       const unsure = verified.filter((r) => (r.verify.auth_errors || []).length || (r.verify.without_program || []).length && r.verify.outcome !== "worker_failed"), sure = verified.filter((r) => !unsure.includes(r));
       const passed = sure.filter((r) => r.verify.outcome === "succeeded").length;
       const dead = sure.filter((r) => r.verify.outcome === "worker_failed").length, open = sure.filter((r) => r.verify.outcome === "not_run").length, failed = sure.length - passed - dead - open;
+      const noted = verified.filter((r) => r.verify.in_doubt).length;
       const reporting = started.filter((r) => REPORTING.includes(cur(r)));
       const reporter = m.reporter || {}, rep = reporter.cli || (m.workers.find((w) => (harnessOf(s, w.cli) || {}).reporter) || { cli: "claude-code" }).cli;
       const analysisFailed = started.filter((r) => stageStatus(r, "extract") === "error");
@@ -3017,10 +3021,10 @@
             : `prompt · ${C.plural((t.materials || []).length, "material")} · ${t.fixture ? "starting files" : "no starting files"}`,
             preparing.length ? "sending" : "same for all", preparing.length ? "b" : "m", preparing.length > 0),
           zNode("Success checks", checking.length ? `running for ${ids(checking)}`
-            : verified.length ? `${passed} of ${C.plural(verified.length, "attempt")} verified` + (inside ? ` · ${inside} inside its environment` : "")
+            : verified.length ? `${passed} of ${C.plural(verified.length, "attempt")} verified` + (noted ? ` · ${noted} in doubt` : "") + (inside ? ` · ${inside} inside its environment` : "")
               : nc ? `${C.plural(nc, "check")} · after the worker stops` + (inside ? ` · ${inside} inside its environment` : "") : "none: results unverified",
-            checking.length ? "checking" : failed ? "failed" : dead ? "worker failed" : open ? "could not check" : unsure.length ? "in doubt" : verified.length ? "passed" : nc ? "after" : "none",
-            checking.length ? "b" : failed ? "r" : dead || open || unsure.length ? "a" : verified.length ? "g" : nc ? "m" : "r", checking.length > 0),
+            checking.length ? "checking" : failed ? "failed" : dead ? "worker failed" : open ? "could not check" : unsure.length || noted ? "in doubt" : verified.length ? "passed" : nc ? "after" : "none",
+            checking.length ? "b" : failed ? "r" : dead || open || unsure.length || noted ? "a" : verified.length ? "g" : nc ? "m" : "r", checking.length > 0),
           zNode("Reporter", reporting.length ? `${DOING[cur(reporting[0])]} · ${ids(reporting)}`
             : `${harnessLabel(s, rep)}${reporter.cli ? "" : " (automatic)"} · ${reporter.model || "agent default"}`,
             reporting.length ? "reporting" : analysisFailed.length ? "failed" : "after", reporting.length ? "b" : analysisFailed.length ? "r" : "m", reporting.length > 0),
@@ -3311,7 +3315,8 @@
       else if (v) {
         body.push(verificationBadge(v), verificationWarning(v),
           h("ul", { class: "lv-steps" }, (v.checks || []).map((c) => step(c.passed ? "ok" : "bad", c.name || "check", "",
-            c.detail ? h("div", { class: "tiny muted lv-detail", text: c.detail }) : null,
+            c.note ? h("div", { class: "small rs-doubt", text: "In doubt: " + c.note }) : null,
+            c.detail && !c.note ? h("div", { class: "tiny muted lv-detail", text: c.detail }) : null,
             recorded && inside && c.location === "environment" ? h("div", { class: "tiny muted", text: "ran inside its environment" }) : null))));
       } else if (status === "error" || status === "interrupted") {
         body.push(h("ul", { class: "lv-steps" }, step(stageTone(status), "Checks", status === "error" ? "failed to run; see the error above" : "were interrupted")));
@@ -3603,7 +3608,7 @@
   function verifyText(v) {
     if (!v) return [h("span", { class: "muted", text: "Runs after the worker stops." })];
     return [verificationBadge(v), verificationWarning(v),
-      h("ul", { class: "list small" }, v.checks.map((c) => h("li", {}, c.passed ? "\u2713 " : "\u2717 ", c.name)))];
+      h("ul", { class: "list small" }, v.checks.map((c) => h("li", {}, c.passed ? "\u2713 " : "\u2717 ", c.name, c.note ? h("div", { class: "rs-doubt", text: "In doubt: " + c.note }) : null)))];
   }
 
   function cleanupText(r) {
@@ -3939,7 +3944,13 @@
     });
 
     // ---------------------------------------------------------------- the verified outcome
-    function outcome(s, r) {  // [tone, short, sentence]
+    function outcome(s, r) {  // [tone, short, sentence]; a check in doubt stands beside each verdict of the checks
+      const [tone, short, sentence] = verdict(s, r), v = r.verify;
+      if (!v || !v.in_doubt || v.outcome === "check_cut") return [tone, short, sentence];
+      return [tone === "good" ? "warn" : tone, short + inDoubt(v), sentence.includes("in doubt") ? sentence : `${sentence} But ${v.in_doubt} check(s) in doubt, see the note.`];
+    }
+
+    function verdict(s, r) {
       const v = r.verify, res = r.result || {}, ver = stageStatus(r, "verify");
       if (isCopy(r) && !v) return ["warn", "a copy", "Not verified here: this is a copy, and the attempt belongs to the folder it was copied from."];
       if (r.abandoned && !v) return ["warn", "abandoned", `Not verified: the ajx that ran this attempt is gone, and ${r.abandoned.short}.`];
@@ -3985,7 +3996,8 @@
         checks.length ? h("ul", { class: "rs-checks" }, checks.map((c) => h("li", { class: c.passed ? "rs-pass" : "rs-fail" },
           h("span", { class: "rs-ck", "aria-hidden": "true", text: c.passed ? "✓" : c.not_made ? "?" : "×" }), h("span", { class: "rs-sr", text: c.passed ? "Passed: " : c.not_made ? "Not made: " : "Failed: " }),
           h("span", { text: c.name || "check" }),
-          (!c.passed || c.no_program) && c.detail ? h("span", { class: "tiny rs-cd", text: c.detail }) : null,
+          c.note ? h("span", { class: "small rs-doubt", text: "In doubt: " + c.note }) : null,
+          (!c.passed || c.no_program) && c.detail && !c.note ? h("span", { class: "tiny rs-cd", text: c.detail }) : null,
           v && (v.auth_errors || []).map(String).includes(String(c.name)) ? h("span", { class: "tiny rs-cd rs-cred", text: "hit credential errors" }) : null,
           recorded && inside && inside < checks.length && c.location === "environment" ? h("span", { class: "tiny rs-cd", text: "ran inside its environment" }) : null))) : null,
         null);
@@ -4083,7 +4095,7 @@
 
     function compareCard(s, runs) {
       const labels = labelsInOrder(runs.map((r) => r.journey));
-      const verified = runs.filter((r) => outcome(s, r)[0] === "good").length;  // never one with credential errors or that could not start
+      const verified = runs.filter((r) => verdict(s, r)[0] === "good").length, noted = runs.filter((r) => verdict(s, r)[0] === "good" && r.verify.in_doubt).length;  // never one with credential errors or that could not start
       const recon = runs.filter((r) => (provenance(r) || {}).kind === "reconstruction").length;
       const head = h("tr", {},
         h("th", { scope: "col", text: "Attempt" }), h("th", { scope: "col", text: "Worker" }), h("th", { scope: "col", text: "Model" }),
@@ -4116,7 +4128,7 @@
       return h("section", { class: "card rs-cmp", "aria-label": "Compare the attempts" },
         h("div", { class: "row spread" }, h("h2", { class: "rs-h", text: "Compare the attempts" }),
           s.output.index ? link(s.output.index, "Open the matrix overview (index.html)") : null),
-        h("p", { class: "small muted rs-sum", text: `${plural(runs.length, "attempt")} · ${verified} verified${recon ? ` · ${recon} with a reconstructed journey` : ""}` }),
+        h("p", { class: "small muted rs-sum", text: `${plural(runs.length, "attempt")} · ${verified} verified${noted ? ` (${noted} in doubt)` : ""}${recon ? ` · ${recon} with a reconstructed journey` : ""}` }),
         h("div", { class: "rs-scroll" }, h("table", { class: "rs-tab" }, h("thead", {}, head), h("tbody", {}, rows))),
         h("p", { class: "note", text: "One row per attempt, grouped by worker and model. The verified outcome comes from the success checks. "
           + "Label counts come from each journey and asks from the reporter model's reading of it: evidence-linked observations, not scores. "

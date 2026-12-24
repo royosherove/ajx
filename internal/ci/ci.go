@@ -869,7 +869,7 @@ func (s *Session) evaluate() (string, int, []util.M) {
 				util.M{"run_id": r.ID, "cell": r.Cell}))
 		}
 		for _, note := range r.Notes {
-			reasons = append(reasons, reason("check_note", SevWarning, r.ID+": check "+util.OneLine(note, 600), util.M{"run_id": r.ID, "cell": r.Cell}))
+			reasons = append(reasons, reason("check_note", SevWarning, r.ID+": in doubt: check "+util.OneLine(note, 600), util.M{"run_id": r.ID, "cell": r.Cell}))
 		}
 		if r.OutputLost != "" {
 			reasons = append(reasons, reason("transcript_incomplete", SevWarning, r.ID+": "+r.OutputLost, util.M{"run_id": r.ID, "cell": r.Cell}))

@@ -1417,8 +1417,8 @@ func VerdictDoubt(outcome any, checksWithAuthErrors int, verify, state M) string
 	if missing > 0 {
 		parts = append(parts, fmt.Sprintf("%d check(s) did not find a program they need", missing))
 	}
-	if notes := len(util.List(verify["check_notes"])) - missing; notes > 0 {
-		parts = append(parts, fmt.Sprintf("%d check(s) have a note on what they saw", notes))
+	if notes := InDoubt(verify); notes > 0 {
+		parts = append(parts, fmt.Sprintf("%d check(s) in doubt, see the note", notes))
 	}
 	if outcome == "failed" || outcome == "partial" {
 		if problem := WorkerProblem(state); problem != "" {
@@ -1441,6 +1441,12 @@ func CheckNotes(verify, state M) (notes []string) {
 		}
 	}
 	return notes
+}
+
+// InDoubt is how many checks have such a note; what holds check_notes is
+// verify.json or run.json, which has nothing of checks that do not count.
+func InDoubt(record M) int {
+	return max(0, len(util.List(record["check_notes"]))-len(util.List(record["checks_without_program"])))
 }
 
 // errTypeName is the Python exception class name a typed error reports

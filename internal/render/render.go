@@ -760,6 +760,9 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 	if names := checksWithoutProgram(verify, state); len(names) > 0 {
 		run["checks_without_program"] = names
 	}
+	if notes := util.List(verify["check_notes"]); len(notes) > 0 && !envcheck.WasCut(state) {
+		run["check_notes"] = notes
+	}
 	if err := declare(run, runDir, tel); err != nil {
 		return nil, err
 	}
@@ -1224,8 +1227,12 @@ func refreshVerdict(run, verify, state M) bool {
 	run["verification_scope"] = verificationScope(verify, state)
 	delete(run, "checks_with_auth_errors")
 	delete(run, "checks_without_program")
+	delete(run, "check_notes")
 	if names := checksWithoutProgram(verify, state); len(names) > 0 {
 		run["checks_without_program"] = names
+	}
+	if notes := util.List(verify["check_notes"]); len(notes) > 0 && !envcheck.WasCut(state) {
+		run["check_notes"] = notes
 	}
 	names := authErrorChecks(verify, state)
 	if len(names) > 0 {
@@ -1470,6 +1477,10 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 	if text := util.OrStr(TeardownProblems[util.S(teardown)], CleanupLeft(runDir, state)); text != "" {
 		notConfirmed = text
 	}
+	noted := []any{}
+	for _, note := range envcheck.CheckNotes(verify, state) {
+		noted = append(noted, note)
+	}
 	row := M{
 		"run_id": util.Or(run["run_id"], filepath.Base(runDir)), "dir": filepath.Base(runDir),
 		"harness":         agent["harness_name"],
@@ -1495,6 +1506,7 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 		"artifacts":          ProfileArtifacts(runDir),
 		"attempts_at_once":   rec(state["execute"])["attempts_at_once"],
 		"verify_auth_errors": int64(authErrors), "verify_without_program": int64(len(checksWithoutProgram(verify, state))),
+		"check_notes": noted,
 		"limitations": int64(len(util.List(run["limitations"]))),
 	}
 	for k, v := range profiles {

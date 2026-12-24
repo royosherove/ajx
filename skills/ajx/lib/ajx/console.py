@@ -1434,9 +1434,10 @@ def _run_view(spec, out, rid, planned, feed_limit):
             # when a later check was cut, the earlier ones do not count, nor does what they met
             "auth_errors": [] if envcheck.was_cut(st) else verify.get("checks_with_auth_errors") or [],
             "doubt": envcheck.verdict_doubt(verify.get("outcome"), verify.get("checks_with_auth_errors"), st, verify) or None,
-            "without_program": [] if envcheck.was_cut(st) else envcheck.without_program(verify), "worker_problem": envcheck.worker_problem(st) or "",
+            "without_program": [] if envcheck.was_cut(st) else envcheck.without_program(verify),
+            "in_doubt": len(envcheck.check_notes(verify, st)), "worker_problem": envcheck.worker_problem(st) or "",
             "checks": [{"name": c.get("name"), "passed": c.get("passed"), "detail": _clip(c.get("detail"), 400),
-                        "not_made": bool(c.get("not_made")), "no_program": bool(c.get("no_program")), "location": c.get("location") or (c.get("definition") or {}).get("location")}
+                        "not_made": bool(c.get("not_made")), "no_program": bool(c.get("no_program")), "note": _clip(c.get("note"), 400) or None, "location": c.get("location") or (c.get("definition") or {}).get("location")}
                        for c in ([] if envcheck.was_cut(st) else verify.get("checks") or [])]},
         "teardown": teardown, "still_running": (st.get("teardown") or {}).get("still_running") or [],
         "teardown_commands": [{"cmd": _clip(c.get("cmd"), 200), "exit_code": c.get("exit_code"),

@@ -653,3 +653,6 @@ body:has(#tab-plan:not([hidden]) .cp-bar) .toast { left: 24px; right: auto; bott
 .rs-page .rs-tab tbody th, .rs-page .rs-tab thead th:first-child { position: sticky; left: 0; z-index: 1; background: var(--paper) }
 .rs-page .rs-tab tbody tr:hover > th { background: #f6f9fd }
 .rs-page .rs-cd.rs-cred { color: var(--amber); font-weight: 600 }
+
+/* a check whose answer can say something else than it seems to: beside the verdict, not in small print */
+.rs-doubt { flex-basis: 100%; margin: 2px 0 4px; padding: 6px 10px; border-left: 3px solid var(--amber); border-radius: 4px; background: var(--amber-soft); color: var(--ink, #16233a); overflow-wrap: anywhere }

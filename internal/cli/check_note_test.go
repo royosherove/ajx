@@ -35,7 +35,7 @@ func TestCIAndResultsSayWhatMakesACheckDoubtful(t *testing.T) {
 		data, _ := os.ReadFile(filepath.Join(out, name))
 		return string(data)
 	}
-	if code != 0 || !strings.Contains(said, "ci: decision passed\nci:   check_note: demo-r1: check page answers: port ") || !strings.Contains(said, words) {
+	if code != 0 || !strings.Contains(said, "ci: decision passed\nci:   check_note: demo-r1: in doubt: check page answers: port ") || !strings.Contains(said, words) {
 		t.Fatalf("exit=%d\n%s\n%s", code, said, stderr)
 	}
 	result := util.ReadMap(filepath.Join(out, "ci-result.json"))
@@ -44,14 +44,14 @@ func TestCIAndResultsSayWhatMakesACheckDoubtful(t *testing.T) {
 		!strings.Contains(util.Compact(one["check_notes"]), words) || !strings.Contains(util.Compact(one["checks"]), `"note":"port `) {
 		t.Errorf("result: %s\n%s", util.Compact(reasons), util.Compact(one))
 	}
-	if junit := read("junit.xml"); !strings.Contains(junit, "\nnote: check page answers: port ") || strings.Contains(junit, "<failure") {
+	if junit := read("junit.xml"); !strings.Contains(junit, "check page answers: passed (in doubt)\n") || strings.Contains(junit, "<failure") {
 		t.Errorf("junit:\n%s", junit)
 	}
-	if md := read("ci-summary.md"); !strings.Contains(md, " · **1 note(s) on checks, see below**\n") || !strings.Contains(md, "| passed (1 check(s) have a note) |") || !strings.Contains(md, "does not say this again\n") || strings.Count(md, words) != 1 {
+	if md := read("ci-summary.md"); !strings.Contains(md, " · **1 check(s) in doubt, see below**\n") || !strings.Contains(md, "| passed (1 check(s) in doubt) |") || !strings.Contains(md, "does not say this again\n") || strings.Count(md, words) != 1 {
 		t.Errorf("summary:\n%s", md)
 	}
 	code, said, _ = run(t, "results", out)
-	if code != 0 || !strings.Contains(said, "1 verified; 1 reports ready; 1 needs attention.") || !strings.Contains(said, "  ! check page answers: port ") {
+	if code != 0 || !strings.Contains(said, "1 verified (1 in doubt); 1 reports ready; 1 needs attention.") || !strings.Contains(said, "  ! in doubt: check page answers: port ") {
 		t.Errorf("results: exit=%d\n%s", code, said)
 	}
 	for _, command := range []string{"results", "status"} {

@@ -689,8 +689,8 @@ Reason codes: `invalid_config`, `output_not_fresh`, `not_ready`, `locked`,
 `interrupted`, `run_error`, `incomplete`, `run_missing`, `stage_error`,
 `verification_missing`, `verification_cut`, `verification_untrusted`, `worker_failed`, `verification_failed`
 (warning), `check_errors_hidden` (warning), `check_failure_passed_over` (warning),
-`check_program_missing` (warning), `check_note` (warning: what a check saw can make its answer say something else than it
-seems to, for example that a program from before the attempt can have answered it; the decision stands), `success_rate_below_target`, `insufficient_evidence`,
+`check_program_missing` (warning), `check_note` (warning: a check is in doubt, its answer can say something else than it
+seems to, for example because a program from before the attempt can have answered it; the decision stands), `success_rate_below_target`, `insufficient_evidence`,
 `insufficient_repetitions`, `no_checks`, `cleanup_not_confirmed`, `still_running`,
 `reporting_incomplete`, `artifact_write_error`.
 
@@ -714,7 +714,7 @@ One `testsuites` document with two suites:
 - `ajx.<trial-id>.runs`: one test case per planned attempt (`classname`
   `ajx.<trial-id>.<cell>`, name the run ID, time the worker's wall clock). A
   failed verification is a `<failure>`; an attempt without a trustworthy outcome
-  is an `<error>`. `<system-out>` lists the checks, the notes on them, stage errors, cleanup status
+  is an `<error>`. `<system-out>` lists the checks, those in doubt with the reason, stage errors, cleanup status
   and the report's path.
 - `ajx.<trial-id>.acceptance`: one test case per cell's success-rate target, plus
   "verification checks defined", "cleanup confirmed" and "evaluation completed".
@@ -732,7 +732,7 @@ and messages are cut to one line and escaped, so reported text cannot add
 links, HTML, images, issue or commit references or `@mentions`. The escaping
 puts invisible characters into such text: copy commands, paths and numbers
 from `asks.md` and `ci-result.json`, not from the summary. It lists at most 25 attempts, 12
-reasons, 12 failed checks, 12 notes on checks and 5 asks, and is cut at 60,000 bytes so that it
+reasons, 12 failed checks, 12 checks in doubt and 5 asks, and is cut at 60,000 bytes so that it
 fits a comment. `ci-result.json` has every attempt, reason and check; each
 run's `asks.md` has its asks.
 

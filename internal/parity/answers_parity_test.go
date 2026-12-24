@@ -2,6 +2,8 @@ package parity
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -329,6 +331,53 @@ esac
 		said, _ := ajx(which, strings.Fields(strings.ReplaceAll(again, "'", ""))...)
 		if left, _ := ajx(which, "status", "trial.toml"); !here(dir+"cleaned") || strings.Contains(left, "NOT CONFIRMED") || strings.Contains(left, "abandoned") {
 			t.Errorf("%s: %s\n%s\n%s", which, again, said, left)
+		}
+	}
+}
+
+// A check in doubt (a program from before the attempt answered it) is told
+// beside the verdict in every place that shows the verdict, in the same words.
+// Without such a check none of them says it.
+func TestParityADoubtStandsBesideEachVerdict(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) }))
+	defer server.Close()
+	for _, doubt := range []bool{true, false} {
+		base, py, gov, _ := demoCopies(t, func(base, dir string) {
+			outTrial(t, dir)
+			if doubt {
+				trial, _ := os.ReadFile(filepath.Join(dir, "trial.toml"))
+				put(t, filepath.Join(dir, "trial.toml"), strings.Replace(string(trial), "[[verify]]",
+					"[[verify]]\nname = \"page\"\ntype = \"http\"\nurl = \""+server.URL+"/\"\n[[verify]]", 1))
+			}
+		})
+		for i, which := range []string{"py", "go"} {
+			dir := []string{py, gov}[i]
+			trial, run := filepath.Join(dir, "trial.toml"), filepath.Join(dir, "out", "runs", "demo-r1")
+			said := map[string]string{"run": runCLI(t, which, base, "run", trial, "--no-synthesis").stdout}
+			said["status"] = runCLI(t, which, base, "status", trial).stdout
+			said["console since"] = runCLI(t, which, base, "console", "since", trial).stdout
+			runCLI(t, which, base, "export", trial, "--run", "demo-r1", "--dest", filepath.Join(dir, "copy"))
+			runCLI(t, which, base, "export", trial, "--run", "demo-r1", "--ask", "ASK-001", "--format", "issue", "--dest", filepath.Join(dir, "issue"))
+			for _, path := range []string{filepath.Join(dir, "out", "index.html"), filepath.Join(dir, "out", "matrix.md"), filepath.Join(dir, "out", "matrix.json"),
+				filepath.Join(run, "report.html"), filepath.Join(run, "pretty-journey.html"), filepath.Join(run, "asks.md"), filepath.Join(run, "run.json"),
+				filepath.Join(dir, "copy", "report.html"), filepath.Join(dir, "copy", "journey.html"), filepath.Join(dir, "copy", "asks.md"),
+				filepath.Join(dir, "issue", "ASK-001-issue.md")} {
+				text, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				said[strings.TrimPrefix(path, dir)] = string(text)
+			}
+			for _, page := range []string{"/out/index.html", "/out/runs/demo-r1/report.html", "/out/runs/demo-r1/pretty-journey.html"} {
+				if strings.Contains(said[page], `<span class="badge warn">1 check(s) in doubt</span>`) != doubt {
+					t.Errorf("%s: %s: the badge beside the verdict: want %v", which, page, doubt)
+				}
+			}
+			for place, text := range said {
+				if strings.Contains(text, "in doubt") != doubt {
+					t.Errorf("%s: %s: in doubt: want %v\n%.1500s", which, place, doubt, text)
+				}
+			}
 		}
 	}
 }

@@ -134,7 +134,7 @@ class ShellChecksTest(unittest.TestCase):
 
     def test_it_stands_beside_the_verdict(self):
         verify = {"checks_without_program": ["a"], "check_notes": ["a: x", "b: y"]}
-        self.assertEqual("1 check(s) did not find a program they need; 1 check(s) have a note on what they saw",
+        self.assertEqual("1 check(s) did not find a program they need; 1 check(s) in doubt, see the note",
                          envcheck.verdict_doubt("failed", [], {}, verify))
 
 

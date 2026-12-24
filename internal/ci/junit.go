@@ -113,10 +113,13 @@ func JUnit(result util.M) string {
 			if util.Truthy(c["no_program"]) {
 				mark += " (a program that it needs was not found)"
 			}
+			if c["note"] != nil {
+				mark += " (in doubt)"
+			}
 			outLines = append(outLines, fmt.Sprintf("check %s: %s", util.Str(c["name"]), mark))
 		}
 		for _, note := range util.Strings(ver["check_notes"]) {
-			outLines = append(outLines, "note: check "+note)
+			outLines = append(outLines, "in doubt: check "+note)
 		}
 		for _, e := range util.Maps(r["stage_errors"]) {
 			outLines = append(outLines, fmt.Sprintf("stage %s error: %s", util.Str(e["stage"]), util.Str(e["error"])))
