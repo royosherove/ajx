@@ -1088,6 +1088,7 @@ Repeat the ajx command after it. What is owed then runs there, with the first pa
 before `cp` when a container's user made files that you cannot read, and first moves aside what is at that place. ajx itself
 copies, moves and removes nothing for this, and leaves that folder, with all that the commands write, to you: delete it when
 you need it no more. A folder there that lacks files of the saved one, or has fewer than the last command left, is not used.
+A cleanup that is confirmed is not run again from the reports, unless the trial has a command now that this attempt never ran.
 In a copy of the trial folder (`cp -r`) nothing owed runs: the first place belongs to the folder it was copied from. A
 `file_exists` or `http` check runs no command, so it is asked without this. (With a `workspace_root` inside your project the first place
 lies in it as well, and tools that look above find your files there, as they did when the attempt was made: use one outside.) For a cleanup there is the other way as well:
