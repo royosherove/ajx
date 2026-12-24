@@ -1126,7 +1126,7 @@ func TestCleanupTakesTheCellThatRanAndNeverAnotherEnvironment(t *testing.T) {
 	for _, edit := range [][]string{{"backend = \"local\"", "backend = \"local\"\ntools = [{ name = \"sh\", argv = [\"sh\"] }]"},
 		{"[environments.local]", "[environments.new]", "environment = \"local\"", "environment = \"new\""}} {
 		_, err := cleanup(edit...)
-		for _, words := range []string{"ran in the environment profile 'local'", "nothing was cleaned up", "Put ", " back", "--end-left-worker"} {
+		for _, words := range []string{"ran in the environment profile 'local'", "nothing was cleaned up", "Put ", " back"} {
 			if err == nil || !strings.Contains(err.Error(), words) {
 				t.Errorf("%v: %v lacks %q", edit, err, words)
 			}

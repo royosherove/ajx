@@ -499,6 +499,20 @@ func TrialRefused(err error) bool {
 	return err != nil && !errors.As(err, &worker)
 }
 
+// MadeOtherwise: a run would refuse this attempt because its cell, profile or prompt is
+// another one now, by the digest that the attempt keeps. An older ajx kept no other
+// record of the values of the cell's env. sp is the whole trial, not its cleanup.
+func MadeOtherwise(sp M, runID string) bool {
+	plan, _ := spec.RunPlan(sp, nil)
+	for _, it := range plan {
+		if fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep) == runID {
+			_, err := loadRun(sp, it.Cell, it.Rep, nil, true)
+			return err != nil
+		}
+	}
+	return false
+}
+
 // DoctorOutputError is OutputError without CheckStart, which doctor asks by itself.
 func DoctorOutputError(sp M) error {
 	_, err := inspectMatrix(sp, MatrixOpts{})
@@ -556,7 +570,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		}
 		for _, run := range runs {
 			run.changed = changed
-			if recovery && changed == "" && !hasCell(sp, util.Str(run.Cell["id"])) { // no change above, but the values of its env are on no record
+			if recovery && changed == "" && run.cellGone { // no change above, but the values of its env are on no record
 				run.changed = run.otherValues()
 			}
 			if recovery && run.changed == "" && run.Auth != nil {

@@ -728,7 +728,7 @@ class EnvironmentLifecycleTests(unittest.TestCase):
             for changed in (before.replace('backend = "local"', 'backend = "local"\ntools = [{ name = "sh", argv = ["sh"] }]'),
                             before.replace("[environments.local]", "[environments.new]").replace('environment = "local"', 'environment = "new"')):
                 trial.write_text(changed)
-                with self.assertRaisesRegex(specmod.SpecError, "ran in the environment profile 'local'.*nothing was cleaned up.*Put .* back.*--end-left-worker"):
+                with self.assertRaisesRegex(specmod.SpecError, "ran in the environment profile 'local'.*nothing was cleaned up.*Put .* back"):
                     cleanup()
             # An older ajx kept no cell with the attempt, and its plan can have lost it. The environment record still names the profile.
             state = json.loads(run.state_path.read_text())

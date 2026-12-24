@@ -45,6 +45,8 @@ func (r *Run) valuesProblem(stages []string) error {
 	put := "Put the values back as they were when the attempt ran"
 	if spec.CannotTell(why) {
 		put = "Put " + filepath.Base(util.S(r.Spec["path"])) + " back exactly as it was when the attempt ran"
+	} else if r.cellGone {
+		put = "Put it back as it was when the attempt ran"
 	}
 	put += ", and repeat this command; then change them again. Or remove"
 	if !spec.CanPutBack(why) {
@@ -179,7 +181,11 @@ func (r *Run) leftBehind(ctx *plugin.Ctx) (left string, answered bool) {
 }
 
 func (r *Run) otherValues() string {
-	return spec.ValuesChange(r.Spec, r.Cell, util.Map(r.State["command_values"]), r.RunDir)
+	why := spec.ValuesChange(r.Spec, r.Cell, util.Map(r.State["command_values"]), r.RunDir)
+	if why != "" && r.cellGone && !spec.CannotTell(why) { // not which value it is: that of its own env went with it
+		return "its cell is gone from " + filepath.Base(util.S(r.Spec["path"])) + ", and without it its variables are not the same"
+	}
+	return why
 }
 
 func cleanupStages(state M) string {

@@ -338,10 +338,17 @@ def _planned_cell(out, cid):
         return None
 
 
-def _end_only_worker(spec):
-    """The way that needs nothing of the trial."""
+def _end_only_worker(spec, run_dir):
+    """The way that needs nothing of the trial; "" when it knows of no worker of this attempt: it has ended, or an older
+    ajx kept no note of it."""
+    try:
+        token = inputfiles._dict(read_json(run_dir / "execute.process.json", {})).get("token")
+    except (OSError, ValueError):
+        token = None
+    if not isinstance(token, str) or not token or not worker_owner.left_files(token=token):
+        return ""
     out, own = spec["trial"]["output_dir"], spec.get("_own_output_dir")
-    return ("To end only its worker: `ajx run <trial> --end-left-worker" + (f" --output {shlex.quote(str(out))}" if own and own != out else "") + "`")
+    return (" To end only its worker: `ajx run <trial> --end-left-worker" + (f" --output {shlex.quote(str(out))}" if own and own != out else "") + "`")
 
 
 def as_ran(spec, cell, run_dir, state):
@@ -369,12 +376,14 @@ def as_ran(spec, cell, run_dir, state):
         except Exception as exc:  # noqa: BLE001 - a plugin that is gone, or a damaged record
             if len(others) == len(spec["cells"]):   # the cell is gone
                 raise specmod.SpecError(f"{run_dir.name}: the trial file has neither its cell nor what that ran with any more ({exc.args[0] if exc.args else exc}), "
-                                        f"so nothing was cleaned up. Put them back as they were, and repeat this command. {_end_only_worker(spec)}") from None
+                                        f"so nothing was cleaned up. Put them back as they were, and repeat this command.{_end_only_worker(spec, run_dir)}") from None
             ran.update({k: cell.get(k) for k in keys})
     try:   # the trial's own [runner] table is not in the cell; only the docker runner finds its container
         did = inputfiles._dict(inputfiles._dict(read_json(run_dir / "environment.json", {})).get("runner"))
     except (OSError, ValueError):
         did = {}
+    if did.get("type") != "docker" and (run_dir / "runner.container.json").exists():
+        did = {"type": "docker"}
     if did.get("type") == "docker" and not specmod.environment_for(spec, ran) and specmod.runner_type(spec, ran) != "docker":
         ran["runner"] = did
     return {**spec, "cells": [*others, ran]}, ran
@@ -1681,6 +1690,7 @@ class Run(held_sign_in.Holder):
     docker_silent = False  # docker gave no answer about a check
     _wanted = STAGES  # the stages of this call
     cleaned_by_hand = False  # see run_matrix
+    cell_gone = False  # the trial file has its cell no more; it is the one on record
     _owed_inside = False  # a cleanup command that is still owed runs in the attempt's environment
     _had_room = False  # disk space was set aside; when it is gone, the disk was full
     _unsaved = False  # state.json is older than self.state: the last write of it failed
@@ -1727,6 +1737,7 @@ class Run(held_sign_in.Holder):
         if read_only:   # a cleanup takes what is there
             self._refuse_bad_history(marks)
         if spec.get("_cleanup_only") and self.state.get("paths"):
+            self.cell_gone = cell["id"] not in {c["id"] for c in spec["cells"]}
             spec, cell = self.spec, self.cell = as_ran(spec, cell, self.run_dir, self.state)
         self.harness = specmod.harness_for(spec, cell["harness"])
         self.auth = specmod.auth_for(spec, cell)
@@ -1773,7 +1784,7 @@ class Run(held_sign_in.Holder):
         raise specmod.SpecError(specmod.name_output(
             self.spec, f"{self.run_id} ran in the environment profile {name!r}, and that one is neither saved in {self.out_dir / 'matrix-plan.json'} nor "
             f"in {Path(self.spec['path']).name} as it was, so nothing was cleaned up. Put [environments.{name}] and the cell's line "
-            f"`environment = \"{name}\"` back as they were, and repeat this command. {_end_only_worker(self.spec)}"))
+            f"`environment = \"{name}\"` back as they were, and repeat this command.{_end_only_worker(self.spec, self.run_dir)}"))
 
     def _complete(self, line):
         """A line for the person, with commands that work."""
@@ -1864,7 +1875,10 @@ class Run(held_sign_in.Holder):
                 or self._setup_cut() and (self.state.get("teardown") or {}).get("status") != "ok")
 
     def _other_values(self):
-        return inputfiles.values_change(self.spec, self.cell, self.state.get("command_values"), self.run_dir)
+        why = inputfiles.values_change(self.spec, self.cell, self.state.get("command_values"), self.run_dir)
+        if why and self.cell_gone and not why.startswith(inputfiles.CANNOT_TELL):   # not which value it is: that of its own env went with it
+            return f"its cell is gone from {Path(self.spec['path']).name}, and without it its variables are not the same"
+        return why
 
     def refuse_values(self, stages):
         """Raise when the cleanup's commands would get other variables than the attempt ran with: they could remove
@@ -1879,6 +1893,8 @@ class Run(held_sign_in.Holder):
             note = held_sign_in.note_of(self.run_dir)
             if why.startswith(inputfiles.CANNOT_TELL):
                 put = f"{Path(self.spec['path']).name} back exactly as it was"
+            elif self.cell_gone:
+                put = "it back as it was"
             put = f"Put {put} when the attempt ran, and repeat this command; then change them again. Or remove"
             if why.endswith(inputfiles.OLDER_RAN):   # the old trial file would not help
                 put = "Remove"
@@ -4159,6 +4175,7 @@ class Run(held_sign_in.Holder):
             self.mark("teardown", "done")  # every command had passed; only the mark of its end is missing
         if self.status("execute") == "running":
             self._end_worker(recovery=True)
+            self._end_recorded_container()
             ex = self.state.get("execute") or {}
             self.state["execute"] = {**ex, "stop_reason": "interrupted", "interrupted": True}
             self.mark("execute", "interrupted", note="ajx was not running when this run was resumed; the worker "
@@ -4171,10 +4188,14 @@ class Run(held_sign_in.Holder):
             pass
         elif self.status("execute") in TERMINAL and not util.worker_settled(self.state):
             self._end_worker()  # ajx was killed before teardown, or could not confirm the stop
-            try:
-                self._stop_runner_worker()   # a container that is still on record, also when no stage is left to run
-            except RuntimeError as exc:
-                raise ProcessRecoveryError(self.run_id, exc) from None
+            self._end_recorded_container()
+
+    def _end_recorded_container(self):
+        """A container that is still on record, also when no stage is left to run or the cleanup is refused."""
+        try:
+            self._stop_runner_worker()
+        except RuntimeError as exc:
+            raise ProcessRecoveryError(self.run_id, exc) from None
 
     def _ready(self, stage):
         if stage == "execute":
@@ -4911,7 +4932,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             changed = f"these changed since the attempt was made: {changed}"
         for run in runs:
             run._pages, run._changed = pages, changed
-            if recovery and not changed and run.cell["id"] not in {c["id"] for c in spec["cells"]}:   # no change above, but the values of its env are on no record
+            if recovery and not changed and run.cell_gone:   # no change above, but the values of its env are on no record
                 run._changed = run._other_values()
             if recovery and not run._changed and (problems := run.auth.problems()):
                 run._changed = f"its sign-in is not ready here: {'; '.join(problems)}"

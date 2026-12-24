@@ -267,6 +267,15 @@ func onlyCleansUp(line, dir string, trial util.M, refused func() string) string 
 	if what == "" {
 		what = refused()
 	}
+	if what == "" && trial != nil {
+		full, err := spec.Load(util.S(trial["path"]), spec.LoadOpts{SkipReadiness: true})
+		if err == nil {
+			util.MapOr(full["trial"])["output_dir"] = filepath.Dir(filepath.Dir(dir))
+			if runner.MadeOtherwise(full, filepath.Base(dir)) {
+				what = "The trial"
+			}
+		}
+	}
 	if what == "" {
 		return line
 	}

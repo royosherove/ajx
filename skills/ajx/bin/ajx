@@ -1458,8 +1458,26 @@ def cmd_status(args):
     def out_of_plan():
         return {f"{c['id']}-r{r}" for c, r in runner.unplanned(trial, out)} if trial else set()
 
+    @functools.cache
+    def made_otherwise(run_id):
+        """A run would refuse this attempt because its cell, profile or prompt is another one now, by the digest that the attempt
+        keeps. An older ajx kept no other record of the values of the cell's env."""
+        try:
+            full = specmod.load(trial["path"], readiness=False)
+        except Exception:  # noqa: BLE001 - told elsewhere
+            return False
+        full["trial"]["output_dir"] = str(out)
+        for cell, rep in specmod.run_plan(full):
+            if f"{cell['id']}-r{rep}" == run_id:
+                try:
+                    runner.Run(full, cell, rep, None, read_only=True)
+                except specmod.SpecError:
+                    return True
+        return False
+
     def named(text, run_id=None):
-        if run_id and "`ajx run <trial> --runs " in text and (what := "The trial" if run_id in out_of_plan() else refused()):
+        if run_id and "`ajx run <trial> --runs " in text and (
+                what := "The trial" if run_id in out_of_plan() else refused() or (trial and made_otherwise(run_id) and "The trial")):
             plain = f"`ajx run <trial> --runs {run_id}"
             ends = (f"{what} changed since, so it cannot be finished: {plain} --stages teardown` checks and ends it" if what == "The docker image"
                     else f"{what} changed since, so it gets no verdict: {plain} --stages teardown` ends it")   # the checks do not run in the image

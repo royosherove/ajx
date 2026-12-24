@@ -243,6 +243,25 @@ class DockerRunnerStopTest(StandInDockerCase):
         runner.Run(spec, spec["cells"][0], 1, lambda _: None).go(["teardown", "release", "archive"])
         self.assertEqual(self.alive(), [])
 
+    def test_the_container_of_a_killed_run_is_ended_before_its_cleanup_is_refused(self):
+        with mock.patch.object(DockerRunner, "stop_wait", 1):
+            run = self.make_run(["sleep", "60"], extra="timeout_seconds = 1")
+            (self.docker / "stuck").write_text("")
+            run.go()
+        (self.docker / "stuck").unlink()
+        state = json.loads(run.state_path.read_text())   # as a kill leaves it
+        state["stages"] = {"prepare": state["stages"]["prepare"], "execute": {"status": "running", "at": state["stages"]["execute"]["at"]}}
+        for name in ("teardown", "worker_cleanup"):
+            state.pop(name, None)
+        run.state_path.write_text(json.dumps(state))
+        trial = self.root / "trial.toml"
+        trial.write_text(trial.read_text() + '[env]\nNEW = "value"\n[[teardown]]\nrun = "true"\n')
+        spec = specmod.load(trial, cleanup_only=True)
+        self.assertEqual(len(self.alive()), 1)
+        with self.assertRaisesRegex(specmod.SpecError, "its cleanup was not run"):
+            runner.Run(spec, spec["cells"][0], 1, lambda _: None).go(["teardown", "release", "archive"])
+        self.assertEqual(self.alive(), [])
+
     def test_a_failed_create_is_reported_in_dockers_words(self):
         run = self.make_run(["sh", "-c", "echo fake-run"])
         (self.docker / "create-fails").write_text("")

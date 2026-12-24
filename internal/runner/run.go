@@ -79,6 +79,7 @@ type Run struct {
 	madeIn          string             // the run folder the attempt was made in, when it is not this one now (place.go)
 	signIns         []util.SignInPlace // where the person's sign-ins were when this process took up the attempt
 	found           *foundInWorkspace  // what the last look before the end of ajx's own copy found
+	cellGone        bool               // the trial file has its cell no more; it is the one on record
 	copied          bool               // this folder is a copy: the worker, folders and resources belong to madeIn
 }
 
@@ -139,7 +140,7 @@ func asRan(sp, cell M, runID, runDir string, state M) (M, M, error) {
 	if err := cmp.Or(noAuth, noRunner); err != nil {
 		if gone {
 			return nil, nil, spec.Errorf("%s: the trial file has neither its cell nor what that ran with any more (%s), so nothing was cleaned up. "+
-				"Put them back as they were, and repeat this command. %s", runID, err, endOnlyWorker(sp))
+				"Put them back as they were, and repeat this command.%s", runID, err, endOnlyWorker(sp, runDir))
 		}
 		if noAuth != nil {
 			ran["harness"], ran["auth"] = cell["harness"], cell["auth"]
@@ -149,7 +150,11 @@ func asRan(sp, cell M, runID, runDir string, state M) (M, M, error) {
 		}
 	}
 	// The trial's own [runner] table is not in the cell. Only the docker runner finds its container.
-	if did := util.Map(util.ReadMap(filepath.Join(runDir, "environment.json"))["runner"]); did["type"] == "docker" && spec.EnvironmentFor(sp, ran) == nil {
+	did := util.Map(util.ReadMap(filepath.Join(runDir, "environment.json"))["runner"])
+	if did["type"] != "docker" && exists(filepath.Join(runDir, "runner.container.json")) {
+		did = M{"type": "docker"}
+	}
+	if did["type"] == "docker" && spec.EnvironmentFor(sp, ran) == nil {
 		if now, err := spec.RunnerFor(sp, ran); err != nil || now.Name() != "docker" {
 			ran["runner"] = did
 		}
@@ -163,13 +168,18 @@ func hasCell(sp M, id string) bool {
 	return slices.ContainsFunc(util.Maps(sp["cells"]), func(c M) bool { return util.Str(c["id"]) == id })
 }
 
-// endOnlyWorker is the way that needs nothing of the trial.
-func endOnlyWorker(sp M) string {
+// endOnlyWorker is the way that needs nothing of the trial; "" when it knows of no
+// worker of this attempt: it has ended, or an older ajx kept no note of it.
+func endOnlyWorker(sp M, runDir string) string {
+	token := util.S(util.ReadMap(filepath.Join(runDir, "execute.process.json"))["token"])
+	if token == "" || len(util.LeftFiles("", token)) == 0 {
+		return ""
+	}
 	command, out, own := "ajx run <trial> --end-left-worker", util.S(util.Get(sp, "trial", "output_dir")), util.S(sp["_own_output_dir"])
 	if own != "" && own != out {
 		command += " --output " + util.ShellQuote(out)
 	}
-	return "To end only its worker: `" + command + "`"
+	return " To end only its worker: `" + command + "`"
 }
 
 // environmentProblem: the cleanup would work with another environment profile
@@ -181,8 +191,8 @@ func (r *Run) environmentProblem() error {
 	}
 	name := util.S(made["id"])
 	return spec.Errorf("%s", spec.NameOutput(r.Spec, fmt.Sprintf("%s ran in the environment profile %s, and that one is neither saved in %s nor in %s as it was, "+
-		"so nothing was cleaned up. Put [environments.%s] and the cell's line `environment = \"%s\"` back as they were, and repeat this command. %s",
-		r.RunID, PyRepr(name), filepath.Join(r.OutDir, "matrix-plan.json"), filepath.Base(util.S(r.Spec["path"])), name, name, endOnlyWorker(r.Spec))))
+		"so nothing was cleaned up. Put [environments.%s] and the cell's line `environment = \"%s\"` back as they were, and repeat this command.%s",
+		r.RunID, PyRepr(name), filepath.Join(r.OutDir, "matrix-plan.json"), filepath.Base(util.S(r.Spec["path"])), name, name, endOnlyWorker(r.Spec, r.RunDir))))
 }
 
 // loadRun also supports input validation without creating directories,
@@ -247,6 +257,7 @@ func loadRun(sp, cell M, rep int, log func(string), readOnly bool) (*Run, error)
 	}
 	r.settlePlace()
 	if util.Truthy(sp["_cleanup_only"]) && util.Truthy(state["paths"]) {
+		r.cellGone = !hasCell(sp, util.S(cell["id"]))
 		if sp, cell, err = asRan(sp, cell, r.RunID, r.RunDir, state); err != nil {
 			return nil, err
 		}

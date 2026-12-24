@@ -86,7 +86,7 @@ func TestParityACheckNeverRunsWithoutTheValuesOfAGoneCell(t *testing.T) {
 		put(t, dir+"trial.toml", strings.Replace(trial, "id = \"a\"", "id = \"b\"", 1))
 		command := cleansUp.FindString(runCLI(t, which, dir, "status", "trial.toml").stdout)
 		out := typed(t, which, dir, command)
-		if !strings.Contains(out, "cleaned up without its checks, so it gets no verdict: the [env] values of a changed since") || readFile(dir+"checked") != "one\n" {
+		if !strings.Contains(out, "cleaned up without its checks, so it gets no verdict: its cell is gone from trial.toml, and without it its variables are not the same") || readFile(dir+"checked") != "one\n" {
 			t.Errorf("%s %q: the check saw %q\n%s", which, command, readFile(dir+"checked"), out)
 		}
 	}
