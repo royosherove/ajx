@@ -569,7 +569,7 @@ def warnings(report, auth, view):
     out += [override_text(f, report["tool_shell"]) for f in report["overrides"]]
     out += [f"the shell of the agent's tool commands sets a path in your own folder of starting files again: {name}. Commands of the worker "
             "that use it work with your files, not the workspace's: take it out there, or set shell_startup = \"skip\" in the cell"
-            for name in report["shell_leads_back"]]
+            for name in report.get("shell_leads_back") or ()]
     if report["collisions"]:
         out.append(collision_text(report["collisions"], auth, view))
     for name in report.get("snapshot_restored") or []:

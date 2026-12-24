@@ -17,14 +17,40 @@ from .util import GIT_ELSEWHERE, env_name_matches
 KEPT_VARS = re.compile(r"(?:AJX_.*|_|PWD|OLDPWD|SHELL|HOME|TMPDIR|TMP|TEMP|ZDOTDIR|XDG_.*|SSH_.*|GPG_.*|AWS_.*|GOOGLE_.*|AZURE_.*|CLAUDE.*|"
                        r"ANTHROPIC.*|CODEX.*|OPENAI.*|KIRO.*|COPILOT.*|GEMINI.*|CURSOR.*|GH_.*|GITHUB_.*|GIT_.*)", re.S)
 PATH_END = re.compile(r"[^\w.-]|\Z", re.A)
-PATH_REST = re.compile(r"(?:/[^\s\"'`,;:()<>]*)?")
+PATH_REST = re.compile(r"(?:/[^\s\"'`,;:|()<>]*)?")
 PATH_START = re.compile(r"(?:^|[^\w./-]|:/+|^/+|(?:^|[^\w./-])--?[A-Za-z][\w-]*)\Z", re.A)
+# A full path in a text, and what stands before it.
+FULL_PATH = re.compile(r"(^|[^\w./:-]|(?:^|[^\w./-])--?[A-Za-z][\w-]*)(/[^/\s\"'`,;:|()<>][^\s\"'`,;:|()<>]*)", re.A)
+
+
+def kept(name):
+    """GITHUB_WORKSPACE is the checkout itself, the other names of an Action are not."""
+    return bool(KEPT_VARS.fullmatch(name)) and name != "GITHUB_WORKSPACE"
+
+
+def besides(folders):
+    """The files and folders beside each folder whose name starts with its name: "/p/app tools" beside /p/app."""
+    out = []
+    for folder in dict.fromkeys(folders):
+        parent, base = os.path.split(folder)
+        try:
+            names = os.listdir(parent)
+        except OSError:
+            continue  # what cannot be listed is not known
+        out += [os.path.join(parent, name) for name in names if name != base and name.startswith(base)]
+    return out
+
+
+def other_path(text, at, beside):
+    """Whether a path beside the starting files stands at this place of the text, not one into them."""
+    return any(text.startswith(path, at) and PATH_END.match(text, at + len(path)) for path in beside)
 
 
 class PathMap:
     def __init__(self, fixture, workspace, leave_out):
         # The starting files' folder: resolved, and as the trial names it.
         self.folders = list(dict.fromkeys((os.path.realpath(fixture), os.path.normpath(fixture))))
+        self.besides = besides(self.folders)
         self.workspace, self.leave_out = str(workspace), leave_out
 
     def below(self, path):
@@ -59,9 +85,13 @@ class PathMap:
             return text
         parts = text.split(":")
         for i, part in enumerate(parts):
-            own = "" if part.startswith("//") else self.copied(part)
+            own = "" if part.startswith("//") or self.several(part) else self.copied(part)
             parts[i] = own or self.within(part, i > 0)
         return ":".join(parts)
+
+    def several(self, part):
+        """The part is more than one path (LUA_PATH="/p/?.lua;/p/lib/?.lua"), unless a file has that name."""
+        return not os.path.lexists(part) and len(FULL_PATH.findall(part)) > 1
 
     def within(self, text, later):
         """Maps the paths inside one text: -I/home/me/project/include. later: a ":" stands before the text."""
@@ -72,12 +102,13 @@ class PathMap:
             while (i := text.find(folder, at)) >= 0:
                 end = at = i + len(folder)
                 before = text[:i]
-                if not PATH_END.match(text, end) or not PATH_START.search(before) or before.startswith("/") and not before.strip("/") and not later:
+                if not PATH_END.match(text, end) or not PATH_START.search(before) or before.startswith("/") and not before.strip("/") and not later or other_path(text, i, self.besides):
                     continue
                 if self.copied(folder + PATH_REST.match(text, end)[0]):
                     out, last = out + text[last:i] + self.workspace, end
             text = out + text[last:]
-        return text
+        # By way of a link: another name of the same folder.
+        return FULL_PATH.sub(lambda m: m[0] if m[2].startswith(tuple(self.folders)) else m[1] + (self.copied(m[2]) or m[2]), text)
 
 
 def _clean(path):
@@ -88,7 +119,7 @@ def own_vars(spec, fixture, workspace, env, drop):
     """Points the variables that a command inherits at the workspace. drop: those that it does not get."""
     paths = PathMap(fixture, workspace, specmod.fixture_leaves_out(spec))
     for name, value in os.environ.items():
-        if name in env or KEPT_VARS.fullmatch(name) or env_name_matches(name, (*drop, *GIT_ELSEWHERE)):
+        if name in env or kept(name) or env_name_matches(name, (*drop, *GIT_ELSEWHERE)):
             continue
         if (own := paths.value(value)) != value:
             env[name] = own
@@ -100,14 +131,14 @@ def shell_leads_back(spec, workspace, env):
     if not fixture:
         return []
     paths = PathMap(fixture, workspace, specmod.fixture_leaves_out(spec))
-    return [name for name in sorted(env) if not KEPT_VARS.fullmatch(name) and paths.value(env[name]) != env[name]]
+    return [name for name in sorted(env) if not kept(name) and paths.value(env[name]) != env[name]]
 
 
 # ---------------------------------------------------------------- dependency lists
 
 # A compiler writes down which files an object was made from (gcc -MMD), and make reads it: with full paths, make in the
 # workspace looks at the person's headers and says "up to date" after the worker changed one.
-LIST_NAME = re.compile(r"(?:\.(?:d|dep|deps|depend|P|Po|Plo|Tpo)|\A\.?depend(?:s|encies)?(?:\.mk)?)\Z")
+LIST_NAME = re.compile(r"(?:\.(?:d|dd|dep|deps|depend|P|Po|Plo|Tpo)|\A\.?dep(?:s|end(?:s|encies)?)(?:\.mk)?)\Z")
 LIST_RULE = re.compile(r"[^\s:=#][^:=]*:(?:[ \t][^=]*)?")
 
 
@@ -130,7 +161,7 @@ def own_list(path, folders, workspace, rewrite):
         return name.replace("$", "$$").replace(" ", "\\ ").replace("#", "\\#")
     for folder in dict.fromkeys(folders):
         if folder != "/":
-            own = re.sub(r"(^|[ \t\n\r:])" + re.escape(escaped(folder)) + r"(?=[^\w.-]|\Z)", lambda m: m[1] + escaped(workspace), own, flags=re.A)
+            own = re.sub(r"(^|[ \t\n\r:])" + re.escape(escaped(folder)) + r"(?=[/ \t\n\r:]|\Z)", lambda m: m[1] + escaped(workspace), own, flags=re.A)
     if own != text and dependency_list(text):
         rewrite(path, own)
         os.utime(path, ns=(info.st_mtime_ns, info.st_mtime_ns))

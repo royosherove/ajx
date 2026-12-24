@@ -21,14 +21,44 @@ import (
 var keptVars = regexp.MustCompile(`^(?:AJX_.*|_|PWD|OLDPWD|SHELL|HOME|TMPDIR|TMP|TEMP|ZDOTDIR|XDG_.*|SSH_.*|GPG_.*|AWS_.*|GOOGLE_.*|AZURE_.*|CLAUDE.*|ANTHROPIC.*|` +
 	`CODEX.*|OPENAI.*|KIRO.*|COPILOT.*|GEMINI.*|CURSOR.*|GH_.*|GITHUB_.*|GIT_.*)$`)
 
+// kept: GITHUB_WORKSPACE is the checkout itself, the other names of an Action are not.
+func kept(name string) bool { return keptVars.MatchString(name) && name != "GITHUB_WORKSPACE" }
+
 type pathMap struct {
 	folders   []string // the starting files' folder: resolved, and as the trial names it
+	besides   []string // other folders whose path starts with the same letters: "/p/app tools" beside /p/app
 	workspace string
 	leaveOut  func(path string) bool
 }
 
-func newPathMap(sp M, fixture, workspace string) pathMap {
-	return pathMap{util.Uniq([]string{Resolve(fixture), filepath.Clean(fixture)}), workspace, FixtureLeavesOut(sp)}
+func newPathMap(folders []string, workspace string, leaveOut func(path string) bool) pathMap {
+	return pathMap{util.Uniq(folders), besides(folders), workspace, leaveOut}
+}
+
+// besides are the files and folders beside each folder whose name starts with its name.
+func besides(folders []string) []string {
+	var out []string
+	for _, folder := range util.Uniq(folders) {
+		dir, _ := os.Open(filepath.Dir(folder))
+		names, _ := dir.Readdirnames(-1) // what cannot be listed is not known
+		_ = dir.Close()
+		for _, name := range names {
+			if base := filepath.Base(folder); name != base && strings.HasPrefix(name, base) {
+				out = append(out, filepath.Join(filepath.Dir(folder), name))
+			}
+		}
+	}
+	return out
+}
+
+// otherPath reports whether text starts with a path beside the starting files, not with one into them.
+func otherPath(text string, besides []string) bool {
+	for _, path := range besides {
+		if rest, ok := strings.CutPrefix(text, path); ok && pathEnd.MatchString(rest) {
+			return true
+		}
+	}
+	return false
 }
 
 // below is what follows the starting files' folder in path, false for a path that is not in it.
@@ -72,8 +102,10 @@ func (m pathMap) copied(path string) string {
 
 var (
 	pathEnd   = regexp.MustCompile(`^(?:[^\w.-]|$)`)
-	pathRest  = regexp.MustCompile("^(?:/[^\\s\"'`,;:()<>]*)?")
+	pathRest  = regexp.MustCompile("^(?:/[^\\s\"'`,;:|()<>]*)?")
 	pathStart = regexp.MustCompile(`(?:^|[^\w./-]|:/+|^/+|(?:^|[^\w./-])--?[A-Za-z][\w-]*)$`)
+	// A full path in a text, and what stands before it.
+	fullPath = regexp.MustCompile("(^|[^\\w./:-]|(?:^|[^\\w./-])--?[A-Za-z][\\w-]*)(/[^/\\s\"'`,;:|()<>][^\\s\"'`,;:|()<>]*)")
 )
 
 // value gives the text of a variable, or of a line in a file, with each path
@@ -84,13 +116,21 @@ func (m pathMap) value(text string) string {
 	}
 	parts := strings.Split(text, ":")
 	for i, part := range parts {
-		if own := m.copied(part); own != "" && !strings.HasPrefix(part, "//") {
+		if own := m.copied(part); own != "" && !strings.HasPrefix(part, "//") && !m.several(part) {
 			parts[i] = own
 			continue
 		}
 		parts[i] = m.within(part, i > 0)
 	}
 	return strings.Join(parts, ":")
+}
+
+// several: part is more than one path (LUA_PATH="/p/?.lua;/p/lib/?.lua"), unless a file has that name.
+func (m pathMap) several(part string) bool {
+	if _, err := os.Lstat(part); err == nil {
+		return false
+	}
+	return len(fullPath.FindAllString(part, 2)) > 1
 }
 
 // within maps the paths inside one text: -I/home/me/project/include. later: a ":" stands before the text.
@@ -109,7 +149,7 @@ func (m pathMap) within(text string, later bool) string {
 			end := i + len(folder)
 			at = end
 			before := text[:i]
-			if !pathEnd.MatchString(text[end:]) || !pathStart.MatchString(before) || strings.HasPrefix(before, "/") && strings.Trim(before, "/") == "" && !later {
+			if !pathEnd.MatchString(text[end:]) || !pathStart.MatchString(before) || strings.HasPrefix(before, "/") && strings.Trim(before, "/") == "" && !later || otherPath(text[i:], m.besides) {
 				continue
 			}
 			if own := m.copied(folder + pathRest.FindString(text[end:])); own != "" {
@@ -118,14 +158,25 @@ func (m pathMap) within(text string, later bool) string {
 		}
 		text = out + text[last:]
 	}
-	return text
+	// By way of a link: another name of the same folder.
+	out, last := "", 0
+	for _, at := range fullPath.FindAllStringSubmatchIndex(text, -1) {
+		settled := false
+		for _, folder := range m.folders {
+			settled = settled || strings.HasPrefix(text[at[4]:], folder)
+		}
+		if own := m.copied(text[at[4]:at[5]]); own != "" && !settled {
+			out, last = out+text[last:at[4]]+own, at[5]
+		}
+	}
+	return out + text[last:]
 }
 
 // ownVars points the variables that a command inherits at the workspace. drop: those that it does not get.
 func ownVars(sp M, fixture, workspace string, env map[string]string, drop []string) {
-	m := newPathMap(sp, fixture, workspace)
+	m := newPathMap([]string{Resolve(fixture), filepath.Clean(fixture)}, workspace, FixtureLeavesOut(sp))
 	for name, value := range util.Environ() {
-		if _, set := env[name]; set || keptVars.MatchString(name) || util.Dropped(name, drop) {
+		if _, set := env[name]; set || kept(name) || util.Dropped(name, drop) {
 			continue
 		}
 		if own := m.value(value); own != value {
@@ -140,9 +191,9 @@ func ShellLeadsBack(sp M, workspace string, env map[string]string) []string {
 	if fixture == "" {
 		return nil
 	}
-	m, out := newPathMap(sp, fixture, workspace), []string{}
+	m, out := newPathMap([]string{Resolve(fixture), filepath.Clean(fixture)}, workspace, FixtureLeavesOut(sp)), []string{}
 	for _, name := range util.SortedKeys(env) {
-		if !keptVars.MatchString(name) && m.value(env[name]) != env[name] {
+		if !kept(name) && m.value(env[name]) != env[name] {
 			out = append(out, name)
 		}
 	}
@@ -156,7 +207,7 @@ func ShellLeadsBack(sp M, workspace string, env map[string]string) []string {
 // headers and says "up to date" after the worker changed one.
 
 var (
-	listName = regexp.MustCompile(`(?:\.(?:d|dep|deps|depend|P|Po|Plo|Tpo)|^\.?depend(?:s|encies)?(?:\.mk)?)$`)
+	listName = regexp.MustCompile(`(?:\.(?:d|dd|dep|deps|depend|P|Po|Plo|Tpo)|^\.?dep(?:s|end(?:s|encies)?)(?:\.mk)?)$`)
 	listRule = regexp.MustCompile(`^[^\s:=#][^:=]*:(?:[ \t][^=]*)?$`)
 )
 
@@ -211,7 +262,7 @@ func replacePath(text, from, to string) string {
 			return out + text[last:]
 		}
 		i, at = i+at, i+at+len(from)
-		if pathEnd.MatchString(text[at:]) && (i == 0 || strings.ContainsRune(" \t\n\r:", rune(text[i-1]))) {
+		if (at == len(text) || strings.ContainsRune("/ \t\n\r:", rune(text[at]))) && (i == 0 || strings.ContainsRune(" \t\n\r:", rune(text[i-1]))) {
 			out, last = out+text[last:i]+to, at
 		}
 	}

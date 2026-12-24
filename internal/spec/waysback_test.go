@@ -26,6 +26,8 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 			Verify []string
 			Env    map[string]string
 			Active bool
+			Prompt string
+			Links  map[string]string
 			Expect []struct {
 				File         string
 				Stops, Cured bool
@@ -76,6 +78,12 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 				write(filepath.Join(root, "far/venv/lib/python3.13/site-packages/a.pth"), "@P@/src\n")
 				t.Setenv("VIRTUAL_ENV", root+"/far/venv")
 			}
+			for name, to := range c.Links {
+				if err := os.Symlink(fill(to), filepath.Join(root, name)); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("PATH", root+"/far/bin")
+			}
 			setup := []any{}
 			for _, run := range c.Setup {
 				setup = append(setup, M{"run": run})
@@ -87,7 +95,7 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 			for name, value := range c.Env {
 				env[name] = fill(value)
 			}
-			sp := M{"verify": checks, "env": env, "path": root + "/trial/trial.toml", "task": M{"fixture_dir": root + "/proj"}, "setup": setup,
+			sp := M{"verify": checks, "env": env, "path": root + "/trial/trial.toml", "task": M{"fixture_dir": root + "/proj", "prompt_text": c.Prompt}, "setup": setup,
 				"trial": M{"output_dir": root + "/trial/ajx-reports", "workspace_root": root + "/all"}}
 			found := StartingFiles(sp)
 			if len(found) != len(c.Expect) {
@@ -131,5 +139,33 @@ func TestABuildFolderMadeInTheWorkspaceIsItsOwn(t *testing.T) {
 	}
 	if why := LeadsBack(util.M{"task": util.M{"fixture_dir": root + "/proj"}}, ws); why != "" {
 		t.Error(why)
+	}
+}
+
+// A log of `meson test` that a check wrote in a build folder made for the person's folder shows that it used the programs there.
+func TestATestLogInThePersonsBuildFolderIsNoVerdict(t *testing.T) {
+	root := Resolve(t.TempDir())
+	info := `{"directories": {"source": "` + root + `/proj", "build": "` + root + `/proj/build"}}`
+	for name, text := range map[string]string{"proj/build/meson-info/meson-info.json": info, "ws/build/meson-info/meson-info.json": info,
+		"ws/build/meson-logs/testlog.txt": "", "ws/notes": root + "/proj"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sp := M{"path": root + "/trial.toml", "task": M{"fixture_dir": root + "/proj"}} // the trial is beside the project
+	if used := UsedPersons(sp, root+"/ws", time.Now().Add(time.Minute)); used != "" {
+		t.Errorf("an old log counts: %s", used)
+	}
+	if used := UsedPersons(sp, root+"/ws", time.Now().Add(-time.Minute)); !strings.Contains(used, "`meson test` or `meson install` in build,") {
+		t.Errorf("not seen: %q", used)
+	}
+	if err := os.WriteFile(root+"/ws/build/meson-info/meson-info.json", []byte(strings.ReplaceAll(info, "/proj", "/ws")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if used := UsedPersons(sp, root+"/ws", time.Now().Add(-time.Minute)); used != "" {
+		t.Errorf("the workspace's own build folder counts: %s", used)
 	}
 }

@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -43,7 +44,7 @@ class WaysBackTests(unittest.TestCase):
         (self.root / "bin/claude").chmod(0o755)
         done = subprocess.run([sys.executable, "-I", str(HERE.parent / "bin" / "ajx"), command, str(self.root / "trial/trial.toml"),
                                *(["--stages", "prepare,execute,verify"] if command == "run" else [])],
-                              env={**os.environ, "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}"}, capture_output=True, text=True)
+                              env={**os.environ, "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}"}, capture_output=True, text=True, cwd=self.root / "trial")
         return done.returncode, done.stdout + done.stderr
 
     def test_starting_files_that_lead_back_are_named(self):
@@ -62,7 +63,10 @@ class WaysBackTests(unittest.TestCase):
                     self.write("far/venv/pyvenv.cfg", "")
                     self.write("far/venv/lib/python3.13/site-packages/a.pth", "@P@/src\n")
                     env["VIRTUAL_ENV"] = str(self.root / "far/venv")
-                spec = {"path": str(self.root / "trial/trial.toml"), "task": {"fixture_dir": str(self.root / "proj")},
+                for name, to in case.get("links", {}).items():
+                    (self.root / name).symlink_to(self.fill(to))
+                    env["PATH"] = str(self.root / "far/bin")
+                spec = {"path": str(self.root / "trial/trial.toml"), "task": {"fixture_dir": str(self.root / "proj"), "prompt_text": case.get("prompt")},
                         "setup": [{"run": run} for run in case.get("setup", [])],
                         "verify": [{"run": run} for run in case.get("verify", [])], "env": {k: self.fill(v) for k, v in case.get("env", {}).items()},
                         "trial": {"output_dir": str(self.root / "trial/ajx-reports"), "workspace_root": str(self.root / "all")}}
@@ -79,6 +83,19 @@ class WaysBackTests(unittest.TestCase):
                 if not any(w["stops"] for w in case["expect"]):
                     self.assertEqual(back, "")
                 self.doCleanups()
+
+    def test_a_test_log_in_the_persons_build_folder_is_no_verdict(self):
+        """`meson test` in a build folder made for the person's folder runs the programs there."""
+        info = '{"directories": {"source": "@P@", "build": "@P@/build"}}'
+        for name, text in (("proj/build/meson-info/meson-info.json", info), ("ws/build/meson-info/meson-info.json", info),
+                           ("ws/build/meson-logs/testlog.txt", ""), ("ws/notes", "@P@")):
+            self.write(name, text)
+        # The trial is beside the project.
+        spec, now = {"path": str(self.root / "trial.toml"), "task": {"fixture_dir": str(self.root / "proj")}}, time.time_ns()
+        self.assertEqual(waysback.used_persons(spec, self.root / "ws", now + 60 * 10**9), "")
+        self.assertIn("`meson test` or `meson install` in build,", waysback.used_persons(spec, self.root / "ws", now - 60 * 10**9))
+        self.write("ws/build/meson-info/meson-info.json", info.replace("@P@", str(self.root / "ws")))
+        self.assertEqual(waysback.used_persons(spec, self.root / "ws", now - 60 * 10**9), "")
 
     def test_a_build_folder_stops_the_attempt_until_setup_makes_a_new_one(self):
         self.write("proj/build/CMakeCache.txt", "CMAKE_CACHEFILE_DIR:INTERNAL=@P@/build\nCMAKE_HOME_DIRECTORY:INTERNAL=@P@\n")
