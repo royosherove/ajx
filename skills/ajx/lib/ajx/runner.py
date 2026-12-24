@@ -3881,8 +3881,9 @@ class Run(held_sign_in.Holder):
         if not stages and self._container_owed():
             self._remove_owed_container(keep_workspace)
             return self.state
-        if self.environment_profile and self.status("prepare") == "error" and not cleanup_only(stages):
+        if self.environment_profile and self.status("prepare") == "error" and not stages:
             # Its environment is gone and is not made again: no later stage can run, a [[teardown]] neither.
+            # Stages that are named do only what they name: a kept attempt stays.
             if not self.done("archive"):
                 self._clean_up_unprepared(keep_workspace)
             self.log(f"[{self.run_id}] the worker was not started: {self.why_not_started()}. {self.fresh_attempt()}")

@@ -421,8 +421,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	if len(stages) == 0 && r.containerOwed() {
 		return r.State, r.removeOwedContainer(keepWorkspace)
 	}
-	if r.EnvironmentProfile != nil && r.Status("prepare") == "error" && !CleanupOnly(stages) {
+	if r.EnvironmentProfile != nil && r.Status("prepare") == "error" && len(stages) == 0 {
 		// Its environment is gone and is not made again: no later stage can run, a [[teardown]] neither.
+		// Stages that are named do only what they name: a kept attempt stays.
 		var err error
 		if !r.done("archive") {
 			err = r.cleanupFailedPrepare(keepWorkspace)
