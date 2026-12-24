@@ -57,15 +57,21 @@ class WaysBackTests(unittest.TestCase):
                     (self.root / folder).mkdir(parents=True, exist_ok=True)
                 for name in case.get("old", ()):
                     self.write(f"old/{name}", case["files"].get(name, ""))
+                for name, text in case.get("around", {}).items():
+                    self.write(name, text)
                 for name, to in case.get("links", {}).items():
+                    (self.root / name).parent.mkdir(parents=True, exist_ok=True)
                     (self.root / name).symlink_to(self.fill(to))
-                env = {"VIRTUAL_ENV": "", "CONDA_PREFIX": ""}
+                env = {name: self.fill(case.get("env", {}).get(name, value)) for name, value in
+                       {"VIRTUAL_ENV": "", "CONDA_PREFIX": "", "PATH": "", "HOME": "/nowhere"}.items()}
                 if case.get("active"):
                     self.write("far/venv/pyvenv.cfg", "")
                     self.write("far/venv/lib/python3.13/site-packages/a.pth", "@P@/src\n")
                     env["VIRTUAL_ENV"] = str(self.root / "far/venv")
                 spec = {"path": str(self.root / "trial/trial.toml"), "task": {"fixture_dir": str(self.root / "proj")},
-                        "setup": [{"run": run} for run in case.get("setup", [])],
+                        **{key: [{"run": self.fill(run)} for run in case.get(key, [])] for key in ("setup", "verify")},
+                        "cells": json.loads(self.fill(json.dumps(case.get("cells", [])))),
+                        "environments": {"box": {"backend": "container"}, "here": {"backend": "local"}},
                         "trial": {"output_dir": str(self.root / "trial/ajx-reports"), "workspace_root": str(self.root / "all")}}
                 with mock.patch.dict(os.environ, env):
                     found = waysback.starting_files(spec)

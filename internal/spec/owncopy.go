@@ -721,7 +721,7 @@ func (c ownCopy) editable(src, dst string) error {
 		}
 		if path = filepath.Clean(path); made != "" && inside(path, made) {
 			copied := filepath.Join(c.workspace, strings.TrimPrefix(path, made))
-			if _, err := os.Stat(copied); err == nil {
+			if imported(copied) != "" {
 				return copied
 			}
 		}
@@ -777,17 +777,51 @@ func (c ownCopy) editable(src, dst string) error {
 // hatch, pdm, meson-python and scikit-build write.
 func siteFiles(venv string) []string {
 	var out []string
-	versions, _ := os.ReadDir(filepath.Join(venv, "lib"))
-	for _, v := range versions {
-		if !strings.HasPrefix(v.Name(), "python") && !strings.HasPrefix(v.Name(), "pypy") {
-			continue
-		}
-		site := filepath.Join(venv, "lib", v.Name(), "site-packages")
+	for _, site := range siteFolders(venv) {
 		files, _ := os.ReadDir(site)
 		for _, f := range files {
 			name := f.Name()
 			if ext := filepath.Ext(name); f.Type().IsRegular() && (ext == ".pth" || ext == ".egg-link" || ext == ".py" && strings.Contains(name, "editable")) {
 				out = append(out, filepath.Join(site, name))
+			}
+		}
+	}
+	return out
+}
+
+// siteLinks are where links in an environment's site-packages lead (`flit install --symlink`).
+func siteLinks(venv string) []string {
+	var out []string
+	for _, site := range siteFolders(venv) {
+		files, _ := os.ReadDir(site)
+		for _, f := range files {
+			if to := linkTarget(filepath.Join(site, f.Name())); to != "" {
+				out = append(out, to)
+			}
+		}
+	}
+	return out
+}
+
+// linkTarget is where a link leads, one step; "" for what is no link.
+func linkTarget(path string) string {
+	to, err := os.Readlink(path)
+	if err != nil {
+		return ""
+	}
+	if !filepath.IsAbs(to) {
+		to = filepath.Join(Resolve(filepath.Dir(path)), to)
+	}
+	return filepath.Clean(to)
+}
+
+func siteFolders(venv string) []string {
+	var out []string
+	versions, _ := os.ReadDir(filepath.Join(venv, "lib"))
+	for _, v := range versions {
+		if strings.HasPrefix(v.Name(), "python") || strings.HasPrefix(v.Name(), "pypy") {
+			for _, name := range []string{"site-packages", "dist-packages"} { // the second is Debian's
+				out = append(out, filepath.Join(venv, "lib", v.Name(), name))
 			}
 		}
 	}
