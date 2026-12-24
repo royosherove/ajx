@@ -90,6 +90,8 @@ def replacement_rules(paths, home, archived=None):
                 literals.append((form, labelled, label))
     workspace = (paths or {}).get("workspace") if isinstance(paths, dict) else None
     root = str(Path(workspace).parent) if isinstance(workspace, str) and workspace.strip("/") else ""
+    if root and isinstance(paths.get("workspace_parent"), str) and paths["workspace_parent"]:
+        root = str(Path(paths["workspace_parent"]).parent)
     attempts = []
     if root.strip("/"):
         attempts.append((re.escape(root) + "/" + _HEX_DIR + _RAW_END, ATTEMPT_LABEL, ATTEMPT_LABEL))

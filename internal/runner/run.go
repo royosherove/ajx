@@ -405,6 +405,7 @@ func (r *Run) Ctx() *plugin.Ctx {
 		EnvironmentProfile:        r.EnvironmentProfile,
 		AgentConfigurationProfile: r.ConfigurationProfile,
 		Stray:                     r.noteStray,
+		Pulled:                    r.imagePulled,
 		EndsAll:                   r.endsAll,
 		Log:                       func(text string) { r.Log(fmt.Sprintf("[%s] %s", r.RunID, text)) },
 	}
@@ -703,7 +704,10 @@ func (r *Run) stagePrepare() error {
 		r.State["setup_started"] = false // on record: until it is true, this attempt can be prepared again
 	}
 	// Unnamed random dirs: nothing in the path reveals an evaluation, a cell, or a sibling run.
-	keys := []string{"workspace", "config_dir", "cache_dir"}
+	keys := []string{"config_dir", "cache_dir", "workspace"}
+	if _, more := util.Admits(root); more && r.EnvironmentProfile == nil {
+		keys = append([]string{"workspace_parent"}, keys...)
+	}
 	signInRoot := root // of the two folders that a copy of the sign-in can lie in
 	if r.Auth != nil && r.Auth.Base().StagesSignIn {
 		var err error
@@ -715,6 +719,9 @@ func (r *Run) stagePrepare() error {
 	for _, k := range keys {
 		paths[k] = resolvePath(filepath.Join(root, randHex()))
 	}
+	if parent := util.S(paths["workspace_parent"]); parent != "" {
+		paths["workspace"] = filepath.Join(parent, randHex())
+	}
 	paths["config_dir"] = resolvePath(filepath.Join(signInRoot, randHex()))
 	if r.EnvironmentProfile != nil {
 		keys = append(keys, "home_dir")
@@ -722,8 +729,10 @@ func (r *Run) stagePrepare() error {
 		r.State["environment_contract_sha256"] = r.ContractSHA256
 	}
 	var agents []string
-	for _, k := range keys[1:] {
-		agents = append(agents, util.S(paths[k]))
+	for _, k := range keys {
+		if !strings.HasPrefix(k, "workspace") {
+			agents = append(agents, util.S(paths[k]))
+		}
 	}
 	r.State["host_dir"] = resolvePath(filepath.Join(signInRoot, randHex())) // made when a host command first needs it
 	if err := util.AgentFolders(root, append(agents, util.S(r.State["host_dir"]))); err != nil {
@@ -743,6 +752,11 @@ func (r *Run) stagePrepare() error {
 		if err := os.Mkdir(p, 0o700); err != nil {
 			return err
 		}
+		if k == "workspace_parent" {
+			if err := r.makeWorkspaceParent(); err != nil {
+				return err
+			}
+		}
 		owned = append(owned, p)
 		r.State["owned_paths"] = owned
 		if err := r.save(); err != nil {
@@ -753,6 +767,7 @@ func (r *Run) stagePrepare() error {
 	// Ctx() prefers archived paths (this worker would land inside the report dir), and a done
 	// archive stage would leave these new dirs, and any copied credentials, in workspace_root.
 	delete(r.State, "archived")
+	delete(r.State, "workspace_mode")
 	delete(r.State, "files_gone")
 	delete(r.stages(), "archive")
 	r.State["archive_tried"] = false
@@ -777,8 +792,17 @@ func (r *Run) stagePrepare() error {
 				return err
 			}
 		}
-		if err := copyTree(fixture, workspace, leaveOut); err != nil {
+		into := workspace
+		if r.EnvironmentProfile != nil { // it is closed itself then, and never open before that
+			into = filepath.Join(util.S(paths["cache_dir"]), "workspace")
+		}
+		if err := copyTree(fixture, into, leaveOut); err != nil {
 			return err
+		}
+		if into != workspace {
+			if err := errors.Join(os.Chmod(into, 0o700), os.Remove(workspace), os.Rename(into, workspace)); err != nil {
+				return err
+			}
 		}
 		if err := spec.OwnCopy(r.Spec, workspace, r.EnvironmentProfile == nil); err != nil {
 			return err
@@ -1064,7 +1088,7 @@ func (r *Run) stagePrepare() error {
 		r.Log(fmt.Sprintf("[%s] auth warnings: %s", r.RunID, pyList(problems)))
 	}
 	for _, warning := range append(envcheck.Warnings(checks, r.Auth, view), envcheck.DefaultIdentityWarning(checks),
-		envcheck.RootImageWarning(ctx.Context(), r.Spec, r.Cell)) {
+		r.imageUser(ctx)) {
 		if warning != "" {
 			r.Log(fmt.Sprintf("[%s] env warning: %s", r.RunID, warning))
 		}
@@ -1080,6 +1104,29 @@ func (r *Run) stagePrepare() error {
 		r.Log(fmt.Sprintf("[%s] task identity check failed in the worker's tool shell: %s", r.RunID, pyStr(ti["output"])))
 	}
 	return nil
+}
+
+// imageUser records whether the user of the docker runner's image can work in
+// the workspace, and gives the words for it. Before the first pull of the image
+// nobody can tell: then it is asked again after the pull (plugin.Ctx.Pulled).
+func (r *Run) imageUser(ctx *plugin.Ctx) string {
+	if r.EnvironmentProfile != nil || r.Runner.Name() != "docker" {
+		return ""
+	}
+	warning, beside, known := envcheck.ImageUserProblem(ctx.Context(), r.Spec, r.Cell, ctx.Workspace)
+	delete(r.State, "image_user_problem")
+	if known {
+		r.State["image_user_problem"] = beside
+	}
+	return warning
+}
+
+func (r *Run) imagePulled() {
+	if _, asked := r.State["image_user_problem"]; !asked && r.Status("execute") == "running" { // not when it tells its journey
+		if warning := r.imageUser(r.Ctx()); warning != "" {
+			r.Log(fmt.Sprintf("[%s] env warning: %s", r.RunID, warning))
+		}
+	}
 }
 
 // pyOrEmpty is str(value or "").
@@ -1282,6 +1329,8 @@ func (r *Run) stageVerify() (err error) {
 			r.stopCheckLeftovers()
 		}
 	}()
+	r.openArchived()
+	defer r.closeArchived()
 	ctx := r.Ctx()
 	ctx.LeftRunning = func(left *util.Leftover) { r.checkLeftovers = append(r.checkLeftovers, left) }
 	first, refusal := r.checkAgain()
@@ -1567,6 +1616,8 @@ func (r *Run) ownCleanupDone() bool {
 
 func (r *Run) stageTeardown() error {
 	defer r.stopCheckLeftovers() // also when it is cut: the archive moves the workspace next
+	r.openArchived()
+	defer r.closeArchived()
 	if r.teardownSettled() {
 		r.Log(fmt.Sprintf("[%s] teardown is confirmed and its environment is released; nothing is repeated", r.RunID))
 		return nil
@@ -2672,6 +2723,9 @@ func (r *Run) stageArchive() error {
 		copied := util.S(moved[key]) != "" && statErr == nil && st.IsDir()
 		if !copied {
 			copied = holds(target, src)
+			if key == "workspace" { // before it is there: from now on it lies in the open folder of the reports
+				r.closeWorkspace(src)
+			}
 			if !copied && lexists(target) {
 				// A copy the state does not know. Remove it only when nothing is in it
 				// that the folder coming in lacks (a retried prepare); else keep it. A name
@@ -2695,10 +2749,13 @@ func (r *Run) stageArchive() error {
 			var err error
 			if copied {
 				r.Log(fmt.Sprintf("[%s] archive: %s holds all that is left in %s; kept it", r.RunID, target, src))
-			} else if copied, err = moveTree(src, target); errors.Is(err, os.ErrPermission) && unlockTree(src) {
-				copied, err = moveTree(src, target) // a file the worker itself closed to everybody
+			} else if copied, err = moveTree(src, target, key == "workspace" && r.closesSaved()); errors.Is(err, os.ErrPermission) && unlockTree(src) {
+				copied, err = moveTree(src, target, key == "workspace" && r.closesSaved()) // a file the worker itself closed to everybody
 			}
 			if err != nil {
+				if key == "workspace" {
+					r.openWorkspace(src)
+				}
 				message := fmt.Sprintf("could not move %s into the run folder: %s. That folder is untouched.", src, pyMessage(err))
 				if errors.Is(err, os.ErrPermission) {
 					message += fmt.Sprintf(" To finish: `%s`, then run the trial again.", r.takeBack(src))
@@ -2708,6 +2765,9 @@ func (r *Run) stageArchive() error {
 				}
 				return runtimeErr("%s", message)
 			}
+		}
+		if key == "workspace" { // a copy of one that belongs to another user now, who alone could close it
+			r.closeWorkspace(target)
 		}
 		if util.S(moved[key]) != target {
 			moved[key] = target
@@ -2731,6 +2791,7 @@ func (r *Run) stageArchive() error {
 	if cache := util.S(paths["cache_dir"]); cache != "" && exists(cache) && r.ownedPath(cache) {
 		_ = removeOwnTree(cache) // a Go module cache is read-only
 	}
+	r.dropWorkspaceParent()
 	if err := r.removeHostContext(); err != nil {
 		return err
 	}

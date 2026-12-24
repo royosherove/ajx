@@ -1475,7 +1475,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			ws2 = append(ws2, w)
 		}
 		if !offline {
-			if w := envcheck.RootImageWarning(ctx, sp, cell); w != "" {
+			if w, _, _ := envcheck.ImageUserProblem(ctx, sp, cell, ""); w != "" {
 				ws2 = append(ws2, w)
 			}
 		}

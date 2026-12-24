@@ -127,7 +127,7 @@ def own_vars(spec, fixture, workspace, env, drop):
             continue
         if (own := paths.value(value)) != value:
             env[name] = own
-            if (temp := paths.below(paths.temp)) is not None:
+            if (temp := paths.below(paths.temp)) is not None and os.path.isdir(workspace):   # who makes a workspace also closes it
                 os.makedirs(paths.workspace + temp, exist_ok=True)   # a tool fails without it, and says so
 
 

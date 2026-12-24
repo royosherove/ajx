@@ -184,7 +184,7 @@ func ownVars(sp M, fixture, workspace string, env map[string]string, drop []stri
 		}
 		if own := m.value(value); own != value {
 			env[name] = own
-			if rel, ok := m.below(m.temp); ok {
+			if rel, ok := m.below(m.temp); ok && isDir(workspace) { // who makes a workspace also closes it
 				_ = os.MkdirAll(workspace+rel, 0o755) // a tool fails without it, and says so
 			}
 		}
