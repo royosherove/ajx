@@ -89,7 +89,7 @@ func StartingFiles(sp M) []StartingFile {
 	}
 	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(fixture), leaveOut: FixtureLeavesOut(sp)}
 	for _, cmd := range util.Maps(sp["setup"]) {
-		b.setup = append(b.setup, util.S(cmd["run"]))
+		b.setup += util.S(cmd["run"]) + "\n"
 	}
 	b.look(b.root, false)
 	for _, name := range []string{"VIRTUAL_ENV", "CONDA_PREFIX"} {
@@ -180,7 +180,7 @@ type waysBack struct {
 	root           string // the folder looked at: the same, or a workspace
 	copied         bool
 	leaveOut       func(path string) bool
-	setup          []string
+	setup          string
 	built          []string
 	found          []StartingFile
 }
@@ -256,8 +256,10 @@ func buildMadeAt(place, rel string) (made, here string) {
 
 // madeWith is the folder at or above place that holds this same record: where the
 // starting files were copied from by hand. A neighbour's own build has another one.
-func madeWith(place, record, text string) string {
-	for ; filepath.IsAbs(place) && place != "/"; place = filepath.Dir(place) {
+// seen: the folders that were asked already.
+func madeWith(place, record, text string, seen map[string]bool) string {
+	for ; filepath.IsAbs(place) && place != "/" && !seen[place]; place = filepath.Dir(place) {
+		seen[place] = true
 		if smallText(filepath.Join(place, record)) == text {
 			return place
 		}
@@ -311,8 +313,13 @@ func (b *waysBack) build(dir, rel string) bool {
 		}
 	}
 	for _, tool := range records {
-		text := strings.ReplaceAll(smallText(filepath.Join(dir, tool.file)), "\"\\\n\"", "") // configure cuts long lines
+		raw := smallText(filepath.Join(dir, tool.file))
+		text := strings.ReplaceAll(raw, "\"\\\n\"", "") // configure cuts long lines
 		preset := strings.HasSuffix(tool.file, "Presets.json")
+		part := slices.ContainsFunc(b.built, func(above string) bool { return above == "." || above == rel || strings.HasPrefix(rel, above+"/") })
+		if raw == "" || tool.file == "build.ninja" && part { // of a build that is named already
+			continue
+		}
 		if m := presetInclude.FindStringSubmatch(text); preset && m != nil {
 			for _, name := range jsonText.FindAllStringSubmatch(m[1], -1) {
 				if path := filepath.Join(dir, name[1]); inside(Resolve(path), b.root) {
@@ -321,12 +328,15 @@ func (b *waysBack) build(dir, rel string) bool {
 			}
 		}
 		all := func(re *regexp.Regexp) (out []string) {
+			had := map[string]bool{}
 			for _, m := range re.FindAllStringSubmatch(text, -1) {
 				plain := m[1]
 				if strings.HasSuffix(tool.file, ".json") { // as Meson and CMake write it
 					_ = json.Unmarshal([]byte(`"`+m[1]+`"`), &plain)
 				}
-				out = append(out, strings.TrimRight(plain, "\ufffd")) // ninja puts a number behind each path
+				if plain = strings.TrimRight(plain, "\ufffd"); !had[plain] { // ninja puts a number behind each path
+					out, had[plain] = append(out, plain), true
+				}
 			}
 			return out
 		}
@@ -335,8 +345,9 @@ func (b *waysBack) build(dir, rel string) bool {
 		if len(at) > 0 {
 			made, here = buildMadeAt(at[0], rel)
 		}
+		seen := map[string]bool{}
 		for i := 0; i < len(more) && len(at) == 0 && made == ""; i++ {
-			made = madeWith(more[i], filepath.Join(rel, tool.file), smallText(filepath.Join(dir, tool.file)))
+			made = madeWith(more[i], filepath.Join(rel, tool.file), raw, seen)
 		}
 		places := slices.Concat(more, source, at)
 		if tool.file == "config.status" {
@@ -356,10 +367,7 @@ func (b *waysBack) build(dir, rel string) bool {
 			b.own(file, file, place+leadsThere, "", "")
 			continue
 		}
-		part := slices.ContainsFunc(b.built, func(above string) bool { return above == "." || above == rel || strings.HasPrefix(rel, above+"/") })
-		if tool.file == "build.ninja" && part {
-			continue // of a build that is named already
-		} else if preset || tool.file == "build.ninja" {
+		if preset || tool.file == "build.ninja" {
 			includes, how := "", ", or remove the file first if a tool makes it"
 			if preset {
 				includes, how = "or a file that it includes ", " (${sourceDir}/...)"
@@ -417,7 +425,7 @@ func (b *waysBack) cargo(dir, rel string) {
 		}
 		text := smallText(path)
 		for _, m := range cargoPlace.FindAllStringSubmatch(text, -1) {
-			made := madeWith(m[3], filepath.Join(rel, strings.TrimPrefix(path, dir)), text)
+			made := madeWith(m[3], filepath.Join(rel, strings.TrimPrefix(path, dir)), text, map[string]bool{})
 			its := inside(Resolve(m[3]), Resolve(filepath.Join(b.fixture, rel))) || made != "" && inside(Resolve(m[3]), Resolve(filepath.Join(made, rel)))
 			if m[2] != "warning" && b.persons(m[3], made) && (m[1] != "" || !its) {
 				b.own(rel, rel, m[3]+leadsThere, dir, "")
@@ -454,11 +462,12 @@ func (b *waysBack) own(thing, file, place, dir, note string) {
 	if strings.HasPrefix(thing, "-") { // no option
 		named = "./" + thing
 	}
-	// Who removes it all knows that it is gone; to anybody else it is said.
-	b.add(file, regexp.MustCompile(`\brm\s+-\w*[rR][^;&|\n]*\s["']?(?:\./)?`+regexp.QuoteMeta(thing)+`(?:/\*|/?["']?(?:\s|[;&|]|$))`), "leads to "+place, "The copy starts without what is in "+thing+also+". Add a [[setup]] with run = "+
+	// Who removes it all, and took nothing from it before, misses nothing; to anybody else it is said.
+	at := regexp.MustCompile(`\brm\s+-\w*[rR][^;&|\n]*\s["']?(?:\./)?` + regexp.QuoteMeta(thing) + `(?:/\*|/?["']?(?:\s|[;&|]|$))`).FindStringIndex(b.setup)
+	b.add(file, never, "leads to "+place, "The copy starts without what is in "+thing+also+". Add a [[setup]] with run = "+
 		tomlText("rm -rf "+util.ShellQuote(named))+", then "+then)
 	f := &b.found[len(b.found)-1]
-	f.own, f.note = thing, note
+	f.own, f.note, f.Cured = thing, note, at != nil && !strings.Contains(b.setup[:at[0]], thing)
 }
 
 // names: a file that names the person's folder by its full path.
@@ -537,15 +546,6 @@ func editablePlaces(venv string) []string {
 	return out
 }
 
-func (b *waysBack) cures(command *regexp.Regexp) bool {
-	for _, run := range b.setup {
-		if command.MatchString(run) {
-			return true
-		}
-	}
-	return false
-}
-
 // add: cures: the commands that may settle it; nil: none may start.
 func (b *waysBack) add(file string, cures *regexp.Regexp, why, cure string) {
 	f := StartingFile{File: file, Stops: true, Early: cures == nil}
@@ -555,12 +555,12 @@ func (b *waysBack) add(file string, cures *regexp.Regexp, why, cure string) {
 		return
 	}
 	then := "ajx starts no worker with it"
-	if f.Early && len(b.setup) > 0 {
+	if f.Early && b.setup != "" {
 		then = "ajx starts no worker with it, and no [[setup]], which could write there"
-	} else if len(b.setup) > 0 {
+	} else if b.setup != "" {
 		then = "ajx looks again after [[setup]], and stops before the worker starts if it still leads there"
 	}
-	f.Cured = !f.Early && b.cures(cures)
+	f.Cured = !f.Early && cures.MatchString(b.setup)
 	f.Text = "starting files: " + file + " " + why + ". " + then + ". " + cure
 	b.found = append(b.found, f)
 }

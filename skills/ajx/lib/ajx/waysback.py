@@ -61,7 +61,7 @@ def starting_files(spec):
     fixture = spec["task"].get("fixture_dir")
     if not fixture:
         return []
-    look = _WaysBack(fixture, os.path.realpath(fixture), False, specmod.fixture_leaves_out(spec), [c.get("run") or "" for c in spec["setup"]])
+    look = _WaysBack(fixture, os.path.realpath(fixture), False, specmod.fixture_leaves_out(spec), "".join(f"{c.get('run') or ''}\n" for c in spec["setup"]))
     look.walk()
     for name in ("VIRTUAL_ENV", "CONDA_PREFIX"):
         venv = os.environ.get(name) or ""
@@ -87,7 +87,7 @@ def leads_back(spec, workspace, next):
     fixture = spec["task"].get("fixture_dir")
     if not fixture:
         return ""
-    look = _WaysBack(fixture, os.path.realpath(workspace), True, lambda folder, names: (), [])
+    look = _WaysBack(fixture, os.path.realpath(workspace), True, lambda folder, names: (), "")
     look.walk()
     out = [f.text for f in look.found if f.early or f.stops and next != "setup"]
     for f in starting_files(spec) if next == "worker" else ():
@@ -149,7 +149,7 @@ class _WaysBack:
     def persons(self, place, made):
         """Whether place is in the person's own folder. made: the folder that the build was in when the tool ran: another
         one when a link leads there, or when it was copied by hand since."""
-        real = os.path.realpath(place)
+        real = _real(place)
         if not os.path.isabs(place) or self.copied and _inside(real, self.root):
             return False
         return any(_inside(real, os.path.realpath(root)) for root in (self.fixture, made) if root and os.path.exists(root))
@@ -161,8 +161,8 @@ class _WaysBack:
                 for name in files:
                     text = small_text(file := f"{path}/{name}")
                     for program, place in CARGO.findall(text) if name.endswith(".d") or name in ("output", "stdout", "CMakeCache.txt", "config.status", "meson-info.json") else ():
-                        made = _made_with(place, f"{rel}/{os.path.relpath(file, folder)}", text)
-                        if self.persons(place, made) and (program or not any(_inside(os.path.realpath(place), os.path.realpath(f"{root}/{rel}")) for root in (self.fixture, made))):
+                        made = _made_with(place, f"{rel}/{os.path.relpath(file, folder)}", text, set())
+                        if self.persons(place, made) and (program or not any(_inside(_real(place), os.path.realpath(f"{root}/{rel}")) for root in (self.fixture, made))):
                             self.own(rel, rel, place + LEADS, folder)
                             return True
             return True
@@ -172,11 +172,15 @@ class _WaysBack:
                     self.own(rel, f"{rel}/Makefile", f"Node's files by counting folders up from your project ({place}): in a copy that leads nowhere, so a build there fails", folder, f"{rel}/Makefile")
                     return True
         for file, source, made, more in RECORDS:
-            text = (raw := small_text(f"{folder}/{file}")).replace('"\\\n"', "")   # configure cuts long lines
+            part = any(above in (".", rel) or rel.startswith(above + "/") for above in self.built)
+            if not (raw := small_text(f"{folder}/{file}")) or file == "build.ninja" and part:   # of a build that is named already
+                continue
+            text = raw.replace('"\\\n"', "")   # configure cuts long lines
             for name in re.findall(r'"([^"]*)"', "".join(re.findall(r'"include"\s*:\s*\[([^]]*)', text))) if file.endswith("Presets.json") else ():
-                text += small_text(f"{folder}/{name}") if _inside(os.path.realpath(f"{folder}/{name}"), self.root) else ""
-            source, at, more = ([_plain(m, file).rstrip(ODD) for m in re.findall(p, text, re.M | re.A)] if p and text else [] for p in (source, made, more))
-            made, here = _made_at(at[0], rel) if at else (next(filter(None, (_made_with(p, f"{rel}/{file}", raw) for p in more)), ""), ".")
+                text += small_text(f"{folder}/{name}") if _inside(_real(f"{folder}/{name}"), self.root) else ""
+            source, at, more = (list(dict.fromkeys(_plain(m, file).rstrip(ODD) for m in re.findall(p, text, re.M | re.A))) if p else [] for p in (source, made, more))
+            seen = set()
+            made, here = _made_at(at[0], rel) if at else (next(filter(None, (_made_with(p, f"{rel}/{file}", raw, seen) for p in more)), ""), ".")
             place = next((p for p in more + source + (at if file != "config.status" else []) if self.persons(p, at[0] if here != "." and p in more else made)), "")   # beside a library lies what is not its own
             if not place:
                 continue
@@ -184,9 +188,6 @@ class _WaysBack:
             if file.endswith(".ninja_deps"):
                 self.own(file, file, place + LEADS, "")
                 continue
-            part = any(above in (".", rel) or rel.startswith(above + "/") for above in self.built)
-            if file.endswith("build.ninja") and part:
-                continue  # of a build that is named already
             if file.endswith(("Presets.json", "build.ninja")):
                 self.add(file, None, f"{'or a file that it includes ' if file.endswith('.json') else ''}names {place} in full: what is built or installed with it uses your folder",
                          f"Write the path as seen from the project{' (${sourceDir}/...)' if file.endswith('.json') else ', or remove the file first if a tool makes it'}")
@@ -221,11 +222,13 @@ class _WaysBack:
             text = small_text(f"{folder}/{name}")
             if text and not name.startswith(".") and not name.endswith((".TAG", "Makefile")) and name not in said and "\0" not in text and self.fixture not in text:
                 mine.append(name)
-        # Who removes it all knows that it is gone; to anybody else it is said.
-        self.add(file, r"""\brm\s+-\w*[rR][^;&|\n]*\s["']?(?:\./)?""" + re.escape(thing) + r"""(?:/\*|/?["']?(?:\s|[;&|]|$))""", f"leads to {place}",
+        # Who removes it all, and took nothing from it before, misses nothing; to anybody else it is said.
+        at = re.search(r"""\brm\s+-\w*[rR][^;&|\n]*\s["']?(?:\./)?""" + re.escape(thing) + r"""(?:/\*|/?["']?(?:\s|[;&|]|$))""", self.setup)
+        self.add(file, r"$^", f"leads to {place}",
                  f"The copy starts without what is in {thing}{', so also without ' + ', '.join(mine[:8]) + ' (if one is yours, keep it elsewhere in the project)' if mine else ''}. "
                  f"Add a [[setup]] with run = {json.dumps('rm -rf ' + _shell_path(thing), ensure_ascii=False)}, then {'set it up the way you do it yourself, in the same [[setup]] or in the check. If your source lies in there too, set task.fixture_dir to a clean copy of the project instead' if note else 'the tool makes it again by itself'}")
         self.found[-1].own, self.found[-1].note = thing, note
+        self.found[-1].cured = bool(at) and thing not in self.setup[:at.start()]
 
     def names(self, path, rel):
         """A file that names the person's folder by its full path."""
@@ -274,10 +277,7 @@ class _WaysBack:
         then = ("ajx starts no worker with it" if not self.setup else "ajx starts no worker with it, and no [[setup]], which could write there" if not cures
                 else "ajx looks again after [[setup]], and stops before the worker starts if it still leads there")
         self.found.append(StartingFile(file, f"starting files: {file} {why}. {then}. {cure}", True,
-                                       bool(cures) and self.cures(cures), not cures))
-
-    def cures(self, command):
-        return any(re.search(command, run) for run in self.setup)
+                                       bool(cures and re.search(cures, self.setup)), not cures))
 
 
 ODD = "".join(map(chr, range(0xdc80, 0xdd00)))   # ninja puts a number behind each path
@@ -296,10 +296,19 @@ def _made_at(place, rel):
     return "/".join(there), "/".join(here) or "."   # "" for the root: of a container, say
 
 
-def _made_with(place, record, text):
+def _real(path):
+    """os.path.realpath, "" for what can be no path, as with a NUL in it."""
+    try:
+        return os.path.realpath(path)
+    except ValueError:
+        return ""
+
+
+def _made_with(place, record, text, seen):
     """The folder at or above place that holds this same record: where the starting files were copied from by hand. A
-    neighbour's own build has another one."""
-    while os.path.isabs(place) and place.strip("/"):   # "//" is its own dirname
+    neighbour's own build has another one. seen: the folders that were asked already."""
+    while os.path.isabs(place) and place.strip("/") and place not in seen:   # "//" is its own dirname
+        seen.add(place)
         if small_text(os.path.normpath(f"{place}/{record}")) == text:
             return place
         place = os.path.dirname(place)
