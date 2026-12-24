@@ -1307,7 +1307,7 @@ func (r *Run) stageVerify() (err error) {
 	results := []M{}
 	started := util.Now()
 	unknown := util.S(util.Get(r.State, "execute", "runner_problem")) // no end of the worker: nothing to judge
-	if unknown == "" {                                                // a Meson build folder goes back to its source when meson.build changes
+	if unknown == "" { // a Meson build folder goes back to its source when meson.build changes
 		unknown = spec.LeadsBack(r.Spec, ctx.Workspace)
 	}
 	for i, check := range util.Maps(r.Spec["verify"]) {
