@@ -173,13 +173,13 @@ func holdsAll(src, old string) bool {
 	})
 }
 
-// mustPutBack is putBack for stages that stop here: a plain run does what needs no command of
-// the trial, and so does a cleanup that the person confirms by hand.
+// mustPutBack is putBack for stages that stop here: those that were asked for by name and need
+// a command of the trial. A plain run does what needs none, and so does a cleanup by hand.
 func (r *Run) mustPutBack(stages []string) string {
-	if len(stages) == 0 || r.cleanedByHand && !util.Contains(stages, "verify") {
+	why, asks, cleans := r.putBack(stages)
+	if len(stages) == 0 || !cleans && !(asks && util.Contains(stages, "verify")) {
 		return ""
 	}
-	why, _, _ := r.putBack(stages)
 	return why
 }
 

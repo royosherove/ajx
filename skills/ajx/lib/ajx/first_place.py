@@ -158,9 +158,10 @@ def _holds_all(src, old):
 
 
 def must_put_back(run, stages):
-    """put_back for stages that stop here: a plain run does what needs no command of the trial, and so does a cleanup that
-    the person confirms by hand."""
-    return "" if not stages or run.cleaned_by_hand and "verify" not in stages else put_back(run, stages)[0]
+    """put_back for stages that stop here: those that were asked for by name and need a command of the trial. A plain run
+    does what needs none, and so does a cleanup by hand."""
+    why, asks, cleans = put_back(run, stages)
+    return why if stages and (cleans or asks and "verify" in stages) else ""
 
 
 def use(run, stages):
