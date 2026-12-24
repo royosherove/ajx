@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -91,31 +92,20 @@ var (
 // folder, before anything is copied.
 func StartingFiles(sp M) []StartingFile { return startingFiles(sp, true) }
 
-// startingFiles: texts: also the files that only name the folder, for which each file is read.
+// startingFiles: texts: also the files that only name the folder, for which each file is read, and the Python environments outside.
 func startingFiles(sp M, texts bool) []StartingFile {
 	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
 	if fixture == "" {
 		return nil
 	}
-	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(fixture), leaveOut: FixtureLeavesOut(sp), texts: texts}
+	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(fixture), leaveOut: FixtureLeavesOut(sp), texts: texts, called: map[string][]string{}}
 	for _, cmd := range util.Maps(sp["setup"]) {
 		b.setup += util.S(cmd["run"]) + "\n"
 	}
 	b.look(b.root)
 	b.sayNames()
-	for _, name := range []string{"VIRTUAL_ENV", "CONDA_PREFIX"} {
-		venv := os.Getenv(name)
-		if !filepath.IsAbs(venv) || inside(Resolve(venv), b.fixture) || inside(filepath.Clean(venv), filepath.Clean(fixture)) {
-			continue // the workspace uses its own copy (OwnEnv)
-		}
-		for _, place := range editablePlaces(Resolve(venv)) {
-			if inside(Resolve(place), b.fixture) {
-				b.found = append(b.found, StartingFile{File: venv, Text: fmt.Sprintf("the active Python environment %s has an editable install that leads to "+
-					"%s: a worker or a check that uses it imports your source, not the workspace's. Deactivate it before you start ajx, "+
-					"or keep the environment among the starting files (the workspace then gets its own)", venv, place)})
-				break
-			}
-		}
+	if texts {
+		b.pythons(sp)
 	}
 	return b.found
 }
@@ -197,8 +187,9 @@ type waysBack struct {
 	texts          bool     // see startingFiles
 	links          []string // the folders outside the project that the links on the way here lead to
 	built          []string
-	told           []string    // what a preset that is named includes
-	naming         [][2]string // the files that name the person's folder, and the path they name
+	told           []string            // what a preset that is named includes
+	called         map[string][]string // see projectNames
+	naming         [][2]string         // the files that name the person's folder, and the path they name
 	found          []StartingFile
 }
 
@@ -657,25 +648,394 @@ func (b *waysBack) sayNames() {
 // environment: a Python environment whose editable install leads out of the
 // starting files. One that leads into them, OwnCopy settles.
 func (b *waysBack) environment(dir, rel string) {
-	made := venvMadeAt(dir, rel)
+	made, links := venvMadeAt(dir, rel), siteLinks(dir)
 	for _, place := range editablePlaces(dir) {
 		real, own := Resolve(place), ""
 		if clean := filepath.Clean(place); made != "" && inside(clean, made) {
 			own = filepath.Join(b.fixture, strings.TrimPrefix(clean, made))
 		}
-		if _, err := os.Stat(own); inside(real, b.fixture) || inside(real, dir) || own != "" && err == nil {
+		if own != "" && strings.HasPrefix(filepath.Base(own), "__editable__") { // setuptools' editable_mode=strict: a folder of links
+			_ = filepath.WalkDir(own, func(path string, _ os.DirEntry, _ error) error {
+				links = append(links, linkTarget(path))
+				return nil
+			})
+		}
+		if _, err := os.Stat(own); inside(real, b.fixture) || inside(real, dir) || own != "" && (err == nil || imported(own) != "") {
 			continue
 		}
+		cure := "Put it among the starting files if the task is about it"
+		if slices.ContainsFunc(editableInstalls(dir), func(i install) bool { return inside(real, Resolve(i.root)) && b.copyOf(i) }) { // copied by hand, and the environment does not name its place
+			cure = "If it is another copy of your project, install your project again in this folder"
+		}
 		b.found = append(b.found, StartingFile{File: rel, Text: fmt.Sprintf("starting files: the Python environment %s has an editable install that leads to %s, "+
-			"which is not among the starting files: worker and checks use that folder itself, not a copy. Put it among the starting files if the task is about it", rel, place)})
+			"which is not among the starting files: worker and checks use that folder itself, not a copy. %s", rel, imported(place), cure)})
+	}
+	for _, to := range links {
+		if made != "" && to != "" && inside(to, made) && !b.among(to) {
+			b.found = append(b.found, StartingFile{File: rel, Text: fmt.Sprintf("starting files: the Python environment %s was copied from another folder, and its editable install is "+
+				"links to there (%s): the workspace gets a copy of what they lead to, so a check would not see the worker's change. Install your project again in this folder", rel, to)})
+			return
+		}
 	}
 }
 
-// editablePlaces are the folders outside it that a Python environment imports from.
+// pythons names the Python environments outside the starting files that a worker or a check can use and that import the
+// person's source: the active one, those with a program on the PATH, those that a command of the trial names in full.
+// Files alone tell: no Python and no shim is asked.
+func (b *waysBack) pythons(sp M) {
+	typed, had, linked := filepath.Clean(b.typed), map[string]bool{}, map[string]bool{}
+	entries, _ := os.ReadDir(b.fixture)
+	for _, e := range entries {
+		if e.Type()&os.ModeSymlink != 0 { // the workspace has its own copy of an environment behind a link (OwnEnv)
+			linked[Resolve(filepath.Join(b.fixture, e.Name()))] = true
+		}
+	}
+	own := func(venv string) bool {
+		return linked[Resolve(venv)] || inside(Resolve(venv), b.fixture) || inside(filepath.Clean(venv), typed)
+	}
+	look := func(venv, who, cure string) {
+		if real := Resolve(venv); real == "/" || had[real] { // "/" where /bin is a link: that is /usr
+			return
+		} else {
+			had[real] = true
+		}
+		at, whose, made := "", "your source", editableInstalls(venv)
+		places := append(editablePlaces(venv), siteLinks(venv)...)
+		for _, i := range made {
+			places = append(places, i.root)
+		}
+		if i := slices.IndexFunc(places, b.among); i >= 0 {
+			at = imported(places[i])
+		} else if i := slices.IndexFunc(made, b.copyOf); i >= 0 {
+			at, whose = made[i].root+", another copy of your project "+made[i].name+" or one of the same name", "that one"
+		} else {
+			return
+		}
+		b.found = append(b.found, StartingFile{File: venv, Text: fmt.Sprintf("the %s has an editable install that leads to %s: a worker or a check "+
+			"that uses it can import %s, not the workspace's. %s", fmt.Sprintf(who, venv), at, whose, cure)})
+	}
+	checks, cells := util.Maps(sp["verify"]), util.Maps(sp["cells"])
+	if len(cells) == 0 {
+		cells = []M{{}}
+	}
+	container := func(cell M) bool { return util.S(util.Get(EnvironmentFor(sp, cell), "backend")) == "container" }
+	contained := !slices.ContainsFunc(cells, func(cell M) bool { return !container(cell) })
+	// here reports whether the command runs on this machine.
+	here := func(cmd M, byDefault string) bool {
+		return !contained || util.OrStr(util.S(cmd["location"]), byDefault) == "host"
+	}
+	var named []string // each Python that is named in full, or lies in an environment of the project
+	for _, e := range entries {
+		if venv := filepath.Join(b.fixture, e.Name()); isVenv(venv) {
+			named = append(named, filepath.Join(venv, "bin/python3"))
+		}
+	}
+	for _, step := range []struct {
+		commands  []M
+		byDefault string
+	}{{util.Maps(sp["setup"]), "environment"}, {checks, "host"}} {
+		for _, cmd := range step.commands {
+			if !here(cmd, step.byDefault) {
+				continue
+			}
+			venvs, pythons := namedPythons(util.S(cmd["run"]))
+			named = append(named, pythons...)
+			for _, venv := range venvs {
+				look(venv, "Python environment %s, which a command of the trial names in full,", "Install your project in an environment among the "+
+					"starting files (the workspace then gets its own), and write its path as seen from the project")
+			}
+		}
+	}
+	// What the worker's and the checks' shells have: with an environment profile the worker has only what the trial declares,
+	// and a check on this machine the PATH that ajx has.
+	type shell struct {
+		cell            M
+		inherits, users bool // the person's variables; what pip installed for the user
+	}
+	var shells []shell
+	for _, cell := range cells {
+		if profile := EnvironmentFor(sp, cell); profile == nil {
+			shells = append(shells, shell{cell, true, true})
+		} else {
+			if !container(cell) {
+				shells = append(shells, shell{cell, false, false})
+			}
+			if slices.ContainsFunc(checks, func(cmd M) bool { return util.OrStr(util.S(cmd["location"]), "host") == "host" }) {
+				shells = append(shells, shell{nil, true, false})
+			}
+		}
+	}
+	const instead = ". If the task needs your project installed, install it in an environment among the starting files and use that one (the workspace then gets its own)"
+	read := map[string]bool{}
+	for _, sh := range shells {
+		value := func(name string) string {
+			for _, declared := range []M{util.Map(sh.cell["env"]), util.Map(sp["env"])} {
+				if v, ok := declared[name]; ok && sh.cell != nil {
+					return PyStr(v)
+				}
+			}
+			if !sh.inherits {
+				return ""
+			}
+			return os.Getenv(name)
+		}
+		for _, name := range []string{"VIRTUAL_ENV", "CONDA_PREFIX"} {
+			if venv := value(name); filepath.IsAbs(venv) && !own(venv) {
+				look(venv, "active Python environment %s", "Deactivate it before you start ajx"+instead)
+			}
+		}
+		if venv := value("UV_PROJECT_ENVIRONMENT"); filepath.IsAbs(venv) && !own(venv) {
+			look(venv, "Python environment %s, which UV_PROJECT_ENVIRONMENT names,", "Unset that variable before you start ajx"+instead)
+		}
+		bins := slices.DeleteFunc(strings.Split(value("PATH"), ":"), func(bin string) bool { return !filepath.IsAbs(bin) })
+		pythons := named
+		for _, bin := range bins {
+			if i := slices.IndexFunc([]string{"python3", "python"}, func(name string) bool { return isFile(filepath.Join(bin, name)) }); i >= 0 {
+				pythons = append(slices.Clone(named), filepath.Join(bin, []string{"python3", "python"}[i]))
+				break
+			}
+		}
+		if home := value("HOME"); sh.users && value("PYTHONNOUSERSITE") == "" && filepath.IsAbs(home) {
+			for _, python := range pythons {
+				for _, venv := range userPythons(home, python) {
+					look(venv, "folder %s, where pip installs for your user,", "Uninstall your project there before you start ajx (python3 -m pip uninstall)"+instead)
+				}
+			}
+		}
+		for _, bin := range bins {
+			if read[bin] || inside(Resolve(bin), b.fixture) || inside(filepath.Clean(bin), typed) {
+				continue
+			}
+			read[bin] = true
+			for i, venv := range pythonsOf(bin) {
+				if i == 0 && own(venv) { // behind a link in bin lies the person's own, also when the workspace has a copy
+					continue
+				}
+				look(venv, "Python environment %s, whose programs are on your PATH,", "Take it off the PATH, or uninstall your project from it, before you start ajx"+instead)
+			}
+		}
+	}
+}
+
+// among reports whether path is one of the starting files, also when it is a link that leads on: the workspace has a copy of it.
+func (b *waysBack) among(path string) bool {
+	return inside(Resolve(path), b.fixture) || inside(filepath.Join(Resolve(filepath.Dir(path)), filepath.Base(path)), b.fixture)
+}
+
+// install is one editable install: the name of the project as the installer wrote it down, and its folder.
+type install struct{ name, root string }
+
+// editableInstalls are the editable installs of an environment.
+func editableInstalls(venv string) []install {
+	var out []install
+	for _, site := range siteFolders(venv) {
+		entries, _ := os.ReadDir(site)
+		for _, e := range entries {
+			path := filepath.Join(site, e.Name())
+			if name, old := strings.CutSuffix(e.Name(), ".egg-link"); old { // setup.py develop
+				root, _, _ := strings.Cut(smallText(path), "\n")
+				out = append(out, install{name, strings.TrimSpace(root)})
+			} else if strings.HasSuffix(e.Name(), ".dist-info") {
+				var from struct {
+					URL string                  `json:"url"`
+					Dir struct{ Editable bool } `json:"dir_info"`
+				}
+				if json.Unmarshal([]byte(smallText(filepath.Join(path, "direct_url.json"))), &from) != nil || !from.Dir.Editable {
+					continue
+				}
+				place, err := url.Parse(from.URL)
+				if name := metadataName.FindStringSubmatch(smallText(filepath.Join(path, "METADATA"))); name != nil && err == nil && place.Scheme == "file" {
+					out = append(out, install{name[1], place.Path})
+				}
+			}
+		}
+	}
+	return slices.DeleteFunc(out, func(i install) bool { return !filepath.IsAbs(i.root) || !isDir(i.root) })
+}
+
+// copyOf reports whether i is an install of another copy of the project (a git worktree, a copy by hand), or of a part of
+// it: the project file at the same place among the starting files has the name that the installer wrote down.
+func (b *waysBack) copyOf(i install) bool {
+	for at, tail := Resolve(i.root), ""; ; at, tail = filepath.Dir(at), filepath.Join(filepath.Base(at), tail) {
+		if slices.Contains(b.projectNames(tail), plainName(i.name)) {
+			return true
+		} else if at == "/" {
+			return false
+		}
+	}
+}
+
+// projectNames are the names that the Python project in the folder rel of the starting files gives itself.
+func (b *waysBack) projectNames(rel string) []string {
+	if names, ok := b.called[rel]; ok {
+		return names
+	}
+	names := []string{}
+	for _, file := range []string{"pyproject.toml", "setup.cfg"} {
+		table, next := "", false
+		for _, line := range strings.Split(strings.TrimPrefix(smallText(filepath.Join(b.fixture, rel, file)), "\ufeff"), "\n") {
+			value := ""
+			if m := tableLine.FindStringSubmatch(line); m != nil {
+				table, next = strings.Trim(m[1], " \t\"'"), false
+			} else if m := nameLine.FindStringSubmatch(line); m != nil && ownName[strings.TrimPrefix(table+"."+m[1], ".")] {
+				value = m[2]
+				next = strings.TrimSpace(value) == ""
+			} else if next { // setup.cfg can have it on the line below
+				value, next = line, strings.TrimSpace(line) == ""
+			}
+			if m := nameValue.FindStringSubmatch(value); m != nil {
+				names = append(names, plainName(m[1]))
+			}
+		}
+	}
+	text := smallText(filepath.Join(b.fixture, rel, "setup.py"))
+	asked := map[string]bool{"": true}
+	for _, m := range nameArgument.FindAllStringSubmatch(text, -1) {
+		if m[1] != "" { // Extension(name=...) names another thing
+			continue
+		}
+		names = append(names, plainName(m[2]))
+		if !asked[m[3]] {
+			asked[m[3]] = true
+			for _, set := range regexp.MustCompile(`(?m)^[ \t]*`+m[3]+`\b[^=\n]*=[ \t]*\(?[ \t\r\n]*[ur]?["']([\w.-]+)`).FindAllStringSubmatch(text, -1) {
+				names = append(names, plainName(set[1]))
+			}
+		}
+	}
+	names = slices.DeleteFunc(names, func(name string) bool { return name == "" })
+	b.called[rel] = names
+	return names
+}
+
+// plainName is the name of a Python project as installers compare it.
+func plainName(name string) string {
+	return strings.ToLower(nameParts.ReplaceAllString(name, "-"))
+}
+
+// pythonsOf are the folders that a program in bin can have its Python packages in: the one above bin, those above the
+// programs that links in bin lead to (pipx, uv tool), and behind pyenv's, asdf's and mise's shims each version.
+func pythonsOf(bin string) []string {
+	bin = filepath.Clean(bin)
+	out := []string{filepath.Dir(bin)}
+	if isVenv(out[0]) {
+		return out
+	}
+	entries, _ := os.ReadDir(bin)
+	for _, e := range entries {
+		if link := linkTarget(filepath.Join(bin, e.Name())); link != "" {
+			out = append(out, filepath.Dir(filepath.Dir(link)), filepath.Dir(filepath.Dir(Resolve(link))))
+		}
+	}
+	out = append(out, filepath.Dir(Resolve(bin)))
+	if filepath.Base(bin) == "shims" {
+		for _, folder := range []string{"versions", "installs/python"} {
+			versions, _ := os.ReadDir(filepath.Join(out[0], folder))
+			for _, v := range versions {
+				out = append(out, filepath.Join(out[0], folder, v.Name()))
+			}
+		}
+	}
+	return out
+}
+
+// userPythons are the folders where pip installs for the user (`pip install --user`) that this Python looks in.
+func userPythons(home, python string) []string {
+	if file := filepath.Join(filepath.Dir(filepath.Dir(python)), "pyvenv.cfg"); isFile(file) { // only with --system-site-packages: as the Python that it was made with
+		cfg := smallText(file)
+		base := cfgHome.FindStringSubmatch(cfg)
+		if base == nil || !cfgSystem.MatchString(cfg) {
+			return nil
+		}
+		python = filepath.Join(base[1], filepath.Base(python))
+	}
+	local, mac := filepath.Join(home, ".local"), filepath.Join(home, "Library/Python")
+	if m := pythonVersion.FindStringSubmatch(filepath.Base(Resolve(python))); m != nil {
+		out := []string{filepath.Join(mac, m[1])}
+		if isDir(filepath.Join(local, "lib/python"+m[1])) {
+			out = append(out, local)
+		}
+		return out
+	}
+	out := []string{local}
+	versions, _ := os.ReadDir(mac)
+	for _, v := range versions {
+		out = append(out, filepath.Join(mac, v.Name()))
+	}
+	return out
+}
+
+// namedPythons are the folders above each program in a folder bin that a command names by a full path, or as seen from the
+// home folder, and above what a link there leads to; environments that it names; and each such program that is a Python.
+func namedPythons(command string) (out, pythons []string) {
+	command = homeFolder.ReplaceAllString(command, "${1}"+strings.ReplaceAll(os.Getenv("HOME"), "$", "$$")+"/")
+	for _, program := range binProgram.FindAllStringSubmatchIndex(command, -1) {
+		line := command[max(strings.LastIndex(command[:program[0]], "\n")+1, program[0]-4096):program[0]] // no path is longer
+		starts := binStart.FindAllStringSubmatchIndex(line, -1)
+		for _, start := range starts[max(len(starts)-8, 0):] { // a name can hold a blank, so each of the last is tried
+			venv := unquoted.Replace(line[start[2]:])
+			if !isDir(venv + "/bin") {
+				continue
+			}
+			out = append(out, venv)
+			link := venv + "/bin/" + command[max(program[2], 0):max(program[3], 0)]
+			if strings.HasPrefix(filepath.Base(link), "python") {
+				pythons = append(pythons, link)
+			}
+			if !isVenv(venv) && linkTarget(link) != "" {
+				out = append(out, filepath.Dir(filepath.Dir(linkTarget(link))), filepath.Dir(filepath.Dir(Resolve(link))))
+			}
+		}
+	}
+	for _, word := range fullWord.FindAllStringSubmatch(command, -1) { // cd /x/env && bin/pytest; V=/x/env
+		if isVenv(word[1]) {
+			out = append(out, word[1])
+		}
+	}
+	return out, pythons
+}
+
+var (
+	homeFolder    = regexp.MustCompile(`(^|[^\w./-])(?:~|\$HOME|\$\{HOME\})"?/`)
+	binProgram    = regexp.MustCompile(`/bin(?:["']?/([\w.+-]*)|[^\w.-]|$)`)
+	binStart      = regexp.MustCompile(`(?:^|[^\w./-])(/)`)
+	fullWord      = regexp.MustCompile(`(?:^|[^\w./-])(/[^\s"'` + "`" + `;:&|()<>$]+)`)
+	unquoted      = strings.NewReplacer(`\`, "", `"`, "", "'", "")
+	metadataName  = regexp.MustCompile(`(?m)^Name:[ \t]*([\w.-]+)`)
+	nameParts     = regexp.MustCompile(`[-_.]+`)
+	tableLine     = regexp.MustCompile(`^[ \t]*\[+([^\],]*)\]+[ \t\r]*(?:#.*)?$`)
+	nameLine      = regexp.MustCompile(`^[ \t]*["']?([\w.-]*(?:name|module))["']?[ \t]*[=:](.*)`)
+	nameValue     = regexp.MustCompile(`^[ \t]*["']?([\w.-]+)["']?[ \t\r]*(?:[#;].*)?$`)
+	nameArgument  = regexp.MustCompile(`(\b\w*Extension[ \t\r\n]*\([ \t\r\n]*)?(?:\bname[ \t\r\n]*=|["']name["'][ \t\r\n]*:)[ \t\r\n]*(?:\(?[ \t\r\n]*[ur]?["']([\w.-]+)|([A-Za-z_]\w*))`)
+	ownName       = map[string]bool{"project.name": true, "tool.poetry.name": true, "tool.flit.metadata.module": true, "tool.flit.metadata.dist-name": true, "metadata.name": true}
+	cfgHome       = regexp.MustCompile(`(?m)^home[ \t]*=[ \t]*(/.*?)[ \t\r]*$`)
+	cfgSystem     = regexp.MustCompile(`(?mi)^include-system-site-packages[ \t]*=[ \t]*true`)
+	pythonVersion = regexp.MustCompile(`^python(\d+\.\d+)$`)
+)
+
+// imported is what Python imports from path: a folder, a file .py or .so, or the module that a finder of setuptools names
+// without its ending. "" for nothing.
+func imported(path string) string {
+	st, err := os.Stat(path)
+	if err == nil && (st.IsDir() || strings.HasSuffix(path, ".py") || strings.HasSuffix(path, ".so")) {
+		return path
+	}
+	if isFile(path + ".py") {
+		return path + ".py"
+	}
+	entries, _ := os.ReadDir(filepath.Dir(path))
+	for _, e := range entries {
+		if end, ok := strings.CutPrefix(e.Name(), filepath.Base(path)+"."); ok && (end == "pyc" || end == "so" || strings.HasSuffix(end, ".so")) {
+			return filepath.Join(filepath.Dir(path), e.Name())
+		}
+	}
+	return ""
+}
+
+// editablePlaces are the places outside it that a Python environment imports from, as they are written there.
 func editablePlaces(venv string) []string {
 	var out []string
 	add := func(path string) {
-		if st, err := os.Stat(path); err == nil && filepath.IsAbs(path) && path != "/" && (st.IsDir() || strings.HasSuffix(path, ".py")) && !util.Contains(out, path) {
+		if filepath.IsAbs(path) && path != "/" && !util.Contains(out, path) && imported(path) != "" {
 			out = append(out, path)
 		}
 	}
