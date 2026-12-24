@@ -1050,8 +1050,9 @@ def _drop_ended_copies():
 
 
 def _nobody_there(record):
+    group = record["pid"]
     try:
-        os.killpg(record["pid"], 0)
+        os.killpg(group, 0)   # it only asks
         return False
     except ProcessLookupError:
         pass
