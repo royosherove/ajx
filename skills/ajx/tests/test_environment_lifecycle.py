@@ -730,6 +730,17 @@ class EnvironmentLifecycleTests(unittest.TestCase):
                 trial.write_text(changed)
                 with self.assertRaisesRegex(specmod.SpecError, "ran in the environment profile 'local'.*nothing was cleaned up.*Put .* back.*--end-left-worker"):
                     cleanup()
+            # An older ajx kept no cell with the attempt, and its plan can have lost it. The environment record still names the profile.
+            state = json.loads(run.state_path.read_text())
+            older = {k: v for k, v in state.items() if k != "cell_contract"} | {
+                "execute": {"requested": {"harness": "environment-probe", "auth": "test", "model": None}},
+                "stages": {**state["stages"], "execute": {"status": "interrupted"}}}
+            run.state_path.write_text(json.dumps(older))
+            trial.write_text(before.replace('environment = "local"', "").replace('id = "local"', 'id = "renamed"'))
+            now = specmod.load(trial, cleanup_only=True)
+            (cell, rep), = runner.unplanned(now, run.out_dir)
+            self.assertEqual(runner.Run(now, cell, rep, lambda _: None).cell["environment"], "local")
+            run.state_path.write_text(json.dumps(state))
             trial.write_text(before)
             cleanup().go(["teardown", "release", "archive"])
             self.assertEqual([p for p in run.state["paths"].values() if Path(p).exists()], [])

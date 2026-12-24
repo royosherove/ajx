@@ -347,7 +347,8 @@ def _end_only_worker(spec):
 def as_ran(spec, cell, run_dir, state):
     """(spec, cell) for the cleanup of a recorded attempt: the cell is the one it ran with, by its own record (an older ajx:
     by the plan's). What the trial says of the cell today is only compared, also when the cell is gone. What cannot be made
-    any more, a sign-in or an adapter that is out of the file, stays today's: refuse_values lets no command run with other values."""
+    any more, a sign-in, an adapter or a plugin that is gone, stays today's. With other values no cleanup command runs
+    (refuse_values), and no check (Run._changed)."""
     made = specmod.as_today(spec, made_with(state, _planned_cell(spec["trial"]["output_dir"], cell["id"])))
     if not made.get("harness"):   # nothing is on record
         return spec, cell
@@ -359,13 +360,17 @@ def as_ran(spec, cell, run_dir, state):
         elif k in made:
             ran[k] = made[k]
     others = [c for c in spec["cells"] if c["id"] != cell["id"]]
-    try:
-        specmod.auth_for(spec, ran)
-    except (specmod.SpecError, ValueError, KeyError) as exc:
-        if len(others) == len(spec["cells"]):   # the cell is gone
-            raise specmod.SpecError(f"{run_dir.name}: the trial file has neither its cell nor what that ran with any more ({exc}), so nothing was "
-                                    f"cleaned up. Put them back as they were, and repeat this command. {_end_only_worker(spec)}") from None
-        ran.update(harness=cell["harness"], auth=cell.get("auth"))
+    name = inputfiles._dict(state.get("environment")).get("id")
+    if not ran.get("environment") and not ran.get("agent_configuration") and isinstance(name, str) and name in spec["environments"]:
+        ran["environment"] = name   # the plan of an older ajx has lost the cell
+    for make, keys in ((specmod.auth_for, ("harness", "auth")), (specmod.runner_for, ("runner",))):
+        try:
+            make(spec, ran)
+        except Exception as exc:  # noqa: BLE001 - a plugin that is gone, or a damaged record
+            if len(others) == len(spec["cells"]):   # the cell is gone
+                raise specmod.SpecError(f"{run_dir.name}: the trial file has neither its cell nor what that ran with any more ({exc.args[0] if exc.args else exc}), "
+                                        f"so nothing was cleaned up. Put them back as they were, and repeat this command. {_end_only_worker(spec)}") from None
+            ran.update({k: cell.get(k) for k in keys})
     try:   # the trial's own [runner] table is not in the cell; only the docker runner finds its container
         did = inputfiles._dict(inputfiles._dict(read_json(run_dir / "environment.json", {})).get("runner"))
     except (OSError, ValueError):
@@ -1761,7 +1766,7 @@ class Run(held_sign_in.Holder):
     def _refuse_other_environment(self):
         """Raise when the cleanup would work with another environment profile than the attempt ran in, because neither the plan
         nor the trial has that one."""
-        made = self.state.get("environment") or {}
+        made = inputfiles._dict(self.state.get("environment"))
         if not made or self.environment_profile and made.get("profile_sha256") in (self.runner._profile_hash(), self.runner._profile_hash(self.runner.older)):
             return
         name = made.get("id")
@@ -4906,7 +4911,9 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             changed = f"these changed since the attempt was made: {changed}"
         for run in runs:
             run._pages, run._changed = pages, changed
-            if recovery and not changed and (problems := run.auth.problems()):
+            if recovery and not changed and run.cell["id"] not in {c["id"] for c in spec["cells"]}:   # no change above, but the values of its env are on no record
+                run._changed = run._other_values()
+            if recovery and not run._changed and (problems := run.auth.problems()):
                 run._changed = f"its sign-in is not ready here: {'; '.join(problems)}"
         if not stages or "execute" in stages:   # said before a worker starts, as in validate and doctor
             starts = [item for item, run in zip(plan, runs) if run.status("execute") not in TERMINAL]

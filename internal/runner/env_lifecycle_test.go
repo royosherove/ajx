@@ -1132,6 +1132,30 @@ func TestCleanupTakesTheCellThatRanAndNeverAnotherEnvironment(t *testing.T) {
 			}
 		}
 	}
+	// An older ajx kept no cell with the attempt, and its plan can have lost it. The environment record still names the profile.
+	own := r.State["cell_contract"]
+	delete(r.State, "cell_contract")
+	r.State["execute"] = M{"requested": M{"harness": "environment-probe", "auth": "test", "model": nil}}
+	r.stages()["execute"] = M{"status": "interrupted"}
+	if err := r.save(); err != nil {
+		t.Fatal(err)
+	}
+	if again, err = cleanup("environment = \"local\"", "", "id = \"local\"", "id = \"renamed\""); err != nil {
+		t.Fatal(err)
+	}
+	gone := Unplanned(again.Spec, again.OutDir)
+	if len(gone) != 1 {
+		t.Fatal(gone)
+	}
+	if again, err = NewRun(again.Spec, gone[0].Cell, 1, func(string) {}); err != nil || again.Cell["environment"] != "local" {
+		t.Fatalf("%v %v", err, again)
+	}
+	r.State["cell_contract"] = own
+	delete(r.State, "execute")
+	delete(r.stages(), "execute")
+	if err := r.save(); err != nil {
+		t.Fatal(err)
+	}
 	if again, err = cleanup(); err == nil {
 		_, err = again.Go(context.Background(), []string{"teardown", "release", "archive"}, false)
 	}

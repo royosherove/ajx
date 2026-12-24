@@ -71,6 +71,43 @@ func TestParityCleanupAfterTheCellWasEdited(t *testing.T) {
 	}
 }
 
+// TestParityACheckNeverRunsWithoutTheValuesOfAGoneCell: ajx is killed in a check,
+// and the cell is renamed. Its env is on no record, so the check is not asked
+// again: right work would read failed for good.
+func TestParityACheckNeverRunsWithoutTheValuesOfAGoneCell(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		dir := printedTrial(t, "true", `echo "$WHAT" >> HERE/checked; [ -e HERE/quick ] || { echo $$ > HERE/worker.pid; sleep 300; }; [ "$WHAT" = one ]`, "true", "env = { WHAT = \"one\" }\n")
+		trial := strings.Replace(readFile(dir+"trial.toml"), "[[teardown]]\nrun = '''true'''\n", "", 1)
+		put(t, dir+"trial.toml", trial)
+		check := killedCommand(t, dir, append(ajxArgv(which), "run", "trial.toml", "--no-synthesis")...)
+		_ = syscall.Kill(-check, syscall.SIGKILL)
+		_ = syscall.Kill(check, syscall.SIGKILL)
+		put(t, dir+"quick", "")
+		put(t, dir+"trial.toml", strings.Replace(trial, "id = \"a\"", "id = \"b\"", 1))
+		command := cleansUp.FindString(runCLI(t, which, dir, "status", "trial.toml").stdout)
+		out := typed(t, which, dir, command)
+		if !strings.Contains(out, "cleaned up without its checks, so it gets no verdict: the [env] values of a changed since") || readFile(dir+"checked") != "one\n" {
+			t.Errorf("%s %q: the check saw %q\n%s", which, command, readFile(dir+"checked"), out)
+		}
+	}
+}
+
+// TestParityCleanupAfterAPluginIsGone: the runner that a cell named was a plugin,
+// and both are gone. Its worker is ended and cleaned up after all the same.
+func TestParityCleanupAfterAPluginIsGone(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		dir := printedTrial(t, `mkdir HERE/made; echo $$ > HERE/worker.pid; sleep 300`, "true", "rmdir HERE/made", "")
+		worker := killedCommand(t, dir, append(ajxArgv(which), "run", "trial.toml", "--no-synthesis")...)
+		state := dir + "own/runs/a-r1/state.json"
+		put(t, state, strings.Replace(readFile(state), `"runner": null`, `"runner": "mine"`, 1))
+		out := typed(t, which, dir, "ajx run trial.toml --runs a-r1 --stages teardown,release,archive")
+		if !ended(worker) || here(dir+"made") || strings.Contains(out, "Traceback") {
+			_ = syscall.Kill(worker, syscall.SIGKILL)
+			t.Errorf("%s\n%s", which, out)
+		}
+	}
+}
+
 // TestParityCleanupWithOtherValuesStaysRefused: the values are kept nowhere, so
 // no command of the trial runs with other ones. The worker is ended, and the
 // way that is named works, also when the cell is gone.

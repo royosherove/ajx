@@ -498,7 +498,7 @@ and the command that ends it without that cleanup
 When the requested stages contain only `teardown`, `release`, `render` and
 `archive`, AJX uses the normalized profiles and task prompt saved in the matrix
 plan, and for each attempt the cell it ran with, by its own record. An edited cell
-(another `environment`, `model` or `effort`, or none any more) is only compared. Deleted or changed skill sources, task fixtures and mount fixtures do not
+(another `environment`, `model` or `effort`, or none any more) is only compared, as long as the trial file is valid. Deleted or changed skill sources, task fixtures and mount fixtures do not
 prevent cleanup of an existing attempt. Recovery preserves the original plan,
 skips repetitions that never started, and renders without model synthesis.
 Saved cleanup profiles cannot prepare, execute or narrate a task. A fresh run

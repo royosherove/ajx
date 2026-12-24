@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -104,15 +105,16 @@ func stateMissing(dir, id string) error {
 // asRan is the trial and the cell for the cleanup of a recorded attempt: the cell
 // is the one it ran with, by its own record (an older ajx: by the plan's). What the
 // trial says of the cell today is only compared, also when the cell is gone.
-// What cannot be made any more, a sign-in or an adapter that is out of the file,
-// stays today's: valuesProblem lets no command run with other values.
+// What cannot be made any more, a sign-in, an adapter or a plugin that is gone,
+// stays today's. With other values no cleanup command runs (valuesProblem), and no
+// check (Run.changed).
 func asRan(sp, cell M, runID, runDir string, state M) (M, M, error) {
 	plan := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "matrix-plan.json"))
 	made := util.MapOr(spec.AsToday(sp, madeWith(state, util.MapOr(util.Get(plan, "cells_contract", "cells", util.Str(cell["id"]))))))
 	if made["harness"] == nil { // nothing is on record
 		return sp, cell, nil
 	}
-	cells, gone, ran := []any{}, true, util.Copy(cell)
+	cells, gone, ran := []any{}, !hasCell(sp, util.Str(cell["id"])), util.Copy(cell)
 	for _, k := range spec.ContractKeys {
 		if v, recorded := made[k]; v != nil {
 			ran[k] = v
@@ -124,18 +126,27 @@ func asRan(sp, cell M, runID, runDir string, state M) (M, M, error) {
 		}
 	}
 	for _, c := range util.Maps(sp["cells"]) {
-		if util.Str(c["id"]) == util.Str(ran["id"]) {
-			gone = false
-		} else {
+		if util.Str(c["id"]) != util.Str(ran["id"]) {
 			cells = append(cells, c)
 		}
 	}
-	if _, err := spec.AuthFor(sp, ran, ""); err != nil {
+	if name := util.S(util.Get(state, "environment", "id")); ran["environment"] == nil && ran["agent_configuration"] == nil &&
+		util.MapOr(sp["environments"])[name] != nil { // the plan of an older ajx has lost the cell
+		ran["environment"] = name
+	}
+	_, noAuth := spec.AuthFor(sp, ran, "")
+	_, noRunner := spec.RunnerFor(sp, ran)
+	if err := cmp.Or(noAuth, noRunner); err != nil {
 		if gone {
 			return nil, nil, spec.Errorf("%s: the trial file has neither its cell nor what that ran with any more (%s), so nothing was cleaned up. "+
 				"Put them back as they were, and repeat this command. %s", runID, err, endOnlyWorker(sp))
 		}
-		ran["harness"], ran["auth"] = cell["harness"], cell["auth"]
+		if noAuth != nil {
+			ran["harness"], ran["auth"] = cell["harness"], cell["auth"]
+		}
+		if noRunner != nil {
+			ran["runner"] = cell["runner"]
+		}
 	}
 	// The trial's own [runner] table is not in the cell. Only the docker runner finds its container.
 	if did := util.Map(util.ReadMap(filepath.Join(runDir, "environment.json"))["runner"]); did["type"] == "docker" && spec.EnvironmentFor(sp, ran) == nil {
@@ -146,6 +157,10 @@ func asRan(sp, cell M, runID, runDir string, state M) (M, M, error) {
 	sp = util.Copy(sp)
 	sp["cells"] = append(cells, ran)
 	return sp, ran, nil
+}
+
+func hasCell(sp M, id string) bool {
+	return slices.ContainsFunc(util.Maps(sp["cells"]), func(c M) bool { return util.Str(c["id"]) == id })
 }
 
 // endOnlyWorker is the way that needs nothing of the trial.

@@ -556,7 +556,10 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		}
 		for _, run := range runs {
 			run.changed = changed
-			if recovery && changed == "" && run.Auth != nil {
+			if recovery && changed == "" && !hasCell(sp, util.Str(run.Cell["id"])) { // no change above, but the values of its env are on no record
+				run.changed = run.otherValues()
+			}
+			if recovery && run.changed == "" && run.Auth != nil {
 				if problems := run.Auth.Problems(nil); len(problems) > 0 {
 					run.changed = "its sign-in is not ready here: " + strings.Join(problems, "; ")
 				}
