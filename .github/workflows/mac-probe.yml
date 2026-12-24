@@ -18,19 +18,43 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: What the shell here does when its group is asked to end
+        run: |
+          cat > "$RUNNER_TEMP/group.py" <<'PY'
+          import os, signal, subprocess, sys, time
+          folder = sys.argv[1]
+          one = """trap 'echo > asked; exit 1' TERM; (trap "" TERM; echo $$ > pid; while :; do sleep 0.1; done) & while :; do sleep 0.1; done"""
+          two = """(trap "" TERM; echo $$ > pid; exec sleep 60) & trap 'echo > asked; exit 1' TERM; wait"""
+          for name, text in (("loop", one), ("wait", two)):
+              for f in ("asked", "pid"):
+                  if os.path.exists(os.path.join(folder, f)):
+                      os.unlink(os.path.join(folder, f))
+              p = subprocess.Popen(["/bin/sh", "-c", text], cwd=folder, start_new_session=True)
+              time.sleep(2)
+              os.killpg(p.pid, signal.SIGTERM)
+              for i in range(100):
+                  if os.path.exists(os.path.join(folder, "asked")):
+                      break
+                  time.sleep(0.05)
+              print(name, "asked", os.path.exists(os.path.join(folder, "asked")), "after", i * 0.05, "shell ended", p.poll(), flush=True)
+              os.killpg(p.pid, signal.SIGKILL)
+          PY
+          mkdir "$RUNNER_TEMP/group" && python -I "$RUNNER_TEMP/group.py" "$RUNNER_TEMP/group"
+      - name: The new test
+        env:
+          GOFLAGS: -mod=vendor
+          AJX_PARITY: '1'
+        run: go test -count=1 ./internal/parity/ -run 'WhenTheStopIsCut' -v
       - name: This change's parity tests
-        if: always()
         env:
           GOFLAGS: -mod=vendor
           AJX_PARITY: '1'
         run: go test -count=1 ./internal/parity/ -run 'TestParityLeft|TestParityTaskTime|TestParityWorkerWhose|TestParityEndsALeft|TestParityModelCall|TestParityStopEnds' -v
       - name: The whole Python suite
-        if: always()
         env:
           AJX_TEST_LIMIT_SECONDS: '2700'
         run: python -I -m unittest discover -s skills/ajx/tests -p 'test_*.py'
       - name: The whole Go suite
-        if: always()
         env:
           GOFLAGS: -mod=vendor
         run: go test -count=1 ./...
