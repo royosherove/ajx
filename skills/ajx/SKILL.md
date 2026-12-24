@@ -158,21 +158,32 @@ one. That last part is a variable (`GIT_CEILING_DIRECTORIES`): with a wrapper
 runner that drops variables (`sudo`, `ssh`), keep `trial.workspace_root`
 outside every repository; `ajx validate` warns of it. `git push` still reaches the remote the repository
 names.
+Variables of the user's shell that hold a path into the fixture (`PYTHONPATH`,
+`NODE_PATH`, the project's `bin` on the `PATH`, `-I` in `CFLAGS`; direnv sets
+them) lead worker, setup, checks and cleanup to the same path in the workspace.
+Left as they are: `HOME`, `TMPDIR`, `PWD`, `XDG_*`, `AJX_*`, `GIT_*` and what
+starts with the name of an agent or a cloud (`CLAUDE`, `CODEX`, `AWS_`, ...).
+What `[env]` of the trial sets stays as written, with a warning; so does what the
+shell's own startup files set again for the worker. Dependency lists that a
+compiler wrote (`.d` files) with full paths name the workspace's files.
 Some files hold the full path of the user's folder and AJX cannot settle them:
 a build folder of CMake, or of `configure` started by its full path, and a
 full path into the fixture in `go.mod`, `go.work`, `Cargo.toml`,
-`.cargo/config.toml` or `package.json`. A build there compiles the user's source
-and can write into it. `validate`, `doctor` and the start of a run name the file
-and a `[[setup]]` command that cures it (`rm -rf build && cmake -S . -B build`);
-AJX looks again after `[[setup]]` and starts no worker while the workspace still
-leads there. Without a `[[setup]]` doctor says NOT READY and `run` refuses
-(exit 2). A Meson build folder works in the copy until `meson.build` or an
-option changes, and then builds the user's source: it gets a warning with the
-same cure, and when it has gone back after the worker, the checks say "could not
-check" and give no verdict. A full path into the
-fixture in `.env`, a compose file, a hand-written `Makefile` and the like, an
-editable install of a folder outside the fixture, and an active environment
-outside it that has the project installed in editable mode, get a warning only.
+`.cargo/config.toml` or `package.json` (`file:`). A build there compiles the
+user's source and can write into it. `validate`, `doctor` and the start of a run
+name the file and a `[[setup]]` command that cures it; it removes only what the
+build tool wrote. AJX looks again after `[[setup]]` and starts no worker while
+the workspace still leads there. Without a `[[setup]]` doctor says NOT READY and
+`run` refuses (exit 2). A Meson build folder gets a warning with the same kind of
+cure: a plain build in the copy is right until `meson.build` or an option
+changes, but `meson test` and `meson install` use the user's programs. When a
+command of the trial or the task runs one of these, it is refused like CMake.
+After the worker AJX looks again, and after each check: when the check wrote a
+file that names the user's folder, as a test log does, the answer is "could not
+check", never passed or failed. Any other text file of the fixture that names its
+folder in full (`.env`, a compose file, a script), an editable install of a
+folder outside the fixture, and an active environment outside it that has the
+project installed in editable mode, get a warning only.
 Do not ask the user to supply fictional records you can construct from the brief.
 Record the product version source without inspecting defects or solving the task.
 
