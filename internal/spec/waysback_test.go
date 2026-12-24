@@ -25,6 +25,10 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 			Old    []string
 			Links  map[string]string
 			Active bool
+			Around map[string]string
+			Env    map[string]string
+			Verify []string
+			Cells  json.RawMessage
 			Expect []struct {
 				File         string
 				Own, Note    string
@@ -61,24 +65,45 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			t.Setenv("VIRTUAL_ENV", "")
-			t.Setenv("CONDA_PREFIX", "")
+			for name, text := range c.Around {
+				write(filepath.Join(root, name), text)
+			}
+			for name, value := range map[string]string{"VIRTUAL_ENV": "", "CONDA_PREFIX": "", "UV_PROJECT_ENVIRONMENT": "", "PYTHONNOUSERSITE": "", "PATH": "", "HOME": "/nowhere"} {
+				if own, ok := c.Env[name]; ok {
+					value = own
+				}
+				t.Setenv(name, fill(value))
+			}
 			if c.Active {
 				write(filepath.Join(root, "far/venv/pyvenv.cfg"), "")
 				write(filepath.Join(root, "far/venv/lib/python3.13/site-packages/a.pth"), "@P@/src\n")
 				t.Setenv("VIRTUAL_ENV", root+"/far/venv")
 			}
 			for name, to := range c.Links {
+				if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o755); err != nil {
+					t.Fatal(err)
+				}
 				if err := os.Symlink(fill(to), filepath.Join(root, name)); err != nil {
 					t.Fatal(err)
 				}
 			}
 			setup := []any{}
 			for _, run := range c.Setup {
-				setup = append(setup, M{"run": run})
+				setup = append(setup, M{"run": fill(run)})
 			}
-			sp := M{"path": root + "/trial/trial.toml", "task": M{"fixture_dir": root + "/proj"}, "setup": setup,
-				"trial": M{"output_dir": root + "/trial/ajx-reports", "workspace_root": root + "/all"}}
+			verify := []any{}
+			for _, run := range c.Verify {
+				verify = append(verify, M{"run": fill(run)})
+			}
+			cells := []any{}
+			if c.Cells != nil {
+				if err := json.Unmarshal([]byte(fill(string(c.Cells))), &cells); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sp := M{"path": root + "/trial/trial.toml", "task": M{"fixture_dir": root + "/proj"}, "setup": setup, "verify": verify, "cells": cells,
+				"environments": M{"box": M{"backend": "container"}, "here": M{"backend": "local"}},
+				"trial":        M{"output_dir": root + "/trial/ajx-reports", "workspace_root": root + "/all"}}
 			found := StartingFiles(sp)
 			if len(found) != len(c.Expect) {
 				t.Fatalf("found %+v", found)
