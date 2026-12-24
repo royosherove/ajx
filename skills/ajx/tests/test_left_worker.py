@@ -52,7 +52,7 @@ class LeftRecordTest(unittest.TestCase):
                 path = self.keep(**more)
                 text = left_worker.text(left_worker.look(self.out, self.name), own=True)
                 self.assertIn(" MAY STILL RUN, ", text)
-                self.assertIn(f"delete {path} and go on.", text)
+                self.assertIn(f"delete {path.with_name('*-' + path.name.rpartition('-')[2])} and go on.", text)
                 self.assertIn("ajx run '/t/trial.toml' --end-left-worker", text)
                 self.assertIn(f"--end-left-worker --output '{self.out}'", left_worker.text(left_worker.look(self.out, self.name), own=False))
                 if "host" in more:   # the other one waits for its owner's answer

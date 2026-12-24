@@ -132,6 +132,38 @@ func TestParityWorkerWhoseReportsAreGone(t *testing.T) {
 	}
 }
 
+// TestParityEndsALeftWorkerThatIsOnRecord: the command also ends the worker of an
+// attempt that is there, and of one whose state.json is gone. A worker that has
+// ended blocks no start, although its owner takes a moment to see it.
+func TestParityEndsALeftWorkerThatIsOnRecord(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		for _, noState := range []bool{false, true} {
+			dir := printedTrial(t, `echo $$ > HERE/worker.pid; sleep 300`, "true", "true", "")
+			worker := killedCommand(t, dir, append(ajxArgv(which), "run", "trial.toml", "--no-synthesis")...)
+			defer func() { _ = syscall.Kill(worker, syscall.SIGKILL) }()
+			if noState {
+				if err := os.Remove(dir + "own/runs/a-r1/state.json"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r := runCLI(t, which, dir, "run", "trial.toml", "--end-left-worker")
+			if !ended(worker) || r.code != 0 || !strings.Contains(r.stdout, "ended execute of a-r1") || strings.Contains(r.stdout, "Its reports are there") == noState {
+				t.Errorf("%s, no state %v: exit %d\n%s%s", which, noState, r.code, r.stdout, r.stderr)
+			}
+		}
+		dir := printedTrial(t, `echo x >> HERE/starts`, "true", "true", "")
+		for i := 1; i < 4; i++ {
+			runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis", "--stages", "prepare,execute")
+			if got := strings.Count(readFile(dir+"starts"), "x"); got != i {
+				t.Errorf("%s: %d starts, want %d", which, got, i)
+			}
+			if err := os.RemoveAll(dir + "own"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 // TestParityLeftNarrator: what the worker's agent starts in a session of its own
 // while it tells its journey ends with that call, after a stop and after a kill.
 func TestParityLeftNarrator(t *testing.T) {

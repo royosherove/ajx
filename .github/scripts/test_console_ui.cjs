@@ -183,6 +183,9 @@ test("After AJX was killed under the worker, Resume names each model call that i
   assert.ok(ui.startState(s).reason.endsWith(text), "a call for a report that is there already is named too");
   Object.assign(s.output, { resumable: false, blocker_kind: "left_worker", blocker: "The worker of a-r1 STILL RUNS" });
   assert.deepEqual([ui.startState(s).disabled, ui.startState(s).reason], [true, "The worker of a-r1 STILL RUNS"]);
+  const card = ui.processCard({ ...s, journal: { entries: [] } }).textContent;
+  assert.match(card, /The worker of a-r1 STILL RUNS/);
+  assert.doesNotMatch(card, /Nothing is running/);
 });
 
 test("Start says how many agents and model calls it asks for", () => {

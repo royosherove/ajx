@@ -1335,7 +1335,7 @@ def _end_left_worker(args):
     out = spec["trial"]["output_dir"]
     ended, failed = left_worker.end(out, spec["_output_name"], print)
     if not ended and not failed:
-        print(f"nothing to end: ajx knows of no worker that a killed ajx left without its reports in {out}")
+        print(f"nothing to end: ajx knows of no worker that a killed ajx left at work for {out}")
     return 1 if failed else 0
 
 
@@ -2168,8 +2168,8 @@ def main(argv=None):
     s.add_argument("--no-synthesis", action="store_true", help="no synthesis at the end. Without this, one more reporter model call groups the asks when two or more runs have asks and no kept synthesis fits them. The calls that narrate each run and extract its asks are made either way")
     s.add_argument("--expect-plan", metavar="SHA", help="refuse to start unless the trial still matches this approved "
                    "plan id (set by `ajx console`)")
-    s.add_argument("--end-left-worker", action="store_true", help="start nothing: end the worker that a killed ajx left at work and "
-                   "whose reports were removed or moved since. `ajx status` names it. With --output: the folder of that worker")
+    s.add_argument("--end-left-worker", action="store_true", help="start nothing: end the worker that a killed ajx left at work, "
+                   "also when its reports were removed or moved since. `ajx status` names it. With --output: the folder of that worker")
     s.set_defaults(fn=cmd_run)
     s = sub.add_parser("status"); s.add_argument("trial")
     s.add_argument("--tail", type=int, metavar="N",

@@ -1168,8 +1168,9 @@ note of each worker outside the reports, so `status`, `results`, `doctor`,
 `console since` and the console page say that it still runs, and `run`, `ci` and a
 start in the console refuse to start a second one beside it (`run` and `ci`: exit
 3). `ajx run <trial> --end-left-worker` ends it, and starts nothing; for a worker
-of `ajx ci --output DIR` add `--output DIR`. Its cleanup did not run, so look by
-hand for what it made. When you only moved the reports, put them back instead:
+of `ajx ci --output DIR` add `--output DIR`. It also ends a worker whose reports are
+still there; `ajx run` then finishes that attempt. Without its reports the cleanup of
+a worker cannot run, so look by hand for what it made. When you only moved the reports, put them back instead:
 `ajx run` then ends the worker and finishes that attempt. No process is ended by
 its number alone. When ajx cannot reach the worker (after a restart, in a new
 container), it says so and names the note to delete.

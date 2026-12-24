@@ -5,14 +5,18 @@ import json
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 
 from . import runner, worker_owner
 
 
-def look(out, named=None):
+CONTAINER_UP = "container"   # its docker client has ended, its container has not
+
+
+def look(out, named=None, every=False):
     """[{path, state, run, stage, pid, at, output, trial, container}] of what may still run for this output folder and is on
-    no record there. [] while an ajx is at work in it: that one looks after its own."""
+    no record there; with `every` also what is on record. [] while an ajx is at work in it: that one looks after its own."""
     files = {}
     for name in runner._output_names(out, named):
         for path in worker_owner.left_files(name):
@@ -23,14 +27,15 @@ def look(out, named=None):
         return []
     known, found = _on_record(out), []
     for token, (path, record) in sorted(files.items(), key=lambda item: str(item[1][1].get("at"))):
-        if token in known:
+        if token in known and not every:
             continue   # `ajx run` ends that one, and `ajx status` tells of it
         state = _state(path, record)
         if state == worker_owner.HAS_ENDED:
             worker_owner.forget_left(token)
         else:
-            found.append({"path": str(path), "state": state, "pid": record["pid"], "container": _container(record),
-                          **{key: str(record.get(key) or "") for key in ("run", "stage", "at", "output", "trial")}})
+            found.append({"path": str(path), "state": state, "on_record": token in known, "pid": record["pid"], "container": _container(record),
+                          "copies": str(path.with_name("*-" + path.name.rpartition("-")[2])),
+                          **{key: str(record.get(key) or "").encode("utf-8", "replace").decode() for key in ("run", "stage", "at", "output", "trial")}})
     return found
 
 
@@ -42,15 +47,17 @@ def _read(path):
     os.close(fd)
     try:
         return worker_owner._read_record(path)
-    except worker_owner.WorkerStopError:
+    except (worker_owner.WorkerStopError, RecursionError):
         return None
 
 
 def _on_record(out):
-    """The launches that the output folder itself tells of. (Those of a copy too: a run refuses it and says how to take it
-    over.)"""
+    """The launches that an attempt in the output folder itself tells of. (Those of a copy too: a run refuses it and says how
+    to take it over.) A folder without its state.json is no attempt any more."""
     tokens = set()
     for path in [*Path(out).glob("runs/*/*.process.json"), *Path(out).glob("synthesis/*.process.json")]:
+        if path.parent.name != "synthesis" and not path.with_name("state.json").is_file():
+            continue
         try:
             tokens.add(json.loads(path.read_text(encoding="utf-8"))["token"])
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -76,14 +83,18 @@ def _docker(record, *args):
 
 
 def _state(path, record):
-    state = worker_owner.recorded_worker(path)
+    state, end = worker_owner.recorded_worker(path), time.monotonic() + 3
+    # An owner that nobody asks looks once a second whether the last of it has ended.
+    while state == worker_owner.CHILD_RUNS and not worker_owner.worker_left(path) and time.monotonic() < end:
+        time.sleep(0.1)
+        state = worker_owner.recorded_worker(path)
     if state != worker_owner.HAS_ENDED or not _container(record):
         return state
     # Only the client on this side has ended. The id is Docker's own: it is never given twice.
     said, problem = _docker(record, "container", "inspect", "--format", "{{.State.Running}}")
     if said == "false" or "no such container" in problem.lower():
         return worker_owner.HAS_ENDED
-    return worker_owner.RUNS if said == "true" else worker_owner.NOT_CERTAIN
+    return CONTAINER_UP if said == "true" else worker_owner.NOT_CERTAIN
 
 
 def command(left, trial="", own=None, cli="ajx"):
@@ -101,11 +112,12 @@ def text(left, trial="", own=None, cli="ajx"):
     names, unsure = [], []
     for one in left:
         what = "the worker" if one["stage"] == "execute" else f"a model call ({one['stage']})"
+        what = {worker_owner.CHILD_RUNS: "a program that was started by ", CONTAINER_UP: "the container of "}.get(one["state"], "") + what
         names.append(f"{what} of {one['run']}, started {one['at']} (pid {one['pid']}"
                      + (f", container {one['container'][:12]}" if one["container"] else "") + ")")
         if one["state"] == worker_owner.NOT_CERTAIN:
             unsure.append(f" ajx cannot reach pid {one['pid']}, so this is not certain. If that is another program now (a restart, a "
-                          f"new container), delete {one['path']} and go on.")
+                          f"new container), delete {one['copies']} and go on.")
     runs = "MAY STILL RUN" if len(unsure) == len(left) else "STILL RUNS" if len(left) == 1 else "STILL RUN"
     return (f"{', '.join(names)} {runs}, with no time limit. The ajx that started it is gone, and its reports in {left[0]['output']} were "
             f"removed, moved or replaced since. A start now would be a second one beside it. End it with: "
@@ -128,8 +140,8 @@ def end(out, named, log):
     """End them, each through its owner, which proves itself with the record's token: no process is signalled by its number.
     Returns (how many ended, how many may still run)."""
     ended = failed = 0
-    for one in look(out, named):
-        path, record, name = one["path"], _read(one["path"]), f"{one['stage']} of {one['run']} (pid {one['pid']})"
+    for one in look(out, named, every=True):
+        path, record, name = one["path"], _read(Path(one["path"])), f"{one['stage']} of {one['run']} (pid {one['pid']})"
         if not record:
             continue   # it went just now
         try:
@@ -144,6 +156,7 @@ def end(out, named, log):
             continue
         ended += 1
         log(f"ended {name}" + ("" if proven else f": {worker_owner.unproven_reason(path)}")
-            + (". Its cleanup did not run: look by hand for what it made" if one["stage"] == "execute" else ""))
+            + (". Its reports are there: `ajx run` runs its cleanup and finishes the attempt" if one["on_record"]
+               else ". Its cleanup did not run: look by hand for what it made" if one["stage"] == "execute" else ""))
         worker_owner.forget_left(record["token"])
     return ended, failed

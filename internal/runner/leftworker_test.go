@@ -58,7 +58,7 @@ func TestALeftRecordWithTheNumberOfAStranger(t *testing.T) {
 	} {
 		keep(more)
 		text := LeftText(LeftWorkers(out, name), "", true)
-		if !strings.Contains(text, " MAY STILL RUN, ") || !strings.Contains(text, "delete "+path+" and go on.") ||
+		if !strings.Contains(text, " MAY STILL RUN, ") || !strings.Contains(text, "delete "+filepath.Join(filepath.Dir(path), "*-"+path[strings.LastIndex(path, "-")+1:])+" and go on.") ||
 			!strings.Contains(text, "ajx run '/t/trial.toml' --end-left-worker") {
 			t.Errorf("%s: %s", what, text)
 		}

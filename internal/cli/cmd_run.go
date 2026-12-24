@@ -96,7 +96,7 @@ func tellSignIn() {
 	}
 }
 
-const endLeftWorkerHelp = "start nothing: end the worker that a killed ajx left at work and whose reports were removed or moved since. `ajx status` names it. With --output: the folder of that worker"
+const endLeftWorkerHelp = "start nothing: end the worker that a killed ajx left at work, also when its reports were removed or moved since. `ajx status` names it. With --output: the folder of that worker"
 
 func endLeftWorker(ns *Namespace) (int, error) {
 	if ns.Str("cells") != "" || ns.Has("runs") || ns.Str("stages") != "" || ns.Bool("dry_run") || ns.Bool("keep_workspace") ||
@@ -119,7 +119,7 @@ func endLeftWorker(ns *Namespace) (int, error) {
 	out := util.S(util.Get(sp, "trial", "output_dir"))
 	ended, failed := runner.EndLeftWorkers(out, util.S(sp["_output_name"]), say)
 	if ended+failed == 0 {
-		say("nothing to end: ajx knows of no worker that a killed ajx left without its reports in " + out)
+		say("nothing to end: ajx knows of no worker that a killed ajx left at work for " + out)
 	}
 	code := 0
 	if failed > 0 {
