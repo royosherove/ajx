@@ -96,6 +96,41 @@ func tellSignIn() {
 	}
 }
 
+const endLeftWorkerHelp = "start nothing: end the worker that a killed ajx left at work, also when its reports were removed or moved since. `ajx status` names it. With --output: the folder of that worker"
+
+func endLeftWorker(ns *Namespace) (int, error) {
+	if ns.Str("cells") != "" || ns.Has("runs") || ns.Str("stages") != "" || ns.Bool("dry_run") || ns.Bool("keep_workspace") ||
+		ns.Bool("cleaned_by_hand") || ns.Bool("no_synthesis") || ns.Has("expect_plan") {
+		return 2, spec.Errorf("--end-left-worker starts nothing, so it goes with no option but --output")
+	}
+	if ns.Has("output") && ns.Str("output") == "" { // a script's unset variable
+		return 2, spec.Errorf("--output names no folder; give the output folder of that worker, or leave the option out")
+	}
+	out, name, err := console.EndOutput(ns.Str("trial"), ns.Str("output"))
+	if err != nil {
+		return 2, err
+	}
+	lines := []any{}
+	say := func(line string) {
+		if lines = append(lines, line); !ns.Bool("json") {
+			outln(line)
+		}
+	}
+	ended, failed := runner.EndLeftWorkers(out, name, true, say)
+	if ended+failed == 0 {
+		say("nothing to end: ajx knows of no worker that a killed ajx left at work for " + out)
+	}
+	code := 0
+	if failed > 0 {
+		code = 1
+	}
+	if ns.Bool("json") {
+		emitJSON(util.M{"schema_version": SchemaVersion, "command": "run", "ok": code == 0, "exit_code": code, "dry_run": false,
+			"output_dir": out, "ended": ended, "not_ended": failed, "messages": lines})
+	}
+	return code, nil
+}
+
 func cmdRun(ns *Namespace) (int, error) {
 	defer tellSignIn()
 	return WithSignals(func(ctx context.Context) (int, error) { return runCmd(ctx, ns) })
@@ -109,6 +144,9 @@ func runCmd(ctx context.Context, ns *Namespace) (int, error) {
 	}
 	stages := splitList(ns.Str("stages"))
 	output := ns.Str("output")
+	if ns.Bool("end_left_worker") {
+		return endLeftWorker(ns)
+	}
 	if ns.Has("output") { // it never starts a trial in a new place
 		if len(splitList(ns.Str("runs"))) == 0 {
 			return 2, spec.Errorf("--output needs --runs with the attempts in that folder; for a new run set trial.output_dir")

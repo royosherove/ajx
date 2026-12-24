@@ -252,7 +252,8 @@ func tokenWarning(sp, cell util.M) string {
 }
 
 // RunnerWarnings names the planned cells whose wrapper prefix passes the
-// worker's command on in a way ajx cannot tell, or may let git leave the workspace.
+// worker's command on in a way ajx cannot tell, or may let git leave the workspace,
+// and those whose workspace stays open to other users.
 func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 	planned := map[string]bool{}
 	for _, it := range plan {
@@ -262,10 +263,17 @@ func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 	cells := map[string][]string{}
 	for _, c := range util.Maps(sp["cells"]) {
 		prefix, err := wrapperPrefix(sp, c)
-		if err != nil || prefix == nil || !planned[util.Str(c["id"])] {
+		if err != nil || !planned[util.Str(c["id"])] {
 			continue
 		}
-		for _, text := range []string{prefix.Warning(), tokenWarning(sp, c), workspaceInRepository(sp)} {
+		texts := []string{openWorkspace(sp, c)}
+		if EnvironmentFor(sp, c) == nil {
+			texts = append(texts, deeperWorkspace(sp))
+		}
+		if prefix != nil {
+			texts = append([]string{prefix.Warning(), tokenWarning(sp, c), workspaceInRepository(sp)}, texts...)
+		}
+		for _, text := range texts {
 			if text == "" {
 				continue
 			}

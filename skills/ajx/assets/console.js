@@ -485,10 +485,11 @@
     if (s) {
       const p = s.process;
       const left = ACTIVE.includes(p.state) ? [] : leftRunning(s);
-      const label = { idle: left.length ? "A worker was left running" : "Idle", running: p.job === "stages" ? "Recovery running" : "Run in progress",
+      const lost = !ACTIVE.includes(p.state) && s.output.blocker_kind === "left_worker";   // its reports are gone, so no attempt tells of it
+      const label = { idle: left.length || lost ? "A worker was left running" : "Idle", running: p.job === "stages" ? "Recovery running" : "Run in progress",
                       stopping: "Stopping: cleaning up", checking: "Checking readiness",
                       starting: "Checking, then starting", busy: "Rebuilding reports" }[p.state] || p.state;
-      chips.push(chip(label, p.state === "stopping" || left.length ? "warn" : ACTIVE.includes(p.state) ? "live" : ""));
+      chips.push(chip(label, p.state === "stopping" || left.length || lost ? "warn" : ACTIVE.includes(p.state) ? "live" : ""));
       const a = s.agent;
       chips.push(a.state === "watching"
         ? chip("Your agent is watching", "live", "It sees changes here within seconds.")
@@ -646,17 +647,18 @@
     if (r.current && r.needs_ack && (r.warnings || []).length && !ui.acceptWarnings) {
       return { disabled: true, label: "Check and start", reason: `${r.unchecked ? "The setup check could not check everything." : "This task acts in an account."} To start, tick “I accept these warnings for this run” above.` };
     }
-    const go = toStart(s), owed = owedReports(s), calls = callsText(s, go, owed, finished(s));
+    const go = toStart(s), owed = owedReports(s), cut = (s.runs || []).some((x) => x.abandoned && owed.includes(x.id) && x.execute.status === "running");
+    const calls = out.start_calls ? out.start_calls.text : callsText(s, go, owed, finished(s));
     if (out.resumable) {
       if (go.length) {
         return { disabled: false, label: `Resume: ${go.length} attempt(s) left`,
                  reason: `Starts ${agentsText(go)}${owed.length ? `, and finishes the report for ${someIds(owed)}` : ""}. ${calls} Finished or stopped attempts are never run again.` };
       }
-      if ((out.pending_reports || []).length) {
-        return { disabled: false, label: `Finish the report for ${someIds(out.pending_reports)}`,
-                 reason: `The worker already stopped. This writes the missing report and starts no agent for the task (Run again does). ${calls}` };
+      if (owed.length) {
+        return { disabled: false, label: `Finish the report for ${someIds(owed)}`,
+                 reason: `${cut ? "AJX was ended while the worker ran. This ends what is left of the worker, runs the cleanup," : "The worker already stopped. This"} writes the missing report and starts no agent for the task (Run again does). ${calls}` };
       }
-      return { disabled: false, label: "Resume", reason: "Finishes the remaining stages; a finished or stopped attempt is never run again." };
+      return { disabled: false, label: "Resume", reason: `Finishes the remaining stages; a finished or stopped attempt is never run again. ${calls}`.trim() };
     }
     return {
       disabled: false, label: ready ? "Start" : "Check and start",
@@ -983,7 +985,7 @@
   function runAgainBox(s) {
     const out = s.output, t = s.trial;
     if (!out.attempts_exist || ACTIVE.includes(s.process.state)) return null;
-    const worker = out.blocker_kind === "worker", changed = worker || out.blocker_kind === "changed";
+    const worker = ["worker", "left_worker"].includes(out.blocker_kind), changed = worker || out.blocker_kind === "changed";
     const held = planHeld(s), same = againIds(s, "same_folder"), fresh = againIds(s, "fresh_folder"), left = toStart(s);
     const blocked = Boolean(s.trial.error) || !s.plan.complete || held || !s.output.run_again || (s.readiness.current && s.readiness.needs_ack && (s.readiness.warnings || []).length && !ui.acceptWarnings);
     const edits = anyDirty(s), why = edits ? "Save or discard your changes first." : held ? "The plan changed since you looked at it. Read what changed first." : null;
@@ -2865,7 +2867,7 @@
   }
 
   function nothingYet(s) {
-    return !s.runs.some((r) => r.started) && !ACTIVE.includes(s.process.state) && !s.trial.error
+    return !s.runs.some((r) => r.started) && !ACTIVE.includes(s.process.state) && !s.trial.error && s.output.blocker_kind !== "left_worker"
       ? h("div", { class: "card empty" }, "Nothing has run yet. Review the plan and press ", h("b", { text: "Check and start" }), ".") : null;
   }
 
@@ -3522,7 +3524,7 @@
     const active = ACTIVE.includes(p.state), stop = stopWords(s);
     const broken = s.trial && s.trial.error;
     const moved = !broken && p.job === "run" && s.trial && s.trial.output_dir && s.output.dir && s.trial.output_dir !== s.output.dir;
-    const worker = !active && s.output.blocker_kind === "worker" ? s.output.blocker : null;
+    const worker = !active && ["worker", "left_worker"].includes(s.output.blocker_kind) ? s.output.blocker : null;
     const dead = active ? [] : s.runs.filter((r) => r.abandoned), gone = active ? [] : leftRunning(s);
     const jobs = s.journal.entries.filter((e) => e.kind === "job_finished" || e.kind === "job_started").slice(-2);
     const tried = gone.length && jobs.length === 2 && jobs[1].kind === "job_finished" && jobs[0].text.startsWith("Started: Stop the worker") ? jobs[1].text : "";
@@ -3687,7 +3689,7 @@
   // self_narration_rejected) gets the outcome-first view with the journey timeline. An older one
   // keeps the classic cards.
   function renderResults(s) {
-    const changed = ["changed", "worker"].includes(s.output.blocker_kind) ? s.output.blocker : null, unsure = s.output.unsure || [];
+    const changed = ["changed", "worker", "left_worker"].includes(s.output.blocker_kind) ? s.output.blocker : null, unsure = s.output.unsure || [];
     return [...(changed ? [h("div", { class: "warnbox", style: "white-space: pre-line; margin-bottom: 10px", text: changed })] : []),
       ...unsure.map((text) => h("p", { class: "small muted", text })),
       ...(Results.supported(s) ? Results.render(s) : renderResultsClassic(s))];
@@ -3961,7 +3963,7 @@
       const v = r.verify, res = r.result || {}, ver = stageStatus(r, "verify");
       if (isCopy(r) && !v) return ["warn", "a copy", "Not verified here: this is a copy, and the attempt belongs to the folder it was copied from."];
       if (r.abandoned && !v) return ["warn", "abandoned", `Not verified: the ajx that ran this attempt is gone, and ${r.abandoned.short}.`];
-      if (r.never_ran) return ["bad", "never ran", "Never ran: its preparation failed or was stopped, so the worker did not start."];
+      if (r.never_ran) return ["bad", "never ran", "Never ran: its preparation failed, was stopped or was cleaned up first, so the worker did not start."];
       if (v) {
         const n = Number(v.total) || 0, p = Number(v.passed) || 0, auth = (v.auth_errors || []).length;
         // As the report says: these results do not show what the worker achieved, pass or fail.

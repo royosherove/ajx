@@ -88,6 +88,10 @@ func registerRunners() {
 func (r *DockerRunner) Wrap(argv []string, ctx *plugin.Ctx, env map[string]string) ([]string, error) {
 	ws := ctx.Workspace
 	out := []string{"docker", "run", "--rm", "-i", "-v", ws + ":" + ws, "-w", ws}
+	if parent := util.S(util.Get(ctx.State, "paths", "workspace_parent")); parent != "" && filepath.Dir(ws) == parent {
+		// Docker makes that folder for root alone. A worker can write beside its folder (`../x`), as in /tmp itself.
+		out = append(out, "--tmpfs", parent+":exec,mode=1777")
+	}
 	for _, extra := range []string{ctx.ConfigDir, ctx.CacheDir} { // keep transcripts/caches on the host
 		if extra != "" {
 			if _, err := os.Stat(extra); err == nil {
@@ -198,6 +202,9 @@ func (r *DockerRunner) PrepareWorker(ctx *plugin.Ctx, argv []string, env map[str
 		if ctx.Context().Err() != nil {
 			return nil, util.ErrInterrupted
 		}
+	}
+	if ctx.Pulled != nil {
+		ctx.Pulled()
 	}
 	// Not cancelled part way: a docker client killed while the daemon creates
 	// the container would leave one that nothing knows about.

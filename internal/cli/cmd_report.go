@@ -645,12 +645,7 @@ func cmdConsole(ns *Namespace) (int, error) {
 		if err := console.PreflightStart(trial, ns.Str("plan")); err != nil {
 			return 2, err
 		}
-		runs, _, _, reports := console.Starts(trial)
-		line := "this starts " + console.Agents(runs)
-		if len(reports) > 0 {
-			line += " and finishes the report for " + console.AttemptList(reports)
-		}
-		outln(line + "; checking readiness first (ajx validate, then ajx doctor) for this plan...")
+		outln(console.StartSays(trial) + "; checking readiness first (ajx validate, then ajx doctor) for this plan...")
 		entry, err := console.Start(trial, console.StartOpts{Actor: "agent", Via: "chat", Plan: ns.Str("plan"),
 			Quote: ns.Str("quote"), AcceptWarnings: ns.Bool("accept_warnings")})
 		if err != nil {

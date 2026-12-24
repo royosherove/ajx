@@ -265,7 +265,7 @@ class OlderAjxTest(unittest.TestCase):
         spec = specmod.load(self.trial)
         run = runner.Run(spec, spec["cells"][0], 1, lambda text: None)
         source = Path(run.state["paths"]["workspace"])
-        source.mkdir()
+        source.mkdir(parents=True)
         telemetry = read_json(self.run_dir / "run.json")
         write_json(self.run_dir / "run.json", {**telemetry, "transcript_path": "/somewhere"})
         run.state["stages"]["archive"]["status"] = "error"
