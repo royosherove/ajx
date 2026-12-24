@@ -194,9 +194,12 @@ after `[[setup]]`. But where a command would write into the user's folder, no `[
 `build.ninja`, a preset. A build or a cargo target behind a link that leads out of the fixture
 counts as one in the fixture. A full path into the fixture in any other text file of up to 8 MB
 (one warning for all of them; logs, caches and reports are left out), an
-editable install of a folder outside the fixture, and an active environment
-outside it that has the project installed in editable mode, get a warning only. A path inside
-a program is not seen. After the attempts `run`, `status`, `results` and the report say when
+editable install of a folder outside the fixture, and a Python environment outside it that
+has the project, or another copy of it (a project of the same name), installed in editable mode and
+that a run can use (it is active, a program of it is on the `PATH`, `pip` installed there for the
+user, `UV_PROJECT_ENVIRONMENT` or a `[[setup]]` or `[[verify]]` command names it in full), get a warning only: the way out is
+an environment of the project's own in the fixture. An environment that a login shell, `conda run`
+or a script turns on is not seen, nor is a path inside a program. After the attempts `run`, `status`, `results` and the report say when
 something changed in the fixture itself meanwhile (`project_folder` in `state.json`), whoever did it.
 Do not ask the user to supply fictional records you can construct from the brief.
 Record the product version source without inspecting defects or solving the task.

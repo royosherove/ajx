@@ -907,7 +907,9 @@ task inputs (fixture, materials, `human`, `identity_cmd`) also require a new out
 folder; old passing checks cannot certify a new plan. `ajx run`, in the Go CLI and
 in the Python one, and `ajx ci` refuse such a folder with exit 2 and leave it as it
 was; only the cleanup stages (`--stages teardown,release,render,archive`) still run
-there. A folder whose attempts carry no recorded task inputs is refused the same way.
+there. They work with the cell the attempt ran with, by its own record: its environment
+profile, model, sign-in and runner. So the cleanup that `ajx status` names also works
+after the cell was edited, renamed or taken out of the trial file. A folder whose attempts carry no recorded task inputs is refused the same way.
 
 The same refusal, with the names of what changed, comes after a change to:
 
@@ -1196,7 +1198,7 @@ and name the command that repairs it: `ajx run <trial> --runs <attempt>` ends th
 worker, cleans up and finishes the report. With `--stages teardown,release,archive`
 it only ends the worker and cleans up, with no model call; the page's **Stop it and
 clean up** does the same. That also works for an attempt that the trial no longer
-plans, because `repetitions` was lowered; `ajx ci --require-cleanup` does not
+plans, because `repetitions` was lowered or its cell is gone; `ajx ci --require-cleanup` does not
 pass over such an attempt.
 
 When you removed or moved the reports after such a kill (`rm -rf ajx-reports`,
@@ -1206,7 +1208,7 @@ note of each worker outside the reports, so `status`, `results`, `doctor`,
 start in the console refuse to start a second one beside it (`run` and `ci`: exit
 3). `ajx run <trial> --end-left-worker` ends it, and starts nothing; for a worker
 of `ajx ci --output DIR` add `--output DIR`. It also ends a worker whose reports are
-still there; `ajx run` then finishes that attempt. (A worker in a container goes with
+still there; `ajx status` then names the command for its cleanup. (A worker in a container goes with
 its container, so a cleanup command inside it cannot run any more: use `ajx run`
 alone, which ends the worker and cleans up first.) Without its reports the cleanup of
 a worker cannot run, so look by hand for what it made. When you only moved the reports, put them back instead:

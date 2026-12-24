@@ -181,7 +181,8 @@ commands.
 With the legacy `[runner] type = "docker"`, `runner.image.json` names the image
 of the worker and the id it had (`null` when docker did not say it): a later run
 compares it with the image behind that name. `runner.container.json` holds the
-id of the container AJX created for the worker. It exists only while that
+id of the container AJX created for the worker, and the `DOCKER_HOST` or
+`DOCKER_CONTEXT` it was created with (`env`). It exists only while that
 container does: AJX removes the container by this id when the worker ends, at
 the time limit and on a cancel, then deletes the file. A file that is still
 there after `ajx run` ended means the removal was not confirmed; running the

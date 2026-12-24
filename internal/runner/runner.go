@@ -175,6 +175,19 @@ func CellsContract(sp M) M {
 	return M{"cells": cells, "reporter": reporter, "limits": limits, "trial": about}
 }
 
+// madeWith is the cell that an attempt was made with. An older ajx kept only the
+// model and a few more with the attempt; planned is the plan's record of the cell.
+func madeWith(state, planned M) M {
+	own := util.Map(state["cell_contract"])
+	if len(own) == 0 {
+		own = util.Copy(planned)
+		for k, v := range util.MapOr(util.Get(state, "execute", "requested")) {
+			own[k] = v
+		}
+	}
+	return own
+}
+
 // SavedContract is the recorded cells_contract; nil when there is none. Its
 // cells are what the attempts themselves were made with: each keeps that in its
 // state (an older ajx: the model and a few more), because the plan's own record
@@ -188,13 +201,7 @@ func SavedContract(out string, meta, sp M) M {
 	saved = util.Copy(saved)
 	planned, cells := util.MapOr(saved["cells"]), M{}
 	for _, a := range spec.Attempts(out) {
-		own := util.Map(a.State["cell_contract"])
-		if len(own) == 0 {
-			own = util.Copy(util.MapOr(planned[a.Cell]))
-			for k, v := range util.MapOr(util.Get(a.State, "execute", "requested")) {
-				own[k] = v
-			}
-		}
+		own := madeWith(a.State, util.MapOr(planned[a.Cell]))
 		if _, ok := cells[a.Cell]; !ok || !PyEqual(own, planned[a.Cell]) {
 			cells[a.Cell] = own
 		}

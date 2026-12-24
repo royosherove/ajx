@@ -256,7 +256,7 @@ class _OwnCopy:
                 return copied
             path = os.path.normpath(path)
             copied = self.workspace + path[len(made):]
-            return copied if made and _inside(path, made) and os.path.exists(copied) else ""
+            return copied if made and _inside(path, made) and (os.path.exists(copied) or imported(copied)) else ""
         for file in site_files(dst):
             site, code, before = os.path.dirname(file), file.endswith(".py"), _read(file)
 
@@ -378,17 +378,48 @@ def _git_inside(copied, dst):
 ABS_LITERAL = re.compile(r"""'(/[^'\\\n]*)'|"(/[^"\\\n]*)\"""")  # a full path as Python writes it into a program
 
 
+def site_entries(venv):
+    """The paths of what is in an environment's site-packages."""
+    for version in paths_in(os.path.join(venv, "lib")):
+        for site in ("site-packages", "dist-packages") if os.path.basename(version).startswith(("python", "pypy")) else ():   # the second is Debian's
+            yield from paths_in(os.path.join(version, site))
+
+
+def paths_in(folder):
+    """The paths of what is in a folder, none for one that cannot be read."""
+    try:
+        return [os.path.join(folder, name) for name in sorted(os.listdir(folder), key=os.fsencode)]
+    except (OSError, ValueError):   # a NUL in the name
+        return []
+
+
 def site_files(venv):
     """The files in an environment's site-packages that say where an editable install has its source: path files, and
     the finders that setuptools, hatch, pdm, meson-python and scikit-build write."""
-    lib = os.path.join(venv, "lib")
-    for version in sorted(os.listdir(lib)) if os.path.isdir(lib) else ():
-        site = os.path.join(lib, version, "site-packages")
-        for name in sorted(os.listdir(site)) if version.startswith(("python", "pypy")) and os.path.isdir(site) else ():
-            path = os.path.join(site, name)
-            if (name.endswith((".pth", ".egg-link")) or name.endswith(".py") and "editable" in name) \
-                    and os.path.isfile(path) and not os.path.islink(path):
-                yield path
+    for path in site_entries(venv):
+        name = os.path.basename(path)
+        if (name.endswith((".pth", ".egg-link")) or name.endswith(".py") and "editable" in name) and os.path.isfile(path) and not os.path.islink(path):
+            yield path
+
+
+def site_links(venv):
+    """Where links in an environment's site-packages lead (`flit install --symlink`)."""
+    return [to for to in (link_target(path) for path in site_entries(venv) if os.path.islink(path)) if imported(to)]
+
+
+def link_target(path):
+    """Where a link leads, one step."""
+    return os.path.normpath(os.path.join(os.path.realpath(os.path.dirname(path)), os.readlink(path)))
+
+
+def imported(path):
+    """What Python imports from path: a folder, a file .py or .so, or the module that a finder of setuptools names without its
+    ending. "" for nothing."""
+    if os.path.isdir(path) or path.endswith((".py", ".so")) and os.path.exists(path):
+        return path
+    if os.path.isfile(path + ".py"):
+        return path + ".py"
+    return next((p for p in paths_in(os.path.dirname(path)) if p.startswith(path + ".") and (p.endswith(".so") or p == path + ".pyc")), "")
 
 
 def small_text(path):
