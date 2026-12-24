@@ -197,13 +197,20 @@ func cmdCI(ns *Namespace) (int, error) {
 	say(ci.Summary(result))
 	for _, r := range util.Maps(result["reasons"]) {
 		// a failed attempt is named too: its worker may not have ended well, or its check found no program
-		if util.S(r["severity"]) != ci.SevWarning || r["code"] == "verification_failed" || r["code"] == "check_program_missing" || r["code"] == "cleanup_not_confirmed" {
+		if util.S(r["severity"]) != ci.SevWarning || r["code"] == "verification_failed" || r["code"] == "check_program_missing" || r["code"] == "check_note" || r["code"] == "cleanup_not_confirmed" {
 			say("ci:   " + util.S(r["code"]) + ": " + util.S(r["message"]))
 		}
 	}
 	if cov := util.MapOr(result["coverage"]); len(cov) > 0 {
-		say(fmt.Sprintf("ci: %s run(s) planned, %s passed, %s failed, %s without a trustworthy outcome; cleanup confirmed for %s",
-			num(cov["planned"]), num(cov["passed"]), num(cov["failed"]), num(cov["unknown"]), num(cov["cleanup_confirmed"])))
+		doubtful, noted := "", 0
+		for _, r := range util.Maps(result["runs"]) {
+			noted += len(util.List(util.Get(r, "verification", "check_notes")))
+		}
+		if noted > 0 {
+			doubtful = fmt.Sprintf("; %d check(s) in doubt", noted)
+		}
+		say(fmt.Sprintf("ci: %s run(s) planned, %s passed, %s failed, %s without a trustworthy outcome; cleanup confirmed for %s%s",
+			num(cov["planned"]), num(cov["passed"]), num(cov["failed"]), num(cov["unknown"]), num(cov["cleanup_confirmed"]), doubtful))
 	}
 	resultPath, junitPath := sess.Paths()
 	if resultPath != "" {

@@ -118,11 +118,11 @@ def short(found):
 STOP_STAGES = "teardown,release,archive"
 
 
-def repair(found, spec, trial, out, run_id, own, refused=False, cli="ajx"):
+def repair(found, spec, trial, out, run_id, own, refused="", cli="ajx"):
     """How to finish this attempt, with the command. trial and out are paths; own says that out is the output
     folder the trial file names: any other has to be named.
-    An attempt that the trial spec no longer plans, or that a run would refuse because the trial changed since
-    (refused), can only be cleaned up. Beside the worker of an older ajx no command helps before a person has
+    An attempt that the trial spec no longer plans, or that a run would refuse because the trial or the image changed since
+    (refused: "The trial", "": it would not), can only be cleaned up. Beside the worker of an older ajx no command helps before a person has
     looked for it."""
     if found["older"]:
         return "A" + found["older"].removeprefix("a")
@@ -138,7 +138,7 @@ def repair(found, spec, trial, out, run_id, own, refused=False, cli="ajx"):
         return f"The trial file cannot be used now: repair it, then ask again with: {cli} status {quoted(out)}"
     cell = next((c for c, r in (runner.unplanned(spec, out)) if f"{c['id']}-r{r}" == run_id), None)
     if refused:
-        again = "The trial changed since, so it cannot be finished: "
+        again = f"{refused} changed since, so it cannot be finished: "
     elif cell:
         again = "The trial file no longer plans it: "
     if cell and "harness" not in cell:

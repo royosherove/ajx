@@ -587,6 +587,7 @@ type RunRecord struct {
 	OutputLost     string // the recording of the worker's output has a hole ("" = it is whole)
 	WorkerProblem  string // why the worker did not end well ("" = it did)
 	Verify         util.M
+	Notes          []string // what makes a check's answer doubtful (envcheck.CheckNotes); the verdict stands
 	StageErrors    []util.M
 	Stages         util.M
 	Cleanup        string
@@ -673,6 +674,7 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 			verify["checks_with_auth_errors"], verify["checks_without_program"], verify["checks"] = []any{}, []any{}, []any{}
 		}
 	}
+	r.Notes = envcheck.CheckNotes(verify, st)
 	r.Verify, r.WorkerProblem, r.OutputLost = verify, envcheck.WorkerProblem(st), envcheck.OutputLost(st)
 	outcome := util.S(verify["outcome"])
 	switch {
@@ -739,7 +741,7 @@ func reportProblems(dir string, state util.M) []string {
 func (r RunRecord) doc() util.M {
 	checks := []any{}
 	for _, c := range util.Maps(r.Verify["checks"]) {
-		checks = append(checks, util.M{"name": c["name"], "type": c["type"], "passed": util.Truthy(c["passed"]),
+		checks = append(checks, util.M{"name": c["name"], "type": c["type"], "passed": util.Truthy(c["passed"]), "note": c["note"],
 			"not_made": util.Truthy(c["not_made"]), "no_program": util.Truthy(c["no_program"]), "detail": c["detail"]})
 	}
 	errs := []any{}
@@ -758,7 +760,8 @@ func (r RunRecord) doc() util.M {
 		"verification": util.M{"outcome": nilIfEmpty(util.S(r.Verify["outcome"])), "passed": r.Verify["passed"],
 			"total": r.Verify["total"], "checks": checks,
 			"checks_with_auth_errors": util.Or(r.Verify["checks_with_auth_errors"], []any{}),
-			"checks_without_program":  util.Or(r.Verify["checks_without_program"], []any{})},
+			"checks_without_program":  util.Or(r.Verify["checks_without_program"], []any{}),
+			"check_notes":             strs(r.Notes)},
 		"worker_problem": nilIfEmpty(r.WorkerProblem),
 		"cleanup":        util.M{"status": r.Cleanup, "confirmed": r.CleanupOK}, "report_complete": r.ReportDone,
 		"report_problems": strs(r.ReportProblems),
@@ -864,6 +867,9 @@ func (s *Session) evaluate() (string, int, []util.M) {
 			reasons = append(reasons, reason("check_program_missing", SevWarning, fmt.Sprintf("%s: %d check(s) did not find a program they need, so the "+
 				"verdict may say nothing about the work (%s): %s", r.ID, len(names), util.OneLine(strings.Join(names, "; "), 200), util.OneLine(withoutProgram(r.Verify["checks"]), 300)),
 				util.M{"run_id": r.ID, "cell": r.Cell}))
+		}
+		for _, note := range r.Notes {
+			reasons = append(reasons, reason("check_note", SevWarning, r.ID+": in doubt: check "+util.OneLine(note, 600), util.M{"run_id": r.ID, "cell": r.Cell}))
 		}
 		if r.OutputLost != "" {
 			reasons = append(reasons, reason("transcript_incomplete", SevWarning, r.ID+": "+r.OutputLost, util.M{"run_id": r.ID, "cell": r.Cell}))

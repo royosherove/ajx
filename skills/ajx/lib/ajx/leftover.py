@@ -1,0 +1,121 @@
+"""What an attempt that did not get to its end still owes, and whether a run can go on with it: one answer for
+`ajx run`, status, doctor and the pages. The Go CLI has the same rules (internal/runner/leftover.go)."""
+
+import os
+import socket
+from pathlib import Path
+
+from . import abandoned, inputfiles, older, render, runner, spec as specmod, util
+
+
+def cleanup_owed(out, state):
+    """What a run that did not get to its end may have left: the trial has [[teardown]] commands with no recorded end,
+    or the attempt has a container. "" when neither. A pause (--stages prepare,execute) is no such run."""
+    status = {name: (mark or {}).get("status") for name, mark in (state.get("stages") or {}).items()}
+    # `wanted`: what the last run of this attempt set out to do; an older ajx did not say
+    due = ("teardown", "release") if _in_trouble(state) else state.get("wanted") or ()
+    try:
+        commands = (util.read_json(Path(out) / "matrix-plan.json", {}).get("task_inputs") or {}).get("teardown")
+    except (OSError, ValueError, AttributeError):
+        commands = None
+    owed, teardown = [], status.get("teardown")
+    finished = teardown in ("done", "interrupted") or inputfiles._dict(state.get("teardown")).get("status") == "ok"
+    if commands and not finished and "teardown" in due and (teardown or status.get("prepare") == "done" or state.get("setup_started")):
+        owed.append("no finished teardown is on record")
+    if inputfiles._dict(state.get("environment")).get("name") and not state.get("environment_cleanup") and "release" in due:
+        owed.append(f"its container {state['environment']['name']} may still run")
+    return ", and ".join(owed)
+
+
+def _mark(state, stage):
+    return inputfiles._dict(inputfiles._dict(state.get("stages")).get(stage)).get("status")
+
+
+def _in_trouble(state):
+    return bool({"running", "interrupted", "error"} & {(mark or {}).get("status") for mark in (state.get("stages") or {}).values()})
+
+
+def cleanup_left(run_dir, state):
+    """What the pages say of the cleanup of an attempt that no ajx will finish by itself, beside the result of a teardown
+    that ended; "" for nothing. What a copy names belongs to the folder it was copied from."""
+    run_dir = Path(run_dir)
+    out, left = run_dir.parent.parent, abandoned.look(run_dir, state)
+    if runner.copied_attempt(run_dir, state) or not left and not _left_alone(out, run_dir, state):
+        return ""
+    if reason := older.worker(state, run_dir):
+        return reason
+    if older.setup_began(state, inputfiles._dict(older.read(out / "matrix-plan.json").get("task_inputs")), run_dir):
+        state["setup_started"] = True
+    return "; ".join(filter(None, (cleanup_owed(out, state), abandoned.short(left) if abandoned.may_run(left) else "")))
+
+
+def _left_alone(out, run_dir, state):
+    """No ajx is at work on this attempt. A run marks what it works on, so an attempt whose marks are all older than its
+    lock is not touched by it. Of those that the run which asks here works on, only one whose teardown was tried and did
+    not end is left: for the others it is still to come."""
+    try:
+        if ((util.read_json(run_dir / "state.json", {}) or {}).get("stages") or {}) != (state.get("stages") or {}):
+            return False   # it goes on
+    except (OSError, ValueError, AttributeError):
+        return False
+    try:
+        lock = runner.lock_record(out)
+    except (FileNotFoundError, ValueError):
+        lock = runner.beside_record(out)
+    except OSError:   # who is at work is not known
+        return False
+    if runner.no_record(lock):
+        return True
+    host = socket.gethostname()
+    if not host or lock.get("host") != host:
+        return False
+    try:
+        if not lock.get("pid") or not runner._record_runs(lock) or lock["pid"] == os.getpid() and _mark(state, "teardown") == "error":
+            return True
+        taken = util.parse_ts(lock.get("at"))
+        return all(util.parse_ts((mark or {}).get("at")) < taken for mark in (state.get("stages") or {}).values())
+    except (TypeError, ValueError, OverflowError, AttributeError):
+        return False
+
+
+def owed_cleanups(out):
+    """The attempts here whose cleanup never ended, or whose worker may still run."""
+    return [run.name for _, run, state in inputfiles._attempts(out, every=True)
+            if isinstance(state, dict) and cleanup_left(run, state) and not older.worker(state, run)]
+
+
+def why_not_started(spec, cell, rep, changed=False):
+    """What a command that starts nothing says of an attempt whose worker `ajx run` never starts, with the way on; ""
+    when a run can start it, or when it began already. It changes nothing. changed: a run refuses this folder."""
+    try:
+        run = runner.Run(spec, cell, rep, None, read_only=True)
+    except Exception:  # noqa: BLE001 - another problem, told elsewhere
+        return ""
+    if run.copied or run.status("execute"):
+        return ""
+    why = run.why_not_started()
+    if not why:
+        return ""
+    way = "For a fresh attempt, use a new output_dir" if changed else run.fresh_attempt()
+    # Nothing is promised of a [[teardown]] whose environment and folder are put away: it can fail.
+    # A [[teardown]] that ended and failed is repeated by its named stages only, and only before a plain run puts its folder away.
+    unprepared = (run.environment_profile and run.status("prepare") == "error" and not run.state.get("setup_started")
+                  and not run.teardown_open())
+    idle = (unprepared and inputfiles._dict(run.state.get("teardown")).get("status") in render.TEARDOWN_PROBLEMS
+            or run.environment_profile and run.done("archive") and (render.teardown_gone(run.state) or unprepared)
+            and (not run.state.get("environment") or (run.state.get("environment_cleanup") or {}).get("confirmed") is True))
+    if not changed and not idle and not run.cleaned_up():
+        way = f"`ajx run <trial> --runs {run.run_id}` only finishes its cleanup. {way}"
+    return f"{run.run_id}: its worker never starts: {why}. {specmod.name_output(spec, way)}"
+
+
+def not_started(spec):
+    """why_not_started of the attempts of the plan, and how many others a run can start or is not done with."""
+    never, others = [], 0
+    for cell, rep in specmod.run_plan(spec):
+        if text := why_not_started(spec, cell, rep):
+            never.append(text)
+            continue
+        state = older.read(Path(spec["trial"]["output_dir"]) / "runs" / f"{cell['id']}-r{rep}" / "state.json")
+        others += ((state.get("stages") or {}).get("render") or {}).get("status") != "done"
+    return never, others

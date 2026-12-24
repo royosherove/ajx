@@ -6,7 +6,7 @@ import "testing"
 // what the older checks met. test_abandoned.py has the same table.
 func TestACutCheckTakesTheOlderDoubtAlong(t *testing.T) {
 	for status, want := range map[string][2]string{
-		"done":        {"failed", "2 check(s) hit credential errors; 1 check(s) have a note on what they saw; the worker reached the time limit"},
+		"done":        {"failed", "2 check(s) hit credential errors; 1 check(s) in doubt; the worker reached the time limit"},
 		"running":     {"check_cut", ""},
 		"interrupted": {"check_cut", ""},
 		"error":       {"check_cut", ""},

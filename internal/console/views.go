@@ -562,7 +562,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 				location = util.Get(c, "definition", "location")
 			}
 			checks = append(checks, M{"name": c["name"], "passed": c["passed"], "detail": clip(c["detail"], 400),
-				"not_made": util.Truthy(c["not_made"]), "no_program": util.Truthy(c["no_program"]), "location": location})
+				"not_made": util.Truthy(c["not_made"]), "no_program": util.Truthy(c["no_program"]), "note": clipOrNil(c["note"], 400), "location": location})
 		}
 		outcome, authErrors := envcheck.TaskOutcome(verify["outcome"], st), listOr(verify["checks_with_auth_errors"])
 		lacking := util.List(verify["checks_without_program"])
@@ -570,7 +570,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 			authErrors, checks, lacking = []any{}, []any{}, []any{} // the earlier checks do not count, nor does what they met
 		}
 		verifyView = M{"outcome": outcome, "passed": verify["passed"], "total": verify["total"], "auth_errors": authErrors, "checks": checks, "doubt": nil,
-			"without_program": listOr(lacking), "worker_problem": envcheck.WorkerProblem(st)}
+			"without_program": listOr(lacking), "in_doubt": len(envcheck.CheckNotes(util.MapOr(verify), st)), "worker_problem": envcheck.WorkerProblem(st)}
 		if doubt := envcheck.VerdictDoubt(outcome, len(authErrors), util.MapOr(verify), st); doubt != "" {
 			util.MapOr(verifyView)["doubt"] = doubt
 		}
@@ -685,13 +685,20 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	}
 }
 
-var refusals = map[string]inputsAnswer{} // under inputsMu; check is set when a run would be refused
+type runRefusal struct {
+	at   time.Time
+	took time.Duration
+	what string
+}
 
-// refused: `ajx run` would refuse to go on in out, because the trial changed.
-// Asked as seldom as inputsSince.
-func refused(sp M, out string) bool {
+var refusals = map[string]runRefusal{} // under inputsMu
+
+// refused is what changed since the attempts in out, so that `ajx run` would
+// refuse to go on: "The trial", "The docker image", or "" for nothing. Asked as
+// seldom as inputsSince.
+func refused(sp M, out string) string {
 	if sp == nil {
-		return false
+		return ""
 	}
 	key := out + "\x00" + util.S(sp["sha256"])
 	inputsMu.Lock()
@@ -699,15 +706,18 @@ func refused(sp M, out string) bool {
 	inputsMu.Unlock()
 	if !ok || time.Since(a.at) >= 5*a.took {
 		start := time.Now()
-		if a = (inputsAnswer{}); runner.TrialRefused(runner.OutputError(sp)) {
-			a.check = &spec.InputCheck{}
+		a = runRefusal{}
+		if err := runner.OutputError(sp); runner.TrialRefused(err) {
+			a.what = "The trial"
+		} else if err == nil && runner.ImageRefused(sp) {
+			a.what = "The docker image"
 		}
 		a.at, a.took = time.Now(), time.Since(start)
 		inputsMu.Lock()
-		refusals = map[string]inputsAnswer{key: a}
+		refusals = map[string]runRefusal{key: a}
 		inputsMu.Unlock()
 	}
-	return a.check != nil
+	return a.what
 }
 
 // trialPath is the trial's file, also when it cannot be read now.

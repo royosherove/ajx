@@ -858,7 +858,7 @@ func TestStatusNamesACleanupThatWasInterrupted(t *testing.T) {
 	if !row.bad || row.marks[3] != "INT" || len(cleanup) != 1 || cleanup[0] != want {
 		t.Fatalf("bad=%v marks=%v cleanup=%q", row.bad, row.marks, cleanup)
 	}
-	code, doc, err := statusDoc(out, nil)
+	code, doc, err := statusDoc(out, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -872,7 +872,7 @@ func TestStatusNamesACleanupThatWasInterrupted(t *testing.T) {
 	if err := util.WriteJSON(filepath.Join(runDir, "state.json"), state); err != nil {
 		t.Fatal(err)
 	}
-	code, doc, err = statusDoc(out, nil)
+	code, doc, err = statusDoc(out, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}

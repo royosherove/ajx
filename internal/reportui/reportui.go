@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	ajx "github.com/royosherove/ajx"
+	"github.com/royosherove/ajx/internal/envcheck"
 	"github.com/royosherove/ajx/internal/evidence"
 	"github.com/royosherove/ajx/internal/mdlite"
 	"github.com/royosherove/ajx/internal/measure"
@@ -126,6 +127,15 @@ func Verdict(outcome any, authErrors bool) string {
 		return Badge("Not verified: credential errors", "warn")
 	}
 	return Status(outcome)
+}
+
+// InDoubt is what stands beside a verdict when n of its checks have a note that
+// makes their answer doubtful; "" for none.
+func InDoubt(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return " " + Badge(fmt.Sprintf("%d check(s) in doubt", n), "warn")
 }
 
 // Status is the badge for an evidence or verification status.
@@ -840,7 +850,7 @@ func SummaryStrip(run, summary M) string {
 		usage = util.Or(summary["usage_status"], "Coverage unavailable")
 	}
 	items := []item{
-		{"Task outcome", Verdict(run["task_outcome_verified"], len(util.List(run["checks_with_auth_errors"])) > 0), util.Or(run["verification_scope"], "No verification recorded")},
+		{"Task outcome", Verdict(run["task_outcome_verified"], len(util.List(run["checks_with_auth_errors"])) > 0) + InDoubt(envcheck.InDoubt(run)), util.Or(run["verification_scope"], "No verification recorded")},
 		{"Product version", Esc(util.Or(product["version"], NotRecorded)), product["name"]},
 		{"Task time", Esc(elapsed), "From task start to task end"},
 		{"Output tokens", Esc(tokens), usage},
@@ -1408,8 +1418,12 @@ func RunBody(run, data, summary M, digest string, journeyExists bool) string {
 	}
 	cov.WriteString("</dl>")
 	agent := rec(run["agent"])
-	checks := `<h3>Task outcome</h3>` + Verdict(run["task_outcome_verified"], len(util.List(run["checks_with_auth_errors"])) > 0) +
-		`<p>` + Esc(run["verification_scope"]) + `</p>` +
+	var doubts strings.Builder
+	for _, note := range envcheck.DoubtNotes(run) {
+		doubts.WriteString(`<div class="notice warn">In doubt: check ` + Esc(note) + `</div>`)
+	}
+	checks := `<h3>Task outcome</h3>` + Verdict(run["task_outcome_verified"], len(util.List(run["checks_with_auth_errors"])) > 0) + InDoubt(envcheck.InDoubt(run)) +
+		doubts.String() + `<p>` + Esc(run["verification_scope"]) + `</p>` +
 		`<p class="small muted">Stop reason: ` + Esc(util.Or(run["task_stop_reason"], "Unknown")) + `</p>` +
 		`<a href="verify.json">Inspect verification checks</a>`
 	var strengths, gates strings.Builder
@@ -1660,7 +1674,7 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 		}
 		out = append(out, fmt.Sprintf(`<article class="run-card" data-item data-order="%d" data-kinds="%s" `, i, Esc(row["harness"]))+
 			fmt.Sprintf(`data-asks="%d" data-elapsed="%s" data-failed="%s">`, len(asks), Esc(row["elapsed_seconds"]), Esc(row["failed_tool_calls"]))+
-			`<header><p class="run-verdict">`+Verdict(row["verified"], util.Truthy(row["verify_auth_errors"]))+`</p>`+pick+`<h3>`+Esc(product)+version+`</h3>`+
+			`<header><p class="run-verdict">`+Verdict(row["verified"], util.Truthy(row["verify_auth_errors"]))+InDoubt(len(util.List(row["check_notes"])))+`</p>`+pick+`<h3>`+Esc(product)+version+`</h3>`+
 			`<div class="run-config"><strong>`+Esc(row["harness"])+`</strong><br>`+Esc(model)+`<br>`+
 			Esc(row["config"])+` configuration · `+Esc(row["run_id"])+`<br>`+strings.Join(header, "<br>")+`</div>`+
 			`<dl class="run-facts"><div><dt>Task time</dt>`+
@@ -1674,6 +1688,10 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 		switch util.S(row["teardown"]) {
 		case "failed", "auth_errors", "skipped", "unfinished":
 			out = append(out, `<div class="notice bad">Cleanup not confirmed. <a href="`+prefix+`teardown.json">Inspect cleanup</a>.</div>`)
+		default:
+			if row["cleanup_not_confirmed"] != nil { // it never ended, so it has no record
+				out = append(out, `<div class="notice bad">Cleanup not confirmed: `+Esc(row["cleanup_not_confirmed"])+`. Resources may still exist; <code>ajx status</code> says what is left now.</div>`)
+			}
 		}
 		out = append(out, EnvironmentCleanupNotice(row, prefix))
 		if util.Truthy(row["worker_problem"]) && row["verified"] != "worker_failed" {
@@ -1683,6 +1701,9 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 		}
 		if util.Truthy(row["verify_auth_errors"]) {
 			out = append(out, `<div class="notice warn">Verification encountered credential errors. Inspect the checks before comparing outcomes.</div>`)
+		}
+		for _, note := range util.List(row["check_notes"]) {
+			out = append(out, `<div class="notice warn">In doubt: check `+Esc(note)+`</div>`)
 		}
 		if util.Truthy(row["verify_without_program"]) {
 			out = append(out, `<div class="notice warn">`+Esc(row["verify_without_program"])+` check(s) did not find a program they need, so the verdict may say nothing about the work. Inspect the checks before comparing outcomes.</div>`)
@@ -1781,7 +1802,7 @@ func MatrixBody(spec M, rows, cells []M, consistency M, registers map[string]M, 
 				`<small><a href="` + prefix + `report.html#configuration">Capabilities and limits</a></small>`,
 			dash(profiles[2]) + extensions,
 			Badge(profiles[6], cleanupTone),
-			Verdict(row["verified"], util.Truthy(row["verify_auth_errors"])) + lacking, Esc(durationOr(row["elapsed_seconds"], "—")),
+			Verdict(row["verified"], util.Truthy(row["verify_auth_errors"])) + InDoubt(len(util.List(row["check_notes"]))) + lacking, Esc(durationOr(row["elapsed_seconds"], "—")),
 			Esc(pairOr(row["tool_calls"], row["failed_tool_calls"], "—")) + `<small>` + Esc(row["tool_status"]) + `</small>`,
 			measure("output_tokens") + `<small>` + Esc(usage) + `</small>`,
 			count, measure("cost_estimate_usd"), measure("credits")}

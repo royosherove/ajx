@@ -208,9 +208,9 @@ func runCmd(ctx context.Context, ns *Namespace) (int, error) {
 	out := util.S(util.Get(sp, "trial", "output_dir"))
 	if !jsonMode {
 		outf("\nmatrix report: %s\nmarkdown:      %s\n", filepath.Join(out, "index.html"), filepath.Join(out, "matrix.md"))
-		return status(out, 0, false)
+		return status(out, 0, !runner.CleanupOnly(stages))
 	}
-	code, doc, err := statusDoc(out, nil)
+	code, doc, err := statusDoc(out, nil, !runner.CleanupOnly(stages))
 	if err != nil {
 		return 1, err
 	}

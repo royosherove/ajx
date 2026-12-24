@@ -7,7 +7,7 @@ import re
 from datetime import timedelta
 from pathlib import Path
 
-from .envcheck import CHECK_CUT, no_verdict, recorded_notes, task_outcome, was_cut, worker_problem
+from .envcheck import CHECK_CUT, check_notes, no_verdict, recorded_notes, task_outcome, was_cut, worker_problem
 from .measure import measure as measure_events
 from .spec import takes
 from .util import SKILL_ROOT, parse_ts, read_json, seconds_between, write_json
@@ -294,7 +294,8 @@ def _verification_section(verify, state):
         return [*lines, f"No verdict: {why}"]
     if verify.get("checks"):
         lines.append(f"Result: {verify.get('passed')}/{verify.get('total')} checks passed -> "
-                     f"{task_outcome(verify.get('outcome'), state)}")
+                     f"{task_outcome(verify.get('outcome'), state)}"
+                     + (f" ({n} check(s) in doubt)" if (n := len(check_notes(verify, state))) else ""))
         if was_cut(state):
             return [*lines, f"Note: {CHECK_CUT}"]  # nor does what each earlier check said
         if worker_problem(state):

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/royosherove/ajx/internal/builtin"
 	"github.com/royosherove/ajx/internal/spec"
@@ -70,6 +71,15 @@ func ImageLine(images []string) string {
 		return ""
 	}
 	return "Image when these attempts ran: " + spec.InputList(images) + ". `ajx run` compares it with today's."
+}
+
+// ImageRefused: a run would refuse the folder because of the docker runner's
+// image. What a person is told to type asks it, too. It starts nothing, and a
+// Docker that is silent holds no answer up.
+func ImageRefused(sp M) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return refuseImage(ctx, sp, func(string) {}) != nil && ctx.Err() == nil
 }
 
 // refuseImage is an error when the docker runner's image name leads to another
