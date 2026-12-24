@@ -330,12 +330,13 @@ def teardown_gone(record):
 
 
 def _teardown_words(status, teardown):
-    left = teardown.get("still_running")
-    if not left:
-        return TEARDOWN_PROBLEMS[status]
-    text = (f"a command that ajx stopped still runs and can still make things: {', '.join(left)}; end it, "
-            "then run the teardown again")
-    return text if status == "failed" and not teardown.get("failed") else f"{TEARDOWN_PROBLEMS[status]}; {text}"
+    more = []
+    if left := teardown.get("still_running"):
+        more.append(f"a command that ajx stopped still runs and can still make things: {', '.join(left)}; end it, then run the teardown again")
+    if teardown.get("left_behind"):
+        more.append(teardown["left_behind"])
+    alone = more and status == "failed" and not teardown.get("failed")
+    return "; ".join(more if alone else [TEARDOWN_PROBLEMS[status], *more])
 
 
 def teardown_owed(state):
@@ -394,7 +395,7 @@ def teardown_record(state, spec):
         return {"status": "unchecked" if stage == "done" else "unfinished" if stage == "interrupted" else "not run"}
     return ({k: summary.get(k) for k in ("status", "commands", "failed")}
             | {"auth_error_lines": len(summary.get("auth_errors") or [])}
-            | {k: summary[k] for k in ("owed", "by_hand", "still_running") if summary.get(k)})
+            | {k: summary[k] for k in ("owed", "by_hand", "still_running", "left_behind") if summary.get(k)})
 
 
 def credential_limitations(env, verify, teardown, redo):
@@ -731,9 +732,11 @@ def _cell_row(run_dir):
     unread = not asks.get("asks") and asks.get("extraction_status") != "ok"
     auth_errors = _auth_error_checks(verify, state)
     from . import leftover   # it imports this module
-    teardown = (run.get("teardown") or {}).get("status")
+    cleanup = run.get("teardown") or {}
+    teardown = cleanup.get("status")
     if not teardown and stages.get("teardown", {}).get("status") in ("done", "interrupted"):
-        teardown = record(state.get("teardown")).get("status")   # stopped before its run.json: its state has it
+        cleanup = record(state.get("teardown"))
+        teardown = cleanup.get("status")   # stopped before its run.json: its state has it
     return {
         "run_id": run.get("run_id") or run_dir.name, "dir": run_dir.name,
         "harness": agent.get("harness_name"),
@@ -761,7 +764,7 @@ def _cell_row(run_dir):
         "review_status": run.get("review_status"), "stages": {k: v.get("status") for k, v in stages.items()},
         "errors": [f"{k}: {v.get('error')}" for k, v in stages.items() if v.get("status") == "error"],
         "teardown": teardown,
-        "cleanup_not_confirmed": TEARDOWN_PROBLEMS.get(teardown) or leftover.cleanup_left(run_dir, state) or None,
+        "cleanup_not_confirmed": _teardown_words(teardown, cleanup) if teardown in TEARDOWN_PROBLEMS else leftover.cleanup_left(run_dir, state) or None,
         **profile_records(run_dir, state, existing=run),
         "artifacts": profile_artifacts(run_dir),
         "attempts_at_once": execute.get("attempts_at_once"),

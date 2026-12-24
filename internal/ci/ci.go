@@ -657,6 +657,9 @@ func readRecord(sp util.M, out string, it spec.PlanItem) RunRecord {
 		r.CleanupOK = false
 		r.Cleanup += "; a stopped command may still run: " + util.S(left[0]["name"])
 	}
+	if left := util.S(util.Get(st, "teardown", "left_behind")); left != "" {
+		r.Cleanup += "; " + left
+	}
 	if util.Truthy(st["environment"]) && !util.Truthy(util.Get(st, "environment_cleanup", "confirmed")) {
 		r.CleanupOK = false
 		r.Cleanup += "; environment release not confirmed"

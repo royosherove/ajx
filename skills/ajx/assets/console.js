@@ -3341,7 +3341,8 @@
 
     function failedCommands(r) {  // which cleanup commands failed, when the server says
       const left = r.still_running || [];
-      const alive = left.length ? h("div", { class: "small", text: `A command that AJX stopped still runs: ${left.join(", ")}. End it, then retry the cleanup.` }) : null;
+      const alive = left.length ? h("div", { class: "small", text: `A command that AJX stopped still runs: ${left.join(", ")}. End it, then retry the cleanup.` })
+        : r.left_behind ? h("div", { class: "small", text: `${r.left_behind[0].toUpperCase()}${r.left_behind.slice(1)}.` }) : null;
       const bad = (r.teardown_commands || []).filter((c) => c.exit_code !== 0 || c.timed_out || c.auth_errors);
       if (!bad.length) return alive;
       return [alive, h("ul", { class: "lv-cmds" }, bad.map((c) => h("li", {},

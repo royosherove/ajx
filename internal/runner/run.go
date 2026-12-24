@@ -1392,7 +1392,7 @@ func (r *Run) stageVerify() (err error) {
 				return err
 			}
 			before, asked = r.ports(check), true
-			res, err = runCheck(plug, check, r.throughLink(check, ctx))
+			res, err = runCheck(plug, check, ctx)
 			if util.Interrupted(err) || r.interrupted() {
 				return util.ErrInterrupted
 			}
@@ -1455,8 +1455,8 @@ func (r *Run) stageVerify() (err error) {
 			res["detail"] = "could not check: before it was asked, what the worker or its setup left had been ended or cleaned up (by ajx, or by a restart), " +
 				"so it means nothing that it " + said + " (" + util.Str(res["detail"]) + ")"
 		}
-		if asked && !util.Truthy(res["passed"]) && !util.Truthy(res["not_made"]) && len(errs) == 0 && r.mountGone(check, ctx) {
-			res["detail"] = "could not check: the archive took the workspace to another disk, so a container that has it mounted sees no files now (" + util.Str(res["detail"]) + ")"
+		if asked && !util.Truthy(res["passed"]) && !util.Truthy(res["not_made"]) && len(errs) == 0 && r.dockerDoubt(check, ctx) {
+			res["detail"] = "could not check: it was asked in the saved folder, where docker compose looks for another project and a container can miss the files, so it means nothing that it failed (" + util.Str(res["detail"]) + ")"
 			res["passed"], res["not_made"] = false, true
 		}
 		rec := M{"type": check["type"], "scope": check["scope"]}
@@ -1630,6 +1630,11 @@ func (r *Run) stageTeardown() error {
 		return nil
 	}
 	teardown := util.Maps(r.Spec["teardown"])
+	if !r.cleanedByHand {
+		if asked, err := r.askedAgain(teardown); asked {
+			return err
+		}
+	}
 	results, owed := r.owedTeardown(teardown)
 	before := util.OrStr(util.S(util.Get(r.State, "teardown", "status")), "skipped")
 	ownDone := r.ownCleanupDone()
@@ -1724,10 +1729,6 @@ func (r *Run) stageTeardown() error {
 			return r.teardownNotRun(err)
 		}
 		r.tellOtherShell(ctx)
-		r.tellOtherProject(ctx)
-		if back, err := r.workspaceAtHome(); err == nil {
-			defer back()
-		}
 		for _, cmd := range teardown {
 			var res M
 			var err error
@@ -1736,7 +1737,7 @@ func (r *Run) stageTeardown() error {
 				res = M{"cmd": cmd["run"], "exit_code": nil, "timed_out": false, "started_at": at, "stopped_at": at, "stdout": "",
 					"stderr":   "ajx did not run this command: the attempt has no run token on record, so it could only delete by a wrong tag",
 					"location": cmd["location"]}
-			} else if res, err = r.command(cmd, r.throughLink(cmd, ctx), "environment"); err != nil {
+			} else if res, err = r.command(cmd, ctx, "environment"); err != nil {
 				return cut(err)
 			}
 			if r.stopped && unrun == "" { // go on: a command on this machine can still run
@@ -1761,6 +1762,14 @@ func (r *Run) stageTeardown() error {
 	summary := envcheck.TeardownSummary(results, len(teardown), ran)
 	if len(owed) > 0 && summary["status"] == "ok" {
 		summary["status"] = before
+	}
+	if ran && !ownDone && len(teardown) > 0 {
+		if left := r.composeLeft(ctx); left != "" {
+			if summary["left_behind"] = left; summary["status"] == "ok" {
+				summary["status"] = "failed"
+			}
+			r.Log(fmt.Sprintf("[%s] cleanup is not confirmed: %s", r.RunID, left))
+		}
 	}
 	r.State["teardown"] = summary
 	stillRuns := func() (more bool) { // it can still make what the teardown was to remove, and so could one that ended meanwhile

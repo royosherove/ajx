@@ -1075,18 +1075,17 @@ new output directory. While the checks run, the workspace has its old path again
 link to the saved folder), so programs that hold it, as those of a Python venv do, still
 start. The checks run in the saved folder.
 
-A cleanup that is still owed runs in the saved folder, too, with the same link. docker compose names its project after
-`$PWD`, so a command with `compose` in its text gets the first path there, with a slash at its end, and finds what the
-attempt made. All other commands get the saved folder, as ajx reads only the text of the command: when `make down` or a
-script starts docker compose, that looks for a project named `workspace`, finds nothing and says that all is well. When a
-compose file is in the saved folder, ajx says so before such a cleanup, with the name of the project. It is the same,
-without a word, when compose is in the text but works from the real folder (`cd -P`, `realpath`) or by `sudo`, which drops
-`$PWD`. A name of its own for the project (`name:` in the compose file, or `-p`) prevents all of this. In a command with
-`compose` in it, `tar c "$PWD"`, `find "$(pwd)"` and a program that walks from its working folder can see only the link:
-write `.`, or make it a command of its own. When `workspace_root` is on another disk than the reports, a container that had
-the workspace mounted sees no files after the archive: a check that looks into one (`docker exec`) and fails then says
-"could not check". ajx also names each variable in the text of a cleanup whose value was another one when the attempt was
-made; the cleanup still runs.
+A cleanup that is still owed runs in the saved folder, too. docker compose names its project after the folder it works in,
+so there it looks for a project named `workspace`, finds nothing and says that all is well. ajx changes no command for this.
+After such a cleanup it asks docker, and only asks: does it still have containers, networks or volumes of the project that
+the first folder gave, or containers that docker compose started in that folder? If so, the cleanup is not confirmed. ajx
+then names the project and the command that removes it (`docker compose -p <name> down -v`, volumes included), and the next
+run of the teardown asks docker again and repeats no command. For a project whose name the trial sets, ajx names it but
+gives no command, as others can use it too. When docker does not answer, and the cleanup speaks of compose or a compose file
+is in the saved folder, the cleanup is not confirmed either. A check that fails in the saved folder counts as one that could
+not be made when a command of the trial names docker or compose, or a compose file is there. A name of its own for the
+project (`name:` in the compose file, or `-p`) lets compose find it from every folder. ajx also names each variable in the
+text of a cleanup whose value was another one when the attempt was made; the cleanup still runs.
 
 An answer that the cleanup may have caused is not taken as a verdict: when ajx has ended
 something that the worker left running, removed its container, or started a

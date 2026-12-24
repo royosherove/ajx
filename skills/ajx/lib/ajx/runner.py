@@ -43,7 +43,7 @@ from datetime import date, time as clock
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import agent_configuration, closed_folder, envcheck, environments, image_user, inputfiles, older, owncopy, plugins, waysback, reporter, render, spec as specmod
+from . import agent_configuration, closed_folder, compose_left, envcheck, environments, image_user, inputfiles, older, owncopy, plugins, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import check_truth, held_sign_in, known_values, leftout, leftover, shellchecks, util, worker_owner
@@ -2491,7 +2491,7 @@ class Run(held_sign_in.Holder):
                 self._files_gone(ctx, NO_VERDICT)
                 before, asked = self._ports(check), True
                 try:
-                    res = plugin.run(check, self._through_link(check, ctx))
+                    res = plugin.run(check, ctx)
                 except Exception as exc:  # noqa: BLE001
                     res = {"passed": False, "detail": f"check crashed: {known_values.error(exc)}"}
                     if self.environment_profile and isinstance(exc, (environments.EnvironmentError, ValueError)):
@@ -2529,9 +2529,9 @@ class Run(held_sign_in.Holder):
                 res = {**res, "passed": False, "not_made": True, "detail":
                        "could not check: before it was asked, what the worker or its setup left had been ended or cleaned up (by ajx, or by a restart), "
                        f"so it means nothing that it {'passed' if res['passed'] else 'failed'} ({res['detail']})"}
-            if asked and not res["passed"] and not res.get("not_made") and not errors and self._mount_gone(check, ctx):
+            if asked and not res["passed"] and not res.get("not_made") and not errors and compose_left.docker_doubt(self, ctx):
                 res = {**res, "passed": False, "not_made": True, "detail":
-                       f"could not check: the archive took the workspace to another disk, so a container that has it mounted sees no files now ({res['detail']})"}
+                       f"could not check: it was asked in the saved folder, where docker compose looks for another project and a container can miss the files, so it means nothing that it failed ({res['detail']})"}
             results.append({"name": name, "type": check["type"], "scope": check.get("scope"), "definition": definition,
                             **known_values.hide_all(res), "name": name, "definition": definition,
                             **({"auth_errors": errors} if errors else {})})
@@ -2683,9 +2683,9 @@ class Run(held_sign_in.Holder):
 
     @contextmanager
     def _workspace_at_home(self):
-        """Give an archived workspace its old path back, as a link, while owed checks and cleanup commands run: what the worker
-        made can hold that path (the programs of a Python venv do). They run in the saved folder: a tool that is told to start
-        at a link can see an empty folder."""
+        """Give an archived workspace its old path back, as a link, while the checks run: what the worker made can
+        hold that path (the programs of a Python venv do). The checks themselves run in the saved folder: a tool that
+        is told to start at a link can see an empty folder."""
         home = (self.state.get("paths") or {}).get("workspace")
         moved = (self.state.get("archived") or {}).get("workspace")
         if home and moved and home != moved and home in self.state.get("owned_paths", [home]):
@@ -2700,42 +2700,6 @@ class Run(held_sign_in.Holder):
             yield
         finally:
             self._drop_workspace_link()
-
-    def _through_link(self, cmd, ctx):
-        """Tell a command with compose in its text that it came to the saved folder by that link, as after a `cd` to it: docker
-        compose names its project after $PWD. By the saved folder's own name it would find nothing, and say that all is well.
-        The slash at the end: a tool that starts at a bare link sees nothing (find "$PWD"). No other command gets it: a Go
-        program, or a script that asks for its own folder, drops the slash and works on the link alone. _tell_other_project
-        says what that leaves."""
-        home = (self.state.get("paths") or {}).get("workspace") or ""
-        if not os.path.islink(home) or os.readlink(home) != str(ctx["workspace"]) or "compose" not in (cmd.get("run") or "") \
-                or self.environment_profile and self.environment_profile["backend"] != "local":
-            return ctx
-        return {**ctx, "check_env": {**(ctx.get("check_env") or ctx.get("env") or {}), "PWD": home + "/"}}
-
-    def _tell_other_project(self, ctx):
-        """A cleanup in the saved folder whose text does not say compose, where a compose file is. Behind a script or make it
-        would look for another project."""
-        home = (self.state.get("paths") or {}).get("workspace") or ""
-        if not home or home == str(ctx["workspace"]) or all("compose" in (cmd.get("run") or "") for cmd in self.spec["teardown"]) \
-                or not any(re.search(r"compose.*\.ya?ml\Z", name) for name in os.listdir(ctx["workspace"])):
-            return
-        name = os.path.basename(home)
-        self.log(f"[{self.run_id}] NOTE this cleanup runs in the saved folder. If a script or make in it starts docker compose, that looks for a "
-                 "project named workspace, finds nothing and says that all is well. Unless its file gives a name, this attempt's project is "
-                 f"{name}: look with `docker compose -p {name} ps -a`, and remove it with `docker compose -p {name} down`")
-
-    def _mount_gone(self, check, ctx):
-        """A check that looks into a container, after the archive took the workspace to another disk: what the container has
-        mounted is the first folder, and that is removed. (On one disk it is the saved folder, by another name.)"""
-        home = (self.state.get("paths") or {}).get("workspace")
-        if not home or home == str(ctx["workspace"]) or not re.search(
-                r"(?a)\b(docker|podman|nerdctl)([\s-]compose)?(\s+-\S+(\s+[^-\s]\S*)?)*\s+exec\s", check.get("run") or ""):
-            return False
-        try:
-            return os.stat(os.path.dirname(home)).st_dev != os.stat(ctx["workspace"]).st_dev
-        except OSError:
-            return False
 
     def _make_workspace_parent(self):
         """Make the folder that keeps other users of the machine out of the workspace. (There is none where
@@ -3098,7 +3062,6 @@ class Run(held_sign_in.Holder):
             # the record of an earlier attempt is replaced only once this one really starts
             write_record(self.run_dir / "teardown.json", results)
             self._tell_other_shell(ctx)
-            self._tell_other_project(ctx)
             for cmd in self.spec["teardown"]:
                 try:
                     if not ctx["run_token"] and envcheck.RUN_TOKEN_VAR in cmd["run"]:
@@ -3107,7 +3070,7 @@ class Run(held_sign_in.Holder):
                                "stdout": "", "stderr": "ajx did not run this command: the attempt has no run token on record, "
                                "so it could only delete by a wrong tag", "location": cmd["location"]}
                     else:
-                        res = self._command(cmd, self._through_link(cmd, ctx))
+                        res = self._command(cmd, ctx)
                 except (ValueError, environments.EnvironmentError) as exc:
                     # The environment refuses the attempt's paths, as once it is archived, or its container is gone.
                     gone = getattr(self.runner, "gone", None)
@@ -3153,6 +3116,30 @@ class Run(held_sign_in.Holder):
                 return False
         return not commands or any(cmd.get("location") == "environment" for cmd in commands)
 
+    def _asked_again(self, ctx):
+        """All commands of a cleanup ended well, and only what docker still had kept it from being confirmed: docker is asked
+        again, and no command is repeated."""
+        before = self.state.get("teardown") or {}
+        if not before.get("left_behind") or any(before.get(key) for key in ("failed", "auth_errors", "still_running", "owed")):
+            return False
+        try:
+            saved = read_json(self.run_dir / "teardown.json", []) or []
+        except (OSError, ValueError):
+            saved = []
+        ran = [specmod.as_today(self.spec, rec.get("cmd")) for rec in saved if isinstance(rec, dict)]
+        if any(cmd["run"] not in ran for cmd in self.spec["teardown"]):
+            return False
+        self._ensure_worker_stopped()
+        if left := compose_left.left(self, ctx):
+            before["left_behind"] = left
+            self.log(f"[{self.run_id}] cleanup is not confirmed: {left}")
+        else:
+            before["status"] = "ok"
+            del before["left_behind"]
+            self.log(f"[{self.run_id}] cleanup is confirmed: docker has nothing of it any more. No command ran")
+        self.save()
+        return True
+
     def stage_teardown(self):
         try:
             with self._archived_open():
@@ -3165,6 +3152,8 @@ class Run(held_sign_in.Holder):
             self.log(f"[{self.run_id}] teardown is confirmed and its environment is released; nothing is repeated")
             return
         ctx = self.ctx()
+        if not self.cleaned_by_hand and self._asked_again(ctx):
+            return
         results, owed = self._owed_teardown()
         extra = {**({"owed": owed} if owed else {}), **({"own_done": True} if self._own_cleanup_done() else {})}
         if self.cleaned_by_hand:
@@ -3219,9 +3208,7 @@ class Run(held_sign_in.Holder):
                 if self.spec["teardown"]:
                     with suppress(held_sign_in.SignInHeldError):   # before these commands: what they change is no agent's doing
                         self._refuse_when_held()
-                with self._trial_commands(), ExitStack() as link:
-                    with suppress(OSError, RuntimeError):
-                        link.enter_context(self._workspace_at_home())
+                with self._trial_commands():
                     ran = self._teardown_commands(ctx, results)
         except OSError as exc:
             if not results:  # the record comes first: no command was started
@@ -3240,6 +3227,9 @@ class Run(held_sign_in.Holder):
         summary = envcheck.teardown_summary(results, len(self.spec["teardown"]), ran)
         if owed and summary["status"] == "ok":
             summary["status"] = (earlier or {}).get("status") or "skipped"
+        if ran and self.spec["teardown"] and "own_done" not in extra and (left := compose_left.left(self, ctx)):
+            summary.update(left_behind=left, status="failed" if summary["status"] == "ok" else summary["status"])
+            self.log(f"[{self.run_id}] cleanup is not confirmed: {left}")
         self.state["teardown"] = summary
 
         def still_runs():  # it can still make what the teardown was to remove, and so could one that ended meanwhile

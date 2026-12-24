@@ -27,8 +27,8 @@ func (r *Run) cleanupBegan() bool {
 }
 
 // workspaceAtHome gives an archived workspace its old path back, as a link,
-// while owed checks and cleanup commands run: what the worker made can hold that
-// path (the programs of a Python venv do). They run in the saved folder: a tool
+// while the checks run: what the worker made can hold that path (the programs
+// of a Python venv do). The checks themselves run in the saved folder: a tool
 // that is told to start at a link can see an empty folder. back takes the link
 // away.
 func (r *Run) workspaceAtHome() (back func(), err error) {
@@ -43,57 +43,6 @@ func (r *Run) workspaceAtHome() (back func(), err error) {
 		return nil, runtimeErr("the checks need the workspace at its old place, and it cannot be put there: %v", err)
 	}
 	return r.dropWorkspaceLink, nil
-}
-
-// throughLink tells a command with compose in its text that it came to the saved
-// folder by that link, as after a `cd` to it: docker compose names its project after
-// $PWD. By the saved folder's own name it would find nothing, and say that all is well.
-// The slash at the end: a tool that starts at a bare link sees nothing (find "$PWD").
-// No other command gets it: a Go program, or a script that asks for its own folder,
-// drops the slash and works on the link alone. tellOtherProject says what that leaves.
-func (r *Run) throughLink(cmd M, ctx *plugin.Ctx) *plugin.Ctx {
-	home := util.S(r.paths()["workspace"])
-	if to, err := os.Readlink(home); err != nil || to != ctx.Workspace || !strings.Contains(util.S(cmd["run"]), "compose") || r.EnvironmentProfile != nil && util.S(r.EnvironmentProfile["backend"]) != "local" {
-		return ctx
-	}
-	env, linked := ctx.CheckEnv, *ctx
-	if len(env) == 0 {
-		env = ctx.Env
-	}
-	linked.CheckEnv = util.MergeEnv(env, map[string]string{"PWD": home + "/"})
-	return &linked
-}
-
-// tellOtherProject: a cleanup in the saved folder whose text does not say compose, where
-// a compose file is. Behind a script or make it would look for another project.
-func (r *Run) tellOtherProject(ctx *plugin.Ctx) {
-	home := util.S(r.paths()["workspace"])
-	hidden := slices.ContainsFunc(util.Maps(r.Spec["teardown"]), func(cmd M) bool { return !strings.Contains(util.S(cmd["run"]), "compose") })
-	files, _ := os.ReadDir(ctx.Workspace)
-	if home == "" || home == ctx.Workspace || !hidden || !slices.ContainsFunc(files, func(f os.DirEntry) bool { return composeFile.MatchString(f.Name()) }) {
-		return
-	}
-	name := filepath.Base(home)
-	r.Log(fmt.Sprintf("[%s] NOTE this cleanup runs in the saved folder. If a script or make in it starts docker compose, that looks for a project "+
-		"named workspace, finds nothing and says that all is well. Unless its file gives a name, this attempt's project is %s: "+
-		"look with `docker compose -p %s ps -a`, and remove it with `docker compose -p %s down`", r.RunID, name, name, name))
-}
-
-var composeFile = regexp.MustCompile(`compose.*\.ya?ml$`)
-
-var execsInContainer = regexp.MustCompile(`\b(docker|podman|nerdctl)([\s-]compose)?(\s+-\S+(\s+[^-\s]\S*)?)*\s+exec\s`)
-
-// mountGone: a check that looks into a container, after the archive took the
-// workspace to another disk: what the container has mounted is the first folder,
-// and that is removed. (On one disk it is the saved folder, by another name.)
-func (r *Run) mountGone(check M, ctx *plugin.Ctx) bool {
-	home := util.S(r.paths()["workspace"])
-	if home == "" || home == ctx.Workspace || !execsInContainer.MatchString(util.S(check["run"])) {
-		return false
-	}
-	was, err := os.Stat(filepath.Dir(home))
-	is, err2 := os.Stat(ctx.Workspace)
-	return err == nil && err2 == nil && was.Sys().(*syscall.Stat_t).Dev != is.Sys().(*syscall.Stat_t).Dev
 }
 
 // makeWorkspaceParent makes the folder that keeps other users of the machine out

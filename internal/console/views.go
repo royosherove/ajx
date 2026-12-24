@@ -670,6 +670,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 		"verify":              verifyView,
 		"teardown":            teardown,
 		"still_running":       util.List(util.Get(st, "teardown", "still_running")),
+		"left_behind":         util.S(util.Get(st, "teardown", "left_behind")),
 		"teardown_commands":   teardownCommands,
 		"environment_cleanup": envView,
 		"cell":                util.MapOr(cell)["id"],
