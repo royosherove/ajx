@@ -45,11 +45,12 @@ func (r *Run) workspaceAtHome() (back func(), err error) {
 // throughLink tells a check or cleanup command that it came to the saved folder by
 // that link, as after a `cd` to it: docker compose names its project after $PWD. By
 // the saved folder's own name it would find nothing, and say that all is well.
-// Without docker a command that uses $PWD itself keeps the folder: a tool that
-// starts at a link sees nothing (find "$PWD"). shortcut: not so in a script behind it.
+// A command that uses $PWD itself keeps the folder when it has no docker, or when
+// it walks from there: a tool that starts at a link sees nothing (find "$PWD").
+// shortcut: not so in a script behind it.
 func (r *Run) throughLink(cmd M, ctx *plugin.Ctx) *plugin.Ctx {
 	home, text := util.S(r.paths()["workspace"]), util.S(cmd["run"])
-	if to, err := os.Readlink(home); err != nil || to != ctx.Workspace || usesPWD.MatchString(text) && !strings.Contains(text, "docker") || r.EnvironmentProfile != nil && util.S(r.EnvironmentProfile["backend"]) != "local" {
+	if to, err := os.Readlink(home); err != nil || to != ctx.Workspace || usesPWD.MatchString(text) && !strings.Contains(text, "docker") || walksPWD.MatchString(text) || r.EnvironmentProfile != nil && util.S(r.EnvironmentProfile["backend"]) != "local" {
 		return ctx
 	}
 	env, linked := ctx.CheckEnv, *ctx
@@ -61,6 +62,7 @@ func (r *Run) throughLink(cmd M, ctx *plugin.Ctx) *plugin.Ctx {
 }
 
 var usesPWD = regexp.MustCompile(`\b(PWD|pwd)\b`)
+var walksPWD = regexp.MustCompile("(^|[;&|({`!\n]|\\b(if|then|do|sudo)\\s)\\s*(find|ls|du|tar|cp|rsync)\\s[^;&|\n]*(\\$PWD|\\$\\{PWD\\}|\\$\\(pwd\\)|`pwd`)\"?([\\s;&|)]|$)")
 
 var execsInContainer = regexp.MustCompile(`\b(docker|docker-compose|podman|nerdctl)\s[^;&|\n]*\bexec\s`)
 
