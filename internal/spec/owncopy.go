@@ -39,12 +39,13 @@ func (c ownCopy) of(sp M, workspace string) error {
 	if fixture == "" {
 		return nil
 	}
-	c.fixture, c.workspace = Resolve(fixture), Resolve(workspace)
+	c.fixture, c.workspace, c.typed = Resolve(fixture), Resolve(workspace), filepath.Clean(fixture)
 	return c.walk(c.fixture, c.workspace)
 }
 
 type ownCopy struct {
 	fixture, workspace string // resolved
+	typed              string // the fixture as the trial names it
 	linked, at         string // a folder outside the fixture that a link leads to, and its copy
 	links, rest        bool   // what to settle: links; repositories and Python environments
 }
@@ -116,6 +117,10 @@ func (c ownCopy) walk(src, dst string) error {
 				}
 			}
 			if err := inner.walk(from, to); err != nil {
+				return err
+			}
+		} else if c.rest && !linked && listName.MatchString(e.Name()) {
+			if err := c.ownList(to); err != nil {
 				return err
 			}
 		}
@@ -804,8 +809,9 @@ func venvProgram(text string) []string {
 // keeps git and pip there. Git does not look for a repository above the
 // workspace: with a workspace_root inside a repository it would take the
 // person's. A Python environment on the PATH that was copied along is the copy;
-// inherits says that the command gets the person's variables.
-func OwnEnv(sp M, workspace string, env map[string]string, inherits bool) {
+// inherits says that the command gets the person's variables, but for those in
+// drop: what they name in the starting files is the copy too (ownVars).
+func OwnEnv(sp M, workspace string, env map[string]string, inherits bool, drop []string) {
 	value := func(name string) string {
 		if v, ok := env[name]; ok || !inherits {
 			return v
@@ -821,6 +827,9 @@ func OwnEnv(sp M, workspace string, env map[string]string, inherits bool) {
 	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
 	if fixture == "" {
 		return
+	}
+	if inherits {
+		ownVars(sp, fixture, workspace, env, drop)
 	}
 	fixture = Resolve(fixture)
 	// copied is the workspace's copy of an environment in the fixture, "" for any other
