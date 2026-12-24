@@ -16,7 +16,7 @@ import shutil
 from dataclasses import dataclass
 
 from . import spec as specmod
-from .owncopy import ABS_LITERAL, is_venv, site_files, small_text, venv_made_at
+from .owncopy import ABS_LITERAL, GIT_OWN, is_venv, site_files, small_text, venv_made_at
 from .spec import _inside
 
 # Where a tool writes down where it worked: the file, and patterns for its source, for the folder it worked in and for more
@@ -38,11 +38,15 @@ CARGO = re.compile(r"^(?:# env-dep:(CARGO_BIN_EXE_)?\w+=|cargo::?(?!warning=)[\w
                    r'|.*?"source": *")(/[^\'"\r\n]*)', re.M | re.A)
 # They say where a tool takes source from.
 SOURCE_FILES = re.compile(r"(?:^|/)(?:go\.mod|go\.work|Cargo\.toml|\.cargo/config(?:\.toml)?|package\.json)\Z")
-# They can name a folder for a tool, a service or a test.
-SETTING_FILES = re.compile(
-    r"(?:^|/)(?:\.env(?:\.[\w.-]+)?|\.envrc|(?:GNUm|[Mm])akefile|(?:docker-)?compose[\w.-]*\.ya?ml|config\.mk|[\w.-]+\.ninja|requirements[\w.-]*\.txt|"
-    r"pyproject\.toml|setup\.cfg|tox\.ini|pytest\.ini|CMakeLists\.txt|[\w.-]*[Pp]resets?[\w.-]*(?:/[\w.-]+)?\.json|(?:build|settings)\.gradle(?:\.kts)?|"
-    r"pom\.xml|tsconfig\.json|\.npmrc)\Z", re.A)
+# They only tell what was, or are ajx's or git's own (owncopy): nothing works with a path in them.
+PAST_FILES = re.compile(
+    r"(?:^|/)(?:__pycache__|\.[\w-]*cache|\.tox|\.nox|\.gradle|\.next|\.nuxt|\.turbo|\.nyc_output|htmlcov|coverage|test-results|logs?|[\w.-]+\.egg-info)/|"
+    r"(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|\.git|trial\.toml|\.\w+_history|coverage\.\w+|(?:TEST-|junit)[^/]*\.xml))\Z", re.A)
+# What CMake and configure write among the source when they build there.
+MADE_FILES = re.compile(
+    r"(?:^|/)(?:CMakeFiles|_deps|[\w.-]+-prefix|\.deps|\.libs)/|(?:\.(?:l?a|lo|pc|ninja)|(?:^|/)(?:GNUm|[Mm])akefile(?:\.in)?|(?:^|/)(?:libtool|config\.status|CMakeCache\.txt|"
+    r"compile_commands\.json|install_manifest\.txt|DartConfiguration\.tcl|(?:cmake_install|CTestTestfile|CPack\w*Config)\.cmake))\Z", re.A)
+MADE_TEXT = re.compile(r"do not edit|generated (?:automatically )?(?:by|from)", re.I | re.A)
 
 
 @dataclass
@@ -56,13 +60,15 @@ class StartingFile:
     note: str = ""       # the one file that is left in it, which says so
 
 
-def starting_files(spec):
-    """The starting files that lead back to the person's own folder, before anything is copied."""
+def starting_files(spec, texts=True):
+    """The starting files that lead back to the person's own folder, before anything is copied. texts: also the files that
+    only name the folder, for which each file is read."""
     fixture = spec["task"].get("fixture_dir")
     if not fixture:
         return []
-    look = _WaysBack(fixture, os.path.realpath(fixture), False, specmod.fixture_leaves_out(spec), "".join(f"{c.get('run') or ''}\n" for c in spec["setup"]))
+    look = _WaysBack(fixture, os.path.realpath(fixture), False, specmod.fixture_leaves_out(spec), "".join(f"{c.get('run') or ''}\n" for c in spec["setup"]), texts)
     look.walk()
+    look.say_names()
     for name in ("VIRTUAL_ENV", "CONDA_PREFIX"):
         venv = os.environ.get(name) or ""
         if not os.path.isabs(venv) or _inside(os.path.realpath(venv), look.fixture) or _inside(os.path.normpath(venv), look.typed):
@@ -83,14 +89,15 @@ def starting_file_warnings(spec):
 
 def leads_back(spec, workspace, next):
     """Why nothing may start in the prepared workspace, "" for none: what leads to the person's own folder. next: "setup":
-    only what a command there would write to; "worker": and what take_out emptied and nobody set up again; "check"."""
+    only what a command there would write to; "worker": and what take_out emptied and nobody set up again; "check"; "teardown":
+    not where a tool only takes source from."""
     fixture = spec["task"].get("fixture_dir")
     if not fixture:
         return ""
     look = _WaysBack(fixture, os.path.realpath(workspace), True, lambda folder, names: (), "")
     look.walk()
-    out = [f.text for f in look.found if f.early or f.stops and next != "setup"]
-    for f in starting_files(spec) if next == "worker" else ():
+    out = [f.text for f in look.found if f.early or f.stops and next != "setup" and (next != "teardown" or not SOURCE_FILES.search(f.file))]
+    for f in starting_files(spec, False) if next == "worker" else ():
         if f.note and small_text(os.path.join(look.root, f.note)).startswith(NOTE):
             out.append(f"{f.own} in the workspace is empty: {f.text.removeprefix('starting files: ')}")
     return "; ".join(out)
@@ -98,7 +105,7 @@ def leads_back(spec, workspace, next):
 
 def take_out(spec, workspace):
     """Empties the workspace's copy of each build folder that leads back: no command there can then use or change the person's."""
-    for f in starting_files(spec):
+    for f in starting_files(spec, False):
         at = os.path.join(workspace, f.own)
         if f.own and os.path.exists(at):
             os.chmod(os.path.dirname(at), 0o755)
@@ -114,19 +121,23 @@ def take_out(spec, workspace):
 
 
 class _WaysBack:
-    def __init__(self, fixture, root, copied, leave_out, setup):
+    def __init__(self, fixture, root, copied, leave_out, setup, texts=False):
         self.fixture, self.typed = os.path.realpath(fixture), os.path.normpath(fixture)  # the person's folder
         self.root = root  # the folder looked at: the same, or a workspace
         self.copied, self.leave_out, self.setup = copied, leave_out, setup
+        self.texts = texts  # see starting_files
+        self.links = []     # the folders outside the project that the links on the way here lead to
+        self.told = []      # what a preset includes
+        self.naming = []    # the files that name the person's folder, and the path they name
         self.built, self.found = [], []
 
     def walk(self):
         self.visit(self.root, ".")
 
-    def visit(self, path, rel, linked=False):
-        """linked: a link in the starting files leads there. The copy has what is there as its own."""
+    def visit(self, path, rel):
+        """The copy has what is behind a link as its own."""
         if is_venv(path):
-            if not self.copied and not linked:
+            if not self.copied and not self.links:
                 self.environment(path, rel)
             return
         if self.build(path, rel):
@@ -139,12 +150,19 @@ class _WaysBack:
             name = entry.name if rel == "." else f"{rel}/{entry.name}"
             if entry.is_dir(follow_symlinks=False):
                 if entry.name not in (".git", "node_modules") and not self.leave_out(path, [entry.name]):
-                    self.visit(entry.path, name, linked)
-            elif not self.copied and not linked and entry.is_symlink() and entry.is_dir() and not self.leave_out(path, [entry.name]):
-                if not _inside(to := os.path.realpath(entry.path), self.fixture) and not _inside(self.fixture, to):
-                    self.visit(entry.path, name, True)
-            elif not linked and entry.is_file(follow_symlinks=False) and (SOURCE_FILES.search(name) or not self.copied and SETTING_FILES.search(name)):
+                    self.visit(entry.path, name)
+            elif entry.is_file(follow_symlinks=False):
                 self.names(entry.path, name)
+            elif not self.copied and entry.is_symlink() and not self.leave_out(path, [entry.name]):
+                to = os.path.realpath(entry.path)
+                if any(_inside(to, folder) or _inside(folder, to) for folder in (self.fixture, *self.links)):
+                    continue
+                if entry.is_dir():
+                    self.links.append(to)
+                    self.visit(entry.path, name)
+                    self.links.pop()
+                else:
+                    self.names(entry.path, name)
 
     def persons(self, place, made):
         """Whether place is in the person's own folder. made: the folder that the build was in when the tool ran: another
@@ -152,17 +170,23 @@ class _WaysBack:
         real = _real(place)
         if not os.path.isabs(place) or self.copied and _inside(real, self.root):
             return False
-        return any(_inside(real, os.path.realpath(root)) for root in (self.fixture, made) if root and os.path.exists(root))
+        return any(_inside(real, os.path.realpath(root)) for root in (self.fixture, made, *self.links) if root and os.path.exists(root))
 
     def build(self, folder, rel):
         """Names what a build tool made in folder, or wrote down there, when it leads back. True: look no further in it."""
-        if "created by cargo" in small_text(f"{folder}/CACHEDIR.TAG"):
-            for path, _, files in os.walk(folder):
-                for name in files:
+        if "created by cargo" in small_text(f"{folder}/CACHEDIR.TAG") or any(os.path.isfile(f"{folder}/{p}/.cargo-lock") for p in ("debug", "release")):
+            # No tag in a folder that was there before cargo.
+            had = len(self.naming)
+            for path, folders, files in os.walk(folder):
+                folders.sort(key=os.fsencode)
+                for name in sorted(files, key=os.fsencode):
+                    if "/out/" in f"{path}/"[len(folder):] and not name.endswith(".d") and not os.path.islink(f"{path}/{name}"):   # the source that a build script wrote
+                        self.names(f"{path}/{name}", f"{rel}{path[len(folder):]}/{name}", folder)
                     text = small_text(file := f"{path}/{name}")
                     for program, place in CARGO.findall(text) if name.endswith(".d") or name in ("output", "stdout", "CMakeCache.txt", "config.status", "meson-info.json") else ():
                         made = _made_with(place, f"{rel}/{os.path.relpath(file, folder)}", text, set())
                         if self.persons(place, made) and (program or not any(_inside(_real(place), os.path.realpath(f"{root}/{rel}")) for root in (self.fixture, made))):
+                            del self.naming[had:]
                             self.own(rel, rel, place + LEADS, folder)
                             return True
             return True
@@ -177,7 +201,9 @@ class _WaysBack:
                 continue
             text = raw.replace('"\\\n"', "")   # configure cuts long lines
             for name in re.findall(r'"([^"]*)"', "".join(re.findall(r'"include"\s*:\s*\[([^]]*)', text))) if file.endswith("Presets.json") else ():
-                text += small_text(f"{folder}/{name}") if _inside(_real(f"{folder}/{name}"), self.root) else ""
+                if _inside(_real(f"{folder}/{name}"), self.root):
+                    text += small_text(f"{folder}/{name}")
+                    self.told.append(os.path.normpath(f"{rel}/{name}"))
             source, at, more = (list(dict.fromkeys(_plain(m, file).rstrip(ODD) for m in re.findall(p, text, re.M | re.A))) if p else [] for p in (source, made, more))
             seen = set()
             made, here = _made_at(at[0], rel) if at else (next(filter(None, (_made_with(p, f"{rel}/{file}", raw, seen) for p in more)), ""), ".")
@@ -228,31 +254,53 @@ class _WaysBack:
                  f"Add a [[setup]] with run = {json.dumps('rm -rf ' + _shell_path(thing), ensure_ascii=False)}, then {'set it up the way you do it yourself, in the same [[setup]] or in the check. If your source lies in there too, set task.fixture_dir to a clean copy of the project instead' if note else 'the tool makes it again by itself'}")
         self.found[-1].own, self.found[-1].note = thing, note
 
-    def names(self, path, rel):
-        """A file that names the person's folder by its full path."""
-        folder = os.path.dirname(path)
-        while (os.path.basename(rel).lower() == "makefile" or rel.endswith(".ninja")) and _inside(folder, self.root):
-            if any(os.path.isfile(f"{folder}/{f}") for f in ("CMakeCache.txt", "config.status")):
-                return  # written by the build tool, which is looked at for itself
-            folder = os.path.dirname(folder)
-        text = "" if any(f.file == rel for f in self.found) else small_text(path)
+    def names(self, path, rel, own=""):
+        """A file that names the person's folder by its full path. own: a folder whose own paths say nothing."""
+        source = SOURCE_FILES.search(rel) and not self.links
+        if not source and (not self.texts or PAST_FILES.search(rel)) or rel in self.told or any(f.file == rel for f in self.found):
+            return
+        text = small_text(path)
         text = text.replace("$ ", " ") if rel.endswith(".ninja") else text   # as ninja writes a space in a name
         for person in dict.fromkeys((self.fixture, self.typed)):
-            if person == "/" or person not in text:
+            if person == "/" or person not in text or "\0" in text:
                 continue
             # shortcut: only a path that is written out in the file; one put together from variables is not seen.
-            for m in re.finditer(r"(?:^|[^\w./-]|://)(" + re.escape(person) + r"(?:/[^\s\"'`,;:()<>]*)?)(?:[^\w.-]|$)", text, re.M | re.A):
-                if self.copied and _inside(os.path.realpath(m[1]), self.root):
+            for m in re.finditer(r"(?:^|[^\w./-]|://|(-[A-Za-z]))(" + re.escape(person) + r"(?:/[^\s\"'`,;:()<>]*)?)(?:[^\w.-]|$)", text, re.M | re.A):
+                if self.copied and _inside(os.path.realpath(m[2]), self.root) or own and _inside(os.path.realpath(m[2]), os.path.realpath(own)):
                     continue
-                if SOURCE_FILES.search(rel):
+                if source and not m[1]:
                     self.add(rel, re.escape(os.path.basename(rel)),
-                             f"names {m[1]} in full: the tool takes its source from there, so a check would judge your source, not the worker's",
+                             f"names {m[2]} in full: the tool takes its source from there, so a check would judge your source, not the worker's",
                              f"Write the path as seen from {rel}, or change it in the copy with [[setup]]")
-                else:
-                    self.found.append(StartingFile(rel, (
-                        f"starting files: {rel} names {m[1]} in full, and so does each copy: what uses it works in your folder, not in "
-                        "the workspace, and may change it there. Write the path as seen from the project, or change it in the copy with [[setup]]")))
+                elif self.texts and not self.tool_made(path, rel, text):
+                    self.naming.append((rel, m[2]))
                 return
+
+    def tool_made(self, path, rel, text):
+        """A build tool wrote it, which is looked at for itself."""
+        made, folder = MADE_FILES.search(rel) or MADE_TEXT.search(text[:2000]), path
+        while folder not in (self.root, "/"):
+            folder = os.path.dirname(folder)
+            top = path[len(folder):].lstrip("/").split("/")[0]
+            if (top == "config" or GIT_OWN.fullmatch(top)) and os.path.isfile(f"{folder}/HEAD") and os.path.isdir(f"{folder}/objects"):
+                return True   # owncopy settles it
+            if made and any(os.path.isfile(f"{folder}/{name}") for name in ("CMakeCache.txt", "config.status")):
+                return True
+        return False
+
+    def say_names(self):
+        """Says it once for all the files that name the person's folder."""
+        if not self.naming:
+            return
+        self.naming.sort(key=lambda n: os.fsencode(n[0]))
+        files = [rel for rel, _ in self.naming]
+        who, it = f"{files[0]} names {self.naming[0][1]}", "it"
+        if len(files) > 1:
+            first, last = (files[:3], f"{len(files) - 3} more files") if len(files) > 3 else (files[:-1], files[-1])
+            who, it = f"{', '.join(first)} and {last} name {self.fixture}", "them"
+        self.found.append(StartingFile(files[0], (
+            f"starting files: {who} in full, and so does each copy: what uses {it} works in your folder, not in the workspace, and may "
+            "change it there. Write the path as seen from the project, or change it in the copy with [[setup]]")))
 
     def environment(self, folder, rel):
         """A Python environment whose editable install leads out of the starting files. One that leads into them,
