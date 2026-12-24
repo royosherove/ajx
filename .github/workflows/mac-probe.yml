@@ -4,7 +4,7 @@ on:
 permissions:
   contents: read
 jobs:
-  probe:
+  go:
     runs-on: macos-15-intel
     timeout-minutes: 75
     steps:
@@ -22,8 +22,23 @@ jobs:
         env:
           GOFLAGS: -mod=vendor
         run: |
-          AJX_PARITY=1 go test -count=1 ./internal/parity/ -run 'TestParity(WhatTheRunRefuses|DoctorAfterAFailed|PagesOfAStopped|RepairAfterTheImage|SetupThatDidNot|StatusOfAChanged|PagesDuring)'
-          go test -count=1 ./...
+          AJX_PARITY=1 go test -count=1 ./internal/parity/ -run 'TestParity(WhatTheRunRefuses|DoctorAfterAFailed|PagesOfAStopped|RepairAfterTheImage|SetupThatDidNot|StatusOfAChanged|PagesDuring|ADoubtStands)' || bad=1
+          go test -count=1 ./... || bad=1
+          exit ${bad:-0}
+  python:
+    runs-on: macos-15-intel
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
       - name: The whole Python suite
         if: always()
         env:
