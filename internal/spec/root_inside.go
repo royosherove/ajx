@@ -182,7 +182,7 @@ var ownReport = regexp.MustCompile(`^(?:index\.html|matrix(?:-plan)?\.json|ci-[\
 var trialTable = regexp.MustCompile(`(?m)^[ \t]*\[trial\]`)
 
 // yourFiles names up to three files in dir that can be a tool's project file:
-// not hidden, not empty, not text for people (.md, .txt), not a trial
+// not hidden, not empty, not text for people (.md, .txt, .log, .out), not a trial
 // file, and not this trial's prompt.
 func yourFiles(sp M, dir, trial, output, root string) []string {
 	_, err := os.Stat(filepath.Join(dir, "matrix-plan.json"))
@@ -195,7 +195,7 @@ func yourFiles(sp M, dir, trial, output, root string) []string {
 	entries, _ := os.ReadDir(dir) // sorted
 	for _, e := range entries {
 		name, path := e.Name(), filepath.Join(dir, e.Name())
-		if ext := strings.ToLower(filepath.Ext(name)); strings.HasPrefix(name, ".") || ext == ".md" || ext == ".txt" || own(name) {
+		if strings.HasPrefix(name, ".") || util.Contains([]string{".md", ".txt", ".log", ".out"}, strings.ToLower(filepath.Ext(name))) || own(name) {
 			continue
 		}
 		if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() || st.Size() <= 4 { // Python tries a temp folder with a file of 4 bytes

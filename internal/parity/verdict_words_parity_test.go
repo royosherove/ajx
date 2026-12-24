@@ -58,7 +58,7 @@ func verdictFolder(t *testing.T, worker, check, harness string, limit int) (base
 	dir := filepath.Join(base, "trial")
 	copyTree(t, example("console-demo"), dir)
 	trial = filepath.Join(dir, "trial.toml")
-	text := fmt.Sprintf(verdictTrial, filepath.Join(base, "ws"), limit, strings.ReplaceAll(check, "BASE", base), worker, base, harness)
+	text := fmt.Sprintf(verdictTrial, filepath.Join(realpath(t.TempDir()), "ws"), limit, strings.ReplaceAll(check, "BASE", base), worker, base, harness)
 	if err := os.WriteFile(trial, []byte(text), 0o644); err != nil {
 		t.Fatal(err)
 	}

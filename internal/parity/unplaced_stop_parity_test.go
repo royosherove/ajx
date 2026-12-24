@@ -26,7 +26,7 @@ func TestParityAStopInACopyAsksAboutARunOfAnOlderAjx(t *testing.T) {
 		base := realpath(t.TempDir())
 		first, second := filepath.Join(base, "first"), filepath.Join(base, "second")
 		copyTree(t, example("console-demo"), first)
-		text := fmt.Sprintf(deadWorkerTrial, filepath.Join(base, "ws"), 60, "echo $$ > "+filepath.Join(base, "worker.pid")+"; exec sleep 60")
+		text := fmt.Sprintf(deadWorkerTrial, filepath.Join(realpath(t.TempDir()), "ws"), 60, "echo $$ > "+filepath.Join(base, "worker.pid")+"; exec sleep 60")
 		if err := os.WriteFile(filepath.Join(first, "trial.toml"), []byte(text), 0o644); err != nil {
 			t.Fatal(err)
 		}

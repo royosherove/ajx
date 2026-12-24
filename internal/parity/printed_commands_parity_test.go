@@ -373,6 +373,8 @@ func TestParityFilesThatWaitForTheCleanup(t *testing.T) {
 		dir := printedTrial(t, "touch done.txt", "test -f done.txt", "test -e HERE/fixed", "")
 		put(t, dir+".gitignore", ".env\n")
 		put(t, dir+"fixture/.env", "K=made-up\n")
+		text, _ := os.ReadFile(dir + "trial.toml")
+		put(t, dir+"trial.toml", strings.Replace(string(text), dir+"ws", realpath(t.TempDir())+"/ws", 1)) // outside the repository
 		if out, err := exec.Command("git", "init", "-q", dir).CombinedOutput(); err != nil {
 			t.Fatalf("%v %s", err, out)
 		}

@@ -343,7 +343,7 @@ attempt when `workspace_root`, with links followed, lies in one of these:
 - the folder of the starting files (`task.fixture_dir`);
 - a git repository, also one that has nothing to do with the trial;
 - a folder around the trial or its starting files that holds other files. Hidden and
-  empty files, `.md` and `.txt` do not count.
+  empty files, `.md`, `.txt`, `.log` and `.out` do not count.
 
 `ajx run`, `ajx ci` and `ajx validate` then end with exit code 2 before anything
 runs, `ajx doctor` says NOT READY, and all of them name the folder to leave. The

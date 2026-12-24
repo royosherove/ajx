@@ -144,7 +144,7 @@ def _home(folder):
 
 def _your_files(spec, folder, trial, output, root):
     """Up to three files in folder that can be a tool's project file: not hidden, not empty, not text for people (.md,
-    .txt), not a trial file, and not this trial's prompt."""
+    .txt, .log, .out), not a trial file, and not this trial's prompt."""
     try:
         names = sorted(os.listdir(folder), key=os.fsencode)
     except OSError:
@@ -153,7 +153,7 @@ def _your_files(spec, folder, trial, output, root):
     demo = _same(folder, trial) and root == os.path.join(folder, ".ajx-workspaces")   # the console demo's own folder
     for name in names:
         path = os.path.join(folder, name)
-        if name.startswith(".") or os.path.splitext(name)[1].lower() in (".md", ".txt") or not _filled(path):
+        if name.startswith(".") or os.path.splitext(name)[1].lower() in (".md", ".txt", ".log", ".out") or not _filled(path):
             continue
         if reports and _OWN_REPORT.fullmatch(name) or demo and name == "expected.csv":
             continue
