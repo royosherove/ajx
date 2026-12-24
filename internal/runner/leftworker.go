@@ -205,8 +205,10 @@ func LeftProblem(sp M) string {
 
 // EndLeftWorkers ends them, each through its owner, which proves itself with the
 // record's token: no process is signalled by its number.
-func EndLeftWorkers(output, named string, log func(string)) (ended, failed int) {
-	for _, l := range allLeftWorkers(output, true, named) {
+// every: also what is on record.
+func EndLeftWorkers(output, named string, every bool, log func(string)) (ended, failed int) {
+	for _, l := range allLeftWorkers(output, every, named) {
+
 		name := fmt.Sprintf("%s of %s (pid %d)", l.Stage, l.Run, l.PID)
 		var err error
 		if l.contained() { // first: the record keeps its id until it is gone

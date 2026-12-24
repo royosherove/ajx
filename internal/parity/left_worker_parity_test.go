@@ -302,7 +302,7 @@ func TestParityStartSaysItsCalls(t *testing.T) {
 			t.Errorf("%s: %s", which, out)
 		}
 		state := at("ajx-reports/p/t/runs/c-r1/state.json")
-		for i := 0; i < 600 && util.S(util.Get(util.ReadMap(state), "stages", "archive", "status")) != "done"; i++ {
+		for i := 0; i < 600 && (here(at("ajx-reports/p/t/.lock")) || util.S(util.Get(util.ReadMap(state), "stages", "archive", "status")) != "done"); i++ {
 			time.Sleep(50 * time.Millisecond)
 		}
 		if strings.Contains(out, "not ready") {

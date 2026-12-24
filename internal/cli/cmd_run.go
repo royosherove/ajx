@@ -116,7 +116,7 @@ func endLeftWorker(ns *Namespace) (int, error) {
 			outln(line)
 		}
 	}
-	ended, failed := runner.EndLeftWorkers(out, name, say)
+	ended, failed := runner.EndLeftWorkers(out, name, true, say)
 	if ended+failed == 0 {
 		say("nothing to end: ajx knows of no worker that a killed ajx left at work for " + out)
 	}

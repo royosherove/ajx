@@ -67,7 +67,7 @@ func TestALeftRecordWithTheNumberOfAStranger(t *testing.T) {
 		}
 		if what == "another host" { // the other one waits for its owner's answer
 			var said []string
-			if ended, failed := EndLeftWorkers(out, name, func(line string) { said = append(said, line) }); ended != 0 || failed != 1 {
+			if ended, failed := EndLeftWorkers(out, name, true, func(line string) { said = append(said, line) }); ended != 0 || failed != 1 {
 				t.Errorf("%s: ended %d, failed %d: %v", what, ended, failed, said)
 			}
 		}

@@ -137,11 +137,11 @@ def problem_of(spec, cli="ajx"):
     return text(look(out, spec.get("_output_name")), spec["path"], spec.get("_own_output_dir") in (None, "", out), cli)
 
 
-def end(out, named, log):
+def end(out, named, log, every=True):
     """End them, each through its owner, which proves itself with the record's token: no process is signalled by its number.
-    Returns (how many ended, how many may still run)."""
+    `every`: also what is on record. Returns (how many ended, how many may still run)."""
     ended = failed = 0
-    for one in look(out, named, every=True):
+    for one in look(out, named, every):
         path, record, name = one["path"], _read(Path(one["path"])), f"{one['stage']} of {one['run']} (pid {one['pid']})"
         if not record:
             continue   # it went just now

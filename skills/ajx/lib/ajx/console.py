@@ -2991,7 +2991,7 @@ def _release_abandoned(out):
         except (OSError, RuntimeError):
             pass
 
-    threads = [threading.Thread(target=left_worker.end, args=(out, None, lambda line: None))]   # one whose reports are gone, too
+    threads = [threading.Thread(target=left_worker.end, args=(out, None, lambda line: None, False))]   # one whose reports are gone, too
     threads[0].start()
     for record in Path(out).glob("runs/*/execute.process.json"):
         try:
