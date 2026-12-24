@@ -93,7 +93,7 @@ func (r *Run) projectCloses() {
 	}
 	left := LeftRunning(r.State, r.RunDir) != ""
 	if left {
-		why = "something that its worker started still runs, so ajx looks again at the next `ajx run` of this attempt"
+		why = "something that its worker started still runs, so ajx looks again when it goes on with this attempt"
 	}
 	earlier := util.MapOr(record["earlier"])
 	had := util.Strings(earlier["files"])

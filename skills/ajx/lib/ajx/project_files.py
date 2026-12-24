@@ -351,7 +351,7 @@ class Watch:
         except (OSError, ValueError, RecursionError) as exc:
             why = known_values.message(exc)
         if left:
-            why = "something that its worker started still runs, so ajx looks again at the next `ajx run` of this attempt"
+            why = "something that its worker started still runs, so ajx looks again when it goes on with this attempt"
         earlier = record.get("earlier") or {}
         kept = earlier.get("files") or []
         files = merged(kept, files)
