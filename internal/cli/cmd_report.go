@@ -37,7 +37,7 @@ func reportCmd(ctx context.Context, ns *Namespace) (int, error) {
 	}
 	jsonMode := ns.Bool("json")
 	out := util.S(util.Get(sp, "trial", "output_dir"))
-	since := inputsSince(out, sp)
+	since := inputsSince(out, sp, true)
 	changed := since.Since()
 	log := func(m string) { fmt.Fprintln(Stderr, m) } // stdout is the path or the JSON document only
 	unlock, err := render.LockReport(ctx, out, log)
@@ -159,7 +159,7 @@ func cmdExport(ns *Namespace) (int, error) {
 		return failJ(fmt.Sprintf("export: --dest must not be the run directory itself (%s)", runDir))
 	}
 	changed := ""
-	since := inputsSince(out, sp)
+	since := inputsSince(out, sp, true)
 	if since != nil {
 		changed = since.Since()
 	}

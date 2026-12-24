@@ -429,6 +429,23 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 					problem = err.Error() // the words with which the run would refuse
 				}
 			}
+			if problem == "" && key == "output_dir" && !r.ci {
+				never, others := runner.AttemptsNotStarted(sp)
+				var texts []string
+				for _, n := range never {
+					texts = append(texts, n.Text())
+				}
+				if len(texts) > 0 {
+					r.doc["never_started"] = strs(texts)
+				}
+				if len(texts) > 0 && others == 0 {
+					problem = "`ajx run` would start no worker here. " + strings.Join(texts, ". ")
+				} else {
+					for _, text := range texts { // a run goes on with the others
+						r.line("    %s", text)
+					}
+				}
+			}
 			r.list("paths", util.M{"field": "trial." + key, "path": path,
 				"ready": problem == "", "problem": nilIfEmpty(problem)})
 			if problem != "" {

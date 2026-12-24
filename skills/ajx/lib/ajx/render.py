@@ -275,6 +275,7 @@ def write_run_json(spec, cell, rep, run_dir, state, harness, auth, runner):
         "verification_scope": _verification_scope(verify, state),
         **({"checks_with_auth_errors": _auth_error_checks(verify, state)} if _auth_error_checks(verify, state) else {}),
         **({"checks_without_program": _checks_without_program(verify, state)} if _checks_without_program(verify, state) else {}),
+        **({"check_notes": verify["check_notes"]} if verify.get("check_notes") and not envcheck.was_cut(state) else {}),
         "journey_provenance": state.get("journey_provenance"),
         "narration_failure": state.get("narration_failure"),
         "reporter": {k: spec["reporter"].get(k) for k in ("harness", "model", "effort")},
@@ -618,6 +619,9 @@ def _refresh_verdict(run, verify, state):
     if _auth_error_checks(verify, state):
         run["checks_with_auth_errors"] = _auth_error_checks(verify, state)
     run.pop("checks_without_program", None)
+    run.pop("check_notes", None)
+    if verify.get("check_notes") and not envcheck.was_cut(state):
+        run["check_notes"] = verify["check_notes"]
     if _checks_without_program(verify, state):
         run["checks_without_program"] = _checks_without_program(verify, state)
     limitations, now_text = [], _verify_limitation({} if envcheck.was_cut(state) else verify)
@@ -723,6 +727,10 @@ def _cell_row(run_dir):
     execute = state.get("execute") if isinstance(state.get("execute"), dict) else {}
     unread = not asks.get("asks") and asks.get("extraction_status") != "ok"
     auth_errors = _auth_error_checks(verify, state)
+    from . import leftover   # it imports this module
+    teardown = (run.get("teardown") or {}).get("status")
+    if not teardown and inputfiles._dict(state.get("stages", {}).get("teardown")).get("status") in ("done", "interrupted"):
+        teardown = inputfiles._dict(state.get("teardown")).get("status")   # stopped before its run.json: its state has it
     return {
         "run_id": run.get("run_id") or run_dir.name, "dir": run_dir.name,
         "harness": run.get("agent", {}).get("harness_name"),
@@ -749,11 +757,13 @@ def _cell_row(run_dir):
         "extraction_status": asks.get("extraction_status"),
         "review_status": run.get("review_status"), "stages": {k: v.get("status") for k, v in state.get("stages", {}).items()},
         "errors": [f"{k}: {v.get('error')}" for k, v in state.get("stages", {}).items() if v.get("status") == "error"],
-        "teardown": (run.get("teardown") or {}).get("status"),
+        "teardown": teardown,
+        "cleanup_not_confirmed": TEARDOWN_PROBLEMS.get(teardown) or leftover.cleanup_left(run_dir, state) or None,
         **profile_records(run_dir, state, existing=run),
         "artifacts": profile_artifacts(run_dir),
         "attempts_at_once": execute.get("attempts_at_once"),
         "verify_auth_errors": len(auth_errors), "verify_without_program": len(_checks_without_program(verify, state)),
+        "check_notes": envcheck.check_notes(verify, state),
         "limitations": len(run.get("limitations") or []),
     }
 
@@ -1025,10 +1035,10 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only):
     if unread:
         md += ["", "No register of asks (what these runs asked for is not known; that is not the same as no asks):", ""]
         md += [f"- {_profile_md(r['run_id'])}: {_profile_md(r['extraction_status'] or 'asks.json is missing or does not say that the reporter wrote it')}" for r in unread]
-    cleanup = [r for r in rows if r["teardown"] in TEARDOWN_PROBLEMS]
+    cleanup = [r for r in rows if r["cleanup_not_confirmed"]]
     if cleanup:
-        md += ["", "Cleanup not confirmed (resources the task created may still exist; see each run's teardown.json):", ""]
-        md += [f"- {r['run_id']}: {TEARDOWN_PROBLEMS[r['teardown']]}" for r in cleanup]
+        md += ["", "Cleanup not confirmed (resources the task created may still exist; see each run's teardown.json, and `ajx status` for what is left now):", ""]
+        md += [f"- {r['run_id']}: {_profile_md(r['cleanup_not_confirmed'])}" for r in cleanup]
     environment_cleanup = [r for r in rows if report_ui.cleanup_problem(r.get("environment_cleanup"))]
     if environment_cleanup:
         md += ["", "Environment cleanup not confirmed (owned resources may still exist; see each run's run.json):", ""]

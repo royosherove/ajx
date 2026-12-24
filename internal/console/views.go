@@ -533,6 +533,10 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	prepared := util.Get(marks, "prepare", "status")
 	// Finished means a resume can do nothing more: rendered, or a preparation that cannot be retried.
 	neverRan := (prepared == "interrupted" && (ownedEnv || runner.SetupMayHaveRun(sp, st))) || (prepared == "error" && (ownedEnv || util.Truthy(st["setup_started"])))
+	rep, _ := strconv.Atoi(rid[strings.LastIndex(rid, "-r")+2:])
+	if prepared == "done" && !util.Truthy(execMark["status"]) && cell != nil { // cleaned up before its worker started
+		neverRan = runner.WhyNotStarted(sp, cell, rep) != nil
+	}
 	// A resume still has the cleanup of an unfinished setup to do until that is confirmed.
 	cleanupOwed := neverRan && util.Truthy(st["setup_started"]) &&
 		(teardown != "ok" || util.Get(marks, "teardown", "status") != "done" ||
@@ -541,7 +545,6 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	toStart := !util.Truthy(execMark["status"]) && !neverRan && !(prepared == "running" && (ownedEnv || util.Truthy(st["setup_started"])))
 	complete := util.Get(marks, "render", "status") == "done" || (neverRan && !cleanupOwed)
 	if complete && cell != nil && envcheck.TaskOutcome("succeeded", st) == "check_cut" {
-		rep, _ := strconv.Atoi(rid[strings.LastIndex(rid, "-r")+2:])
 		complete = !runner.CheckStillOwed(sp, cell, rep)
 	}
 	feedItems, note := []any{}, any(nil)
@@ -562,7 +565,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 				location = util.Get(c, "definition", "location")
 			}
 			checks = append(checks, M{"name": c["name"], "passed": c["passed"], "detail": clip(c["detail"], 400),
-				"not_made": util.Truthy(c["not_made"]), "no_program": util.Truthy(c["no_program"]), "location": location})
+				"not_made": util.Truthy(c["not_made"]), "no_program": util.Truthy(c["no_program"]), "note": clipOrNil(c["note"], 400), "location": location})
 		}
 		outcome, authErrors := envcheck.TaskOutcome(verify["outcome"], st), listOr(verify["checks_with_auth_errors"])
 		lacking := util.List(verify["checks_without_program"])
@@ -570,7 +573,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 			authErrors, checks, lacking = []any{}, []any{}, []any{} // the earlier checks do not count, nor does what they met
 		}
 		verifyView = M{"outcome": outcome, "passed": verify["passed"], "total": verify["total"], "auth_errors": authErrors, "checks": checks, "doubt": nil,
-			"without_program": listOr(lacking), "worker_problem": envcheck.WorkerProblem(st)}
+			"without_program": listOr(lacking), "in_doubt": len(envcheck.CheckNotes(util.MapOr(verify), st)), "worker_problem": envcheck.WorkerProblem(st)}
 		if doubt := envcheck.VerdictDoubt(outcome, len(authErrors), util.MapOr(verify), st); doubt != "" {
 			util.MapOr(verifyView)["doubt"] = doubt
 		}
@@ -692,13 +695,20 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	}
 }
 
-var refusals = map[string]inputsAnswer{} // under inputsMu; check is set when a run would be refused
+type runRefusal struct {
+	at   time.Time
+	took time.Duration
+	what string
+}
 
-// refused: `ajx run` would refuse to go on in out, because the trial changed.
-// Asked as seldom as inputsSince.
-func refused(sp M, out string) bool {
+var refusals = map[string]runRefusal{} // under inputsMu
+
+// refused is what changed since the attempts in out, so that `ajx run` would
+// refuse to go on: "The trial", "The docker image", or "" for nothing. Asked as
+// seldom as inputsSince.
+func refused(sp M, out string) string {
 	if sp == nil {
-		return false
+		return ""
 	}
 	key := out + "\x00" + util.S(sp["sha256"])
 	inputsMu.Lock()
@@ -706,15 +716,18 @@ func refused(sp M, out string) bool {
 	inputsMu.Unlock()
 	if !ok || time.Since(a.at) >= 5*a.took {
 		start := time.Now()
-		if a = (inputsAnswer{}); runner.TrialRefused(runner.OutputError(sp)) {
-			a.check = &spec.InputCheck{}
+		a = runRefusal{}
+		if err := runner.OutputError(sp); runner.TrialRefused(err) {
+			a.what = "The trial"
+		} else if err == nil && runner.ImageRefused(sp) {
+			a.what = "The docker image"
 		}
 		a.at, a.took = time.Now(), time.Since(start)
 		inputsMu.Lock()
-		refusals = map[string]inputsAnswer{key: a}
+		refusals = map[string]runRefusal{key: a}
 		inputsMu.Unlock()
 	}
-	return a.check != nil
+	return a.what
 }
 
 // trialPath is the trial's file, also when it cannot be read now.

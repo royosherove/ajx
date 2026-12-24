@@ -50,7 +50,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, abandoned, agent_configuration, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, held_sign_in, inputfiles, known_values, left_worker, older, owncopy, plugins, printed, render, runner, sign_in, spec as specmod, util, waysback  # noqa: E402,E501
+from ajx import __version__, abandoned, agent_configuration, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, held_sign_in, inputfiles, known_values, left_worker, leftover, older, owncopy, plugins, printed, render, runner, sign_in, spec as specmod, util, waysback  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_command, probe_failure, unchecked_probe, which  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
@@ -644,10 +644,16 @@ def cmd_doctor(args):
                         whole = {**spec, "cells": all_cells}  # the folder may hold attempts of the other cells
                         runner.refuse_output(whole)
                         if not offline:
-                            for refuse in (runner.refuse_version, runner.refuse_image):
-                                refuse(whole, lambda line: print(f"    NOTE {line}"))
+                            runner.refuse_today(whole, lambda line: print(f"    NOTE {line}"))
                 except (specmod.SpecError, runner.ProcessRecoveryError) as exc:
                     problem = str(exc)   # the words with which the run would refuse
+            if not problem and key == "output_dir":
+                never, others = leftover.not_started(spec)
+                if never and not others:
+                    problem = f"`ajx run` would start no worker here. {'. '.join(never)}"
+                else:
+                    for line in never:   # a run goes on with the others
+                        print(f"    {line}")
             if problem:
                 print(f"    FAILED trial.{key}: {problem}")
                 ok = False
@@ -1391,7 +1397,7 @@ def _run(args):
         return 0
     out = Path(spec["trial"]["output_dir"])
     print(f"\nmatrix report: {out / 'index.html'}\nmarkdown:      {out / 'matrix.md'}")
-    return cmd_status(argparse.Namespace(trial=str(out)))
+    return cmd_status(argparse.Namespace(trial=str(out), skills=not runner.cleanup_only(stages)))
 
 
 def cmd_status(args):
@@ -1438,18 +1444,28 @@ def cmd_status(args):
         inputs = {}
 
     trial = _trial_of(out, spec)
-    since = runner.inputs_since(trial) if trial else None
+    since = runner.inputs_since(trial, getattr(args, "skills", True)) if trial else None   # after a cleanup: without
+
+    @functools.cache
+    def image():   # asked once, and only when a command that is printed hangs on it
+        return "The docker image" if trial and runner.image_refused(trial) else ""
+
+    def refused():
+        """What changed since the attempts, so that `ajx run` refuses to go on."""
+        return "The trial" if since and since.refused() else image()
 
     def named(text, run_id=None):
-        if run_id and since and since.refused():   # a run refuses to go on then
+        if run_id and "`ajx run <trial> --runs " in text and (what := refused()):
             plain = f"`ajx run <trial> --runs {run_id}"
+            ends = (f"{what} changed since, so it cannot be finished: {plain} --stages teardown` checks and ends it" if what == "The docker image"
+                    else f"{what} changed since, so it gets no verdict: {plain} --stages teardown` ends it")   # the checks do not run in the image
             for line, now_true in (
                     (f"Run {plain}`: it goes on where it stopped, clean-up included",
-                     f"The trial changed since, so it cannot be finished: clean up with {plain} --stages {abandoned.STOP_STAGES}`"),
+                     f"{what} changed since, so it cannot be finished: clean up with {plain} --stages {abandoned.STOP_STAGES}`"),
                     (f"move them into the run folder with {plain}`", f"move them into the run folder with {plain} --stages archive`"),
-                    (f"finish it with {plain}`", "the trial changed since, so it cannot be finished"),
+                    (f"finish it with {plain}`", f"{what[0].lower()}{what[1:]} changed since, so it cannot be finished"),
                     (f"{plain}` checks, ends it and finishes the report; {plain} --stages teardown` only checks and ends it",
-                     f"The trial changed since, so it gets no verdict: {plain} --stages teardown` ends it")):
+                     ends)):
                 text = text.replace(line, now_true)
         return text if spec else specmod.name_output_of(out, text)   # a trial file that was given names out itself
 
@@ -1468,7 +1484,7 @@ def cmd_status(args):
         stopped = left or _nobodys(out, d, st)   # asked of the state as it was read
         copied = runner.copied_attempt(d, st)
         older_worker = "" if copied else older.note(st, d, live=bool(runner.lock_problem(out)))
-        owed = _cleanup_owed(out, st) if stopped and not older_worker else ""
+        owed = leftover.cleanup_owed(out, st) if stopped and not older_worker else ""
         elsewhere = bool(copied and owed)   # what its records name belongs to the folder it was copied from
         owed = "" if copied else owed
         marks, bad_before, said_before = [], bad, len(cleanup)
@@ -1524,8 +1540,10 @@ def cmd_status(args):
             verified += f" ({doubt})"
         if verify.get("checks_not_made") and not envcheck.was_cut(st):
             verified += f" ({len(verify['checks_not_made'])} check(s) could not be made)"
-        if (notes := verify.get("check_notes")) and not envcheck.was_cut(st):
-            verified += f"; check {notes[0][:400]}" + (f" (and {len(notes) - 1} more: verify.json)" if len(notes) > 1 else "")
+        gone = [] if envcheck.was_cut(st) else [f"{c.get('name')}: {c['no_program']}" for c in verify.get("checks") or [] if isinstance(c, dict) and c.get("no_program")]
+        for words, notes in ("; in doubt: check ", envcheck.check_notes(verify, st)), ("; check ", gone):
+            if notes:
+                verified += words + notes[0][:400] + (f" (and {len(notes) - 1} more: verify.json)" if len(notes) > 1 else "")
         print(f"{d.name:20s} " + " ".join(f"{m:>7s}" for m in marks) + f"  {verified}")
         for active in [] if left else _active_stages(st):
             elapsed = active["elapsed_seconds"]
@@ -1550,12 +1568,16 @@ def cmd_status(args):
                                 f"need them: `ajx run <trial> --runs {d.name} --stages {','.join(needs)},render`"))
                 else:
                     print(named(f"  {d.name}: the worker's files are still in {files}; move them into the run folder with `ajx run <trial> --runs {d.name}`", d.name))
+        if trial and not left and not older_worker and stopped:
+            for cell, rep in specmod.run_plan(trial):
+                if f"{cell['id']}-r{rep}" == d.name and (never := leftover.why_not_started(trial, cell, rep, bool(refused()))):
+                    print(f"  {never}")
         if lost := envcheck.output_lost(st):
             print(f"  {d.name}: {lost}")
         if waits and not older_worker and not held_sign_in.note_of(d):
             print(named(f"  {d.name}: stopped before its report was written; finish it with `ajx run <trial> --runs {d.name}`", d.name))
         if left:
-            print(f"  {abandoned.text(left, d.name, _repair(left, path, out, d.name, spec))}")
+            print(f"  {abandoned.text(left, d.name, _repair(left, path, out, d.name, spec, image))}")
         elif not runner.at_work(out) and (servers := runner.left_running(st, d)):
             elsewhere = elsewhere or bool(copied)
             if not copied:
@@ -1572,7 +1594,7 @@ def cmd_status(args):
     elif cleanup and not redo:
         print("Resources the task created may still exist: check for them by hand.")
     elif cleanup:
-        print(named("Resources the task created may still exist. A plain rerun repeats this cleanup only when the worker never started. After fixing the cause: "
+        print(named("Resources the task created may still exist. A plain rerun repeats this cleanup only when [[setup]] began and the worker never started. After fixing the cause: "
                     "ajx run <trial> --runs <attempt> --stages teardown,render "
                     "(with an environment profile: --stages teardown,release,render,archive)"))
     if since and since.changed:
@@ -1587,7 +1609,7 @@ def cmd_status(args):
     return 1 if bad else 0
 
 
-def _repair(left, path, out, run_id, spec):
+def _repair(left, path, out, run_id, spec, image):
     """abandoned.repair for a command that pastes from any folder."""
     if not spec:
         path = Path((read_json(out / "matrix-plan.json", {}) or {}).get("trial_file") or "")
@@ -1596,7 +1618,7 @@ def _repair(left, path, out, run_id, spec):
         except Exception:  # noqa: BLE001 - the command itself will name what is wrong with the file
             spec = None
     own = not spec or os.path.realpath(spec["trial"]["output_dir"]) == os.path.realpath(out)
-    refused = False
+    refused = ""
     if path.is_file():
         try:
             full = specmod.load(path)
@@ -1606,10 +1628,11 @@ def _repair(left, path, out, run_id, spec):
         try:
             full["trial"]["output_dir"] = os.path.abspath(out)
             runner.refuse_output(full)
+            refused = image()
         except runner.ProcessRecoveryError:
             pass   # the trial did not change: an attempt waits for a person, and says so itself
         except (specmod.SpecError, render.ForeignFileError, OSError, ValueError):
-            refused = True
+            refused = "The trial"
     return abandoned.repair(left, spec, os.path.abspath(path) if path.is_file() else "", os.path.abspath(out), run_id, own, refused, consolemod.CLI)
 
 
@@ -1653,25 +1676,6 @@ def _nobodys(out, run_dir, state):
     first mark to after its last, so marks that are the same before and after the lock was seen free are nobody's any
     more."""
     return not runner.at_work(out) and _run_state(run_dir)["stages"] == state["stages"]
-
-
-def _cleanup_owed(out, state):
-    """What a run that did not get to its end may have left: the trial has [[teardown]] commands with no recorded end,
-    or the attempt has a container. "" when neither. A pause (--stages prepare,execute) is no such run."""
-    status = {name: (mark or {}).get("status") for name, mark in state["stages"].items()}
-    # `wanted`: what the last run of this attempt set out to do; an older ajx did not say
-    due = ("teardown", "release") if {"running", "interrupted", "error"} & set(status.values()) else state.get("wanted") or ()
-    try:
-        commands = (read_json(out / "matrix-plan.json", {}).get("task_inputs") or {}).get("teardown")
-    except (OSError, ValueError, AttributeError):
-        commands = None
-    owed, teardown = [], status.get("teardown")
-    finished = teardown in ("done", "interrupted") or (state.get("teardown") or {}).get("status") == "ok"
-    if commands and not finished and "teardown" in due and (status.get("prepare") == "done" or state.get("setup_started")):
-        owed.append("no finished teardown is on record")
-    if (state.get("environment") or {}).get("name") and not state.get("environment_cleanup") and "release" in due:
-        owed.append(f"its container {state['environment']['name']} may still run")
-    return ", and ".join(owed)
 
 
 TEARDOWN_MARKS = {"auth_errors": "AUTH", "failed": "FAIL", "skipped": "SKIP", "unfinished": "INT"}

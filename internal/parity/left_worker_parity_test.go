@@ -329,3 +329,31 @@ func TestParityStartSaysItsCalls(t *testing.T) {
 		}
 	}
 }
+
+// TestParityStartSaysNoCallsForAnAttemptThatNeverStarts: prepared and then only
+// cleaned up. `ajx status` says that its worker never starts, and so does the console.
+func TestParityStartSaysNoCallsForAnAttemptThatNeverStarts(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		for _, cleaned := range []bool{true, false} {
+			dir := printedTrial(t, "true", "true", "true", "[[setup]]\nrun = \"true\"\n")
+			runCLI(t, which, dir, "run", "trial.toml", "--stages", "prepare")
+			if cleaned {
+				runCLI(t, which, dir, "run", "trial.toml", "--stages", "teardown")
+			}
+			var doc util.M
+			if r := runCLI(t, which, dir, "console", "since", "trial.toml", "--cursor", "0"); json.Unmarshal([]byte(r.stdout), &doc) != nil {
+				t.Fatal(r.stdout, r.stderr)
+			}
+			want := `["a-r1"]`
+			if cleaned {
+				want = `[]`
+			}
+			if got := util.PyJSON(util.Get(doc, "output", "to_start")); got != want {
+				t.Errorf("%s, cleaned up %v: to_start %s, want %s", which, cleaned, got, want)
+			}
+			if says := strings.Contains(runCLI(t, which, dir, "status", "trial.toml").stdout, "its worker never starts"); says != cleaned {
+				t.Errorf("%s, cleaned up %v: status says never starts: %v", which, cleaned, says)
+			}
+		}
+	}
+}

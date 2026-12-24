@@ -434,8 +434,13 @@ func TestDockerRunnerRebuiltImageIsAnotherOne(t *testing.T) {
 	put("image", "sha256:two\n")
 	if _, err := run(); err == nil || !strings.Contains(err.Error(), "f-r1: img:1 sha256:one -> sha256:two") {
 		t.Fatalf("not refused: %v", err)
+	} else if strings.Contains(err.Error(), "still owed") || !ImageRefused(sp) {
+		t.Fatalf("no cleanup is open: %v", err)
 	}
 	put("image-fails", "")
+	if ImageRefused(sp) {
+		t.Fatal("a docker that gives no answer refuses nothing")
+	}
 	if said, err := run(); err != nil || len(said) != 1 || !strings.Contains(said[0], "docker does not name it now: Cannot connect to the Docker daemon") {
 		t.Fatalf("docker down: %v %v", said, err)
 	}

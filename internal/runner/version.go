@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -50,10 +51,18 @@ func firstVersions(recorded map[string]map[string]spec.Versions) []string {
 // another one today than when the recorded attempts ran. What cannot be compared
 // is said through log.
 func RefuseToday(ctx context.Context, sp M, log func(string)) error {
-	if err := refuseVersion(ctx, sp, log); err != nil {
+	err := refuseVersion(ctx, sp, log)
+	if err == nil {
+		err = refuseImage(ctx, sp, log)
+	}
+	if err == nil || util.Interrupted(err) {
 		return err
 	}
-	return refuseImage(ctx, sp, log)
+	if owed := owedCleanups(util.S(util.Get(sp, "trial", "output_dir"))); owed != nil { // an old image is no reason to leave it
+		return spec.Errorf("%s", spec.NameOutput(sp, fmt.Sprintf("%s. The cleanup that is still owed here works: `ajx run <trial> --runs %s --stages %s`",
+			err, strings.Join(owed, ","), StopStages)))
+	}
+	return err
 }
 
 // refuseVersion is an error when product_version_cmd prints another version today

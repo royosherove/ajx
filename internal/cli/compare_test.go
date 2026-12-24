@@ -63,6 +63,19 @@ func compareJSON(t *testing.T, wantCode int, args ...string) util.M {
 	return doc
 }
 
+// fairness is what `fair` has to be: false for a difference, null when a condition could not be checked.
+func fairness(doc util.M) any {
+	if len(util.List(doc["differences"])) > 0 {
+		return false
+	}
+	for _, what := range util.Strings(doc["not_checked"]) {
+		if what != "own agent folders" { // never fully compared: see not_compared
+			return nil
+		}
+	}
+	return true
+}
+
 // The JSON contract of `ajx compare`: an agent reads these names.
 func TestCompareJSONContract(t *testing.T) {
 	offline(t)
@@ -103,7 +116,7 @@ func TestCompareJSONContract(t *testing.T) {
 	if util.Compact(doc["not_checked"]) != `["tool permissions","time limit","package caches","kind of machine ajx ran on","reporter","[env] values","worker command","shell_startup","own agent folders","setup and task inputs","files a check can read","starting files"]` {
 		t.Errorf("not checked: %s", util.Compact(doc["not_checked"]))
 	}
-	if doc["fair"] != true || len(util.List(doc["differences"])) != 0 || len(util.List(doc["warnings"])) != 0 {
+	if doc["fair"] != nil || len(util.List(doc["differences"])) != 0 || len(util.List(doc["warnings"])) != 0 {
 		t.Errorf("fairness: %v %v %v", doc["fair"], doc["differences"], doc["warnings"])
 	}
 	asks := util.MapOr(doc["asks"])
@@ -502,7 +515,7 @@ func TestCompareFairnessLooksAtWholeValuesAndShares(t *testing.T) {
 	if doc["fair"] != false || len(diffs) != 1 || util.Compact(diffs[0]) != `{"after":["A (1 of 3 attempts)","B (2 of 3 attempts)"],"before":["A (2 of 3 attempts)","B (1 of 3 attempts)"],"what":"model"}` {
 		t.Errorf("mix: %s", util.Compact(doc["differences"]))
 	}
-	if doc = compareJSON(t, 0, mix("A", "A"), mix("A", "A", "A")); doc["fair"] != true {
+	if doc = compareJSON(t, 0, mix("A", "A"), mix("A", "A", "A")); doc["fair"] != nil {
 		t.Errorf("same model, other attempt count: %s", util.Compact(doc["differences"]))
 	}
 }
@@ -702,7 +715,7 @@ func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
 	b, a := trial("baseline-codex-r1"), trial("revised-codex-r1")
 	doc := compareJSON(t, 0, b, a)
 	_, text, _ = run(t, "compare", b, a)
-	if doc["fair"] != true || util.Compact(doc["not_checked"]) != `["harness","tool permissions","time limit","package caches","kind of machine ajx ran on","reporter","[env] values","worker command","shell_startup","own agent folders","setup and task inputs","files a check can read","starting files"]` ||
+	if doc["fair"] != nil || util.Compact(doc["not_checked"]) != `["harness","tool permissions","time limit","package caches","kind of machine ajx ran on","reporter","[env] values","worker command","shell_startup","own agent folders","setup and task inputs","files a check can read","starting files"]` ||
 		!strings.Contains(text, "\nSame on both sides: product, harness version, model, agent settings, skills and agent profile, runner, task text, checks, attempts at once. Not recorded, so not checked: harness, tool permissions, time limit, package caches, kind of machine ajx ran on, reporter, [env] values, worker command, shell_startup, own agent folders, setup and task inputs, files a check can read, starting files.\n") {
 		t.Errorf("%s\n%s", util.Compact(doc["not_checked"]), text)
 	}
@@ -821,7 +834,7 @@ func TestCompareSeesOtherCheckAndStartingFiles(t *testing.T) {
 		_, text, _ := run(t, "compare", b, c.after)
 		_, same, _ := strings.Cut(text, "Same on both sides: ")
 		same, _, _ = strings.Cut(same, ".")
-		if strings.Join(differ, "+") != c.differ || strings.Join(notChecked, "+") != c.notChecked || doc["fair"] != (c.differ == "") ||
+		if strings.Join(differ, "+") != c.differ || strings.Join(notChecked, "+") != c.notChecked || (c.differ == "") != (len(differ) == 0) || doc["fair"] != fairness(doc) ||
 			strings.Contains(same, check) != !strings.Contains(c.differ+c.notChecked, check) ||
 			strings.Contains(same, start) != !strings.Contains(c.differ+c.notChecked, start) ||
 			strings.Contains(same, "checks") != (!strings.Contains(c.differ+c.notChecked, check) || strings.HasPrefix(c.notChecked, check+"+")) {
@@ -835,7 +848,7 @@ func TestCompareSeesOtherCheckAndStartingFiles(t *testing.T) {
 		t.Errorf("a changed secret file: %v", doc["differences"])
 	}
 	editJSON(t, filepath.Join(a, "input-files.json"), func(doc util.M) { doc["settings"] = util.M{"key": "other"} })
-	if doc := compareJSON(t, 0, b, a); doc["fair"] != true || !strings.Contains(util.Compact(doc["not_checked"]), check) {
+	if doc := compareJSON(t, 0, b, a); doc["fair"] != nil || !strings.Contains(util.Compact(doc["not_checked"]), check) {
 		t.Errorf("another key: %v %v", doc["differences"], doc["not_checked"])
 	}
 }
@@ -923,7 +936,7 @@ func TestCompareSeesOtherSkillsAndSettings(t *testing.T) {
 		}
 		_, text, _ := run(t, "compare", b, dir)
 		same := strings.Contains(text, "model, agent settings, ")
-		if strings.Join(differ, "+") != c.differ || strings.Join(notChecked, "+") != c.notChecked || doc["fair"] != (c.differ == "") ||
+		if strings.Join(differ, "+") != c.differ || strings.Join(notChecked, "+") != c.notChecked || (c.differ == "") != (len(differ) == 0) || doc["fair"] != fairness(doc) ||
 			same != (c.differ != "skills and agent profile" && c.differ != "own agent folders") {
 			t.Errorf("%s: fair %v, differ %v, not checked %v\n%s", name, doc["fair"], differ, notChecked, text)
 		}
@@ -1048,7 +1061,7 @@ func TestCompareSeesAnotherRunnerOrEnvironment(t *testing.T) {
 					notChecked = append(notChecked, what)
 				}
 			}
-			if strings.Join(differ, "+") != c.differ || strings.Join(notChecked, "+") != c.notChecked || doc["fair"] != (c.differ == "") {
+			if strings.Join(differ, "+") != c.differ || strings.Join(notChecked, "+") != c.notChecked || (c.differ == "") != (len(differ) == 0) || doc["fair"] != fairness(doc) {
 				t.Errorf("%s: fair %v, differ %v, not checked %v", name, doc["fair"], differ, notChecked)
 			}
 		}
@@ -1113,18 +1126,75 @@ func TestCompareNamesAttemptsThatRanSideBySide(t *testing.T) {
 	if doc := compareJSON(t, 0, mixed(before, 3, 3, 0), mixed(before, 1, 1, 1)); doc["fair"] != false || change(doc) != nil {
 		t.Errorf("3, 3, not recorded and 1, 1, 1 differ whatever it was: %s", util.Compact(doc))
 	}
-	if doc := compareJSON(t, 0, mixed(before, 3, 0), mixed(before, 3, 1)); doc["fair"] != true || !strings.Contains(util.Compact(doc["not_checked"]), "attempts at once") {
+	if doc := compareJSON(t, 0, mixed(before, 3, 0), mixed(before, 3, 1)); doc["fair"] != nil || !strings.Contains(util.Compact(doc["not_checked"]), "attempts at once") {
 		t.Errorf("3, not recorded and 3, 1 may be alike: %s", util.Compact(doc))
 	}
 	set(after, 3)
 	doc = compareJSON(t, 0, before, after)
-	if doc["fair"] != true || change(doc) == nil || !strings.Contains(util.Compact(doc["caveats"]), "Attempts ran at the same time on both sides") {
+	if doc["fair"] != nil || change(doc) == nil || !strings.Contains(util.Compact(doc["caveats"]), "Attempts ran at the same time on both sides") {
 		t.Errorf("3 and 3: %s", util.Compact(doc))
 	}
 	// an older ajx did not say: not a difference, and not "the same"
 	set(before, nil)
 	doc = compareJSON(t, 0, before, after)
-	if doc["fair"] != true || !strings.Contains(util.Compact(doc["not_checked"]), "attempts at once") || !strings.Contains(util.Compact(doc["caveats"]), "It is not recorded how many") {
+	if doc["fair"] != nil || !strings.Contains(util.Compact(doc["not_checked"]), "attempts at once") || !strings.Contains(util.Compact(doc["caveats"]), "It is not recorded how many") {
 		t.Errorf("not recorded: %s", util.Compact(doc))
+	}
+}
+
+// The model that was asked for counts where no attempt says which one ran (the transcript is on another
+// machine), and nothing that is not known reads as fair.
+func TestCompareCountsTheModelThatWasAskedFor(t *testing.T) {
+	offline(t)
+	_, before, after := exampleRuns(t)
+	set := func(dir string, ran, asked any) {
+		editJSON(t, filepath.Join(dir, "run.json"), func(doc util.M) {
+			agent := util.MapOr(doc["agent"])
+			agent["model_id"] = ran
+			if delete(agent, "model_requested"); asked != "missing" {
+				agent["model_requested"] = asked
+			}
+		})
+	}
+	for name, c := range map[string]struct {
+		ranB, askedB, ranA, askedA any
+		fair                       any
+		differ                     string
+	}{
+		"others asked for":               {nil, "sonnet", nil, "opus", false, "model asked for"},
+		"the same asked for":             {nil, "sonnet", nil, "sonnet", nil, ""},
+		"one asked for the default":      {nil, nil, nil, "opus", false, "model asked for"},
+		"both asked for the default":     {nil, nil, nil, nil, nil, ""},
+		"defaults of an adapter":         {"codex default (unrecorded)", nil, "codex default (unrecorded)", nil, nil, ""},
+		"one does not say":               {nil, "missing", nil, "opus", nil, ""},
+		"other names, the same ran":      {"claude-x", "x", "claude-x", "claude-x", nil, ""},
+		"the same asked for, others ran": {"claude-x", "x", "claude-y", "x", false, "model"},
+		"one ran, one is not known":      {"claude-x", "x", nil, "x", false, "model"},
+	} {
+		set(before, c.ranB, c.askedB)
+		set(after, c.ranA, c.askedA)
+		doc := compareJSON(t, 0, before, after)
+		var differ []string
+		for _, d := range util.Maps(doc["differences"]) {
+			differ = append(differ, util.S(d["what"]))
+		}
+		if doc["fair"] != c.fair || strings.Join(differ, "+") != c.differ {
+			t.Errorf("%s: fair %v, differ %v, not checked %v", name, doc["fair"], differ, doc["not_checked"])
+		}
+		if unknown := (c.ranB == nil || c.askedB == nil) && c.ranA == nil || c.ranA == "codex default (unrecorded)"; unknown != util.Contains(util.Strings(doc["not_checked"]), "model") {
+			t.Errorf("%s: not checked %v", name, doc["not_checked"])
+		}
+	}
+	set(before, nil, "sonnet")
+	set(after, nil, "opus")
+	if _, text, _ := run(t, "compare", before, after); !strings.HasPrefix(text, "Not a fair compare: the sides differ in model asked for.\n  model asked for: sonnet -> opus\n") {
+		t.Errorf("text:\n%s", text)
+	}
+	empty := t.TempDir()
+	if err := os.Mkdir(filepath.Join(empty, "runs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if doc := compareJSON(t, 1, before, empty); doc["fair"] != nil {
+		t.Errorf("a side without a run: fair %v", doc["fair"])
 	}
 }

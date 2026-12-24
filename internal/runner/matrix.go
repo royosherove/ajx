@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -177,22 +178,121 @@ func CheckedOtherwise(sp M) []string {
 	return found
 }
 
+// changedCondition is something that the trial says otherwise now than when the
+// attempts of its output folder were made: what, for a person, and the words
+// with which a run refuses to go on there.
+type changedCondition struct{ what, refusal string }
+
+// changedConditions compares today's trial with the record in the output folder
+// (meta), apart from the files, which spec.CheckInputs compares. A run refuses
+// for the first; what starts nothing names them all: the two cannot disagree.
+func changedConditions(sp, meta M, out string, skills bool) []changedCondition {
+	var found []changedCondition
+	add := func(what, refusal string) { found = append(found, changedCondition{what, refusal}) }
+	commands := "the checks, commands or task inputs in " + filepath.Base(util.S(sp["path"])) + " (changed)"
+	if saved, recorded := meta["task_inputs"]; !recorded {
+		add("the checks, commands and task inputs (matrix-plan.json has no record of them)", "the existing attempts have no recorded task-input contract; "+
+			"use a new output directory, or request only cleanup stages")
+	} else if !PyEqual(spec.AsToday(sp, saved), TaskInputs(sp)) {
+		add(commands, "verification, setup, preflight, teardown or task inputs changed; "+
+			"use a new output directory, or request only cleanup stages to recover the original attempts")
+	}
+	if others := CheckedOtherwise(sp); len(others) > 0 {
+		add(commands, "verification changed: "+spec.InputList(others)+" had other checks (see verify.json there), so the recorded results "+
+			"do not answer today's checks; use a new output directory, or request only cleanup stages to recover the original attempts")
+	}
+	if util.Truthy(meta["normalized_profiles"]) {
+		for _, what := range changedProfiles(util.MapOr(spec.AsToday(sp, meta["normalized_profiles"])), spec.Today(sp, skills), util.S(meta["task_prompt_sha256"]), filepath.Dir(util.S(sp["path"]))) {
+			add(what, "matrix profiles or task changed; use a new trial output directory "+
+				"or request only cleanup stages to recover the original attempts")
+		}
+	}
+	if other := otherTrial(out, meta, sp); other != "" {
+		add("the trial folder: "+PyRepr(other)+" -> "+PyRepr(filepath.Dir(util.S(sp["path"]))),
+			fmt.Sprintf("this output folder holds the attempts of another trial (%s); give each trial its own trial.output_dir", other))
+	}
+	changes := ContractChanges(SavedContract(out, meta, sp), CellsContract(sp))
+	for _, change := range changes {
+		add(change, "this output folder holds attempts made with other settings ("+joinSemi(changes[:min(6, len(changes))])+"); use a new trial "+
+			"output directory so the attempts stay comparable, or request only cleanup stages")
+	}
+	return found
+}
+
+// changedProfiles names the task prompt and each named profile that is another one now.
+func changedProfiles(saved, now M, prompt, base string) []string {
+	var found []string
+	if sum := util.S(now["prompt_sha256"]); sum != prompt {
+		file, word := util.S(now["prompt"]), "changed"
+		if rel, err := filepath.Rel(base, file); err == nil && file != "" {
+			file = rel
+		}
+		if file != "" {
+			file = " " + file
+		}
+		if sum == "" {
+			word = "gone, or cannot be read"
+		}
+		found = append(found, "the task prompt"+file+" ("+word+")")
+	}
+	for _, key := range []string{"environments", "agent_configurations"} {
+		if problem := util.S(now[key+"_problem"]); problem != "" {
+			found = append(found, "["+key+"] (cannot be used now: "+problem+")")
+			continue
+		}
+		if now[key] == nil {
+			continue // not asked
+		}
+		then, today := util.MapOr(saved[key]), util.MapOr(now[key])
+		names := map[string]any{}
+		maps.Copy(names, then)
+		maps.Copy(names, today)
+		for _, name := range util.SortedKeys(names) {
+			_, was := then[name]
+			_, is := today[name]
+			switch {
+			case !was:
+				found = append(found, "["+key+"."+name+"] (new)")
+			case !is:
+				found = append(found, "["+key+"."+name+"] (gone)")
+			case ProfileContract(M{key: M{name: then[name]}}) != ProfileContract(M{key: M{name: today[name]}}):
+				found = append(found, "["+key+"."+name+"] (changed)")
+			}
+		}
+	}
+	return found
+}
+
 // InputsSince compares the files a check can read, and what the trial file says
 // about checks and conditions, with those the recorded attempts were made with.
-func InputsSince(sp M) *spec.InputCheck {
+func InputsSince(sp M) *spec.InputCheck { return InputsSinceFor(sp, true) }
+
+// InputsSinceFor: a run that only cleans up asks without skills (spec.Today).
+func InputsSinceFor(sp M, skills bool) *spec.InputCheck {
 	c := spec.CheckInputs(sp)
 	if !c.Started {
 		return c
 	}
-	meta := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "matrix-plan.json"))
-	if saved, ok := meta["task_inputs"]; ok && !PyEqual(spec.AsToday(sp, saved), TaskInputs(sp)) || len(CheckedOtherwise(sp)) > 0 {
-		c.Changed = append([]string{"the checks, commands or task inputs in " + filepath.Base(util.S(sp["path"])) + " (changed)"}, c.Changed...)
-	}
 	out := util.S(util.Get(sp, "trial", "output_dir"))
-	if other := otherTrial(out, meta, sp); other != "" {
-		c.Changed = append(c.Changed, "the trial folder: "+PyRepr(other)+" -> "+PyRepr(filepath.Dir(util.S(sp["path"]))))
+	files := slices.Clone(c.Changed)
+	var first, rest []string
+	for _, changed := range changedConditions(sp, util.ReadMap(filepath.Join(out, "matrix-plan.json")), out, skills) {
+		what := changed.what
+		if file, isPrompt := strings.CutPrefix(what, "the task prompt "); isPrompt && strings.Contains(file, " (") && slices.ContainsFunc(files, func(f string) bool {
+			return strings.HasPrefix(f, file[:strings.LastIndex(file, " (")+2])
+		}) {
+			continue // the comparison of the files names it
+		}
+		if strings.HasPrefix(what, "the checks, commands") {
+			if c.Record == nil && strings.HasSuffix(what, "no record of them)") {
+				continue // an older ajx: Older says that nothing is known
+			}
+			first = append(first, what)
+		} else {
+			rest = append(rest, what)
+		}
 	}
-	c.Changed = append(c.Changed, ContractChanges(SavedContract(out, meta, sp), CellsContract(sp))...)
+	c.Changed = append(append(util.Uniq(first), files...), rest...)
 	return c
 }
 
@@ -250,39 +350,8 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 	states := util.GlobIn(out, "runs/*/state.json")
 	hasStates := len(states) > 0
 	if !recovery && hasStates {
-		saved, recorded := meta["task_inputs"]
-		if !recorded {
-			return nil, spec.Errorf("the existing attempts have no recorded task-input contract; " +
-				"use a new output directory, or request only cleanup stages")
-		}
-		if !PyEqual(spec.AsToday(sp, saved), TaskInputs(sp)) {
-			return nil, spec.Errorf("verification, setup, preflight, teardown or task inputs changed; " +
-				"use a new output directory, or request only cleanup stages to recover the original attempts")
-		}
-		if found := CheckedOtherwise(sp); len(found) > 0 {
-			return nil, spec.Errorf("verification changed: %s had other checks (see verify.json there), so the recorded results "+
-				"do not answer today's checks; use a new output directory, or request only cleanup stages to recover the "+
-				"original attempts", spec.InputList(found))
-		}
-	}
-	if !recovery && util.Truthy(meta["normalized_profiles"]) && hasStates {
-		// A subset run must not replace the only saved inputs for another cell's cleanup.
-		if ProfileContract(util.MapOr(spec.AsToday(sp, meta["normalized_profiles"]))) != ProfileContract(profiles) ||
-			!PyEqual(meta["task_prompt_sha256"], util.Get(sp, "task", "prompt_sha256")) {
-			return nil, spec.Errorf("matrix profiles or task changed; use a new trial output directory " +
-				"or request only cleanup stages to recover the original attempts")
-		}
-	}
-	if !recovery && hasStates {
-		if other := otherTrial(out, meta, sp); other != "" {
-			return nil, spec.Errorf("this output folder holds the attempts of another trial (%s); give each trial its own trial.output_dir", other)
-		}
-		if changed := ContractChanges(SavedContract(out, meta, sp), CellsContract(sp)); len(changed) > 0 {
-			if len(changed) > 6 {
-				changed = changed[:6]
-			}
-			return nil, spec.Errorf("this output folder holds attempts made with other settings (%s); use a new trial "+
-				"output directory so the attempts stay comparable, or request only cleanup stages", joinSemi(changed))
+		if changed := changedConditions(sp, meta, out, true); len(changed) > 0 {
+			return nil, spec.Errorf("%s", changed[0].refusal)
 		}
 	}
 	var inputs *spec.InputCheck
@@ -475,7 +544,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		var mu sync.Mutex
 		changed := ""
 		if recovery {
-			if changed = spec.InputList(InputsSince(sp).Refused()); changed != "" {
+			if changed = spec.InputList(InputsSinceFor(sp, false).Refused()); changed != "" {
 				changed = "these changed since the attempt was made: " + changed
 			}
 		}
@@ -599,7 +668,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			log(fmt.Sprintf("[%s] %s", run.RunID, left))
 		}
 	}
-	since := InputsSince(sp)
+	since := InputsSinceFor(sp, !recovery)
 	if !recovery || slices.ContainsFunc(runs, func(r *Run) bool { return util.Contains(r.wanted, "verify") }) { // cleanup makes no verdict
 		since.NoteEnd(sp)
 		meta["met"] = metIn(sp).record() // a person can delete a failed attempt's folder before the next run

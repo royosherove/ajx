@@ -38,7 +38,7 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from . import abandoned, base, envcheck, export as exportmod, inputfiles, known_values, left_worker, older, plan_edit, plugins, runner, spec as specmod
+from . import abandoned, base, envcheck, export as exportmod, inputfiles, known_values, left_worker, leftover, older, plan_edit, plugins, runner, spec as specmod
 from . import model_catalog, worker_owner
 from .report_ui import LABELS, STATUSES
 from .util import (SKILL_ROOT, clean, decode, edited_page, file_id, kept_pages, loads, now, own_folder, parse_ts, same_process,
@@ -1394,7 +1394,10 @@ def _run_view(spec, out, rid, planned, feed_limit):
     prepared = (marks.get("prepare") or {}).get("status")
     # Finished means a resume can do nothing more: rendered, or a preparation that cannot be retried.
     never_ran = (prepared == "interrupted" and (owned_env or runner.setup_may_have_run(spec, st))
-                 or prepared == "error" and (owned_env or bool(st.get("setup_started"))))
+                 or prepared == "error" and (owned_env or bool(st.get("setup_started")))
+                 # cleaned up before its worker started
+                 or prepared == "done" and not exec_mark.get("status") and bool(cell)
+                 and bool(leftover.why_not_started(spec, cell, int(rid.rpartition("-r")[2]))))
     # A resume still has the cleanup of an unfinished setup to do until that is confirmed.
     cleanup_owed = never_ran and bool(st.get("setup_started")) and (
         teardown != "ok" or (marks.get("teardown") or {}).get("status") != "done"
@@ -1436,9 +1439,10 @@ def _run_view(spec, out, rid, planned, feed_limit):
             # when a later check was cut, the earlier ones do not count, nor does what they met
             "auth_errors": [] if envcheck.was_cut(st) else verify.get("checks_with_auth_errors") or [],
             "doubt": envcheck.verdict_doubt(verify.get("outcome"), verify.get("checks_with_auth_errors"), st, verify) or None,
-            "without_program": [] if envcheck.was_cut(st) else envcheck.without_program(verify), "worker_problem": envcheck.worker_problem(st) or "",
+            "without_program": [] if envcheck.was_cut(st) else envcheck.without_program(verify),
+            "in_doubt": len(envcheck.check_notes(verify, st)), "worker_problem": envcheck.worker_problem(st) or "",
             "checks": [{"name": c.get("name"), "passed": c.get("passed"), "detail": _clip(c.get("detail"), 400),
-                        "not_made": bool(c.get("not_made")), "no_program": bool(c.get("no_program")), "location": c.get("location") or (c.get("definition") or {}).get("location")}
+                        "not_made": bool(c.get("not_made")), "no_program": bool(c.get("no_program")), "note": _clip(c.get("note"), 400) or None, "location": c.get("location") or (c.get("definition") or {}).get("location")}
                        for c in ([] if envcheck.was_cut(st) else verify.get("checks") or [])]},
         "teardown": teardown, "still_running": (st.get("teardown") or {}).get("still_running") or [],
         "teardown_commands": [{"cmd": _clip(c.get("cmd"), 200), "exit_code": c.get("exit_code"),
@@ -1482,20 +1486,22 @@ _REFUSED = {}  # (output folder, trial id) -> (when, how long it took, answer): 
 
 
 def _refused(spec, out):
-    """`ajx run` would refuse to go on in out, because the trial changed. Asked as seldom as _inputs_since."""
+    """What changed since the attempts in out, so that `ajx run` would refuse to go on: "The trial", "The docker image", or
+    "" for nothing. Asked as seldom as _inputs_since."""
     if not spec:
-        return False
+        return ""
     key = (str(out), spec["sha256"])
     known = _REFUSED.get(key)
     if known and time.monotonic() - known[0] < 5 * known[1]:
         return known[2]
-    start, answer = time.monotonic(), False
+    start, answer = time.monotonic(), ""
     try:
         runner.refuse_output(spec)
+        answer = "The docker image" if runner.image_refused(spec) else ""
     except runner.ProcessRecoveryError:
         pass   # the trial did not change: an attempt waits for a person to look for its worker
     except Exception:  # noqa: BLE001 - whatever it is, the run would stop there too
-        answer = True
+        answer = "The trial"
     _REFUSED.clear()
     _REFUSED[key] = (time.monotonic(), time.monotonic() - start, answer)
     return answer

@@ -147,9 +147,9 @@ func (a *Abandoned) command() string {
 // paths; own says that out is the output folder the trial file names: any other
 // has to be named. An attempt
 // that the trial sp no longer plans, or that a run would refuse because the
-// trial changed since (refused), can only be cleaned up. Beside the worker of
+// trial or the image changed since (refused: "The trial", "": it would not), can only be cleaned up. Beside the worker of
 // an older ajx no command helps before a person has looked for it.
-func (a *Abandoned) Repair(sp M, trial, out, runID string, own, refused bool) string {
+func (a *Abandoned) Repair(sp M, trial, out, runID string, own bool, refused string) string {
 	quote := func(path string) string { return "'" + strings.ReplaceAll(path, "'", `'"'"'`) + "'" }
 	if a.Older != "" {
 		return "A" + strings.TrimPrefix(a.Older, "a")
@@ -168,12 +168,12 @@ func (a *Abandoned) Repair(sp M, trial, out, runID string, own, refused bool) st
 		return "The trial file cannot be used now: repair it, then ask again with: ajx status " + quote(out)
 	}
 	planned := true
-	if refused {
-		planned, again = false, "The trial changed since, so it cannot be finished: "
+	if refused != "" {
+		planned, again = false, refused+" changed since, so it cannot be finished: "
 	}
 	for _, it := range Unplanned(sp, out) {
 		if fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep) == runID {
-			if !refused {
+			if refused == "" {
 				again = "The trial file no longer plans it: "
 			}
 			if planned = false; it.Cell["harness"] == nil {

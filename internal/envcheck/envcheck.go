@@ -1417,8 +1417,8 @@ func VerdictDoubt(outcome any, checksWithAuthErrors int, verify, state M) string
 	if missing > 0 {
 		parts = append(parts, fmt.Sprintf("%d check(s) did not find a program they need", missing))
 	}
-	if notes := len(util.List(verify["check_notes"])) - missing; notes > 0 {
-		parts = append(parts, fmt.Sprintf("%d check(s) have a note on what they saw", notes))
+	if notes := InDoubt(verify); notes > 0 {
+		parts = append(parts, fmt.Sprintf("%d check(s) in doubt", notes))
 	}
 	if outcome == "failed" || outcome == "partial" {
 		if problem := WorkerProblem(state); problem != "" {
@@ -1426,6 +1426,42 @@ func VerdictDoubt(outcome any, checksWithAuthErrors int, verify, state M) string
 		}
 	}
 	return strings.Join(parts, "; ")
+}
+
+// CheckNotes are the notes of checks whose answer can say something else than it
+// seems to, "<check>: <note>" each. A program that was not found is told apart
+// (checks_without_program). nil while a later check has not finished.
+func CheckNotes(verify, state M) (notes []string) {
+	if WasCut(state) {
+		return nil
+	}
+	for _, c := range util.Maps(verify["checks"]) {
+		if note := util.S(c["note"]); note != "" {
+			notes = append(notes, util.Clip(util.Str(c["name"]), 120)+": "+note)
+		}
+	}
+	return notes
+}
+
+// InDoubt is how many checks have such a note; what holds check_notes is
+// verify.json or run.json, which has nothing of checks that do not count.
+func InDoubt(record M) int {
+	return max(0, len(util.List(record["check_notes"]))-len(util.List(record["checks_without_program"])))
+}
+
+// DoubtNotes are those notes in check_notes of verify.json or run.json: the
+// first one of a check without its program says only that.
+func DoubtNotes(record M) []string {
+	notes := util.Strings(record["check_notes"])
+	for _, name := range util.Strings(record["checks_without_program"]) {
+		for i, note := range notes {
+			if strings.HasPrefix(note, name+": ") {
+				notes = append(notes[:i:i], notes[i+1:]...)
+				break
+			}
+		}
+	}
+	return notes
 }
 
 // errTypeName is the Python exception class name a typed error reports
