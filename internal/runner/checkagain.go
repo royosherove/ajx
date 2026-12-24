@@ -1,13 +1,16 @@
 package runner
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 
 	"github.com/royosherove/ajx/internal/plugin"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -33,7 +36,7 @@ func (r *Run) workspaceAtHome() (back func(), err error) {
 	if home == "" || moved == "" || home == moved || !r.ownedPath(home) {
 		return func() {}, nil
 	}
-	if err := os.MkdirAll(filepath.Dir(home), 0o755); err != nil {
+	if err := r.makeWorkspaceParent(); err != nil {
 		return nil, err
 	}
 	if err := os.Symlink(moved, home); err != nil && !lexists(home) { // else the archive could not remove it: it is still there
@@ -79,10 +82,113 @@ func (r *Run) mountGone(check M, ctx *plugin.Ctx) bool {
 	return err == nil && err2 == nil && was.Sys().(*syscall.Stat_t).Dev != is.Sys().(*syscall.Stat_t).Dev
 }
 
+// makeWorkspaceParent makes the folder that keeps other users of the machine out
+// of the workspace. (There is none where nobody else can get to workspace_root, with
+// an environment profile, which closes the workspace itself, and in an attempt of an older ajx.)
+func (r *Run) makeWorkspaceParent() error {
+	parent := util.S(r.paths()["workspace_parent"])
+	if parent == "" {
+		return os.MkdirAll(filepath.Dir(util.S(r.paths()["workspace"])), 0o755)
+	}
+	root := filepath.Dir(parent)
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return err
+	}
+	other, _ := spec.OtherUser(r.Spec, r.Cell)
+	return util.MakeClosed(parent, util.ClosedMode(root, other != ""))
+}
+
+// dropWorkspaceParent removes that folder once nothing is in it.
+func (r *Run) dropWorkspaceParent() {
+	if parent := util.S(r.paths()["workspace_parent"]); parent != "" && r.ownedPath(parent) {
+		_ = os.Remove(parent)
+	}
+}
+
+func (r *Run) closesSaved() bool {
+	_, more := util.Admits(filepath.Dir(r.RunDir)) // else the output folder itself says who gets in
+	return more
+}
+
+// closeWorkspace closes the folder of a workspace that goes into the reports,
+// where no closed folder is above it. openWorkspace gives it its mode back.
+func (r *Run) closeWorkspace(path string) {
+	var st syscall.Stat_t // the setgid bit is part of the mode
+	if syscall.Lstat(path, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFDIR || st.Mode&0o077 == 0 || !r.closesSaved() {
+		return
+	}
+	r.State["workspace_mode"] = int64(st.Mode & 0o7777)
+	_ = r.save() // first: a cut in between must not lose it
+	if syscall.Chmod(path, uint32(st.Mode)&0o7700) != nil && strings.HasPrefix(path, r.RunDir) {
+		r.Log(fmt.Sprintf("[%s] %s belongs to another user, so ajx cannot close it to other users of this machine. "+
+			"To close it: `%s`, then `chmod 700 %s`", r.RunID, path, r.takeBack(path), util.ShellQuote(path)))
+	}
+}
+
+func (r *Run) openWorkspace(path string) {
+	if mode := util.Int(r.State["workspace_mode"], 0); mode != 0 {
+		_ = syscall.Chmod(path, uint32(mode)&0o7777)
+	}
+}
+
+// openArchived gives the workspace the modes of the starting files again while checks or
+// a cleanup that are still owed run in it, when another user needs them there: one in a
+// container that a command starts, or one that the trial plainly works as. For a container
+// the run folder is closed meanwhile. closeArchived ends it.
+// shortcut: only the text of the commands is read, not a script that they start.
+func (r *Run) openArchived() {
+	saved := util.S(r.archived()["workspace"])
+	if saved == "" { // an ajx was killed while it moved it: it is still in its closed folder
+		r.openWorkspace(util.S(r.paths()["workspace"]))
+		return
+	}
+	if util.Int(r.State["workspace_mode"], 0) == 0 || !strings.HasPrefix(saved, r.RunDir) || !isDir(saved) {
+		return
+	}
+	other, _ := spec.OtherUser(r.Spec, r.Cell)
+	if other == "" && !slices.ContainsFunc(append(util.Maps(r.Spec["verify"]), util.Maps(r.Spec["teardown"])...), func(cmd M) bool {
+		return asksContainer.MatchString(util.S(cmd["run"]))
+	}) {
+		return
+	}
+	var st syscall.Stat_t
+	if syscall.Stat(r.RunDir, &st) != nil {
+		return
+	}
+	if r.State["run_dir_mode"] == nil {
+		r.State["run_dir_mode"] = int64(st.Mode & 0o7777)
+		if r.save() != nil { // first: a cut in between must not lose it
+			delete(r.State, "run_dir_mode")
+			return
+		}
+	}
+	if other == "" && syscall.Chmod(r.RunDir, uint32(st.Mode)&0o7700) != nil {
+		return
+	}
+	r.openWorkspace(saved)
+}
+
+var asksContainer = regexp.MustCompile(`\b(docker|podman|nerdctl|devcontainer)\b`)
+
+// closeArchived ends openArchived, also that of an ajx that was killed. A command can
+// have opened the workspace itself (chmod -R a+rX .).
+func (r *Run) closeArchived() {
+	if saved := util.S(r.archived()["workspace"]); r.State["workspace_mode"] != nil && strings.HasPrefix(saved, r.RunDir) {
+		first := r.State["workspace_mode"]
+		r.closeWorkspace(saved)
+		r.State["workspace_mode"] = first
+	}
+	if mode := util.Int(r.State["run_dir_mode"], 0); mode != 0 && syscall.Chmod(r.RunDir, uint32(mode)&0o7777) == nil {
+		delete(r.State, "run_dir_mode")
+		_ = r.save()
+	}
+}
+
 func (r *Run) dropWorkspaceLink() {
 	home, moved := util.S(r.paths()["workspace"]), util.S(r.archived()["workspace"])
 	if to, err := os.Readlink(home); err == nil && to == moved && r.ownedPath(home) {
 		_ = os.Remove(home)
+		r.dropWorkspaceParent()
 	}
 }
 

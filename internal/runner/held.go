@@ -344,7 +344,7 @@ func holdCalls(sp M, scratch string, configs []string, why string) error {
 			if i > 0 {
 				name = fmt.Sprintf("config-%d", i+1)
 			}
-			if copied, err = moveTree(config, filepath.Join(kept, name)); err == nil && copied {
+			if copied, err = moveTree(config, filepath.Join(kept, name), false); err == nil && copied {
 				err = removeOwnTree(config)
 			}
 		}
@@ -372,7 +372,7 @@ func moveCall(sp M, scratch, kept string) error {
 	if !lexists(scratch) { // the agent removed it
 		return os.Mkdir(filepath.Join(kept, "call"), 0o700)
 	}
-	copied, err := moveTree(scratch, filepath.Join(kept, "call"))
+	copied, err := moveTree(scratch, filepath.Join(kept, "call"), false)
 	if err == nil && copied {
 		err = removeOwnTree(scratch)
 	}

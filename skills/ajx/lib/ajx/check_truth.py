@@ -198,7 +198,7 @@ def _run_of_folder(folder, run_dir):
             return run_dir.name
     own = (state.get("paths") or {}).get("workspace")
     if own:
-        root = os.path.realpath(os.path.dirname(own)).rstrip("/")
+        root = os.path.realpath(os.path.dirname(state["paths"].get("workspace_parent") or own)).rstrip("/")
         if folder.startswith(root) and _OTHER_WORKSPACE.match(folder[len(root):]):
             return "*"
     for at in (Path(folder), *Path(folder).parents):  # archived: .../runs/<attempt>/workspace

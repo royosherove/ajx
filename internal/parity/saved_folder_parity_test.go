@@ -17,20 +17,6 @@ func teardownStatus(dir string) string {
 	return util.S(util.Get(readJSON(dir+"own/runs/a-r1/state.json"), "teardown", "status"))
 }
 
-func startCLI(t *testing.T, which, dir string, args ...string) *exec.Cmd {
-	t.Helper()
-	argv := []string{goBin}
-	if which == "py" {
-		argv = []string{python, "-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}
-	}
-	cmd := exec.Command(argv[0], append(argv[1:], args...)...)
-	cmd.Dir, cmd.Env = dir, env()
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	return cmd
-}
-
 func output(t *testing.T, which, dir, variable string, args ...string) (string, int) {
 	t.Helper()
 	argv := []string{goBin}
