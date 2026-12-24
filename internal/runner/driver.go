@@ -407,6 +407,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			}
 		}
 	}()
+	defer r.projectCloses()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -675,7 +676,15 @@ var needRoom = []string{"prepare", "normalize", "narrate", "extract", "measure",
 
 // begin marks a stage as running.
 func (r *Run) begin(stage string) error {
-	if err := r.mark(stage, "running", nil); err != nil {
+	begins := func() error { return r.mark(stage, "running", nil) }
+	var err error
+	if slices.Contains(commandStages, stage) {
+		err = r.projectOpens(begins)
+	} else {
+		r.projectCloses()
+		err = begins()
+	}
+	if err != nil {
 		if stage == "teardown" {
 			return r.teardownNotRun(err)
 		}

@@ -173,6 +173,9 @@ func copyFile(src, dst string, info os.FileInfo) error {
 			return err
 		}
 	}
+	if info.Mode()&os.ModeNamedPipe != 0 { // to open it would wait for ever
+		return fmt.Errorf("`%s` is a named pipe", src)
+	}
 	// Opening the target empties it: never do that to the file being read.
 	if target, err := os.Stat(dst); err == nil && os.SameFile(info, target) {
 		return fmt.Errorf("%s and %s are the same file", src, dst)

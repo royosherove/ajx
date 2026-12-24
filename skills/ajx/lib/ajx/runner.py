@@ -43,6 +43,7 @@ from datetime import date, time as clock
 from pathlib import Path
 from types import SimpleNamespace
 
+from . import project_files
 from . import agent_configuration, closed_folder, compose_left, envcheck, environments, image_user, inputfiles, older, owncopy, ownvars, plugins, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
@@ -1620,6 +1621,7 @@ def copied_attempt(run_dir, state):
 class Run(held_sign_in.Holder):
     _check_leftovers = ()  # what the checks left running (util.Leftover)
     _checks_ran = False    # checks of this attempt ran since their processes were last ended
+    docker_silent = False  # docker gave no answer about a check
     _wanted = STAGES  # the stages of this call
     cleaned_by_hand = False  # see run_matrix
     _owed_inside = False  # a cleanup command that is still owed runs in the attempt's environment
@@ -1641,7 +1643,6 @@ class Run(held_sign_in.Holder):
         self.crowd = None  # the attempts of this call; None: this one runs outside run_matrix
         self._auth_cleaned = False  # the auth plugin's own cleanup was called: once per copy
         self._git_asked = False     # whether git leaves the run folder out is settled
-        self.docker_silent = False  # docker gave no answer about a check
         self.out_dir = Path(spec["trial"]["output_dir"])
         self.run_dir = self.out_dir / "runs" / self.run_id
         self.state_path = self.run_dir / "state.json"
@@ -1739,6 +1740,7 @@ class Run(held_sign_in.Holder):
     def _settle_place(self):
         """Find out whose attempt this is, and let the archived paths lead into this run folder: the archive
         is always inside it. A workspace that is not kept with the reports lies elsewhere, under its own name."""
+        self.project = project_files.Watch(self)
         self.made_in, self.copied = _locate(self.run_dir, self.state, self.spec)
         if self.copied and not isinstance(self.state.get("place"), dict):
             self.state["place"] = {"run_dir": self.made_in}
@@ -1893,7 +1895,11 @@ class Run(held_sign_in.Holder):
     def _begin(self, stage):
         """Mark a stage as running (Go Run.begin)."""
         try:
-            self.mark(stage, "running")
+            if stage in project_files.COMMAND_STAGES:
+                self.project.opens(lambda: self.mark(stage, "running"))
+            else:
+                self._project_closes()
+                self.mark(stage, "running")
         except OSError as exc:
             if stage == "teardown":
                 self._teardown_not_run(exc)
@@ -1903,6 +1909,9 @@ class Run(held_sign_in.Holder):
         except RuntimeError:
             if stage in NEED_ROOM:
                 raise
+
+    def _project_closes(self):
+        self.project.closes(bool(left_running(self.state, self.run_dir)))
 
     def _mark_anyway(self, stage, status, **extra):
         """Mark how a stage ended. A record that cannot be written must not end what is still owed:
@@ -1996,6 +2005,8 @@ class Run(held_sign_in.Holder):
             # The cleanup result can change after the last render (a redo that was cut, a redo
             # without render): `ajx report` and the pages it rebuilds read it from here.
             record["teardown"] = render.teardown_record(self.state, self.spec)
+            if self.state.get("project_folder"):
+                record["project_folder"] = self.state["project_folder"]
             try:
                 ready = render.review_status(self.run_dir, self.state) == "ready"
             except (OSError, ValueError, TypeError, AttributeError, RecursionError):   # a damaged asks.json
@@ -4164,6 +4175,7 @@ class Run(held_sign_in.Holder):
                 ended = True
             except BaseException:
                 try:
+                    self._project_closes()
                     self._sync_run_record()
                 except Exception as exc:  # preserve the original interruption/failure
                     self.log(f"[{self.run_id}] final run.json update failed: {known_values.message(exc)}")
@@ -4172,6 +4184,7 @@ class Run(held_sign_in.Holder):
                 except OSError:
                     pass
                 raise
+            self._project_closes()
             self._sync_run_record()
             self._last_save()
             return state

@@ -756,6 +756,9 @@ func WriteRunJSON(sp, cellM M, rep int, runDir string, state M, h plugin.Harness
 	for k, v := range profiles {
 		run[k] = v
 	}
+	if state["project_folder"] != nil {
+		run["project_folder"] = state["project_folder"]
+	}
 	if names := authErrorChecks(verify, state); len(names) > 0 {
 		run["checks_with_auth_errors"] = names
 	}

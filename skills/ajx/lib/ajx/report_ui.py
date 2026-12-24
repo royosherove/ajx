@@ -5,7 +5,7 @@ import json
 import re
 from urllib.parse import quote
 
-from . import __version__, envcheck, inputfiles, mdlite
+from . import __version__, envcheck, inputfiles, mdlite, project_files
 from .evidence import both_ends
 from .util import SKILL_ROOT, now, seconds_between
 
@@ -411,7 +411,7 @@ def simulated_notice(run):
 
 
 def review_notice(run, data):
-    out = [simulated_notice(run), changed_notice(run.get("changed_since_this_run"))]
+    out = [simulated_notice(run), changed_notice(run.get("changed_since_this_run")), project_notice(run.get("project_folder"))]
     stages, told = run.get("stages") or {}, run.get("journey_provenance") not in (None, "unavailable")
     if told and stages.get("narrate") in ("error", "interrupted"):
         out.append('<div class="notice bad"><strong>The last try to tell the journey did not end well.</strong> '
@@ -430,6 +430,12 @@ def review_notice(run, data):
         out.append('<div class="notice bad"><strong>Cleanup not confirmed.</strong> Resources may still exist. '
                    'Inspect this run’s <a href="teardown.json">teardown record</a>.</div>')
     return "".join(out) + environment_cleanup_notice(run)
+
+
+def project_notice(record):
+    """What changed in the person's own folder during the attempt, or that ajx could not look."""
+    note = project_files.note(record)
+    return f'<div class="notice">{esc(note)}</div>' if note else ""
 
 
 def changed_notice(files):

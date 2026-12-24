@@ -56,6 +56,8 @@ An older artifact may lack fields introduced by a later AJX version.
 | `state.json` | `earlier_workspaces` | Folders of this attempt whose `[[preflight]]` failed: docker compose may have named a project after each |
 | `state.json` | `shell_led` | This ajx prepared the attempt: variables of your shell with a path into the starting files led to the workspace |
 | `state.json` | `older_shell` | Names of such variables, for an attempt that an older ajx began and whose cleanup was still owed. Its cleanup is not confirmed until `--cleaned-by-hand` |
+| `state.json`, `run.json` | `project_folder` | What was added, changed or gone in the folder of the starting files while the attempt's commands ran: `count`, `files[]` (100 at most), `since`, `until`, `quiet` (caches, what an editor leaves and new hard links, not named), `paused` (ajx was stopped in between), `not_looked` (why ajx cannot say). It changes no verdict. Missing: no starting files, or an older ajx |
+| `project-files` | | The first look at that folder: names, sizes, times and modes, no content. It is there only until the second look |
 | `state.json` | `workspace_mode` | The mode of the workspace folder before it was closed for the reports. Owed checks, and a cleanup that starts a container, find it again |
 | `state.json` | `image_user_problem` | Docker runner on Linux: who the user of the container is when that one cannot write in the workspace, and the cure; empty when it can. It stands beside a failed or partial verdict |
 | `state.json` | `run_dir_mode` | Only while checks of the attempt are owed after a stop, or owed commands run in the saved workspace: the mode of the run folder, which is closed to other users meanwhile |

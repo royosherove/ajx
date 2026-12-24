@@ -1,0 +1,40 @@
+{
+ "comment": "Used by the Go and the Python suite: what a command (run in the test's folder, the project is p) changes in the project's folder, and what ajx says of it. before: a command that makes the project ready.",
+ "cases": [
+  {"name": "nothing", "files": {"p/a": "x"}, "run": "true", "expect": []},
+  {"name": "changed, new, gone", "files": {"p/a": "x", "p/b/c": "y"}, "run": "echo z >> p/a; rm p/b/c; touch p/n", "expect": ["a (changed)", "b/c (gone)", "n (new)"]},
+  {"name": "size and time put back", "files": {"p/a": "xx"}, "before": "sleep 0.1", "run": "touch -r p/a ref; printf yy > p/a; touch -r ref p/a", "expect": ["a (attributes changed)"]},
+  {"name": "only the mode", "files": {"p/a": "xx"}, "run": "chmod 755 p/a", "expect": ["a (attributes changed)"]},
+  {"name": "folders", "files": {"p/s/t/a": "1"}, "run": "mkdir -p p/n/m; rm -r p/s", "expect": ["n/m (new)", "s/t/a (gone)"]},
+  {"name": "a folder that was empty", "files": {"p/a": "1"}, "before": "mkdir p/e", "run": "rmdir p/e", "expect": ["e (gone)"]},
+  {"name": "a file becomes a folder", "files": {"p/a": "1"}, "run": "rm p/a; mkdir p/a", "expect": ["a (changed)"]},
+  {"name": "a commit", "files": {"p/a": "1", "p/.git/config": "x", "p/.git/index": "1", "p/sub/.git/HEAD": "1"}, "run": "echo 2 > p/.git/index; echo 2 > p/sub/.git/HEAD; touch p/.git/ORIG_HEAD", "expect": []},
+  {"name": "what makes git start a command", "files": {"p/.git/config": "x", "p/.git/hooks/a.sample": "1"}, "run": "echo 2 > p/.git/config; touch p/.git/hooks/pre-commit", "expect": [".git/config (changed)", ".git/hooks/pre-commit (new)"]},
+  {"name": "caches and what an editor leaves", "files": {"p/a": "1", "p/node_modules/x": "1"}, "run": "mkdir -p p/.pytest_cache/v p/node_modules/.cache p/__pycache__; touch p/.pytest_cache/v/x p/node_modules/.cache/y p/__pycache__/x p/.a.swp p/a~ p/.DS_Store p/4913 'p/.#a'; mkdir -p p/.idea p/.gradle p/node_modules/.vite; touch p/.idea/workspace.xml p/.gradle/x p/node_modules/.vite/y p/.coverage", "expect": []},
+  {"name": "behind a link", "files": {"p/a": "1", "ext/l/x": "1", "ext/f": "1"}, "before": "ln -s ../ext/l p/l; ln -s ../ext/l p/m; ln -s ../ext/f p/f; ln -s a p/own; ln -s nowhere p/broken", "run": "echo 22 > ext/l/x; echo 22 > ext/f", "expect": ["f (changed)", "l/x (changed)"]},
+  {"name": "a link leads elsewhere", "files": {"p/a": "1", "p/b": "1"}, "before": "ln -s a p/l", "run": "rm p/l; ln -s b p/l", "expect": ["l (changed)"]},
+  {"name": "ajx's own folders", "files": {"p/a": "1"}, "run": "mkdir -p p/all/x p/trial/ajx-reports p/.ajx-console; touch p/all/x/f p/trial/ajx-reports/r p/.ajx-console/c", "expect": []},
+  {"name": "another name for a file, as package managers make", "files": {"p/a": "1", "p/b": "1"}, "before": "ln p/b b2; sleep 0.1", "run": "ln p/a a2; rm b2; ln p/b b3; echo 2 >> b3", "expect": ["b (changed)"]},
+  {"name": "submodules, and a repository that is taken apart", "files": {"p/.git/HEAD": "1", "p/.git/objects/x": "1", "p/.git/modules/a/b/HEAD": "1", "p/.git/modules/a/b/config": "1", "p/.git/info/attributes": "1", "p/.hg/hgrc": "1"}, "run": "mkdir p/.git/modules/a/b/hooks; touch p/.git/modules/a/b/hooks/post-checkout; echo 22 > p/.git/info/attributes; echo 22 > p/.hg/hgrc; rm -r p/.git/objects", "expect": [".git/info/attributes (changed)", ".git/modules/a/b/hooks/post-checkout (new)", ".git/objects (gone)", ".hg/hgrc (changed)"]},
+  {"name": "a repository behind a link", "files": {"p/a": "1", "g/HEAD": "1", "g/config": "1", "g/index": "1"}, "before": "ln -s ../g p/.git", "run": "echo 22 > g/index; echo 22 > g/config", "expect": [".git/config (changed)"]},
+  {"name": "the mode of the folder", "files": {"p/a": "1", "ext/l/x": "1"}, "before": "ln -s ../ext/l p/l", "run": "chmod 700 p; chmod 700 ext/l; chmod g+s p/a", "expect": ["a (attributes changed)", "l (changed)", "the folder itself (attributes changed)"]},
+  {"name": "a new link to a folder outside", "files": {"p/a": "1", "ext/l/x": "1", "ext/l/y": "1"}, "run": "ln -s ../ext/l p/n", "expect": ["n (new)"]},
+  {"name": "which branch follows which", "files": {"p/.git/config": "[core]\n\tbare = false\n[branch \"a\"]\n\tremote = origin\n"}, "run": "printf '[core]\\n  bare = false\\n[branch \"b\"]\\n\\tvscode-merge-base = origin/main\\n' > p/.git/config", "expect": []},
+  {"name": "another trial in the project", "files": {"p/a": "1", "p/w2/old/x": "1", "p/w2/ab/ws/f": "1", "p/t2/ajx-reports/.lock": "1"}, "run": "rm p/t2/ajx-reports/.lock; rm -r p/w2/old; mkdir -p p/w2/ab/ws p/w2/cd p/t2/ajx-reports/runs/a-r1; echo 22 > p/w2/ab/ws/f; touch p/w2/.gitignore p/w2/cd/g p/t2/trial.toml; echo '{\"stages\": {}, \"paths\": {\"workspace_parent\": \"\", \"workspace\": \"@/p/w2/ab/ws\", \"config_dir\": \"@/p/w2/cd\"}}' | sed \"s|@|$PWD|g\" > p/t2/ajx-reports/runs/a-r1/state.json; echo '{\"trial_file\": \"@/p/t2/trial.toml\"}' | sed \"s|@|$PWD|g\" > p/t2/ajx-reports/matrix-plan.json", "expect": ["t2/trial.toml (new)", "w2/old/x (gone)"]},
+  {"name": "names that only look like a tool's", "files": {"p/a": "1"}, "run": "mkdir p/content; touch p/.coveragerc p/.coverage.host.1 p/.aider.conf.yml p/content/tags p/tags", "expect": [".aider.conf.yml (new)", ".coveragerc (new)", "content/tags (new)"]},
+  {"name": "odd names", "files": {"p/a": "1"}, "run": "touch \"$(printf 'p/l\\nb')\" p/-x 'p/a (new)'", "expect": ["-x (new)", "a (new) (new)", "l?b (new)"]}
+ ],
+ "notes": [
+  {"record": null, "one": "", "several": ""},
+  {"record": {"count": 0, "files": []}, "one": "", "several": ""},
+  {"record": {"count": 1, "files": ["a (new)"]}, "one": "Your project's folder changed while this attempt ran: a (new). If that was not you or a program of yours, a command of the trial worked in your folder and not in the workspace.",
+   "several": "Your project's folder changed while these attempts ran: a (new). If that was not you or a program of yours, a command of the trial worked in your folder and not in the workspace."},
+  {"record": {"count": 9, "files": ["a (new)", "b (new)", "c (new)", "d (new)", "e (new)", "f (new)"], "paused": true}, "one": "Your project's folder changed while this attempt ran: a (new), b (new), c (new), d (new), e (new) and 4 more. If that was not you or a program of yours, a command of the trial worked in your folder and not in the workspace. ajx was stopped in between, so this counts what changed in the pause too.", "several": null},
+  {"record": {"count": 0, "files": [], "not_looked": "it was stopped before it looked again"}, "one": "ajx could not see whether your project's folder changed while this attempt ran: it was stopped before it looked again.", "several": null}
+ ],
+ "merged": [
+  {"before": ["a (new)", "b (new)", "c (gone)", "d (changed)", "e (x) (new)"], "after": ["a (changed)", "b (gone)", "c (new)", "d (gone)", "f (new)"], "both": ["a (new)", "c (changed)", "d (gone)", "e (x) (new)", "f (new)"]}
+ ],
+ "joined": {"lists": [["a (new)", "b (gone)"], ["a (changed)", "c (new)"], ["b (gone)"]], "one": ["a (changed)", "b (gone)", "c (new)"]},
+ "file": "[1, \"L3A=\", \"2026-12-24T10:00:00.000Z\", 2]\u0000f 644 1 5 6 1\u0000a b\u0000l x\u0000l\u0000"
+}

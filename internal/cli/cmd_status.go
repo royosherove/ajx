@@ -487,6 +487,17 @@ func nobodys(dir string, state util.M, liveness string) bool {
 	return err == nil && util.PyJSON(again["stages"]) == util.PyJSON(state["stages"])
 }
 
+// projectLines say what changed in the project's folder while the attempts ran.
+func projectLines(rows []runRow) []string {
+	var ids []string
+	var states []util.M
+	var live []bool
+	for _, row := range rows {
+		ids, states, live = append(ids, filepath.Base(row.dir)), append(states, row.state), append(live, row.liveness == "running")
+	}
+	return runner.ProjectLines(ids, states, live)
+}
+
 func countBad(rows []runRow) int {
 	n := 0
 	for _, r := range rows {
@@ -690,6 +701,9 @@ func status(path string, tail int, skills bool) (int, error) {
 			outln("  " + name(onlyCleansUp(filepath.Base(d)+": "+row.servers, d, refused)))
 		}
 	}
+	for _, line := range projectLines(rows) {
+		outln(line)
+	}
 	for _, line := range cleanup {
 		outln("CLEANUP NOT CONFIRMED " + name(line))
 	}
@@ -770,7 +784,10 @@ func statusDoc(path string, tail *int, skills bool) (int, util.M, error) {
 		rec := util.M{"run_id": filepath.Base(d), "dir": d, "stages": row.stages, "marks": strs(row.marks),
 			"verified": row.outcome, "worker_problem": nilIfEmpty(row.problem), "checks_with_auth_errors": strs(row.authErrs), "checks_without_program": strs(row.lacking), "check_notes": strs(row.notes), "teardown_status": nilIfEmpty(row.teardown),
 			"cleanup_confirmed": confirmed, "started": row.started, "runner_state": row.liveness, "left_running": nilIfEmpty(name(onlyCleansUp(row.servers, d, refused))), "stage_errors": stageErrors(row.state),
-			"active_stages": activeStages(row, time.Now()), "output_lost": nilIfEmpty(envcheck.OutputLost(row.state)), "never_started": nilIfEmpty(neverStarted(trial, row, refused)), "abandoned": nil}
+			"active_stages": activeStages(row, time.Now()), "output_lost": nilIfEmpty(envcheck.OutputLost(row.state)), "never_started": nilIfEmpty(neverStarted(trial, row, refused)), "abandoned": nil, "project_folder": nil}
+		if record := util.Map(row.state["project_folder"]); record != nil {
+			rec["project_folder"] = record
+		}
 		if row.left != nil {
 			rec["abandoned"] = util.M{"stage": row.left.Stage, "worker": row.left.Worker, "left": strs(row.left.Left), "cleanup": row.left.Cleanup,
 				"text": row.left.Text(filepath.Base(d), repair(row.left, path, out, filepath.Base(d), sp, image))}
@@ -803,6 +820,7 @@ func statusDoc(path string, tail *int, skills bool) (int, util.M, error) {
 			doc["images"] = strs(images)
 		}
 	}
+	doc["project_changed"] = strs(projectLines(rows))
 	doc["runs"] = runs
 	doc["cleanup_not_confirmed"] = cleanup
 	doc["ok"] = code == 0
