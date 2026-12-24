@@ -1,0 +1,67 @@
+package util
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"syscall"
+)
+
+// A workspace has the modes of the starting files, which a worker's build, git
+// or a container of another user can need. So it is a folder above it that
+// keeps other users of the machine out. The same rules as
+// skills/ajx/lib/ajx/closed_folder.py.
+
+// Admits says who can get to folder, by the modes of it and of all folders above
+// it. others: every user of the machine. group: only one that a person chose for
+// a folder on the way (not their own first group, which on a Mac is everybody's).
+func Admits(folder string) (others, group bool) {
+	others = true
+	for dir := RealPath(folder); ; dir = filepath.Dir(dir) {
+		if st, err := os.Stat(dir); err == nil {
+			own, ok := st.Sys().(*syscall.Stat_t)
+			mine := ok && (own.Uid == 0 || int(own.Uid) == os.Geteuid()) // else its owner is another user who gets in
+			if mine && st.Mode().Perm()&0o001 == 0 {
+				others = false
+				group = group || st.Mode().Perm()&0o010 != 0 && (int(own.Gid) != os.Getegid() || st.Mode()&fs.ModeSetgid != 0)
+			}
+		}
+		if dir == filepath.Dir(dir) {
+			return others, group && !others
+		}
+	}
+}
+
+// ClosedMode is the mode of the folder above a workspace in root. otherUser: the
+// trial runs something as another user, who must get through.
+func ClosedMode(root string, otherUser bool) fs.FileMode {
+	if _, group := Admits(root); group {
+		return 0o755 // root itself says who gets in
+	}
+	if otherUser {
+		return 0o711 // its random names cannot be listed
+	}
+	if st, err := os.Stat(root); err == nil && st.Mode()&fs.ModeSetgid != 0 && st.Mode().Perm()&0o022 == 0o020 {
+		return 0o750 // a folder that a group shares: what is made in it belongs to the group
+	}
+	return 0o700
+}
+
+// MakeClosed makes path with that mode, whatever the umask. One that is there
+// already must be ours.
+func MakeClosed(path string, mode fs.FileMode) error {
+	err := os.Mkdir(path, 0o700)
+	if err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	st, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if own, ok := st.Sys().(*syscall.Stat_t); !st.IsDir() || !ok || int(own.Uid) != os.Geteuid() {
+		return fmt.Errorf("%s is there already and is not a folder of yours", path)
+	}
+	return os.Chmod(path, mode|st.Mode()&fs.ModeSetgid)
+}

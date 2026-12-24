@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/royosherove/ajx/internal/plugin"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -54,7 +55,7 @@ func (r *Run) workspaceHome() error {
 		}
 		return why(fmt.Errorf("something is there%s: when another ajx works there now, wait for it; else move it away, or delete it when you do not need it", foreign))
 	}
-	if err := os.MkdirAll(filepath.Dir(home), 0o755); err != nil {
+	if err := r.makeWorkspaceParent(); err != nil {
 		return why(err)
 	}
 	r.State["workspace_home"] = resolvePath(r.RunDir)
@@ -77,8 +78,52 @@ func (r *Run) workspaceHome() error {
 		_ = r.save()
 		return why(err)
 	}
+	r.openWorkspace(home)
 	r.keptMarks = treeMarks(kept)
 	return nil
+}
+
+// makeWorkspaceParent makes the folder that keeps other users of the machine out
+// of the workspace. (An attempt of an older ajx has none.)
+func (r *Run) makeWorkspaceParent() error {
+	parent := util.S(r.paths()["workspace_parent"])
+	if parent == "" {
+		return os.MkdirAll(filepath.Dir(util.S(r.paths()["workspace"])), 0o755)
+	}
+	root := filepath.Dir(parent)
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return err
+	}
+	other, _ := spec.OtherUser(r.Spec, r.Cell)
+	return util.MakeClosed(parent, util.ClosedMode(root, other != ""))
+}
+
+// dropWorkspaceParent removes that folder once nothing is in it.
+func (r *Run) dropWorkspaceParent() {
+	if parent := util.S(r.paths()["workspace_parent"]); parent != "" && r.ownedPath(parent) {
+		_ = os.Remove(parent)
+	}
+}
+
+// closeWorkspace closes the folder of a workspace that goes into the reports,
+// where no closed folder is above it. openWorkspace gives it its mode back.
+func (r *Run) closeWorkspace(path string) {
+	st, err := os.Lstat(path)
+	if err != nil || !st.IsDir() || st.Mode().Perm()&0o077 == 0 {
+		return
+	}
+	if _, group := util.Admits(filepath.Dir(r.RunDir)); group { // the output folder itself says who gets in
+		return
+	}
+	r.State["workspace_mode"] = int64(st.Mode().Perm())
+	_ = r.save() // first: a cut in between must not lose it
+	_ = os.Chmod(path, st.Mode().Perm()&^0o077)
+}
+
+func (r *Run) openWorkspace(path string) {
+	if mode := util.Int(r.State["workspace_mode"], 0); mode != 0 {
+		_ = os.Chmod(path, os.FileMode(mode)&0o777)
+	}
 }
 
 // atHome: the workspace of this run folder is at its first path. A copy of the
@@ -124,7 +169,9 @@ func (r *Run) workspaceBack() {
 	}
 	same := r.homeCopied && treeCovers(kept, home, true) && treeCovers(home, kept, true) // on one disk the folder itself comes back: a container can have it mounted
 	if !lexists(back) && exists(home) && !same {
+		r.closeWorkspace(home)
 		if _, err := moveWhole(home, back); err != nil {
+			r.openWorkspace(home)
 			r.awayFor = err
 			r.Log(fmt.Sprintf("[%s] the workspace could not be moved into the run folder again: %s. It is at %s; once that is put right, "+
 				"`ajx run <trial> --runs %s` moves it", r.RunID, pyMessage(err), home, r.RunID))
@@ -155,6 +202,7 @@ func (r *Run) workspaceBack() {
 		for _, rest := range []string{home + ".partial", home + movedAway, kept + ".partial", back + ".partial", old} {
 			err = errors.Join(err, removeOwnTree(rest))
 		}
+		r.dropWorkspaceParent()
 	}
 	if err != nil {
 		r.Log(fmt.Sprintf("[%s] a second copy of files of the workspace could not be removed: %s", r.RunID, pyMessage(err)))

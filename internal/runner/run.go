@@ -709,7 +709,7 @@ func (r *Run) stagePrepare() error {
 		r.State["setup_started"] = false // on record: until it is true, this attempt can be prepared again
 	}
 	// Unnamed random dirs: nothing in the path reveals an evaluation, a cell, or a sibling run.
-	keys := []string{"workspace", "config_dir", "cache_dir"}
+	keys := []string{"workspace_parent", "config_dir", "cache_dir", "workspace"}
 	signInRoot := root // of the two folders that a copy of the sign-in can lie in
 	if r.Auth != nil && r.Auth.Base().StagesSignIn {
 		var err error
@@ -721,6 +721,7 @@ func (r *Run) stagePrepare() error {
 	for _, k := range keys {
 		paths[k] = resolvePath(filepath.Join(root, randHex()))
 	}
+	paths["workspace"] = filepath.Join(util.S(paths["workspace_parent"]), randHex())
 	paths["config_dir"] = resolvePath(filepath.Join(signInRoot, randHex()))
 	if r.EnvironmentProfile != nil {
 		keys = append(keys, "home_dir")
@@ -728,8 +729,10 @@ func (r *Run) stagePrepare() error {
 		r.State["environment_contract_sha256"] = r.ContractSHA256
 	}
 	var agents []string
-	for _, k := range keys[1:] {
-		agents = append(agents, util.S(paths[k]))
+	for _, k := range keys {
+		if !strings.HasPrefix(k, "workspace") {
+			agents = append(agents, util.S(paths[k]))
+		}
 	}
 	r.State["host_dir"] = resolvePath(filepath.Join(signInRoot, randHex())) // made when a host command first needs it
 	if err := util.AgentFolders(root, append(agents, util.S(r.State["host_dir"]))); err != nil {
@@ -748,6 +751,11 @@ func (r *Run) stagePrepare() error {
 		p := util.S(paths[k])
 		if err := os.Mkdir(p, 0o700); err != nil {
 			return err
+		}
+		if k == "workspace_parent" {
+			if err := r.makeWorkspaceParent(); err != nil {
+				return err
+			}
 		}
 		owned = append(owned, p)
 		r.State["owned_paths"] = owned
@@ -2693,6 +2701,9 @@ func (r *Run) stageArchive() error {
 		copied := util.S(moved[key]) != "" && statErr == nil && st.IsDir()
 		if !copied {
 			copied = holds(target, src)
+			if key == "workspace" { // before it is there: from now on it lies in the open folder of the reports
+				r.closeWorkspace(src)
+			}
 			if !copied && lexists(target) {
 				// A copy the state does not know. Remove it only when nothing is in it
 				// that the folder coming in lacks (a retried prepare); else keep it. A name
@@ -2720,6 +2731,9 @@ func (r *Run) stageArchive() error {
 				copied, err = moveTree(src, target) // a file the worker itself closed to everybody
 			}
 			if err != nil {
+				if key == "workspace" {
+					r.openWorkspace(src)
+				}
 				message := fmt.Sprintf("could not move %s into the run folder: %s. That folder is untouched.", src, pyMessage(err))
 				if errors.Is(err, os.ErrPermission) {
 					message += fmt.Sprintf(" To finish: `%s`, then run the trial again.", r.takeBack(src))
@@ -2752,6 +2766,7 @@ func (r *Run) stageArchive() error {
 	if cache := util.S(paths["cache_dir"]); cache != "" && exists(cache) && r.ownedPath(cache) {
 		_ = removeOwnTree(cache) // a Go module cache is read-only
 	}
+	r.dropWorkspaceParent()
 	if err := r.removeHostContext(); err != nil {
 		return err
 	}

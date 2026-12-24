@@ -1,0 +1,130 @@
+package spec
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/royosherove/ajx/internal/util"
+)
+
+var (
+	betweenWords = regexp.MustCompile("[ \t\r\n;&|()\"'`]+")
+	sudoLike     = map[string]bool{"sudo": true, "doas": true, "pkexec": true}
+	sudoUser     = regexp.MustCompile(`^(?:-[A-Za-z]*u|--user)(?:=(.+))?$`)
+	sudoValue    = regexp.MustCompile(`^(?:-[A-Za-z]*[gpCDhRrtTU]|--(?:group|prompt|close-from|chdir|host|chroot|role|type|command-timeout|other-user))$`)
+	switches     = map[string]bool{"su": true, "runuser": true, "gosu": true, "su-exec": true, "setuidgid": true}
+	sshLike      = map[string]bool{"ssh": true, "slogin": true, "autossh": true}
+	sshUser      = regexp.MustCompile(`^(?:([^@/=]+)@[^@]+|-oUser=(.+)|User=(.+))$`)
+	containerCLI = map[string]bool{"docker": true, "podman": true, "nerdctl": true, "kubectl": true, "oc": true, "devcontainer": true}
+	mountsIt     = regexp.MustCompile(`\{workspace\}:|(?:source|src)=\{workspace\}`)
+	asUser       = regexp.MustCompile(`^(?:--uid(?:=.*)?|User=.+|--property=User=.+|--reuid(?:=.*)?)$`)
+)
+
+// switchesUser names the program in text that starts something as another user
+// than the caller and root; "" when none does.
+// shortcut: only the text is read, not a script that it starts.
+// (Python: closed_folder.switches_user, with the same cases in fixtures/other-user.json.)
+func switchesUser(text, me string, prefix bool) string {
+	words := betweenWords.Split(text, -1)
+	another := func(name string) bool {
+		return name != "" && name != me && name != "root" && name != "0" && name != "#0"
+	}
+	at := func(i int) string {
+		if i < len(words) {
+			return words[i]
+		}
+		return ""
+	}
+	for i, word := range words {
+		name := filepath.Base(word)
+		switch {
+		case sudoLike[name]:
+			for k := i + 1; strings.HasPrefix(at(k), "-"); k++ {
+				if m := sudoUser.FindStringSubmatch(at(k)); m != nil {
+					if another(util.OrStr(m[1], at(k+1))) {
+						return name
+					}
+					if m[1] == "" {
+						k++
+					}
+				} else if sudoValue.MatchString(at(k)) {
+					k++
+				} else if strings.HasPrefix(at(k), "-u") && another(at(k)[2:]) {
+					return name
+				}
+			}
+		case switches[name]:
+			k := i + 1
+			for ; strings.HasPrefix(at(k), "-"); k++ {
+				if at(k) == "-u" || at(k) == "--user" {
+					k++
+					break
+				}
+				if at(k) == "-c" {
+					k = len(words)
+				}
+			}
+			if another(at(k)) {
+				return name
+			}
+		case name == "setpriv" || name == "systemd-run":
+			for k := i + 1; k < len(words); k++ {
+				if asUser.MatchString(words[k]) {
+					return name
+				}
+			}
+		case prefix && sshLike[name]:
+			for k := i + 1; k < len(words); k++ {
+				m := sshUser.FindStringSubmatch(words[k])
+				if words[k] == "-l" && another(at(k+1)) || m != nil && another(m[1]+m[2]+m[3]) {
+					return name
+				}
+			}
+		case prefix && containerCLI[name] && !mountsIt.MatchString(text):
+			return name
+		}
+	}
+	return ""
+}
+
+// OtherUser says what in the trial works in the cell's workspace as another user
+// of this machine, who must be able to enter it, and where that is said; "" when
+// nothing does. An environment profile has always closed the workspace.
+func OtherUser(sp, cell M) (program, where string) {
+	if EnvironmentFor(sp, cell) != nil {
+		return "", ""
+	}
+	me := util.OrStr(os.Getenv("LOGNAME"), os.Getenv("USER"))
+	conf := util.MapOr(util.Or(cell["runner"], sp["runner"]))
+	if conf["type"] == "wrapper" {
+		text, isText := conf["prefix"].(string)
+		if !isText {
+			text = strings.Join(util.Strings(conf["prefix"]), " ")
+		}
+		if program := switchesUser(text, me, true); program != "" {
+			return program, "runner.prefix"
+		}
+	}
+	for _, key := range []string{"setup", "preflight", "verify", "teardown"} {
+		for _, cmd := range util.Maps(sp[key]) {
+			if program := switchesUser(util.S(cmd["run"]), me, false); program != "" {
+				return program, "[[" + key + "]]"
+			}
+		}
+	}
+	return "", ""
+}
+
+// openWorkspace warns of a workspace that other users of the machine can read.
+func openWorkspace(sp, cell M) string {
+	program, where := OtherUser(sp, cell)
+	root := util.S(util.Get(sp, "trial", "workspace_root"))
+	if others, _ := util.Admits(root); program == "" || !others {
+		return ""
+	}
+	return program + " in " + where + " works as another user, who must get into the workspace, so ajx does not close it to the other users of " +
+		"this machine: they can read a file in it that is open to all, as most files are. To close it, set trial.workspace_root to a folder that " +
+		"only you and that user can enter"
+}

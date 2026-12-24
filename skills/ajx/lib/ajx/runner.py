@@ -43,7 +43,7 @@ from datetime import date, time as clock
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import agent_configuration, envcheck, environments, inputfiles, older, owncopy, plugins, waysback, reporter, render, spec as specmod
+from . import agent_configuration, closed_folder, envcheck, environments, inputfiles, older, owncopy, plugins, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import check_truth, held_sign_in, known_values, leftout, shellchecks, util, worker_owner
@@ -2046,21 +2046,24 @@ class Run(held_sign_in.Holder):
         # Unnamed random dirs: nothing in the path reveals an evaluation, a cell, or a sibling run.
         # The two folders that a copy of the sign-in can lie in have a root of their own.
         sign_in_root = util.sign_in_root(self.spec) if envcheck.stages_sign_in(self.auth) else root
-        paths = {"workspace": str((root / _rand()).resolve()), "config_dir": str((sign_in_root / _rand()).resolve()),
+        paths = {"workspace_parent": str((root / _rand()).resolve()), "config_dir": str((sign_in_root / _rand()).resolve()),
                  "cache_dir": str((root / _rand()).resolve())}
+        paths["workspace"] = os.path.join(paths["workspace_parent"], _rand())
         if self.environment_profile:
             paths["home_dir"] = str((sign_in_root / _rand()).resolve())
             self.state["environment_contract_sha256"] = self.contract_sha256
         self.state["host_dir"] = str((sign_in_root / _rand()).resolve())   # made when a host command first needs it
-        util.agent_folders(root, [path for key, path in paths.items() if key != "workspace"] + [self.state["host_dir"]])
+        util.agent_folders(root, [path for key, path in paths.items() if not key.startswith("workspace")] + [self.state["host_dir"]])
         self.state["paths"] = paths
         self.state["cell_contract"] = cells_contract(self.spec)["cells"].get(self.cell["id"])
         self.state["command_values"] = inputfiles.command_values(self.spec, self.cell)  # see refuse_values
         self.made_in, self.copied = "", False  # a new attempt, made here
         self.state["owned_paths"] = []
         self.save()
-        for p in paths.values():
+        for key, p in paths.items():
             Path(p).mkdir(mode=0o700, parents=True, exist_ok=False)
+            if key == "workspace_parent":
+                self._make_workspace_parent()
             self.state["owned_paths"].append(p)
             self.save()
         # A retry after a failed prepare (say, a preflight) must not reuse the first attempt's archive:
@@ -2653,7 +2656,7 @@ class Run(held_sign_in.Holder):
                 problem = f"something is there{foreign}: when another ajx works there now, wait for it; else move it away, or delete it when you do not need it"
             else:
                 try:
-                    os.makedirs(os.path.dirname(home), exist_ok=True)
+                    self._make_workspace_parent()
                     self.state["workspace_home"] = os.path.realpath(self.run_dir)
                     self.save()
                     if self.copied:  # the first folder can want the path meanwhile, and its person clear it
@@ -2671,6 +2674,7 @@ class Run(held_sign_in.Holder):
                         finally:
                             with suppress(OSError):
                                 _remove_own_tree(links)
+                    self._open_workspace(home)
                     self._kept_marks = _tree_marks(kept)
                 except OSError as exc:
                     problem = _reason(exc)
@@ -2679,6 +2683,42 @@ class Run(held_sign_in.Holder):
                         self.save()
         if problem:
             raise RuntimeError(f"the saved files cannot be put back to {home}, where the attempt worked ({problem})")
+
+    def _make_workspace_parent(self):
+        """Make the folder that keeps other users of the machine out of the workspace. (An attempt of an older ajx has
+        none.)"""
+        parent = self.state["paths"].get("workspace_parent")
+        if not parent:
+            os.makedirs(os.path.dirname(self.state["paths"]["workspace"]), exist_ok=True)
+            return
+        root = os.path.dirname(parent)
+        os.makedirs(root, exist_ok=True)
+        other = closed_folder.other_user(self.spec, self.cell, self.environment_profile)[0]
+        closed_folder.make(parent, closed_folder.mode_in(root, bool(other)))
+
+    def _drop_workspace_parent(self):
+        """Remove that folder once nothing is in it."""
+        parent = (self.state.get("paths") or {}).get("workspace_parent")
+        if parent and parent in self.state.get("owned_paths", [parent]):
+            with suppress(OSError):
+                os.rmdir(parent)
+
+    def _close_workspace(self, path):
+        """Close the folder of a workspace that goes into the reports, where no closed folder is above it.
+        _open_workspace gives it its mode back."""
+        with suppress(OSError):
+            info = os.lstat(path)
+            if not stat.S_ISDIR(info.st_mode) or not info.st_mode & 0o077 \
+                    or closed_folder.admits(self.run_dir.parent)[1]:   # the output folder itself says who gets in
+                return
+            self.state["workspace_mode"] = info.st_mode & 0o777
+            self.save()   # first: a cut in between must not lose it
+            os.chmod(path, info.st_mode & 0o700)
+
+    def _open_workspace(self, path):
+        if mode := self.state.get("workspace_mode"):
+            with suppress(OSError):
+                os.chmod(path, mode)
 
     def _at_home(self):
         """The workspace of this run folder is at its first path. A copy of the folder has the same record, and the files
@@ -2719,9 +2759,11 @@ class Run(held_sign_in.Holder):
             # On one disk the folder itself comes back: a container can have it mounted.
             same = self._home_copied and _tree_covers(kept, home, same=True) and _tree_covers(home, kept, same=True)
             if not there(back) and os.path.exists(home) and not same:
+                self._close_workspace(home)
                 try:
                     _move_whole(home, back)
                 except OSError as exc:
+                    self._open_workspace(home)
                     self._away_told = True
                     self.log(f"[{self.run_id}] the workspace could not be moved into the run folder again: {_reason(exc)}. It is at "
                              f"{home}; once that is put right, `ajx run <trial> --runs {self.run_id}` moves it")
@@ -2741,6 +2783,7 @@ class Run(held_sign_in.Holder):
                     _drop_whole(home)
                 for rest in (home + ".partial", home + _MOVED_AWAY, kept + ".partial", back + ".partial", old):
                     _remove_own_tree(rest)
+                self._drop_workspace_parent()
             except OSError as exc:
                 self.log(f"[{self.run_id}] a second copy of files of the workspace could not be removed: {_reason(exc)}")
             if not there(back):
@@ -3752,6 +3795,8 @@ class Run(held_sign_in.Holder):
             # remove the original. What is left of that original must never replace it.
             # (prepare clears the record, so it always belongs to these originals.)
             copied = bool(moved.get(key)) and os.path.isdir(target) and not os.path.islink(target)
+            if key == "workspace" and not copied:   # before it is there: from now on it lies in the open folder of the reports
+                self._close_workspace(src)
             if not copied and holds(target, src):
                 copied = True
                 self.log(f"[{self.run_id}] archive: {target} holds all that is left in {src}; kept it")
@@ -3777,6 +3822,8 @@ class Run(held_sign_in.Holder):
                             raise
                         copied = _move_tree(src, target)
                 except OSError as exc:  # shutil.Error is an OSError
+                    if key == "workspace":
+                        self._open_workspace(src)
                     message = f"could not move {src} into the run folder: {exc}. That folder is untouched."
                     if isinstance(exc, PermissionError) or "Permission denied" in str(exc):
                         message += f" To finish: `{self._take_back(src)}`, then run the trial again."
@@ -3804,6 +3851,7 @@ class Run(held_sign_in.Holder):
                 _remove_own_tree(paths["cache_dir"])  # a Go module cache is read-only
             except OSError:
                 pass
+        self._drop_workspace_parent()
         self._remove_host_context()
         self.state["archived"] = moved
         self.save()

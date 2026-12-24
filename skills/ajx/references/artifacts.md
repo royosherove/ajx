@@ -52,6 +52,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `state.json` | `command_values` | Keyed digests of the `[env]` and `[auth]` values that the attempt's commands got, never the values: an owed cleanup is refused with others |
 | `state.json` | `shell_values` | Keyed digests of the variables that the text of the `[[teardown]]` commands names, never the values: a later cleanup says which are others |
 | `state.json` | `workspace_home` | Only while owed checks or a cleanup run after the archive: the newest workspace is at `paths.workspace` meanwhile, and the saved one stays in the run folder. After a kill of ajx the next run puts it back. A copy that holds something the other lacks is kept as `workspace.previous-N` |
+| `state.json` | `workspace_mode` | The mode of the workspace folder before it was closed for the reports. Checks and a cleanup that are still owed find it again |
 | `state.json` | `worker_left` | What the worker left running for the checks (`pid (name)`), so that a later `ajx run` can tell whether it was ended |
 | `state.json` | `container_began`, `container_left` | When the attempt's container started, and whether something of the worker or a setup still ran in it, for the same question |
 | `state.json` | `cell_contract` | The settings of the cell this attempt was made with: `ajx run` compares them with the trial file |
@@ -195,7 +196,8 @@ by its key, not by its random directory name:
 
 | Key | Role | Usual destination recorded in `archived` |
 |---|---|---|
-| `workspace` | Task working files | `<run-dir>/workspace`, without what your git ignores (`left_out` in `state.json`) |
+| `workspace` | Task working files | `<run-dir>/workspace`, without what your git ignores (`left_out` in `state.json`), closed to other users of the machine |
+| `workspace_parent` | The folder around `workspace` that lets no other user of the machine in. Missing: an older AJX made the attempt | No archive entry; AJX removes it when it is empty |
 | `config_dir` | Per-run harness configuration directory; actual use depends on adapter and auth | `<run-dir>/harness-config`, holding only the transcript a report is made from; no entry when there is none |
 | `cache_dir` | Package-cache directory used when isolated caches are selected | No archive entry; AJX attempts to remove it |
 | `home_dir` | Agent home for an explicit environment | No archive entry; AJX removes it (`<run-dir>/agent-home` only when a plugin names a transcript in it) |
