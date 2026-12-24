@@ -36,7 +36,7 @@ SOURCE_FILES = re.compile(r"(?:^|/)(?:go\.mod|go\.work|Cargo\.toml|\.cargo/confi
 # A full path that nothing follows: in what people read, in a log, in an editor's settings, in a trial of ajx, and in
 # what the build tools above write for themselves.
 IDLE_FILES = re.compile(
-    r"(?:\.(?:md|markdown|rst|adoc|html?|log|map|ipynb|svg)|(?:^|/)(?:\.vscode|\.idea|\.git[a-z]+|\.hgignore|trial\.toml|compile_commands\.json|"
+    r"(?:\.(?:md|markdown|rst|adoc|html?|log|map|ipynb|svg)|(?:^|/)(?:\.vscode|\.idea|\.git[a-z]*|\.hgignore|trial\.toml|compile_commands\.json|"
     r"(?:readme|changelog|license|notes|todo)[^/]*|config\.(?:log|status)|libtool|potfiles)(?:/.*)?)\Z|cache", re.I | re.A)
 COMMENTS = re.compile(r"^[ \t]*(?:#|//).*$|[ \t]//.*$", re.M)
 # What configure and automake write for themselves in each folder.
@@ -133,6 +133,8 @@ class _WaysBack:
                     "Write the path as seen from the workspace")))
 
     def visit(self, path, rel):
+        if os.path.isfile(f"{path}/HEAD") and os.path.isdir(f"{path}/objects") and os.path.isdir(f"{path}/refs"):
+            return  # a repository: owncopy settles it
         if is_venv(path):
             if not self.copied:
                 self.environment(path, rel)
@@ -198,13 +200,13 @@ class _WaysBack:
             return
 
     def settled(self, folder, rel):
-        """The file belongs to a build folder that is named already, to a cache (its folder has a CACHEDIR.TAG), or is
-        written by a config.status that is looked at for itself."""
+        """The file belongs to a build folder that is named already, to a folder that a tool made for itself (it has a
+        CACHEDIR.TAG, or a .gitignore that leaves everything out), or is written by a config.status that is looked at for itself."""
         if any(above == "." or rel.startswith(above + "/") for above in self.built):
             return True
         while _inside(folder, self.root):
             if folder not in self.generated:
-                if folder != self.root and os.path.isfile(f"{folder}/CACHEDIR.TAG"):
+                if folder != self.root and (os.path.isfile(f"{folder}/CACHEDIR.TAG") or COMMENTS.sub("", small_text(f"{folder}/.gitignore")).strip() == "*"):
                     self.built.append(os.path.relpath(folder, self.root))
                     return True
                 self.generated[folder] = os.path.isfile(f"{folder}/config.status")

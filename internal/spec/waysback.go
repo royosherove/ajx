@@ -56,7 +56,7 @@ var (
 	sourceFiles = regexp.MustCompile(`(?:^|/)(?:go\.mod|go\.work|Cargo\.toml|\.cargo/config(?:\.toml)?|package\.json)$`)
 	// A full path that nothing follows: in what people read, in a log, in an editor's settings, in a trial of ajx, and in
 	// what the build tools above write for themselves.
-	idleFiles = regexp.MustCompile(`(?i)(?:\.(?:md|markdown|rst|adoc|html?|log|map|ipynb|svg)|(?:^|/)(?:\.vscode|\.idea|\.git[a-z]+|\.hgignore|trial\.toml|compile_commands\.json|` +
+	idleFiles = regexp.MustCompile(`(?i)(?:\.(?:md|markdown|rst|adoc|html?|log|map|ipynb|svg)|(?:^|/)(?:\.vscode|\.idea|\.git[a-z]*|\.hgignore|trial\.toml|compile_commands\.json|` +
 		`(?:readme|changelog|license|notes|todo)[^/]*|config\.(?:log|status)|libtool|potfiles)(?:/.*)?)$|cache`)
 	comments = regexp.MustCompile(`(?m)^[ \t]*(?:#|//).*$|[ \t]//.*$`)
 )
@@ -205,6 +205,9 @@ func (b *waysBack) look() {
 			if name := d.Name(); path != b.root && (name == ".git" || name == "node_modules" || b.leaveOut(path)) {
 				return filepath.SkipDir
 			}
+			if isFile(filepath.Join(path, "HEAD")) && isDir(filepath.Join(path, "objects")) && isDir(filepath.Join(path, "refs")) {
+				return filepath.SkipDir // a repository: OwnCopy settles it
+			}
 			if isVenv(path) {
 				if !b.copied {
 					b.environment(path, rel)
@@ -337,7 +340,7 @@ func (b *waysBack) runs(command *regexp.Regexp) bool {
 }
 
 // settled: the file belongs to a build folder that is named already, to a
-// cache (its folder has a CACHEDIR.TAG), or is written by a config.status that is looked at for itself.
+// folder that a tool made for itself (it has a CACHEDIR.TAG, or a .gitignore that leaves everything out), or is written by a config.status that is looked at for itself.
 func (b *waysBack) settled(path, rel string) bool {
 	for _, above := range b.built {
 		if above == "." || strings.HasPrefix(rel, above+"/") {
@@ -348,7 +351,7 @@ func (b *waysBack) settled(path, rel string) bool {
 		if known, ok := b.generated[dir]; ok && !known {
 			continue
 		} else if !ok {
-			tag := dir != b.root && isFile(filepath.Join(dir, "CACHEDIR.TAG"))
+			tag := dir != b.root && (isFile(filepath.Join(dir, "CACHEDIR.TAG")) || strings.TrimSpace(comments.ReplaceAllString(smallText(filepath.Join(dir, ".gitignore")), "")) == "*")
 			status := isFile(filepath.Join(dir, "config.status"))
 			if b.generated == nil {
 				b.generated = map[string]bool{}
