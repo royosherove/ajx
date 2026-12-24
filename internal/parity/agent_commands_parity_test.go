@@ -98,7 +98,7 @@ func (c *agentCase) write(t *testing.T, which string) string {
 func (c *agentCase) run(t *testing.T, which string, args ...string) agentRun {
 	t.Helper()
 	trial := c.write(t, which)
-	record := filepath.Join(c.base, which+".jsonl")
+	record := filepath.Join(c.base, "."+which+".jsonl")
 	os.Remove(record)
 	args = append([]string{args[0], trial}, args[1:]...)
 	cmd := exec.Command(goBin, args...)

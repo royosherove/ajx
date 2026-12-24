@@ -69,8 +69,9 @@ class DemoCase(unittest.TestCase):
         self._pace = os.environ.get("AJX_DEMO_PACE")
         os.environ["AJX_DEMO_PACE"] = self.pace
         self.trial = console.copy_demo(self.tmp / "demo")
-        (self.tmp / "ws").mkdir()
-        text = console.set_value(self.trial.read_text(), "trial", "workspace_root", str(self.tmp / "ws"))
+        spaces = tempfile.TemporaryDirectory()   # not beside the files that some tests put into self.tmp
+        self.addCleanup(spaces.cleanup)
+        text = console.set_value(self.trial.read_text(), "trial", "workspace_root", str(Path(spaces.name).resolve()))
         self.trial.write_text(text)
         self.procs = []
 
@@ -383,6 +384,7 @@ class EditTest(DemoCase):
 
     def test_run_again_in_the_project_is_refused_before_anything_stops(self):
         (self.tmp / ".git").mkdir()
+        self.trial.write_text(console.set_value(self.trial.read_text(), "trial", "workspace_root", str(self.tmp / "ws")))
         plan = console.plan_info(self.trial, console.load(self.trial)[0])["sha"]
         for mode in console.AGAIN_MODES:
             with self.assertRaisesRegex(console.ConsoleError, "is inside the git repository"):

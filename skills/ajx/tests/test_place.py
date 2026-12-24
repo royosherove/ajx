@@ -41,7 +41,7 @@ class PlaceTest(unittest.TestCase):
             '[task]\nprompt_file = "task-prompt.md"\n'
             '[adapters.shtool]\nexecute = ["sh", "-c", "echo top > top.txt"]\n'
             '[[cells]]\nid = "s"\nharness = "shtool"\n'
-            f'[[verify]]\nname = "top"\nrun = "pwd >> {self.tmp}/checked; grep -q top top.txt"\n{extra}')
+            f'[[verify]]\nname = "top"\nrun = "pwd >> {self.tmp}/.checked; grep -q top top.txt"\n{extra}')
 
     def go(self, folder, stages=None, **kw):
         spec = specmod.load(folder / "trial.toml", cleanup_only=runner.cleanup_only(stages))
@@ -94,10 +94,10 @@ class PlaceTest(unittest.TestCase):
         shutil.copytree(self.second, self.first)   # a folder of the old name: nobody may look there
         (self.first / RUN / "workspace" / "top.txt").write_text("wrong\n")
         for folder in (self.second, renamed):
-            (self.tmp / "checked").unlink(missing_ok=True)
+            (self.tmp / ".checked").unlink(missing_ok=True)
             self.go(folder, ["verify", "render"])
             self.assertEqual(self.outcome(folder), "succeeded")
-            self.assertEqual((self.tmp / "checked").read_text().strip(), str(folder / RUN / "workspace"))
+            self.assertEqual((self.tmp / ".checked").read_text().strip(), str(folder / RUN / "workspace"))
         self.refused(self.second, "belong to that folder", ["teardown"])
         self.go(renamed, ["teardown"])
         shutil.rmtree(self.second / RUN / "workspace")   # a clone whose ignore rules left it out

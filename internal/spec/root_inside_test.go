@@ -43,7 +43,7 @@ func TestWhereTheWorkspaceRootMayLie(t *testing.T) {
 			for _, file := range c.Files {
 				name, text, given := strings.Cut(file, "=")
 				if !given {
-					text = "x\n"
+					text = "a project\n"
 				}
 				put(at(name), text)
 			}

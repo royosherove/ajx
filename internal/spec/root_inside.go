@@ -185,8 +185,10 @@ var trialTable = regexp.MustCompile(`(?m)^[ \t]*\[trial\]`)
 // not hidden, not empty, not text for people (.md, .txt), not a trial
 // file, and not this trial's prompt.
 func yourFiles(sp M, dir, trial, output, root string) []string {
+	_, err := os.Stat(filepath.Join(dir, "matrix-plan.json"))
+	reports := err == nil || sameFile(dir, output) // also those of an earlier output folder
 	own := func(name string) bool {
-		return sameFile(dir, output) && ownReport.MatchString(name) ||
+		return reports && ownReport.MatchString(name) ||
 			name == "expected.csv" && sameFile(dir, trial) && root == filepath.Join(dir, demoWorkspaces) // the console demo's
 	}
 	var found []string
@@ -196,7 +198,7 @@ func yourFiles(sp M, dir, trial, output, root string) []string {
 		if ext := strings.ToLower(filepath.Ext(name)); strings.HasPrefix(name, ".") || ext == ".md" || ext == ".txt" || own(name) {
 			continue
 		}
-		if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+		if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() || st.Size() <= 4 { // Python tries a temp folder with a file of 4 bytes
 			continue
 		}
 		if sameFile(dir, trial) && (sameFile(path, util.S(sp["path"])) || sameFile(path, util.S(util.Get(sp, "task", "prompt_path")))) {

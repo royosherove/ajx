@@ -25,7 +25,7 @@ class RootInsideTests(unittest.TestCase):
     def look(self, case, top):
         for file in case.get("files", ()):
             name, given, text = file.partition("=")
-            self.put(top / name, text if given else "x\n")
+            self.put(top / name, text if given else "a project\n")
         for link, target in case.get("links", {}).items():
             (top / target).mkdir(parents=True, exist_ok=True)
             (top / link).symlink_to(top / target)

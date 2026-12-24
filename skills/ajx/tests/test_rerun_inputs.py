@@ -44,13 +44,15 @@ class RerunInputsTest(unittest.TestCase):
         self.root = Path(temp.name).resolve() / "trial"
         shutil.copytree(DEMO, self.root)
         shutil.copytree(self.root / "fixture", self.root / "fixture2")
+        spaces = tempfile.TemporaryDirectory()   # outside the starting files, which some tests set to the trial's folder
+        self.addCleanup(spaces.cleanup)
         self.trial = self.root / "trial.toml"
         self.out = self.root / "out"
         self.trial.write_text(f"""
 [trial]
 id = "t"
 product = "orders-cli"
-workspace_root = {json.dumps(str(self.root / ".ws"))}
+workspace_root = {json.dumps(str(Path(spaces.name).resolve()))}
 output_dir = "out"
 timeout_seconds = 60
 
@@ -81,7 +83,6 @@ harness = "console-demo"
 id = "demo"
 harness = "console-demo"
 """, encoding="utf-8")
-        (self.root / ".ws").mkdir()
         patch = mock.patch.dict(os.environ, {"AJX_DEMO_PACE": "0"})
         patch.start()
         self.addCleanup(patch.stop)

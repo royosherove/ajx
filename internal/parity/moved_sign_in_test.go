@@ -108,7 +108,7 @@ func TestParityMovedSignIn(t *testing.T) {
 				}
 				kill := ""
 				if c.kill {
-					kill = `kill -9 "$(cat ` + at("pid") + `)"; exit 1`
+					kill = `kill -9 "$(cat ` + at(".pid") + `)"; exit 1`
 				}
 				for name, text := range map[string]string{
 					"home/.codex/auth.json": own, "home/.codex/config.toml": "mine", "repo/t/task-prompt.md": "x\n", "ws/.keep": "",
@@ -165,7 +165,7 @@ config = "clean"
 					if which == "py" {
 						argv = []string{python, "-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}
 					}
-					cmd := exec.Command("/bin/sh", append(append([]string{"-c", `echo $$ > "` + at("pid") + `"; exec "$@"`, "x"}, argv...),
+					cmd := exec.Command("/bin/sh", append(append([]string{"-c", `echo $$ > "` + at(".pid") + `"; exec "$@"`, "x"}, argv...),
 						append([]string{"run", at("repo/t/trial.toml")}, more...)...)...)
 					cmd.Env = append(env(), "HOME="+at("home"), "PATH="+at("bin")+":"+os.Getenv("PATH"), "OPENAI_API_KEY=placeholder")
 					cmd.WaitDelay = 5 * time.Second
@@ -269,7 +269,7 @@ config = "clean"
 						t.Errorf("held again\n%s", out)
 					}
 				}
-				if data, err := os.ReadFile(at("pid")); err == nil {
+				if data, err := os.ReadFile(at(".pid")); err == nil {
 					if pid, _ := strconv.Atoi(strings.TrimSpace(string(data))); pid > 1 && syscall.Kill(pid, 0) == nil {
 						t.Errorf("ajx %d still runs", pid)
 					}
@@ -292,7 +292,7 @@ func TestParityLeftReporterProcess(t *testing.T) {
 				at := func(name string) string { return filepath.Join(dir, name) }
 				kill := ""
 				if killed {
-					kill = `kill -9 "$(cat ` + at("pid") + `)"; exit 1`
+					kill = `kill -9 "$(cat ` + at(".pid") + `)"; exit 1`
 				}
 				for name, text := range map[string]string{
 					"home/.codex/auth.json": `{"tokens":{"refresh_token":"MADE-UP"},"last_refresh":"2099-01-01T00:00:00Z"}`,
@@ -344,7 +344,7 @@ config = "clean"
 					if which == "py" {
 						argv = []string{python, "-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}
 					}
-					cmd := exec.Command("/bin/sh", append(append([]string{"-c", `echo $$ > "` + at("pid") + `"; exec "$@"`, "x"}, argv...), "run", at("repo/t/trial.toml"), "--no-synthesis")...)
+					cmd := exec.Command("/bin/sh", append(append([]string{"-c", `echo $$ > "` + at(".pid") + `"; exec "$@"`, "x"}, argv...), "run", at("repo/t/trial.toml"), "--no-synthesis")...)
 					cmd.Env = append(env(), "HOME="+at("home"), "PATH="+at("bin")+":"+os.Getenv("PATH"))
 					cmd.WaitDelay = 5 * time.Second
 					out, _ := cmd.CombinedOutput()

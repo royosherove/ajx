@@ -149,7 +149,7 @@ def _your_files(spec, folder, trial, output, root):
         names = sorted(os.listdir(folder), key=os.fsencode)
     except OSError:
         return []
-    found, reports = [], _same(folder, output)
+    found, reports = [], _same(folder, output) or os.path.exists(os.path.join(folder, "matrix-plan.json"))   # also an earlier output folder
     demo = _same(folder, trial) and root == os.path.join(folder, ".ajx-workspaces")   # the console demo's own folder
     for name in names:
         path = os.path.join(folder, name)
@@ -180,4 +180,4 @@ def _filled(path):
         info = os.stat(path)
     except OSError:
         return False
-    return stat.S_ISREG(info.st_mode) and info.st_size > 0
+    return stat.S_ISREG(info.st_mode) and info.st_size > 4   # Python tries a temp folder with a file of 4 bytes
