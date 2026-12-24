@@ -140,7 +140,7 @@ func TestParityOwedCleanupWithAnotherShell(t *testing.T) {
 	for _, first := range []string{"py", "go"} {
 		t.Run(first, func(t *testing.T) {
 			dir := printedTrial(t, "true", "true", "test -e HERE/online && OWN=x && LATER=${LATER:-y} && echo $OWN$STACK_NAME $LATER \\$NOT >> HERE/ran", "")
-			stack := "hunter-one"
+			stack := dir + "fixture/hunter-one" // a path into the starting files: the workspace's own, wherever that is
 			run := func(which string, args ...string) result {
 				said, code := outputWith(t, which, dir, "STACK_NAME="+stack, args...)
 				return result{code: code, stdout: said}

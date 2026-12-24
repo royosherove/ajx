@@ -92,7 +92,8 @@ func (r *Run) shellNames() (names []string) {
 
 // shellValues are keyed digests of their values; nil for one that is not set. The
 // trial's own values are compared by valuesProblem: these can also come from the
-// person's shell.
+// person's shell. Without the workspace's own path, which a variable into the
+// starting files gets: it is another one in the saved folder.
 func (r *Run) shellValues(ctx *plugin.Ctx, create bool) M {
 	names := r.shellNames()
 	if len(names) == 0 {
@@ -106,7 +107,7 @@ func (r *Run) shellValues(ctx *plugin.Ctx, create bool) M {
 	for _, name := range names {
 		values[name] = nil
 		if value, set := env[name]; set {
-			values[name] = spec.KeyedDigest(key, name+"\x00"+value)
+			values[name] = spec.KeyedDigest(key, name+"\x00"+strings.ReplaceAll(value, ctx.Workspace, ""))
 		}
 	}
 	return M{"key": spec.KeyedDigest(key, "key"), "values": values}

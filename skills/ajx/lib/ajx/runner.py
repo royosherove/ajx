@@ -3053,14 +3053,15 @@ class Run(held_sign_in.Holder):
 
     def _shell_values(self, ctx, create):
         """Keyed digests of their values; None for one that is not set. The trial's own values are compared by refuse_values:
-        these can also come from the person's shell."""
+        these can also come from the person's shell. Without the workspace's own path, which a variable into the starting files
+        gets: it is another one in the saved folder."""
         names = self._shell_names()
         key = names and inputfiles.settings_key(Path(self.spec["path"]).resolve(), create)
         if not key:
             return None
         env = util.child_env(ctx.get("check_env"), ctx.get("unset_env") or ())
         return {"key": inputfiles.keyed_digest(key, "key"),
-                "values": {name: inputfiles.keyed_digest(key, f"{name}\0{env[name]}") if name in env else None for name in names}}
+                "values": {name: inputfiles.keyed_digest(key, name + "\0" + env[name].replace(str(ctx["workspace"]), "")) if name in env else None for name in names}}
 
     def _tell_other_shell(self, ctx):
         """Name the variables that the cleanup gets otherwise than the attempt did. It is told, not refused: a session token
