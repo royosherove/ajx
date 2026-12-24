@@ -586,6 +586,15 @@ func namer(out string, sp util.M) func(string) string {
 	return func(text string) string { return spec.NameOutputOf(out, text) }
 }
 
+// leftWorkers says that the worker of a killed ajx may still run although its
+// reports are gone from here; "": none is known.
+func leftWorkers(out string, sp util.M) string {
+	if sp == nil {
+		return runner.LeftText(runner.LeftWorkers(out), "", false)
+	}
+	return runner.LeftProblem(sp)
+}
+
 // noRunsYet explains an empty table and, for a trial file, names the next commands.
 func noRunsYet(path, out string, sp util.M) string {
 	if live := statusRunner(out, sp); live["state"] == "running" {
@@ -625,7 +634,12 @@ func status(path string, tail int, skills bool) (int, error) {
 		cols = append(cols, fmt.Sprintf("%7s", clip7(s)))
 	}
 	outln(header + strings.Join(cols, " ") + "  verified")
-	if len(dirs) == 0 {
+	left := leftWorkers(out, sp)
+	if left != "" && len(dirs) == 0 {
+		outln("No runs recorded here, but " + left)
+	} else if left != "" {
+		outln(left)
+	} else if len(dirs) == 0 {
 		outln(noRunsYet(path, out, sp))
 	} else if line := runsElsewhere(out, statusRunner(out, sp)); line != "" {
 		outln(line)
@@ -710,7 +724,7 @@ func status(path string, tail int, skills bool) (int, error) {
 	if tail > 0 {
 		statusTail(sp, rows, tail)
 	}
-	if countBad(rows) > 0 {
+	if countBad(rows) > 0 || left != "" {
 		return 1, nil
 	}
 	return 0, nil
@@ -773,9 +787,11 @@ func statusDoc(path string, tail *int, skills bool) (int, util.M, error) {
 		cleanup = []any{}
 	}
 	code := 0
-	if countBad(rows) > 0 {
+	left := leftWorkers(out, sp)
+	if countBad(rows) > 0 || left != "" {
 		code = 1
 	}
+	doc["left_worker"] = nilIfEmpty(left)
 	// null: this folder has no record to compare with, or its trial file is gone
 	doc["changed_since"], doc["unsure_since"] = nil, nil
 	if c := since; c != nil && (c.Record != nil || c.Older || len(c.Changed) > 0) {

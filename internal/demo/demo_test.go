@@ -185,6 +185,9 @@ func TestFinishRunsTheConsoleDemoToTheEndWithoutPauses(t *testing.T) {
 	// The attempt worked inside the demo folder, and left nothing there when it ended.
 	root := filepath.Join(filepath.Dir(tf), ".ajx-workspaces")
 	for name, p := range util.Map(pyfmt.ReadMap(filepath.Join(run, "state.json"))["paths"]) {
+		if parent := filepath.Dir(util.S(p)); name == "workspace" && filepath.Base(parent) != ".ajx-workspaces" { // in a closed folder of its own
+			p = parent
+		}
 		if resolved, _ := filepath.EvalSymlinks(root); filepath.Dir(util.S(p)) != resolved {
 			t.Errorf("%s was at %v, outside %s", name, p, resolved)
 		}

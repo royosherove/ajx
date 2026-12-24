@@ -188,7 +188,11 @@ func runOfFolder(folder, runDir string) string {
 		}
 	}
 	if own := S(Get(state, "paths", "workspace")); own != "" {
-		root, err := filepath.EvalSymlinks(filepath.Dir(own))
+		root := filepath.Dir(own)
+		if parent := S(Get(state, "paths", "workspace_parent")); parent != "" {
+			root = filepath.Dir(parent)
+		}
+		root, err := filepath.EvalSymlinks(root)
 		if rest, under := strings.CutPrefix(folder, strings.TrimSuffix(root, "/")); err == nil && under && otherWorkspace.MatchString(rest) {
 			return "*"
 		}

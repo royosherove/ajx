@@ -377,6 +377,7 @@ in `warnings[]` with `--json`.
 | `NOTE ... use the same home folder` | two or more attempts without an environment profile | an `[environments.<name>]` profile gives each attempt a home of its own |
 | `WARNING parallel = N, and the check ...` | attempts run at once, and a check asks an address of this machine | `parallel = 1` |
 | `WARNING the worker in image ... runs as root` (`doctor` and the run) | `[runner] type = "docker"` on Linux, and neither the image nor `args` names a user | `"--user", "<your uid>:<your gid>"` in `args` |
+| `WARNING the worker in image ... works as user ..., who cannot write in ...` (`doctor` and the run; also beside a failed verdict) | the same, and the user of the image or of `args` has no right to write in the starting folder or a file in it: another number than yours, no group of yours. Rootless Docker: any user but root | the same; `"--user", "0:0"` with rootless Docker |
 
 `validate` also gives the console page's "Best result" checklist: `advice[]`
 holds all ten items with stable ids, and the text output ends with the items
@@ -388,7 +389,7 @@ changes the exit code.
 | `docs --json` | `topics[]` (`topic`, `path`), `source`, `quickstart`; with a topic: `topic`, `source`, `content` |
 | `validate --json` | `ok`, `trial` (`id`, `product`, `path`, `sha256`), `prompt` (`path`, `sha256`), `runs[]` (`run_id`, `cell`, `repetition`, `harness`, `model`, `config`, `auth`, `environment`, `agent_configuration`, `backend`), `verify_checks`, `setup`, `teardown`, `preflight`, `identity_cmd_set`, `output_dir`, `warnings[]` (`cell`, `text`), `notes[]` (to know, nothing to accept), `profiles[]`, `advice[]` (`id`, `state`: `done` or `todo`, `title`, `text`, `fix`: null, or the `file` to edit and the `change` to make), `lines[]` |
 | `doctor --json` | `ready`, `exit_code`, `harnesses[]` (`name`, `checked`: host, environment, runner or container, `installed`, `version`, `verified_live`, `resume`, `reporter`, `clean`, `telemetry`), `reporter` (`harness`, `model`, `auth`, `problems[]`), `cells[]` (`auth`, `auth_identity`, `task_identity`, `default_aws_identity`, `aws_profile_source`, `configuration`, `shell_startup`, `aws_settings_sources`, `warnings[]`, `problems[]`, `runner`, or for environment profiles `backend`, `backend_prerequisites`, `mount_probe`), `command_environments[]` (`cells`, `task_identity`, `preflight[]`, `warnings[]`), `verify[]`, `codex_sign_ins[]` (`file`, `used_by[]`, `copied_for[]`), `unchecked[]`, `runner_warnings[]` (a runner prefix ajx cannot judge), `never_started[]` (attempts whose worker a run never starts, with the way on; only when there are some), `sign_ins_not_proven[]`, `lines[]`; with `--offline` also `offline`, `config_ok`, `skipped[]` (`scope`, `check`, `name`, `reason`) |
-| `status --json` | `ok`, `exit_code`, `output_dir`, `stages[]`, `runs[]` (`run_id`, `dir`, `stages` (stage to status), `marks[]`, `verified`, `worker_problem` (why the worker did not end well, or `null`), `output_lost` (what the disk did not take of the worker's output, or `null`), `checks_with_auth_errors[]`, `check_notes[]` (what makes a check's answer say something else than it seems to), `teardown_status`, `cleanup_confirmed`, `started` (false for a planned run with no stage yet), `abandoned` (`null`, or `stage`, `worker`: `runs`, `child_runs`, `ended`, `unknown` or `not_started`, `left[]`: what still runs, as `12 (node)`, `cleanup`: `not_run`, `cut` or `ran`, and `text`: the ajx that ran this attempt is gone in the middle of that stage), `never_started` (why `ajx run` never starts its worker, with the way on, or `null`), `stage_errors[]`, and `events[]` with `--tail N`), `cleanup_not_confirmed[]`, `changed_since[]` (what changed after the attempts were made; `null` when that is not known), `unsure_since[]` and, when recorded, `product_versions[]` and `images[]` (of the docker runner, with their ids) |
+| `status --json` | `ok`, `exit_code`, `output_dir`, `stages[]`, `runs[]` (`run_id`, `dir`, `stages` (stage to status), `marks[]`, `verified`, `worker_problem` (why the worker did not end well, or `null`), `output_lost` (what the disk did not take of the worker's output, or `null`), `checks_with_auth_errors[]`, `check_notes[]` (what makes a check's answer say something else than it seems to), `teardown_status`, `cleanup_confirmed`, `started` (false for a planned run with no stage yet), `abandoned` (`null`, or `stage`, `worker`: `runs`, `child_runs`, `ended`, `unknown` or `not_started`, `left[]`: what still runs, as `12 (node)`, `cleanup`: `not_run`, `cut` or `ran`, and `text`: the ajx that ran this attempt is gone in the middle of that stage), `never_started` (why `ajx run` never starts its worker, with the way on, or `null`), `stage_errors[]`, and `events[]` with `--tail N`), `cleanup_not_confirmed[]`, `changed_since[]` (what changed after the attempts were made; `null` when that is not known), `unsure_since[]`, `left_worker` (`null`, or what still runs although its reports were removed or moved, with the command that ends it; `ok` is then false) and, when recorded, `product_versions[]` and `images[]` (of the docker runner, with their ids) |
 | `results --json` | `ok`, `exit_code` (as `status`), `summary`, `output_dir`, `index`, `run_files[]` (report file names under `runs/<run_id>/`), `runs[]` (`run_id`, `state`: `finished`, `running`, `interrupted`, `error`, `unfinished` or `not_started`; `verified`, `cleanup`, `cleanup_confirmed`, `review_status`, `asks_total`, `asks[]`: the first three with `id`, `title`, `status`, `evidence[]`, `recheck`; `problems[]`, `missing_files[]`, `check_notes[]` and `checks_with_auth_errors[]` only when not empty), `cleanup_not_confirmed[]`, `changed_since[]`, `unsure_since[]`, `product_versions[]` (what the product was when the attempts ran) and `images[]` only when not empty |
 | `compare --json` | `ok`, `exit_code`, `before` and `after` (`path`, `attempts`, `asks`: distinct asks, `null` when unknown; `runs[]`: `run_id`, `state`, `asks_known`, `asks`, `verified`, `verified_doubt` (what stands beside the outcome, or `null`), `harness`, `model`, `product_version`), `fair` (`true`: every condition was compared and is the same; `false`: one differs; `null`: none is known to differ, and one in `not_checked[]` could), `differences[]` (`what`, `before[]`, `after[]`), `not_checked[]`, `not_compared[]`, `warnings[]`, `asks` (`compared`, `counts.before`: `gone`, `still_there`, `may_be_same`; `counts.after`: `new`, `still_there`, `may_be_same`; `gone[]` and `new[]`: asks with `id`, `run_id`, `title`, `requested_behavior`, `recheck`, `attempts`, `seen_in[]`; `still_there[]` and `may_be_same[]`: pairs with `before`, `after`, `title_similarity`, `behavior_similarity`, `overall_similarity`, and for a doubtful pair `before_also_still_there`, `after_also_still_there`), `measured` (`attempts`, `verified`: per side `attempts`, `recorded`, `succeeded`; `metrics[]`: `name`, `before` and `after` with `values[]` and `median`, `change`), `caveats[]` |
 | `run --json` | `ok`, `exit_code`, `output_dir`, `matrix_report`, `markdown`, `order[]`, `status` (the `status --json` document); with `--dry-run`, `plan` (the matrix plan) and `warnings[]` (`cell`, `text`) |
@@ -663,7 +664,7 @@ counts as success.
 | 0 | passed |
 | 1 | failed |
 | 2 | invalid configuration: trial file or policy error, or an output folder that is not fresh |
-| 3 | locked: another `ajx` is running this output folder |
+| 3 | locked: another `ajx` is running this output folder, or the worker of a killed one still runs and its reports were removed or moved |
 | 4 | inconclusive |
 | 130 | interrupted (SIGINT, SIGTERM or SIGHUP); cleanup was attempted first, or `--timeout-grace` expired |
 
@@ -1173,6 +1174,21 @@ it only ends the worker and cleans up, with no model call; the page's **Stop it 
 clean up** does the same. That also works for an attempt that the trial no longer
 plans, because `repetitions` was lowered; `ajx ci --require-cleanup` does not
 pass over such an attempt.
+
+When you removed or moved the reports after such a kill (`rm -rf ajx-reports`,
+`git clean -fdx`), the worker still runs, and no report tells of it. ajx keeps a
+note of each worker outside the reports, so `status`, `results`, `doctor`,
+`console since` and the console page say that it still runs, and `run`, `ci` and a
+start in the console refuse to start a second one beside it (`run` and `ci`: exit
+3). `ajx run <trial> --end-left-worker` ends it, and starts nothing; for a worker
+of `ajx ci --output DIR` add `--output DIR`. It also ends a worker whose reports are
+still there; `ajx run` then finishes that attempt. (A worker in a container goes with
+its container, so a cleanup command inside it cannot run any more: use `ajx run`
+alone, which ends the worker and cleans up first.) Without its reports the cleanup of
+a worker cannot run, so look by hand for what it made. When you only moved the reports, put them back instead:
+`ajx run` then ends the worker and finishes that attempt. No process is ended by
+its number alone. When ajx cannot reach the worker (after a restart, in a new
+container), it says so and names the note to delete.
 
 A further signal during cleanup interrupts only the cleanup step in
 progress, as in the Python CLI. A `[[teardown]]` cut this way is recorded as

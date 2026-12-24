@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -29,6 +30,7 @@ type MatrixLock struct {
 	note   string // what a person should hear about the folder: whether git leaves it out
 	file   *os.File
 	beside besideLocks
+	let    func() // see util.HoldOutput
 }
 
 // lockStep lets a test hold a coordinator between two steps. It does nothing in a build.
@@ -45,7 +47,7 @@ func OwnOutput(output string) (string, error) {
 // the path as written can be removed or changed during the run, and a start of the
 // same trial that finds another folder there must still be refused.
 func AcquireMatrixLock(output string, named ...string) (*MatrixLock, error) {
-	names := outputNames(output, named)
+	names, given := outputNames(output, named), output
 	output = resolvePath(output)
 	// Asked before the folder is made, which would stand in the way of the link that a person puts back.
 	if record := besideRecord(names); util.S(record["output"]) != "" && record["output"] != output {
@@ -106,6 +108,8 @@ func AcquireMatrixLock(output string, named ...string) (*MatrixLock, error) {
 			l.Close()
 			return nil, err
 		}
+		_, trial, _ := strings.Cut(strings.Join(named, ""), "\x00")
+		l.let = util.HoldOutput(util.HeldOutput{Names: names, Output: output, Trial: trial}, filepath.Clean(given), output)
 		return l, nil
 	}
 	return nil, &LockedError{"matrix lock changed while acquiring ownership; retry"}
@@ -401,6 +405,9 @@ func (l *MatrixLock) Close() error {
 	defer l.mu.Unlock()
 	if l.closed {
 		return nil
+	}
+	if l.let != nil {
+		l.let()
 	}
 	l.beside.release() // first: who finds .lock free must not be refused by this one
 	defer func() {

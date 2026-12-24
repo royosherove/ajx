@@ -95,6 +95,8 @@ type StreamOpts struct {
 	// do not outlive the stage. execute passes false so a server the agent
 	// started is still up for verification; the runner reaps it afterwards.
 	ReapAfterExit bool
+	// Container is where the agent itself runs, when argv is only its docker client.
+	Container *LeftContainer
 }
 
 // RunStreaming runs argv in its own process group (session), stamping each
@@ -748,6 +750,8 @@ type ProcessRecord struct {
 	Stopped bool   `json:"stopped"`
 	// Started tells the owner from a later process with its pid (ProcessStart).
 	Started string `json:"started,omitempty"`
+	// Record is where this record was written: another place shows a copy.
+	Record string `json:"record,omitempty"`
 	// Descendants is "none" when the owner had the system's word that no
 	// process of the worker is left, else "unproven".
 	Descendants string `json:"descendants,omitempty"`
@@ -863,6 +867,9 @@ func readLaunch(path string) (ProcessRecord, error) {
 // writeLaunch updates the record. For a worker of this process the memory
 // counts: a file that cannot be written does not stop a stop.
 func writeLaunch(path string, rec ProcessRecord) error {
+	if rec.Stopped {
+		ForgetLeft(rec.Token, path)
+	}
 	known, ok := launches.Load(path)
 	if !ok || known.(ProcessRecord).Token != rec.Token {
 		return writeProcessJSON(path, rec)
@@ -1462,7 +1469,7 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 		os.Remove(dir)
 		return nil, errors.New("cannot identify worker launch host")
 	}
-	rec := ProcessRecord{Version: 1, Host: host, Token: hex.EncodeToString(nonce[:]), Socket: filepath.Join(dir, "control.sock")}
+	rec := ProcessRecord{Version: 1, Host: host, Token: hex.EncodeToString(nonce[:]), Socket: filepath.Join(dir, "control.sock"), Record: realPath(path)}
 	if err := writeProcessJSON(path, rec); err != nil {
 		os.Remove(dir)
 		return nil, err
@@ -1574,6 +1581,7 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 	if err := writeProcessJSON(path, rec); err != nil {
 		return result, err
 	}
+	copyLaunch(path, rec, o.Container)
 	// Read from the start: a worker can run and write although the answer to its start is late.
 	outRecord, errRecord := &recording{file: out, room: filepath.Dir(path)}, &recording{file: errFile, room: filepath.Dir(path)}
 	stdout, err := newCapture(pr, outRecord, true)

@@ -1408,8 +1408,11 @@ func TestARestartCanBeTakenBackUntilItsNewAttemptBegins(t *testing.T) {
 			t.Fatalf("again %d %s", status, raw)
 		}
 		until(t, 60*time.Second, func() bool {
+			if ts.count("job_started") <= ran { // asked first: a state from before the start ends with the attempt before
+				return false
+			}
 			runs := util.Maps(ts.state()["runs"])
-			return ts.count("job_started") > ran && len(util.List(runs[len(runs)-1]["feed"])) > 0
+			return len(util.List(runs[len(runs)-1]["feed"])) > 0
 		})
 	}
 	idle := func() {

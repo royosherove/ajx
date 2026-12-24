@@ -165,6 +165,7 @@ func BuildParser() *Parser {
 	s.Flag("--cleaned-by-hand", cleanedByHandHelp)
 	s.Flag("--no-synthesis", noSynthesisRun)
 	s.Opt("--expect-plan", "SHA", "refuse to start unless the trial still matches this approved plan id (set by `ajx console`)")
+	s.Flag("--end-left-worker", endLeftWorkerHelp)
 	jsonFlag(s, "the final summary (progress lines go to stderr)")
 
 	s = on(sub.Add("status", ""), cmdStatus)
