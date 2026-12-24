@@ -56,8 +56,8 @@ func (r *Run) valuesProblem(stages []string) error {
 }
 
 var (
-	shellName = regexp.MustCompile(`(?:^|[^\\])\$\{?([A-Za-z_][A-Za-z0-9_]*)`)
-	setsName  = regexp.MustCompile(`(?:^|[\s;&|({])(?:(?:for|read)\s+)?([A-Za-z_][A-Za-z0-9_]*)(?:=|\s+in\s)`)
+	shellName = regexp.MustCompile(`\\.|\$\{?!?([A-Za-z_][A-Za-z0-9_]*)`)
+	setsName  = regexp.MustCompile(`(?:^|[\s;&|({])(?:([A-Za-z_][A-Za-z0-9_]*)=([^\s;&|)]*)|for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s|read\s+(?:-\w+\s+)*([A-Za-z_][A-Za-z0-9_]*))`)
 	shellsOwn = []string{"PATH", "PWD", "OLDPWD", "SHLVL", "_"}
 )
 
@@ -72,10 +72,16 @@ func (r *Run) shellNames() (names []string) {
 		text := util.S(cmd["run"])
 		skip := slices.Clone(shellsOwn)
 		for _, found := range setsName.FindAllStringSubmatch(text, -1) {
-			skip = append(skip, found[1])
+			own := false // NAME=${NAME:-x} is the person's, too
+			for _, used := range shellName.FindAllStringSubmatch(found[2], -1) {
+				own = own || used[1] == found[1]
+			}
+			if !own {
+				skip = append(skip, found[1], found[3], found[4])
+			}
 		}
 		for _, found := range shellName.FindAllStringSubmatch(text, -1) {
-			if name := found[1]; !strings.HasPrefix(name, "AJX_") && !slices.Contains(skip, name) {
+			if name := found[1]; name != "" && !strings.HasPrefix(name, "AJX_") && !slices.Contains(skip, name) {
 				names = append(names, name)
 			}
 		}

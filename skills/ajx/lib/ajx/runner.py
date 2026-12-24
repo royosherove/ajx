@@ -1280,6 +1280,51 @@ def _copy_tree(src, dst):
         shutil.copy2(src, dst)
 
 
+def _link_tree(src, dst):
+    """Make dst a copy of src of hard links. What cannot be linked is left out: src stays the one that counts."""
+    modes = {}
+    for folder, dirs, files in os.walk(src):
+        to = os.path.join(dst, os.path.relpath(folder, src))
+        os.makedirs(to, 0o700, exist_ok=True)
+        modes[to] = stat.S_IMODE(os.lstat(folder).st_mode)
+        for name in [*files, *(d for d in dirs if os.path.islink(os.path.join(folder, d)))]:
+            path = os.path.join(folder, name)
+            with suppress(OSError):
+                if os.path.islink(path):
+                    os.symlink(os.readlink(path), os.path.join(to, name))
+                else:
+                    os.link(path, os.path.join(to, name))
+        for name in dirs:   # one that is closed to everybody is not walked
+            with suppress(OSError):
+                if not os.path.islink(os.path.join(folder, name)):
+                    os.mkdir(os.path.join(to, name), 0o700)
+                    modes[os.path.join(to, name)] = stat.S_IMODE(os.lstat(os.path.join(folder, name)).st_mode)
+    for path, mode in modes.items():
+        with suppress(OSError):
+            os.chmod(path, mode)
+
+
+def _tree_marks(root):
+    """What a change of each file below root would change."""
+    marks = {}
+    for folder, dirs, files in os.walk(root):
+        for name in dirs + files:
+            path = os.path.join(folder, name)
+            with suppress(OSError):
+                info = os.lstat(path)
+                if not stat.S_ISDIR(info.st_mode):
+                    marks[path] = (info.st_mode, info.st_size, info.st_mtime_ns, os.readlink(path) if os.path.islink(path) else "")
+    return marks
+
+
+def _untouched(root, marks, newer):
+    """Each file below root is as marks has it, or newer holds it too."""
+    if marks is None:
+        return _tree_covers(newer, root, same=True)
+    return all(marks.get(path) == mark or _tree_covers(newer + path[len(root):], path, same=True)
+               for path, mark in _tree_marks(root).items())
+
+
 _MOVED_AWAY = ".moved"
 # A container has the first folder mounted, not its copy.
 _ASKS_CONTAINER = re.compile(r"\b(docker|podman|nerdctl)\b")
@@ -1566,7 +1611,7 @@ class Run(held_sign_in.Holder):
         self.crowd = None  # the attempts of this call; None: this one runs outside run_matrix
         self._auth_cleaned = False  # the auth plugin's own cleanup was called: once per copy
         self._away_told = False     # _workspace_back could not, and said so
-        self._went_home = False     # _workspace_home moved the files, in this process
+        self._kept_marks = None     # of the saved copy, as _workspace_home left it
         self._home_copied = False   # _workspace_home made a new folder, on another disk
         self._left_behind = False   # the archive failed: what is at the first path can be what it could not remove
         self._git_asked = False     # whether git leaves the run folder out is settled
@@ -1706,7 +1751,7 @@ class Run(held_sign_in.Holder):
         checks = "verify" in stages if stages else (
             ended and not self.done("verify") and (self.status("verify") != "interrupted" or not self._checks_refused()))
         files = (self.state.get("archived") or {}).get("workspace")
-        if checks and files and not os.path.exists(files):
+        if checks and files and not os.path.exists(files) and not (self._at_home() and os.path.exists(self._workspace_places()[0])):
             raise specmod.SpecError(
                 f"{self.run_id} was made in {self.made_in}, and the files its worker left there are not in this folder, "
                 f"so its checks cannot run here. Copy them to {files}, or set a new output_dir for new attempts")
@@ -2587,7 +2632,7 @@ class Run(held_sign_in.Holder):
         the path (the programs of a Python venv do). A link does not do: a tool that resolves it sees the saved folder.
         _workspace_back ends it.
 
-        To another disk the files are copied, and the saved ones stay: the first path is often in a temporary folder,
+        A saved copy stays meanwhile, on the same disk one of hard links: the first path is often in a temporary folder,
         which a restart empties."""
         home, kept = self._workspace_places()
         if self._at_home() or not home or not kept or home == kept \
@@ -2608,15 +2653,26 @@ class Run(held_sign_in.Holder):
             else:
                 try:
                     os.makedirs(os.path.dirname(home), exist_ok=True)
-                    self.state["workspace_home"], self._went_home = os.path.realpath(self.run_dir), True
+                    self.state["workspace_home"] = os.path.realpath(self.run_dir)
                     self.save()
                     if self.copied:  # the first folder can want the path meanwhile, and its person clear it
                         _copy_whole(kept, home)
                     else:
-                        self._home_copied = _move_whole(kept, home)
+                        links = kept + ".partial"
+                        with suppress(OSError):
+                            _remove_own_tree(links)
+                            _link_tree(kept, links)
+                        try:
+                            self._home_copied = _move_whole(kept, home)
+                            if not os.path.lexists(kept) and os.path.lexists(links):
+                                with suppress(OSError):
+                                    _rename_own_tree(links, kept)
+                        finally:
+                            with suppress(OSError):
+                                _remove_own_tree(links)
+                    self._kept_marks = _tree_marks(kept)
                 except OSError as exc:
                     problem = _reason(exc)
-                    self._went_home = False
                     self.state.pop("workspace_home", None)
                     with suppress(OSError):
                         self.save()
@@ -2634,8 +2690,8 @@ class Run(held_sign_in.Holder):
         whole and goes whole, so what is there says how far it came: ".back" is whole and the newest, and then what is
         at the first path.
 
-        When an earlier ajx left the files there, a saved file that is missing or another one there can also be the work of
-        whoever empties temporary folders, or of the person: then the saved copy is kept beside."""
+        Between the two the person can have changed files in either, and somebody can have emptied a temporary folder. So no
+        copy goes that holds something which the one that stays lacks, unless it is as ajx left it: it is kept beside."""
         if not self._at_home():
             self.state.pop("workspace_home", None)
             return
@@ -2644,9 +2700,24 @@ class Run(held_sign_in.Holder):
         home, kept = self._workspace_places()
         back, old = kept + ".back", kept + _MOVED_AWAY
         there = os.path.lexists
+
+        def beside(path):
+            name = _free_name(kept + ".previous-")
+            _rename_own_tree(path, name)
+            self.state["archive_kept"] = [*(self.state.get("archive_kept") or []), name]
+            self.log(f"[{self.run_id}] files of the workspace were changed or removed while it was at {home}; the other copy is kept as {name}")
+
         with noted_stops():
-            if not there(back) and os.path.exists(home) \
-                    and not (_tree_covers(kept, home, same=True) and _tree_covers(home, kept, same=True)):
+            if there(back) and os.path.exists(home) and not _tree_covers(back, home, same=True):  # changed since a move that was cut
+                try:
+                    beside(back)
+                except OSError as exc:
+                    self._away_told = True
+                    self.log(f"[{self.run_id}] the workspace is still at {home}: {_reason(exc)}")
+                    return
+            # On one disk the folder itself comes back: a container can have it mounted.
+            same = self._home_copied and _tree_covers(kept, home, same=True) and _tree_covers(home, kept, same=True)
+            if not there(back) and os.path.exists(home) and not same:
                 try:
                     _move_whole(home, back)
                 except OSError as exc:
@@ -2657,26 +2728,22 @@ class Run(held_sign_in.Holder):
             try:
                 if there(back):
                     if there(kept):
-                        if not self._went_home and not _tree_covers(back, kept, same=True):
-                            beside = _free_name(kept + ".previous-")
-                            _rename_own_tree(kept, beside)
-                            self.state["archive_kept"] = [*(self.state.get("archive_kept") or []), beside]
-                            self.log(f"[{self.run_id}] the workspace at {home} lacks files of the saved copy, or has them otherwise, after an "
-                                     f"ajx that was cut; the saved copy is kept as {beside}")
-                        else:
+                        if _untouched(kept, self._kept_marks, back):
                             old = _aside(kept)
                             _rename_own_tree(kept, old)
+                        else:
+                            beside(kept)
                     _rename_own_tree(back, kept)
                 if not there(kept):
                     return   # neither is there now: a disk that is not mounted
                 if os.path.exists(home):
                     _drop_whole(home)
-                for rest in (home + ".partial", home + _MOVED_AWAY, back + ".partial", old):
+                for rest in (home + ".partial", home + _MOVED_AWAY, kept + ".partial", back + ".partial", old):
                     _remove_own_tree(rest)
             except OSError as exc:
                 self.log(f"[{self.run_id}] a second copy of files of the workspace could not be removed: {_reason(exc)}")
             if not there(back):
-                self._went_home = False
+                self._kept_marks = None
                 self.state.pop("workspace_home", None)
                 with suppress(OSError):
                     self.save()
@@ -2910,8 +2977,14 @@ class Run(held_sign_in.Holder):
         itself which ones they get. shortcut: a name that only a script behind the command reads is not seen."""
         names = set()
         for cmd in () if self.environment_profile else self.spec["teardown"]:
-            sets = re.findall(r"(?:^|[\s;&|({])(?:(?:for|read)\s+)?([A-Za-z_][A-Za-z0-9_]*)(?:=|\s+in\s)", cmd["run"])
-            names |= {name for name in re.findall(r"(?:^|[^\\])\$\{?([A-Za-z_][A-Za-z0-9_]*)", cmd["run"]) if not name.startswith("AJX_")
+            used = re.compile(r"\\.|\$\{?!?([A-Za-z_][A-Za-z0-9_]*)")
+            sets = set()
+            for name, value, *others in re.findall(
+                    r"(?:^|[\s;&|({])(?:([A-Za-z_][A-Za-z0-9_]*)=([^\s;&|)]*)|for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s"
+                    r"|read\s+(?:-\w+\s+)*([A-Za-z_][A-Za-z0-9_]*))", cmd["run"]):
+                if not name or name not in used.findall(value):   # NAME=${NAME:-x} is the person's, too
+                    sets |= {name, *others}
+            names |= {name for name in used.findall(cmd["run"]) if name and not name.startswith("AJX_")
                       and name not in ("PATH", "PWD", "OLDPWD", "SHLVL", "_", *sets)}
         return sorted(names)
 

@@ -55,7 +55,7 @@ type Run struct {
 	explicitRelease bool
 	workerRan       bool // by this process
 	awayFor         error // why workspaceBack could not
-	wentHome        bool  // workspaceHome moved the files, in this process
+	keptMarks       map[string]string // of the saved copy, as workspaceHome left it
 	homeCopied      bool  // workspaceHome made a new folder, on another disk
 	leftBehind      bool  // the archive failed: what is at the first path can be what it could not remove
 	stopped         bool // this run was interrupted: what follows is clean-up

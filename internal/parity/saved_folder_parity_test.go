@@ -222,7 +222,7 @@ func TestParityKilledInAnOwedCleanup(t *testing.T) {
 			appears(t, dir+"at")
 			_ = cmd.Process.Kill()
 			_ = cmd.Wait()
-			if !here(home()+"/done.txt") || here(saved) != (other != "") { // from another disk: the saved ones stay
+			if !here(home()+"/done.txt") || !here(saved+"/done.txt") { // a saved copy stays
 				t.Fatal("the files are not at their first path")
 			}
 			py, gov := runCLI(t, "py", dir, "status", "trial.toml"), runCLI(t, "go", dir, "status", "trial.toml")
@@ -256,7 +256,7 @@ func TestParityKilledInAnOwedCleanup(t *testing.T) {
 func TestParityOwedCleanupWithAnotherShell(t *testing.T) {
 	for _, first := range []string{"py", "go"} {
 		t.Run(first, func(t *testing.T) {
-			dir := printedTrial(t, "true", "true", "test -e HERE/online && OWN=x && echo ${STACK_NAME:-none} $LATER $OWN \\$NOT >> HERE/ran", "")
+			dir := printedTrial(t, "true", "true", "test -e HERE/online && OWN=x && LATER=${LATER:-y} && echo $OWN$STACK_NAME $LATER \\$NOT >> HERE/ran", "")
 			stack := "hunter-one"
 			run := func(which string, args ...string) result {
 				said, code := output(t, which, dir, "STACK_NAME="+stack, args...)
@@ -284,6 +284,35 @@ func TestParityOwedCleanupWithAnotherShell(t *testing.T) {
 			py, gov = run("py", printedCleanup...), run("go", printedCleanup...)
 			if same(t, "no key", py, gov, nil); !strings.Contains(gov.stdout, "ajx cannot tell") || !strings.Contains(gov.stdout, "LATER, STACK_NAME") {
 				t.Errorf("no key: %+v", gov)
+			}
+		})
+	}
+}
+
+// TestParityASaveDuringAnOwedCleanup: a person writes into the saved folder, or
+// into the first one, while the cleanup runs. Nothing of theirs is lost.
+func TestParityASaveDuringAnOwedCleanup(t *testing.T) {
+	for _, order := range [][2]string{{"py", "same disk"}, {"go", "same disk"}, {"py", "other disk"}, {"go", "other disk"}} {
+		t.Run(order[0]+" "+order[1], func(t *testing.T) {
+			dir, saved, home := composeTrial(t, "", "rm -f a.txt; HERE/compose down; test ! -e HERE/online || { touch HERE/at; while ! test -e HERE/go-on; do sleep 0.1; done; }", "")
+			if order[1] == "other disk" {
+				other := otherDisk(t, dir)
+				if other == "" {
+					t.Skip("no second file system")
+				}
+				data, _ := os.ReadFile(dir + "trial.toml")
+				put(t, dir+"trial.toml", strings.Replace(string(data), dir+"ws", other, 1))
+			}
+			runCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis")
+			put(t, dir+"online", "")
+			cmd := startCLI(t, order[0], dir, printedCleanup...)
+			appears(t, dir+"at")
+			put(t, saved+"/notes.md", "mine")
+			put(t, home()+"/more.md", "mine too")
+			put(t, dir+"go-on", "")
+			_ = cmd.Wait()
+			if teardownStatus(dir) != "ok" || !here(saved+".previous-1/notes.md") || !here(saved+"/more.md") || !here(saved+"/done.txt") || here(home()) {
+				t.Errorf("%s: a file is lost", teardownStatus(dir))
 			}
 		})
 	}

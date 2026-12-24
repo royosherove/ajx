@@ -3,6 +3,7 @@ package runner
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -30,7 +31,7 @@ func (r *Run) cleanupBegan() bool {
 // the path (the programs of a Python venv do). A link does not do: a tool that
 // resolves it sees the saved folder. workspaceBack ends it.
 //
-// To another disk the files are copied, and the saved ones stay: the first path
+// A saved copy stays meanwhile, on the same disk one of hard links: the first path
 // is often in a temporary folder, which a restart empties.
 func (r *Run) workspaceHome() error {
 	home, kept := util.S(r.paths()["workspace"]), util.S(r.archived()["workspace"])
@@ -56,19 +57,27 @@ func (r *Run) workspaceHome() error {
 	if err := os.MkdirAll(filepath.Dir(home), 0o755); err != nil {
 		return why(err)
 	}
-	r.State["workspace_home"], r.wentHome = resolvePath(r.RunDir), true
+	r.State["workspace_home"] = resolvePath(r.RunDir)
 	err := r.save()
 	if err == nil && r.copied { // the first folder can want the path meanwhile, and its person clear it
 		err = copyWhole(kept, home)
 	} else if err == nil {
-		r.homeCopied, err = moveWhole(kept, home)
+		links := kept + ".partial"
+		if removeOwnTree(links) == nil {
+			linkTree(kept, links)
+		}
+		if r.homeCopied, err = moveWhole(kept, home); err == nil && !lexists(kept) && lexists(links) {
+			_ = renameOwnTree(links, kept)
+		} else {
+			_ = removeOwnTree(links)
+		}
 	}
 	if err != nil {
 		delete(r.State, "workspace_home")
-		r.wentHome = false
 		_ = r.save()
 		return why(err)
 	}
+	r.keptMarks = treeMarks(kept)
 	return nil
 }
 
@@ -84,9 +93,9 @@ func (r *Run) atHome() bool {
 // what is there says how far it came: ".back" is whole and the newest, and then
 // what is at the first path.
 //
-// When an earlier ajx left the files there, a saved file that is missing or another
-// one there can also be the work of whoever empties temporary folders, or of the
-// person: then the saved copy is kept beside.
+// Between the two the person can have changed files in either, and somebody can
+// have emptied a temporary folder. So no copy goes that holds something which the
+// one that stays lacks, unless it is as ajx left it: it is kept beside.
 func (r *Run) workspaceBack() {
 	if !r.atHome() {
 		delete(r.State, "workspace_home")
@@ -96,8 +105,25 @@ func (r *Run) workspaceBack() {
 		return // told already
 	}
 	home, kept := util.S(r.paths()["workspace"]), util.S(r.archived()["workspace"])
-	back, old, cut := kept+".back", kept+movedAway, !r.wentHome
-	if !lexists(back) && exists(home) && !(treeCovers(kept, home, true) && treeCovers(home, kept, true)) {
+	back, old := kept+".back", kept+movedAway
+	beside := func(path string) error {
+		name := freeName(kept + ".previous-")
+		err := renameOwnTree(path, name)
+		if err == nil {
+			r.State["archive_kept"] = append(util.List(r.State["archive_kept"]), name)
+			r.Log(fmt.Sprintf("[%s] files of the workspace were changed or removed while it was at %s; the other copy is kept as %s", r.RunID, home, name))
+		}
+		return err
+	}
+	if lexists(back) && exists(home) && !treeCovers(back, home, true) { // changed since a move that was cut
+		if err := beside(back); err != nil {
+			r.Log(fmt.Sprintf("[%s] the workspace is still at %s: %s", r.RunID, home, pyMessage(err)))
+			r.awayFor = err
+			return
+		}
+	}
+	same := r.homeCopied && treeCovers(kept, home, true) && treeCovers(home, kept, true) // on one disk the folder itself comes back: a container can have it mounted
+	if !lexists(back) && exists(home) && !same {
 		if _, err := moveWhole(home, back); err != nil {
 			r.awayFor = err
 			r.Log(fmt.Sprintf("[%s] the workspace could not be moved into the run folder again: %s. It is at %s; once that is put right, "+
@@ -108,14 +134,11 @@ func (r *Run) workspaceBack() {
 	var err error
 	if lexists(back) {
 		if lexists(kept) {
-			if old = aside(kept); cut && !treeCovers(back, kept, true) {
-				old = freeName(kept + ".previous-")
-			}
-			if err = renameOwnTree(kept, old); err == nil && cut && !strings.HasPrefix(old, kept+movedAway) {
-				r.State["archive_kept"] = append(util.List(r.State["archive_kept"]), old)
-				r.Log(fmt.Sprintf("[%s] the workspace at %s lacks files of the saved copy, or has them otherwise, after an ajx that was cut; the saved copy is kept as %s",
-					r.RunID, home, old))
-				old = kept + movedAway
+			if untouched(kept, r.keptMarks, back) {
+				old = aside(kept)
+				err = renameOwnTree(kept, old)
+			} else {
+				err = beside(kept)
 			}
 		}
 		if err == nil {
@@ -129,7 +152,7 @@ func (r *Run) workspaceBack() {
 		if exists(home) {
 			err = dropWhole(home)
 		}
-		for _, rest := range []string{home + ".partial", home + movedAway, back + ".partial", old} {
+		for _, rest := range []string{home + ".partial", home + movedAway, kept + ".partial", back + ".partial", old} {
 			err = errors.Join(err, removeOwnTree(rest))
 		}
 	}
@@ -138,9 +161,65 @@ func (r *Run) workspaceBack() {
 	}
 	if !lexists(back) {
 		delete(r.State, "workspace_home")
-		r.wentHome = false
+		r.keptMarks = nil
 		_ = r.save()
 	}
+}
+
+// linkTree makes dst a copy of src of hard links. What cannot be linked is left
+// out: src stays the one that counts.
+func linkTree(src, dst string) {
+	modes := map[string]fs.FileMode{}
+	_ = filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		rel, _ := filepath.Rel(src, path)
+		to := filepath.Join(dst, rel)
+		if d == nil || err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if info, err := d.Info(); err == nil {
+				modes[to] = info.Mode().Perm()
+			}
+			return os.Mkdir(to, 0o700)
+		}
+		if target, err := os.Readlink(path); err == nil {
+			_ = os.Symlink(target, to)
+		} else {
+			_ = os.Link(path, to)
+		}
+		return nil
+	})
+	for path, mode := range modes {
+		_ = os.Chmod(path, mode)
+	}
+}
+
+// treeMarks tells of each file below root what a change of it would change.
+func treeMarks(root string) map[string]string {
+	marks := map[string]string{}
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			if info, err := d.Info(); err == nil {
+				target, _ := os.Readlink(path)
+				marks[path] = fmt.Sprint(info.Mode(), info.Size(), info.ModTime().UnixNano(), target)
+			}
+		}
+		return nil
+	})
+	return marks
+}
+
+// untouched: each file below root is as marks has it, or newer holds it too.
+func untouched(root string, marks map[string]string, newer string) bool {
+	if marks == nil {
+		return treeCovers(newer, root, true)
+	}
+	for path, mark := range treeMarks(root) {
+		if marks[path] != mark && !treeCovers(newer+strings.TrimPrefix(path, root), path, true) {
+			return false
+		}
+	}
+	return true
 }
 
 // moveWhole moves src to dst, which is not there. copied: src is still there, whole.
