@@ -106,7 +106,7 @@ func endLeftWorker(ns *Namespace) (int, error) {
 	if ns.Has("output") && ns.Str("output") == "" { // a script's unset variable
 		return 2, spec.Errorf("--output names no folder; give the output folder of that worker, or leave the option out")
 	}
-	sp, err := spec.Load(ns.Str("trial"), spec.LoadOpts{CleanupOnly: true, Output: ns.Str("output")})
+	out, name, err := console.EndOutput(ns.Str("trial"), ns.Str("output"))
 	if err != nil {
 		return 2, err
 	}
@@ -116,8 +116,7 @@ func endLeftWorker(ns *Namespace) (int, error) {
 			outln(line)
 		}
 	}
-	out := util.S(util.Get(sp, "trial", "output_dir"))
-	ended, failed := runner.EndLeftWorkers(out, util.S(sp["_output_name"]), say)
+	ended, failed := runner.EndLeftWorkers(out, name, say)
 	if ended+failed == 0 {
 		say("nothing to end: ajx knows of no worker that a killed ajx left at work for " + out)
 	}

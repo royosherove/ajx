@@ -952,7 +952,8 @@ def report_calls(harness, state, run_dir, to_start):
         return 0   # no worker ran, so there is nothing to tell
     told, calls = state.get("journey_provenance") or "", 0
     has = told not in ("", JOURNEY_UNAVAILABLE) and (Path(run_dir) / "journey.md").is_file()
-    narrate = status("narrate") != "done" or told == JOURNEY_UNAVAILABLE and (Path(run_dir) / "telemetry.execute.json").is_file()
+    narrate = status("narrate") != "done" or told == JOURNEY_UNAVAILABLE \
+        and (status("normalize") != "done" or (Path(run_dir) / "telemetry.execute.json").is_file())   # it is made again first
     if narrate:
         own = has and told.startswith("self-narrated")
         if not own:

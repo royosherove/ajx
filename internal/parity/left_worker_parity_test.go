@@ -141,9 +141,11 @@ func TestParityEndsALeftWorkerThatIsOnRecord(t *testing.T) {
 			dir := printedTrial(t, `echo $$ > HERE/worker.pid; sleep 300`, "true", "true", "")
 			worker := killedCommand(t, dir, append(ajxArgv(which), "run", "trial.toml", "--no-synthesis")...)
 			defer func() { _ = syscall.Kill(worker, syscall.SIGKILL) }()
-			if noState {
-				if err := os.Remove(dir + "own/runs/a-r1/state.json"); err != nil {
-					t.Fatal(err)
+			if noState { // and what the trial needs to load
+				for _, name := range []string{"own/runs/a-r1/state.json", "own/task-prompt.md", "task-prompt.md"} {
+					if err := os.Remove(dir + name); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 			r := runCLI(t, which, dir, "run", "trial.toml", "--end-left-worker")
@@ -152,10 +154,10 @@ func TestParityEndsALeftWorkerThatIsOnRecord(t *testing.T) {
 			}
 		}
 		dir := printedTrial(t, `echo x >> HERE/starts`, "true", "true", "")
-		for i := 1; i < 4; i++ {
-			runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis", "--stages", "prepare,execute")
+		for i := 1; i < 9; i++ {
+			r := runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis", "--stages", "prepare,execute")
 			if got := strings.Count(readFile(dir+"starts"), "x"); got != i {
-				t.Errorf("%s: %d starts, want %d", which, got, i)
+				t.Fatalf("%s: %d starts, want %d\n%s", which, got, i, r.stderr)
 			}
 			if err := os.RemoveAll(dir + "own"); err != nil {
 				t.Fatal(err)
@@ -208,6 +210,61 @@ resume = ["/bin/sh", "-c", '''echo "{session_id}" > /dev/null; setsid sleep 300 
 			})
 		}
 	}
+}
+
+// TestParityModelCallWhoseReportsGo: the reports are cleaned during the narrate
+// call. What its agent started ends all the same. And a copy of the reports, made
+// while a call is at work in them, does not end that call.
+func TestParityModelCallWhoseReportsGo(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		for _, copied := range []bool{false, true} {
+			dir := printedTrial(t, `echo session: abc123`, "true", "true", "")
+			act := `rm -rf HERE/own/runs/a-r1/narrate.process.json`
+			if copied {
+				act = `cp -r HERE/own HERE/x; echo > HERE/worker.pid.new; while [ ! -e HERE/go ]; do sleep 0.05; done`
+			}
+			trial := strings.Replace(readFile(dir+"trial.toml"), "[[verify]]", strings.ReplaceAll(`session_id_regex = "session: ([a-z0-9]+)"
+resume = ["/bin/sh", "-c", '''echo "{session_id}" > /dev/null; (setsid sleep 300 || exec sleep 300) > /dev/null 2>&1 & echo $! >> HERE/left; `+act+`; printf '# Journey: x\n\n'; for i in 1 2 3 4 5 6 7 8 9; do echo "I made the file and looked at it again [E-001]."; done''']
+[[verify]]`, "HERE/", dir), 1)
+			put(t, dir+"trial.toml", trial)
+			if copied {
+				argv := append(ajxArgv(which), "run", "trial.toml", "--no-synthesis")
+				cmd := exec.Command(argv[0], argv[1:]...)
+				cmd.Dir, cmd.Env = dir, env()
+				if err := cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+				appears(t, dir+"worker.pid.new")
+				if out := endCallOf(t, which, dir+"x/runs/a-r1/narrate.process.json"); here(dir + "x/runs/a-r1/narrate.process.json") {
+					t.Errorf("%s: the copied record stays: %s", which, out)
+				}
+				put(t, dir+"go", "")
+				_ = cmd.Wait()
+				if journey := readFile(dir + "own/runs/a-r1/journey.md"); !strings.Contains(journey, "I made the file") {
+					t.Errorf("%s: the copy ended the call of the original\n%s", which, journey)
+				}
+			} else {
+				runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis")
+			}
+			for _, pid := range pidsIn(dir + "left") {
+				if runtime.GOOS == "linux" && !ended(pid) {
+					_ = syscall.Kill(pid, syscall.SIGKILL)
+					t.Errorf("%s, copied %v: process %d of the narrate call runs on", which, copied, pid)
+				}
+			}
+		}
+	}
+}
+
+// endCallOf does what a run does first with a model call that a killed ajx left.
+func endCallOf(t *testing.T, which, record string) string {
+	if which == "go" {
+		util.EndCall(record, nil)
+		return ""
+	}
+	out, _ := exec.Command(python, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); from ajx import base; base.end_call(sys.argv[2])",
+		filepath.Join(root, "skills", "ajx", "lib"), record).CombinedOutput()
+	return string(out)
 }
 
 // TestParityStartSaysItsCalls: after `kill -9` under the worker, `console since`

@@ -80,6 +80,7 @@ class ReportCallsTest(unittest.TestCase):
                 ("execute=interrupted", {}, "", False, 2, 2),
                 ("execute=done", session, "", False, 3, 2),
                 ("execute=done narrate=interrupted", session, "", False, 3, 2),
+                ("execute=done normalize=error narrate=done extract=done", {**session, "journey_provenance": "unavailable"}, "skipped: x", False, 3, 2),
                 ("execute=done narrate=done", told, "", False, 1, 1),
                 ("execute=done narrate=done extract=error", told, "", False, 1, 1),
                 ("execute=done narrate=done extract=done", told, "failed: x", False, 1, 1),
@@ -87,7 +88,7 @@ class ReportCallsTest(unittest.TestCase):
                 ("execute=done narrate=error extract=done", own, "ok", False, 2, 0),
                 ("execute=done narrate=error extract=done", {**own, "archived": {"workspace": "w"}}, "ok", False, 0, 0)):
             with tempfile.TemporaryDirectory() as folder:
-                if "journey_provenance" in more:
+                if more.get("journey_provenance") not in (None, "unavailable"):
                     Path(folder, "journey.md").write_text("x", encoding="utf-8")
                 if asks:
                     Path(folder, "asks.json").write_text(json.dumps({"extraction_status": asks}), encoding="utf-8")

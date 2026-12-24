@@ -968,6 +968,24 @@ def launched(path):
     return str(path) in _LAUNCHES or os.path.lexists(path)
 
 
+def forget_launch(path):
+    """Its end is settled, and its record goes."""
+    _LAUNCHES.pop(str(path), None)
+
+
+def copied(path):
+    """The record came along in a copy of its folder (`cp -r`): the one it was copied from is still there."""
+    if str(path) in _LAUNCHES:
+        return False
+    try:
+        record = json.loads(Path(path).read_text(encoding="utf-8"))
+        own = record.get("record")
+        return bool(own) and os.path.realpath(own) != os.path.realpath(path) \
+            and json.loads(Path(own).read_text(encoding="utf-8"))["token"] == record["token"]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def _load_record(path):
     """The record at path; the one in memory when the file is gone or belongs to another launch."""
     known = _LAUNCHES.get(str(path))
@@ -1275,7 +1293,8 @@ class OwnedWorker:
             self.folder = None
         self.folder = self.folder or tempfile.mkdtemp(prefix=".ajx-worker-", dir="/tmp")
         self.record = {"version": 1, "pid": 0, "host": socket.gethostname(), "token": secrets.token_hex(32),
-                       "socket": os.path.join(self.folder, "control.sock"), "stopped": False}
+                       "socket": os.path.join(self.folder, "control.sock"), "stopped": False,
+                       "record": os.path.realpath(self.path)}
         self.worker_pid = 0
         own = None
         mine, its = socket.socketpair()

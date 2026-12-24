@@ -162,6 +162,25 @@ func Starts(trial string) (start, same, fresh, reports []string) {
 	return util.Strings(view["to_start"]), same, fresh, util.Strings(view["pending_reports"])
 }
 
+// EndOutput is the output folder, and its other name, of a trial whose left
+// worker is to be ended. The trial need not load for that: its prompt or its
+// files can be gone with the reports.
+func EndOutput(trial, output string) (out, name string, err error) {
+	if trial, err = TrialFile(trial); err != nil {
+		return "", "", err
+	}
+	if len(rawTOML(trial)) == 0 {
+		if _, err := spec.Load(trial, spec.LoadOpts{}); err != nil { // it says why the file cannot be read
+			return "", "", err
+		}
+	}
+	if output == "" {
+		return configuredOutput(trial, nil), lockName(trial), nil
+	}
+	out, err = filepath.Abs(output)
+	return out, spec.OutputName(trial, out), err
+}
+
 // StartSays is what `ajx console start` says before it starts: the agents, and
 // every model call that the start can make.
 func StartSays(trial string) string {

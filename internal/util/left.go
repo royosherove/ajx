@@ -117,11 +117,35 @@ func ForgetLeft(token, besides string) {
 	}
 }
 
+// copiedRecord: the record came along in a copy of its folder (`cp -r`): the one
+// it was copied from is still there.
+func copiedRecord(path string) bool {
+	if _, own := launches.Load(path); own {
+		return false
+	}
+	var here, there ProcessRecord
+	if readProcessJSON(path, &here) != nil || here.Record == "" || here.Record == realPath(path) {
+		return false
+	}
+	return readProcessJSON(here.Record, &there) == nil && there.Token == here.Token
+}
+
+func realPath(path string) string {
+	if dir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
+		return filepath.Join(dir, filepath.Base(path))
+	}
+	return path
+}
+
 // EndCall ends what the agent of a model call left running (record: its launch
 // record), before anybody looks at its folder. On a Mac it can miss a process
 // that moved to a session of its own: say tells of one that it saw.
 func EndCall(record string, say func(string)) {
 	if _, err := os.Lstat(record); err != nil {
+		return
+	}
+	if copiedRecord(record) { // the call belongs to the folder it was copied from, and may be at work there
+		_ = os.Remove(record)
 		return
 	}
 	if err := StopRecordedProcess(record); err != nil {

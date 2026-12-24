@@ -1595,21 +1595,21 @@ def _output(spec, out, runs):
             "planned": len(planned), "complete": len(done), "blocker": blocker, "blocker_kind": kind,
             "resumable": bool(started) and not blocker, "pending_reports": pending, "unstarted": unstarted,
             "to_start": [r["id"] for r in planned if r["to_start"]],
-            "start_calls": _start_calls(spec, out, runs) if spec and not blocker else None,
+            "start_calls": _start_calls(spec, runs) if spec and not blocker else None,
             "attempts_exist": any(r["has_state"] for r in runs),
             "index": "index.html" if (Path(out) / "index.html").is_file() else None,
             "kept_pages": kept_pages(out),
             "unsure": since.unsure_lines() if since else []}
 
 
-def _start_calls(spec, out, runs):
+def _start_calls(spec, runs):
     """Every model call that a start can make, counted from what is on record: the worker of each attempt that has none
     yet, the calls for its report, and one that compares the attempts."""
     if {c["harness"] for c in spec["cells"]} | {spec["reporter"]["harness"]} == {"console-demo"}:
         return {"workers": 0, "reports": 0, "compares": 0, "text": "The demo calls no model, so this costs nothing."}
     workers, owed = sum(r["to_start"] for r in runs if r["planned"]), [r for r in runs if r["report_calls"]]
-    reports, asks = sum(r["report_calls"] for r in owed), [r for r in runs if r["report_calls"] or r["asks"].get("count")]
-    compares = int(len(asks) > 1 and (bool(owed) or not (Path(out) / "synthesis" / "clusters.json").is_file()))
+    reports = sum(r["report_calls"] for r in owed)
+    compares = int(sum(bool(r["report_calls"] or r["asks"].get("count")) for r in runs) > 1)   # none when the kept one still fits
     parts = [f"{workers} worker run{'' if workers == 1 else 's'}"] if workers else []
     parts += [f"up to {reports} for the report{'' if len(owed) == 1 else 's'}"] if reports else []
     text = ", then ".join(parts)
@@ -2449,6 +2449,16 @@ def starts(trial):
     view = _output(spec, out, _runs(spec, out, 0))
     same, fresh = (_again_runs(spec, out, mode, entries)[1] for mode in ("same-folder", "fresh-folder"))
     return view["to_start"], same, fresh, view["pending_reports"]
+
+
+def end_output(trial, output=None):
+    """(the output folder, its other name) of a trial whose left worker is to be ended. The trial need not load for that:
+    its prompt or its files can be gone with the reports."""
+    trial = trial_file(trial)
+    if not _raw(trial):
+        specmod.load(trial)   # it says why the file cannot be read
+    written = os.path.abspath(output) if output else _output_name(trial)
+    return written if output else os.path.realpath(written), specmod.output_name(trial, written)
 
 
 def start_says(trial):

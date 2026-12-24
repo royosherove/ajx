@@ -107,6 +107,7 @@ func TestReportCalls(t *testing.T) {
 		{stages: "execute=interrupted", can: 2, cannot: 2},
 		{stages: "execute=done", more: `"execute":{"session_id":"s"}`, can: 3, cannot: 2},
 		{stages: "execute=done narrate=interrupted", more: `"execute":{"session_id":"s"}`, can: 3, cannot: 2},
+		{stages: "execute=done normalize=error narrate=done extract=done", more: `"execute":{"session_id":"s"},"journey_provenance":"unavailable"`, asks: "skipped: x", can: 3, cannot: 2},
 		{stages: "execute=done narrate=done", more: `"journey_provenance":"EDITORIAL"`, journey: true, can: 1, cannot: 1},
 		{stages: "execute=done narrate=done extract=error", more: `"journey_provenance":"EDITORIAL"`, journey: true, can: 1, cannot: 1},
 		{stages: "execute=done narrate=done extract=done", more: `"journey_provenance":"EDITORIAL"`, journey: true, asks: "failed: x", can: 1, cannot: 1},

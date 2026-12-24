@@ -1331,9 +1331,8 @@ def _end_left_worker(args):
         raise specmod.SpecError("--end-left-worker starts nothing, so it goes with no option but --output")
     if args.output == "":   # a script's unset variable
         raise specmod.SpecError("--output names no folder; give the output folder of that worker, or leave the option out")
-    spec = specmod.load(args.trial, cleanup_only=True, output=args.output)
-    out = spec["trial"]["output_dir"]
-    ended, failed = left_worker.end(out, spec["_output_name"], print)
+    out, name = consolemod.end_output(args.trial, args.output)
+    ended, failed = left_worker.end(out, name, print)
     if not ended and not failed:
         print(f"nothing to end: ajx knows of no worker that a killed ajx left at work for {out}")
     return 1 if failed else 0

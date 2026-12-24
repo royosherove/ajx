@@ -124,8 +124,10 @@ func (l LeftWorker) docker(args ...string) (said, problem string) {
 
 func (l LeftWorker) state() string {
 	state := util.RecordedWorker(l.Path)
-	// An owner that nobody asks looks once a second whether the last of it has ended.
-	for end := time.Now().Add(3 * time.Second); state == util.WorkerChildRuns && len(util.RecordedWorkerLeft(l.Path)) == 0 && time.Now().Before(end); {
+	// An owner that nobody asks looks once a second whether the last of it has ended,
+	// and gives no answer while it ends.
+	limits := map[string]time.Duration{util.WorkerChildRuns: 3 * time.Second, util.WorkerNotCertain: time.Second / 2}
+	for began := time.Now(); time.Since(began) < limits[state] && len(util.RecordedWorkerLeft(l.Path)) == 0; {
 		time.Sleep(100 * time.Millisecond)
 		state = util.RecordedWorker(l.Path)
 	}

@@ -83,9 +83,10 @@ def _docker(record, *args):
 
 
 def _state(path, record):
-    state, end = worker_owner.recorded_worker(path), time.monotonic() + 3
-    # An owner that nobody asks looks once a second whether the last of it has ended.
-    while state == worker_owner.CHILD_RUNS and not worker_owner.worker_left(path) and time.monotonic() < end:
+    state, began = worker_owner.recorded_worker(path), time.monotonic()
+    # An owner that nobody asks looks once a second whether the last of it has ended, and gives no answer while it ends.
+    limits = {worker_owner.CHILD_RUNS: 3, worker_owner.NOT_CERTAIN: 0.5}
+    while time.monotonic() < began + limits.get(state, 0) and not worker_owner.worker_left(path):
         time.sleep(0.1)
         state = worker_owner.recorded_worker(path)
     if state != worker_owner.HAS_ENDED or not _container(record):

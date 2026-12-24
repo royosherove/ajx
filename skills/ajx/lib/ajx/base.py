@@ -37,13 +37,17 @@ from .util import check_stop, child_env, end_session, fill, loads, now, read_jso
 def end_call(record, ctx=None):
     """End what the agent of a call left running (record: its launch record), before anybody looks at its folder. On a Mac
     it can miss a process that moved to a session of its own."""
-    if not os.path.lexists(record):
+    if not worker_owner.launched(record):   # the record can be gone with the reports: this ajx knows what it started
         return
     try:
+        if worker_owner.copied(record):   # the call belongs to the folder it was copied from, and may be at work there
+            os.unlink(record)
+            return
         if not worker_owner.stop_recorded(record) and worker_owner.names_left(record):
             say(ctx or {}, f"{Path(record).name.partition('.')[0]}: {worker_owner.unproven_reason(record)}")
     except (OSError, RuntimeError) as exc:
         tell_sign_in(f"ajx could not end all that the agent of a report call started ({exc}): it can still write into {os.path.dirname(record)}.")
+    worker_owner.forget_launch(record)
     try:
         os.unlink(record)
     except OSError:

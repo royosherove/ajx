@@ -750,6 +750,8 @@ type ProcessRecord struct {
 	Stopped bool   `json:"stopped"`
 	// Started tells the owner from a later process with its pid (ProcessStart).
 	Started string `json:"started,omitempty"`
+	// Record is where this record was written: another place shows a copy.
+	Record string `json:"record,omitempty"`
 	// Descendants is "none" when the owner had the system's word that no
 	// process of the worker is left, else "unproven".
 	Descendants string `json:"descendants,omitempty"`
@@ -1467,7 +1469,7 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 		os.Remove(dir)
 		return nil, errors.New("cannot identify worker launch host")
 	}
-	rec := ProcessRecord{Version: 1, Host: host, Token: hex.EncodeToString(nonce[:]), Socket: filepath.Join(dir, "control.sock")}
+	rec := ProcessRecord{Version: 1, Host: host, Token: hex.EncodeToString(nonce[:]), Socket: filepath.Join(dir, "control.sock"), Record: realPath(path)}
 	if err := writeProcessJSON(path, rec); err != nil {
 		os.Remove(dir)
 		return nil, err

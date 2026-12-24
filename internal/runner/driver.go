@@ -323,7 +323,8 @@ func ReportCalls(h plugin.Harness, state M, runDir string, toStart bool) int {
 		return 0 // no worker ran, so there is nothing to tell
 	}
 	calls, has := 0, told != "" && told != JourneyUnavailable && isFile(filepath.Join(runDir, "journey.md"))
-	if status("narrate") != "done" || told == JourneyUnavailable && isFile(filepath.Join(runDir, "telemetry.execute.json")) {
+	if status("narrate") != "done" || told == JourneyUnavailable &&
+		(status("normalize") != "done" || isFile(filepath.Join(runDir, "telemetry.execute.json"))) { // it is made again first
 		switch {
 		case !has || !strings.HasPrefix(told, "self-narrated"):
 			calls = 1

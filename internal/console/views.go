@@ -1007,7 +1007,7 @@ func outputView(sp M, out string, runs []M) M {
 		index = "index.html"
 	}
 	if sp != nil && blocker == nil {
-		calls = startCalls(sp, out, runs)
+		calls = startCalls(sp, runs)
 	}
 	return M{"dir": out, "short": Short(out), "exists": isDir(out), "started": len(started),
 		"planned": len(planned), "complete": len(done), "blocker": blocker, "blocker_kind": kind,
@@ -1018,7 +1018,7 @@ func outputView(sp M, out string, runs []M) M {
 // startCalls is every model call that a start can make, counted from what is on
 // record: the worker of each attempt that has none yet, the calls for its report,
 // and one that compares the attempts.
-func startCalls(sp M, out string, runs []M) M {
+func startCalls(sp M, runs []M) M {
 	demo := util.Get(sp, "reporter", "harness") == "console-demo"
 	for _, cell := range util.Maps(sp["cells"]) {
 		demo = demo && cell["harness"] == "console-demo"
@@ -1039,7 +1039,7 @@ func startCalls(sp M, out string, runs []M) M {
 			asks++
 		}
 	}
-	if asks > 1 && (owed > 0 || !isFile(filepath.Join(out, "synthesis", "clusters.json"))) {
+	if asks > 1 { // none is made when the kept one still fits
 		compares = 1
 	}
 	many := func(n int) string {
