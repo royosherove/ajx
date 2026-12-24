@@ -221,7 +221,12 @@ func TestCleanupEndsTheContainerAlsoWhenTheRunnerIsOutOfTheTrialFile(t *testing.
 		t.Fatal("no container is left")
 	}
 	path := util.S(r.Spec["path"])
-	text := strings.Replace(readFile(t, path), "[runner]\ntype = \"docker\"\nimage = \"img:1\"\nargs = [\"--name\", \"mine\"]\n", "", 1)
+	text := strings.Replace(readFile(t, path), "[runner]\ntype = \"docker\"\nimage = \"img:1\"\nargs = [\"--name\", \"mine\"]\n", "", 1) + "[env]\nDOCKER_HOST = \"unix:///another\"\n"
+	// That other docker knows nothing of the container, and is not believed.
+	other := strings.Replace(standInDocker, `case "$1" in`, "[ -z \"$DOCKER_HOST\" ] || { echo 'No such container' >&2; exit 1; }\ncase \"$1\" in", 1)
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(other), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
 		t.Fatal(err)
 	}

@@ -357,7 +357,8 @@ def as_ran(spec, cell, run_dir, state):
     any more, a sign-in, an adapter or a plugin that is gone, stays today's. With other values no cleanup command runs
     (refuse_values), and no check (Run._changed)."""
     made = specmod.as_today(spec, made_with(state, _planned_cell(spec["trial"]["output_dir"], cell["id"])))
-    if not made.get("harness"):   # nothing is on record
+    if not made.get("harness") or any(not isinstance(made.get(k), (str, type(None))) for k in ("harness", "auth", "environment", "agent_configuration")):
+        # nothing is on record, or a damaged one
         return spec, cell
     ran = dict(cell)
     for k in inputfiles.CONTRACT_KEYS:

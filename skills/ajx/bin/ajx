@@ -1473,6 +1473,8 @@ def cmd_status(args):
                     runner.Run(full, cell, rep, None, read_only=True)
                 except specmod.SpecError:
                     return True
+                except Exception:  # noqa: BLE001 - what only the other CLI can make, such as a date in the cell
+                    return False
         return False
 
     def named(text, run_id=None):

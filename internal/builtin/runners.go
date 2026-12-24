@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -130,6 +131,9 @@ var (
 
 var dockerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+// dockerPlace are the variables that choose the docker a command talks to.
+var dockerPlace = []string{"DOCKER_HOST", "DOCKER_CONTEXT"}
+
 func dockerRecordPath(ctx *plugin.Ctx) string {
 	return filepath.Join(ctx.RunDir, "runner.container.json")
 }
@@ -223,7 +227,13 @@ func (r *DockerRunner) PrepareWorker(ctx *plugin.Ctx, argv []string, env map[str
 	}
 	id := lines[len(lines)-1]
 	r.launchEnv = env
-	data, _ := json.Marshal(M{"id": id})
+	where := M{} // which docker: the trial can name another one by the time the container is ended
+	for _, name := range dockerPlace {
+		if env[name] != "" {
+			where[name] = env[name]
+		}
+	}
+	data, _ := json.Marshal(M{"id": id, "env": where})
 	if err := os.WriteFile(dockerRecordPath(ctx), append(data, '\n'), 0o600); err != nil {
 		_, _, _ = dockerCall(nil, 10*time.Second, env, "rm", "-f", "-v", id)
 		return nil, err
@@ -262,7 +272,8 @@ func (r *DockerRunner) StopWorker(ctx *plugin.Ctx) M {
 		return nil
 	}
 	var rec struct {
-		ID string `json:"id"`
+		ID  string            `json:"id"`
+		Env map[string]string `json:"env"`
 	}
 	if r.container != "" {
 		rec.ID, err = r.container, nil
@@ -276,6 +287,12 @@ func (r *DockerRunner) StopWorker(ctx *plugin.Ctx) M {
 	env := r.launchEnv
 	if env == nil { // a resume: the launch environment is rebuilt from the trial
 		env = util.ChildEnv(ctx.Env, ctx.UnsetEnv)
+		if rec.Env != nil {
+			for _, name := range dockerPlace {
+				delete(env, name)
+			}
+			maps.Copy(env, rec.Env)
+		}
 	}
 	deadline := time.Now().Add(DockerStopWait)
 	status, last := "gone", ""

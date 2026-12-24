@@ -255,7 +255,9 @@ class DockerRunnerStopTest(StandInDockerCase):
             state.pop(name, None)
         run.state_path.write_text(json.dumps(state))
         trial = self.root / "trial.toml"
-        trial.write_text(trial.read_text() + '[env]\nNEW = "value"\n[[teardown]]\nrun = "true"\n')
+        # Another docker, too: that one knows nothing of the container, and is not believed.
+        (self.docker / "docker").write_text(STAND_IN.replace('case "$1" in', '[ -z "$DOCKER_HOST" ] || { echo "No such container" >&2; exit 1; }\ncase "$1" in', 1))
+        trial.write_text(trial.read_text() + '[env]\nDOCKER_HOST = "unix:///another"\n[[teardown]]\nrun = "true"\n')
         spec = specmod.load(trial, cleanup_only=True)
         self.assertEqual(len(self.alive()), 1)
         with self.assertRaisesRegex(specmod.SpecError, "its cleanup was not run"):
