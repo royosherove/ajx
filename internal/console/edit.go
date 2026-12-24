@@ -375,6 +375,11 @@ var stopRecorded = util.StopRecordedProcess
 func releaseAbandoned(out string) {
 	records, _ := filepath.Glob(filepath.Join(out, "runs", "*", "execute.process.json"))
 	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { // one whose reports are gone, too
+		defer wg.Done()
+		runner.EndLeftWorkers(out, "", false, func(string) {})
+	}()
 	for _, record := range records {
 		state := readMap(filepath.Join(filepath.Dir(record), "state.json"))
 		if util.S(util.Get(state, "execute", "process_record")) == "" || runner.MadeElsewhere(filepath.Dir(record), state) {

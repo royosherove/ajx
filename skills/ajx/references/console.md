@@ -425,7 +425,9 @@ Tell the user what needs their decision, and that you cannot see the page live. 
   (`--quote ""`): exit code 2, nothing started.
 - **Name the number of agents before you ask.** `since` lists the attempts that `console start` starts
   a worker for in `output.to_start`, and those of `console again` in `output.run_again`. Each is paid
-  work, and so are the up to three model calls for each report.
+  work, and so are the up to three model calls for each report. `output.start_calls` counts every model
+  call that `console start` can make now, `text` in words, also when no agent starts and only a report
+  is finished, after a stop or after AJX was killed. Name that number too.
 - **Run a finished trial again when asked.** Use `ajx console again <trial> --same-folder` for one
   new comparable attempt for each worker, or `--fresh-folder` after changed settings, with `--plan`
   and `--quote`. The command prints what it starts. Attempts that were left before stay left:
@@ -456,7 +458,7 @@ Tell the user what needs their decision, and that you cannot see the page live. 
 | `messages_for_agent` | The user's messages you have not answered with a `--reply-to` note |
 | `plan` | The plan ID (`sha`) and its approval: `none`, `valid` or `stale`, `via` console or chat. `ready_to_start` says whether the trial is ready to start; when it is `false`, `not_ready` lists why (the setup is not checked for this plan, the last check failed or warned, there is no success check, the checks all run where the worker could change them, the trial file has an error, a run is in progress or its runner died, the output folder's lock is another machine's or cannot be read, the output folder blocks a start, the plan is too large to fingerprint). At most ten warnings or problems are quoted, each clipped. Tell the user these reasons; do not call the trial ready. Not every reason stops a start: the user can still start when the only reasons are a setup that is not checked or failed its last check (a start checks it again first), warnings, or the checks. `complete` only says that the plan can be fingerprinted for approval: it does not mean ready |
 | `readiness` | The last check's status, whether it covers the current plan, and its problems |
-| `process`, `runs`, `output` | What is running; each attempt's stage, model, `exit_code`, `stop_reason`, `error` and `could_not_start`, verification, cleanup, asks and report `files`; the output folder, its `pending_reports` and `unstarted` attempts, the attempts a start runs a worker for (`to_start`), and those `console again` would start (`run_again`: `same_folder`, `fresh_folder`) |
+| `process`, `runs`, `output` | What is running; each attempt's stage, model, `exit_code`, `stop_reason`, `error` and `could_not_start`, verification, cleanup, asks and report `files`; the output folder, its `pending_reports` and `unstarted` attempts, the attempts a start runs a worker for (`to_start`), the model calls it makes at most (`start_calls`: `workers`, `reports`, `compares` and `text`; `null` when a start is refused), and those `console again` would start (`run_again`: `same_folder`, `fresh_folder`) |
 | `console` | Whether the server is running, and its `url` and `results_url` |
 | `do_not` | Actions to avoid in the current state |
 
