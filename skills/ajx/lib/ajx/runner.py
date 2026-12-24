@@ -2069,6 +2069,8 @@ class Run(held_sign_in.Holder):
             self._refuse_when_held()
             self._leave_no_sign_in()
         self._watch_sign_ins()
+        if "setup_started" not in self.state:
+            self.state["commands_started"] = False  # its absence marks an older ajx
         self.state.setdefault("setup_started", False)  # on record: until it is true, this attempt can be prepared again
         # Unnamed random dirs: nothing in the path reveals an evaluation, a cell, or a sibling run.
         # The two folders that a copy of the sign-in can lie in have a root of their own.
@@ -2131,7 +2133,7 @@ class Run(held_sign_in.Holder):
         if problems and self.environment_profile:
             raise RuntimeError(f"environment authentication configuration is not ready: {'; '.join(problems)}")
         if self.environment_profile:
-            self.state["environment"] = self.runner.plan(ctx)
+            self.state["environment"], self.state["commands_started"] = self.runner.plan(ctx), True
             self.save()  # Durable ownership intent precedes any backend side effect.
             ctx = self.ctx()
             self.state["environment_report"] = self.runner.prepare(ctx)
@@ -2162,6 +2164,8 @@ class Run(held_sign_in.Holder):
             self.state["shell_values"] = values
         ctx["check_env"] = {**(ctx.get("check_env") or {}), check_truth.CHECK_MARK: check_truth.SETUP_MARK}
         if self.spec["preflight"]:  # same shell and env as verify/teardown: a run that cannot clean up never starts
+            self.state["commands_started"] = True
+            self.save()
             preflight = envcheck.run_preflight(self.spec["preflight"], ctx["workspace"], self._shell_env(ctx),
                                                stop_on_failure=True,
                                                executor=lambda cmd: (check_stop(), self._command(cmd, ctx))[1])
@@ -2180,7 +2184,7 @@ class Run(held_sign_in.Holder):
                 for cmd in self.spec["setup"]:
                     check_stop()  # a parallel run was stopped: start no further command
                     if not self.state.get("setup_started"):
-                        self.state["setup_started"] = True  # on disk first: a command can make something and then fail
+                        self.state["setup_started"] = self.state["commands_started"] = True  # on disk first: a command can make something and then fail
                         self.save()
                     res = self._command(cmd, ctx)
                     setup_results.append({k: res[k] for k in ("cmd", "exit_code", "timed_out", "started_at",
@@ -3181,6 +3185,12 @@ class Run(held_sign_in.Holder):
             self.save()
             return
         retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
+        if self.spec["teardown"] and self.state.get("commands_started") is False and self.status("prepare") == "error" \
+                and not self.state.get("setup_started") and not (self.run_dir / "preflight.json").exists():   # by an older ajx since
+            self.state["teardown"] = {"status": "ok", "commands": 0, "failed": [], "auth_errors": []}
+            self.log(f"[{self.run_id}] no command of this attempt was started, so there is nothing to clean up: no [[teardown]] command ran")
+            self.save()
+            return
         rerun = "repeats" if self._setup_cut() else "does not repeat"
         earlier = self.state.get("teardown")
         beside = self._strays()  # the stopped commands that run beside this cleanup
@@ -3215,6 +3225,11 @@ class Run(held_sign_in.Holder):
                 if self.spec["teardown"]:
                     with suppress(held_sign_in.SignInHeldError):   # before these commands: what they change is no agent's doing
                         self._refuse_when_held()
+                # The cleanup that belongs to a run goes on as ever: nobody is there to ask.
+                if self.spec["teardown"] and cleanup_only(self._wanted) and os.path.exists(ctx["workspace"]) and (why := waysback.leads_back(self.spec, ctx["workspace"], "teardown", (self.state.get("paths") or {}).get("workspace") or "")):
+                    raise RuntimeError(f"{why}; no [[teardown]] command was started, and what the task created may still exist. Set that right in "
+                                       f"{ctx['workspace']}, then `ajx run <trial> --runs {self.run_id} --stages {retry}`. Or remove yourself what was "
+                                       "made, and add --cleaned-by-hand to that command")
                 with self._trial_commands():
                     ran = self._teardown_commands(ctx, results)
         except OSError as exc:

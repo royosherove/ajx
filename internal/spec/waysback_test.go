@@ -219,3 +219,32 @@ func TestTheSetupsThatAjxPrintedBeforeGoOnWorking(t *testing.T) {
 		})
 	}
 }
+
+// The path that a workspace had before it was archived leads nowhere; the rest of the folder it lay in is not its own. A
+// name that is not UTF-8 is no crash.
+func TestAnArchivedWorkspaceDoesNotLeadToWhereItWas(t *testing.T) {
+	root := Resolve(t.TempDir())
+	sp := M{"path": root + "/t/trial.toml", "task": M{"fixture_dir": root + "/proj"}, "setup": []any{}, "trial": M{"output_dir": root + "/t/out", "workspace_root": root + "/proj/ws"}}
+	for name, place := range map[string]string{"archived/a": "ws/1", "archived/b": "ws/lib", "proj/n\xff": ""} {
+		dir := filepath.Join(root, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Skip(err) // a Mac takes no such name
+		}
+		text := "CMAKE_CACHEFILE_DIR:INTERNAL=" + filepath.Join(root, "proj", place, "b") + "\nCMAKE_HOME_DIRECTORY:INTERNAL=" + filepath.Join(root, "proj", place) + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "CMakeCache.txt"), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(root+"/proj/ws/lib", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if why := LeadsBack(sp, root+"/archived/a", "teardown", root+"/proj/ws/1"); why != "" {
+		t.Error(why)
+	}
+	if why := LeadsBack(sp, root+"/archived/b", "teardown", root+"/proj/ws/1"); why == "" {
+		t.Error("a folder beside the workspace is taken for it")
+	}
+	if found := StartingFiles(sp); len(found) != 1 {
+		t.Errorf("found %+v", found)
+	}
+}

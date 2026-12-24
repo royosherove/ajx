@@ -186,10 +186,12 @@ A full path into the fixture in `go.mod`, `go.work`, `Cargo.toml`, `.cargo/confi
 stops the start too: write the path as seen from the project. AJX looks again
 after `[[setup]]`. But where a command would write into the user's folder, no `[[setup]]` and no
 `[[teardown]]` starts either: a place to install in that lies there, a source outside the fixture,
-`build.ninja`, a preset. A full path into the
-fixture in `.env`, a compose file, a hand-written `Makefile` or `config.mk` and the like, an
+`build.ninja`, a preset. A build or a cargo target behind a link that leads out of the fixture
+counts as one in the fixture. A full path into the fixture in any other text file of up to 8 MB
+(one warning for all of them; logs, caches and reports are left out), an
 editable install of a folder outside the fixture, and an active environment
-outside it that has the project installed in editable mode, get a warning only.
+outside it that has the project installed in editable mode, get a warning only. A path inside
+a program is not seen.
 Do not ask the user to supply fictional records you can construct from the brief.
 Record the product version source without inspecting defects or solving the task.
 
