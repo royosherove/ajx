@@ -30,7 +30,7 @@ class ClosedFolderTests(unittest.TestCase):
             root = Path(tmp) / "root"
             root.mkdir()
             for mode, other, want in ((0o755, False, 0o700), (0o1777, False, 0o700), (0o755, True, 0o711), (0o750, False, 0o700),
-                                      (0o2750, False, 0o755), (0o2775, False, 0o750), (0o2777, False, 0o700)):
+                                      (0o2775, False, 0o750), (0o2777, False, 0o700)):
                 with self.subTest(root=oct(mode), other=other):
                     root.chmod(mode)
                     self.assertEqual(closed_folder.mode_in(root, other), want)
@@ -41,6 +41,24 @@ class ClosedFolderTests(unittest.TestCase):
             (root / "link").symlink_to(tmp)
             with self.assertRaises(OSError):
                 closed_folder.make(root / "link", 0o700)
+
+    def test_who_can_get_to_a_folder(self):
+        with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
+            os.chown(tmp, -1, os.getegid())   # on a Mac it has the group of the folder above
+            for mode, want in ((0o755, (True, True)), (0o750, (False, True)), (0o700, (False, False)), (0o2750, (False, False))):
+                os.chmod(tmp, mode)
+                self.assertEqual(closed_folder.admits(tmp), want, oct(mode))
+
+    def test_files_beside_a_deeper_workspace_are_said(self):
+        with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
+            os.chmod(tmp, 0o755)
+            (Path(tmp) / "0123456789").mkdir()
+            self.assertEqual(closed_folder.deeper(tmp), "")
+            (Path(tmp) / "lib").mkdir()
+            self.assertIn("a path such as ../lib does not lead", closed_folder.deeper(tmp))
+            for mode in (0o1777, 0o700):
+                os.chmod(tmp, mode)
+                self.assertEqual(closed_folder.deeper(tmp), "")
 
     def test_an_open_workspace_is_said(self):
         with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:   # every user can get there; TMPDIR on a Mac is closed

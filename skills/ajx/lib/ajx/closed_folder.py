@@ -11,17 +11,19 @@ _SUDO_USER = re.compile(r"(?:-[ABbEeHiKklNnPSsVv]*u=?|--user(?:=|$))(.*)")
 _SUDO_VALUE = re.compile(r"-[ABbEeHiKklNnPSsVv]*[gpCDhRrtTU]|--(?:group|prompt|close-from|chdir|host|chroot|role|type|command-timeout|other-user)")
 _SWITCHES = {"su", "runuser", "gosu", "su-exec", "setuidgid"}
 _SSH = {"ssh", "slogin", "autossh"}
-_SSH_USER = re.compile(r"(?:ssh://)?([^@/=]+)@[^@]+|-l(.+)|(?:-o)?User=(.+)")
+_SSH_HOST = re.compile(r"(?:ssh://)?([^@/]+)@")
+_SSH_VALUE = re.compile(r"-[46AaCfGgKkNnqsTtVvXxYyM]*([BbcDEeFIiJLlmOoPpQRSWw])(.*)")
 _CONTAINERS = {"docker", "podman", "nerdctl", "kubectl", "oc", "devcontainer"}
 _MOUNTS_IT = re.compile(r"\{workspace\}:|(?:source|src)=\{workspace\}")
-_AS_USER = re.compile(r"--uid(?:=.*)?|User=.+|--property=User=.+|--reuid(?:=.*)?|--userspec(?:=.*)?")
+_AS_USER = re.compile(r"(?:--uid|User|--property=User|--reuid|--userspec)(?:=([^:]*).*)?")
 
 
 def admits(folder):
-    """Who can get to folder, by the modes of it and of all folders above it: (others, group). others: every user of the
-    machine. group: only one that a person chose for a folder on the way (not their own first group, which on a Mac is
-    everybody's)."""
-    others, group, at = True, False, os.path.realpath(folder)
+    """Who can get to folder, by the modes of it and of all folders above it: (others, more). others: every user of the
+    machine. more: somebody whom no person chose: every user, or the caller's own first group, which on a Mac is
+    everybody's. Without more a folder in there needs no closing: the way to it is closed, or open only to a group that a
+    person chose."""
+    others, more, at = True, True, os.path.realpath(folder)
     while True:
         try:
             info = os.stat(at)
@@ -30,17 +32,15 @@ def admits(folder):
         # one of somebody else: its owner is another user who gets in
         if info and info.st_uid in (0, os.geteuid()) and not info.st_mode & 0o001:
             others = False
-            group = group or bool(info.st_mode & 0o010 and (info.st_gid != os.getegid() or info.st_mode & stat.S_ISGID))
+            more = more and bool(info.st_mode & 0o010 and info.st_gid == os.getegid() and not info.st_mode & stat.S_ISGID)
         if at == os.path.dirname(at):
-            return others, group and not others
+            return others, more
         at = os.path.dirname(at)
 
 
 def mode_in(root, other_user):
     """The mode of the folder above a workspace in root. other_user: the trial runs something as another user, who must
     get through."""
-    if admits(root)[1]:
-        return 0o755   # root itself says who gets in
     if other_user:
         return 0o711   # its random names cannot be listed
     try:
@@ -98,13 +98,20 @@ def switches_user(text, me, prefix):
             if another(at(k)):
                 return name
         elif name in ("setpriv", "systemd-run", "chroot"):
-            if any(map(_AS_USER.fullmatch, words[i + 1:])):
-                return name
-        elif prefix and name in _SSH:
             for k in range(i + 1, len(words)):
-                found = _SSH_USER.fullmatch(words[k])
-                if words[k] == "-l" and another(at(k + 1)) or found and another("".join(filter(None, found.groups()))):
+                if (found := _AS_USER.fullmatch(words[k])) and another(found[1] or at(k + 1)):
                     return name
+        elif prefix and name in _SSH:
+            k = i + 1
+            while at(k).startswith("-"):
+                if found := _SSH_VALUE.fullmatch(at(k)):
+                    k += not found[2]
+                    value = found[2] or at(k)
+                    if found[1] == "l" and another(value) or found[1] == "o" and value.startswith("User=") and another(value[5:]):
+                        return name
+                k += 1
+            if (found := _SSH_HOST.match(at(k))) and another(found[1]):
+                return name
         elif prefix and name in _CONTAINERS and not _MOUNTS_IT.search(text):
             return name
     return ""
@@ -123,13 +130,28 @@ def other_user(spec, cell, profile):
             return program, "runner.prefix"
     if not isinstance(conf, dict) or conf.get("type") != "docker":
         argv = ((spec.get("adapters") or {}).get(cell.get("harness")) or {}).get("execute") or []
-        if program := switches_user(" ".join(map(str, argv)) if isinstance(argv, list) else "", me, True):
+        if program := switches_user(" ".join(map(str, argv)) if isinstance(argv, list) else "", me, False):
             return program, f"[adapters.{cell['harness']}]"
     for key in ("setup", "preflight", "verify", "teardown"):
         for cmd in spec.get(key) or []:
             if program := switches_user(str(cmd.get("run") or ""), me, False):
                 return program, f"[[{key}]]"
     return "", ""
+
+
+def deeper(root):
+    """Files beside the workspaces, which `../x` does not reach from a workspace that lies one folder deeper: a
+    workspace_root in the person's project. A folder that everybody can write to, such as /tmp, is not one."""
+    try:
+        mode, names = os.stat(root).st_mode, sorted(os.listdir(root))
+    except OSError:
+        return ""
+    beside = [name for name in names if not name.startswith(".") and not re.fullmatch("[0-9a-f]{10}", name)]
+    if mode & 0o002 or not beside or not admits(root)[1]:
+        return ""
+    return (f"other users of this machine can enter trial.workspace_root ({root}), so each workspace lies one folder deeper in it, in a closed "
+            f"one: a path such as ../{beside[0]} does not lead from the workspace to what is in that folder. When the work needs such a "
+            "path, close the folder, or one above it, to others (chmod o-rwx,g-rwx): the workspaces then lie directly in it")
 
 
 def warning(spec, cell, profile):

@@ -1,6 +1,7 @@
 package spec
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,10 +17,11 @@ var (
 	sudoValue    = regexp.MustCompile(`^(?:-[ABbEeHiKklNnPSsVv]*[gpCDhRrtTU]|--(?:group|prompt|close-from|chdir|host|chroot|role|type|command-timeout|other-user))$`)
 	switches     = map[string]bool{"su": true, "runuser": true, "gosu": true, "su-exec": true, "setuidgid": true}
 	sshLike      = map[string]bool{"ssh": true, "slogin": true, "autossh": true}
-	sshUser      = regexp.MustCompile(`^(?:(?:ssh://)?([^@/=]+)@[^@]+|-l(.+)|(?:-o)?User=(.+))$`)
+	sshHost      = regexp.MustCompile(`^(?:ssh://)?([^@/]+)@`)
+	sshValue     = regexp.MustCompile(`^-[46AaCfGgKkNnqsTtVvXxYyM]*([BbcDEeFIiJLlmOoPpQRSWw])(.*)$`)
 	containerCLI = map[string]bool{"docker": true, "podman": true, "nerdctl": true, "kubectl": true, "oc": true, "devcontainer": true}
 	mountsIt     = regexp.MustCompile(`\{workspace\}:|(?:source|src)=\{workspace\}`)
-	asUser       = regexp.MustCompile(`^(?:--uid(?:=.*)?|User=.+|--property=User=.+|--reuid(?:=.*)?|--userspec(?:=.*)?)$`)
+	asUser       = regexp.MustCompile(`^(?:--uid|User|--property=User|--reuid|--userspec)(?:=([^:]*).*)?$`)
 )
 
 // switchesUser names the program in text that starts something as another user
@@ -69,16 +71,29 @@ func switchesUser(text, me string, prefix bool) string {
 			}
 		case name == "setpriv" || name == "systemd-run" || name == "chroot":
 			for k := i + 1; k < len(words); k++ {
-				if asUser.MatchString(words[k]) {
+				if m := asUser.FindStringSubmatch(words[k]); m != nil && another(util.OrStr(m[1], at(k+1))) {
 					return name
 				}
 			}
 		case prefix && sshLike[name]:
-			for k := i + 1; k < len(words); k++ {
-				m := sshUser.FindStringSubmatch(words[k])
-				if words[k] == "-l" && another(at(k+1)) || m != nil && another(m[1]+m[2]+m[3]) {
+			k := i + 1
+			for ; strings.HasPrefix(at(k), "-"); k++ {
+				m := sshValue.FindStringSubmatch(at(k))
+				if m == nil {
+					continue
+				}
+				value := m[2]
+				if value == "" {
+					k++
+					value = at(k)
+				}
+				user, isUser := strings.CutPrefix(value, "User=")
+				if m[1] == "l" && another(value) || m[1] == "o" && isUser && another(user) {
 					return name
 				}
+			}
+			if m := sshHost.FindStringSubmatch(at(k)); m != nil && another(m[1]) {
+				return name
 			}
 		case prefix && containerCLI[name] && !mountsIt.MatchString(text):
 			return name
@@ -107,7 +122,7 @@ func OtherUser(sp, cell M) (program, where string) {
 	}
 	if adapter := util.S(cell["harness"]); conf["type"] != "docker" {
 		argv := util.Strings(util.Get(sp, "adapters", adapter, "execute"))
-		if program := switchesUser(strings.Join(argv, " "), me, true); program != "" {
+		if program := switchesUser(strings.Join(argv, " "), me, false); program != "" {
 			return program, "[adapters." + adapter + "]"
 		}
 	}
@@ -119,6 +134,32 @@ func OtherUser(sp, cell M) (program, where string) {
 		}
 	}
 	return "", ""
+}
+
+var workspaceName = regexp.MustCompile(`^[0-9a-f]{10}$`)
+
+// deeperWorkspace: there are files beside the workspaces, which `../x` does not
+// reach from a workspace that lies one folder deeper: a workspace_root in the
+// person's project. A folder that everybody can write to, such as /tmp, is not one.
+func deeperWorkspace(sp M) string {
+	root := util.S(util.Get(sp, "trial", "workspace_root"))
+	st, err := os.Stat(root)
+	if err != nil || st.Mode().Perm()&0o002 != 0 {
+		return ""
+	}
+	entries, _ := os.ReadDir(root)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".") || workspaceName.MatchString(e.Name()) {
+			continue
+		}
+		if _, more := util.Admits(root); !more {
+			return ""
+		}
+		return fmt.Sprintf("other users of this machine can enter trial.workspace_root (%s), so each workspace lies one folder deeper in it, in a closed "+
+			"one: a path such as ../%s does not lead from the workspace to what is in that folder. When the work needs such a "+
+			"path, close the folder, or one above it, to others (chmod o-rwx,g-rwx): the workspaces then lie directly in it", root, e.Name())
+	}
+	return ""
 }
 
 // openWorkspace warns of a workspace that other users of the machine can read.

@@ -15,21 +15,25 @@ import (
 // skills/ajx/lib/ajx/closed_folder.py.
 
 // Admits says who can get to folder, by the modes of it and of all folders above
-// it. others: every user of the machine. group: only one that a person chose for
-// a folder on the way (not their own first group, which on a Mac is everybody's).
-func Admits(folder string) (others, group bool) {
-	others = true
+// it. others: every user of the machine. more: somebody whom no person chose: every
+// user, or the caller's own first group, which on a Mac is everybody's. Without
+// more a folder in there needs no closing: the way to it is closed, or open only
+// to a group that a person chose.
+func Admits(folder string) (others, more bool) {
+	others, more = true, true
 	for dir := RealPath(folder); ; dir = filepath.Dir(dir) {
 		if st, err := os.Stat(dir); err == nil {
 			own, ok := st.Sys().(*syscall.Stat_t)
 			mine := ok && (own.Uid == 0 || int(own.Uid) == os.Geteuid()) // else its owner is another user who gets in
 			if mine && st.Mode().Perm()&0o001 == 0 {
 				others = false
-				group = group || st.Mode().Perm()&0o010 != 0 && (int(own.Gid) != os.Getegid() || st.Mode()&fs.ModeSetgid != 0)
+				if st.Mode().Perm()&0o010 == 0 || int(own.Gid) != os.Getegid() || st.Mode()&fs.ModeSetgid != 0 {
+					more = false
+				}
 			}
 		}
 		if dir == filepath.Dir(dir) {
-			return others, group && !others
+			return others, more
 		}
 	}
 }
@@ -37,9 +41,6 @@ func Admits(folder string) (others, group bool) {
 // ClosedMode is the mode of the folder above a workspace in root. otherUser: the
 // trial runs something as another user, who must get through.
 func ClosedMode(root string, otherUser bool) fs.FileMode {
-	if _, group := Admits(root); group {
-		return 0o755 // root itself says who gets in
-	}
 	if otherUser {
 		return 0o711 // its random names cannot be listed
 	}

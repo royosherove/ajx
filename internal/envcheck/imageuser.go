@@ -3,7 +3,9 @@ package envcheck
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
@@ -45,13 +47,16 @@ func ImageUserProblem(ctx context.Context, sp, cell M, workspace string) (warnin
 	security, _ := ask("info", "--format", "{{.SecurityOptions}}")
 	rootless := strings.Contains(security, "rootless") // root in there is the caller out here, and nobody else is
 	name, group, _ := strings.Cut(user, ":")
-	if name == "" || name == "root" || name == "0" {
+	asRoot := func() (string, string, bool) {
 		if rootless || os.Geteuid() == 0 {
 			return "", "", true
 		}
 		return fmt.Sprintf("the worker in image %s runs as root, so its files belong to root: a check that writes there or asks git "+
 			"can be refused, and right work then counts as failed. Put %s under [runner], if its agent can work as that user",
 			image, spec.RunAsYou()), "", true
+	}
+	if name == "" || name == "root" || name == "0" {
+		return asRoot()
 	}
 	if strings.Contains(security, "name=userns") {
 		return "", "", true // shortcut: which ids a remapping daemon gives is not looked up
@@ -64,6 +69,9 @@ func ImageUserProblem(ctx context.Context, sp, cell M, workspace string) (warnin
 	if !ok {
 		return "", "", false
 	}
+	if uid == 0 { // by another name
+		return asRoot()
+	}
 	cure := spec.RunAsYou()
 	if rootless {
 		cure = `"--user", "0:0" in args`
@@ -74,32 +82,81 @@ func ImageUserProblem(ctx context.Context, sp, cell M, workspace string) (warnin
 			groups = nil
 		}
 	}
-	if folder.mayWrite(uid, groups) {
+	where := folder.closed(uid, groups)
+	if where == "" {
 		return "", "", true
 	}
-	return fmt.Sprintf("the worker in image %s works as user %s, who cannot write in the workspace, so right work counts as failed. Put %s "+
-			"under [runner], if its agent can work as that user", image, user, cure),
-		fmt.Sprintf("the worker's container worked as user %s, who cannot write in the workspace (cure: %s under [runner])", user, cure), true
+	return fmt.Sprintf("the worker in image %s works as user %s, who cannot write in %s, so right work can count as failed. Put %s "+
+			"under [runner], if its agent can work as that user", image, user, where, cure),
+		fmt.Sprintf("the worker's container worked as user %s, who cannot write in %s (cure: %s under [runner])", user, where, cure), true
 }
 
-type folderOwner struct{ uid, gid, mode int }
+// folderOwner is a workspace, or the starting files that will be one: whose it is then.
+type folderOwner struct {
+	path          string
+	uid, gid      int
+	mode          int
+	startingFiles bool
+}
 
-// mayWrite: the one class of rights that counts lets the user make files there.
-func (f folderOwner) mayWrite(uid int, groups []int) bool {
-	bits := f.mode
-	if uid == f.uid {
-		bits >>= 6
-	} else if slices.Contains(groups, f.gid) {
-		bits >>= 3
+const looksAt = 20000 // files; more would hold a run up
+
+// closed names what the caller can write and that user cannot: the workspace, or
+// the first such file or folder in it; "" for nothing. Of the three classes of rights
+// one counts.
+func (f folderOwner) closed(uid int, groups []int) string {
+	refused := func(owner, gid, mode, need int) bool {
+		if mode>>6&need != need { // nor can the owner
+			return false
+		}
+		if uid == owner {
+			mode >>= 6
+		} else if slices.Contains(groups, gid) {
+			mode >>= 3
+		}
+		return mode&need != need
 	}
-	return bits&0o3 == 0o3
+	if refused(f.uid, f.gid, f.mode, 0o3) {
+		return "the workspace"
+	}
+	if uid == f.uid || f.path == "" {
+		return ""
+	}
+	found, seen := "", 0
+	_ = filepath.WalkDir(f.path, func(path string, d fs.DirEntry, err error) error {
+		if seen++; seen > looksAt {
+			return filepath.SkipAll
+		}
+		if err != nil || d.Type()&fs.ModeSymlink != 0 || path == f.path {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		owner, gid, need := f.uid, f.gid, 0o2
+		if own, ok := info.Sys().(*syscall.Stat_t); ok && !f.startingFiles {
+			owner, gid = int(own.Uid), int(own.Gid)
+		}
+		if d.IsDir() {
+			need = 0o3
+		} else if info.Mode().Perm()&0o077 == 0 { // private on purpose, as a key is
+			return nil
+		}
+		if refused(owner, gid, int(info.Mode().Perm()), need) {
+			rel, _ := filepath.Rel(f.path, path)
+			found = util.ShellQuote(rel) + " in the workspace"
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found
 }
 
 var changesRights = regexp.MustCompile(`\b(chmod|chown|chgrp|setfacl|install)\b`)
 
 // workspaceOwner: whose the workspace is. ok is false when a setup command that
 // did not run yet can change it.
-// shortcut: only the folder itself is looked at, not each file in it.
 func workspaceOwner(sp M, workspace string) (folderOwner, bool) {
 	mode := 0o700
 	if workspace == "" {
@@ -108,14 +165,15 @@ func workspaceOwner(sp M, workspace string) (folderOwner, bool) {
 				return folderOwner{}, false
 			}
 		}
-		if fixture := util.S(util.Get(sp, "task", "fixture_dir")); fixture != "" {
+		fixture := util.S(util.Get(sp, "task", "fixture_dir"))
+		if fixture != "" {
 			st, err := os.Stat(fixture)
 			if err != nil {
 				return folderOwner{}, false
 			}
 			mode = int(st.Mode().Perm())
 		}
-		return folderOwner{os.Geteuid(), os.Getegid(), mode}, true
+		return folderOwner{fixture, os.Geteuid(), os.Getegid(), mode, true}, true
 	}
 	st, err := os.Stat(workspace)
 	if err != nil {
@@ -125,7 +183,7 @@ func workspaceOwner(sp M, workspace string) (folderOwner, bool) {
 	if !ok {
 		return folderOwner{}, false
 	}
-	return folderOwner{int(own.Uid), int(own.Gid), int(st.Mode().Perm())}, true
+	return folderOwner{workspace, int(own.Uid), int(own.Gid), int(st.Mode().Perm()), false}, true
 }
 
 // added are the values of --group-add.
@@ -141,8 +199,8 @@ func added(args []string) (groups []string) {
 }
 
 // containerIDs are the numbers of a user, which can be known only inside the
-// image, as Docker reads them from its two files. A container is made for that,
-// never started, and removed.
+// image, as Docker reads them from its two files. A container shows them and goes by
+// itself. ok is false for a name that Docker or ajx does not find.
 func containerIDs(ask func(...string) (string, bool), image, name, group string, more []string) (uid int, groups []int, ok bool) {
 	uid, nameErr := strconv.Atoi(name)
 	numbers := nameErr == nil && group != ""
@@ -157,22 +215,13 @@ func containerIDs(ask func(...string) (string, bool), image, name, group string,
 	if numbers {
 		return uid, groups, true
 	}
-	id, ok := ask("create", "--pull", "never", "--network", "none", image, "true")
-	if !ok || id == "" {
-		return 0, nil, false
-	}
-	lines := strings.Split(id, "\n") // after what Docker may warn of
-	id = lines[len(lines)-1]
-	defer func() {
-		_, _ = util.Output(context.Background(), []string{"docker", "rm", "-f", "-v", id}, 10*time.Second, nil)
-	}()
 	table := func(path string) (rows [][]string) {
-		text, ok := ask("cp", "-L", id+":"+path, "-")
+		text, ok := ask("run", "--rm", "--pull", "never", "--network", "none", "--user", "0:0", "--entrypoint", "cat", image, path)
 		if !ok {
-			return nil
+			return nil // the image has no such file, or not even cat
 		}
-		for _, line := range strings.Split(text, "\n") { // in a tar: a head with zeros stands before the first line
-			if row := strings.Split(line[strings.LastIndexByte(line, 0)+1:], ":"); len(row) >= 4 {
+		for _, line := range strings.Split(text, "\n") {
+			if row := strings.Split(line, ":"); len(row) >= 4 {
 				rows = append(rows, row)
 			}
 		}

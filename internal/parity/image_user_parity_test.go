@@ -9,16 +9,13 @@ import (
 )
 
 // dockerWithUser is a stand-in docker whose image has a user: it answers what ajx
-// asks before a worker starts, and notes what it was asked. As the real one, cp
-// gives a tar: zeros stand before the first line.
+// asks before a worker starts, and notes what it was asked.
 const dockerWithUser = `#!/bin/sh
 echo "$*" >> HERE/asked
 case "$1 $2" in
 "image inspect") cat HERE/user ;;
 info*) cat HERE/security ;;
-create*) echo made ;;
-cp*) printf 'head\0\0'; case "$3" in */passwd) cat HERE/passwd ;; *) cat HERE/group ;; esac ;;
-rm*) ;;
+run*) for file; do :; done; cat HERE/${file##*/} ;;
 *) echo 1 ;;
 esac
 `
@@ -33,14 +30,18 @@ func TestParityImageUserThatCannotWrite(t *testing.T) {
 	cure := fmt.Sprintf(`"--user", "%d:%d" in args`, uid, gid)
 	for _, c := range []struct {
 		name, user, args, more string
-		mode                   os.FileMode
+		mode, file             os.FileMode
 		want                   string // "" for no word
 	}{
-		{name: "a number", user: "54321", want: "works as user 54321, who cannot write in the workspace, so right work counts as failed. Put " + cure},
+		{name: "a number", user: "54321", want: "works as user 54321, who cannot write in the workspace, so right work can count as failed. Put " + cure},
 		{name: "a name", user: "app", want: "works as user app, who cannot write"},
 		{name: "a name in args", args: `"--user=app"`, want: "works as user app, who cannot write"},
 		{name: "a number that the image does not know", user: "999", mode: 0o775, want: "works as user 999, who cannot write"},
 		{name: "a group without the right", user: "team", want: "works as user team, who cannot write"},
+		{name: "a file in an open folder", user: "app", mode: 0o777, file: 0o644, want: "who cannot write in a.txt in the workspace"},
+		{name: "a private file in an open folder", user: "app", mode: 0o777, file: 0o600},
+		{name: "a folder that nobody can write", user: "app", mode: 0o555},
+		{name: "root by another name", user: "toor", want: "runs as root"},
 		{name: "root", user: "", want: "runs as root, so its files belong to root"},
 		{name: "root by number", user: "0:0", want: "runs as root"},
 		{name: "rootless Docker and a user", user: "app", more: "[name=rootless]", want: `Put "--user", "0:0" in args`},
@@ -58,16 +59,20 @@ func TestParityImageUserThatCannotWrite(t *testing.T) {
 			put(t, dir+"bin/docker", strings.ReplaceAll(dockerWithUser, "HERE/", dir))
 			put(t, dir+"user", c.user+"\n")
 			put(t, dir+"security", c.more+"\n")
-			put(t, dir+"passwd", fmt.Sprintf("root:x:0:0::/:/bin/sh\napp:x:54321:54321::/:/bin/sh\nteam:x:54322:54322::/:/bin/sh\nme:x:%d:54323::/:/bin/sh\n", uid))
-			put(t, dir+"group", fmt.Sprintf("root:x:0:\nus:x:%d:other,team\n", gid))
+			put(t, dir+"passwd", fmt.Sprintf("root:x:0:0::/:/bin/sh\ntoor:x:0:0::/:/bin/sh\napp:x:54321:54321::/:/bin/sh\nteam:x:54322:54322::/:/bin/sh\nme:x:%d:54323::/:/bin/sh", uid))
+			put(t, dir+"group", fmt.Sprintf("root:x:0:\nus:x:%d:other,team", gid))
 			if c.mode == 0 {
 				c.mode = 0o755
 			}
-			for path, mode := range map[string]os.FileMode{"bin/docker": 0o755, "fixture": c.mode} {
+			if c.file == 0 {
+				c.file = 0o666
+			}
+			for path, mode := range map[string]os.FileMode{"bin/docker": 0o755, "fixture": c.mode, "fixture/a.txt": c.file} {
 				if err := os.Chmod(dir+path, mode); err != nil {
 					t.Fatal(err)
 				}
 			}
+			t.Cleanup(func() { _ = os.Chmod(dir+"fixture", 0o755) }) // so that it can be removed
 			said := map[string]string{}
 			for _, which := range []string{"py", "go"} {
 				out, _ := output(t, which, dir, "PATH="+dir+"bin:"+os.Getenv("PATH"), "doctor", "trial.toml")
@@ -77,8 +82,8 @@ func TestParityImageUserThatCannotWrite(t *testing.T) {
 					}
 				}
 				asked, _ := os.ReadFile(dir + "asked")
-				if strings.Count(string(asked), "create ") != strings.Count(string(asked), "rm -f -v made") {
-					t.Errorf("%s left a container: %s", which, asked)
+				if strings.Contains(string(asked), "create ") || strings.Count(string(asked), "run ") != strings.Count(string(asked), "run --rm ") {
+					t.Errorf("%s can leave a container: %s", which, asked)
 				}
 			}
 			if said["go"] != said["py"] || c.want == "" && said["go"] != "" || !strings.Contains(said["go"], c.want) {

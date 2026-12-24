@@ -267,6 +267,9 @@ func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 			continue
 		}
 		texts := []string{openWorkspace(sp, c)}
+		if EnvironmentFor(sp, c) == nil {
+			texts = append(texts, deeperWorkspace(sp))
+		}
 		if prefix != nil {
 			texts = append([]string{prefix.Warning(), tokenWarning(sp, c), workspaceInRepository(sp)}, texts...)
 		}

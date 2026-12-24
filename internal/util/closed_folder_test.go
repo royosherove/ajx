@@ -22,8 +22,7 @@ func TestClosedModeFollowsTheFolderAround(t *testing.T) {
 		{0o755, false, 0o700},
 		{0o777 | fs.ModeSticky, false, 0o700},
 		{0o755, true, 0o711},
-		{0o750, false, 0o700}, // the caller's own first group: on a Mac, everybody
-		{0o750 | fs.ModeSetgid, false, 0o755},
+		{0o750, false, 0o700},
 		{0o775 | fs.ModeSetgid, false, 0o750},
 		{0o777 | fs.ModeSetgid, false, 0o700},
 	} {
@@ -47,6 +46,16 @@ func TestClosedModeFollowsTheFolderAround(t *testing.T) {
 		}
 		if err := os.Remove(path); err != nil {
 			t.Fatal(err)
+		}
+	}
+	others, more := Admits(top)
+	for mode, want := range map[fs.FileMode][2]bool{0o755: {others, more}, 0o750: {false, more}, // the caller's own first group: on a Mac, everybody
+		0o700: {}, 0o750 | fs.ModeSetgid: {}} {
+		if err := os.Chmod(top, mode); err != nil {
+			t.Fatal(err)
+		}
+		if o, m := Admits(top); o != want[0] || m != want[1] {
+			t.Errorf("%v admits %v %v, want %v", mode, o, m, want)
 		}
 	}
 	link := filepath.Join(top, "link")

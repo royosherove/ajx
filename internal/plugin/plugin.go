@@ -54,6 +54,7 @@ type Ctx struct {
 	AgentConfiguration        M    // prepared manifest (ctx["agent_configuration"]); nil until prepared
 	StageName                 string
 	WatchStdout               io.Writer            // given all standard output of a ContextShell command; may be nil
+	Pulled                    func()               // the docker runner has the worker's image, and has not started it; may be nil
 	LeftRunning               func(*util.Leftover) // given what a host command left running; nil leaves it alone
 	Git                       *util.GitRules       // for host commands of an environment profile after the worker; may be nil
 	Stray                     func(util.Stray)     // given what is left of a host command that was stopped; may be nil

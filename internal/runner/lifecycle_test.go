@@ -1001,7 +1001,9 @@ func TestCancelDuringExecuteStopsWorkerTearsDownAndArchives(t *testing.T) {
 func waitWorkspaceFile(root, name string, d time.Duration) string {
 	deadline := time.Now().Add(d)
 	for time.Now().Before(deadline) {
-		matches, _ := filepath.Glob(filepath.Join(root, "*", "*", name))
+		matches, _ := filepath.Glob(filepath.Join(root, "*", name))
+		deeper, _ := filepath.Glob(filepath.Join(root, "*", "*", name)) // where others can get to root
+		matches = append(matches, deeper...)
 		for _, m := range matches {
 			if waitFile(m, 0) {
 				return filepath.Dir(m)

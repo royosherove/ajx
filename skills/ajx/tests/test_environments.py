@@ -1516,7 +1516,7 @@ auth = "none"
                 self.addCleanup(proc.stdout.close)
                 self.addCleanup(proc.kill)
                 deadline = time.monotonic() + 90
-                while len(list((root / "ws").glob("*/*/started"))) < attempts and time.monotonic() < deadline:
+                while len(list((root / "ws").rglob("started"))) < attempts and time.monotonic() < deadline:
                     time.sleep(0.1)
                 for _ in range(presses):
                     os.killpg(proc.pid, signal.SIGINT)  # as a terminal does: the whole foreground group

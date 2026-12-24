@@ -709,7 +709,10 @@ func (r *Run) stagePrepare() error {
 		r.State["setup_started"] = false // on record: until it is true, this attempt can be prepared again
 	}
 	// Unnamed random dirs: nothing in the path reveals an evaluation, a cell, or a sibling run.
-	keys := []string{"workspace_parent", "config_dir", "cache_dir", "workspace"}
+	keys := []string{"config_dir", "cache_dir", "workspace"}
+	if _, more := util.Admits(root); more && r.EnvironmentProfile == nil {
+		keys = append([]string{"workspace_parent"}, keys...)
+	}
 	signInRoot := root // of the two folders that a copy of the sign-in can lie in
 	if r.Auth != nil && r.Auth.Base().StagesSignIn {
 		var err error
@@ -721,7 +724,9 @@ func (r *Run) stagePrepare() error {
 	for _, k := range keys {
 		paths[k] = resolvePath(filepath.Join(root, randHex()))
 	}
-	paths["workspace"] = filepath.Join(util.S(paths["workspace_parent"]), randHex())
+	if parent := util.S(paths["workspace_parent"]); parent != "" {
+		paths["workspace"] = filepath.Join(parent, randHex())
+	}
 	paths["config_dir"] = resolvePath(filepath.Join(signInRoot, randHex()))
 	if r.EnvironmentProfile != nil {
 		keys = append(keys, "home_dir")
@@ -791,8 +796,17 @@ func (r *Run) stagePrepare() error {
 				return err
 			}
 		}
-		if err := copyTree(fixture, workspace, leaveOut); err != nil {
+		into := workspace
+		if r.EnvironmentProfile != nil { // it is closed itself then, and never open before that
+			into = filepath.Join(util.S(paths["cache_dir"]), "workspace")
+		}
+		if err := copyTree(fixture, into, leaveOut); err != nil {
 			return err
+		}
+		if into != workspace {
+			if err := errors.Join(os.Chmod(into, 0o700), os.Rename(into, workspace)); err != nil {
+				return err
+			}
 		}
 		if err := spec.OwnCopy(r.Spec, workspace, r.EnvironmentProfile == nil); err != nil {
 			return err
@@ -1101,7 +1115,7 @@ func (r *Run) stagePrepare() error {
 
 // imageUser records whether the user of the docker runner's image can work in
 // the workspace, and gives the words for it. Before the first pull of the image
-// nobody can tell: then it is asked again after the worker.
+// nobody can tell: then it is asked again after the pull (plugin.Ctx.Pulled).
 func (r *Run) imageUser(ctx *plugin.Ctx) string {
 	if r.EnvironmentProfile != nil || r.Runner.Name() != "docker" {
 		return ""
@@ -1191,6 +1205,13 @@ func (r *Run) stageExecute() error {
 		model = pyStr(r.Cell["model"])
 	}
 	r.Log(fmt.Sprintf("[%s] executing task with %s model=%s", r.RunID, r.Harness.Name(), model))
+	ctx.Pulled = func() { // no image, no answer in prepare
+		if _, asked := r.State["image_user_problem"]; !asked {
+			if warning := r.imageUser(ctx); warning != "" {
+				r.Log(fmt.Sprintf("[%s] env warning: %s", r.RunID, warning))
+			}
+		}
+	}
 	// Record what we can before launching so a crash mid-run still leaves a findable session.
 	planned := r.Harness.Plan(ctx)
 	requested := M{}
@@ -1260,11 +1281,6 @@ func (r *Run) stageExecute() error {
 	}
 	if executeErr == nil {
 		r.noteWorkerLeft()
-		if _, asked := r.State["image_user_problem"]; !asked {
-			if warning := r.imageUser(ctx); warning != "" {
-				r.Log(fmt.Sprintf("[%s] env warning: %s", r.RunID, warning))
-			}
-		}
 	}
 	if lost := envcheck.OutputLost(r.State); lost != "" {
 		r.Log(fmt.Sprintf("[%s] %s", r.RunID, lost))

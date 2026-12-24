@@ -28,11 +28,17 @@ check the account after a cloud trial.
 ## Who can read a workspace
 
 A workspace holds copies of your starting files with the modes they have, and
-`trial.workspace_root` is `/tmp` when you set nothing. So AJX makes each workspace
-inside a folder that only you can enter, and closes the copy in the reports too.
-Other users of the machine cannot read them, also with `--keep-workspace`. The
-copies that `validate` and `doctor` make lie in closed folders as well. Containers
-that have the workspace mounted are not affected, whatever user they run as.
+`trial.workspace_root` is `/tmp` when you set nothing. Where other users of the
+machine can get to that folder, AJX makes each workspace inside one more folder
+that only you can enter, and closes the copy in the reports too. They cannot read
+the files, also with `--keep-workspace`. The copies that `validate` and `doctor`
+make lie in closed folders as well. Containers that have the workspace mounted are
+not affected, whatever user they run as.
+
+The workspace then lies one folder deeper, so `../x` does not lead to files that
+you keep in `workspace_root`. `validate`, `doctor` and `run` say so when there are
+such files. Close that folder, or one above it, to others, and the workspaces lie
+directly in it.
 
 It stays open, or open to some, in these cases:
 
@@ -50,8 +56,9 @@ It stays open, or open to some, in these cases:
 - An attempt that an older AJX made, while its own checks or cleanup are still owed.
 
 When something that AJX cannot see works as another user, such as a script that
-calls `sudo -u`, or a database or web server that reads files of the workspace
-itself, it is refused ("Permission denied"). Set `workspace_root` to a folder
+calls `sudo -u`, a database or web server that reads files of the workspace
+itself, or a running container of another user that has all of `workspace_root`
+mounted, it is refused ("Permission denied"). Set `workspace_root` to a folder
 that only you and that user's group can enter, or open the workspace yourself with
 `[[setup]] run = "chmod a+x .."`.
 

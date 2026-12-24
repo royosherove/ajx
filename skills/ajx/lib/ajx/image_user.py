@@ -2,6 +2,7 @@
 workspace. (Go: internal/envcheck/imageuser.go.)"""
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -39,12 +40,16 @@ def problem(spec, cell, workspace):
     security = _ask("info", "--format", "{{.SecurityOptions}}") or ""
     rootless = "rootless" in security   # root in there is the caller out here, and nobody else is
     name, _, group = user.partition(":")
-    if name in ("", "root", "0"):
+
+    def as_root():
         if rootless or os.geteuid() == 0:
             return "", "", True
         return (f"the worker in image {image} runs as root, so its files belong to root: a check that writes there or asks git "
                 f"can be refused, and right work then counts as failed. Put {specmod.run_as_you()} under [runner], if its agent "
                 "can work as that user"), "", True
+
+    if name in ("", "root", "0"):
+        return as_root()
     if "name=userns" in security:
         return "", "", True   # shortcut: which ids a remapping daemon gives is not looked up
     owner = _workspace_owner(spec, workspace)
@@ -54,34 +59,71 @@ def problem(spec, cell, workspace):
     if not ids:
         return "", "", False
     uid, groups = ids
+    if uid == 0:   # by another name
+        return as_root()
     cure = specmod.run_as_you()
     if rootless:
         cure, uid, groups = '"--user", "0:0" in args', -1, [os.getegid()] if 0 in groups else []
-    if _may_write(owner, uid, groups):
+    where = _closed(owner, uid, groups)
+    if not where:
         return "", "", True
-    return (f"the worker in image {image} works as user {user}, who cannot write in the workspace, so right work counts as failed. "
+    return (f"the worker in image {image} works as user {user}, who cannot write in {where}, so right work can count as failed. "
             f"Put {cure} under [runner], if its agent can work as that user",
-            f"the worker's container worked as user {user}, who cannot write in the workspace (cure: {cure} under [runner])", True)
+            f"the worker's container worked as user {user}, who cannot write in {where} (cure: {cure} under [runner])", True)
 
 
-def _may_write(owner, uid, groups):
-    """The one class of rights that counts lets the user make files there."""
-    own, gid, mode = owner
-    bits = mode >> 6 if uid == own else mode >> 3 if gid in groups else mode
-    return bits & 0o3 == 0o3
+_LOOKS_AT = 20000   # files; more would hold a run up
+
+
+def _closed(owner, uid, groups):
+    """What the caller can write and that user cannot: the workspace, or the first such file or folder in it; "" for
+    nothing. Of the three classes of rights one counts."""
+    top, own, own_group, mode, starting_files = owner
+
+    def refused(of, gid, mode, need):
+        if mode >> 6 & need != need:   # nor can the owner
+            return False
+        return (mode >> 6 if uid == of else mode >> 3 if gid in groups else mode) & need != need
+
+    if refused(own, own_group, mode, 0o3):
+        return "the workspace"
+    if uid == own or not top:
+        return ""
+    seen, folders = 1, [str(top)]
+    while folders:   # as the Go CLI walks: by name, each folder before what is in it
+        at = folders.pop()
+        try:
+            if at != str(top):
+                seen += 1
+                if seen > _LOOKS_AT:
+                    return ""
+                info = os.lstat(at)
+                if stat.S_ISLNK(info.st_mode):
+                    continue
+                if not stat.S_ISDIR(info.st_mode) and not info.st_mode & 0o077:   # private on purpose, as a key is
+                    continue
+                of, gid = (own, own_group) if starting_files else (info.st_uid, info.st_gid)
+                if refused(of, gid, info.st_mode, 0o3 if stat.S_ISDIR(info.st_mode) else 0o2):
+                    return f"{shlex.quote(os.path.relpath(at, top))} in the workspace"
+                if not stat.S_ISDIR(info.st_mode):
+                    continue
+            folders += [os.path.join(at, name) for name in sorted(os.listdir(at), key=os.fsencode, reverse=True)]
+        except OSError:
+            continue
+    return ""
 
 
 def _workspace_owner(spec, workspace):
-    """(uid, gid, mode) of the workspace. None when a setup command that did not run yet can change it.
-    shortcut: only the folder itself is looked at, not each file in it."""
+    """(path, uid, gid, mode, starting_files) of the workspace, or of the starting files that will be one: whose it is then.
+    None when a setup command that did not run yet can change it."""
     try:
         if workspace:
             info = os.stat(workspace)
-            return info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)
+            return workspace, info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode), False
         if any(_CHANGES_RIGHTS.search(str(cmd.get("run") or "")) for cmd in spec.get("setup") or []):
             return None
         fixture = spec["task"].get("fixture_dir")
-        return os.geteuid(), os.getegid(), stat.S_IMODE(os.stat(fixture).st_mode) if fixture else 0o700
+        return fixture, os.geteuid(), os.getegid(), stat.S_IMODE(os.stat(fixture).st_mode) if fixture else 0o700, True
     except OSError:
         return None
 
@@ -98,30 +140,22 @@ def _number(text):
 
 def _container_ids(image, name, group, more):
     """(uid, groups) of a user, which can be known only inside the image, as Docker reads them from its two files. A
-    container is made for that, never started, and removed."""
+    container shows them and goes by itself."""
     if group and all(_number(one) >= 0 for one in (name, group, *more)):
         return int(name), [int(one) for one in (group, *more)]
-    made = _ask("create", "--pull", "never", "--network", "none", image, "true")
-    if not made:
-        return None
-    made = made.splitlines()[-1]   # after what Docker may warn of
 
-    def table(path):   # in a tar: a head with zeros stands before the first line
-        text = _ask("cp", "-L", f"{made}:{path}", "-") or ""
-        rows = [line.rpartition("\0")[2].split(":") for line in text.split("\n")]
-        return [row for row in rows if len(row) >= 4]
+    def table(path):   # None from _ask: the image has no such file, or not even cat
+        text = _ask("run", "--rm", "--pull", "never", "--network", "none", "--user", "0:0", "--entrypoint", "cat", image, path) or ""
+        return [row for row in (line.split(":") for line in text.split("\n")) if len(row) >= 4]
 
-    try:
-        uid, groups = _number(name), [0]   # of a number that the image does not know
-        for row in table("/etc/passwd"):
-            if row[0] == name or uid >= 0 and row[2] == name:
-                name, uid, groups = row[0], _number(row[2]), [_number(row[3])]
-                break
-        if uid < 0:
-            return None   # Docker refuses that user itself
-        known = table("/etc/group")
-    finally:
-        _ask("rm", "-f", "-v", made)
+    uid, groups = _number(name), [0]   # of a number that the image does not know
+    for row in table("/etc/passwd"):
+        if row[0] == name or uid >= 0 and row[2] == name:
+            name, uid, groups = row[0], _number(row[2]), [_number(row[3])]
+            break
+    if uid < 0:
+        return None   # Docker or ajx does not find that name
+    known = table("/etc/group")
 
     def named(one):
         return next((_number(row[2]) for row in known if row[0] == one), _number(one))

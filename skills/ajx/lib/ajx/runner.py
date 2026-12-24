@@ -2047,9 +2047,13 @@ class Run(held_sign_in.Holder):
         # Unnamed random dirs: nothing in the path reveals an evaluation, a cell, or a sibling run.
         # The two folders that a copy of the sign-in can lie in have a root of their own.
         sign_in_root = util.sign_in_root(self.spec) if envcheck.stages_sign_in(self.auth) else root
-        paths = {"workspace_parent": str((root / _rand()).resolve()), "config_dir": str((sign_in_root / _rand()).resolve()),
+        paths = {"config_dir": str((sign_in_root / _rand()).resolve()),
                  "cache_dir": str((root / _rand()).resolve())}
-        paths["workspace"] = os.path.join(paths["workspace_parent"], _rand())
+        workspace = str((root / _rand()).resolve())
+        if closed_folder.admits(root)[1] and not self.environment_profile:
+            paths = {"workspace_parent": workspace, **paths}
+            workspace = os.path.join(workspace, _rand())
+        paths["workspace"] = workspace
         if self.environment_profile:
             paths["home_dir"] = str((sign_in_root / _rand()).resolve())
             self.state["environment_contract_sha256"] = self.contract_sha256
@@ -2083,7 +2087,14 @@ class Run(held_sign_in.Holder):
             leave_out = specmod.fixture_filter(self.spec, paths["workspace"])
             if self.environment_profile:
                 environment_fixture(self.spec, paths["workspace"])
-            shutil.copytree(self.spec["task"]["fixture_dir"], paths["workspace"], dirs_exist_ok=True, ignore=leave_out)
+            into = paths["workspace"]
+            if self.environment_profile:   # it is closed itself then, and never open before that
+                into = os.path.join(paths["cache_dir"], "workspace")
+                os.mkdir(into, 0o700)
+            shutil.copytree(self.spec["task"]["fixture_dir"], into, dirs_exist_ok=True, ignore=leave_out)
+            if into != paths["workspace"]:
+                os.chmod(into, 0o700)
+                os.rename(into, paths["workspace"])
             owncopy.own_copy(self.spec, paths["workspace"], links=not self.environment_profile)
             self.state["fixture_in_git"] = util.in_repository(self.spec["task"]["fixture_dir"])
         ctx = self.ctx()
@@ -2218,7 +2229,7 @@ class Run(held_sign_in.Holder):
 
     def _image_user(self, ctx):
         """Record whether the user of the docker runner's image can work in the workspace, and give the words for it. Before
-        the first pull of the image nobody can tell: then it is asked again after the worker."""
+        the first pull of the image nobody can tell: then it is asked again after the pull (_image_pulled)."""
         if self.environment_profile or self.runner.name != "docker":
             return ""
         warning, beside, known = image_user.problem(self.spec, self.cell, str(ctx["workspace"]))
@@ -2226,6 +2237,10 @@ class Run(held_sign_in.Holder):
         if known:
             self.state["image_user_problem"] = beside
         return warning
+
+    def _image_pulled(self, ctx):
+        if "image_user_problem" not in self.state and (warning := self._image_user(ctx)):
+            self.log(f"[{self.run_id}] env warning: {warning}")
 
     def _prepare_auth(self, ctx):
         """Note the files that the auth profile puts into the attempt's folders: its own cleanup can fail."""
@@ -2291,6 +2306,7 @@ class Run(held_sign_in.Holder):
                                             "reason": "the workspace was gone before the worker started"}
             raise
         self.log(f"[{self.run_id}] executing task with {self.harness.name} model={self.cell.get('model') or 'harness default'}")
+        ctx["pulled"] = lambda: self._image_pulled(ctx)
         # Record what we can before launching so a crash mid-run still leaves a findable session.
         planned = self.harness.plan(ctx) or {}
         self.worker_ran = True
@@ -2327,8 +2343,6 @@ class Run(held_sign_in.Holder):
         if not Path(ctx["workspace"]).exists() and not self._swept(ctx["workspace"]):
             self.state["execute"]["removed_workspace"] = True  # by the worker itself: nothing of its work holds
         self._note_worker_left()
-        if "image_user_problem" not in self.state and (warning := self._image_user(ctx)):
-            self.log(f"[{self.run_id}] env warning: {warning}")
         if lost := envcheck.output_lost(self.state):
             self.log(f"[{self.run_id}] {lost}")
         self.save()
@@ -2699,8 +2713,9 @@ class Run(held_sign_in.Holder):
             raise RuntimeError(f"the saved files cannot be put back to {home}, where the attempt worked ({problem})")
 
     def _make_workspace_parent(self):
-        """Make the folder that keeps other users of the machine out of the workspace. (An attempt of an older ajx has
-        none.)"""
+        """Make the folder that keeps other users of the machine out of the workspace. (There is none where
+        nobody else can get to workspace_root, with an environment profile, which closes the workspace itself, and in an
+        attempt of an older ajx.)"""
         parent = self.state["paths"].get("workspace_parent")
         if not parent:
             os.makedirs(os.path.dirname(self.state["paths"]["workspace"]), exist_ok=True)
@@ -2723,7 +2738,7 @@ class Run(held_sign_in.Holder):
         with suppress(OSError):
             info = os.lstat(path)
             if not stat.S_ISDIR(info.st_mode) or not info.st_mode & 0o077 \
-                    or closed_folder.admits(self.run_dir.parent)[1]:   # the output folder itself says who gets in
+                    or not closed_folder.admits(self.run_dir.parent)[1]:   # the output folder itself says who gets in
                 return
             self.state["workspace_mode"] = info.st_mode & 0o777
             self.save()   # first: a cut in between must not lose it

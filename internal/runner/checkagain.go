@@ -84,7 +84,8 @@ func (r *Run) workspaceHome() error {
 }
 
 // makeWorkspaceParent makes the folder that keeps other users of the machine out
-// of the workspace. (An attempt of an older ajx has none.)
+// of the workspace. (There is none where nobody else can get to workspace_root, with
+// an environment profile, which closes the workspace itself, and in an attempt of an older ajx.)
 func (r *Run) makeWorkspaceParent() error {
 	parent := util.S(r.paths()["workspace_parent"])
 	if parent == "" {
@@ -112,7 +113,7 @@ func (r *Run) closeWorkspace(path string) {
 	if err != nil || !st.IsDir() || st.Mode().Perm()&0o077 == 0 {
 		return
 	}
-	if _, group := util.Admits(filepath.Dir(r.RunDir)); group { // the output folder itself says who gets in
+	if _, more := util.Admits(filepath.Dir(r.RunDir)); !more { // the output folder itself says who gets in
 		return
 	}
 	r.State["workspace_mode"] = int64(st.Mode().Perm())
