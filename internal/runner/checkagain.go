@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -75,13 +76,13 @@ func (r *Run) closesSaved() bool {
 // closeWorkspace closes the folder of a workspace that goes into the reports,
 // where no closed folder is above it. openWorkspace gives it its mode back.
 func (r *Run) closeWorkspace(path string) {
-	st, err := os.Lstat(path)
-	if err != nil || !st.IsDir() || st.Mode().Perm()&0o077 == 0 || !r.closesSaved() {
+	var st syscall.Stat_t // the setgid bit is part of the mode
+	if syscall.Lstat(path, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFDIR || st.Mode&0o077 == 0 || !r.closesSaved() {
 		return
 	}
-	r.State["workspace_mode"] = int64(st.Mode().Perm())
+	r.State["workspace_mode"] = int64(st.Mode & 0o7777)
 	_ = r.save() // first: a cut in between must not lose it
-	if os.Chmod(path, st.Mode().Perm()&^0o077) != nil && strings.HasPrefix(path, r.RunDir) {
+	if syscall.Chmod(path, uint32(st.Mode)&0o7700) != nil && strings.HasPrefix(path, r.RunDir) {
 		r.Log(fmt.Sprintf("[%s] %s belongs to another user, so ajx cannot close it to other users of this machine. "+
 			"To close it: `%s`, then `chmod 700 %s`", r.RunID, path, r.takeBack(path), util.ShellQuote(path)))
 	}
@@ -89,40 +90,59 @@ func (r *Run) closeWorkspace(path string) {
 
 func (r *Run) openWorkspace(path string) {
 	if mode := util.Int(r.State["workspace_mode"], 0); mode != 0 {
-		_ = os.Chmod(path, os.FileMode(mode)&0o777)
+		_ = syscall.Chmod(path, uint32(mode)&0o7777)
 	}
 }
 
-// openArchived gives the saved workspace the modes of the starting files again while
-// checks or a cleanup that are still owed run in it: a container of another user can
-// need them. Its run folder is closed meanwhile, or, for a trial that plainly works as
-// another user, not: that one must get in. back ends it, also what a killed ajx left.
-func (r *Run) openArchived() (back func()) {
+// openArchived gives the workspace the modes of the starting files again while checks or
+// a cleanup that are still owed run in it, when another user needs them there: one in a
+// container that a command starts, or one that the trial plainly works as. For a container
+// the run folder is closed meanwhile. closeArchived ends it.
+// shortcut: only the text of the commands is read, not a script that they start.
+func (r *Run) openArchived() {
 	saved := util.S(r.archived()["workspace"])
-	if util.Int(r.State["workspace_mode"], 0) == 0 || !strings.HasPrefix(saved, r.RunDir) || !isDir(saved) {
-		return func() {}
+	if saved == "" { // an ajx was killed while it moved it: it is still in its closed folder
+		r.openWorkspace(util.S(r.paths()["workspace"]))
+		return
 	}
-	if other, _ := spec.OtherUser(r.Spec, r.Cell); other == "" {
-		var st syscall.Stat_t // the setgid bit stays
-		err := syscall.Stat(r.RunDir, &st)
-		if err == nil && r.State["run_dir_mode"] == nil {
-			r.State["run_dir_mode"] = int64(st.Mode & 0o7777)
-			err = r.save() // first: a cut in between must not lose it
+	if util.Int(r.State["workspace_mode"], 0) == 0 || !strings.HasPrefix(saved, r.RunDir) || !isDir(saved) {
+		return
+	}
+	other, _ := spec.OtherUser(r.Spec, r.Cell)
+	if other == "" && !slices.ContainsFunc(append(util.Maps(r.Spec["verify"]), util.Maps(r.Spec["teardown"])...), func(cmd M) bool {
+		return asksContainer.MatchString(util.S(cmd["run"]))
+	}) {
+		return
+	}
+	var st syscall.Stat_t
+	if syscall.Stat(r.RunDir, &st) != nil {
+		return
+	}
+	if r.State["run_dir_mode"] == nil {
+		r.State["run_dir_mode"] = int64(st.Mode & 0o7777)
+		if r.save() != nil { // first: a cut in between must not lose it
+			delete(r.State, "run_dir_mode")
+			return
 		}
-		if err == nil {
-			err = syscall.Chmod(r.RunDir, uint32(st.Mode)&0o7700)
-		}
-		if err != nil {
-			return func() {}
-		}
+	}
+	if other == "" && syscall.Chmod(r.RunDir, uint32(st.Mode)&0o7700) != nil {
+		return
 	}
 	r.openWorkspace(saved)
-	return func() {
-		r.closeWorkspace(saved)
-		if mode := util.Int(r.State["run_dir_mode"], 0); mode != 0 && syscall.Chmod(r.RunDir, uint32(mode)&0o7777) == nil {
-			delete(r.State, "run_dir_mode")
-			_ = r.save()
-		}
+}
+
+var asksContainer = regexp.MustCompile(`\b(docker|podman|nerdctl|devcontainer)\b`)
+
+// closeArchived ends openArchived, also that of an ajx that was killed.
+func (r *Run) closeArchived() {
+	mode := util.Int(r.State["run_dir_mode"], 0)
+	if mode == 0 {
+		return
+	}
+	r.closeWorkspace(util.S(r.archived()["workspace"]))
+	if syscall.Chmod(r.RunDir, uint32(mode)&0o7777) == nil {
+		delete(r.State, "run_dir_mode")
+		_ = r.save()
 	}
 }
 

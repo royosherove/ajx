@@ -1328,7 +1328,8 @@ func (r *Run) stageVerify() (err error) {
 			r.stopCheckLeftovers()
 		}
 	}()
-	defer r.openArchived()()
+	r.openArchived()
+	defer r.closeArchived()
 	ctx := r.Ctx()
 	ctx.LeftRunning = func(left *util.Leftover) { r.checkLeftovers = append(r.checkLeftovers, left) }
 	first, refusal := r.checkAgain()
@@ -1614,7 +1615,8 @@ func (r *Run) ownCleanupDone() bool {
 
 func (r *Run) stageTeardown() error {
 	defer r.stopCheckLeftovers() // also when it is cut: the archive moves the workspace next
-	defer r.openArchived()()
+	r.openArchived()
+	defer r.closeArchived()
 	if r.teardownSettled() {
 		r.Log(fmt.Sprintf("[%s] teardown is confirmed and its environment is released; nothing is repeated", r.RunID))
 		return nil

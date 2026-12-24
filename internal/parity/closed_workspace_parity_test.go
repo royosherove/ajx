@@ -143,13 +143,13 @@ func TestParityWorkspaceIsClosedToOtherUsers(t *testing.T) {
 	}
 }
 
-// TestParityOwedChecksFindTheFirstModes: the saved workspace is closed. Checks that
-// are still owed find the modes of the starting files in it; the run folder is closed
-// meanwhile, and has its own mode again after them.
+// TestParityOwedChecksFindTheFirstModes: the saved workspace is closed. Owed checks
+// that start a container find the modes of the starting files in it; the run folder is
+// closed meanwhile, and has its own mode again after them, also when ajx is killed then.
 func TestParityOwedChecksFindTheFirstModes(t *testing.T) {
 	for _, order := range [][3]string{{"py", "go"}, {"go", "py"}, {"py", "go", "other disk"}, {"go", "py", "other disk"}} {
 		t.Run(strings.Join(order[:], " "), func(t *testing.T) {
-			dir := printedTrial(t, "touch x", "ls -ld . .. | cut -c1-10 > HERE/seen; test -e HERE/second || { touch HERE/at; sleep 30; }", "", "")
+			dir := printedTrial(t, "touch x", ": docker; ls -ld . .. | cut -c1-10 > HERE/seen; test -e HERE/second || { touch HERE/at; sleep 30; }", "", "")
 			open := openPlace(t, dir)
 			data, _ := os.ReadFile(dir + "trial.toml")
 			text := strings.Replace(string(data), "[[teardown]]\nrun = ''''''\n", "", 1)
@@ -177,6 +177,18 @@ func TestParityOwedChecksFindTheFirstModes(t *testing.T) {
 				t.Errorf("saved with %o", modeOf(t, saved))
 			}
 			runDir := modeOf(t, filepath.Dir(saved))
+			_ = os.Remove(dir + "at")
+			cmd = startCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis")
+			appears(t, dir+"at")
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			if modeOf(t, filepath.Dir(saved)) != 0o700 || modeOf(t, saved) != 0o755 {
+				t.Error("not as it is while a check runs")
+			}
+			runCLI(t, order[1], dir, "run", "trial.toml", "--no-synthesis", "--stages", "normalize")
+			if modeOf(t, filepath.Dir(saved)) != runDir || modeOf(t, saved) != 0o700 {
+				t.Error("a killed ajx left it, and the next one did not end it")
+			}
 			put(t, dir+"second", "")
 			r := runCLI(t, order[1], dir, "run", "trial.toml", "--no-synthesis")
 			if seen, _ := os.ReadFile(dir + "seen"); string(seen) != "drwxr-xr-x\ndrwx------\n" {

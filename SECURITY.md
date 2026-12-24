@@ -32,10 +32,8 @@ A workspace holds copies of your starting files with the modes they have, and
 machine can get to that folder, AJX makes each workspace inside one more folder
 that only you can enter, and closes the copy in the reports too. They cannot read
 the files, also with `--keep-workspace`. The copies that `validate` and `doctor`
-make lie in closed folders as well. While checks or a cleanup that are still owed
-run in a saved workspace, AJX closes the folder of that run instead, and gives it
-its mode back after them. Containers that have the workspace mounted are not
-affected, whatever user they run as.
+make lie in closed folders as well. Containers that have the workspace mounted are
+not affected, whatever user they run as.
 
 The workspace then lies one folder deeper, so `../x` does not lead to files that
 you keep in `workspace_root`, nor `../../x` to those beside it. `validate`,
@@ -57,6 +55,12 @@ It stays open, or open to some, in these cases:
 - A saved workspace that a container gave to another user (`chown`), where AJX may
   not change it. The run says so, with the command that closes it.
 - An attempt that an older AJX made.
+- A saved workspace while owed checks or a cleanup that name `docker`, `podman`,
+  `nerdctl` or `devcontainer` run in it: a container of another user can need its
+  modes. AJX closes the folder of that run meanwhile, but a user who prepared for
+  it (who held the saved folder open since before) can still read it then. In other
+  owed commands the workspace stays closed, so a container of another user that only
+  a script of yours starts is refused there.
 
 When something that AJX cannot see works as another user, such as a script that
 calls `sudo -u`, a database or web server that reads files of the workspace

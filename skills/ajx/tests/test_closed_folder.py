@@ -7,12 +7,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables; no real agent program)
-from ajx import closed_folder  # noqa: E402
+from ajx import closed_folder, runner  # noqa: E402
 
 CASES = json.loads((HERE / "fixtures" / "other-user.json").read_text())["cases"]
 
@@ -70,6 +71,17 @@ class ClosedFolderTests(unittest.TestCase):
             self.assertEqual(closed_folder.warning(spec, {}, {"backend": "local"}), "")
             os.chmod(tmp, 0o750)
             self.assertEqual(closed_folder.warning(spec, {}, None), "")
+
+    def test_a_full_disk_does_not_keep_the_saved_workspace_open(self):
+        def full():
+            raise OSError(28, "No space left on device")
+        with tempfile.TemporaryDirectory() as tmp:
+            saved = os.path.join(tmp, "workspace")
+            os.mkdir(saved)
+            os.chmod(saved, 0o755)
+            run = SimpleNamespace(state={}, run_dir=Path(tmp), save=full, _closes_saved=lambda: True)
+            runner.Run._close_workspace(run, saved)
+            self.assertEqual((os.stat(saved).st_mode & 0o777, run.state), (0o700, {"workspace_mode": 0o755}))
 
 
 if __name__ == "__main__":

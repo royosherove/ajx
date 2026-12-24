@@ -1341,6 +1341,9 @@ def _move_tree(src, dst, closed=False):
     return True
 
 
+_ASKS_CONTAINER = re.compile(r"\b(docker|podman|nerdctl|devcontainer)\b")
+
+
 def _rename_own_tree(src, dst):
     """Rename a tree ajx itself put in the run folder. macOS refuses to rename a folder its owner
     may not write, also inside one parent, and a copy has the original's mode: rename it writable,
@@ -2688,10 +2691,11 @@ class Run(held_sign_in.Holder):
             if not stat.S_ISDIR(info.st_mode) or not info.st_mode & 0o077 \
                     or not self._closes_saved():
                 return
-            self.state["workspace_mode"] = info.st_mode & 0o777
-            self.save()   # first: a cut in between must not lose it
+            self.state["workspace_mode"] = stat.S_IMODE(info.st_mode)
+            with suppress(OSError):   # no room: it is closed all the same
+                self.save()   # first: a cut in between must not lose it
             try:
-                os.chmod(path, info.st_mode & 0o700)
+                os.chmod(path, info.st_mode & 0o7700)
             except OSError:
                 if path.startswith(str(self.run_dir)):
                     self.log(f"[{self.run_id}] {path} belongs to another user, so ajx cannot close it to other users of this machine. "
@@ -2704,32 +2708,41 @@ class Run(held_sign_in.Holder):
 
     @contextmanager
     def _archived_open(self):
-        """Give the saved workspace the modes of the starting files again while checks or a cleanup that are still owed
-        run in it: a container of another user can need them. Its run folder is closed meanwhile, or, for a trial that
-        plainly works as another user, not: that one must get in. The end also ends what a killed ajx left."""
+        """Give the workspace the modes of the starting files again while checks or a cleanup that are still owed run in
+        it, when another user needs them there: one in a container that a command starts, or one that the trial plainly
+        works as. For a container the run folder is closed meanwhile.
+        shortcut: only the text of the commands is read, not a script that they start."""
         saved = (self.state.get("archived") or {}).get("workspace") or ""
-        opened = bool(self.state.get("workspace_mode")) and saved.startswith(str(self.run_dir)) and os.path.isdir(saved)
-        if opened and not closed_folder.other_user(self.spec, self.cell, self.environment_profile)[0]:
-            try:
-                now_mode = stat.S_IMODE(os.stat(self.run_dir).st_mode)   # the setgid bit stays
-                if "run_dir_mode" not in self.state:
-                    self.state["run_dir_mode"] = now_mode
-                    self.save()   # first: a cut in between must not lose it
-                os.chmod(self.run_dir, now_mode & 0o7700)
-            except OSError:
-                opened = False
-        if opened:
-            self._open_workspace(saved)
+        if not saved:   # an ajx was killed while it moved it: it is still in its closed folder
+            self._open_workspace((self.state.get("paths") or {}).get("workspace") or "")
+        elif self.state.get("workspace_mode") and saved.startswith(str(self.run_dir)) and os.path.isdir(saved):
+            other = closed_folder.other_user(self.spec, self.cell, self.environment_profile)[0]
+            if other or any(_ASKS_CONTAINER.search(str(cmd.get("run") or "")) for cmd in [*self.spec["verify"], *self.spec["teardown"]]):
+                with suppress(OSError):
+                    mode = stat.S_IMODE(os.stat(self.run_dir).st_mode)
+                    if "run_dir_mode" not in self.state:
+                        self.state["run_dir_mode"] = mode
+                        try:
+                            self.save()   # first: a cut in between must not lose it
+                        except OSError:
+                            del self.state["run_dir_mode"]
+                            raise
+                    if not other:
+                        os.chmod(self.run_dir, mode & 0o7700)
+                    self._open_workspace(saved)
         try:
             yield
         finally:
-            if opened:
-                self._close_workspace(saved)
-                if mode := self.state.get("run_dir_mode"):
-                    with suppress(OSError):
-                        os.chmod(self.run_dir, mode)
-                        del self.state["run_dir_mode"]
-                        self.save()
+            self._close_archived()
+
+    def _close_archived(self):
+        """End _archived_open, also that of an ajx that was killed."""
+        if mode := self.state.get("run_dir_mode"):
+            self._close_workspace((self.state.get("archived") or {}).get("workspace") or "")
+            with suppress(OSError):
+                os.chmod(self.run_dir, mode)
+                del self.state["run_dir_mode"]
+                self.save()
 
     def _drop_workspace_link(self):
         home = (self.state.get("paths") or {}).get("workspace")
@@ -3976,6 +3989,7 @@ class Run(held_sign_in.Holder):
         # that also names release must still retain the environment if that retry fails.
         self._explicit_release = bool(stages and "release" in stages and "teardown" not in stages)
         self._detect_interrupted()
+        self._close_archived()
         self._checks_ran = bool(self.status("verify"))  # a killed ajx could not end what its checks started
         if stages:
             unknown = [s for s in stages if s not in STAGES]
