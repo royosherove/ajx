@@ -421,6 +421,15 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	if len(stages) == 0 && r.containerOwed() {
 		return r.State, r.removeOwedContainer(keepWorkspace)
 	}
+	if r.EnvironmentProfile != nil && r.Status("prepare") == "error" && !CleanupOnly(stages) {
+		// Its environment is gone and is not made again: no later stage can run, a [[teardown]] neither.
+		var err error
+		if !r.done("archive") {
+			err = r.cleanupFailedPrepare(keepWorkspace)
+		}
+		r.logNotStarted(stages)
+		return r.State, err
+	}
 	if len(stages) > 0 {
 		var blocked []string
 		for _, s := range stages {

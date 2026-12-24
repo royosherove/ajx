@@ -824,7 +824,7 @@ func load(path string, o LoadOpts, read func(string) string) (M, error) {
 	}
 
 	if hasSaved { // the cleanup works with what is saved; what the trial says today is only compared (Today)
-		spec["_today"] = today(raw, task["prompt_file"], base)
+		spec["_today"] = M{"prompt_file": task["prompt_file"], "environments": raw["environments"], "agent_configurations": raw["agent_configurations"]}
 	}
 
 	_, rawHasRunner := raw["runner"]
@@ -1555,21 +1555,32 @@ func NoteSecrets(spec M) {
 	}
 }
 
-// today is what a trial that was loaded for a cleanup says now of the task
-// prompt and the named profiles, which come from the saved plan there: "prompt",
-// its file; "prompt_sha256", nil when it cannot be read; the profiles, or
-// "<table>_problem", why a run cannot use them.
-func today(raw M, promptFile any, base string) M {
+// Today is what the trial file says now of the task prompt and the named
+// profiles, however the trial was loaded (a load for a cleanup takes them from
+// the saved plan): "prompt", its file; "prompt_sha256", nil when it cannot be
+// read; the profiles, or "<table>_problem", why a run cannot use them. A cleanup
+// must not hang on a skill, so it asks without skills: then nothing is said of
+// the agent profiles.
+func Today(sp M, skills bool) M {
+	raw := util.Map(sp["_today"])
+	if raw == nil {
+		return M{"prompt": util.Get(sp, "task", "prompt_path"), "prompt_sha256": util.Get(sp, "task", "prompt_sha256"),
+			"environments": util.MapOr(sp["environments"]), "agent_configurations": util.MapOr(sp["agent_configurations"])}
+	}
+	base := filepath.Dir(util.S(sp["path"]))
 	now := M{"prompt": nil, "prompt_sha256": nil}
-	if pf, err := pathPart(promptFile); err == nil {
+	if pf, err := pathPart(raw["prompt_file"]); err == nil {
 		now["prompt"] = Resolve(joinBase(base, pf))
 		if data, err := os.ReadFile(util.S(now["prompt"])); err == nil {
 			now["prompt_sha256"] = util.Sha256Bytes(data)
 		}
 	}
 	for key, normalize := range map[string]func(M, string) (M, error){"environments": environments.NormalizeProfiles, "agent_configurations": agentconfig.NormalizeProfiles} {
+		if key == "agent_configurations" && !skills {
+			continue
+		}
 		table, isTable := raw[key].(M)
-		if _, given := raw[key]; given && !isTable {
+		if raw[key] != nil && !isTable {
 			now[key+"_problem"] = key + " must contain named profile tables"
 			continue
 		}
@@ -1581,14 +1592,4 @@ func today(raw M, promptFile any, base string) M {
 		now[key] = util.MapOr(profiles)
 	}
 	return now
-}
-
-// Today is what the trial file says now of the task prompt and the named
-// profiles, as today gives it, however the trial was loaded.
-func Today(sp M) M {
-	if now := util.Map(sp["_today"]); now != nil {
-		return now
-	}
-	return M{"prompt": util.Get(sp, "task", "prompt_path"), "prompt_sha256": util.Get(sp, "task", "prompt_sha256"),
-		"environments": util.MapOr(sp["environments"]), "agent_configurations": util.MapOr(sp["agent_configurations"])}
 }

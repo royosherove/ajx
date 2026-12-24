@@ -180,7 +180,7 @@ type changedCondition struct{ what, refusal string }
 // changedConditions compares today's trial with the record in the output folder
 // (meta), apart from the files, which spec.CheckInputs compares. A run refuses
 // for the first; what starts nothing names them all: the two cannot disagree.
-func changedConditions(sp, meta M, out string) []changedCondition {
+func changedConditions(sp, meta M, out string, skills bool) []changedCondition {
 	var found []changedCondition
 	add := func(what, refusal string) { found = append(found, changedCondition{what, refusal}) }
 	commands := "the checks, commands or task inputs in " + filepath.Base(util.S(sp["path"])) + " (changed)"
@@ -196,7 +196,7 @@ func changedConditions(sp, meta M, out string) []changedCondition {
 			"do not answer today's checks; use a new output directory, or request only cleanup stages to recover the original attempts")
 	}
 	if util.Truthy(meta["normalized_profiles"]) {
-		for _, what := range changedProfiles(util.MapOr(spec.AsToday(sp, meta["normalized_profiles"])), spec.Today(sp), util.S(meta["task_prompt_sha256"]), filepath.Dir(util.S(sp["path"]))) {
+		for _, what := range changedProfiles(util.MapOr(spec.AsToday(sp, meta["normalized_profiles"])), spec.Today(sp, skills), util.S(meta["task_prompt_sha256"]), filepath.Dir(util.S(sp["path"]))) {
 			add(what, "matrix profiles or task changed; use a new trial output directory "+
 				"or request only cleanup stages to recover the original attempts")
 		}
@@ -231,6 +231,9 @@ func changedProfiles(saved, now M, prompt, base string) []string {
 			found = append(found, "["+key+"] (cannot be used now: "+problem+")")
 			continue
 		}
+		if now[key] == nil {
+			continue // not asked
+		}
 		then, today := util.MapOr(saved[key]), util.MapOr(now[key])
 		names := map[string]any{}
 		maps.Copy(names, then)
@@ -253,7 +256,10 @@ func changedProfiles(saved, now M, prompt, base string) []string {
 
 // InputsSince compares the files a check can read, and what the trial file says
 // about checks and conditions, with those the recorded attempts were made with.
-func InputsSince(sp M) *spec.InputCheck {
+func InputsSince(sp M) *spec.InputCheck { return InputsSinceFor(sp, true) }
+
+// InputsSinceFor: a run that only cleans up asks without skills (spec.Today).
+func InputsSinceFor(sp M, skills bool) *spec.InputCheck {
 	c := spec.CheckInputs(sp)
 	if !c.Started {
 		return c
@@ -261,7 +267,7 @@ func InputsSince(sp M) *spec.InputCheck {
 	out := util.S(util.Get(sp, "trial", "output_dir"))
 	files := slices.Clone(c.Changed)
 	var first, rest []string
-	for _, changed := range changedConditions(sp, util.ReadMap(filepath.Join(out, "matrix-plan.json")), out) {
+	for _, changed := range changedConditions(sp, util.ReadMap(filepath.Join(out, "matrix-plan.json")), out, skills) {
 		what := changed.what
 		if file, isPrompt := strings.CutPrefix(what, "the task prompt "); isPrompt && slices.ContainsFunc(files, func(f string) bool {
 			return strings.HasPrefix(f, file[:strings.LastIndex(file, " (")+2])
@@ -335,7 +341,7 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 	states := util.GlobIn(out, "runs/*/state.json")
 	hasStates := len(states) > 0
 	if !recovery && hasStates {
-		if changed := changedConditions(sp, meta, out); len(changed) > 0 {
+		if changed := changedConditions(sp, meta, out, true); len(changed) > 0 {
 			return nil, spec.Errorf("%s", changed[0].refusal)
 		}
 	}
@@ -529,7 +535,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		var mu sync.Mutex
 		changed := ""
 		if recovery {
-			if changed = spec.InputList(InputsSince(sp).Refused()); changed != "" {
+			if changed = spec.InputList(InputsSinceFor(sp, false).Refused()); changed != "" {
 				changed = "these changed since the attempt was made: " + changed
 			}
 		}
@@ -653,7 +659,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			log(fmt.Sprintf("[%s] %s", run.RunID, left))
 		}
 	}
-	since := InputsSince(sp)
+	since := InputsSinceFor(sp, !recovery)
 	if !recovery || slices.ContainsFunc(runs, func(r *Run) bool { return util.Contains(r.wanted, "verify") }) { // cleanup makes no verdict
 		since.NoteEnd(sp)
 		meta["met"] = metIn(sp).record() // a person can delete a failed attempt's folder before the next run

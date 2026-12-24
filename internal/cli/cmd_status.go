@@ -28,14 +28,14 @@ var stageMarks = map[string]string{"done": "ok", "error": "ERR", "running": "run
 func cmdStatus(ns *Namespace) (int, error) {
 	tail := ns.Int("tail", 0)
 	if ns.Bool("json") {
-		code, doc, err := statusDoc(ns.Str("trial"), &tail)
+		code, doc, err := statusDoc(ns.Str("trial"), &tail, true)
 		if err != nil {
 			return 2, err
 		}
 		emitJSON(doc)
 		return code, nil
 	}
-	return status(ns.Str("trial"), tail, false)
+	return status(ns.Str("trial"), tail, true)
 }
 
 func isFile(p string) bool {
@@ -89,11 +89,11 @@ func trialOf(out string, sp util.M) util.M {
 }
 
 // inputsSince is runner.InputsSince for a saved output folder; nil when its trial is not known.
-func inputsSince(out string, sp util.M) *spec.InputCheck {
+func inputsSince(out string, sp util.M, skills bool) *spec.InputCheck {
 	if sp = trialOf(out, sp); sp == nil {
 		return nil
 	}
-	return runner.InputsSince(sp)
+	return runner.InputsSinceFor(sp, skills)
 }
 
 func changedLine(changed string) string {
@@ -599,7 +599,8 @@ func noRunsYet(path, out string, sp util.M) string {
 		"\nWhen ready and authorized, start with: " + initCommand("run", path)
 }
 
-func status(path string, tail int, _ bool) (int, error) {
+// status prints the table; after a cleanup it does not look at the agent profiles' skills (spec.Today).
+func status(path string, tail int, skills bool) (int, error) {
 	out, sp, err := outputOf(path)
 	if err != nil {
 		return 2, err
@@ -626,7 +627,7 @@ func status(path string, tail int, _ bool) (int, error) {
 	var cleanup []string
 	name := namer(out, sp)
 	trial := trialOf(out, sp)
-	since := inputsSince(out, trial)
+	since := inputsSince(out, trial, skills)
 	image, refused := runRefuses(trial, since)
 	for _, d := range dirs {
 		row, c, err := readRun(d)
@@ -706,7 +707,7 @@ func status(path string, tail int, _ bool) (int, error) {
 }
 
 // statusDoc is the --json form of status (tail nil = no events).
-func statusDoc(path string, tail *int) (int, util.M, error) {
+func statusDoc(path string, tail *int, skills bool) (int, util.M, error) {
 	out, sp, err := outputOf(path)
 	if err != nil {
 		return 2, nil, err
@@ -722,7 +723,7 @@ func statusDoc(path string, tail *int) (int, util.M, error) {
 	var rows []runRow
 	name := namer(out, sp)
 	trial := trialOf(out, sp)
-	since := inputsSince(out, trial)
+	since := inputsSince(out, trial, skills)
 	image, refused := runRefuses(trial, since)
 	for _, d := range dirs {
 		row, c, err := readRun(d)

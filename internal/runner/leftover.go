@@ -69,6 +69,9 @@ func cleanupLeft(runDir string, state M) string {
 	if older := util.OlderWorker(state, runDir); older != "" {
 		return older
 	}
+	if util.OlderSetupBegan(state, util.MapOr(util.ReadMap(filepath.Join(out, "matrix-plan.json"))["task_inputs"]), runDir) {
+		state["setup_started"] = true
+	}
 	var said []string
 	if owed := CleanupOwed(out, state); owed != "" {
 		said = append(said, owed)
@@ -80,9 +83,9 @@ func cleanupLeft(runDir string, state M) string {
 }
 
 // leftAlone: no ajx is at work on this attempt. A run marks what it works on, so
-// an attempt whose marks are all older than its lock is not touched by it. The
-// run that asks here writes its pages after its attempts: one with a stage that
-// was cut or failed is not worked on any more.
+// an attempt whose marks are all older than its lock is not touched by it. Of
+// those that the run which asks here works on, only one whose teardown was tried
+// and did not end is left: for the others it is still to come.
 func leftAlone(out, runDir string, state M) bool {
 	again := util.ReadMap(filepath.Join(runDir, "state.json"))
 	lock, err := LockRecord(out)
@@ -95,7 +98,7 @@ func leftAlone(out, runDir string, state M) bool {
 	if util.S(lock["host"]) != hostname() || hostname() == "" {
 		return false
 	}
-	if !RecordRuns(lock) || lockPid(lock["pid"]) == os.Getpid() && inTrouble(state) {
+	if !RecordRuns(lock) || lockPid(lock["pid"]) == os.Getpid() && util.Get(state, "stages", "teardown", "status") == "error" {
 		return true
 	}
 	taken, err := util.ParseTS(util.S(lock["at"]))
@@ -151,7 +154,9 @@ func (r *Run) whyNotStarted() string {
 		return cleanedUpFirst
 	case r.setupStarted(), prepare == "interrupted" && r.EnvironmentProfile == nil && SetupMayHaveRun(r.Spec, r.State):
 		return setup
-	case r.EnvironmentProfile != nil && prepare != "error":
+	case r.EnvironmentProfile != nil && prepare == "error":
+		return "the environment of an earlier run could not be prepared, and ajx makes it only once in one attempt"
+	case r.EnvironmentProfile != nil:
 		return "an earlier run was stopped while it prepared the environment, and ajx makes it only once in one attempt"
 	}
 	return ""

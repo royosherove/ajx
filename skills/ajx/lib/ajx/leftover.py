@@ -19,12 +19,16 @@ def cleanup_owed(out, state):
     except (OSError, ValueError, AttributeError):
         commands = None
     owed, teardown = [], status.get("teardown")
-    finished = teardown in ("done", "interrupted") or (state.get("teardown") or {}).get("status") == "ok"
+    finished = teardown in ("done", "interrupted") or inputfiles._dict(state.get("teardown")).get("status") == "ok"
     if commands and not finished and "teardown" in due and (status.get("prepare") == "done" or state.get("setup_started")):
         owed.append("no finished teardown is on record")
-    if (state.get("environment") or {}).get("name") and not state.get("environment_cleanup") and "release" in due:
+    if inputfiles._dict(state.get("environment")).get("name") and not state.get("environment_cleanup") and "release" in due:
         owed.append(f"its container {state['environment']['name']} may still run")
     return ", and ".join(owed)
+
+
+def _mark(state, stage):
+    return inputfiles._dict(inputfiles._dict(state.get("stages")).get(stage)).get("status")
 
 
 def _in_trouble(state):
@@ -40,13 +44,15 @@ def cleanup_left(run_dir, state):
         return ""
     if reason := older.worker(state, run_dir):
         return reason
+    if older.setup_began(state, inputfiles._dict(older.read(out / "matrix-plan.json").get("task_inputs")), run_dir):
+        state["setup_started"] = True
     return "; ".join(filter(None, (cleanup_owed(out, state), abandoned.short(left) if abandoned.may_run(left) else "")))
 
 
 def _left_alone(out, run_dir, state):
     """No ajx is at work on this attempt. A run marks what it works on, so an attempt whose marks are all older than its
-    lock is not touched by it. The run that asks here writes its pages after its attempts: one with a stage that was cut
-    or failed is not worked on any more."""
+    lock is not touched by it. Of those that the run which asks here works on, only one whose teardown was tried and did
+    not end is left: for the others it is still to come."""
     try:
         if ((util.read_json(run_dir / "state.json", {}) or {}).get("stages") or {}) != (state.get("stages") or {}):
             return False   # it goes on
@@ -64,7 +70,7 @@ def _left_alone(out, run_dir, state):
     if not host or lock.get("host") != host:
         return False
     try:
-        if not lock.get("pid") or not runner._record_runs(lock) or lock["pid"] == os.getpid() and _in_trouble(state):
+        if not lock.get("pid") or not runner._record_runs(lock) or lock["pid"] == os.getpid() and _mark(state, "teardown") == "error":
             return True
         taken = util.parse_ts(lock.get("at"))
         return all(util.parse_ts((mark or {}).get("at")) < taken for mark in (state.get("stages") or {}).values())

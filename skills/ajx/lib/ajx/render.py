@@ -724,8 +724,9 @@ def _cell_row(run_dir):
     unread = not asks.get("asks") and asks.get("extraction_status") != "ok"
     auth_errors = _auth_error_checks(verify, state)
     from . import leftover   # it imports this module
-    # stopped before its run.json: its state has it
-    teardown = (run.get("teardown") or {}).get("status") or (state.get("teardown") or {}).get("status")
+    teardown = (run.get("teardown") or {}).get("status")
+    if not teardown and inputfiles._dict(state.get("stages", {}).get("teardown")).get("status") in ("done", "interrupted"):
+        teardown = inputfiles._dict(state.get("teardown")).get("status")   # stopped before its run.json: its state has it
     return {
         "run_id": run.get("run_id") or run_dir.name, "dir": run_dir.name,
         "harness": run.get("agent", {}).get("harness_name"),

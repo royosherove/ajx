@@ -192,7 +192,7 @@ def checked_otherwise(spec):
     return found
 
 
-def changed_conditions(spec, meta, out):
+def changed_conditions(spec, meta, out, skills=True):
     """[(what, for a person; the words with which a run refuses to go on)] of what the trial says otherwise now than when
     the attempts of its output folder were made (meta: its record), apart from the files, which inputfiles.check
     compares. A run refuses for the first; what starts nothing names them all: the two cannot disagree."""
@@ -210,7 +210,7 @@ def changed_conditions(spec, meta, out):
     if meta.get("normalized_profiles"):
         found += [(what, "matrix profiles or task changed; use a new trial output directory "
                    "or request only cleanup stages to recover the original attempts")
-                  for what in _changed_profiles(specmod.as_today(spec, meta["normalized_profiles"]), specmod.today(spec),
+                  for what in _changed_profiles(specmod.as_today(spec, meta["normalized_profiles"]), specmod.today(spec, skills),
                                                 meta.get("task_prompt_sha256"), Path(spec["path"]).parent)]
     if other := other_trial(out, meta, spec):
         found.append((f"the trial folder: {other!r} -> {os.path.dirname(spec['path'])!r}",
@@ -234,6 +234,8 @@ def _changed_profiles(saved, now, prompt, base):
         if problem := now.get(f"{key}_problem"):
             found.append(f"[{key}] (cannot be used now: {problem})")
             continue
+        if key not in now:
+            continue   # not asked
         then, today = inputfiles._dict(saved.get(key)), now[key]
         for name in sorted({*then, *today}):
             contract = lambda profiles: _profile_contract({"environments": {}, "agent_configurations": {}, key: {name: profiles[name]}})  # noqa: B023, E731
@@ -243,15 +245,16 @@ def _changed_profiles(saved, now, prompt, base):
     return found
 
 
-def inputs_since(spec):
+def inputs_since(spec, skills=True):
     """Compares the files a check can read, and what the trial file says about checks and conditions, with
-    those the recorded attempts were made with (InputCheck)."""
+    those the recorded attempts were made with (InputCheck). A run that only cleans up asks without skills
+    (specmod.today)."""
     c = inputfiles.check(spec)
     if not c.started:
         return c
     out = spec["trial"]["output_dir"]
     first, rest, files = [], [], tuple(c.changed)
-    for what, _ in changed_conditions(spec, read_json(Path(out) / "matrix-plan.json", {}) or {}, out):
+    for what, _ in changed_conditions(spec, read_json(Path(out) / "matrix-plan.json", {}) or {}, out, skills):
         prompt = what.removeprefix("the task prompt ")
         if prompt != what and any(name.startswith(prompt[:prompt.rindex(" (") + 2]) for name in files):
             continue   # the comparison of the files names it
@@ -529,7 +532,7 @@ def image_refused(spec):
     """A run would refuse the folder because of the docker runner's image. What a person is told to type asks it, too. It
     starts nothing."""
     try:
-        refuse_image(spec, lambda line: None)
+        refuse_image(spec, lambda line: None, wait=3)   # a Docker that is silent holds no answer up
     except specmod.SpecError:
         return True
     return False
@@ -561,7 +564,7 @@ def image_line(spec):
     return f"Image when these attempts ran: {inputfiles.listing(images)}. `ajx run` compares it with today's." if images else ""
 
 
-def refuse_image(spec, log):
+def refuse_image(spec, log, wait=10):
     """Raise when the docker runner's image name leads to another image today than when the recorded attempts ran. What
     cannot be compared is said through log."""
     known, unsure, changed, recorded = {}, {}, [], recorded_images(spec)
@@ -574,7 +577,7 @@ def refuse_image(spec, log):
             unsure.setdefault("its id was not recorded (an older ajx, or docker did not name it)", []).append(rid)
             continue
         if key not in known:
-            known[key] = image_id(env, image)
+            known[key] = image_id(env, image, wait)
         today, why = known[key]
         if not today:
             unsure.setdefault(f"docker does not name it now: {' '.join(why.split())}", []).append(rid)
@@ -3878,6 +3881,12 @@ class Run(held_sign_in.Holder):
         if not stages and self._container_owed():
             self._remove_owed_container(keep_workspace)
             return self.state
+        if self.environment_profile and self.status("prepare") == "error" and not cleanup_only(stages):
+            # Its environment is gone and is not made again: no later stage can run, a [[teardown]] neither.
+            if not self.done("archive"):
+                self._clean_up_unprepared(keep_workspace)
+            self.log(f"[{self.run_id}] the worker was not started: {self.why_not_started()}. {self.fresh_attempt()}")
+            return self.state
         if stages:
             blocked = [s for s in stages if s in NOT_REDOABLE and self.status(s) in TERMINAL]
             if blocked:
@@ -4103,7 +4112,9 @@ class Run(held_sign_in.Holder):
             return CLEANED_UP_FIRST
         if began or prepare == "interrupted" and not self.environment_profile and setup_may_have_run(self.spec, self.state):
             return "an earlier run stopped after [[setup]] had begun, and ajx never runs setup twice in one attempt"
-        if self.environment_profile and prepare != "error":
+        if self.environment_profile and prepare == "error":
+            return "the environment of an earlier run could not be prepared, and ajx makes it only once in one attempt"
+        if self.environment_profile:
             return "an earlier run was stopped while it prepared the environment, and ajx makes it only once in one attempt"
         return ""
 
@@ -4117,8 +4128,8 @@ class Run(held_sign_in.Holder):
     def cleaned_up(self):
         """No cleanup of this attempt is open."""
         return (not leftover.cleanup_owed(self.out_dir, self.state)
-                and (self.state.get("teardown") or {}).get("status") not in render.TEARDOWN_PROBLEMS
-                and (not self.state.get("environment") or (self.state.get("environment_cleanup") or {}).get("confirmed") is True))
+                and inputfiles._dict(self.state.get("teardown")).get("status") not in render.TEARDOWN_PROBLEMS
+                and (not self.state.get("environment") or inputfiles._dict(self.state.get("environment_cleanup")).get("confirmed") is True))
 
     def _setup_cut(self):
         """A [[setup]] command was started and prepare did not finish."""
@@ -4453,7 +4464,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 except Exception as exc:  # noqa: BLE001 - the checks matter more
                     log(f"[{run.run_id}] the pages still show the verdict from before these checks: {exc}")
 
-        changed = inputfiles.listing(inputs_since(spec).refused()) if recovery else ""
+        changed = inputfiles.listing(inputs_since(spec, skills=False).refused()) if recovery else ""
         if changed:
             changed = f"these changed since the attempt was made: {changed}"
         for run in runs:
@@ -4532,7 +4543,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             raise
         finally:
             end_owed_check_servers()
-            since = inputs_since(spec)
+            since = inputs_since(spec, skills=not recovery)
             if not recovery or any("verify" in run._wanted for run in runs):   # cleanup makes no verdict
                 since.note_end(spec)
                 try:   # a person can delete a failed attempt's folder before the next run

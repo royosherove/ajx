@@ -96,7 +96,7 @@ func runState(s util.M) (string, []any) {
 // outcome, cleanup, report completeness, top asks and report files. It reads
 // saved files only; it renders nothing and calls no model.
 func resultsDoc(path string) (int, util.M, error) {
-	code, status, err := statusDoc(path, nil)
+	code, status, err := statusDoc(path, nil, true)
 	if err != nil {
 		return code, nil, err
 	}

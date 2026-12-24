@@ -159,6 +159,59 @@ func TestParityDoctorAfterAFailedSetup(t *testing.T) {
 	}
 }
 
+// A named environment is made once in one attempt: after a preflight in it that
+// failed, mended or not, a run starts nothing and tears nothing down, and
+// doctor says so. Without one the same attempt is prepared again.
+func TestParityDoctorAfterAFailedPreflight(t *testing.T) {
+	for _, profile := range []bool{true, false} {
+		for _, which := range []string{"py", "go"} {
+			more := "[[preflight]]\nrun = \"test -f HERE/ok\"\n"
+			if profile {
+				more = "environment = \"dev\"\nauth = \"none\"\n[environments.dev]\nbackend = \"local\"\n[auth.none]\ntype = \"env\"\n" + more
+			}
+			dir := printedTrial(t, "echo x > out.txt", "true", "touch HERE/cleaned", more)
+			runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis")
+			put(t, dir+"ok", "")
+			for _, cli := range []string{"py", "go"} {
+				r := runCLI(t, cli, dir, "doctor", "trial.toml", "--offline")
+				if never := strings.Contains(r.stdout, "a-r1: its worker never starts: the environment of an earlier run could not be prepared"); never != profile || (r.code == 1) != profile {
+					t.Errorf("profile %v, %s: doctor %d\n%s", profile, cli, r.code, r.stdout)
+				}
+			}
+			r := runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis")
+			if profile && (here(dir+"cleaned") || !strings.Contains(r.stdout, "the worker was not started: the environment of an earlier run") || strings.Contains(r.stdout, "NOT CONFIRMED")) {
+				t.Errorf("%s: the second run\n%s", which, r.stdout)
+			}
+			if profile {
+				os.RemoveAll(dir + "own/runs/a-r1") // what it names
+				r = runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis")
+			}
+			if !strings.Contains(r.stdout, "  succeeded") {
+				t.Errorf("profile %v, %s: the way on\n%s%s", profile, which, r.stdout, r.stderr)
+			}
+		}
+	}
+}
+
+// While the teardown of a run works, a report made beside it does not call the
+// cleanup unconfirmed.
+func TestParityPagesDuringALiveTeardown(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		dir := printedTrial(t, "true", "true", "touch HERE/began; while [ ! -e HERE/go ]; do sleep 0.1; done", "")
+		cmd, _ := startRun(t, which, dir)
+		appears(t, dir+"began")
+		for _, other := range []string{"py", "go"} {
+			r := runCLI(t, other, dir, "report", "trial.toml", "--no-synthesis")
+			page, _ := os.ReadFile(dir + "own/index.html")
+			if r.code != 0 || len(page) == 0 || strings.Contains(string(page), "Cleanup not confirmed") {
+				t.Errorf("%s beside %s: exit %d, %d bytes\n%s", other, which, r.code, len(page), r.stderr)
+			}
+		}
+		put(t, dir+"go", "")
+		_ = cmd.Wait()
+	}
+}
+
 // An attempt that was stopped, or whose ajx was killed, has no run.json. The
 // pages say of its cleanup what status says; a run of another cell writes them.
 func TestParityPagesOfAStoppedAttemptSayItsCleanup(t *testing.T) {

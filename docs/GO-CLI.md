@@ -320,7 +320,7 @@ what a run would refuse in the output folder, with the run's own words: a file A
 did not write under a name it writes, an attempt's folder without its `state.json`,
 attempts older than a changed file or setting, or another `ajx` at work there. It also says when a run
 would start no worker there: an attempt whose `[[setup]]` had begun and did not finish is never set up
-twice, so `doctor` is `NOT READY` and names the way on (a new `output_dir`, or that attempt's folder
+twice, nor is its named environment made twice (also when a `[[preflight]]` in it failed), so `doctor` is `NOT READY` and names the way on (a new `output_dir`, or that attempt's folder
 deleted once its cleanup is done), as `status` does. With other attempts left to run it says so in one
 line and stays ready. Only the Go CLI
 checks its coordinator and names Python plugins it cannot load.

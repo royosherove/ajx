@@ -1463,7 +1463,7 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 		doubt = text
 	}
 	teardown := rec(util.Or(run["teardown"], M{}))["status"]
-	if teardown == nil { // stopped before its run.json: its state has it
+	if ended := rec(stagesRec["teardown"])["status"]; teardown == nil && (ended == "done" || ended == "interrupted") { // stopped before its run.json: its state has it
 		teardown = rec(state["teardown"])["status"]
 	}
 	var notConfirmed any

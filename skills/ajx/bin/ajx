@@ -1382,7 +1382,7 @@ def _run(args):
         return 0
     out = Path(spec["trial"]["output_dir"])
     print(f"\nmatrix report: {out / 'index.html'}\nmarkdown:      {out / 'matrix.md'}")
-    return cmd_status(argparse.Namespace(trial=str(out)))
+    return cmd_status(argparse.Namespace(trial=str(out), skills=not runner.cleanup_only(stages)))
 
 
 def cmd_status(args):
@@ -1426,7 +1426,7 @@ def cmd_status(args):
         inputs = {}
 
     trial = _trial_of(out, spec)
-    since = runner.inputs_since(trial) if trial else None
+    since = runner.inputs_since(trial, getattr(args, "skills", True)) if trial else None   # after a cleanup: without
 
     @functools.cache
     def image():   # asked once, and only when a command that is printed hangs on it

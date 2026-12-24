@@ -588,9 +588,9 @@ class DockerRunner(Runner):
 IMAGE_RECORD = "runner.image.json"
 
 
-def image_id(env, image):
+def image_id(env, image, wait=10):
     """(the id of the image that a name leads to now, or None; why there is none)."""
-    code, out, err = _docker(env, 10, "image", "inspect", "--format", "{{.Id}}", image)
+    code, out, err = _docker(env, wait, "image", "inspect", "--format", "{{.Id}}", image)
     return (out, "") if code == 0 and out else (None, err or "no answer")
 
 
