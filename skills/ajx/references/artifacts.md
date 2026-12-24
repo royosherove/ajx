@@ -342,18 +342,17 @@ attempt when `workspace_root`, with links followed, lies in one of these:
 
 - the folder of the starting files (`task.fixture_dir`);
 - a git repository, also one that has nothing to do with the trial;
-- a folder that holds the trial or its starting files beside other files. Hidden
-  files, `.md` and `.txt` do not count, nor do trial files and the files they name in
-  the trial's own folder.
+- a folder around the trial or its starting files that holds other files. Hidden and
+  empty files, `.md` and `.txt` do not count.
 
 `ajx run`, `ajx ci` and `ajx validate` then end with exit code 2 before anything
 runs, `ajx doctor` says NOT READY, and all of them name the folder to leave. The
 default `/tmp` is always fine. When a container engine shares only your home
 folder, take a folder there that is in no project, such as `~/ajx-workspaces`.
 
-- Your home folder is no project, also when it is a git repository. Files in it, or in
-  another folder above `workspace_root` without the trial, get a warning that names
-  them: look whether one is a project file.
+- Your home folder is no project, also when it is a git repository. Files in it, in the
+  trial's own folder (when no trial file names them), or in another folder above
+  `workspace_root`, get a warning that names them: look whether one is a project file.
 - With a container profile (`backend = "container"`) and no command with
   `location = "host"`, nothing starts in the workspace on this machine, so any
   `workspace_root` will do.

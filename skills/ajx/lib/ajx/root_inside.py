@@ -4,14 +4,16 @@ The worker, the checks and the cleanup start in a folder below it, and many tool
 folders above the one they start in. With a root inside the person's project they find that one: a cleanup
 `docker compose down -v` takes the person's own containers and volumes. So no new attempt starts there. The rule asks
 for no tool by name: the root lies in the starting files, in a git repository, or in a folder that holds the trial or
-the starting files beside files of the person. A home folder and a shared temporary folder are no project, also when
-they are a repository. The Go CLI does the same (internal/spec/root_inside.go)."""
+the starting files beside files of the person. Loose files are ordinary in a home folder, in a shared one and in the
+trial's own folder: there they get a warning that names them, and a home folder may be a repository. The Go CLI does
+the same (internal/spec/root_inside.go)."""
 import os
 import pwd
 import re
 import stat
+import sys
 
-_TRIAL_TABLE = re.compile(r"^[ \t]*\[trial\]", re.M)
+FINDS = ": a tool that the worker, a check or the cleanup starts there (docker compose, npm, cargo) would find "
 
 
 def starts_here(spec, profile):
@@ -25,45 +27,63 @@ def starts_here(spec, profile):
 
 def problem(spec):
     """Why no new attempt may start; "" when the root does not lie in the person's project."""
-    return _look(spec)[0]
+    root = os.path.realpath(spec["trial"]["workspace_root"])
+    project, outside, _ = _around(spec, root)
+    if not project:
+        return ""
+    return (f'trial.workspace_root ({root}) is inside {project}{FINDS}your own project and change it. Set workspace_root = "/tmp", '
+            f"or a folder outside {outside}. Attempts made before keep their folder")
 
 
-def beside_files(spec, cell, profile):
-    """A root below a folder with files that is no project by the rule above: a home folder, or one that has nothing of
-    the trial. The refusal itself is for an attempt that was made before."""
+def beside_files(spec, profile):
+    """A root below folders with files that are no project by the rule above. The refusal itself is for attempts that
+    were made before: no other gets here."""
     if not starts_here(spec, profile):
         return ""
-    refusal, warning = _look(spec)
-    return refusal or warning
+    if refusal := problem(spec):
+        return refusal
+    root = os.path.realpath(spec["trial"]["workspace_root"])
+    files = _around(spec, root)[2]
+    return (f"trial.workspace_root ({root}) is inside {files}{FINDS}a project of yours among them and change it. Is there one? "
+            "Then set workspace_root to a folder outside") if files else ""
 
 
-def _look(spec):
-    root, trial = os.path.realpath(spec["trial"]["workspace_root"]), os.path.realpath(os.path.dirname(spec.get("path") or "."))
-    fixture = spec["task"].get("fixture_dir")
+def prepared_inside(spec, profile, run_id, workspace):
+    """An attempt that was prepared before in a folder inside the person's project, when trial.workspace_root is
+    another one now."""
+    folder = os.path.realpath(os.path.dirname(workspace))
+    if not workspace or not starts_here(spec, profile) or _holds(os.path.realpath(spec["trial"]["workspace_root"]), folder):
+        return ""
+    project, _, files = _around(spec, folder)
+    if not project and not files:
+        return ""
+    return (f"{run_id} was prepared in {workspace}, and its worker starts there. That is inside {project or files}{FINDS}your own "
+            "project and change it. For an attempt elsewhere, set another trial.output_dir")
+
+
+def _around(spec, root):
+    """Looks at root and every folder above it. Returns the one furthest out that is the person's project, its path (a
+    folder outside it is outside all), and the folders that only hold files."""
+    trial, fixture = os.path.realpath(os.path.dirname(spec.get("path") or ".")), spec["task"].get("fixture_dir")
     fixture, output = os.path.realpath(fixture) if fixture else "", os.path.realpath(spec["trial"]["output_dir"])
-    temp = os.path.realpath(os.environ.get("TMPDIR") or "/tmp")
-    refusal, warning, folder = "", "", root
-    while True:
-        what, shared, home, above, files = "", _shared(folder), _home(folder), _above_home(folder), []
-        if not (shared or above or _same(folder, output) or _same(folder, temp)):
-            files = _your_files(spec, folder, trial)
-        if fixture and _same(folder, fixture):
-            what = f"the folder of the starting files, {folder}"
-        elif os.path.lexists(os.path.join(folder, ".git")) and not (shared or home or above):
-            what = f"the git repository {folder}"
-        elif files and not home and (_holds(folder, trial) or fixture and _holds(folder, fixture)):
-            what = f"{folder}, which holds this trial or its starting files beside other files ({', '.join(files)})"
-        elif files and not warning:
-            warning = (f"trial.workspace_root ({root}) is inside {folder}, which holds files ({', '.join(files)}): a tool that the "
-                       "worker, a check or the cleanup starts there (docker compose, npm, cargo) would find a project of yours among "
-                       "them and change it. Is there one? Then set workspace_root to a folder outside")
-        if what:   # the last one is the one furthest out: a root outside it is outside all
-            refusal = (f"trial.workspace_root ({root}) is inside {what}: a tool that the worker, a check or the cleanup starts there "
-                       "(docker compose, npm, cargo) would find your own project and change it. Set workspace_root = \"/tmp\", or a "
-                       f"folder outside {folder}. Attempts made before keep their folder")
-        if folder == os.path.dirname(folder):
-            return refusal, warning
-        folder = os.path.dirname(folder)
+    project, outside, beside, folder = "", "", [], root
+    while folder != os.path.dirname(folder):
+        here, folder = folder, os.path.dirname(folder)
+        if any(_same(here, os.path.realpath(place)) for place in ("/tmp", "/var/tmp", "/home", "/Users")):
+            continue
+        home, about, names = _home(here), _holds(here, trial) or bool(fixture) and _holds(here, fixture), []
+        # The reports are ajx's own files. A console demo keeps its workspaces in its own folder.
+        if (about or not _same(here, output)) and not (_same(here, trial) and root == os.path.join(here, ".ajx-workspaces")):
+            names = _your_files(spec, here, trial)
+        if fixture and _same(here, fixture):
+            project, outside = f"the folder of the starting files, {here}", here
+        elif os.path.lexists(os.path.join(here, ".git")) and not home:
+            project, outside = f"the git repository {here}", here
+        elif names and about and not (home or _loose(here) or _same(here, trial) or _same(here, output)):
+            project, outside = f"{here}, which holds this trial or its starting files beside other files ({', '.join(names)})", here
+        elif names:
+            beside.append(f"{here}, which holds files ({', '.join(names)})")
+    return project, outside, ", and ".join(beside)
 
 
 def _same(a, b):
@@ -84,72 +104,66 @@ def _holds(folder, path):
     return True
 
 
-def _shared(folder):
-    """A temporary folder, which many programs use."""
+def _loose(folder):
+    """A folder that many programs or people put files in."""
     try:
         if os.stat(folder).st_mode & stat.S_ISVTX:
             return True
     except OSError:
         pass
-    return _same(folder, "/tmp") or _same(folder, "/var/tmp")
-
-
-def _homes():
-    found = [os.environ.get("HOME") or ""]
-    try:   # sudo and a test change HOME
-        found.append(pwd.getpwuid(os.getuid()).pw_dir)
-    except KeyError:
-        pass
-    return [os.path.realpath(home) for home in found if home]
+    return _same(folder, os.path.realpath(os.environ.get("TMPDIR") or "/tmp"))
 
 
 def _home(folder):
-    """The person's home folder, or the one of another person."""
-    above = os.path.dirname(folder)
-    return any(_same(folder, home) for home in _homes()) or above != folder and any(
-        _same(above, os.path.realpath(place)) for place in ("/home", "/Users"))
-
-
-def _above_home(folder):
-    return folder == os.path.dirname(folder) or any(_same(folder, os.path.realpath(place)) for place in ("/home", "/Users")) or any(
-        not _same(folder, home) and _holds(folder, home) for home in _homes())
-
-
-def _small_text(path):
-    try:
-        info = os.stat(path)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > 8 << 20:
-            return ""
-        with open(path, encoding="utf-8", errors="replace", newline="") as handle:
-            return handle.read()
-    except OSError:
-        return ""
+    """The person's home folder, or the one of another person. A folder below /home that is nobody's home (a container's
+    /home/app) is none."""
+    homes, above = [os.environ.get("HOME") or ""], os.path.dirname(folder)
+    try:   # sudo and a test change HOME
+        homes.append(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError:
+        pass
+    if _same(above, os.path.realpath("/home")):
+        try:
+            with open("/etc/passwd", encoding="utf-8", errors="replace") as handle:
+                homes += [fields[5] for fields in (line.split(":") for line in handle) if len(fields) == 7]
+        except OSError:
+            pass
+    return sys.platform == "darwin" and _same(above, "/Users") or any(home and _same(folder, os.path.realpath(home)) for home in homes)
 
 
 def _your_files(spec, folder, trial):
-    """Up to three files in folder that can be a tool's project file: not hidden, not text for people (.md, .txt) and,
-    in the trial's own folder, not a trial file or a file that one names."""
+    """Up to three files in folder that can be a tool's project file: not hidden, not empty, not text for people (.md,
+    .txt), not a trial file, and not this trial's prompt."""
     try:
         names = sorted(os.listdir(folder), key=os.fsencode)
     except OSError:
         return []
-    own = _same(folder, trial)
-    trials = {}
-    if own:
-        for name in names:
-            text = _small_text(os.path.join(folder, name)) if name.endswith(".toml") else ""
-            if _TRIAL_TABLE.search(text):
-                trials[name] = text
-    places = "|".join(re.escape(place) for place in (trial, os.path.dirname(str(spec.get("path") or ""))))
-    text, found = "".join(f"{t}\n" for t in trials.values()), []
+    found = []
     for name in names:
         path = os.path.join(folder, name)
-        if name.startswith(".") or os.path.splitext(name)[1].lower() in (".md", ".txt") or not os.path.isfile(path):
+        if name.startswith(".") or os.path.splitext(name)[1].lower() in (".md", ".txt") or not _filled(path):
             continue
-        if own and (name in trials or any(p and _same(path, str(p)) for p in (spec.get("path"), spec["task"].get("prompt_path")))
-                    or re.search(r"""(?:(?:AJX_TRIAL_DIR\}?["']?|""" + places + r""")/|_file[ \t]*=[ \t]*["'](?:\./)?)""" + re.escape(name) + r"(?:[^\w.-]|$)", text, re.A)):
+        if _same(folder, trial) and any(p and _same(path, str(p)) for p in (spec.get("path"), spec["task"].get("prompt_path"))):
+            continue
+        if name.endswith(".toml") and _trial_file(path):
             continue
         if len(found) == 3:
             return [*found, "..."]
-        found.append(name)
+        found.append(name.replace("\n", " "))
     return found
+
+
+def _trial_file(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return bool(re.search(r"^[ \t]*\[trial\]", handle.read(8 << 20), re.M))
+    except OSError:
+        return False
+
+
+def _filled(path):
+    try:
+        info = os.stat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_size > 0

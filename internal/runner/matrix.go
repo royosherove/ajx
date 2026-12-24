@@ -92,20 +92,15 @@ func CheckStart(sp M, o MatrixOpts) error {
 		return err
 	}
 	var found []string
-	var fresh []M
 	begins := false
 	for _, it := range plan {
 		id := util.Str(it.Cell["id"])
 		state := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", fmt.Sprintf("%s-r%d", id, it.Rep), "state.json"))
-		prepare, execute := util.S(util.Get(state, "stages", "prepare", "status")), util.S(util.Get(state, "stages", "execute", "status"))
-		if isTerminal(execute) || execute == "running" || prepare == "interrupted" || prepare != "done" &&
-			(util.Truthy(state["setup_started"]) || util.Truthy(state["environment_contract_sha256"])) {
+		prepare := util.S(util.Get(state, "stages", "prepare", "status"))
+		if hasBegun(state) {
 			continue
 		}
 		begins = true
-		if prepare != "done" { // else it has its folder, and goes on there
-			fresh = append(fresh, it.Cell)
-		}
 		problems := append(spec.SettingProblems(sp, it.Cell), spec.MissingKeys(sp, it.Cell, o.Stages)...)
 		if prepare == "done" || len(util.List(sp["setup"]))+len(util.List(sp["preflight"])) == 0 {
 			problems = append(problems, spec.MissingMounts(sp, it.Cell)...)
@@ -121,13 +116,51 @@ func CheckStart(sp M, o MatrixOpts) error {
 			}
 		}
 	}
-	if inside := spec.RootInside(sp, fresh...); inside != "" {
+	if inside := RootProblem(sp, plan); inside != "" {
 		found = append([]string{inside}, found...)
 	}
 	if len(found) > 0 {
 		return spec.Errorf("%s", strings.Join(util.Uniq(found), "; "))
 	}
 	return nil
+}
+
+// hasBegun: the worker, the setup or the environment profile of the attempt began.
+func hasBegun(state M) bool {
+	prepare, execute := util.S(util.Get(state, "stages", "prepare", "status")), util.S(util.Get(state, "stages", "execute", "status"))
+	return isTerminal(execute) || execute == "running" || prepare == "interrupted" || prepare != "done" &&
+		(util.Truthy(state["setup_started"]) || util.Truthy(state["environment_contract_sha256"]))
+}
+
+// RootProblem is why no new attempt of the plan may start in trial.workspace_root
+// (spec.RootInside). One that has its folder goes on there. It also says what has
+// to be ended first: a refused run looks for no worker that was left.
+func RootProblem(sp M, plan []spec.PlanItem) string {
+	var fresh []M
+	var open []string
+	for _, it := range plan {
+		id := fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep)
+		state := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", id, "state.json"))
+		if !hasBegun(state) {
+			if util.S(util.Get(state, "stages", "prepare", "status")) != "done" {
+				fresh = append(fresh, it.Cell)
+			}
+		} else if util.S(util.Get(state, "stages", "archive", "status")) != "done" {
+			open = append(open, id)
+		}
+	}
+	inside := spec.RootInside(sp, fresh...)
+	if inside == "" {
+		return ""
+	}
+	if len(open) > 0 {
+		inside += ". First, before you change the trial file, finish what was begun (" + strings.Join(open, ", ") + "; a worker may still run): " +
+			strings.Replace(spec.NameOutput(sp, "ajx run <trial> --runs "+strings.Join(open, ",")), "<trial>", util.ShellQuote(util.S(sp["path"])), 1)
+	}
+	if left := LeftProblem(sp); left != "" {
+		inside += ". Also: " + left
+	}
+	return inside
 }
 
 // matrixInspection is a read-only snapshot taken while the caller holds the
@@ -582,6 +615,13 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		warnings := spec.RunnerWarnings(sp, starts)
 		if len(starts) > 0 {
 			warnings = append(warnings, spec.StartingFileWarnings(sp)...)
+		}
+		for _, run := range runs {
+			if run.done("prepare") && !isTerminal(run.Status("execute")) {
+				if text := spec.PreparedInside(sp, run.Cell, run.RunID, util.S(run.paths()["workspace"])); text != "" {
+					warnings = append(warnings, text)
+				}
+			}
 		}
 		for _, w := range warnings {
 			log("WARNING " + w)

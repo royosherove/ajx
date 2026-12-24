@@ -492,6 +492,7 @@ func newNestedDemo(t *testing.T) (*demo, string) {
 	}
 	d.trial = filepath.Join(repo, "trials", "x", "trial.toml")
 	d.set("task", "fixture_dir", "../..", 0)
+	d.set("trial", "workspace_root", filepath.Join(resolvePath(t.TempDir()), "ws"), 0) // d.tmp holds files beside the repo
 	return d, repo
 }
 

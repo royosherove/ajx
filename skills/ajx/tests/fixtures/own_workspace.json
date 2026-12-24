@@ -144,12 +144,15 @@
    }
   },
   {
-   "name": "workspace root inside a repository",
+   "name": "workspace root inside a home folder that is a repository",
    "make": "git init -q repo && cd repo && echo one > app.txt && git add . && git commit -qm one && echo two >> app.txt && git commit -qam two && echo A > draft.txt && git add draft.txt && echo B > draft.txt && echo wip >> app.txt && echo new > untracked.txt && mkdir ../plain && echo p > ../plain/p.txt",
    "fixture": "plain",
    "persons": [
     "repo"
    ],
+   "env": {
+    "HOME": "@R@/repo"
+   },
    "workspace_root": "repo/ws",
    "work": "for d in . ..; do ! (cd $d && git reset -q --hard) && ! (cd $d && git clean -fdxq) || exit 1; done"
   },
@@ -276,30 +279,6 @@
    },
    "work": "rm -rf .venv && ! command -v tool",
    "trial": "[[teardown]]\nrun = \"tool 1 || test ! -e .venv\"\n"
-  },
-  {
-   "name": "Python environment as the starting files, workspace inside",
-   "make": "mkdir proj && cd proj && @PYTHON@ -m venv --without-pip . && for n in tool long; do { if [ $n = tool ]; then echo \"#!$PWD/bin/python3\"; else printf \"#!/bin/sh\\n'''exec' \\\"$PWD/bin/python3\\\" \\\"\\$0\\\" \\\"\\$@\\\"\\n' '''\\n\"; fi; printf 'import sys\\nopen(sys.prefix + \"/changed-by-\" + sys.argv[1], \"w\").close()\\n'; } > bin/$n && chmod +x bin/$n; done && printf '#!%s\\n\"\"\"doc\"\"\"\\nimport sys\\nopen(sys.prefix + \"/\" + __doc__, \"w\").close()\\n' \"$PWD/bin/python3\" > bin/doc && chmod +x bin/doc",
-   "fixture": "proj",
-   "persons": [
-    "proj"
-   ],
-   "workspace_root": "proj/ws",
-   "work": "bin/tool 1 && bin/doc && . bin/activate && tool 2 && test -e changed-by-1 && test -e changed-by-2 && test -e doc"
-  },
-  {
-   "name": "active Python environment, workspace inside the starting files",
-   "make": "mkdir proj && cd proj && @PYTHON@ -m venv --without-pip .venv && for n in tool long; do { if [ $n = tool ]; then echo \"#!$PWD/.venv/bin/python3\"; else printf \"#!/bin/sh\\n'''exec' \\\"$PWD/.venv/bin/python3\\\" \\\"\\$0\\\" \\\"\\$@\\\"\\n' '''\\n\"; fi; printf 'import sys\\nopen(sys.prefix + \"/changed-by-\" + sys.argv[1], \"w\").close()\\n'; } > .venv/bin/$n && chmod +x .venv/bin/$n; done",
-   "fixture": "proj",
-   "persons": [
-    "proj"
-   ],
-   "env": {
-    "VIRTUAL_ENV": "@R@/proj/.venv",
-    "PATH": "@R@/proj/.venv/bin:@PATH@"
-   },
-   "work": "tool 1 && test -e .venv/changed-by-1 && test \"$VIRTUAL_ENV\" -ef .venv",
-   "workspace_root": "proj/ws"
   },
   {
    "name": "worktree inside the .git folder",

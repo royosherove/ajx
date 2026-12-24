@@ -6,6 +6,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -19,8 +20,11 @@ import (
 // containers and volumes. So no new attempt starts there. The rule asks for no
 // tool by name: the root lies in the starting files, in a git repository, or
 // in a folder that holds the trial or the starting files beside files of the
-// person. A home folder and a shared temporary folder are no project, also when
-// they are a repository. The Python CLI does the same (root_inside.py).
+// person. Loose files are ordinary in a home folder, in a shared one and in
+// the trial's own folder: there they get a warning that names them, and a home
+// folder may be a repository. The Python CLI does the same (root_inside.py).
+
+const finds = ": a tool that the worker, a check or the cleanup starts there (docker compose, npm, cargo) would find "
 
 // RootInside is why no new attempt of these cells may start: trial.workspace_root
 // lies in the person's project; "" when it does not.
@@ -28,21 +32,43 @@ func RootInside(sp M, cells ...M) string {
 	if !slices.ContainsFunc(cells, func(cell M) bool { return startsHere(sp, cell) }) {
 		return ""
 	}
-	refusal, _ := rootInside(sp)
-	return refusal
-}
-
-// besideFiles warns of a workspace root below a folder with files that is no
-// project by the rule above: a home folder, or one that has nothing of the trial.
-func besideFiles(sp, cell M) string {
-	if !startsHere(sp, cell) {
+	root := Resolve(util.S(util.Get(sp, "trial", "workspace_root")))
+	project, outside, _ := around(sp, root)
+	if project == "" {
 		return ""
 	}
-	refusal, warning := rootInside(sp)
-	if refusal != "" { // only an attempt that was made before gets here
+	return fmt.Sprintf("trial.workspace_root (%s) is inside %s%syour own project and change it. Set workspace_root = \"/tmp\", or a folder "+
+		"outside %s. Attempts made before keep their folder", root, project, finds, outside)
+}
+
+// besideFiles warns of a workspace root below folders with files that are no
+// project by the rule above. The refusal itself is for attempts that were made
+// before: no other gets here.
+func besideFiles(sp, cell M) string {
+	if refusal := RootInside(sp, cell); refusal != "" || !startsHere(sp, cell) {
 		return refusal
 	}
-	return warning
+	root := Resolve(util.S(util.Get(sp, "trial", "workspace_root")))
+	if _, _, files := around(sp, root); files != "" {
+		return fmt.Sprintf("trial.workspace_root (%s) is inside %s%sa project of yours among them and change it. Is there one? Then set "+
+			"workspace_root to a folder outside", root, files, finds)
+	}
+	return ""
+}
+
+// PreparedInside warns of an attempt that was prepared before in a folder inside
+// the person's project, when trial.workspace_root is another one now.
+func PreparedInside(sp, cell M, id, workspace string) string {
+	folder := Resolve(filepath.Dir(workspace))
+	if workspace == "" || !startsHere(sp, cell) || holds(Resolve(util.S(util.Get(sp, "trial", "workspace_root"))), folder) {
+		return ""
+	}
+	project, _, files := around(sp, folder)
+	if project == "" && files == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s was prepared in %s, and its worker starts there. That is inside %s%syour own project and change it. For an attempt "+
+		"elsewhere, set another trial.output_dir", id, workspace, util.OrStr(project, files), finds)
 }
 
 // startsHere reports whether a command of the cell starts in the workspace on
@@ -61,42 +87,40 @@ func startsHere(sp, cell M) bool {
 	return false
 }
 
-func rootInside(sp M) (refusal, warning string) {
-	root := Resolve(util.S(util.Get(sp, "trial", "workspace_root")))
+// around looks at root and every folder above it. project is the one furthest
+// out that is the person's project, and outside its path: a folder outside it is
+// outside all. files names the folders that only hold files.
+func around(sp M, root string) (project, outside, files string) {
 	trial, fixture := Resolve(filepath.Dir(util.S(sp["path"]))), util.S(util.Get(sp, "task", "fixture_dir"))
 	if fixture != "" {
 		fixture = Resolve(fixture)
 	}
 	output := Resolve(util.S(util.Get(sp, "trial", "output_dir")))
-	for dir := root; ; dir = filepath.Dir(dir) {
-		what := ""
-		shared, home := sharedFolder(dir), homeFolder(dir)
-		files := []string{}
-		if !shared && !aboveHome(dir) && !sameFile(dir, output) && !sameFile(dir, Resolve(os.TempDir())) {
-			files = yourFiles(sp, dir, trial)
+	var beside []string
+	for dir := root; dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		if sameFile(dir, "/tmp") || sameFile(dir, "/var/tmp") || sameFile(dir, Resolve("/home")) || sameFile(dir, Resolve("/Users")) {
+			continue
 		}
 		_, err := os.Lstat(filepath.Join(dir, ".git"))
+		home, about := homeFolder(dir), holds(dir, trial) || fixture != "" && holds(dir, fixture)
+		var names []string
+		// The reports are ajx's own files. A console demo keeps its workspaces in its own folder.
+		if (about || !sameFile(dir, output)) && !(sameFile(dir, trial) && root == filepath.Join(dir, demoWorkspaces)) {
+			names = yourFiles(sp, dir, trial)
+		}
 		switch {
 		case fixture != "" && sameFile(dir, fixture):
-			what = "the folder of the starting files, " + dir
-		case err == nil && !shared && !home && !aboveHome(dir):
-			what = "the git repository " + dir
-		case len(files) > 0 && !home && (holds(dir, trial) || fixture != "" && holds(dir, fixture)):
-			what = dir + ", which holds this trial or its starting files beside other files (" + strings.Join(files, ", ") + ")"
-		case len(files) > 0 && warning == "":
-			warning = fmt.Sprintf("trial.workspace_root (%s) is inside %s, which holds files (%s): a tool that the worker, a check or the "+
-				"cleanup starts there (docker compose, npm, cargo) would find a project of yours among them and change it. Is there one? "+
-				"Then set workspace_root to a folder outside", root, dir, strings.Join(files, ", "))
-		}
-		if what != "" { // the last one is the one furthest out: a root outside it is outside all
-			refusal = fmt.Sprintf("trial.workspace_root (%s) is inside %s: a tool that the worker, a check or the cleanup starts there "+
-				"(docker compose, npm, cargo) would find your own project and change it. Set workspace_root = \"/tmp\", or a folder outside "+
-				"%s. Attempts made before keep their folder", root, what, dir)
-		}
-		if dir == filepath.Dir(dir) {
-			return refusal, warning
+			project, outside = "the folder of the starting files, "+dir, dir
+		case err == nil && !home:
+			project, outside = "the git repository "+dir, dir
+		case len(names) == 0:
+		case about && !home && !loose(dir) && !sameFile(dir, trial) && !sameFile(dir, output):
+			project, outside = dir+", which holds this trial or its starting files beside other files ("+strings.Join(names, ", ")+")", dir
+		default:
+			beside = append(beside, dir+", which holds files ("+strings.Join(names, ", ")+")")
 		}
 	}
+	return project, outside, strings.Join(beside, ", and ")
 }
 
 // holds reports whether path is dir or below it, also in another spelling (a
@@ -112,65 +136,57 @@ func holds(dir, path string) bool {
 	}
 }
 
-// sharedFolder: a temporary folder, which many programs use.
-func sharedFolder(dir string) bool {
+// loose: a folder that many programs or people put files in.
+func loose(dir string) bool {
 	st, err := os.Stat(dir)
-	return err == nil && st.Mode()&os.ModeSticky != 0 || sameFile(dir, "/tmp") || sameFile(dir, "/var/tmp")
+	return err == nil && st.Mode()&os.ModeSticky != 0 || sameFile(dir, Resolve(os.TempDir()))
 }
 
-func homes() []string {
-	found := []string{util.Home()}
-	if me, err := user.Current(); err == nil && me.HomeDir != "" { // sudo and a test change HOME
-		found = append(found, me.HomeDir)
-	}
-	return found
-}
-
-// homeFolder: the person's home folder, or the one of another person.
+// homeFolder: the person's home folder, or the one of another person. A folder
+// below /home that is nobody's home (a container's /home/app) is none.
 func homeFolder(dir string) bool {
+	homes := []string{util.Home()}
+	if me, err := user.Current(); err == nil { // sudo and a test change HOME
+		homes = append(homes, me.HomeDir)
+	}
 	above := filepath.Dir(dir)
-	return slices.ContainsFunc(homes(), func(home string) bool { return sameFile(dir, Resolve(home)) }) ||
-		above != dir && (sameFile(above, Resolve("/home")) || sameFile(above, Resolve("/Users")))
-}
-
-func aboveHome(dir string) bool {
-	return dir == filepath.Dir(dir) || sameFile(dir, Resolve("/home")) || sameFile(dir, Resolve("/Users")) ||
-		slices.ContainsFunc(homes(), func(home string) bool { return !sameFile(dir, Resolve(home)) && holds(dir, Resolve(home)) })
+	if sameFile(above, Resolve("/home")) {
+		for _, line := range strings.Split(smallText("/etc/passwd"), "\n") {
+			if fields := strings.Split(line, ":"); len(fields) == 7 {
+				homes = append(homes, fields[5])
+			}
+		}
+	}
+	return runtime.GOOS == "darwin" && sameFile(above, "/Users") ||
+		slices.ContainsFunc(homes, func(home string) bool { return home != "" && sameFile(dir, Resolve(home)) })
 }
 
 var trialTable = regexp.MustCompile(`(?m)^[ \t]*\[trial\]`)
 
 // yourFiles names up to three files in dir that can be a tool's project file:
-// not hidden, not text for people (.md, .txt) and, in the trial's own folder,
-// not a trial file or a file that one names.
+// not hidden, not empty, not text for people (.md, .txt), not a trial
+// file, and not this trial's prompt.
 func yourFiles(sp M, dir, trial string) []string {
-	found := []string{}
+	var found []string
 	entries, _ := os.ReadDir(dir) // sorted
-	own, text := sameFile(dir, trial), ""
-	if own {
-		for _, e := range entries {
-			if data := smallText(filepath.Join(dir, e.Name())); strings.HasSuffix(e.Name(), ".toml") && trialTable.MatchString(data) {
-				text += data + "\n"
-			}
-		}
-	}
 	for _, e := range entries {
 		name, path := e.Name(), filepath.Join(dir, e.Name())
 		if ext := strings.ToLower(filepath.Ext(name)); strings.HasPrefix(name, ".") || ext == ".md" || ext == ".txt" {
 			continue
 		}
-		if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() {
+		if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
 			continue
 		}
-		if own && (sameFile(path, util.S(sp["path"])) || sameFile(path, util.S(util.Get(sp, "task", "prompt_path"))) ||
-			strings.HasSuffix(name, ".toml") && trialTable.MatchString(smallText(path)) ||
-			regexp.MustCompile(`(?:(?:AJX_TRIAL_DIR\}?["']?|`+regexp.QuoteMeta(trial)+`|`+regexp.QuoteMeta(filepath.Dir(util.S(sp["path"])))+`)/|_file[ \t]*=[ \t]*["'](?:\./)?)`+regexp.QuoteMeta(name)+`(?:[^\w.-]|$)`).MatchString(text)) {
+		if sameFile(dir, trial) && (sameFile(path, util.S(sp["path"])) || sameFile(path, util.S(util.Get(sp, "task", "prompt_path")))) {
+			continue
+		}
+		if strings.HasSuffix(name, ".toml") && trialTable.MatchString(smallText(path)) { // another trial
 			continue
 		}
 		if len(found) == 3 {
 			return append(found, "...")
 		}
-		found = append(found, name)
+		found = append(found, strings.ReplaceAll(name, "\n", " "))
 	}
 	return found
 }

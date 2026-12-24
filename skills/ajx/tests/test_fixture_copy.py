@@ -61,15 +61,11 @@ class FixtureCopyTests(unittest.TestCase):
             (self.repo / name).symlink_to(target)
 
     def test_every_attempt_starts_from_the_fixture_alone(self):
-        for label, workspace_root in (("workspaces elsewhere", self.elsewhere),
-                                      ("workspace root inside the fixture", str(self.repo / "zwork"))):
-            with self.subTest(label):
-                # A second run adds attempts beside the archived ones.
-                for repetitions in (2, 4):
-                    runner.run_matrix(self.load(workspace_root, repetitions), stages=["prepare", "teardown", "release", "archive"],
-                                      synthesize=False, log=lambda _: None)
-                    self.assertEqual(self.workspaces(), {f"f-r{n}": PERSON_FILES for n in range(1, repetitions + 1)})
-                shutil.rmtree(self.out.parent.parent)
+        # A second run adds attempts beside the archived ones.
+        for repetitions in (2, 4):
+            runner.run_matrix(self.load(self.elsewhere, repetitions), stages=["prepare", "teardown", "release", "archive"],
+                              synthesize=False, log=lambda _: None)
+            self.assertEqual(self.workspaces(), {f"f-r{n}": PERSON_FILES for n in range(1, repetitions + 1)})
 
     def test_a_link_to_an_earlier_attempt_is_left_out_and_the_persons_link_is_followed(self):
         data = Path(self.elsewhere) / "data"

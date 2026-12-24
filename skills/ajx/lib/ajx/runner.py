@@ -44,7 +44,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import project_files
-from . import agent_configuration, closed_folder, compose_left, envcheck, environments, image_user, inputfiles, older, owncopy, ownvars, plugins, waysback, reporter, render, spec as specmod
+from . import agent_configuration, closed_folder, compose_left, envcheck, environments, image_user, inputfiles, older, owncopy, ownvars, plugins, root_inside, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import check_truth, held_sign_in, known_values, leftout, leftover, shellchecks, util, worker_owner
@@ -4632,6 +4632,39 @@ def _go_parallel(runs, parallel, stages, keep_workspace):
         future.result()
 
 
+def _has_begun(state, prepare, execute):
+    """The worker, the setup or the environment profile of the attempt began."""
+    return execute in (*TERMINAL, "running") or prepare == "interrupted" or prepare != "done" and bool(
+        state.get("setup_started") or state.get("environment_contract_sha256"))
+
+
+def root_problem(spec, plan):
+    """Why no new attempt of the plan may start in trial.workspace_root (root_inside). One that has its folder goes on
+    there. It also says what has to be ended first: a refused run looks for no worker that was left."""
+    fresh, open_ = [], []
+    for cell, rep in plan:
+        run_id = f"{cell['id']}-r{rep}"
+        try:
+            state = read_json(Path(spec["trial"]["output_dir"]) / "runs" / run_id / "state.json", {}) or {}
+            prepare, execute, archive = ((state.get("stages") or {}).get(name, {}).get("status") for name in ("prepare", "execute", "archive"))
+        except (OSError, ValueError, TypeError, AttributeError):   # a damaged record is refused by itself
+            state, prepare, execute, archive = {}, None, None, None
+        if not _has_begun(state, prepare, execute):
+            if prepare != "done":
+                fresh.append((cell, rep))
+        elif archive != "done":
+            open_.append(run_id)
+    inside = specmod.root_problem(spec, fresh)
+    if inside and open_:
+        inside += (f". First, before you change the trial file, finish what was begun ({', '.join(open_)}; a worker may still run): "
+                   + specmod.name_output(spec, f"ajx run <trial> --runs {','.join(open_)}").replace("<trial>", shlex.quote(spec["path"]), 1))
+    if inside:
+        from . import left_worker
+        if left := left_worker.problem_of(spec):
+            inside += f". Also: {left}"
+    return inside
+
+
 def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
     """Raise when an attempt that would start has a cell that asks for something ajx would drop, that lacks its OpenAI
     key, or that mounts a folder that is not there, or whose starting files lead back to the person's folder, or a new one
@@ -4640,7 +4673,7 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
     may still make is asked for right before the worker starts."""
     if spec.get("_cleanup_only") or stages and not {"prepare", "execute"} & set(stages):
         return
-    found, begins, fresh = [], False, []
+    found, begins = [], False
     for cell, rep in specmod.run_plan(spec, only_cells):
         attempt = f"{cell['id']}-r{rep}"
         state = Path(spec["trial"]["output_dir"]) / "runs" / attempt / "state.json"
@@ -4649,13 +4682,9 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
             prepare, execute = ((state.get("stages") or {}).get(name, {}).get("status") for name in ("prepare", "execute"))
         except (OSError, ValueError, TypeError, AttributeError):   # a damaged record is refused by itself
             state, prepare, execute = {}, None, None
-        began = execute in (*TERMINAL, "running") or prepare == "interrupted" or prepare != "done" and bool(
-            state.get("setup_started") or state.get("environment_contract_sha256"))
-        if began or only_runs is not None and attempt not in only_runs:
+        if _has_begun(state, prepare, execute) or only_runs is not None and attempt not in only_runs:
             continue
         begins = True
-        if prepare != "done":   # else it has its folder, and goes on there
-            fresh.append((cell, rep))
         problems = specmod.setting_problems(spec, cell) + specmod.missing_keys(spec, cell, stages)
         if prepare == "done" or not spec["setup"] and not spec["preflight"]:
             problems += specmod.missing_mounts(spec, cell)
@@ -4663,7 +4692,8 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
             found.append(f"cell {cell['id']}: {'; '.join(problems)}")
     if begins:   # without early: asked again after [[setup]], in prepare
         found += [f.text for f in waysback.starting_files(spec) if f.early or f.stops and not spec["setup"]]
-    inside = [text for text in [specmod.root_problem(spec, fresh)] if text]
+    plan = [(c, r) for c, r in specmod.run_plan(spec, only_cells) if only_runs is None or f"{c['id']}-r{r}" in only_runs]
+    inside = [text for text in [root_problem(spec, plan)] if text]
     if inside or found:
         raise specmod.SpecError("; ".join(inside + sorted(set(found))))
 
@@ -4842,6 +4872,11 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             starts = [item for item, run in zip(plan, runs) if run.status("execute") not in TERMINAL]
             for warning in specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) if starts else []):
                 log(f"WARNING {warning}")
+            for run in runs:
+                if run.status("prepare") == "done" and run.status("execute") not in TERMINAL:
+                    if text := root_inside.prepared_inside(spec, specmod.environment_for(spec, run.cell), run.run_id,
+                                                           str((run.state.get("paths") or {}).get("workspace") or "")):
+                        log(f"WARNING {text}")
         if not recovery:
             meta_before = meta.get("trial_sha256"), meta.get("planned_at")
             contract = cells_contract(spec)   # a cell that is out of the plan today can come back

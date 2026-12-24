@@ -638,7 +638,7 @@ def cmd_doctor(args):
         for key in ("workspace_root", "output_dir"):
             problem = _doctor_directory(str(spec["trial"][key]))
             if not problem and key == "workspace_root":
-                problem = specmod.root_problem(spec, plan)
+                problem = runner.root_problem(spec, plan)
             if not problem and key == "output_dir":
                 problem = runner.lock_problem(spec["trial"][key], spec["_output_name"]) or left_worker.problem_of(spec, consolemod.CLI)
                 try:
@@ -1209,7 +1209,7 @@ def cmd_validate(args):
     specmod.note_secrets(spec)
     plan = specmod.run_plan(spec, _cells(args))
     dropped = [f"cell {c['id']}: {problem}" for c, _ in plan for problem in specmod.setting_problems(spec, c)]
-    inside = [text for text in [specmod.root_problem(spec, plan)] if text]
+    inside = [text for text in [runner.root_problem(spec, plan)] if text]
     if inside or dropped:
         raise specmod.SpecError("; ".join(inside + sorted(set(dropped))))
     print(f"trial {spec['trial']['id']} product={spec['trial']['product']} trial_sha256={spec['sha256'][:16]}")

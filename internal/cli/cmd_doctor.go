@@ -412,8 +412,8 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 		for _, key := range []string{"workspace_root", "output_dir"} {
 			path := util.S(util.Get(sp, "trial", key))
 			problem := doctorDirectory(path)
-			if problem == "" && key == "workspace_root" {
-				problem = spec.RootInside(sp, planCells(plan)...)
+			if problem == "" && key == "workspace_root" && !r.ci { // ci asked before
+				problem = runner.RootProblem(sp, plan)
 			}
 			if problem == "" && key == "output_dir" && !r.ci {
 				err := runner.LockError(path, util.S(sp["_output_name"]))

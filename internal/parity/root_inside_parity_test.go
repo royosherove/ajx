@@ -3,7 +3,9 @@ package parity
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -70,6 +72,51 @@ func TestParityWorkspaceRootInTheProject(t *testing.T) {
 		put(t, trial, strings.Replace(again, dir+"ws", filepath.Join(realpath(t.TempDir()), "ws"), 1))
 		if r := runCLI(t, which, dir, "run", trial, "--no-synthesis"); r.code == 2 || !exists(dir+"own/runs/a-r2/verify.json") {
 			t.Errorf("%s: with a root outside: exit %d\n%s", which, r.code, r.stdout+r.stderr)
+		}
+	}
+}
+
+// TestParityRootInTheProjectNamesWhatToFinishFirst: a worker that an ajx killed
+// with SIGKILL left runs on. The refusal of the next attempt names the command
+// that ends it, and that works; an attempt that was only prepared goes on in
+// its folder, which is said also when workspace_root is another one now.
+func TestParityRootInTheProjectNamesWhatToFinishFirst(t *testing.T) {
+	names := regexp.MustCompile(`ajx run \S+ --runs a-r1`)
+	for _, which := range []string{"py", "go"} {
+		dir := printedTrial(t, "echo $$ > HERE/pid; exec sleep 90", "test -s out.txt", "true", "")
+		trial := dir + "trial.toml"
+		data, _ := os.ReadFile(trial)
+		put(t, trial, strings.Replace(string(data), "timeout_seconds", "repetitions = 2\ntimeout_seconds", 1))
+		cmd := startCLI(t, which, dir, "run", trial, "--no-synthesis")
+		worker := pidIn(dir + "pid")
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		if worker <= 0 {
+			t.Fatalf("%s: no worker", which)
+		}
+		defer func() { _ = syscall.Kill(worker, syscall.SIGKILL) }()
+		put(t, dir+".git/HEAD", "")
+		r := runCLI(t, which, dir, "run", trial, "--no-synthesis")
+		command := names.FindString(r.stderr)
+		if r.code != 2 || command == "" || !strings.Contains(r.stderr, "a worker may still run") {
+			t.Fatalf("%s: exit %d\n%s", which, r.code, r.stderr)
+		}
+		said := typed(t, which, dir, command)
+		if syscall.Kill(worker, 0) == nil {
+			t.Errorf("%s: the worker still runs after the named command\n%s", which, said)
+		}
+
+		dir = printedTrial(t, "touch HERE/started; echo x > out.txt", "test -s out.txt", "true", "")
+		trial = dir + "trial.toml"
+		if r := runCLI(t, which, dir, "run", trial, "--stages", "prepare"); r.code != 0 {
+			t.Fatalf("%s: prepare: exit %d\n%s", which, r.code, r.stderr)
+		}
+		put(t, dir+".git/HEAD", "")
+		data, _ = os.ReadFile(trial)
+		put(t, trial, strings.Replace(string(data), dir+"ws", filepath.Join(realpath(t.TempDir()), "ws"), 1))
+		r = runCLI(t, which, dir, "run", trial, "--no-synthesis")
+		if !strings.Contains(r.stdout+r.stderr, "WARNING a-r1 was prepared in "+dir+"ws/") {
+			t.Errorf("%s: a prepared attempt: exit %d\n%s", which, r.code, r.stdout+r.stderr)
 		}
 	}
 }

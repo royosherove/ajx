@@ -19,9 +19,9 @@ func TestWhereTheWorkspaceRootMayLie(t *testing.T) {
 	}
 	var shared struct {
 		Cases []struct {
-			Name, Trial, Fixture, Root, Cwd, Tmpdir, Profile, Text, Refuse, Warn string
-			Files                                                                []string
-			Links                                                                map[string]string
+			Name, Trial, Fixture, Root, Cwd, Tmpdir, Profile, Text, Refuse, Warn, Home, Sticky, Output string
+			Files                                                                                      []string
+			Links                                                                                      map[string]string
 		}
 	}
 	if err := json.Unmarshal(data, &shared); err != nil || len(shared.Cases) < 30 {
@@ -41,7 +41,10 @@ func TestWhereTheWorkspaceRootMayLie(t *testing.T) {
 				}
 			}
 			for _, file := range c.Files {
-				name, text, _ := strings.Cut(file, "=")
+				name, text, given := strings.Cut(file, "=")
+				if !given {
+					text = "x\n"
+				}
 				put(at(name), text)
 			}
 			for link, target := range c.Links {
@@ -52,7 +55,12 @@ func TestWhereTheWorkspaceRootMayLie(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			t.Setenv("HOME", at("home"))
+			if c.Sticky != "" {
+				if err := os.Chmod(at(c.Sticky), 0o777|os.ModeSticky); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("HOME", at(util.OrStr(c.Home, "home")))
 			if c.Tmpdir != "" {
 				t.Setenv("TMPDIR", at(c.Tmpdir))
 			}
@@ -60,8 +68,11 @@ func TestWhereTheWorkspaceRootMayLie(t *testing.T) {
 			if c.Fixture != "" {
 				task = "fixture_dir = \"" + at(c.Fixture) + "\"\n"
 			}
+			if c.Output != "" {
+				trial = "output_dir = \"" + c.Output + "\"\n"
+			}
 			if c.Profile != "" {
-				trial = "environment = \"e\"\n"
+				trial += "environment = \"e\"\n"
 				task += "[environments.e]\nbackend = \"" + c.Profile + "\"\n"
 				cells = "[auth.k]\ntype = \"env\"\n" + cells + "auth = \"k\"\nconfig = \"clean\"\n"
 			}
@@ -81,7 +92,7 @@ func TestWhereTheWorkspaceRootMayLie(t *testing.T) {
 			if c.Refuse == "" && refusal != "" || c.Refuse != "" && !strings.Contains(refusal, "or a folder outside "+at(c.Refuse)+". ") {
 				t.Errorf("refused with %q, want a folder outside %q", refusal, c.Refuse)
 			}
-			if c.Refuse == "" && (c.Warn == "" && warning != "" || !strings.Contains(warning, "is inside "+at(c.Warn)+", which") && c.Warn != "") {
+			if c.Refuse == "" && (c.Warn == "" && warning != "" || !strings.Contains(warning, at(c.Warn)+", which holds files") && c.Warn != "") {
 				t.Errorf("warned with %q, want %q", warning, c.Warn)
 			}
 		})

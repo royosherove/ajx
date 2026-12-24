@@ -24,16 +24,20 @@ class RootInsideTests(unittest.TestCase):
 
     def look(self, case, top):
         for file in case.get("files", ()):
-            name, _, text = file.partition("=")
-            self.put(top / name, text)
+            name, given, text = file.partition("=")
+            self.put(top / name, text if given else "x\n")
         for link, target in case.get("links", {}).items():
             (top / target).mkdir(parents=True, exist_ok=True)
             (top / link).symlink_to(top / target)
         trial, task, profile, cells = "", "", case.get("profile"), '[[cells]]\nid = "a"\nharness = "claude-code"\n'
         if case.get("fixture"):
             task = f'fixture_dir = "{top / case["fixture"]}"\n'
+        if case.get("output"):
+            trial = f'output_dir = "{case["output"]}"\n'
+        if case.get("sticky"):
+            (top / case["sticky"]).chmod(0o1777)
         if profile:
-            trial = 'environment = "e"\n'
+            trial += 'environment = "e"\n'
             task += f'[environments.e]\nbackend = "{profile}"\n'
             cells = f'[auth.k]\ntype = "env"\n{cells}auth = "k"\nconfig = "clean"\n'
         if profile == "container":
@@ -43,7 +47,7 @@ class RootInsideTests(unittest.TestCase):
         self.put(folder / "trial.toml", (
             f'[trial]\nid = "t"\nproduct = "p"\nworkspace_root = "{case["root"].replace("@R@", str(top))}"\n{trial}'
             f'[task]\nprompt_file = "task-prompt.md"\n{task}{case.get("text", "").replace("@R@", str(top))}{cells}'))
-        env = {"HOME": str(top / "home"), **({"TMPDIR": str(top / case["tmpdir"])} if case.get("tmpdir") else {})}
+        env = {"HOME": str(top / case.get("home", "home")), **({"TMPDIR": str(top / case["tmpdir"])} if case.get("tmpdir") else {})}
         before = os.getcwd()
         os.chdir(top / case.get("cwd", ""))
         try:
@@ -51,7 +55,7 @@ class RootInsideTests(unittest.TestCase):
                 spec = specmod.load(folder / "trial.toml")
                 cell = spec["cells"][0]
                 return (specmod.root_problem(spec, [(cell, 1)]),
-                        root_inside.beside_files(spec, cell, specmod.environment_for(spec, cell)))
+                        root_inside.beside_files(spec, specmod.environment_for(spec, cell)))
         finally:
             os.chdir(before)
 
@@ -66,7 +70,7 @@ class RootInsideTests(unittest.TestCase):
                 else:
                     self.assertEqual(refusal, "")
                     if "warn" in case:
-                        self.assertIn(f"is inside {top / case['warn']}, which", warning)
+                        self.assertIn(f"{top / case['warn']}, which holds files", warning)
                     else:
                         self.assertEqual(warning, "")
 
