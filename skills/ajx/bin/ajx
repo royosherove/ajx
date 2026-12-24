@@ -1522,8 +1522,10 @@ def cmd_status(args):
             verified += f" ({doubt})"
         if verify.get("checks_not_made") and not envcheck.was_cut(st):
             verified += f" ({len(verify['checks_not_made'])} check(s) could not be made)"
-        if (notes := verify.get("check_notes")) and not envcheck.was_cut(st):
-            verified += f"; in doubt: check {notes[0][:400]}" + (f" (and {len(notes) - 1} more: verify.json)" if len(notes) > 1 else "")
+        gone = [] if envcheck.was_cut(st) else [f"{c.get('name')}: {c['no_program']}" for c in verify.get("checks") or [] if isinstance(c, dict) and c.get("no_program")]
+        for words, notes in ("; in doubt: check ", envcheck.check_notes(verify, st)), ("; check ", gone):
+            if notes:
+                verified += words + notes[0][:400] + (f" (and {len(notes) - 1} more: verify.json)" if len(notes) > 1 else "")
         print(f"{d.name:20s} " + " ".join(f"{m:>7s}" for m in marks) + f"  {verified}")
         for active in [] if left else _active_stages(st):
             elapsed = active["elapsed_seconds"]

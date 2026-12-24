@@ -29,6 +29,7 @@ type compareRun struct {
 	verified  any
 	problem   string // why the worker did not end well ("" = it did)
 	doubt     string // what must stand beside the outcome
+	noted     bool   // a check of it is in doubt
 	untrusted bool   // its checks hit credential errors
 }
 
@@ -63,7 +64,7 @@ func compareSide(name, path string) ([]compareRun, error) {
 		}
 		if row, _, err := readRun(dir); err == nil {
 			r.state, _ = runState(util.M{"stages": row.stages, "stage_errors": stageErrors(row.state), "started": row.started})
-			r.verified, r.problem, r.doubt, r.untrusted = row.outcome, row.problem, row.doubt, len(row.authErrs) > 0
+			r.verified, r.problem, r.doubt, r.untrusted, r.noted = row.outcome, row.problem, row.doubt, len(row.authErrs) > 0, len(row.notes) > 0
 		}
 		runs = append(runs, r)
 	}
@@ -183,7 +184,7 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 	plain := map[string][]compare.Run{}
 	for _, name := range []string{"before", "after"} {
 		runs := []any{}
-		succeeded, recorded := 0, 0
+		succeeded, recorded, inDoubt := 0, 0, 0
 		var unknown []string
 		for _, r := range sides[name] {
 			id := cut(r.ID, resultsTitleMax)
@@ -201,12 +202,19 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 			}
 			if r.verified == "succeeded" && !r.untrusted {
 				succeeded++
+				if r.noted {
+					inDoubt++
+				}
 			}
 			if r.state != "finished" {
 				warnings = append(warnings, fmt.Sprintf("%s: %s is %s: asks from later in the task may be missing.", name, id, r.state))
 			}
 			if r.verified == "worker_failed" {
-				warnings = append(warnings, fmt.Sprintf("%s: %s is not verified (%s): asks from steps it never reached may be missing.", name, id, r.problem))
+				why := r.problem
+				if r.doubt != "" {
+					why += "; " + r.doubt
+				}
+				warnings = append(warnings, fmt.Sprintf("%s: %s is not verified (%s): asks from steps it never reached may be missing.", name, id, why))
 			} else if r.verified == "check_cut" {
 				warnings = append(warnings, fmt.Sprintf("%s: %s is not verified: its last check has not finished.", name, id))
 			} else if r.verified != "succeeded" {
@@ -238,6 +246,9 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 		}
 		doc[name] = util.M{"path": cut(paths[name], 4096), "attempts": len(sides[name]), "asks": distinct, "runs": runs}
 		verified[name] = util.M{"attempts": len(sides[name]), "recorded": recorded, "succeeded": succeeded}
+		if inDoubt > 0 {
+			verified[name].(util.M)["in_doubt"] = inDoubt
+		}
 	}
 
 	differ, unchecked, same := compare.Conditions(plain["before"], plain["after"])
@@ -634,7 +645,11 @@ func cmdCompare(ns *Namespace) (int, error) {
 		if util.Int(util.Get(measured, "verified", side, "recorded"), 0) == 0 {
 			return "unknown"
 		}
-		return fmt.Sprintf("%d of %d", util.Int(util.Get(measured, "verified", side, "succeeded"), 0), util.Int(util.Get(measured, "verified", side, "attempts"), 0))
+		text := fmt.Sprintf("%d of %d", util.Int(util.Get(measured, "verified", side, "succeeded"), 0), util.Int(util.Get(measured, "verified", side, "attempts"), 0))
+		if n := util.Int(util.Get(measured, "verified", side, "in_doubt"), 0); n > 0 {
+			text += fmt.Sprintf(" (%d in doubt)", n)
+		}
+		return text
 	}
 	row("verified", count("before"), count("after"), "")
 	outln()

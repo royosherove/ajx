@@ -1418,7 +1418,7 @@ func VerdictDoubt(outcome any, checksWithAuthErrors int, verify, state M) string
 		parts = append(parts, fmt.Sprintf("%d check(s) did not find a program they need", missing))
 	}
 	if notes := InDoubt(verify); notes > 0 {
-		parts = append(parts, fmt.Sprintf("%d check(s) in doubt, see the note", notes))
+		parts = append(parts, fmt.Sprintf("%d check(s) in doubt", notes))
 	}
 	if outcome == "failed" || outcome == "partial" {
 		if problem := WorkerProblem(state); problem != "" {

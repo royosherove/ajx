@@ -788,7 +788,7 @@ def verdict_doubt(outcome, checks_with_auth_errors, state, verify=None):
     notes = in_doubt(verify or {})
     return "; ".join(([f"{count} check(s) hit credential errors"] if count else [])
                      + ([f"{missing} check(s) did not find a program they need"] if missing else [])
-                     + ([f"{notes} check(s) in doubt, see the note"] if notes > 0 else []) + ([problem] if problem else []))
+                     + ([f"{notes} check(s) in doubt"] if notes > 0 else []) + ([problem] if problem else []))
 
 
 def teardown_summary(results, defined, ran):

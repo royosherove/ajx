@@ -80,8 +80,14 @@
   // Checks whose answer can say something else than it seems to (another program can have answered). The verdict stands.
   const inDoubt = (verify) => (verify && verify.in_doubt ? ` · ${verify.in_doubt} check(s) in doubt` : "");
 
+  // What the check itself saw; its note, which the server adds to the end, has its own place.
+  function seenBy(check) {
+    const detail = String(check.detail || ""), at = check.note ? detail.indexOf(String(check.note).slice(0, 40)) : -1;
+    return at < 0 ? detail : detail.slice(0, at).replace(/[;\s]+$/, "");
+  }
+
   function verificationBadge(verify) {
-    if ((verify.auth_errors || []).length) return h("span", { class: "badge warn", text: `Not verified: credential errors (${verify.passed}/${verify.total})` });
+    if ((verify.auth_errors || []).length) return h("span", { class: "badge warn", text: `Not verified: credential errors (${verify.passed}/${verify.total})${inDoubt(verify)}` });
     const cls = { succeeded: "good", partial: "warn", failed: "bad", worker_failed: "warn", check_cut: "warn" }[verify.outcome] || "";
     const label = { succeeded: "Verified", partial: "Some checks failed", failed: "Checks failed", not_run: verify.total ? "Could not check" : "No checks",
                     worker_failed: "Not verified: the worker failed", check_cut: "Not verified: the last check has not finished" }[verify.outcome] || verify.outcome;
@@ -2949,7 +2955,7 @@
       let out;
       const err = r.stages.find((x) => x.status === "error"), v = r.verify;
       const auth = Boolean(v && (v.auth_errors || []).length);
-      const checks = !v || v.outcome === "not_run" && !v.total ? "" : v.outcome === "not_run" ? "could not check" : v.outcome === "check_cut" ? "last check not finished" : auth ? `credential errors ${v.passed}/${v.total}` : (v.outcome === "succeeded" ? `verified ${v.passed}/${v.total}` : `checks ${v.passed}/${v.total}`) + ((v.without_program || []).length ? " · program not found" : "") + inDoubt(v);
+      const checks = !v || v.outcome === "not_run" && !v.total ? "" : v.outcome === "not_run" ? "could not check" + inDoubt(v) : v.outcome === "check_cut" ? "last check not finished" : auth ? `credential errors ${v.passed}/${v.total}` + inDoubt(v) : (v.outcome === "succeeded" ? `verified ${v.passed}/${v.total}` : `checks ${v.passed}/${v.total}`) + ((v.without_program || []).length ? " · program not found" : "") + inDoubt(v);
       if (r.never_ran) out = { tone: "bad", text: "never ran" };
       else if (r.complete && !err) out = { tone: auth || v && (v.in_doubt || ["failed", "partial", "worker_failed", "check_cut"].includes(v.outcome) || v.outcome === "not_run" && v.total) ? "warn" : "ok",
                                                    text: ["finished", v && v.outcome === "worker_failed" ? "the worker failed" : "", checks].filter(Boolean).join(" · ") };
@@ -3316,7 +3322,7 @@
         body.push(verificationBadge(v), verificationWarning(v),
           h("ul", { class: "lv-steps" }, (v.checks || []).map((c) => step(c.passed ? "ok" : "bad", c.name || "check", "",
             c.note ? h("div", { class: "small rs-doubt", text: "In doubt: " + c.note }) : null,
-            c.detail && !c.note ? h("div", { class: "tiny muted lv-detail", text: c.detail }) : null,
+            seenBy(c) ? h("div", { class: "tiny muted lv-detail", text: seenBy(c) }) : null,
             recorded && inside && c.location === "environment" ? h("div", { class: "tiny muted", text: "ran inside its environment" }) : null))));
       } else if (status === "error" || status === "interrupted") {
         body.push(h("ul", { class: "lv-steps" }, step(stageTone(status), "Checks", status === "error" ? "failed to run; see the error above" : "were interrupted")));
@@ -3947,7 +3953,7 @@
     function outcome(s, r) {  // [tone, short, sentence]; a check in doubt stands beside each verdict of the checks
       const [tone, short, sentence] = verdict(s, r), v = r.verify;
       if (!v || !v.in_doubt || v.outcome === "check_cut") return [tone, short, sentence];
-      return [tone === "good" ? "warn" : tone, short + inDoubt(v), sentence.includes("in doubt") ? sentence : `${sentence} But ${v.in_doubt} check(s) in doubt, see the note.`];
+      return [tone === "good" ? "warn" : tone, short + inDoubt(v), sentence.includes("in doubt") ? sentence : `${sentence} But ${v.in_doubt} check(s) in doubt.`];
     }
 
     function verdict(s, r) {
@@ -3997,7 +4003,7 @@
           h("span", { class: "rs-ck", "aria-hidden": "true", text: c.passed ? "✓" : c.not_made ? "?" : "×" }), h("span", { class: "rs-sr", text: c.passed ? "Passed: " : c.not_made ? "Not made: " : "Failed: " }),
           h("span", { text: c.name || "check" }),
           c.note ? h("span", { class: "small rs-doubt", text: "In doubt: " + c.note }) : null,
-          (!c.passed || c.no_program) && c.detail && !c.note ? h("span", { class: "tiny rs-cd", text: c.detail }) : null,
+          (!c.passed || c.no_program) && seenBy(c) ? h("span", { class: "tiny rs-cd", text: seenBy(c) }) : null,
           v && (v.auth_errors || []).map(String).includes(String(c.name)) ? h("span", { class: "tiny rs-cd rs-cred", text: "hit credential errors" }) : null,
           recorded && inside && inside < checks.length && c.location === "environment" ? h("span", { class: "tiny rs-cd", text: "ran inside its environment" }) : null))) : null,
         null);

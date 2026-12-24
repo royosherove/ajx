@@ -447,7 +447,6 @@ func readRun(d string) (runRow, []string, error) {
 	if row.outcome != "check_cut" {
 		row.lacking = util.Strings(verify["checks_without_program"])
 	}
-	notes := util.Strings(verify["check_notes"])
 	row.notes = envcheck.CheckNotes(verify, state)
 	row.doubt = envcheck.VerdictDoubt(row.outcome, len(row.authErrs), verify, state)
 	if beside := envcheck.VerdictDoubt(judged, len(row.authErrs), nil, state); beside != "" {
@@ -456,10 +455,21 @@ func readRun(d string) (runRow, []string, error) {
 	if n := len(util.List(verify["checks_not_made"])); n > 0 && row.outcome != "check_cut" {
 		row.verified += fmt.Sprintf(" (%d check(s) could not be made)", n)
 	}
-	if len(notes) > 0 && row.outcome != "check_cut" {
-		row.verified += "; in doubt: check " + util.Clip(notes[0], 400)
-		if len(notes) > 1 {
-			row.verified += fmt.Sprintf(" (and %d more: verify.json)", len(notes)-1)
+	var gone []string
+	for _, c := range util.Maps(verify["checks"]) {
+		if util.Truthy(c["no_program"]) && row.outcome != "check_cut" {
+			gone = append(gone, util.Str(c["name"])+": "+util.Str(c["no_program"]))
+		}
+	}
+	for _, told := range []struct {
+		words string
+		notes []string
+	}{{"; in doubt: check ", row.notes}, {"; check ", gone}} {
+		if len(told.notes) > 0 {
+			row.verified += told.words + util.Clip(told.notes[0], 400)
+		}
+		if len(told.notes) > 1 {
+			row.verified += fmt.Sprintf(" (and %d more: verify.json)", len(told.notes)-1)
 		}
 	}
 	return row, cleanup, nil

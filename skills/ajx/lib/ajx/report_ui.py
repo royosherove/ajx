@@ -691,8 +691,9 @@ def run_body(run, data, summary, digest, journey_exists):
                 ("Trial SHA-256", run.get("evaluation_wrapper_sha256")), ("Skill revision", run.get("ajx_skill_revision"))]
     coverage_html = '<dl class="coverage">' + "".join(f"<dt>{esc(k)}</dt><dd>{esc(v or 'Unavailable')}</dd>" for k, v in coverage) + "</dl>"
     agent = run.get("agent") or {}
+    doubts = "".join(f'<div class="notice warn">Check {esc(note)}</div>' for note in run.get("check_notes") or [] if envcheck.in_doubt(run))
     checks = ('<h3>Task outcome</h3>' + verdict(run.get("task_outcome_verified"), run.get("checks_with_auth_errors"))
-              + in_doubt(envcheck.in_doubt(run)) + f'<p>{esc(run.get("verification_scope"))}</p>'
+              + in_doubt(envcheck.in_doubt(run)) + doubts + f'<p>{esc(run.get("verification_scope"))}</p>'
               + f'<p class="small muted">Stop reason: {esc(run.get("task_stop_reason") or "Unknown")}</p>'
               + '<a href="verify.json">Inspect verification checks</a>')
     strengths = "".join(f'<li><strong>{esc(s.get("title"))}</strong><p>{esc(s.get("how_observed"))} '

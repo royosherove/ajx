@@ -40,7 +40,7 @@ function components() {
   assert.equal(script.split(moduleReturn).length, 3, "expected Live and Results modules");
   script = script.replace(moduleReturn,
     "return { supported, render, stageLine, verify(s, r) { L.s = s; return verifySection(s, r); } };");
-  script = script.replace(moduleReturn, "return { supported, render, outcome };");
+  script = script.replace(moduleReturn, "return { supported, render, outcome, outcomeSection };");
   // The Plan tab's pure helpers: what the short list and the Start card say.
   const shared = "shared: { changedAreas, envName,";
   assert.equal(script.split(shared).length, 2, "expected the Plan module's shared helpers");
@@ -126,12 +126,22 @@ test("Results keeps stricter failed-start and credential-error outcomes", () => 
   v.auth_errors = [];
   assert.equal(ui.Results.outcome(s, r)[0], "good");
   // a check in doubt: the verdict stands, and each place says it beside it
-  Object.assign(v, { in_doubt: 1, doubt: "1 check(s) in doubt, see the note" });
+  Object.assign(v, { in_doubt: 1, doubt: "1 check(s) in doubt" });
   v.checks[0].note = "another program can have answered";
-  assert.deepEqual([...ui.Results.outcome(s, r)], ["warn", "verified 1/2 · 1 check(s) in doubt", "Verified: all 2 success checks passed. But 1 check(s) in doubt, see the note."]);
+  assert.deepEqual([...ui.Results.outcome(s, r)], ["warn", "verified 1/2 · 1 check(s) in doubt", "Verified: all 2 success checks passed. But 1 check(s) in doubt."]);
   assert.equal(ui.verificationBadge(v).textContent, "Verified (1/2) · 1 check(s) in doubt");
   assert.match(ui.verificationBadge(v).className, /warn/);
-  assert.match(ui.Live.verify(s, r).textContent, /In doubt: another program can have answered/);
+  v.checks[0].detail = "status=500; another program can have answered";
+  v.checks[0].passed = false;
+  for (const text of [ui.Live.verify(s, r).textContent, ui.Results.outcomeSection(s, r).textContent]) {
+    assert.match(text, /In doubt: another program can have answered/);
+    assert.match(text, /status=500(?!;)/, "why the check failed stays beside its note");
+    assert.equal(text.split("another program can have answered").length, 2, "the note is said once");
+  }
+  v.checks[0].passed = true;
+  v.auth_errors = ["synthetic check"];
+  assert.match(ui.verificationBadge(v).textContent, /credential errors .* 1 check\(s\) in doubt/);
+  v.auth_errors = [];
   delete v.in_doubt; delete v.doubt; delete v.checks[0].note;
   v.outcome = "worker_failed";
   r.result = { timed_out: true };

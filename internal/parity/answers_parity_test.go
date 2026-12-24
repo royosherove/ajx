@@ -344,27 +344,29 @@ func TestParityADoubtStandsBesideEachVerdict(t *testing.T) {
 	for _, doubt := range []bool{true, false} {
 		base, py, gov, _ := demoCopies(t, func(base, dir string) {
 			outTrial(t, dir)
-			if doubt {
-				trial, _ := os.ReadFile(filepath.Join(dir, "trial.toml"))
-				put(t, filepath.Join(dir, "trial.toml"), strings.Replace(string(trial), "[[verify]]",
-					"[[verify]]\nname = \"page\"\ntype = \"http\"\nurl = \""+server.URL+"/\"\n[[verify]]", 1))
+			check := "type = \"http\"\nurl = \"" + server.URL + "/\"\n"
+			if !doubt { // a program that is not there is told apart
+				check = "type = \"shell\"\nrun = \"sh -c no-such-program-of-ajx\"\n"
 			}
+			trial, _ := os.ReadFile(filepath.Join(dir, "trial.toml"))
+			put(t, filepath.Join(dir, "trial.toml"), strings.Replace(string(trial), "[[verify]]", "[[verify]]\nname = \"page\"\n"+check+"[[verify]]", 1))
 		})
 		for i, which := range []string{"py", "go"} {
 			dir := []string{py, gov}[i]
 			trial, run := filepath.Join(dir, "trial.toml"), filepath.Join(dir, "out", "runs", "demo-r1")
-			said := map[string]string{"run": runCLI(t, which, base, "run", trial, "--no-synthesis").stdout}
+			ran := runCLI(t, which, base, "run", trial, "--no-synthesis")
+			said := map[string]string{"run": ran.stdout}
 			said["status"] = runCLI(t, which, base, "status", trial).stdout
 			said["console since"] = runCLI(t, which, base, "console", "since", trial).stdout
 			runCLI(t, which, base, "export", trial, "--run", "demo-r1", "--dest", filepath.Join(dir, "copy"))
 			runCLI(t, which, base, "export", trial, "--run", "demo-r1", "--ask", "ASK-001", "--format", "issue", "--dest", filepath.Join(dir, "issue"))
 			for _, path := range []string{filepath.Join(dir, "out", "index.html"), filepath.Join(dir, "out", "matrix.md"), filepath.Join(dir, "out", "matrix.json"),
-				filepath.Join(run, "report.html"), filepath.Join(run, "pretty-journey.html"), filepath.Join(run, "asks.md"), filepath.Join(run, "run.json"),
+				filepath.Join(run, "report.html"), filepath.Join(run, "pretty-journey.html"), filepath.Join(run, "asks.md"), filepath.Join(run, "run.json"), filepath.Join(run, "digest.md"),
 				filepath.Join(dir, "copy", "report.html"), filepath.Join(dir, "copy", "journey.html"), filepath.Join(dir, "copy", "asks.md"),
 				filepath.Join(dir, "issue", "ASK-001-issue.md")} {
 				text, err := os.ReadFile(path)
 				if err != nil {
-					t.Fatal(err)
+					t.Fatalf("%v\n%s\n%s", err, ran.stdout, ran.stderr)
 				}
 				said[strings.TrimPrefix(path, dir)] = string(text)
 			}
@@ -372,6 +374,9 @@ func TestParityADoubtStandsBesideEachVerdict(t *testing.T) {
 				if strings.Contains(said[page], `<span class="badge warn">1 check(s) in doubt</span>`) != doubt {
 					t.Errorf("%s: %s: the badge beside the verdict: want %v", which, page, doubt)
 				}
+			}
+			if !doubt && !strings.Contains(said["status"], "; check page: a program it needs was not found") {
+				t.Errorf("%s: status does not name the missing program:\n%s", which, said["status"])
 			}
 			for place, text := range said {
 				if strings.Contains(text, "in doubt") != doubt {

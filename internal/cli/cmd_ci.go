@@ -202,8 +202,15 @@ func cmdCI(ns *Namespace) (int, error) {
 		}
 	}
 	if cov := util.MapOr(result["coverage"]); len(cov) > 0 {
-		say(fmt.Sprintf("ci: %s run(s) planned, %s passed, %s failed, %s without a trustworthy outcome; cleanup confirmed for %s",
-			num(cov["planned"]), num(cov["passed"]), num(cov["failed"]), num(cov["unknown"]), num(cov["cleanup_confirmed"])))
+		doubtful, noted := "", 0
+		for _, r := range util.Maps(result["runs"]) {
+			noted += len(util.List(util.Get(r, "verification", "check_notes")))
+		}
+		if noted > 0 {
+			doubtful = fmt.Sprintf("; %d check(s) in doubt", noted)
+		}
+		say(fmt.Sprintf("ci: %s run(s) planned, %s passed, %s failed, %s without a trustworthy outcome; cleanup confirmed for %s%s",
+			num(cov["planned"]), num(cov["passed"]), num(cov["failed"]), num(cov["unknown"]), num(cov["cleanup_confirmed"]), doubtful))
 	}
 	resultPath, junitPath := sess.Paths()
 	if resultPath != "" {

@@ -74,6 +74,7 @@ h3 { font-size: 15px; margin: 0 0 6px }
 .stack > * + * { margin-top: 10px }
 .hr { border-top: 1px solid var(--line); margin: 14px 0 }
 .badge { display: inline-flex; border-radius: 5px; padding: 1px 8px; font-size: 11.5px; font-weight: 650; white-space: nowrap; color: #40536b; background: #eef2f7 }
+.lv-page .badge { white-space: normal; overflow-wrap: anywhere }
 .badge.good { color: var(--green); background: var(--green-soft) }
 .badge.warn { color: var(--amber); background: var(--amber-soft) }
 .badge.bad { color: var(--red); background: var(--red-soft) }
