@@ -46,6 +46,8 @@ def look(out, named=None, every=False, holds=False):
             worker_owner.forget_left(token)
             continue
         state = _state(path, record)
+        if state != worker_owner.HAS_ENDED and (_read(path) or {}).get("token") != token:
+            continue   # it ended just now, and its ajx took the record away
         if state == worker_owner.NOT_CERTAIN and str(path) == known.get(token) and record.get("host") != socket.gethostname():
             continue   # the folder came from another machine
         if state == worker_owner.HAS_ENDED:
@@ -116,8 +118,11 @@ def clear_reports(out, named, log, purge):
     """Take away what killed reports left in the output folder (purge does the rest). Two at once would meet: a new call has the
     same record. So it waits for a report that writes its pages or ends the old call, and leaves the rest to one that makes a
     call: that one has cleared the place for it."""
-    began = time.monotonic()
+    began, said = time.monotonic(), False
     while time.monotonic() < began + 30:
+        if not said and time.monotonic() > began + 1:
+            said = True
+            log("another ajx is making this matrix report; waiting for it")
         with _report_lock_now(out, fcntl.LOCK_EX) as free:
             if free:
                 end_comparison(out, named, log, holds=True)

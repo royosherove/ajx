@@ -84,6 +84,9 @@ func allLeftWorkers(output string, every, holds bool, named ...string) []LeftWor
 			util.ForgetLeft(token, "")
 			continue
 		}
+		if now, ok := readLeft(left.Path); !ok || now.Token != token {
+			continue // it ended just now, and its ajx took the record away
+		}
 		if left.Path == left.OnRecord && left.State == util.WorkerNotCertain && left.Host != hostname() {
 			continue // the folder came from another machine
 		}
@@ -131,7 +134,12 @@ func lockReportNow(output string, how int) (free func(), busy bool) {
 // writes its pages or ends the old call, and leaves the rest to one that makes a
 // call: that one has cleared the place for it.
 func clearReports(ctx context.Context, sp M, output string, log func(string)) {
+	said := false
 	for began := time.Now(); ctx.Err() == nil && time.Since(began) < 30*time.Second; {
+		if !said && time.Since(began) > time.Second {
+			said = true
+			log("another ajx is making this matrix report; waiting for it")
+		}
 		free, busy := lockReportNow(output, syscall.LOCK_EX)
 		if !busy {
 			endLeftComparison(output, util.S(sp["_output_name"]), true, log)
