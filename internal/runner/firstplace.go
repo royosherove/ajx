@@ -55,21 +55,28 @@ func (r *Run) cleansWithCommand() bool {
 		})
 }
 
+// owed says what these stages (none: a plain run) would run with commands of the trial, of an
+// attempt whose files are in the reports.
+func (r *Run) owed(stages []string) (asks, cleans bool) {
+	if !r.savedApart() || slices.ContainsFunc(NotRedoable, func(s string) bool { return util.Contains(stages, s) && isTerminal(r.Status(s)) }) {
+		return false, false // such stages pass over a finished attempt
+	}
+	cleans = r.teardownRuns(stages) && r.cleansWithCommand() && !(r.confirmed() && !r.atFirstPlace())
+	first, _ := r.checkAgain()
+	asks = (util.Contains(stages, "verify") || (len(stages) == 0 || r.teardownRuns(stages)) && isTerminal(r.Status("execute")) && !r.skip("verify")) &&
+		r.checksRefused() == "" && r.asksCommand(first) && util.S(util.Get(r.State, "execute", "runner_problem")) == "" && exists(util.S(r.archived()["workspace"]))
+	return asks, cleans
+}
+
 // putBack says why these stages (none: a plain run) must wait until the person has put the
 // files of the workspace back at their first place, and with which command; "": they need not.
 // asks, cleans: the checks wait, the cleanup waits.
 func (r *Run) putBack(stages []string) (text string, asks, cleans bool) {
-	if !r.savedApart() || slices.ContainsFunc(NotRedoable, func(s string) bool { return util.Contains(stages, s) && isTerminal(r.Status(s)) }) {
-		return "", false, false // such stages pass over a finished attempt
-	}
-	saved, home := util.S(r.archived()["workspace"]), util.S(r.paths()["workspace"])
-	cleans = r.teardownRuns(stages) && r.cleansWithCommand() && !(r.confirmed() && !r.atFirstPlace())
-	first, _ := r.checkAgain()
-	asks = (util.Contains(stages, "verify") || (len(stages) == 0 || r.teardownRuns(stages)) && isTerminal(r.Status("execute")) && !r.skip("verify")) &&
-		r.checksRefused() == "" && r.asksCommand(first) && util.S(util.Get(r.State, "execute", "runner_problem")) == "" && exists(saved)
+	asks, cleans = r.owed(stages)
 	if !cleans && !asks || !r.copied && r.atFirstPlace() {
 		return "", false, false
 	}
+	saved, home := util.S(r.archived()["workspace"]), util.S(r.paths()["workspace"])
 	what := "its checks were not asked"
 	if cleans && asks {
 		what = "its checks were not asked and its cleanup was not run"
@@ -187,7 +194,7 @@ func (r *Run) useFirstPlace(stages []string) error {
 		r.waits, r.waiting = why, map[string]bool{"verify": asks, "teardown": cleans}
 		return nil
 	}
-	if !r.savedApart() || r.copied || !r.atFirstPlace() {
+	if asks, cleans := r.owed(stages); !asks && !cleans {
 		return nil
 	}
 	home := util.S(r.paths()["workspace"])

@@ -142,7 +142,7 @@ class ChangedSettingsTest(unittest.TestCase):
         for path in self.out.rglob("*.json"):   # a token can be typed into the command
             self.assertNotIn(f"cat {version}", path.read_text(), path)
         # a cleanup asked for after the upgrade does not make the attempt one of the new version
-        _testenv.put_back(lambda: test_rerun_inputs.RerunInputsTest.run_matrix(self, stages=["teardown"]))
+        test_rerun_inputs.RerunInputsTest.run_matrix(self, stages=["teardown"])
         self.refused("demo-r1: 'tool 1.0' -> 'tool 2.0'")
         env = self.out / "runs" / "demo-r1" / "environment.json"
         record = json.loads(env.read_text())

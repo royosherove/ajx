@@ -47,19 +47,26 @@ def cleans_with_command(run):
         for cmd in run.spec["teardown"])
 
 
-def put_back(run, stages):
-    """Why these stages (none: a plain run) must wait until the person has put the files of the workspace back at their first
-    place, and with which command; "": they need not. Returns (text, the checks wait, the cleanup waits)."""
-    if not saved_apart(run) or any(stage in (stages or ()) and run.status(stage) in _ENDED for stage in ("prepare", "execute")):
-        return "", False, False   # such stages pass over a finished attempt
-    saved, home = run.state["archived"]["workspace"], (run.state.get("paths") or {}).get("workspace") or ""
+def owed(run, stages):
+    """(the checks, the cleanup): what these stages (none: a plain run) would run with commands of the trial, of an attempt
+    whose files are in the reports."""
     stages = stages or ()
+    if not saved_apart(run) or any(stage in stages and run.status(stage) in _ENDED for stage in ("prepare", "execute")):
+        return False, False   # such stages pass over a finished attempt
     cleans = run._teardown_runs(stages) and cleans_with_command(run) and not (confirmed(run) and not at_first_place(run))
     asks = ("verify" in stages or (not stages or run._teardown_runs(stages)) and run.status("execute") in _ENDED and not run._skip("verify")) \
         and not run._checks_refused() and asks_command(run, run._check_again()[0]) \
         and not (run.state.get("execute") or {}).get("runner_problem") and saved_there(run)
+    return bool(asks), bool(cleans)
+
+
+def put_back(run, stages):
+    """Why these stages (none: a plain run) must wait until the person has put the files of the workspace back at their first
+    place, and with which command; "": they need not. Returns (text, the checks wait, the cleanup waits)."""
+    asks, cleans = owed(run, stages)
     if not cleans and not asks or not run.copied and at_first_place(run):
         return "", False, False
+    saved, home = run.state["archived"]["workspace"], (run.state.get("paths") or {}).get("workspace") or ""
     what = "its checks were not asked and its cleanup was not run" if cleans and asks else \
         "its cleanup was not run" if cleans else "its checks were not asked"
     why = (f"{run.run_id}: {what}. The worker's files are in the reports now ({saved}), and a command that runs there can reach your own "
@@ -67,7 +74,6 @@ def put_back(run, stages):
     stages_again = "teardown,release,render,archive" if run.state.get("environment") else "teardown,render"
     by_hand = (f". Or remove yourself what the task made, and say so: `ajx run <trial> --runs {run.run_id} --stages {stages_again} "
                "--cleaned-by-hand`") if cleans else ""
-    asks = bool(asks)
     if run.copied:
         return why + ("This is a copy, and the first place of the files belongs to the folder it was copied from: ask there, or use a new "
                       f'output_dir. Only if this folder took its place: set "place" to "here" in {run.state_path} and run again'), asks, cleans
@@ -167,7 +173,7 @@ def use(run, stages):
     if why:
         run.waits, run.waiting = why, {"verify": asks, "teardown": cleans}
         return
-    if not saved_apart(run) or run.copied or not at_first_place(run):
+    if not any(owed(run, stages)):
         return
     home = run.state["paths"]["workspace"]
     run._make_workspace_parent()
