@@ -22,7 +22,7 @@ jobs:
         env:
           GOFLAGS: -mod=vendor
         run: |
-          AJX_PARITY=1 go test -count=1 ./internal/parity/ -run 'TestParity(WhatTheRunRefuses|DoctorAfterAFailed|PagesOfAStopped|RepairAfterTheImage|SetupThatDidNot|StatusOfAChanged)'
+          AJX_PARITY=1 go test -count=1 ./internal/parity/ -run 'TestParity(WhatTheRunRefuses|DoctorAfterAFailed|PagesOfAStopped|RepairAfterTheImage|SetupThatDidNot|StatusOfAChanged|PagesDuring)'
           go test -count=1 ./...
       - name: The whole Python suite
         if: always()
