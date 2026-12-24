@@ -88,7 +88,7 @@ class WaysBackTests(unittest.TestCase):
         """`meson test` in a build folder made for the person's folder runs the programs there."""
         info = '{"directories": {"source": "@P@", "build": "@P@/build"}}'
         for name, text in (("proj/build/meson-info/meson-info.json", info), ("ws/build/meson-info/meson-info.json", info),
-                           ("ws/build/meson-logs/testlog.txt", ""), ("ws/notes", "@P@")):
+                           ("ws/build/meson-logs/mine.txt", ""), ("ws/notes", "@P@")):
             self.write(name, text)
         # The trial is beside the project.
         spec, now = {"path": str(self.root / "trial.toml"), "task": {"fixture_dir": str(self.root / "proj")}}, time.time_ns()

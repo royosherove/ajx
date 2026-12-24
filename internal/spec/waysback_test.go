@@ -147,7 +147,7 @@ func TestATestLogInThePersonsBuildFolderIsNoVerdict(t *testing.T) {
 	root := Resolve(t.TempDir())
 	info := `{"directories": {"source": "` + root + `/proj", "build": "` + root + `/proj/build"}}`
 	for name, text := range map[string]string{"proj/build/meson-info/meson-info.json": info, "ws/build/meson-info/meson-info.json": info,
-		"ws/build/meson-logs/testlog.txt": "", "ws/notes": root + "/proj"} {
+		"ws/build/meson-logs/mine.txt": "", "ws/notes": root + "/proj"} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o755); err != nil {
 			t.Fatal(err)
 		}
