@@ -169,7 +169,10 @@ def own_list(path, folders, workspace):
         if folder != "/":
             own = re.sub(r"(^|[ \t\n\r:])" + re.escape(escaped(folder)) + r"(?=[/ \t\n\r:]|\Z)", lambda m: m[1] + escaped(workspace), own, flags=re.A)
     if own != text and dependency_list(text):
-        os.remove(path)   # a new file: there can be thousands, and XFS waits for the disk when one is emptied and written again
+        try:
+            os.remove(path)   # a new file: there can be thousands, and XFS waits for the disk when one is emptied and written again
+        except PermissionError:   # in a folder that nobody may write in
+            os.chmod(path, 0o600)
         with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as handle:
             handle.write(own)
         os.chmod(path, stat.S_IMODE(info.st_mode))

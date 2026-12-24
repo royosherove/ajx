@@ -255,10 +255,12 @@ func (c ownCopy) ownList(path string) error {
 		return nil
 	}
 	// As a new file: there can be thousands, and XFS waits for the disk when one is emptied and written again.
-	if err := os.Remove(path); err != nil {
-		return err
+	if os.Remove(path) != nil { // in a folder that nobody may write in
+		err = rewrite(path, own)
+	} else {
+		err = os.WriteFile(path, []byte(own), st.Mode().Perm())
 	}
-	if err := os.WriteFile(path, []byte(own), st.Mode().Perm()); err != nil {
+	if err != nil {
 		return err
 	}
 	return os.Chtimes(path, st.ModTime(), st.ModTime())

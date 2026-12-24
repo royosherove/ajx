@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables; no real agent program)
-from ajx import envcheck, plugins, runner, spec as specmod  # noqa: E402
+from ajx import envcheck, owncopy, plugins, runner, spec as specmod  # noqa: E402
 from ajx.base import Harness  # noqa: E402
 
 CASES = json.loads((HERE / "fixtures" / "own_workspace.json").read_text())
@@ -76,6 +76,19 @@ class OwnWorkspaceTests(unittest.TestCase):
                 self.assertEqual([s["exit_code"] for s in setup], [0], setup)
                 self.assertEqual(self.sh(snapshot).stdout, before)
                 self.doCleanups()
+
+    def test_a_dependency_list_in_a_read_only_folder_is_settled(self):
+        """A folder that nobody may write in, as a package manager leaves it, does not stop the copy."""
+        for tree in ("proj", "ws"):
+            (self.root / tree / "ro").mkdir(parents=True)
+            (self.root / tree / "ro/m.d").write_text(f"m.o: {self.root}/proj/a.h\n")
+            (self.root / tree / "ro/m.d").chmod(0o444)
+        ro = self.root / "ws/ro"
+        ro.chmod(0o555)
+        self.addCleanup(ro.chmod, 0o755)
+        owncopy.own_copy({"task": {"fixture_dir": str(self.root / "proj")}}, self.root / "ws")
+        self.assertEqual((ro / "m.d").read_text(), f"m.o: {self.root}/ws/a.h\n")
+        self.assertEqual((ro / "m.d").stat().st_mode & 0o777, 0o444)
 
     def test_doctors_commands_use_the_copy(self):
         case = next(c for c in CASES["cases"] if c["name"] == "active Python environment")
