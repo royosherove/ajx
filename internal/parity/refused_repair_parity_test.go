@@ -116,6 +116,25 @@ resume = ["/bin/sh", "-c", '''echo "{session_id}" > /dev/null; echo $$ > HERE/wo
 	}
 }
 
+// TestParityTheSignInOfTheAttemptIsUsed: the cell names another sign-in now, and
+// the one the attempt ran with is still in the file as it was. A cleanup that is
+// owed runs with that one, not with today's, and is not refused.
+func TestParityTheSignInOfTheAttemptIsUsed(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		dir := printedTrial(t, "true", "true", "[ -e HERE/online ] && rm HERE/res-$WHO",
+			"auth = \"gw\"\n[auth.gw]\ntype = \"env\"\nenv = { WHO = \"me\" }\n[auth.other]\ntype = \"env\"\nenv = { WHO = \"you\" }\n")
+		put(t, dir+"res-me", "")
+		put(t, dir+"res-you", "")
+		runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis")
+		put(t, dir+"online", "")
+		put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), "auth = \"gw\"", "auth = \"other\"", 1))
+		r := runCLI(t, which, dir, "run", "trial.toml", "--runs", "a-r1", "--stages", "teardown,render")
+		if here(dir+"res-me") || !here(dir+"res-you") || strings.Contains(r.stdout, "NOT CONFIRMED") {
+			t.Errorf("%s: mine there %v, the other there %v\n%s%s", which, here(dir+"res-me"), here(dir+"res-you"), r.stdout, r.stderr)
+		}
+	}
+}
+
 // TestParityAFailedCleanupBeforeTheJourneyIsRepeated: the same after a cleanup that
 // failed. Then the command runs it again; and once nothing is left, status says so.
 func TestParityAFailedCleanupBeforeTheJourneyIsRepeated(t *testing.T) {
