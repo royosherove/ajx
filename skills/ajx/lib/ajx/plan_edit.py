@@ -22,7 +22,7 @@ from pathlib import Path
 
 from . import plugins
 from . import model_catalog
-from .spec import said_takes
+from .spec import parse_toml, said_takes
 from .spec import _ID as SLUG  # the same short-lowercase-slug rule spec.load applies to every name
 
 FOLDER_ENV = "@local"  # the implicit "fresh folder on your machine"; '@' can never be a profile name
@@ -191,11 +191,18 @@ def _value_end(lines, start, end):
 ARRAYS = ("cells", "setup", "preflight", "teardown", "verify")
 
 
+def _mark(text):
+    """(the byte order mark or "", the text after it): an edit moves lines, and the mark stays in front."""
+    plain = text.removeprefix("\ufeff")
+    return text[:len(text) - len(plain)], plain
+
+
 def set_value(text, table, name, new, index=0):
     """Set (or with None, remove) `name` in `[table]`, or in the index-th `[[cells]]` (or other of ARRAYS), keeping
     the rest of the file as written: the comment after the value stays on its line, also when the line is a
     commented-out example that gets a value or a value that is removed. The result is parsed and
     compared before it is returned."""
+    mark, text = _mark(text)
     lines = text.split("\n")
     quoted = string_lines(lines)
     array = table in ARRAYS
@@ -257,7 +264,7 @@ def set_value(text, table, name, new, index=0):
             holder = holder[-1] if isinstance(holder, list) else holder
     if (new is None and name in holder) or (new is not None and holder.get(name) != new):
         raise PlanError(f"could not update {table}.{name} safely; edit trial.toml directly")
-    return result
+    return mark + result
 
 
 def block(header, mapping, array=False):
@@ -494,7 +501,7 @@ def auto_reporter(workers, adapters=()):
 def read_model(trial, text=None):
     """The editable model of a trial file: raw values as written, not the defaults spec.load adds."""
     trial = Path(trial)
-    raw = tomllib.loads(trial.read_text(encoding="utf-8") if text is None else text)
+    raw = parse_toml(trial.read_text(encoding="utf-8") if text is None else text)
     _json_safe(raw)
     t, task, rep = raw.get("trial") or {}, raw.get("task") or {}, raw.get("reporter") or {}
     prompt_file = task.get("prompt_file") or ""
@@ -607,7 +614,7 @@ def _ignores(takes):
 def options(trial, model):
     """What the editors may offer: agents (installed, verified), their sign-in routes, model suggestions,
     reporter agents and local container images."""
-    raw = tomllib.loads(Path(trial).read_text(encoding="utf-8"))
+    raw = parse_toml(Path(trial).read_text(encoding="utf-8"))
     profiles = raw.get("auth") or {}
     harnesses = []
     for name in plugins.names("harness"):
@@ -1000,8 +1007,10 @@ def render(trial, model, text=None, current=None):
     text = trial.read_text(encoding="utf-8") if text is None else text
     current = read_model(trial, text) if current is None else current
     _shape(model)
+    mark, text = _mark(text)
     try:
-        return _render(text, model, current)
+        text, prompt, added = _render(text, model, current)
+        return mark + text, prompt, added
     except PlanError:
         raise
     except (KeyError, TypeError, ValueError, AttributeError, IndexError) as exc:

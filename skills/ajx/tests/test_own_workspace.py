@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables; no real agent program)
-from ajx import envcheck, plugins, runner, spec as specmod  # noqa: E402
+from ajx import envcheck, owncopy, plugins, runner, spec as specmod  # noqa: E402
 from ajx.base import Harness  # noqa: E402
 
 CASES = json.loads((HERE / "fixtures" / "own_workspace.json").read_text())
@@ -76,6 +76,32 @@ class OwnWorkspaceTests(unittest.TestCase):
                 self.assertEqual([s["exit_code"] for s in setup], [0], setup)
                 self.assertEqual(self.sh(snapshot).stdout, before)
                 self.doCleanups()
+
+    def test_a_dependency_list_in_a_read_only_folder_is_settled(self):
+        """A folder that nobody may write in, as a package manager leaves it, does not stop the copy."""
+        for tree in ("proj", "ws"):
+            (self.root / tree / "ro").mkdir(parents=True)
+            (self.root / tree / "ro/m.d").write_text(f"m.o: {self.root}/proj/a.h\n")
+            (self.root / tree / "ro/m.d").chmod(0o444)
+        ro = self.root / "ws/ro"
+        ro.chmod(0o555)
+        self.addCleanup(ro.chmod, 0o755)
+        owncopy.own_copy({"task": {"fixture_dir": str(self.root / "proj")}}, self.root / "ws")
+        self.assertEqual((ro / "m.d").read_text(), f"m.o: {self.root}/ws/a.h\n")
+        self.assertEqual((ro / "m.d").stat().st_mode & 0o777, 0o444)
+
+    def test_a_temporary_folder_is_made_in_a_workspace_that_is_there(self):
+        """One that is not there is not made: that is the work of prepare, which also closes it to other users."""
+        (self.root / "proj/tmp").mkdir(parents=True)
+        ws = self.root / "ws"
+        for there in (False, True):
+            if there:
+                ws.mkdir()
+            env = {}
+            with mock.patch.dict(os.environ, {"TMPDIR": str(self.root / "proj/tmp")}):
+                owncopy.own_env({"path": str(self.root / "trial.toml"), "task": {"fixture_dir": str(self.root / "proj")},
+                                 "trial": {"output_dir": str(self.root / "out"), "workspace_root": str(self.root / "all")}}, ws, env, True)
+            self.assertEqual((env["TMPDIR"], (ws / "tmp").is_dir(), ws.is_dir()), (str(ws / "tmp"), there, there))
 
     def test_doctors_commands_use_the_copy(self):
         case = next(c for c in CASES["cases"] if c["name"] == "active Python environment")

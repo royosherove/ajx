@@ -2021,7 +2021,8 @@ class Run(held_sign_in.Holder):
         if self.spec["trial"]["cache"] == "isolated" and paths.get("cache_dir"):
             env.update({v: str(Path(paths["cache_dir"]) / v.lower()) for v in specmod.CACHE_VARS})
         workspace = archived.get("workspace") or paths.get("workspace") or str(self.run_dir / "workspace")
-        owncopy.own_env(self.spec, workspace, env, not self.environment_profile and self.runner.name != "docker")
+        drop = (*unset, *self.harness.strip_env)
+        owncopy.own_env(self.spec, workspace, env, not self.environment_profile and self.runner.name != "docker", drop)
         config_dir = archived.get("config_dir") or paths.get("config_dir", "")
         ctx = {
             "spec": self.spec, "cell": self.cell, "run_dir": self.run_dir, "workspace": Path(workspace),
@@ -2037,7 +2038,7 @@ class Run(held_sign_in.Holder):
             "agent_configuration_profile": self.configuration_profile, "stray": self._note_stray, "pulled": self._image_pulled, "ends_all": self._ends_all,
         }
         if not self.environment_profile:  # with the docker runner these run on the host
-            owncopy.own_env(self.spec, workspace, ctx["check_env"], True)
+            owncopy.own_env(self.spec, workspace, ctx["check_env"], True, drop)
         if self.environment_profile and ctx["home_dir"] and not archived:
             declared_path = env.get("PATH")
             env.update(self.runner.environment_env(ctx))

@@ -158,6 +158,15 @@ one. That last part is a variable (`GIT_CEILING_DIRECTORIES`): with a wrapper
 runner that drops variables (`sudo`, `ssh`), keep `trial.workspace_root`
 outside every repository; `ajx validate` warns of it. `git push` still reaches the remote the repository
 names.
+Variables of the user's shell that hold a path into the fixture (`PYTHONPATH`,
+`NODE_PATH`, `XDG_CACHE_HOME`, `TMPDIR`, the project's `bin` on the `PATH`, `-I` in
+`CFLAGS`; direnv sets them) lead worker, setup, checks and cleanup to the same path in
+the workspace. Left as they are: `HOME`, `PWD`, `AJX_*`, `GIT_*`, what starts with the
+name of an agent or a cloud (`CLAUDE`, `CODEX`, `AWS_`, ...), and what `[env]` of the
+trial sets. What the shell's own startup files set again for the worker gets a warning.
+AJX does not see a variable that names a folder above the fixture (`PYTHONPATH=~/work`).
+Dependency lists that a compiler wrote (`.d` files) with full paths name the
+workspace's files.
 Some files hold the full path of the user's folder and AJX cannot settle them:
 a build folder of CMake, or of `configure` started by its full path, and a
 full path into the fixture in `go.mod`, `go.work`, `Cargo.toml`,
