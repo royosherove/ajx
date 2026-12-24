@@ -36,7 +36,8 @@ class WaysBackTests(unittest.TestCase):
     def write(self, name, text):
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(self.fill(text).encode())
+        text = self.fill(text)
+        path.write_bytes((text.replace("é", "\\u00e9") if name.endswith(".json") else text).encode())   # .json: as Meson writes it
 
     def ajx(self, command):
         """The CLI on trial/trial.toml, with a stand-in for the reporter's program."""
@@ -92,6 +93,7 @@ class WaysBackTests(unittest.TestCase):
         for case in json.loads((HERE / "fixtures" / "cleared.json").read_text())["cases"]:
             with self.subTest(case["name"]):
                 self.setUp()
+                self.root /= "é é"
                 ws, proj = self.root / "ws", self.root / "proj"
                 for name, text in case["files"].items():
                     self.write(f"proj/{name}", text)

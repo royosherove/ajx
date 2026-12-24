@@ -37,10 +37,10 @@ def own_copy(spec, workspace, links=True, rest=True):
     makes them once the environment is prepared."""
     fixture = spec["task"].get("fixture_dir")
     if fixture:
-        _OwnCopy(os.path.realpath(fixture), os.path.realpath(workspace), os.path.normpath(fixture), links, rest).walk()
         if rest:
             from . import waysback  # it imports this module
             waysback.clear_builds(spec, workspace)
+        _OwnCopy(os.path.realpath(fixture), os.path.realpath(workspace), os.path.normpath(fixture), links, rest).walk()
 
 
 class _OwnCopy:
@@ -84,7 +84,7 @@ class _OwnCopy:
                 elif entry.is_dir(follow_symlinks=False):
                     todo.append((source, entry.path, self.linked))
                 elif self.rest and ownvars.LIST_NAME.search(entry.name):
-                    ownvars.own_list(entry.path, (self.fixture, self.typed), self.workspace, _rewrite)
+                    ownvars.own_list(entry.path, (self.fixture, self.typed), self.workspace)
 
     def counterpart(self, path):
         """The workspace's copy of the resolved path, "" for what was not copied."""

@@ -168,9 +168,11 @@ shell's own startup files set again for the worker. Dependency lists that a
 compiler wrote (`.d` files) with full paths name the workspace's files.
 A build folder that CMake, Meson, or `configure` started by its full path made
 in the user's folder keeps that path: a build or test in a copy of it would use
-the user's files and could change them. AJX therefore takes out of the copy what
-leads there (caches and generated files; never a file the user wrote), and starts
-no worker until the folder is set up again in the copy or is gone. `validate`,
+the user's files and could change them. The copy of such a folder therefore keeps
+only text files that do not name the user's folder (a script the user put there
+stays; programs, objects and other files go), and AJX starts no worker until the
+folder is set up again in the copy or is gone. Of a build inside the source
+folder only what the tool wrote goes. `validate`,
 `doctor` and the start of a run name it with two `[[setup]]` commands to choose
 from: one sets it up again (`meson setup build .`, `cmake -S . -B build`; add the
 options you use), one leaves the folder out of the copy (`rm -rf build`, with the

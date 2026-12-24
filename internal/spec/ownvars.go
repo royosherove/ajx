@@ -250,7 +250,11 @@ func (c ownCopy) ownList(path string) error {
 	if own == text || !dependencyList(text) {
 		return nil
 	}
-	if err := rewrite(path, own); err != nil {
+	// As a new file: there can be thousands, and XFS waits for the disk when one is emptied and written again.
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, []byte(own), st.Mode().Perm()); err != nil {
 		return err
 	}
 	return os.Chtimes(path, st.ModTime(), st.ModTime())

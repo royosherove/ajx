@@ -167,14 +167,24 @@ func TestACopiedBuildFolderIsClearedAndMustBeSetUpAgain(t *testing.T) {
 	}
 	for _, c := range shared.Cases {
 		t.Run(c.Name, func(t *testing.T) {
-			root := Resolve(t.TempDir())
-			fill := strings.NewReplacer("@P@", root+"/proj", "@W@", root+"/ws").Replace
+			root := Resolve(t.TempDir()) + "/é é"
+			if err := os.Mkdir(root, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			person := root + "/proj"
+			fill := func(name, text string) string {
+				at := strings.NewReplacer("@P@", person, "@W@", root+"/ws").Replace(text)
+				if strings.HasSuffix(name, ".json") { // as Meson writes it
+					at = strings.ReplaceAll(at, "é", `\u00e9`)
+				}
+				return at
+			}
 			write := func(tree, name, text string) {
 				path := filepath.Join(root, tree, name)
 				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(path, []byte(fill(text)), 0o644); err != nil {
+				if err := os.WriteFile(path, []byte(fill(name, text)), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}

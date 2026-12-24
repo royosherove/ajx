@@ -7,6 +7,7 @@ workspace. The Go CLI does the same (internal/spec/ownvars.go)."""
 
 import os
 import re
+import stat
 
 from . import spec as specmod
 from .spec import _inside
@@ -150,7 +151,7 @@ def dependency_list(text):
     return bool(lines) and all(LIST_RULE.fullmatch(line) for line in lines)
 
 
-def own_list(path, folders, workspace, rewrite):
+def own_list(path, folders, workspace):
     """Points a copied dependency list at the workspace and keeps its time, which make compares."""
     info = os.lstat(path)
     if not os.path.isfile(path) or os.path.islink(path) or info.st_size > 4 << 20:
@@ -164,5 +165,8 @@ def own_list(path, folders, workspace, rewrite):
         if folder != "/":
             own = re.sub(r"(^|[ \t\n\r:])" + re.escape(escaped(folder)) + r"(?=[/ \t\n\r:]|\Z)", lambda m: m[1] + escaped(workspace), own, flags=re.A)
     if own != text and dependency_list(text):
-        rewrite(path, own)
+        os.remove(path)   # a new file: there can be thousands, and XFS waits for the disk when one is emptied and written again
+        with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as handle:
+            handle.write(own)
+        os.chmod(path, stat.S_IMODE(info.st_mode))
         os.utime(path, ns=(info.st_mtime_ns, info.st_mtime_ns))

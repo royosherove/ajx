@@ -28,10 +28,10 @@ import (
 // An environment profile takes no link in its starting folder: there links is
 // false, and OwnLinks makes them once the environment is prepared.
 func OwnCopy(sp M, workspace string, links bool) error {
-	if err := (ownCopy{links: links, rest: true}).of(sp, workspace); err != nil {
+	if err := clearBuilds(sp, workspace); err != nil {
 		return err
 	}
-	return clearBuilds(sp, workspace)
+	return ownCopy{links: links, rest: true}.of(sp, workspace)
 }
 
 // OwnLinks makes only the links that OwnCopy left out.
