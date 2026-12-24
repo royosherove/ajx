@@ -323,6 +323,58 @@ def cells_contract(spec):
     }
 
 
+def made_with(state, planned):
+    """The cell that an attempt was made with. An older ajx kept only the model and a few more with the attempt; planned
+    is the plan's record of the cell."""
+    table = inputfiles._dict
+    return table(table(state).get("cell_contract")) or {**table(planned), **table(table(table(state).get("execute")).get("requested"))}
+
+
+def _planned_cell(out, cid):
+    table = inputfiles._dict
+    try:
+        return table(table(table(read_json(Path(out) / "matrix-plan.json", {})).get("cells_contract")).get("cells")).get(cid)
+    except (OSError, ValueError):
+        return None
+
+
+def _end_only_worker(spec):
+    """The way that needs nothing of the trial."""
+    out, own = spec["trial"]["output_dir"], spec.get("_own_output_dir")
+    return ("To end only its worker: `ajx run <trial> --end-left-worker" + (f" --output {shlex.quote(str(out))}" if own and own != out else "") + "`")
+
+
+def as_ran(spec, cell, run_dir, state):
+    """(spec, cell) for the cleanup of a recorded attempt: the cell is the one it ran with, by its own record (an older ajx:
+    by the plan's). What the trial says of the cell today is only compared, also when the cell is gone. What cannot be made
+    any more, a sign-in or an adapter that is out of the file, stays today's: refuse_values lets no command run with other values."""
+    made = specmod.as_today(spec, made_with(state, _planned_cell(spec["trial"]["output_dir"], cell["id"])))
+    if not made.get("harness"):   # nothing is on record
+        return spec, cell
+    ran = dict(cell)
+    for k in inputfiles.CONTRACT_KEYS:
+        if made.get(k) is None and k.startswith("permission_"):   # these two are only there when they are written
+            if k in made:
+                ran.pop(k, None)
+        elif k in made:
+            ran[k] = made[k]
+    others = [c for c in spec["cells"] if c["id"] != cell["id"]]
+    try:
+        specmod.auth_for(spec, ran)
+    except (specmod.SpecError, ValueError, KeyError) as exc:
+        if len(others) == len(spec["cells"]):   # the cell is gone
+            raise specmod.SpecError(f"{run_dir.name}: the trial file has neither its cell nor what that ran with any more ({exc}), so nothing was "
+                                    f"cleaned up. Put them back as they were, and repeat this command. {_end_only_worker(spec)}") from None
+        ran.update(harness=cell["harness"], auth=cell.get("auth"))
+    try:   # the trial's own [runner] table is not in the cell; only the docker runner finds its container
+        did = inputfiles._dict(inputfiles._dict(read_json(run_dir / "environment.json", {})).get("runner"))
+    except (OSError, ValueError):
+        did = {}
+    if did.get("type") == "docker" and not specmod.environment_for(spec, ran) and specmod.runner_type(spec, ran) != "docker":
+        ran["runner"] = did
+    return {**spec, "cells": [*others, ran]}, ran
+
+
 def saved_contract(out, meta, spec):
     """The recorded cells_contract, or {}. Its cells are what the attempts themselves were made with: each keeps that in
     its state (an older ajx: the model and a few more), because the plan's own record is written by every run. Without
@@ -332,7 +384,7 @@ def saved_contract(out, meta, spec):
         return {}
     table, planned, cells = inputfiles._dict, inputfiles._dict(saved.get("cells")), {}
     for cid, _, state in inputfiles._attempts(out):
-        own = table(state.get("cell_contract")) or {**table(planned.get(cid)), **table(table(state.get("execute")).get("requested"))}
+        own = made_with(state, planned.get(cid))
         if cid not in cells or not same_inputs(own, planned.get(cid)):
             cells[cid] = own
     if not inputfiles.reporter_used(out):
@@ -1669,6 +1721,8 @@ class Run(held_sign_in.Holder):
         self._settle_place()
         if read_only:   # a cleanup takes what is there
             self._refuse_bad_history(marks)
+        if spec.get("_cleanup_only") and self.state.get("paths"):
+            spec, cell = self.spec, self.cell = as_ran(spec, cell, self.run_dir, self.state)
         self.harness = specmod.harness_for(spec, cell["harness"])
         self.auth = specmod.auth_for(spec, cell)
         self.runner = specmod.runner_for(spec, cell)
@@ -1692,8 +1746,9 @@ class Run(held_sign_in.Holder):
                               if c["id"] == cell["id"]]
                 if not any(contract_matches(saved, c, key) for c in
                            (contract, {**contract, "agent_configuration": self.configuration_profile}, *older_read)):
-                    if spec.get("_cleanup_only") and self._other_values() and bool(self.environment_profile) == bool(self.state.get("environment")):
-                        return   # refuse_values refuses the cleanup and says how to go on; by hand no command runs
+                    if spec.get("_cleanup_only"):
+                        self._refuse_other_environment()   # it starts nothing; refuse_values asks about the values
+                        return
                     raise specmod.SpecError(f"{self.run_id}: environment, agent configuration, or task changed; "
                                             "use a new trial output directory for a new comparison")
                 if not read_only and not self.contract_sha256.startswith("names "):
@@ -1702,6 +1757,18 @@ class Run(held_sign_in.Holder):
         elif self.environment_profile and self.state.get("paths"):
             raise specmod.SpecError(f"{self.run_id}: cannot add environment profiles to an existing attempt; "
                                     "use a new trial output directory")
+
+    def _refuse_other_environment(self):
+        """Raise when the cleanup would work with another environment profile than the attempt ran in, because neither the plan
+        nor the trial has that one."""
+        made = self.state.get("environment") or {}
+        if not made or self.environment_profile and made.get("profile_sha256") in (self.runner._profile_hash(), self.runner._profile_hash(self.runner.older)):
+            return
+        name = made.get("id")
+        raise specmod.SpecError(specmod.name_output(
+            self.spec, f"{self.run_id} ran in the environment profile {name!r}, and that one is neither saved in {self.out_dir / 'matrix-plan.json'} nor "
+            f"in {Path(self.spec['path']).name} as it was, so nothing was cleaned up. Put [environments.{name}] and the cell's line "
+            f"`environment = \"{name}\"` back as they were, and repeat this command. {_end_only_worker(self.spec)}"))
 
     def _complete(self, line):
         """A line for the person, with commands that work."""
@@ -4736,13 +4803,20 @@ def _profiles(spec):
 
 def unplanned(spec, out):
     """The recorded attempts that the trial file no longer plans: `repetitions` was lowered, or the cell is
-    gone (then it has only its id)."""
+    gone. Then it is the one on record, without the values of its env; with nothing on record it has only its id."""
     planned = {f"{c['id']}-r{r}" for c, r in specmod.run_plan(spec)}
     cells, found = {c["id"]: c for c in spec["cells"]}, []
     for folder in sorted((Path(out) / "runs").iterdir()) if (Path(out) / "runs").is_dir() else []:
         named = re.fullmatch(r"(.+)-r([1-9][0-9]*)", folder.name)
         if named and folder.name not in planned and (folder / "state.json").is_file():
-            found.append((cells.get(named[1], {"id": named[1]}), int(named[2])))
+            cell = cells.get(named[1])
+            if not cell:
+                try:
+                    made = made_with(read_json(folder / "state.json", {}), _planned_cell(out, named[1]))
+                except (OSError, ValueError, RecursionError):
+                    made = {}
+                cell = {**made, "env": {}, "id": named[1]} if made.get("harness") else {"id": named[1]}
+            found.append((cell, int(named[2])))
     return found
 
 

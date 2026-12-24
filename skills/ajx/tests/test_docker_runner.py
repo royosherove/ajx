@@ -229,6 +229,20 @@ class DockerRunnerStopTest(StandInDockerCase):
                 self.assertEqual(self.alive(), [])
                 shutil.rmtree(run.run_dir.parent.parent)
 
+    def test_a_cleanup_ends_the_container_also_when_the_runner_is_out_of_the_trial_file(self):
+        with mock.patch.object(DockerRunner, "stop_wait", 1):
+            run = self.make_run(["sleep", "60"], extra="timeout_seconds = 1")
+            (self.docker / "stuck").write_text("")
+            run.go()
+        self.assertEqual(len(self.alive()), 1)
+        (self.docker / "stuck").unlink()
+        trial = self.root / "trial.toml"
+        trial.write_text(trial.read_text().replace("[runner]\ntype = \"docker\"\nimage = \"img:1\"\nargs = [\"--name\", \"mine\"]\n", ""))
+        spec = specmod.load(trial, cleanup_only=True)
+        self.assertFalse(spec["runner"].get("image"))
+        runner.Run(spec, spec["cells"][0], 1, lambda _: None).go(["teardown", "release", "archive"])
+        self.assertEqual(self.alive(), [])
+
     def test_a_failed_create_is_reported_in_dockers_words(self):
         run = self.make_run(["sh", "-c", "echo fake-run"])
         (self.docker / "create-fails").write_text("")

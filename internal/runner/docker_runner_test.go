@@ -18,6 +18,7 @@ import (
 
 	"github.com/royosherove/ajx/internal/builtin"
 	"github.com/royosherove/ajx/internal/plugin"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -204,6 +205,32 @@ func TestDockerRunnerCancelBeforeTheStartStillRemovesTheCreatedContainer(t *test
 	}
 	if left := liveContainers(t, dir); len(left) != 0 {
 		t.Fatalf("container left after a cancel at the start: %v\n%s", left, dockerCalls(t, dir))
+	}
+}
+
+func TestCleanupEndsTheContainerAlsoWhenTheRunnerIsOutOfTheTrialFile(t *testing.T) {
+	dir := fakeDocker(t)
+	shortDockerStop(t)
+	tmp := resolvePath(t.TempDir())
+	r := newRun(t, dockerTrial(t, tmp, "fake-slow", "timeout_seconds = 1\n"), nil)
+	stubExtract(r)
+	stuck := filepath.Join(dir, "stuck")
+	_ = os.WriteFile(stuck, nil, 0o644)
+	_, _ = r.Go(context.Background(), nil, false)
+	if _ = os.Remove(stuck); len(liveContainers(t, dir)) != 1 {
+		t.Fatal("no container is left")
+	}
+	path := util.S(r.Spec["path"])
+	text := strings.Replace(readFile(t, path), "[runner]\ntype = \"docker\"\nimage = \"img:1\"\nargs = [\"--name\", \"mine\"]\n", "", 1)
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sp, err := spec.Load(path, spec.LoadOpts{CleanupOnly: true})
+	if err != nil || util.Get(sp, "runner", "image") != nil {
+		t.Fatal(err, sp["runner"])
+	}
+	if _, err := newRun(t, sp, nil).Go(context.Background(), []string{"teardown", "release", "archive"}, false); err != nil || len(liveContainers(t, dir)) != 0 {
+		t.Fatalf("%v, left %v", err, liveContainers(t, dir))
 	}
 }
 

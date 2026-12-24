@@ -708,6 +708,32 @@ class EnvironmentLifecycleTests(unittest.TestCase):
             finally:
                 run.stage_archive()
 
+    def test_a_cleanup_takes_the_cell_that_ran_and_never_another_environment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = trial_at(tmp)
+            run = runner.Run(spec, spec["cells"][0], 1, lambda _: None)
+            run.go(["prepare"])
+            self.assertTrue(run.done("prepare"), run.state)
+            trial = Path(spec["path"])
+            before = trial.read_text()
+
+            def cleanup():
+                now = specmod.load(trial, cleanup_only=True)
+                return runner.Run(now, now["cells"][0], 1, lambda _: None)
+            trial.write_text(before.replace('auth = "test"', 'auth = "test"\nargs = ["changed"]\nmodel = "other"'))
+            again = cleanup()
+            self.assertEqual((again.cell["args"], again.cell["model"], again.cell["environment"]), ([], None, "local"))
+            self.assertEqual([c["args"] for c in again.spec["cells"]], [[]])
+            # No saved plan is there, so the profile it ran in is known by its digest only.
+            for changed in (before.replace('backend = "local"', 'backend = "local"\ntools = [{ name = "sh", argv = ["sh"] }]'),
+                            before.replace("[environments.local]", "[environments.new]").replace('environment = "local"', 'environment = "new"')):
+                trial.write_text(changed)
+                with self.assertRaisesRegex(specmod.SpecError, "ran in the environment profile 'local'.*nothing was cleaned up.*Put .* back.*--end-left-worker"):
+                    cleanup()
+            trial.write_text(before)
+            cleanup().go(["teardown", "release", "archive"])
+            self.assertEqual([p for p in run.state["paths"].values() if Path(p).exists()], [])
+
     def test_host_check_does_not_use_worker_installed_executable_or_home(self):
         with tempfile.TemporaryDirectory() as tmp:
             spec = trial_at(tmp)

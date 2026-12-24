@@ -587,11 +587,14 @@ func load(path string, o LoadOpts, read func(string) string) (M, error) {
 		if err := need(valid, "saved profile contract is invalid; cleanup requires the original matrix plan"); err != nil {
 			return nil, err
 		}
+		wayBack := "Use that folder; when this one was only renamed, move it back"
+		if savedPlan["trial_file"] == path {
+			wayBack = "Put trial.id and trial.product back as they were, and repeat this command"
+		}
 		if err := need(savedPlan["trial_file"] == path && savedPlan["trial_id"] == trial["id"] &&
 			valuesEqual(savedPlan["product"], trial["product"]),
-			"saved profile contract belongs to a different trial: its attempts were made with %s (id %s, product %s). "+
-				"Use that folder; when this one was only renamed, move it back",
-			PyStr(savedPlan["trial_file"]), Repr(savedPlan["trial_id"]), Repr(savedPlan["product"])); err != nil {
+			"saved profile contract belongs to a different trial: its attempts were made with %s (id %s, product %s). %s",
+			PyStr(savedPlan["trial_file"]), Repr(savedPlan["trial_id"]), Repr(savedPlan["product"]), wayBack); err != nil {
 			return nil, err
 		}
 	}
@@ -884,6 +887,10 @@ func load(path string, o LoadOpts, read func(string) string) (M, error) {
 			ref := cell[kt[0]]
 			s, isStr := ref.(string)
 			_, known := util.MapOr(spec[kt[1]])[s]
+			if hasSaved { // an attempt is cleaned up with the cell it ran with; today's is only compared
+				_, today := util.MapOr(raw[kt[1]])[s]
+				known = known || today
+			}
 			if err := need(ref == nil || (isStr && known), "cells[%d].%s must name a [%s.NAME] profile", i, kt[0], kt[1]); err != nil {
 				return nil, err
 			}
@@ -957,6 +964,9 @@ func load(path string, o LoadOpts, read func(string) string) (M, error) {
 		}
 		environment := EnvironmentFor(spec, cell)
 		configuration := AgentConfigurationFor(spec, cell)
+		if hasSaved { // the saved profiles belong to the cells that ran, and were asked then
+			continue
+		}
 		if environment == nil && !cleanupOnly {
 			if problem := locationProblem(raw, spec, cell); problem != "" {
 				return nil, Errorf("cell %s: %s", PyStr(cell["id"]), problem)

@@ -16,6 +16,7 @@ import (
 
 	"github.com/royosherove/ajx/internal/environments"
 	"github.com/royosherove/ajx/internal/plugin"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -1094,6 +1095,48 @@ func TestChangedProfileCannotResumeAnExistingAttempt(t *testing.T) {
 	}
 	if err.Error() != "local-r1: environment, agent configuration, or task changed; use a new trial output directory for a new comparison" {
 		t.Fatalf("message %q", err.Error())
+	}
+}
+
+func TestCleanupTakesTheCellThatRanAndNeverAnotherEnvironment(t *testing.T) {
+	root := resolvePath(t.TempDir())
+	r := freshRun(t, envTrial(t, root, "", ""))
+	if _, err := r.Go(context.Background(), []string{"prepare"}, false); err != nil || !r.done("prepare") {
+		t.Fatalf("%v %v", err, statuses(r.State))
+	}
+	path := util.S(r.Spec["path"])
+	before := readFile(t, path)
+	cleanup := func(edit ...string) (*Run, error) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(strings.NewReplacer(edit...).Replace(before)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sp, err := spec.Load(path, spec.LoadOpts{CleanupOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return NewRun(sp, util.Maps(sp["cells"])[0], 1, func(string) {})
+	}
+	again, err := cleanup("auth = \"test\"", "auth = \"test\"\nargs = [\"changed\"]\nmodel = \"other\"")
+	if err != nil || len(util.List(again.Cell["args"])) != 0 || again.Cell["model"] != nil || again.Cell["environment"] != "local" ||
+		len(util.List(util.Maps(again.Spec["cells"])[0]["args"])) != 0 {
+		t.Fatalf("%v %v", err, again)
+	}
+	// No saved plan is there, so the profile it ran in is known by its digest only.
+	for _, edit := range [][]string{{"backend = \"local\"", "backend = \"local\"\ntools = [{ name = \"sh\", argv = [\"sh\"] }]"},
+		{"[environments.local]", "[environments.new]", "environment = \"local\"", "environment = \"new\""}} {
+		_, err := cleanup(edit...)
+		for _, words := range []string{"ran in the environment profile 'local'", "nothing was cleaned up", "Put ", " back", "--end-left-worker"} {
+			if err == nil || !strings.Contains(err.Error(), words) {
+				t.Errorf("%v: %v lacks %q", edit, err, words)
+			}
+		}
+	}
+	if again, err = cleanup(); err == nil {
+		_, err = again.Go(context.Background(), []string{"teardown", "release", "archive"}, false)
+	}
+	if err != nil || !allGone(r.paths()) {
+		t.Fatalf("%v: %v", err, r.paths())
 	}
 }
 

@@ -441,7 +441,8 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 }
 
 // Unplanned are the recorded attempts that the trial file no longer plans:
-// `repetitions` was lowered, or the cell is gone (then it has only its id).
+// `repetitions` was lowered, or the cell is gone. Then it is the one on record,
+// without the values of its env; with nothing on record it has only its id.
 func Unplanned(sp M, out string) []spec.PlanItem {
 	full, err := spec.RunPlan(sp, nil)
 	if sp == nil || err != nil {
@@ -463,7 +464,12 @@ func Unplanned(sp M, out string) []spec.PlanItem {
 		if err != nil || rep < 1 || strconv.Itoa(rep) != id[at+2:] {
 			continue
 		}
-		cell := M{"id": id[:at]}
+		cell, meta := M{}, util.ReadMap(filepath.Join(out, "matrix-plan.json"))
+		if made := madeWith(util.ReadMap(filepath.Join(out, "runs", id, "state.json")), util.MapOr(util.Get(meta, "cells_contract", "cells", id[:at]))); made["harness"] != nil {
+			cell = util.Copy(made)
+			cell["env"] = M{}
+		}
+		cell["id"] = id[:at]
 		for _, c := range util.Maps(sp["cells"]) {
 			if util.Str(c["id"]) == id[:at] {
 				cell = c
