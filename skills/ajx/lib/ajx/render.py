@@ -452,7 +452,7 @@ def _verification_scope(verify, state):
 def review_status(run_dir, state):
     """ready = both primary artifacts are usable; a stub journey or a failed extraction is not."""
     run_dir = Path(run_dir)
-    asks = read_json(run_dir / "asks.json", {})
+    asks = read_json(run_dir / "asks.json", {}) or {}
     journey_ok = (run_dir / "journey.md").exists() and state.get("journey_provenance") not in (None, "unavailable")
     # later_extraction: a later try brought nothing, so these asks are those of before
     asks_ok = asks.get("extraction_status") == "ok" and not asks.get("later_extraction")
@@ -669,9 +669,9 @@ def run_report(run_dir, changed_since=""):
     """changed_since names files that changed after the run (inputfiles.listing)."""
     run_dir = Path(run_dir)
     run = read_json(run_dir / "run.json", {})
-    asks_data = read_json(run_dir / "asks.json", {"asks": []})
+    asks_data = read_json(run_dir / "asks.json", {"asks": []}) or {}
     tel = read_json(run_dir / "telemetry.execute.json", {"events": []})
-    meas = read_json(run_dir / "measurements.json", {})
+    meas = read_json(run_dir / "measurements.json", {}) or {}
     state = read_json(run_dir / "state.json", {}) or {}
     verify = read_json(run_dir / "verify.json", {}) or {}
     _refresh_verdict(run, verify, state)
@@ -715,9 +715,9 @@ def run_report(run_dir, changed_since=""):
 
 def _cell_row(run_dir):
     run = read_json(run_dir / "run.json", {})
-    meas = read_json(run_dir / "measurements.json", {})
-    asks = read_json(run_dir / "asks.json", {"asks": []})
-    state = read_json(run_dir / "state.json", {"stages": {}})
+    meas = read_json(run_dir / "measurements.json", {}) or {}
+    asks = read_json(run_dir / "asks.json", {"asks": []}) or {}
+    state = read_json(run_dir / "state.json", {"stages": {}}) or {}
     _note_older_worker(run, state, run_dir)
     record = inputfiles._dict   # a damaged file can hold null in the place of a record: one run must not cost the whole report
     agent, stages = record(run.get("agent")), {k: record(v) for k, v in record(state.get("stages")).items()}
@@ -1097,7 +1097,7 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only):
     else:
         md += ["", "## Asks per run", ""]
         for r in rows:
-            a = read_json(runs_dir / r["dir"] / "asks.json", {"asks": []})
+            a = read_json(runs_dir / r["dir"] / "asks.json", {"asks": []}) or {}
             listing = "; ".join(f"{x['id']} {x['title']}" for x in a.get("asks") or []) or "none"
             tag = "" if a.get("extraction_status") == "ok" else f" [extraction {a.get('extraction_status', 'missing')}]"
             if r["asks"] is None:
@@ -1106,7 +1106,7 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only):
             md.append(f"- **{r['run_id']}** ({len(a.get('asks') or [])}){tag}: {listing}")
     write_page(out / "matrix.md", "\n".join(md) + "\n")
 
-    registers = {r["dir"]: read_json(runs_dir / r["dir"] / "asks.json", {"asks": []}) for r in rows}
+    registers = {r["dir"]: read_json(runs_dir / r["dir"] / "asks.json", {"asks": []}) or {} for r in rows}
     body = report_ui.matrix_body(spec, rows, cells, consistency, registers, "\n".join(md), clusters)
     write_page(out / "index.html", page(report_ui.overview_title(spec["trial"]["product"], len(rows)), body,
                                         report_ui.overview_subtitle(spec["trial"]["id"], len(rows), len(cells)),
@@ -1167,7 +1167,7 @@ def synthesize_clusters(spec, out, rows, log, fresh=False, kept_only=False):
     from . import reporter
     registers, known = [], set()
     for r in rows:
-        a = read_json(out / "runs" / r["dir"] / "asks.json", {"asks": []})
+        a = read_json(out / "runs" / r["dir"] / "asks.json", {"asks": []}) or {}
         if not a.get("asks"):
             continue
         known |= {(r["run_id"], x["id"]) for x in a["asks"]}
