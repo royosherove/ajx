@@ -358,9 +358,12 @@ class _WaysBack:
             if _inside(real, self.fixture) or _inside(real, folder) \
                     or made and _inside(clean, made) and (os.path.exists(own := self.fixture + clean[len(made):]) or imported(own)):
                 continue
+            cure = "Put it among the starting files if the task is about it"
+            if self.same_project(place):   # copied by hand, and the environment does not name its place
+                cure = "It is another copy of your project: install your project again in this folder"
             self.found.append(StartingFile(rel, (
                 f"starting files: the Python environment {rel} has an editable install that leads to {imported(place)}, which is not among "
-                "the starting files: worker and checks use that folder itself, not a copy. Put it among the starting files if the task is about it")))
+                f"the starting files: worker and checks use that folder itself, not a copy. {cure}")))
         to = next((to for to in links if made and _inside(to, made) and not self.among(to)), "")
         if to:
             self.found.append(StartingFile(rel, (
@@ -372,30 +375,41 @@ class _WaysBack:
         person's source: the active one, those with a program on the PATH, those that a command of the trial names in full.
         Files alone tell: no Python and no shim is asked."""
         # The workspace has its own copy of an environment behind a link (owncopy.own_env).
-        had = {os.path.realpath(path) for path in paths_in(self.fixture) if os.path.islink(path)}
+        had, linked = set(), {os.path.realpath(path) for path in paths_in(self.fixture) if os.path.islink(path)}
 
-        def own(folder):
+        def within(folder):
             return _inside(os.path.realpath(folder), self.fixture) or _inside(os.path.normpath(folder), self.typed)
+
+        def own(venv):
+            return within(venv) or os.path.realpath(venv) in linked
 
         def look(venv, who, cure):
             if (real := os.path.realpath(venv)) == "/" or real in had:   # "/" where /bin is a link: that is /usr
                 return
             had.add(real)
             for place in _editable_places(venv) + site_links(venv):
-                if self.among(place):
-                    self.found.append(StartingFile(venv, (
-                        f"the {who.format(venv)} has an editable install that leads to {imported(place)}: a worker or a check "
-                        f"that uses it can import your source, not the workspace's. {cure}")))
-                    return
+                among = self.among(place)
+                if not among and not self.same_project(place):
+                    continue
+                at, whose = imported(place), "your source"
+                if not among:
+                    at, whose = f"{at}, another copy of your project", "that one"
+                self.found.append(StartingFile(venv, (
+                    f"the {who.format(venv)} has an editable install that leads to {at}: a worker or a check "
+                    f"that uses it can import {whose}, not the workspace's. {cure}")))
+                return
         checks, cells = spec.get("verify") or [], spec.get("cells") or []
         profiles = [specmod.environment_for(spec, cell) or {} for cell in cells] or [{}]
         contained = all(profile.get("backend") == "container" for profile in profiles)
+        named = []   # each Python that is named in full
         for commands, by_default in ((spec["setup"], "environment"), (checks, "host")):
             for command in commands:
                 if contained and (command.get("location") or by_default) != "host":
                     continue   # what it names is in the container
-                for venv in _named_pythons(str(command.get("run") or "")):
-                    look(venv, "Python environment {}, whose program a command of the trial names in full,", "Install your project in an environment among the "
+                venvs, pythons = _named_pythons(str(command.get("run") or ""))
+                named += pythons
+                for venv in venvs:
+                    look(venv, "Python environment {}, which a command of the trial names in full,", "Install your project in an environment among the "
                          "starting files (the workspace then gets its own), and write its path as seen from the project")
         # What the worker's and the checks' shells have: with an environment profile the worker has only what the trial
         # declares, and a check on this machine the PATH that ajx has. The second: whether what pip installed for the user counts.
@@ -415,21 +429,35 @@ class _WaysBack:
             for name in ("VIRTUAL_ENV", "CONDA_PREFIX"):
                 if os.path.isabs(venv := str(env.get(name, ""))) and not own(venv):
                     look(venv, "active Python environment {}", "Deactivate it before you start ajx" + instead)
+            if os.path.isabs(venv := str(env.get("UV_PROJECT_ENVIRONMENT", ""))) and not own(venv):
+                look(venv, "Python environment {}, which UV_PROJECT_ENVIRONMENT names,", "Unset that variable before you start ajx" + instead)
             folders = [folder for folder in str(env.get("PATH", "")).split(":") if os.path.isabs(folder)]
-            python = next((p for folder in folders for p in (f"{folder}/python3", f"{folder}/python") if os.path.isfile(p)), "")
-            if users and python and os.path.isabs(home := str(env.get("HOME", ""))) and not is_venv(os.path.dirname(os.path.dirname(os.path.normpath(python)))):
+            first = [p for folder in folders for p in (f"{folder}/python3", f"{folder}/python") if os.path.isfile(p)][:1]
+            for python in named + first if users and os.path.isabs(home := str(env.get("HOME", ""))) else ():
                 for venv in _user_pythons(home, python):
                     look(venv, "folder {}, where pip installs for your user,", "Uninstall your project there before you start ajx (python3 -m pip uninstall)" + instead)
             for folder in folders:
-                if own(folder) or folder in read:
+                if within(folder) or folder in read:
                     continue
                 read.add(folder)
-                for venv in _pythons_of(folder):
+                above, *behind = _pythons_of(folder)   # behind a link in it lies the person's own, also when the workspace has a copy
+                for venv in ([] if own(above) else [above]) + behind:
                     look(venv, "Python environment {}, whose programs are on your PATH,", "Take it off the PATH, or uninstall your project from it, before you start ajx" + instead)
 
     def among(self, path):
         """Whether path is one of the starting files, also when it is a link that leads on: the workspace has a copy of it."""
         return any(_inside(real, self.fixture) for real in (os.path.realpath(path), os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))))
+
+    def same_project(self, path):
+        """Whether path belongs to another copy of the project (a git worktree, a copy by hand): the project file above it
+        names the project that one of the starting files names, at the same place."""
+        root = os.path.realpath(path)
+        while not (name := _project_name(root)):
+            if root == "/":
+                return False
+            root = os.path.dirname(root)
+        parts = root.strip("/").split("/")
+        return any(_project_name(os.path.join(self.fixture, *parts[i:])) == name for i in range(len(parts) + 1))
 
     def add(self, file, cures, why, cure):
         """cures: the commands that may settle it; None: none may start."""
@@ -442,6 +470,7 @@ class _WaysBack:
                                        bool(cures and re.search(cures, self.setup)), not cures))
 
 
+NAME_LINE = r"""^[ \t]*name[ \t]*=[ \t]*["']?([\w.-]+)"""
 ODD = "".join(map(chr, range(0xdc80, 0xdd00)))   # ninja puts a number behind each path
 NOTE = "# ajx took out what was in"
 LEADS = ": a build, a test or an install in a copy would use or change files there, not the worker's"
@@ -490,6 +519,14 @@ def _shell_path(rel):
     return shlex.quote(f"./{rel}" if rel.startswith("-") else rel)
 
 
+def _project_name(folder):
+    """The name that a Python project gives itself, "" for none."""
+    for file, pattern in (("pyproject.toml", NAME_LINE), ("setup.cfg", NAME_LINE), ("setup.py", r"""\bname\s*=\s*["']([\w.-]+)""")):
+        if found := re.search(pattern, small_text(f"{folder}/{file}"), re.M | re.A):
+            return found[1]
+    return ""
+
+
 def _pythons_of(folder):
     """The folders that a program in folder can have its Python packages in: the one above it, those above the programs that
     links in it lead to (pipx, uv tool), and behind pyenv's, asdf's and mise's shims each version."""
@@ -507,6 +544,12 @@ def _pythons_of(folder):
 
 def _user_pythons(home, python):
     """The folders where pip installs for the user (`pip install --user`) that this Python looks in."""
+    if is_venv(venv := os.path.dirname(os.path.dirname(os.path.normpath(python)))):   # only with --system-site-packages: as the Python that it was made with
+        cfg = small_text(f"{venv}/pyvenv.cfg")
+        base = re.search(r"^home[ \t]*=[ \t]*(/.*?)[ \t\r]*$", cfg, re.M)
+        if not base or not re.search(r"^include-system-site-packages[ \t]*=[ \t]*true", cfg, re.M | re.I):
+            return []
+        python = os.path.join(base[1], os.path.basename(python))
     local, mac = os.path.join(home, ".local"), os.path.join(home, "Library/Python")
     version = re.fullmatch(r"python(\d+\.\d+)", os.path.basename(os.path.realpath(python)), re.A)
     if version:
@@ -516,8 +559,8 @@ def _user_pythons(home, python):
 
 def _named_pythons(command):
     """The folders above each program in a folder bin that a command names by a full path, or as seen from the home folder,
-    and above what a link there leads to."""
-    out = []
+    and above what a link there leads to; environments that it names; and each such program that is a Python."""
+    out, pythons = [], []
     command = re.sub(r"""(^|[^\w./-])(?:~|\$HOME|\$\{HOME\})"?/""", lambda m: f"{m[1]}{os.environ.get('HOME', '')}/", command, flags=re.A)
     for program in re.finditer(r"""/bin(?:["']?/([\w.+-]*)|[^\w.-]|$)""", command, re.A):
         line = command[command.rfind("\n", 0, program.start()) + 1:program.start()]
@@ -527,9 +570,12 @@ def _named_pythons(command):
                 continue
             out.append(venv)
             link = f"{venv}/bin/{program[1] or ''}"
+            if (program[1] or "").startswith("python"):
+                pythons.append(link)
             if not is_venv(venv) and os.path.islink(link):
                 out += [os.path.dirname(os.path.dirname(to)) for to in (link_target(link), os.path.realpath(link))]
-    return out
+    out += filter(is_venv, re.findall(r"""(?:^|[^\w./-])(/[^\s"'`;:&|()<>$]+)""", command, re.A))   # cd /x/env && bin/pytest; V=/x/env
+    return out, pythons
 
 
 def _editable_places(venv):

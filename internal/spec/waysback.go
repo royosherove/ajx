@@ -661,8 +661,12 @@ func (b *waysBack) environment(dir, rel string) {
 		if _, err := os.Stat(own); inside(real, b.fixture) || inside(real, dir) || own != "" && (err == nil || imported(own) != "") {
 			continue
 		}
+		cure := "Put it among the starting files if the task is about it"
+		if b.sameProject(place) { // copied by hand, and the environment does not name its place
+			cure = "It is another copy of your project: install your project again in this folder"
+		}
 		b.found = append(b.found, StartingFile{File: rel, Text: fmt.Sprintf("starting files: the Python environment %s has an editable install that leads to %s, "+
-			"which is not among the starting files: worker and checks use that folder itself, not a copy. Put it among the starting files if the task is about it", rel, imported(place))})
+			"which is not among the starting files: worker and checks use that folder itself, not a copy. %s", rel, imported(place), cure)})
 	}
 	for _, to := range links {
 		if made != "" && to != "" && inside(to, made) && !b.among(to) {
@@ -677,14 +681,16 @@ func (b *waysBack) environment(dir, rel string) {
 // person's source: the active one, those with a program on the PATH, those that a command of the trial names in full.
 // Files alone tell: no Python and no shim is asked.
 func (b *waysBack) pythons(sp M) {
-	typed, had := filepath.Clean(b.typed), map[string]bool{}
+	typed, had, linked := filepath.Clean(b.typed), map[string]bool{}, map[string]bool{}
 	entries, _ := os.ReadDir(b.fixture)
 	for _, e := range entries {
 		if e.Type()&os.ModeSymlink != 0 { // the workspace has its own copy of an environment behind a link (OwnEnv)
-			had[Resolve(filepath.Join(b.fixture, e.Name()))] = true
+			linked[Resolve(filepath.Join(b.fixture, e.Name()))] = true
 		}
 	}
-	own := func(dir string) bool { return inside(Resolve(dir), b.fixture) || inside(filepath.Clean(dir), typed) }
+	own := func(venv string) bool {
+		return linked[Resolve(venv)] || inside(Resolve(venv), b.fixture) || inside(filepath.Clean(venv), typed)
+	}
 	look := func(venv, who, cure string) {
 		if real := Resolve(venv); real == "/" || had[real] { // "/" where /bin is a link: that is /usr
 			return
@@ -692,11 +698,17 @@ func (b *waysBack) pythons(sp M) {
 			had[real] = true
 		}
 		for _, place := range append(editablePlaces(venv), siteLinks(venv)...) {
-			if b.among(place) {
-				b.found = append(b.found, StartingFile{File: venv, Text: fmt.Sprintf("the %s has an editable install that leads to %s: a worker or a check "+
-					"that uses it can import your source, not the workspace's. %s", fmt.Sprintf(who, venv), imported(place), cure)})
-				return
+			among := b.among(place)
+			if !among && !b.sameProject(place) {
+				continue
 			}
+			at, whose := imported(place), "your source"
+			if !among {
+				at, whose = at+", another copy of your project", "that one"
+			}
+			b.found = append(b.found, StartingFile{File: venv, Text: fmt.Sprintf("the %s has an editable install that leads to %s: a worker or a check "+
+				"that uses it can import %s, not the workspace's. %s", fmt.Sprintf(who, venv), at, whose, cure)})
+			return
 		}
 	}
 	checks, cells := util.Maps(sp["verify"]), util.Maps(sp["cells"])
@@ -709,6 +721,7 @@ func (b *waysBack) pythons(sp M) {
 	here := func(cmd M, byDefault string) bool {
 		return !contained || util.OrStr(util.S(cmd["location"]), byDefault) == "host"
 	}
+	var named []string // each Python that is named in full
 	for _, step := range []struct {
 		commands  []M
 		byDefault string
@@ -717,8 +730,10 @@ func (b *waysBack) pythons(sp M) {
 			if !here(cmd, step.byDefault) {
 				continue
 			}
-			for _, venv := range namedPythons(util.S(cmd["run"])) {
-				look(venv, "Python environment %s, whose program a command of the trial names in full,", "Install your project in an environment among the "+
+			venvs, pythons := namedPythons(util.S(cmd["run"]))
+			named = append(named, pythons...)
+			for _, venv := range venvs {
+				look(venv, "Python environment %s, which a command of the trial names in full,", "Install your project in an environment among the "+
 					"starting files (the workspace then gets its own), and write its path as seen from the project")
 			}
 		}
@@ -761,25 +776,33 @@ func (b *waysBack) pythons(sp M) {
 				look(venv, "active Python environment %s", "Deactivate it before you start ajx"+instead)
 			}
 		}
-		bins, python := slices.DeleteFunc(strings.Split(value("PATH"), ":"), func(bin string) bool { return !filepath.IsAbs(bin) }), ""
+		if venv := value("UV_PROJECT_ENVIRONMENT"); filepath.IsAbs(venv) && !own(venv) {
+			look(venv, "Python environment %s, which UV_PROJECT_ENVIRONMENT names,", "Unset that variable before you start ajx"+instead)
+		}
+		bins := slices.DeleteFunc(strings.Split(value("PATH"), ":"), func(bin string) bool { return !filepath.IsAbs(bin) })
+		pythons := named
 		for _, bin := range bins {
-			for _, name := range []string{"python3", "python"} {
-				if python == "" && isFile(filepath.Join(bin, name)) {
-					python = filepath.Join(bin, name)
+			if i := slices.IndexFunc([]string{"python3", "python"}, func(name string) bool { return isFile(filepath.Join(bin, name)) }); i >= 0 {
+				pythons = append(slices.Clone(named), filepath.Join(bin, []string{"python3", "python"}[i]))
+				break
+			}
+		}
+		if home := value("HOME"); sh.users && filepath.IsAbs(home) {
+			for _, python := range pythons {
+				for _, venv := range userPythons(home, python) {
+					look(venv, "folder %s, where pip installs for your user,", "Uninstall your project there before you start ajx (python3 -m pip uninstall)"+instead)
 				}
 			}
 		}
-		if home := value("HOME"); sh.users && python != "" && filepath.IsAbs(home) && !isVenv(filepath.Dir(filepath.Dir(python))) {
-			for _, venv := range userPythons(home, python) {
-				look(venv, "folder %s, where pip installs for your user,", "Uninstall your project there before you start ajx (python3 -m pip uninstall)"+instead)
-			}
-		}
 		for _, bin := range bins {
-			if own(bin) || read[bin] {
+			if read[bin] || inside(Resolve(bin), b.fixture) || inside(filepath.Clean(bin), typed) {
 				continue
 			}
 			read[bin] = true
-			for _, venv := range pythonsOf(bin) {
+			for i, venv := range pythonsOf(bin) {
+				if i == 0 && own(venv) { // behind a link in bin lies the person's own, also when the workspace has a copy
+					continue
+				}
 				look(venv, "Python environment %s, whose programs are on your PATH,", "Take it off the PATH, or uninstall your project from it, before you start ajx"+instead)
 			}
 		}
@@ -789,6 +812,38 @@ func (b *waysBack) pythons(sp M) {
 // among reports whether path is one of the starting files, also when it is a link that leads on: the workspace has a copy of it.
 func (b *waysBack) among(path string) bool {
 	return inside(Resolve(path), b.fixture) || inside(filepath.Join(Resolve(filepath.Dir(path)), filepath.Base(path)), b.fixture)
+}
+
+// sameProject reports whether path belongs to another copy of the project (a git worktree, a copy by hand): the project
+// file above it names the project that one of the starting files names, at the same place.
+func (b *waysBack) sameProject(path string) bool {
+	root, name := Resolve(path), ""
+	for name = projectName(root); name == ""; name = projectName(root) {
+		if root == "/" {
+			return false
+		}
+		root = filepath.Dir(root)
+	}
+	for at, tail := root, ""; ; at, tail = filepath.Dir(at), filepath.Join(filepath.Base(at), tail) {
+		if projectName(filepath.Join(b.fixture, tail)) == name {
+			return true
+		} else if at == "/" {
+			return false
+		}
+	}
+}
+
+// projectName is the name that a Python project gives itself, "" for none.
+func projectName(dir string) string {
+	for _, file := range []string{"pyproject.toml", "setup.cfg"} {
+		if m := nameLine.FindStringSubmatch(smallText(filepath.Join(dir, file))); m != nil {
+			return m[1]
+		}
+	}
+	if m := nameArgument.FindStringSubmatch(smallText(filepath.Join(dir, "setup.py"))); m != nil {
+		return m[1]
+	}
+	return ""
 }
 
 // pythonsOf are the folders that a program in bin can have its Python packages in: the one above bin, those above the
@@ -819,6 +874,14 @@ func pythonsOf(bin string) []string {
 
 // userPythons are the folders where pip installs for the user (`pip install --user`) that this Python looks in.
 func userPythons(home, python string) []string {
+	if venv := filepath.Dir(filepath.Dir(python)); isVenv(venv) { // only with --system-site-packages: as the Python that it was made with
+		cfg := smallText(filepath.Join(venv, "pyvenv.cfg"))
+		base := cfgHome.FindStringSubmatch(cfg)
+		if base == nil || !cfgSystem.MatchString(cfg) {
+			return nil
+		}
+		python = filepath.Join(base[1], filepath.Base(python))
+	}
 	local, mac := filepath.Join(home, ".local"), filepath.Join(home, "Library/Python")
 	if m := pythonVersion.FindStringSubmatch(filepath.Base(Resolve(python))); m != nil {
 		out := []string{filepath.Join(mac, m[1])}
@@ -836,10 +899,9 @@ func userPythons(home, python string) []string {
 }
 
 // namedPythons are the folders above each program in a folder bin that a command names by a full path, or as seen from the
-// home folder, and above what a link there leads to.
-func namedPythons(command string) []string {
+// home folder, and above what a link there leads to; environments that it names; and each such program that is a Python.
+func namedPythons(command string) (out, pythons []string) {
 	command = homeFolder.ReplaceAllString(command, "${1}"+strings.ReplaceAll(os.Getenv("HOME"), "$", "$$")+"/")
-	var out []string
 	for _, program := range binProgram.FindAllStringSubmatchIndex(command, -1) {
 		line := command[strings.LastIndex(command[:program[0]], "\n")+1 : program[0]]
 		for _, start := range binStart.FindAllStringSubmatchIndex(line, -1) { // a name can hold a blank, so each start is tried
@@ -848,19 +910,33 @@ func namedPythons(command string) []string {
 				continue
 			}
 			out = append(out, venv)
-			if link := venv + "/bin/" + command[max(program[2], 0):max(program[3], 0)]; !isVenv(venv) && linkTarget(link) != "" {
+			link := venv + "/bin/" + command[max(program[2], 0):max(program[3], 0)]
+			if strings.HasPrefix(filepath.Base(link), "python") {
+				pythons = append(pythons, link)
+			}
+			if !isVenv(venv) && linkTarget(link) != "" {
 				out = append(out, filepath.Dir(filepath.Dir(linkTarget(link))), filepath.Dir(filepath.Dir(Resolve(link))))
 			}
 		}
 	}
-	return out
+	for _, word := range fullWord.FindAllStringSubmatch(command, -1) { // cd /x/env && bin/pytest; V=/x/env
+		if isVenv(word[1]) {
+			out = append(out, word[1])
+		}
+	}
+	return out, pythons
 }
 
 var (
 	homeFolder    = regexp.MustCompile(`(^|[^\w./-])(?:~|\$HOME|\$\{HOME\})"?/`)
 	binProgram    = regexp.MustCompile(`/bin(?:["']?/([\w.+-]*)|[^\w.-]|$)`)
 	binStart      = regexp.MustCompile(`(?:^|[^\w./-])(/)`)
+	fullWord      = regexp.MustCompile(`(?:^|[^\w./-])(/[^\s"'` + "`" + `;:&|()<>$]+)`)
 	unquoted      = strings.NewReplacer(`\`, "", `"`, "", "'", "")
+	nameLine      = regexp.MustCompile(`(?m)^[ \t]*name[ \t]*=[ \t]*["']?([\w.-]+)`)
+	nameArgument  = regexp.MustCompile(`\bname\s*=\s*["']([\w.-]+)`)
+	cfgHome       = regexp.MustCompile(`(?m)^home[ \t]*=[ \t]*(/.*?)[ \t\r]*$`)
+	cfgSystem     = regexp.MustCompile(`(?mi)^include-system-site-packages[ \t]*=[ \t]*true`)
 	pythonVersion = regexp.MustCompile(`^python(\d+\.\d+)$`)
 )
 
