@@ -4799,7 +4799,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
     try:
         util.note_originals(spec)
         specmod.note_secrets(spec)
-        left_worker.end_comparison(spec, log)
+        left_worker.end_comparison(out, named, log)
         _purge_old_synthesis_copy(spec, out, log)
         # Cleanup of recorded attempts is not held up by a report file or a change.
         inputs = None if recovery else refuse_output(spec, plan, stages=stages)

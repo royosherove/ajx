@@ -120,6 +120,7 @@ func TestAComparisonOnRecord(t *testing.T) {
 		"a copy":                {M{"by": gone, "record": "FIRST"}, false},
 		"of an older ajx":       {M{}, true},
 		"an older ajx at work":  {M{"lock": true}, false},
+		"in another container":  {M{"by": gone, "lock": true}, false}, // its number says nothing here
 		"it has ended":          {M{"by": gone, "stopped": true}, false},
 		"in a run that goes on": {M{"by": gone, "run": true}, false},
 	} {

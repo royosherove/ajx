@@ -19,9 +19,10 @@ COMPARISON = "the model call that compares the attempts"
 CONTAINER_UP = "container"   # its docker client has ended, its container has not
 
 
-def look(out, named=None, every=False):
+def look(out, named=None, every=False, holds=False):
     """[{path, state, run, stage, pid, at, output, trial, container}] of what may still run for this output folder and that no
-    attempt there tells of; with `every` also what one tells of. [] while an ajx is at work in it: that one looks after its own."""
+    attempt there tells of; with `every` also what one tells of. [] while an ajx is at work in it: that one looks after its own.
+    `holds`: this process has the lock of the report, so no other report is at work."""
     files = {}
     for name in runner._output_names(out, named):
         for path in worker_owner.left_files(name):
@@ -31,27 +32,32 @@ def look(out, named=None, every=False):
     _add_comparisons(out, files)
     if not files or (runner.live_record(out, named) or {"pid": os.getpid()})["pid"] != os.getpid():
         return []
-    known, found = _on_record(out), []
+    known, found, reports = _on_record(out), [], not holds and _report_at_work(out)
     for token, (path, record) in sorted(files.items(), key=lambda item: str(item[1][1].get("at"))):
-        if _started_by_a_living(record):   # `ajx report` holds no lock on the folder
+        # `ajx report` holds no lock on the folder. Its own lock goes with the folder when that is moved, and its number says
+        # nothing in another container.
+        if _started_by_a_living(record) or _comparison(record) and reports:
             continue
-        if token in known and not _comparison(known[token]) and not every:
+        if token in known and not _comparison(record) and not every:
             continue   # `ajx run` ends that one, and `ajx status` tells of it
+        if token in known and (_read(Path(known[token])) or {}).get("stopped") is True:   # a person can have written that
+            worker_owner.forget_left(token)
+            continue
         state = _state(path, record)
         if state == worker_owner.NOT_CERTAIN and str(path) == known.get(token) and record.get("host") != socket.gethostname():
             continue   # the folder came from another machine
         if state == worker_owner.HAS_ENDED:
             worker_owner.forget_left(token)
         else:
-            found.append({"path": str(path), "state": state, "on_record": known.get(token, ""), "pid": record["pid"], "container": _container(record),
+            found.append({"path": str(path), "state": state, "token": token, "on_record": known.get(token, ""), "pid": record["pid"], "container": _container(record),
                           "copies": str(path.with_name("*-" + path.name.rpartition("-")[2])),
                           **{key: str(record.get(key) or "").encode("utf-8", "replace").decode() for key in ("run", "stage", "at", "output", "trial")}})
     return found
 
 
-def _comparison(record):
-    """The launch record is that of a call which compares the attempts. It blocks no start: a run and a report end it first."""
-    return os.path.basename(os.path.dirname(record)) == "synthesis"
+def _comparison(one):
+    """The call of a report, not of an attempt. It blocks no start: a run and a report end it first (end_comparison)."""
+    return one.get("run") == "synthesis"
 
 
 def _started_by_a_living(record):
@@ -63,20 +69,22 @@ def _add_comparisons(out, files):
     another name."""
     for path in Path(out).glob("synthesis/*.process.json"):
         record = _read(path)
-        if not record or record["token"] in files or worker_owner.copied(path) or not record.get("by") and _report_at_work(out):
+        if not record or record["token"] in files or worker_owner.copied(path):
             continue
         try:
             at = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        except OSError:
+            at = ""
+        try:
             trial = json.loads((Path(out) / "matrix-plan.json").read_text(encoding="utf-8")).get("trial_file")
         except (OSError, ValueError, AttributeError):
-            at, trial = "", ""
+            trial = ""
         files[record["token"]] = (path, {**record, "output": os.path.realpath(out), "run": "synthesis", "at": at, "trial": trial,
                                          "stage": path.name.removesuffix(".process.json")})
 
 
 def _report_at_work(out):
-    """Somebody holds the lock of the report (render.report_lock). A launch record of an older ajx does not name the ajx
-    that made it."""
+    """Somebody holds the lock of the report (render.report_lock)."""
     try:
         fd = os.open(Path(out) / ".report.lock", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
@@ -167,17 +175,17 @@ def text(left, trial="", own=None, cli="ajx"):
         return ""
     names, unsure = [], []
     for one in left:
-        what = COMPARISON if one["run"] == "synthesis" else f"the worker of {one['run']}" if one["stage"] == "execute" \
+        what = COMPARISON if _comparison(one) else f"the worker of {one['run']}" if one["stage"] == "execute" \
             else f"a model call ({one['stage']}) of {one['run']}"
         what = {worker_owner.CHILD_RUNS: "a program that was started by ", CONTAINER_UP: "the container of "}.get(one["state"], "") + what
         names.append(f"{what}, started {one['at']} (pid {one['pid']}"
                      + (f", container {one['container'][:12]}" if one["container"] else "") + ")")
         if one["state"] == worker_owner.NOT_CERTAIN:
-            files = ([] if one["path"] == one["on_record"] else [one["copies"]]) + ([one["on_record"]] if _comparison(one["on_record"]) else [])
+            files = ([] if one["path"] == one["on_record"] else [one["copies"]]) + ([one["on_record"]] if _comparison(one) and one["on_record"] else [])
             unsure.append(f" ajx cannot reach pid {one['pid']}, so this is not certain. If that is another program now (a restart, a "
                           f"new container), delete {' and '.join(files)} and go on.")
     runs = "MAY STILL RUN" if len(unsure) == len(left) else "STILL RUNS" if len(left) == 1 else "STILL RUN"
-    if _comparison(left[0]["on_record"]):
+    if _comparison(left[0]):
         return (f"{', '.join(names)} {runs}, with no time limit. The ajx that started it is gone, and nothing uses its "
                 f"answer. End it with: {command(left, trial, own, cli)}"
                 + (" (`ajx run` and `ajx report` end it too, before they go on)." if own else ".") + "".join(unsure))
@@ -196,7 +204,7 @@ def refuse(spec, cli="ajx"):
 def texts(out, named=None, trial="", own=None, cli="ajx"):
     """text() for an output folder: why a start would be refused, and what else is left there and blocks none (_comparison)."""
     left = look(out, named)
-    calls = [one for one in left if _comparison(one["on_record"])]
+    calls = [one for one in left if _comparison(one)]
     return text([one for one in left if one not in calls], trial, own, cli), text(calls, trial, own, cli)
 
 
@@ -212,19 +220,22 @@ def end(out, named, log, every=True):
     return _end(look(out, named, every), log)
 
 
-def end_comparison(spec, log):
-    """End the call of a killed report before another report or run goes on."""
-    _end([one for one in look(spec["trial"]["output_dir"], spec.get("_output_name")) if _comparison(one["on_record"])], log)
+def end_comparison(out, named, log, holds=False):
+    """End the call of a killed report before another report or run goes on. One that gives no answer is left to end(), which
+    waits for it."""
+    _end([one for one in look(out, named, holds=holds) if _comparison(one) and one["state"] != worker_owner.NOT_CERTAIN], log)
 
 
 def _end(left, log):
     ended = failed = 0
     for one in left:
-        path, record, name = one["path"], _read(Path(one["path"])), f"{COMPARISON if one['run'] == 'synthesis' else one['stage'] + ' of ' + one['run']} (pid {one['pid']})"
-        if not record:
-            continue   # it went just now
+        path, record, name = one["path"], _read(Path(one["path"])), f"{COMPARISON if _comparison(one) else one['stage'] + ' of ' + one['run']} (pid {one['pid']})"
+        if not record or record["token"] != one["token"]:
+            continue   # it went just now, or another report took its place
         if one["on_record"] and not worker_owner.copied(one["on_record"]):
-            path = one["on_record"]   # the attempt keeps the proof of its end
+            now = _read(Path(one["on_record"]))
+            if not now or now["token"] == record["token"]:   # else another report took its place just now
+                path = one["on_record"]   # the attempt keeps the proof of its end
         try:
             if one["container"]:   # first: the record keeps its id until it is gone
                 problem = _docker(record, "rm", "-f", "-v")[1]
@@ -237,7 +248,7 @@ def _end(left, log):
             continue
         ended += 1
         log(f"ended {name}" + ("" if proven else f": {worker_owner.unproven_reason(path)}")
-            + (". The ajx that started it is gone, and nothing used its answer" if _comparison(one["on_record"])
+            + (". The ajx that started it is gone, and nothing used its answer" if _comparison(one)
                else ". Its reports are there: `ajx run` finishes the attempt, but no cleanup can run in its container, which is removed"
                if one["on_record"] and one["container"] else ". Its reports are there: `ajx run` runs its cleanup and finishes the attempt" if one["on_record"]
                else ". Its cleanup did not run: look by hand for what it made" if one["stage"] == "execute" else ""))

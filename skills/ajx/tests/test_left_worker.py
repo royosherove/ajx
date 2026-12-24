@@ -79,6 +79,7 @@ class LeftRecordTest(unittest.TestCase):
         for what, more, told in (("its ajx is gone", {"by": gone}, True), ("its ajx is at work", {"by": runs}, False),
                                  ("of another machine", {"by": gone, "host": "elsewhere"}, False), ("a copy", {"by": gone, "record": str(first)}, False),
                                  ("of an older ajx", {}, True), ("an older ajx at work", {"lock": True}, False),
+                                 ("in another container", {"by": gone, "lock": True}, False),   # its number says nothing here
                                  ("it has ended", {"by": gone, "stopped": True}, False), ("in a run that goes on", {"by": gone, "run": True}, False)):
             with self.subTest(what):
                 record = {"version": 1, "pid": self.stranger.pid, "host": socket.gethostname(), "started": worker_owner.process_start(self.stranger.pid)[0],

@@ -1600,7 +1600,7 @@ def _output(spec, out, runs):
                and (r["execute"]["status"] in runner.TERMINAL or r["execute"]["status"] == "running" and r["abandoned"])]
     unstarted = [r["id"] for r in planned if not r["has_state"]]
     return {"dir": str(out), "short": _short(out), "exists": Path(out).is_dir(), "started": len(started),
-            "planned": len(planned), "complete": len(done), "blocker": blocker, "blocker_kind": kind, "left_call": left_call or None,
+            "planned": len(planned), "complete": len(done), "blocker": blocker, "blocker_kind": kind, "left_call": left_call[:1].upper() + left_call[1:] or None,
             "resumable": bool(started) and not blocker, "pending_reports": pending, "unstarted": unstarted,
             "to_start": [r["id"] for r in planned if r["to_start"]],
             "start_calls": _start_calls(spec, runs) if spec and not blocker else None,
@@ -2092,7 +2092,7 @@ def since(trial, cursor=0, touch=True):
     return {
         "schema": SCHEMA, "trial": str(trial), "trial_error": trial_error, "since": cursor, "cursor": new_cursor,
         "headline": _headline(snap).rstrip(".") + "." + "".join(f" {r['abandoned']['text']}." for r in snap["runs"] if r["abandoned"])
-        + (f" {left[0].upper()}{left[1:]}" if (left := snap["output"]["left_call"]) else "")
+        + (f" {snap['output']['left_call']}" if snap["output"]["left_call"] else "")
         + (f" A start was dropped: {snap['start_dropped']['reason']}." if snap["start_dropped"] else "") + (f" {len(messages)} message(s) for you." if messages else ""),
         "changes": [{"n": e["n"], "at": e.get("at"), "actor": e.get("actor"), "kind": e.get("kind"),
                      "text": _clip(describe(e), 600)} for e in entries],

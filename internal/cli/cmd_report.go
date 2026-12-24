@@ -41,7 +41,6 @@ func reportCmd(ctx context.Context, ns *Namespace) (int, error) {
 	since := inputsSince(out, sp, true)
 	changed := since.Since()
 	log := func(m string) { fmt.Fprintln(Stderr, m) } // stdout is the path or the JSON document only
-	runner.EndLeftComparison(sp, log)
 	defer runner.NoteLaunches(out, util.S(sp["_output_name"]))()
 	unlock, err := render.LockReport(ctx, out, log)
 	if err != nil {

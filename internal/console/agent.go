@@ -194,7 +194,7 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 		}
 	}
 	if left := util.S(output["left_call"]); left != "" {
-		head += " " + strings.ToUpper(left[:1]) + left[1:]
+		head += " " + left
 	}
 	if d := util.Map(snap["start_dropped"]); d != nil {
 		head += " A start was dropped: " + util.S(d["reason"]) + "."

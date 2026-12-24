@@ -799,7 +799,7 @@ def _serve(spec, line, lines, hand):
     family = _Family()
     server = _listen(spec["socket"])  # None: a worker beside this one removed the folder; the line leads here
     line.sendall(json.dumps({"pid": family.me}).encode() + b"\n")
-    started_at, proc, result, began = None, None, None, time.monotonic()
+    started_at, proc, result, began, stopping = None, None, None, time.monotonic(), False
     parent, next_check, next_look = os.getppid(), 0.0, 0.0
 
     def close_books():
@@ -837,10 +837,11 @@ def _serve(spec, line, lines, hand):
             family.collect()
             if family.code is not None and result is None:
                 result = ended(exit_code=family.code, worker_pid=proc.pid)
-                try:
-                    _write_json(os.path.join(control, "result.json"), result)  # for an ajx that comes later
-                except OSError:
-                    pass
+                if not stopping:
+                    try:
+                        _write_json(os.path.join(control, "result.json"), result)  # for an ajx that comes later: it ended by itself
+                    except OSError:
+                        pass
             family.follow([event.ident for event in family.forks.control(None, 64, 0)] if family.forks in ready else [])
         elif started_at is None and time.monotonic() > began + IDLE_SECONDS:
             return  # ajx went away before it let the worker start
@@ -910,6 +911,7 @@ def _serve(spec, line, lines, hand):
         if client is not line:
             reader.close()
             client.close()
+        stopping = stopping or action == "stop"
         if action == "stop" and family.end(ask):
             close_books()
             if family.force_group:

@@ -3,6 +3,7 @@ package parity
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -19,7 +20,7 @@ import (
 func TestParityLeftComparison(t *testing.T) {
 	for _, first := range []string{"py", "go"} {
 		other := map[string]string{"py": "go", "go": "py"}[first]
-		for _, end := range []string{"typed", "run", "report", "itself"} {
+		for _, end := range []string{"typed", "run", "report", "itself", "run after the reports went"} {
 			t.Run(first+" ended by "+end, func(t *testing.T) {
 				at, environ := graceTrial(t, `[ -e $HERE/hold ] && { echo $$ > $HERE/worker.pid; sleep 300 > /dev/null 2>&1 & echo $! > $HERE/child; exec sleep 300; }`, "true")
 				dir := at("")
@@ -97,6 +98,20 @@ func TestParityLeftComparison(t *testing.T) {
 					out, _ = ajx(other, "run", "trial.toml", "--no-synthesis")
 				case "report":
 					out, _ = ajx(other, "report", "trial.toml", "--no-synthesis")
+				case "run after the reports went": // a comparison is no attempt: nothing to put back, and it blocks no start
+					if err := os.RemoveAll(at("ajx-reports")); err != nil {
+						t.Fatal(err)
+					}
+					if text, code := ajx(first, "status", "trial.toml"); !says(text) || code != 1 {
+						t.Errorf("%s status, reports gone: exit %d\n%s", first, code, text)
+					}
+					if err := os.Remove(at("hold")); err != nil {
+						t.Fatal(err)
+					}
+					var code int
+					if out, code = ajx(other, "run", "trial.toml", "--no-synthesis"); code != 0 {
+						t.Errorf("%s run, reports gone: exit %d\n%s", other, code, out)
+					}
 				case "itself":
 					_, _ = syscall.Kill(call, syscall.SIGKILL), syscall.Kill(child, syscall.SIGKILL)
 				}

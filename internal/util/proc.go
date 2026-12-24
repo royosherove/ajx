@@ -1356,7 +1356,7 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 	// starts and the idle owner cannot remain forever.
 	idle := time.AfterFunc(10*time.Second, func() { os.Exit(1) })
 	started := false
-	var workerEnded atomic.Bool
+	var workerEnded, stopping atomic.Bool
 	var turn sync.Mutex // requests come through the line and through the socket
 	answer := func(req map[string]string, c net.Conn) {
 		turn.Lock()
@@ -1381,7 +1381,7 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 						workerEnded.Store(true)
 						result.StartedAt, result.StoppedAt = began, Now()
 						send(line, lineMessage{Result: &result})
-						if line != nil { // for a later ajx, when this one is gone
+						if line != nil && !stopping.Load() { // for a later ajx: when the worker ended by itself
 							_ = writeProcessJSON(filepath.Join(control, "result.json"), result)
 						}
 						for line == nil && writeProcessJSON(filepath.Join(control, "result.json"), result) != nil {
@@ -1411,6 +1411,7 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 		send(c, reply)
 		if stopNow {
 			idle.Stop()
+			stopping.Store(true)
 			ask := familyAsk
 			if seconds, err := strconv.ParseFloat(req["ask"], 64); err == nil && seconds > 0 {
 				ask = min(time.Duration(seconds*float64(time.Second)), familyAskAtLimit)
