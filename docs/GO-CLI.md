@@ -315,7 +315,9 @@ and a copy that Codex will likely renew during the run is `NOT CHECKED`: see
 [the Codex sign-in](../skills/ajx/references/environments.md#the-codex-sign-in).
 A stop (Ctrl-C, `TERM`, `HUP`) ends `doctor` without a verdict, together with the
 program it was waiting for. `trial.workspace_root` and `trial.output_dir`
-must be folders a run can write to (also with `--offline`), and `doctor` names
+must be folders a run can write to (also with `--offline`), `trial.workspace_root` must
+[lie outside your project](../skills/ajx/references/artifacts.md#keep-the-workspaces-outside-your-project)
+(`validate`, `run` and `ci` end with exit code 2 when it does not), and `doctor` names
 what a run would refuse in the output folder, with the run's own words: a file AJX
 did not write under a name it writes, an attempt's folder without its `state.json`,
 attempts older than a changed file or setting, or another `ajx` at work there. It also says when a run

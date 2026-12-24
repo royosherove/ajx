@@ -74,7 +74,8 @@ func CheckFixture(sp M, o MatrixOpts) error {
 
 // CheckStart refuses to start an attempt whose cell asks for something ajx
 // would drop, lacks its OpenAI key, or mounts a folder that is not there, or whose
-// starting files lead back to the person's folder. An attempt whose worker,
+// starting files lead back to the person's folder, or a new one whose folder
+// would lie in the person's project. An attempt whose worker,
 // setup or environment profile began is not asked: a rerun only cleans it up. One
 // whose worker would still start is. A folder that [[setup]] or [[preflight]] may
 // still make is asked for right before the worker starts.
@@ -91,6 +92,7 @@ func CheckStart(sp M, o MatrixOpts) error {
 		return err
 	}
 	var found []string
+	var fresh []M
 	begins := false
 	for _, it := range plan {
 		id := util.Str(it.Cell["id"])
@@ -101,6 +103,9 @@ func CheckStart(sp M, o MatrixOpts) error {
 			continue
 		}
 		begins = true
+		if prepare != "done" { // else it has its folder, and goes on there
+			fresh = append(fresh, it.Cell)
+		}
 		problems := append(spec.SettingProblems(sp, it.Cell), spec.MissingKeys(sp, it.Cell, o.Stages)...)
 		if prepare == "done" || len(util.List(sp["setup"]))+len(util.List(sp["preflight"])) == 0 {
 			problems = append(problems, spec.MissingMounts(sp, it.Cell)...)
@@ -115,6 +120,9 @@ func CheckStart(sp M, o MatrixOpts) error {
 				found = append(found, f.Text)
 			}
 		}
+	}
+	if inside := spec.RootInside(sp, fresh...); inside != "" {
+		found = append([]string{inside}, found...)
 	}
 	if len(found) > 0 {
 		return spec.Errorf("%s", strings.Join(util.Uniq(found), "; "))

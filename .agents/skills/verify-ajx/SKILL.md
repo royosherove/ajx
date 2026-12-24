@@ -247,7 +247,7 @@ processes; do not trust the names.
 | `ajx run --dry-run` | none | none | **not write-free**: `matrix-plan.json` and a copy of the prompt in the output folder |
 | `ajx run`, `ajx ci` on a fake trial | none | version probes (`docker`, `git`, `node`, `npm`, `python3`, `uv`, `uname`), the shell worker, the check, `ps` | the output folder; a workspace that is moved into it afterwards |
 | `ajx console demo` | loopback only: one listening port on `127.0.0.1` (plus short-lived binds on loopback addresses while it picks the port); no outgoing connection | a background `ajx console serve`; `docker context inspect` and `docker image ls` while the page is open | `<trial>/.ajx-console/` |
-| the demo run | none | a scripted `sh` worker. Its workspace is a fresh folder in the copy's own `.ajx-workspaces`, moved into the output folder when the run ends. **One folder is outside the run**: the worker's control folder `.ajx-worker-*`, which lands in `/tmp` because the helper's temporary folder has too long a path for a socket; it is removed when the run ends | the output folder and `.ajx-workspaces` |
+| the demo run | none | a scripted `sh` worker. **Two folders are outside the run**, both in `/tmp`: its workspace, moved into the output folder when the run ends (the run folder lies in this repository, where no workspace may lie), and the worker's control folder `.ajx-worker-*` (the helper's temporary folder has too long a path for a socket), removed then | the output folder |
 
 Two things the names hide. Plain `ajx doctor`, `ajx run` and `ajx ci` call
 `aws sts get-caller-identity` when the calling shell sets `CLAUDE_CODE_USE_BEDROCK`,

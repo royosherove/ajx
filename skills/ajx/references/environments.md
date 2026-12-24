@@ -121,7 +121,9 @@ nerdctl and other CLIs are not supported.
 
 A virtual-machine engine can bind-mount only the directories it shares with the
 VM, usually the home directory. Put `trial.workspace_root` under a shared
-directory; the scaffolded `/tmp` (`/private/tmp`) is not shared on macOS.
+directory that is in no project of yours, such as `~/ajx-workspaces`
+([why](artifacts.md#keep-the-workspaces-outside-your-project)); the scaffolded
+`/tmp` (`/private/tmp`) is not shared on macOS.
 `ajx doctor` creates an empty private directory under `workspace_root`,
 bind-mounts it read-only into a short-lived unprivileged probe container,
 removes both, and prints `workspace bind-mount probe: ok|skipped|FAILED`

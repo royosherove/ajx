@@ -10,7 +10,7 @@ import tomllib
 import urllib.parse
 from pathlib import Path
 
-from . import closed_folder, erroroutput, known_values, plugins, printed, shellchecks
+from . import closed_folder, erroroutput, known_values, plugins, printed, root_inside, shellchecks
 from .base import env_refs
 from .util import codex_home, env_name_matches, read_json, sha256_bytes, sha256_file
 
@@ -892,10 +892,15 @@ def runner_warnings(spec, plan):
         if c["id"] not in planned:
             continue
         texts = [prefix.warning(), _token_warning(spec, c), _workspace_in_repository(spec)] if prefix else []
-        for text in filter(None, [*texts, closed_folder.warning(spec, c, environment_for(spec, c)),
+        for text in filter(None, [*texts, closed_folder.warning(spec, c, environment_for(spec, c)), root_inside.beside_files(spec, c, environment_for(spec, c)),
                                    "" if environment_for(spec, c) else closed_folder.deeper(spec)]):
             cells.setdefault(text, []).append(c["id"])
     return [f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}: {text}" for text, ids in cells.items()]
+
+
+def root_problem(spec, plan):
+    """Why no new attempt of these cells may start: trial.workspace_root lies in the person's project (root_inside)."""
+    return root_inside.problem(spec) if any(root_inside.starts_here(spec, environment_for(spec, c)) for c, _ in plan) else ""
 
 
 def environment_for(spec, cell):

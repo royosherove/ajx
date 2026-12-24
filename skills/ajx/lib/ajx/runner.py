@@ -4634,12 +4634,13 @@ def _go_parallel(runs, parallel, stages, keep_workspace):
 
 def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
     """Raise when an attempt that would start has a cell that asks for something ajx would drop, that lacks its OpenAI
-    key, or that mounts a folder that is not there, or whose starting files lead back to the person's folder. An attempt whose worker, setup or environment profile
+    key, or that mounts a folder that is not there, or whose starting files lead back to the person's folder, or a new one
+    whose folder would lie in the person's project. An attempt whose worker, setup or environment profile
     began is not asked: a rerun only cleans it up. One whose worker would still start is. A folder that [[setup]] or [[preflight]]
     may still make is asked for right before the worker starts."""
     if spec.get("_cleanup_only") or stages and not {"prepare", "execute"} & set(stages):
         return
-    found, begins = [], False
+    found, begins, fresh = [], False, []
     for cell, rep in specmod.run_plan(spec, only_cells):
         attempt = f"{cell['id']}-r{rep}"
         state = Path(spec["trial"]["output_dir"]) / "runs" / attempt / "state.json"
@@ -4653,6 +4654,8 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
         if began or only_runs is not None and attempt not in only_runs:
             continue
         begins = True
+        if prepare != "done":   # else it has its folder, and goes on there
+            fresh.append((cell, rep))
         problems = specmod.setting_problems(spec, cell) + specmod.missing_keys(spec, cell, stages)
         if prepare == "done" or not spec["setup"] and not spec["preflight"]:
             problems += specmod.missing_mounts(spec, cell)
@@ -4660,8 +4663,9 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
             found.append(f"cell {cell['id']}: {'; '.join(problems)}")
     if begins:   # without early: asked again after [[setup]], in prepare
         found += [f.text for f in waysback.starting_files(spec) if f.early or f.stops and not spec["setup"]]
-    if found:
-        raise specmod.SpecError("; ".join(sorted(set(found))))
+    inside = [text for text in [specmod.root_problem(spec, fresh)] if text]
+    if inside or found:
+        raise specmod.SpecError("; ".join(inside + sorted(set(found))))
 
 
 def refuse_output(spec, plan=None, stages=None):

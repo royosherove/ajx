@@ -330,7 +330,38 @@ purpose, and new ones stay open to git as before.
 The same holds for a `workspace_root` that AJX makes inside a repository: git
 leaves out the agent's home and configuration folders there. It does not leave
 out the workspaces, because the agent's own git commands would then see nothing.
-Keep `workspace_root` outside your repository, as the default `/tmp` is.
+No new attempt starts there (see below); this is for attempts that are there already.
+
+## Keep the workspaces outside your project
+
+The worker, the checks and the cleanup start in a folder below
+`trial.workspace_root`. Many tools look for their project in the folders above:
+`docker compose down -v`, `npm run` or `cargo clean` in a workspace inside your
+project would find your own containers, scripts and files. So AJX starts no new
+attempt when `workspace_root`, with links followed, lies in one of these:
+
+- the folder of the starting files (`task.fixture_dir`);
+- a git repository, also one that has nothing to do with the trial;
+- a folder that holds the trial or its starting files beside other files. Hidden
+  files, `.md` and `.txt` do not count, nor do trial files and the files they name in
+  the trial's own folder.
+
+`ajx run`, `ajx ci` and `ajx validate` then end with exit code 2 before anything
+runs, `ajx doctor` says NOT READY, and all of them name the folder to leave. The
+default `/tmp` is always fine. When a container engine shares only your home
+folder, take a folder there that is in no project, such as `~/ajx-workspaces`.
+
+- Your home folder is no project, also when it is a git repository. Files in it, or in
+  another folder above `workspace_root` without the trial, get a warning that names
+  them: look whether one is a project file.
+- With a container profile (`backend = "container"`) and no command with
+  `location = "host"`, nothing starts in the workspace on this machine, so any
+  `workspace_root` will do.
+- Attempts that were made before keep their folder: `ajx run` ends, checks and cleans
+  them up as before, with a warning. Changing `workspace_root` does not touch them, and
+  new attempts then start in the new place.
+- AJX cannot tell a project without git from a folder with loose files, so it stops for
+  both. It does not see a project whose only files are hidden.
 
 ## Decode captured process output
 

@@ -79,6 +79,14 @@ func trialWarnings(sp util.M, plan []spec.PlanItem) []string {
 	return append(append(warnings, spec.PortWarnings(sp, plan)...), spec.ShellWarnings(sp, plan)...)
 }
 
+func planCells(plan []spec.PlanItem) []util.M {
+	var cells []util.M
+	for _, item := range plan {
+		cells = append(cells, item.Cell)
+	}
+	return cells
+}
+
 func runID(cell util.M, rep int) string { return fmt.Sprintf("%s-r%d", util.Str(cell["id"]), rep) }
 
 func validate(trial string, cells []string, r *report) (int, error) {
@@ -95,6 +103,9 @@ func validate(trial string, cells []string, r *report) (int, error) {
 		return 2, spec.Errorf("%s", strings.Join(problems, "; "))
 	}
 	var dropped []string
+	if inside := spec.RootInside(sp, planCells(plan)...); inside != "" {
+		dropped = append(dropped, inside)
+	}
 	for _, item := range plan {
 		for _, problem := range spec.SettingProblems(sp, item.Cell) {
 			dropped = append(dropped, "cell "+util.Str(item.Cell["id"])+": "+problem)

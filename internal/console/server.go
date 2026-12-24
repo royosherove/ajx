@@ -33,6 +33,7 @@ import (
 	"github.com/royosherove/ajx/internal/render/pyfmt"
 	"github.com/royosherove/ajx/internal/res"
 	"github.com/royosherove/ajx/internal/runner"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -1742,13 +1743,21 @@ func CopyDemo(dest string, force bool) (string, error) {
 		return "", err
 	}
 	// The copy keeps its attempts' workspaces inside itself, so a run killed
-	// halfway leaves no folder in the system's temporary folder.
+	// halfway leaves no folder in the system's temporary folder. Not in the
+	// person's project, where no new attempt may start (spec.RootInside).
 	trial := filepath.Join(dest, "trial.toml")
 	data, err := os.ReadFile(trial)
 	if err != nil {
 		return "", err
 	}
-	text, err := SetValue(string(data), "trial", "workspace_root", filepath.Join(dest, demoWorkspaces), 0)
+	workspaces := filepath.Join(dest, demoWorkspaces)
+	if sp, problem := load(trial); problem == "" { // in a project of the person the copy keeps the shared folder
+		util.MapOr(sp["trial"])["workspace_root"] = workspaces
+		if spec.RootInside(sp, util.Maps(sp["cells"])...) != "" {
+			return trial, nil
+		}
+	}
+	text, err := SetValue(string(data), "trial", "workspace_root", workspaces, 0)
 	if err != nil {
 		return "", err
 	}

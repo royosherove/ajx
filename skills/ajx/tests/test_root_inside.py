@@ -1,0 +1,75 @@
+"""Where trial.workspace_root may lie. The Go suite runs the same cases (internal/spec/root_inside_test.go)."""
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "lib"))
+
+import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables; no real agent program)
+from ajx import root_inside, spec as specmod  # noqa: E402
+
+CASES = json.loads((HERE / "fixtures" / "root_inside.json").read_text())["cases"]
+
+
+class RootInsideTests(unittest.TestCase):
+    def put(self, path, text):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def look(self, case, top):
+        for file in case.get("files", ()):
+            name, _, text = file.partition("=")
+            self.put(top / name, text)
+        for link, target in case.get("links", {}).items():
+            (top / target).mkdir(parents=True, exist_ok=True)
+            (top / link).symlink_to(top / target)
+        trial, task, profile, cells = "", "", case.get("profile"), '[[cells]]\nid = "a"\nharness = "claude-code"\n'
+        if case.get("fixture"):
+            task = f'fixture_dir = "{top / case["fixture"]}"\n'
+        if profile:
+            trial = 'environment = "e"\n'
+            task += f'[environments.e]\nbackend = "{profile}"\n'
+            cells = f'[auth.k]\ntype = "env"\n{cells}auth = "k"\nconfig = "clean"\n'
+        if profile == "container":
+            task += f'image = "sha256:{"a" * 64}"\n'
+        folder = top / case["trial"]
+        self.put(folder / "task-prompt.md", "x\n")
+        self.put(folder / "trial.toml", (
+            f'[trial]\nid = "t"\nproduct = "p"\nworkspace_root = "{case["root"].replace("@R@", str(top))}"\n{trial}'
+            f'[task]\nprompt_file = "task-prompt.md"\n{task}{case.get("text", "").replace("@R@", str(top))}{cells}'))
+        env = {"HOME": str(top / "home"), **({"TMPDIR": str(top / case["tmpdir"])} if case.get("tmpdir") else {})}
+        before = os.getcwd()
+        os.chdir(top / case.get("cwd", ""))
+        try:
+            with mock.patch.dict(os.environ, env):
+                spec = specmod.load(folder / "trial.toml")
+                cell = spec["cells"][0]
+                return (specmod.root_problem(spec, [(cell, 1)]),
+                        root_inside.beside_files(spec, cell, specmod.environment_for(spec, cell)))
+        finally:
+            os.chdir(before)
+
+    def test_where_the_workspace_root_may_lie(self):
+        self.assertGreaterEqual(len(CASES), 30)
+        for case in CASES:
+            with self.subTest(case["name"]), tempfile.TemporaryDirectory() as tmp:
+                top = Path(tmp).resolve()
+                refusal, warning = self.look(case, top)
+                if "refuse" in case:
+                    self.assertIn(f"or a folder outside {top / case['refuse']}. ", refusal)
+                else:
+                    self.assertEqual(refusal, "")
+                    if "warn" in case:
+                        self.assertIn(f"is inside {top / case['warn']}, which", warning)
+                    else:
+                        self.assertEqual(warning, "")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -266,7 +266,7 @@ func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 		if err != nil || !planned[util.Str(c["id"])] {
 			continue
 		}
-		texts := []string{openWorkspace(sp, c)}
+		texts := []string{openWorkspace(sp, c), besideFiles(sp, c)}
 		if EnvironmentFor(sp, c) == nil {
 			texts = append(texts, deeperWorkspace(sp))
 		}

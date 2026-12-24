@@ -7,7 +7,7 @@
 [trial]
 id = "verify-fake"
 product = "orders-cli"
-workspace_root = "workspaces"
+workspace_root = "/tmp"
 timeout_seconds = 60
 narrate_timeout_seconds = 60
 
