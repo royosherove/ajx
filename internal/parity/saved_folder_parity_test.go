@@ -207,7 +207,7 @@ func TestParityOwedChecksInTheFirstFolder(t *testing.T) {
 func TestParityKilledInAnOwedCleanup(t *testing.T) {
 	for _, order := range [][3]string{{"py", "go"}, {"go", "py"}, {"py", "go", "other disk"}, {"go", "py", "other disk"}, {"py", "go", "disk emptied"}, {"go", "py", "disk emptied"}, {"py", "go", "disk cleaned"}, {"go", "py", "disk cleaned"}} {
 		t.Run(strings.Join(order[:], " "), func(t *testing.T) {
-			dir, saved, home := composeTrial(t, "", "echo $PWD > made; test ! -e HERE/hang || { touch HERE/at; sleep 30; }; HERE/compose down", "")
+			dir, saved, home := composeTrial(t, "", "echo $PWD >> made; test ! -e HERE/hang || { touch HERE/at; sleep 30; }; HERE/compose down", "")
 			other := ""
 			if order[2] != "" {
 				if other = otherDisk(t, dir); other == "" {
