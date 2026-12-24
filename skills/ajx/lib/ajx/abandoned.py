@@ -5,7 +5,7 @@ import socket
 import time
 from pathlib import Path
 
-from . import held_sign_in, inputfiles, older, runner, util, worker_owner
+from . import held_sign_in, inputfiles, older, render, runner, util, worker_owner
 
 
 ELSEWHERE = "elsewhere"  # the worker of a copy belongs to the folder it was copied from
@@ -31,10 +31,16 @@ def look(run_dir, state):
         return None
     status = lambda name: ((state.get("stages") or {}).get(name) or {}).get("status")  # noqa: E731
     cleanup = {"done": "ran", "running": "cut", "interrupted": "cut", "error": "cut"}.get(status("teardown"), "not_run")
+    if cleanup == "ran" and (state.get("teardown") or {}).get("status") in render.TEARDOWN_PROBLEMS:  # it ended, and not well
+        cleanup = "cut"
+    # a call of its reporting agent is on record, and nobody saw its end
+    call = (run_dir / "runner.container.json").is_file() or any(p.name != "execute.process.json" for p in run_dir.glob("*.process.json"))
+    made = state.get("environment") if isinstance(state.get("environment"), dict) else {}
+    box = made.get("backend") == "container" and (state.get("environment_cleanup") or {}).get("confirmed") is not True   # not confirmed removed
     if copied:  # nobody here is to be stopped or cleaned up after
-        return {"stage": stage, "worker": ELSEWHERE, "left": [], "cleanup": cleanup, "held": "", "older": "", "no_retry": False, "copied": copied}
+        return {"stage": stage, "worker": ELSEWHERE, "left": [], "cleanup": cleanup, "held": "", "older": "", "no_retry": False, "call": call, "box": box, "copied": copied}
     worker, left = _worker(run_dir, state) if status("execute") else ("not_started", [])
-    return {"stage": stage, "worker": worker, "left": left, "cleanup": cleanup,
+    return {"stage": stage, "worker": worker, "left": left, "cleanup": cleanup, "call": call, "box": box,
             "held": held_sign_in.note_of(run_dir), "older": older.worker(state, run_dir), "no_retry": stage == "prepare" and bool(state.get("setup_started"))}
 
 
@@ -101,7 +107,7 @@ def _command(found):
     no record, so it is only named."""
     if found["stage"] in ("prepare", "verify", "teardown"):
         return "; a command of that stage may still run"
-    return "; a call of its reporting agent may still run" if found["stage"] in ("narrate", "extract") else ""
+    return "; a call of its reporting agent may still run" if found["stage"] in ("narrate", "extract") and found["call"] else ""
 
 
 def short(found):
@@ -144,6 +150,8 @@ def repair(found, spec, trial, out, run_id, own, refused="", cli="ajx"):
     if cell and "harness" not in cell:
         again += "put back the cell or model that made it, then "
     command = f"{cli} run {quoted(trial)}{'' if own else ' --output ' + quoted(out)} --runs {run_id}"
+    if again and found["cleanup"] == "ran" and (found["box"] or found["call"] and found["stage"] in ("narrate", "extract")):   # no teardown: it ended well
+        return f"{again}end what may still run of it with: {command} --stages release,archive"
     if again and found["cleanup"] == "ran" and not may_run(found):
         return again + "nothing of it is left to clean up"
     return f"{again}end its worker and clean up with: {command} --stages {STOP_STAGES}" if again else does + command

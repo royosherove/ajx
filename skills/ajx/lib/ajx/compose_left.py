@@ -1,14 +1,14 @@
 """What docker compose left of an attempt whose workspace went into the reports.
 
-docker compose names its project after the folder it works in. Owed checks and cleanups run in the saved folder, which has
-another name than the first one, so compose finds nothing there and says that all is well. ajx changes no command for it: it
-asks docker what is left. (Go: internal/runner/composeleft.go.)"""
+docker compose names its project after the folder it works in. A cleanup that is owed can miss what the attempt made (an older
+ajx ran it in the saved folder), and compose says then that all is well. ajx changes no command for it: it asks docker what is
+left. (Go: internal/runner/composeleft.go.)"""
 import os
 import re
 import shutil
 import subprocess
 
-from . import util
+from . import first_place, util
 from .spec import _inside
 
 SAYS_DOCKER = re.compile(r"(?a)\b(docker|compose)\b")
@@ -20,10 +20,9 @@ _COMPOSE_FILE = re.compile(r"(.*[.-])?compose([.-].*)?\.ya?ml", re.S)
 _PROJECT = "com.docker.compose.project"
 
 
-def in_saved_folder(run, ctx):
-    """The commands run where the archive put the workspace."""
-    home, now = (run.state.get("paths") or {}).get("workspace"), str(ctx["workspace"])
-    return bool(home and home != now and (run.state.get("archived") or {}).get("workspace") == now
+def after_archive(run):
+    """The workspace went into the reports; the commands run where the person put it back."""
+    return bool((run.state.get("paths") or {}).get("workspace") and first_place.saved_apart(run)
                 and (not run.environment_profile or run.environment_profile["backend"] == "local"))
 
 
@@ -40,9 +39,9 @@ def _has_compose_file(folder):
 
 
 def docker_doubt(run, check, ctx):
-    """A failed check in the saved folder says nothing about the work when it, or another command of the trial, speaks of
+    """A failed check after the archive says nothing about the work when it, or another command of the trial, speaks of
     docker. A file is there or not."""
-    if not in_saved_folder(run, ctx) or check["type"] == "file_exists":
+    if not after_archive(run) or check["type"] == "file_exists":
         return False
     argv = ((run.spec.get("adapters") or {}).get(run.cell.get("harness")) or {}).get("execute") or []
     worker = " ".join(map(str, argv)) if isinstance(argv, list) else ""
@@ -65,27 +64,28 @@ def ask(docker, env, *args):
     return [line for line in res.stdout.decode("utf-8", "replace").split("\n") if line], res.returncode == 0
 
 
-def of_home(lines, homes):
+def of_home(lines, homes, saved=""):
     """Sorts the lines of CONTAINERS: how many containers are of a project that has its name from one of the folders, and
-    which other projects started some in there."""
+    which other projects started some in there, or in saved, where an older ajx ran commands. The name of that one proves
+    nothing."""
     own, others = 0, set()
     for line in lines:
         name, _, folder = line.partition(" ")
         if name in map(os.path.basename, homes):
             own += 1
-        elif any(_inside(folder, home) for home in homes):
+        elif any(_inside(folder, home) for home in homes) or saved and _inside(folder, saved):
             others.add(name)
     return own, sorted(others)
 
 
 def keeps_gone_folder(run, check, ctx):
-    """The check asks a server or a container, and a container still has the workspace that was copied to another disk: it
-    keeps the folder that is gone. shortcut: a server that only a script behind the check asks is not seen."""
-    if run.docker_silent or not in_saved_folder(run, ctx) or check["type"] != "http" and not _REACHES_OUT.search(check.get("run") or ""):
+    """The check asks a server or a container, and a container still has the workspace that was copied to another disk, or put
+    back since: it keeps the folder that was there first. shortcut: a server that only a script behind the check asks is not seen."""
+    if run.docker_silent or not after_archive(run) or check["type"] != "http" and not _REACHES_OUT.search(check.get("run") or ""):
         return False
     home = run.state["paths"]["workspace"]
     try:
-        if os.stat(os.path.dirname(home)).st_dev == os.stat(ctx["workspace"]).st_dev:
+        if not run.first_place and os.stat(os.path.dirname(home)).st_dev == os.stat(ctx["workspace"]).st_dev:
             return False
     except OSError:
         return False
@@ -106,16 +106,17 @@ def left(run, ctx):
     """What docker still has of this attempt after a cleanup; "" when it has nothing. It asks for the first folder's project
     when the cleanup ran in the saved one, and for those of the folders that a failed preflight had. It only asks.
     Returns (left, answered); answered: docker did."""
-    homes = []
+    homes, saved = [], ""
     if not run.environment_profile or run.environment_profile["backend"] == "local":
         homes = list(run.state.get("earlier_workspaces") or ())
-    if in_saved_folder(run, ctx):
+    if after_archive(run):
         homes.append(run.state["paths"]["workspace"])
+        saved = os.path.realpath(run.state["archived"]["workspace"])
     if not homes:
         return "", True
     env = util.child_env(ctx.get("check_env"), ctx.get("unset_env") or ())
     docker = docker_in(env)
-    if not docker and not in_saved_folder(run, ctx):   # the cleanup ran in its own place, and without docker no preflight used it
+    if not docker and not after_archive(run):   # the cleanup ran in its own place, and without docker no preflight used it
         return "", True
     answered = bool(docker)
 
@@ -126,7 +127,7 @@ def left(run, ctx):
             lines, answered = ask(docker, env, *args)
         return lines
     lines, networks, volumes, remove = lines_of(*CONTAINERS), 0, 0, []
-    containers, others = of_home(lines, homes)
+    containers, others = of_home(lines, homes, saved)
     for home in homes:
         project = os.path.basename(home)
         nets, vols = (len(lines_of(kind, "ls", "-q", "--filter", f"label={_PROJECT}={project}")) for kind in ("network", "volume"))

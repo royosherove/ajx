@@ -79,7 +79,7 @@ class PlaceTest(unittest.TestCase):
                     self.assertTrue((self.first / RUN / "workspace" / "top.txt").exists())
                     self.assertFalse((self.tmp / "resource").exists())
 
-    def test_checks_run_in_this_folder_after_a_copy_or_a_rename(self):
+    def test_owed_checks_after_a_copy_or_a_rename(self):
         # A check with a verdict is not asked again after the attempt ended. This one could not sign in at first.
         self.trial()
         path, sign_in = self.first / "trial.toml", self.tmp / "signed-in"
@@ -93,12 +93,13 @@ class PlaceTest(unittest.TestCase):
         self.first.rename(renamed)
         shutil.copytree(self.second, self.first)   # a folder of the old name: nobody may look there
         (self.first / RUN / "workspace" / "top.txt").write_text("wrong\n")
-        for folder in (self.second, renamed):
-            (self.tmp / ".checked").unlink(missing_ok=True)
-            self.go(folder, ["verify", "render"])
-            self.assertEqual(self.outcome(folder), "succeeded")
-            self.assertEqual((self.tmp / ".checked").read_text().strip(), str(folder / RUN / "workspace"))
-        self.refused(self.second, "belong to that folder", ["teardown"])
+        (self.tmp / ".checked").unlink(missing_ok=True)
+        self.refused(self.second, "the first place of the files belongs to the folder it was copied from", ["verify", "render"])
+        _testenv.put_back(lambda: self.go(renamed, ["verify", "render"]))
+        self.assertEqual(self.outcome(renamed), "succeeded")
+        self.assertEqual((self.tmp / ".checked").read_text().strip(),
+                         json.loads((renamed / RUN / "state.json").read_text())["paths"]["workspace"])
+        self.refused(self.second, "Use that folder", ["teardown"])
         self.go(renamed, ["teardown"])
         shutil.rmtree(self.second / RUN / "workspace")   # a clone whose ignore rules left it out
         (self.second / RUN / "verify.json").unlink()

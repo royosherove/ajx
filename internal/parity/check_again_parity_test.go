@@ -168,6 +168,9 @@ harness = "quick"
 						args = append(args, "--stages", s.stages)
 					}
 					res := runCLI(t, which, dir, args...)
+					if putBack(t, res.stdout+res.stderr) { // the files were in the reports
+						res = runCLI(t, which, dir, args...)
+					}
 					run := filepath.Join(dir, "ajx-reports", "p", "t", "runs", "s-r1")
 					verify, state := readJSON(filepath.Join(run, "verify.json")), readJSON(filepath.Join(run, "state.json"))
 					teardown, _ := state["teardown"].(map[string]any)

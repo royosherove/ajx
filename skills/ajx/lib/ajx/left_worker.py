@@ -161,8 +161,8 @@ def end(out, named, log, every=True):
             continue
         ended += 1
         log(f"ended {name}" + ("" if proven else f": {worker_owner.unproven_reason(path)}")
-            + (". Its reports are there: `ajx run` finishes the attempt, but no cleanup can run in its container, which is removed"
-               if one["on_record"] and one["container"] else ". Its reports are there: `ajx run` runs its cleanup and finishes the attempt" if one["on_record"]
+            + (". Its reports are there: `ajx status` names the command that finishes it, but no cleanup can run in its container, which is removed"
+               if one["on_record"] and one["container"] else ". Its reports are there: `ajx status` names the command that runs its cleanup" if one["on_record"]
                else ". Its cleanup did not run: look by hand for what it made" if one["stage"] == "execute" else ""))
         worker_owner.forget_left(record["token"])
     return ended, failed

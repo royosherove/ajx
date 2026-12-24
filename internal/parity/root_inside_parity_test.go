@@ -12,7 +12,7 @@ import (
 // TestParityWorkspaceRootInTheProject: with a workspace_root in the person's
 // project no command starts anything, and all say the same; once it lies outside
 // the run goes on. An attempt that was made before is ended and cleaned up
-// where it is.
+// where it is, but a cleanup that is still owed then would reach the project again: it is left to the person.
 func TestParityWorkspaceRootInTheProject(t *testing.T) {
 	exists := func(path string) bool { _, err := os.Lstat(path); return err == nil }
 	const says = "is inside the git repository "
@@ -60,8 +60,12 @@ func TestParityWorkspaceRootInTheProject(t *testing.T) {
 		}
 		put(t, dir+".git/HEAD", "") // as if an older ajx had made the attempt there
 		_ = os.Remove(dir + "block")
-		if r := runCLI(t, which, dir, "run", trial, "--runs", "a-r1", "--stages", "teardown,render"); r.code == 2 || !exists(dir+"cleaned") {
+		if r := runCLI(t, which, dir, "run", trial, "--runs", "a-r1", "--stages", "teardown,render"); r.code != 2 || exists(dir+"cleaned") ||
+			!strings.Contains(r.stderr, "is inside the git repository") || !strings.Contains(r.stderr, "--cleaned-by-hand") || strings.Contains(r.stderr, "cp -a") {
 			t.Errorf("%s: the owed cleanup: exit %d\n%s", which, r.code, r.stdout+r.stderr)
+		}
+		if r := runCLI(t, which, dir, "run", trial, "--runs", "a-r1", "--stages", "teardown,render", "--cleaned-by-hand"); r.code == 2 || exists(dir+"cleaned") {
+			t.Errorf("%s: cleaned by hand: exit %d\n%s", which, r.code, r.stdout+r.stderr)
 		}
 		data, _ := os.ReadFile(trial)
 		again := strings.Replace(string(data), "timeout_seconds", "repetitions = 2\ntimeout_seconds", 1)

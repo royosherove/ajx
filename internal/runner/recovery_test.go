@@ -373,6 +373,10 @@ func TestTeardownBeforeSetupDoesNotAnswerForALaterSetup(t *testing.T) {
 	sp := loadSpec(t, writeTrial(t, root, body, ""))
 	for step, stages := range [][]string{nil, {"teardown", "render"}, nil, nil} {
 		run := newRun(t, sp, nil)
+		if step == 1 {
+			_, err := run.Go(context.Background(), stages, false)
+			putBackAsPrinted(t, err)
+		}
 		if _, err := run.Go(context.Background(), stages, false); err != nil {
 			t.Fatal(err)
 		}

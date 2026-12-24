@@ -4,6 +4,7 @@ that started it (the Go suite's internal/testenv). Import it before anything rea
 import atexit
 import os
 import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -43,3 +44,18 @@ def apply():
 
 
 apply()
+
+
+def put_back(call):
+    """call() must stop because no owed command runs in the reports. The command that ajx names is run word for word, then
+    call() again; its result."""
+    from ajx import spec
+    try:
+        call()
+    except spec.SpecError as exc:
+        lines = [line for line in str(exc).split("\n") if line.startswith("  ") and "mkdir -p -m 700 " in line]
+        assert lines, exc
+        for line in lines:
+            subprocess.run(["/bin/sh", "-c", line], check=True)
+        return call()
+    raise AssertionError("a command that was owed ran in the reports")

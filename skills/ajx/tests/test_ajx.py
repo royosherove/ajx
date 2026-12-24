@@ -687,7 +687,8 @@ harness = "fake"
             spec = self._setup_trial(tmp, "exit 3", f"rm -f {tmp}/made-*",
                                      extra=f'[[preflight]]\nname = "p"\nrun = "test -f {tmp}/ready"\n')
             self._attempt(spec)
-            self.assertEqual(self._attempt(spec, stages=["teardown", "render"]).state["teardown"]["status"], "ok")
+            again = _testenv.put_back(lambda: self._attempt(spec, stages=["teardown", "render"]))
+            self.assertEqual(again.state["teardown"]["status"], "ok")
             self.assertEqual(self._attempt(spec).state["teardown"]["status"], "ok")  # no setup yet: its record stays
             (tmp / "ready").touch()
             run = self._attempt(spec)
@@ -2223,7 +2224,7 @@ class CredentialLifecycleTest(unittest.TestCase):
             self.assertIn("Cleanup not confirmed", (run.run_dir / "report.html").read_text())
             marker.write_text("ok")
             again = runner.Run(spec, spec["cells"][0], 1, lambda m: None)
-            again.go(stages=["teardown", "render"])
+            _testenv.put_back(lambda: again.go(stages=["teardown", "render"]))
             self.assertEqual(again.state["teardown"]["status"], "ok")
             self.assertEqual(read_json(again.run_dir / "run.json")["teardown"]["status"], "ok")
             self.assertNotIn("Cleanup not confirmed", (again.run_dir / "report.html").read_text())
@@ -2266,7 +2267,7 @@ class CredentialLifecycleTest(unittest.TestCase):
             self.assertIn("CLEANUP NOT CONFIRMED f-r1: teardown was interrupted before it finished", out)
             self.assertIn("--stages teardown,render", out)
             again = runner.Run(spec, spec["cells"][0], 1, lambda m: None)
-            again.go(stages=["teardown", "render"])
+            _testenv.put_back(lambda: again.go(stages=["teardown", "render"]))
             self.assertEqual((again.status("teardown"), again.state["teardown"]["status"]), ("done", "ok"))
             self.assertEqual(read_json(again.run_dir / "run.json")["teardown"]["status"], "ok")
             self.assertNotIn("Cleanup not confirmed", (again.run_dir / "report.html").read_text())

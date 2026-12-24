@@ -167,6 +167,9 @@ func TestParityChecksRunAgainAlone(t *testing.T) {
 				t.Errorf("%s: %s: run.json %v, matrix.json %v", impl, what, got, rows)
 			}
 		}
+		if first := runCLI(t, impl, base, "run", trial, "--no-synthesis", "--cells", "a", "--stages", "verify"); !putBack(t, first.stderr) {
+			t.Fatalf("%s: %+v", impl, first)
+		}
 		runCLI(t, impl, base, "run", trial, "--no-synthesis", "--cells", "a", "--stages", "verify")
 		agree("--stages verify")
 		for _, reader := range []string{"py", "go"} {

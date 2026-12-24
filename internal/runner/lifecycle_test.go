@@ -782,6 +782,8 @@ func TestTeardownRedoneAfterArchiveClearsTheProblem(t *testing.T) {
 	}
 	_ = os.WriteFile(marker, []byte("ok"), 0o644)
 	again := newRun(t, sp, nil)
+	_, err := again.Go(context.Background(), []string{"teardown", "render"}, false)
+	putBackAsPrinted(t, err)
 	if _, err := again.Go(context.Background(), []string{"teardown", "render"}, false); err != nil {
 		t.Fatal(err)
 	}
@@ -839,6 +841,8 @@ func TestTeardownCutByAnInterruptIsNotConfirmedUntilRedone(t *testing.T) {
 		t.Fatal("report lacks cleanup banner")
 	}
 	again := newRun(t, sp, nil)
+	_, err := again.Go(context.Background(), []string{"teardown", "render"}, false)
+	putBackAsPrinted(t, err)
 	if _, err := again.Go(context.Background(), []string{"teardown", "render"}, false); err != nil {
 		t.Fatal(err)
 	}

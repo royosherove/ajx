@@ -117,7 +117,9 @@ func TestParityPrintedCleanupOfACIFolder(t *testing.T) {
 					t.Fatalf("no command, or already clean:\n%s", text)
 				}
 				command := strings.NewReplacer("<trial>", "trial.toml", "<attempt>", "a-r1").Replace(found[1])
-				text = typed(t, reader, dir, command)
+				if text = typed(t, reader, dir, command); putBack(t, text) { // its files are in the reports
+					text = typed(t, reader, dir, command)
+				}
 				if after := runCLI(t, reader, dir, "status", out).stdout; here(dir+"resource") || here(dir+"own") || strings.Contains(after, "CLEANUP NOT") {
 					t.Errorf("%s\n%s\n%s", command, text, after)
 				}
@@ -153,7 +155,7 @@ func TestParityOwedCleanupWithOtherValues(t *testing.T) {
 		{"an older ajx again", `"one"`, `"two"`, "", "may have changed since this attempt read it, and an older ajx did not record"},
 		{"an older ajx gone", `NAME = "one", PIN = "hunter-one"`, "", "", "an older ajx did not record its [env] and [auth] values"},
 		{"cache", "[trial]\n", "[trial]\ncache = \"shared\"\n", "", "trial.cache changed since"},
-		{"sign-in kind", "auth = \"gw\"\n", "auth = \"inherit\"\n", "", "of a changed since"},
+		{"sign-in kind", tables, strings.NewReplacer(`auth = "gw"`, `auth = "inherit"`, "[auth.gw]", "[auth.old]").Replace(tables), "", "of a changed since"},
 		{"no key", "[trial]\n", "[trial]\n# note\n", "", "the key to compare its [env] and [auth] values with is gone"},
 		{"setup failed", `"one"`, `"two"`, "[[setup]]\nrun = \"false\"\n", "the [env] values of a changed since"},
 	} {
@@ -225,6 +227,9 @@ func TestParityOwedCleanupWithOtherValues(t *testing.T) {
 				}
 				put(t, dir+"trial.toml", string(data))
 				r := runCLI(t, first, dir, append([]string{"run", "trial.toml"}, commands[0]...)...)
+				if putBack(t, r.stderr) { // not when its setup failed: then the files were never moved
+					r = runCLI(t, first, dir, append([]string{"run", "trial.toml"}, commands[0]...)...)
+				}
 				if here(dir+"res-one-me") || !here(dir+"res-two-me") {
 					t.Errorf("the values are back: %+v", r)
 				}
@@ -297,6 +302,9 @@ func TestParityOwedCleanupOfALaterOlderAttempt(t *testing.T) {
 				plan["planned_at"], plan["trial_sha256"] = planned, hash
 				write("own/matrix-plan.json", plan)
 				put(t, dir+"trial.toml", string(two))
+				if r := runCLI(t, first, dir, args...); !putBack(t, r.stderr) {
+					t.Fatalf("%+v", r)
+				}
 				if r := runCLI(t, first, dir, args...); !strings.Contains(r.stdout, "stage teardown: done") || !here(dir+"res-one") || here(dir+"res-two") {
 					t.Errorf("its own values: %+v", r)
 				}

@@ -50,6 +50,12 @@ def beside_files(spec):
             "Then set workspace_root to a folder outside") if files else ""
 
 
+def place_inside(spec, workspace):
+    """What of the person's is around the workspace of an attempt that was made before: (a project, folders with files)."""
+    project, _, files = _around(spec, os.path.realpath(os.path.dirname(workspace)))
+    return project, files
+
+
 def prepared_inside(spec, profile, run_id, workspace):
     """An attempt that was prepared before in a folder inside the person's project, when trial.workspace_root is
     another one now."""

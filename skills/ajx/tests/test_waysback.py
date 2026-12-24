@@ -182,7 +182,9 @@ class WaysBackTests(unittest.TestCase):
                 for stages, times, status, why in steps:
                     if not stages:   # the person sets it right
                         next(self.root.glob("ws/**/b/CMakeCache.txt")).unlink()
-                    runner.Run(spec, spec["cells"][0], 1, lambda line: None).go((stages or "teardown").split(","))
+                    def go():
+                        runner.Run(spec, spec["cells"][0], 1, lambda line: None).go((stages or "teardown").split(","))  # noqa: B023
+                    _testenv.put_back(go) if (name, stages) == ("a preflight ran", "teardown") else go()   # its files are in the reports
                     state = json.loads(next(self.root.rglob("state.json")).read_text())
                     cleaned = self.root / "cleaned"
                     self.assertEqual(len(cleaned.read_text().split()) if cleaned.exists() else 0, times, stages)

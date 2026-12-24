@@ -449,6 +449,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	if err := r.valuesProblem(stages); err != nil {
 		return r.State, err
 	}
+	if err := r.useFirstPlace(stages); err != nil {
+		return r.State, err
+	}
 	if err := r.cleanupCounts(stages, keepWorkspace); err != nil {
 		return r.State, err
 	}
@@ -572,6 +575,12 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			r.Log(fmt.Sprintf("[%s] skip %s: prerequisites %s not reached", r.RunID, stage, pyTuple(Prereqs[stage])))
 			continue
 		}
+		if r.waiting[stage] {
+			if stage == "verify" {
+				r.State["no_verdict"] = true // the digest and the pages are made again once there is one
+			}
+			continue
+		}
 		if stage == "verify" {
 			if refusal := r.checksRefused(); refusal != "" { // the checks were cut or broke, and the cleanup ran since
 				r.Log(fmt.Sprintf("[%s] %s", r.RunID, refusal))
@@ -632,6 +641,10 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			}
 			break
 		}
+	}
+	if r.waits != "" {
+		r.Log(r.waits)
+		r.closeArchived(false) // the reports are done, and nobody knows when the person comes back
 	}
 	ended = true
 	return r.State, nil

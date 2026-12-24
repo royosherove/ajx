@@ -443,7 +443,7 @@ def _verification_scope(verify, state):
     if why := envcheck.no_verdict(state):
         return why
     if not verify.get("checks"):
-        return "no checks defined"
+        return "its checks were not asked yet" if (state or {}).get("no_verdict") else "no checks defined"
     doubts = [envcheck.CHECK_CUT] if envcheck.was_cut(state) else [
         envcheck.worker_problem(state), verify.get("outcome") in ("failed", "partial") and state.get("image_user_problem"),
         envcheck.verdict_doubt(None, verify.get("checks_with_auth_errors"), state, verify)]

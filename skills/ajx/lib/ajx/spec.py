@@ -320,7 +320,8 @@ def _load(path, raw, cleanup_only, readiness, starts, output=None):
               and saved_plan.get("product") == trial["product"],
               "saved profile contract belongs to a different trial: its attempts were made with "
               f"{saved_plan.get('trial_file')} (id {saved_plan.get('trial_id')!r}, product {saved_plan.get('product')!r}). "
-              "Use that folder; when this one was only renamed, move it back")
+              + ("Put trial.id and trial.product back as they were, and repeat this command"
+                 if saved_plan.get("trial_file") == str(path) else "Use that folder; when this one was only renamed, move it back"))
 
     task = dict(raw.get("task") or {})
     _need(task.get("prompt_file"), "task.prompt_file is required")
@@ -452,7 +453,10 @@ def _load(path, raw, cleanup_only, readiness, starts, output=None):
               f"cells[{i}].args must be a list of strings")
         for key, table in (("environment", "environments"), ("agent_configuration", "agent_configurations")):
             ref = cell[key]
-            _need(ref is None or (isinstance(ref, str) and ref in spec[table]),
+            known = {*spec[table]}
+            if saved_profiles is not None and isinstance(raw.get(table), dict):   # an attempt is cleaned up with the cell it ran with; today's is only compared
+                known |= {*raw[table]}
+            _need(ref is None or (isinstance(ref, str) and ref in known),
                   f"cells[{i}].{key} must name a [{table}.NAME] profile")
         if cell["environment"] or cell["agent_configuration"]:
             _need(not cell["runner"] and "runner" not in raw,
@@ -476,6 +480,8 @@ def _load(path, raw, cleanup_only, readiness, starts, output=None):
           "choose claude-code, codex, kiro-cli, or a plugin implementing report()")
     for cell in spec["cells"]:
         auth = auth_for(spec, cell)
+        if saved_profiles is not None:   # the saved profiles belong to the cells that ran, and were asked then
+            continue
         environment = environment_for(spec, cell)
         configuration = agent_configuration_for(spec, cell)
         try:

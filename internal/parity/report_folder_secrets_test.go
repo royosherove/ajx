@@ -96,6 +96,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0
 				if c.workspace != "" {
 					workspace = at(c.workspace)
 				}
+				t.Cleanup(func() { _ = exec.Command("chmod", "-R", "u+rwX", workspace).Run() }) // a module cache in it is read-only
 				path := at("bin") + ":" + os.Getenv("PATH")
 				write("repo/trial.toml", `[trial]
 id = "t"

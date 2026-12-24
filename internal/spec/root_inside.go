@@ -61,6 +61,13 @@ func besideFiles(sp M) string {
 	return ""
 }
 
+// PlaceInside says what of the person's is around the workspace of an attempt that
+// was made before: a project, or folders with files; both "" for nothing.
+func PlaceInside(sp M, workspace string) (project, files string) {
+	project, _, files = around(sp, Resolve(filepath.Dir(workspace)))
+	return project, files
+}
+
 // PreparedInside warns of an attempt that was prepared before in a folder inside
 // the person's project, when trial.workspace_root is another one now.
 func PreparedInside(sp, cell M, id, workspace string) string {

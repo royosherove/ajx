@@ -134,7 +134,11 @@ func TestATeardownThatNothingOwesOrThatLeadsBackStartsNoCommand(t *testing.T) {
 						return nil
 					})
 				}
-				state, _ := newRun(t, sp, nil).Go(context.Background(), strings.Split(stages, ","), false)
+				state, err := newRun(t, sp, nil).Go(context.Background(), strings.Split(stages, ","), false)
+				if err != nil && strings.Contains(err.Error(), "mkdir -p -m 700 ") {
+					putBackAsPrinted(t, err)
+					state, _ = newRun(t, sp, nil).Go(context.Background(), strings.Split(stages, ","), false)
+				}
 				cleaned, _ := os.ReadFile(root + "/cleaned")
 				if times := float64(strings.Count(string(cleaned), "x")); times != step[1] {
 					t.Errorf("%s: the [[teardown]] ran %v times, not %v", stages, times, step[1])

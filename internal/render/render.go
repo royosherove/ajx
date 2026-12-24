@@ -866,6 +866,9 @@ func verificationScope(verify, state M) string {
 		return why
 	}
 	if !util.Truthy(verify["checks"]) {
+		if util.Truthy(state["no_verdict"]) {
+			return "its checks were not asked yet"
+		}
 		return "no checks defined"
 	}
 	var names []string
