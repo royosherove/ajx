@@ -1437,7 +1437,7 @@ func CheckNotes(verify, state M) (notes []string) {
 	}
 	for _, c := range util.Maps(verify["checks"]) {
 		if note := util.S(c["note"]); note != "" {
-			notes = append(notes, util.Str(c["name"])+": "+note)
+			notes = append(notes, util.Clip(util.Str(c["name"]), 120)+": "+note)
 		}
 	}
 	return notes

@@ -68,8 +68,10 @@ func fairness(doc util.M) any {
 	if len(util.List(doc["differences"])) > 0 {
 		return false
 	}
-	if len(util.List(doc["not_checked"])) > 0 {
-		return nil
+	for _, what := range util.Strings(doc["not_checked"]) {
+		if what != "own agent folders" { // never fully compared: see not_compared
+			return nil
+		}
 	}
 	return true
 }
@@ -1163,6 +1165,7 @@ func TestCompareCountsTheModelThatWasAskedFor(t *testing.T) {
 		"the same asked for":             {nil, "sonnet", nil, "sonnet", nil, ""},
 		"one asked for the default":      {nil, nil, nil, "opus", false, "model asked for"},
 		"both asked for the default":     {nil, nil, nil, nil, nil, ""},
+		"defaults of an adapter":         {"codex default (unrecorded)", nil, "codex default (unrecorded)", nil, nil, ""},
 		"one does not say":               {nil, "missing", nil, "opus", nil, ""},
 		"other names, the same ran":      {"claude-x", "x", "claude-x", "claude-x", nil, ""},
 		"the same asked for, others ran": {"claude-x", "x", "claude-y", "x", false, "model"},
@@ -1178,7 +1181,7 @@ func TestCompareCountsTheModelThatWasAskedFor(t *testing.T) {
 		if doc["fair"] != c.fair || strings.Join(differ, "+") != c.differ {
 			t.Errorf("%s: fair %v, differ %v, not checked %v", name, doc["fair"], differ, doc["not_checked"])
 		}
-		if unknown := c.ranB == nil && c.ranA == nil; unknown != util.Contains(util.Strings(doc["not_checked"]), "model") {
+		if unknown := (c.ranB == nil || c.askedB == nil) && c.ranA == nil || c.ranA == "codex default (unrecorded)"; unknown != util.Contains(util.Strings(doc["not_checked"]), "model") {
 			t.Errorf("%s: not checked %v", name, doc["not_checked"])
 		}
 	}

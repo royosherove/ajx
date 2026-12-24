@@ -47,7 +47,7 @@ func TestCIAndResultsSayWhatMakesACheckDoubtful(t *testing.T) {
 	if junit := read("junit.xml"); !strings.Contains(junit, "\nnote: check page answers: port ") || strings.Contains(junit, "<failure") {
 		t.Errorf("junit:\n%s", junit)
 	}
-	if md := read("ci-summary.md"); !strings.Contains(md, "`check_note`") || !strings.Contains(md, "| passed (1 check(s) have a note) |") || strings.Count(md, words) != 2 {
+	if md := read("ci-summary.md"); !strings.Contains(md, " · **1 note(s) on checks, see below**\n") || !strings.Contains(md, "| passed (1 check(s) have a note) |") || !strings.Contains(md, "does not say this again\n") || strings.Count(md, words) != 1 {
 		t.Errorf("summary:\n%s", md)
 	}
 	code, said, _ = run(t, "results", out)

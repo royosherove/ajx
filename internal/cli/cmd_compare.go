@@ -311,9 +311,13 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 			}
 		}
 	}
-	// true: every condition was compared and is the same. false: one is another. null: ajx cannot tell.
+	// true: no condition differs or is open. false: one is another. null: ajx cannot tell.
 	doc["fair"], doc["differences"], doc["not_checked"] = len(differences) == 0, differences, strs(unchecked)
-	if len(differences) == 0 && (len(unchecked) > 0 || len(sides["before"]) == 0 || len(sides["after"]) == 0) {
+	open := slices.ContainsFunc(unchecked, func(what string) bool {
+		// your own agent settings are never compared, and these folders are a part of them that ajx looks at where it can
+		return what != spec.OwnFolders && !(what == compare.HarnessVersion && slices.Contains(same, compare.Image))
+	})
+	if len(differences) == 0 && (open || len(sides["before"]) == 0 || len(sides["after"]) == 0) {
 		doc["fair"] = nil
 	}
 	doc["not_compared"] = strs(compare.NotCompared)

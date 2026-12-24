@@ -76,7 +76,9 @@ func ReadRun(dir string) Run {
 	r.Product = condition(util.Get(run, "product", "name"))
 	r.ProductVersion = text(util.Get(run, "product", "version"))
 	r.Harness = condition(util.Get(run, "agent", "harness_name"))
-	r.Model = condition(util.Get(run, "agent", "model_id"))
+	if ran := util.Get(run, "agent", "model_id"); !strings.Contains(text(ran), " default (unrecorded)") { // an adapter's word for "not recorded"
+		r.Model = condition(ran)
+	}
 	r.Asked = asked(run, util.ReadMap(filepath.Join(dir, "state.json")))
 	r.HarnessVersion = condition(util.Get(run, "agent", "harness_version"))
 	r.Settings = condition(util.Get(run, "agent", "settings"))
@@ -537,6 +539,9 @@ type Difference struct {
 // NotRecorded stands for a run that did not record a condition.
 const NotRecorded = "(not recorded)"
 
+// HarnessVersion is not recorded for an agent in an image: the same image has the same one.
+const HarnessVersion = "harness version"
+
 // SkillsAndProfile: agent settings with another skill in them are not the same settings.
 const SkillsAndProfile = "skills and agent profile"
 
@@ -554,7 +559,7 @@ var conditions = []struct {
 }{
 	{"product", func(r Run) string { return r.Product }, false},
 	{"harness", func(r Run) string { return r.Harness }, false},
-	{"harness version", func(r Run) string { return r.HarnessVersion }, false},
+	{HarnessVersion, func(r Run) string { return r.HarnessVersion }, false},
 	{"model", func(r Run) string { return r.Model }, false},
 	{"agent settings", func(r Run) string { return r.Settings }, false},
 	{"tool permissions", func(r Run) string { return r.Permissions }, true},

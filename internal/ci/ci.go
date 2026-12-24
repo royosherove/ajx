@@ -868,12 +868,8 @@ func (s *Session) evaluate() (string, int, []util.M) {
 				"verdict may say nothing about the work (%s): %s", r.ID, len(names), util.OneLine(strings.Join(names, "; "), 200), util.OneLine(withoutProgram(r.Verify["checks"]), 300)),
 				util.M{"run_id": r.ID, "cell": r.Cell}))
 		}
-		if len(r.Notes) > 0 {
-			more := ""
-			if n := len(r.Notes) - 1; n > 0 {
-				more = fmt.Sprintf(" (and %d more: verify.json)", n)
-			}
-			reasons = append(reasons, reason("check_note", SevWarning, r.ID+": check "+util.OneLine(r.Notes[0], 400)+more, util.M{"run_id": r.ID, "cell": r.Cell}))
+		for _, note := range r.Notes {
+			reasons = append(reasons, reason("check_note", SevWarning, r.ID+": check "+util.OneLine(note, 600), util.M{"run_id": r.ID, "cell": r.Cell}))
 		}
 		if r.OutputLost != "" {
 			reasons = append(reasons, reason("transcript_incomplete", SevWarning, r.ID+": "+r.OutputLost, util.M{"run_id": r.ID, "cell": r.Cell}))
