@@ -222,13 +222,11 @@ class _WaysBack:
             text = small_text(f"{folder}/{name}")
             if text and not name.startswith(".") and not name.endswith((".TAG", "Makefile")) and name not in said and "\0" not in text and self.fixture not in text:
                 mine.append(name)
-        # Who removes it all, and took nothing from it before, misses nothing; to anybody else it is said.
-        at = re.search(r"""\brm\s+-\w*[rR][^;&|\n]*\s["']?(?:\./)?""" + re.escape(thing) + r"""(?:/\*|/?["']?(?:\s|[;&|]|$))""", self.setup)
-        self.add(file, r"$^", f"leads to {place}",
+        # Who removes it all before anything else misses nothing; to anybody else it is said.
+        self.add(file, r"""\A\s*rm[ \t]+-\w*[rR][^;&|\n]*[ \t]["']?(?:\./)?""" + re.escape(thing) + r"""/?["']?(?:\s|[;&|]|$)""", f"leads to {place}",
                  f"The copy starts without what is in {thing}{', so also without ' + ', '.join(mine[:8]) + ' (if one is yours, keep it elsewhere in the project)' if mine else ''}. "
                  f"Add a [[setup]] with run = {json.dumps('rm -rf ' + _shell_path(thing), ensure_ascii=False)}, then {'set it up the way you do it yourself, in the same [[setup]] or in the check. If your source lies in there too, set task.fixture_dir to a clean copy of the project instead' if note else 'the tool makes it again by itself'}")
         self.found[-1].own, self.found[-1].note = thing, note
-        self.found[-1].cured = bool(at) and thing not in self.setup[:at.start()]
 
     def names(self, path, rel):
         """A file that names the person's folder by its full path."""

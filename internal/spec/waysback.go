@@ -462,12 +462,11 @@ func (b *waysBack) own(thing, file, place, dir, note string) {
 	if strings.HasPrefix(thing, "-") { // no option
 		named = "./" + thing
 	}
-	// Who removes it all, and took nothing from it before, misses nothing; to anybody else it is said.
-	at := regexp.MustCompile(`\brm\s+-\w*[rR][^;&|\n]*\s["']?(?:\./)?` + regexp.QuoteMeta(thing) + `(?:/\*|/?["']?(?:\s|[;&|]|$))`).FindStringIndex(b.setup)
-	b.add(file, never, "leads to "+place, "The copy starts without what is in "+thing+also+". Add a [[setup]] with run = "+
+	// Who removes it all before anything else misses nothing; to anybody else it is said.
+	b.add(file, regexp.MustCompile(`\A\s*rm[ \t]+-\w*[rR][^;&|\n]*[ \t]["']?(?:\./)?`+regexp.QuoteMeta(thing)+`/?["']?(?:\s|[;&|]|$)`), "leads to "+place, "The copy starts without what is in "+thing+also+". Add a [[setup]] with run = "+
 		tomlText("rm -rf "+util.ShellQuote(named))+", then "+then)
 	f := &b.found[len(b.found)-1]
-	f.own, f.note, f.Cured = thing, note, at != nil && !strings.Contains(b.setup[:at[0]], thing)
+	f.own, f.note = thing, note
 }
 
 // names: a file that names the person's folder by its full path.
