@@ -133,14 +133,15 @@ func (r *Run) openArchived() {
 
 var asksContainer = regexp.MustCompile(`\b(docker|podman|nerdctl|devcontainer)\b`)
 
-// closeArchived ends openArchived, also that of an ajx that was killed.
+// closeArchived ends openArchived, also that of an ajx that was killed. A command can
+// have opened the workspace itself (chmod -R a+rX .).
 func (r *Run) closeArchived() {
-	mode := util.Int(r.State["run_dir_mode"], 0)
-	if mode == 0 {
-		return
+	if saved := util.S(r.archived()["workspace"]); r.State["workspace_mode"] != nil && strings.HasPrefix(saved, r.RunDir) {
+		first := r.State["workspace_mode"]
+		r.closeWorkspace(saved)
+		r.State["workspace_mode"] = first
 	}
-	r.closeWorkspace(util.S(r.archived()["workspace"]))
-	if syscall.Chmod(r.RunDir, uint32(mode)&0o7777) == nil {
+	if mode := util.Int(r.State["run_dir_mode"], 0); mode != 0 && syscall.Chmod(r.RunDir, uint32(mode)&0o7777) == nil {
 		delete(r.State, "run_dir_mode")
 		_ = r.save()
 	}

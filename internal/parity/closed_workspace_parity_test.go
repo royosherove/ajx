@@ -149,7 +149,7 @@ func TestParityWorkspaceIsClosedToOtherUsers(t *testing.T) {
 func TestParityOwedChecksFindTheFirstModes(t *testing.T) {
 	for _, order := range [][3]string{{"py", "go"}, {"go", "py"}, {"py", "go", "other disk"}, {"go", "py", "other disk"}} {
 		t.Run(strings.Join(order[:], " "), func(t *testing.T) {
-			dir := printedTrial(t, "touch x", ": docker; ls -ld . .. | cut -c1-10 > HERE/seen; test -e HERE/second || { touch HERE/at; sleep 30; }", "", "")
+			dir := printedTrial(t, "touch x", ": docker; ls -ld . .. | cut -c1-10 > HERE/seen; chmod 755 .; test -e HERE/second || { touch HERE/at; sleep 30; }", "", "")
 			open := openPlace(t, dir)
 			data, _ := os.ReadFile(dir + "trial.toml")
 			text := strings.Replace(string(data), "[[teardown]]\nrun = ''''''\n", "", 1)
@@ -205,6 +205,25 @@ func TestParityOwedChecksFindTheFirstModes(t *testing.T) {
 				t.Errorf("left in workspace_root: %v", left)
 			}
 		})
+	}
+}
+
+// TestParityOwedCommandLeavesItClosed: without a container the saved workspace stays
+// closed for owed commands, and is closed after one that opens it.
+func TestParityOwedCommandLeavesItClosed(t *testing.T) {
+	for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
+		dir := printedTrial(t, "touch x", "true", "ls -ld . | cut -c1-10 >> HERE/seen; chmod 755 .; test -e HERE/second", "")
+		open := openPlace(t, dir)
+		if err := os.Chmod(dir+"fixture", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		runCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis")
+		put(t, dir+"second", "")
+		r := runCLI(t, order[1], dir, "run", "trial.toml", "--no-synthesis", "--stages", "teardown,render")
+		seen, _ := os.ReadFile(dir + "seen")
+		if saved := open + "own/runs/a-r1/workspace"; string(seen) != "drwxr-xr-x\ndrwx------\n" || modeOf(t, saved) != 0o700 {
+			t.Errorf("%v: saw %q, now %o\n%s%s", order, seen, modeOf(t, saved), r.stdout, r.stderr)
+		}
 	}
 }
 

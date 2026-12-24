@@ -2736,9 +2736,13 @@ class Run(held_sign_in.Holder):
             self._close_archived()
 
     def _close_archived(self):
-        """End _archived_open, also that of an ajx that was killed."""
+        """End _archived_open, also that of an ajx that was killed. A command can have opened the workspace itself
+        (chmod -R a+rX .)."""
+        saved, first = (self.state.get("archived") or {}).get("workspace") or "", self.state.get("workspace_mode")
+        if first and saved.startswith(str(self.run_dir)):
+            self._close_workspace(saved)
+            self.state["workspace_mode"] = first
         if mode := self.state.get("run_dir_mode"):
-            self._close_workspace((self.state.get("archived") or {}).get("workspace") or "")
             with suppress(OSError):
                 os.chmod(self.run_dir, mode)
                 del self.state["run_dir_mode"]
@@ -3989,7 +3993,8 @@ class Run(held_sign_in.Holder):
         # that also names release must still retain the environment if that retry fails.
         self._explicit_release = bool(stages and "release" in stages and "teardown" not in stages)
         self._detect_interrupted()
-        self._close_archived()
+        if "run_dir_mode" in self.state:   # left by an ajx that was killed
+            self._close_archived()
         self._checks_ran = bool(self.status("verify"))  # a killed ajx could not end what its checks started
         if stages:
             unknown = [s for s in stages if s not in STAGES]
