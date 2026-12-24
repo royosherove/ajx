@@ -889,6 +889,9 @@ func (r *Run) stagePrepare() error {
 	if err := r.checkInterrupt(); err != nil {
 		return err
 	}
+	if values := r.shellValues(ctx, true); values != nil {
+		r.State["shell_values"] = values
+	}
 	ctx.CheckEnv = util.MergeEnv(ctx.CheckEnv, map[string]string{util.CheckMark: util.SetupMark})
 	if pre := util.Maps(r.Spec["preflight"]); len(pre) > 0 {
 		// Same shell and env as verify/teardown: a run that cannot clean up never starts.
@@ -1458,6 +1461,10 @@ func (r *Run) stageVerify() (err error) {
 			res["detail"] = "could not check: before it was asked, what the worker or its setup left had been ended or cleaned up (by ajx, or by a restart), " +
 				"so it means nothing that it " + said + " (" + util.Str(res["detail"]) + ")"
 		}
+		if asked && !util.Truthy(res["passed"]) && !util.Truthy(res["not_made"]) && len(errs) == 0 && r.dockerDoubt(check, ctx) {
+			res["detail"] = "could not check: it was asked in the saved folder, where docker compose looks for another project and a container can miss the files, so it means nothing that it failed (" + util.Str(res["detail"]) + ")"
+			res["passed"], res["not_made"] = false, true
+		}
 		rec := M{"type": check["type"], "scope": check["scope"]}
 		for k, v := range res {
 			rec[k] = util.HideAll(v)
@@ -1629,8 +1636,14 @@ func (r *Run) stageTeardown() error {
 		return nil
 	}
 	teardown := util.Maps(r.Spec["teardown"])
+	if !r.cleanedByHand {
+		if asked, err := r.askedAgain(teardown); asked {
+			return err
+		}
+	}
 	results, owed := r.owedTeardown(teardown)
 	before := util.OrStr(util.S(util.Get(r.State, "teardown", "status")), "skipped")
+	known := util.S(util.Get(r.State, "teardown", "left_behind"))
 	ownDone := r.ownCleanupDone()
 	retry := "teardown,render"
 	if r.EnvironmentProfile != nil {
@@ -1722,6 +1735,7 @@ func (r *Run) stageTeardown() error {
 		if err := r.writeJSON("teardown.json", mapsList(results)); err != nil {
 			return r.teardownNotRun(err)
 		}
+		r.tellOtherShell(ctx)
 		for _, cmd := range teardown {
 			var res M
 			var err error
@@ -1755,6 +1769,18 @@ func (r *Run) stageTeardown() error {
 	summary := envcheck.TeardownSummary(results, len(teardown), ran)
 	if len(owed) > 0 && summary["status"] == "ok" {
 		summary["status"] = before
+	}
+	if ran && !ownDone && len(teardown) > 0 {
+		left, answered := r.composeLeft(ctx)
+		if !answered && left == "" {
+			left = known // no answer is no "gone"
+		}
+		if left != "" {
+			if summary["left_behind"] = left; summary["status"] == "ok" {
+				summary["status"] = "failed"
+			}
+			r.Log(fmt.Sprintf("[%s] cleanup is not confirmed: %s", r.RunID, left))
+		}
 	}
 	r.State["teardown"] = summary
 	stillRuns := func() (more bool) { // it can still make what the teardown was to remove, and so could one that ended meanwhile

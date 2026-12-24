@@ -5,7 +5,7 @@
     "url": "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar",
     "sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
   },
-  "sync_commit": "92e11d51ec18c3cd22863df669fedef09e7f1f28",
+  "sync_commit": "7e592ee83d5f4ab104cf4fb948a52206aa1fc206",
   "checks": [
     {
       "id": "go",

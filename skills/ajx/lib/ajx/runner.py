@@ -43,7 +43,7 @@ from datetime import date, time as clock
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import agent_configuration, closed_folder, envcheck, environments, image_user, inputfiles, older, owncopy, plugins, waysback, reporter, render, spec as specmod
+from . import agent_configuration, closed_folder, compose_left, envcheck, environments, image_user, inputfiles, older, owncopy, plugins, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import check_truth, held_sign_in, known_values, leftout, leftover, shellchecks, util, worker_owner
@@ -2158,6 +2158,8 @@ class Run(held_sign_in.Holder):
             self.state["sign_in_copy_mark"] = held_sign_in.file_mark(os.path.join(paths["config_dir"], "auth.json"))
         if self.environment_profile:
             self.runner.restore_worker_ownership(ctx)
+        if values := self._shell_values(ctx, True):
+            self.state["shell_values"] = values
         ctx["check_env"] = {**(ctx.get("check_env") or {}), check_truth.CHECK_MARK: check_truth.SETUP_MARK}
         if self.spec["preflight"]:  # same shell and env as verify/teardown: a run that cannot clean up never starts
             preflight = envcheck.run_preflight(self.spec["preflight"], ctx["workspace"], self._shell_env(ctx),
@@ -2530,6 +2532,9 @@ class Run(held_sign_in.Holder):
                 res = {**res, "passed": False, "not_made": True, "detail":
                        "could not check: before it was asked, what the worker or its setup left had been ended or cleaned up (by ajx, or by a restart), "
                        f"so it means nothing that it {'passed' if res['passed'] else 'failed'} ({res['detail']})"}
+            if asked and not res["passed"] and not res.get("not_made") and not errors and compose_left.docker_doubt(self, check, ctx):
+                res = {**res, "passed": False, "not_made": True, "detail":
+                       f"could not check: it was asked in the saved folder, where docker compose looks for another project and a container can miss the files, so it means nothing that it failed ({res['detail']})"}
             results.append({"name": name, "type": check["type"], "scope": check.get("scope"), "definition": definition,
                             **known_values.hide_all(res), "name": name, "definition": definition,
                             **({"auth_errors": errors} if errors else {})})
@@ -3007,6 +3012,50 @@ class Run(held_sign_in.Holder):
         state = self.state.get("teardown") or {}
         return state.get("status") == "ok" or bool(state.get("own_done"))
 
+    def _shell_names(self):
+        """The variables that the text of the [[teardown]] commands names and does not set. An environment profile says
+        itself which ones they get. shortcut: a name that only a script behind the command reads is not seen."""
+        names = set()
+        for cmd in () if self.environment_profile else self.spec["teardown"]:
+            used = re.compile(r"\\.|\$\{?!?([A-Za-z_][A-Za-z0-9_]*)")
+            sets = set()
+            for name, value, *others in re.findall(
+                    r"(?:^|[\s;&|({])(?:([A-Za-z_][A-Za-z0-9_]*)=([^\s;&|)]*)|for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s"
+                    r"|read\s+(?:-\w+\s+)*([A-Za-z_][A-Za-z0-9_]*))", cmd["run"]):
+                if not name or name not in used.findall(value):   # NAME=${NAME:-x} is the person's, too
+                    sets |= {name, *others}
+            names |= {name for name in used.findall(cmd["run"]) if name and not name.startswith("AJX_")
+                      and name not in ("PATH", "PWD", "OLDPWD", "SHLVL", "_", "VIRTUAL_ENV", "GIT_CEILING_DIRECTORIES", *sets)}
+        return sorted(names)
+
+    def _shell_values(self, ctx, create):
+        """Keyed digests of their values; None for one that is not set. The trial's own values are compared by refuse_values:
+        these can also come from the person's shell. Without the workspace's own path, which a variable into the starting files
+        gets: it is another one in the saved folder."""
+        names = self._shell_names()
+        key = names and inputfiles.settings_key(Path(self.spec["path"]).resolve(), create)
+        if not key:
+            return None
+        env = util.child_env(ctx.get("check_env"), ctx.get("unset_env") or ())
+        return {"key": inputfiles.keyed_digest(key, "key"),
+                "values": {name: inputfiles.keyed_digest(key, name + "\0" + env[name].replace(str(ctx["workspace"]), "\0")) if name in env else None for name in names}}
+
+    def _tell_other_shell(self, ctx):
+        """Name the variables that the cleanup gets otherwise than the attempt did. It is told, not refused: a session token
+        is another one each day."""
+        before, now_ = self.state.get("shell_values"), self._shell_values(ctx, False)
+        if not before:
+            return
+        was, unknown = before.get("values") or {}, not now_ or now_["key"] != before.get("key")
+        names = [name for name in self._shell_names() if name in was and (unknown or was[name] != now_["values"][name])]
+        if names:
+            what = "the cleanup uses variables that had another value when this attempt was made"
+            if unknown:
+                what = ("the cleanup uses variables, and ajx cannot tell whether they had the same value when this attempt was made (its key "
+                        "is gone from .ajx-console)")
+            self.log(f"[{self.run_id}] WARNING {what}: {', '.join(names)}. If one names what is removed, what this attempt made can stay, "
+                     "also when the cleanup ends well: look for it, and remove it yourself")
+
     def _teardown_commands(self, ctx, results):
         """Run each [[teardown]] command. False: no workspace."""
         ran = Path(ctx["workspace"]).exists()
@@ -3015,6 +3064,7 @@ class Run(held_sign_in.Holder):
         if ran:
             # the record of an earlier attempt is replaced only once this one really starts
             write_record(self.run_dir / "teardown.json", results)
+            self._tell_other_shell(ctx)
             for cmd in self.spec["teardown"]:
                 try:
                     if not ctx["run_token"] and envcheck.RUN_TOKEN_VAR in cmd["run"]:
@@ -3069,6 +3119,34 @@ class Run(held_sign_in.Holder):
                 return False
         return not commands or any(cmd.get("location") == "environment" for cmd in commands)
 
+    def _asked_again(self, ctx):
+        """All commands of a cleanup ended well, and only what docker still had kept it from being confirmed: docker is asked
+        again, and no command is repeated. (Not after a cleanup beside a silent docker: what it was to remove can be there still.)"""
+        before = self.state.get("teardown") or {}
+        known = before.get("left_behind") or ""
+        if not known or known.startswith("docker did not answer") or any(before.get(key) for key in ("failed", "auth_errors", "still_running", "owed")):
+            return False
+        try:
+            saved = read_json(self.run_dir / "teardown.json", []) or []
+        except (OSError, ValueError):
+            saved = []
+        ran = [specmod.as_today(self.spec, rec.get("cmd")) for rec in saved if isinstance(rec, dict)]
+        if any(cmd["run"] not in ran for cmd in self.spec["teardown"]):
+            return False
+        self._ensure_worker_stopped()
+        left, answered = compose_left.left(self, ctx)
+        if not answered:
+            self.log(f"[{self.run_id}] cleanup is not confirmed: docker does not answer now. Before, {known}")
+        elif left:
+            before["left_behind"] = left
+            self.log(f"[{self.run_id}] cleanup is not confirmed: {left}")
+        else:
+            before["status"] = "ok"
+            del before["left_behind"]
+            self.log(f"[{self.run_id}] cleanup is confirmed: docker has nothing of it any more. No command ran")
+        self.save()
+        return True
+
     def stage_teardown(self):
         try:
             with self._archived_open():
@@ -3081,6 +3159,8 @@ class Run(held_sign_in.Holder):
             self.log(f"[{self.run_id}] teardown is confirmed and its environment is released; nothing is repeated")
             return
         ctx = self.ctx()
+        if not self.cleaned_by_hand and self._asked_again(ctx):
+            return
         results, owed = self._owed_teardown()
         extra = {**({"owed": owed} if owed else {}), **({"own_done": True} if self._own_cleanup_done() else {})}
         if self.cleaned_by_hand:
@@ -3154,6 +3234,13 @@ class Run(held_sign_in.Holder):
         summary = envcheck.teardown_summary(results, len(self.spec["teardown"]), ran)
         if owed and summary["status"] == "ok":
             summary["status"] = (earlier or {}).get("status") or "skipped"
+        if ran and self.spec["teardown"] and "own_done" not in extra:
+            left, answered = compose_left.left(self, ctx)
+            if not answered:
+                left = left or (earlier or {}).get("left_behind")   # no answer is no "gone"
+            if left:
+                summary.update(left_behind=left, status="failed" if summary["status"] == "ok" else summary["status"])
+                self.log(f"[{self.run_id}] cleanup is not confirmed: {left}")
         self.state["teardown"] = summary
 
         def still_runs():  # it can still make what the teardown was to remove, and so could one that ended meanwhile

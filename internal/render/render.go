@@ -110,15 +110,17 @@ func TeardownGone(record M) bool {
 }
 
 func teardownWords(status string, teardown M) string {
-	left := util.Strings(teardown["still_running"])
-	if len(left) == 0 {
-		return TeardownProblems[status]
+	var more []string
+	if left := util.Strings(teardown["still_running"]); len(left) > 0 {
+		more = append(more, "a command that ajx stopped still runs and can still make things: "+strings.Join(left, ", ")+"; end it, then run the teardown again")
 	}
-	text := "a command that ajx stopped still runs and can still make things: " + strings.Join(left, ", ") + "; end it, then run the teardown again"
-	if status == "failed" && len(util.List(teardown["failed"])) == 0 {
-		return text
+	if left := util.S(teardown["left_behind"]); left != "" {
+		more = append(more, left)
 	}
-	return TeardownProblems[status] + "; " + text
+	if len(more) > 0 && status == "failed" && len(util.List(teardown["failed"])) == 0 {
+		return strings.Join(more, "; ")
+	}
+	return strings.Join(append([]string{TeardownProblems[status]}, more...), "; ")
 }
 
 // TeardownOwed names the cleanup commands that an unconfirmed cleanup still
@@ -791,7 +793,7 @@ func TeardownRecord(state, sp M) M {
 	}
 	record := M{"status": summary["status"], "commands": summary["commands"], "failed": summary["failed"],
 		"auth_error_lines": int64(len(util.List(summary["auth_errors"])))}
-	for _, k := range []string{"owed", "by_hand", "still_running"} {
+	for _, k := range []string{"owed", "by_hand", "still_running", "left_behind"} {
 		if util.Truthy(summary[k]) {
 			record[k] = summary[k]
 		}
@@ -1472,12 +1474,16 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 	if text := envcheck.VerdictDoubt(verified, authErrors, verify, state); text != "" {
 		doubt = text
 	}
-	teardown := rec(util.Or(run["teardown"], M{}))["status"]
+	cleanup := rec(util.Or(run["teardown"], M{}))
+	teardown := cleanup["status"]
 	if ended := rec(stagesRec["teardown"])["status"]; teardown == nil && (ended == "done" || ended == "interrupted") { // stopped before its run.json: its state has it
-		teardown = rec(state["teardown"])["status"]
+		cleanup = rec(state["teardown"])
+		teardown = cleanup["status"]
 	}
 	var notConfirmed any
-	if text := util.OrStr(TeardownProblems[util.S(teardown)], CleanupLeft(runDir, state)); text != "" {
+	if status := util.S(teardown); TeardownProblems[status] != "" {
+		notConfirmed = teardownWords(status, cleanup)
+	} else if text := CleanupLeft(runDir, state); text != "" {
 		notConfirmed = text
 	}
 	noted := []any{}

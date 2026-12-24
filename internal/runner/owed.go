@@ -1,7 +1,11 @@
 package runner
 
 import (
+	"fmt"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
 
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/render"
@@ -49,6 +53,90 @@ func (r *Run) valuesProblem(stages []string) error {
 	return spec.Errorf("%s", spec.NameOutput(r.Spec, r.RunID+": its cleanup was not run: "+why+
 		", so its commands could remove something else and leave what this attempt made. "+first+put+" what it made yourself, and say so: `ajx run <trial> --runs "+
 		r.RunID+" --stages "+cleanupStages(r.State)+" --cleaned-by-hand`"))
+}
+
+var (
+	shellName = regexp.MustCompile(`\\.|\$\{?!?([A-Za-z_][A-Za-z0-9_]*)`)
+	setsName  = regexp.MustCompile(`(?:^|[\s;&|({])(?:([A-Za-z_][A-Za-z0-9_]*)=([^\s;&|)]*)|for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s|read\s+(?:-\w+\s+)*([A-Za-z_][A-Za-z0-9_]*))`)
+	shellsOwn = []string{"PATH", "PWD", "OLDPWD", "SHLVL", "_", "VIRTUAL_ENV", "GIT_CEILING_DIRECTORIES"} // the last two by ajx, too
+)
+
+// shellNames are the variables that the text of the [[teardown]] commands names
+// and does not set. An environment profile says itself which ones they get.
+// shortcut: a name that only a script behind the command reads is not seen.
+func (r *Run) shellNames() (names []string) {
+	if r.EnvironmentProfile != nil {
+		return nil
+	}
+	for _, cmd := range util.Maps(r.Spec["teardown"]) {
+		text := util.S(cmd["run"])
+		skip := slices.Clone(shellsOwn)
+		for _, found := range setsName.FindAllStringSubmatch(text, -1) {
+			own := false // NAME=${NAME:-x} is the person's, too
+			for _, used := range shellName.FindAllStringSubmatch(found[2], -1) {
+				own = own || used[1] == found[1]
+			}
+			if !own {
+				skip = append(skip, found[1], found[3], found[4])
+			}
+		}
+		for _, found := range shellName.FindAllStringSubmatch(text, -1) {
+			if name := found[1]; name != "" && !strings.HasPrefix(name, "AJX_") && !slices.Contains(skip, name) {
+				names = append(names, name)
+			}
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+// shellValues are keyed digests of their values; nil for one that is not set. The
+// trial's own values are compared by valuesProblem: these can also come from the
+// person's shell. Without the workspace's own path, which a variable into the
+// starting files gets: it is another one in the saved folder.
+func (r *Run) shellValues(ctx *plugin.Ctx, create bool) M {
+	names := r.shellNames()
+	if len(names) == 0 {
+		return nil
+	}
+	key := spec.SettingsKey(spec.Resolve(util.S(r.Spec["path"])), create)
+	if key == "" {
+		return nil
+	}
+	env, values := util.ChildEnv(ctx.CheckEnv, ctx.UnsetEnv), M{}
+	for _, name := range names {
+		values[name] = nil
+		if value, set := env[name]; set {
+			values[name] = spec.KeyedDigest(key, name+"\x00"+strings.ReplaceAll(value, ctx.Workspace, "\x00"))
+		}
+	}
+	return M{"key": spec.KeyedDigest(key, "key"), "values": values}
+}
+
+// tellOtherShell names the variables that the cleanup gets otherwise than the
+// attempt did. It is told, not refused: a session token is another one each day.
+func (r *Run) tellOtherShell(ctx *plugin.Ctx) {
+	before := util.Map(r.State["shell_values"])
+	if before == nil {
+		return
+	}
+	now, was := r.shellValues(ctx, false), util.MapOr(before["values"])
+	unknown := now == nil || now["key"] != before["key"]
+	var names []string
+	for _, name := range r.shellNames() {
+		if old, known := was[name]; known && (unknown || old != util.Get(now, "values", name)) {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	what := "the cleanup uses variables that had another value when this attempt was made"
+	if unknown {
+		what = "the cleanup uses variables, and ajx cannot tell whether they had the same value when this attempt was made (its key is gone from .ajx-console)"
+	}
+	r.Log(fmt.Sprintf("[%s] WARNING %s: %s. If one names what is removed, what this attempt made can stay, also when the cleanup ends well: "+
+		"look for it, and remove it yourself", r.RunID, what, strings.Join(names, ", ")))
 }
 
 func (r *Run) otherValues() string {

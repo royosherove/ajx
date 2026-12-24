@@ -1445,6 +1445,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
                         "not_made": bool(c.get("not_made")), "no_program": bool(c.get("no_program")), "note": _clip(c.get("note"), 400) or None, "location": c.get("location") or (c.get("definition") or {}).get("location")}
                        for c in ([] if envcheck.was_cut(st) else verify.get("checks") or [])]},
         "teardown": teardown, "still_running": (st.get("teardown") or {}).get("still_running") or [],
+        "left_behind": (st.get("teardown") or {}).get("left_behind") or "",
         "teardown_commands": [{"cmd": _clip(c.get("cmd"), 200), "exit_code": c.get("exit_code"),
                                "timed_out": bool(c.get("timed_out")), "location": c.get("location"),
                                "auth_errors": bool(c.get("auth_errors"))}
