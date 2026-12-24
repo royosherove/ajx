@@ -13,9 +13,9 @@ from . import spec as specmod
 from .spec import _inside
 from .util import GIT_ELSEWHERE, env_name_matches
 
-# Not touched: ajx's own, the shell's own, where a person's home, sign-in and temporary files are, and what other parts
+# Not touched: ajx's own, the shell's own, where a person's home and sign-in are, and what other parts
 # of ajx settle.
-KEPT_VARS = re.compile(r"(?:AJX_.*|_|PWD|OLDPWD|SHELL|HOME|TMPDIR|TMP|TEMP|ZDOTDIR|XDG_.*|SSH_.*|GPG_.*|AWS_.*|GOOGLE_.*|AZURE_.*|CLAUDE.*|"
+KEPT_VARS = re.compile(r"(?:AJX_.*|_|PWD|OLDPWD|SHELL|HOME|SSH_.*|GPG_.*|AWS_.*|GOOGLE_.*|AZURE_.*|CLAUDE.*|"
                        r"ANTHROPIC.*|CODEX.*|OPENAI.*|KIRO.*|COPILOT.*|GEMINI.*|CURSOR.*|GH_.*|GITHUB_.*|GIT_.*)", re.S)
 PATH_END = re.compile(r"[^\w.-]|\Z", re.A)
 PATH_REST = re.compile(r"(?:/[^\s\"'`,;:|()<>]*)?")

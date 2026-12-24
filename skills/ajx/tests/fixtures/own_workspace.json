@@ -396,10 +396,10 @@
     "DATABASE_URL": "sqlite:///@R@/proj/src/v",
     "A_TOKEN_LIKE": "/mnt@R@/proj/src",
     "LATER": "@R@/proj/not/yet",
-    "LUA_PATH": "@R@/proj/src/?.lua;@R@/proj/bin/?.lua;;", "OPT": "-I@R@/proj-now/src", "DIRS": "@R@/proj/src @R@/proj/bin", "CPPFLAGS": "-I@R@/alias/src -I@R@/proj/src", "BESIDE": "@R@/proj tools/bin:@R@/proj@2", "GITHUB_WORKSPACE": "@R@/proj", "HOME_OF": "@R@",
+    "LUA_PATH": "@R@/proj/src/?.lua;@R@/proj/bin/?.lua;;", "XDG_CACHE_HOME": "@R@/proj/.cache", "OPT": "-I@R@/proj-now/src", "DIRS": "@R@/proj/src @R@/proj/bin", "CPPFLAGS": "-I@R@/alias/src -I@R@/proj/src", "BESIDE": "@R@/proj tools/bin:@R@/proj@2", "GITHUB_WORKSPACE": "@R@/proj", "HOME_OF": "@R@",
     "AJX_X": "@R@/proj"
    },
-   "work": "echo worker > src/v && printf '#!/bin/sh\\necho worker\\n' > bin/tool && test $(tool) = worker && test $PYTHONPATH = $PWD/src/:/usr/none && test $NODE_PATH = $PWD/src && test \"$CFLAGS\" = \"-O2 -I$PWD/src -L@R@/proj-old\" && test $NODE_OPTIONS = --require=$PWD/src/v && test $DATABASE_URL = sqlite:///$PWD/src/v && test $A_TOKEN_LIKE = /mnt@R@/proj/src && test $LATER = $PWD/not/yet && test $HOME_OF = @R@ && test \"$LUA_PATH\" = \"$PWD/src/?.lua;$PWD/bin/?.lua;;\" && test \"$OPT\" = \"-I$PWD/src\" && test \"$DIRS\" = \"$PWD/src $PWD/bin\" && test \"$CPPFLAGS\" = \"-I$PWD/src -I$PWD/src\" && test \"$BESIDE\" = \"@R@/proj tools/bin:@R@/proj@2\" && test $GITHUB_WORKSPACE = $PWD && test $AJX_X = @R@/proj && rm -r src && test $PYTHONPATH = $PWD/src/:/usr/none"
+   "work": "echo worker > src/v && printf '#!/bin/sh\\necho worker\\n' > bin/tool && test $(tool) = worker && test $PYTHONPATH = $PWD/src/:/usr/none && test $NODE_PATH = $PWD/src && test \"$CFLAGS\" = \"-O2 -I$PWD/src -L@R@/proj-old\" && test $NODE_OPTIONS = --require=$PWD/src/v && test $DATABASE_URL = sqlite:///$PWD/src/v && test $A_TOKEN_LIKE = /mnt@R@/proj/src && test $LATER = $PWD/not/yet && test $HOME_OF = @R@ && test \"$LUA_PATH\" = \"$PWD/src/?.lua;$PWD/bin/?.lua;;\" && test $XDG_CACHE_HOME = $PWD/.cache && test \"$OPT\" = \"-I$PWD/src\" && test \"$DIRS\" = \"$PWD/src $PWD/bin\" && test \"$CPPFLAGS\" = \"-I$PWD/src -I$PWD/src\" && test \"$BESIDE\" = \"@R@/proj tools/bin:@R@/proj@2\" && test $GITHUB_WORKSPACE = $PWD && test $AJX_X = @R@/proj && rm -r src && test $PYTHONPATH = $PWD/src/:/usr/none"
   },
   {
    "name": "dependency lists with full paths",

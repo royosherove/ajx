@@ -16,9 +16,9 @@ import (
 // here: a path into the starting files becomes the same path in the workspace.
 // The Python CLI does the same (ownvars.py).
 
-// keptVars are not touched: ajx's own, the shell's own, where a person's home,
-// sign-in and temporary files are, and what other parts of ajx settle.
-var keptVars = regexp.MustCompile(`^(?:AJX_.*|_|PWD|OLDPWD|SHELL|HOME|TMPDIR|TMP|TEMP|ZDOTDIR|XDG_.*|SSH_.*|GPG_.*|AWS_.*|GOOGLE_.*|AZURE_.*|CLAUDE.*|ANTHROPIC.*|` +
+// keptVars are not touched: ajx's own, the shell's own, where a person's home
+// and sign-in are, and what other parts of ajx settle.
+var keptVars = regexp.MustCompile(`^(?:AJX_.*|_|PWD|OLDPWD|SHELL|HOME|SSH_.*|GPG_.*|AWS_.*|GOOGLE_.*|AZURE_.*|CLAUDE.*|ANTHROPIC.*|` +
 	`CODEX.*|OPENAI.*|KIRO.*|COPILOT.*|GEMINI.*|CURSOR.*|GH_.*|GITHUB_.*|GIT_.*)$`)
 
 // kept: GITHUB_WORKSPACE is the checkout itself, the other names of an Action are not.

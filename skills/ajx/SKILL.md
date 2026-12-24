@@ -161,22 +161,20 @@ names.
 Variables of the user's shell that hold a path into the fixture (`PYTHONPATH`,
 `NODE_PATH`, the project's `bin` on the `PATH`, `-I` in `CFLAGS`; direnv sets
 them) lead worker, setup, checks and cleanup to the same path in the workspace.
-Left as they are: `HOME`, `TMPDIR`, `PWD`, `XDG_*`, `AJX_*`, `GIT_*` and what
+Left as they are: `HOME`, `PWD`, `AJX_*`, `GIT_*` and what
 starts with the name of an agent or a cloud (`CLAUDE`, `CODEX`, `AWS_`, ...).
 What `[env]` of the trial sets stays as written, with a warning; so does what the
 shell's own startup files set again for the worker. Dependency lists that a
 compiler wrote (`.d` files) with full paths name the workspace's files.
 A build folder that CMake, Meson, or `configure` started by its full path made
 in the user's folder keeps that path: a build or test in a copy of it would use
-the user's files and could change them. The copy of such a folder therefore keeps
-only text files that do not name the user's folder (a script the user put there
-stays; programs, objects and other files go), and AJX starts no worker until the
-folder is set up again in the copy or is gone. Of a build inside the source
-folder only what the tool wrote goes. `validate`,
+the user's files and could change them. Such a folder is therefore empty in the
+copy, also of files the user put there (keep those elsewhere in the project), and
+AJX starts no worker until the folder is set up again in the copy or is gone. Of
+a build inside the source folder only what the tool wrote goes. `validate`,
 `doctor` and the start of a run name it with two `[[setup]]` commands to choose
 from: one sets it up again (`meson setup build .`, `cmake -S . -B build`; add the
-options you use), one leaves the folder out of the copy (`rm -rf build`, with the
-files the user wrote in it). Both touch only the copy. A setup of your own passes
+options you use), one leaves the folder out of the copy (`rm -rf build`). Both touch only the copy. A setup of your own passes
 too: AJX looks at the folder after `[[setup]]`, not at the command. Without a
 `[[setup]]` doctor says NOT READY and `run` refuses (exit 2).
 A full path into the fixture in `go.mod`, `go.work`, `Cargo.toml`,
