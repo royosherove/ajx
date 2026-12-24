@@ -167,7 +167,7 @@ func ServerOwner(runDir string, ip netip.Addr, port int) PortServer {
 	return out
 }
 
-var otherWorkspace = regexp.MustCompile(`^/[0-9a-f]{10}(/| \(deleted\)|$)`)
+var otherWorkspace = regexp.MustCompile(`^/[0-9a-f]{10}(?:-shared)?(/| \(deleted\)|$)`)
 
 // runOfFolder names the attempt in whose workspace folder lies; "*" when it is
 // one of another output folder, "" when it is none.
@@ -225,7 +225,12 @@ func ServerNames(port int, marks []string) string {
 // inWorkspace: folder lies in the workspace of the attempt of runDir.
 func inWorkspace(folder, runDir string) bool {
 	state := ReadMap(filepath.Join(runDir, "state.json"))
-	for _, root := range []string{S(Get(state, "paths", "workspace")), S(Get(state, "archived", "workspace"))} {
+	own := S(Get(state, "paths", "workspace"))
+	roots := []string{own, S(Get(state, "archived", "workspace"))}
+	if own != "" {
+		roots = append(roots, SharedLinks(own))
+	}
+	for _, root := range roots {
 		if real, err := filepath.EvalSymlinks(root); err == nil && root != "" && folder != "" &&
 			(folder == real || strings.HasPrefix(folder, real+string(filepath.Separator))) {
 			return true

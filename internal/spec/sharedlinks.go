@@ -302,16 +302,74 @@ func SharedPlaces(workspace string) (out []SharedPlace, err error) {
 
 // OwnPlaces makes each of them a copy, and removes SharedLinks. When it was cut, the next call goes on.
 // left: all have their copies, and it could not be removed, as when a container's root owns a part.
-func OwnPlaces(workspace string) (left, err error) {
+// beside: a file that was made beside what the links lead to; it stays there.
+func OwnPlaces(workspace string, known []SharedPlace) (left error, beside string, err error) {
 	g := giver{workspace: Resolve(workspace)}
 	g.shared = util.SharedLinks(g.workspace)
 	if !isDir(g.shared) {
-		return nil, nil
+		return nil, "", nil
 	}
 	if err := g.all(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return removeCopy(g.shared), nil
+	var kept []string
+	_ = filepath.WalkDir(g.shared, func(path string, d os.DirEntry, err error) error {
+		rel, _ := filepath.Rel(g.shared, path)
+		if slices.ContainsFunc(append(slices.Clone(known), g.places...), func(p SharedPlace) bool { return p[1] == rel }) {
+			kept = append(kept, path)
+			if d != nil && d.IsDir() {
+				return filepath.SkipDir
+			}
+		} else if err == nil && beside == "" && !d.IsDir() && d.Type()&os.ModeSymlink == 0 {
+			beside = path
+		}
+		return nil
+	})
+	if beside == "" {
+		return removeCopy(g.shared), "", nil
+	}
+	for _, path := range kept {
+		left = errors.Join(left, removeCopy(path))
+	}
+	return left, beside, nil
+}
+
+// LeadBack puts links in SharedLinks's old place, to the copies in moved, the
+// saved workspace: a program can hold the path that it had while the attempt ran.
+func LeadBack(workspace, moved string, places []SharedPlace) error {
+	places = slices.Clone(places)
+	sort.SliceStable(places, func(i, j int) bool { return places[i][1] < places[j][1] }) // an outer folder first
+	for _, p := range places {
+		from, to := filepath.Join(util.SharedLinks(workspace), p[1]), filepath.Join(moved, p[0])
+		if _, err := os.Stat(to); err != nil {
+			continue
+		} else if _, err := os.Lstat(from); err == nil {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(from), 0o755); err != nil {
+			return err
+		}
+		if err := os.Symlink(to, from); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DropBack takes these links away.
+func DropBack(workspace, moved string) {
+	var dirs []string
+	_ = filepath.WalkDir(util.SharedLinks(workspace), func(path string, d os.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			dirs = append(dirs, path)
+		} else if err == nil && d.Type()&os.ModeSymlink != 0 && inside(readLink(path), moved) {
+			_ = os.Remove(path)
+		}
+		return nil
+	})
+	for i := len(dirs) - 1; i >= 0; i-- {
+		_ = os.Remove(dirs[i]) // only one that is empty
+	}
 }
 
 // SamePlaces are the other places that name, a path in the workspace, had

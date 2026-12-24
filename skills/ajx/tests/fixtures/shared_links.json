@@ -176,6 +176,28 @@
    "kept": "test -e w.c && test ! -e a/l/f",
    "error": "",
    "stays": false
+  },
+  {
+   "setup": "true",
+   "error": "",
+   "stays": false,
+   "outcome": "succeeded",
+   "name": "a hidden file whose link is gone",
+   "make": "mkdir -p proj/a proj/b o/s && echo 1 > o/f && echo 1 > o/s/f && ln -s ../../o proj/a/l && ln -s ../../o proj/b/l && cd proj && git init -q && echo /b/l/tok > .gitignore",
+   "worker": "echo hidden-words > b/l/tok && rm -r b",
+   "check": "grep hidden-words a/l/tok",
+   "kept": "! grep -r hidden-words . && grep 1 a/l/f"
+  },
+  {
+   "setup": "true",
+   "error": "",
+   "stays": true,
+   "outcome": "succeeded",
+   "name": "work through a hidden link that is gone",
+   "make": "mkdir -p proj/a proj/b o/s && echo 1 > o/f && echo 1 > o/s/f && ln -s ../../o proj/a/l && ln -s ../../o proj/b/l && cd proj && git init -q && echo /b/l > .gitignore",
+   "worker": "echo hidden-words > b/l/tok && git clean -fdXq",
+   "check": "test ! -e b/l && grep hidden-words a/l/tok",
+   "kept": "test -e a/l/tok"
   }
  ]
 }

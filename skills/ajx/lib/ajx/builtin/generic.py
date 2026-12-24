@@ -28,7 +28,7 @@ from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args,
 from ..environments import _run_docker
 from ..outsearch import ABSENT, NOTES, OutputSearch, names_cr, without_mark
 from ..plugins import names as plugin_names, register
-from ..shared_links import shared_folder
+from ..shared_links import shared_as, shared_folder
 from .codex import codex_account
 from ..util import check_stop, child_env, context_shell, fill_all, docker_client_words, end_of, now, one_line, run_shell, say, whole, write_json
 from ..wrapper_prefix import SANDBOXES, Prefix
@@ -688,7 +688,7 @@ class WrapperRunner(Runner):
 
     def shows_only(self):
         """The word of the prefix that can give the worker a view of the workspace without what lies beside it, "" for none."""
-        return next((word for word in map(str, self.conf.get("prefix") or []) if "{workspace}" in word and not word.startswith("cd ")
+        return next((word for word in map(str, self.conf.get("prefix") or []) if "{workspace}" in word and not re.match(r"cd |\w+=", word)
                      or os.path.basename(word) in SANDBOXES), "")
 
     def wrap(self, argv, ctx, env):
@@ -786,9 +786,11 @@ class FileExistsCheck(Check):
             at, typed = os.path.join(at, part), typed and os.path.join(typed, part)
             if not os.path.islink(os.path.join(base, at)):
                 continue
-            if not fixture or not (os.path.islink(typed) or base == root and os.path.islink(os.path.join(fixture, at))):
-                return None
             real = os.path.realpath(os.path.join(base, at))
+            # One that leads to the folder beside it counts also when the worker moved or copied the link.
+            if not real.startswith(shared + "/") and (not fixture or not (
+                    os.path.islink(typed) or base == root and os.path.islink(os.path.join(fixture, at)))):
+                return None
             base = next((folder for folder in (shared, root) if real.startswith(folder + "/")), None)
             if not base:
                 return None
@@ -861,10 +863,12 @@ class FileExistsCheck(Check):
                 for relative in dict.fromkeys(self._glob(ctx, pattern)):
                     base, place = self._through_links(ctx, relative) or ("", None)
                     beside = place and base != os.path.realpath(workspace)
-                    if beside and "**" in Path(pattern).parts:
-                        if place in seen:
+                    # In the archive each link has a copy of its own.
+                    one = str(place) if beside else place and shared_as((ctx.get("state") or {}).get("shared_links"), str(place))
+                    if one and "**" in Path(pattern).parts:
+                        if one in seen:
                             continue   # `**` finds no file twice
-                        seen.add(place)
+                        seen.add(one)
                     if beside and shared_fd is None:
                         shared_fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
                     match, note = self._matches(shared_fd if beside else root_fd, place, regex) if place else (False, "")

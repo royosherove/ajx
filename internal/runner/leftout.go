@@ -669,6 +669,76 @@ func (r *Run) noteSharedPlaces(workspace string) error {
 	return r.save()
 }
 
+// noteHidden adds to the record what git ignores at a link's place that is gone
+// by now: what was made through it is still there through the other links.
+func (r *Run) noteHidden(workspace string) error {
+	fixture, shared := util.S(util.Get(r.Spec, "task", "fixture_dir")), util.SharedLinks(resolvePath(workspace))
+	tree := ""
+	for _, p := range r.sharedPlaces() {
+		place, of := filepath.Join(workspace, p[0]), filepath.Join(shared, p[1])
+		if st, err := os.Lstat(filepath.Join(fixture, p[0])); err != nil || st.Mode()&os.ModeSymlink == 0 || resolvePath(place) == of {
+			continue
+		}
+		if tree == "" {
+			var err error
+			if tree, err = os.MkdirTemp("", "ajx-git-"); err != nil {
+				return err
+			}
+			defer os.RemoveAll(tree)
+		}
+		// The names alone, with the rules that the workspace has now.
+		for dir := filepath.Dir(p[0]); ; dir = filepath.Dir(dir) {
+			if err := os.MkdirAll(filepath.Join(tree, dir), 0o755); err != nil {
+				return err
+			}
+			if rules, err := os.ReadFile(filepath.Join(workspace, dir, ".gitignore")); err == nil {
+				_ = os.WriteFile(filepath.Join(tree, dir, ".gitignore"), rules, 0o600)
+			}
+			if dir == "." {
+				break
+			}
+		}
+		if err := filepath.WalkDir(of, func(path string, d fs.DirEntry, err error) error {
+			at := filepath.Join(tree, p[0], strings.TrimPrefix(path, of))
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					return nil
+				}
+				return err
+			}
+			if d.IsDir() {
+				return os.MkdirAll(at, 0o755)
+			}
+			if lexists(at) {
+				return nil
+			}
+			return os.WriteFile(at, nil, 0o600)
+		}); err != nil {
+			return err
+		}
+	}
+	if tree == "" {
+		return nil
+	}
+	ctx := r.goctx
+	if r.interrupted() {
+		ctx = context.WithoutCancel(ctx)
+	}
+	names, err := leftOut(ctx, tree, map[string]string{"": fixture}, spec.FixtureLeavesOut(r.Spec))
+	if err != nil {
+		return err
+	}
+	hidden := util.Strings(r.State["shared_hidden"])
+	for _, name := range names {
+		if isDir(filepath.Join(tree, name)) {
+			name += "/"
+		}
+		hidden = append(hidden, name)
+	}
+	r.State["shared_hidden"] = anyList(util.Uniq(hidden))
+	return r.save()
+}
+
 // notAsBefore is a file in the workspace's folder that is not as in the project, "" for none.
 func (r *Run) notAsBefore(workspace, folder string, goes func(string) bool) (made string) {
 	fixture := util.S(util.Get(r.Spec, "task", "fixture_dir"))
@@ -698,14 +768,25 @@ func (r *Run) notAsBefore(workspace, folder string, goes func(string) bool) (mad
 // could not be done, so the whole workspace stays where it is.
 func (r *Run) ownPlaces() (stays bool, err error) {
 	workspace := r.liveRoot("workspace")
-	if workspace == "" || !isDir(util.SharedLinks(workspace)) {
+	if workspace == "" || r.State["shared_apart"] == true || !isDir(util.SharedLinks(workspace)) {
 		return false, nil
 	}
 	do := func() error {
 		if err := r.noteSharedPlaces(workspace); err != nil {
 			return err
 		}
-		left, err := spec.OwnPlaces(workspace)
+		if err := r.noteHidden(workspace); err != nil {
+			return err
+		}
+		left, beside, err := spec.OwnPlaces(workspace, r.sharedPlaces())
+		if beside != "" {
+			r.Log(fmt.Sprintf("[%s] archive: %s was made outside the project, beside what its links lead to. It is not kept with the reports and stays there; "+
+				"delete %s when you do not need it", r.RunID, beside, util.SharedLinks(workspace)))
+		}
+		if err == nil {
+			r.State["shared_apart"] = true
+			err = r.save()
+		}
 		if left != nil {
 			r.Log(fmt.Sprintf("[%s] archive: ajx could not remove %s (%v). What it holds is kept with the reports, but for what your git ignores. "+
 				"It can hold secrets; delete it when you do not need it", r.RunID, util.SharedLinks(workspace), left))
@@ -762,15 +843,23 @@ func (r *Run) leaveOut(found foundInWorkspace) (stays bool, err error) {
 	}
 	torn := ""
 	if places := r.sharedPlaces(); len(places) > 0 { // one file for the worker, which can have made it where another link's rules hide it
-		for _, name := range slices.Clone(names) {
-			for _, other := range spec.SamePlaces(places, name, !isDir(filepath.Join(workspace, name))) {
+		hidden := []string{} // a folder with "/" at its end
+		for _, name := range names {
+			if isDir(filepath.Join(workspace, name)) {
+				name += "/"
+			}
+			hidden = append(hidden, name)
+		}
+		hidden = append(hidden, util.Strings(r.State["shared_hidden"])...)
+		for _, name := range hidden {
+			for _, other := range spec.SamePlaces(places, strings.TrimSuffix(name, "/"), !strings.HasSuffix(name, "/")) {
 				if !goes(other) && lexists(filepath.Join(workspace, other)) {
 					names = append(names, other)
 				}
 			}
 		}
-		for _, name := range slices.Clone(names) {
-			for _, other := range spec.SharedWith(places, name) {
+		for _, name := range hidden {
+			for _, other := range spec.SharedWith(places, strings.TrimSuffix(name, "/")) {
 				if torn == "" && !goes(other) {
 					torn = r.notAsBefore(workspace, other, goes)
 				}

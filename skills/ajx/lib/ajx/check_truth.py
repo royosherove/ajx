@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import worker_owner
+from .shared_links import shared_folder
 
 # The variable ajx gives a trial's host checks, with the attempt's run token as its value. What a check starts
 # inherits it, also in a session of its own, so ajx can tell whose it is and end it.
@@ -23,7 +24,7 @@ CHECK_MARK = "AJX_CHECK"
 SETUP_MARK = "setup"
 _CHECK_MARK = re.compile(rf"(?:^|[\x00 ]){CHECK_MARK}=([0-9A-Za-z_-]+)")
 _TOKEN_MARK = re.compile(r"(?:^|[\x00 ])AJX_RUN_TOKEN=([0-9A-Za-z_-]+)")  # a worker has it too
-_OTHER_WORKSPACE = re.compile(r"/[0-9a-f]{10}(?:/| \(deleted\)|$)")
+_OTHER_WORKSPACE = re.compile(r"/[0-9a-f]{10}(?:-shared)?(?:/| \(deleted\)|$)")
 # Servers that came up during a check of an attempt and carry no mark (a program that rewrites its environment, as
 # nginx does): (process, port) -> the run folder. It is a guess: one process can hold ports for many (Docker's own proxy does).
 _SEEN_SERVERS = {}
@@ -182,6 +183,7 @@ def _in_workspace(folder, run_dir):
     """folder lies in the workspace of the attempt of run_dir."""
     state = _state(run_dir)
     roots = [(state.get(key) or {}).get("workspace") for key in ("paths", "archived")]
+    roots.append(roots[0] and shared_folder(roots[0]))
     return bool(folder) and any(root and (folder + os.sep).startswith(os.path.realpath(root) + os.sep) for root in roots)
 
 

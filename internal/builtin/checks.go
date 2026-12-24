@@ -224,11 +224,15 @@ func FileExistsCheck(check M, ctx *plugin.Ctx) (M, error) {
 					}
 					in = shared
 				}
-				if in != root && slices.Contains(strings.Split(pattern, "/"), "**") {
-					if seen[place] {
+				one := place
+				if in == root { // in the archive each link has a copy of its own
+					one = util.SharedAs(ctx.State["shared_links"], place)
+				}
+				if one != "" && slices.Contains(strings.Split(pattern, "/"), "**") {
+					if seen[one] {
 						continue // `**` finds no file twice
 					}
-					seen[place] = true
+					seen[one] = true
 				}
 				hit, cut := fileMatches(ctx, in, place, regex)
 				if hit {
@@ -277,12 +281,11 @@ func throughLinks(ctx *plugin.Ctx, rel string) string {
 		} else if st.Mode()&os.ModeSymlink == 0 {
 			continue
 		}
-		if fixture == "" || !isLink(filepath.Join(fixture, at)) && !isLink(typed) {
-			return ""
-		}
 		to, err := filepath.EvalSymlinks(real(at))
 		if rest, ok := strings.CutPrefix(to, shared+"/"); ok && err == nil {
-			at = sharedPlace + rest
+			at = sharedPlace + rest // also when the worker moved or copied the link
+		} else if fixture == "" || !isLink(filepath.Join(fixture, at)) && !isLink(typed) {
+			return ""
 		} else if rest, ok := strings.CutPrefix(to, root+"/"); ok && err == nil {
 			at = rest
 		} else {

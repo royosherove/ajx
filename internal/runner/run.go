@@ -783,6 +783,8 @@ func (r *Run) stagePrepare() error {
 	delete(r.State, "archived")
 	delete(r.State, "workspace_mode")
 	delete(r.State, "shared_links")
+	delete(r.State, "shared_hidden")
+	delete(r.State, "shared_apart")
 	delete(r.State, "files_gone")
 	delete(r.stages(), "archive")
 	r.State["archive_tried"] = false
@@ -825,6 +827,10 @@ func (r *Run) stagePrepare() error {
 		if isDir(util.SharedLinks(workspace)) {
 			if err := r.noteSharedPlaces(workspace); err != nil {
 				return err
+			}
+			if util.Truthy(r.Cell["permission_mode"]) || util.Truthy(r.Cell["permission_args"]) {
+				r.Log(fmt.Sprintf("[%s] several links in the starting files lead to one place outside them, which lies beside the workspace. This cell sets what "+
+					"the worker may do: if it may write in its own folder alone, it cannot change what is behind these links", r.RunID))
 			}
 		}
 		r.State["fixture_in_git"] = util.InRepository(fixture)
@@ -1383,6 +1389,11 @@ func (r *Run) stageVerify() (err error) {
 		return err
 	}
 	defer back()
+	drop, err := r.sharedAtHome()
+	if err != nil {
+		return err
+	}
+	defer drop()
 	ctx.CheckEnv = util.MergeEnv(ctx.CheckEnv, map[string]string{util.CheckMark: util.S(r.State["run_token"])})
 	r.checksRan = true
 	if mr := r.managed(); r.EnvironmentProfile != nil && mr != nil {
@@ -1669,6 +1680,11 @@ func (r *Run) stageTeardown() error {
 		r.Log(fmt.Sprintf("[%s] teardown is confirmed and its environment is released; nothing is repeated", r.RunID))
 		return nil
 	}
+	drop, err := r.sharedAtHome()
+	if err != nil {
+		return err
+	}
+	defer drop()
 	teardown := util.Maps(r.Spec["teardown"])
 	if !r.cleanedByHand {
 		if asked, err := r.askedAgain(teardown); asked {
@@ -1815,7 +1831,7 @@ func (r *Run) stageTeardown() error {
 			_ = r.writeJSON("teardown.json", mapsList(results))
 		}
 	}
-	err := r.writeJSON("teardown.json", mapsList(results))
+	err = r.writeJSON("teardown.json", mapsList(results))
 	summary := envcheck.TeardownSummary(results, len(teardown), ran)
 	if len(owed) > 0 && summary["status"] == "ok" {
 		summary["status"] = before
@@ -2713,7 +2729,8 @@ func prune(src string, keep map[string]bool) (kept bool, err error) {
 // package caches; repoints evidence paths.
 func (r *Run) stageArchive() error {
 	r.stopCheckLeftovers() // a stop can come before the teardown began
-	r.dropWorkspaceLink()  // left by an ajx that was killed while it asked checks again
+	r.dropShared()
+	r.dropWorkspaceLink() // left by an ajx that was killed while it asked checks again
 	if err := r.ensureWorkerStopped(); err != nil {
 		return err
 	}

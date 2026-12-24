@@ -231,17 +231,58 @@ def shared_places(workspace):
     return giver.places
 
 
-def own_places(workspace):
-    """Makes each of them a copy, and removes the shared folder. When it was cut, the next call goes on. Gives why that folder
-    could not be removed, as when a container's root owns a part; then all have their copies."""
-    giver = _Giver(workspace)
-    if os.path.isdir(giver.shared):
-        giver.all()
+def shared_as(places, name):
+    """What name, a path in the workspace, was in the shared folder while the attempt ran, "" for nothing."""
+    return next((of + name[len(place):] for place, of in places or () if (name + "/").startswith(place + "/")), "")
+
+
+def lead_back(workspace, moved, places):
+    """Puts links in the shared folder's old place, to the copies in moved, the saved workspace: a program can hold the path
+    that it had while the attempt ran."""
+    for place, of in sorted(places, key=lambda p: os.fsencode(p[1])):   # an outer folder first
+        source, to = os.path.join(shared_folder(workspace), of), os.path.join(moved, place)
+        if os.path.exists(to) and not os.path.lexists(source):
+            os.makedirs(os.path.dirname(source), exist_ok=True)
+            os.symlink(to, source)
+
+
+def drop_back(workspace, moved):
+    """Takes these links away."""
+    for folder, folders, files in os.walk(shared_folder(workspace), topdown=False):
+        for path in (os.path.join(folder, name) for name in folders + files):
+            if os.path.islink(path) and _inside(os.readlink(path), moved):
+                os.remove(path)
         try:
-            remove_copy(giver.shared)
+            os.rmdir(folder)   # only one that is empty
+        except OSError:
+            pass
+
+
+def own_places(workspace, known):
+    """Makes each of them a copy, and removes the shared folder. When it was cut, the next call goes on. Gives (left, beside):
+    why that folder could not be removed, as when a container's root owns a part (then all have their copies), and a file that
+    was made beside what the links lead to; it stays there."""
+    giver = _Giver(workspace)
+    if not os.path.isdir(giver.shared):
+        return None, ""
+    giver.all()
+    whole, kept, beside = {of for _, of in [*known, *giver.places]}, [], ""
+    for folder, folders, files in os.walk(giver.shared):
+        for name in sorted(folders + files):
+            path = os.path.join(folder, name)
+            if os.path.relpath(path, giver.shared) in whole:
+                kept.append(path)
+                if name in folders:
+                    folders.remove(name)
+            elif name in files and not os.path.islink(path):
+                beside = beside or path
+    left = None
+    for path in kept if beside else (giver.shared,):
+        try:
+            remove_copy(path)
         except OSError as exc:
-            return exc
-    return None
+            left = exc
+    return left, beside
 
 
 def same_places(places, name, file):

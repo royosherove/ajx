@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables; no real agent program)
-from ajx import envcheck, owncopy, plugins, runner, spec as specmod  # noqa: E402
+from ajx import envcheck, owncopy, plugins, runner, shared_links, spec as specmod  # noqa: E402
 from ajx.base import Harness  # noqa: E402
 from ajx.builtin.generic import DockerRunner, WrapperRunner  # noqa: E402
 
@@ -108,6 +108,23 @@ class OwnWorkspaceTests(unittest.TestCase):
                 self.assertEqual(self.sh(snapshot).stdout, before)
                 self.doCleanups()
 
+    def test_commands_find_the_old_place_once_each_link_has_its_copy(self):
+        """What a command wrote down while the attempt ran is found when checks are asked again after the archive."""
+        self.assertEqual(self.sh("mkdir -p ws/a ws/b ws-shared/lib/in saved && echo 1 > ws-shared/lib/in/f && ln -s ../../ws-shared/lib ws/a/l && "
+                                 "ln -s ../../ws-shared/lib/in ws/b/in && echo 2 > ws-shared/beside").returncode, 0)
+        ws, shared = str(self.root / "ws"), self.root / "ws-shared"
+        places = shared_links.shared_places(ws)
+        self.assertEqual(places, [["a/l", "lib"], ["b/in", "lib/in"]])
+        self.assertEqual(shared_links.own_places(ws, places), (None, str(shared / "beside")))
+        self.assertEqual([p.name for p in shared.iterdir()], ["beside"])
+        moved = str(self.root / "saved/ws")
+        os.rename(ws, moved)
+        shared_links.lead_back(ws, moved, places)
+        self.assertEqual((shared / "lib/in/f").read_text(), "1\n")
+        shared_links.drop_back(ws, moved)
+        self.assertEqual([p.name for p in shared.iterdir()], ["beside"])
+        self.assertEqual((self.root / "saved/ws/b/in/f").read_text(), "1\n")
+
     def test_a_runner_shows_what_lies_beside_the_workspace(self):
         """A container is given it too, and a runner that can hide it is known."""
         shared = self.root / "ws-shared"
@@ -116,7 +133,7 @@ class OwnWorkspaceTests(unittest.TestCase):
                 shared.mkdir()
             argv = DockerRunner({"image": "i"}).wrap(["x"], {"workspace": str(self.root / "ws"), "spec": {"path": str(self.root / "t.toml")}}, {})
             self.assertEqual(f"{shared}:{shared}" in argv, there, argv)
-        for prefix, word in ((["nice", "-n", "5"], ""), (["ssh", "h", "cd {workspace} &&"], ""), (["/usr/bin/bwrap", "--dev", "/dev"], "/usr/bin/bwrap"),
+        for prefix, word in ((["nice", "-n", "5"], ""), (["ssh", "h", "cd {workspace} &&"], ""), (["env", "ROOT={workspace}"], ""), (["/usr/bin/bwrap", "--dev", "/dev"], "/usr/bin/bwrap"),
                              (["box", "--bind={workspace}"], "--bind={workspace}")):
             self.assertEqual(WrapperRunner({"prefix": prefix}).shows_only(), word)
 

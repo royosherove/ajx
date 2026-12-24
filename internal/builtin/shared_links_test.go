@@ -29,7 +29,7 @@ func TestARunnerShowsWhatLiesBesideTheWorkspace(t *testing.T) {
 	for _, c := range []struct {
 		prefix []any
 		word   string
-	}{{[]any{"nice", "-n", "5"}, ""}, {[]any{"ssh", "h", "cd {workspace} &&"}, ""}, {[]any{"/usr/bin/bwrap", "--dev", "/dev"}, "/usr/bin/bwrap"},
+	}{{[]any{"nice", "-n", "5"}, ""}, {[]any{"ssh", "h", "cd {workspace} &&"}, ""}, {[]any{"env", "ROOT={workspace}"}, ""}, {[]any{"/usr/bin/bwrap", "--dev", "/dev"}, "/usr/bin/bwrap"},
 		{[]any{"box", "--bind={workspace}"}, "--bind={workspace}"}} {
 		r := &WrapperRunner{RunnerBase: runnerBase(M{"prefix": c.prefix})}
 		if got := r.ShowsOnly(); got != c.word {

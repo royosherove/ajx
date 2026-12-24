@@ -25,13 +25,13 @@ func TestWhatSeveralLinksLeadToIsOne(t *testing.T) {
 	var shared struct {
 		Cases []struct {
 			Name, Make, Setup, Worker, Check, Outcome, Kept, Error string
-			Stays                                                  bool
+			Stays, Again                                           bool
 		}
 	}
 	if err := json.Unmarshal(data, &shared); err != nil {
 		t.Fatal(err)
 	}
-	if len(shared.Cases) != 16 {
+	if len(shared.Cases) != 18 {
 		t.Fatalf("%d cases", len(shared.Cases))
 	}
 	for _, c := range shared.Cases {

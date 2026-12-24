@@ -45,12 +45,14 @@ func TestAFileCheckFollowsTheLinksOfTheStartingFiles(t *testing.T) {
 	}
 	link("deep", "lib/around")
 	link("..", "ws-shared/lib/around") // the worker made a circle
+	write("ws/moved/x")
+	link("../../ws-shared/lib", "ws/moved/lib") // with the folder it was in
 	link("packages", "ws/made")
 	link("packages/lib/out.txt", "ws/made.txt")
 	ctx := &plugin.Ctx{Workspace: root + "/ws", Spec: M{"task": M{"fixture_dir": root + "/proj"}}}
 	for pattern, count := range map[string]int{"node_modules/lib/out.txt": 1, "node_modules/*/out.txt": 1, "node*/lib/out.txt": 1, "way-out/out.txt": 0,
 		"way-out/*": 0, "out.txt": 1, "*.txt": 1, "made/lib/out.txt": 0, "ma*/lib/out.txt": 0, "made.txt": 0, "*/lib/out.txt": 2, "**/lib/out.txt": 1,
-		"two/**/shared.txt": 1, "**/shared.txt": 1, "*/lib/deep/*.txt": 2, "two/lib/deep/*.txt": 1, "two/**/deep/shared.txt": 1, "**/two/**/shared.txt": 1} {
+		"two/**/shared.txt": 1, "moved/lib/deep/shared.txt": 1, "**/shared.txt": 1, "*/lib/deep/*.txt": 3, "two/lib/deep/*.txt": 1, "two/**/deep/shared.txt": 1, "**/two/**/shared.txt": 1} {
 		res, err := FileExistsCheck(M{"path": pattern}, ctx)
 		if detail, _ := res["detail"].(string); err != nil || !strings.HasPrefix(detail, strconv.Itoa(count)+" match") {
 			t.Errorf("%s: %v %v, want %d", pattern, res["detail"], err, count)

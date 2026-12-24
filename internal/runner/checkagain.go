@@ -45,6 +45,32 @@ func (r *Run) workspaceAtHome() (back func(), err error) {
 	return r.dropWorkspaceLink, nil
 }
 
+// sharedAtHome does the same for what several links lead to, once each has its
+// copy (ownPlaces), for checks and for the cleanup.
+func (r *Run) sharedAtHome() (back func(), err error) {
+	home := util.S(r.paths()["workspace"])
+	if home == "" || r.State["shared_apart"] != true || !r.ownedPath(home) {
+		return func() {}, nil
+	}
+	if err := r.makeWorkspaceParent(); err != nil {
+		return nil, err
+	}
+	if err := spec.LeadBack(home, util.OrStr(util.S(r.archived()["workspace"]), home), r.sharedPlaces()); err != nil {
+		r.dropShared()
+		return nil, runtimeErr("what several links lead to cannot be put at its old place, where a command can look for it: %v", err)
+	}
+	return r.dropShared, nil
+}
+
+func (r *Run) dropShared() {
+	if home := util.S(r.paths()["workspace"]); home != "" && r.State["shared_apart"] == true && r.ownedPath(home) {
+		spec.DropBack(home, util.OrStr(util.S(r.archived()["workspace"]), home))
+		if !lexists(home) {
+			r.dropWorkspaceParent()
+		}
+	}
+}
+
 // makeWorkspaceParent makes the folder that keeps other users of the machine out
 // of the workspace. (There is none where nobody else can get to workspace_root, with
 // an environment profile, which closes the workspace itself, and in an attempt of an older ajx.)
