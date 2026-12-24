@@ -713,7 +713,7 @@ nonzero. Keep separate result paths for separate evaluations.
 One `testsuites` document with two suites:
 
 - `ajx.<trial-id>.runs`: one test case per planned attempt (`classname`
-  `ajx.<trial-id>.<cell>`, name the run ID, time the worker's wall clock). A
+  `ajx.<trial-id>.<cell>`, name the run ID, time the worker's wall clock, or no `time` when it is not known). A
   failed verification is a `<failure>`; an attempt without a trustworthy outcome
   is an `<error>`. `<system-out>` lists the checks, those in doubt with the reason, stage errors, cleanup status
   and the report's path.
