@@ -175,15 +175,19 @@ user's folder, no worker starts: `validate`, `doctor` and the start of a run nam
 A build folder of its own starts empty in the copy, also of files the user put there.
 Take it out with a `[[setup]]` (`rm -rf build`) and set it up the way the user does, in the
 same `[[setup]]` or in the check, with the same options: a build without its tests lets
-every worker pass. A `[[setup]]` that already does so goes on working. A build among the source (`./configure --prefix="$PWD/inst"`, `cmake .`), of a
-source outside the fixture, or in a library that a link leads to: set `task.fixture_dir`
+every worker pass. A `[[setup]]` that already does so goes on working; one that counts on what was
+in the old folder (`meson setup --reconfigure`) stops. A build among the source
+(`./configure --prefix="$PWD/inst"`, `cmake .`), of a
+source outside the fixture, or among the source of a library that a link leads to: set `task.fixture_dir`
 to a clean copy of the project (`git clone <project> <new folder>`; a plain `cp -r` takes the old
 build along), or clean the project first.
 A full path into the fixture in `go.mod`, `go.work`, `Cargo.toml`, `.cargo/config.toml`,
 `package.json`, `build.ninja`, or as `binaryDir` or `installDir` in a CMake presets file
-stops the start too: write the path as seen from the project, or change it with a `[[setup]]`. AJX looks again
-after `[[setup]]`. A full path into the
-fixture in `.env`, a compose file, a hand-written `Makefile` and the like, an
+stops the start too: write the path as seen from the project. AJX looks again
+after `[[setup]]`. But where a command would write into the user's folder, no `[[setup]]` and no
+`[[teardown]]` starts either: a place to install in that lies there, a source outside the fixture,
+`build.ninja`, a preset. A full path into the
+fixture in `.env`, a compose file, a hand-written `Makefile` or `config.mk` and the like, an
 editable install of a folder outside the fixture, and an active environment
 outside it that has the project installed in editable mode, get a warning only.
 Do not ask the user to supply fictional records you can construct from the brief.

@@ -4,8 +4,9 @@ Some starting files hold the full path of the person's own folder, and the copy 
 check would judge the person's source in place of the worker's, and a build may write into the person's folder.
 owncopy settles what can be settled without guessing (git, Python environments, links). What a build tool made for one
 place, only a person can make again: ajx names it, and no worker starts while it leads back. A build folder of its own
-starts empty in the copy. ajx never says how to build: whatever it said would be wrong for somebody. The Go CLI does the
-same (internal/spec/waysback.go)."""
+starts empty in the copy. What is written to (a place to install in, a preset's build folder) stops the start before
+[[setup]], which would write there already. ajx never says how to build: whatever it said would be wrong for somebody. The
+Go CLI does the same (internal/spec/waysback.go)."""
 
 import json
 import os
@@ -39,8 +40,8 @@ CARGO = re.compile(r"^(?:# env-dep:(CARGO_BIN_EXE_)?\w+=|cargo::?(?!warning=)[\w
 SOURCE_FILES = re.compile(r"(?:^|/)(?:go\.mod|go\.work|Cargo\.toml|\.cargo/config(?:\.toml)?|package\.json)\Z")
 # They can name a folder for a tool, a service or a test.
 SETTING_FILES = re.compile(
-    r"(?:^|/)(?:\.env(?:\.[\w.-]+)?|\.envrc|(?:GNUm|[Mm])akefile|(?:docker-)?compose[\w.-]*\.ya?ml|requirements[\w.-]*\.txt|"
-    r"pyproject\.toml|setup\.cfg|tox\.ini|pytest\.ini|CMakeLists\.txt|CMake(?:User)?Presets\.json|(?:build|settings)\.gradle(?:\.kts)?|"
+    r"(?:^|/)(?:\.env(?:\.[\w.-]+)?|\.envrc|(?:GNUm|[Mm])akefile|(?:docker-)?compose[\w.-]*\.ya?ml|config\.mk|[\w.-]+\.ninja|requirements[\w.-]*\.txt|"
+    r"pyproject\.toml|setup\.cfg|tox\.ini|pytest\.ini|CMakeLists\.txt|[\w.-]*[Pp]resets?[\w.-]*(?:/[\w.-]+)?\.json|(?:build|settings)\.gradle(?:\.kts)?|"
     r"pom\.xml|tsconfig\.json|\.npmrc)\Z", re.A)
 
 
@@ -50,6 +51,7 @@ class StartingFile:
     text: str
     stops: bool = False  # no worker starts while the workspace's copy leads there
     cured: bool = False  # a [[setup]] command seems to settle it; the run looks again
+    early: bool = False  # no [[setup]] starts either: it would write there already
     own: str = ""        # a build folder of its own, or a record: the copy starts without what is in it
     note: str = ""       # the one file that is left in it, which says so
 
@@ -79,16 +81,16 @@ def starting_file_warnings(spec):
     return [f.text for f in starting_files(spec) if not f.cured]
 
 
-def leads_back(spec, workspace, before=False):
-    """Why no worker may start in the prepared workspace, and why no check can judge it after the worker, "" for none:
-    what leads to the person's own folder. before: and what take_out emptied and nobody set up again."""
+def leads_back(spec, workspace, next):
+    """Why nothing may start in the prepared workspace, "" for none: what leads to the person's own folder. next: "setup":
+    only what a command there would write to; "worker": and what take_out emptied and nobody set up again; "check"."""
     fixture = spec["task"].get("fixture_dir")
     if not fixture:
         return ""
     look = _WaysBack(fixture, os.path.realpath(workspace), True, lambda folder, names: (), [])
     look.walk()
-    out = [f.text for f in look.found if f.stops]
-    for f in starting_files(spec) if before else ():
+    out = [f.text for f in look.found if f.early or f.stops and next != "setup"]
+    for f in starting_files(spec) if next == "worker" else ():
         if f.note and small_text(os.path.join(look.root, f.note)).startswith(NOTE):
             out.append(f"{f.own} in the workspace is empty: {f.text.removeprefix('starting files: ')}")
     return "; ".join(out)
@@ -157,8 +159,9 @@ class _WaysBack:
         if "created by cargo" in small_text(f"{folder}/CACHEDIR.TAG"):
             for path, _, files in os.walk(folder):
                 for name in files:
-                    for program, place in CARGO.findall(small_text(f"{path}/{name}")) if name.endswith(".d") or name in ("output", "stdout", "CMakeCache.txt", "config.status", "meson-info.json") else ():
-                        made = _made_with(place, f"{rel}/CACHEDIR.TAG")
+                    text = small_text(file := f"{path}/{name}")
+                    for program, place in CARGO.findall(text) if name.endswith(".d") or name in ("output", "stdout", "CMakeCache.txt", "config.status", "meson-info.json") else ():
+                        made = _made_with(place, f"{rel}/{os.path.relpath(file, folder)}", text)
                         if self.persons(place, made) and (program or not any(_inside(os.path.realpath(place), os.path.realpath(f"{root}/{rel}")) for root in (self.fixture, made))):
                             self.own(rel, rel, place + LEADS, folder)
                             return True
@@ -169,37 +172,42 @@ class _WaysBack:
                     self.own(rel, f"{rel}/Makefile", f"Node's files by counting folders up from your project ({place}): in a copy that leads nowhere, so a build there fails", folder, f"{rel}/Makefile")
                     return True
         for file, source, made, more in RECORDS:
-            text = small_text(f"{folder}/{file}").replace('"\\\n"', "")   # configure cuts long lines
+            text = (raw := small_text(f"{folder}/{file}")).replace('"\\\n"', "")   # configure cuts long lines
             for name in re.findall(r'"([^"]*)"', "".join(re.findall(r'"include"\s*:\s*\[([^]]*)', text))) if file.endswith("Presets.json") else ():
                 text += small_text(f"{folder}/{name}") if _inside(os.path.realpath(f"{folder}/{name}"), self.root) else ""
             source, at, more = ([_plain(m, file).rstrip(ODD) for m in re.findall(p, text, re.M | re.A)] if p and text else [] for p in (source, made, more))
-            made, here = _made_at(at[0], rel) if at else (next(filter(None, (_made_with(p, f"{rel}/{file}") for p in more)), ""), ".")
-            place = next((p for p in source + (at if file != "config.status" else []) + more if self.persons(p, at[0] if here != "." and p in more else made)), "")   # beside a library lies what is not its own
+            made, here = _made_at(at[0], rel) if at else (next(filter(None, (_made_with(p, f"{rel}/{file}", raw) for p in more)), ""), ".")
+            place = next((p for p in more + source + (at if file != "config.status" else []) if self.persons(p, at[0] if here != "." and p in more else made)), "")   # beside a library lies what is not its own
             if not place:
                 continue
             file = os.path.normpath(f"{rel}/{file}")
             if file.endswith(".ninja_deps"):
                 self.own(file, file, place + LEADS, "")
                 continue
-            if not file.endswith("Presets.json") and any(above in (".", rel) or rel.startswith(above + "/") for above in self.built):
-                continue  # a part of a build that is named already
+            part = any(above in (".", rel) or rel.startswith(above + "/") for above in self.built)
+            if file.endswith("build.ninja") and part:
+                continue  # of a build that is named already
             if file.endswith(("Presets.json", "build.ninja")):
-                self.add(file, re.escape(os.path.basename(file)), f"{'or a file that it includes ' if file.endswith('.json') else ''}names {place} in full: what is built or installed with it uses your folder",
-                         f"Write the path as seen from the project{' (${sourceDir}/...)' if file.endswith('.json') else ''}, or change it in the copy with [[setup]]")
+                self.add(file, None, f"{'or a file that it includes ' if file.endswith('.json') else ''}names {place} in full: what is built or installed with it uses your folder",
+                         f"Write the path as seen from the project{' (${sourceDir}/...)' if file.endswith('.json') else ', or remove the file first if a tool makes it'}")
                 continue
             source = os.path.normpath(os.path.join(self.fixture, rel, source[0])) if source else ""
             start = next((os.path.normpath(f"/{at}/{os.path.relpath(source, root)}") for root, at in ((self.fixture, "."), (self.typed, "."), (made, here)) if root and _inside(source, root)), "")
-            if rel != "." and start and not _inside(start, f"/{rel}"):
-                # Where the tool writes anew when somebody sets it up, and where that is no hindrance.
-                self.own(rel, file, place + LEADS, folder, file.replace("meson-info/meson-info.json", "meson-private/build.dat"))
+            linked = here != "." and made != self.fixture   # a library behind a link
+            cures = None if place in more or not start or linked else BUILD_TOOL   # a place to install in, or a source that is not in the project
+            if part and (cures or any(f.early for f in self.found)):
+                continue  # of a build that is named already
+            if not part and rel != "." and start and not _inside(start, f"/{rel}"):
+                # Where the tool writes anew when somebody sets it up from nothing.
+                self.own(rel, file, place + LEADS, folder, file.replace("meson-info/meson-info.json", "meson-private/cmd_line.txt"))
                 return True
             self.built.append(rel)
-            if here != "." and made != self.fixture:   # a library behind a link
-                self.add(file, BUILD_TOOL, f"leads to {place}{LEADS}", f"Remove what the build made in {at[0]} first ({DISTCLEAN})")
+            if linked:
+                self.add(file, cures, f"leads to {place}{LEADS}", f"Remove what the build made in {at[0]} first ({DISTCLEAN})")
                 continue
             top = source if _inside(self.fixture, source) else self.typed   # a source above the project
             clone = f" (git clone {shlex.quote(top)} <new folder> makes one, of what is committed)" if os.path.exists(f"{top}/.git") else ""
-            self.add(file, BUILD_TOOL, f"leads to {place}{LEADS}",
+            self.add(file, cures, f"leads to {place}{LEADS}",
                      f"What belongs to this build lies among your source, or its source is not in the project, so ajx cannot take it out. Set task.fixture_dir to a clean copy of {top}, "
                      f"or to your folder in one{clone}, or remove what the build made first ({DISTCLEAN}). "
                      "A plain cp -r is not clean: it takes the old build along, and that still leads there")
@@ -213,20 +221,21 @@ class _WaysBack:
             text = small_text(f"{folder}/{name}")
             if text and not name.startswith(".") and not name.endswith((".TAG", "Makefile")) and name not in said and "\0" not in text and self.fixture not in text:
                 mine.append(name)
-        self.add(file, BUILD_TOOL, f"leads to {place}",
+        # Who removes it all knows that it is gone; to anybody else it is said.
+        self.add(file, r"\brm\s+-\w*[rR][^;&|]*" + re.escape(thing) + r"""(?:/\*|/?["']?(?:\s|[;&|]|$))""", f"leads to {place}",
                  f"The copy starts without what is in {thing}{', so also without ' + ', '.join(mine[:8]) + ' (if one is yours, keep it elsewhere in the project)' if mine else ''}. "
                  f"Add a [[setup]] with run = {json.dumps('rm -rf ' + _shell_path(thing), ensure_ascii=False)}, then {'set it up the way you do it yourself, in the same [[setup]] or in the check' if note else 'the tool makes it again by itself'}")
         self.found[-1].own, self.found[-1].note = thing, note
-        self.found[-1].cured &= not mine   # what may be the person's is always said
 
     def names(self, path, rel):
         """A file that names the person's folder by its full path."""
         folder = os.path.dirname(path)
-        while os.path.basename(rel).lower() in ("makefile", "build.ninja") and _inside(folder, self.root):
+        while (os.path.basename(rel).lower() == "makefile" or rel.endswith(".ninja")) and _inside(folder, self.root):
             if any(os.path.isfile(f"{folder}/{f}") for f in ("CMakeCache.txt", "config.status")):
                 return  # written by the build tool, which is looked at for itself
             folder = os.path.dirname(folder)
         text = "" if any(f.file == rel for f in self.found) else small_text(path)
+        text = text.replace("$ ", " ") if rel.endswith(".ninja") else text   # as ninja writes a space in a name
         for person in dict.fromkeys((self.fixture, self.typed)):
             if person == "/" or person not in text:
                 continue
@@ -258,13 +267,14 @@ class _WaysBack:
                 "the starting files: worker and checks use that folder itself, not a copy. Put it among the starting files if the task is about it")))
 
     def add(self, file, cures, why, cure):
+        """cures: the commands that may settle it; None: none may start."""
         if self.copied:
-            self.found.append(StartingFile(file, f"{file} in the workspace {why}. {cure}", stops=True))
+            self.found.append(StartingFile(file, f"{file} in the workspace {why}. {cure}", stops=True, early=not cures))
             return
-        then = ("ajx looks again after [[setup]], and stops before the worker starts if it still leads there" if self.setup
-                else "ajx starts no worker with it")
+        then = ("ajx starts no worker with it" if not self.setup else "ajx starts no worker with it, and no [[setup]], which could write there" if not cures
+                else "ajx looks again after [[setup]], and stops before the worker starts if it still leads there")
         self.found.append(StartingFile(file, f"starting files: {file} {why}. {then}. {cure}", True,
-                                       self.cures(cures)))
+                                       bool(cures) and self.cures(cures), not cures))
 
     def cures(self, command):
         return any(re.search(command, run) for run in self.setup)
@@ -283,13 +293,14 @@ def _made_at(place, rel):
     there = os.path.normpath(place).split("/")
     while here and len(there) > 1 and here[-1] == there[-1]:
         here.pop(), there.pop()
-    return "/".join(there) or "/", "/".join(here) or "."
+    return "/".join(there), "/".join(here) or "."   # "" for the root: of a container, say
 
 
-def _made_with(place, record):
-    """The folder at or above place that holds this record too: where the starting files were copied from by hand, with the record."""
+def _made_with(place, record, text):
+    """The folder at or above place that holds this same record: where the starting files were copied from by hand. A
+    neighbour's own build has another one."""
     while os.path.isabs(place) and place != "/":
-        if os.path.isfile(os.path.normpath(f"{place}/{record}")):
+        if small_text(os.path.normpath(f"{place}/{record}")) == text:
             return place
         place = os.path.dirname(place)
     return ""

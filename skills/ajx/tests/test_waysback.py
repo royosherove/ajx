@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables; no real agent program)
-from ajx import owncopy, waysback  # noqa: E402
+from ajx import owncopy, runner, spec as specmod, waysback  # noqa: E402
 from ajx.builtin.generic import FileExistsCheck  # noqa: E402
 
 SHARED = json.loads((HERE / "fixtures" / "waysback.json").read_text())
@@ -56,7 +56,7 @@ class WaysBackTests(unittest.TestCase):
                 for folder in ("old", "far", "proj/lib", "proj/src"):
                     (self.root / folder).mkdir(parents=True, exist_ok=True)
                 for name in case.get("old", ()):
-                    self.write(f"old/{name}", "")
+                    self.write(f"old/{name}", case["files"].get(name, ""))
                 for name, to in case.get("links", {}).items():
                     (self.root / name).symlink_to(self.fill(to))
                 env = {"VIRTUAL_ENV": "", "CONDA_PREFIX": ""}
@@ -69,12 +69,14 @@ class WaysBackTests(unittest.TestCase):
                         "trial": {"output_dir": str(self.root / "trial/ajx-reports"), "workspace_root": str(self.root / "all")}}
                 with mock.patch.dict(os.environ, env):
                     found = waysback.starting_files(spec)
-                self.assertEqual([(f.file, f.stops, f.cured) for f in found],
-                                 [(self.fill(w["file"]), w["stops"], w.get("cured", False)) for w in case["expect"]], found)
+                self.assertEqual([(f.file, f.stops, f.cured, f.early) for f in found],
+                                 [(self.fill(w["file"]), w["stops"], w.get("cured", False), w.get("early", False)) for w in case["expect"]], found)
                 ws = self.root / "ws"
                 owncopy.own_copy(spec, ws, links=False)
-                back = waysback.leads_back(spec, ws, True)
+                back = waysback.leads_back(spec, ws, "worker")
+                first = waysback.leads_back(spec, ws, "setup")
                 for f, want in zip(found, case["expect"]):
+                    self.assertEqual("; " + want["file"] + " in" in "; " + first, "early" in want, first)
                     for words in want["words"]:
                         self.assertIn(self.fill(words), f.text)
                     if own := want.get("own"):
@@ -82,7 +84,7 @@ class WaysBackTests(unittest.TestCase):
                         self.assertEqual(left, [want["note"]] if "note" in want else [])
                         self.assertEqual(f"{own} in the workspace is empty: " in back, "note" in want)
                         shutil.rmtree(ws / own, ignore_errors=True)
-                        self.assertNotIn(f"{own} in", waysback.leads_back(spec, ws, True))
+                        self.assertNotIn(f"{own} in", waysback.leads_back(spec, ws, "worker"))
                     elif want["stops"]:
                         self.assertIn(want["file"] + " in the workspace", back)
                 if not any(w["stops"] for w in case["expect"]):
@@ -113,7 +115,7 @@ class WaysBackTests(unittest.TestCase):
 
     def test_the_setups_that_ajx_printed_before_go_on_working(self):
         """What main printed as cures until now stands in people's own [[setup]]: word for word, through the whole run."""
-        self.assertEqual(len(SHARED["setups"]), 11)
+        self.assertEqual(len(SHARED["setups"]), 12)
         for case in SHARED["setups"]:
             with self.subTest(case["run"]):
                 self.setUp()
@@ -129,13 +131,40 @@ class WaysBackTests(unittest.TestCase):
                     f'[trial]\nid = "t"\nproduct = "p"\nworkspace_root = "{self.root}/ws"\n[task]\nprompt_file = "task-prompt.md"\nfixture_dir = "../proj"\n'
                     f'[[setup]]\nrun = "{case["run"]}"\n[[verify]]\nname = "c"\nrun = "test -e started"\n[adapters.sh1]\nversion = ["true"]\n'
                     'execute = ["/bin/sh", "-c", "touch started"]\n[[cells]]\nid = "a"\nharness = "sh1"\n'))
-                self.assertEqual("WARNING starting files" in self.ajx("validate")[1], "stops" in case)
+                self.assertEqual("WARNING starting files" in self.ajx("validate")[1], "stops" in case or "said" in case)
                 code, said = self.ajx("run")
                 if "stops" in case:
-                    self.assertRegex(said, "prepare failed: build in the workspace is empty")
+                    self.assertRegex(said, "prepare failed: (setup command failed: .* exit=1; )?build in the workspace is empty")
                     continue
                 self.assertEqual(code, 0, said)
                 self.assertRegex(said, r"(?m)^a-r1 .*succeeded")
+
+    def test_no_setup_and_no_teardown_run_when_one_would_write_in_the_persons_folder(self):
+        for case in SHARED["early"]:
+            with self.subTest(case["run"]):
+                self.setUp()
+                for name, text in case["files"].items():
+                    self.write(f"proj/{name}", text)
+                self.write("proj/inst/old", "x")
+                self.write("proj/install_manifest.txt", "@P@/inst/old\n")
+                self.write("trial/task-prompt.md", "x\n")
+                self.write("trial/trial.toml", (
+                    f'[trial]\nid = "t"\nproduct = "p"\nworkspace_root = "{self.root}/ws"\n[task]\nprompt_file = "task-prompt.md"\nfixture_dir = "../proj"\n'
+                    f'[[setup]]\nrun = "touch {self.root}/proj/new; {case["run"]}"\n[[teardown]]\nrun = "xargs rm < install_manifest.txt"\n[[verify]]\nname = "c"\nrun = "true"\n'
+                    '[adapters.sh1]\nversion = ["true"]\nexecute = ["/bin/sh", "-c", "true"]\n[[cells]]\nid = "a"\nharness = "sh1"\n'))
+                here = lambda: {str(p): p.read_bytes() for p in (self.root / "proj").rglob("*") if p.is_file()}  # noqa: E731
+                before = here()
+                self.assertRegex(self.ajx("doctor")[1], "FAILED starting files.*no \\[\\[setup\\]\\], which could write there")
+                code, said = self.ajx("run")
+                self.assertEqual(code, 2, said)
+                self.assertIn("ajx starts no worker with it, and no [[setup]]", said)
+                spec = specmod.load(str(self.root / "trial/trial.toml"))   # what changed since is seen in the copy
+                runner.Run(spec, spec["cells"][0], 1, lambda line: None).go(["prepare", "execute", "verify", "teardown"])
+                state = json.loads(next(self.root.rglob("state.json")).read_text())
+                self.assertRegex(state["stages"]["prepare"]["error"], "no \\[\\[setup\\]\\] and no worker was started")
+                self.assertFalse(state["setup_started"])
+                self.assertEqual(here(), before)
+                self.doCleanups()
 
     def test_a_file_check_follows_the_links_of_the_starting_files(self):
         self.write("far/out.txt", "text")

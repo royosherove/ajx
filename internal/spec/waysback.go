@@ -19,7 +19,9 @@ import (
 // folder. OwnCopy settles what can be settled without guessing (git, Python
 // environments, links). What a build tool made for one place, only a person can
 // make again: ajx names it, and no worker starts while it leads back. A build
-// folder of its own starts empty in the copy. ajx never says how to build:
+// folder of its own starts empty in the copy. What is written to (a place to
+// install in, a preset's build folder) stops the start before [[setup]], which
+// would write there already. ajx never says how to build:
 // whatever it said would be wrong for somebody. The Python CLI does the same (waysback.py).
 
 // StartingFile is a starting file that leads back, and what ajx says of it.
@@ -28,6 +30,7 @@ type StartingFile struct {
 	Text  string
 	Stops bool   // no worker starts while the workspace's copy leads there
 	Cured bool   // a [[setup]] command seems to settle it; the run looks again
+	Early bool   // no [[setup]] starts either: it would write there already
 	own   string // a build folder of its own, or a record: the copy starts without what is in it
 	note  string // the one file that is left in it, which says so
 }
@@ -73,8 +76,8 @@ var (
 	// sourceFiles say where a tool takes source from.
 	sourceFiles = regexp.MustCompile(`(?:^|/)(?:go\.mod|go\.work|Cargo\.toml|\.cargo/config(?:\.toml)?|package\.json)$`)
 	// settingFiles can name a folder for a tool, a service or a test.
-	settingFiles = regexp.MustCompile(`(?:^|/)(?:\.env(?:\.[\w.-]+)?|\.envrc|(?:GNUm|[Mm])akefile|(?:docker-)?compose[\w.-]*\.ya?ml|requirements[\w.-]*\.txt|` +
-		`pyproject\.toml|setup\.cfg|tox\.ini|pytest\.ini|CMakeLists\.txt|CMake(?:User)?Presets\.json|(?:build|settings)\.gradle(?:\.kts)?|pom\.xml|tsconfig\.json|\.npmrc)$`)
+	settingFiles = regexp.MustCompile(`(?:^|/)(?:\.env(?:\.[\w.-]+)?|\.envrc|(?:GNUm|[Mm])akefile|(?:docker-)?compose[\w.-]*\.ya?ml|config\.mk|[\w.-]+\.ninja|requirements[\w.-]*\.txt|` +
+		`pyproject\.toml|setup\.cfg|tox\.ini|pytest\.ini|CMakeLists\.txt|[\w.-]*[Pp]resets?[\w.-]*(?:/[\w.-]+)?\.json|(?:build|settings)\.gradle(?:\.kts)?|pom\.xml|tsconfig\.json|\.npmrc)$`)
 )
 
 // StartingFiles names the starting files that lead back to the person's own
@@ -117,10 +120,10 @@ func StartingFileWarnings(sp M) []string {
 	return out
 }
 
-// LeadsBack is why no worker may start in the prepared workspace, and why no
-// check can judge it after the worker, "" for none: what leads to the person's own folder.
-// before: and what takeOut emptied and nobody set up again.
-func LeadsBack(sp M, workspace string, before bool) string {
+// LeadsBack is why nothing may start in the prepared workspace, "" for none: what
+// leads to the person's own folder. next: "setup": only what a command there would
+// write to; "worker": and what takeOut emptied and nobody set up again; "check".
+func LeadsBack(sp M, workspace, next string) string {
 	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
 	if fixture == "" {
 		return ""
@@ -129,11 +132,11 @@ func LeadsBack(sp M, workspace string, before bool) string {
 	b.look(b.root, false)
 	var out []string
 	for _, f := range b.found {
-		if f.Stops {
+		if f.Early || f.Stops && next != "setup" {
 			out = append(out, f.Text)
 		}
 	}
-	if before {
+	if next == "worker" {
 		for _, f := range StartingFiles(sp) {
 			if f.note != "" && strings.HasPrefix(smallText(filepath.Join(b.root, f.note)), emptied) {
 				out = append(out, f.own+" in the workspace is empty: "+strings.TrimPrefix(f.Text, "starting files: "))
@@ -162,7 +165,7 @@ func takeOut(sp M, workspace string) error {
 		if filepath.Base(at) != ".ninja_deps" {
 			err = errors.Join(err, os.Mkdir(at, 0o755))
 		}
-		if note := filepath.Join(workspace, f.note); f.note != "" { // with a name that the tool writes anew, and that is no hindrance to it
+		if note := filepath.Join(workspace, f.note); f.note != "" { // with a name that the tool writes anew when it sets up from nothing
 			err = errors.Join(err, os.MkdirAll(filepath.Dir(note), 0o755), os.WriteFile(note, []byte(emptied+" "+f.own+": it leads to your own folder. Set it up again.\n"), 0o644))
 		}
 		if err != nil {
@@ -245,14 +248,17 @@ func buildMadeAt(place, rel string) (made, here string) {
 	for here != "." && made != "/" && filepath.Base(here) == filepath.Base(made) {
 		made, here = filepath.Dir(made), filepath.Dir(here)
 	}
+	if made == "/" { // of a container, say
+		made = ""
+	}
 	return made, here
 }
 
-// madeWith is the folder at or above place that holds this record too: where the
-// starting files were copied from by hand, with the record.
-func madeWith(place, record string) string {
+// madeWith is the folder at or above place that holds this same record: where the
+// starting files were copied from by hand. A neighbour's own build has another one.
+func madeWith(place, record, text string) string {
 	for ; filepath.IsAbs(place) && place != "/"; place = filepath.Dir(place) {
-		if isFile(filepath.Join(place, record)) {
+		if smallText(filepath.Join(place, record)) == text {
 			return place
 		}
 	}
@@ -330,11 +336,11 @@ func (b *waysBack) build(dir, rel string) bool {
 			made, here = buildMadeAt(at[0], rel)
 		}
 		for i := 0; i < len(more) && len(at) == 0 && made == ""; i++ {
-			made = madeWith(more[i], filepath.Join(rel, tool.file))
+			made = madeWith(more[i], filepath.Join(rel, tool.file), smallText(filepath.Join(dir, tool.file)))
 		}
-		places := slices.Concat(source, at, more)
+		places := slices.Concat(more, source, at)
 		if tool.file == "config.status" {
-			places = slices.Concat(source, more)
+			places = slices.Concat(more, source)
 		}
 		n := slices.IndexFunc(places, func(place string) bool {
 			if here != "." && slices.Contains(more, place) { // beside a library lies what is not its own
@@ -349,15 +355,17 @@ func (b *waysBack) build(dir, rel string) bool {
 		if tool.file == ".ninja_deps" {
 			b.own(file, file, place+leadsThere, "", "")
 			continue
-		} else if !preset && slices.ContainsFunc(b.built, func(above string) bool { return above == "." || above == rel || strings.HasPrefix(rel, above+"/") }) {
-			continue // a part of a build that is named already
+		}
+		part := slices.ContainsFunc(b.built, func(above string) bool { return above == "." || above == rel || strings.HasPrefix(rel, above+"/") })
+		if tool.file == "build.ninja" && part {
+			continue // of a build that is named already
 		} else if preset || tool.file == "build.ninja" {
-			includes, how := "", ""
+			includes, how := "", ", or remove the file first if a tool makes it"
 			if preset {
 				includes, how = "or a file that it includes ", " (${sourceDir}/...)"
 			}
-			b.add(file, regexp.MustCompile(regexp.QuoteMeta(tool.file)), includes+"names "+place+" in full: what is built or installed with it uses your folder",
-				"Write the path as seen from the project"+how+", or change it in the copy with [[setup]]")
+			b.add(file, nil, includes+"names "+place+" in full: what is built or installed with it uses your folder",
+				"Write the path as seen from the project"+how)
 			continue
 		}
 		start, top := "", filepath.Clean(b.typed) // the source as seen from the project
@@ -374,20 +382,28 @@ func (b *waysBack) build(dir, rel string) bool {
 				}
 			}
 		}
-		if rel != "." && start != "" && !inside(start, "/"+rel) {
-			b.own(rel, file, place+leadsThere, dir, strings.Replace(file, "meson-info/meson-info.json", "meson-private/build.dat", 1))
+		linked := here != "." && made != b.fixture // a library behind a link
+		cures := buildTool
+		if n < len(more) || start == "" || linked { // a place to install in, or a source that is not in the project
+			cures = nil
+		}
+		if part && (cures != nil || slices.ContainsFunc(b.found, func(f StartingFile) bool { return f.Early })) {
+			continue // of a build that is named already
+		}
+		if !part && rel != "." && start != "" && !inside(start, "/"+rel) {
+			b.own(rel, file, place+leadsThere, dir, strings.Replace(file, "meson-info/meson-info.json", "meson-private/cmd_line.txt", 1))
 			return true
 		}
 		b.built = append(b.built, rel)
-		if here != "." && made != b.fixture { // a library behind a link
-			b.add(file, buildTool, "leads to "+place+leadsThere, "Remove what the build made in "+at[0]+" first ("+distclean+")")
+		if linked {
+			b.add(file, cures, "leads to "+place+leadsThere, "Remove what the build made in "+at[0]+" first ("+distclean+")")
 			continue
 		}
 		clone := ""
 		if _, err := os.Stat(filepath.Join(top, ".git")); err == nil {
 			clone = " (git clone " + util.ShellQuote(top) + " <new folder> makes one, of what is committed)"
 		}
-		b.add(file, buildTool, "leads to "+place+leadsThere, "What belongs to this build lies among your source, or its source is not in the project, so ajx cannot take it out. "+
+		b.add(file, cures, "leads to "+place+leadsThere, "What belongs to this build lies among your source, or its source is not in the project, so ajx cannot take it out. "+
 			"Set task.fixture_dir to a clean copy of "+top+", or to your folder in one"+clone+", or remove what the build made first ("+distclean+"). "+
 			"A plain cp -r is not clean: it takes the old build along, and that still leads there")
 	}
@@ -399,8 +415,9 @@ func (b *waysBack) cargo(dir, rel string) {
 		if err != nil || !cargoFile.MatchString(filepath.Base(path)) {
 			return nil
 		}
-		for _, m := range cargoPlace.FindAllStringSubmatch(smallText(path), -1) {
-			made := madeWith(m[3], filepath.Join(rel, "CACHEDIR.TAG"))
+		text := smallText(path)
+		for _, m := range cargoPlace.FindAllStringSubmatch(text, -1) {
+			made := madeWith(m[3], filepath.Join(rel, strings.TrimPrefix(path, dir)), text)
 			its := inside(Resolve(m[3]), Resolve(filepath.Join(b.fixture, rel))) || made != "" && inside(Resolve(m[3]), Resolve(filepath.Join(made, rel)))
 			if m[2] != "warning" && b.persons(m[3], made) && (m[1] != "" || !its) {
 				b.own(rel, rel, m[3]+leadsThere, dir, "")
@@ -426,8 +443,7 @@ func (b *waysBack) own(thing, file, place, dir, note string) {
 			also += ", " + name
 		}
 	}
-	mine := also != ""
-	if mine {
+	if also != "" {
 		also = ", so also without " + also[2:] + " (if one is yours, keep it elsewhere in the project)"
 	}
 	then := "the tool makes it again by itself"
@@ -438,15 +454,16 @@ func (b *waysBack) own(thing, file, place, dir, note string) {
 	if strings.HasPrefix(thing, "-") { // no option
 		named = "./" + thing
 	}
-	b.add(file, buildTool, "leads to "+place, "The copy starts without what is in "+thing+also+". Add a [[setup]] with run = "+
+	// Who removes it all knows that it is gone; to anybody else it is said.
+	b.add(file, regexp.MustCompile(`\brm\s+-\w*[rR][^;&|]*`+regexp.QuoteMeta(thing)+`(?:/\*|/?["']?(?:\s|[;&|]|$))`), "leads to "+place, "The copy starts without what is in "+thing+also+". Add a [[setup]] with run = "+
 		tomlText("rm -rf "+util.ShellQuote(named))+", then "+then)
 	f := &b.found[len(b.found)-1]
-	f.own, f.note, f.Cured = thing, note, f.Cured && !mine // what may be the person's is always said
+	f.own, f.note = thing, note
 }
 
 // names: a file that names the person's folder by its full path.
 func (b *waysBack) names(path, rel string) {
-	for dir := filepath.Dir(path); (strings.EqualFold(filepath.Base(rel), "makefile") || filepath.Base(rel) == "build.ninja") && inside(dir, b.root); dir = filepath.Dir(dir) {
+	for dir := filepath.Dir(path); (strings.EqualFold(filepath.Base(rel), "makefile") || strings.HasSuffix(rel, ".ninja")) && inside(dir, b.root); dir = filepath.Dir(dir) {
 		if isFile(filepath.Join(dir, "CMakeCache.txt")) || isFile(filepath.Join(dir, "config.status")) {
 			return // written by the build tool, which is looked at for itself
 		}
@@ -455,6 +472,9 @@ func (b *waysBack) names(path, rel string) {
 		return
 	}
 	text := smallText(path)
+	if strings.HasSuffix(rel, ".ninja") {
+		text = strings.ReplaceAll(text, "$ ", " ") // as ninja writes a space in a name
+	}
 	for _, folder := range util.Uniq([]string{b.fixture, filepath.Clean(b.typed)}) {
 		if folder == "/" || !strings.Contains(text, folder) {
 			continue
@@ -526,18 +546,21 @@ func (b *waysBack) cures(command *regexp.Regexp) bool {
 	return false
 }
 
+// add: cures: the commands that may settle it; nil: none may start.
 func (b *waysBack) add(file string, cures *regexp.Regexp, why, cure string) {
-	f := StartingFile{File: file, Stops: true}
+	f := StartingFile{File: file, Stops: true, Early: cures == nil}
 	if b.copied {
 		f.Text = file + " in the workspace " + why + ". " + cure
 		b.found = append(b.found, f)
 		return
 	}
 	then := "ajx starts no worker with it"
-	if len(b.setup) > 0 {
+	if f.Early && len(b.setup) > 0 {
+		then = "ajx starts no worker with it, and no [[setup]], which could write there"
+	} else if len(b.setup) > 0 {
 		then = "ajx looks again after [[setup]], and stops before the worker starts if it still leads there"
 	}
-	f.Cured = b.cures(cures)
+	f.Cured = !f.Early && b.cures(cures)
 	f.Text = "starting files: " + file + " " + why + ". " + then + ". " + cure
 	b.found = append(b.found, f)
 }
