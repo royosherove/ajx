@@ -166,24 +166,20 @@ starts with the name of an agent or a cloud (`CLAUDE`, `CODEX`, `AWS_`, ...).
 What `[env]` of the trial sets stays as written, with a warning; so does what the
 shell's own startup files set again for the worker. Dependency lists that a
 compiler wrote (`.d` files) with full paths name the workspace's files.
-Some files hold the full path of the user's folder and AJX cannot settle them:
-a build folder of CMake, or of `configure` started by its full path, and a
-full path into the fixture in `go.mod`, `go.work`, `Cargo.toml`,
-`.cargo/config.toml` or `package.json` (`file:`). A build there compiles the
-user's source and can write into it. `validate`, `doctor` and the start of a run
-name the file and a `[[setup]]` command that cures it; it removes only what the
-build tool wrote. AJX looks again after `[[setup]]` and starts no worker while
-the workspace still leads there. Without a `[[setup]]` doctor says NOT READY and
-`run` refuses (exit 2). A Meson build folder is refused in the same way
-when any command of the trial (`[[preflight]]`, `[[setup]]`, `[[verify]]`,
-`[[teardown]]`, an adapter) holds the word `meson`, `ninja` or `samu`, the name of
-that folder or of a `run_target`: AJX does not read what the command does with it.
-Give each printed cure its own `[[setup]]`, before any command that uses the
-folder; `rm -rf` of the folder counts too. Without such a word there is a
-warning, and AJX looks after each check: when a script ran the tests or an
-install in that folder, or made Meson set it up again for the user's source, the
-answer is "could not check", never passed or failed. A script that runs
-`meson configure` there can still change the user's build folder. Any other text file of the fixture that names its
+A build folder that CMake, Meson, or `configure` started by its full path made
+in the user's folder keeps that path: a build or test in a copy of it would use
+the user's files and could change them. AJX therefore takes out of the copy what
+leads there (caches and generated files; never a file the user wrote), and starts
+no worker until the folder is set up again in the copy or is gone. `validate`,
+`doctor` and the start of a run name it with two `[[setup]]` commands to choose
+from: one sets it up again (`meson setup build .`, `cmake -S . -B build`; add the
+options you use), one leaves the folder out of the copy (`rm -rf build`, with the
+files the user wrote in it). Both touch only the copy. A setup of your own passes
+too: AJX looks at the folder after `[[setup]]`, not at the command. Without a
+`[[setup]]` doctor says NOT READY and `run` refuses (exit 2).
+A full path into the fixture in `go.mod`, `go.work`, `Cargo.toml`,
+`.cargo/config.toml` or `package.json` (`file:`) stops the start in the same way,
+until a `[[setup]]` changes it in the copy. Any other text file of the fixture that names its
 folder in full (`.env`, a compose file, a script), an editable install of a
 folder outside the fixture, and an active environment outside it that has the
 project installed in editable mode, get a warning only. So do a command on the `PATH`

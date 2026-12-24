@@ -102,9 +102,9 @@ func CheckStart(sp M, o MatrixOpts) error {
 			found = append(found, "cell "+id+": "+strings.Join(problems, "; "))
 		}
 	}
-	if begins {
+	if begins && len(util.List(sp["setup"])) == 0 { // else asked again after it, in prepare
 		for _, f := range spec.StartingFiles(sp) {
-			if f.Stops && (f.Early || len(util.List(sp["setup"])) == 0) { // else asked again after [[setup]], in prepare
+			if f.Stops {
 				found = append(found, f.Text)
 			}
 		}

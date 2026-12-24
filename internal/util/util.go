@@ -277,11 +277,3 @@ func FileID(path string) (dev, ino string) {
 	}
 	return fmt.Sprint(st.Dev), fmt.Sprint(st.Ino)
 }
-
-// ChangeTime is when a file was last written or renamed: no program can set it, unlike the time it shows.
-func ChangeTime(st os.FileInfo) time.Time {
-	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
-		return changeTime(sys)
-	}
-	return st.ModTime()
-}

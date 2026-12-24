@@ -107,7 +107,7 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 			if len(found) != len(c.Expect) {
 				t.Fatalf("found %+v", found)
 			}
-			back := LeadsBack(sp, filepath.Join(root, "ws"))
+			back := LeadsBack(sp, filepath.Join(root, "ws"), true)
 			stops := false
 			for i, want := range c.Expect {
 				if found[i].File != fill(want.File) || found[i].Stops != want.Stops || found[i].Cured != want.Cured {
@@ -143,41 +143,79 @@ func TestABuildFolderMadeInTheWorkspaceIsItsOwn(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if why := LeadsBack(util.M{"task": util.M{"fixture_dir": root + "/proj"}}, ws); why != "" {
+	if why := LeadsBack(util.M{"task": util.M{"fixture_dir": root + "/proj"}}, ws, true); why != "" {
 		t.Error(why)
 	}
 }
 
-// A log of `meson test` that a check wrote in a build folder made for the person's folder shows that it used the programs there.
-func TestATestLogInThePersonsBuildFolderIsNoVerdict(t *testing.T) {
-	root := Resolve(t.TempDir())
-	info := `{"directories": {"source": "` + root + `/proj", "build": "` + root + `/proj/build"}}`
-	for name, text := range map[string]string{"proj/build/meson-info/meson-info.json": info, "ws/build/meson-info/meson-info.json": info,
-		"ws/build/meson-logs/mine.txt": "", "ws/notes": root + "/proj"} {
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	sp := M{"path": root + "/trial.toml", "task": M{"fixture_dir": root + "/proj"}} // the trial is beside the project
-	if used := UsedPersons(sp, root+"/ws", time.Now().Add(time.Minute)); used != "" {
-		t.Errorf("an old log counts: %s", used)
-	}
-	if used := UsedPersons(sp, root+"/ws", time.Now().Add(-time.Minute)); !strings.Contains(used, "`meson test` or `meson install` in build,") {
-		t.Errorf("not seen: %q", used)
-	}
-	if err := os.WriteFile(root+"/ws/build/meson-info/meson-info.json", []byte(strings.ReplaceAll(info, "/proj/build", "/ws/build")), 0o644); err != nil {
+// ajx takes out of the copy of a build folder what leads to the person's, and
+// nothing that a person wrote. Then the folder must be set up again or be gone, by whatever command.
+func TestACopiedBuildFolderIsClearedAndMustBeSetUpAgain(t *testing.T) {
+	data, err := os.ReadFile("../../skills/ajx/tests/fixtures/cleared.json")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if used := UsedPersons(sp, root+"/ws", time.Now().Add(time.Minute)); !strings.HasPrefix(used, "a check changed it: build/meson-info/meson-info.json in the workspace was made for") {
-		t.Errorf("a build set up again for the person's source is not seen: %q", used)
+	var shared struct {
+		Cases []struct {
+			Name                 string
+			Files, Again         map[string]string
+			Stay, Cleared, Names []string
+		}
 	}
-	if err := os.WriteFile(root+"/ws/build/meson-info/meson-info.json", []byte(strings.ReplaceAll(info, "/proj", "/ws")), 0o644); err != nil {
+	if err := json.Unmarshal(data, &shared); err != nil {
 		t.Fatal(err)
 	}
-	if used := UsedPersons(sp, root+"/ws", time.Now().Add(-time.Minute)); used != "" {
-		t.Errorf("the workspace's own build folder counts: %s", used)
+	for _, c := range shared.Cases {
+		t.Run(c.Name, func(t *testing.T) {
+			root := Resolve(t.TempDir())
+			fill := strings.NewReplacer("@P@", root+"/proj", "@W@", root+"/ws").Replace
+			write := func(tree, name, text string) {
+				path := filepath.Join(root, tree, name)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(fill(text)), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for name, text := range c.Files {
+				write("proj", name, text)
+				write("ws", name, text)
+			}
+			sp := M{"task": M{"fixture_dir": root + "/proj"}}
+			if err := OwnCopy(sp, root+"/ws", true); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range append(c.Stay, c.Cleared...) {
+				_, err := os.Lstat(filepath.Join(root, "ws", name))
+				if gone := err != nil; gone != util.Contains(c.Cleared, name) {
+					t.Errorf("%s: gone %v", name, gone)
+				}
+				if _, err := os.Lstat(filepath.Join(root, "proj", name)); err != nil {
+					t.Errorf("the person's own: %v", err)
+				}
+			}
+			why := LeadsBack(sp, root+"/ws", true)
+			for _, name := range c.Names {
+				if !strings.Contains(why, name+" in the workspace was made for ") || !strings.Contains(why, "no [[setup]] set the folder up again") {
+					t.Errorf("%s is not named: %q", name, why)
+				}
+			}
+			if why := LeadsBack(sp, root+"/ws", false); why != "" {
+				t.Errorf("after the worker: %s", why)
+			}
+			for name, text := range c.Again { // set up again; "" : the folder is gone
+				if text == "" {
+					if err := os.RemoveAll(filepath.Join(root, "ws", name)); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					write("ws", name, text)
+				}
+			}
+			if why := LeadsBack(sp, root+"/ws", true); why != "" {
+				t.Errorf("set up again: %s", why)
+			}
+		})
 	}
 }

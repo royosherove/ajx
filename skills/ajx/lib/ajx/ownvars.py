@@ -109,7 +109,7 @@ class PathMap:
                     out, last = out + text[last:i] + self.workspace, end
             text = out + text[last:]
         # By way of a link: another name of the same folder.
-        return FULL_PATH.sub(lambda m: m[0] if m[2].startswith(tuple(self.folders)) else m[1] + (self.copied(m[2]) or m[2]), text)
+        return FULL_PATH.sub(lambda m: m[0] if any(m[2].startswith(f) and PATH_END.match(m[2], len(f)) for f in self.folders) else m[1] + (self.copied(m[2]) or m[2]), text)
 
 
 def _clean(path):

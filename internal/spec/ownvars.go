@@ -164,7 +164,8 @@ func (m pathMap) within(text string, later bool) string {
 	for _, at := range fullPath.FindAllStringSubmatchIndex(text, -1) {
 		settled := false
 		for _, folder := range m.folders {
-			settled = settled || strings.HasPrefix(text[at[4]:], folder)
+			rest, ok := strings.CutPrefix(text[at[4]:], folder)
+			settled = settled || ok && pathEnd.MatchString(rest)
 		}
 		if own := m.copied(text[at[4]:at[5]]); own != "" && !settled {
 			out, last = out+text[last:at[4]]+own, at[5]

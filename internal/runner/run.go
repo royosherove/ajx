@@ -951,7 +951,7 @@ func (r *Run) stagePrepare() error {
 	if len(setupResults) > 0 {
 		setupDone()
 	}
-	if why := spec.LeadsBack(r.Spec, ctx.Workspace); why != "" {
+	if why := spec.LeadsBack(r.Spec, ctx.Workspace, true); why != "" {
 		return runtimeErr("%s; the worker was not started", why)
 	}
 	var probes M
@@ -1307,8 +1307,8 @@ func (r *Run) stageVerify() (err error) {
 	results := []M{}
 	started := util.Now()
 	unknown := util.S(util.Get(r.State, "execute", "runner_problem")) // no end of the worker: nothing to judge
-	if unknown == "" { // a Meson build folder goes back to its source when meson.build changes
-		unknown = spec.LeadsBack(r.Spec, ctx.Workspace)
+	if unknown == "" {
+		unknown = spec.LeadsBack(r.Spec, ctx.Workspace, false)
 	}
 	for i, check := range util.Maps(r.Spec["verify"]) {
 		settled := len(first) > 0 && !noVerdict(first[i])
@@ -1340,12 +1340,7 @@ func (r *Run) stageVerify() (err error) {
 				return err
 			}
 			before, asked = r.ports(check), true
-			begun := time.Now()
 			res, err = runCheck(plug, check, ctx)
-			if used := spec.UsedPersons(r.Spec, ctx.Workspace, begun); err == nil && used != "" && res != nil && !util.Truthy(res["not_made"]) {
-				res["passed"], res["not_made"], res["detail"] = false, true, "could not check: "+used
-				r.Log(fmt.Sprintf("[%s] could not check %s: %s", r.RunID, PyRepr(check["name"]), used))
-			}
 			if util.Interrupted(err) || r.interrupted() {
 				return util.ErrInterrupted
 			}

@@ -2041,7 +2041,7 @@ class Run(held_sign_in.Holder):
             if not missing:
                 self._note_sign_ins(places)
         write_record(self.run_dir / "setup.json", setup_results)
-        if why := waysback.leads_back(self.spec, ctx["workspace"]):
+        if why := waysback.leads_back(self.spec, ctx["workspace"], True):
             raise RuntimeError(f"{why}; the worker was not started")
         if self.environment_profile:
             report = self.state.get("environment_report") or {}
@@ -2297,7 +2297,7 @@ class Run(held_sign_in.Holder):
         first, refusal = self._check_again()
         if refusal:
             raise RuntimeError(refusal)
-        leads_back = waysback.leads_back(self.spec, ctx["workspace"])  # a Meson build folder does when meson.build changes
+        leads_back = waysback.leads_back(self.spec, ctx["workspace"], False)
         for i, check in enumerate(self.spec["verify"]):
             settled = first and not _no_verdict(first[i])
             if settled and not first[i].get("left_running"):
@@ -2320,12 +2320,9 @@ class Run(held_sign_in.Holder):
                 res = {"passed": False, "detail": "not run: the worker removed its workspace"}
             else:
                 self._files_gone(ctx, NO_VERDICT)
-                before, asked, begun = self._ports(check), True, time.time_ns()
+                before, asked = self._ports(check), True
                 try:
                     res = plugin.run(check, ctx)
-                    if not res.get("not_made") and (used := waysback.used_persons(self.spec, ctx["workspace"], begun)):
-                        res = {**res, "passed": False, "not_made": True, "detail": f"could not check: {used}"}
-                        self.log(f"[{self.run_id}] could not check {check['name']!r}: {used}")
                 except Exception as exc:  # noqa: BLE001
                     res = {"passed": False, "detail": f"check crashed: {known_values.error(exc)}"}
                     if self.environment_profile and isinstance(exc, (environments.EnvironmentError, ValueError)):
@@ -4181,8 +4178,8 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
             problems += specmod.missing_mounts(spec, cell)
         if problems:
             found.append(f"cell {cell['id']}: {'; '.join(problems)}")
-    if begins:   # with a [[setup]] most are asked again after it, in prepare
-        found += [f.text for f in waysback.starting_files(spec) if f.stops and (f.early or not spec["setup"])]
+    if begins and not spec["setup"]:   # else asked again after it, in prepare
+        found += [f.text for f in waysback.starting_files(spec) if f.stops]
     if found:
         raise specmod.SpecError("; ".join(sorted(set(found))))
 

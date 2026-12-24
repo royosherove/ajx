@@ -38,6 +38,9 @@ def own_copy(spec, workspace, links=True, rest=True):
     fixture = spec["task"].get("fixture_dir")
     if fixture:
         _OwnCopy(os.path.realpath(fixture), os.path.realpath(workspace), os.path.normpath(fixture), links, rest).walk()
+        if rest:
+            from . import waysback  # it imports this module
+            waysback.clear_builds(spec, workspace)
 
 
 class _OwnCopy:
