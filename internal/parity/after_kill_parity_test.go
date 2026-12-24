@@ -173,15 +173,25 @@ func TestParityTaskTimeWhenTheStopIsCut(t *testing.T) {
 		t.Run(first, func(t *testing.T) {
 			t.Parallel()
 			// The worker ends at once when it is asked, what it started does not.
-			dir := printedTrial(t, `(trap "" TERM; echo $$ > HERE/worker.pid; while :; do sleep 0.1; done) & trap "echo > HERE/asked; exit 1" TERM; while :; do sleep 0.1; done`, "true", "true", "")
+			dir := printedTrial(t, `trap 'echo > HERE/asked; exit 1' TERM; (trap "" TERM; echo $$ > HERE/worker.pid; while :; do sleep 0.1; done) & while :; do sleep 0.1; done`, "true", "true", "")
 			worker := killedCommand(t, dir, append(ajxArgv(first), "run", "trial.toml", "--no-synthesis")...)
 			defer func() { _ = syscall.Kill(worker, syscall.SIGKILL) }()
 			end := exec.Command(ajxArgv("go")[0], "run", "trial.toml", "--end-left-worker")
-			end.Dir, end.Env = dir, env()
+			said, err := os.Create(dir + "said")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer said.Close()
+			end.Dir, end.Env, end.Stdout, end.Stderr = dir, env(), said, said
 			if err := end.Start(); err != nil {
 				t.Fatal(err)
 			}
-			appears(t, dir+"asked")
+			for i := 0; i < 400 && !here(dir+"asked"); i++ {
+				time.Sleep(25 * time.Millisecond)
+			}
+			if !here(dir + "asked") {
+				t.Fatalf("the worker was not asked to end\n%s\n%s", readFile(dir+"said"), readFile(dir+"own/runs/a-r1/execute.process.json"))
+			}
 			time.Sleep(300 * time.Millisecond)
 			_, _ = end.Process.Kill(), end.Wait()
 			time.Sleep(3 * time.Second)
