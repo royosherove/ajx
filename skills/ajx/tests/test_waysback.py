@@ -94,7 +94,7 @@ class WaysBackTests(unittest.TestCase):
     def test_a_build_folder_stops_the_attempt_until_setup_makes_a_new_one(self):
         self.write("proj/build/CMakeCache.txt", "CMAKE_CACHEFILE_DIR:INTERNAL=@P@/build\nCMAKE_HOME_DIRECTORY:INTERNAL=@P@\n")
         self.write("trial/task-prompt.md", "x\n")
-        toml = ('[trial]\nid = "t"\nproduct = "p"\nworkspace_root = "../ws"\n[task]\nprompt_file = "task-prompt.md"\nfixture_dir = "../proj"\n'
+        toml = (f'[trial]\nid = "t"\nproduct = "p"\nworkspace_root = "{self.root}/ws"\n[task]\nprompt_file = "task-prompt.md"\nfixture_dir = "../proj"\n'
                 '[[verify]]\nname = "c"\nrun = "test -e started"\n[adapters.sh1]\nversion = ["true"]\n'
                 'execute = ["/bin/sh", "-c", "touch started"]\n[[cells]]\nid = "a"\nharness = "sh1"\n')
         self.write("trial/trial.toml", toml)
@@ -165,6 +165,39 @@ class WaysBackTests(unittest.TestCase):
                 self.assertFalse(state["setup_started"])
                 self.assertEqual(here(), before)
                 self.doCleanups()
+
+    def test_a_teardown_that_nothing_owes_or_that_leads_back_starts_no_command(self):
+        for case in SHARED["teardowns"]:
+            name, files, more, worker, steps = (case[key] for key in ("name", "files", "more", "worker", "steps"))
+            with self.subTest(name):
+                self.setUp()
+                for file, text in {**files, "keep": ""}.items():
+                    self.write(f"proj/{file}", text)
+                self.write("trial/task-prompt.md", "x\n")
+                self.write("trial/trial.toml", (
+                    f'[trial]\nid = "t"\nproduct = "p"\nworkspace_root = "{self.root}/ws"\n[task]\nprompt_file = "task-prompt.md"\nfixture_dir = "../proj"\n{more}'
+                    f'[[teardown]]\nrun = "echo x >> {self.root}/cleaned"\n[[verify]]\nname = "c"\nrun = "true"\n'
+                    f'[adapters.sh1]\nversion = ["true"]\nexecute = ["/bin/sh", "-c", {json.dumps(self.fill(worker))}]\n[[cells]]\nid = "a"\nharness = "sh1"\n'))
+                spec = specmod.load(str(self.root / "trial/trial.toml"))
+                for stages, times, status, why in steps:
+                    if not stages:   # the person sets it right
+                        next(self.root.glob("ws/**/b/CMakeCache.txt")).unlink()
+                    runner.Run(spec, spec["cells"][0], 1, lambda line: None).go((stages or "teardown").split(","))
+                    state = json.loads(next(self.root.rglob("state.json")).read_text())
+                    cleaned = self.root / "cleaned"
+                    self.assertEqual(len(cleaned.read_text().split()) if cleaned.exists() else 0, times, stages)
+                    self.assertEqual((state.get("teardown") or {}).get("status"), status, stages)
+                    said = state["stages"].get("teardown", {}).get("error") or ""
+                    self.assertTrue(self.fill(why) in said and bool(why) == bool(said), said)
+                self.doCleanups()
+
+    def test_an_archived_workspace_does_not_lead_to_where_it_was(self):
+        for name, place in (("a", "ws/1"), ("b", "ws/lib")):
+            self.write(f"archived/{name}/CMakeCache.txt", f"CMAKE_CACHEFILE_DIR:INTERNAL=@P@/{place}/b\nCMAKE_HOME_DIRECTORY:INTERNAL=@P@/{place}\n")
+        self.write("proj/ws/lib/x", "")
+        spec = {"task": {"fixture_dir": str(self.root / "proj")}, "setup": []}
+        self.assertEqual(waysback.leads_back(spec, self.root / "archived/a", "teardown", str(self.root / "proj/ws/1")), "")
+        self.assertIn("leads to", waysback.leads_back(spec, self.root / "archived/b", "teardown", str(self.root / "proj/ws/1")))
 
     def test_a_file_check_follows_the_links_of_the_starting_files(self):
         self.write("far/out.txt", "text")

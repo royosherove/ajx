@@ -701,6 +701,9 @@ func (r *Run) stagePrepare() error {
 	if err := r.watchSignIns(); err != nil {
 		return err
 	}
+	if _, known := r.State["setup_started"]; !known {
+		r.State["commands_started"] = false // its absence marks an older ajx
+	}
 	if !r.setupStarted() {
 		r.State["setup_started"] = false // on record: until it is true, this attempt can be prepared again
 	}
@@ -836,7 +839,7 @@ func (r *Run) stagePrepare() error {
 		if err != nil {
 			return err
 		}
-		r.State["environment"] = planned
+		r.State["environment"], r.State["commands_started"] = planned, true
 		if err := r.save(); err != nil { // Durable ownership intent precedes any backend side effect.
 			return err
 		}
@@ -903,6 +906,10 @@ func (r *Run) stagePrepare() error {
 	ctx.CheckEnv = util.MergeEnv(ctx.CheckEnv, map[string]string{util.CheckMark: util.SetupMark})
 	if pre := util.Maps(r.Spec["preflight"]); len(pre) > 0 {
 		// Same shell and env as verify/teardown: a run that cannot clean up never starts.
+		r.State["commands_started"] = true
+		if err := r.save(); err != nil {
+			return err
+		}
 		var interruptedCmd bool
 		preflight, err := envcheck.RunPreflight(ctx.Context(), pre, ctx.Workspace, r.shellEnv(ctx), envcheck.PreflightOpts{
 			StopOnFailure: true,
@@ -956,7 +963,7 @@ func (r *Run) stagePrepare() error {
 	for _, cmd := range util.Maps(r.Spec["setup"]) {
 		// A setup command can mutate resources before it fails or AJX dies.
 		// Persist that cleanup is owed before invoking the first command.
-		r.State["setup_started"] = true
+		r.State["setup_started"], r.State["commands_started"] = true, true
 		if err := r.save(); err != nil {
 			return err
 		}
@@ -1690,6 +1697,12 @@ func (r *Run) stageTeardown() (err error) {
 		r.Log(fmt.Sprintf("[%s] cleanup is confirmed by hand (--cleaned-by-hand): no command ran", r.RunID))
 		return r.save()
 	}
+	if len(teardown) > 0 && r.State["commands_started"] == false && r.Status("prepare") == "error" &&
+		!r.setupStarted() && !exists(filepath.Join(r.RunDir, "preflight.json")) { // by an older ajx since
+		r.State["teardown"] = M{"status": "ok", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}}
+		r.Log(fmt.Sprintf("[%s] no command of this attempt was started, so there is nothing to clean up: no [[teardown]] command ran", r.RunID))
+		return r.save()
+	}
 	beside := r.strays() // the stopped commands that run beside this cleanup
 	note := func() {
 		if len(owed) > 0 {
@@ -1749,6 +1762,15 @@ func (r *Run) stageTeardown() (err error) {
 	ran := exists(ctx.Workspace)
 	if r.lost(ctx.Workspace) && ran {
 		r.State["files_gone"] = "for good" // what is in the folder from now on is not the worker's
+	}
+	why := "" // the cleanup that belongs to a run goes on as ever: nobody is there to ask
+	if ran && len(teardown) > 0 && CleanupOnly(r.wanted) {
+		why = spec.LeadsBack(r.Spec, ctx.Workspace, "teardown", util.S(util.Get(r.State, "paths", "workspace")))
+	}
+	if why != "" {
+		return runtimeErr("%s; no [[teardown]] command was started, and what the task created may still exist. Set that right in %s, then "+
+			"`ajx run <trial> --runs %s --stages %s`. Or remove yourself what was made, and add --cleaned-by-hand to that command",
+			why, ctx.Workspace, r.RunID, retry)
 	}
 	if ran {
 		// the record of an earlier attempt is replaced only once this one really starts
