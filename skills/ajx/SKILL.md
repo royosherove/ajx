@@ -177,10 +177,11 @@ the workspace still leads there. Without a `[[setup]]` doctor says NOT READY and
 `run` refuses (exit 2). A Meson build folder gets a warning with the same kind of
 cure: a plain build in the copy is right until `meson.build` or an option
 changes, but `meson test` and `meson install` use the user's programs. When a
-command of the trial runs one of these, or the build itself runs something by its
+command of the trial runs one of these there, or the build itself runs something by its
 full path (a `custom_target` with `files()`), it is refused like CMake.
 After the worker AJX looks again, and after each check: when the check ran one of
-these from a script, in a build folder made for the user's folder, the answer is
+these from a script, in a build folder made for the user's folder, or made Meson
+set that folder up again for the user's source, the answer is
 "could not check", never passed or failed. Any other text file of the fixture that names its
 folder in full (`.env`, a compose file, a script), an editable install of a
 folder outside the fixture, and an active environment outside it that has the

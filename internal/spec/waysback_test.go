@@ -162,6 +162,12 @@ func TestATestLogInThePersonsBuildFolderIsNoVerdict(t *testing.T) {
 	if used := UsedPersons(sp, root+"/ws", time.Now().Add(-time.Minute)); !strings.Contains(used, "`meson test` or `meson install` in build,") {
 		t.Errorf("not seen: %q", used)
 	}
+	if err := os.WriteFile(root+"/ws/build/meson-info/meson-info.json", []byte(strings.ReplaceAll(info, "/proj/build", "/ws/build")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if used := UsedPersons(sp, root+"/ws", time.Now().Add(time.Minute)); !strings.HasPrefix(used, "a check changed it: build/meson-info/meson-info.json in the workspace was made for") {
+		t.Errorf("a build set up again for the person's source is not seen: %q", used)
+	}
 	if err := os.WriteFile(root+"/ws/build/meson-info/meson-info.json", []byte(strings.ReplaceAll(info, "/proj", "/ws")), 0o644); err != nil {
 		t.Fatal(err)
 	}

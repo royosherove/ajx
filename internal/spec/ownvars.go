@@ -44,7 +44,8 @@ func besides(folders []string) []string {
 		_ = dir.Close()
 		for _, name := range names {
 			if base := filepath.Base(folder); name != base && strings.HasPrefix(name, base) {
-				out = append(out, filepath.Join(filepath.Dir(folder), name))
+				path := filepath.Join(filepath.Dir(folder), name)
+				out = append(out, path, strings.ReplaceAll(path, " ", `\ `))
 			}
 		}
 	}

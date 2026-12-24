@@ -37,7 +37,8 @@ def besides(folders):
             names = os.listdir(parent)
         except OSError:
             continue  # what cannot be listed is not known
-        out += [os.path.join(parent, name) for name in names if name != base and name.startswith(base)]
+        paths = [os.path.join(parent, name) for name in names if name != base and name.startswith(base)]
+        out += [*paths, *(path.replace(" ", "\\ ") for path in paths)]
     return out
 
 

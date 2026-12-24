@@ -94,6 +94,8 @@ class WaysBackTests(unittest.TestCase):
         spec, now = {"path": str(self.root / "trial.toml"), "task": {"fixture_dir": str(self.root / "proj")}}, time.time_ns()
         self.assertEqual(waysback.used_persons(spec, self.root / "ws", now + 60 * 10**9), "")
         self.assertIn("`meson test` or `meson install` in build,", waysback.used_persons(spec, self.root / "ws", now - 60 * 10**9))
+        self.write("ws/build/meson-info/meson-info.json", info.replace("@P@/build", str(self.root / "ws/build")))
+        self.assertRegex(waysback.used_persons(spec, self.root / "ws", now + 60 * 10**9), "^a check changed it: build/meson-info/meson-info.json in the workspace was made for")
         self.write("ws/build/meson-info/meson-info.json", info.replace("@P@", str(self.root / "ws")))
         self.assertEqual(waysback.used_persons(spec, self.root / "ws", now - 60 * 10**9), "")
 
