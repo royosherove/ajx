@@ -28,7 +28,7 @@ class WaysBackTests(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
 
     def fill(self, text):
-        for name, folder in (("@P@", "proj"), ("@OLD@", "old"), ("@FAR@", "far")):
+        for name, folder in (("@P@", "proj"), ("@OLD@", "old"), ("@FAR@", "far"), ("@ROOT@", "")):
             text = text.replace(name, str(self.root / folder))
         return text
 
@@ -78,11 +78,10 @@ class WaysBackTests(unittest.TestCase):
                     for words in want["words"]:
                         self.assertIn(self.fill(words), f.text)
                     if own := want.get("own"):
-                        if (ws / own).is_dir():
-                            self.assertEqual(os.listdir(ws / own), [])
-                            self.assertIn(f"{own} in the workspace is empty: ", back)
-                            (ws / own).rmdir()
-                        self.assertFalse((ws / own).exists())
+                        left = [str(p.relative_to(ws)) for p in (ws / own).rglob("*") if p.is_file()]
+                        self.assertEqual(left, [want["note"]] if "note" in want else [])
+                        self.assertEqual(f"{own} in the workspace is empty: " in back, "note" in want)
+                        shutil.rmtree(ws / own, ignore_errors=True)
                         self.assertNotIn(f"{own} in", waysback.leads_back(spec, ws, True))
                     elif want["stops"]:
                         self.assertIn(want["file"] + " in the workspace", back)
@@ -114,7 +113,7 @@ class WaysBackTests(unittest.TestCase):
 
     def test_the_setups_that_ajx_printed_before_go_on_working(self):
         """What main printed as cures until now stands in people's own [[setup]]: word for word, through the whole run."""
-        self.assertEqual(len(SHARED["setups"]), 5)
+        self.assertEqual(len(SHARED["setups"]), 11)
         for case in SHARED["setups"]:
             with self.subTest(case["run"]):
                 self.setUp()
@@ -130,8 +129,11 @@ class WaysBackTests(unittest.TestCase):
                     f'[trial]\nid = "t"\nproduct = "p"\nworkspace_root = "{self.root}/ws"\n[task]\nprompt_file = "task-prompt.md"\nfixture_dir = "../proj"\n'
                     f'[[setup]]\nrun = "{case["run"]}"\n[[verify]]\nname = "c"\nrun = "test -e started"\n[adapters.sh1]\nversion = ["true"]\n'
                     'execute = ["/bin/sh", "-c", "touch started"]\n[[cells]]\nid = "a"\nharness = "sh1"\n'))
-                self.assertNotIn("WARNING starting files", self.ajx("validate")[1])
+                self.assertEqual("WARNING starting files" in self.ajx("validate")[1], "stops" in case)
                 code, said = self.ajx("run")
+                if "stops" in case:
+                    self.assertRegex(said, "prepare failed: build in the workspace is empty")
+                    continue
                 self.assertEqual(code, 0, said)
                 self.assertRegex(said, r"(?m)^a-r1 .*succeeded")
 

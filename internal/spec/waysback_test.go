@@ -26,7 +26,8 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 			Links  map[string]string
 			Active bool
 			Expect []struct {
-				File, Own    string
+				File         string
+				Own, Note    string
 				Stops, Cured bool
 				Words        []string
 			}
@@ -38,7 +39,7 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 	for _, c := range shared.Cases {
 		t.Run(c.Name, func(t *testing.T) {
 			root := Resolve(t.TempDir())
-			fill := strings.NewReplacer("@P@", root+"/proj", "@OLD@", root+"/old", "@FAR@", root+"/far").Replace
+			fill := strings.NewReplacer("@P@", root+"/proj", "@OLD@", root+"/old", "@FAR@", root+"/far", "@ROOT@", root).Replace
 			write := func(path, text string) {
 				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 					t.Fatal(err)
@@ -99,12 +100,18 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 				stops = stops || want.Stops
 				named := want.File + " in the workspace"
 				if want.Own != "" {
-					named = want.Own + " in the workspace is empty: "
-					entries, _ := os.ReadDir(filepath.Join(ws, want.Own))
-					if gone := !isDir(filepath.Join(ws, want.Own)); len(entries) > 0 || isFile(filepath.Join(ws, want.Own)) {
-						t.Errorf("the copy still holds what is in %s", want.Own)
-					} else if gone {
-						named = "" // a file
+					var left []string
+					_ = filepath.WalkDir(filepath.Join(ws, want.Own), func(path string, d os.DirEntry, err error) error {
+						if err == nil && !d.IsDir() {
+							left = append(left, strings.TrimPrefix(path, ws+"/"))
+						}
+						return nil
+					})
+					if named = want.Own + " in the workspace is empty: "; want.Note == "" { // the tool makes it again by itself
+						named = ""
+					}
+					if strings.Join(left, " ") != want.Note {
+						t.Errorf("the copy of %s holds %q, not %q", want.Own, left, want.Note)
 					}
 					if err := os.RemoveAll(filepath.Join(ws, want.Own)); err != nil {
 						t.Fatal(err)
@@ -152,13 +159,14 @@ func TestTheSetupsThatAjxPrintedBeforeGoOnWorking(t *testing.T) {
 		Setups []struct {
 			Files map[string]string
 			Run   string
+			Stops bool
 		}
 		Tools map[string]string
 	}
 	if err := json.Unmarshal(data, &shared); err != nil {
 		t.Fatal(err)
 	}
-	if len(shared.Setups) != 5 {
+	if len(shared.Setups) != 11 {
 		t.Fatalf("%d setups", len(shared.Setups))
 	}
 	for _, c := range shared.Setups {
@@ -173,7 +181,7 @@ func TestTheSetupsThatAjxPrintedBeforeGoOnWorking(t *testing.T) {
 				}
 			}
 			for name, text := range shared.Tools {
-				write(filepath.Join(root, "bin", name), text, 0o755)
+				write(filepath.Join(root, "tools", name), text, 0o755)
 			}
 			for _, tree := range []string{"proj", "ws"} {
 				write(filepath.Join(root, tree, "configure"), shared.Tools["configure"], 0o755)
@@ -184,7 +192,7 @@ func TestTheSetupsThatAjxPrintedBeforeGoOnWorking(t *testing.T) {
 			sp := M{"path": root + "/t/trial.toml", "task": M{"fixture_dir": root + "/proj"}, "setup": []any{M{"run": c.Run}},
 				"trial": M{"output_dir": root + "/t/out", "workspace_root": root + "/all"}}
 			found := StartingFiles(sp)
-			if len(found) != 1 || !found[0].Stops || !found[0].Cured {
+			if len(found) != 1 || !found[0].Stops || found[0].Cured == c.Stops {
 				t.Fatalf("found %+v", found)
 			}
 			if err := OwnCopy(sp, root+"/ws", true); err != nil {
@@ -193,13 +201,14 @@ func TestTheSetupsThatAjxPrintedBeforeGoOnWorking(t *testing.T) {
 			if LeadsBack(sp, root+"/ws", true) == "" {
 				t.Error("nothing stops the start without the setup")
 			}
+			t.Setenv("PATH", root+"/tools:"+os.Getenv("PATH"))
 			cmd := exec.Command("sh", "-c", c.Run)
-			cmd.Dir, cmd.Env = root+"/ws", append(os.Environ(), "PATH="+root+"/bin:"+os.Getenv("PATH"))
+			cmd.Dir = root + "/ws"
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("%v %s", err, out)
 			}
-			if why := LeadsBack(sp, root+"/ws", true); why != "" {
-				t.Errorf("after the setup: %s", why)
+			if why := LeadsBack(sp, root+"/ws", true); (why != "") != c.Stops {
+				t.Errorf("after the setup: %q", why)
 			}
 		})
 	}
