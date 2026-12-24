@@ -91,6 +91,14 @@ func (s suite) counts() (tests, failures, errs, skipped int, secs float64) {
 	return
 }
 
+// checksInDoubt stands beside a count of checks or attempts; "" for none.
+func checksInDoubt(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("; %d check(s) in doubt", n)
+}
+
 // JUnit renders the result as JUnit XML: one testcase per planned run
 // (ajx.<trial>.runs) and one per acceptance check (ajx.<trial>.acceptance).
 func JUnit(result util.M) string {
@@ -113,7 +121,13 @@ func JUnit(result util.M) string {
 			if util.Truthy(c["no_program"]) {
 				mark += " (a program that it needs was not found)"
 			}
+			if c["note"] != nil {
+				mark += " (in doubt)"
+			}
 			outLines = append(outLines, fmt.Sprintf("check %s: %s", util.Str(c["name"]), mark))
+		}
+		for _, note := range util.Strings(ver["check_notes"]) {
+			outLines = append(outLines, "in doubt: check "+note)
 		}
 		for _, e := range util.Maps(r["stage_errors"]) {
 			outLines = append(outLines, fmt.Sprintf("stage %s error: %s", util.Str(e["stage"]), util.Str(e["error"])))
@@ -132,7 +146,7 @@ func JUnit(result util.M) string {
 		switch util.S(r["outcome"]) {
 		case "passed":
 		case "failed":
-			tc.failure = [2]string{"verification_failed", fmt.Sprintf("%s of %s check(s) passed%s", util.Str(ver["passed"]), util.Str(ver["total"]), left(util.S(r["worker_problem"])))}
+			tc.failure = [2]string{"verification_failed", fmt.Sprintf("%s of %s check(s) passed%s%s", util.Str(ver["passed"]), util.Str(ver["total"]), left(util.S(r["worker_problem"])), checksInDoubt(len(util.List(ver["check_notes"]))))}
 		case "worker_failed":
 			tc.errorTag = [2]string{"worker_failed", util.S(r["worker_problem"]) + "; " + unknownReason["worker_failed"][1]}
 		case "missing":
@@ -160,9 +174,13 @@ func JUnit(result util.M) string {
 		byCode[util.S(r["code"])] = append(byCode[util.S(r["code"])], r)
 	}
 	target := util.Get(result, "policy", "min_success_rate")
+	doubtful := map[string]int{}
+	for _, r := range util.Maps(result["runs"]) {
+		doubtful[util.Str(r["cell"])] += len(util.List(util.Get(r, "verification", "check_notes")))
+	}
 	for _, c := range util.Maps(result["cells"]) {
 		tc := testcase{class: class, name: fmt.Sprintf("cell %s success rate >= %s", util.Str(c["cell"]), util.Str(target))}
-		msg := fmt.Sprintf("%s of %s attempt(s) verified succeeded (%s unknown)", util.Str(c["passed"]), util.Str(c["planned"]), util.Str(c["unknown"]))
+		msg := fmt.Sprintf("%s of %s attempt(s) verified succeeded (%s unknown)", util.Str(c["passed"]), util.Str(c["planned"]), util.Str(c["unknown"])) + checksInDoubt(doubtful[util.Str(c["cell"])])
 		switch util.S(c["status"]) {
 		case Failed:
 			tc.failure = [2]string{"success_rate_below_target", msg}

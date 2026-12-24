@@ -813,7 +813,7 @@ func AskIssue(runDir, askID string, o ExportOpts) (string, M, error) {
 	run := util.MapOr(readObject(filepath.Join(runDir, "run.json")))
 	if verify := util.ReadMap(filepath.Join(runDir, "verify.json")); util.Truthy(verify["outcome"]) { // the checks can have run again since
 		run["task_outcome_verified"], run["checks_with_auth_errors"] = verify["outcome"], verify["checks_with_auth_errors"]
-		run["checks_without_program"] = verify["checks_without_program"]
+		run["checks_without_program"], run["check_notes"] = verify["checks_without_program"], verify["check_notes"]
 	}
 	state := util.MapOr(readObject(filepath.Join(runDir, "state.json")))
 	events := readEvents(filepath.Join(runDir, "events.jsonl"))

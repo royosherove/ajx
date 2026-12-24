@@ -28,6 +28,7 @@ type Run struct {
 
 	Product, ProductVersion                string
 	Harness, Model, Task, Checks, Reporter string
+	Asked                                  string // the model that was asked for: it counts where Model is not recorded
 	HarnessVersion, Settings               string
 	Profile, TimeLimit, Permissions        string
 	// Where the worker ran. Image is the image's name; see sameImage.
@@ -75,7 +76,10 @@ func ReadRun(dir string) Run {
 	r.Product = condition(util.Get(run, "product", "name"))
 	r.ProductVersion = text(util.Get(run, "product", "version"))
 	r.Harness = condition(util.Get(run, "agent", "harness_name"))
-	r.Model = condition(util.Get(run, "agent", "model_id"))
+	if ran := util.Get(run, "agent", "model_id"); !strings.Contains(text(ran), " default (unrecorded)") { // an adapter's word for "not recorded"
+		r.Model = condition(ran)
+	}
+	r.Asked = asked(run, util.ReadMap(filepath.Join(dir, "state.json")))
 	r.HarnessVersion = condition(util.Get(run, "agent", "harness_version"))
 	r.Settings = condition(util.Get(run, "agent", "settings"))
 	if manifest, recorded := run["agent_configuration"]; recorded {
@@ -115,6 +119,22 @@ func ReadRun(dir string) Run {
 		r.FailedCalls = number(summary["failed_tool_calls"])
 	}
 	return r
+}
+
+// noModel: the attempt named no model, so the agent used its default.
+const noModel = "s:(none: the agent's default)"
+
+// asked is the model an attempt asked for, also of one that has no run.json; ""
+// when that is not recorded.
+func asked(run, state util.M) string {
+	model, recorded := util.MapOr(run["agent"])["model_requested"]
+	if !recorded {
+		model, recorded = util.MapOr(util.Get(state, "execute", "requested"))["model"]
+	}
+	if model = condition(model); recorded && model == "" {
+		return noModel
+	}
+	return model.(string)
 }
 
 // notSet is a setting that this kind of runner does not have.
@@ -519,6 +539,9 @@ type Difference struct {
 // NotRecorded stands for a run that did not record a condition.
 const NotRecorded = "(not recorded)"
 
+// HarnessVersion is not recorded for an agent in an image: the same image has the same one.
+const HarnessVersion = "harness version"
+
 // SkillsAndProfile: agent settings with another skill in them are not the same settings.
 const SkillsAndProfile = "skills and agent profile"
 
@@ -536,7 +559,7 @@ var conditions = []struct {
 }{
 	{"product", func(r Run) string { return r.Product }, false},
 	{"harness", func(r Run) string { return r.Harness }, false},
-	{"harness version", func(r Run) string { return r.HarnessVersion }, false},
+	{HarnessVersion, func(r Run) string { return r.HarnessVersion }, false},
 	{"model", func(r Run) string { return r.Model }, false},
 	{"agent settings", func(r Run) string { return r.Settings }, false},
 	{"tool permissions", func(r Run) string { return r.Permissions }, true},
@@ -651,7 +674,27 @@ func Conditions(before, after []Run) (differ []Difference, unchecked, equal []st
 			equal = append(equal, c.what)
 		}
 	}
+	if slices.Contains(unchecked, "model") {
+		differ = askedModel(differ, before, after)
+	}
 	return atOnce(differ, unchecked, equal, before, after)
+}
+
+// AskedModel is the model that was asked for, where the one that ran is not recorded.
+const AskedModel = "model asked for"
+
+// askedModel compares the models that were asked for, of the attempts that did
+// not record which one ran. One that does not say could have asked for any.
+func askedModel(differ []Difference, before, after []Run) []Difference {
+	unknown := func(runs []Run) []Run {
+		return slices.DeleteFunc(slices.Clone(runs), func(r Run) bool { return r.Model != "" })
+	}
+	get := func(r Run) string { return r.Asked }
+	before, after = unknown(before), unknown(after)
+	if mayBeAlike(before, after, get) {
+		return differ
+	}
+	return append(differ, Difference{AskedModel, shown(tally(before, get), len(before), false), shown(tally(after, get), len(after), false)})
 }
 
 // atOnce adds how many attempts ran at the same time, for the attempts that

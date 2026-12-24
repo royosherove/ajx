@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -21,6 +22,7 @@ const (
 	summaryReasons = 12
 	summaryFailed  = 12
 	summaryText    = 140
+	summaryNote    = 600
 	summaryBytes   = 60000
 )
 
@@ -149,6 +151,13 @@ func SummaryMarkdown(result util.M) string {
 			fmt.Sprintf("cleanup confirmed for %d of %d", util.Int(cov["cleanup_confirmed"], 0), planned),
 			fmt.Sprintf("reports complete for %d of %d", util.Int(cov["reports_complete"], 0), planned))
 	}
+	noted := 0
+	for _, r := range util.Maps(result["runs"]) {
+		noted += len(util.List(util.Get(r, "verification", "check_notes")))
+	}
+	if noted > 0 {
+		head = append(head, fmt.Sprintf("**%d check(s) in doubt, see below**", noted))
+	}
 	for _, c := range util.Maps(result["cells"]) {
 		if target, ok := util.Num(c["target"]); ok && target < 1 {
 			head = append(head, fmt.Sprintf("target for %s: %s of its runs", mdCode(c["cell"]), rateText(target)))
@@ -161,7 +170,8 @@ func SummaryMarkdown(result util.M) string {
 		line("")
 		line("%s", strings.Join(head, " · "))
 	}
-	if reasons := util.Maps(result["reasons"]); len(reasons) > 0 {
+	// The notes on checks have a list of their own, whole, below: here they would push other reasons out.
+	if reasons := slices.DeleteFunc(util.Maps(result["reasons"]), func(r util.M) bool { return r["code"] == "check_note" }); len(reasons) > 0 {
 		line("")
 		rank := map[string]int{SevFailure: 0, SevInconclusive: 1, SevWarning: 2}
 		sort.SliceStable(reasons, func(i, j int) bool {
@@ -197,7 +207,7 @@ func SummaryMarkdown(result util.M) string {
 		line("")
 		line("| Run | Outcome | Checks passed | Cleanup | Report |")
 		line("|---|---|---|---|---|")
-		var failed []string
+		var failed, notes []string
 		for _, r := range shown {
 			v := util.MapOr(r["verification"])
 			checks := "n/a"
@@ -216,7 +226,14 @@ func SummaryMarkdown(result util.M) string {
 			if problem := util.S(r["worker_problem"]); problem != "" {
 				outcome += ": " + problem
 			}
-			line("| %s | %s | %s | %s | %s |", mdCode(r["run_id"]), mdText(outcome, summaryText), checks, cleanup, report)
+			outcome = mdText(outcome, summaryText)
+			if n := len(util.List(v["check_notes"])); n > 0 { // their words are below the table
+				outcome += fmt.Sprintf(" (%d check(s) in doubt)", n)
+			}
+			line("| %s | %s | %s | %s | %s |", mdCode(r["run_id"]), outcome, checks, cleanup, report)
+			for _, note := range util.Strings(v["check_notes"]) {
+				notes = append(notes, "- "+mdCode(r["run_id"])+": "+mdText(note, summaryNote))
+			}
 			for _, c := range util.Maps(v["checks"]) {
 				if c["passed"] != true {
 					item := "- " + mdCode(r["run_id"]) + ": " + mdText(c["name"], summaryText)
@@ -237,6 +254,19 @@ func SummaryMarkdown(result util.M) string {
 					len(failed)-summaryFailed, resultFile))
 			}
 			line("%s", strings.Join(failed, "\n"))
+		}
+
+		if len(notes) > 0 {
+			line("")
+			line("Checks in doubt (the verdict stands, and can say something else than it seems to):")
+			line("")
+			if len(notes) > summaryFailed {
+				notes = notes[:summaryFailed:summaryFailed]
+			}
+			if noted > len(notes) {
+				notes = append(notes, fmt.Sprintf("- %d more notes are in %s.", noted-len(notes), resultFile))
+			}
+			line("%s", strings.Join(notes, "\n"))
 		}
 
 		line("")

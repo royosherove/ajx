@@ -46,7 +46,7 @@ from types import SimpleNamespace
 from . import agent_configuration, envcheck, environments, inputfiles, older, owncopy, plugins, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
-from . import check_truth, held_sign_in, known_values, leftout, shellchecks, util, worker_owner
+from . import check_truth, held_sign_in, known_values, leftout, leftover, shellchecks, util, worker_owner
 from .base import TEXT_EVENT_MAX, probe_command, resolve
 from .builtin.generic import IMAGE_RECORD, DockerRunner, image_id
 from .util import (check_stop, child_env, clean, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
@@ -192,17 +192,76 @@ def checked_otherwise(spec):
     return found
 
 
-def inputs_since(spec):
+def changed_conditions(spec, meta, out, skills=True):
+    """[(what, for a person; the words with which a run refuses to go on)] of what the trial says otherwise now than when
+    the attempts of its output folder were made (meta: its record), apart from the files, which inputfiles.check
+    compares. A run refuses for the first; what starts nothing names them all: the two cannot disagree."""
+    found, commands = [], f"the checks, commands or task inputs in {Path(spec['path']).name} (changed)"
+    if "task_inputs" not in meta:
+        found.append((_NO_INPUTS, "the existing attempts have no recorded task-input contract; "
+                      "use a new output directory, or request only cleanup stages"))
+    elif not same_inputs(specmod.as_today(spec, meta["task_inputs"]), task_inputs(spec)):
+        found.append((commands, "verification, setup, preflight, teardown or task inputs changed; "
+                      "use a new output directory, or request only cleanup stages to recover the original attempts"))
+    if others := checked_otherwise(spec):
+        found.append((commands, f"verification changed: {inputfiles.listing(others)} had other checks (see verify.json "
+                      "there), so the recorded results do not answer today's checks; use a new output "
+                      "directory, or request only cleanup stages to recover the original attempts"))
+    if meta.get("normalized_profiles"):
+        found += [(what, "matrix profiles or task changed; use a new trial output directory "
+                   "or request only cleanup stages to recover the original attempts")
+                  for what in _changed_profiles(specmod.as_today(spec, meta["normalized_profiles"]), specmod.today(spec, skills),
+                                                meta.get("task_prompt_sha256"), Path(spec["path"]).parent)]
+    if other := other_trial(out, meta, spec):
+        found.append((f"the trial folder: {other!r} -> {os.path.dirname(spec['path'])!r}",
+                      f"this output folder holds the attempts of another trial ({other}); give each trial its own trial.output_dir"))
+    changes = contract_changes(saved_contract(out, meta, spec), cells_contract(spec))
+    refusal = ("this output folder holds attempts made with other settings (" + "; ".join(changes[:6]) + "); use a new trial "
+               "output directory so the attempts stay comparable, or request only cleanup stages")
+    return found + [(change, refusal) for change in changes]
+
+
+_NO_INPUTS = "the checks, commands and task inputs (matrix-plan.json has no record of them)"
+
+
+def _changed_profiles(saved, now, prompt, base):
+    """Names the task prompt and each named profile that is another one now."""
+    found = []
+    if (now["prompt_sha256"] or "") != (prompt or ""):
+        word = "changed" if now["prompt_sha256"] else "gone, or cannot be read"
+        found.append(f"the task prompt{' ' + os.path.relpath(now['prompt'], base) if now['prompt'] else ''} ({word})")
+    for key in ("environments", "agent_configurations"):
+        if problem := now.get(f"{key}_problem"):
+            found.append(f"[{key}] (cannot be used now: {problem})")
+            continue
+        if key not in now:
+            continue   # not asked
+        then, today = inputfiles._dict(saved.get(key)), now[key]
+        for name in sorted({*then, *today}):
+            contract = lambda profiles: _profile_contract({"environments": {}, "agent_configurations": {}, key: {name: profiles[name]}})  # noqa: B023, E731
+            word = "new" if name not in then else "gone" if name not in today else "changed" if contract(then) != contract(today) else ""
+            if word:
+                found.append(f"[{key}.{name}] ({word})")
+    return found
+
+
+def inputs_since(spec, skills=True):
     """Compares the files a check can read, and what the trial file says about checks and conditions, with
-    those the recorded attempts were made with (InputCheck)."""
+    those the recorded attempts were made with (InputCheck). A run that only cleans up asks without skills
+    (specmod.today)."""
     c = inputfiles.check(spec)
-    meta = read_json(Path(spec["trial"]["output_dir"]) / "matrix-plan.json", {}) or {} if c.started else {}
-    if "task_inputs" in meta and not same_inputs(specmod.as_today(spec, meta["task_inputs"]), task_inputs(spec)) \
-            or c.started and checked_otherwise(spec):
-        c.changed.insert(0, f"the checks, commands or task inputs in {Path(spec['path']).name} (changed)")
-    if other := other_trial(spec["trial"]["output_dir"], meta, spec):
-        c.changed.append(f"the trial folder: {other!r} -> {os.path.dirname(spec['path'])!r}")
-    c.changed += contract_changes(saved_contract(spec["trial"]["output_dir"], meta, spec), cells_contract(spec))
+    if not c.started:
+        return c
+    out = spec["trial"]["output_dir"]
+    first, rest, files = [], [], tuple(c.changed)
+    for what, _ in changed_conditions(spec, read_json(Path(out) / "matrix-plan.json", {}) or {}, out, skills):
+        prompt = what.removeprefix("the task prompt ")
+        if prompt != what and " (" in prompt and any(name.startswith(prompt[:prompt.rindex(" (") + 2]) for name in files):
+            continue   # the comparison of the files names it
+        if what == _NO_INPUTS and c.record is None:
+            continue   # an older ajx: `older` says that nothing is known
+        (first if what.startswith("the checks, commands") else rest).append(what)
+    c.changed = [*dict.fromkeys(first), *files, *rest]
     return c
 
 
@@ -450,6 +509,35 @@ def refuse_version(spec, log):
         log(f"ajx cannot tell whether the product is still the version of {inputfiles.listing(runs)}: {why}. {REUSE}")
 
 
+def refuse_today(spec, log):
+    """Raise when the product or the docker runner's image is another one today than when the recorded attempts ran."""
+    try:
+        refuse_version(spec, log)
+        refuse_image(spec, log)
+    except specmod.SpecError as exc:
+        owed = leftover.owed_cleanups(spec["trial"]["output_dir"])
+        if not owed:
+            raise
+        # an old image is no reason to leave it
+        raise specmod.SpecError(specmod.name_output(spec, f"{exc}. The cleanup that is still owed here works: `ajx run <trial> --runs "
+                                                    f"{','.join(owed)} --stages {abandoned_stages()}`")) from None
+
+
+def abandoned_stages():
+    from . import abandoned   # it imports this module
+    return abandoned.STOP_STAGES
+
+
+def image_refused(spec):
+    """A run would refuse the folder because of the docker runner's image. What a person is told to type asks it, too. It
+    starts nothing."""
+    try:
+        refuse_image(spec, lambda line: None, wait=3)   # a Docker that is silent holds no answer up
+    except specmod.SpecError:
+        return True
+    return False
+
+
 def _docker_cells(spec):
     return {c["id"]: c for c in spec["cells"] if not specmod.environment_for(spec, c)
             and isinstance(specmod.runner_for(spec, c), DockerRunner)}
@@ -476,7 +564,7 @@ def image_line(spec):
     return f"Image when these attempts ran: {inputfiles.listing(images)}. `ajx run` compares it with today's." if images else ""
 
 
-def refuse_image(spec, log):
+def refuse_image(spec, log, wait=10):
     """Raise when the docker runner's image name leads to another image today than when the recorded attempts ran. What
     cannot be compared is said through log."""
     known, unsure, changed, recorded = {}, {}, [], recorded_images(spec)
@@ -489,7 +577,7 @@ def refuse_image(spec, log):
             unsure.setdefault("its id was not recorded (an older ajx, or docker did not name it)", []).append(rid)
             continue
         if key not in known:
-            known[key] = image_id(env, image)
+            known[key] = image_id(env, image, wait)
         today, why = known[key]
         if not today:
             unsure.setdefault(f"docker does not name it now: {' '.join(why.split())}", []).append(rid)
@@ -3771,20 +3859,13 @@ class Run(held_sign_in.Holder):
                 raise ValueError(f"unknown stage(s) {unknown}; stages are {list(STAGES)}")
         self.refuse_values(stages)
         self._cleanup_counts(stages, keep_workspace)
-        cleaned_up_first = self.state["stages"].get("prepare", {}).get("error") == CLEANED_UP_FIRST
         if self.status("prepare") in TERMINAL and self._setup_cut():
             if stages and "teardown" in stages:
                 self.state["stages"].pop("teardown", None)  # asked for by name: repeat it, also when a signal cut it
             # Setup never runs twice in one attempt: only what is left of its cleanup is done.
             self._clean_up_unprepared(keep_workspace)
             if not cleanup_only(stages):
-                # The run folder is what a cleanup is retried from: deleting it is no advice before that is done.
-                why = CLEANED_UP_FIRST if cleaned_up_first else ("an earlier run stopped after [[setup]] had begun, and ajx "
-                                                                 "never runs setup twice in one attempt")
-                self.log(f"[{self.run_id}] the worker was not started: {why}. For a fresh attempt, use a new output_dir"
-                         + (f" or delete {self.run_dir}" if self.done("archive") else "")
-                         + (". An older ajx may have run setup more than once here; what its earlier tries made is not on "
-                            "record: look for it by hand" if self.state.get("setup_by_older") else ""))
+                self.log(f"[{self.run_id}] the worker was not started: {self.why_not_started()}. {self.fresh_attempt()}")
             return self.state
         if self.environment_profile and self.status("prepare") == "interrupted":
             # As with failed preparation, release before archiving and purging credentials.
@@ -3795,9 +3876,7 @@ class Run(held_sign_in.Holder):
                 else:
                     self._safe("archive")
             if not cleanup_only(stages):
-                self.log(f"[{self.run_id}] the worker was not started: an earlier run was stopped while it prepared the environment, "
-                         "and ajx makes it only once in one attempt. For a fresh attempt, use a new output_dir"
-                         + (f" or delete {self.run_dir}" if self.done("archive") else ""))
+                self.log(f"[{self.run_id}] the worker was not started: {self.why_not_started()}. {self.fresh_attempt()}")
             return self.state
         if not stages and self._container_owed():
             self._remove_owed_container(keep_workspace)
@@ -4010,6 +4089,49 @@ class Run(held_sign_in.Holder):
             stop.add_note(f"AJX interruption cleanup also failed: {type(cleanup_exc).__name__}")
         self._log_container()
 
+    def why_not_started(self):
+        """Why `ajx run` never starts the worker of this attempt, which has none yet; "" when it does. The same rule that
+        _go follows: [[setup]] and an environment are made only once in one attempt, and what a cleanup took away is
+        not made again."""
+        prepare, began = self.status("prepare"), bool(self.state.get("setup_started"))
+        if not prepare:
+            return ""
+        if prepare == "done":
+            moved = self.state.get("archived") or self.state.get("environment_cleanup")
+            if (not moved and (not self._cleanup_began() or self.done("teardown") and not self.spec["teardown"])
+                    or not setup_may_have_run(self.spec, self.state) and not self.environment_profile):
+                return ""
+            return CLEANED_UP_FIRST
+        if self.state["stages"]["prepare"].get("error") == CLEANED_UP_FIRST and (began or self.environment_profile):
+            return CLEANED_UP_FIRST
+        if began or prepare == "interrupted" and not self.environment_profile and setup_may_have_run(self.spec, self.state):
+            return "an earlier run stopped after [[setup]] had begun, and ajx never runs setup twice in one attempt"
+        if self.environment_profile and prepare == "error":
+            return "the environment of an earlier run could not be prepared, and ajx makes it only once in one attempt"
+        if self.environment_profile:
+            return "an earlier run was stopped while it prepared the environment, and ajx makes it only once in one attempt"
+        return ""
+
+    def fresh_attempt(self):
+        """The way on. The run folder is what a cleanup is retried from: deleting it is no advice before that is done."""
+        return ("For a fresh attempt, use a new output_dir"
+                + (f" or delete {self.run_dir}" if self.done("archive") and self.cleaned_up() else "")
+                + (". An older ajx may have run setup more than once here; what its earlier tries made is not on "
+                   "record: look for it by hand" if self.state.get("setup_by_older") else ""))
+
+    def teardown_open(self):
+        """A [[teardown]] was begun and has no end on record. One that a signal cut has one: a plain run does not repeat
+        it here."""
+        return self.status("teardown") in ("running", "error")
+
+    def cleaned_up(self):
+        """No cleanup of this attempt is open. A plain run still tries the [[teardown]] of an environment that could not be
+        prepared."""
+        untried = self.environment_profile and self.status("prepare") == "error" and not self.status("teardown") and self.spec["teardown"]
+        return (not untried and not leftover.cleanup_owed(self.out_dir, self.state)
+                and inputfiles._dict(self.state.get("teardown")).get("status") not in render.TEARDOWN_PROBLEMS
+                and (not self.state.get("environment") or inputfiles._dict(self.state.get("environment_cleanup")).get("confirmed") is True))
+
     def _setup_cut(self):
         """A [[setup]] command was started and prepare did not finish."""
         return bool(self.state.get("setup_started")) and not self.done("prepare")
@@ -4194,35 +4316,10 @@ def refuse_output(spec, plan=None, stages=None):
     if (out / "task-prompt.md").is_dir():
         raise specmod.SpecError(f"cannot save a copy of the task prompt as {out / 'task-prompt.md'}: a folder has that "
                                 "name; use another output folder, or move it away")
-    meta, profiles = read_json(out / "matrix-plan.json", {}) or {}, _profiles(spec)
     if any((out / "runs").glob("*/state.json")):
         # Old evidence must not answer for other checks, commands or task conditions.
-        if "task_inputs" not in meta:
-            raise specmod.SpecError("the existing attempts have no recorded task-input contract; "
-                                    "use a new output directory, or request only cleanup stages")
-        if not same_inputs(specmod.as_today(spec, meta["task_inputs"]), task_inputs(spec)):
-            raise specmod.SpecError("verification, setup, preflight, teardown or task inputs changed; "
-                                    "use a new output directory, or request only cleanup stages to "
-                                    "recover the original attempts")
-        if found := checked_otherwise(spec):
-            raise specmod.SpecError(f"verification changed: {inputfiles.listing(found)} had other checks (see verify.json "
-                                    "there), so the recorded results do not answer today's checks; use a new output "
-                                    "directory, or request only cleanup stages to recover the original attempts")
-    if meta.get("normalized_profiles") and any((out / "runs").glob("*/state.json")):
-        # A subset run must not replace the only saved inputs for another cell's cleanup.
-        if (_profile_contract(specmod.as_today(spec, meta["normalized_profiles"])) != _profile_contract(profiles)
-                or meta.get("task_prompt_sha256") != spec["task"]["prompt_sha256"]):
-            raise specmod.SpecError("matrix profiles or task changed; use a new trial output directory "
-                                    "or request only cleanup stages to recover the original attempts")
-    if any((out / "runs").glob("*/state.json")):
-        if other := other_trial(out, meta, spec):
-            raise specmod.SpecError(f"this output folder holds the attempts of another trial ({other}); give each trial "
-                                    "its own trial.output_dir")
-        changed = contract_changes(saved_contract(out, meta, spec), cells_contract(spec))
-        if changed:
-            raise specmod.SpecError("this output folder holds attempts made with other settings ("
-                                    + "; ".join(changed[:6]) + "); use a new trial output directory so the "
-                                    "attempts stay comparable, or request only cleanup stages")
+        if changed := changed_conditions(spec, read_json(out / "matrix-plan.json", {}) or {}, out):
+            raise specmod.SpecError(changed[0][1])
     inputs = inputfiles.check(spec)
     if inputs.changed:
         raise specmod.SpecError(
@@ -4335,8 +4432,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         # Cleanup of recorded attempts is not held up by a report file or a change.
         inputs = None if recovery else refuse_output(spec, plan, stages=stages)
         if not recovery and not dry_run:
-            refuse_version(spec, log)
-            refuse_image(spec, log)
+            refuse_today(spec, log)
         meta, profiles = read_json(out / "matrix-plan.json", {}) or {}, _profiles(spec)
         if recovery:
             # Unstarted repetitions own nothing; never create new attempts during recovery.
@@ -4369,7 +4465,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 except Exception as exc:  # noqa: BLE001 - the checks matter more
                     log(f"[{run.run_id}] the pages still show the verdict from before these checks: {exc}")
 
-        changed = inputfiles.listing(inputs_since(spec).refused()) if recovery else ""
+        changed = inputfiles.listing(inputs_since(spec, skills=False).refused()) if recovery else ""
         if changed:
             changed = f"these changed since the attempt was made: {changed}"
         for run in runs:
@@ -4448,7 +4544,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
             raise
         finally:
             end_owed_check_servers()
-            since = inputs_since(spec)
+            since = inputs_since(spec, skills=not recovery)
             if not recovery or any("verify" in run._wanted for run in runs):   # cleanup makes no verdict
                 since.note_end(spec)
                 try:   # a person can delete a failed attempt's folder before the next run
