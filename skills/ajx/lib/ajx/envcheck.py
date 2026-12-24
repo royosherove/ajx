@@ -27,7 +27,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import erroroutput, known_values, owncopy, plugins, spec as specmod
+from . import erroroutput, known_values, owncopy, ownvars, plugins, spec as specmod
 from .auth_lines import ANSI, PASSED_TEST, auth_errors_of, auth_lines_seen, check_auth_errors_of
 from .base import AWS_CREDENTIAL_ENV, Auth, excerpt, for_agent, probe_failure, unchecked_probe
 from .util import child_env, env_name_matches, run_shell
@@ -196,7 +196,8 @@ def placeholder_ctx(spec, cell, auth, runner, tmp):
         quiet.mkdir(parents=True, exist_ok=True)
         env.update(specmod.SHELL_STARTUP_SKIP_ENV, ZDOTDIR=str(quiet))
         unset += list(specmod.SHELL_STARTUP_DROP)
-    owncopy.own_env(spec, tmp / "workspace", env, not specmod.environment_for(spec, cell) and runner is not None and runner.name != "docker")
+    drop = (*unset, *(specmod.harness_for(spec, cell["harness"]).strip_env if cell.get("harness") else ()))
+    owncopy.own_env(spec, tmp / "workspace", env, not specmod.environment_for(spec, cell) and runner is not None and runner.name != "docker", drop)
     return {"spec": spec, "cell": cell, "run_dir": tmp, "workspace": tmp / "workspace",
             "config_dir": str(tmp / "harness-config"),
             "cache_dir": str(tmp / "cache"), "run_token": "doctor", "timeout": int(spec["trial"]["timeout_seconds"]),
@@ -539,6 +540,8 @@ def inspect_cell(spec, cell, harness, auth, runner, cwd, ctx, identities=False):
         "tool_shell": (f"{view['shell']} -c" + ("" if observed else " (assumed)")) if local else None,
         "tool_shell_probed": shell_vars is not None,
         "overrides": env_findings(spec, cell, auth, view, shell_vars) if shell_vars is not None else [],
+        "shell_leads_back": [f"{n} {startup_source(n, view['effective']) or 'in its startup files'}"
+                             for n in ownvars.shell_leads_back(spec, cwd, shell_vars or {})],
         "collisions": collision_findings(spec, cell, auth, view),
         "snapshot_restored": sorted(n for n in (*spec["env"], *(cell.get("env") or {}))
                                     if n in getattr(harness, "tool_shell_restores", ())),
@@ -564,6 +567,9 @@ def inspect_cell(spec, cell, harness, auth, runner, cwd, ctx, identities=False):
 def warnings(report, auth, view):
     out = [f"could not model the worker's env: {e}" for e in report.get("errors") or []]
     out += [override_text(f, report["tool_shell"]) for f in report["overrides"]]
+    out += [f"the shell of the agent's tool commands sets a path in your own folder of starting files again: {name}. Commands of the worker "
+            "that use it work with your files, not the workspace's: take it out there, or set shell_startup = \"skip\" in the cell"
+            for name in report.get("shell_leads_back") or ()]
     if report["collisions"]:
         out.append(collision_text(report["collisions"], auth, view))
     for name in report.get("snapshot_restored") or []:

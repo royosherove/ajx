@@ -366,7 +366,11 @@ func PlaceholderCtx(sp, cell M, auth plugin.Auth, runner plugin.Runner, tmp stri
 		unset = []string{}
 	}
 	workspace := filepath.Join(tmp, "workspace")
-	spec.OwnEnv(sp, workspace, env, spec.EnvironmentFor(sp, cell) == nil && runner != nil && runner.Name() != "docker")
+	drop := append([]string{}, unset...)
+	if h, err := spec.HarnessFor(sp, util.S(cell["harness"])); err == nil {
+		drop = append(drop, h.Base().StripEnv...)
+	}
+	spec.OwnEnv(sp, workspace, env, spec.EnvironmentFor(sp, cell) == nil && runner != nil && runner.Name() != "docker", drop)
 	return &plugin.Ctx{
 		Spec: sp, Cell: cell, RunDir: tmp, Workspace: workspace,
 		ConfigDir: filepath.Join(tmp, "harness-config"), CacheDir: filepath.Join(tmp, "cache"),
@@ -1040,6 +1044,10 @@ func InspectCell(sp, cell M, h plugin.Harness, auth plugin.Auth, runner plugin.R
 	if shellVars != nil {
 		overrides = EnvFindings(sp, cell, auth, view, shellVars)
 	}
+	leads := []string{}
+	for _, name := range spec.ShellLeadsBack(sp, cwd, shellVars) {
+		leads = append(leads, name+" "+util.OrStr(StartupSource(name, eff), "in its startup files"))
+	}
 	restored := []string{}
 	restores := h.Base().ToolShellRestores
 	for _, n := range append(util.SortedKeys(util.MapOr(sp["env"])), util.SortedKeys(util.MapOr(cell["env"]))...) {
@@ -1067,6 +1075,7 @@ func InspectCell(sp, cell M, h plugin.Harness, auth plugin.Auth, runner plugin.R
 		"tool_shell":           toolShell,
 		"tool_shell_probed":    shellVars != nil,
 		"overrides":            overrides,
+		"shell_leads_back":     util.List(leads),
 		"collisions":           util.List(CollisionFindings(sp, cell, auth, view)),
 		"snapshot_restored":    util.List(restored),
 		"errors":               util.List(viewErrors(view)),
@@ -1110,6 +1119,10 @@ func Warnings(report M, auth plugin.Auth, view M) []string {
 	}
 	for _, f := range util.Maps(report["overrides"]) {
 		out = append(out, OverrideText(f, report["tool_shell"]))
+	}
+	for _, name := range util.Strings(report["shell_leads_back"]) {
+		out = append(out, "the shell of the agent's tool commands sets a path in your own folder of starting files again: "+name+". Commands of the worker "+
+			"that use it work with your files, not the workspace's: take it out there, or set shell_startup = \"skip\" in the cell")
 	}
 	if c := util.Strings(report["collisions"]); len(c) > 0 {
 		out = append(out, CollisionText(c, auth, view))

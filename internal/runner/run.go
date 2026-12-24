@@ -386,7 +386,8 @@ func (r *Run) Ctx() *plugin.Ctx {
 		}
 	}
 	workspace := util.OrStr(util.S(archived["workspace"]), util.S(paths["workspace"]), filepath.Join(r.RunDir, "workspace"))
-	spec.OwnEnv(r.Spec, workspace, env, r.EnvironmentProfile == nil && r.Runner.Name() != "docker")
+	drop := append(append([]string{}, unset...), r.Harness.Base().StripEnv...)
+	spec.OwnEnv(r.Spec, workspace, env, r.EnvironmentProfile == nil && r.Runner.Name() != "docker", drop)
 	configDir := util.OrStr(util.S(archived["config_dir"]), util.S(paths["config_dir"]))
 	runToken := util.S(r.State["run_token"])
 	if runToken != "" { // what the worker tags with it, a teardown finds by it
@@ -409,7 +410,7 @@ func (r *Run) Ctx() *plugin.Ctx {
 		Log:                       func(text string) { r.Log(fmt.Sprintf("[%s] %s", r.RunID, text)) },
 	}
 	if r.EnvironmentProfile == nil { // with the docker runner these run on the host
-		spec.OwnEnv(r.Spec, workspace, ctx.CheckEnv, true)
+		spec.OwnEnv(r.Spec, workspace, ctx.CheckEnv, true, drop)
 	}
 	if r.EnvironmentProfile != nil && ctx.HomeDir != "" && len(archived) == 0 {
 		if mr, ok := r.Runner.(plugin.ManagedRunner); ok {

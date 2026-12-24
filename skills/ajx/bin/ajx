@@ -1105,7 +1105,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
             add_group(rn.child_env(ctx["check_env"], ctx["unset_env"]), cell, checks["task_identity"], ctx, False, unsigned)
         else:
             env = specmod.worker_env(spec, cell, auth)
-            owncopy.own_env(spec, ws, env, True)
+            owncopy.own_env(spec, ws, env, True, auth.unset())
             add_group(envcheck.command_env(env, auth.unset(), "doctor", spec), cell,
                       checks["task_identity"], elsewhere=elsewhere)
     if not (ident_cmd or spec["preflight"]):
