@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -662,7 +663,7 @@ func (b *waysBack) environment(dir, rel string) {
 			continue
 		}
 		cure := "Put it among the starting files if the task is about it"
-		if b.alsoHere(place) != "" { // copied by hand, and the environment does not name its place
+		if slices.ContainsFunc(editableInstalls(dir), func(i install) bool { return inside(real, Resolve(i.root)) && b.copyOf(i) }) { // copied by hand, and the environment does not name its place
 			cure = "If it is another copy of your project, install your project again in this folder"
 		}
 		b.found = append(b.found, StartingFile{File: rel, Text: fmt.Sprintf("starting files: the Python environment %s has an editable install that leads to %s, "+
@@ -697,17 +698,16 @@ func (b *waysBack) pythons(sp M) {
 		} else {
 			had[real] = true
 		}
+		at, whose, made := "", "your source", editableInstalls(venv)
 		places := append(editablePlaces(venv), siteLinks(venv)...)
-		at, whose := "", "your source"
+		for _, i := range made {
+			places = append(places, i.root)
+		}
 		if i := slices.IndexFunc(places, b.among); i >= 0 {
 			at = imported(places[i])
-		}
-		for i := 0; at == "" && i < len(places); i++ {
-			if module := b.alsoHere(places[i]); module != "" {
-				at, whose = module+", and your project has "+strings.TrimSuffix(filepath.Base(module), ".py")+" too", "that one"
-			}
-		}
-		if at == "" {
+		} else if i := slices.IndexFunc(made, b.copyOf); i >= 0 {
+			at, whose = made[i].root+", another copy of your project "+made[i].name+" or one of the same name", "that one"
+		} else {
 			return
 		}
 		b.found = append(b.found, StartingFile{File: venv, Text: fmt.Sprintf("the %s has an editable install that leads to %s: a worker or a check "+
@@ -821,45 +821,55 @@ func (b *waysBack) among(path string) bool {
 	return inside(Resolve(path), b.fixture) || inside(filepath.Join(Resolve(filepath.Dir(path)), filepath.Base(path)), b.fixture)
 }
 
-// alsoHere is a module that Python imports from place and that the project has too, at the same place or at its top: then
-// place is in another copy of the project (a git worktree, a copy by hand), or hides the project's module in any case. "" for none.
-func (b *waysBack) alsoHere(place string) string {
-	module := isModule(place)
-	for at, tail := Resolve(place), ""; at != "/"; at, tail = filepath.Dir(at), filepath.Join(filepath.Base(at), tail) {
-		here := filepath.Join(b.fixture, tail)
-		if module && tail != "" && isModule(here) {
-			return place
-		} else if !module {
-			if found := sharedModule(place, here, 2); found != "" {
-				return found
+// install is one editable install: the name of the project as the installer wrote it down, and its folder.
+type install struct{ name, root string }
+
+// editableInstalls are the editable installs of an environment.
+func editableInstalls(venv string) []install {
+	var out []install
+	for _, site := range siteFolders(venv) {
+		entries, _ := os.ReadDir(site)
+		for _, e := range entries {
+			path := filepath.Join(site, e.Name())
+			if name, old := strings.CutSuffix(e.Name(), ".egg-link"); old { // setup.py develop
+				root, _, _ := strings.Cut(smallText(path), "\n")
+				out = append(out, install{name, strings.TrimSpace(root)})
+			} else if strings.HasSuffix(e.Name(), ".dist-info") {
+				var from struct {
+					URL string                  `json:"url"`
+					Dir struct{ Editable bool } `json:"dir_info"`
+				}
+				if json.Unmarshal([]byte(smallText(filepath.Join(path, "direct_url.json"))), &from) != nil || !from.Dir.Editable {
+					continue
+				}
+				place, err := url.Parse(from.URL)
+				if name := metadataName.FindStringSubmatch(smallText(filepath.Join(path, "METADATA"))); name != nil && err == nil && place.Scheme == "file" {
+					out = append(out, install{name[1], place.Path})
+				}
 			}
 		}
 	}
-	return ""
+	return slices.DeleteFunc(out, func(i install) bool { return !filepath.IsAbs(i.root) || !isDir(i.root) })
 }
 
-// sharedModule is a module in the folder that is in the folder here too, or in one of its folders without an __init__.py.
-func sharedModule(folder, here string, deep int) string {
-	entries, _ := os.ReadDir(folder)
-	for _, e := range entries {
-		name, _, _ := strings.Cut(e.Name(), ".")
-		path, other := filepath.Join(folder, name), filepath.Join(here, name)
-		if !moduleName.MatchString(name) || noModule.MatchString(name) {
-			continue
-		} else if isModule(path) && isModule(other) {
-			return path
-		} else if deep > 1 && isDir(path) && isDir(other) {
-			if found := sharedModule(path, other, deep-1); found != "" {
-				return found
+// copyOf reports whether i is an install of another copy of the project (a git worktree, a copy by hand), or of a part of
+// it: a project file at the same place among the starting files has the name that the installer wrote down.
+func (b *waysBack) copyOf(i install) bool {
+	parts := nameParts.Split(i.name, -1)
+	for n, part := range parts {
+		parts[n] = literal(part)
+	}
+	named := regexp.MustCompile(`(?i)(?:name|\bmodule)["']?[ \t\r\n]*[=:][ \t\r\n]*["']?` + strings.Join(parts, "[-_.]+") + `["']?[ \t\r]*(?:[\n,)}#;]|$)`)
+	for at, tail := Resolve(i.root), ""; ; at, tail = filepath.Dir(at), filepath.Join(filepath.Base(at), tail) {
+		for _, file := range []string{"pyproject.toml", "setup.cfg", "setup.py"} {
+			if named.MatchString(smallText(filepath.Join(b.fixture, tail, file))) {
+				return true
 			}
 		}
+		if at == "/" {
+			return false
+		}
 	}
-	return ""
-}
-
-// isModule reports whether path, with or without its ending, is a file that Python imports or a folder with an __init__.py.
-func isModule(path string) bool {
-	return isFile(filepath.Join(path, "__init__.py")) || isFile(imported(path)) || isFile(path+".py")
 }
 
 // pythonsOf are the folders that a program in bin can have its Python packages in: the one above bin, those above the
@@ -950,8 +960,8 @@ var (
 	binStart      = regexp.MustCompile(`(?:^|[^\w./-])(/)`)
 	fullWord      = regexp.MustCompile(`(?:^|[^\w./-])(/[^\s"'` + "`" + `;:&|()<>$]+)`)
 	unquoted      = strings.NewReplacer(`\`, "", `"`, "", "'", "")
-	moduleName    = regexp.MustCompile(`^[\pL_][\pL\pN_]*$`)
-	noModule      = regexp.MustCompile(`^(?:build|dist|docs?|examples?|tests?|scripts|tools|benchmarks|setup|conftest|noxfile|fabfile|versioneer|__.*)$`) // beside the modules of a project, but nobody imports them
+	metadataName  = regexp.MustCompile(`(?m)^Name:[ \t]*([\w.-]+)`)
+	nameParts     = regexp.MustCompile(`[-_.]+`)
 	cfgHome       = regexp.MustCompile(`(?m)^home[ \t]*=[ \t]*(/.*?)[ \t\r]*$`)
 	cfgSystem     = regexp.MustCompile(`(?mi)^include-system-site-packages[ \t]*=[ \t]*true`)
 	pythonVersion = regexp.MustCompile(`^python(\d+\.\d+)$`)

@@ -13,10 +13,11 @@ import os
 import re
 import shlex
 import shutil
+import urllib.parse
 from dataclasses import dataclass
 
 from . import spec as specmod
-from .owncopy import ABS_LITERAL, GIT_OWN, imported, is_venv, link_target, paths_in, site_files, site_links, small_text, venv_made_at
+from .owncopy import ABS_LITERAL, GIT_OWN, imported, is_venv, link_target, paths_in, site_entries, site_files, site_links, small_text, venv_made_at
 from .spec import _inside
 
 # Where a tool writes down where it worked: the file, and patterns for its source, for the folder it worked in and for more
@@ -359,7 +360,7 @@ class _WaysBack:
                     or made and _inside(clean, made) and (os.path.exists(own := self.fixture + clean[len(made):]) or imported(own)):
                 continue
             cure = "Put it among the starting files if the task is about it"
-            if self.also_here(place):   # copied by hand, and the environment does not name its place
+            if any(_inside(real, os.path.realpath(root)) and self.copy_of(name, root) for name, root in _installs(folder)):   # copied by hand, and the environment does not name its place
                 cure = "If it is another copy of your project, install your project again in this folder"
             self.found.append(StartingFile(rel, (
                 f"starting files: the Python environment {rel} has an editable install that leads to {imported(place)}, which is not among "
@@ -387,12 +388,13 @@ class _WaysBack:
             if (real := os.path.realpath(venv)) == "/" or real in had:   # "/" where /bin is a link: that is /usr
                 return
             had.add(real)
-            places = _editable_places(venv) + site_links(venv)
-            at, whose = imported(next(filter(self.among, places), "")), "your source"
-            if not at and (module := next(filter(None, map(self.also_here, places)), "")):
-                at, whose = f"{module}, and your project has {os.path.basename(module).removesuffix('.py')} too", "that one"
+            made = _installs(venv)
+            at, whose = imported(next(filter(self.among, _editable_places(venv) + site_links(venv) + [root for _, root in made]), "")), "your source"
             if not at:
-                return
+                name, root = next((i for i in made if self.copy_of(*i)), ("", ""))
+                if not root:
+                    return
+                at, whose = f"{root}, another copy of your project {name} or one of the same name", "that one"
             self.found.append(StartingFile(venv, (
                 f"the {who.format(venv)} has an editable install that leads to {at}: a worker or a check "
                 f"that uses it can import {whose}, not the workspace's. {cure}")))
@@ -432,7 +434,7 @@ class _WaysBack:
                 look(venv, "Python environment {}, which UV_PROJECT_ENVIRONMENT names,", "Unset that variable before you start ajx" + instead)
             folders = [folder for folder in str(env.get("PATH", "")).split(":") if os.path.isabs(folder)]
             first = [p for folder in folders for p in (f"{folder}/python3", f"{folder}/python") if os.path.isfile(p)][:1]
-            for python in named + first if users and os.path.isabs(home := str(env.get("HOME", ""))) and not env.get("PYTHONNOUSERSITE") else ():
+            for python in named + first if users and os.path.isabs(home := str(env.get("HOME", ""))) and not str(env.get("PYTHONNOUSERSITE", "")) else ():
                 for venv in _user_pythons(home, python):
                     look(venv, "folder {}, where pip installs for your user,", "Uninstall your project there before you start ajx (python3 -m pip uninstall)" + instead)
             for folder in folders:
@@ -447,18 +449,14 @@ class _WaysBack:
         """Whether path is one of the starting files, also when it is a link that leads on: the workspace has a copy of it."""
         return any(_inside(real, self.fixture) for real in (os.path.realpath(path), os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))))
 
-    def also_here(self, place):
-        """A module that Python imports from place and that the project has too, at the same place or at its top: then place is
-        in another copy of the project (a git worktree, a copy by hand), or hides the project's module in any case. "" for none."""
-        parts, module = os.path.realpath(place).strip("/").split("/"), _is_module(place)
-        for i in range(len(parts), 0, -1):
-            here = os.path.join(self.fixture, *parts[i:])
-            if module:
-                if i < len(parts) and _is_module(here):
-                    return place
-            elif found := _shared_module(place, here):
-                return found
-        return ""
+    def copy_of(self, name, root):
+        """Whether an editable install is one of another copy of the project (a git worktree, a copy by hand), or of a part of
+        it: a project file at the same place among the starting files has the name that the installer wrote down."""
+        named = re.compile(r"""(?:name|\bmodule)["']?[ \t\r\n]*[=:][ \t\r\n]*["']?""" + "[-_.]+".join(map(re.escape, re.split("[-_.]+", name)))
+                           + r"""["']?[ \t\r]*(?:[\n,)}#;]|\Z)""", re.I | re.A)
+        parts = os.path.realpath(root).strip("/").split("/")
+        return any(named.search(small_text(os.path.join(self.fixture, *parts[i:], file)))
+                   for i in range(len(parts), -1, -1) for file in ("pyproject.toml", "setup.cfg", "setup.py"))
 
     def add(self, file, cures, why, cure):
         """cures: the commands that may settle it; None: none may start."""
@@ -471,7 +469,6 @@ class _WaysBack:
                                        bool(cures and re.search(cures, self.setup)), not cures))
 
 
-NO_MODULE = re.compile("build|dist|docs?|examples?|tests?|scripts|tools|benchmarks|setup|conftest|noxfile|fabfile|versioneer|__.*")   # beside the modules of a project, but nobody imports them
 ODD = "".join(map(chr, range(0xdc80, 0xdd00)))   # ninja puts a number behind each path
 NOTE = "# ajx took out what was in"
 LEADS = ": a build, a test or an install in a copy would use or change files there, not the worker's"
@@ -520,22 +517,22 @@ def _shell_path(rel):
     return shlex.quote(f"./{rel}" if rel.startswith("-") else rel)
 
 
-def _shared_module(folder, here, deep=2):
-    """A module in the folder that is in the folder here too, or in one of its folders without an __init__.py."""
-    for name in (os.path.basename(path).split(".")[0] for path in paths_in(folder)):
-        path, other = os.path.join(folder, name), os.path.join(here, name)
-        if not name.isidentifier() or NO_MODULE.fullmatch(name):
-            continue
-        if _is_module(path) and _is_module(other):
-            return path
-        if deep > 1 and os.path.isdir(path) and os.path.isdir(other) and (found := _shared_module(path, other, deep - 1)):
-            return found
-    return ""
-
-
-def _is_module(path):
-    """Whether path, with or without its ending, is a file that Python imports or a folder with an __init__.py."""
-    return os.path.isfile(f"{path}/__init__.py") or os.path.isfile(imported(path)) or os.path.isfile(f"{path}.py")
+def _installs(venv):
+    """The editable installs of an environment: the name of each project as the installer wrote it down, and its folder."""
+    out = []
+    for path in site_entries(venv):
+        if path.endswith(".egg-link"):   # setup.py develop
+            out.append((os.path.basename(path)[:-len(".egg-link")], small_text(path).split("\n")[0].strip()))
+        elif path.endswith(".dist-info"):
+            try:
+                url = json.loads(small_text(f"{path}/direct_url.json"))
+                place = urllib.parse.urlsplit(url["url"]) if url["dir_info"]["editable"] is True else None
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+            name = re.search(r"^Name:[ \t]*([\w.-]+)", small_text(f"{path}/METADATA"), re.M | re.A)
+            if name and place and place.scheme == "file":
+                out.append((name[1], urllib.parse.unquote(place.path, errors="surrogateescape")))
+    return [(name, root) for name, root in out if os.path.isabs(root) and os.path.isdir(root)]
 
 
 def _pythons_of(folder):

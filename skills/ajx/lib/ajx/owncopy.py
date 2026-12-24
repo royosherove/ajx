@@ -367,7 +367,8 @@ def _git_inside(copied, dst):
 ABS_LITERAL = re.compile(r"""'(/[^'\\\n]*)'|"(/[^"\\\n]*)\"""")  # a full path as Python writes it into a program
 
 
-def _site_entries(venv):
+def site_entries(venv):
+    """The paths of what is in an environment's site-packages."""
     for version in paths_in(os.path.join(venv, "lib")):
         for site in ("site-packages", "dist-packages") if os.path.basename(version).startswith(("python", "pypy")) else ():   # the second is Debian's
             yield from paths_in(os.path.join(version, site))
@@ -384,7 +385,7 @@ def paths_in(folder):
 def site_files(venv):
     """The files in an environment's site-packages that say where an editable install has its source: path files, and
     the finders that setuptools, hatch, pdm, meson-python and scikit-build write."""
-    for path in _site_entries(venv):
+    for path in site_entries(venv):
         name = os.path.basename(path)
         if (name.endswith((".pth", ".egg-link")) or name.endswith(".py") and "editable" in name) and os.path.isfile(path) and not os.path.islink(path):
             yield path
@@ -392,7 +393,7 @@ def site_files(venv):
 
 def site_links(venv):
     """Where links in an environment's site-packages lead (`flit install --symlink`)."""
-    return [to for to in (link_target(path) for path in _site_entries(venv) if os.path.islink(path)) if imported(to)]
+    return [to for to in (link_target(path) for path in site_entries(venv) if os.path.islink(path)) if imported(to)]
 
 
 def link_target(path):
