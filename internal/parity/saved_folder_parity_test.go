@@ -43,20 +43,17 @@ func output(t *testing.T, which, dir, variable string, args ...string) (string, 
 	return string(said), cmd.ProcessState.ExitCode()
 }
 
-// fakeDocker stands for docker compose: a project is a file, named by -p, by the
-// variable, or after the folder; down says ok, also when there is none. The real
-// one was tried by hand (docs/GO-CLI.md says for what).
+// fakeDocker stands for docker compose: a project is a file, named by -p or after
+// the folder that $PWD tells; down says ok, also when there is none. The real one
+// was tried by hand (docs/GO-CLI.md says for what).
 const fakeDocker = `#!/bin/sh
-case "$*" in
-"ps -a -q --filter label=com.docker.compose.project="*) test ! -e "HERE/projects/${5##*=}" || echo id ; exit ;;
-compose*) shift ;;
-*) exit ;;
-esac
-p=${COMPOSE_PROJECT_NAME:-$(basename "$PWD")}
+shift
+p=$(basename "$PWD")
 test "$1" != -p || { p=$2; shift 2; }
 case $1 in
 up) touch "HERE/projects/$p" ;;
 ps) test -e "HERE/projects/$p" ;;
+exec) exit 1 ;;
 down) test -e HERE/online || exit 1; rm -f "HERE/projects/$p" ;;
 esac
 `
@@ -76,28 +73,34 @@ func composeTrial(t *testing.T, up, check, teardown string) (dir string, project
 	}
 }
 
+func firstFolder(dir string) string {
+	return util.S(util.Get(readJSON(dir+"own/runs/a-r1/state.json"), "paths", "workspace"))
+}
+
 // TestParityOwedComposeCleanup: a cleanup failed, its attempt is archived, and
 // the command that ajx prints runs it in the saved folder. docker compose finds
-// what the attempt made, by the first folder's name or by its own.
+// what the attempt made: the command came there by the first folder's path.
 func TestParityOwedComposeCleanup(t *testing.T) {
+	const down = "docker compose down"
 	for name, c := range map[string][2]string{
-		"plain":        {"docker compose up", "docker compose down"},
+		"plain":        {"docker compose up", down},
 		"a script":     {"docker compose up", "sh HERE/down.sh"},
-		"its own name": {"docker compose -p mine up", "docker compose -p ${COMPOSE_PROJECT_NAME:-mine} down"}, // the variable would beat it
-		"both":         {"docker compose up; docker compose -p mine up", "docker compose down'''\n[[teardown]]\nrun = '''PATH=HERE/bin:$PATH; docker compose -p ${COMPOSE_PROJECT_NAME:-mine} down"},
+		"its own name": {"docker compose -p mine up", "docker compose -p mine down"},
+		"both":         {"docker compose up; docker compose -p mine up; mkdir sub; cd sub; docker compose up", down + "; docker compose -p mine down; cd sub && " + down},
+		"by its path":  {"docker compose up; echo $PWD > path", down + " && test -e \"$(cat path)/path\""},
 	} {
 		for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
 			t.Run(name+" "+order[0], func(t *testing.T) {
 				dir, projects := composeTrial(t, c[0], "true", c[1])
-				put(t, dir+"down.sh", "docker compose down\n")
-				path := "PATH=" + dir + "bin:" + os.Getenv("PATH")
-				output(t, order[0], dir, path, "run", "trial.toml", "--no-synthesis")
+				put(t, dir+"down.sh", down+"\n")
+				runCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis")
 				if projects() != strings.Count(c[0], "up") || teardownStatus(dir) != "failed" || !here(dir+"own/runs/a-r1/workspace") {
 					t.Fatalf("the first run: %d projects, %s", projects(), teardownStatus(dir))
 				}
 				put(t, dir+"online", "")
-				if said, _ := output(t, order[1], dir, path, printedCleanup...); projects() != 0 || teardownStatus(dir) != "ok" || !here(dir+"projects/other") {
-					t.Errorf("%d projects are left, %s\n%s", projects(), teardownStatus(dir), said)
+				r := runCLI(t, order[1], dir, printedCleanup...)
+				if _, err := os.Lstat(firstFolder(dir)); projects() != 0 || teardownStatus(dir) != "ok" || !here(dir+"projects/other") || err == nil {
+					t.Errorf("%d projects are left, %s, the link: %v\n%s%s", projects(), teardownStatus(dir), err, r.stdout, r.stderr)
 				}
 			})
 		}
@@ -105,25 +108,36 @@ func TestParityOwedComposeCleanup(t *testing.T) {
 }
 
 // TestParityOwedDockerCheck: ajx was stopped in a check, and the attempt is
-// archived. A check finds what the worker made. One that asks docker and fails is
-// no verdict: a container of the attempt can see its folder no more.
+// archived. A check finds what the worker made. One that looks into a container
+// is no verdict when the workspace went to another disk: the container sees no files.
 func TestParityOwedDockerCheck(t *testing.T) {
 	for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
-		for check, want := range map[string]string{"docker compose ps": "succeeded", "docker compose ps && false": "not_run", "false": "failed"} {
-			t.Run(order[0]+" "+want, func(t *testing.T) {
-				dir, _ := composeTrial(t, "docker compose up", "test -e HERE/second || { touch HERE/at; sleep 30; }; "+check, "")
-				path := "PATH=" + dir + "bin:" + os.Getenv("PATH")
+		for _, c := range [][3]string{{"docker compose ps", "same disk", "succeeded"}, {"docker compose exec db true", "same disk", "failed"},
+			{"docker compose ps", "other disk", "succeeded"}, {"docker compose exec db true", "other disk", "not_run"}, {"false", "other disk", "failed"}} {
+			t.Run(strings.Join(append(c[:], order[0]), " "), func(t *testing.T) {
+				dir, _ := composeTrial(t, "docker compose up", "test -e HERE/second || { touch HERE/at; sleep 30; }; "+c[0], "")
 				data, _ := os.ReadFile(dir + "trial.toml")
-				put(t, dir+"trial.toml", strings.Replace(string(data), "[[teardown]]\nrun = '''PATH="+dir+"bin:$PATH; '''\n", "", 1))
+				text := strings.Replace(string(data), "[[teardown]]\nrun = '''PATH="+dir+"bin:$PATH; '''\n", "", 1)
+				if c[1] == "other disk" {
+					var here, there syscall.Stat_t
+					other, err := os.MkdirTemp("/dev/shm", "ajx-test-")
+					if err != nil || syscall.Stat(dir, &here) != nil || syscall.Stat(other, &there) != nil || here.Dev == there.Dev {
+						_ = os.Remove(other)
+						t.Skip("no second file system")
+					}
+					t.Cleanup(func() { _ = os.RemoveAll(other) })
+					text = strings.Replace(text, dir+"ws", other, 1)
+				}
+				put(t, dir+"trial.toml", text)
 				cmd := startCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis")
 				appears(t, dir+"at")
 				_ = cmd.Process.Signal(syscall.SIGINT)
 				_ = cmd.Wait()
 				put(t, dir+"second", "")
-				said, _ := output(t, order[1], dir, path, "run", "trial.toml", "--no-synthesis")
+				r := runCLI(t, order[1], dir, "run", "trial.toml", "--no-synthesis")
 				verify, _ := os.ReadFile(dir + "own/runs/a-r1/verify.json")
-				if got := util.S(readJSON(dir + "own/runs/a-r1/verify.json")["outcome"]); got != want || (want == "not_run") != strings.Contains(string(verify), "could not check: the attempt is archived") {
-					t.Errorf("%s: %s\n%s", got, verify, said)
+				if got := util.S(readJSON(dir + "own/runs/a-r1/verify.json")["outcome"]); got != c[2] || (c[2] == "not_run") != strings.Contains(string(verify), "could not check: the archive took the workspace to another disk") {
+					t.Errorf("%s: %s\n%s%s", got, verify, r.stdout, r.stderr)
 				}
 			})
 		}

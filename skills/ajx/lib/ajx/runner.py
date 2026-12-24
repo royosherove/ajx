@@ -2416,7 +2416,7 @@ class Run(held_sign_in.Holder):
                 env = {}
             ctx["git"] = check_truth.GitRules(env, ctx["workspace"], self.spec["task"].get("fixture_dir"))
         self._misses_world()
-        ctx = self._with_project(ctx)
+        ctx = self._through_link(ctx)
         results = []
         started = now()
         first, refusal = self._check_again()
@@ -2485,9 +2485,9 @@ class Run(held_sign_in.Holder):
                 res = {**res, "passed": False, "not_made": True, "detail":
                        "could not check: before it was asked, what the worker or its setup left had been ended or cleaned up (by ajx, or by a restart), "
                        f"so it means nothing that it {'passed' if res['passed'] else 'failed'} ({res['detail']})"}
-            if asked and self._asks_docker(check, ctx) and not res.get("not_made") and not errors and _answers_for_nothing(check, res, cleaned):
+            if asked and not res["passed"] and not res.get("not_made") and not errors and self._mount_gone(check, ctx):
                 res = {**res, "passed": False, "not_made": True, "detail":
-                       f"could not check: the attempt is archived, so a container of it can see its folder no more ({res['detail']})"}
+                       f"could not check: the archive took the workspace to another disk, so a container that has it mounted sees no files now ({res['detail']})"}
             results.append({"name": name, "type": check["type"], "scope": check.get("scope"), "definition": definition,
                             **known_values.hide_all(res), "name": name, "definition": definition,
                             **({"auth_errors": errors} if errors else {})})
@@ -2639,9 +2639,9 @@ class Run(held_sign_in.Holder):
 
     @contextmanager
     def _workspace_at_home(self):
-        """Give an archived workspace its old path back, as a link, while the checks run: what the worker made can
-        hold that path (the programs of a Python venv do). The checks themselves run in the saved folder: a tool that
-        is told to start at a link can see an empty folder."""
+        """Give an archived workspace its old path back, as a link, while owed checks and cleanup commands run: what the worker
+        made can hold that path (the programs of a Python venv do). They run in the saved folder: a tool that is told to start
+        at a link can see an empty folder."""
         home = (self.state.get("paths") or {}).get("workspace")
         moved = (self.state.get("archived") or {}).get("workspace")
         if home and moved and home != moved and home in self.state.get("owned_paths", [home]):
@@ -2656,6 +2656,28 @@ class Run(held_sign_in.Holder):
             yield
         finally:
             self._drop_workspace_link()
+
+    def _through_link(self, ctx):
+        """Tell the commands that they came to the saved folder by that link, as after a `cd` to it: docker compose names its
+        project after $PWD. By the saved folder's own name it would find nothing, and say that all is well.
+        shortcut: a tool that is given $PWD itself to start at sees a link (find "$PWD")."""
+        home = (self.state.get("paths") or {}).get("workspace") or ""
+        if not os.path.islink(home) or os.readlink(home) != str(ctx["workspace"]) \
+                or self.environment_profile and self.environment_profile["backend"] != "local":
+            return ctx
+        return {**ctx, "check_env": {**(ctx.get("check_env") or ctx.get("env") or {}), "PWD": home}}
+
+    def _mount_gone(self, check, ctx):
+        """A check that looks into a container, after the archive took the workspace to another disk: what the container has
+        mounted is the first folder, and that is removed. (On one disk it is the saved folder, by another name.)"""
+        home = (self.state.get("paths") or {}).get("workspace")
+        if not home or home == str(ctx["workspace"]) or not re.search(
+                r"\b(docker|docker-compose|podman|nerdctl)\s[^;&|\n]*\bexec\s", check.get("run") or ""):
+            return False
+        try:
+            return os.stat(os.path.dirname(home)).st_dev != os.stat(ctx["workspace"]).st_dev
+        except OSError:
+            return False
 
     def _drop_workspace_link(self):
         home = (self.state.get("paths") or {}).get("workspace")
@@ -2919,26 +2941,6 @@ class Run(held_sign_in.Holder):
             self.log(f"[{self.run_id}] WARNING {what}: {', '.join(names)}. If one names what is removed, what this attempt made can stay, "
                      "also when the cleanup ends well: look for it, and remove it yourself")
 
-    def _with_project(self, ctx):
-        """For owed checks and an owed cleanup, which run in the saved folder. docker compose names its project after the
-        folder: there it would look for another project, find nothing and say that all is well. The name of the first folder is
-        random: what docker has under it is this attempt's, and then these commands get it. Else compose took a name from
-        elsewhere (-p, .env, the compose file, a folder below), which the variable would beat."""
-        home = (self.state.get("paths") or {}).get("workspace") or ""
-        name = re.sub(r"[^a-z0-9_-]+", "", os.path.basename(home).lower()).lstrip("_-")
-        if self.environment_profile or not name or home == str(ctx["workspace"]) or not os.path.isdir(ctx["workspace"]):
-            return ctx
-        found = context_shell('for c in "ps -a" "network ls" "volume ls"; do docker $c -q --filter label=com.docker.compose.project='
-                              f"{name}; done 2>/dev/null", ctx, timeout=20, location="host")
-        return {**ctx, "check_env": {**(ctx.get("check_env") or {}), "COMPOSE_PROJECT_NAME": name}} if (found["stdout"] or "").strip() else ctx
-
-    def _asks_docker(self, check, ctx):
-        """A check that is asked again after the archive, and that asks a container: what that has mounted was the first
-        folder."""
-        home = (self.state.get("paths") or {}).get("workspace")
-        return bool(not self.environment_profile and home and home != str(ctx["workspace"])
-                    and re.search(r"\b(docker|docker-compose|podman|nerdctl)\s+\S", check.get("run") or ""))
-
     def _teardown_commands(self, ctx, results):
         """Run each [[teardown]] command. False: no workspace."""
         ran = Path(ctx["workspace"]).exists()
@@ -2956,7 +2958,7 @@ class Run(held_sign_in.Holder):
                                "stdout": "", "stderr": "ajx did not run this command: the attempt has no run token on record, "
                                "so it could only delete by a wrong tag", "location": cmd["location"]}
                     else:
-                        res = self._command(cmd, self._with_project(ctx))
+                        res = self._command(cmd, ctx)
                 except (ValueError, environments.EnvironmentError) as exc:
                     # The environment refuses the attempt's paths, as once it is archived, or its container is gone.
                     gone = getattr(self.runner, "gone", None)
@@ -3067,8 +3069,10 @@ class Run(held_sign_in.Holder):
                 if self.spec["teardown"]:
                     with suppress(held_sign_in.SignInHeldError):   # before these commands: what they change is no agent's doing
                         self._refuse_when_held()
-                with self._trial_commands():
-                    ran = self._teardown_commands(ctx, results)
+                with self._trial_commands(), ExitStack() as link:
+                    with suppress(OSError, RuntimeError):
+                        link.enter_context(self._workspace_at_home())
+                    ran = self._teardown_commands(self._through_link(ctx), results)
         except OSError as exc:
             if not results:  # the record comes first: no command was started
                 self._teardown_not_run(exc)

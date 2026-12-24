@@ -1074,11 +1074,11 @@ new output directory. While the checks run, the workspace has its old path again
 link to the saved folder), so programs that hold it, as those of a Python venv do, still
 start. The checks run in the saved folder.
 
-A cleanup that is still owed runs in the saved folder, too. docker compose names its project after the folder and would
-find nothing there. So ajx asks docker whether anything stands under the name of the first folder, which only this attempt
-has; if so, these checks and commands get that name as `COMPOSE_PROJECT_NAME`. Any other name (`-p`, `.env`, `name:` in the
-compose file, a compose file in a subfolder) is found as it is. A check that runs docker and fails then counts as one that could
-not be made: a container that had the first folder mounted can see it no more. ajx also names each variable in the text of a cleanup
+A cleanup that is still owed runs in the saved folder, too, with the same link. The checks and the cleanup come there by the
+link, so `$PWD` is the first path: docker compose names its project after it, and finds what the attempt made. A command that
+starts at `$PWD` itself sees a link: write `find .`, not `find "$PWD"`. When `workspace_root` is on another disk than the reports, a container
+that had the workspace mounted sees no files after the archive: a check that looks into one (`docker exec`) and fails then
+says "could not check". ajx also names each variable in the text of a cleanup
 whose value was another one when the attempt was made; the cleanup still runs.
 
 An answer that the cleanup may have caused is not taken as a verdict: when ajx has ended

@@ -217,38 +217,3 @@ func (r *Run) missesWorld(ctx *plugin.Ctx) {
 		r.State["worker_left_running"] = true
 	}
 }
-
-// projectOwner lists what docker compose made under a project name.
-const projectOwner = `for c in "ps -a" "network ls" "volume ls"; do docker $c -q --filter label=com.docker.compose.project=%s; done 2>/dev/null`
-
-// withProject is for owed checks and an owed cleanup, which run in the saved
-// folder. docker compose names its project after the folder: there it would look
-// for another project, find nothing and say that all is well. The name of the
-// first folder is random: what docker has under it is this attempt's, and then
-// these commands get it. Else compose took a name from elsewhere (-p, .env, the
-// compose file, a folder below), which the variable would beat.
-func (r *Run) withProject(ctx *plugin.Ctx) *plugin.Ctx {
-	home := util.S(r.paths()["workspace"])
-	name := strings.TrimLeft(notInProject.ReplaceAllString(strings.ToLower(filepath.Base(home)), ""), "_-")
-	if r.EnvironmentProfile != nil || home == "" || home == ctx.Workspace || name == "" || !isDir(ctx.Workspace) {
-		return ctx
-	}
-	if res, err := r.contextShell(fmt.Sprintf(projectOwner, name), ctx, 20, "host"); err != nil || strings.TrimSpace(util.S(res["stdout"])) == "" {
-		return ctx
-	}
-	named := *ctx
-	named.CheckEnv = util.MergeEnv(ctx.CheckEnv, map[string]string{"COMPOSE_PROJECT_NAME": name})
-	return &named
-}
-
-var (
-	notInProject = regexp.MustCompile(`[^a-z0-9_-]+`)
-	runsDocker   = regexp.MustCompile(`\b(docker|docker-compose|podman|nerdctl)\s+\S`)
-)
-
-// asksDocker: a check that is asked again after the archive, and that asks a
-// container: what that has mounted was the first folder.
-func (r *Run) asksDocker(check M, ctx *plugin.Ctx) bool {
-	home := util.S(r.paths()["workspace"])
-	return r.EnvironmentProfile == nil && home != "" && home != ctx.Workspace && runsDocker.MatchString(util.S(check["run"]))
-}

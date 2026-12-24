@@ -1306,7 +1306,7 @@ func (r *Run) stageVerify() (err error) {
 			util.S(util.Get(r.Spec, "task", "fixture_dir")))
 	}
 	r.missesWorld(ctx)
-	ctx = r.withProject(ctx)
+	ctx = r.throughLink(ctx)
 	results := []M{}
 	started := util.Now()
 	unknown := util.S(util.Get(r.State, "execute", "runner_problem")) // no end of the worker: nothing to judge
@@ -1406,8 +1406,8 @@ func (r *Run) stageVerify() (err error) {
 			res["detail"] = "could not check: before it was asked, what the worker or its setup left had been ended or cleaned up (by ajx, or by a restart), " +
 				"so it means nothing that it " + said + " (" + util.Str(res["detail"]) + ")"
 		}
-		if asked && r.asksDocker(check, ctx) && !util.Truthy(res["not_made"]) && len(errs) == 0 && answersForNothing(check, res, cleaned) {
-			res["detail"] = "could not check: the attempt is archived, so a container of it can see its folder no more (" + util.Str(res["detail"]) + ")"
+		if asked && !util.Truthy(res["passed"]) && !util.Truthy(res["not_made"]) && len(errs) == 0 && r.mountGone(check, ctx) {
+			res["detail"] = "could not check: the archive took the workspace to another disk, so a container that has it mounted sees no files now (" + util.Str(res["detail"]) + ")"
 			res["passed"], res["not_made"] = false, true
 		}
 		rec := M{"type": check["type"], "scope": check["scope"]}
@@ -1673,6 +1673,10 @@ func (r *Run) stageTeardown() error {
 			return r.teardownNotRun(err)
 		}
 		r.tellOtherShell(ctx)
+		if back, err := r.workspaceAtHome(); err == nil {
+			defer back()
+			ctx = r.throughLink(ctx)
+		}
 		for _, cmd := range teardown {
 			var res M
 			var err error
@@ -1681,7 +1685,7 @@ func (r *Run) stageTeardown() error {
 				res = M{"cmd": cmd["run"], "exit_code": nil, "timed_out": false, "started_at": at, "stopped_at": at, "stdout": "",
 					"stderr":   "ajx did not run this command: the attempt has no run token on record, so it could only delete by a wrong tag",
 					"location": cmd["location"]}
-			} else if res, err = r.command(cmd, r.withProject(ctx), "environment"); err != nil {
+			} else if res, err = r.command(cmd, ctx, "environment"); err != nil {
 				return cut(err)
 			}
 			if r.stopped && unrun == "" { // go on: a command on this machine can still run

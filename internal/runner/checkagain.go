@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 
 	"github.com/royosherove/ajx/internal/plugin"
 	"github.com/royosherove/ajx/internal/util"
@@ -23,8 +24,8 @@ func (r *Run) cleanupBegan() bool {
 }
 
 // workspaceAtHome gives an archived workspace its old path back, as a link,
-// while the checks run: what the worker made can hold that path (the programs
-// of a Python venv do). The checks themselves run in the saved folder: a tool
+// while owed checks and cleanup commands run: what the worker made can hold that
+// path (the programs of a Python venv do). They run in the saved folder: a tool
 // that is told to start at a link can see an empty folder. back takes the link
 // away.
 func (r *Run) workspaceAtHome() (back func(), err error) {
@@ -39,6 +40,38 @@ func (r *Run) workspaceAtHome() (back func(), err error) {
 		return nil, runtimeErr("the checks need the workspace at its old place, and it cannot be put there: %v", err)
 	}
 	return r.dropWorkspaceLink, nil
+}
+
+// throughLink tells the commands that they came to the saved folder by that link,
+// as after a `cd` to it: docker compose names its project after $PWD. By the saved
+// folder's own name it would find nothing, and say that all is well.
+// shortcut: a tool that is given $PWD itself to start at sees a link (find "$PWD").
+func (r *Run) throughLink(ctx *plugin.Ctx) *plugin.Ctx {
+	home := util.S(r.paths()["workspace"])
+	if to, err := os.Readlink(home); err != nil || to != ctx.Workspace || r.EnvironmentProfile != nil && util.S(r.EnvironmentProfile["backend"]) != "local" {
+		return ctx
+	}
+	env, linked := ctx.CheckEnv, *ctx
+	if len(env) == 0 {
+		env = ctx.Env
+	}
+	linked.CheckEnv = util.MergeEnv(env, map[string]string{"PWD": home})
+	return &linked
+}
+
+var execsInContainer = regexp.MustCompile(`\b(docker|docker-compose|podman|nerdctl)\s[^;&|\n]*\bexec\s`)
+
+// mountGone: a check that looks into a container, after the archive took the
+// workspace to another disk: what the container has mounted is the first folder,
+// and that is removed. (On one disk it is the saved folder, by another name.)
+func (r *Run) mountGone(check M, ctx *plugin.Ctx) bool {
+	home := util.S(r.paths()["workspace"])
+	if home == "" || home == ctx.Workspace || !execsInContainer.MatchString(util.S(check["run"])) {
+		return false
+	}
+	was, err := os.Stat(filepath.Dir(home))
+	is, err2 := os.Stat(ctx.Workspace)
+	return err == nil && err2 == nil && was.Sys().(*syscall.Stat_t).Dev != is.Sys().(*syscall.Stat_t).Dev
 }
 
 func (r *Run) dropWorkspaceLink() {
