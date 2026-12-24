@@ -4181,8 +4181,8 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
             problems += specmod.missing_mounts(spec, cell)
         if problems:
             found.append(f"cell {cell['id']}: {'; '.join(problems)}")
-    if begins and not spec["setup"]:   # else asked again after it, in prepare
-        found += [f.text for f in waysback.starting_files(spec) if f.stops]
+    if begins:   # with a [[setup]] most are asked again after it, in prepare
+        found += [f.text for f in waysback.starting_files(spec) if f.stops and (f.early or not spec["setup"])]
     if found:
         raise specmod.SpecError("; ".join(sorted(set(found))))
 

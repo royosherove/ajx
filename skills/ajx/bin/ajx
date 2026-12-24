@@ -610,7 +610,7 @@ def cmd_doctor(args):
         ok &= avail and not failure
     if spec:
         for found in waysback.starting_files(spec):
-            stops = found.stops and not spec["setup"]  # no attempt of this trial would start its worker
+            stops = found.stops and (found.early or not spec["setup"])  # no attempt of this trial would start its worker
             print(f"    {'FAILED' if stops else 'NOTE' if found.cured else 'WARNING'} {found.text}")
             ok &= not stops
         for warning in envcheck.shell_syntax_warnings(spec) + specmod.cell_warnings(spec, specmod.run_plan(spec)):

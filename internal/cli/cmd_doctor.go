@@ -336,7 +336,7 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 		}
 		leads := []any{}
 		for _, f := range spec.StartingFiles(sp) {
-			word, stops := "WARNING", f.Stops && len(util.List(sp["setup"])) == 0
+			word, stops := "WARNING", f.Stops && (f.Early || len(util.List(sp["setup"])) == 0)
 			if stops { // no attempt of this trial would start its worker
 				word, ok = "FAILED", false
 			} else if f.Cured {

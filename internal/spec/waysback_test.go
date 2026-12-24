@@ -26,7 +26,7 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 			Verify []string
 			Env    map[string]string
 			Active bool
-			Prompt string
+			Trial  M
 			Links  map[string]string
 			Expect []struct {
 				File         string
@@ -95,8 +95,14 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 			for name, value := range c.Env {
 				env[name] = fill(value)
 			}
-			sp := M{"verify": checks, "env": env, "path": root + "/trial/trial.toml", "task": M{"fixture_dir": root + "/proj", "prompt_text": c.Prompt}, "setup": setup,
+			sp := M{"verify": checks, "env": env, "path": root + "/trial/trial.toml", "task": M{"fixture_dir": root + "/proj"}, "setup": setup,
 				"trial": M{"output_dir": root + "/trial/ajx-reports", "workspace_root": root + "/all"}}
+			for name, table := range c.Trial {
+				if name == "task" {
+					table.(map[string]any)["fixture_dir"] = root + "/proj"
+				}
+				sp[name] = table
+			}
 			found := StartingFiles(sp)
 			if len(found) != len(c.Expect) {
 				t.Fatalf("found %+v", found)

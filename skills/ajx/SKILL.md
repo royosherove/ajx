@@ -174,15 +174,16 @@ user's source and can write into it. `validate`, `doctor` and the start of a run
 name the file and a `[[setup]]` command that cures it; it removes only what the
 build tool wrote. AJX looks again after `[[setup]]` and starts no worker while
 the workspace still leads there. Without a `[[setup]]` doctor says NOT READY and
-`run` refuses (exit 2). A Meson build folder gets a warning with the same kind of
-cure: a plain build in the copy is right until `meson.build` or an option
-changes, but `meson test` and `meson install` use the user's programs. When a
-command of the trial runs one of these there, or the build itself runs something by its
-full path (a `custom_target` with `files()`), it is refused like CMake.
-After the worker AJX looks again, and after each check: when the check ran one of
-these from a script, in a build folder made for the user's folder, or made Meson
-set that folder up again for the user's source, the answer is
-"could not check", never passed or failed. Any other text file of the fixture that names its
+`run` refuses (exit 2). A Meson build folder is refused in the same way
+when any command of the trial (`[[preflight]]`, `[[setup]]`, `[[verify]]`,
+`[[teardown]]`, an adapter) holds the word `meson`, `ninja` or `samu`, the name of
+that folder or of a `run_target`: AJX does not read what the command does with it.
+Give each printed cure its own `[[setup]]`, before any command that uses the
+folder; `rm -rf` of the folder counts too. Without such a word there is a
+warning, and AJX looks after each check: when a script ran the tests or an
+install in that folder, or made Meson set it up again for the user's source, the
+answer is "could not check", never passed or failed. A script that runs
+`meson configure` there can still change the user's build folder. Any other text file of the fixture that names its
 folder in full (`.env`, a compose file, a script), an editable install of a
 folder outside the fixture, and an active environment outside it that has the
 project installed in editable mode, get a warning only. So do a command on the `PATH`
