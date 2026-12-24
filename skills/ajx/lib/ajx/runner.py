@@ -3185,7 +3185,7 @@ class Run(held_sign_in.Holder):
             self.save()
             return
         retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
-        if self.spec["teardown"] and self.state.get("commands_started") is False and not self.done("prepare"):
+        if self.spec["teardown"] and self.state.get("commands_started") is False and self.status("prepare") == "error":
             self.state["teardown"] = {"status": "ok", "commands": 0, "failed": [], "auth_errors": []}
             self.log(f"[{self.run_id}] no command of this attempt was started, so there is nothing to clean up: no [[teardown]] command ran")
             self.save()

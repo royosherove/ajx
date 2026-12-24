@@ -1677,7 +1677,7 @@ func (r *Run) stageTeardown() error {
 		r.Log(fmt.Sprintf("[%s] cleanup is confirmed by hand (--cleaned-by-hand): no command ran", r.RunID))
 		return r.save()
 	}
-	if len(teardown) > 0 && r.State["commands_started"] == false && !r.done("prepare") {
+	if len(teardown) > 0 && r.State["commands_started"] == false && r.Status("prepare") == "error" {
 		r.State["teardown"] = M{"status": "ok", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}}
 		r.Log(fmt.Sprintf("[%s] no command of this attempt was started, so there is nothing to clean up: no [[teardown]] command ran", r.RunID))
 		return r.save()
