@@ -1,10 +1,13 @@
 package parity
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -39,7 +42,7 @@ func outputWith(t *testing.T, which, dir, variable string, args ...string) (stri
 		argv = []string{python, "-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}
 	}
 	cmd := exec.Command(argv[0], append(argv[1:], args...)...)
-	cmd.Dir, cmd.Env = dir, env(variable)
+	cmd.Dir, cmd.Env = dir, env(strings.Split(variable, "\x00")...)
 	said, _ := cmd.CombinedOutput()
 	return string(said), cmd.ProcessState.ExitCode()
 }
@@ -49,6 +52,10 @@ func outputWith(t *testing.T, which, dir, variable string, args ...string) (stri
 // one was tried by hand (docs/GO-CLI.md says for what).
 const fakeDocker = `#!/bin/sh
 test ! -e HERE/silent || exit 1
+case "$1 $2" in
+"ps -aq") cut -s -d' ' -f2 HERE/mounts 2>/dev/null | head -1; exit ;;
+"inspect "*) cat HERE/mounts; exit 1 ;; # one of them is gone meanwhile
+esac
 case $1 in
 ps) for f in HERE/projects/*; do echo "$(basename "$f") $(cat "$f")"; done; exit ;;
 network | volume) for last; do :; done; test ! -e "HERE/projects/${last##*=}" || echo id; exit ;;
@@ -216,5 +223,152 @@ func TestParityOwedCleanupWithAnotherShell(t *testing.T) {
 				t.Errorf("no key: %+v", gov)
 			}
 		})
+	}
+}
+
+// TestParityOwedCheckBesideAContainer: no text of the trial speaks of docker, and an owed
+// check fails. It is no verdict only when docker shows that it depends on a container of
+// the worker which cannot answer truly now.
+func TestParityOwedCheckBesideAContainer(t *testing.T) {
+	for name, c := range map[string]struct {
+		script, mount string
+		other         bool
+		want          string
+	}{
+		"compose in a script":        {"docker compose up", "", false, "not_run"},
+		"compose for something else": {"true", "", false, "failed"},
+		"the folder that went":       {"true", "HOME/public", true, "not_run"},
+		"another folder":             {"true", "HOME-2", true, "failed"},
+		"the folder in its place":    {"true", "HOME", false, "failed"},
+	} {
+		for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
+			t.Run(name+" "+order[0], func(t *testing.T) {
+				if runtime.GOOS != "linux" {
+					t.Skip("ajx cannot tell there that all of the worker has ended, and says that first")
+				}
+				dir, path, _ := composeTrial(t, "sh work.sh", "test -e HERE/second || { touch HERE/at; sleep 30; }; make -s test", "true")
+				put(t, dir+"fixture/work.sh", c.script+"\n")
+				put(t, dir+"fixture/Makefile", "test:\n\t@sh run.sh\n")
+				put(t, dir+"fixture/run.sh", "docker compose ps\n")
+				data, _ := os.ReadFile(dir + "trial.toml")
+				text := strings.Replace(string(data), "[[teardown]]\nrun = '''true'''\n", "", 1)
+				if c.other {
+					other := otherDisk(t, dir)
+					if other == "" {
+						t.Skip("no second file system")
+					}
+					text = strings.Replace(text, dir+"ws", other, 1)
+				}
+				put(t, dir+"trial.toml", text)
+				cmd := startCLIWith(t, order[0], dir, path, "run", "trial.toml", "--no-synthesis")
+				appears(t, dir+"at")
+				_ = cmd.Process.Signal(syscall.SIGINT)
+				_ = cmd.Wait()
+				put(t, dir+"second", "")
+				home := util.S(util.Get(readJSON(dir+"own/runs/a-r1/state.json"), "paths", "workspace"))
+				put(t, dir+"mounts", "/x id\n"+strings.Replace(c.mount, "HOME", home, 1)+"\n")
+				said, _ := outputWith(t, order[1], dir, path, "run", "trial.toml", "--no-synthesis")
+				if got := readJSON(dir + "own/runs/a-r1/verify.json"); got["outcome"] != c.want {
+					t.Errorf("%v\n%s", got, said)
+				}
+			})
+		}
+	}
+}
+
+// TestParityCleanupOfAnOlderAttempt: an older ajx gave the attempt a variable of the shell
+// with a path into the person's project, this one points it at the workspace. When the
+// cleanup can read it, the cleanup is not confirmed, until the person says so.
+func TestParityCleanupOfAnOlderAttempt(t *testing.T) {
+	for name, c := range map[string]struct {
+		variable, down string
+		unsure         bool
+	}{
+		"in its text":          {"STACK_DIR", "test -d $STACK_DIR", true},
+		"in a script":          {"STACK_DIR", "make -s down", true},
+		"read by compose":      {"COMPOSE_FILE", "docker compose down", true},
+		"nobody reads it":      {"STACK_DIR", "true; : STACK_DIRS", false},
+		"a script without it":  {"STACK_DIR", "sh other.sh", false},
+		"compose without need": {"COMPOSE_FILE", "sh other.sh", false},
+	} {
+		for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
+			t.Run(name+" "+order[0], func(t *testing.T) {
+				dir, path, _ := composeTrial(t, "true", "true", "test -e HERE/online && "+c.down)
+				put(t, dir+"fixture/Makefile", "down:\n\t@sh ops/down.sh\n")
+				put(t, dir+"fixture/ops/down.sh", ". \"$(dirname \"$0\")/lib.sh\"\n")
+				put(t, dir+"fixture/ops/lib.sh", "test -d \"$STACK_DIR\"\n")
+				put(t, dir+"fixture/other.sh", "true\n")
+				put(t, dir+"fixture/README.md", "STACK_DIR, COMPOSE_FILE, docker compose\n")
+				led := func(which string, args ...string) string {
+					out, _ := outputWith(t, which, dir, path, args...)
+					return out
+				}
+				with := func(which string, args ...string) string {
+					out, _ := outputWith(t, which, dir, path+"\x00"+c.variable+"="+dir+"fixture", args...)
+					return out
+				}
+				with(order[0], "run", "trial.toml", "--no-synthesis")
+				state := dir + "own/runs/a-r1/state.json"
+				put(t, dir+"online", "")
+				made := readJSON(state)
+				delete(made, "shell_led") // as an older ajx leaves it
+				delete(made, "shell_values")
+				text, _ := json.Marshal(made)
+				put(t, state, string(text))
+				said := with(order[1], printedCleanup...)
+				if !c.unsure {
+					if teardownStatus(dir) != "ok" || strings.Contains(said, "older ajx made this attempt and let") {
+						t.Errorf("%s\n%s", teardownStatus(dir), said)
+					}
+					return
+				}
+				told := "let its commands use " + c.variable + " as"
+				again := led(order[0], printedCleanup...) // in a shell without it
+				status := led(order[1], "status", "own")
+				for _, text := range []string{said, again, status} {
+					if teardownStatus(dir) != "failed" || !strings.Contains(text, told) || strings.Contains(text, dir+"fixture") {
+						t.Errorf("%s\n%s", teardownStatus(dir), text)
+					}
+				}
+				led(order[1], append(slices.Clone(printedCleanup), "--cleaned-by-hand")...)
+				with(order[1], printedCleanup...)
+				if teardownStatus(dir) != "ok" {
+					t.Errorf("by hand: %v", readJSON(state)["teardown"])
+				}
+			})
+		}
+	}
+}
+
+// TestParityComposeOfAFailedPreflight: what a preflight brought up stays the attempt's
+// when it is prepared again, in another folder.
+func TestParityComposeOfAFailedPreflight(t *testing.T) {
+	for _, byName := range []bool{true, false} {
+		for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
+			t.Run(fmt.Sprint(order[0], byName), func(t *testing.T) {
+				dir, path, projects := composeTrial(t, "true", "true", "docker compose down")
+				data, _ := os.ReadFile(dir + "trial.toml")
+				put(t, dir+"trial.toml", string(data)+"[[preflight]]\nrun = '''docker compose up; test -e "+dir+"ready'''\n")
+				outputWith(t, order[0], dir, path, "run", "trial.toml", "--no-synthesis")
+				first := filepath.Base(util.S(util.Get(readJSON(dir+"own/runs/a-r1/state.json"), "paths", "workspace")))
+				if byName {
+					outputWith(t, order[0], dir, path, printedCleanup...)
+				}
+				put(t, dir+"ready", "")
+				said, _ := outputWith(t, order[1], dir, path, "run", "trial.toml", "--no-synthesis")
+				status, _ := outputWith(t, order[0], dir, path, "status", "own")
+				remove := "docker compose -p " + first + " down -v"
+				if teardownStatus(dir) != "failed" || projects() != 1 || !strings.Contains(said, remove) || !strings.Contains(status, remove) {
+					t.Fatalf("%s, %d projects\n%s%s", teardownStatus(dir), projects(), said, status)
+				}
+				if err := exec.Command(dir+"bin/docker", strings.Fields(remove)[1:]...).Run(); err != nil {
+					t.Fatal(err)
+				}
+				outputWith(t, order[1], dir, path, printedCleanup...)
+				if teardownStatus(dir) != "ok" {
+					t.Errorf("after the removal: %s", teardownStatus(dir))
+				}
+			})
+		}
 	}
 }

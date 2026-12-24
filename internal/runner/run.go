@@ -738,6 +738,11 @@ func (r *Run) stagePrepare() error {
 	if err := util.AgentFolders(root, append(agents, util.S(r.State["host_dir"]))); err != nil {
 		return err
 	}
+	if gone := util.S(r.paths()["workspace"]); util.S(util.Get(r.State, "teardown", "status")) == "ok" {
+		delete(r.State, "earlier_workspaces")
+	} else if gone != "" && len(util.List(r.Spec["preflight"])) > 0 { // what that made is still the attempt's: see composeLeft
+		r.State["earlier_workspaces"] = append(util.List(r.State["earlier_workspaces"]), gone)
+	}
 	r.State["paths"] = paths
 	r.State["cell_contract"] = util.MapOr(CellsContract(r.Spec)["cells"])[util.Str(r.Cell["id"])]
 	r.State["command_values"] = spec.CommandValues(r.Spec, r.Cell) // see valuesProblem
@@ -889,6 +894,7 @@ func (r *Run) stagePrepare() error {
 	if err := r.checkInterrupt(); err != nil {
 		return err
 	}
+	r.State["shell_led"] = true // this ajx points variables into the starting files at the workspace: see noteOlderShell
 	if values := r.shellValues(ctx, true); values != nil {
 		r.State["shell_values"] = values
 	}
@@ -1338,8 +1344,8 @@ func (r *Run) stageVerify() (err error) {
 			r.stopCheckLeftovers()
 		}
 	}()
-	r.openArchived()
-	defer r.closeArchived()
+	r.openArchived(true)
+	defer func() { r.closeArchived(err != nil) }()
 	ctx := r.Ctx()
 	ctx.LeftRunning = func(left *util.Leftover) { r.checkLeftovers = append(r.checkLeftovers, left) }
 	first, refusal := r.checkAgain()
@@ -1627,10 +1633,10 @@ func (r *Run) ownCleanupDone() bool {
 	return state["status"] == "ok" || util.Truthy(state["own_done"])
 }
 
-func (r *Run) stageTeardown() error {
+func (r *Run) stageTeardown() (err error) {
 	defer r.stopCheckLeftovers() // also when it is cut: the archive moves the workspace next
-	r.openArchived()
-	defer r.closeArchived()
+	r.openArchived(false)
+	defer func() { r.closeArchived(err != nil) }()
 	if r.teardownSettled() {
 		r.Log(fmt.Sprintf("[%s] teardown is confirmed and its environment is released; nothing is repeated", r.RunID))
 		return nil
@@ -1765,13 +1771,14 @@ func (r *Run) stageTeardown() error {
 			_ = r.writeJSON("teardown.json", mapsList(results))
 		}
 	}
-	err := r.writeJSON("teardown.json", mapsList(results))
+	err = r.writeJSON("teardown.json", mapsList(results))
 	summary := envcheck.TeardownSummary(results, len(teardown), ran)
 	if len(owed) > 0 && summary["status"] == "ok" {
 		summary["status"] = before
 	}
 	if ran && !ownDone && len(teardown) > 0 {
-		left, answered := r.composeLeft(ctx)
+		r.noteOlderShell(ctx)
+		left, answered := r.leftBehind(ctx)
 		if !answered && left == "" {
 			left = known // no answer is no "gone"
 		}
@@ -2756,6 +2763,7 @@ func (r *Run) stageArchive() error {
 		if !copied {
 			copied = holds(target, src)
 			if key == "workspace" { // before it is there: from now on it lies in the open folder of the reports
+				r.holdRunDir()
 				r.closeWorkspace(src)
 			}
 			if !copied && lexists(target) {

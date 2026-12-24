@@ -94,12 +94,45 @@ func (r *Run) openWorkspace(path string) {
 	}
 }
 
+// runOwed: this attempt went into the reports before its checks were made, or in the
+// middle of its cleanup, and a later command goes on with them in the saved folder.
+func (r *Run) runOwed() bool {
+	owed := r.stillNeeded()
+	return util.Contains(owed, "verify") || util.Contains(owed, "teardown") && (r.Status("teardown") == "interrupted" || r.Status("teardown") == "running")
+}
+
+// holdRunDir closes the run folder before an attempt with owed checks goes into it, until
+// they are made. So nobody else can get hold of the saved workspace before openArchived
+// opens it: who holds a closed folder can read it as soon as it is open.
+func (r *Run) holdRunDir() {
+	if other, _ := spec.OtherUser(r.Spec, r.Cell); other == "" && r.EnvironmentProfile == nil && r.closesSaved() && r.runOwed() {
+		_ = r.closeRunDir()
+	}
+}
+
+// closeRunDir closes the run folder to other users; closeArchived gives it its mode back.
+func (r *Run) closeRunDir() error {
+	var st syscall.Stat_t
+	if err := syscall.Stat(r.RunDir, &st); err != nil {
+		return err
+	}
+	if r.State["run_dir_mode"] == nil {
+		r.State["run_dir_mode"] = int64(st.Mode & 0o7777)
+		if err := r.save(); err != nil { // first: a cut in between must not lose it
+			delete(r.State, "run_dir_mode")
+			return err
+		}
+	}
+	return syscall.Chmod(r.RunDir, uint32(st.Mode)&0o7700)
+}
+
 // openArchived gives the workspace the modes of the starting files again while checks or
-// a cleanup that are still owed run in it, when another user needs them there: one in a
-// container that a command starts, or one that the trial plainly works as. For a container
-// the run folder is closed meanwhile. closeArchived ends it.
-// shortcut: only the text of the commands is read, not a script that they start.
-func (r *Run) openArchived() {
+// a cleanup that are still owed run in it: a container of another user can need them, and
+// one that a script or the worker started is in no text that ajx reads. The run folder is
+// closed meanwhile, but not for a user that the trial plainly works as. closeArchived ends it.
+// A cleanup only when its text names a container program or the run folder was closed all
+// along (holdRunDir): a refused one says that it failed, and says nothing false.
+func (r *Run) openArchived(checks bool) {
 	saved := util.S(r.archived()["workspace"])
 	if saved == "" { // an ajx was killed while it moved it: it is still in its closed folder
 		r.openWorkspace(util.S(r.paths()["workspace"]))
@@ -109,23 +142,12 @@ func (r *Run) openArchived() {
 		return
 	}
 	other, _ := spec.OtherUser(r.Spec, r.Cell)
-	if other == "" && !slices.ContainsFunc(append(util.Maps(r.Spec["verify"]), util.Maps(r.Spec["teardown"])...), func(cmd M) bool {
+	if other == "" && !checks && r.State["run_dir_mode"] == nil && !slices.ContainsFunc(append(util.Maps(r.Spec["verify"]), util.Maps(r.Spec["teardown"])...), func(cmd M) bool {
 		return asksContainer.MatchString(util.S(cmd["run"]))
 	}) {
 		return
 	}
-	var st syscall.Stat_t
-	if syscall.Stat(r.RunDir, &st) != nil {
-		return
-	}
-	if r.State["run_dir_mode"] == nil {
-		r.State["run_dir_mode"] = int64(st.Mode & 0o7777)
-		if r.save() != nil { // first: a cut in between must not lose it
-			delete(r.State, "run_dir_mode")
-			return
-		}
-	}
-	if other == "" && syscall.Chmod(r.RunDir, uint32(st.Mode)&0o7700) != nil {
+	if other == "" && r.closeRunDir() != nil {
 		return
 	}
 	r.openWorkspace(saved)
@@ -134,14 +156,14 @@ func (r *Run) openArchived() {
 var asksContainer = regexp.MustCompile(`\b(docker|podman|nerdctl|devcontainer)\b`)
 
 // closeArchived ends openArchived, also that of an ajx that was killed. A command can
-// have opened the workspace itself (chmod -R a+rX .).
-func (r *Run) closeArchived() {
+// have opened the workspace itself (chmod -R a+rX .). owed: the run folder stays closed.
+func (r *Run) closeArchived(owed bool) {
 	if saved := util.S(r.archived()["workspace"]); r.State["workspace_mode"] != nil && strings.HasPrefix(saved, r.RunDir) {
 		first := r.State["workspace_mode"]
 		r.closeWorkspace(saved)
 		r.State["workspace_mode"] = first
 	}
-	if mode := util.Int(r.State["run_dir_mode"], 0); mode != 0 && syscall.Chmod(r.RunDir, uint32(mode)&0o7777) == nil {
+	if mode := util.Int(r.State["run_dir_mode"], 0); mode != 0 && !owed && syscall.Chmod(r.RunDir, uint32(mode)&0o7777) == nil {
 		delete(r.State, "run_dir_mode")
 		_ = r.save()
 	}

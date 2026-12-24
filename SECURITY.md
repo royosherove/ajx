@@ -55,19 +55,26 @@ It stays open, or open to some, in these cases:
 - A saved workspace that a container gave to another user (`chown`), where AJX may
   not change it. The run says so, with the command that closes it.
 - An attempt that an older AJX made.
-- A saved workspace while owed checks or a cleanup that name `docker`, `podman`,
-  `nerdctl` or `devcontainer` run in it: a container of another user can need its
-  modes. AJX closes the folder of that run meanwhile, but a user who prepared for
-  it (who held the saved folder open since before) can read it then, and files in
-  its subfolders also later. In other owed commands the workspace stays closed, so
-  a container of another user that only a script of yours starts is refused there.
+- A saved workspace while owed checks run in it: a container of another user can
+  need its modes. AJX closes the folder of that run to others meanwhile. After a
+  stop (Ctrl-C) in the checks it closes that folder before the workspace goes into
+  it, and until the checks are made, so nobody else reads anything; they cannot read
+  the report of that attempt either until then. When you ask checks of a finished
+  attempt again, or a cleanup that names `docker`, `podman`, `nerdctl` or
+  `devcontainer` runs again, a user who prepared for it (who held the saved folder
+  open since before) can read it then, and files in its subfolders also later. In
+  another cleanup that failed before, the workspace stays closed, so a container of
+  another user that only a script of yours starts is refused there.
 
 When something that AJX cannot see works as another user, such as a script that
 calls `sudo -u`, a database or web server that reads files of the workspace
 itself, or a running container of another user that has all of `workspace_root`
 mounted, it is refused ("Permission denied"). Set `workspace_root` to a folder
 that only you and that user's group can enter, or open the workspace yourself with
-`[[setup]] run = "chmod a+x .."`.
+`[[setup]] run = "chmod a+x .."`. The second holds while the attempt runs. It does
+not hold for checks that are owed after a stop, which run in the saved workspace: a
+script that works as another user is refused there, and its check fails. A container
+is not.
 
 The other files of a run (logs, reports, the event stream) have the ordinary modes
 of new files. Keep the output folder where others cannot enter.

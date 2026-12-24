@@ -43,7 +43,7 @@ from datetime import date, time as clock
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import agent_configuration, closed_folder, compose_left, envcheck, environments, image_user, inputfiles, older, owncopy, plugins, waysback, reporter, render, spec as specmod
+from . import agent_configuration, cleanup_reads, closed_folder, compose_left, envcheck, environments, image_user, inputfiles, older, owncopy, plugins, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import check_truth, held_sign_in, known_values, leftout, leftover, shellchecks, util, worker_owner
@@ -2085,6 +2085,11 @@ class Run(held_sign_in.Holder):
             self.state["environment_contract_sha256"] = self.contract_sha256
         self.state["host_dir"] = str((sign_in_root / _rand()).resolve())   # made when a host command first needs it
         util.agent_folders(root, [path for key, path in paths.items() if not key.startswith("workspace")] + [self.state["host_dir"]])
+        gone = (self.state.get("paths") or {}).get("workspace")
+        if (self.state.get("teardown") or {}).get("status") == "ok":
+            self.state.pop("earlier_workspaces", None)
+        elif gone and self.spec["preflight"]:   # what that made is still the attempt's: see compose_left.left
+            self.state["earlier_workspaces"] = [*(self.state.get("earlier_workspaces") or []), gone]
         self.state["paths"] = paths
         self.state["cell_contract"] = cells_contract(self.spec)["cells"].get(self.cell["id"])
         self.state["command_values"] = inputfiles.command_values(self.spec, self.cell)  # see refuse_values
@@ -2158,6 +2163,7 @@ class Run(held_sign_in.Holder):
             self.state["sign_in_copy_mark"] = held_sign_in.file_mark(os.path.join(paths["config_dir"], "auth.json"))
         if self.environment_profile:
             self.runner.restore_worker_ownership(ctx)
+        self.state["shell_led"] = True   # this ajx points variables into the starting files at the workspace: see _note_older_shell
         if values := self._shell_values(ctx, True):
             self.state["shell_values"] = values
         ctx["check_env"] = {**(ctx.get("check_env") or {}), check_truth.CHECK_MARK: check_truth.SETUP_MARK}
@@ -2438,7 +2444,7 @@ class Run(held_sign_in.Holder):
     def stage_verify(self):
         follows = True  # an interruption runs the teardown itself
         try:
-            with self._archived_open():
+            with self._archived_open(checks=True):
                 self._run_checks()
             follows = "teardown" in self._wanted
         finally:
@@ -2750,43 +2756,65 @@ class Run(held_sign_in.Holder):
             with suppress(OSError):
                 os.chmod(path, mode)
 
+    def _run_owed(self):
+        """This attempt went into the reports before its checks were made, or in the middle of its cleanup, and a later
+        command goes on with them in the saved folder."""
+        owed = self._still_needed()
+        return "verify" in owed or "teardown" in owed and self.status("teardown") in ("interrupted", "running")
+
+    def _hold_run_dir(self):
+        """Close the run folder before an attempt with owed checks goes into it, until they are made. So nobody else can
+        get hold of the saved workspace before _archived_open opens it: who holds a closed folder can read it as soon as
+        it is open."""
+        if not self.environment_profile and not closed_folder.other_user(self.spec, self.cell, self.environment_profile)[0] \
+                and self._closes_saved() and self._run_owed():
+            with suppress(OSError):
+                self._close_run_dir()
+
+    def _close_run_dir(self):
+        """Close the run folder to other users; _close_archived gives it its mode back."""
+        mode = stat.S_IMODE(os.stat(self.run_dir).st_mode)
+        if "run_dir_mode" not in self.state:
+            self.state["run_dir_mode"] = mode
+            try:
+                self.save()   # first: a cut in between must not lose it
+            except OSError:
+                del self.state["run_dir_mode"]
+                raise
+        os.chmod(self.run_dir, mode & 0o7700)
+
     @contextmanager
-    def _archived_open(self):
+    def _archived_open(self, checks=False):
         """Give the workspace the modes of the starting files again while checks or a cleanup that are still owed run in
-        it, when another user needs them there: one in a container that a command starts, or one that the trial plainly
-        works as. For a container the run folder is closed meanwhile.
-        shortcut: only the text of the commands is read, not a script that they start."""
+        it: a container of another user can need them, and one that a script or the worker started is in no text that ajx
+        reads. The run folder is closed meanwhile, but not for a user that the trial plainly works as. A cleanup only when
+        its text names a container program or the run folder was closed all along (_hold_run_dir): a refused one says that
+        it failed, and says nothing false."""
         saved = (self.state.get("archived") or {}).get("workspace") or ""
         if not saved:   # an ajx was killed while it moved it: it is still in its closed folder
             self._open_workspace((self.state.get("paths") or {}).get("workspace") or "")
         elif self.state.get("workspace_mode") and saved.startswith(str(self.run_dir)) and os.path.isdir(saved):
             other = closed_folder.other_user(self.spec, self.cell, self.environment_profile)[0]
-            if other or any(_ASKS_CONTAINER.search(str(cmd.get("run") or "")) for cmd in [*self.spec["verify"], *self.spec["teardown"]]):
+            if other or checks or "run_dir_mode" in self.state or any(_ASKS_CONTAINER.search(str(cmd.get("run") or "")) for cmd in [*self.spec["verify"], *self.spec["teardown"]]):
                 with suppress(OSError):
-                    mode = stat.S_IMODE(os.stat(self.run_dir).st_mode)
-                    if "run_dir_mode" not in self.state:
-                        self.state["run_dir_mode"] = mode
-                        try:
-                            self.save()   # first: a cut in between must not lose it
-                        except OSError:
-                            del self.state["run_dir_mode"]
-                            raise
                     if not other:
-                        os.chmod(self.run_dir, mode & 0o7700)
+                        self._close_run_dir()
                     self._open_workspace(saved)
+        owed = True
         try:
             yield
+            owed = False
         finally:
-            self._close_archived()
+            self._close_archived(owed)
 
-    def _close_archived(self):
+    def _close_archived(self, owed=False):
         """End _archived_open, also that of an ajx that was killed. A command can have opened the workspace itself
-        (chmod -R a+rX .)."""
+        (chmod -R a+rX .). owed: the run folder stays closed."""
         saved, first = (self.state.get("archived") or {}).get("workspace") or "", self.state.get("workspace_mode")
         if first and saved.startswith(str(self.run_dir)):
             self._close_workspace(saved)
             self.state["workspace_mode"] = first
-        if mode := self.state.get("run_dir_mode"):
+        if not owed and (mode := self.state.get("run_dir_mode")):
             with suppress(OSError):
                 os.chmod(self.run_dir, mode)
                 del self.state["run_dir_mode"]
@@ -3025,7 +3053,7 @@ class Run(held_sign_in.Holder):
                 if not name or name not in used.findall(value):   # NAME=${NAME:-x} is the person's, too
                     sets |= {name, *others}
             names |= {name for name in used.findall(cmd["run"]) if name and not name.startswith("AJX_")
-                      and name not in ("PATH", "PWD", "OLDPWD", "SHLVL", "_", "VIRTUAL_ENV", "GIT_CEILING_DIRECTORIES", *sets)}
+                      and name not in (*cleanup_reads.SHELLS_OWN, *sets)}
         return sorted(names)
 
     def _shell_values(self, ctx, create):
@@ -3039,6 +3067,17 @@ class Run(held_sign_in.Holder):
         env = util.child_env(ctx.get("check_env"), ctx.get("unset_env") or ())
         return {"key": inputfiles.keyed_digest(key, "key"),
                 "values": {name: inputfiles.keyed_digest(key, name + "\0" + env[name].replace(str(ctx["workspace"]), "\0")) if name in env else None for name in names}}
+
+    def _note_older_shell(self, ctx):
+        """Keep which variables make the cleanup of an older ajx's attempt uncertain: a later command can run in a shell
+        without them."""
+        if not self.state.get("shell_led") and not self.state.get("shell_values") and (names := cleanup_reads.led_variables(self, ctx)):
+            self.state["shell_unsure"] = list(dict.fromkeys([*(self.state.get("shell_unsure") or []), *names]))
+
+    def _left_behind(self, ctx):
+        """compose_left.left, and what an older ajx's attempt leaves unknown."""
+        left, answered = compose_left.left(self, ctx)
+        return ". Also, ".join(filter(None, (left, cleanup_reads.older_shell(self.state)))), answered
 
     def _tell_other_shell(self, ctx):
         """Name the variables that the cleanup gets otherwise than the attempt did. It is told, not refused: a session token
@@ -3134,7 +3173,7 @@ class Run(held_sign_in.Holder):
         if any(cmd["run"] not in ran for cmd in self.spec["teardown"]):
             return False
         self._ensure_worker_stopped()
-        left, answered = compose_left.left(self, ctx)
+        left, answered = self._left_behind(ctx)
         if not answered:
             self.log(f"[{self.run_id}] cleanup is not confirmed: docker does not answer now. Before, {known}")
         elif left:
@@ -3235,7 +3274,8 @@ class Run(held_sign_in.Holder):
         if owed and summary["status"] == "ok":
             summary["status"] = (earlier or {}).get("status") or "skipped"
         if ran and self.spec["teardown"] and "own_done" not in extra:
-            left, answered = compose_left.left(self, ctx)
+            self._note_older_shell(ctx)
+            left, answered = self._left_behind(ctx)
             if not answered:
                 left = left or (earlier or {}).get("left_behind")   # no answer is no "gone"
             if left:
@@ -3820,6 +3860,7 @@ class Run(held_sign_in.Holder):
             # (prepare clears the record, so it always belongs to these originals.)
             copied = bool(moved.get(key)) and os.path.isdir(target) and not os.path.islink(target)
             if key == "workspace" and not copied:   # before it is there: from now on it lies in the open folder of the reports
+                self._hold_run_dir()
                 self._close_workspace(src)
             if not copied and holds(target, src):
                 copied = True
@@ -4083,7 +4124,11 @@ class Run(held_sign_in.Holder):
         self._take_up_sign_ins()
         try:
             try:
-                state = self._go(stages, keep_workspace)
+                try:
+                    state = self._go(stages, keep_workspace)
+                finally:
+                    if "run_dir_mode" in self.state and not self._run_owed():   # given up, or refused: nothing runs in the saved folder any more
+                        self._close_archived()
                 ended = True
             except BaseException:
                 try:
@@ -4119,7 +4164,7 @@ class Run(held_sign_in.Holder):
         self._explicit_release = bool(stages and "release" in stages and "teardown" not in stages)
         self._detect_interrupted()
         if "run_dir_mode" in self.state:   # left by an ajx that was killed
-            self._close_archived()
+            self._close_archived(self._run_owed())
         self._checks_ran = bool(self.status("verify"))  # a killed ajx could not end what its checks started
         if stages:
             unknown = [s for s in stages if s not in STAGES]

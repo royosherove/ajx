@@ -143,13 +143,14 @@ func TestParityWorkspaceIsClosedToOtherUsers(t *testing.T) {
 	}
 }
 
-// TestParityOwedChecksFindTheFirstModes: the saved workspace is closed. Owed checks
-// that start a container find the modes of the starting files in it; the run folder is
-// closed meanwhile, and has its own mode again after them, also when ajx is killed then.
+// TestParityOwedChecksFindTheFirstModes: the saved workspace is closed. Owed checks find
+// the modes of the starting files in it, as a container that a script or the worker started
+// can need them. The run folder is closed from the archive on until they are made, also when
+// ajx is killed then: who got hold of the closed workspace could read it once it is open.
 func TestParityOwedChecksFindTheFirstModes(t *testing.T) {
 	for _, order := range [][3]string{{"py", "go"}, {"go", "py"}, {"py", "go", "other disk"}, {"go", "py", "other disk"}} {
 		t.Run(strings.Join(order[:], " "), func(t *testing.T) {
-			dir := printedTrial(t, "touch x", ": docker; ls -ld . .. | cut -c1-10 > HERE/seen; chmod 755 .; test -e HERE/second || { touch HERE/at; sleep 30; }", "", "")
+			dir := printedTrial(t, "touch x", "ls -ld . .. | cut -c1-10 > HERE/seen; chmod 755 .; test -e HERE/second || { touch HERE/at; sleep 30; }", "", "")
 			open := openPlace(t, dir)
 			data, _ := os.ReadFile(dir + "trial.toml")
 			text := strings.Replace(string(data), "[[teardown]]\nrun = ''''''\n", "", 1)
@@ -176,7 +177,9 @@ func TestParityOwedChecksFindTheFirstModes(t *testing.T) {
 			if modeOf(t, saved) != 0o700 {
 				t.Errorf("saved with %o", modeOf(t, saved))
 			}
-			runDir := modeOf(t, filepath.Dir(saved))
+			if modeOf(t, filepath.Dir(saved)) != 0o700 {
+				t.Error("the run folder is open while its checks are owed")
+			}
 			_ = os.Remove(dir + "at")
 			cmd = startCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis")
 			appears(t, dir+"at")
@@ -186,7 +189,7 @@ func TestParityOwedChecksFindTheFirstModes(t *testing.T) {
 				t.Error("not as it is while a check runs")
 			}
 			runCLI(t, order[1], dir, "run", "trial.toml", "--no-synthesis", "--stages", "normalize")
-			if modeOf(t, filepath.Dir(saved)) != runDir || modeOf(t, saved) != 0o700 {
+			if modeOf(t, filepath.Dir(saved)) != 0o700 || modeOf(t, saved) != 0o700 {
 				t.Error("a killed ajx left it, and the next one did not end it")
 			}
 			put(t, dir+"second", "")
@@ -198,7 +201,7 @@ func TestParityOwedChecksFindTheFirstModes(t *testing.T) {
 				t.Errorf("saved again with %o", modeOf(t, saved))
 			}
 			state := readJSON(filepath.Dir(saved) + "/state.json")
-			if got := modeOf(t, filepath.Dir(saved)); got != runDir || state["run_dir_mode"] != nil {
+			if got, runDir := modeOf(t, filepath.Dir(saved)), modeOf(t, open+"own/runs"); got != runDir || state["run_dir_mode"] != nil {
 				t.Errorf("the run folder had %o, now %o (%v)", runDir, got, state["run_dir_mode"])
 			}
 			if left, _ := os.ReadDir(root); len(left) != 0 {

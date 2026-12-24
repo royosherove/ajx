@@ -9,6 +9,7 @@ import shutil
 import subprocess
 
 from . import util
+from .spec import _inside
 
 SAYS_DOCKER = re.compile(r"(?a)\b(docker|compose)\b")
 SAYS_COMPOSE = re.compile(r"(?a)\bcompose\b")
@@ -37,45 +38,81 @@ def _has_compose_file(folder):
 
 def docker_doubt(run, check, ctx):
     """A failed check in the saved folder says nothing about the work when it, or another command of the trial, speaks of
-    docker. A file is there or not."""
+    docker, or when docker shows that it depends on a container that cannot answer truly now. A file is there or not."""
+    from . import cleanup_reads
     if not in_saved_folder(run, ctx) or check["type"] == "file_exists":
         return False
     argv = ((run.spec.get("adapters") or {}).get(run.cell.get("harness")) or {}).get("execute") or []
     worker = " ".join(map(str, argv)) if isinstance(argv, list) else ""
-    return bool(SAYS_DOCKER.search(worker)) or _trial_says(run, SAYS_DOCKER, "setup", "preflight", "verify", "teardown")
+    return bool(SAYS_DOCKER.search(worker)) or _trial_says(run, SAYS_DOCKER, "setup", "preflight", "verify", "teardown") \
+        or cleanup_reads.missed_by_container(run, check, ctx)
 
 
-def _ask(docker, env, *args):
-    """The lines of docker's answer; None when it gives none."""
+CONTAINERS = ("ps", "-a", "--filter", f"label={_PROJECT}", "--format", f'{{{{.Label "{_PROJECT}"}}}} {{{{.Label "{_PROJECT}.working_dir"}}}}')
+
+
+def docker_in(env):
+    return shutil.which("docker", path=env.get("PATH") or os.devnull)   # on the PATH of the commands
+
+
+def ask(docker, env, *args):
+    """The lines of docker's answer, and whether it gave a whole one."""
     try:
         res = subprocess.run([docker, *args], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
     except (OSError, subprocess.SubprocessError):
-        return None
-    return [line for line in res.stdout.decode("utf-8", "replace").split("\n") if line] if res.returncode == 0 else None
+        return [], False
+    return [line for line in res.stdout.decode("utf-8", "replace").split("\n") if line], res.returncode == 0
+
+
+def of_home(lines, homes):
+    """Sorts the lines of CONTAINERS: how many containers are of a project that has its name from one of the folders, and
+    which other projects started some in there."""
+    own, others = 0, set()
+    for line in lines:
+        name, _, folder = line.partition(" ")
+        if name in map(os.path.basename, homes):
+            own += 1
+        elif any(_inside(folder, home) for home in homes):
+            others.add(name)
+    return own, sorted(others)
 
 
 def left(run, ctx):
-    """What docker still has of this attempt after a cleanup in the saved folder; "" when it has nothing. It only asks.
+    """What docker still has of this attempt after a cleanup; "" when it has nothing. It asks for the first folder's project
+    when the cleanup ran in the saved one, and for those of the folders that a failed preflight had. It only asks.
     Returns (left, answered); answered: docker did."""
-    if not in_saved_folder(run, ctx):
+    homes = []
+    if not run.environment_profile or run.environment_profile["backend"] == "local":
+        homes = list(run.state.get("earlier_workspaces") or ())
+    if in_saved_folder(run, ctx):
+        homes.append(run.state["paths"]["workspace"])
+    if not homes:
         return "", True
-    home = run.state["paths"]["workspace"]
-    env, project, mine = util.child_env(ctx.get("check_env"), ctx.get("unset_env") or ()), os.path.basename(home), f"label={_PROJECT}"
-    docker, found = shutil.which("docker", path=env.get("PATH") or os.devnull), []   # on the PATH of the commands
-    for args in (("ps", "-a", "--filter", mine, "--format", f'{{{{.Label "{_PROJECT}"}}}} {{{{.Label "{_PROJECT}.working_dir"}}}}'),
-                 ("network", "ls", "-q", "--filter", f"{mine}={project}"), ("volume", "ls", "-q", "--filter", f"{mine}={project}")):
-        lines = docker and _ask(docker, env, *args)
-        if lines is None:
-            speaks = _trial_says(run, SAYS_COMPOSE, "teardown") or docker and _has_compose_file(ctx["workspace"])
-            return ("docker did not answer, so ajx cannot tell whether all that docker compose made is gone; run the teardown again when "
-                    "docker answers, or look yourself and then add --cleaned-by-hand") if speaks else "", False
-        found.append(lines)
-    started = [line.partition(" ")[::2] for line in found[0]]
-    counts = [sum(name == project for name, _ in started), len(found[1]), len(found[2])]
-    if any(counts):
-        return ("docker still has what this attempt made with docker compose (containers: {}, networks: {}, volumes: {}); remove it with "
-                "`docker compose -p {} down -v`, then run the teardown again").format(*counts, project), True
-    others = sorted({name for name, folder in started if folder == home or folder.startswith(home + "/")})
+    env = util.child_env(ctx.get("check_env"), ctx.get("unset_env") or ())
+    docker = docker_in(env)
+    answered = bool(docker)
+
+    def lines_of(*args):
+        nonlocal answered
+        lines = []
+        if answered:
+            lines, answered = ask(docker, env, *args)
+        return lines
+    lines, networks, volumes, remove = lines_of(*CONTAINERS), 0, 0, []
+    containers, others = of_home(lines, homes)
+    for home in homes:
+        project = os.path.basename(home)
+        nets, vols = (len(lines_of(kind, "ls", "-q", "--filter", f"label={_PROJECT}={project}")) for kind in ("network", "volume"))
+        networks, volumes = networks + nets, volumes + vols
+        if of_home(lines, [home])[0] + nets + vols:
+            remove.append(f"`docker compose -p {project} down -v`")
+    if not answered:
+        speaks = _trial_says(run, SAYS_COMPOSE, "teardown") or docker and _has_compose_file(ctx["workspace"])
+        return ("docker did not answer, so ajx cannot tell whether all that docker compose made is gone; run the teardown again when "
+                "docker answers, or look yourself and then add --cleaned-by-hand") if speaks else "", False
+    if remove:
+        return (f"docker still has what this attempt made with docker compose (containers: {containers}, networks: {networks}, volumes: {volumes}); "
+                f"remove it with {' and '.join(remove)}, then run the teardown again"), True
     if others:
         return (f"docker still has containers that docker compose started in this attempt's folder, of the project {', '.join(others)}; others can "
                 "use that project too, so look before you remove them, then run the teardown again"), True
