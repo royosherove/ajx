@@ -110,8 +110,8 @@ var (
 	fullPath = regexp.MustCompile("(^|[^\\w./:-]|(?:^|[^\\w./-])--?[A-Za-z][\\w-]*)(/[^/\\s\"'`,;:|()<>][^\\s\"'`,;:|()<>]*)")
 )
 
-// value gives the text of a variable, or of a line in a file, with each path
-// into the starting files as the workspace's own.
+// value gives the text of a variable with each path into the starting files as
+// the workspace's own.
 func (m pathMap) value(text string) string {
 	if !strings.Contains(text, "/") {
 		return text
