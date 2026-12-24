@@ -441,7 +441,8 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 }
 
 // Unplanned are the recorded attempts that the trial file no longer plans:
-// `repetitions` was lowered, or the cell is gone (then it has only its id).
+// `repetitions` was lowered, or the cell is gone. Then it is the one on record,
+// without the values of its env; with nothing on record it has only its id.
 func Unplanned(sp M, out string) []spec.PlanItem {
 	full, err := spec.RunPlan(sp, nil)
 	if sp == nil || err != nil {
@@ -463,7 +464,12 @@ func Unplanned(sp M, out string) []spec.PlanItem {
 		if err != nil || rep < 1 || strconv.Itoa(rep) != id[at+2:] {
 			continue
 		}
-		cell := M{"id": id[:at]}
+		cell, meta := M{}, util.ReadMap(filepath.Join(out, "matrix-plan.json"))
+		if made := madeWith(util.ReadMap(filepath.Join(out, "runs", id, "state.json")), util.MapOr(util.Get(meta, "cells_contract", "cells", id[:at]))); made["harness"] != nil {
+			cell = util.Copy(made)
+			cell["env"] = M{}
+		}
+		cell["id"] = id[:at]
 		for _, c := range util.Maps(sp["cells"]) {
 			if util.Str(c["id"]) == id[:at] {
 				cell = c
@@ -491,6 +497,20 @@ func OutputError(sp M) error {
 func TrialRefused(err error) bool {
 	var worker *ProcessRecoveryError
 	return err != nil && !errors.As(err, &worker)
+}
+
+// MadeOtherwise: a run would refuse this attempt because its cell, profile or prompt is
+// another one now, by the digest that the attempt keeps. An older ajx kept no other
+// record of the values of the cell's env. sp is the whole trial, not its cleanup.
+func MadeOtherwise(sp M, runID string) bool {
+	plan, _ := spec.RunPlan(sp, nil)
+	for _, it := range plan {
+		if fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep) == runID {
+			_, err := loadRun(sp, it.Cell, it.Rep, nil, true)
+			return err != nil
+		}
+	}
+	return false
 }
 
 // DoctorOutputError is OutputError without CheckStart, which doctor asks by itself.
@@ -550,7 +570,10 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		}
 		for _, run := range runs {
 			run.changed = changed
-			if recovery && changed == "" && run.Auth != nil {
+			if recovery && changed == "" && run.cellGone { // no change above, but the values of its env are on no record
+				run.changed = run.otherValues()
+			}
+			if recovery && run.changed == "" && run.Auth != nil {
 				if problems := run.Auth.Problems(nil); len(problems) > 0 {
 					run.changed = "its sign-in is not ready here: " + strings.Join(problems, "; ")
 				}
