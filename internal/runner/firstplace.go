@@ -40,7 +40,11 @@ func (r *Run) asksCommand(first []M) bool {
 
 // confirmed: the cleanup is confirmed, and the trial has no command that this attempt never ran.
 func (r *Run) confirmed() bool {
-	return util.S(util.Get(r.State, "teardown", "status")) == "ok" && r.allRan(util.Maps(r.Spec["teardown"]))
+	done := util.MapOr(r.State["teardown"])
+	byHand := util.Strings(done["by_hand_for"])
+	return done["status"] == "ok" && r.allRan(slices.DeleteFunc(slices.Clone(util.Maps(r.Spec["teardown"])), func(cmd M) bool {
+		return slices.ContainsFunc(byHand, func(run string) bool { return spec.AsToday(r.Spec, run) == cmd["run"] })
+	}))
 }
 
 // cleansWithCommand: a teardown now runs a command on this machine.
@@ -162,13 +166,24 @@ func holdsAll(src, old string) bool {
 	})
 }
 
+// mustPutBack is putBack for stages that stop here: a plain run does what needs no command of
+// the trial, and so does a cleanup that the person confirms by hand.
+func (r *Run) mustPutBack(stages []string) string {
+	if len(stages) == 0 || r.cleanedByHand && !util.Contains(stages, "verify") {
+		return ""
+	}
+	why, _, _ := r.putBack(stages)
+	return why
+}
+
 // useFirstPlace lets this run work in the folder that was put back. From then on it is the
 // person's: no archive, of an older ajx either, takes it for the original and removes it.
 // A plain run does what needs no command of the trial, and says at its end what waits.
 func (r *Run) useFirstPlace(stages []string) error {
-	if why, asks, cleans := r.putBack(stages); why != "" && len(stages) > 0 {
+	if why := r.mustPutBack(stages); why != "" {
 		return spec.Errorf("%s", why)
-	} else if why != "" {
+	}
+	if why, asks, cleans := r.putBack(stages); why != "" {
 		r.waits, r.waiting = why, map[string]bool{"verify": asks, "teardown": cleans}
 		return nil
 	}

@@ -151,13 +151,19 @@ def _holds_all(src, old):
     return all(_holds_all(os.path.join(src, name), os.path.join(old, name)) for name in names)
 
 
+def must_put_back(run, stages):
+    """put_back for stages that stop here: a plain run does what needs no command of the trial, and so does a cleanup that
+    the person confirms by hand."""
+    return "" if not stages or run.cleaned_by_hand and "verify" not in stages else put_back(run, stages)[0]
+
+
 def use(run, stages):
     """Let this run work in the folder that was put back. From then on it is the person's: no archive, of an older ajx either,
     takes it for the original and removes it. A plain run does what needs no command of the trial, and says at its end what
     waits."""
-    why, asks, cleans = put_back(run, stages)
-    if why and stages:
+    if why := must_put_back(run, stages):
         raise specmod.SpecError(why)
+    why, asks, cleans = put_back(run, stages)
     if why:
         run.waits, run.waiting = why, {"verify": asks, "teardown": cleans}
         return

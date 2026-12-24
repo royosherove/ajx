@@ -227,6 +227,9 @@ func TestParityOwedCleanupWithOtherValues(t *testing.T) {
 				}
 				put(t, dir+"trial.toml", string(data))
 				r := runCLI(t, first, dir, append([]string{"run", "trial.toml"}, commands[0]...)...)
+				if putBack(t, r.stderr) { // not when its setup failed: then the files were never moved
+					r = runCLI(t, first, dir, append([]string{"run", "trial.toml"}, commands[0]...)...)
+				}
 				if here(dir+"res-one-me") || !here(dir+"res-two-me") {
 					t.Errorf("the values are back: %+v", r)
 				}
@@ -299,6 +302,9 @@ func TestParityOwedCleanupOfALaterOlderAttempt(t *testing.T) {
 				plan["planned_at"], plan["trial_sha256"] = planned, hash
 				write("own/matrix-plan.json", plan)
 				put(t, dir+"trial.toml", string(two))
+				if r := runCLI(t, first, dir, args...); !putBack(t, r.stderr) {
+					t.Fatalf("%+v", r)
+				}
 				if r := runCLI(t, first, dir, args...); !strings.Contains(r.stdout, "stage teardown: done") || !here(dir+"res-one") || here(dir+"res-two") {
 					t.Errorf("its own values: %+v", r)
 				}

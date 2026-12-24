@@ -158,3 +158,26 @@ func TestAnEmptyFolderServesOnlyTheCleanup(t *testing.T) {
 		t.Error("a confirmed cleanup ran again")
 	}
 }
+
+// The way by hand works as printed, also beside checks that wait and after a cleanup that was cut
+// before its last command: it stays confirmed.
+func TestByHandNeedsNoFolder(t *testing.T) {
+	root := resolvePath(t.TempDir())
+	const denied = "echo ExpiredToken >&2; exit 254"
+	path := writeTrial(t, root, "[[verify]]\nname = \"c\"\nrun = \""+denied+"\"\n[[teardown]]\nrun = \""+denied+"\"\n[[teardown]]\nrun = \"echo x >> "+root+"/ran; "+denied+"\"\n", "")
+	goMatrix(t, path, archiveStages)
+	run := root + "/ajx-reports/p/t/runs/f-r1/"
+	if err := os.WriteFile(run+"teardown.json", []byte("[]"), 0o600); err != nil { // cut before the first ended
+		t.Fatal(err)
+	}
+	before := readFile(t, root+"/ran")
+	wantRefusal(t, matrixError(t, path, MatrixOpts{Stages: []string{"teardown", "render"}}), "--stages teardown,render --cleaned-by-hand`")
+	for _, byHand := range []bool{true, false} {
+		if err := matrixError(t, path, MatrixOpts{Stages: []string{"teardown", "render"}, OnlyRuns: []string{"f-r1"}, CleanedByHand: byHand}); err != nil {
+			t.Fatal(byHand, err)
+		}
+		if util.Get(readMapT(t, run+"state.json"), "teardown", "status") != "ok" || readFile(t, root+"/ran") != before {
+			t.Fatal(byHand, readFile(t, root+"/ran"))
+		}
+	}
+}

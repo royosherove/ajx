@@ -1659,6 +1659,14 @@ func (r *Run) ownCleanupDone() bool {
 	return state["status"] == "ok" || util.Truthy(state["own_done"])
 }
 
+func runsOf(commands []M) []any {
+	runs := []any{}
+	for _, cmd := range commands {
+		runs = append(runs, cmd["run"])
+	}
+	return runs
+}
+
 // nothingStarted: no command of the trial was started, so a cleanup has nothing to do.
 func (r *Run) nothingStarted() bool {
 	return len(util.Maps(r.Spec["teardown"])) > 0 && r.State["commands_started"] == false && r.Status("prepare") == "error" &&
@@ -1712,7 +1720,7 @@ func (r *Run) stageTeardown() error {
 				"End it, look again at what it made, then repeat this", r.RunID, strings.Join(util.Strings(left), ", ")))
 			return r.save()
 		}
-		r.State["teardown"] = M{"status": "ok", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}, "by_hand": util.Now()}
+		r.State["teardown"] = M{"status": "ok", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}, "by_hand": util.Now(), "by_hand_for": runsOf(teardown)}
 		delete(r.State, "older_shell")
 		r.Log(fmt.Sprintf("[%s] cleanup is confirmed by hand (--cleaned-by-hand): no command ran", r.RunID))
 		return r.save()

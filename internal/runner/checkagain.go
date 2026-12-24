@@ -106,8 +106,8 @@ func (r *Run) closeRunDir() error {
 }
 
 // openArchived gives the workspace the modes of the starting files again while checks or
-// a cleanup that are still owed run in it: a container of another user can need them, and
-// one that a script or the worker started is in no text that ajx reads. The run folder is
+// a cleanup that are still owed run: no command runs in it, but a container of another user can
+// still hold it, and one that a script or the worker started is in no text that ajx reads. The run folder is
 // closed meanwhile, but not for a user that the trial plainly works as. closeArchived ends it.
 // Only when a command names a container program or the run folder was closed all along
 // (holdRunDir): else another user can hold the folder already.

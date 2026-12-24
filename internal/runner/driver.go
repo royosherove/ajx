@@ -644,6 +644,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 	}
 	if r.waits != "" {
 		r.Log(r.waits)
+		r.closeArchived(false) // the reports are done, and nobody knows when the person comes back
 	}
 	ended = true
 	return r.State, nil

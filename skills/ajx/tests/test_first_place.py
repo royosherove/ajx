@@ -81,6 +81,17 @@ class FirstPlaceTests(unittest.TestCase):
         self.go(["teardown"])
         self.assertEqual((self.root / "ran").read_text().count("\n"), 1)
 
+    def test_by_hand_needs_no_folder_and_stays_confirmed(self):
+        run = runner.Run(self.spec, self.spec["cells"][0], 1, lambda line: None)
+        (run.run_dir / "teardown.json").write_text("[]")   # cut before its first command ended
+        run.cleaned_by_hand = True
+        run.go(["teardown"])
+        self.assertEqual(self.go(["teardown"]).state["teardown"]["status"], "ok")
+        self.assertFalse((self.root / "ran").exists() or self.home.exists())
+        self.spec["teardown"].append({**self.spec["teardown"][0], "run": "true"})   # one that this attempt never ran
+        with self.assertRaisesRegex(specmod.SpecError, "its cleanup was not run"):
+            self.go(["teardown"])
+
     def test_a_folder_that_is_not_whole_is_not_used(self):
         def cut():
             shutil.copytree(self.saved, self.home)

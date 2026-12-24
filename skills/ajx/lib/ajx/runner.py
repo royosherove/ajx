@@ -1624,7 +1624,6 @@ class Run(held_sign_in.Holder):
     docker_silent = False  # docker gave no answer about a check
     waits, waiting = "", {}  # what a plain run must leave to the person: see first_place.use
     first_place = ""  # where the person put an archived workspace back: see first_place.use
-    cleaned_by_hand = False
     _wanted = STAGES  # the stages of this call
     cleaned_by_hand = False  # see run_matrix
     _owed_inside = False  # a cleanup command that is still owed runs in the attempt's environment
@@ -2788,9 +2787,9 @@ class Run(held_sign_in.Holder):
 
     @contextmanager
     def _archived_open(self):
-        """Give the workspace the modes of the starting files again while checks or a cleanup that are still owed run in
-        it: a container of another user can need them, and one that a script or the worker started is in no text that ajx
-        reads. The run folder is closed meanwhile, but not for a user that the trial plainly works as. Only when a command
+        """Give the workspace the modes of the starting files again while checks or a cleanup that are still owed
+        run: no command runs in it, but a container of another user can still hold it, and one that a script or the worker
+        started is in no text that ajx reads. The run folder is closed meanwhile, but not for a user that the trial plainly works as. Only when a command
         names a container program or the run folder was closed all along (_hold_run_dir): else another user can hold the
         folder already."""
         saved = (self.state.get("archived") or {}).get("workspace") or ""
@@ -3192,7 +3191,8 @@ class Run(held_sign_in.Holder):
         except (OSError, ValueError):
             saved = []
         ran = [specmod.as_today(self.spec, rec.get("cmd")) for rec in saved if isinstance(rec, dict)]
-        return all(cmd["run"] in ran for cmd in self.spec["teardown"])
+        by_hand = [specmod.as_today(self.spec, text) for text in (self.state.get("teardown") or {}).get("by_hand_for") or ()]
+        return all(cmd["run"] in (*ran, *by_hand) for cmd in self.spec["teardown"])
 
     def _asked_again(self, ctx):
         """Docker is asked again, and no command is repeated."""
@@ -3259,7 +3259,8 @@ class Run(held_sign_in.Holder):
                          "and can still make things. End it, look again at what it made, then repeat this")
                 self.save()
                 return
-            self.state["teardown"] = {"status": "ok", "commands": 0, "failed": [], "auth_errors": [], "by_hand": now()}
+            self.state["teardown"] = {"status": "ok", "commands": 0, "failed": [], "auth_errors": [], "by_hand": now(),
+                                      "by_hand_for": [cmd["run"] for cmd in self.spec["teardown"]]}
             self.state.pop("older_shell", None)
             self.log(f"[{self.run_id}] cleanup is confirmed by hand (--cleaned-by-hand): no command ran")
             self.save()
@@ -4365,6 +4366,7 @@ class Run(held_sign_in.Holder):
                 raise
         if self.waits:
             self.log(self.waits)
+            self._close_archived()   # the reports are done, and nobody knows when the person comes back
         return self.state
 
     # The order inside one attempt, however its stages are named and in however many commands: setup, worker,
@@ -4723,7 +4725,7 @@ def refuse_output(spec, plan=None, stages=None):
 def refuse_in_reports(runs, stages):
     """No command of a trial runs in the reports. All at once, so that one look and one paste do. (A plain run does the rest
     and says it.)"""
-    if stages and (back := [why for run in runs if run.status("execute") != "running" and (why := first_place.put_back(run, stages)[0])]):
+    if back := [why for run in runs if run.status("execute") != "running" and (why := first_place.must_put_back(run, stages))]:
         raise specmod.SpecError("\n".join(back))
 
 

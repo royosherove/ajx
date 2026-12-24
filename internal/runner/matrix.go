@@ -396,7 +396,7 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 			if err := run.valuesProblem(o.Stages); err != nil {
 				return nil, err
 			}
-			if why, _, _ := run.putBack(o.Stages); why != "" && len(o.Stages) > 0 { // a plain run does the rest and says it
+			if why := run.mustPutBack(o.Stages); why != "" {
 				back = append(back, why)
 			}
 		}
