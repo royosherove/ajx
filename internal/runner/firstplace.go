@@ -38,11 +38,12 @@ func (r *Run) asksCommand(first []M) bool {
 	return false
 }
 
-// confirmed: the cleanup is confirmed, and the trial has no command that this attempt never ran.
+// confirmed: the cleanup is confirmed, the trial has no command that this attempt never ran, and
+// no preflight has made something since (of_earlier).
 func (r *Run) confirmed() bool {
 	done := util.MapOr(r.State["teardown"])
 	byHand := util.Strings(done["by_hand_for"])
-	return done["status"] == "ok" && r.allRan(slices.DeleteFunc(slices.Clone(util.Maps(r.Spec["teardown"])), func(cmd M) bool {
+	return done["status"] == "ok" && done["of_earlier"] != true && r.allRan(slices.DeleteFunc(slices.Clone(util.Maps(r.Spec["teardown"])), func(cmd M) bool {
 		return slices.ContainsFunc(byHand, func(run string) bool { return spec.AsToday(r.Spec, run) == cmd["run"] })
 	}))
 }
@@ -146,7 +147,12 @@ func (r *Run) atFirstPlace() bool {
 }
 
 func entries(folder string) (n int) {
-	_ = filepath.WalkDir(folder, func(string, fs.DirEntry, error) error { n++; return nil })
+	_ = filepath.WalkDir(folder, func(_ string, _ fs.DirEntry, err error) error {
+		if err == nil { // else it is the second call for a folder that cannot be listed
+			n++
+		}
+		return nil
+	})
 	return n
 }
 

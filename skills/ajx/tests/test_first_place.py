@@ -81,6 +81,13 @@ class FirstPlaceTests(unittest.TestCase):
         self.go(["teardown"])
         self.assertEqual((self.root / "ran").read_text().count("\n"), 1)
 
+    def test_a_confirmed_cleanup_does_not_speak_for_a_later_preflight(self):
+        _testenv.put_back(lambda: self.go(["teardown"]))
+        run = self.go(["archive"])
+        self.assertTrue(first_place.confirmed(run))
+        run.state["teardown"]["of_earlier"] = True   # as prepare marks it when it makes the attempt again
+        self.assertFalse(first_place.confirmed(run))
+
     def test_by_hand_needs_no_folder_and_stays_confirmed(self):
         run = runner.Run(self.spec, self.spec["cells"][0], 1, lambda line: None)
         (run.run_dir / "teardown.json").write_text("[]")   # cut before its first command ended

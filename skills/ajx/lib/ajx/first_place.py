@@ -31,8 +31,10 @@ def asks_command(run, first):
 
 
 def confirmed(run):
-    """The cleanup is confirmed, and the trial has no command that this attempt never ran."""
-    return (run.state.get("teardown") or {}).get("status") == "ok" and run._all_ran()
+    """The cleanup is confirmed, the trial has no command that this attempt never ran, and no preflight has made something
+    since (of_earlier)."""
+    done = run.state.get("teardown") or {}
+    return done.get("status") == "ok" and not done.get("of_earlier") and run._all_ran()
 
 
 def saved_there(run):

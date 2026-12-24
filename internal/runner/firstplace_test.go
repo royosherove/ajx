@@ -181,3 +181,19 @@ func TestByHandNeedsNoFolder(t *testing.T) {
 		}
 	}
 }
+
+// A preflight that ran again after a confirmed cleanup can have made something again.
+func TestAConfirmedCleanupDoesNotSpeakForALaterPreflight(t *testing.T) {
+	root := resolvePath(t.TempDir())
+	sp := loadSpec(t, writeTrial(t, root, "[[preflight]]\nname = \"p\"\nrun = \"touch "+root+"/made; false\"\n[[teardown]]\nrun = \"rm -f "+root+"/made\"\n", ""))
+	for range 2 {
+		if _, err := newRun(t, sp, nil).Go(context.Background(), nil, false); err != nil {
+			t.Fatal(err)
+		}
+		_, err := cleanUp(t, sp)
+		putBackAsPrinted(t, err)
+		if state, err := cleanUp(t, sp); err != nil || exists(root+"/made") || util.Get(state, "teardown", "status") != "ok" {
+			t.Fatal(err, exists(root+"/made"), state["teardown"])
+		}
+	}
+}
