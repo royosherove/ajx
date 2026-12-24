@@ -93,6 +93,12 @@ func TestTheSameChangeIsSaidOnce(t *testing.T) {
 	if len(lines) != 1 || !strings.HasPrefix(lines[0], "a-r1, a-r2: Your project's folder changed while these attempts ran: a (new).") {
 		t.Errorf("%q", lines)
 	}
+	different := []M{{"project_folder": M{"count": int64(1), "files": []any{"a (new)"}}}, {"project_folder": M{"count": int64(300), "files": []any{"b (new)"}}},
+		{"project_folder": M{"count": int64(1), "files": []any{"a (gone)"}}}, {"project_folder": M{"count": int64(0), "files": []any{}, "not_looked": "x"}}}
+	if lines = ProjectLines([]string{"a", "b", "c", "d"}, different, make([]bool, 4)); len(lines) != 2 || !strings.HasPrefix(lines[0], "a, b, c: ") ||
+		!strings.Contains(lines[0], "ran: a (changed), b (new) and 299 more. ") || !strings.HasPrefix(lines[1], "d: ajx could not see") {
+		t.Errorf("%q", lines)
+	}
 	if lines = ProjectLines([]string{"b-r1"}, states[2:3], []bool{false}); len(lines) != 1 || !strings.Contains(lines[0], "could not see") {
 		t.Errorf("%q", lines)
 	}

@@ -59,6 +59,15 @@ class ProjectFilesTests(unittest.TestCase):
         for case in SHARED["merged"]:
             self.assertEqual(project_files.merged(case["before"], case["after"]), case["both"])
 
+    def test_different_changes_are_said_in_one_line(self):
+        self.assertEqual(project_files.joined(SHARED["joined"]["lists"]), SHARED["joined"]["one"])
+        states = {"a": {"count": 1, "files": ["a (new)"]}, "b": {"count": 300, "files": ["b (new)"]}, "c": {"count": 1, "files": ["a (gone)"]},
+                  "d": {"count": 0, "files": [], "not_looked": "x"}}
+        said = project_files.lines((name, {"project_folder": record}, False) for name, record in states.items())
+        self.assertEqual(len(said), 2, said)
+        self.assertRegex(said[0], r"^a, b, c: .*ran: a \(changed\), b \(new\) and 299 more\. ")
+        self.assertRegex(said[1], "^d: ajx could not see")
+
     def test_an_attempt_that_an_older_ajx_began_is_not_called_clean(self):
         self.attempt("true")
         run = runner.Run(self.spec, self.spec["cells"][0], 1, lambda line: None)

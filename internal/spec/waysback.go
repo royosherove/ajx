@@ -63,9 +63,9 @@ var (
 	cargoFile   = regexp.MustCompile(`(?:\.d|^output|^stdout|^CMakeCache\.txt|^config\.status|^meson-info\.json)$`)
 	gypPlace    = regexp.MustCompile(`\$\(srcdir\)/((?:\.\./)+\S+)`)
 	configFiles = regexp.MustCompile(`(?m)^config_files="([^"]*)"`)
-	pathFlag    = regexp.MustCompile(`(?:^|[\s"'=])-(?:[IL]|isystem|iquote|idirafter|include)\s*["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))`)
-	noCompiler  = regexp.MustCompile(`^\s*#|\b(?:perl|PERL|TEST_LOG_DRIVER)\b`)
-	pathName    = regexp.MustCompile(`(?m)^(\w+)[ \t]*[:?]?=[ \t]*["']?(?:\$[({]abs_(?:top_)?(?:src|build)dir[)}]|(/[^\s"'\\]+))\S*[ \t]*$`)
+	pathFlag    = regexp.MustCompile(`(?:^|[\s"'=])-(?:L|(?:I|isystem|iquote|idirafter|include)\s*)["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))`)
+	noCompiler  = regexp.MustCompile(`^\s*#|(?:^|[\s=/])perl\s|\bPERL\b|\bTEST_LOG_DRIVER\b`)
+	pathName    = regexp.MustCompile(`(?m)^(\w+)[ \t]*[:?]?=[ \t]*["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))\S*[ \t]*(?:#.*)?$`)
 	buildTool   = regexp.MustCompile(`\b(?:rm|cmake|configure|meson|cargo)\b`)
 )
 
@@ -508,8 +508,12 @@ func (b *waysBack) usedInFlags(dir, status, at, made string) string {
 		}
 		text := smallText(filepath.Join(dir, name))
 		places := map[string]string{"abs_srcdir": at, "abs_top_srcdir": at, "abs_builddir": at, "abs_top_builddir": at}
-		for _, m := range pathName.FindAllStringSubmatch(text, -1) {
-			places[m[1]] = util.OrStr(m[2], at)
+		for range 4 { // one can be made of another one
+			for _, m := range pathName.FindAllStringSubmatch(text, -1) {
+				if place := util.OrStr(m[3], places[m[2]]); place != "" && places[m[1]] == "" {
+					places[m[1]] = place
+				}
+			}
 		}
 		for _, line := range strings.Split(text, "\n") {
 			for _, m := range pathFlag.FindAllStringSubmatch(line, -1) {

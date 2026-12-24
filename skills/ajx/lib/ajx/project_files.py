@@ -22,9 +22,9 @@ from .util import now
 # Written all the time by an editor, a watcher or a test tool, and hold nothing of the person's.
 QUIET = re.compile(
     r"(?:^|/)(?:\.(?:pytest|mypy|ruff)_cache|\.(?:cache|parcel-cache|ccls-cache|turbo|gradle|hypothesis|direnv|nyc_output|ipynb_checkpoints|history)|"
-    r"\.(?:nx|angular)/cache|node_modules/\.(?:cache|vite[\w-]*)|\.idea/shelf|\.tox|\.nox|htmlcov|\.next/cache|\.aider[^/]*|\.vscode/ipch)(?:/|\Z)|"
-    r"(?:^|/)(?:\.(?:eslint|stylelint)cache|\.coverage[^/]*|[^/]*\.tsbuildinfo|\.aider[^/]*|\.idea/(?:workspace|usage\.statistics)\.xml|"
-    r"\.vscode/browse\.vc\.db[^/]*|[^/]*\.sublime-workspace|\.DS_Store|\._[^/]*|Thumbs\.db|tags|TAGS|GTAGS|GRTAGS|GPATH|cscope\.out|desktop\.ini|\.directory|\.netrwhist|4913|"
+    r"\.(?:nx|angular)/cache|node_modules/\.(?:cache|vite[\w-]*)|\.idea/shelf|\.tox|\.nox|htmlcov|\.next/cache|\.aider\.tags[^/]*|\.vscode/ipch)(?:/|\Z)|"
+    r"^tags\Z|(?:^|/)(?:\.(?:eslint|stylelint)cache|\.coverage(?:\.[^/]*)?|[^/]*\.tsbuildinfo|\.aider\.(?:chat|input|llm)\.history[^/]*|\.idea/(?:workspace|usage\.statistics)\.xml|"
+    r"\.vscode/browse\.vc\.db[^/]*|[^/]*\.sublime-workspace|\.DS_Store|\._[^/]*|Thumbs\.db|TAGS|GTAGS|GRTAGS|GPATH|cscope\.out|desktop\.ini|\.directory|\.netrwhist|4913|"
     r"\.#[^/]*|#[^/]*#|~\$[^/]*|[^/]*~|\.[^/]*\.sw[a-z]|\.[^/]*\.kate-swp|\.goutputstream-[^/]*|\.~lock\.[^/]*#)\Z", re.A)
 # Holds the first look until the second one. It outlives a stop, and the next ajx goes on with it.
 FILE = "project-files"
@@ -80,7 +80,7 @@ def look(spec):
         if not leave_out(os.path.dirname(path), [os.path.basename(path)]):
             return False
         found.own.append(name)
-        for state in Path(path).glob("runs/*/state.json"):
+        for state in [*Path(path).glob("runs/*/state.json"), *Path(path).glob("*/*/runs/*/state.json")]:   # of one trial, or of all beside it
             try:
                 paths = (json.loads(state.read_text(encoding="utf-8")).get("paths") or {}).values()
             except (OSError, ValueError, AttributeError):
@@ -206,6 +206,8 @@ def since(before, found):
     under = set()   # folders that hold a path that is gone: that says it
     for name in sorted(before.marks, key=os.fsencode, reverse=True):
         if name in found.marks:
+            if any(_inside(name, place) for place in own):
+                continue   # another trial's workspace
             if found.marks[name] != before.marks[name]:
                 if _linked_only(before.marks[name], found.marks[name]):
                     quiet += 1
@@ -254,6 +256,15 @@ def merged(before, after):
     return sorted((f"{name} ({what})" for name, what in found.items()), key=os.fsencode)
 
 
+def joined(lists):
+    """The changes of several attempts together, each name once."""
+    found = {}
+    for item in (item for changes in lists for item in changes):
+        name, _, what = item.rpartition(" (")
+        found[name] = "changed)" if found.get(name, what) != what else what
+    return sorted((f"{name} ({what}" for name, what in found.items()), key=os.fsencode)
+
+
 def note(record, several=False):
     """What a person is told of an attempt's record (state.json, project_folder); "" for nothing. several: for more attempts
     that say the same. A record that is still open says that ajx did not look, when no ajx works on it."""
@@ -284,8 +295,9 @@ def lines(attempts):
     said = []
     changed = [(name, state["project_folder"]) for name, state, _ in attempts if ((state.get("project_folder") or {}).get("count") or 0) > 0]
     if len(who) > 2 and len(changed) > 2:   # a watcher writes other files each time: said once, and each attempt's own list is on its record
-        files = sorted({file for _, record in changed for file in record["files"]}, key=os.fsencode)
-        said.append(f"{inputfiles.listing([name for name, _ in changed])}: {note({'count': len(files), 'files': files}, True)}")
+        files = joined(record["files"] for _, record in changed)
+        count = len(files) + sum(record["count"] - len(record["files"]) for _, record in changed)   # more than are kept by name
+        said.append(f"{inputfiles.listing([name for name, _ in changed])}: {note({'count': count, 'files': files}, True)}")
         who = {text: same for text, same in who.items() if not text.startswith("Your project") or "ajx could not see" in text}
     return said + [f"{inputfiles.listing([name for name, _ in same])}: {note(same[0][1], True) if len(same) > 1 else text}" for text, same in who.items()]
 

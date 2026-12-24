@@ -20,7 +20,8 @@
   {"name": "the mode of the folder", "files": {"p/a": "1", "ext/l/x": "1"}, "before": "ln -s ../ext/l p/l", "run": "chmod 700 p; chmod 700 ext/l; chmod g+s p/a", "expect": ["a (attributes changed)", "l (changed)", "the folder itself (attributes changed)"]},
   {"name": "a new link to a folder outside", "files": {"p/a": "1", "ext/l/x": "1", "ext/l/y": "1"}, "run": "ln -s ../ext/l p/n", "expect": ["n (new)"]},
   {"name": "which branch follows which", "files": {"p/.git/config": "[core]\n\tbare = false\n[branch \"a\"]\n\tremote = origin\n"}, "run": "printf '[core]\\n  bare = false\\n[branch \"b\"]\\n\\tvscode-merge-base = origin/main\\n' > p/.git/config", "expect": []},
-  {"name": "another trial in the project", "files": {"p/a": "1", "p/w2/old/x": "1", "p/t2/ajx-reports/.lock": "1"}, "run": "rm p/t2/ajx-reports/.lock; rm -r p/w2/old; mkdir -p p/w2/ab/ws p/w2/cd p/t2/ajx-reports/runs/a-r1; touch p/w2/.gitignore p/w2/ab/ws/f p/w2/cd/g p/t2/trial.toml; echo '{\"stages\": {}, \"paths\": {\"workspace_parent\": \"\", \"workspace\": \"@/p/w2/ab/ws\", \"config_dir\": \"@/p/w2/cd\"}}' | sed \"s|@|$PWD|g\" > p/t2/ajx-reports/runs/a-r1/state.json; echo '{\"trial_file\": \"@/p/t2/trial.toml\"}' | sed \"s|@|$PWD|g\" > p/t2/ajx-reports/matrix-plan.json", "expect": ["t2/trial.toml (new)", "w2/old/x (gone)"]},
+  {"name": "another trial in the project", "files": {"p/a": "1", "p/w2/old/x": "1", "p/w2/ab/ws/f": "1", "p/t2/ajx-reports/.lock": "1"}, "run": "rm p/t2/ajx-reports/.lock; rm -r p/w2/old; mkdir -p p/w2/ab/ws p/w2/cd p/t2/ajx-reports/runs/a-r1; echo 22 > p/w2/ab/ws/f; touch p/w2/.gitignore p/w2/cd/g p/t2/trial.toml; echo '{\"stages\": {}, \"paths\": {\"workspace_parent\": \"\", \"workspace\": \"@/p/w2/ab/ws\", \"config_dir\": \"@/p/w2/cd\"}}' | sed \"s|@|$PWD|g\" > p/t2/ajx-reports/runs/a-r1/state.json; echo '{\"trial_file\": \"@/p/t2/trial.toml\"}' | sed \"s|@|$PWD|g\" > p/t2/ajx-reports/matrix-plan.json", "expect": ["t2/trial.toml (new)", "w2/old/x (gone)"]},
+  {"name": "names that only look like a tool's", "files": {"p/a": "1"}, "run": "mkdir p/content; touch p/.coveragerc p/.coverage.host.1 p/.aider.conf.yml p/content/tags p/tags", "expect": [".aider.conf.yml (new)", ".coveragerc (new)", "content/tags (new)"]},
   {"name": "odd names", "files": {"p/a": "1"}, "run": "touch \"$(printf 'p/l\\nb')\" p/-x 'p/a (new)'", "expect": ["-x (new)", "a (new) (new)", "l?b (new)"]}
  ],
  "notes": [
@@ -34,5 +35,6 @@
  "merged": [
   {"before": ["a (new)", "b (new)", "c (gone)", "d (changed)", "e (x) (new)"], "after": ["a (changed)", "b (gone)", "c (new)", "d (gone)", "f (new)"], "both": ["a (new)", "c (changed)", "d (gone)", "e (x) (new)", "f (new)"]}
  ],
+ "joined": {"lists": [["a (new)", "b (gone)"], ["a (changed)", "c (new)"], ["b (gone)"]], "one": ["a (changed)", "b (gone)", "c (new)"]},
  "file": "[1, \"L3A=\", \"2026-12-24T10:00:00.000Z\", 2]\u0000f 644 1 5 6 1\u0000a b\u0000l x\u0000l\u0000"
 }

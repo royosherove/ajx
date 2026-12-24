@@ -138,15 +138,18 @@ func ProjectLines(ids []string, states []M, live []bool) (lines []string) {
 		}
 	}
 	if len(order) > 2 { // a watcher writes other files each time: said once, and each attempt's own list is on its record
-		var ids2, files []string
+		var changed []string
+		var lists [][]string
+		more := 0 // than are kept by name
 		for i, state := range states {
 			if record := util.Map(state["project_folder"]); util.Int(record["count"], 0) > 0 {
-				ids2, files = append(ids2, ids[i]), util.Uniq(append(files, util.Strings(record["files"])...))
+				names := util.Strings(record["files"])
+				changed, lists, more = append(changed, ids[i]), append(lists, names), more+util.Int(record["count"], 0)-len(names)
 			}
 		}
-		if len(ids2) > 2 {
-			slices.Sort(files)
-			lines = append(lines, spec.InputList(ids2)+": "+spec.ProjectNote(M{"count": int64(len(files)), "files": anyList(files)}, true))
+		if len(changed) > 2 {
+			files := spec.JoinProjectChanges(lists...)
+			lines = append(lines, spec.InputList(changed)+": "+spec.ProjectNote(M{"count": int64(len(files) + more), "files": anyList(files)}, true))
 			order = slices.DeleteFunc(order, func(note string) bool {
 				return strings.HasPrefix(note, "Your project") && !strings.Contains(note, "ajx could not see")
 			})

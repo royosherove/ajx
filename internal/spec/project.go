@@ -33,8 +33,8 @@ type ProjectFiles struct {
 }
 
 // quietFiles are written all the time by an editor, a watcher or a test tool, and hold nothing of the person's.
-var quietFiles = regexp.MustCompile(`(?:^|/)(?:\.(?:pytest|mypy|ruff)_cache|\.(?:cache|parcel-cache|ccls-cache|turbo|gradle|hypothesis|direnv|nyc_output|ipynb_checkpoints|history)|\.(?:nx|angular)/cache|node_modules/\.(?:cache|vite[\w-]*)|\.idea/shelf|\.tox|\.nox|htmlcov|\.next/cache|\.aider[^/]*|\.vscode/ipch)(?:/|$)|` +
-	`(?:^|/)(?:\.(?:eslint|stylelint)cache|\.coverage[^/]*|[^/]*\.tsbuildinfo|\.aider[^/]*|\.idea/(?:workspace|usage\.statistics)\.xml|\.vscode/browse\.vc\.db[^/]*|[^/]*\.sublime-workspace|\.DS_Store|\._[^/]*|Thumbs\.db|tags|TAGS|GTAGS|GRTAGS|GPATH|cscope\.out|desktop\.ini|\.directory|\.netrwhist|4913|\.#[^/]*|#[^/]*#|~\$[^/]*|[^/]*~|\.[^/]*\.sw[a-z]|\.[^/]*\.kate-swp|\.goutputstream-[^/]*|\.~lock\.[^/]*#)$`)
+var quietFiles = regexp.MustCompile(`(?:^|/)(?:\.(?:pytest|mypy|ruff)_cache|\.(?:cache|parcel-cache|ccls-cache|turbo|gradle|hypothesis|direnv|nyc_output|ipynb_checkpoints|history)|\.(?:nx|angular)/cache|node_modules/\.(?:cache|vite[\w-]*)|\.idea/shelf|\.tox|\.nox|htmlcov|\.next/cache|\.aider\.tags[^/]*|\.vscode/ipch)(?:/|$)|` +
+	`^tags$|(?:^|/)(?:\.(?:eslint|stylelint)cache|\.coverage(?:\.[^/]*)?|[^/]*\.tsbuildinfo|\.aider\.(?:chat|input|llm)\.history[^/]*|\.idea/(?:workspace|usage\.statistics)\.xml|\.vscode/browse\.vc\.db[^/]*|[^/]*\.sublime-workspace|\.DS_Store|\._[^/]*|Thumbs\.db|TAGS|GTAGS|GRTAGS|GPATH|cscope\.out|desktop\.ini|\.directory|\.netrwhist|4913|\.#[^/]*|#[^/]*#|~\$[^/]*|[^/]*~|\.[^/]*\.sw[a-z]|\.[^/]*\.kate-swp|\.goutputstream-[^/]*|\.~lock\.[^/]*#)$`)
 
 // LookAtProject looks at what the copy of the starting files takes, and at what
 // can make git start a command. nil without starting files.
@@ -133,9 +133,22 @@ func (p *ProjectFiles) leaves(path, name string, leaveOut func(string) bool) boo
 		return false
 	}
 	p.own = append(p.own, name)
-	states, _ := os.ReadDir(filepath.Join(path, "runs"))
-	for _, e := range states {
-		for _, at := range util.MapOr(util.ReadMap(filepath.Join(path, "runs", e.Name(), "state.json"))["paths"]) {
+	var states []string
+	_ = filepath.WalkDir(path, func(at string, d os.DirEntry, err error) error {
+		deep := strings.Count(at[len(path):], "/")
+		if err == nil && d.IsDir() && d.Name() == "runs" && (deep == 1 || deep == 3) { // of one trial, or of all that lie beside it
+			runs, _ := os.ReadDir(at)
+			for _, e := range runs {
+				states = append(states, filepath.Join(at, e.Name(), "state.json"))
+			}
+		}
+		if err != nil || d.IsDir() && (d.Name() == "runs" || deep > 2) {
+			return filepath.SkipDir
+		}
+		return nil
+	})
+	for _, state := range states {
+		for _, at := range util.MapOr(util.ReadMap(state)["paths"]) {
 			if rel, err := filepath.Rel(p.Folder, util.S(at)); util.S(at) != "" && err == nil && rel != "." && !strings.HasPrefix(rel, "../") {
 				p.own = append(p.own, rel, filepath.Join(filepath.Dir(rel), ".gitignore")) // ajx writes that beside them
 			}
@@ -149,7 +162,7 @@ func gitConfigState(text string) string {
 	var kept []string
 	branch := false
 	for _, line := range strings.Split(text, "\n") {
-		if line = strings.TrimSpace(line); strings.HasPrefix(line, "[") {
+		if line = strings.Trim(line, " \t\r\v\f"); strings.HasPrefix(line, "[") {
 			branch = strings.HasPrefix(strings.ToLower(line), "[branch")
 		}
 		if line != "" && !branch {
@@ -260,6 +273,9 @@ func (p *ProjectFiles) Since(before *ProjectFiles) (files []string, quiet int, u
 		was := before.marks[name]
 		is, there := p.marks[name]
 		if there {
+			if slices.ContainsFunc(own, func(dir string) bool { return inside(name, dir) }) {
+				continue // another trial's workspace
+			}
 			if is != was && linkedOnly(was, is) {
 				quiet++
 			} else if is != was {
@@ -326,6 +342,27 @@ func MergeProjectChanges(before, after []string) []string {
 	out := []string{}
 	for name, what := range all {
 		out = append(out, name+" ("+what+")")
+	}
+	slices.Sort(out)
+	return out
+}
+
+// JoinProjectChanges puts the changes of several attempts together, each name once.
+func JoinProjectChanges(lists ...[]string) []string {
+	all := map[string]string{}
+	for _, list := range lists {
+		for _, item := range list {
+			at := max(0, strings.LastIndex(item, " ("))
+			if was, there := all[item[:at]]; there && was != item[at:] {
+				all[item[:at]] = " (changed)"
+			} else {
+				all[item[:at]] = item[at:]
+			}
+		}
+	}
+	out := []string{}
+	for name, what := range all {
+		out = append(out, name+what)
 	}
 	slices.Sort(out)
 	return out
