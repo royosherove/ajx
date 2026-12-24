@@ -175,9 +175,13 @@ func (r *Run) freshAttempt() string {
 	return way
 }
 
-// cleanedUp: no cleanup of this attempt is open.
+// cleanedUp: no cleanup of this attempt is open. A [[teardown]] that failed
+// without the environment it needed, before any [[setup]], left nothing: it is
+// not tried again.
 func (r *Run) cleanedUp() bool {
-	return CleanupOwed(r.OutDir, r.State) == "" && render.TeardownProblems[util.S(util.Get(r.State, "teardown", "status"))] == "" &&
+	nothingMade := r.EnvironmentProfile != nil && r.Status("prepare") == "error" && !r.setupStarted()
+	return CleanupOwed(r.OutDir, r.State) == "" &&
+		(nothingMade || render.TeardownProblems[util.S(util.Get(r.State, "teardown", "status"))] == "") &&
 		(!util.Truthy(r.State["environment"]) || cleanupConfirmed(r.State))
 }
 

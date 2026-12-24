@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/royosherove/ajx/internal/util"
 )
 
 // What `ajx run` refuses because the trial changed, status, report, its page
@@ -185,6 +187,18 @@ func TestParityDoctorAfterAFailedPreflight(t *testing.T) {
 				t.Errorf("%s: the second run\n%s", which, r.stdout)
 			}
 			if profile {
+				// a [[teardown]] that was tried without its environment (an older ajx did so on a rerun) is no cleanup that a run still finishes
+				state := util.ReadMap(dir + "own/runs/a-r1/state.json")
+				state["teardown"] = util.M{"status": "failed"}
+				util.MapOr(state["stages"])["teardown"] = util.M{"status": "done", "at": util.Now()}
+				if err := util.WriteJSON(dir+"own/runs/a-r1/state.json", state); err != nil {
+					t.Fatal(err)
+				}
+				for _, cli := range []string{"py", "go"} {
+					if said := runCLI(t, cli, dir, "status", "trial.toml").stdout; strings.Contains(said, "only finishes its cleanup") || !strings.Contains(said, "use a new output_dir or delete ") {
+						t.Errorf("%s: a teardown that nothing repeats\n%s", cli, said)
+					}
+				}
 				os.RemoveAll(dir + "own/runs/a-r1") // what it names
 				r = runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis")
 			}

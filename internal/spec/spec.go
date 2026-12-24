@@ -1571,8 +1571,10 @@ func Today(sp M, skills bool) M {
 	now := M{"prompt": nil, "prompt_sha256": nil}
 	if pf, err := pathPart(raw["prompt_file"]); err == nil {
 		now["prompt"] = Resolve(joinBase(base, pf))
-		if data, err := os.ReadFile(util.S(now["prompt"])); err == nil {
-			now["prompt_sha256"] = util.Sha256Bytes(data)
+		if info, err := os.Stat(util.S(now["prompt"])); err == nil && info.Mode().IsRegular() { // a pipe would never end
+			if data, err := os.ReadFile(util.S(now["prompt"])); err == nil {
+				now["prompt_sha256"] = util.Sha256Bytes(data)
+			}
 		}
 	}
 	for key, normalize := range map[string]func(M, string) (M, error){"environments": environments.NormalizeProfiles, "agent_configurations": agentconfig.NormalizeProfiles} {

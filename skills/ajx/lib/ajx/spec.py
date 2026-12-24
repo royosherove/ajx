@@ -246,7 +246,8 @@ def today(spec, skills=True):
     now = {"prompt": None, "prompt_sha256": None}
     try:
         now["prompt"] = str((base / raw["prompt_file"]).resolve())
-        now["prompt_sha256"] = sha256_file(now["prompt"])
+        if Path(now["prompt"]).is_file():   # a pipe would never end
+            now["prompt_sha256"] = sha256_file(now["prompt"])
     except (OSError, ValueError, TypeError, RuntimeError):
         pass
     for key, module in (("environments", environments), *((("agent_configurations", agent_configuration),) if skills else ())):

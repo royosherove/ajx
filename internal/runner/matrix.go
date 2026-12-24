@@ -218,13 +218,16 @@ func changedProfiles(saved, now M, prompt, base string) []string {
 	var found []string
 	if sum := util.S(now["prompt_sha256"]); sum != prompt {
 		file, word := util.S(now["prompt"]), "changed"
-		if rel, err := filepath.Rel(base, file); err == nil {
+		if rel, err := filepath.Rel(base, file); err == nil && file != "" {
 			file = rel
+		}
+		if file != "" {
+			file = " " + file
 		}
 		if sum == "" {
 			word = "gone, or cannot be read"
 		}
-		found = append(found, "the task prompt "+file+" ("+word+")")
+		found = append(found, "the task prompt"+file+" ("+word+")")
 	}
 	for _, key := range []string{"environments", "agent_configurations"} {
 		if problem := util.S(now[key+"_problem"]); problem != "" {
@@ -269,7 +272,7 @@ func InputsSinceFor(sp M, skills bool) *spec.InputCheck {
 	var first, rest []string
 	for _, changed := range changedConditions(sp, util.ReadMap(filepath.Join(out, "matrix-plan.json")), out, skills) {
 		what := changed.what
-		if file, isPrompt := strings.CutPrefix(what, "the task prompt "); isPrompt && slices.ContainsFunc(files, func(f string) bool {
+		if file, isPrompt := strings.CutPrefix(what, "the task prompt "); isPrompt && strings.Contains(file, " (") && slices.ContainsFunc(files, func(f string) bool {
 			return strings.HasPrefix(f, file[:strings.LastIndex(file, " (")+2])
 		}) {
 			continue // the comparison of the files names it

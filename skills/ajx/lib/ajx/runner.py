@@ -229,7 +229,7 @@ def _changed_profiles(saved, now, prompt, base):
     found = []
     if (now["prompt_sha256"] or "") != (prompt or ""):
         word = "changed" if now["prompt_sha256"] else "gone, or cannot be read"
-        found.append(f"the task prompt {os.path.relpath(now['prompt'], base) if now['prompt'] else ''} ({word})")
+        found.append(f"the task prompt{' ' + os.path.relpath(now['prompt'], base) if now['prompt'] else ''} ({word})")
     for key in ("environments", "agent_configurations"):
         if problem := now.get(f"{key}_problem"):
             found.append(f"[{key}] (cannot be used now: {problem})")
@@ -256,7 +256,7 @@ def inputs_since(spec, skills=True):
     first, rest, files = [], [], tuple(c.changed)
     for what, _ in changed_conditions(spec, read_json(Path(out) / "matrix-plan.json", {}) or {}, out, skills):
         prompt = what.removeprefix("the task prompt ")
-        if prompt != what and any(name.startswith(prompt[:prompt.rindex(" (") + 2]) for name in files):
+        if prompt != what and " (" in prompt and any(name.startswith(prompt[:prompt.rindex(" (") + 2]) for name in files):
             continue   # the comparison of the files names it
         if what == _NO_INPUTS and c.record is None:
             continue   # an older ajx: `older` says that nothing is known
@@ -4126,9 +4126,11 @@ class Run(held_sign_in.Holder):
                    "record: look for it by hand" if self.state.get("setup_by_older") else ""))
 
     def cleaned_up(self):
-        """No cleanup of this attempt is open."""
+        """No cleanup of this attempt is open. A [[teardown]] that failed without the environment it needed, before any
+        [[setup]], left nothing: it is not tried again."""
+        nothing_made = self.environment_profile and self.status("prepare") == "error" and not self.state.get("setup_started")
         return (not leftover.cleanup_owed(self.out_dir, self.state)
-                and inputfiles._dict(self.state.get("teardown")).get("status") not in render.TEARDOWN_PROBLEMS
+                and (nothing_made or inputfiles._dict(self.state.get("teardown")).get("status") not in render.TEARDOWN_PROBLEMS)
                 and (not self.state.get("environment") or inputfiles._dict(self.state.get("environment_cleanup")).get("confirmed") is True))
 
     def _setup_cut(self):
