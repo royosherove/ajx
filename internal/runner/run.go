@@ -1677,7 +1677,8 @@ func (r *Run) stageTeardown() error {
 		r.Log(fmt.Sprintf("[%s] cleanup is confirmed by hand (--cleaned-by-hand): no command ran", r.RunID))
 		return r.save()
 	}
-	if len(teardown) > 0 && r.State["commands_started"] == false && r.Status("prepare") == "error" {
+	if len(teardown) > 0 && r.State["commands_started"] == false && r.Status("prepare") == "error" &&
+		!r.setupStarted() && !exists(filepath.Join(r.RunDir, "preflight.json")) { // by an older ajx since
 		r.State["teardown"] = M{"status": "ok", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}}
 		r.Log(fmt.Sprintf("[%s] no command of this attempt was started, so there is nothing to clean up: no [[teardown]] command ran", r.RunID))
 		return r.save()
@@ -1742,7 +1743,11 @@ func (r *Run) stageTeardown() error {
 	if r.lost(ctx.Workspace) && ran {
 		r.State["files_gone"] = "for good" // what is in the folder from now on is not the worker's
 	}
-	if why := spec.LeadsBack(r.Spec, ctx.Workspace, "teardown"); ran && len(teardown) > 0 && why != "" {
+	why := "" // the cleanup that belongs to a run goes on as ever: nobody is there to ask
+	if ran && len(teardown) > 0 && CleanupOnly(r.wanted) {
+		why = spec.LeadsBack(r.Spec, ctx.Workspace, "teardown")
+	}
+	if why != "" {
 		return runtimeErr("%s; no [[teardown]] command was started, and what the task created may still exist. Set that right in %s, then "+
 			"`ajx run <trial> --runs %s --stages %s`. Or remove yourself what was made, and add --cleaned-by-hand to that command",
 			why, ctx.Workspace, r.RunID, retry)

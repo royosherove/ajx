@@ -105,7 +105,7 @@ func TestATeardownThatNothingOwesOrThatLeadsBackStartsNoCommand(t *testing.T) {
 	if err := json.Unmarshal(data, &shared); err != nil {
 		t.Fatal(err)
 	}
-	if len(shared.Teardowns) != 4 {
+	if len(shared.Teardowns) != 5 {
 		t.Fatalf("%d cases", len(shared.Teardowns))
 	}
 	for _, c := range shared.Teardowns {

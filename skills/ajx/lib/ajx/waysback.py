@@ -8,6 +8,7 @@ starts empty in the copy. What is written to (a place to install in, a preset's 
 [[setup]], which would write there already. ajx never says how to build: whatever it said would be wrong for somebody. The
 Go CLI does the same (internal/spec/waysback.go)."""
 
+import glob
 import json
 import os
 import re
@@ -40,13 +41,13 @@ CARGO = re.compile(r"^(?:# env-dep:(CARGO_BIN_EXE_)?\w+=|cargo::?(?!warning=)[\w
 SOURCE_FILES = re.compile(r"(?:^|/)(?:go\.mod|go\.work|Cargo\.toml|\.cargo/config(?:\.toml)?|package\.json)\Z")
 # They only tell what was, or are ajx's or git's own (owncopy): nothing works with a path in them.
 PAST_FILES = re.compile(
-    r"(?:^|/)(?:__pycache__|\.[\w-]*cache|\.tox|\.nox|\.gradle|\.next|\.nuxt|\.turbo|\.nyc_output|htmlcov|coverage|test-results|logs?|[\w.-]+\.egg-info)/|"
-    r"(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|\.git|trial\.toml|\.\w+_history|coverage\.\w+|(?:TEST-|junit)[^/]*\.xml))\Z", re.A)
+    r"(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.cache|\.tox|\.nox|\.next|\.nuxt|\.turbo|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info)/|"
+    r"(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|\.git|trial\.toml|\.\w+_history|\.[\w.]+cache|tags|TAGS|clover\.xml|l?cov(?:erage)?[\w.-]*\.(?:json|xml|info|out)|(?:TEST-|junit)[^/]*\.xml))\Z", re.A)
 # What CMake and configure write among the source when they build there.
 MADE_FILES = re.compile(
-    r"(?:^|/)(?:CMakeFiles|_deps|[\w.-]+-prefix|\.deps|\.libs)/|(?:\.(?:l?a|lo|pc|ninja)|(?:^|/)(?:GNUm|[Mm])akefile(?:\.in)?|(?:^|/)(?:libtool|config\.status|CMakeCache\.txt|"
+    r"(?:^|/)(?:CMakeFiles|_deps|[\w.-]+-prefix|\.deps|\.libs)/|(?:\.(?:l?a|lo|pc|ninja)|(?:^|/)(?:GNUm|[Mm])akefile(?:\.in)?|(?:^|/)(?:libtool|configmake\.h|config\.status|CMakeCache\.txt|"
     r"compile_commands\.json|install_manifest\.txt|DartConfiguration\.tcl|(?:cmake_install|CTestTestfile|CPack\w*Config)\.cmake))\Z", re.A)
-MADE_TEXT = re.compile(r"do not edit|generated (?:automatically )?(?:by|from)", re.I | re.A)
+MADE_TEXT = re.compile(r"generated (?:automatically )?(?:by|from)[^\n]*(?:config|cmake|\.in\b)", re.I | re.A)
 
 
 @dataclass
@@ -94,7 +95,7 @@ def leads_back(spec, workspace, next):
     fixture = spec["task"].get("fixture_dir")
     if not fixture:
         return ""
-    look = _WaysBack(fixture, os.path.realpath(workspace), True, lambda folder, names: (), "")
+    look = _WaysBack(fixture, os.path.realpath(workspace), True, lambda folder, names: (), "", spaces=os.path.realpath(spec["trial"]["workspace_root"]))
     look.walk()
     out = [f.text for f in look.found if f.early or f.stops and next != "setup" and (next != "teardown" or not SOURCE_FILES.search(f.file))]
     for f in starting_files(spec, False) if next == "worker" else ():
@@ -121,13 +122,14 @@ def take_out(spec, workspace):
 
 
 class _WaysBack:
-    def __init__(self, fixture, root, copied, leave_out, setup, texts=False):
+    def __init__(self, fixture, root, copied, leave_out, setup, texts=False, spaces=""):
         self.fixture, self.typed = os.path.realpath(fixture), os.path.normpath(fixture)  # the person's folder
         self.root = root  # the folder looked at: the same, or a workspace
         self.copied, self.leave_out, self.setup = copied, leave_out, setup
         self.texts = texts  # see starting_files
+        self.spaces = spaces  # where the workspaces are made
         self.links = []     # the folders outside the project that the links on the way here lead to
-        self.told = []      # what a preset includes
+        self.told = []      # what a preset that is named includes
         self.naming = []    # the files that name the person's folder, and the path they name
         self.built, self.found = [], []
 
@@ -151,6 +153,8 @@ class _WaysBack:
             if entry.is_dir(follow_symlinks=False):
                 if entry.name not in (".git", "node_modules") and not self.leave_out(path, [entry.name]):
                     self.visit(entry.path, name)
+                elif entry.name == "node_modules" and self.texts and not self.leave_out(path, [entry.name]):
+                    self.packages(entry.path, name)
             elif entry.is_file(follow_symlinks=False):
                 self.names(entry.path, name)
             elif not self.copied and entry.is_symlink() and not self.leave_out(path, [entry.name]):
@@ -164,13 +168,34 @@ class _WaysBack:
                 else:
                     self.names(entry.path, name)
 
+    def packages(self, folder, rel):
+        """Names each link in node_modules (npm link) to a folder outside the project that holds a build. Only a word: most
+        packages are used as they are."""
+        for pattern in ("*", "@*/*"):
+            for link in sorted(glob.glob(f"{glob.escape(folder)}/{pattern}"), key=os.fsencode):
+                to = os.path.realpath(link)
+                if not os.path.islink(link) or not os.path.isdir(link) or _inside(to, self.fixture) or _inside(self.fixture, to):
+                    continue
+                there, name = _WaysBack(self.typed, self.root, False, self.leave_out, ""), rel + link[len(folder):]
+                there.links = [to]
+                there.visit(link, name)
+                build = next((f.file for f in there.found if not f.file.endswith("/Makefile")), "")   # node-gyp's works as it is
+                if build:
+                    self.found.append(StartingFile(name, (
+                        f"starting files: the link {name} leads to {to}, outside your project, and a build is there ({build}): what builds, tests or "
+                        "installs through the link can work in that folder, not in a copy")))
+
     def persons(self, place, made):
         """Whether place is in the person's own folder. made: the folder that the build was in when the tool ran: another
         one when a link leads there, or when it was copied by hand since."""
         real = _real(place)
-        if not os.path.isabs(place) or self.copied and _inside(real, self.root):
+        if not os.path.isabs(place) or self.its_own(real):
             return False
         return any(_inside(real, os.path.realpath(root)) for root in (self.fixture, made, *self.links) if root and os.path.exists(root))
+
+    def its_own(self, real):
+        """The place is in a workspace: this one, or where it was before it was archived."""
+        return self.copied and (_inside(real, self.root) or not _inside(self.fixture, self.spaces) and _inside(real, self.spaces))
 
     def build(self, folder, rel):
         """Names what a build tool made in folder, or wrote down there, when it leads back. True: look no further in it."""
@@ -200,10 +225,11 @@ class _WaysBack:
             if not (raw := small_text(f"{folder}/{file}")) or file == "build.ninja" and part:   # of a build that is named already
                 continue
             text = raw.replace('"\\\n"', "")   # configure cuts long lines
+            included = []
             for name in re.findall(r'"([^"]*)"', "".join(re.findall(r'"include"\s*:\s*\[([^]]*)', text))) if file.endswith("Presets.json") else ():
                 if _inside(_real(f"{folder}/{name}"), self.root):
                     text += small_text(f"{folder}/{name}")
-                    self.told.append(os.path.normpath(f"{rel}/{name}"))
+                    included.append(os.path.normpath(f"{rel}/{name}"))
             source, at, more = (list(dict.fromkeys(_plain(m, file).rstrip(ODD) for m in re.findall(p, text, re.M | re.A))) if p else [] for p in (source, made, more))
             seen = set()
             made, here = _made_at(at[0], rel) if at else (next(filter(None, (_made_with(p, f"{rel}/{file}", raw, seen) for p in more)), ""), ".")
@@ -215,6 +241,7 @@ class _WaysBack:
                 self.own(file, file, place + LEADS, "")
                 continue
             if file.endswith(("Presets.json", "build.ninja")):
+                self.told += included
                 self.add(file, None, f"{'or a file that it includes ' if file.endswith('.json') else ''}names {place} in full: what is built or installed with it uses your folder",
                          f"Write the path as seen from the project{' (${sourceDir}/...)' if file.endswith('.json') else ', or remove the file first if a tool makes it'}")
                 continue
@@ -265,8 +292,8 @@ class _WaysBack:
             if person == "/" or person not in text or "\0" in text:
                 continue
             # shortcut: only a path that is written out in the file; one put together from variables is not seen.
-            for m in re.finditer(r"(?:^|[^\w./-]|://|(-[A-Za-z]))(" + re.escape(person) + r"(?:/[^\s\"'`,;:()<>]*)?)(?:[^\w.-]|$)", text, re.M | re.A):
-                if self.copied and _inside(os.path.realpath(m[2]), self.root) or own and _inside(os.path.realpath(m[2]), os.path.realpath(own)):
+            for m in re.finditer(r"(?:^|[^\w./-]|://|(-[A-Za-z]+))(" + re.escape(person) + r"(?:/[^\s\"'`,;:()<>]*)?)(?:[^\w.-]|$)", text, re.M | re.A):
+                if self.its_own(os.path.realpath(m[2])) or own and _inside(os.path.realpath(m[2]), os.path.realpath(own)):
                     continue
                 if source and not m[1]:
                     self.add(rel, re.escape(os.path.basename(rel)),
@@ -294,12 +321,12 @@ class _WaysBack:
             return
         self.naming.sort(key=lambda n: os.fsencode(n[0]))
         files = [rel for rel, _ in self.naming]
-        who, it = f"{files[0]} names {self.naming[0][1]}", "it"
+        who = f"{files[0]} names {self.naming[0][1]}"
         if len(files) > 1:
             first, last = (files[:3], f"{len(files) - 3} more files") if len(files) > 3 else (files[:-1], files[-1])
-            who, it = f"{', '.join(first)} and {last} name {self.fixture}", "them"
+            who = f"{', '.join(first)} and {last} name {self.fixture}"
         self.found.append(StartingFile(files[0], (
-            f"starting files: {who} in full, and so does each copy: what uses {it} works in your folder, not in the workspace, and may "
+            f"starting files: {who} in full, and so does each copy: what uses that path works in your folder, not in the workspace, and may "
             "change it there. Write the path as seen from the project, or change it in the copy with [[setup]]")))
 
     def environment(self, folder, rel):

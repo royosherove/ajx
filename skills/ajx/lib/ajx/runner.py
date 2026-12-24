@@ -3185,7 +3185,8 @@ class Run(held_sign_in.Holder):
             self.save()
             return
         retry = "teardown,release,render,archive" if self.environment_profile else "teardown,render"
-        if self.spec["teardown"] and self.state.get("commands_started") is False and self.status("prepare") == "error":
+        if self.spec["teardown"] and self.state.get("commands_started") is False and self.status("prepare") == "error" \
+                and not self.state.get("setup_started") and not (self.run_dir / "preflight.json").exists():   # by an older ajx since
             self.state["teardown"] = {"status": "ok", "commands": 0, "failed": [], "auth_errors": []}
             self.log(f"[{self.run_id}] no command of this attempt was started, so there is nothing to clean up: no [[teardown]] command ran")
             self.save()
@@ -3224,7 +3225,8 @@ class Run(held_sign_in.Holder):
                 if self.spec["teardown"]:
                     with suppress(held_sign_in.SignInHeldError):   # before these commands: what they change is no agent's doing
                         self._refuse_when_held()
-                if self.spec["teardown"] and os.path.exists(ctx["workspace"]) and (why := waysback.leads_back(self.spec, ctx["workspace"], "teardown")):
+                # The cleanup that belongs to a run goes on as ever: nobody is there to ask.
+                if self.spec["teardown"] and cleanup_only(self._wanted) and os.path.exists(ctx["workspace"]) and (why := waysback.leads_back(self.spec, ctx["workspace"], "teardown")):
                     raise RuntimeError(f"{why}; no [[teardown]] command was started, and what the task created may still exist. Set that right in "
                                        f"{ctx['workspace']}, then `ajx run <trial> --runs {self.run_id} --stages {retry}`. Or remove yourself what was "
                                        "made, and add --cleaned-by-hand to that command")

@@ -94,7 +94,7 @@ class WaysBackTests(unittest.TestCase):
     def test_a_build_folder_stops_the_attempt_until_setup_makes_a_new_one(self):
         self.write("proj/build/CMakeCache.txt", "CMAKE_CACHEFILE_DIR:INTERNAL=@P@/build\nCMAKE_HOME_DIRECTORY:INTERNAL=@P@\n")
         self.write("trial/task-prompt.md", "x\n")
-        toml = ('[trial]\nid = "t"\nproduct = "p"\nworkspace_root = "../ws"\n[task]\nprompt_file = "task-prompt.md"\nfixture_dir = "../proj"\n'
+        toml = (f'[trial]\nid = "t"\nproduct = "p"\nworkspace_root = "{self.root}/ws"\n[task]\nprompt_file = "task-prompt.md"\nfixture_dir = "../proj"\n'
                 '[[verify]]\nname = "c"\nrun = "test -e started"\n[adapters.sh1]\nversion = ["true"]\n'
                 'execute = ["/bin/sh", "-c", "touch started"]\n[[cells]]\nid = "a"\nharness = "sh1"\n')
         self.write("trial/trial.toml", toml)

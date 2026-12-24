@@ -76,11 +76,11 @@ var (
 	// sourceFiles say where a tool takes source from.
 	sourceFiles = regexp.MustCompile(`(?:^|/)(?:go\.mod|go\.work|Cargo\.toml|\.cargo/config(?:\.toml)?|package\.json)$`)
 	// pastFiles only tell what was, or are ajx's or git's own (OwnCopy): nothing works with a path in them.
-	pastFiles = regexp.MustCompile(`(?:^|/)(?:__pycache__|\.[\w-]*cache|\.tox|\.nox|\.gradle|\.next|\.nuxt|\.turbo|\.nyc_output|htmlcov|coverage|test-results|logs?|[\w.-]+\.egg-info)/|` +
-		`(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|\.git|trial\.toml|\.\w+_history|coverage\.\w+|(?:TEST-|junit)[^/]*\.xml))$`)
+	pastFiles = regexp.MustCompile(`(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.cache|\.tox|\.nox|\.next|\.nuxt|\.turbo|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info)/|` +
+		`(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|\.git|trial\.toml|\.\w+_history|\.[\w.]+cache|tags|TAGS|clover\.xml|l?cov(?:erage)?[\w.-]*\.(?:json|xml|info|out)|(?:TEST-|junit)[^/]*\.xml))$`)
 	// madeFiles are what CMake and configure write among the source when they build there.
-	madeFiles = regexp.MustCompile(`(?:^|/)(?:CMakeFiles|_deps|[\w.-]+-prefix|\.deps|\.libs)/|(?:\.(?:l?a|lo|pc|ninja)|(?:^|/)(?:GNUm|[Mm])akefile(?:\.in)?|(?:^|/)(?:libtool|config\.status|CMakeCache\.txt|compile_commands\.json|install_manifest\.txt|DartConfiguration\.tcl|(?:cmake_install|CTestTestfile|CPack\w*Config)\.cmake))$`)
-	madeText  = regexp.MustCompile(`(?i)do not edit|generated (?:automatically )?(?:by|from)`)
+	madeFiles = regexp.MustCompile(`(?:^|/)(?:CMakeFiles|_deps|[\w.-]+-prefix|\.deps|\.libs)/|(?:\.(?:l?a|lo|pc|ninja)|(?:^|/)(?:GNUm|[Mm])akefile(?:\.in)?|(?:^|/)(?:libtool|configmake\.h|config\.status|CMakeCache\.txt|compile_commands\.json|install_manifest\.txt|DartConfiguration\.tcl|(?:cmake_install|CTestTestfile|CPack\w*Config)\.cmake))$`)
+	madeText  = regexp.MustCompile(`(?i)generated (?:automatically )?(?:by|from)[^\n]*(?:config|cmake|\.in\b)`)
 )
 
 // StartingFiles names the starting files that lead back to the person's own
@@ -136,7 +136,7 @@ func LeadsBack(sp M, workspace, next string) string {
 	if fixture == "" {
 		return ""
 	}
-	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(workspace), copied: true, leaveOut: func(string) bool { return false }}
+	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: Resolve(workspace), spaces: Resolve(util.S(util.Get(sp, "trial", "workspace_root"))), copied: true, leaveOut: func(string) bool { return false }}
 	b.look(b.root)
 	var out []string
 	for _, f := range b.found {
@@ -186,13 +186,14 @@ func takeOut(sp M, workspace string) error {
 type waysBack struct {
 	fixture, typed string // the person's folder, resolved and as the trial names it
 	root           string // the folder looked at: the same, or a workspace
+	spaces         string // where the workspaces are made
 	copied         bool
 	leaveOut       func(path string) bool
 	setup          string
 	texts          bool     // see startingFiles
 	links          []string // the folders outside the project that the links on the way here lead to
 	built          []string
-	told           []string    // what a preset includes
+	told           []string    // what a preset that is named includes
 	naming         [][2]string // the files that name the person's folder, and the path they name
 	found          []StartingFile
 }
@@ -214,6 +215,9 @@ func (b *waysBack) look(dir string) {
 		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
 			if name := d.Name(); path != b.root && (name == ".git" || name == "node_modules" || b.leaveOut(path)) {
+				if name == "node_modules" && b.texts && !b.leaveOut(path) {
+					b.packages(path, rel)
+				}
 				return filepath.SkipDir
 			}
 			if isVenv(path) {
@@ -247,11 +251,42 @@ func (b *waysBack) look(dir string) {
 	})
 }
 
+// packages names each link in node_modules (npm link) to a folder outside the project that holds a build. Only a word:
+// most packages are used as they are.
+func (b *waysBack) packages(dir, rel string) {
+	entries, _ := os.ReadDir(dir)
+	var links, scoped []string
+	for _, e := range entries {
+		links = append(links, filepath.Join(dir, e.Name()))
+		if strings.HasPrefix(e.Name(), "@") && e.IsDir() {
+			inner, _ := os.ReadDir(filepath.Join(dir, e.Name()))
+			for _, i := range inner {
+				scoped = append(scoped, filepath.Join(dir, e.Name(), i.Name()))
+			}
+		}
+	}
+	for _, link := range append(links, scoped...) {
+		to := Resolve(link)
+		if st, err := os.Lstat(link); err != nil || st.Mode()&os.ModeSymlink == 0 || !isDir(link) || inside(to, b.fixture) || inside(b.fixture, to) {
+			continue
+		}
+		there := waysBack{fixture: b.fixture, typed: b.typed, root: b.root, leaveOut: b.leaveOut, links: []string{to}}
+		there.look(link)
+		for _, f := range there.found {
+			if !strings.HasSuffix(f.File, "/Makefile") { // node-gyp's, which works as it is
+				b.found = append(b.found, StartingFile{File: rel + link[len(dir):], Text: fmt.Sprintf("starting files: the link %s leads to %s, outside your project, and a build is there "+
+					"(%s): what builds, tests or installs through the link can work in that folder, not in a copy", rel+link[len(dir):], to, f.File)})
+				break
+			}
+		}
+	}
+}
+
 // persons reports whether place is in the person's own folder. made: the
 // folder that the build was in when the tool ran: another one when a link leads
 // there, or when it was copied by hand since.
 func (b *waysBack) persons(place, made string) bool {
-	if !filepath.IsAbs(place) || b.copied && inside(Resolve(place), b.root) {
+	if !filepath.IsAbs(place) || b.itsOwn(place) {
 		return false
 	}
 	for _, root := range append([]string{b.fixture, made}, b.links...) {
@@ -260,6 +295,11 @@ func (b *waysBack) persons(place, made string) bool {
 		}
 	}
 	return false
+}
+
+// itsOwn: place is in a workspace: this one, or where it was before it was archived.
+func (b *waysBack) itsOwn(place string) bool {
+	return b.copied && (inside(Resolve(place), b.root) || !inside(b.fixture, b.spaces) && inside(Resolve(place), b.spaces))
 }
 
 // buildMadeAt is the folder that a build was in, when it was at place and is at
@@ -343,11 +383,12 @@ func (b *waysBack) build(dir, rel string) bool {
 		if raw == "" || tool.file == "build.ninja" && part { // of a build that is named already
 			continue
 		}
+		var included []string
 		if m := presetInclude.FindStringSubmatch(text); preset && m != nil {
 			for _, name := range jsonText.FindAllStringSubmatch(m[1], -1) {
 				if path := filepath.Join(dir, name[1]); inside(Resolve(path), b.root) {
 					text += smallText(path)
-					b.told = append(b.told, filepath.ToSlash(filepath.Join(rel, name[1])))
+					included = append(included, filepath.ToSlash(filepath.Join(rel, name[1])))
 				}
 			}
 		}
@@ -392,6 +433,7 @@ func (b *waysBack) build(dir, rel string) bool {
 			continue
 		}
 		if preset || tool.file == "build.ninja" {
+			b.told = append(b.told, included...)
 			includes, how := "", ", or remove the file first if a tool makes it"
 			if preset {
 				includes, how = "or a file that it includes ", " (${sourceDir}/...)"
@@ -513,9 +555,9 @@ func (b *waysBack) names(path, rel, own string) {
 			continue
 		}
 		// shortcut: only a path that is written out in the file; one put together from variables is not seen.
-		found := regexp.MustCompile(`(?m)(?:^|[^\w./-]|://|(-[A-Za-z]))(` + regexp.QuoteMeta(folder) + "(?:/[^\\s\"'`,;:()<>]*)?)(?:[^\\w.-]|$)")
+		found := regexp.MustCompile(`(?m)(?:^|[^\w./-]|://|(-[A-Za-z]+))(` + regexp.QuoteMeta(folder) + "(?:/[^\\s\"'`,;:()<>]*)?)(?:[^\\w.-]|$)")
 		for _, m := range found.FindAllStringSubmatch(text, -1) {
-			if b.copied && inside(Resolve(m[2]), b.root) || own != "" && inside(Resolve(m[2]), Resolve(own)) {
+			if b.itsOwn(m[2]) || own != "" && inside(Resolve(m[2]), Resolve(own)) {
 				continue
 			}
 			if !source || m[1] != "" {
@@ -558,16 +600,16 @@ func (b *waysBack) sayNames() {
 	for _, n := range b.naming {
 		files = append(files, n[0])
 	}
-	who, it := files[0]+" names "+b.naming[0][1], "it"
+	who := files[0] + " names " + b.naming[0][1]
 	if len(files) > 1 {
 		last := " and " + files[len(files)-1]
 		if len(files) > 3 {
 			files, last = files[:4], fmt.Sprintf(" and %d more files", len(files)-3)
 		}
-		who, it = strings.Join(files[:len(files)-1], ", ")+last+" name "+b.fixture, "them"
+		who = strings.Join(files[:len(files)-1], ", ") + last + " name " + b.fixture
 	}
-	b.found = append(b.found, StartingFile{File: files[0], Text: fmt.Sprintf("starting files: %s in full, and so does each copy: what uses %s works "+
-		"in your folder, not in the workspace, and may change it there. Write the path as seen from the project, or change it in the copy with [[setup]]", who, it)})
+	b.found = append(b.found, StartingFile{File: files[0], Text: fmt.Sprintf("starting files: %s in full, and so does each copy: what uses that path works "+
+		"in your folder, not in the workspace, and may change it there. Write the path as seen from the project, or change it in the copy with [[setup]]", who)})
 }
 
 // environment: a Python environment whose editable install leads out of the
