@@ -200,23 +200,15 @@ func markAtWork(path string, record M) (*os.File, error) {
 }
 
 // callRecord is the launch record of the agent of the call whose folder is
-// scratch. It lies beside that folder, which the agent can empty.
+// scratch (BaseHarness.Run makes it). It lies beside that folder, which the
+// agent can empty.
 func callRecord(scratch string) string {
 	return strings.TrimSuffix(scratch, ".reporter") + ".process.json"
 }
 
-// EndCall ends what the agent of a call left running, before anybody looks at its
-// folder. On a Mac it can miss a process that moved to a session of its own.
-func EndCall(scratch string) {
-	record := callRecord(scratch)
-	if _, err := os.Lstat(record); err != nil {
-		return
-	}
-	if err := util.StopRecordedProcess(record); err != nil {
-		util.TellSignIn("ajx could not end all that the agent of a report call started (" + err.Error() + "): it can still write into " + filepath.Dir(scratch) + ".")
-	}
-	_ = os.Remove(record)
-}
+// EndCall is util.EndCall for the call whose folder is scratch: a killed ajx can
+// have left it.
+func EndCall(scratch string) { util.EndCall(callRecord(scratch), nil) }
 
 // LockCall holds the folder of a call for as long as it is at work: the agent can
 // remove every file in it. busy: another ajx has it.
@@ -287,7 +279,6 @@ func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, sch
 		defer func() { atWork.Close() }() // nil too
 		_, free := LockCall(ctx.Workspace)
 		defer free()
-		ctx.Go = util.WithProcessRecord(ctx.Context(), callRecord(ctx.Workspace)) // its owner ends all that the agent started
 		held := func() error {
 			EndCall(ctx.Workspace)
 			why := util.SignInAway(places, "", "")
@@ -346,11 +337,6 @@ func ReporterCall(goCtx context.Context, sp M, runDir, stage, prompt string, sch
 	proc, ok := result["proc"].(M)
 	if !ok {
 		return nil, pyfmt.KeyError("proc")
-	}
-	if worker := proc["worker_pid"]; proc["process_record"] != nil { // of the owner, which is over
-		proc["pid"] = worker
-		delete(proc, "worker_pid")
-		delete(proc, "process_record")
 	}
 	proc["role"] = "reporter"
 	proc["harness"] = h.Name()

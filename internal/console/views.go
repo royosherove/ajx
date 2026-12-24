@@ -533,15 +533,18 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	prepared := util.Get(marks, "prepare", "status")
 	// Finished means a resume can do nothing more: rendered, or a preparation that cannot be retried.
 	neverRan := (prepared == "interrupted" && (ownedEnv || runner.SetupMayHaveRun(sp, st))) || (prepared == "error" && (ownedEnv || util.Truthy(st["setup_started"])))
-	// A resume still has the cleanup of an unfinished setup to do until that is confirmed.
-	cleanupOwed := neverRan && util.Truthy(st["setup_started"]) &&
+	rep, _ := strconv.Atoi(rid[strings.LastIndex(rid, "-r")+2:])
+	if prepared == "done" && !util.Truthy(execMark["status"]) && cell != nil { // cleaned up before its worker started
+		neverRan = runner.WhyNotStarted(sp, cell, rep) != nil
+	}
+	// A resume still has the cleanup of a setup or a prepared environment to do until that is confirmed.
+	cleanupOwed := neverRan && (prepared == "done" || util.Truthy(st["setup_started"])) &&
 		(teardown != "ok" || util.Get(marks, "teardown", "status") != "done" ||
 			util.Truthy(st["environment"]) && envCleanup["confirmed"] != true)
 	// A start runs the worker of an attempt that has none yet, also after a preparation that ended before its [[setup]].
 	toStart := !util.Truthy(execMark["status"]) && !neverRan && !(prepared == "running" && (ownedEnv || util.Truthy(st["setup_started"])))
 	complete := util.Get(marks, "render", "status") == "done" || (neverRan && !cleanupOwed)
 	if complete && cell != nil && envcheck.TaskOutcome("succeeded", st) == "check_cut" {
-		rep, _ := strconv.Atoi(rid[strings.LastIndex(rid, "-r")+2:])
 		complete = !runner.CheckStillOwed(sp, cell, rep)
 	}
 	feedItems, note := []any{}, any(nil)
@@ -650,10 +653,17 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 	if feedLimit > 0 {
 		journey = journeyView(d, st)
 	}
+	reportCalls := 0 // the most model calls that a start makes for its report
+	if cell != nil && planned && !neverRan {
+		if h, err := spec.HarnessFor(sp, util.S(cell["harness"])); err == nil {
+			reportCalls = runner.ReportCalls(h, st, d, toStart)
+		}
+	}
 	return M{
 		"id": rid, "planned": planned, "started": started, "has_state": isFile(filepath.Join(d, "state.json")),
 		"complete": complete, "never_ran": neverRan, "to_start": toStart, "current": current,
-		"stages": stageViews,
+		"report_calls": reportCalls,
+		"stages":       stageViews,
 		"execute": M{"status": execStatus, "started_at": execStarted, "stopped_at": execution_["stopped_at"],
 			"elapsed": elapsed, "timeout_seconds": timeout, "timed_out": execution_["timed_out"],
 			"stop_reason": execution_["stop_reason"], "interrupted": util.Truthy(execution_["interrupted"])},
@@ -984,9 +994,16 @@ func outputView(sp M, out string, runs []M) M {
 				"comparable conditions) or use a fresh output folder."
 		}
 	}
+	if sp != nil && (kind == nil || kind == "complete") {
+		if left := runner.LeftProblem(sp); left != "" {
+			kind, blocker = "left_worker", strings.ToUpper(left[:1])+left[1:]
+		}
+	}
 	pending, unstarted, toStart := []any{}, []any{}, []any{}
 	for _, r := range started {
-		if !util.Truthy(r["complete"]) && isTerminal(pstr(util.Get(r, "execute", "status"))) {
+		// An attempt whose ajx was killed under the worker too: a start finishes its report as after Ctrl-C.
+		execute := pstr(util.Get(r, "execute", "status"))
+		if !util.Truthy(r["complete"]) && (isTerminal(execute) || execute == "running" && r["abandoned"] != nil) {
 			pending = append(pending, r["id"])
 		}
 	}
@@ -998,14 +1015,67 @@ func outputView(sp M, out string, runs []M) M {
 			toStart = append(toStart, r["id"])
 		}
 	}
-	var index any
+	var index, calls any
 	if isFile(filepath.Join(out, "index.html")) {
 		index = "index.html"
+	}
+	if sp != nil && blocker == nil {
+		calls = startCalls(sp, runs)
 	}
 	return M{"dir": out, "short": Short(out), "exists": isDir(out), "started": len(started),
 		"planned": len(planned), "complete": len(done), "blocker": blocker, "blocker_kind": kind,
 		"resumable": len(started) > 0 && blocker == nil, "pending_reports": pending, "unstarted": unstarted, "to_start": toStart,
-		"attempts_exist": attempts, "index": index, "kept_pages": util.KeptPages(out), "unsure": listOr(unsure)}
+		"start_calls": calls, "attempts_exist": attempts, "index": index, "kept_pages": util.KeptPages(out), "unsure": listOr(unsure)}
+}
+
+// startCalls is every model call that a start can make, counted from what is on
+// record: the worker of each attempt that has none yet, the calls for its report,
+// and one that compares the attempts.
+func startCalls(sp M, runs []M) M {
+	demo := util.Get(sp, "reporter", "harness") == "console-demo"
+	for _, cell := range util.Maps(sp["cells"]) {
+		demo = demo && cell["harness"] == "console-demo"
+	}
+	if demo {
+		return M{"workers": 0, "reports": 0, "compares": 0, "text": "The demo calls no model, so this costs nothing."}
+	}
+	workers, owed, reports, asks, compares := 0, 0, 0, 0, 0
+	for _, r := range runs {
+		if util.Truthy(r["planned"]) && util.Truthy(r["to_start"]) {
+			workers++
+		}
+		calls := util.Int(r["report_calls"], 0)
+		if reports += calls; calls > 0 {
+			owed++
+		}
+		if calls > 0 || util.Int(util.Get(r, "asks", "count"), 0) > 0 {
+			asks++
+		}
+	}
+	if asks > 1 { // none is made when the kept one still fits
+		compares = 1
+	}
+	many := func(n int) string {
+		if n == 1 {
+			return ""
+		}
+		return "s"
+	}
+	var parts []string
+	if workers > 0 {
+		parts = append(parts, fmt.Sprintf("%d worker run%s", workers, many(workers)))
+	}
+	if reports > 0 {
+		parts = append(parts, fmt.Sprintf("up to %d for the report%s", reports, many(owed)))
+	}
+	text := strings.Join(parts, ", then ")
+	if compares > 0 {
+		if text != "" {
+			text += ", and "
+		}
+		text += "1 that compares the attempts"
+	}
+	return M{"workers": workers, "reports": reports, "compares": compares, "text": "Model calls: " + util.OrStr(text, "none") + "."}
 }
 
 func place(sp, cell M) M {

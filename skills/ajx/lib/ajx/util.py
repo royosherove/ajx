@@ -399,7 +399,7 @@ def stop_waits():
 
 
 def run_streaming(argv, cwd, out_path, err_path, timeout, env=None, stdin_data=None, grace=3.0,
-                  reap_after_exit=True, record=None):
+                  reap_after_exit=True, record=None, container=None):
     """Run a process in its own process group, stamping each stdout line with its arrival time.
 
     Writes {"at": ts, "line": raw} records to out_path. Kills the whole group on timeout, and
@@ -418,16 +418,17 @@ def run_streaming(argv, cwd, out_path, err_path, timeout, env=None, stdin_data=N
     A stop is noted, and raised only where the worker can be ended and its output kept: not inside the
     launch, which would lose the worker, and a further one does not cut the wait for the reader short.
 
-    With `record` (the execute stage) the process runs under an owner that keeps all its descendants
+    With `record` (every agent) the process runs under an owner that keeps all its descendants
     together, also those in a session of their own (worker_owner.py); `record` is the owner's launch
-    record. At the time limit and on a stop the owner ends all of them. `pid` is then the owner.
+    record. At the time limit and on a stop the owner ends all of them. `pid` is then the owner. `container`: where the
+    agent itself runs, when the process is only its docker client.
     """
     result = None
     try:
         with noted_stops() as raise_noted:
             check = raise_noted if threading.current_thread() is threading.main_thread() else check_stop
             if record:
-                result = _run_owned(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, record, check)
+                result = _run_owned(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, record, container, check)
             else:
                 result = _run_streaming(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, reap_after_exit, check)
     except BaseException as stopped:
@@ -447,22 +448,22 @@ def _stop_owned(record, stopped):
         stopped.add_note(str(exc))
 
 
-def _run_owned(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, record, check):
+def _run_owned(argv, cwd, out_path, err_path, timeout, env, stdin_data, grace, record, container, check):
     cap = _capture(out_path, err_path, stdin_data, owned=True)
     try:
-        return _run_captured(cap, argv, cwd, timeout, env, grace, record, check)
+        return _run_captured(cap, argv, cwd, timeout, env, grace, record, container, check)
     except BaseException as stopped:  # what the recording lacks is told also then
         if len(cap.outputs) == 2:
             stopped.output_lost = _output_lost(cap).get("output_lost")
         raise
 
 
-def _run_captured(cap, argv, cwd, timeout, env, grace, record, check):
+def _run_captured(cap, argv, cwd, timeout, env, grace, record, container, check):
     started = now()
     with cap:
         try:
             try:
-                worker = worker_owner.OwnedWorker(record, argv, cwd, env, cap.stdin, cap.stdout, cap.stderr)
+                worker = worker_owner.OwnedWorker(record, argv, cwd, env, cap.stdin, cap.stdout, cap.stderr, container)
             except BaseException:
                 check()  # a stop counts more than a launch that failed
                 raise

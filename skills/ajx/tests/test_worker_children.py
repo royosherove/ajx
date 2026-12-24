@@ -713,6 +713,7 @@ class RerunTest(unittest.TestCase):
         self.addCleanup(worker_owner.stop_recorded, self.tmp / "good.json")
         write_json(self.tmp / "good.json", record)
         write_json(run_dir / "execute.process.json", {**record, "token": "0" * 64})
+        worker_owner.forget_left(record["token"])   # else the run names the command that does reach it
         done = subprocess.run(self.ajx("run", str(self.trial)), capture_output=True, text=True, cwd=self.tmp,
                               env=self.env, timeout=120)
         self.assertEqual(done.returncode, 1)
@@ -736,6 +737,7 @@ class RerunTest(unittest.TestCase):
         owner = read_json(run_dir / "execute.process.json")["pid"]
         self.addCleanup(worker_owner.stop_recorded, self.tmp / "good.json")
         (run_dir / "execute.process.json").rename(self.tmp / "good.json")
+        worker_owner.forget_left(read_json(self.tmp / "good.json")["token"])   # an older ajx kept no copy
         del state["execute"]["process_record"]
         write_json(run_dir / "state.json", {**state, "execute": {**state["execute"], "pid": owner}})
         done = subprocess.run(self.ajx("run", str(self.trial)), capture_output=True, text=True, cwd=self.tmp,

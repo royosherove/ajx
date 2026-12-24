@@ -38,6 +38,9 @@ func (s *Session) claimOutput(out string) error {
 	if s.o.Output != "" {
 		name = spec.OutputName(spec.Resolve(s.o.Trial), abs(s.o.Output))
 	}
+	if left := runner.LeftWorkers(out, name); len(left) > 0 {
+		return &runner.LockedError{Msg: runner.LeftText(left, spec.Resolve(s.o.Trial), s.o.Output == "")}
+	}
 	lock, err := runner.AcquireMatrixLock(out, name)
 	if err != nil {
 		return err

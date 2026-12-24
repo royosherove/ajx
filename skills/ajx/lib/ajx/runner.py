@@ -47,7 +47,7 @@ from . import agent_configuration, closed_folder, envcheck, environments, image_
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import check_truth, held_sign_in, known_values, leftout, leftover, shellchecks, util, worker_owner
-from .base import TEXT_EVENT_MAX, probe_command, resolve
+from .base import TEXT_EVENT_MAX, end_call, probe_command, resolve
 from .builtin.generic import IMAGE_RECORD, DockerRunner, image_id
 from .util import (check_stop, child_env, clean, clear_stop, context_shell, noted_stops, now, read_json, request_stop,
                    run_shell, seconds_between, sha256_bytes, skill_fingerprint, stop_requested, stop_waits, stray_runs, write_json,
@@ -730,6 +730,8 @@ def acquire_lock(out_dir, named=None):
                 continue
             _LOCK_FDS[str(path)] = fd
             fd = None
+            worker_owner.OUTPUTS[str(path.parent)] = {"names": names, "output": os.path.realpath(path.parent),
+                                                      "trial": str(named or "").partition("\0")[2]}
             try:
                 _lock_beside(path, names)
             except LockedError:
@@ -997,6 +999,7 @@ def _lock_record(path):
 def release_lock(path):
     """Remove .lock only while the name still points at the file this process locked."""
     _release_beside(path)  # first: who finds .lock free must not be refused by this one
+    worker_owner.OUTPUTS.pop(str(Path(path).parent), None)
     fd = _LOCK_FDS.pop(str(path), None)
     if fd is None:
         return
@@ -1024,6 +1027,38 @@ NARRATION_REJECTED = {
     "empty_or_short": "self-narration empty or short",
     "cut_short": "self-narration was cut by its adapter, so its end is missing",
 }
+
+
+def report_calls(harness, state, run_dir, to_start):
+    """How many model calls a plain start makes at most for the report of this attempt: the worker's own account, one by
+    the reporter when that is no journey, and the asks. The rules are those of Run._skip, stage_narrate and stage_extract."""
+    own_account = int(bool(harness.can_resume))
+    if to_start:
+        return own_account + 2
+    status = lambda stage: ((state.get("stages") or {}).get(stage) or {}).get("status")  # noqa: E731
+    if status("execute") not in ("running", "done", "interrupted"):
+        return 0   # no worker ran, so there is nothing to tell
+    told, calls = state.get("journey_provenance") or "", 0
+    has = told not in ("", JOURNEY_UNAVAILABLE) and (Path(run_dir) / "journey.md").is_file()
+    narrate = status("narrate") != "done" or told == JOURNEY_UNAVAILABLE \
+        and (status("normalize") != "done" or (Path(run_dir) / "telemetry.execute.json").is_file())   # it is made again first
+    if narrate:
+        own = has and told.startswith("self-narrated")
+        if not own:
+            calls = 1 + (own_account if (state.get("execute") or {}).get("session_id") or status("execute") == "running" else 0)
+        elif not state.get("archived") and not state.get("environment_cleanup"):
+            calls = own_account
+    if calls or has and (status("extract") != "done" or _asks_failed(run_dir)):
+        calls += 1
+    return calls
+
+
+def _asks_failed(run_dir):
+    try:
+        status = str(read_json(Path(run_dir) / "asks.json", {}).get("extraction_status") or "")
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return False
+    return status.startswith(("failed", "skipped"))
 
 
 def narration_rejection(text, ntel):
@@ -3858,6 +3893,9 @@ class Run(held_sign_in.Holder):
         # A stage that still runs was cut by a kill: since when, and when that was found. A command of the trial may
         # have written a file in that time (inputfiles._CommandTimes), whatever becomes of the stage's mark.
         self._take_over_older()
+        for record in [] if self.copied else self.run_dir.glob("*.process.json"):
+            if record != self.process_record:   # a model call that a killed ajx left at work: this one would run beside it
+                end_call(record, self.ctx())
         before = self.state["cut"] if isinstance(self.state.get("cut"), list) else []
         known = [c[0] for c in before if isinstance(c, list) and len(c) == 2]   # a cleanup leaves a cut verify as it was
         cut = [[self.state["stages"][stage].get("at"), now()] for stage in ("prepare", "verify", "teardown")
@@ -3911,11 +3949,7 @@ class Run(held_sign_in.Holder):
     def _asks_owed(self):
         """The extract stage reads done, but it holds no answer and there is a journey to ask about. An older ajx
         called a failed extraction done, also when only the journey was told again later."""
-        try:
-            status = str(read_json(self.run_dir / "asks.json", {}).get("extraction_status") or "")
-        except (OSError, ValueError, AttributeError, RecursionError):
-            return False
-        return status.startswith(("failed", "skipped")) and self._has_journey()
+        return _asks_failed(self.run_dir) and self._has_journey()
 
     def _journey_owed(self):
         """Narrate reads done, but the reporter had returned no text. An older ajx called that done."""
@@ -4548,6 +4582,9 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
     live = beside_record(out, named) or {}
     if live.get("output", os.path.realpath(out)) != os.path.realpath(out):
         raise LockedError(_beside_held(out, live))
+    if not dry_run and (not stages or {"prepare", "execute"} & set(stages)):   # it can start a worker
+        from . import left_worker
+        left_worker.refuse(spec)
     note = util.own_folder(out, ours=util.default_output(out), siblings=True)
     if note:
         log(note)
