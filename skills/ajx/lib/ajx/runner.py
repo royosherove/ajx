@@ -1588,6 +1588,11 @@ def copied_attempt(run_dir, state):
 
 
 class Run(held_sign_in.Holder):
+    _away_told = False     # _workspace_back could not, and said so
+    _kept_marks = None     # of the saved copy, as _workspace_home left it
+    _home_copied = False   # _workspace_home made a new folder, on another disk
+    _left_behind = False   # the archive failed: what is at the first path can be what it could not remove
+
     _check_leftovers = ()  # what the checks left running (util.Leftover)
     _checks_ran = False    # checks of this attempt ran since their processes were last ended
     _wanted = STAGES  # the stages of this call
@@ -1610,10 +1615,6 @@ class Run(held_sign_in.Holder):
         self._gate = SimpleNamespace(open=True)  # see go()
         self.crowd = None  # the attempts of this call; None: this one runs outside run_matrix
         self._auth_cleaned = False  # the auth plugin's own cleanup was called: once per copy
-        self._away_told = False     # _workspace_back could not, and said so
-        self._kept_marks = None     # of the saved copy, as _workspace_home left it
-        self._home_copied = False   # _workspace_home made a new folder, on another disk
-        self._left_behind = False   # the archive failed: what is at the first path can be what it could not remove
         self._git_asked = False     # whether git leaves the run folder out is settled
         self.out_dir = Path(spec["trial"]["output_dir"])
         self.run_dir = self.out_dir / "runs" / self.run_id

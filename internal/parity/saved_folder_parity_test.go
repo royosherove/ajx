@@ -171,7 +171,7 @@ func TestParityOwedChecksInTheFirstFolder(t *testing.T) {
 	for _, order := range [][3]string{{"py", "go"}, {"go", "py"}, {"py", "go", "other disk"}, {"go", "py", "other disk"}} {
 		t.Run(strings.Join(order[:], " "), func(t *testing.T) {
 			// What a container has mounted is that folder, not another one of its name: "docker" stands for one.
-			dir, saved, home := composeTrial(t, "HERE/compose ps && { test \"$(ls -di .)\" = \"$(cat HERE/ino)\" || ! echo docker; } && { test -e HERE/second || { touch HERE/at; sleep 30; }; }", "", "")
+			dir, saved, home := composeTrial(t, "HERE/compose ps && { test \"$(ls -di .)\" = \"$(cat HERE/ino)\" || { echo docker; false; }; } && { test -e HERE/second || { touch HERE/at; sleep 30; }; }", "", "")
 			data, _ := os.ReadFile(dir + "trial.toml")
 			text := strings.Replace(string(data), "[[teardown]]\nrun = ''''''\n", "", 1)
 			if order[2] != "" {
