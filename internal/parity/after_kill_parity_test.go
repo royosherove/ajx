@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -169,6 +170,9 @@ func TestParityTaskTimeAfterAKill(t *testing.T) {
 // TestParityTaskTimeWhenTheStopIsCut: the second ajx is killed while it ends the
 // left worker. The end that it caused is not the end of the task.
 func TestParityTaskTimeWhenTheStopIsCut(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("on a Mac the worker's shell did not get to its trap, which this test waits for")
+	}
 	for _, first := range []string{"py", "go"} {
 		t.Run(first, func(t *testing.T) {
 			t.Parallel()
