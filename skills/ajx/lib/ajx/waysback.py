@@ -359,7 +359,7 @@ class _WaysBack:
                     or made and _inside(clean, made) and (os.path.exists(own := self.fixture + clean[len(made):]) or imported(own)):
                 continue
             cure = "Put it among the starting files if the task is about it"
-            if self.same_project(place):   # copied by hand, and the environment does not name its place
+            if self.also_here(place):   # copied by hand, and the environment does not name its place
                 cure = "If it is another copy of your project, install your project again in this folder"
             self.found.append(StartingFile(rel, (
                 f"starting files: the Python environment {rel} has an editable install that leads to {imported(place)}, which is not among "
@@ -388,12 +388,11 @@ class _WaysBack:
                 return
             had.add(real)
             places = _editable_places(venv) + site_links(venv)
-            whose, place = "your source", next(filter(self.among, places), None)
-            if not place:
-                whose, place = "that one", next(filter(self.same_project, places), None)
-            if not place:
+            at, whose = imported(next(filter(self.among, places), "")), "your source"
+            if not at and (module := next(filter(None, map(self.also_here, places)), "")):
+                at, whose = f"{module}, and your project has {os.path.basename(module).removesuffix('.py')} too", "that one"
+            if not at:
                 return
-            at = imported(place) + (", in another copy of your project or one of the same name" if whose == "that one" else "")
             self.found.append(StartingFile(venv, (
                 f"the {who.format(venv)} has an editable install that leads to {at}: a worker or a check "
                 f"that uses it can import {whose}, not the workspace's. {cure}")))
@@ -433,7 +432,7 @@ class _WaysBack:
                 look(venv, "Python environment {}, which UV_PROJECT_ENVIRONMENT names,", "Unset that variable before you start ajx" + instead)
             folders = [folder for folder in str(env.get("PATH", "")).split(":") if os.path.isabs(folder)]
             first = [p for folder in folders for p in (f"{folder}/python3", f"{folder}/python") if os.path.isfile(p)][:1]
-            for python in named + first if users and os.path.isabs(home := str(env.get("HOME", ""))) else ():
+            for python in named + first if users and os.path.isabs(home := str(env.get("HOME", ""))) and not env.get("PYTHONNOUSERSITE") else ():
                 for venv in _user_pythons(home, python):
                     look(venv, "folder {}, where pip installs for your user,", "Uninstall your project there before you start ajx (python3 -m pip uninstall)" + instead)
             for folder in folders:
@@ -448,17 +447,18 @@ class _WaysBack:
         """Whether path is one of the starting files, also when it is a link that leads on: the workspace has a copy of it."""
         return any(_inside(real, self.fixture) for real in (os.path.realpath(path), os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))))
 
-    def same_project(self, path):
-        """Whether path is a part of another copy of the project (a git worktree, a copy by hand): the project file above it
-        names the project that one of the starting files names, and the same part is there."""
-        path = root = os.path.realpath(path)
-        while not (name := _project_name(root)):
-            if root == "/":
-                return False
-            root = os.path.dirname(root)
-        parts = root.strip("/").split("/")
-        places = (os.path.normpath(os.path.join(self.fixture, *parts[i:])) for i in range(len(parts), -1, -1))
-        return any(_project_name(here) == name and bool(imported(here + path[len(root):])) for here in places)
+    def also_here(self, place):
+        """A module that Python imports from place and that the project has too, at the same place or at its top: then place is
+        in another copy of the project (a git worktree, a copy by hand), or hides the project's module in any case. "" for none."""
+        parts, module = os.path.realpath(place).strip("/").split("/"), _is_module(place)
+        for i in range(len(parts), 0, -1):
+            here = os.path.join(self.fixture, *parts[i:])
+            if module:
+                if i < len(parts) and _is_module(here):
+                    return place
+            elif found := _shared_module(place, here):
+                return found
+        return ""
 
     def add(self, file, cures, why, cure):
         """cures: the commands that may settle it; None: none may start."""
@@ -471,7 +471,7 @@ class _WaysBack:
                                        bool(cures and re.search(cures, self.setup)), not cures))
 
 
-NAME_LINE = re.compile(r"""[ \t]*((?:project\.|tool\.poetry\.)?name)[ \t]*=[ \t]*["']?([^"'\r]+)""")
+NO_MODULE = re.compile("build|dist|docs?|examples?|tests?|scripts|tools|benchmarks|setup|conftest|noxfile|fabfile|versioneer|__.*")   # beside the modules of a project, but nobody imports them
 ODD = "".join(map(chr, range(0xdc80, 0xdd00)))   # ninja puts a number behind each path
 NOTE = "# ajx took out what was in"
 LEADS = ": a build, a test or an install in a copy would use or change files there, not the worker's"
@@ -520,18 +520,22 @@ def _shell_path(rel):
     return shlex.quote(f"./{rel}" if rel.startswith("-") else rel)
 
 
-def _project_name(folder):
-    """The name that a Python project gives itself, "" for none. For a setup.py that puts it together, its text."""
-    for file in ("pyproject.toml", "setup.cfg"):
-        table = ""
-        for line in small_text(f"{folder}/{file}").split("\n"):
-            if found := re.match(r"[ \t]*\[+[ \t]*([^\]]*?)[ \t]*\]", line):
-                table = found[1]
-            elif (found := NAME_LINE.match(line)) and f"{table}.{found[1]}".lstrip(".") in ("project.name", "tool.poetry.name", "metadata.name"):
-                return found[2]
-    text = small_text(f"{folder}/setup.py")
-    found = re.search(r"""\bsetup\s*\(.*?\bname\s*=\s*["']([^"']+)""", text, re.S | re.A)
-    return found[1] if found else text
+def _shared_module(folder, here, deep=2):
+    """A module in the folder that is in the folder here too, or in one of its folders without an __init__.py."""
+    for name in (os.path.basename(path).split(".")[0] for path in paths_in(folder)):
+        path, other = os.path.join(folder, name), os.path.join(here, name)
+        if not name.isidentifier() or NO_MODULE.fullmatch(name):
+            continue
+        if _is_module(path) and _is_module(other):
+            return path
+        if deep > 1 and os.path.isdir(path) and os.path.isdir(other) and (found := _shared_module(path, other, deep - 1)):
+            return found
+    return ""
+
+
+def _is_module(path):
+    """Whether path, with or without its ending, is a file that Python imports or a folder with an __init__.py."""
+    return os.path.isfile(f"{path}/__init__.py") or os.path.isfile(imported(path)) or os.path.isfile(f"{path}.py")
 
 
 def _pythons_of(folder):

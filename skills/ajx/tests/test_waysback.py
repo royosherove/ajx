@@ -63,7 +63,7 @@ class WaysBackTests(unittest.TestCase):
                     (self.root / name).parent.mkdir(parents=True, exist_ok=True)
                     (self.root / name).symlink_to(self.fill(to))
                 env = {name: self.fill(case.get("env", {}).get(name, value)) for name, value in
-                       {"VIRTUAL_ENV": "", "CONDA_PREFIX": "", "UV_PROJECT_ENVIRONMENT": "", "PATH": "", "HOME": "/nowhere"}.items()}
+                       {"VIRTUAL_ENV": "", "CONDA_PREFIX": "", "UV_PROJECT_ENVIRONMENT": "", "PYTHONNOUSERSITE": "", "PATH": "", "HOME": "/nowhere"}.items()}
                 if case.get("active"):
                     self.write("far/venv/pyvenv.cfg", "")
                     self.write("far/venv/lib/python3.13/site-packages/a.pth", "@P@/src\n")

@@ -190,7 +190,7 @@ after `[[setup]]`. But where a command would write into the user's folder, no `[
 counts as one in the fixture. A full path into the fixture in any other text file of up to 8 MB
 (one warning for all of them; logs, caches and reports are left out), an
 editable install of a folder outside the fixture, and a Python environment outside it that
-has the project, or another copy of it (told by the name), installed in editable mode and that a run can use (it is
+has the project, or another copy of it (one with the same modules), installed in editable mode and that a run can use (it is
 active, a program of it is on the `PATH`, `pip` installed there for the user, or a `[[setup]]` or
 `[[verify]]` command names it in full), get a warning only: the way out is an environment of
 the project's own in the fixture. An environment that a login shell, `conda run` or a script turns

@@ -68,7 +68,7 @@ func TestStartingFilesThatLeadBackAreNamed(t *testing.T) {
 			for name, text := range c.Around {
 				write(filepath.Join(root, name), text)
 			}
-			for name, value := range map[string]string{"VIRTUAL_ENV": "", "CONDA_PREFIX": "", "UV_PROJECT_ENVIRONMENT": "", "PATH": "", "HOME": "/nowhere"} {
+			for name, value := range map[string]string{"VIRTUAL_ENV": "", "CONDA_PREFIX": "", "UV_PROJECT_ENVIRONMENT": "", "PYTHONNOUSERSITE": "", "PATH": "", "HOME": "/nowhere"} {
 				if own, ok := c.Env[name]; ok {
 					value = own
 				}
