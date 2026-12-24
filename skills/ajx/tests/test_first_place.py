@@ -1,0 +1,106 @@
+"""No command of a trial runs in the reports: what is owed waits until the person has put the files back at their first
+place. (Go: internal/runner/firstplace_test.go; both CLIs side by side: internal/parity/saved_folder_parity_test.go.)"""
+
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "lib"))
+
+import _testenv  # noqa: E402
+from ajx import first_place, runner, spec as specmod  # noqa: E402
+
+TRIAL = """[trial]
+id = "t"
+product = "p"
+workspace_root = "{root}/w s"
+[task]
+prompt_file = "task-prompt.md"
+[[setup]]
+run = "echo a > ids.txt; mkdir d; echo b > d/b"
+[[teardown]]
+run = "test -e {root}/online && pwd >> {root}/ran && rm ids.txt && echo dump > dump.sql"
+[adapters.sh1]
+version = ["true"]
+execute = ["true"]
+[[cells]]
+id = "a"
+harness = "sh1"
+"""
+
+
+class FirstPlaceTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        folder = self.root / "it's a trial"   # the printed command must quote it
+        folder.mkdir()
+        (folder / "task-prompt.md").write_text("x\n")
+        (folder / "trial.toml").write_text(TRIAL.format(root=self.root))
+        self.spec = specmod.load(str(folder / "trial.toml"))
+        run = self.go(["prepare", "execute", "teardown", "archive"])
+        self.home, self.saved = Path(run.state["paths"]["workspace"]), run.run_dir / "workspace"
+        self.assertEqual(run.state["archived"]["workspace"], str(self.saved))
+        (self.root / "online").touch()
+
+    def go(self, stages):
+        run = runner.Run(self.spec, self.spec["cells"][0], 1, lambda line: None)
+        run.go(stages)
+        return run
+
+    def test_the_folder_is_the_persons_and_the_next_command_finds_what_the_last_one_left(self):
+        run = _testenv.put_back(lambda: self.go(["teardown"]))
+        for stages in (None, ["archive"], ["teardown"]):
+            if stages:
+                run = self.go(stages)
+            self.assertEqual(run.state["archived"]["workspace"], str(self.saved))
+            self.assertTrue((self.home / "dump.sql").exists() and (self.saved / "ids.txt").exists())
+            self.assertFalse((self.saved / "dump.sql").exists())
+        self.assertEqual((self.root / "ran").read_text().split("\n")[:-1], [str(self.home)] * 2)
+        (self.home / "dump.sql").unlink()   # a cleaner of temporary folders
+        with self.assertRaisesRegex(specmod.SpecError, "its cleanup was not run.*\n  mv .*old-1.* && mkdir -p"):
+            self.go(["teardown"])
+
+    def test_with_the_saved_files_gone_the_folder_serves_only_the_cleanup(self):
+        shutil.rmtree(self.saved)
+        self.spec["verify"] = [{"name": "nothing is left", "type": "shell", "run": "test $(ls | wc -l) = 0", "timeout": 60}]
+        run = runner.Run(self.spec, self.spec["cells"][0], 1, lambda line: None)
+        run.first_place = str(self.home)
+        with first_place.for_checks(run):
+            self.assertEqual(str(run.ctx()["workspace"]), str(self.saved))
+        self.assertEqual(str(run.ctx()["workspace"]), str(self.home))
+
+    def test_a_confirmed_cleanup_needs_no_folder(self):
+        _testenv.put_back(lambda: self.go(["teardown"]))
+        shutil.rmtree(self.home)
+        self.go(["teardown"])
+        self.assertEqual((self.root / "ran").read_text().count("\n"), 1)
+
+    def test_a_folder_that_is_not_whole_is_not_used(self):
+        def cut():
+            shutil.copytree(self.saved, self.home)
+            os.truncate(self.home / "ids.txt", 1)
+
+        for spoil in (lambda: self.home.mkdir(), cut, lambda: self.home.symlink_to(self.saved), lambda: self.home.write_text("")):
+            spoil()
+            with self.assertRaises(specmod.SpecError):
+                self.go(["teardown"])
+            self.assertFalse((self.root / "ran").exists())
+            shutil.rmtree(self.home) if self.home.is_dir() and not self.home.is_symlink() else self.home.unlink()
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_a_file_that_the_person_cannot_read_needs_sudo(self):
+        self.assertNotIn("sudo", first_place.back_command(str(self.saved), str(self.home)))
+        for path, mode in ((self.saved / "ids.txt", 0o600), (self.saved / "d", 0o700)):
+            path.chmod(0)
+            self.assertIn(" && sudo cp -a ", first_place.back_command(str(self.saved), str(self.home)))
+            path.chmod(mode)
+
+
+if __name__ == "__main__":
+    unittest.main()

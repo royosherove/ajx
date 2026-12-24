@@ -13,6 +13,8 @@ from contextlib import contextmanager
 from . import closed_folder
 from . import spec as specmod
 
+_ENDED = ("done", "error", "interrupted")
+
 
 def saved_apart(run):
     """The workspace is in the reports, and not where the worker had it."""
@@ -28,6 +30,15 @@ def asks_command(run, first):
                for i, check in enumerate(run.spec["verify"]))
 
 
+def confirmed(run):
+    """The cleanup is confirmed, and the trial has no command that this attempt never ran."""
+    return (run.state.get("teardown") or {}).get("status") == "ok" and run._all_ran()
+
+
+def saved_there(run):
+    return os.path.exists((run.state.get("archived") or {}).get("workspace") or "")
+
+
 def cleans_with_command(run):
     """A teardown now runs a command on this machine."""
     profile = run.environment_profile
@@ -37,17 +48,17 @@ def cleans_with_command(run):
 
 def put_back(run, stages):
     """Why these stages (none: a plain run) must wait until the person has put the files of the workspace back at their first
-    place, and with which command; "": they need not."""
-    if not saved_apart(run):
-        return ""
+    place, and with which command; "": they need not. Returns (text, the checks wait, the cleanup waits)."""
+    if not saved_apart(run) or any(stage in (stages or ()) and run.status(stage) in _ENDED for stage in ("prepare", "execute")):
+        return "", False, False   # such stages pass over a finished attempt
     saved, home = run.state["archived"]["workspace"], (run.state.get("paths") or {}).get("workspace") or ""
     stages = stages or ()
-    cleans = run._teardown_runs(stages) and cleans_with_command(run)
-    asks = ("verify" in stages or (not stages or run._teardown_runs(stages)) and run.status("execute") in ("done", "error", "interrupted") and not run._skip("verify")) \
+    cleans = run._teardown_runs(stages) and cleans_with_command(run) and not (confirmed(run) and not at_first_place(run))
+    asks = ("verify" in stages or (not stages or run._teardown_runs(stages)) and run.status("execute") in _ENDED and not run._skip("verify")) \
         and not run._checks_refused() and asks_command(run, run._check_again()[0]) \
-        and not (run.state.get("execute") or {}).get("runner_problem") and os.path.exists(saved)
+        and not (run.state.get("execute") or {}).get("runner_problem") and saved_there(run)
     if not cleans and not asks or not run.copied and at_first_place(run):
-        return ""
+        return "", False, False
     what = "its checks were not asked and its cleanup was not run" if cleans and asks else \
         "its cleanup was not run" if cleans else "its checks were not asked"
     why = (f"{run.run_id}: {what}. The worker's files are in the reports now ({saved}), and a command that runs there can reach your own "
@@ -55,13 +66,14 @@ def put_back(run, stages):
     stages_again = "teardown,release,render,archive" if run.state.get("environment") else "teardown,render"
     by_hand = (f". Or remove yourself what the task made, and say so: `ajx run <trial> --runs {run.run_id} --stages {stages_again} "
                "--cleaned-by-hand`") if cleans else ""
+    asks = bool(asks)
     if run.copied:
         return why + ("This is a copy, and the first place of the files belongs to the folder it was copied from: ask there, or use a new "
-                      f'output_dir. Only if this folder took its place: set "place" to "here" in {run.state_path} and run again')
+                      f'output_dir. Only if this folder took its place: set "place" to "here" in {run.state_path} and run again'), asks, cleans
     if not home or os.path.dirname(home) == home:
-        return why + "Their first place is not on record, so ajx cannot name it. For a verdict use a new output_dir" + by_hand
+        return why + "Their first place is not on record, so ajx cannot name it. For a verdict use a new output_dir" + by_hand, asks, cleans
     return (why + f"Put them back at their first place, then repeat this command:\n  {back_command(saved, home)}\n"
-            "ajx works there then, and leaves that folder to you" + by_hand)
+            "ajx works there then, and leaves that folder to you" + by_hand), asks, cleans
 
 
 def back_command(saved, home):
@@ -140,20 +152,36 @@ def _holds_all(src, old):
 
 def use(run, stages):
     """Let this run work in the folder that was put back. From then on it is the person's: no archive, of an older ajx either,
-    takes it for the original and removes it."""
-    if why := put_back(run, stages):
+    takes it for the original and removes it. A plain run does what needs no command of the trial, and says at its end what
+    waits."""
+    why, asks, cleans = put_back(run, stages)
+    if why and stages:
         raise specmod.SpecError(why)
+    if why:
+        run.waits, run.waiting = why, {"verify": asks, "teardown": cleans}
+        return
     if not saved_apart(run) or run.copied or not at_first_place(run):
         return
     home = run.state["paths"]["workspace"]
     run._make_workspace_parent()
-    if run.done("archive"):
-        owned = run.state.get("owned_paths")
-        run.state["owned_paths"] = [path for path in (sorted(run.state["paths"].values()) if owned is None else owned) if path != home]
+    owned = run.state.get("owned_paths")
+    run.state["owned_paths"] = [path for path in (sorted(run.state["paths"].values()) if owned is None else owned) if path != home]
     if run.state["paths"].get("workspace_parent") or not closed_folder.admits(os.path.dirname(home))[1]:
         run._open_workspace(home)   # a container of another user can need it, as the first time
     run.first_place = home
     run.save()
+
+
+@contextmanager
+def for_checks(run):
+    """With the saved files gone, a folder at the first place can serve a cleanup, but proves nothing about the work."""
+    place = run.first_place
+    if saved_apart(run) and not saved_there(run):
+        run.first_place = ""
+    try:
+        yield
+    finally:
+        run.first_place = place
 
 
 @contextmanager
@@ -180,5 +208,5 @@ def noted(run):
 def never_in_reports(run, commands):
     """The last guard: a stage that would run a command of the trial in the reports."""
     if commands and saved_apart(run) and not run.first_place:
-        raise specmod.SpecError(put_back(run, ("verify", "teardown"))
+        raise specmod.SpecError(put_back(run, ("verify", "teardown"))[0]
                                 or "no command of the trial runs in the reports; run the same command again")

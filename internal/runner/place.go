@@ -174,9 +174,6 @@ func PlaceProblem(sp M) string {
 			if err := run.placeProblem(nil); err != nil {
 				return err.Error()
 			}
-			if why := run.putBack(nil); why != "" {
-				return why
-			}
 		}
 	}
 	return ""

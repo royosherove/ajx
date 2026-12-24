@@ -228,6 +228,11 @@ func (r *Run) asksDockerOnly(teardown []M) bool {
 	if known := util.S(before["left_behind"]); known == "" || strings.HasPrefix(known, "docker did not answer") || util.Truthy(before["failed"]) || util.Truthy(before["auth_errors"]) || util.Truthy(before["still_running"]) || util.Truthy(before["owed"]) {
 		return false
 	}
+	return r.allRan(teardown)
+}
+
+// allRan: each of these commands is on record.
+func (r *Run) allRan(teardown []M) bool {
 	saved, _ := ReadJSON(filepath.Join(r.RunDir, "teardown.json"), nil)
 	return !slices.ContainsFunc(teardown, func(cmd M) bool {
 		return !slices.ContainsFunc(util.Maps(saved), func(rec M) bool { return spec.AsToday(r.Spec, rec["cmd"]) == cmd["run"] })

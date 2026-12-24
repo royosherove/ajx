@@ -141,7 +141,8 @@ func TestParityCleanupStaysOwed(t *testing.T) {
 		for _, byHand := range []bool{false, true} {
 			t.Run(which+" by hand "+strconv.FormatBool(byHand), func(t *testing.T) {
 				at, environ := graceTrial(t, ":", `test -e "$HERE/fixed"`)
-				ajx := func(args ...string) (int, string) {
+				var ajx func(args ...string) (int, string)
+				ajx = func(args ...string) (int, string) {
 					argv := append([]string{goBin}, args...)
 					if which == "py" {
 						argv = append([]string{python, "-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}, args...)
@@ -149,6 +150,9 @@ func TestParityCleanupStaysOwed(t *testing.T) {
 					cmd := exec.Command(argv[0], argv[1:]...)
 					cmd.Dir, cmd.Env = at(""), environ
 					out, _ := cmd.CombinedOutput()
+					if putBack(t, string(out)) { // once: the files were in the reports
+						return ajx(args...)
+					}
 					return cmd.ProcessState.ExitCode(), string(out)
 				}
 				ajx("run", "trial.toml", "--no-synthesis")

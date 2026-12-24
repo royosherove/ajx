@@ -125,3 +125,36 @@ func TestEachWaitingAttemptIsNamedAtOnce(t *testing.T) {
 		t.Fatal(files)
 	}
 }
+
+// With the saved files gone, an empty folder at the first place serves the cleanup and gives no
+// verdict. A confirmed cleanup is not "not run", and needs no folder.
+func TestAnEmptyFolderServesOnlyTheCleanup(t *testing.T) {
+	root := resolvePath(t.TempDir())
+	const auth = "test -e @/in || { echo ExpiredToken >&2; exit 254; }; "
+	path := writeTrial(t, root, strings.ReplaceAll("[[verify]]\nname = \"nothing is left\"\nrun = \""+auth+"test $(ls | wc -l) = 0\"\n[[setup]]\nrun = \"touch made\"\n[[teardown]]\nrun = \""+auth+"echo x >> @/cleaned\"\n", "@", root), "")
+	goMatrix(t, path, archiveStages)
+	run := root + "/ajx-reports/p/t/runs/f-r1/"
+	if err := os.RemoveAll(run + "workspace"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(root+"/in", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	all := MatrixOpts{Stages: []string{"verify", "teardown", "render"}}
+	putBackAsPrinted(t, matrixError(t, path, all))
+	for range 2 {
+		if err := matrixError(t, path, all); err != nil && !strings.Contains(err.Error(), "its [[teardown]] ran") {
+			t.Fatal(err)
+		}
+		state := readMapT(t, run+"state.json")
+		if readMapT(t, run+"verify.json")["outcome"] == "succeeded" || util.Get(state, "teardown", "status") != "ok" || readFile(t, root+"/cleaned") != "x\n" {
+			t.Fatal(readFile(t, run+"verify.json"), state["teardown"])
+		}
+	}
+	if err := os.RemoveAll(util.S(util.Get(readMapT(t, run+"state.json"), "paths", "workspace"))); err != nil {
+		t.Fatal(err)
+	}
+	if goMatrix(t, path, []string{"teardown", "render"}); readFile(t, root+"/cleaned") != "x\n" {
+		t.Error("a confirmed cleanup ran again")
+	}
+}

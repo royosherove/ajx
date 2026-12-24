@@ -377,6 +377,9 @@ func TestParityPagesOfAStoppedAttemptSayItsCleanup(t *testing.T) {
 			runCLI(t, which, dir, "run", "trial.toml", "--cells", "b", "--no-synthesis")
 			pages("a run of the other cell", want)
 			// Cleaned up well, nobody says it any more.
+			if stop == syscall.SIGINT { // its files are in the reports
+				putBack(t, runCLI(t, which, dir, "run", "trial.toml", "--runs", "a-r1", "--stages", "teardown,release,archive").stderr)
+			}
 			runCLI(t, which, dir, "run", "trial.toml", "--runs", "a-r1", "--stages", "teardown,release,archive")
 			pages("after the cleanup", "<nil>")
 			if syscall.Kill(worker, 0) == nil {

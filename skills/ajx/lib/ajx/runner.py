@@ -1622,6 +1622,7 @@ class Run(held_sign_in.Holder):
     _check_leftovers = ()  # what the checks left running (util.Leftover)
     _checks_ran = False    # checks of this attempt ran since their processes were last ended
     docker_silent = False  # docker gave no answer about a check
+    waits, waiting = "", {}  # what a plain run must leave to the person: see first_place.use
     first_place = ""  # where the person put an archived workspace back: see first_place.use
     cleaned_by_hand = False
     _wanted = STAGES  # the stages of this call
@@ -2474,9 +2475,8 @@ class Run(held_sign_in.Holder):
         run_json = self.run_dir / "run.json"
         if run_json.is_file() and (read_json(self.run_dir / "verify.json", {}) or {}).get("outcome"):
             self._pages(self)  # from here on no page shows the older verdict, also when these checks are cut
-        first = self._check_again()[0]
-        first_place.never_in_reports(self, first_place.asks_command(self, first) and os.path.exists(self.ctx()["workspace"]))
-        with first_place.noted(self):
+        first_place.never_in_reports(self, first_place.asks_command(self, self._check_again()[0]) and first_place.saved_there(self))
+        with first_place.for_checks(self), first_place.noted(self):
             self._ask_checks()
 
     def _ask_checks(self):
@@ -3183,6 +3183,10 @@ class Run(held_sign_in.Holder):
         known = before.get("left_behind") or ""
         if not known or known.startswith("docker did not answer") or any(before.get(key) for key in ("failed", "auth_errors", "still_running", "owed")):
             return False
+        return self._all_ran()
+
+    def _all_ran(self):
+        """Each [[teardown]] command that the trial has now is on record."""
         try:
             saved = read_json(self.run_dir / "teardown.json", []) or []
         except (OSError, ValueError):
@@ -3224,6 +3228,9 @@ class Run(held_sign_in.Holder):
         ctx = self.ctx()
         if not self.cleaned_by_hand:
             if self._asked_again(ctx):
+                return
+            if first_place.saved_apart(self) and not self.first_place and first_place.confirmed(self):
+                self.log(f"[{self.run_id}] teardown is confirmed, and the worker's files are in the reports now: no command ran again")
                 return
             first_place.never_in_reports(self, first_place.cleans_with_command(self))
             with first_place.noted(self):
@@ -4302,6 +4309,10 @@ class Run(held_sign_in.Holder):
             if not self._ready(stage):
                 self.log(f"[{self.run_id}] skip {stage}: prerequisites {PREREQS.get(stage)} not reached")
                 continue
+            if self.waiting.get(stage):
+                if stage == "verify":
+                    self.state["no_verdict"] = True   # the digest and the pages are made again once there is one
+                continue
             if stage == "verify" and (refusal := self._checks_refused()):
                 self.log(f"[{self.run_id}] {refusal}")  # the checks were cut or broke, and the cleanup ran since
                 continue
@@ -4352,6 +4363,8 @@ class Run(held_sign_in.Holder):
                 self._gate.open = False
                 self._answer_stop(exc, stage, keep_workspace)
                 raise
+        if self.waits:
+            self.log(self.waits)
         return self.state
 
     # The order inside one attempt, however its stages are named and in however many commands: setup, worker,
@@ -4707,9 +4720,10 @@ def refuse_output(spec, plan=None, stages=None):
     return inputs
 
 
-def refuse_in_reports(runs, stages=None):
-    """No command of a trial runs in the reports. All at once, so that one look and one paste do."""
-    if back := [why for run in runs if run.status("execute") != "running" and (why := first_place.put_back(run, stages))]:
+def refuse_in_reports(runs, stages):
+    """No command of a trial runs in the reports. All at once, so that one look and one paste do. (A plain run does the rest
+    and says it.)"""
+    if stages and (back := [why for run in runs if run.status("execute") != "running" and (why := first_place.put_back(run, stages)[0])]):
         raise specmod.SpecError("\n".join(back))
 
 
@@ -4736,7 +4750,6 @@ def place_problem(spec):
             continue
         try:
             run.refuse_place(None)
-            refuse_in_reports([run])
         except specmod.SpecError as exc:
             return str(exc)
     return ""

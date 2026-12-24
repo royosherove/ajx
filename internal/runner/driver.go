@@ -575,6 +575,12 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			r.Log(fmt.Sprintf("[%s] skip %s: prerequisites %s not reached", r.RunID, stage, pyTuple(Prereqs[stage])))
 			continue
 		}
+		if r.waiting[stage] {
+			if stage == "verify" {
+				r.State["no_verdict"] = true // the digest and the pages are made again once there is one
+			}
+			continue
+		}
 		if stage == "verify" {
 			if refusal := r.checksRefused(); refusal != "" { // the checks were cut or broke, and the cleanup ran since
 				r.Log(fmt.Sprintf("[%s] %s", r.RunID, refusal))
@@ -635,6 +641,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			}
 			break
 		}
+	}
+	if r.waits != "" {
+		r.Log(r.waits)
 	}
 	ended = true
 	return r.State, nil

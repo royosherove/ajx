@@ -38,6 +38,11 @@ func (r *Run) asksCommand(first []M) bool {
 	return false
 }
 
+// confirmed: the cleanup is confirmed, and the trial has no command that this attempt never ran.
+func (r *Run) confirmed() bool {
+	return util.S(util.Get(r.State, "teardown", "status")) == "ok" && r.allRan(util.Maps(r.Spec["teardown"]))
+}
+
 // cleansWithCommand: a teardown now runs a command on this machine.
 func (r *Run) cleansWithCommand() bool {
 	return !r.cleanedByHand && !r.teardownSettled() && !r.nothingStarted() && !r.asksDockerOnly(util.Maps(r.Spec["teardown"])) &&
@@ -48,17 +53,18 @@ func (r *Run) cleansWithCommand() bool {
 
 // putBack says why these stages (none: a plain run) must wait until the person has put the
 // files of the workspace back at their first place, and with which command; "": they need not.
-func (r *Run) putBack(stages []string) string {
-	if !r.savedApart() {
-		return ""
+// asks, cleans: the checks wait, the cleanup waits.
+func (r *Run) putBack(stages []string) (text string, asks, cleans bool) {
+	if !r.savedApart() || slices.ContainsFunc(NotRedoable, func(s string) bool { return util.Contains(stages, s) && isTerminal(r.Status(s)) }) {
+		return "", false, false // such stages pass over a finished attempt
 	}
 	saved, home := util.S(r.archived()["workspace"]), util.S(r.paths()["workspace"])
-	cleans := r.teardownRuns(stages) && r.cleansWithCommand()
+	cleans = r.teardownRuns(stages) && r.cleansWithCommand() && !(r.confirmed() && !r.atFirstPlace())
 	first, _ := r.checkAgain()
-	asks := (util.Contains(stages, "verify") || (len(stages) == 0 || r.teardownRuns(stages)) && isTerminal(r.Status("execute")) && !r.skip("verify")) &&
+	asks = (util.Contains(stages, "verify") || (len(stages) == 0 || r.teardownRuns(stages)) && isTerminal(r.Status("execute")) && !r.skip("verify")) &&
 		r.checksRefused() == "" && r.asksCommand(first) && util.S(util.Get(r.State, "execute", "runner_problem")) == "" && exists(saved)
 	if !cleans && !asks || !r.copied && r.atFirstPlace() {
-		return ""
+		return "", false, false
 	}
 	what := "its checks were not asked"
 	if cleans && asks {
@@ -74,13 +80,13 @@ func (r *Run) putBack(stages []string) string {
 	}
 	if r.copied {
 		return why + "This is a copy, and the first place of the files belongs to the folder it was copied from: ask there, or use a new " +
-			"output_dir. Only if this folder took its place: set \"place\" to \"here\" in " + r.StatePath + " and run again"
+			"output_dir. Only if this folder took its place: set \"place\" to \"here\" in " + r.StatePath + " and run again", asks, cleans
 	}
 	if home == "" || filepath.Dir(home) == home {
-		return why + "Their first place is not on record, so ajx cannot name it. For a verdict use a new output_dir" + byHand
+		return why + "Their first place is not on record, so ajx cannot name it. For a verdict use a new output_dir" + byHand, asks, cleans
 	}
 	return why + "Put them back at their first place, then repeat this command:\n  " + backCommand(saved, home) + "\n" +
-		"ajx works there then, and leaves that folder to you" + byHand
+		"ajx works there then, and leaves that folder to you" + byHand, asks, cleans
 }
 
 // backCommand puts the files back. It never writes into a folder that is there.
@@ -158,9 +164,13 @@ func holdsAll(src, old string) bool {
 
 // useFirstPlace lets this run work in the folder that was put back. From then on it is the
 // person's: no archive, of an older ajx either, takes it for the original and removes it.
+// A plain run does what needs no command of the trial, and says at its end what waits.
 func (r *Run) useFirstPlace(stages []string) error {
-	if why := r.putBack(stages); why != "" {
+	if why, asks, cleans := r.putBack(stages); why != "" && len(stages) > 0 {
 		return spec.Errorf("%s", why)
+	} else if why != "" {
+		r.waits, r.waiting = why, map[string]bool{"verify": asks, "teardown": cleans}
+		return nil
 	}
 	if !r.savedApart() || r.copied || !r.atFirstPlace() {
 		return nil
@@ -169,16 +179,14 @@ func (r *Run) useFirstPlace(stages []string) error {
 	if err := r.makeWorkspaceParent(); err != nil {
 		return err
 	}
-	if r.done("archive") {
-		owned := util.Strings(r.State["owned_paths"])
-		if r.State["owned_paths"] == nil {
-			for _, path := range r.paths() {
-				owned = append(owned, util.S(path))
-			}
-			slices.Sort(owned)
+	owned := util.Strings(r.State["owned_paths"])
+	if r.State["owned_paths"] == nil {
+		for _, path := range r.paths() {
+			owned = append(owned, util.S(path))
 		}
-		r.State["owned_paths"] = anyList(slices.DeleteFunc(owned, func(path string) bool { return path == home }))
+		slices.Sort(owned)
 	}
+	r.State["owned_paths"] = anyList(slices.DeleteFunc(owned, func(path string) bool { return path == home }))
 	if _, more := util.Admits(filepath.Dir(home)); util.S(r.paths()["workspace_parent"]) != "" || !more {
 		r.openWorkspace(home) // a container of another user can need it, as the first time
 	}
@@ -207,7 +215,7 @@ func (r *Run) inFirstPlace() (ended func()) {
 // neverInReports is the last guard: a stage that would run a command of the trial in the reports.
 func (r *Run) neverInReports(commands bool) error {
 	if commands && r.savedApart() && r.firstPlace == "" {
-		if why := r.putBack([]string{"verify", "teardown"}); why != "" {
+		if why, _, _ := r.putBack([]string{"verify", "teardown"}); why != "" {
 			return spec.Errorf("%s", why)
 		}
 		return runtimeErr("no command of the trial runs in the reports; run the same command again")

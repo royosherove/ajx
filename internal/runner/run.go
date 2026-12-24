@@ -56,6 +56,8 @@ type Run struct {
 	workerRan       bool   // by this process
 	stopped         bool   // this run was interrupted: what follows is clean-up
 	cleanedByHand   bool   // MatrixOpts.CleanedByHand
+	waits           string // what a plain run must leave to the person: see useFirstPlace
+	waiting         map[string]bool
 	firstPlace      string // where the person put an archived workspace back: see useFirstPlace
 	owedInside      bool   // a cleanup command that is still owed runs in the attempt's environment
 	goctx           context.Context
@@ -1362,6 +1364,10 @@ func (r *Run) stageVerify() (err error) {
 	}()
 	r.openArchived()
 	defer func() { r.closeArchived(err != nil || r.interrupted()) }()
+	if place := r.firstPlace; r.savedApart() && !exists(util.S(r.archived()["workspace"])) {
+		r.firstPlace = "" // with the saved files gone, a folder there can serve a cleanup, but proves nothing about the work
+		defer func() { r.firstPlace = place }()
+	}
 	ctx := r.Ctx()
 	ctx.LeftRunning = func(left *util.Leftover) { r.checkLeftovers = append(r.checkLeftovers, left) }
 	first, refusal := r.checkAgain()
@@ -1671,6 +1677,10 @@ func (r *Run) stageTeardown() error {
 	if !r.cleanedByHand {
 		if asked, err := r.askedAgain(teardown); asked {
 			return err
+		}
+		if r.savedApart() && r.firstPlace == "" && r.confirmed() {
+			r.Log(fmt.Sprintf("[%s] teardown is confirmed, and the worker's files are in the reports now: no command ran again", r.RunID))
+			return nil
 		}
 		if err := r.neverInReports(r.cleansWithCommand()); err != nil {
 			return err

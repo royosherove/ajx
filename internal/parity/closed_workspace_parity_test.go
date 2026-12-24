@@ -181,6 +181,10 @@ func TestParityOwedChecksFindTheFirstModes(t *testing.T) {
 				t.Error("the run folder is open while its checks are owed")
 			}
 			_ = os.Remove(dir + "at")
+			waits := runCLI(t, order[1], dir, "run", "trial.toml", "--no-synthesis")
+			if !putBack(t, waits.stdout) || waits.code != 1 || here(dir+"at") || modeOf(t, filepath.Dir(saved)) != 0o700 {
+				t.Fatalf("a plain run beside owed checks: %+v", waits)
+			}
 			cmd = startCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis")
 			appears(t, dir+"at")
 			_ = cmd.Process.Kill()
@@ -204,8 +208,8 @@ func TestParityOwedChecksFindTheFirstModes(t *testing.T) {
 			if got, runDir := modeOf(t, filepath.Dir(saved)), modeOf(t, open+"own/runs"); got != runDir || state["run_dir_mode"] != nil {
 				t.Errorf("the run folder had %o, now %o (%v)", runDir, got, state["run_dir_mode"])
 			}
-			if left, _ := os.ReadDir(root); len(left) != 0 {
-				t.Errorf("left in workspace_root: %v", left)
+			if left, _ := os.ReadDir(root); len(left) != 1 || filepath.Join(root, left[0].Name()) != filepath.Dir(util.S(util.Get(state, "paths", "workspace"))) {
+				t.Errorf("not only the folder that was put back: %v", left)
 			}
 		})
 	}
@@ -222,9 +226,14 @@ func TestParityOwedCommandLeavesItClosed(t *testing.T) {
 		}
 		runCLI(t, order[0], dir, "run", "trial.toml", "--no-synthesis")
 		put(t, dir+"second", "")
-		r := runCLI(t, order[1], dir, "run", "trial.toml", "--no-synthesis", "--stages", "teardown,render")
+		args := []string{"run", "trial.toml", "--no-synthesis", "--stages", "teardown,render"}
+		if r := runCLI(t, order[1], dir, args...); !putBack(t, r.stderr) {
+			t.Fatalf("%+v", r)
+		}
+		r := runCLI(t, order[1], dir, args...)
 		seen, _ := os.ReadFile(dir + "seen")
-		if saved := open + "own/runs/a-r1/workspace"; string(seen) != "drwxr-xr-x\ndrwx------\n" || modeOf(t, saved) != 0o700 {
+		if saved := open + "own/runs/a-r1/workspace"; string(seen) != "drwxr-xr-x\ndrwxr-xr-x\n" || modeOf(t, saved) != 0o700 ||
+			modeOf(t, filepath.Dir(util.S(util.Get(readJSON(filepath.Dir(saved)+"/state.json"), "paths", "workspace")))) != 0o700 {
 			t.Errorf("%v: saw %q, now %o\n%s%s", order, seen, modeOf(t, saved), r.stdout, r.stderr)
 		}
 	}

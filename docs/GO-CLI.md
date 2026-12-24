@@ -1077,7 +1077,8 @@ After the archive the worker's files are in the reports, in `<run folder>/worksp
 a check nor a cleanup that is still owed: the folder has another name than the first one, and it mostly lies inside your
 project. docker compose names its project after the folder, and compose, npm, cargo and others look for their project file in
 the folders above it, so such a command could remove your own stack, or let your own server answer a check. ajx stops before
-anything runs (exit code 2) and names one command that puts the files back at their first place:
+anything runs (exit code 2) and names one command that puts the files back at their first place. (A plain `ajx run` does all that
+needs no such command, new attempts and the report included, and names the command at its end.)
 
 ```
 mkdir -p -m 700 <workspace_root>/<folder> && mkdir <first place> && cp -a <run folder>/workspace/. <first place>/
