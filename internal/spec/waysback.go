@@ -54,7 +54,7 @@ var records = []struct {
 
 var (
 	never         = regexp.MustCompile(`$^()`)
-	presetPlace   = regexp.MustCompile(`"(?:binaryDir|installDir|CMAKE_INSTALL_PREFIX)"\s*:\s*"([^"]*)"`)
+	presetPlace   = regexp.MustCompile(`"(?:binaryDir|installDir|CMAKE_INSTALL_PREFIX)"\s*:\s*(?:\{[^{}]*"value"\s*:\s*)?"([^"]*)"`)
 	presetInclude = regexp.MustCompile(`"include"\s*:\s*\[([^\]]*)`)
 	jsonText      = regexp.MustCompile(`"([^"]*)"`)
 	// What a cargo target keeps of the project's path: in a program (env!), in a build script's word to the linker, as the source
@@ -387,12 +387,12 @@ func (b *waysBack) build(dir, rel string) bool {
 		if n < len(more) || start == "" || linked { // a place to install in, or a source that is not in the project
 			cures = nil
 		}
-		if part && (cures != nil || slices.ContainsFunc(b.found, func(f StartingFile) bool { return f.Early })) {
-			continue // of a build that is named already
-		}
-		if !part && rel != "." && start != "" && !inside(start, "/"+rel) {
+		if rel != "." && start != "" && !inside(start, "/"+rel) {
 			b.own(rel, file, place+leadsThere, dir, strings.Replace(file, "meson-info/meson-info.json", "meson-private/cmd_line.txt", 1))
 			return true
+		}
+		if part && (cures != nil || slices.ContainsFunc(b.found, func(f StartingFile) bool { return f.Early })) {
+			continue // of a build that is named already
 		}
 		b.built = append(b.built, rel)
 		if linked {
@@ -411,7 +411,7 @@ func (b *waysBack) build(dir, rel string) bool {
 }
 
 func (b *waysBack) cargo(dir, rel string) {
-	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+	_ = filepath.WalkDir(dir+"/", func(path string, d os.DirEntry, err error) error { // it may be a link
 		if err != nil || !cargoFile.MatchString(filepath.Base(path)) {
 			return nil
 		}
@@ -448,14 +448,14 @@ func (b *waysBack) own(thing, file, place, dir, note string) {
 	}
 	then := "the tool makes it again by itself"
 	if note != "" {
-		then = "set it up the way you do it yourself, in the same [[setup]] or in the check"
+		then = "set it up the way you do it yourself, in the same [[setup]] or in the check. If your source lies in there too, set task.fixture_dir to a clean copy of the project instead"
 	}
 	named := thing
 	if strings.HasPrefix(thing, "-") { // no option
 		named = "./" + thing
 	}
 	// Who removes it all knows that it is gone; to anybody else it is said.
-	b.add(file, regexp.MustCompile(`\brm\s+-\w*[rR][^;&|]*`+regexp.QuoteMeta(thing)+`(?:/\*|/?["']?(?:\s|[;&|]|$))`), "leads to "+place, "The copy starts without what is in "+thing+also+". Add a [[setup]] with run = "+
+	b.add(file, regexp.MustCompile(`\brm\s+-\w*[rR][^;&|\n]*\s["']?(?:\./)?`+regexp.QuoteMeta(thing)+`(?:/\*|/?["']?(?:\s|[;&|]|$))`), "leads to "+place, "The copy starts without what is in "+thing+also+". Add a [[setup]] with run = "+
 		tomlText("rm -rf "+util.ShellQuote(named))+", then "+then)
 	f := &b.found[len(b.found)-1]
 	f.own, f.note = thing, note

@@ -21,7 +21,7 @@ from .spec import _inside
 
 # Where a tool writes down where it worked: the file, and patterns for its source, for the folder it worked in and for more
 # places that it uses. configure writes its folder down always, so that alone says nothing.
-PRESET = r'"(?:binaryDir|installDir|CMAKE_INSTALL_PREFIX)"\s*:\s*"([^"]*)"'
+PRESET = r'"(?:binaryDir|installDir|CMAKE_INSTALL_PREFIX)"\s*:\s*(?:\{[^{}]*"value"\s*:\s*)?"([^"]*)"'
 RECORDS = (
     ("CMakeCache.txt", r"^CMAKE_HOME_DIRECTORY:\w+=(.*?)\r?$", r"^CMAKE_CACHEFILE_DIR:\w+=(.*?)\r?$", r"^CMAKE_INSTALL_PREFIX:\w+=(.*?)\r?$"),
     ("meson-info/meson-info.json", r'"source": *"([^"]*)"', r'"build": *"([^"]*)"', None),
@@ -195,12 +195,12 @@ class _WaysBack:
             start = next((os.path.normpath(f"/{at}/{os.path.relpath(source, root)}") for root, at in ((self.fixture, "."), (self.typed, "."), (made, here)) if root and _inside(source, root)), "")
             linked = here != "." and made != self.fixture   # a library behind a link
             cures = None if place in more or not start or linked else BUILD_TOOL   # a place to install in, or a source that is not in the project
-            if part and (cures or any(f.early for f in self.found)):
-                continue  # of a build that is named already
-            if not part and rel != "." and start and not _inside(start, f"/{rel}"):
+            if rel != "." and start and not _inside(start, f"/{rel}"):
                 # Where the tool writes anew when somebody sets it up from nothing.
                 self.own(rel, file, place + LEADS, folder, file.replace("meson-info/meson-info.json", "meson-private/cmd_line.txt"))
                 return True
+            if part and (cures or any(f.early for f in self.found)):
+                continue  # of a build that is named already
             self.built.append(rel)
             if linked:
                 self.add(file, cures, f"leads to {place}{LEADS}", f"Remove what the build made in {at[0]} first ({DISTCLEAN})")
@@ -222,9 +222,9 @@ class _WaysBack:
             if text and not name.startswith(".") and not name.endswith((".TAG", "Makefile")) and name not in said and "\0" not in text and self.fixture not in text:
                 mine.append(name)
         # Who removes it all knows that it is gone; to anybody else it is said.
-        self.add(file, r"\brm\s+-\w*[rR][^;&|]*" + re.escape(thing) + r"""(?:/\*|/?["']?(?:\s|[;&|]|$))""", f"leads to {place}",
+        self.add(file, r"""\brm\s+-\w*[rR][^;&|\n]*\s["']?(?:\./)?""" + re.escape(thing) + r"""(?:/\*|/?["']?(?:\s|[;&|]|$))""", f"leads to {place}",
                  f"The copy starts without what is in {thing}{', so also without ' + ', '.join(mine[:8]) + ' (if one is yours, keep it elsewhere in the project)' if mine else ''}. "
-                 f"Add a [[setup]] with run = {json.dumps('rm -rf ' + _shell_path(thing), ensure_ascii=False)}, then {'set it up the way you do it yourself, in the same [[setup]] or in the check' if note else 'the tool makes it again by itself'}")
+                 f"Add a [[setup]] with run = {json.dumps('rm -rf ' + _shell_path(thing), ensure_ascii=False)}, then {'set it up the way you do it yourself, in the same [[setup]] or in the check. If your source lies in there too, set task.fixture_dir to a clean copy of the project instead' if note else 'the tool makes it again by itself'}")
         self.found[-1].own, self.found[-1].note = thing, note
 
     def names(self, path, rel):
@@ -290,7 +290,7 @@ def _made_at(place, rel):
     """The folder that a build was in, when it was at place and is at rel now: what is left without the names that both end
     in. And that folder as seen from the starting files."""
     here = os.path.normpath(rel).split("/") if rel != "." else []
-    there = os.path.normpath(place).split("/")
+    there = re.sub("^/+", "/", os.path.normpath(place)).split("/")
     while here and len(there) > 1 and here[-1] == there[-1]:
         here.pop(), there.pop()
     return "/".join(there), "/".join(here) or "."   # "" for the root: of a container, say
@@ -299,7 +299,7 @@ def _made_at(place, rel):
 def _made_with(place, record, text):
     """The folder at or above place that holds this same record: where the starting files were copied from by hand. A
     neighbour's own build has another one."""
-    while os.path.isabs(place) and place != "/":
+    while os.path.isabs(place) and place.strip("/"):   # "//" is its own dirname
         if small_text(os.path.normpath(f"{place}/{record}")) == text:
             return place
         place = os.path.dirname(place)
