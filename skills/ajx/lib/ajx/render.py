@@ -453,7 +453,7 @@ def _verification_scope(verify, state):
 def review_status(run_dir, state):
     """ready = both primary artifacts are usable; a stub journey or a failed extraction is not."""
     run_dir = Path(run_dir)
-    asks = read_json(run_dir / "asks.json", {})
+    asks = read_json(run_dir / "asks.json", {}) or {}
     journey_ok = (run_dir / "journey.md").exists() and state.get("journey_provenance") not in (None, "unavailable")
     # later_extraction: a later try brought nothing, so these asks are those of before
     asks_ok = asks.get("extraction_status") == "ok" and not asks.get("later_extraction")
@@ -593,7 +593,7 @@ def asks_markdown(run, asks_data, tel):
     lines += configuration_markdown(run)
     lines += ["## Method and limits", "",
               f"- Journey provenance: {run.get('journey_provenance')}",
-              f"- Extraction: {status}; fresh reporter session ({asks_data.get('extractor', {}).get('model_ids')}), structured output validated against schema; event references validated against the run's events.",
+              f"- Extraction: {status}; fresh reporter session ({inputfiles._dict(asks_data.get('extractor')).get('model_ids')}), structured output validated against schema; event references validated against the run's events.",
               f"- Telemetry coverage: usage {run['evidence']['usage_coverage']}, tool calls {run['evidence']['tool_call_coverage']}, timestamps {run['evidence']['timestamp_coverage']}.",
               "- Limitations:"] + [f"  - {_profile_md(l)}" for l in run.get("limitations") or []] or ["  - none"]
     return "\n".join(lines) + "\n"
@@ -670,9 +670,9 @@ def run_report(run_dir, changed_since=""):
     """changed_since names files that changed after the run (inputfiles.listing)."""
     run_dir = Path(run_dir)
     run = read_json(run_dir / "run.json", {})
-    asks_data = read_json(run_dir / "asks.json", {"asks": []})
+    asks_data = read_json(run_dir / "asks.json", {"asks": []}) or {}
     tel = read_json(run_dir / "telemetry.execute.json", {"events": []})
-    meas = read_json(run_dir / "measurements.json", {})
+    meas = read_json(run_dir / "measurements.json", {}) or {}
     state = read_json(run_dir / "state.json", {}) or {}
     verify = read_json(run_dir / "verify.json", {}) or {}
     _refresh_verdict(run, verify, state)
@@ -716,11 +716,13 @@ def run_report(run_dir, changed_since=""):
 
 def _cell_row(run_dir):
     run = read_json(run_dir / "run.json", {})
-    meas = read_json(run_dir / "measurements.json", {})
-    asks = read_json(run_dir / "asks.json", {"asks": []})
-    state = read_json(run_dir / "state.json", {"stages": {}})
+    meas = read_json(run_dir / "measurements.json", {}) or {}
+    asks = read_json(run_dir / "asks.json", {"asks": []}) or {}
+    state = read_json(run_dir / "state.json", {"stages": {}}) or {}
     _note_older_worker(run, state, run_dir)
-    s = meas.get("task_summary", {})
+    record = inputfiles._dict   # a damaged file can hold null in the place of a record: one run must not cost the whole report
+    agent, stages = record(run.get("agent")), {k: record(v) for k, v in record(state.get("stages")).items()}
+    s = record(meas.get("task_summary"))
     hr = s.get("harness_reported") or {}
     verified = envcheck.task_outcome(run.get("task_outcome_verified"), state)
     verify = read_json(run_dir / "verify.json", {})
@@ -730,16 +732,16 @@ def _cell_row(run_dir):
     auth_errors = _auth_error_checks(verify, state)
     from . import leftover   # it imports this module
     teardown = (run.get("teardown") or {}).get("status")
-    if not teardown and inputfiles._dict(state.get("stages", {}).get("teardown")).get("status") in ("done", "interrupted"):
-        teardown = inputfiles._dict(state.get("teardown")).get("status")   # stopped before its run.json: its state has it
+    if not teardown and stages.get("teardown", {}).get("status") in ("done", "interrupted"):
+        teardown = record(state.get("teardown")).get("status")   # stopped before its run.json: its state has it
     return {
         "run_id": run.get("run_id") or run_dir.name, "dir": run_dir.name,
-        "harness": run.get("agent", {}).get("harness_name"),
-        "harness_version": _strip_prefix(run.get("agent", {}).get("harness_version"), run.get("agent", {}).get("harness_name")),
-        "model_requested": run.get("agent", {}).get("model_requested"), "model_id": run.get("agent", {}).get("model_id"),
-        "config": run.get("agent", {}).get("settings", {}).get("config"), "auth": run.get("auth", {}).get("type"),
+        "harness": agent.get("harness_name"),
+        "harness_version": _strip_prefix(agent.get("harness_version"), agent.get("harness_name")),
+        "model_requested": agent.get("model_requested"), "model_id": agent.get("model_id"),
+        "config": record(agent.get("settings")).get("config"), "auth": record(run.get("auth")).get("type"),
         "runner": run.get("runner"),
-        "product_version": run.get("product", {}).get("version"),
+        "product_version": record(run.get("product")).get("version"),
         "declared": _short_text(run.get("task_outcome_declared") or "", 160), "verified": verified,
         "verified_doubt": envcheck.verdict_doubt(verified, auth_errors, state, verify) or None,
         "worker_problem": envcheck.worker_problem(state) if verified in ("worker_failed", "failed", "partial") else None,
@@ -756,8 +758,8 @@ def _cell_row(run_dir):
                               ("unavailable" if run.get("journey_provenance") == "unavailable" else
                                ("reconstruction" if run.get("journey_provenance") else None)),
         "extraction_status": asks.get("extraction_status"),
-        "review_status": run.get("review_status"), "stages": {k: v.get("status") for k, v in state.get("stages", {}).items()},
-        "errors": [f"{k}: {v.get('error')}" for k, v in state.get("stages", {}).items() if v.get("status") == "error"],
+        "review_status": run.get("review_status"), "stages": {k: v.get("status") for k, v in stages.items()},
+        "errors": [f"{k}: {v.get('error')}" for k, v in stages.items() if v.get("status") == "error"],
         "teardown": teardown,
         "cleanup_not_confirmed": TEARDOWN_PROBLEMS.get(teardown) or leftover.cleanup_left(run_dir, state) or None,
         **profile_records(run_dir, state, existing=run),
@@ -1096,7 +1098,7 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only):
     else:
         md += ["", "## Asks per run", ""]
         for r in rows:
-            a = read_json(runs_dir / r["dir"] / "asks.json", {"asks": []})
+            a = read_json(runs_dir / r["dir"] / "asks.json", {"asks": []}) or {}
             listing = "; ".join(f"{x['id']} {x['title']}" for x in a.get("asks") or []) or "none"
             tag = "" if a.get("extraction_status") == "ok" else f" [extraction {a.get('extraction_status', 'missing')}]"
             if r["asks"] is None:
@@ -1105,7 +1107,7 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only):
             md.append(f"- **{r['run_id']}** ({len(a.get('asks') or [])}){tag}: {listing}")
     write_page(out / "matrix.md", "\n".join(md) + "\n")
 
-    registers = {r["dir"]: read_json(runs_dir / r["dir"] / "asks.json", {"asks": []}) for r in rows}
+    registers = {r["dir"]: read_json(runs_dir / r["dir"] / "asks.json", {"asks": []}) or {} for r in rows}
     body = report_ui.matrix_body(spec, rows, cells, consistency, registers, "\n".join(md), clusters)
     write_page(out / "index.html", page(report_ui.overview_title(spec["trial"]["product"], len(rows)), body,
                                         report_ui.overview_subtitle(spec["trial"]["id"], len(rows), len(cells)),
@@ -1166,7 +1168,7 @@ def synthesize_clusters(spec, out, rows, log, fresh=False, kept_only=False):
     from . import reporter
     registers, known = [], set()
     for r in rows:
-        a = read_json(out / "runs" / r["dir"] / "asks.json", {"asks": []})
+        a = read_json(out / "runs" / r["dir"] / "asks.json", {"asks": []}) or {}
         if not a.get("asks"):
             continue
         known |= {(r["run_id"], x["id"]) for x in a["asks"]}

@@ -49,7 +49,11 @@ func Render(trial string, model any, o RenderOpts) (*Rendered, error) {
 		return nil, err
 	}
 	var out *Rendered
-	err := catch(func() { out = (&renderer{}).render(text, model.(*Dict), current) })
+	mark, text := splitMark(text)
+	err := catch(func() {
+		out = (&renderer{}).render(text, model.(*Dict), current)
+		out.Text = mark + out.Text
+	})
 	if pe, ok := err.(*pyError); ok && renderCatches[pe.typ] {
 		return nil, &Error{Msg: "the plan has a value the console cannot write (" + pe.typ + ": " + pe.msg + "); reload the page"}
 	}

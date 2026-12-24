@@ -423,11 +423,18 @@ var arrays = map[string]bool{"cells": true, "setup": true, "preflight": true, "t
 // and compared before it is returned; problems are *Error.
 func SetValue(text, table, name string, value any, index int) (string, error) {
 	var out string
-	err := catch(func() { out = setValue(text, table, name, value, index) })
+	mark, text := splitMark(text)
+	err := catch(func() { out = mark + setValue(text, table, name, value, index) })
 	if pe, ok := err.(*pyError); ok {
 		return "", &Error{Msg: pe.msg}
 	}
 	return out, err
+}
+
+// splitMark is the byte order mark (or "") and the text after it: an edit moves lines, and the mark stays in front.
+func splitMark(text string) (string, string) {
+	plain := strings.TrimPrefix(text, "\ufeff")
+	return text[:len(text)-len(plain)], plain
 }
 
 func setValue(text, table, name string, value any, index int) string {
