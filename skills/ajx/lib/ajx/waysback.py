@@ -31,6 +31,8 @@ RECORDS = (
     ("CMakePresets.json", None, None, PRESET),
     ("CMakeUserPresets.json", None, None, PRESET),
 )
+CONFIG_FILES = re.compile(r'^config_files="([^"]*)"', re.M)
+PATH_FLAG = re.compile(r"""(?:^|[\s"'=])-(?:[IL]|isystem\s*|iquote\s*|include\s+|D\w+=[\\"']*)(?:\$[({]abs_(?:top_)?(?:src|build)dir[)}]|(/[^\s"'\\]+))""", re.A)
 BUILD_TOOL = r"\b(?:rm|cmake|configure|meson|cargo)\b"
 # What a cargo target keeps of the project's path: in a program (env!), in a build script's word to the linker, as the source
 # of a build that a build script made.
@@ -235,6 +237,8 @@ class _WaysBack:
             seen = set()
             made, here = _made_at(at[0], rel) if at else (next(filter(None, (_made_with(p, f"{rel}/{file}", raw, seen) for p in more)), ""), ".")
             place = next((p for p in more + source + (at if file != "config.status" else []) if self.persons(p, at[0] if here != "." and p in more else made)), "")   # beside a library lies what is not its own
+            if not place and file == "config.status" and at and (place := self.used_in_flags(folder, text, at[0], made)):
+                more = []
             if not place:
                 continue
             file = os.path.normpath(f"{rel}/{file}")
@@ -267,6 +271,17 @@ class _WaysBack:
                      f"or to your folder in one{clone}, or remove what the build made first ({DISTCLEAN}). "
                      "A plain cp -r is not clean: it takes the old build along, and that still leads there")
         return False
+
+    def used_in_flags(self, folder, status, at, made):
+        """The full path that a Makefile of an otherwise healthy configure gives to the compiler: one that it only defines, as
+        each does, leads nowhere."""
+        for file in dict.fromkeys(["Makefile", *" ".join(CONFIG_FILES.findall(status)).split()]):
+            name = file.split(":")[0]
+            for line in small_text(f"{folder}/{name}").split("\n") if name.lower().endswith("makefile") else ():
+                for place in PATH_FLAG.findall(line):
+                    if not line.startswith("#") and self.persons(place or at, made):
+                        return place or at
+        return ""
 
     def own(self, thing, file, place, folder, note=""):
         """The build folder or record thing leads to place, and why that matters. The copy starts without what is in it."""

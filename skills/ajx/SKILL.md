@@ -177,7 +177,7 @@ Take it out with a `[[setup]]` (`rm -rf build`) and set it up the way the user d
 same `[[setup]]` or in the check, with the same options: a build without its tests lets
 every worker pass. A `[[setup]]` that already does so goes on working; one that counts on what was
 in the old folder (`meson setup --reconfigure`) stops. A build among the source
-(`./configure --prefix="$PWD/inst"`, `cmake .`), of a
+(`./configure --prefix="$PWD/inst"`, a `Makefile` of `./configure` with a full path in its flags, `cmake .`), of a
 source outside the fixture, or among the source of a library that a link leads to: set `task.fixture_dir`
 to a clean copy of the project (`git clone <project> <new folder>`; a plain `cp -r` takes the old
 build along), or clean the project first.
@@ -191,7 +191,8 @@ counts as one in the fixture. A full path into the fixture in any other text fil
 (one warning for all of them; logs, caches and reports are left out), an
 editable install of a folder outside the fixture, and an active environment
 outside it that has the project installed in editable mode, get a warning only. A path inside
-a program is not seen.
+a program is not seen. After the attempts `run`, `status`, `results` and the report say when
+something changed in the fixture itself meanwhile (`project_folder` in `state.json`), whoever did it.
 Do not ask the user to supply fictional records you can construct from the brief.
 Record the product version source without inspecting defects or solving the task.
 

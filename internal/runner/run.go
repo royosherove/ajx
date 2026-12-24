@@ -64,6 +64,7 @@ type Run struct {
 	checkLeftovers  []*util.Leftover   // what the checks left running
 	checksRan       bool               // checks of this attempt ran since their processes were last ended
 	wanted          []string           // the stages of this call
+	projectOpen     bool               // see projectOpens
 	crowd           *crowd             // the attempts of this call; nil: this one runs outside RunMatrix
 	hadRoom         bool               // disk space was set aside; when it is gone, the disk was full
 	unsaved         error              // why state.json is older than State; nil when it is not
@@ -348,6 +349,9 @@ func (r *Run) syncRunRecord() error {
 	// The cleanup result can change after the last render (a redo that was cut, a redo
 	// without render): `ajx report` and the pages it rebuilds read it from here.
 	record["teardown"] = render.TeardownRecord(r.State, r.Spec)
+	if r.State["project_folder"] != nil {
+		record["project_folder"] = r.State["project_folder"]
+	}
 	if render.ReviewStatus(r.RunDir, r.State) != "ready" { // only a report that is written again makes it ready
 		record["review_status"] = "incomplete"
 	}

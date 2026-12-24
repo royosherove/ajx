@@ -59,10 +59,12 @@ var (
 	jsonText      = regexp.MustCompile(`"([^"]*)"`)
 	// What a cargo target keeps of the project's path: in a program (env!), in a build script's word to the linker, as the source
 	// of a build that a build script made.
-	cargoPlace = regexp.MustCompile(`(?m)^(?:# env-dep:(CARGO_BIN_EXE_)?\w+=|cargo::?([\w-]+)=[^/\n]*|CMAKE_HOME_DIRECTORY:INTERNAL=|srcdir='?|.*?"source": *")(/[^'"\r\n]*)`)
-	cargoFile  = regexp.MustCompile(`(?:\.d|^output|^stdout|^CMakeCache\.txt|^config\.status|^meson-info\.json)$`)
-	gypPlace   = regexp.MustCompile(`\$\(srcdir\)/((?:\.\./)+\S+)`)
-	buildTool  = regexp.MustCompile(`\b(?:rm|cmake|configure|meson|cargo)\b`)
+	cargoPlace  = regexp.MustCompile(`(?m)^(?:# env-dep:(CARGO_BIN_EXE_)?\w+=|cargo::?([\w-]+)=[^/\n]*|CMAKE_HOME_DIRECTORY:INTERNAL=|srcdir='?|.*?"source": *")(/[^'"\r\n]*)`)
+	cargoFile   = regexp.MustCompile(`(?:\.d|^output|^stdout|^CMakeCache\.txt|^config\.status|^meson-info\.json)$`)
+	gypPlace    = regexp.MustCompile(`\$\(srcdir\)/((?:\.\./)+\S+)`)
+	configFiles = regexp.MustCompile(`(?m)^config_files="([^"]*)"`)
+	pathFlag    = regexp.MustCompile(`(?:^|[\s"'=])-(?:[IL]|isystem\s*|iquote\s*|include\s+|D\w+=[\\"']*)(?:\$[({]abs_(?:top_)?(?:src|build)dir[)}]|(/[^\s"'\\]+))`)
+	buildTool   = regexp.MustCompile(`\b(?:rm|cmake|configure|meson|cargo)\b`)
 )
 
 const (
@@ -424,6 +426,12 @@ func (b *waysBack) build(dir, rel string) bool {
 			}
 			return b.persons(place, made)
 		})
+		if n < 0 && tool.file == "config.status" && len(at) > 0 {
+			if place := b.usedInFlags(dir, text, at[0], made); place != "" {
+				places, n = []string{place}, 0
+				more = nil
+			}
+		}
 		if n < 0 {
 			continue
 		}
@@ -482,6 +490,29 @@ func (b *waysBack) build(dir, rel string) bool {
 			"A plain cp -r is not clean: it takes the old build along, and that still leads there")
 	}
 	return false
+}
+
+// usedInFlags is the full path that a Makefile of an otherwise healthy configure gives to the compiler: one that it only
+// defines, as each does, leads nowhere.
+func (b *waysBack) usedInFlags(dir, status, at, made string) string {
+	files := []string{"Makefile"}
+	for _, m := range configFiles.FindAllStringSubmatch(status, -1) {
+		files = append(files, strings.Fields(m[1])...)
+	}
+	for _, file := range util.Uniq(files) {
+		name, _, _ := strings.Cut(file, ":")
+		if !strings.HasSuffix(strings.ToLower(filepath.Base(name)), "makefile") {
+			continue
+		}
+		for _, line := range strings.Split(smallText(filepath.Join(dir, name)), "\n") {
+			for _, m := range pathFlag.FindAllStringSubmatch(line, -1) {
+				if place := util.OrStr(m[1], at); !strings.HasPrefix(line, "#") && b.persons(place, made) {
+					return place
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func (b *waysBack) cargo(dir, rel string) {

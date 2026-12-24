@@ -117,6 +117,9 @@ func resultsDoc(path string) (int, util.M, error) {
 	if versions := util.List(status["product_versions"]); len(versions) > 0 {
 		doc["product_versions"] = versions
 	}
+	if lines := util.List(status["project_changed"]); len(lines) > 0 {
+		doc["project_changed"] = lines
+	}
 	if images := util.List(status["images"]); len(images) > 0 {
 		doc["images"] = images
 	}
@@ -296,6 +299,9 @@ func cmdResults(ns *Namespace) (int, error) {
 			outf("  %s  %s (%s; %s)\n", util.S(a["id"]), util.S(a["title"]), text(a["status"]),
 				strings.Join(util.Strings(a["evidence"]), ", "))
 		}
+	}
+	for _, line := range util.Strings(doc["project_changed"]) {
+		outln(line)
 	}
 	if changed := util.Strings(doc["changed_since"]); len(changed) > 0 {
 		outln(changedLine(spec.InputList(changed)))
