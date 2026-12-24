@@ -55,12 +55,13 @@ It stays open, or open to some, in these cases:
 - A saved workspace that a container gave to another user (`chown`), where AJX may
   not change it. The run says so, with the command that closes it.
 - An attempt that an older AJX made.
-- A saved workspace while checks or a cleanup that a stop (Ctrl-C) cut are made in
-  it: a container of another user can need its modes. AJX closes the folder of that
-  run before the workspace goes into it, and until they are done, so nobody else
-  reads anything. Until then others cannot open the report of that attempt either.
-- A saved workspace of a finished attempt while you ask its checks again, or repeat
-  its cleanup, and one of these commands names `docker`, `podman`, `nerdctl` or
+- A saved workspace while checks that a stop (Ctrl-C) cut are made in it: a container
+  of another user can need its modes. AJX closes the folder of that run before the
+  workspace goes into it, and until the checks are made, so nobody else reads
+  anything. Until then others cannot open the report of that attempt either, and
+  `ajx status` of that output folder tells them so instead of an answer.
+- A saved workspace while you ask the checks of a finished attempt again, or repeat
+  a cleanup, and one of these commands names `docker`, `podman`, `nerdctl` or
   `devcontainer`. AJX closes the folder of that run meanwhile, but a user who
   prepared for it (who held the saved folder open since before) can read it then,
   and files in its subfolders also later. In other commands the workspace stays

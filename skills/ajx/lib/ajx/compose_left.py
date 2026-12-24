@@ -115,6 +115,8 @@ def left(run, ctx):
         return "", True
     env = util.child_env(ctx.get("check_env"), ctx.get("unset_env") or ())
     docker = docker_in(env)
+    if not docker and not in_saved_folder(run, ctx):   # the cleanup ran in its own place, and without docker no preflight used it
+        return "", True
     answered = bool(docker)
 
     def lines_of(*args):

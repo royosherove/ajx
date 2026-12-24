@@ -1376,8 +1376,6 @@ def _move_tree(src, dst, closed=False):
     return True
 
 
-
-
 def _rename_own_tree(src, dst):
     """Rename a tree ajx itself put in the run folder. macOS refuses to rename a folder its owner
     may not write, also inside one parent, and a copy has the original's mode: rename it writable,
@@ -2090,6 +2088,8 @@ class Run(held_sign_in.Holder):
         gone = (self.state.get("paths") or {}).get("workspace")
         if (self.state.get("teardown") or {}).get("status") == "ok":
             self.state.pop("earlier_workspaces", None)
+            self.state.pop("teardown", None)   # it does not answer for what a preflight makes from now on, also when that fails
+            self.state["stages"].pop("teardown", None)
         elif gone and self.spec["preflight"]:   # what that made is still the attempt's: see compose_left.left
             self.state["earlier_workspaces"] = [*(self.state.get("earlier_workspaces") or []), gone]
         self.state["paths"] = paths
@@ -2762,21 +2762,20 @@ class Run(held_sign_in.Holder):
             with suppress(OSError):
                 os.chmod(path, mode)
 
-    def _run_owed(self):
-        """This attempt went into the reports before its checks were made, or in the middle of its cleanup, and a later
-        command goes on with them in the saved folder."""
-        owed = self._still_needed()
-        return "verify" in owed or "teardown" in owed and self.status("teardown") in ("interrupted", "running")
+    def _checks_owed(self):
+        """This attempt goes into the reports before its checks were made, and a later command makes them in the saved
+        folder. (A cut cleanup is repeated only when somebody asks for it by name, perhaps never.)"""
+        return "verify" in self._still_needed()
 
     def _hold_run_dir(self):
         """Close the run folder before an attempt with owed checks goes into it, until they are made. So nobody else can
         get hold of the saved workspace before _archived_open opens it: who holds a closed folder can read it as soon as
         it is open."""
         if not self.environment_profile and not closed_folder.other_user(self.spec, self.cell, self.environment_profile)[0] \
-                and self._closes_saved() and self._run_owed():
+                and self._closes_saved() and self._checks_owed():
             with suppress(OSError):
                 self._close_run_dir()
-                self.log(f"[{self.run_id}] other users of this machine cannot open {self.run_dir} until what this attempt still owes is done")
+                self.log(f"[{self.run_id}] other users of this machine cannot open {self.run_dir} until the checks of this attempt are made")
 
     def _close_run_dir(self):
         """Close the run folder to other users; _close_archived gives it its mode back."""
@@ -4160,7 +4159,7 @@ class Run(held_sign_in.Holder):
                 try:
                     state = self._go(stages, keep_workspace)
                 finally:
-                    if "run_dir_mode" in self.state and not self._run_owed():   # given up, or refused: nothing runs in the saved folder any more
+                    if "run_dir_mode" in self.state and not self._checks_owed():   # given up, or refused: nothing runs in the saved folder any more
                         self._close_archived()
                 ended = True
             except BaseException:
@@ -4198,7 +4197,7 @@ class Run(held_sign_in.Holder):
         self._note_older_shell()   # before anything changes the attempt
         self._detect_interrupted()
         if "run_dir_mode" in self.state:   # left by an ajx that was killed
-            self._close_archived(self._run_owed())
+            self._close_archived(self._checks_owed())
         self._checks_ran = bool(self.status("verify"))  # a killed ajx could not end what its checks started
         if stages:
             unknown = [s for s in stages if s not in STAGES]

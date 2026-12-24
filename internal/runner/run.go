@@ -744,6 +744,8 @@ func (r *Run) stagePrepare() error {
 	}
 	if gone := util.S(r.paths()["workspace"]); util.S(util.Get(r.State, "teardown", "status")) == "ok" {
 		delete(r.State, "earlier_workspaces")
+		delete(r.State, "teardown") // it does not answer for what a preflight makes from now on, also when that fails
+		delete(r.stages(), "teardown")
 	} else if gone != "" && len(util.List(r.Spec["preflight"])) > 0 { // what that made is still the attempt's: see composeLeft
 		r.State["earlier_workspaces"] = append(util.List(r.State["earlier_workspaces"]), gone)
 	}
@@ -1353,7 +1355,7 @@ func (r *Run) stageVerify() (err error) {
 		}
 	}()
 	r.openArchived()
-	defer func() { r.closeArchived(err != nil) }()
+	defer func() { r.closeArchived(err != nil || r.interrupted()) }()
 	ctx := r.Ctx()
 	ctx.LeftRunning = func(left *util.Leftover) { r.checkLeftovers = append(r.checkLeftovers, left) }
 	first, refusal := r.checkAgain()
@@ -1646,10 +1648,10 @@ func (r *Run) ownCleanupDone() bool {
 	return state["status"] == "ok" || util.Truthy(state["own_done"])
 }
 
-func (r *Run) stageTeardown() (err error) {
+func (r *Run) stageTeardown() error {
 	defer r.stopCheckLeftovers() // also when it is cut: the archive moves the workspace next
 	r.openArchived()
-	defer func() { r.closeArchived(err != nil) }()
+	defer r.closeArchived(false)
 	if r.teardownSettled() {
 		r.Log(fmt.Sprintf("[%s] teardown is confirmed and its environment is released; nothing is repeated", r.RunID))
 		return nil
@@ -1800,7 +1802,7 @@ func (r *Run) stageTeardown() (err error) {
 			_ = r.writeJSON("teardown.json", mapsList(results))
 		}
 	}
-	err = r.writeJSON("teardown.json", mapsList(results))
+	err := r.writeJSON("teardown.json", mapsList(results))
 	summary := envcheck.TeardownSummary(results, len(teardown), ran)
 	if len(owed) > 0 && summary["status"] == "ok" {
 		summary["status"] = before

@@ -94,19 +94,17 @@ func (r *Run) openWorkspace(path string) {
 	}
 }
 
-// runOwed: this attempt went into the reports before its checks were made, or in the
-// middle of its cleanup, and a later command goes on with them in the saved folder.
-func (r *Run) runOwed() bool {
-	owed := r.stillNeeded()
-	return util.Contains(owed, "verify") || util.Contains(owed, "teardown") && (r.Status("teardown") == "interrupted" || r.Status("teardown") == "running")
-}
+// checksOwed: this attempt goes into the reports before its checks were made, and a later
+// command makes them in the saved folder. (A cut cleanup is repeated only when somebody asks
+// for it by name, perhaps never.)
+func (r *Run) checksOwed() bool { return util.Contains(r.stillNeeded(), "verify") }
 
 // holdRunDir closes the run folder before an attempt with owed checks goes into it, until
 // they are made. So nobody else can get hold of the saved workspace before openArchived
 // opens it: who holds a closed folder can read it as soon as it is open.
 func (r *Run) holdRunDir() {
-	if other, _ := spec.OtherUser(r.Spec, r.Cell); other == "" && r.EnvironmentProfile == nil && r.closesSaved() && r.runOwed() && r.closeRunDir() == nil {
-		r.Log(fmt.Sprintf("[%s] other users of this machine cannot open %s until what this attempt still owes is done", r.RunID, r.RunDir))
+	if other, _ := spec.OtherUser(r.Spec, r.Cell); other == "" && r.EnvironmentProfile == nil && r.closesSaved() && r.checksOwed() && r.closeRunDir() == nil {
+		r.Log(fmt.Sprintf("[%s] other users of this machine cannot open %s until the checks of this attempt are made", r.RunID, r.RunDir))
 	}
 }
 

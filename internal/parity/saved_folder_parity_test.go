@@ -2,7 +2,6 @@ package parity
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -350,16 +349,28 @@ func TestParityCleanupOfAnOlderAttempt(t *testing.T) {
 // TestParityComposeOfAFailedPreflight: what a preflight brought up stays the attempt's
 // when it is prepared again, in another folder.
 func TestParityComposeOfAFailedPreflight(t *testing.T) {
-	for _, byName := range []bool{true, false} {
+	for _, byName := range []string{"", "by name", "removed, and again"} {
 		for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
-			t.Run(fmt.Sprint(order[0], byName), func(t *testing.T) {
+			t.Run(order[0]+" "+strings.ReplaceAll(byName, ",", ""), func(t *testing.T) {
 				dir, path, projects := composeTrial(t, "true", "true", "docker compose down")
 				data, _ := os.ReadFile(dir + "trial.toml")
 				put(t, dir+"trial.toml", string(data)+"[[preflight]]\nrun = '''docker compose up; test -e "+dir+"ready'''\n")
 				outputWith(t, order[0], dir, path, "run", "trial.toml", "--no-synthesis")
-				first := filepath.Base(util.S(util.Get(readJSON(dir+"own/runs/a-r1/state.json"), "paths", "workspace")))
-				if byName {
+				project := func() string {
+					return filepath.Base(util.S(util.Get(readJSON(dir+"own/runs/a-r1/state.json"), "paths", "workspace")))
+				}
+				first := project()
+				if byName != "" {
 					outputWith(t, order[0], dir, path, printedCleanup...)
+				}
+				if byName == "removed, and again" { // that cleanup is confirmed, and says nothing about the next preflight
+					_ = exec.Command(dir+"bin/docker", "compose", "-p", first, "down").Run()
+					outputWith(t, order[1], dir, path, printedCleanup...)
+					if teardownStatus(dir) != "ok" {
+						t.Errorf("removed: %s", teardownStatus(dir))
+					}
+					outputWith(t, order[0], dir, path, "run", "trial.toml", "--no-synthesis")
+					first = project()
 				}
 				put(t, dir+"ready", "")
 				said, _ := outputWith(t, order[1], dir, path, "run", "trial.toml", "--no-synthesis")

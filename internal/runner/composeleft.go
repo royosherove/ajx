@@ -144,6 +144,9 @@ func (r *Run) composeLeft(ctx *plugin.Ctx) (left string, answered bool) {
 		return "", true
 	}
 	docker, env := r.dockerOf(ctx)
+	if docker == "" && !r.inSavedFolder(ctx) { // the cleanup ran in its own place, and without docker no preflight used it
+		return "", true
+	}
 	answered = docker != ""
 	ask := func(args ...string) (lines []string) {
 		if answered {

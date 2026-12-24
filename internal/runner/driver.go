@@ -393,7 +393,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		}
 	}()
 	defer func() {
-		if r.State["run_dir_mode"] != nil && !r.runOwed() { // given up, or refused: nothing runs in the saved folder any more
+		if r.State["run_dir_mode"] != nil && !r.checksOwed() { // given up, or refused: nothing runs in the saved folder any more
 			r.closeArchived(false)
 		}
 	}()
@@ -431,7 +431,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		return r.State, err
 	}
 	if r.State["run_dir_mode"] != nil { // left by an ajx that was killed
-		r.closeArchived(r.runOwed())
+		r.closeArchived(r.checksOwed())
 	}
 	r.checksRan = r.Status("verify") != "" // a killed ajx could not end what its checks started
 	if len(stages) > 0 {
