@@ -368,10 +368,6 @@ func readRun(d string) (runRow, []string, error) {
 		row.bad = true
 		row.note = filepath.Base(d) + ": stopped before its report was written; finish it with `ajx run <trial> --runs " + filepath.Base(d) + "`"
 	}
-	if home := util.S(util.Get(state, "paths", "workspace")); state["workspace_home"] != nil && copied == "" && row.note == "" && row.liveness != "running" && isDir(home) && runner.HeldNote(d) == "" {
-		row.bad = true
-		row.note = filepath.Base(d) + ": the worker's files are at " + home + ", where the last checks or cleanup ran; move them into the run folder with `ajx run <trial> --runs " + filepath.Base(d) + "`"
-	}
 	if older != "" { // one advice: what else is not confirmed follows from it
 		row.older, row.bad, row.redo, row.note, cleanup = true, true, false, "", nil
 		if row.left == nil { // else that line says it

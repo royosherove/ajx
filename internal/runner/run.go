@@ -54,10 +54,6 @@ type Run struct {
 
 	explicitRelease bool
 	workerRan       bool // by this process
-	awayFor         error // why workspaceBack could not
-	keptMarks       map[string]string // of the saved copy, as workspaceHome left it
-	homeCopied      bool  // workspaceHome made a new folder, on another disk
-	leftBehind      bool  // the archive failed: what is at the first path can be what it could not remove
 	stopped         bool // this run was interrupted: what follows is clean-up
 	cleanedByHand   bool // MatrixOpts.CleanedByHand
 	owedInside      bool // a cleanup command that is still owed runs in the attempt's environment
@@ -390,9 +386,6 @@ func (r *Run) Ctx() *plugin.Ctx {
 		}
 	}
 	workspace := util.OrStr(util.S(archived["workspace"]), util.S(paths["workspace"]), filepath.Join(r.RunDir, "workspace"))
-	if r.atHome() {
-		workspace = util.S(paths["workspace"])
-	}
 	spec.OwnEnv(r.Spec, workspace, env, r.EnvironmentProfile == nil && r.Runner.Name() != "docker")
 	configDir := util.OrStr(util.S(archived["config_dir"]), util.S(paths["config_dir"]))
 	runToken := util.S(r.State["run_token"])
@@ -1291,6 +1284,8 @@ func (r *Run) stageVerify() (err error) {
 			r.stopCheckLeftovers()
 		}
 	}()
+	ctx := r.Ctx()
+	ctx.LeftRunning = func(left *util.Leftover) { r.checkLeftovers = append(r.checkLeftovers, left) }
 	first, refusal := r.checkAgain()
 	if refusal != "" {
 		return runtimeErr("%s", refusal)
@@ -1298,11 +1293,11 @@ func (r *Run) stageVerify() (err error) {
 	if verify, _ := r.readMap("verify.json"); util.Truthy(verify["outcome"]) && isFile(filepath.Join(r.RunDir, "run.json")) && r.pages != nil {
 		r.pages() // from here on no page shows the older verdict, also when these checks are cut
 	}
-	if err := r.workspaceHome(); err != nil {
-		return runtimeErr("the checks are not run: %v", err)
+	back, err := r.workspaceAtHome()
+	if err != nil {
+		return err
 	}
-	ctx := r.Ctx()
-	ctx.LeftRunning = func(left *util.Leftover) { r.checkLeftovers = append(r.checkLeftovers, left) }
+	defer back()
 	ctx.CheckEnv = util.MergeEnv(ctx.CheckEnv, map[string]string{util.CheckMark: util.S(r.State["run_token"])})
 	r.checksRan = true
 	if mr := r.managed(); r.EnvironmentProfile != nil && mr != nil {
@@ -1342,6 +1337,8 @@ func (r *Run) stageVerify() (err error) {
 			res = M{"passed": false, "detail": "not run: the worker removed its workspace"}
 		} else if r.needsReleased(check) {
 			res = M{"passed": false, "not_made": true, "detail": "could not check: the attempt's environment is released"}
+		} else if r.asksDocker(check, ctx) {
+			res = M{"passed": false, "not_made": true, "detail": "could not check: the attempt is archived, so the folder that a container of it had mounted is gone from its place, and what docker says now means nothing"}
 		} else {
 			if err := r.filesGone(ctx, nothingToCheck); err != nil {
 				return err
@@ -1409,11 +1406,6 @@ func (r *Run) stageVerify() (err error) {
 			res["passed"], res["not_made"] = false, true
 			res["detail"] = "could not check: before it was asked, what the worker or its setup left had been ended or cleaned up (by ajx, or by a restart), " +
 				"so it means nothing that it " + said + " (" + util.Str(res["detail"]) + ")"
-		}
-		if r.homeCopied && asked && asksContainer.MatchString(util.S(check["run"])) && !util.Truthy(res["not_made"]) && len(errs) == 0 && answersForNothing(check, res, cleaned) {
-			res["detail"] = "could not check: the workspace was copied to another disk and back since the worker ended, so a container that has it mounted " +
-				"sees the old folder, without files (" + util.Str(res["detail"]) + ")"
-			res["passed"], res["not_made"] = false, true
 		}
 		rec := M{"type": check["type"], "scope": check["scope"]}
 		for k, v := range res {
@@ -1622,11 +1614,6 @@ func (r *Run) stageTeardown() error {
 		}
 	}
 	if len(teardown) > 0 {
-		if err := r.workspaceHome(); err != nil {
-			return runtimeErr("the cleanup was not run: %v. In another folder a tool can look for other things than the attempt made, "+
-				"and find none. Resources the task created may still exist. Put that right, then `ajx run <trial> --runs %s --stages %s`; or "+
-				"remove them yourself and add --cleaned-by-hand", err, r.RunID, retry)
-		}
 		// Until every command has finished, the cleanup is unfinished. A stop that cuts it
 		// (a second Ctrl-C, a signal) leaves this record, so nothing reads it as confirmed:
 		// a rerun does not repeat a cleanup that a signal interrupted. (After a kill of ajx
@@ -1691,7 +1678,7 @@ func (r *Run) stageTeardown() error {
 				res = M{"cmd": cmd["run"], "exit_code": nil, "timed_out": false, "started_at": at, "stopped_at": at, "stdout": "",
 					"stderr":   "ajx did not run this command: the attempt has no run token on record, so it could only delete by a wrong tag",
 					"location": cmd["location"]}
-			} else if res, err = r.command(cmd, ctx, "environment"); err != nil {
+			} else if res, err = r.command(cmd, r.withProject(cmd, ctx), "environment"); err != nil {
 				return cut(err)
 			}
 			if r.stopped && unrun == "" { // go on: a command on this machine can still run
@@ -2598,10 +2585,7 @@ func prune(src string, keep map[string]bool) (kept bool, err error) {
 // package caches; repoints evidence paths.
 func (r *Run) stageArchive() error {
 	r.stopCheckLeftovers() // a stop can come before the teardown began
-	r.dropWorkspaceLink()
-	if r.workspaceBack(); r.atHome() {
-		return runtimeErr("the workspace is still at %s", util.S(r.paths()["workspace"]))
-	}
+	r.dropWorkspaceLink()  // left by an ajx that was killed while it asked checks again
 	if err := r.ensureWorkerStopped(); err != nil {
 		return err
 	}

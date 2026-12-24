@@ -97,11 +97,7 @@ class PlaceTest(unittest.TestCase):
             (self.tmp / "checked").unlink(missing_ok=True)
             self.go(folder, ["verify", "render"])
             self.assertEqual(self.outcome(folder), "succeeded")
-            # in the first folder of the attempt, with the files of this folder
-            home = json.loads((folder / RUN / "state.json").read_text())["paths"]["workspace"]
-            self.assertEqual((self.tmp / "checked").read_text().strip(), home)
-            self.assertFalse(Path(home).exists())
-            self.assertTrue((folder / RUN / "workspace" / "top.txt").exists())
+            self.assertEqual((self.tmp / "checked").read_text().strip(), str(folder / RUN / "workspace"))
         self.refused(self.second, "belong to that folder", ["teardown"])
         self.go(renamed, ["teardown"])
         shutil.rmtree(self.second / RUN / "workspace")   # a clone whose ignore rules left it out

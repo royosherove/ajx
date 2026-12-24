@@ -1226,7 +1226,13 @@ def _move_tree(src, dst):
     partial = f"{dst}.partial"
     _remove_own_tree(partial)
     try:
-        _copy_tree(src, partial)
+        if os.path.islink(src):
+            os.symlink(os.readlink(src), partial)
+        elif os.path.isdir(src):
+            shutil.copytree(src, partial, symlinks=True, ignore=lambda folder, names: [
+                name for name in names if _holds_nothing(os.path.join(folder, name))])
+        else:
+            shutil.copy2(src, partial)
     except BaseException:
         _remove_own_tree(partial)
         raise
@@ -1236,114 +1242,6 @@ def _move_tree(src, dst):
         _remove_own_tree(partial)  # the original is whole; leave no stray copy
         raise
     return True
-
-
-def _move_whole(src, dst):
-    """Move src to dst, which is not there. True: src is still there, whole."""
-    try:
-        copied = _move_tree(src, dst)
-    except OSError:  # perhaps a file the worker itself closed to everybody
-        if not _unlock_tree(src):
-            raise
-        copied = _move_tree(src, dst)
-    if copied and not _tree_covers(dst, src, same=True):
-        _remove_own_tree(dst)
-        raise OSError(f"{src} changed while it was copied")
-    return copied
-
-
-def _reason(exc):
-    """What went wrong first: a copy names every file that it could not take."""
-    first = exc.args[0] if isinstance(exc, shutil.Error) and exc.args else None
-    return str(first[0][-1]) if isinstance(first, list) and first else str(exc)
-
-
-def _copy_whole(src, dst):
-    """Copy src to dst, which is not there and only appears whole."""
-    partial = f"{dst}.partial"
-    _remove_own_tree(partial)
-    try:
-        _copy_tree(src, partial)
-        _rename_own_tree(partial, dst)
-    except BaseException:
-        _remove_own_tree(partial)
-        raise
-
-
-def _copy_tree(src, dst):
-    if os.path.islink(src):
-        os.symlink(os.readlink(src), dst)
-    elif os.path.isdir(src):
-        shutil.copytree(src, dst, symlinks=True, ignore=lambda folder, names: [
-            name for name in names if _holds_nothing(os.path.join(folder, name))])
-    else:
-        shutil.copy2(src, dst)
-
-
-def _link_tree(src, dst):
-    """Make dst a copy of src of hard links. What cannot be linked is left out: src stays the one that counts."""
-    modes = {}
-    for folder, dirs, files in os.walk(src):
-        to = os.path.join(dst, os.path.relpath(folder, src))
-        os.makedirs(to, 0o700, exist_ok=True)
-        modes[to] = stat.S_IMODE(os.lstat(folder).st_mode)
-        for name in [*files, *(d for d in dirs if os.path.islink(os.path.join(folder, d)))]:
-            path = os.path.join(folder, name)
-            with suppress(OSError):
-                if os.path.islink(path):
-                    os.symlink(os.readlink(path), os.path.join(to, name))
-                else:
-                    os.link(path, os.path.join(to, name))
-        for name in dirs:   # one that is closed to everybody is not walked
-            with suppress(OSError):
-                if not os.path.islink(os.path.join(folder, name)):
-                    os.mkdir(os.path.join(to, name), 0o700)
-                    modes[os.path.join(to, name)] = stat.S_IMODE(os.lstat(os.path.join(folder, name)).st_mode)
-    for path, mode in modes.items():
-        with suppress(OSError):
-            os.chmod(path, mode)
-
-
-def _tree_marks(root):
-    """What a change of each file below root would change."""
-    marks = {}
-    for folder, dirs, files in os.walk(root):
-        for name in dirs + files:
-            path = os.path.join(folder, name)
-            with suppress(OSError):
-                info = os.lstat(path)
-                if not stat.S_ISDIR(info.st_mode):
-                    marks[path] = (info.st_mode, info.st_size, info.st_mtime_ns, os.readlink(path) if os.path.islink(path) else "")
-    return marks
-
-
-def _untouched(root, marks, newer):
-    """Each file below root is as marks has it, or newer holds it too."""
-    if marks is None:
-        return _tree_covers(newer, root, same=True)
-    return all(marks.get(path) == mark or _tree_covers(newer + path[len(root):], path, same=True)
-               for path, mark in _tree_marks(root).items())
-
-
-_MOVED_AWAY = ".moved"
-# A container has the first folder mounted, not its copy.
-_ASKS_CONTAINER = re.compile(r"\b(docker|podman|nerdctl)\b")
-
-
-def _aside(path):
-    """A free name beside path. Another user's files can hold the first one."""
-    try:
-        _remove_own_tree(path + _MOVED_AWAY)
-        return path + _MOVED_AWAY
-    except OSError:
-        return _free_name(f"{path}{_MOVED_AWAY}-")
-
-
-def _drop_whole(path):
-    """Remove a folder under another name, so that no part of it stands under its own."""
-    gone = _aside(path)
-    _rename_own_tree(path, gone)
-    _remove_own_tree(gone)
 
 
 def _rename_own_tree(src, dst):
@@ -1588,11 +1486,6 @@ def copied_attempt(run_dir, state):
 
 
 class Run(held_sign_in.Holder):
-    _away_told = False     # _workspace_back could not, and said so
-    _kept_marks = None     # of the saved copy, as _workspace_home left it
-    _home_copied = False   # _workspace_home made a new folder, on another disk
-    _left_behind = False   # the archive failed: what is at the first path can be what it could not remove
-
     _check_leftovers = ()  # what the checks left running (util.Leftover)
     _checks_ran = False    # checks of this attempt ran since their processes were last ended
     _wanted = STAGES  # the stages of this call
@@ -1752,7 +1645,7 @@ class Run(held_sign_in.Holder):
         checks = "verify" in stages if stages else (
             ended and not self.done("verify") and (self.status("verify") != "interrupted" or not self._checks_refused()))
         files = (self.state.get("archived") or {}).get("workspace")
-        if checks and files and not os.path.exists(files) and not (self._at_home() and os.path.exists(self._workspace_places()[0])):
+        if checks and files and not os.path.exists(files):
             raise specmod.SpecError(
                 f"{self.run_id} was made in {self.made_in}, and the files its worker left there are not in this folder, "
                 f"so its checks cannot run here. Copy them to {files}, or set a new output_dir for new attempts")
@@ -1993,8 +1886,6 @@ class Run(held_sign_in.Holder):
         if self.spec["trial"]["cache"] == "isolated" and paths.get("cache_dir"):
             env.update({v: str(Path(paths["cache_dir"]) / v.lower()) for v in specmod.CACHE_VARS})
         workspace = archived.get("workspace") or paths.get("workspace") or str(self.run_dir / "workspace")
-        if self._at_home():
-            workspace = paths["workspace"]
         owncopy.own_env(self.spec, workspace, env, not self.environment_profile and self.runner.name != "docker")
         config_dir = archived.get("config_dir") or paths.get("config_dir", "")
         ctx = {
@@ -2387,11 +2278,8 @@ class Run(held_sign_in.Holder):
         run_json = self.run_dir / "run.json"
         if run_json.is_file() and (read_json(self.run_dir / "verify.json", {}) or {}).get("outcome"):
             self._pages(self)  # from here on no page shows the older verdict, also when these checks are cut
-        try:
-            self._workspace_home()
-        except RuntimeError as exc:
-            raise RuntimeError(f"the checks are not run: {exc}") from None
-        self._ask_checks()
+        with self._workspace_at_home():
+            self._ask_checks()
 
     def _ask_checks(self):
         self._check_leftovers = []
@@ -2425,6 +2313,9 @@ class Run(held_sign_in.Holder):
             removed = not unknown and (self.state.get("execute") or {}).get("removed_workspace")
             if not unknown and not removed and self._needs_released(check):
                 unknown = "the attempt's environment is released"
+            if not unknown and not removed and self._asks_docker(check, ctx):
+                unknown = ("the attempt is archived, so the folder that a container of it had mounted is gone from its plac"
+                           "e, and what docker says now means nothing")
             definition = json.loads(json.dumps(check, default=str))  # as task_inputs, and before the plugin could change it
             name = definition.pop("name")
             if unknown:
@@ -2473,11 +2364,6 @@ class Run(held_sign_in.Holder):
                 res = {**res, "passed": False, "not_made": True, "detail":
                        "could not check: before it was asked, what the worker or its setup left had been ended or cleaned up (by ajx, or by a restart), "
                        f"so it means nothing that it {'passed' if res['passed'] else 'failed'} ({res['detail']})"}
-            if self._home_copied and asked and _ASKS_CONTAINER.search(check.get("run") or "") and not res.get("not_made") and not errors \
-                    and _answers_for_nothing(check, res, cleaned):
-                res = {**res, "passed": False, "not_made": True, "detail":
-                       "could not check: the workspace was copied to another disk and back since the worker ended, so a container that has it mounted "
-                       f"sees the old folder, without files ({res['detail']})"}
             results.append({"name": name, "type": check["type"], "scope": check.get("scope"), "definition": definition,
                             **known_values.hide_all(res), "name": name, "definition": definition,
                             **({"auth_errors": errors} if errors else {})})
@@ -2627,134 +2513,27 @@ class Run(held_sign_in.Holder):
     def _cleanup_began(self):
         return bool(self.status("teardown") or self.state.get("teardown"))
 
-    def _workspace_home(self):
-        """Move an archived workspace back to its first path, for checks and a cleanup that are still owed: a tool can
-        know what it made by that folder (docker compose names its project after it), and what the worker made can hold
-        the path (the programs of a Python venv do). A link does not do: a tool that resolves it sees the saved folder.
-        _workspace_back ends it.
-
-        A saved copy stays meanwhile, on the same disk one of hard links: the first path is often in a temporary folder,
-        which a restart empties."""
-        home, kept = self._workspace_places()
-        if self._at_home() or not home or not kept or home == kept \
-                or home not in (self.state.get("owned_paths") or [home]) or not os.path.exists(kept):
-            return
-        self._drop_workspace_link()
-        problem = None
-        with noted_stops():
-            if self._left_behind and os.path.isdir(home) and _tree_covers(kept, home, same=True):
-                try:
-                    _drop_whole(home)
-                except OSError as exc:
-                    if not os.path.lexists(home):
-                        self.log(f"[{self.run_id}] a second copy of files of the workspace could not be removed: {_reason(exc)}")
-            if os.path.lexists(home):
-                foreign = f" (`{self._take_back(home)}` makes it yours)" if self._foreign_files(home) else ""
-                problem = f"something is there{foreign}: when another ajx works there now, wait for it; else move it away, or delete it when you do not need it"
-            else:
-                try:
-                    os.makedirs(os.path.dirname(home), exist_ok=True)
-                    self.state["workspace_home"] = os.path.realpath(self.run_dir)
-                    self.save()
-                    if self.copied:  # the first folder can want the path meanwhile, and its person clear it
-                        _copy_whole(kept, home)
-                    else:
-                        links = kept + ".partial"
-                        with suppress(OSError):
-                            _remove_own_tree(links)
-                            _link_tree(kept, links)
-                        try:
-                            self._home_copied = _move_whole(kept, home)
-                            if not os.path.lexists(kept) and os.path.lexists(links):
-                                with suppress(OSError):
-                                    _rename_own_tree(links, kept)
-                        finally:
-                            with suppress(OSError):
-                                _remove_own_tree(links)
-                    self._kept_marks = _tree_marks(kept)
-                except OSError as exc:
-                    problem = _reason(exc)
-                    self.state.pop("workspace_home", None)
-                    with suppress(OSError):
-                        self.save()
-        if problem:
-            raise RuntimeError(f"the saved files cannot be put back to {home}, where the attempt worked ({problem})")
-
-    def _at_home(self):
-        """The workspace of this run folder is at its first path. A copy of the folder has the same record, and the files
-        there are not its own."""
-        of = self.state.get("workspace_home")
-        return bool(of) and (not self.copied or of == os.path.realpath(self.run_dir))
-
-    def _workspace_back(self):
-        """Move the workspace into the run folder again, also after an ajx that was killed in between. Each folder appears
-        whole and goes whole, so what is there says how far it came: ".back" is whole and the newest, and then what is
-        at the first path.
-
-        Between the two the person can have changed files in either, and somebody can have emptied a temporary folder. So no
-        copy goes that holds something which the one that stays lacks, unless it is as ajx left it: it is kept beside."""
-        if not self._at_home():
-            self.state.pop("workspace_home", None)
-            return
-        if self._away_told:
-            return
-        home, kept = self._workspace_places()
-        back, old = kept + ".back", kept + _MOVED_AWAY
-        there = os.path.lexists
-
-        def beside(path):
-            name = _free_name(kept + ".previous-")
-            _rename_own_tree(path, name)
-            self.state["archive_kept"] = [*(self.state.get("archive_kept") or []), name]
-            self.log(f"[{self.run_id}] files of the workspace were changed or removed while it was at {home}; the other copy is kept as {name}")
-
-        with noted_stops():
-            if there(back) and os.path.exists(home) and not _tree_covers(back, home, same=True):  # changed since a move that was cut
-                try:
-                    beside(back)
-                except OSError as exc:
-                    self._away_told = True
-                    self.log(f"[{self.run_id}] the workspace is still at {home}: {_reason(exc)}")
-                    return
-            # On one disk the folder itself comes back: a container can have it mounted.
-            same = self._home_copied and _tree_covers(kept, home, same=True) and _tree_covers(home, kept, same=True)
-            if not there(back) and os.path.exists(home) and not same:
-                try:
-                    _move_whole(home, back)
-                except OSError as exc:
-                    self._away_told = True
-                    self.log(f"[{self.run_id}] the workspace could not be moved into the run folder again: {_reason(exc)}. It is at "
-                             f"{home}; once that is put right, `ajx run <trial> --runs {self.run_id}` moves it")
-                    return
+    @contextmanager
+    def _workspace_at_home(self):
+        """Give an archived workspace its old path back, as a link, while the checks run: what the worker made can
+        hold that path (the programs of a Python venv do). The checks themselves run in the saved folder: a tool that
+        is told to start at a link can see an empty folder."""
+        home = (self.state.get("paths") or {}).get("workspace")
+        moved = (self.state.get("archived") or {}).get("workspace")
+        if home and moved and home != moved and home in self.state.get("owned_paths", [home]):
+            os.makedirs(os.path.dirname(home), exist_ok=True)
             try:
-                if there(back):
-                    if there(kept):
-                        if _untouched(kept, self._kept_marks, back):
-                            old = _aside(kept)
-                            _rename_own_tree(kept, old)
-                        else:
-                            beside(kept)
-                    _rename_own_tree(back, kept)
-                if not there(kept):
-                    return   # neither is there now: a disk that is not mounted
-                if os.path.exists(home):
-                    _drop_whole(home)
-                for rest in (home + ".partial", home + _MOVED_AWAY, kept + ".partial", back + ".partial", old):
-                    _remove_own_tree(rest)
+                os.symlink(moved, home)
             except OSError as exc:
-                self.log(f"[{self.run_id}] a second copy of files of the workspace could not be removed: {_reason(exc)}")
-            if not there(back):
-                self._kept_marks = None
-                self.state.pop("workspace_home", None)
-                with suppress(OSError):
-                    self.save()
-
-    def _workspace_places(self):
-        """(its first path, its path in the reports)"""
-        return ((self.state.get("paths") or {}).get("workspace") or "", (self.state.get("archived") or {}).get("workspace") or "")
+                if not os.path.lexists(home):  # else the archive could not remove it: it is still there
+                    raise RuntimeError("the checks need the workspace at its old place, and it cannot be put there: "
+                                       f"{exc}") from None
+        try:
+            yield
+        finally:
+            self._drop_workspace_link()
 
     def _drop_workspace_link(self):
-        """Remove the link that an older ajx put at the first path while it asked checks again, and left when it was killed."""
         home = (self.state.get("paths") or {}).get("workspace")
         moved = (self.state.get("archived") or {}).get("workspace")
         if home and moved and os.path.islink(home) and os.readlink(home) == moved \
@@ -3016,6 +2795,45 @@ class Run(held_sign_in.Holder):
             self.log(f"[{self.run_id}] WARNING {what}: {', '.join(names)}. If one names what is removed, what this attempt made can stay, "
                      "also when the cleanup ends well: look for it, and remove it yourself")
 
+    def _with_project(self, cmd, ctx):
+        """Give an owed cleanup command the project name that docker compose made of the first folder: the saved one has
+        another name, under which compose finds nothing and says that all is well. ctx stays as it is when the name comes
+        from elsewhere, as compose has it: the variable would beat a compose file's own name, .env, and the folder of a file
+        that -f names. shortcut: what a script behind the command does (another folder, -f) is not seen."""
+        home, folder, text = (self.state.get("paths") or {}).get("workspace"), str(ctx["workspace"]), cmd["run"]
+        env = util.child_env(ctx.get("check_env"), ctx.get("unset_env") or ())
+        if self.environment_profile or not home or home == folder or env.get("COMPOSE_PROJECT_NAME") or env.get("COMPOSE_FILE") \
+                or re.search(r"(?:^|[\s;&|(])(?:cd|pushd)\s", text):
+            return ctx
+        own, settings = [], [".env"]
+        for option, path in re.findall(r"\bdocker[- ]compose\b[^;&|\n]*?\s(-f|--file|--project-directory|--env-file)(?:=|\s+)[\"']?"
+                                       r"(?:\$\{?PWD\}?/)?([^\s\"';&|]+)", text):
+            path = os.path.normpath(path)
+            if option == "--env-file":
+                settings.append(path)
+            elif path != "." if option == "--project-directory" else not own and os.path.dirname(path):
+                return ctx
+            elif os.path.isfile(os.path.join(folder, path)):
+                own.append(path)
+        found = False
+        for name in [*settings, *(own or ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"))]:
+            with suppress(OSError):
+                with open(os.path.join(folder, name), encoding="utf-8", errors="replace") as file:
+                    if re.search(r"(?m)^(?:name\s*:|\s*(?:export\s+)?COMPOSE_(?:PROJECT_NAME|FILE)\s*=)", file.read()):
+                        return ctx
+                found = found or name not in settings
+        project = re.sub(r"[^a-z0-9_-]+", "", os.path.basename(home).lower()).lstrip("_-")
+        if not found or not project:
+            return ctx
+        return {**ctx, "check_env": {**(ctx.get("check_env") or {}), "COMPOSE_PROJECT_NAME": project}}
+
+    def _asks_docker(self, check, ctx):
+        """A check that is asked again after the archive, and that talks to a container: what that has mounted was the first
+        folder."""
+        home = (self.state.get("paths") or {}).get("workspace")
+        return bool(not self.environment_profile and home and home != str(ctx["workspace"])
+                    and re.search(r"\b(docker|podman|nerdctl)\b", check.get("run") or ""))
+
     def _teardown_commands(self, ctx, results):
         """Run each [[teardown]] command. False: no workspace."""
         ran = Path(ctx["workspace"]).exists()
@@ -3033,7 +2851,7 @@ class Run(held_sign_in.Holder):
                                "stdout": "", "stderr": "ajx did not run this command: the attempt has no run token on record, "
                                "so it could only delete by a wrong tag", "location": cmd["location"]}
                     else:
-                        res = self._command(cmd, ctx)
+                        res = self._command(cmd, self._with_project(cmd, ctx))
                 except (ValueError, environments.EnvironmentError) as exc:
                     # The environment refuses the attempt's paths, as once it is archived, or its container is gone.
                     gone = getattr(self.runner, "gone", None)
@@ -3089,6 +2907,7 @@ class Run(held_sign_in.Holder):
         if self._teardown_settled():
             self.log(f"[{self.run_id}] teardown is confirmed and its environment is released; nothing is repeated")
             return
+        ctx = self.ctx()
         results, owed = self._owed_teardown()
         extra = {**({"owed": owed} if owed else {}), **({"own_done": True} if self._own_cleanup_done() else {})}
         if self.cleaned_by_hand:
@@ -3112,15 +2931,6 @@ class Run(held_sign_in.Holder):
         rerun = "repeats" if self._setup_cut() else "does not repeat"
         earlier = self.state.get("teardown")
         beside = self._strays()  # the stopped commands that run beside this cleanup
-        if self.spec["teardown"]:
-            try:
-                self._workspace_home()
-            except RuntimeError as exc:
-                raise RuntimeError(
-                    f"the cleanup was not run: {exc}. In another folder a tool can look for other things than the attempt made, and "
-                    f"find none. Resources the task created may still exist. Put that right, then `ajx run <trial> --runs {self.run_id} "
-                    f"--stages {retry}`; or remove them yourself and add --cleaned-by-hand") from None
-        ctx = self.ctx()
         if self.spec["teardown"]:
             # Until every command has finished, the cleanup is unfinished. A stop that cuts it
             # (a second Ctrl-C, a signal) leaves this record, so nothing reads it as confirmed:
@@ -3680,10 +3490,7 @@ class Run(held_sign_in.Holder):
         run dir so later workers cannot discover them; remove the rest of both, which can hold any sign-in;
         drop package caches; repoint evidence paths."""
         self._stop_check_leftovers()  # a stop can come before the teardown began
-        self._drop_workspace_link()
-        self._workspace_back()
-        if self._at_home():
-            raise RuntimeError(f"the workspace is still at {self._workspace_places()[0]}")
+        self._drop_workspace_link()  # left by an ajx that was killed while it asked checks again
         if self._setup_cut() and (self.state.get("teardown") or {}).get("status") != "ok" \
                 and not render.teardown_gone(self.state):
             self._purge_credentials()
@@ -4028,7 +3835,6 @@ class Run(held_sign_in.Holder):
         finally:
             try:
                 self._stop_check_leftovers()  # when no teardown followed the checks
-                self._workspace_back()
             finally:
                 with noted_stops():  # a stop waits until the copy is gone
                     # Who runs stage by stage needs the sign-in once more: narrate resumes the agent's session.
@@ -4045,8 +3851,6 @@ class Run(held_sign_in.Holder):
         # A release-only request explicitly disposes of the environment. A teardown retry
         # that also names release must still retain the environment if that retry fails.
         self._explicit_release = bool(stages and "release" in stages and "teardown" not in stages)
-        self._workspace_back()  # after an ajx that was killed
-        self._left_behind = not self.copied and self.status("archive") == "error"
         self._detect_interrupted()
         self._checks_ran = bool(self.status("verify"))  # a killed ajx could not end what its checks started
         if stages:
@@ -4146,8 +3950,6 @@ class Run(held_sign_in.Holder):
             if stage == "verify" and (refusal := self._checks_refused()):
                 self.log(f"[{self.run_id}] {refusal}")  # the checks were cut or broke, and the cleanup ran since
                 continue
-            if stage not in ("verify", "teardown"):
-                self._workspace_back()
             self._gate.open = True  # no stop is being answered here
             unstopped = None
             try:

@@ -1058,14 +1058,18 @@ exit code 2 before anything runs. The exceptions are checks that gave no verdict
 | every check gave a verdict | refused |
 
 Where it is refused, a new verdict needs a new attempt: raise `repetitions`, or use a
-new output directory. For checks and a cleanup that are still owed, ajx moves the saved
-workspace back to its first path, and into the run folder again after them. Tools that go
-by the folder then find what the worker made: docker compose names its project after it, and
-the programs of a Python venv hold its path. When that path cannot be had, nothing is run and
-nothing is confirmed; ajx says why. When `workspace_root` is on another disk than the reports,
-the files are copied, and a container that had the first folder mounted sees no files any more: a
-check that asks docker and fails then counts as one that could not be made. A later cleanup also names each variable in its text whose value was another one when the
-attempt was made; it still runs.
+new output directory. While the checks run, the workspace has its old path again (a
+link to the saved folder), so programs that hold it, as those of a Python venv do, still
+start. The checks run in the saved folder.
+
+A check that names docker, podman or nerdctl is not asked again once the attempt is archived: the folder
+that its containers had mounted is gone from its place. It says "could not check".
+
+A cleanup that is still owed runs in the saved folder, too. docker compose names its project after the folder,
+so ajx gives such a command `COMPOSE_PROJECT_NAME` with the name of the first folder, unless your shell, the trial, `.env`,
+the compose file (`name:`), or a file or folder that the command names says otherwise. What a script behind the command
+does is not seen: when it goes to another folder, give it `-p`. ajx also names each variable in the text of a cleanup
+whose value was another one when the attempt was made; the cleanup still runs.
 
 An answer that the cleanup may have caused is not taken as a verdict: when ajx has ended
 something that the worker left running, removed its container, or started a

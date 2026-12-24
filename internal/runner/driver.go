@@ -345,7 +345,6 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			err = saveErr
 		}
 	}()
-	defer r.workspaceBack()
 	defer r.stopCheckLeftovers() // when no teardown followed the checks
 	defer func() {
 		if syncErr := r.syncRunRecord(); syncErr != nil {
@@ -360,8 +359,6 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		ctx = context.Background()
 	}
 	r.goctx = ctx
-	r.workspaceBack() // after an ajx that was killed
-	r.leftBehind = !r.copied && r.Status("archive") == "error"
 	if !r.copied && exists(r.processRecordPath()) {
 		util.NoteRecord(r.processRecordPath()) // what an earlier ajx left of the worker ends with this one too
 	}
@@ -521,9 +518,6 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 				r.Log(fmt.Sprintf("[%s] %s", r.RunID, refusal))
 				continue
 			}
-		}
-		if stage != "verify" && stage != "teardown" {
-			r.workspaceBack()
 		}
 		var err error
 		if r.interrupted() {
