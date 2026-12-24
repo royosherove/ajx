@@ -206,6 +206,11 @@ test("After AJX was killed under the worker, Resume names each model call that i
   const card = ui.processCard({ ...s, journal: { entries: [] } }).textContent;
   assert.match(card, /The worker of a-r1 STILL RUNS/);
   assert.doesNotMatch(card, /Nothing is running/);
+  Object.assign(s.output, { resumable: true, blocker_kind: null, blocker: null, left_call: "the model call STILL RUNS" });
+  const call = ui.processCard({ ...s, journal: { entries: [] } }).textContent;
+  assert.match(call, /the model call STILL RUNS/);
+  assert.doesNotMatch(call, /Nothing is running/);
+  assert.equal(ui.startState(s).disabled, false, "a start ends it first");
 });
 
 test("Start says how many agents and model calls it asks for", () => {

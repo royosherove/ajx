@@ -798,8 +798,7 @@ def acquire_lock(out_dir, named=None):
                 continue
             _LOCK_FDS[str(path)] = fd
             fd = None
-            worker_owner.OUTPUTS[str(path.parent)] = {"names": names, "output": os.path.realpath(path.parent),
-                                                      "trial": str(named or "").partition("\0")[2]}
+            note_launches(path.parent, named)
             try:
                 _lock_beside(path, names)
             except LockedError:
@@ -815,6 +814,12 @@ def acquire_lock(out_dir, named=None):
                         pass
                 os.close(fd)
     raise LockedError(f"could not take {path}; another ajx may be starting")
+
+
+def note_launches(out, named=None):
+    """Have each agent that this process starts for the output folder noted outside of it (worker_owner.OUTPUTS)."""
+    worker_owner.OUTPUTS[str(Path(out))] = {"names": _output_names(out, named), "output": os.path.realpath(out),
+                                            "trial": str(named or "").partition("\0")[2]}
 
 
 _LOCK_FDS = {}  # lock path -> the open handle that carries the kernel lock
@@ -4190,7 +4195,11 @@ class Run(held_sign_in.Holder):
             self._end_worker(recovery=True)
             self._end_recorded_container()
             ex = self.state.get("execute") or {}
-            self.state["execute"] = {**ex, "stop_reason": "interrupted", "interrupted": True}
+            # When the task ended is not known: this is only when somebody looked. Its owner saw it, but of a container only
+            # the docker client.
+            from . import abandoned   # it imports this module
+            task = {} if ex.get("stopped_at") or abandoned.contained(self.run_dir, self.state) else worker_owner.recorded_task(self.process_record)
+            self.state["execute"] = {**ex, **task, "stop_reason": "interrupted", "interrupted": True}
             self.mark("execute", "interrupted", note="ajx was not running when this run was resumed; the worker "
                                                      "may have been killed or finished unobserved")
             self.log(f"[{self.run_id}] execute was interrupted; keeping its evidence, not re-running the task")
@@ -4947,8 +4956,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
     live = beside_record(out, named) or {}
     if live.get("output", os.path.realpath(out)) != os.path.realpath(out):
         raise LockedError(_beside_held(out, live))
+    from . import left_worker
     if not dry_run and (not stages or {"prepare", "execute"} & set(stages)):   # it can start a worker
-        from . import left_worker
         left_worker.refuse(spec)
     note = util.own_folder(out, ours=util.default_output(out), siblings=True)
     if note:
@@ -4973,7 +4982,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
     try:
         util.note_originals(spec)
         specmod.note_secrets(spec)
-        _purge_old_synthesis_copy(spec, out, log)
+        left_worker.clear_reports(out, named, log, lambda: _purge_old_synthesis_copy(spec, out, log))
         # Cleanup of recorded attempts is not held up by a report file or a change.
         inputs = None if recovery else refuse_output(spec, plan, stages=stages)
         if not recovery and not dry_run:

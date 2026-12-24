@@ -193,6 +193,9 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 			head += " " + text + "."
 		}
 	}
+	if left := util.S(output["left_call"]); left != "" {
+		head += " " + left
+	}
 	if d := util.Map(snap["start_dropped"]); d != nil {
 		head += " A start was dropped: " + util.S(d["reason"]) + "."
 	}
@@ -215,7 +218,7 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 		"readiness": M{"status": ready["status"], "current": ready["current"], "problems": problems, "warnings": warnings,
 			"warnings_need_acceptance": util.Truthy(ready["needs_ack"]), "unchecked": util.Truthy(ready["unchecked"]), "note": util.S(ready["note"])},
 		"process": pick(process, "state", "job", "pid", "since", "by", "command", "stale_lock", "unplaced"),
-		"output": pick(output, "dir", "started", "planned", "complete", "blocker", "blocker_kind", "index",
+		"output": pick(output, "dir", "started", "planned", "complete", "blocker", "blocker_kind", "left_call", "index",
 			"pending_reports", "unstarted", "to_start", "start_calls", "run_again"),
 		"runs":    runs,
 		"console": console,

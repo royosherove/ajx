@@ -37,6 +37,7 @@ func xmlEscape(s string) string {
 type testcase struct {
 	class, name string
 	seconds     float64
+	untimed     bool      // nobody measured it: no time is given, which is not 0
 	failure     [2]string // type, message
 	errorTag    [2]string
 	skipped     string
@@ -45,7 +46,10 @@ type testcase struct {
 
 func (t testcase) xml() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, `    <testcase classname="%s" name="%s" time="%.3f"`, xmlEscape(t.class), xmlEscape(t.name), t.seconds)
+	fmt.Fprintf(&b, `    <testcase classname="%s" name="%s"`, xmlEscape(t.class), xmlEscape(t.name))
+	if !t.untimed {
+		fmt.Fprintf(&b, ` time="%.3f"`, t.seconds)
+	}
 	if t.failure[0] == "" && t.errorTag[0] == "" && t.skipped == "" && t.out == "" {
 		b.WriteString("/>\n")
 		return b.String()
@@ -106,9 +110,8 @@ func JUnit(result util.M) string {
 	runsSuite := suite{name: "ajx." + trialID + ".runs"}
 	for _, r := range util.Maps(result["runs"]) {
 		tc := testcase{class: "ajx." + trialID + "." + util.Str(r["cell"]), name: util.Str(r["run_id"])}
-		if f, ok := util.Num(r["execute_seconds"]); ok {
-			tc.seconds = f
-		}
+		seconds, timed := util.Num(r["execute_seconds"])
+		tc.seconds, tc.untimed = seconds, !timed
 		ver := util.MapOr(r["verification"])
 		var outLines []string
 		for _, c := range util.Maps(ver["checks"]) {

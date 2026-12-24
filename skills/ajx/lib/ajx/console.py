@@ -1592,14 +1592,15 @@ def _output(spec, out, runs):
             kind = "complete"
             blocker = ("Every planned attempt in this output folder has finished. Add another attempt (same folder, "
                        "comparable conditions) or use a fresh output folder.")
-    if spec and kind in (None, "complete") and (left := left_worker.problem_of(spec, CLI)):
+    left, left_call = left_worker.problems_of(spec, CLI) if spec else ("", "")
+    if left and kind in (None, "complete"):
         kind, blocker = "left_worker", left[0].upper() + left[1:]
     # An attempt whose ajx was killed under the worker too: a start finishes its report as after Ctrl-C.
     pending = [r["id"] for r in started if not r["complete"]
                and (r["execute"]["status"] in runner.TERMINAL or r["execute"]["status"] == "running" and r["abandoned"])]
     unstarted = [r["id"] for r in planned if not r["has_state"]]
     return {"dir": str(out), "short": _short(out), "exists": Path(out).is_dir(), "started": len(started),
-            "planned": len(planned), "complete": len(done), "blocker": blocker, "blocker_kind": kind,
+            "planned": len(planned), "complete": len(done), "blocker": blocker, "blocker_kind": kind, "left_call": left_call[:1].upper() + left_call[1:] or None,
             "resumable": bool(started) and not blocker, "pending_reports": pending, "unstarted": unstarted,
             "to_start": [r["id"] for r in planned if r["to_start"]],
             "start_calls": _start_calls(spec, runs) if spec and not blocker else None,
@@ -2091,6 +2092,7 @@ def since(trial, cursor=0, touch=True):
     return {
         "schema": SCHEMA, "trial": str(trial), "trial_error": trial_error, "since": cursor, "cursor": new_cursor,
         "headline": _headline(snap).rstrip(".") + "." + "".join(f" {r['abandoned']['text']}." for r in snap["runs"] if r["abandoned"])
+        + (f" {snap['output']['left_call']}" if snap["output"]["left_call"] else "")
         + (f" A start was dropped: {snap['start_dropped']['reason']}." if snap["start_dropped"] else "") + (f" {len(messages)} message(s) for you." if messages else ""),
         "changes": [{"n": e["n"], "at": e.get("at"), "actor": e.get("actor"), "kind": e.get("kind"),
                      "text": _clip(describe(e), 600)} for e in entries],
@@ -2103,7 +2105,7 @@ def since(trial, cursor=0, touch=True):
                       "warnings_need_acceptance": bool(snap["readiness"].get("needs_ack")),
                       "unchecked": bool(snap["readiness"].get("unchecked")), "note": snap["readiness"].get("note") or ""},
         "process": {k: snap["process"].get(k) for k in ("state", "job", "pid", "since", "by", "command", "stale_lock", "unplaced")},
-        "output": {k: snap["output"][k] for k in ("dir", "started", "planned", "complete", "blocker", "blocker_kind",
+        "output": {k: snap["output"][k] for k in ("dir", "started", "planned", "complete", "blocker", "blocker_kind", "left_call",
                                                    "index", "pending_reports", "unstarted", "to_start", "start_calls",
                                                    "run_again")},
         "runs": [{"id": r["id"], "stage": r["current"], "complete": r["complete"], "model": r.get("model"),

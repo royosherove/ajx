@@ -759,6 +759,49 @@ type ProcessRecord struct {
 	Left []string `json:"left,omitempty"`
 	// LeftAt is when that was (Unix time).
 	LeftAt int64 `json:"left_at,omitempty"`
+	// By is the ajx that started it: while that one runs, nothing of it is left over.
+	By *LaunchedBy `json:"by,omitempty"`
+	// Task is when the worker itself began and ended, as its owner saw it, when
+	// no ajx was there to note it.
+	Task *TaskSpan `json:"task,omitempty"`
+}
+
+// LaunchedBy names a process so that a later one with its number is another (SameProcess).
+type LaunchedBy struct {
+	PID     int    `json:"pid"`
+	Started string `json:"started"`
+	At      string `json:"at"`
+}
+
+// Runs: that ajx is still at work, or it cannot be told.
+func (by *LaunchedBy) Runs() bool { return by != nil && SameProcess(by.PID, by.Started, by.At) }
+
+// TaskSpan is the time of a task from its start to its own end.
+type TaskSpan struct {
+	StartedAt string `json:"started_at"`
+	StoppedAt string `json:"stopped_at"`
+}
+
+// taskSpan reads the result that the owner left beside its socket; nil: the
+// worker had not ended by itself, or nothing tells when.
+func (rec ProcessRecord) taskSpan() *TaskSpan {
+	var span TaskSpan
+	if readProcessJSON(filepath.Join(filepath.Dir(rec.Socket), "result.json"), &span) != nil {
+		return nil
+	}
+	if took := SecondsBetween(span.StartedAt, span.StoppedAt); took == nil || *took < 0 {
+		return nil
+	}
+	return &span
+}
+
+// RecordedTask is the TaskSpan in the launch record of a stopped worker, or nil.
+func RecordedTask(path string) *TaskSpan {
+	rec, err := readLaunch(path)
+	if err != nil {
+		return nil
+	}
+	return rec.Task
 }
 
 type processReply struct {
@@ -1089,6 +1132,11 @@ func stopRecordedProcess(path string, ask time.Duration) error {
 	if rec.Stopped {
 		return nil
 	}
+	if lineTo(rec) == nil { // asked first: what ends from here on was ended, and its folder goes
+		if span := rec.taskSpan(); span != nil {
+			rec.Task = span
+		}
+	}
 	// The owner's last word counts whatever this machine is called now, and
 	// whoever has its pid. (An owner of this ajx is asked below.)
 	if lineTo(rec) == nil && rec.lastWord() {
@@ -1308,7 +1356,7 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 	// starts and the idle owner cannot remain forever.
 	idle := time.AfterFunc(10*time.Second, func() { os.Exit(1) })
 	started := false
-	var workerEnded atomic.Bool
+	var workerEnded, stopping atomic.Bool
 	var turn sync.Mutex // requests come through the line and through the socket
 	answer := func(req map[string]string, c net.Conn) {
 		turn.Lock()
@@ -1333,6 +1381,9 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 						workerEnded.Store(true)
 						result.StartedAt, result.StoppedAt = began, Now()
 						send(line, lineMessage{Result: &result})
+						if line != nil && !stopping.Load() { // for a later ajx: when the worker ended by itself
+							_ = writeProcessJSON(filepath.Join(control, "result.json"), result)
+						}
 						for line == nil && writeProcessJSON(filepath.Join(control, "result.json"), result) != nil {
 							time.Sleep(200 * time.Millisecond) // a full disk; ajx waits for this file
 						}
@@ -1360,6 +1411,7 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 		send(c, reply)
 		if stopNow {
 			idle.Stop()
+			stopping.Store(true)
 			ask := familyAsk
 			if seconds, err := strconv.ParseFloat(req["ask"], 64); err == nil && seconds > 0 {
 				ask = min(time.Duration(seconds*float64(time.Second)), familyAskAtLimit)
@@ -1469,7 +1521,9 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 		os.Remove(dir)
 		return nil, errors.New("cannot identify worker launch host")
 	}
-	rec := ProcessRecord{Version: 1, Host: host, Token: hex.EncodeToString(nonce[:]), Socket: filepath.Join(dir, "control.sock"), Record: realPath(path)}
+	rec := ProcessRecord{Version: 1, Host: host, Token: hex.EncodeToString(nonce[:]), Socket: filepath.Join(dir, "control.sock"), Record: realPath(path),
+		By: &LaunchedBy{PID: os.Getpid(), At: Now()}}
+	rec.By.Started, _ = ProcessStart(os.Getpid())
 	if err := writeProcessJSON(path, rec); err != nil {
 		os.Remove(dir)
 		return nil, err

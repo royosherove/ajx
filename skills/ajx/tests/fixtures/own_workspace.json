@@ -340,6 +340,16 @@
    "work": "for m in src/one flat/two other/three; do echo 'who = \"worker\"' > $m.py; done && t='import one, two, three; assert {one.who, two.who, three.who} == {\"worker\"}, (one, two, three)' && .venv/bin/python3 -c \"$t\" && mkdir a && mv src flat .venv deep a && a/.venv/bin/python3 -c \"$t\" && a/deep/env/bin/python3 -c \"$t\""
   },
   {
+   "name": "project of modules copied by hand with its Python environment",
+   "make": "mkdir old && cd old && for m in one two; do echo 'who = \"person\"' > $m.py; done && mkdir three && echo 'who = \"person\"' > three/__init__.py && echo > three/_c.so && @PYTHON@ -m venv --without-pip .venv && site=$(echo .venv/lib/python*/site-packages) && printf \"NATIVE = '%s'\\nimport sys\\nfrom importlib.util import spec_from_file_location\\nMAPPING: dict[str, str] = {'one': '%s', 'two': '%s', 'three': '%s'}\\nclass Finder:\\n    def find_spec(name, path=None, target=None):\\n        import os\\n        if name in MAPPING:\\n            return spec_from_file_location(name, next(p for p in (MAPPING[name] + '/__init__.py', MAPPING[name] + '.py') if os.path.exists(p)))\\nsys.meta_path.append(Finder)\\n\" \"$PWD/three/_c.so\" \"$PWD/one\" \"$PWD/two\" \"$PWD/three\" > $site/__editable___one_1_finder.py && echo 'import __editable___one_1_finder' > $site/__editable__.one-1.pth && cp -R ../old ../proj",
+   "fixture": "proj",
+   "persons": [
+    "old",
+    "proj"
+   ],
+   "work": "for m in one two three/__init__; do echo 'who = \"worker\"' > $m.py; done && t='import one, two, three; assert {one.who, two.who, three.who} == {\"worker\"}, (one, two, three)' && ! grep -q \"$(dirname @R@/old/x)\" .venv/lib/python*/site-packages/__editable___one_1_finder.py && cd / && \"$OLDPWD/.venv/bin/python3\" -c \"$t\""
+  },
+  {
    "name": "project copied by hand with its Python environment",
    "make": "mkdir -p old/src && cd old && echo 'who = \"person\"' > src/one.py && @PYTHON@ -m venv --without-pip .venv && site=$(echo .venv/lib/python*/site-packages) && echo \"$PWD/src\" > $site/one.pth && cp -R ../old ../proj",
    "fixture": "proj",

@@ -50,7 +50,7 @@ func RunMatrix(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 	}
 	if !o.DryRun && (len(o.Stages) == 0 || util.Contains(o.Stages, "prepare") || util.Contains(o.Stages, "execute")) { // it can start a worker
 		// Asked before the folder is made, which would stand in the way of one that a person puts back.
-		if left := LeftProblem(sp); left != "" {
+		if left, _ := LeftProblem(sp); left != "" {
 			return nil, &LockedError{left}
 		}
 	}

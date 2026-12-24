@@ -284,6 +284,9 @@ func cmdResults(ns *Namespace) (int, error) {
 	if len(runs) == 0 {
 		return code, nil
 	}
+	if left := util.S(doc["left_worker"]); left != "" {
+		outln(left)
+	}
 	text := func(v any) string { return util.OrStr(util.S(v), "-") }
 	outf("%-24s %-11s %-13s %-12s %-10s %s\n", "run", "state", "verified", "cleanup", "report", "asks")
 	for _, r := range runs {

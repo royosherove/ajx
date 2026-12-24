@@ -417,8 +417,12 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			}
 			if problem == "" && key == "output_dir" && !r.ci {
 				err := runner.LockError(path, util.S(sp["_output_name"]))
-				if left := runner.LeftProblem(sp); err == nil && left != "" {
+				left, call := runner.LeftProblem(sp)
+				if err == nil && left != "" {
 					err = errors.New(left)
+				}
+				if call != "" {
+					r.line("    NOTE %s", call)
 				}
 				if err == nil {
 					whole := util.Copy(sp) // the folder may hold attempts of the other cells

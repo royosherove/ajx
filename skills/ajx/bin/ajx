@@ -640,7 +640,10 @@ def cmd_doctor(args):
             if not problem and key == "workspace_root":
                 problem = runner.root_problem(spec, plan)
             if not problem and key == "output_dir":
-                problem = runner.lock_problem(spec["trial"][key], spec["_output_name"]) or left_worker.problem_of(spec, consolemod.CLI)
+                left, call = left_worker.problems_of(spec, consolemod.CLI)
+                problem = runner.lock_problem(spec["trial"][key], spec["_output_name"]) or left
+                if call:
+                    print(f"    NOTE {call}")
                 try:
                     if not problem:
                         whole = {**spec, "cells": all_cells}  # the folder may hold attempts of the other cells
@@ -1423,7 +1426,7 @@ def cmd_status(args):
                                     f"{(exc.strerror or str(exc)).lower()}") from None
     print(f"{'run':20s} " + " ".join(f"{s[:7]:>7s}" for s in runner.STAGES) + "  verified")
     live = runner.live_record(out, spec and spec["_output_name"]) or {}
-    left_alone = left_worker.problem_of(spec, consolemod.CLI) if spec else left_worker.text(left_worker.look(out), cli=consolemod.CLI)
+    left_alone = " ".join(filter(None, left_worker.problems_of(spec, consolemod.CLI) if spec else left_worker.texts(out, cli=consolemod.CLI)))
     if live.get("output", os.path.realpath(out)) != os.path.realpath(out):
         print(f"ajx (pid {live['pid']}) is running this matrix now{runner.beside_why(out, live)} while it ran. "
               "Stop it or wait before you start another.")
@@ -1915,6 +1918,8 @@ def _report(args):
         except OSError:
             pass  # nobody reads the notes: the pages are still written
 
+    left_worker.end_lost_comparison(spec, log)
+    runner.note_launches(out, spec["_output_name"])
     with render.report_lock(out, log):
         for d in sorted((out / "runs").iterdir()) if (out / "runs").exists() else []:
             if (d / "run.json").exists():

@@ -65,6 +65,10 @@ func keptClusters(path, inputs string, schema M, known map[string]bool) ([]M, bo
 	return clusters, err == nil
 }
 
+// EndLeftCall ends the comparison that a killed report left at work in the output
+// folder. holds: the caller has the lock of the report. The runner sets it.
+var EndLeftCall = func(output string, holds bool, log func(string)) {}
+
 // LockReport lets one report at a time write the pages and make the synthesis,
 // so a second one started meanwhile reads the kept synthesis instead of paying
 // for its own. Not to be taken twice. The kernel drops the lock when the process ends. A file
@@ -75,6 +79,7 @@ func LockReport(ctx context.Context, out string, log func(string)) (func(), erro
 		return nil, ctx.Err()
 	}
 	if st, err := os.Stat(filepath.Join(out, "runs")); err != nil || !st.IsDir() {
+		EndLeftCall(out, false, log)
 		return func() {}, nil // no runs, no synthesis: leave no file in a folder that may be another tool's
 	}
 	f, err := os.OpenFile(filepath.Join(out, ".report.lock"), os.O_RDONLY|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o644)
@@ -84,6 +89,7 @@ func LockReport(ctx context.Context, out string, log func(string)) (func(), erro
 	for said := false; ; said = true {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err != syscall.EWOULDBLOCK && err != syscall.EINTR {
+			EndLeftCall(out, err == nil, log)
 			return func() { f.Close() }, nil
 		}
 		if !said {

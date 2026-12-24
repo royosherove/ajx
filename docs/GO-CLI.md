@@ -715,7 +715,7 @@ nonzero. Keep separate result paths for separate evaluations.
 One `testsuites` document with two suites:
 
 - `ajx.<trial-id>.runs`: one test case per planned attempt (`classname`
-  `ajx.<trial-id>.<cell>`, name the run ID, time the worker's wall clock). A
+  `ajx.<trial-id>.<cell>`, name the run ID, time the worker's wall clock, or no `time` when it is not known). A
   failed verification is a `<failure>`; an attempt without a trustworthy outcome
   is an `<error>`. `<system-out>` lists the checks, those in doubt with the reason, stage errors, cleanup status
   and the report's path.
@@ -1236,6 +1236,15 @@ a worker cannot run, so look by hand for what it made. When you only moved the r
 `ajx run` then ends the worker and finishes that attempt. No process is ended by
 its number alone. When ajx cannot reach the worker (after a restart, in a new
 container), it says so and names the note to delete.
+
+The model call that compares the attempts goes on too when `ajx report` is killed, or
+`ajx run` at its very end. The same places name it, and `--end-left-worker` ends it.
+It does not stop you from starting: the next `ajx run` or `ajx report` ends it first
+and says so. A report that is still at work is never touched.
+
+The task time of an attempt whose ajx was killed is the time that its worker needed,
+when the worker ended by itself. Otherwise the reports say "Not recorded": the time
+until you came back is not the time of the task.
 
 A further signal during cleanup interrupts only the cleanup step in
 progress, as in the Python CLI. A `[[teardown]]` cut this way is recorded as

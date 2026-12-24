@@ -93,6 +93,82 @@ func TestALeftRecordWithTheNumberOfAStranger(t *testing.T) {
 	}
 }
 
+// The record of a comparison in the output folder is told of only when the ajx that
+// started it is gone, and when it is of this folder and this machine.
+// test_left_worker.py has the same cases.
+func TestAComparisonOnRecord(t *testing.T) {
+	was := util.LeftDir
+	util.LeftDir = t.TempDir()
+	t.Cleanup(func() { util.LeftDir = was })
+	owner := exec.Command("sleep", "300") // it gives no answer
+	owner.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := owner.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = owner.Process.Kill(); _ = owner.Wait() }()
+	host, _ := os.Hostname()
+	started, _ := util.ProcessStart(owner.Process.Pid)
+	own, _ := util.ProcessStart(os.Getpid())
+	gone, runs := M{"pid": os.Getpid(), "started": "another start", "at": "2026-01-01T00:00:00Z"}, M{"pid": os.Getpid(), "started": own, "at": util.Now()}
+	for what, c := range map[string]struct {
+		more M
+		told bool
+	}{
+		"its ajx is gone":      {M{"by": gone}, true},
+		"its ajx is at work":   {M{"by": runs}, false},
+		"of another machine":   {M{"by": gone, "host": "elsewhere"}, false},
+		"a copy":               {M{"by": gone, "record": "FIRST"}, false},
+		"of an older ajx":      {M{}, true},
+		"an older ajx at work": {M{"lock": true}, false},
+		"in another container": {M{"by": gone, "lock": true}, false}, // its number says nothing here
+		"it has ended":         {M{"by": gone, "stopped": true}, false},
+		"beside another run":   {M{"by": gone, "beside": true}, true},
+	} {
+		out := filepath.Join(t.TempDir(), "out")
+		record := M{"version": 1, "pid": owner.Process.Pid, "host": host, "started": started, "token": strings.Repeat("b", 64),
+			"socket": "/nowhere/.ajx-worker-1/control.sock", "stopped": false}
+		for key, value := range c.more {
+			record[key] = value
+		}
+		path := filepath.Join(out, "synthesis", "synthesize.process.json")
+		first := filepath.Join(filepath.Dir(out), "first", "synthesize.process.json")
+		if record["record"] == "FIRST" {
+			record["record"] = first
+		}
+		data, _ := json.Marshal(record)
+		for _, file := range []string{path, first} {
+			_ = os.MkdirAll(filepath.Dir(file), 0o755)
+			if err := os.WriteFile(file, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if record["lock"] == true {
+			lock, err := os.Create(filepath.Join(out, ".report.lock"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Close()
+			if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if record["beside"] == true { // the parent stands for another ajx
+			text, _ := json.Marshal(M{"pid": os.Getppid(), "host": host, "at": util.Now()})
+			_ = os.WriteFile(filepath.Join(out, ".lock"), text, 0o644)
+		}
+		problem, call := LeftTexts(out, "", "/t/trial.toml", true)
+		if problem != "" || c.told != strings.HasPrefix(call, comparisonCall+", started ") {
+			t.Errorf("%s: %q %q", what, problem, call)
+		}
+		if c.told && !strings.Contains(call, "delete "+path+" and go on.") {
+			t.Errorf("%s: %q", what, call)
+		}
+	}
+	if !util.PidAlive(owner.Process.Pid) {
+		t.Error("a process that did not prove itself was ended")
+	}
+}
+
 // ReportCalls says how many model calls a plain start makes at most.
 // test_left_worker.py has the same table.
 func TestReportCalls(t *testing.T) {
