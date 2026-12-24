@@ -2416,7 +2416,6 @@ class Run(held_sign_in.Holder):
                 env = {}
             ctx["git"] = check_truth.GitRules(env, ctx["workspace"], self.spec["task"].get("fixture_dir"))
         self._misses_world()
-        ctx = self._through_link(ctx)
         results = []
         started = now()
         first, refusal = self._check_again()
@@ -2447,7 +2446,7 @@ class Run(held_sign_in.Holder):
                 self._files_gone(ctx, NO_VERDICT)
                 before, asked = self._ports(check), True
                 try:
-                    res = plugin.run(check, ctx)
+                    res = plugin.run(check, self._through_link(check, ctx))
                 except Exception as exc:  # noqa: BLE001
                     res = {"passed": False, "detail": f"check crashed: {known_values.error(exc)}"}
                     if self.environment_profile and isinstance(exc, (environments.EnvironmentError, ValueError)):
@@ -2657,12 +2656,15 @@ class Run(held_sign_in.Holder):
         finally:
             self._drop_workspace_link()
 
-    def _through_link(self, ctx):
-        """Tell the commands that they came to the saved folder by that link, as after a `cd` to it: docker compose names its
-        project after $PWD. By the saved folder's own name it would find nothing, and say that all is well.
-        shortcut: a tool that is given $PWD itself to start at sees a link (find "$PWD")."""
+    def _through_link(self, cmd, ctx):
+        """Tell a check or cleanup command that it came to the saved folder by that link, as after a `cd` to it: docker compose
+        names its project after $PWD. By the saved folder's own name it would find nothing, and say that all is well.
+        Without docker a command that uses $PWD itself keeps the folder: a tool that starts at a link sees nothing
+        (find "$PWD"). shortcut: not so in a script behind it."""
+        text = cmd.get("run") or ""
         home = (self.state.get("paths") or {}).get("workspace") or ""
         if not os.path.islink(home) or os.readlink(home) != str(ctx["workspace"]) \
+                or re.search(r"\b(PWD|pwd)\b", text) and "docker" not in text \
                 or self.environment_profile and self.environment_profile["backend"] != "local":
             return ctx
         return {**ctx, "check_env": {**(ctx.get("check_env") or ctx.get("env") or {}), "PWD": home}}
@@ -2958,7 +2960,7 @@ class Run(held_sign_in.Holder):
                                "stdout": "", "stderr": "ajx did not run this command: the attempt has no run token on record, "
                                "so it could only delete by a wrong tag", "location": cmd["location"]}
                     else:
-                        res = self._command(cmd, ctx)
+                        res = self._command(cmd, self._through_link(cmd, ctx))
                 except (ValueError, environments.EnvironmentError) as exc:
                     # The environment refuses the attempt's paths, as once it is archived, or its container is gone.
                     gone = getattr(self.runner, "gone", None)
@@ -3072,7 +3074,7 @@ class Run(held_sign_in.Holder):
                 with self._trial_commands(), ExitStack() as link:
                     with suppress(OSError, RuntimeError):
                         link.enter_context(self._workspace_at_home())
-                    ran = self._teardown_commands(self._through_link(ctx), results)
+                    ran = self._teardown_commands(ctx, results)
         except OSError as exc:
             if not results:  # the record comes first: no command was started
                 self._teardown_not_run(exc)

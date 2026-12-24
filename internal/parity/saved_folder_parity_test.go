@@ -87,7 +87,7 @@ func TestParityOwedComposeCleanup(t *testing.T) {
 		"a script":     {"docker compose up", "sh HERE/down.sh"},
 		"its own name": {"docker compose -p mine up", "docker compose -p mine down"},
 		"both":         {"docker compose up; docker compose -p mine up; mkdir sub; cd sub; docker compose up", down + "; docker compose -p mine down; cd sub && " + down},
-		"by its path":  {"docker compose up; echo $PWD > path", down + " && test -e \"$(cat path)/path\""},
+		"by its path":  {"docker compose up; echo $PWD > path", down + " && test -e \"$(cat path)/path\"'''\n[[teardown]]\nrun = '''test -n \"$(find \"$PWD\" -name path)\""},
 	} {
 		for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
 			t.Run(name+" "+order[0], func(t *testing.T) {

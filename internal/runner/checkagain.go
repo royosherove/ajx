@@ -42,13 +42,14 @@ func (r *Run) workspaceAtHome() (back func(), err error) {
 	return r.dropWorkspaceLink, nil
 }
 
-// throughLink tells the commands that they came to the saved folder by that link,
-// as after a `cd` to it: docker compose names its project after $PWD. By the saved
-// folder's own name it would find nothing, and say that all is well.
-// shortcut: a tool that is given $PWD itself to start at sees a link (find "$PWD").
-func (r *Run) throughLink(ctx *plugin.Ctx) *plugin.Ctx {
-	home := util.S(r.paths()["workspace"])
-	if to, err := os.Readlink(home); err != nil || to != ctx.Workspace || r.EnvironmentProfile != nil && util.S(r.EnvironmentProfile["backend"]) != "local" {
+// throughLink tells a check or cleanup command that it came to the saved folder by
+// that link, as after a `cd` to it: docker compose names its project after $PWD. By
+// the saved folder's own name it would find nothing, and say that all is well.
+// Without docker a command that uses $PWD itself keeps the folder: a tool that
+// starts at a link sees nothing (find "$PWD"). shortcut: not so in a script behind it.
+func (r *Run) throughLink(cmd M, ctx *plugin.Ctx) *plugin.Ctx {
+	home, text := util.S(r.paths()["workspace"]), util.S(cmd["run"])
+	if to, err := os.Readlink(home); err != nil || to != ctx.Workspace || usesPWD.MatchString(text) && !strings.Contains(text, "docker") || r.EnvironmentProfile != nil && util.S(r.EnvironmentProfile["backend"]) != "local" {
 		return ctx
 	}
 	env, linked := ctx.CheckEnv, *ctx
@@ -58,6 +59,8 @@ func (r *Run) throughLink(ctx *plugin.Ctx) *plugin.Ctx {
 	linked.CheckEnv = util.MergeEnv(env, map[string]string{"PWD": home})
 	return &linked
 }
+
+var usesPWD = regexp.MustCompile(`\b(PWD|pwd)\b`)
 
 var execsInContainer = regexp.MustCompile(`\b(docker|docker-compose|podman|nerdctl)\s[^;&|\n]*\bexec\s`)
 

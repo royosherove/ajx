@@ -1075,8 +1075,8 @@ link to the saved folder), so programs that hold it, as those of a Python venv d
 start. The checks run in the saved folder.
 
 A cleanup that is still owed runs in the saved folder, too, with the same link. The checks and the cleanup come there by the
-link, so `$PWD` is the first path: docker compose names its project after it, and finds what the attempt made. A command that
-starts at `$PWD` itself sees a link: write `find .`, not `find "$PWD"`. When `workspace_root` is on another disk than the reports, a container
+link, so `$PWD` is the first path: docker compose names its project after it, and finds what the attempt made. A command
+without docker that uses `$PWD` itself gets the saved folder there. A script behind a command sees the link: write `find .` in it, not `find "$PWD"`. When `workspace_root` is on another disk than the reports, a container
 that had the workspace mounted sees no files after the archive: a check that looks into one (`docker exec`) and fails then
 says "could not check". ajx also names each variable in the text of a cleanup
 whose value was another one when the attempt was made; the cleanup still runs.
