@@ -9,7 +9,8 @@
    "worker": "echo 2 > a/l/f",
    "check": "grep 2 b/l/f",
    "outcome": "succeeded",
-   "kept": "grep 2 a/l/f && grep 2 b/l/f && test ! -L a/l && test ! -L b/l"
+   "kept": "grep 2 a/l/f && grep 2 b/l/f && test ! -L a/l && test ! -L b/l",
+   "stays": false
   },
   {
    "setup": "true",
@@ -19,7 +20,8 @@
    "worker": "echo 2 > b/l/f",
    "check": "grep 1 a/l/f",
    "outcome": "failed",
-   "kept": "grep 2 a/l/f"
+   "kept": "grep 2 a/l/f",
+   "stays": false
   },
   {
    "setup": "true",
@@ -29,7 +31,8 @@
    "worker": "rm -rf a",
    "check": "grep 1 b/l/f",
    "outcome": "succeeded",
-   "kept": "test ! -e a && grep 1 b/l/f"
+   "kept": "test ! -e a && grep 1 b/l/f",
+   "stays": false
   },
   {
    "setup": "rm -rf a",
@@ -39,7 +42,8 @@
    "worker": "true",
    "check": "grep 1 b/l/f",
    "outcome": "succeeded",
-   "kept": "grep 1 b/l/f"
+   "kept": "grep 1 b/l/f",
+   "stays": false
   },
   {
    "setup": "true",
@@ -49,7 +53,8 @@
    "worker": "rm a/l && mkdir a/l && echo 2 > a/l/f",
    "check": "grep 1 b/l/f",
    "outcome": "succeeded",
-   "kept": "grep 2 a/l/f && grep 1 b/l/f"
+   "kept": "grep 2 a/l/f && grep 1 b/l/f",
+   "stays": false
   },
   {
    "setup": "true",
@@ -59,17 +64,52 @@
    "worker": "cp a/conf a/new && echo 2 > a/new && mv a/new a/conf",
    "check": "grep 1 b/conf",
    "outcome": "succeeded",
-   "kept": "grep 2 a/conf && grep 1 b/conf && test ! -L b/conf"
+   "kept": "grep 2 a/conf && grep 1 b/conf && test ! -L b/conf",
+   "stays": false
   },
   {
    "setup": "true",
    "error": "",
-   "name": "the first link lies in an ignored folder",
+   "name": "work in a folder that one link's rules hide whole",
    "make": "mkdir -p proj/node_modules proj/packages o && cd proj && git init -q && echo node_modules > .gitignore && ln -s ../../o node_modules/lib && ln -s ../../o packages/lib && echo 1 > ../o/f",
    "worker": "echo 2 > packages/lib/f && echo 2 > packages/lib/new",
    "check": "grep 2 node_modules/lib/new && test -z \"$(git status --porcelain | grep shared)\"",
    "outcome": "succeeded",
-   "kept": "grep 2 packages/lib/f && grep 2 packages/lib/new && test ! -e node_modules/lib"
+   "kept": "grep 2 packages/lib/f && grep 2 packages/lib/new",
+   "stays": true
+  },
+  {
+   "setup": "true",
+   "error": "",
+   "name": "nothing done in a folder that one link's rules hide whole",
+   "make": "mkdir -p proj/node_modules proj/packages o && cd proj && git init -q && echo node_modules > .gitignore && ln -s ../../o node_modules/lib && ln -s ../../o packages/lib && echo 1 > ../o/f",
+   "worker": "echo 1 > x",
+   "check": "test -e x",
+   "outcome": "succeeded",
+   "kept": "grep 1 packages/lib/f && test ! -e node_modules/lib",
+   "stays": false
+  },
+  {
+   "name": "one file under two names and one of them ignored",
+   "make": "mkdir -p proj/deploy && echo A=1 > settings && cd proj && git init -q && echo .env > .gitignore && ln -s ../settings .env && ln -s ../../settings deploy/settings.env",
+   "setup": "echo hidden-words >> .env",
+   "worker": "echo 1 > x",
+   "check": "grep hidden-words deploy/settings.env",
+   "outcome": "succeeded",
+   "kept": "test -e x && test ! -e .env && ! grep -r hidden-words .",
+   "error": "",
+   "stays": false
+  },
+  {
+   "name": "a link that the worker makes to a hidden file",
+   "make": "mkdir -p proj/a proj/b o/s && echo 1 > o/f && echo 1 > o/s/f && ln -s ../../o proj/a/l && ln -s ../../o proj/b/l && cd proj && git init -q && echo .env > .gitignore",
+   "setup": "true",
+   "worker": "echo hidden-words > b/l/.env && ln -s \"$(realpath b/l/.env)\" note",
+   "check": "grep hidden-words note",
+   "outcome": "succeeded",
+   "kept": "! grep -r hidden-words . && grep 1 a/l/f",
+   "error": "",
+   "stays": false
   },
   {
    "setup": "true",
@@ -79,7 +119,8 @@
    "worker": "echo hidden-words-1 > b/l/.env && mkdir b/l/secrets && echo hidden-words-2 > b/l/secrets/s && echo 2 > b/l/open",
    "check": "test -e a/l/.env",
    "outcome": "succeeded",
-   "kept": "grep 2 a/l/open && grep 2 b/l/open && ! grep -r hidden-words ."
+   "kept": "grep 2 a/l/open && grep 2 b/l/open && ! grep -r hidden-words .",
+   "stays": false
   },
   {
    "setup": "true",
@@ -89,7 +130,8 @@
    "worker": "echo 2 > a/conf && touch x && git clean -fdxq && git add -A && git commit -qm w",
    "check": "grep 2 b/conf && test ! -e x && test -z \"$(git ls-files | grep shared)\"",
    "outcome": "succeeded",
-   "kept": "grep 2 a/conf && grep 2 b/conf"
+   "kept": "grep 2 a/conf && grep 2 b/conf",
+   "stays": false
   },
   {
    "setup": "true",
@@ -99,7 +141,8 @@
    "worker": "echo 2 > b/x/f && ln -s ../l a/l/s2 && ln -s . a/l/round && ln -s ../b a/l/out",
    "check": "grep 2 a/l/x/f && grep 2 b/l/x/f && test ! -w a/l/s -o \"$(id -u)\" = 0",
    "outcome": "succeeded",
-   "kept": "grep 2 a/l/x/f && grep 2 b/l/x/f && test ! -L a/l/x && test -L a/l/again && test \"$(readlink a/l/again)\" = f && chmod 755 a/l/s b/l/s"
+   "kept": "grep 2 a/l/x/f && grep 2 b/l/x/f && test ! -L a/l/x && test -L a/l/again && test \"$(readlink a/l/again)\" = f && chmod 755 a/l/s b/l/s",
+   "stays": false
   },
   {
    "setup": "true",
@@ -109,7 +152,8 @@
    "worker": "echo 2 > a/node_modules/re/f",
    "check": "cd -P b/node_modules/dom && grep 2 ../re/f",
    "outcome": "succeeded",
-   "kept": "grep 2 b/node_modules/re/f"
+   "kept": "grep 2 b/node_modules/re/f",
+   "stays": false
   },
   {
    "setup": "true",
@@ -119,17 +163,19 @@
    "worker": "echo 'who = 2' > src/one.py",
    "check": "for v in .venv b/deep/v; do $v/bin/python3 -c 'import one; assert one.who == 2' || exit 1; done",
    "outcome": "succeeded",
-   "kept": "for v in .venv b/deep/v; do test ! -L $v && $v/bin/python3 -c 'import one; assert one.who == 2' || exit 1; done"
+   "kept": "for v in .venv b/deep/v; do test ! -L $v && $v/bin/python3 -c 'import one; assert one.who == 2' || exit 1; done",
+   "stays": false
   },
   {
-   "setup": "true",
-   "error": "Rename it",
-   "name": "the name is taken",
-   "make": "mkdir -p proj/a proj/b o/s && echo 1 > o/f && echo 1 > o/s/f && ln -s ../../o proj/a/l && ln -s ../../o proj/b/l && mkdir proj/.shared-links",
-   "worker": "true",
-   "check": "true",
-   "outcome": "",
-   "kept": ""
+   "name": "git and tools do not see what lies outside",
+   "make": "mkdir -p proj/a proj/b o/s && echo 1 > o/f && echo 1 > o/s/f && ln -s ../../o proj/a/l && ln -s ../../o proj/b/l && mkdir p && echo TODO > p/x && cd proj && ln -s ../p vendor && git init -q && printf '*\\n!*/\\n!l\\n!vendor\\n!*.c\\n!.gitignore\\n' > .gitignore && git add . && git commit -qm i",
+   "setup": "git clean -ffdxq",
+   "worker": "echo 1 > w.c && git clean -ffdxq -e w.c; echo 1 > w.c && git add -A && git commit -qm w",
+   "check": "git status --porcelain && test -z \"$(git status --porcelain)\" && grep 1 a/l/f && grep TODO vendor/x && ! grep -rn --exclude-dir=.git TODO . && test \"$(ls -A | tr '\\n' ' ')\" = '.git .gitignore a b vendor w.c '",
+   "outcome": "succeeded",
+   "kept": "test -e w.c && test ! -e a/l/f",
+   "error": "",
+   "stays": false
   }
  ]
 }

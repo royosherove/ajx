@@ -64,7 +64,7 @@ func (c ownCopy) of(sp M, workspace string) error {
 			}
 		}
 	}
-	return c.apart()
+	return nil
 }
 
 type ownCopy struct {
@@ -130,7 +130,7 @@ func (c ownCopy) walk(src, dst string) error {
 	}
 	for _, e := range entries {
 		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
-		if to == c.shared || e.Type()&os.ModeSymlink != 0 {
+		if e.Type()&os.ModeSymlink != 0 {
 			continue // follow placed it
 		}
 		if e.Name() == ".git" && !e.IsDir() {

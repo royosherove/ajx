@@ -29,7 +29,7 @@ func TestAFileCheckFollowsTheLinksOfTheStartingFiles(t *testing.T) {
 		}
 	}
 	write("far/out.txt")
-	write("ws/.shared-links/lib/deep/shared.txt")
+	write("ws-shared/lib/deep/shared.txt")
 	write("lib/deep/shared.txt")
 	for _, folder := range []string{"ws", "proj"} {
 		write(folder + "/packages/lib/out.txt")
@@ -40,11 +40,11 @@ func TestAFileCheckFollowsTheLinksOfTheStartingFiles(t *testing.T) {
 	for _, name := range []string{"one", "two"} { // two links to one folder outside; and one copy
 		write("ws/" + name + "/x")
 		write("proj/" + name + "/x")
-		link("../.shared-links/lib", "ws/"+name+"/lib")
+		link("../../ws-shared/lib", "ws/"+name+"/lib")
 		link("../../lib", "proj/"+name+"/lib")
 	}
 	link("deep", "lib/around")
-	link("..", "ws/.shared-links/lib/around") // the worker made a circle
+	link("..", "ws-shared/lib/around") // the worker made a circle
 	link("packages", "ws/made")
 	link("packages/lib/out.txt", "ws/made.txt")
 	ctx := &plugin.Ctx{Workspace: root + "/ws", Spec: M{"task": M{"fixture_dir": root + "/proj"}}}

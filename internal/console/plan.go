@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -331,7 +332,7 @@ func savePlan(trial string, model any, baseSha, promptSha any, actor string, dry
 // ---------------------------------------------------------------- the worker's files and journey
 
 var skipOutputs = map[string]bool{".git": true, "node_modules": true, "__pycache__": true, ".venv": true, "venv": true,
-	".mypy_cache": true, ".pytest_cache": true, util.SharedLinks: true}
+	".mypy_cache": true, ".pytest_cache": true}
 
 // workspaceDir is the run's workspace: the archived copy (always in the run folder), the live folder, or <run>/workspace.
 func workspaceDir(d string, st M) string {
@@ -367,6 +368,15 @@ func outputs(d string, st M, fixture string) ([]any, bool) {
 		return found, false
 	}
 	seen, truncated := 0, false
+	// What a link shares with others is seen at the link's place, as in the archive.
+	shared := util.SharedLinks(resolvePath(root))
+	var around []string
+	follow := func(p string) string {
+		if real := resolvePath(p); strings.HasPrefix(real, shared+"/") && !slices.ContainsFunc(around, func(outer string) bool { return strings.HasPrefix(outer+"/", real+"/") }) {
+			return real
+		}
+		return ""
+	}
 	var walk func(dir string) bool
 	walk = func(dir string) bool {
 		entries, err := os.ReadDir(dir)
@@ -397,6 +407,9 @@ func outputs(d string, st M, fixture string) ([]any, bool) {
 			}
 			p := filepath.Join(dir, name)
 			info, err := os.Lstat(p)
+			if err == nil && info.Mode()&os.ModeSymlink != 0 && follow(p) != "" {
+				info, err = os.Stat(p)
+			}
 			if err != nil || !info.Mode().IsRegular() {
 				continue
 			}
@@ -409,7 +422,16 @@ func outputs(d string, st M, fixture string) ([]any, bool) {
 		for _, name := range dirs {
 			p := filepath.Join(dir, name)
 			if lst, err := os.Lstat(p); err == nil && lst.Mode()&os.ModeSymlink != 0 {
-				continue // os.walk does not follow links
+				real := follow(p)
+				if real == "" {
+					continue // os.walk does not follow links
+				}
+				around = append(around, real)
+				whole := walk(p)
+				if around = around[:len(around)-1]; !whole {
+					return false
+				}
+				continue
 			}
 			if !walk(p) {
 				return false

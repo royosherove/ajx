@@ -41,7 +41,7 @@ from pathlib import Path
 from . import abandoned, base, envcheck, export as exportmod, inputfiles, known_values, left_worker, leftover, older, plan_edit, plugins, runner, spec as specmod
 from . import model_catalog, worker_owner
 from .report_ui import LABELS, STATUSES
-from .shared_links import SHARED_LINKS
+from .shared_links import shared_folder
 from .util import (SKILL_ROOT, clean, decode, edited_page, file_id, kept_pages, loads, now, own_folder, parse_ts, same_process,
                    sha256_bytes, whole, worker_may_run)
 
@@ -1267,7 +1267,7 @@ def journal_progress(trial, out, spec=None):
     return changed
 
 
-SKIP_OUTPUTS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache", SHARED_LINKS}
+SKIP_OUTPUTS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache"}
 
 
 def _workspace(d, st):
@@ -1288,8 +1288,21 @@ def _outputs(d, st, limit=200, budget=4000, fixture=None):
     if root is None:
         return [], False
     found, seen = [], 0
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(x for x in dirnames if x not in SKIP_OUTPUTS)
+    shared = shared_folder(os.path.realpath(root)) + "/"
+
+    def follow(path, around):   # what a link shares with others is seen at the link's place, as in the archive
+        real = os.path.realpath(path)
+        return real if real.startswith(shared) and not any((outer + "/").startswith(real + "/") for outer in around) else ""
+
+    def walk(top, around):
+        for dirpath, dirnames, filenames in os.walk(top):
+            dirnames[:] = sorted(x for x in dirnames if x not in SKIP_OUTPUTS)
+            yield dirpath, filenames, around
+            for name in list(dirnames):
+                path = os.path.join(dirpath, name)
+                if os.path.islink(path) and (real := follow(path, around)):
+                    yield from walk(path, (*around, real))
+    for dirpath, filenames, around in walk(root, ()):
         for name in sorted(filenames):
             seen += 1
             if seen > budget or len(found) >= limit:
@@ -1297,6 +1310,8 @@ def _outputs(d, st, limit=200, budget=4000, fixture=None):
             path = Path(dirpath) / name
             try:
                 info = path.lstat()
+                if stat.S_ISLNK(info.st_mode) and follow(path, around):
+                    info = path.stat()
             except OSError:
                 continue
             if stat.S_ISREG(info.st_mode):

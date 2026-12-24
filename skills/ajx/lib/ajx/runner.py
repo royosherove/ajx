@@ -2142,7 +2142,14 @@ class Run(held_sign_in.Holder):
                 os.chmod(into, 0o700)
                 os.rename(into, paths["workspace"])
             owncopy.own_copy(self.spec, paths["workspace"], links=not self.environment_profile)
+            if os.path.isdir(shared_links.shared_folder(paths["workspace"])):
+                self._note_shared_places(paths["workspace"])
             self.state["fixture_in_git"] = util.in_repository(self.spec["task"]["fixture_dir"])
+        shows_only = getattr(self.runner, "shows_only", lambda: "")()
+        if shows_only and os.path.isdir(shared_links.shared_folder(paths["workspace"])):
+            raise RuntimeError(f"several links in the starting files lead to one place outside them, and the runner ({shows_only}) can hide that "
+                               "from the worker: ajx keeps it beside the workspace, not in it. Put it among the starting files, or let only one "
+                               "link lead there; no [[setup]] and no worker was started")
         if why := waysback.leads_back(self.spec, paths["workspace"], "setup"):
             raise RuntimeError(f"{why}; no [[setup]] and no worker was started")
         ctx = self.ctx()
@@ -3752,27 +3759,35 @@ class Run(held_sign_in.Holder):
             waits.append("teardown")
         return waits
 
+    def _note_shared_places(self, workspace):
+        """Adds to the record the places that lead into the workspace's folder of shared copies."""
+        known = self.state.get("shared_links") or []   # of the start, or of a call that was cut
+        self.state["shared_links"] = known + [p for p in shared_links.shared_places(workspace) if p not in known]
+        self.save()
+
     def _own_places(self):
         """Give each link of the starting files that shared a folder with others a copy of its own: from here on a file goes
         by its place. False: that could not be done, so the whole workspace stays where it is."""
         workspace = self._live_root("workspace")
-        if not workspace or not os.path.isdir(os.path.join(workspace, shared_links.SHARED_LINKS)):
+        shared = shared_links.shared_folder(workspace)
+        if not workspace or not os.path.isdir(shared):
             return True
 
         def do():
-            self.state["shared_links"] = [*(self.state.get("shared_links") or []), *shared_links.shared_places(workspace)]
-            self.save()
-            shared_links.own_places(workspace)
+            self._note_shared_places(workspace)
+            if left := shared_links.own_places(workspace):
+                self.log(f"[{self.run_id}] archive: ajx could not remove {shared} ({left}). What it holds is kept with the "
+                         "reports, but for what your git ignores. It can hold secrets; delete it when you do not need it")
         try:
             try:
                 do()
             except PermissionError:
-                if not _unlock_tree(workspace):
+                if not (_unlock_tree(workspace) or _unlock_tree(shared)):
                     raise
                 do()
         except OSError as exc:
             self.log(f"[{self.run_id}] the workspace is not kept with the reports, because ajx could not give each link its own copy of what "
-                     f"several links lead to ({exc}). It stays at {workspace} and can hold secrets; delete it when you do not need it")
+                     f"several links lead to ({exc}). It stays at {workspace}, with {shared} beside it, and can hold secrets; delete both when you do not need them")
             return False
         return True
 
@@ -3806,9 +3821,15 @@ class Run(held_sign_in.Holder):
 
             def goes(path):
                 return any(path == name or path.startswith(name.rstrip("/") + "/") for name in names)
-            for name in list(names):   # one file for the worker, which can have made it where another link's rules hide it
-                names += [other for other in shared_links.same_places(self.state.get("shared_links") or [], name)
-                          if not goes(other) and os.path.lexists(os.path.join(workspace, other))]
+            torn, places = "", self.state.get("shared_links") or []
+            for name in list(names) if places else ():   # one file for the worker, which can have made it where another link's rules hide it
+                for other in shared_links.same_places(places, name, not os.path.isdir(os.path.join(workspace, name))):
+                    if not goes(other) and os.path.lexists(os.path.join(workspace, other)):
+                        names.append(other)
+            for name in list(names) if places else ():
+                for other in shared_links.shared_with(places, name):
+                    if not torn and not goes(other):
+                        torn = leftout.made_in(workspace, other, fixture, goes)
             names = [*names, *(path for path in copies if not goes(path))]
             waits = self._still_needed() if names else []
             if waits:
@@ -3818,6 +3839,8 @@ class Run(held_sign_in.Holder):
                     f"{' and '.join(waits)} did not finish well and may need files that are not kept with the reports "
                     f"({leftout.listing(names)}), so the workspace stays at {workspace} until then. Run "
                     f"`ajx run <trial> --runs {self.run_id} --stages {','.join(waits)},render`")
+            if torn:
+                raise OSError(0, f"{torn} was made or changed in a folder that another link leads to, too, and there your git ignores it", workspace)
             if alike or unread:   # also what git ignores: it would be deleted
                 why = f"{leftout.listing(alike)} looks like one that ajx does not know" if alike else f"{leftout.listing(unread)} cannot be read"
                 problem = "rule out that a Codex sign-in is in it"

@@ -1,5 +1,6 @@
 """What several links of the starting files lead to outside them (`npm link` of one library in two packages, a shared
-settings file) is one in the workspace too, while an attempt runs: it lies in SHARED_LINKS, and each link leads there. What
+settings file) is one for the worker too, while an attempt runs: it lies in shared_folder, beside the workspace as it lies beside the
+project, and each link leads there. What
 is done to a link is then done to the link alone, as in the person's project. Before the workspace is kept with the
 reports, own_places gives each link's place a copy of its own: what git ignores and what the pages show goes by the place
 of a file. The Go CLI does the same (internal/spec/sharedlinks.go), and each finishes what the other began."""
@@ -10,14 +11,18 @@ import shutil
 import stat
 from contextlib import contextmanager
 
-from .spec import SpecError, _inside
+from .spec import _inside
 
-SHARED_LINKS = ".shared-links"   # the folder at the top of a workspace that holds it
 # The folders of a repository in which no link is looked for.
 GIT_INNER = ("objects", "refs", "worktrees")
 _PART = ".ajx-part-"   # a copy that is not whole yet
 # A path that owncopy wrote for an editable install, as seen from its file.
 _SITE_STEP = re.compile(r"""(f_locals\['sitedir'\], |realpath\(__file__ \+ )(?:'([^'\\\n]*)'|"([^"\\\n]*)")""")
+
+
+def shared_folder(workspace):
+    """The folder beside a workspace that holds what several links lead to."""
+    return f"{workspace}-shared"
 
 
 class Outside:
@@ -34,7 +39,7 @@ class Outside:
 
     def follow(self):
         """Finds what links lead out to, and places it: at its one link's place, or, when several lead to one of these, all
-        in SHARED_LINKS. There the places are to each other as they are outside: Node looks for a package's neighbours
+        in shared_folder. There the places are to each other as they are outside: Node looks for a package's neighbours
         from its real place."""
         links, out = [], set()
 
@@ -59,17 +64,11 @@ class Outside:
                 self.places[root] = path
         if all(len(sources) < 2 for sources in ways.values()):
             return
-        self.shared = os.path.join(self.workspace, SHARED_LINKS)
-        if os.path.lexists(self.shared):
-            raise SpecError(f"the starting files hold {SHARED_LINKS}, a name that ajx needs in the workspace: several links there lead "
-                            "to one place outside them. Rename it")
+        self.shared = shared_folder(self.workspace)
         common = os.path.commonpath([os.path.dirname(root) for root in self.places])
         for root in self.places:
-            packages = "/node_modules/" not in root + "/" and all("/node_modules/" in source for source in ways.get(root, ()))
-            # as before, a test runner or a linter that is started for the project passes over a package
-            self.places[root] = os.path.join(self.shared, ".packages/node_modules" if packages else "", os.path.relpath(root, common))
-        with opened(self.workspace):
-            os.mkdir(self.shared)
+            self.places[root] = os.path.join(self.shared, os.path.relpath(root, common))
+        os.mkdir(self.shared)
         for source, path, real in sorted(links, key=lambda link: os.fsencode(link[2])):
             to = self.counterpart(real)
             if os.path.lexists(to):
@@ -84,12 +83,14 @@ class Outside:
     def neighbours(self):
         """Puts a package beside those that it has beside it outside, when they were copied too: pnpm gives each package
         its dependencies so."""
+        seen = set()
         for root, at in self.places.items():
             folder, own = os.path.dirname(root), os.path.dirname(at)
             if os.path.basename(folder).startswith("@"):
                 folder, own = os.path.dirname(folder), os.path.dirname(own)
-            if os.path.basename(folder) != "node_modules":
+            if os.path.basename(folder) != "node_modules" or folder in seen:
                 continue
+            seen.add(folder)
             names = []
             for name in _names(folder):
                 names += [name, *(os.path.join(name, inner) for inner in (_names(os.path.join(folder, name)) if name.startswith("@") else ()))]
@@ -98,27 +99,6 @@ class Outside:
                 if to and os.path.lexists(to) and not os.path.lexists(place):
                     os.makedirs(os.path.dirname(place), exist_ok=True)
                     os.symlink(os.path.relpath(to, os.path.dirname(place)), place)
-
-    def apart(self):
-        """Keeps SHARED_LINKS out of the workspace's git: a commit does not take it, and `git clean` passes over it, for it
-        looks like another repository."""
-        git, own = os.path.join(self.workspace, ".git"), os.path.join(self.shared, ".git")
-        if not self.shared or not os.path.isdir(git):
-            return
-        for folder in (f"{git}/info", f"{own}/objects", f"{own}/refs"):
-            os.makedirs(folder, exist_ok=True)
-        with open(f"{own}/HEAD", "w", encoding="utf-8") as handle:
-            handle.write("ref: refs/heads/main\n")
-        exclude, text = f"{git}/info/exclude", b""
-        if os.path.exists(exclude):
-            with open(exclude, "rb") as handle:
-                text = handle.read().removesuffix(b"\n") + b"\n"
-            mode = stat.S_IMODE(os.stat(exclude).st_mode)
-            os.chmod(exclude, mode | 0o200)
-        with open(exclude, "wb") as handle:
-            handle.write(text + f"/{SHARED_LINKS}/\n".encode())
-        if text:
-            os.chmod(exclude, mode)
 
     def copied(self, path):
         """Whether the resolved path has a copy at its own place in the workspace."""
@@ -244,7 +224,7 @@ def _move_into(source, target):
 
 
 def shared_places(workspace):
-    """All places in the workspace that lead into SHARED_LINKS, also through each other, each with what it leads to."""
+    """All places in the workspace that lead into the shared folder, also through each other, each with what it leads to."""
     giver = _Giver(workspace, dry=True)
     if os.path.isdir(giver.shared):
         giver.all()
@@ -252,21 +232,38 @@ def shared_places(workspace):
 
 
 def own_places(workspace):
-    """Makes each of them a copy, and removes SHARED_LINKS. When it was cut, the next call goes on."""
+    """Makes each of them a copy, and removes the shared folder. When it was cut, the next call goes on. Gives why that folder
+    could not be removed, as when a container's root owns a part; then all have their copies."""
     giver = _Giver(workspace)
     if os.path.isdir(giver.shared):
         giver.all()
-        remove_copy(giver.shared)
+        try:
+            remove_copy(giver.shared)
+        except OSError as exc:
+            return exc
+    return None
 
 
-def same_places(places, name):
-    """The other places that name, a path in the workspace, had while the attempt ran."""
+def same_places(places, name, file):
+    """The other places that name, a path in the workspace, had while the attempt ran. file: it is no folder. What is in a
+    folder that is itself a link's place can have been made through any link: see shared_with."""
     out = []
     for place, of in places:
-        if name.startswith(place + "/"):
+        if name.startswith(place + "/") or file and name == place:
             whole = of + name[len(place):]
-            out += [other + whole[len(its):] for other, its in places if whole.startswith(its + "/")]
+            out += [other + whole[len(its):] for other, its in places if (whole + "/").startswith(its + "/")]
+            out += [other for other, its in places if its.startswith(whole + "/")]
     return [other for other in dict.fromkeys(out) if other != name]
+
+
+def shared_with(places, name):
+    """The places that showed what a link's place showed, where name is that place or a folder around it."""
+    out = []
+    for place, of in places:
+        if (place + "/").startswith(name + "/"):
+            out += [other + of[len(its):] for other, its in places if (of + "/").startswith(its + "/")]
+            out += [other for other, its in places if its.startswith(of + "/")]
+    return list(dict.fromkeys(out))
 
 
 def _raise(problem):
@@ -276,13 +273,11 @@ def _raise(problem):
 class _Giver:
     def __init__(self, workspace, dry=False):
         self.workspace, self.dry, self.places = os.path.realpath(workspace), dry, []
-        self.shared = os.path.join(self.workspace, SHARED_LINKS)
+        self.shared = shared_folder(self.workspace)
 
     def all(self):
         links = []
         for folder, folders, files in os.walk(self.workspace, onerror=_raise):
-            if folder == self.workspace:
-                folders.remove(SHARED_LINKS)
             folders.sort(key=os.fsencode)
             for name in sorted([*folders, *files], key=os.fsencode):
                 path = os.path.join(folder, name)
@@ -307,15 +302,21 @@ class _Giver:
                 self.give(real, real, path, part, (real,))
                 continue
             with opened(os.path.dirname(path)):
-                self.give(real, real, path, part, (real,))
-                os.remove(path)
-                _rename_closed(part, path)
+                try:
+                    self.give(real, real, path, part, (real,))
+                except OSError:
+                    if os.path.lexists(part):
+                        remove_copy(part)
+                    raise
+                if os.path.lexists(part):   # not a pipe, a socket: that link stays
+                    os.remove(path)
+                    _rename_closed(part, path)
 
     def note(self, place, real):
         self.places.append([os.path.relpath(place, self.workspace), os.path.relpath(real, self.shared)])
 
     def held(self, link, around):
-        """What the link leads to in SHARED_LINKS, unless that is around it: the worker can have made a circle."""
+        """What the link leads to in the shared folder, unless that is around it: the worker can have made a circle."""
         real = os.path.realpath(link)
         return real if os.path.exists(real) and _inside(real, self.shared) and not any(_inside(outer, real) for outer in around) else ""
 
@@ -323,6 +324,17 @@ class _Giver:
         """Copies src, a part of top, to dst, which will be at place."""
         info = os.lstat(src)
         mode = stat.S_IMODE(info.st_mode)
+        need = 0o500 if stat.S_ISDIR(info.st_mode) else 0o400
+        if self.dry or stat.S_ISLNK(info.st_mode) or mode & need == need:
+            self._give(info, mode, src, top, place, dst, around)
+            return
+        os.chmod(src, mode | need)   # the worker closed it to everybody
+        try:
+            self._give(info, mode, src, top, place, dst, around)
+        finally:
+            os.chmod(src, mode)
+
+    def _give(self, info, mode, src, top, place, dst, around):
         if stat.S_ISLNK(info.st_mode):
             text, step = os.readlink(src), _read_step(src)
             if _inside(step, self.shared) and not _inside(step, top):
@@ -338,14 +350,10 @@ class _Giver:
                 os.symlink(text, dst)
         elif stat.S_ISREG(info.st_mode):
             if not self.dry:
-                if not mode & 0o400:   # the worker closed it to everybody; it goes when all is copied
-                    os.chmod(src, mode | 0o600)
                 shutil.copy2(src, dst)
                 os.chmod(dst, mode)
         elif stat.S_ISDIR(info.st_mode):   # not a socket, a pipe
             if not self.dry:
-                if mode & 0o500 != 0o500:
-                    os.chmod(src, mode | 0o700)
                 os.mkdir(dst, 0o700)
             for name in sorted(os.listdir(src), key=os.fsencode):
                 self.give(os.path.join(src, name), top, os.path.join(place, name), os.path.join(dst, name), around)

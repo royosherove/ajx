@@ -85,9 +85,28 @@ func registerRunners() {
 	})
 }
 
+// ShowsOnly is the word of the prefix that can give the worker a view of the
+// workspace without what lies beside it, "" for none.
+func (r *WrapperRunner) ShowsOnly() string {
+	for _, word := range util.Strings(r.Conf["prefix"]) {
+		if strings.Contains(word, "{workspace}") && !strings.HasPrefix(word, "cd ") || sandboxes[filepath.Base(word)] {
+			return word
+		}
+	}
+	return ""
+}
+
+func isFolder(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.IsDir()
+}
+
 func (r *DockerRunner) Wrap(argv []string, ctx *plugin.Ctx, env map[string]string) ([]string, error) {
 	ws := ctx.Workspace
 	out := []string{"docker", "run", "--rm", "-i", "-v", ws + ":" + ws, "-w", ws}
+	if shared := util.SharedLinks(ws); isFolder(shared) {
+		out = append(out, "-v", shared+":"+shared)
+	}
 	if parent := util.S(util.Get(ctx.State, "paths", "workspace_parent")); parent != "" && filepath.Dir(ws) == parent {
 		// Docker makes that folder for root alone. A worker can write beside its folder (`../x`), as in /tmp itself.
 		out = append(out, "--tmpfs", parent+":exec,mode=1777")

@@ -82,7 +82,7 @@ class _OwnCopy:
                 continue
             for entry in sorted(os.scandir(dst), key=lambda e: e.name):
                 source = os.path.join(src, entry.name)
-                if entry.path == shared or entry.is_symlink():
+                if entry.is_symlink():
                     continue   # Outside placed it
                 if entry.name == ".git" and not entry.is_dir():
                     if self.rest:
@@ -95,7 +95,6 @@ class _OwnCopy:
                     todo.append((source, entry.path))
                 elif self.rest and ownvars.LIST_NAME.search(entry.name):
                     ownvars.own_list(entry.path, (self.fixture, self.typed), self.workspace)
-        self.outside.apart()
 
     def relink(self, source, path):
         """Makes `path`, the copy of what the link `source` leads to, a link again when the workspace has its own copy

@@ -23,12 +23,15 @@ func TestWhatSeveralLinksLeadToIsOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	var shared struct {
-		Cases []struct{ Name, Make, Setup, Worker, Check, Outcome, Kept, Error string }
+		Cases []struct {
+			Name, Make, Setup, Worker, Check, Outcome, Kept, Error string
+			Stays                                                  bool
+		}
 	}
 	if err := json.Unmarshal(data, &shared); err != nil {
 		t.Fatal(err)
 	}
-	if len(shared.Cases) != 13 {
+	if len(shared.Cases) != 16 {
 		t.Fatalf("%d cases", len(shared.Cases))
 	}
 	for _, c := range shared.Cases {
@@ -63,7 +66,11 @@ func TestWhatSeveralLinksLeadToIsOne(t *testing.T) {
 				t.Errorf("outcome %v, want %q: %v", verify["outcome"], c.Outcome, verify["checks"])
 			}
 			if c.Kept != "" {
-				if out, err := sh("cd '" + r.RunDir + "/workspace' && test ! -e .shared-links && " + c.Kept); err != nil {
+				at := util.S(util.Get(state, "archived", "workspace"))
+				if (at != r.RunDir+"/workspace") != c.Stays {
+					t.Errorf("the workspace is at %s", at)
+				}
+				if out, err := sh("cd '" + at + "' && " + c.Kept); err != nil {
 					t.Errorf("the kept workspace: %v %s", err, out)
 				}
 			}

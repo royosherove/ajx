@@ -16,6 +16,7 @@ sys.path.insert(0, str(HERE.parent / "lib"))
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables; no real agent program)
 from ajx import envcheck, owncopy, plugins, runner, spec as specmod  # noqa: E402
 from ajx.base import Harness  # noqa: E402
+from ajx.builtin.generic import DockerRunner, WrapperRunner  # noqa: E402
 
 SHARED = json.loads((HERE / "fixtures" / "shared_links.json").read_text())["cases"]
 CASES = json.loads((HERE / "fixtures" / "own_workspace.json").read_text())
@@ -100,10 +101,24 @@ class OwnWorkspaceTests(unittest.TestCase):
                 verify = json.loads((run.run_dir / "verify.json").read_text()) if (run.run_dir / "verify.json").exists() else {}
                 self.assertEqual(verify.get("outcome", ""), case["outcome"], verify)
                 if case["kept"]:
-                    kept = self.sh(f"cd '{run.run_dir}/workspace' && test ! -e .shared-links && {case['kept']}")
+                    at = run.state["archived"]["workspace"]
+                    self.assertEqual(at != f"{run.run_dir}/workspace", case["stays"], at)
+                    kept = self.sh(f"cd '{at}' && {case['kept']}")
                     self.assertEqual(kept.returncode, 0, kept.stdout + kept.stderr)
                 self.assertEqual(self.sh(snapshot).stdout, before)
                 self.doCleanups()
+
+    def test_a_runner_shows_what_lies_beside_the_workspace(self):
+        """A container is given it too, and a runner that can hide it is known."""
+        shared = self.root / "ws-shared"
+        for there in (False, True):
+            if there:
+                shared.mkdir()
+            argv = DockerRunner({"image": "i"}).wrap(["x"], {"workspace": str(self.root / "ws"), "spec": {"path": str(self.root / "t.toml")}}, {})
+            self.assertEqual(f"{shared}:{shared}" in argv, there, argv)
+        for prefix, word in ((["nice", "-n", "5"], ""), (["ssh", "h", "cd {workspace} &&"], ""), (["/usr/bin/bwrap", "--dev", "/dev"], "/usr/bin/bwrap"),
+                             (["box", "--bind={workspace}"], "--bind={workspace}")):
+            self.assertEqual(WrapperRunner({"prefix": prefix}).shows_only(), word)
 
     def test_a_dependency_list_in_a_read_only_folder_is_settled(self):
         """A folder that nobody may write in, as a package manager leaves it, does not stop the copy."""

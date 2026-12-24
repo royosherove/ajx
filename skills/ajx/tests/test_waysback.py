@@ -205,15 +205,15 @@ class WaysBackTests(unittest.TestCase):
             self.write(f"{folder}/packages/lib/out.txt", "text")
             for link, target in (("node_modules", "packages"), ("way-out", "../far"), ("out.txt", "packages/lib/out.txt")):
                 (self.root / folder / link).symlink_to(target)
-        self.write("ws/.shared-links/lib/deep/shared.txt", "text")
+        self.write("ws-shared/lib/deep/shared.txt", "text")
         self.write("lib/deep/shared.txt", "text")
         for name in ("one", "two"):   # two links to one folder outside, and one copy
             (self.root / "proj" / name).mkdir()
             (self.root / "ws" / name).mkdir()
-            (self.root / "ws" / name / "lib").symlink_to("../.shared-links/lib")
+            (self.root / "ws" / name / "lib").symlink_to("../../ws-shared/lib")
             (self.root / "proj" / name / "lib").symlink_to("../../lib")
         (self.root / "lib/around").symlink_to("deep")
-        (self.root / "ws/.shared-links/lib/around").symlink_to("..")   # the worker made a circle
+        (self.root / "ws-shared/lib/around").symlink_to("..")   # the worker made a circle
         (self.root / "ws/made").symlink_to("packages")   # by the worker
         (self.root / "ws/made.txt").symlink_to("packages/lib/out.txt")
         ctx = {"workspace": self.root / "ws", "spec": {"task": {"fixture_dir": str(self.root / "proj")}}}

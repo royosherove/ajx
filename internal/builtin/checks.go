@@ -208,15 +208,29 @@ func FileExistsCheck(check M, ctx *plugin.Ctx) (M, error) {
 	if info, err := os.Lstat(workspace); err == nil && info.IsDir() {
 		if root, err := os.OpenRoot(workspace); err == nil {
 			seen := map[string]bool{}
+			shared, err := os.OpenRoot(util.SharedLinks(workspace))
+			if err != nil {
+				shared = nil
+			} else {
+				defer shared.Close()
+			}
 			for _, rel := range globRelative(ctx, pattern) {
 				place := throughLinks(ctx, rel)
-				if strings.HasPrefix(place, util.SharedLinks+"/") && slices.Contains(strings.Split(pattern, "/"), "**") {
+				in := root
+				if rest, ok := strings.CutPrefix(place, sharedPlace); ok {
+					place = rest
+					if shared == nil {
+						continue
+					}
+					in = shared
+				}
+				if in != root && slices.Contains(strings.Split(pattern, "/"), "**") {
 					if seen[place] {
 						continue // `**` finds no file twice
 					}
 					seen[place] = true
 				}
-				hit, cut := fileMatches(ctx, root, place, regex)
+				hit, cut := fileMatches(ctx, in, place, regex)
 				if hit {
 					hits = append(hits, rel)
 				} else if cut {
@@ -238,18 +252,27 @@ func FileExistsCheck(check M, ctx *plugin.Ctx) (M, error) {
 		"started_at": started, "stopped_at": util.Now()}, nil
 }
 
-// throughLinks is the place in the workspace that rel leads to, "" when a link
+// sharedPlace marks a place in the folder beside the workspace that holds what several links lead to.
+const sharedPlace = "../shared/"
+
+// throughLinks is the place in the workspace, or a sharedPlace, that rel leads to, "" when a link
 // on the way was not among the starting files (the worker made it) or leads out of the workspace.
 func throughLinks(ctx *plugin.Ctx, rel string) string {
 	root, err := filepath.EvalSymlinks(ctx.Workspace)
 	if err != nil {
 		return ""
 	}
-	fixture, at := util.S(util.Get(ctx.Spec, "task", "fixture_dir")), ""
+	fixture, at, shared := util.S(util.Get(ctx.Spec, "task", "fixture_dir")), "", util.SharedLinks(root)
+	real := func(at string) string {
+		if rest, ok := strings.CutPrefix(at, sharedPlace); ok {
+			return filepath.Join(shared, rest)
+		}
+		return filepath.Join(root, at)
+	}
 	typed := fixture // the same way in the person's folder
 	for _, part := range strings.Split(rel, "/") {
-		at, typed = filepath.Join(at, part), filepath.Join(typed, part)
-		if st, err := os.Lstat(filepath.Join(root, at)); err != nil {
+		at, typed = strings.TrimPrefix(at+"/"+part, "/"), filepath.Join(typed, part)
+		if st, err := os.Lstat(real(at)); err != nil {
 			return ""
 		} else if st.Mode()&os.ModeSymlink == 0 {
 			continue
@@ -257,11 +280,14 @@ func throughLinks(ctx *plugin.Ctx, rel string) string {
 		if fixture == "" || !isLink(filepath.Join(fixture, at)) && !isLink(typed) {
 			return ""
 		}
-		real, err := filepath.EvalSymlinks(filepath.Join(root, at))
-		if err != nil || !strings.HasPrefix(real, root+"/") {
+		to, err := filepath.EvalSymlinks(real(at))
+		if rest, ok := strings.CutPrefix(to, shared+"/"); ok && err == nil {
+			at = sharedPlace + rest
+		} else if rest, ok := strings.CutPrefix(to, root+"/"); ok && err == nil {
+			at = rest
+		} else {
 			return ""
 		}
-		at = strings.TrimPrefix(real, root+"/")
 	}
 	return at
 }
@@ -274,7 +300,7 @@ func isLink(path string) bool {
 // leadsOut reports whether rel is a link of the starting files to a folder
 // outside them that other links lead to, too.
 func leadsOut(ctx *plugin.Ctx, rel string) bool {
-	return strings.HasPrefix(throughLinks(ctx, rel), util.SharedLinks+"/")
+	return strings.HasPrefix(throughLinks(ctx, rel), sharedPlace)
 }
 
 // fileMatches opens rel beneath root refusing symlinks at every component and
@@ -369,9 +395,6 @@ func globRelative(ctx *plugin.Ctx, pattern string) []string {
 	}
 	entries := func(rel string) []os.DirEntry {
 		list, _ := os.ReadDir(abs(rel))
-		if rel == "" { // what is in it is seen at each link's place
-			list = slices.DeleteFunc(list, func(e os.DirEntry) bool { return e.Name() == util.SharedLinks })
-		}
 		return list
 	}
 	var descendants func(rel string, fn func(string, bool))

@@ -822,7 +822,16 @@ func (r *Run) stagePrepare() error {
 		if err := spec.OwnCopy(r.Spec, workspace, r.EnvironmentProfile == nil); err != nil {
 			return err
 		}
+		if isDir(util.SharedLinks(workspace)) {
+			if err := r.noteSharedPlaces(workspace); err != nil {
+				return err
+			}
+		}
 		r.State["fixture_in_git"] = util.InRepository(fixture)
+	}
+	if box, ok := r.Runner.(interface{ ShowsOnly() string }); ok && isDir(util.SharedLinks(workspace)) && box.ShowsOnly() != "" {
+		return runtimeErr("several links in the starting files lead to one place outside them, and the runner (%s) can hide that from the worker: "+
+			"ajx keeps it beside the workspace, not in it. Put it among the starting files, or let only one link lead there; no [[setup]] and no worker was started", box.ShowsOnly())
 	}
 	if why := spec.LeadsBack(r.Spec, workspace, "setup"); why != "" {
 		return runtimeErr("%s; no [[setup]] and no worker was started", why)

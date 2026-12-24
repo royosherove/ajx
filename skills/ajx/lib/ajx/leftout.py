@@ -296,5 +296,23 @@ def left_out(workspace, origins, skip):
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+def made_in(workspace, folder, fixture, goes):
+    """A file in the workspace's folder that is not as in the project, "" for none."""
+    for at, folders, files in os.walk(os.path.join(workspace, folder)):
+        rel = os.path.relpath(at, workspace)
+        folders[:] = sorted(name for name in folders if not goes(f"{rel}/{name}"))
+        for name in sorted(files):
+            path = os.path.join(at, name)
+            if goes(f"{rel}/{name}") or os.path.islink(path) or not os.path.isfile(path):
+                continue
+            try:
+                if _digest(path) == _digest(os.path.join(fixture, rel, name)):
+                    continue
+            except OSError:
+                pass
+            return f"{rel}/{name}"
+    return ""
+
+
 def listing(names):
     return ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")

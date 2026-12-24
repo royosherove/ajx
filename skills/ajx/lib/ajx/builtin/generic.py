@@ -28,10 +28,10 @@ from ..base import (AWS_CREDENTIAL_ENV, Auth, Check, Harness, Runner, auth_args,
 from ..environments import _run_docker
 from ..outsearch import ABSENT, NOTES, OutputSearch, names_cr, without_mark
 from ..plugins import names as plugin_names, register
-from ..shared_links import SHARED_LINKS
+from ..shared_links import shared_folder
 from .codex import codex_account
 from ..util import check_stop, child_env, context_shell, fill_all, docker_client_words, end_of, now, one_line, run_shell, say, whole, write_json
-from ..wrapper_prefix import Prefix
+from ..wrapper_prefix import SANDBOXES, Prefix
 
 
 # ----------------------------------------------------------------------------- auth
@@ -406,6 +406,8 @@ class DockerRunner(Runner):
     def wrap(self, argv, ctx, env):
         ws = str(ctx["workspace"])
         out = ["docker", "run", "--rm", "-i", "-v", f"{ws}:{ws}", "-w", ws]
+        if os.path.isdir(shared := shared_folder(ws)):
+            out += ["-v", f"{shared}:{shared}"]
         parent = ((ctx.get("state") or {}).get("paths") or {}).get("workspace_parent")
         if parent and os.path.dirname(ws) == parent:
             # Docker makes that folder for root alone. A worker can write beside its folder (`../x`), as in /tmp itself.
@@ -684,6 +686,11 @@ class WrapperRunner(Runner):
     def prefix(self):
         return Prefix(self.conf)
 
+    def shows_only(self):
+        """The word of the prefix that can give the worker a view of the workspace without what lies beside it, "" for none."""
+        return next((word for word in map(str, self.conf.get("prefix") or []) if "{workspace}" in word and not word.startswith("cd ")
+                     or os.path.basename(word) in SANDBOXES), "")
+
     def wrap(self, argv, ctx, env):
         return self.prefix().command(argv, {"workspace": str(ctx["workspace"]), "run_token": ctx.get("run_token", "")})
 
@@ -770,57 +777,73 @@ class FileExistsCheck(Check):
 
     @staticmethod
     def _through_links(ctx, relative):
-        """The place in the workspace that `relative` leads to, or None when a link on the way was not among the starting
-        files (the worker made it) or leads out of the workspace."""
+        """(folder, place in it) that `relative` leads to in the workspace, or in the folder beside it that holds what several
+        links lead to. None when a link on the way was not among the starting files (the worker made it) or leads elsewhere."""
         root, at = os.path.realpath(ctx["workspace"]), ""
+        base, shared = root, shared_folder(root)
         fixture = typed = ((ctx.get("spec") or {}).get("task") or {}).get("fixture_dir")   # typed: the same way in the person's folder
         for part in relative.parts:
             at, typed = os.path.join(at, part), typed and os.path.join(typed, part)
-            if not os.path.islink(os.path.join(root, at)):
+            if not os.path.islink(os.path.join(base, at)):
                 continue
-            real = os.path.realpath(os.path.join(root, at))
-            if not fixture or not (os.path.islink(os.path.join(fixture, at)) or os.path.islink(typed)) or not real.startswith(root + "/"):
+            if not fixture or not (os.path.islink(typed) or base == root and os.path.islink(os.path.join(fixture, at))):
                 return None
-            at = real[len(root) + 1:]
-        return Path(at)
+            real = os.path.realpath(os.path.join(base, at))
+            base = next((folder for folder in (shared, root) if real.startswith(folder + "/")), None)
+            if not base:
+                return None
+            at = real[len(base) + 1:]
+        return base, Path(at)
 
     @classmethod
-    def _glob(cls, ctx, pattern, at="", around=()):
-        """The names below the workspace's folder `at` that the pattern matches. `**` goes into a link of the starting
-        files that shares its folder with others. What is in SHARED_LINKS is seen at each link's place."""
-        workspace = os.path.realpath(ctx["workspace"])
-        top = os.path.join(workspace, at)
-        for path in Path(top).glob(pattern):
-            if (rel := Path(at, path.relative_to(top))).parts[:1] != (SHARED_LINKS,):
-                yield rel
-        parts = Path(pattern).parts
-        if "**" not in parts or not os.path.isdir(os.path.join(workspace, SHARED_LINKS)):
+    def _glob(cls, ctx, pattern):
+        """The names in the workspace that the pattern matches. `**` goes into a link of the starting files that shares its
+        folder with others."""
+        workspace, parts = Path(ctx["workspace"]), Path(pattern).parts
+        shared = shared_folder(os.path.realpath(workspace))
+        if "**" not in parts or not os.path.isdir(shared):
+            yield from (path.relative_to(workspace) for path in workspace.glob(pattern))
             return
-        head = parts.index("**")
 
-        def left(parts, names):   # what `**` still has to find in the folder of these names
-            if parts and parts[0] == "**":
-                if not names:
-                    yield parts
+        def names(rel):
+            try:
+                return sorted(os.listdir(workspace / rel))
+            except OSError:
+                return []
+
+        def folder(rel):
+            return os.path.isdir(workspace / rel) and (not os.path.islink(workspace / rel) or bool(cls._through_links(ctx, rel)))
+
+        def below(rel, around=()):   # around: the folders that the links on the way are in: the worker can have made a circle
+            for name in names(rel):
+                child, more = rel / name, around
+                enter = os.path.isdir(workspace / child)
+                if enter and os.path.islink(workspace / child):
+                    real, more = os.path.realpath(workspace / child), (*around, os.path.realpath(workspace / rel))
+                    enter = (cls._through_links(ctx, child) or ("",))[0] == shared and not any(f"{outer}/".startswith(real + "/") for outer in more)
+                yield child, enter
+                if enter:
+                    yield from below(child, more)
+
+        def walk(rel, parts):
+            if not parts:
+                yield rel
+                return
+            part, rest = parts[0], parts[1:]
+            if part == "**":
+                if not rest:
+                    yield from (child for child, _ in below(rel))
                     return
-                yield from left(parts, names[1:])
-                yield from left(parts[1:], names)
-            elif parts and names and fnmatch.fnmatchcase(names[0], parts[0]):
-                yield from left(parts[1:], names[1:])
-        for base in Path(top).glob("/".join(parts[:head])) if head else (Path(top),):
-            for folder, folders, _ in os.walk(base):
-                if folder == workspace and SHARED_LINKS in folders:
-                    folders.remove(SHARED_LINKS)
-                for name in folders:
-                    path = os.path.join(folder, name)
-                    if not os.path.islink(path):
-                        continue
-                    rel, inside = os.path.relpath(path, workspace), (*around, os.path.realpath(folder))
-                    if any(f"{outer}/".startswith(os.path.realpath(path) + "/") for outer in inside) \
-                            or (cls._through_links(ctx, Path(rel)) or Path()).parts[:1] != (SHARED_LINKS,):
-                        continue
-                    for more in {*left(parts[head:], Path(path).relative_to(base).parts)}:
-                        yield from cls._glob(ctx, "/".join(more), rel, inside)
+                yield from walk(rel, rest)
+                for child, enter in below(rel):
+                    if enter:
+                        yield from walk(child, rest)
+                return
+            glob = any(sign in part for sign in "*?[")
+            for name in (name for name in names(rel) if fnmatch.fnmatchcase(name, part)) if glob else (part,):
+                if rest and folder(rel / name) or not rest and os.path.lexists(workspace / rel / name):
+                    yield from walk(rel / name, rest)
+        yield from walk(Path(), parts)
 
     def run(self, check, ctx):
         from ..util import now
@@ -831,23 +854,28 @@ class FileExistsCheck(Check):
             return {"passed": False, "detail": "file_exists requires a glob beneath the workspace",
                     "started_at": started, "stopped_at": now()}
         regex = re.compile(check["contains"], re.M) if check.get("contains") else None
-        hits, notes, seen = [], [], set()
+        hits, notes, seen, shared_fd = [], [], set(), None
         try:
             root_fd = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 for relative in dict.fromkeys(self._glob(ctx, pattern)):
-                    place = self._through_links(ctx, relative)
-                    if place and place.parts[:1] == (SHARED_LINKS,) and "**" in Path(pattern).parts:
+                    base, place = self._through_links(ctx, relative) or ("", None)
+                    beside = place and base != os.path.realpath(workspace)
+                    if beside and "**" in Path(pattern).parts:
                         if place in seen:
                             continue   # `**` finds no file twice
                         seen.add(place)
-                    match, note = self._matches(root_fd, place, regex) if place else (False, "")
+                    if beside and shared_fd is None:
+                        shared_fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                    match, note = self._matches(shared_fd if beside else root_fd, place, regex) if place else (False, "")
                     if match:
                         hits.append(relative)
                     elif note:
                         notes.append((note, str(relative)))
             finally:
                 os.close(root_fd)
+                if shared_fd is not None:
+                    os.close(shared_fd)
         except OSError:
             pass  # Missing, replaced, or inaccessible workspaces cannot supply file evidence.
         passed = len(hits) >= int(check.get("min_count", 1))

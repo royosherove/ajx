@@ -649,35 +649,75 @@ func (r *Run) sharedPlaces() (places []spec.SharedPlace) {
 	return places
 }
 
+// noteSharedPlaces adds to the record the places that lead into the workspace's folder of shared copies.
+func (r *Run) noteSharedPlaces(workspace string) error {
+	places, err := spec.SharedPlaces(workspace)
+	if err != nil {
+		return err
+	}
+	all := r.sharedPlaces() // of the start, or of a call that was cut
+	for _, p := range places {
+		if !slices.Contains(all, p) {
+			all = append(all, p)
+		}
+	}
+	pairs := []any{}
+	for _, p := range all {
+		pairs = append(pairs, []any{p[0], p[1]})
+	}
+	r.State["shared_links"] = pairs
+	return r.save()
+}
+
+// notAsBefore is a file in the workspace's folder that is not as in the project, "" for none.
+func (r *Run) notAsBefore(workspace, folder string, goes func(string) bool) (made string) {
+	fixture := util.S(util.Get(r.Spec, "task", "fixture_dir"))
+	_ = filepath.WalkDir(filepath.Join(workspace, folder), func(path string, d fs.DirEntry, err error) error {
+		rel, _ := filepath.Rel(workspace, path)
+		if err != nil || goes(rel) {
+			if err == nil && d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Type().IsRegular() {
+			now, err := digest(path)
+			was, err2 := digest(filepath.Join(fixture, rel))
+			if err != nil || err2 != nil || now != was {
+				made = rel
+				return filepath.SkipAll
+			}
+		}
+		return nil
+	})
+	return made
+}
+
 // ownPlaces gives each link of the starting files that shared a folder with
 // others a copy of its own: from here on a file goes by its place. stays: that
 // could not be done, so the whole workspace stays where it is.
 func (r *Run) ownPlaces() (stays bool, err error) {
 	workspace := r.liveRoot("workspace")
-	if workspace == "" || !isDir(filepath.Join(workspace, util.SharedLinks)) {
+	if workspace == "" || !isDir(util.SharedLinks(workspace)) {
 		return false, nil
 	}
 	do := func() error {
-		places, err := spec.SharedPlaces(workspace)
-		if err != nil {
+		if err := r.noteSharedPlaces(workspace); err != nil {
 			return err
 		}
-		all := util.List(r.State["shared_links"]) // of a call that was cut
-		for _, p := range places {
-			all = append(all, []any{p[0], p[1]})
+		left, err := spec.OwnPlaces(workspace)
+		if left != nil {
+			r.Log(fmt.Sprintf("[%s] archive: ajx could not remove %s (%v). What it holds is kept with the reports, but for what your git ignores. "+
+				"It can hold secrets; delete it when you do not need it", r.RunID, util.SharedLinks(workspace), left))
 		}
-		r.State["shared_links"] = all
-		if err := r.save(); err != nil {
-			return err
-		}
-		return spec.OwnPlaces(workspace)
+		return err
 	}
-	if err = do(); errors.Is(err, os.ErrPermission) && unlockTree(workspace) {
+	if err = do(); errors.Is(err, os.ErrPermission) && (unlockTree(workspace) || unlockTree(util.SharedLinks(workspace))) {
 		err = do()
 	}
 	if err != nil {
 		r.Log(fmt.Sprintf("[%s] the workspace is not kept with the reports, because ajx could not give each link its own copy of what several links lead to (%v). "+
-			"It stays at %s and can hold secrets; delete it when you do not need it", r.RunID, err, workspace))
+			"It stays at %s, with %s beside it, and can hold secrets; delete both when you do not need them", r.RunID, err, workspace, util.SharedLinks(workspace)))
 		return true, nil
 	}
 	return false, nil
@@ -720,10 +760,20 @@ func (r *Run) leaveOut(found foundInWorkspace) (stays bool, err error) {
 			return path == name || strings.HasPrefix(path, strings.TrimSuffix(name, "/")+"/")
 		})
 	}
-	for _, name := range slices.Clone(names) { // one file for the worker, which can have made it where another link's rules hide it
-		for _, other := range spec.SamePlaces(r.sharedPlaces(), name) {
-			if !goes(other) && lexists(filepath.Join(workspace, other)) {
-				names = append(names, other)
+	torn := ""
+	if places := r.sharedPlaces(); len(places) > 0 { // one file for the worker, which can have made it where another link's rules hide it
+		for _, name := range slices.Clone(names) {
+			for _, other := range spec.SamePlaces(places, name, !isDir(filepath.Join(workspace, name))) {
+				if !goes(other) && lexists(filepath.Join(workspace, other)) {
+					names = append(names, other)
+				}
+			}
+		}
+		for _, name := range slices.Clone(names) {
+			for _, other := range spec.SharedWith(places, name) {
+				if torn == "" && !goes(other) {
+					torn = r.notAsBefore(workspace, other, goes)
+				}
 			}
 		}
 	}
@@ -746,7 +796,9 @@ func (r *Run) leaveOut(found foundInWorkspace) (stays bool, err error) {
 		not = "rule out that a Codex sign-in is in it"
 		err = &fs.PathError{Path: workspace, Err: fmt.Errorf("%s %w", leftOutListing(paths), why)}
 	}
-	if err == nil && len(found.alike) > 0 {
+	if err == nil && torn != "" {
+		err = &fs.PathError{Path: workspace, Err: fmt.Errorf("%s was made or changed in a folder that another link leads to, too, and there your git ignores it", torn)}
+	} else if err == nil && len(found.alike) > 0 {
 		unsure(found.alike, errors.New("looks like one that ajx does not know"))
 		first := ""
 		if holdsForeign(workspace) { // the person cannot move a file out of root's folder

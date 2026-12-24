@@ -14,9 +14,9 @@ import (
 
 // Several links of the starting files can lead to one folder or file outside
 // them (`npm link` of one library in two packages, a shared settings file).
-// While an attempt runs, that is one in the workspace too: it lies in
-// SharedLinks, and each link leads there. What is done to a link is then done to
-// the link alone, as in the person's project. Before the workspace is kept with
+// While an attempt runs, that is one for the worker too: it lies in
+// util.SharedLinks, beside the workspace as it lies beside the project, and each
+// link leads there. What is done to a link is then done to the link alone, as in the person's project. Before the workspace is kept with
 // the reports, OwnPlaces gives each link's place a copy of its own: what git
 // ignores and what the pages show goes by the place of a file. The Python CLI
 // does the same (shared_links.py), and each finishes what the other began.
@@ -51,12 +51,12 @@ func (c *ownCopy) follow() error {
 			c.outside[real] = ""
 		}
 	}
-	ways, common, shared := map[string][]startingLink{}, "", false
+	ways, common, shared := map[string]int{}, "", false
 	lead := slices.DeleteFunc(links, func(l startingLink) bool { return !c.leadsOut(l) })
 	for _, l := range lead {
 		root := c.around(l.real)
-		ways[root] = append(ways[root], l)
-		shared = shared || len(ways[root]) > 1
+		ways[root]++
+		shared = shared || ways[root] > 1
 		if c.outside[root] == "" && l.real == root {
 			c.outside[root] = l.to
 		}
@@ -64,10 +64,7 @@ func (c *ownCopy) follow() error {
 	if !shared {
 		return nil
 	}
-	c.shared = filepath.Join(c.workspace, util.SharedLinks)
-	if _, err := os.Lstat(c.shared); err == nil {
-		return Errorf("the starting files hold %s, a name that ajx needs in the workspace: several links there lead to one place outside them. Rename it", util.SharedLinks)
-	}
+	c.shared = util.SharedLinks(c.workspace)
 	for root := range c.outside {
 		if common == "" {
 			common = filepath.Dir(root)
@@ -77,18 +74,13 @@ func (c *ownCopy) follow() error {
 		}
 	}
 	for root := range c.outside {
-		at := c.shared
-		packages := !strings.Contains(root+"/", "/node_modules/") && !slices.ContainsFunc(ways[root], func(l startingLink) bool { return !strings.Contains(l.from, "/node_modules/") })
-		if packages { // as before, a test runner or a linter that is started for the project passes over it
-			at = filepath.Join(at, ".packages/node_modules")
-		}
 		rel, err := filepath.Rel(common, root)
 		if err != nil {
 			return err
 		}
-		c.outside[root] = filepath.Join(at, rel)
+		c.outside[root] = filepath.Join(c.shared, rel)
 	}
-	if err := withOpen(c.workspace, func() error { return os.Mkdir(c.shared, 0o755) }); err != nil {
+	if err := os.Mkdir(c.shared, 0o755); err != nil {
 		return err
 	}
 	sort.SliceStable(lead, func(i, j int) bool { return lead[i].real < lead[j].real })
@@ -119,14 +111,16 @@ func readLink(link string) string { text, _ := os.Readlink(link); return text }
 // neighbours puts a package beside those that it has beside it outside, when
 // they were copied too: pnpm gives each package its dependencies so.
 func (c *ownCopy) neighbours() error {
+	seen := map[string]bool{}
 	for root, at := range c.outside {
 		folder, own := filepath.Dir(root), filepath.Dir(at)
 		if strings.HasPrefix(filepath.Base(folder), "@") {
 			folder, own = filepath.Dir(folder), filepath.Dir(own)
 		}
-		if filepath.Base(folder) != "node_modules" {
+		if filepath.Base(folder) != "node_modules" || seen[folder] {
 			continue
 		}
+		seen[folder] = true
 		entries, _ := os.ReadDir(folder)
 		var names []string
 		for _, e := range entries {
@@ -160,32 +154,6 @@ func (c *ownCopy) neighbours() error {
 		}
 	}
 	return nil
-}
-
-// apart keeps util.SharedLinks out of the workspace's git: a commit does not take it,
-// and `git clean` passes over it, for it looks like another repository.
-func (c ownCopy) apart() error {
-	git := filepath.Join(c.workspace, ".git")
-	if c.shared == "" || !isDir(git) {
-		return nil
-	}
-	own := filepath.Join(c.shared, ".git")
-	for _, dir := range []string{filepath.Join(git, "info"), filepath.Join(own, "objects"), filepath.Join(own, "refs")} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
-		}
-	}
-	if err := os.WriteFile(filepath.Join(own, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
-		return err
-	}
-	exclude := filepath.Join(git, "info", "exclude")
-	text, err := os.ReadFile(exclude)
-	if os.IsNotExist(err) {
-		return os.WriteFile(exclude, []byte("/"+util.SharedLinks+"/\n"), 0o644)
-	} else if err != nil {
-		return err
-	}
-	return rewrite(exclude, strings.TrimSuffix(string(text), "\n")+"\n/"+util.SharedLinks+"/\n")
 }
 
 // copied reports whether the resolved path has a copy at its own place in the workspace.
@@ -325,36 +293,64 @@ type SharedPlace [2]string
 // SharedPlaces are all places that lead into util.SharedLinks, also through each other.
 func SharedPlaces(workspace string) (out []SharedPlace, err error) {
 	g := giver{workspace: Resolve(workspace), dry: true}
-	g.shared = filepath.Join(g.workspace, util.SharedLinks)
+	g.shared = util.SharedLinks(g.workspace)
 	if isDir(g.shared) {
 		err = g.all()
 	}
 	return g.places, err
 }
 
-// OwnPlaces makes each of them a copy, and removes util.SharedLinks. When it was cut, the next call goes on.
-func OwnPlaces(workspace string) error {
+// OwnPlaces makes each of them a copy, and removes SharedLinks. When it was cut, the next call goes on.
+// left: all have their copies, and it could not be removed, as when a container's root owns a part.
+func OwnPlaces(workspace string) (left, err error) {
 	g := giver{workspace: Resolve(workspace)}
-	g.shared = filepath.Join(g.workspace, util.SharedLinks)
+	g.shared = util.SharedLinks(g.workspace)
 	if !isDir(g.shared) {
-		return nil
+		return nil, nil
 	}
 	if err := g.all(); err != nil {
-		return err
+		return nil, err
 	}
-	return removeCopy(g.shared)
+	return removeCopy(g.shared), nil
 }
 
-// SamePlaces are the other places that name, a path in the workspace, had while the attempt ran.
-func SamePlaces(places []SharedPlace, name string) (out []string) {
+// SamePlaces are the other places that name, a path in the workspace, had
+// while the attempt ran. file: it is no folder. What is in a folder that is
+// itself a link's place can have been made through any link: see SharedWith.
+func SamePlaces(places []SharedPlace, name string, file bool) (out []string) {
 	for _, p := range places {
-		rest, below := strings.CutPrefix(name, p[0]+"/")
-		if !below {
+		whole := p[1]
+		if rest, below := strings.CutPrefix(name, p[0]+"/"); below {
+			whole += "/" + rest
+		} else if name != p[0] || !file {
 			continue
 		}
 		for _, other := range places {
-			if rest, below := strings.CutPrefix(p[1]+"/"+rest, other[1]+"/"); below && other[0]+"/"+rest != name {
-				out = append(out, other[0]+"/"+rest)
+			at := other[0]
+			if rest, below := strings.CutPrefix(whole, other[1]+"/"); below {
+				at += "/" + rest
+			} else if whole != other[1] && !strings.HasPrefix(other[1], whole+"/") {
+				continue
+			}
+			if at != name {
+				out = append(out, at)
+			}
+		}
+	}
+	return util.Uniq(out)
+}
+
+// SharedWith are the places that showed what a link's place showed, where name is that place or a folder around it.
+func SharedWith(places []SharedPlace, name string) (out []string) {
+	for _, p := range places {
+		if p[0] != name && !strings.HasPrefix(p[0], name+"/") {
+			continue
+		}
+		for _, other := range places {
+			if rest, below := strings.CutPrefix(p[1]+"/", other[1]+"/"); below {
+				out = append(out, strings.TrimSuffix(other[0]+"/"+rest, "/"))
+			} else if strings.HasPrefix(other[1], p[1]+"/") {
+				out = append(out, other[0])
 			}
 		}
 	}
@@ -375,15 +371,17 @@ func (g *giver) all() error {
 		if err != nil {
 			return err
 		}
-		if path == g.shared {
-			return filepath.SkipDir
-		}
 		if name, cut := strings.CutPrefix(d.Name(), partOf); cut && !g.dry {
 			whole := filepath.Join(filepath.Dir(path), name)
-			if _, err := os.Lstat(whole); err == nil {
-				return errors.Join(removeCopy(path), skipDir(d))
+			if _, there := os.Lstat(whole); there == nil {
+				err = removeCopy(path)
+			} else {
+				err = withOpen(filepath.Dir(path), func() error { return renameClosed(path, whole) })
 			}
-			return errors.Join(withOpen(filepath.Dir(path), func() error { return os.Rename(path, whole) }), skipDir(d))
+			if err == nil && d.IsDir() {
+				return filepath.SkipDir // as it is: WalkDir knows no wrapped one
+			}
+			return err
 		}
 		if d.Type()&os.ModeSymlink != 0 && inside(first(readStep(path)), g.shared) {
 			links = append(links, path)
@@ -400,7 +398,14 @@ func (g *giver) all() error {
 		g.note(path, real)
 		part := filepath.Join(filepath.Dir(path), partOf+filepath.Base(path))
 		give := func() error {
-			if err := g.give(real, real, path, part, []string{real}); err != nil || g.dry {
+			err := g.give(real, real, path, part, []string{real})
+			if g.dry {
+				return err
+			}
+			if _, made := os.Lstat(part); made != nil {
+				return err // a pipe, a socket: the link stays
+			} else if err != nil {
+				_ = removeCopy(part)
 				return err
 			}
 			if err := os.Remove(path); err != nil {
@@ -422,13 +427,6 @@ func (g *giver) all() error {
 }
 
 func first(step string, _ bool) string { return step }
-
-func skipDir(d os.DirEntry) error {
-	if d.IsDir() {
-		return filepath.SkipDir
-	}
-	return nil
-}
 
 func renameClosed(from, to string) error {
 	st, err := os.Lstat(from)
@@ -468,32 +466,32 @@ func (g *giver) give(src, top, place, dst string, around []string) error {
 				g.note(place, real)
 				return g.give(real, real, place, dst, append(slices.Clone(around), real))
 			}
+		} else if inside(step, top) {
+			text, err = filepath.Rel(filepath.Dir(src), step)
 		} else if inside(step, g.workspace) {
-			if inside(step, top) {
-				text, err = filepath.Rel(filepath.Dir(src), step)
-			} else {
-				text, err = filepath.Rel(filepath.Dir(place), step)
-			}
-			if err != nil {
-				return err
-			}
+			text, err = filepath.Rel(filepath.Dir(place), step)
+		}
+		if err != nil {
+			return err
 		}
 		if g.dry {
 			return nil
 		}
 		return os.Symlink(text, dst)
 	}
-	if !g.dry && st.Mode().Perm()&0o400 == 0 { // the worker closed it to everybody; it goes when all is copied
-		_ = os.Chmod(src, st.Mode().Perm()|0o700)
+	need := os.FileMode(0o400)
+	if st.IsDir() {
+		need = 0o500
+	}
+	if !g.dry && st.Mode().Perm()&need != need { // the worker closed it to everybody
+		_ = os.Chmod(src, st.Mode().Perm()|need)
+		defer os.Chmod(src, st.Mode().Perm())
 	}
 	if st.Mode().IsRegular() && !g.dry {
 		return copyOne(src, dst, st)
 	}
 	if !st.IsDir() {
 		return nil // a socket, a pipe
-	}
-	if !g.dry && st.Mode().Perm()&0o500 != 0o500 {
-		_ = os.Chmod(src, st.Mode().Perm()|0o700)
 	}
 	entries, err := os.ReadDir(src)
 	if err != nil {
