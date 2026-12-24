@@ -164,8 +164,7 @@ func TestParityDoctorAfterAFailedSetup(t *testing.T) {
 }
 
 // A named environment is made once in one attempt: after a preflight in it that
-// failed, mended or not, a run starts nothing and tears nothing down, and
-// doctor says so. Without one the same attempt is prepared again.
+// failed, mended or not, a run starts no worker, and doctor says so. Without one the same attempt is prepared again.
 func TestParityDoctorAfterAFailedPreflight(t *testing.T) {
 	for _, profile := range []bool{true, false} {
 		for _, which := range []string{"py", "go"} {
@@ -183,7 +182,7 @@ func TestParityDoctorAfterAFailedPreflight(t *testing.T) {
 				}
 			}
 			r := runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis")
-			if profile && (here(dir+"cleaned") || !strings.Contains(r.stdout, "the worker was not started: the environment of an earlier run") || strings.Contains(r.stdout, "NOT CONFIRMED")) {
+			if profile && !strings.Contains(r.stdout, "a-r1: its worker never starts: the environment of an earlier run") {
 				t.Errorf("%s: the second run\n%s", which, r.stdout)
 			}
 			if profile {
@@ -231,7 +230,7 @@ func TestParityANamedTeardownPromisesWhatACommandDoes(t *testing.T) {
 		named   bool // --stages teardown,... is printed, and runs the teardown (not after Ctrl-C here: the folder is put away)
 		repeats bool // the plain run runs the teardown again
 	}{
-		{"never begun", true, false, false},
+		{"never begun", true, false, true},
 		{"done", true, false, false},
 		{"failed", false, true, false},
 		{"error", true, false, true},

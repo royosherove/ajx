@@ -97,7 +97,7 @@ def why_not_started(spec, cell, rep, changed=False):
     if not why:
         return ""
     way = "For a fresh attempt, use a new output_dir" if changed else run.fresh_attempt()
-    # A plain run does not try the [[teardown]] of an environment that is gone or could not be prepared: nothing is promised of it.
+    # Nothing is promised of a [[teardown]] whose environment and folder are put away: it can fail.
     # A [[teardown]] that ended and failed is repeated by its named stages only, and only before a plain run puts its folder away.
     unprepared = (run.environment_profile and run.status("prepare") == "error" and not run.state.get("setup_started")
                   and not run.teardown_open())

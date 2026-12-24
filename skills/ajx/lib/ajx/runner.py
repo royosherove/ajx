@@ -3881,14 +3881,6 @@ class Run(held_sign_in.Holder):
         if not stages and self._container_owed():
             self._remove_owed_container(keep_workspace)
             return self.state
-        if self.environment_profile and self.status("prepare") == "error" and not stages and not self.teardown_open():
-            # Its environment is gone and is not made again: no later stage can run, a [[teardown]] neither,
-            # but one that was asked for by name and then cut is repeated below.
-            # Stages that are named do only what they name: a kept attempt stays.
-            if not self.done("archive"):
-                self._clean_up_unprepared(keep_workspace)
-            self.log(f"[{self.run_id}] the worker was not started: {self.why_not_started()}. {self.fresh_attempt()}")
-            return self.state
         if stages:
             blocked = [s for s in stages if s in NOT_REDOABLE and self.status(s) in TERMINAL]
             if blocked:
@@ -4133,8 +4125,10 @@ class Run(held_sign_in.Holder):
         return self.status("teardown") in ("running", "error")
 
     def cleaned_up(self):
-        """No cleanup of this attempt is open."""
-        return (not leftover.cleanup_owed(self.out_dir, self.state)
+        """No cleanup of this attempt is open. A plain run still tries the [[teardown]] of an environment that could not be
+        prepared."""
+        untried = self.environment_profile and self.status("prepare") == "error" and not self.status("teardown") and self.spec["teardown"]
+        return (not untried and not leftover.cleanup_owed(self.out_dir, self.state)
                 and inputfiles._dict(self.state.get("teardown")).get("status") not in render.TEARDOWN_PROBLEMS
                 and (not self.state.get("environment") or inputfiles._dict(self.state.get("environment_cleanup")).get("confirmed") is True))
 

@@ -129,7 +129,7 @@ func WhyNotStarted(sp, cell M, rep int) *NotStarted {
 		return nil
 	}
 	way := r.freshAttempt()
-	// A plain run does not try the [[teardown]] of an environment that is gone or could not be prepared: nothing is promised of it.
+	// Nothing is promised of a [[teardown]] whose environment and folder are put away: it can fail.
 	// A [[teardown]] that ended and failed is repeated by its named stages only, and only before a plain run puts its folder away.
 	unprepared := r.EnvironmentProfile != nil && r.Status("prepare") == "error" && !r.setupStarted() && !r.teardownOpen()
 	idle := unprepared && render.TeardownProblems[util.S(util.Get(r.State, "teardown", "status"))] != "" ||
@@ -188,9 +188,11 @@ func (r *Run) teardownOpen() bool {
 	return status == "running" || status == "error"
 }
 
-// cleanedUp: no cleanup of this attempt is open.
+// cleanedUp: no cleanup of this attempt is open. A plain run still tries the
+// [[teardown]] of an environment that could not be prepared.
 func (r *Run) cleanedUp() bool {
-	return CleanupOwed(r.OutDir, r.State) == "" && render.TeardownProblems[util.S(util.Get(r.State, "teardown", "status"))] == "" &&
+	untried := r.EnvironmentProfile != nil && r.Status("prepare") == "error" && r.Status("teardown") == "" && len(util.List(r.Spec["teardown"])) > 0
+	return !untried && CleanupOwed(r.OutDir, r.State) == "" && render.TeardownProblems[util.S(util.Get(r.State, "teardown", "status"))] == "" &&
 		(!util.Truthy(r.State["environment"]) || cleanupConfirmed(r.State))
 }
 
