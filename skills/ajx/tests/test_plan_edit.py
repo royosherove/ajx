@@ -62,6 +62,20 @@ class RoundTripTest(PlanEditCase):
                          {"plain": ("developer", "none"), "guided": ("developer", "folders")})
         self.assertEqual(model["workers"][1]["skillPaths"], ["skills/csv-guide"])
 
+    def test_a_byte_order_mark_stays_in_front_of_what_an_edit_moves(self):
+        trial = self.copy("console-demo")
+        text = ('[[cells]]\nid = "a"\nharness = "codex"  # why codex\n\n# the second worker\n[[cells]]\nid = "b"\n'
+                'harness = "claude-code"\n\n[trial]\nid = "x"\nproduct = "p"\n[task]\nprompt_file = "task-prompt.md"\n')
+        for start in ("", "# top\n"):
+            for what, edit in (("reversed", lambda workers: workers.reverse()), ("first one removed", lambda workers: workers.pop(0))):
+                def edited(mark):
+                    trial.write_text(mark + start + text, encoding="utf-8")
+                    model = plan_edit.read_model(trial)
+                    edit(model["workers"])
+                    return plan_edit.render(trial, model)[0]
+                with self.subTest(what, start=start):
+                    self.assertEqual(edited("\ufeff"), "\ufeff" + edited(""))
+
     def test_a_profile_named_local_does_not_collide_with_the_folder_on_your_machine(self):
         trial = self.copy("console-demo")
         trial.write_text(trial.read_text() + '\n[environments.local]\nbackend = "local"\n')

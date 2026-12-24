@@ -59,7 +59,7 @@ class PlanError(ValueError):
 
 # --------------------------------------------------------------------------- TOML text editing
 
-_HEADER = re.compile(r"^\ufeff?\s*(\[\[?)([^\[\]]+?)(\]\]?)\s*(#.*)?$")
+_HEADER = re.compile(r"^\s*(\[\[?)([^\[\]]+?)(\]\]?)\s*(#.*)?$")
 _BARE = re.compile(r"[A-Za-z0-9_-]+")
 
 
@@ -191,11 +191,18 @@ def _value_end(lines, start, end):
 ARRAYS = ("cells", "setup", "preflight", "teardown", "verify")
 
 
+def _mark(text):
+    """(the byte order mark or "", the text after it): an edit moves lines, and the mark stays in front."""
+    plain = text.removeprefix("\ufeff")
+    return text[:len(text) - len(plain)], plain
+
+
 def set_value(text, table, name, new, index=0):
     """Set (or with None, remove) `name` in `[table]`, or in the index-th `[[cells]]` (or other of ARRAYS), keeping
     the rest of the file as written: the comment after the value stays on its line, also when the line is a
     commented-out example that gets a value or a value that is removed. The result is parsed and
     compared before it is returned."""
+    mark, text = _mark(text)
     lines = text.split("\n")
     quoted = string_lines(lines)
     array = table in ARRAYS
@@ -245,7 +252,7 @@ def set_value(text, table, name, new, index=0):
         lines += [e, f"[{table}]{e}", rendered + e, ""]
     result = "\n".join(lines)
     try:
-        parsed = parse_toml(result)
+        parsed = tomllib.loads(result)
     except tomllib.TOMLDecodeError as exc:
         raise PlanError(f"could not update {table}.{name} safely ({exc}); edit trial.toml directly") from None
     if array:
@@ -257,7 +264,7 @@ def set_value(text, table, name, new, index=0):
             holder = holder[-1] if isinstance(holder, list) else holder
     if (new is None and name in holder) or (new is not None and holder.get(name) != new):
         raise PlanError(f"could not update {table}.{name} safely; edit trial.toml directly")
-    return result
+    return mark + result
 
 
 def block(header, mapping, array=False):
@@ -376,7 +383,7 @@ def edit_entries(text, name, raws, olds, news, array):
 def _read(text, name, array):
     """The entries of `name` in the text, without the labels of an array; None when it is not valid TOML."""
     try:
-        found = parse_toml(text).get(name)
+        found = tomllib.loads(text).get(name)
     except tomllib.TOMLDecodeError:
         return None
     return [(None, x) for x in found or []] if array else list((found or {}).items())
@@ -1000,8 +1007,10 @@ def render(trial, model, text=None, current=None):
     text = trial.read_text(encoding="utf-8") if text is None else text
     current = read_model(trial, text) if current is None else current
     _shape(model)
+    mark, text = _mark(text)
     try:
-        return _render(text, model, current)
+        text, prompt, added = _render(text, model, current)
+        return mark + text, prompt, added
     except PlanError:
         raise
     except (KeyError, TypeError, ValueError, AttributeError, IndexError) as exc:
@@ -1010,7 +1019,7 @@ def render(trial, model, text=None, current=None):
 
 
 def _render(text, model, current):
-    raw = parse_toml(text)
+    raw = tomllib.loads(text)
     _check_names(model, current)
     for (table, name), sources, compute in SCALARS:
         if all(current[a].get(b) == model[a].get(b) for a, b in sources):
@@ -1056,7 +1065,7 @@ def _render(text, model, current):
     for name, harness in added:
         text = text.rstrip("\n") + "\n\n" + "\n".join(block(f"auth.{name}", AUTH_TEMPLATES[harness][name][2]))
     try:
-        parse_toml(text)
+        tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
         raise PlanError(f"the edit produced invalid TOML ({exc}); edit trial.toml directly") from None
     prompt = model["task"].get("prompt")
