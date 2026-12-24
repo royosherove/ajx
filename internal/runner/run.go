@@ -742,10 +742,9 @@ func (r *Run) stagePrepare() error {
 	if err := util.AgentFolders(root, append(agents, util.S(r.State["host_dir"]))); err != nil {
 		return err
 	}
-	if gone := util.S(r.paths()["workspace"]); util.S(util.Get(r.State, "teardown", "status")) == "ok" {
+	if gone := util.S(r.paths()["workspace"]); util.S(util.Get(r.State, "teardown", "status")) == "ok" && util.Get(r.State, "teardown", "of_earlier") != true {
 		delete(r.State, "earlier_workspaces")
-		delete(r.State, "teardown") // it does not answer for what a preflight makes from now on, also when that fails
-		delete(r.stages(), "teardown")
+		util.MapOr(r.State["teardown"])["of_earlier"] = true // it does not answer for what a preflight makes from now on
 	} else if gone != "" && len(util.List(r.Spec["preflight"])) > 0 { // what that made is still the attempt's: see composeLeft
 		r.State["earlier_workspaces"] = append(util.List(r.State["earlier_workspaces"]), gone)
 	}

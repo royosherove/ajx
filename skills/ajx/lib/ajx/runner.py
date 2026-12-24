@@ -2086,10 +2086,10 @@ class Run(held_sign_in.Holder):
         self.state["host_dir"] = str((sign_in_root / _rand()).resolve())   # made when a host command first needs it
         util.agent_folders(root, [path for key, path in paths.items() if not key.startswith("workspace")] + [self.state["host_dir"]])
         gone = (self.state.get("paths") or {}).get("workspace")
-        if (self.state.get("teardown") or {}).get("status") == "ok":
+        cleaned = self.state.get("teardown") or {}
+        if cleaned.get("status") == "ok" and not cleaned.get("of_earlier"):
             self.state.pop("earlier_workspaces", None)
-            self.state.pop("teardown", None)   # it does not answer for what a preflight makes from now on, also when that fails
-            self.state["stages"].pop("teardown", None)
+            cleaned["of_earlier"] = True   # it does not answer for what a preflight makes from now on
         elif gone and self.spec["preflight"]:   # what that made is still the attempt's: see compose_left.left
             self.state["earlier_workspaces"] = [*(self.state.get("earlier_workspaces") or []), gone]
         self.state["paths"] = paths
