@@ -227,8 +227,8 @@ class _WaysBack:
             if file == "config.status" and not os.path.isabs(source):
                 self.configured(folder, rel, source, at, setup)
                 continue
-            if not self.persons(source, made) or not made and file in ("Makefile", "build.ninja"):
-                continue  # CMake writes a Makefile in each folder; the topmost one is looked at
+            if not self.persons(source, made) or file in ("Makefile", "build.ninja") and (not made or os.path.isfile(f"{folder}/CMakeCache.txt")):
+                continue  # CMake writes a Makefile in each folder: the topmost one is looked at, and what is there beside a cache of its own is not used
             self.built.append(rel)
             waits = later and at == first and not _newer_than_build(folder, later) and not any(re.search(full, text) for text in self.commands) \
                 and not _full_paths(folder, made)

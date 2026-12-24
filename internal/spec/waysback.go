@@ -359,8 +359,8 @@ func (b *waysBack) build(dir, rel string) {
 			b.configured(dir, rel, source[1], at[1], tool.setup)
 			continue
 		}
-		if !b.persons(source[1], made) || made == "" && (tool.file == "Makefile" || tool.file == "build.ninja") {
-			continue // CMake writes a Makefile in each folder; the topmost one is looked at
+		if !b.persons(source[1], made) || tool.again == "" && tool.file != "CMakeCache.txt" && (made == "" || isFile(filepath.Join(dir, "CMakeCache.txt"))) {
+			continue // CMake writes a Makefile in each folder: the topmost one is looked at, and what is there beside a cache of its own is not used
 		}
 		b.built = append(b.built, rel)
 		later := tool.later != nil && at[1] == first && !newerThanBuild(dir, tool.later) && !b.runs(tool.full) && !b.fullPaths(dir, made)
