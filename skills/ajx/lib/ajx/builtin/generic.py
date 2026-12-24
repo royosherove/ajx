@@ -404,6 +404,10 @@ class DockerRunner(Runner):
     def wrap(self, argv, ctx, env):
         ws = str(ctx["workspace"])
         out = ["docker", "run", "--rm", "-i", "-v", f"{ws}:{ws}", "-w", ws]
+        parent = ((ctx.get("state") or {}).get("paths") or {}).get("workspace_parent")
+        if parent and os.path.dirname(ws) == parent:
+            # Docker makes that folder for root alone. A worker can write beside its folder (`../x`), as in /tmp itself.
+            out += ["--tmpfs", f"{parent}:exec,mode=1777"]
         for extra in (ctx.get("config_dir"), ctx.get("cache_dir")):  # keep transcripts/caches on the host
             if extra and Path(extra).exists():
                 out += ["-v", f"{extra}:{extra}"]
@@ -445,6 +449,8 @@ class DockerRunner(Runner):
             # Pull first, where a cancel can end the docker client and leave nothing behind.
             # A failed pull is reported by create below.
             _pull(env, ctx.get("timeout") or 3600, image)
+        if ctx.get("pulled"):   # the image is here, and nothing is started
+            ctx["pulled"]()
         # Not cancelled part way: a docker client killed while the daemon creates the container
         # would leave one that nothing knows about.
         with _signals_held():

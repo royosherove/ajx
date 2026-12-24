@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-var randomDirRe = regexp.MustCompile(`/ws/[0-9a-f]{10}`)
+var randomDirRe = regexp.MustCompile(`/ws/[0-9a-f]{10}(/[0-9a-f]{10})?`)
 
 // TestParityArchiveLeavesTheOriginalBehind: a workspace the worker made
 // read-only can be copied into the run folder but not removed. Both CLIs must

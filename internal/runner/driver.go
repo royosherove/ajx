@@ -422,6 +422,9 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		}
 		return r.State, err
 	}
+	if r.State["run_dir_mode"] != nil { // left by an ajx that was killed
+		r.closeArchived()
+	}
 	r.checksRan = r.Status("verify") != "" // a killed ajx could not end what its checks started
 	if len(stages) > 0 {
 		var unknown []string
