@@ -239,7 +239,7 @@ func TestParityOwedCheckBesideAContainer(t *testing.T) {
 		"it wants an answer to fail": {"HOME", "! curl -s http://127.0.0.1:1/", true, "not_run"},
 		"another folder":             {"HOME-2", "curl -s http://127.0.0.1:1/", true, "failed"},
 		"it asks no server":          {"HOME", "make -s test", true, "failed"},
-		"right and asks no server":  {"HOME", "! grep -q x a.txt", true, "succeeded"},
+		"right and asks no server":   {"HOME", "! grep -q x a.txt", true, "succeeded"},
 		"the folder is in its place": {"HOME", "curl -s http://127.0.0.1:1/", false, "failed"},
 	} {
 		for _, order := range [][2]string{{"py", "go"}, {"go", "py"}} {
