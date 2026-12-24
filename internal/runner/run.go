@@ -386,7 +386,8 @@ func (r *Run) Ctx() *plugin.Ctx {
 		}
 	}
 	workspace := util.OrStr(util.S(archived["workspace"]), util.S(paths["workspace"]), filepath.Join(r.RunDir, "workspace"))
-	spec.OwnEnv(r.Spec, workspace, env, r.EnvironmentProfile == nil && r.Runner.Name() != "docker")
+	drop := append(append([]string{}, unset...), r.Harness.Base().StripEnv...)
+	spec.OwnEnv(r.Spec, workspace, env, r.EnvironmentProfile == nil && r.Runner.Name() != "docker", drop)
 	configDir := util.OrStr(util.S(archived["config_dir"]), util.S(paths["config_dir"]))
 	runToken := util.S(r.State["run_token"])
 	if runToken != "" { // what the worker tags with it, a teardown finds by it
@@ -408,7 +409,7 @@ func (r *Run) Ctx() *plugin.Ctx {
 		Log:                       func(text string) { r.Log(fmt.Sprintf("[%s] %s", r.RunID, text)) },
 	}
 	if r.EnvironmentProfile == nil { // with the docker runner these run on the host
-		spec.OwnEnv(r.Spec, workspace, ctx.CheckEnv, true)
+		spec.OwnEnv(r.Spec, workspace, ctx.CheckEnv, true, drop)
 	}
 	if r.EnvironmentProfile != nil && ctx.HomeDir != "" && len(archived) == 0 {
 		if mr, ok := r.Runner.(plugin.ManagedRunner); ok {
@@ -1306,7 +1307,7 @@ func (r *Run) stageVerify() (err error) {
 	results := []M{}
 	started := util.Now()
 	unknown := util.S(util.Get(r.State, "execute", "runner_problem")) // no end of the worker: nothing to judge
-	if unknown == "" { // a Meson build folder goes back to its source when meson.build changes
+	if unknown == "" {                                                // a Meson build folder goes back to its source when meson.build changes
 		unknown = spec.LeadsBack(r.Spec, ctx.Workspace)
 	}
 	for i, check := range util.Maps(r.Spec["verify"]) {
@@ -1339,7 +1340,12 @@ func (r *Run) stageVerify() (err error) {
 				return err
 			}
 			before, asked = r.ports(check), true
+			begun := time.Now()
 			res, err = runCheck(plug, check, ctx)
+			if used := spec.UsedPersons(r.Spec, ctx.Workspace, begun); err == nil && used != "" && res != nil && !util.Truthy(res["not_made"]) {
+				res["passed"], res["not_made"], res["detail"] = false, true, "could not check: "+used
+				r.Log(fmt.Sprintf("[%s] could not check %s: %s", r.RunID, PyRepr(check["name"]), used))
+			}
 			if util.Interrupted(err) || r.interrupted() {
 				return util.ErrInterrupted
 			}

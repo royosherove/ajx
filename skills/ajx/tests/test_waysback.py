@@ -64,6 +64,7 @@ class WaysBackTests(unittest.TestCase):
                     env["VIRTUAL_ENV"] = str(self.root / "far/venv")
                 spec = {"path": str(self.root / "trial/trial.toml"), "task": {"fixture_dir": str(self.root / "proj")},
                         "setup": [{"run": run} for run in case.get("setup", [])],
+                        "verify": [{"run": run} for run in case.get("verify", [])], "env": {k: self.fill(v) for k, v in case.get("env", {}).items()},
                         "trial": {"output_dir": str(self.root / "trial/ajx-reports"), "workspace_root": str(self.root / "all")}}
                 with mock.patch.dict(os.environ, env):
                     found = waysback.starting_files(spec)

@@ -1886,7 +1886,8 @@ class Run(held_sign_in.Holder):
         if self.spec["trial"]["cache"] == "isolated" and paths.get("cache_dir"):
             env.update({v: str(Path(paths["cache_dir"]) / v.lower()) for v in specmod.CACHE_VARS})
         workspace = archived.get("workspace") or paths.get("workspace") or str(self.run_dir / "workspace")
-        owncopy.own_env(self.spec, workspace, env, not self.environment_profile and self.runner.name != "docker")
+        drop = (*unset, *self.harness.strip_env)
+        owncopy.own_env(self.spec, workspace, env, not self.environment_profile and self.runner.name != "docker", drop)
         config_dir = archived.get("config_dir") or paths.get("config_dir", "")
         ctx = {
             "spec": self.spec, "cell": self.cell, "run_dir": self.run_dir, "workspace": Path(workspace),
@@ -1902,7 +1903,7 @@ class Run(held_sign_in.Holder):
             "agent_configuration_profile": self.configuration_profile, "stray": self._note_stray, "ends_all": self._ends_all,
         }
         if not self.environment_profile:  # with the docker runner these run on the host
-            owncopy.own_env(self.spec, workspace, ctx["check_env"], True)
+            owncopy.own_env(self.spec, workspace, ctx["check_env"], True, drop)
         if self.environment_profile and ctx["home_dir"] and not archived:
             declared_path = env.get("PATH")
             env.update(self.runner.environment_env(ctx))
@@ -2319,9 +2320,12 @@ class Run(held_sign_in.Holder):
                 res = {"passed": False, "detail": "not run: the worker removed its workspace"}
             else:
                 self._files_gone(ctx, NO_VERDICT)
-                before, asked = self._ports(check), True
+                before, asked, begun = self._ports(check), True, time.time_ns()
                 try:
                     res = plugin.run(check, ctx)
+                    if not res.get("not_made") and (used := waysback.used_persons(self.spec, ctx["workspace"], begun)):
+                        res = {**res, "passed": False, "not_made": True, "detail": f"could not check: {used}"}
+                        self.log(f"[{self.run_id}] could not check {check['name']!r}: {used}")
                 except Exception as exc:  # noqa: BLE001
                     res = {"passed": False, "detail": f"check crashed: {known_values.error(exc)}"}
                     if self.environment_profile and isinstance(exc, (environments.EnvironmentError, ValueError)):
