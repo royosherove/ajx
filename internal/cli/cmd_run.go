@@ -192,6 +192,9 @@ func runCmd(ctx context.Context, ns *Namespace) (int, error) {
 			return 2, err
 		}
 		warnings := spec.CellWarnings(sp, plan)
+		if len(stages) == 0 || util.Contains(stages, "narrate") {
+			warnings = append(warnings, spec.AccountWarnings(sp, plan)...)
+		}
 		if len(stages) == 0 || util.Contains(stages, "prepare") || util.Contains(stages, "verify") {
 			warnings = append(warnings, spec.ShellWarnings(sp, plan)...)
 		}

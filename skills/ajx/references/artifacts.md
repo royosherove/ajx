@@ -304,6 +304,9 @@ When git ignores the folder of the starting files itself (a trial in an ignored
 
 One line of the run names what was left out, and `left_out` in `state.json` holds
 the whole list. To keep everything, outside the reports, use `--keep-workspace`.
+Such a workspace, and one of which an older AJX did not note whether you asked for it, stays where it is
+in every later run of that attempt, which names it. Only an archive without a cleanup,
+`ajx run trial.toml --runs ATTEMPT --stages archive,render`, moves it into the reports; what is listed above is then deleted.
 
 - `--stages verify` is then refused for that attempt: without those files a check could
   give another answer. A teardown that is confirmed is not repeated either.

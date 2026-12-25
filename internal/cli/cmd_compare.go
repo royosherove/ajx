@@ -81,7 +81,7 @@ func compareCondition(key string) any {
 
 // The files the attempts of a side were made with: conditions of the output folder, not of a run.
 const (
-	compareCheckFiles    = "files a check can read"
+	compareCheckFiles    = "files in the trial folder"
 	compareStartingFiles = "starting files"
 	compareFilesMax      = 5
 	// What a runner has beside its image: its arguments, for example.
@@ -331,7 +331,20 @@ func compareDoc(beforePath, afterPath string) (int, util.M, error) {
 	if len(differences) == 0 && (open || len(sides["before"]) == 0 || len(sides["after"]) == 0) {
 		doc["fair"] = nil
 	}
-	doc["not_compared"] = strs(compare.NotCompared)
+	// shortcut: any command can read what ajx does not see, so each check with one is named; tell them apart when a run records what it read.
+	outside := "files outside the trial folder that a command of the trial reads"
+	var commands []string
+	for _, r := range append(slices.Clone(plain["before"]), plain["after"]...) {
+		for _, check := range r.CheckCommands {
+			commands = append(commands, cut(check, resultsTitleMax))
+		}
+	}
+	slices.Sort(commands)
+	if commands = slices.Compact(commands); len(commands) > 0 {
+		outside += " (checks: " + strings.Join(commands, ", ") + ")"
+	}
+	doc["_checks"] = len(commands)
+	doc["not_compared"] = strs(append(slices.Clone(compare.NotCompared), outside))
 
 	code := 0
 	group := util.M{"compared": len(reasons) == 0, "counts": nil, "gone": []any{}, "still_there": []any{}, "may_be_same": []any{}, "new": []any{}}
@@ -437,7 +450,9 @@ func cmdCompare(ns *Namespace) (int, error) {
 	unsure := util.Strings(doc["_unsure"])
 	equal := util.Strings(doc["_same"])
 	delete(doc, "_unsure")
+	commands := util.Int(doc["_checks"], 0)
 	delete(doc, "_same")
+	delete(doc, "_checks")
 	if ns.Bool("json") {
 		emitJSON(doc)
 		return code, nil
@@ -464,6 +479,10 @@ func cmdCompare(ns *Namespace) (int, error) {
 			outf("  %s: %s -> %s\n", util.S(d["what"]), before, after)
 		}
 		outln("  A change below may come from that difference and not from the product.")
+		outln()
+	} else if doc["fair"] == true {
+		never := util.Strings(doc["not_compared"])
+		outln("Fair only as far as ajx looked. Not compared: " + never[len(never)-1] + ".")
 		outln()
 	}
 	many := map[string]bool{}
@@ -507,6 +526,9 @@ func cmdCompare(ns *Namespace) (int, error) {
 		// A check whose file is another one is not the same check, and settings with another skill are not the same settings.
 		if !settled[what] && !(what == "checks" && differs(compareCheckFiles)) &&
 			!(what == "agent settings" && (differs(compare.SkillsAndProfile) || differs(spec.OwnFolders))) {
+			if what == "checks" && commands > 0 { // what their commands read elsewhere can be another
+				what = "checks as the trial file has them"
+			}
 			same = append(same, what)
 		}
 	}
@@ -521,7 +543,7 @@ func cmdCompare(ns *Namespace) (int, error) {
 	}
 	if len(conditions) > 0 && util.Int(util.Get(doc, "before", "attempts"), 0) > 0 && util.Int(util.Get(doc, "after", "attempts"), 0) > 0 {
 		outln(strings.Join(conditions, " "))
-		outln("Never compared: " + strings.Join(compare.NotCompared, ", ") + ".")
+		outln("Never compared: " + strings.Join(util.Strings(doc["not_compared"]), ", ") + ".")
 	}
 	for _, w := range util.Strings(doc["warnings"]) {
 		outln("! " + w)

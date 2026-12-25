@@ -50,7 +50,7 @@ func (r agentRun) read(t *testing.T, name string) map[string]any {
 	return readJSON(filepath.Join(r.dir, "out", "runs", "c-r1", name))
 }
 
-var runFolderRe = regexp.MustCompile(`(/ws/|AJX_RUN_TOKEN=\\")[0-9a-f]+`) // new in each run
+var runFolderRe = regexp.MustCompile(`(/ws/|AJX_RUN_TOKEN=\\")[0-9a-f]+|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}`) // new in each run
 
 type agentCase struct {
 	bin, base, text, cells, reporter string
@@ -244,6 +244,9 @@ func TestParityCellSettings(t *testing.T) {
 		"adapter keys":      {cell("a", "other", `model = "x"`) + cell("b", "other", `model = "y"`), "", "", "[adapters.other] has no model_args"},
 		"adapter place":     {cell("a", "other", "model = \"x\"\nargs = [\"--model={model}\"]") + cell("b", "other", "model = \"y\"\nargs = [\"--model={model}\"]"), "", "", "-"},
 		"dash in args":      {cell("c", "other", `args = ["{prompt}"]`), bullets, "", "cell c: the task text starts with"},
+		"text in a line":    {cell("c", "other", `args = ["Do this: {prompt}"]`), "", "", "words of the task can run as commands"},
+		"text behind ssh":   {cell("c", "other", `args = ["far", "ssh", "h", "{prompt}"]`), "", "", "has ssh in front of the task text"},
+		"text as code":      {cell("c", "other", `args = ["bash", "-c", "x {prompt}"]`), "", "bash reads the task text in [adapters.other] execute as code", ""},
 		"near, no limit":    {cell("c", "kiro-cli", `mode = "fast"`), "", "", "so it has no effect; did you mean 'model'?"},
 		"asked for all":     {cell("c", "codex", `permission_mode = "bypassPermissions"`), "", "", "-"},
 		"dash for adapter":  {cell("c", "other", ""), bullets, "", "cell c: the task text starts with"},
@@ -295,6 +298,52 @@ func TestParityCellSettings(t *testing.T) {
 			g, _ := json.Marshal(gov.read(t, "run.json")[key])
 			if string(p) != string(g) {
 				diff(t, "run.json "+key, string(p), string(g))
+			}
+		}
+	}
+}
+
+// TestParityAccountWithoutTheCellsArgs: both CLIs say before the start that the
+// call for the agent's own account goes without the cell's args, and what they
+// name instead reaches that call.
+func TestParityAccountWithoutTheCellsArgs(t *testing.T) {
+	c := newAgentCase(t)
+	const says = "cell c: args go to the worker only"
+	for harness, option := range map[string]string{"claude-code": "--settings", "codex": "--profile", "kiro-cli": "--agent",
+		"gemini-cli": "--extensions", "cursor-agent": "--endpoint", "copilot-cli": "--model", "other": "--model"} {
+		args := fmt.Sprintf("args = [%q, \"corp\"]\n", option)
+		for _, inAuth := range []bool{false, true} {
+			cell, auth := args, ""
+			if inAuth {
+				cell, auth = "", args
+			}
+			resumes := harness != "copilot-cli" && harness != "other"
+			if inAuth && !resumes {
+				continue
+			}
+			c.cells = fmt.Sprintf("[[cells]]\nid = \"c\"\nharness = %q\nauth = \"me\"\n%s[auth.me]\ntype = \"inherit\"\n%s", harness, cell, auth)
+			for _, command := range [][]string{{"validate"}, {"doctor", "--offline"}, {"run", "--no-synthesis"}} {
+				for _, which := range []string{"py", "go"} {
+					os.RemoveAll(filepath.Join(c.base, which, "out"))
+				}
+				py, gov := c.both(t, harness+" "+command[0], command...)
+				for _, r := range []agentRun{py, gov} {
+					if strings.Contains(r.stdout+r.stderr, says) != (resumes && !inAuth) {
+						t.Errorf("%s %s, in auth %v:\n%s", harness, command[0], inAuth, r.stdout+r.stderr)
+					}
+				}
+				if command[0] != "run" {
+					continue
+				}
+				if !reflect.DeepEqual(py.calls, gov.calls) || len(gov.calls) < 2 {
+					t.Fatalf("%s: the CLIs started the agent differently:\n%v\n%v", harness, py.calls, gov.calls)
+				}
+				if resumes && (!strings.Contains(gov.calls[0], option) || strings.Contains(gov.calls[1], option) != inAuth) {
+					t.Errorf("%s, in auth %v: %v", harness, inAuth, gov.calls)
+				}
+				if from := fmt.Sprint(gov.read(t, "state.json")["journey_provenance"]); resumes && !strings.HasPrefix(from, "self-narrated") {
+					t.Errorf("%s: %s", harness, from)
+				}
 			}
 		}
 	}

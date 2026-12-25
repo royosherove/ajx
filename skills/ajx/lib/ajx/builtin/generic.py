@@ -29,7 +29,7 @@ from ..outsearch import ABSENT, NOTES, OutputSearch, names_cr, without_mark
 from ..plugins import names as plugin_names, register
 from .codex import codex_account
 from ..util import check_stop, child_env, context_shell, docker_place, fill_all, docker_client_words, end_of, now, one_line, run_shell, say, whole, write_json
-from ..wrapper_prefix import POSIX, Prefix, code_reader
+from ..wrapper_prefix import POSIX, Prefix, code_reader, text_in_line
 
 
 # ----------------------------------------------------------------------------- auth
@@ -188,6 +188,23 @@ class Declarative(Harness):
                if reader == "script" else "")   # its agent has a terminal, not standard input
         return (f"{reader} reads the task text in [adapters.{self.plugin_name}] {key} as code, so words of the text can run as "
                 f'commands; {own}give it to the agent on standard input (prompt_via = "stdin", without {{prompt}})')
+
+    def prompt_line(self, args=()):
+        """One line on a command in which a shell may read the task text, or ""."""
+        for key in ("execute", "resume"):
+            parts = [self.conf.get(k) for k in (key, "model_args", "effort_args", "clean_args", "no_tools_args")]
+            kind, word = text_in_line([w for part in (*parts, args) if isinstance(part, (list, tuple)) for w in part]) or ("", "")
+            where = f"[adapters.{self.plugin_name}] {key}"
+            if kind == "ssh":
+                return (f"{where} has {one_line(word, 60)} in front of the task text. When it runs ssh, a shell on the other side reads the text, and "
+                        'words of the task can run as commands. The text on standard input ends this line: prompt_via = "stdin", '
+                        "without {prompt}")
+            if kind:
+                return (f"{where} has the task text and other words in one part ({one_line(word, 60)}). When a shell reads this part, words of the "
+                        'task can run as commands. Safe then: the text on standard input (prompt_via = "stdin", without {prompt}), or '
+                        '["bash", "-c", "agent \\"$1\\"", "agent", "{prompt}"]. For an agent that only reads its arguments, "{prompt}" as a '
+                        "part of its own ends this line")
+        return ""
 
     def _model(self, cell):
         """The cell's model where it reaches the command."""
@@ -941,6 +958,29 @@ class HttpCheck(Check):
                 new.add_unredirected_header("Authorization", signin)
             return new
 
+    class _ProxyUnread(Exception):
+        """Names the variable only: urllib's own errors repeat the address, its password too."""
+
+        def __init__(self, variable):
+            super().__init__(f"the proxy address in {variable} cannot be read; write it as "
+                             "http://user:password@host:port, and percent-encode each character of the user name and "
+                             "password that is not a letter, a digit or one of - . _ ~")
+
+    class _Proxy(urllib.request.ProxyHandler):
+        def proxy_open(self, req, proxy, type):
+            if req.host and urllib.request.proxy_bypass(req.host):
+                return None  # super() would read the address first
+            try:
+                kind, _, _, host = urllib.request._parse_proxy(proxy)  # as super() reads it
+                if not host or type == "http" and kind not in (None, "http", "https", "socks4", "socks5", "socks5h"):
+                    raise ValueError
+                http.client.HTTPConnection(urllib.parse.unquote(host))  # reads the port, connects to nothing
+            except (ValueError, http.client.InvalidURL):
+                raise HttpCheck._ProxyUnread(max((name for name, value in os.environ.items()  # the lowercase one wins
+                                                  if value == proxy and name.lower() == f"{type}_proxy"),
+                                                 default=f"{type}_proxy")) from None
+            return super().proxy_open(req, proxy, type)
+
     @staticmethod
     def _request(url):
         """A Request, with the sign-in that the url may hold."""
@@ -960,6 +1000,8 @@ class HttpCheck(Check):
     def _why(url, exc):
         """What went wrong. The error's own text can repeat any piece of the url, cut at any place, so for a url
         with a variable it is not used."""
+        if isinstance(exc, HttpCheck._ProxyUnread):
+            return str(exc)
         if not env_refs(url):
             return f"{type(exc).__name__}: {exc}"
         cause = exc.reason if isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, Exception) else exc
@@ -993,11 +1035,11 @@ class HttpCheck(Check):
                 return super().do_open(Connection, req, **kwargs)
 
         handlers = [type("Http", (Seen, urllib.request.HTTPHandler), {}), type("Https", (Seen, urllib.request.HTTPSHandler), {})]
-        proxies = [urllib.request.ProxyHandler({})] if isolated else []
+        proxies = urllib.request.ProxyHandler({}) if isolated else self._Proxy()
         pattern = check.get("expect_body")
         try:
             request = self._request(resolve(check["url"]))
-            open_url = urllib.request.build_opener(*handlers, self._SameHost(), *proxies).open
+            open_url = urllib.request.build_opener(*handlers, self._SameHost(), proxies).open
         except Exception as exc:  # noqa: BLE001
             status, broke = None, exc
         else:

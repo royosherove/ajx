@@ -2870,10 +2870,14 @@
       ? h("div", { class: "card empty" }, "Nothing has run yet. Review the plan and press ", h("b", { text: "Check and start" }), ".") : null;
   }
 
+  // What a command said when it did not start: a line that holds a command to type starts with two spaces.
+  const said = (text) => String(text).split("\n").map((line) => h("div", { class: line.startsWith("  ") ? "cmd" : null, style: "overflow-wrap:anywhere", text: line.trim() }));
+
   function recoveryBox(s, r, x) {
     return h("div", { class: "warnbox" }, x.why, " ",
       h("button", { disabled: ACTIVE.includes(s.process.state) ? true : null,
                     onclick: () => { if (x.stages !== "extract,measure,render" || confirm(x.confirm || "This calls the reporter model again. Continue?")) actStop("/api/stages", { run: r.id, stages: x.stages }, `${x.label}\u2026`); } }, x.label),
+      x.last_try ? h("div", { class: "small", role: "status", style: "margin:8px 0" }, said(`The last try, ${clock(x.last_try.at)}, ${x.last_try.text}`)) : null,
       x.command ? h("div", { class: "cmd", text: `runs: ${x.command}` }) : null);  // an older server names no command
   }
 
@@ -4198,7 +4202,7 @@
       entries.length ? h("ul", { class: "list journal" }, entries.map((e) => h("li", {},
         h("time", { text: clock(e.at) }),
         h("span", { class: "who " + (e.actor || ""), text: { user: "you", agent: "agent", console: "console", runner: "run", outside: "outside" }[e.actor] || e.actor || "" }),
-        h("span", {}, e.text, e.reply_to_text ? h("span", { class: "tiny muted", style: "display:block", text: `Reply to: ${e.reply_to_text}` }) : null,
+        h("span", {}, e.kind === "job_finished" && e.text.includes("\n") ? said(e.text) : e.text, e.reply_to_text ? h("span", { class: "tiny muted", style: "display:block", text: `Reply to: ${e.reply_to_text}` }) : null,
           e.kind === "message" ? h("span", { class: "badge " + (e.answered ? "good" : "warn"), style: "margin-left:8px",
             text: e.answered ? "answered" : "waiting for your agent" }) : null)))) : h("p", { class: "muted", text: "Nothing yet." }));
     return [h("h1", { text: "Activity" }), h("p", { class: "sub", text: "Everything you, your agent and the console did with this trial. Your agent reads the same list with `ajx console since`." }), composer, journal];

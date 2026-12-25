@@ -327,6 +327,8 @@ def _without_here_documents(text):
 
 
 _INTERPRETER = re.compile(r"python[\d.]*|node|nodejs|bun|perl|ruby|php", re.A)
+# {prompt} alone, or as the value of one option or variable: `--prompt={prompt}`, `TASK={prompt}`
+_OWN_PART = re.compile(r"(?:-*\w[-\w.]*[=:]?|-*)\{prompt\}", re.A)
 _ONE_WORD = re.compile(r"(?: -\S+)*(?: [^-\s]\S*)?(?: -\S+)*", re.A)
 
 
@@ -359,6 +361,18 @@ def code_reader(words, placeholder, stdin=False):
             if found:
                 return name
     return ""
+
+
+def text_in_line(words):
+    """What to say of a command that code_reader lets pass and that can still lead to a shell: ("ssh", the word), ("line",
+    the word that holds other text around {prompt}), or None. No list of programs: whatever runs the word, it is said."""
+    words = [*map(str, words)]
+    for i, word in enumerate(words):
+        if "{prompt}" in word:
+            far = next((w for w in words[:i] if _name(w) in SSH and not re.search("[:=]", w)), None)
+            if far or not _OWN_PART.fullmatch(word):
+                return ("ssh", far) if far else ("line", word)
+    return None
 
 
 def _is_shell(word):

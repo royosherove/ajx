@@ -28,7 +28,8 @@ type Run struct {
 
 	Product, ProductVersion                string
 	Harness, Model, Task, Checks, Reporter string
-	Asked                                  string // the model that was asked for: it counts where Model is not recorded
+	CheckCommands                          []string // the names of the recorded checks that run a command, or a plugin
+	Asked                                  string   // the model that was asked for: it counts where Model is not recorded
 	HarnessVersion, Settings               string
 	Profile, TimeLimit, Permissions        string
 	// Where the worker ran. Image is the image's name; see sameImage.
@@ -98,6 +99,9 @@ func ReadRun(dir string) Run {
 		for _, c := range util.Maps(checks) {
 			lines = append(lines, util.Compact(util.M{"name": c["name"], "type": c["type"], "definition": c["definition"],
 				"scope": c["scope"], "location": c["location"]}))
+			if c["type"] != "file_exists" && c["type"] != "http" {
+				r.CheckCommands = append(r.CheckCommands, util.OrStr(text(c["name"]), "(no name)"))
+			}
 		}
 		if len(lines) != len(checks) {
 			lines = append(lines, util.Compact(checks)) // entries that are not checks still tell two lists apart
@@ -583,7 +587,8 @@ const AttemptsAtOnce = "attempts at once"
 
 // NotCompared is what a compare never looks at, though it can change a result.
 var NotCompared = []string{"the sign-in and its provider", "the spending limit", "the ajx version", "tool versions, system release, processors and memory of the machine",
-	"variables of the shell that started ajx", "your own agent settings and MCP servers", "plugin code and settings that a plugin does not record", "what the command of a wrapper runner reaches"}
+	"variables of the shell that started ajx", "your own agent settings and MCP servers", "plugin code and settings that a plugin does not record", "what the command of a wrapper runner reaches",
+	".git, caches, editor files, other trial files and ajx's own folders in the trial folder"}
 
 // RunnerRest names the settings of a runner that differ between the sides.
 // It gives no value: arguments can hold a secret. known is false when some run

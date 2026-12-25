@@ -113,7 +113,7 @@ func TestCompareJSONContract(t *testing.T) {
 		r["verified"] != "succeeded" || r["harness"] != "codex" || r["model"] != "example-model" || r["product_version"] != "1.2.0" {
 		t.Errorf("run: %v", r)
 	}
-	if util.Compact(doc["not_checked"]) != `["tool permissions","time limit","package caches","kind of machine ajx ran on","reporter","[env] values","worker command","shell_startup","own agent folders","setup and task inputs","files a check can read","starting files"]` {
+	if util.Compact(doc["not_checked"]) != `["tool permissions","time limit","package caches","kind of machine ajx ran on","reporter","[env] values","worker command","shell_startup","own agent folders","setup and task inputs","files in the trial folder","starting files"]` {
 		t.Errorf("not checked: %s", util.Compact(doc["not_checked"]))
 	}
 	if doc["fair"] != nil || len(util.List(doc["differences"])) != 0 || len(util.List(doc["warnings"])) != 0 {
@@ -691,7 +691,7 @@ func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
 	offline(t)
 	out, before, after := exampleRuns(t)
 	_, text, _ := run(t, "compare", before, after)
-	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, skills and agent profile, runner, task text, checks, attempts at once. Not recorded, so not checked: tool permissions, time limit, package caches, kind of machine ajx ran on, reporter, [env] values, worker command, shell_startup, own agent folders, setup and task inputs, files a check can read, starting files.\n") ||
+	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, skills and agent profile, runner, task text, checks as the trial file has them, attempts at once. Not recorded, so not checked: tool permissions, time limit, package caches, kind of machine ajx ran on, reporter, [env] values, worker command, shell_startup, own agent folders, setup and task inputs, files in the trial folder, starting files.\n") ||
 		strings.Contains(text, "Not a fair compare") {
 		t.Errorf("text:\n%s", text)
 	}
@@ -699,7 +699,7 @@ func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
 	editJSON(t, filepath.Join(after, "run.json"), func(doc util.M) { delete(util.MapOr(doc["agent"]), "model_id") })
 	_, text, _ = run(t, "compare", before, after)
 	if !strings.HasPrefix(text, "Not a fair compare: the sides differ in model.\n  model: example-model -> (not recorded)\n") ||
-		!strings.Contains(text, "\nSame on both sides: product, harness, harness version, agent settings, skills and agent profile, runner, task text, checks, attempts at once. Not recorded, so not checked: tool permissions, time limit, package caches, kind of machine ajx ran on, reporter, [env] values, worker command, shell_startup, own agent folders, setup and task inputs, files a check can read, starting files.\n") {
+		!strings.Contains(text, "\nSame on both sides: product, harness, harness version, agent settings, skills and agent profile, runner, task text, checks as the trial file has them, attempts at once. Not recorded, so not checked: tool permissions, time limit, package caches, kind of machine ajx ran on, reporter, [env] values, worker command, shell_startup, own agent folders, setup and task inputs, files in the trial folder, starting files.\n") {
 		t.Errorf("text:\n%s", text)
 	}
 	editJSON(t, filepath.Join(after, "run.json"), func(doc util.M) { util.MapOr(doc["agent"])["model_id"] = "example-model" })
@@ -715,8 +715,8 @@ func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
 	b, a := trial("baseline-codex-r1"), trial("revised-codex-r1")
 	doc := compareJSON(t, 0, b, a)
 	_, text, _ = run(t, "compare", b, a)
-	if doc["fair"] != nil || util.Compact(doc["not_checked"]) != `["harness","tool permissions","time limit","package caches","kind of machine ajx ran on","reporter","[env] values","worker command","shell_startup","own agent folders","setup and task inputs","files a check can read","starting files"]` ||
-		!strings.Contains(text, "\nSame on both sides: product, harness version, model, agent settings, skills and agent profile, runner, task text, checks, attempts at once. Not recorded, so not checked: harness, tool permissions, time limit, package caches, kind of machine ajx ran on, reporter, [env] values, worker command, shell_startup, own agent folders, setup and task inputs, files a check can read, starting files.\n") {
+	if doc["fair"] != nil || util.Compact(doc["not_checked"]) != `["harness","tool permissions","time limit","package caches","kind of machine ajx ran on","reporter","[env] values","worker command","shell_startup","own agent folders","setup and task inputs","files in the trial folder","starting files"]` ||
+		!strings.Contains(text, "\nSame on both sides: product, harness version, model, agent settings, skills and agent profile, runner, task text, checks as the trial file has them, attempts at once. Not recorded, so not checked: harness, tool permissions, time limit, package caches, kind of machine ajx ran on, reporter, [env] values, worker command, shell_startup, own agent folders, setup and task inputs, files in the trial folder, starting files.\n") {
 		t.Errorf("%s\n%s", util.Compact(doc["not_checked"]), text)
 	}
 	// every condition recorded and equal: no second sentence
@@ -727,7 +727,7 @@ func TestCompareTextSaysWhichConditionsAreTheSame(t *testing.T) {
 		})
 	}
 	_, text, _ = run(t, "compare", before, after)
-	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, skills and agent profile, runner, task text, checks, reporter, attempts at once. Not recorded, so not checked: tool permissions, time limit, package caches, kind of machine ajx ran on, [env] values, worker command, shell_startup, own agent folders, setup and task inputs, files a check can read, starting files.\n") {
+	if !strings.Contains(text, "\nSame on both sides: product, harness, harness version, model, agent settings, skills and agent profile, runner, task text, checks as the trial file has them, reporter, attempts at once. Not recorded, so not checked: tool permissions, time limit, package caches, kind of machine ajx ran on, [env] values, worker command, shell_startup, own agent folders, setup and task inputs, files in the trial folder, starting files.\n") {
 		t.Errorf("text:\n%s", text)
 	}
 }
@@ -798,7 +798,7 @@ func TestCompareSeesOtherCheckAndStartingFiles(t *testing.T) {
 		}
 		return dir
 	}
-	const check, start = "files a check can read", "starting files"
+	const check, start = "files in the trial folder", "starting files"
 	base := util.M{"expected.csv": "aaa 3", "fixture/in.txt": "bbb 3"}
 	b := side(before, "fixture", base, nil, nil)
 	for name, c := range map[string]struct {
@@ -921,7 +921,7 @@ func TestCompareSeesOtherSkillsAndSettings(t *testing.T) {
 		"the shell's start files": {func(_, p, _ util.M) {
 			util.MapOr(util.MapOr(util.MapOr(p["cells_contract"])["cells"])["c"])["shell_startup"] = "inherit"
 		}, "shell_startup", ""},
-		"an older ajx made one": {func(_, _, r util.M) { r["adopted_at"] = "2026-01-02T00:00:00.000Z" }, "", "[env] values+worker command+files a check can read+starting files"},
+		"an older ajx made one": {func(_, _, r util.M) { r["adopted_at"] = "2026-01-02T00:00:00.000Z" }, "", "[env] values+worker command+files in the trial folder+starting files"},
 	} {
 		dir := side(c.change)
 		doc := compareJSON(t, 0, b, dir)
@@ -936,7 +936,7 @@ func TestCompareSeesOtherSkillsAndSettings(t *testing.T) {
 		}
 		_, text, _ := run(t, "compare", b, dir)
 		same := strings.Contains(text, "model, agent settings, ")
-		if strings.Join(differ, "+") != c.differ || strings.Join(notChecked, "+") != c.notChecked || (c.differ == "") != (len(differ) == 0) || doc["fair"] != fairness(doc) ||
+		if strings.Join(differ, "+") != c.differ || strings.Join(notChecked, "+") != c.notChecked || (c.differ == "") != (len(differ) == 0) || doc["fair"] != fairness(doc) || strings.HasPrefix(text, "Fair only as far as ajx looked. Not compared: files outside the trial folder") != (doc["fair"] == true) ||
 			same != (c.differ != "skills and agent profile" && c.differ != "own agent folders") {
 			t.Errorf("%s: fair %v, differ %v, not checked %v\n%s", name, doc["fair"], differ, notChecked, text)
 		}
@@ -1007,7 +1007,7 @@ func TestCompareSeesAnotherRunnerOrEnvironment(t *testing.T) {
 		"other images, one digest":     {docker("repo:1"), docker("other@" + id("a")), "image", "", ""},
 		"a tag without id, and an id":  {docker("repo:1"), docker(id("a")), "", "image", ""},
 
-		"the same":      {same, same, "", "", "agent profile, runner, image, network, memory and other limits, mounted folders, package caches, kind of machine ajx ran on, task text, checks, attempts at once, runner settings."},
+		"the same":      {same, same, "", "", "agent profile, runner, image, network, memory and other limits, mounted folders, package caches, kind of machine ajx ran on, task text, checks as the trial file has them, attempts at once, runner settings."},
 		"image":         {same, env(func(r, e util.M) { r["image"], e["image"] = id("b"), util.M{"id": id("b")} }), "image", "", "\n  image: sha256:aaaaaaaaaaaa -> sha256:bbbbbbbbbbbb\n"},
 		"network":       {same, env(func(r, _ util.M) { r["network"] = "bridge" }), "network", "", "\n  network: none -> bridge\n"},
 		"memory":        {same, env(func(r, _ util.M) { r["limits"] = util.M{"cpus": 1.0, "memory_mb": 64} }), "memory and other limits", "", "cpus 1, memory_mb 256 -> cpus 1, memory_mb 64\n"},
@@ -1196,5 +1196,30 @@ func TestCompareCountsTheModelThatWasAskedFor(t *testing.T) {
 	}
 	if doc := compareJSON(t, 1, before, empty); doc["fair"] != nil {
 		t.Errorf("a side without a run: fair %v", doc["fair"])
+	}
+}
+
+// A check can call a script outside the trial folder, which ajx does not look at: such a pair is
+// fair only as far as ajx looked, and the check is named. One without a command reads no such file.
+func TestCompareNamesTheChecksItCannotSeeInto(t *testing.T) {
+	offline(t)
+	_, before, after := exampleRuns(t)
+	const outside = "files outside the trial folder that a command of the trial reads"
+	for _, c := range []struct{ kind, what, same string }{
+		{"shell", outside + " (checks: right)", "checks as the trial file has them"},
+		{"my-plugin", outside + " (checks: right)", "checks as the trial file has them"},
+		{"file_exists", outside, "checks"},
+		{"http", outside, "checks"},
+	} {
+		for _, dir := range []string{before, after} {
+			editJSON(t, filepath.Join(dir, "verify.json"), func(doc util.M) {
+				doc["checks"] = []any{util.M{"name": "right", "type": c.kind, "definition": util.M{"type": c.kind}, "passed": true}}
+			})
+		}
+		list := util.Strings(compareJSON(t, 0, before, after)["not_compared"])
+		_, text, _ := run(t, "compare", before, after)
+		if list[len(list)-1] != c.what || !strings.Contains(text, ", "+c.what+".\n") || !strings.Contains(text, ", "+c.same+", ") {
+			t.Errorf("%s: %v\n%s", c.kind, list, text)
+		}
 	}
 }

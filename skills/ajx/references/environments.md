@@ -572,7 +572,7 @@ The trial's own `[[teardown]]` runs also while an attempt is held, and can delet
 lead elsewhere, AJX cannot tell that from an agent's doing, so it holds the attempt.
 A renewal of the sign-in in its place, or a new `codex login`, is no change; a new API key during a run is.
 While your sign-in is in its place, copies of it are left out of the reports, also when a later command archives a
-workspace that `--keep-workspace` or a stopped run left. A file that AJX cannot read, as one that belongs to root, also one that git ignores, or that
+workspace that a stopped run left, or, with `--stages archive`, one that `--keep-workspace` left. A file that AJX cannot read, as one that belongs to root, also one that git ignores, or that
 has the form of a Codex sign-in that AJX does not know, can be a sign-in too, perhaps the only file of another account. AJX
 does not delete it: the whole workspace stays outside the reports, and the run says where, and what to do to keep the rest. The folders of a report call are then moved out.
 A sample of such a file that lies in your fixture is no reason for that; one that a `[[setup]]` makes is.

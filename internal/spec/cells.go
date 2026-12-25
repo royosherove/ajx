@@ -297,3 +297,27 @@ func CellWarnings(sp M, plan []PlanItem) []string {
 	}
 	return out
 }
+
+// AccountWarnings names cells whose args reach the worker and not the call that
+// resumes its session for its own account of the work. An [adapters.*] agent
+// passes them on, copilot-cli has no such call, and of a plugin ajx cannot tell.
+func AccountWarnings(sp M, plan []PlanItem) (out []string) {
+	var lost groups
+	for _, it := range plan {
+		h, err := HarnessFor(sp, util.S(it.Cell["harness"]))
+		if err != nil || declared(sp, util.S(it.Cell["harness"])) || !shipped(sp, util.S(it.Cell["harness"])) ||
+			!h.Base().CanResume || h.Base().Takes == nil || len(util.List(it.Cell["args"])) == 0 {
+			continue
+		}
+		if auth, err := AuthFor(sp, it.Cell, ""); err == nil && !util.Contains(lost.cells[auth.Base().Profile+"\n"+auth.Name()], util.Str(it.Cell["id"])) {
+			lost.add(auth.Base().Profile+"\n"+auth.Name(), util.Str(it.Cell["id"]))
+		}
+	}
+	for _, key := range lost.order {
+		profile, typ, _ := strings.Cut(key, "\n")
+		out = append(out, fmt.Sprintf("%s: args go to the worker only, not to the call in which the agent then tells how the work went: "+
+			"a model, provider or account that they choose does not hold there. Write a model as model = \"...\" in the cell, and options that choose a provider or an "+
+			"account as args = [...] in [auth.%s] (type = %q): each cell and reporter with that auth gets those", namedCells(lost.cells[key]), profile, typ))
+	}
+	return out
+}

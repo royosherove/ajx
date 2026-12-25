@@ -199,7 +199,7 @@ var (
 	refusalLine = regexp.MustCompile(`^(trial file error|console|locked|stage refused|cleanup unconfirmed|ajx: error): (.+)$`)
 )
 
-// refusal reads a command's log: the reason ajx gave on its last line when it
+// refusal reads a command's log: the reason ajx gave at its end when it
 // refused or failed ("" when it did not), and whether an attempt was touched
 // before that. A run that refuses at once and one that ends well can both be
 // left without an exit code, so the code alone does not tell them apart.
@@ -213,15 +213,15 @@ func refusal(trial string, log any) (reason string, touched bool) {
 		f.Close()
 		touched = attemptLine.Match(head)
 	}
-	for i := len(lines) - 1; i >= 0; i-- {
-		if line := strings.TrimSpace(pstr(lines[i])); line != "" {
-			if m := refusalLine.FindStringSubmatch(line); m != nil {
-				reason = m[2]
+	for i := len(lines) - 1; i >= 0 && !attemptLine.MatchString(pstr(lines[i])); i-- {
+		if m := refusalLine.FindStringSubmatch(strings.TrimSpace(pstr(lines[i]))); m != nil {
+			for _, line := range lines[i+1:] { // a command to type stands on a line of its own
+				m[2] += "\n" + pstr(line)
 			}
-			break
+			return strings.TrimSpace(m[2]), touched
 		}
 	}
-	return reason, touched
+	return "", touched
 }
 
 // verifiedWords is an attempt's verified outcome for a sentence.
@@ -242,6 +242,9 @@ func verifiedWords(run M) string {
 	return util.OrStr(outcome, "not verified") + doubt
 }
 
+// notStarted begins the summary of a command that ajx refused.
+const notStarted = "did not start: "
+
 // jobSummary is what a finished command left behind, in words, rather than its exit code.
 func jobSummary(trial string, job, code, log any) string {
 	reason, touched := refusal(trial, log)
@@ -249,14 +252,14 @@ func jobSummary(trial string, job, code, log any) string {
 		reason = "" // it ended well, whatever its last line looks like
 	}
 	if reason != "" && !touched {
-		return "did not start: " + clip(reason, 1000)
+		return notStarted + reason // whole: a command that is cut does something else
 	}
 	if c, ok := intOf(code); ok && code != nil && reason == "" {
 		switch c {
 		case 130, -2:
 			return "was stopped; the evidence so far is kept"
 		case 2:
-			return "did not start: the trial file has an error (see the log)"
+			return notStarted + "ajx refused it (see the log)"
 		case 3:
 			return "did not start: another ajx run holds this output folder"
 		}
@@ -310,6 +313,31 @@ func jobSummary(trial string, job, code, log any) string {
 		return lead + sep + strings.Join(parts, "; ")
 	}
 	return lead
+}
+
+// lastTries puts beside each button of an attempt why its last try did not start, until another
+// command for the attempt begins or its cleanup ran since.
+func lastTries(runs []M, entries []M) {
+	tries, asked := map[string]M{}, map[int]M{}
+	for _, e := range entries {
+		if e["job"] != "stages" {
+			continue
+		}
+		if e["kind"] == "job_started" {
+			asked[entryN(e)] = e
+			delete(tries, util.S(e["run"]))
+		} else if n, _ := intOf(e["job_n"]); e["kind"] == "job_finished" && asked[n] != nil && strings.HasPrefix(util.S(e["summary"]), notStarted) {
+			tries[util.S(asked[n]["run"])] = M{"stages": asked[n]["stages"], "at": e["at"], "text": e["summary"]}
+		}
+	}
+	for _, r := range runs {
+		try := tries[util.S(r["id"])]
+		for _, x := range util.Maps(r["recovery"]) {
+			if try != nil && x["stages"] == try["stages"] && !slices.ContainsFunc(util.Maps(r["stages"]), func(s M) bool { return util.S(s["at"]) > util.S(try["at"]) }) {
+				x["last_try"] = M{"at": try["at"], "text": try["text"]}
+			}
+		}
+	}
 }
 
 // finishJob records a launched command's end once, whichever process notices first.
