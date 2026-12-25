@@ -4873,6 +4873,7 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
         if problems:
             found.append(f"cell {cell['id']}: {'; '.join(problems)}")
     if begins:   # without early: asked again after [[setup]], in prepare
+        found += [why for why in [specmod.reporter_key_problem(spec, stages)[0]] if why]
         found += [f.text for f in waysback.starting_files(spec) if f.early or f.stops and not spec["setup"]]
     plan = [(c, r) for c, r in specmod.run_plan(spec, only_cells) if only_runs is None or f"{c['id']}-r{r}" in only_runs]
     inside = [text for text in [root_problem(spec, plan)] if text]

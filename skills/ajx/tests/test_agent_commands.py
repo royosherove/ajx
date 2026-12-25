@@ -276,6 +276,35 @@ harness = "{reporter}"
         code, said = self.ajx("validate", trial, ANTHROPIC_API_KEY="made-up", ANTHROPIC_BASE_URL="https://gateway.example")
         self.assertEqual(code, 0, said)   # the shell's address goes along
 
+    def test_the_way_out_keeps_the_key_and_a_run_without_a_report_call_starts(self):
+        own = self.root / "own"
+        (own / ".claude").mkdir(parents=True)
+        settings = own / ".claude" / "settings.json"
+        settings.write_text('{"env": {"ANTHROPIC_BASE_URL": "https://gateway.example", "ANTHROPIC_API_KEY": "of-corp"}}')
+        cell = '[[cells]]\nid = "c"\nharness = "claude-code"\nconfig = "user"\nauth = "inherit"\n'
+        corp = '[auth.corp]\ntype = "anthropic-api"\nenv = { ANTHROPIC_API_KEY = "${CORPKEY}" }\n'
+        env = {"ANTHROPIC_API_KEY": "of-me", "CORPKEY": "of-corp", "HOME": str(own)}
+        trial = self.trial(cell + corp, reporter='claude-code"\nauth = "corp')
+        code, said = self.ajx("validate", trial, **env)
+        self.assertEqual(code, 2, said)
+        self.assertIn('env = { ANTHROPIC_API_KEY = "${CORPKEY}", ANTHROPIC_BASE_URL = "..." }', said)
+        code, said = self.ajx("run", trial, "--stages", "prepare,execute,verify,teardown,normalize", **env)
+        self.assertEqual((code, len(self.calls())), (0, 1), said)
+        self.trial(cell + corp.replace("${CORPKEY}", "of-corp"), reporter='claude-code"\nauth = "corp')
+        said = self.ajx("validate", trial, **env)[1]
+        self.assertIn('ANTHROPIC_API_KEY = "as in [auth.corp]"', said)
+        self.assertNotIn("of-corp", said)
+        self.trial(cell + corp, reporter='claude-code"\nauth = "corp')   # another key than the one for the gateway
+        self.assertEqual(self.ajx("validate", trial, **{**env, "CORPKEY": "of-mine"})[0], 0)
+        gateway = '[auth.gw]\ntype = "anthropic-api"\nenv = { ANTHROPIC_BASE_URL = "https://gateway.example" }\n'
+        settings.write_text('{"env": {"ANTHROPIC_BASE_URL": "https://gateway.example"}}')   # the reporter reads it, or needs no key
+        self.trial(cell.replace("inherit", "gw") + gateway, reporter='claude-code"\nauth = "inherit')
+        self.assertEqual(self.ajx("validate", trial, **env)[0], 0)
+        settings.write_text('{"env": {"CLAUDE_CODE_USE_BEDROCK": "1"}}')
+        self.assertEqual(self.ajx("validate", trial, **env)[0], 0)
+        settings.unlink()
+        self.assertIn("for the worker only", self.ajx("validate", trial, **env)[1])
+
     def test_another_reporter_takes_over_until_one_has_reported(self):
         cells = '[[cells]]\nid = "c"\nharness = "kiro-cli"\n'
         self.trial(cells)

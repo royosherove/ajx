@@ -43,7 +43,7 @@ def _reporter_ctx(spec, run_dir, stage):
             "environment": None, "agent_configuration": None}
     from . import spec as specmod
     auth = specmod.auth_for(spec, cell)
-    if why := specmod.reporter_key_problem(spec, cell, auth):
+    if why := specmod.reporter_key_problem(spec)[0]:
         raise RuntimeError(why)
     runner = plugins.get("runner", "local")()
     scratch = Path(run_dir) / f"{stage}.reporter"

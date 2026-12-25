@@ -139,7 +139,7 @@ func reporterCtx(goCtx context.Context, sp M, runDir, stage string) (*plugin.Ctx
 	if err != nil {
 		return nil, nil, err
 	}
-	if why := spec.ReporterKeyProblem(sp, cell, auth); why != "" {
+	if why, _ := spec.ReporterKeyProblem(sp, nil); why != "" {
 		return nil, nil, errors.New(why)
 	}
 	scratch := filepath.Join(runDir, stage+".reporter")
