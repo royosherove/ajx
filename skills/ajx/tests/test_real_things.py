@@ -28,13 +28,13 @@ class RealThingsTests(unittest.TestCase):
                 for name, text in case.get("files", {}).items():
                     (root / "proj" / name).parent.mkdir(parents=True, exist_ok=True)
                     (root / "proj" / name).write_text(text)
-                env = {name: "" for name in os.environ if any(re.fullmatch(v["name"], name) for v in real_things.LIST["variables"])}
+                env = {name: "" for name in os.environ if any(re.search(v["name"], name) for v in real_things.LIST["variables"])}
                 env.update({name: value.replace("@P@", str(root / "proj")) for name, value in case.get("env", {}).items()})
                 commands = lambda key, location: [{"type": "shell", "run": run, "location": location} for run in case.get(key, [])]  # noqa: E731
                 cell = {"id": "a", "harness": "sh1", **case.get("cell", {})}
                 spec = {"path": str(root / "trial/trial.toml"), "task": {"fixture_dir": str(root / "proj"), "prompt_text": case.get("prompt", "")},
                         "env": case.get("set", {}), "setup": commands("setup", "environment"), "preflight": [], "teardown": [],
-                        "verify": commands("verify", case.get("location", "host")), "adapters": {"sh1": {"execute": ["sh"]}},
+                        "verify": commands("verify", case.get("location", "host")), "adapters": {"sh1": {"execute": ["sh"]}, **case.get("adapters", {})},
                         "environments": {"box": {"backend": "container"}},
                         "trial": {"output_dir": str(root / "trial/ajx-reports"), "workspace_root": str(root / "all")}}
                 with mock.patch.dict(os.environ, env):

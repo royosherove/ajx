@@ -21,7 +21,7 @@ func TestWhatLeadsToRealThingsIsToldInOneWarning(t *testing.T) {
 		Cases []struct {
 			Name, Prompt, Location string
 			Files, Env             map[string]string
-			Set, Cell              M
+			Set, Cell, Adapters    M
 			Setup, Verify, Says    []string
 		}
 	}
@@ -32,8 +32,8 @@ func TestWhatLeadsToRealThingsIsToldInOneWarning(t *testing.T) {
 		t.Run(c.Name, func(t *testing.T) {
 			root := Resolve(t.TempDir())
 			for name := range util.Environ() {
-				for _, v := range readRealList().Variables {
-					if matches("^(?:"+v.Name+")$", name) {
+				for _, v := range realThings().Variables {
+					if v.Name.MatchString(name) {
 						t.Setenv(name, "")
 					}
 				}
@@ -62,9 +62,11 @@ func TestWhatLeadsToRealThingsIsToldInOneWarning(t *testing.T) {
 			}
 			cell := M{"id": "a", "harness": "sh1"}
 			maps.Copy(cell, c.Cell)
+			adapters := M{"sh1": M{"execute": []any{"sh"}}}
+			maps.Copy(adapters, c.Adapters)
 			sp := M{"path": root + "/trial/trial.toml", "task": M{"fixture_dir": root + "/proj", "prompt_text": c.Prompt}, "env": util.MapOr(c.Set),
 				"setup": commands(c.Setup, "environment"), "preflight": []any{}, "verify": commands(c.Verify, util.OrStr(c.Location, "host")), "teardown": []any{},
-				"adapters": M{"sh1": M{"execute": []any{"sh"}}}, "environments": M{"box": M{"backend": "container"}},
+				"adapters": adapters, "environments": M{"box": M{"backend": "container"}},
 				"trial": M{"output_dir": root + "/trial/ajx-reports", "workspace_root": root + "/all"}}
 			said := RealThings(sp, []PlanItem{{Cell: cell, Rep: 1}, {Cell: cell, Rep: 2}})
 			if len(said) != min(len(c.Says), 1) {
