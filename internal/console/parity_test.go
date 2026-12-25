@@ -362,6 +362,8 @@ func TestReadyToStartMatchesPython(t *testing.T) {
 		{"never checked", withChecks, nil, false},
 		{"checked", withChecks, check("ready", sha, []any{}, []any{}), true},
 		{"warnings", withChecks, check("ready", sha, []any{}, []any{"first “warning”", "second"}), false},
+		{"a note", withChecks, M{"status": "ready", "plan": sha, "warnings": []any{"a note"}, "notes": []any{"a note"}}, true},
+		{"a note and a warning", withChecks, M{"status": "ready", "plan": sha, "warnings": []any{"a warning", "a note"}, "notes": []any{"a note"}}, false},
 		{"failed", withChecks, check("not_ready", sha, []any{"doctor: NOT READY", 5}, []any{"ignored"}), false},
 		{"failed, no problems", withChecks, check("not_ready", sha, nil, nil), false},
 		{"checking", withChecks, check("checking", sha, nil, nil), false},

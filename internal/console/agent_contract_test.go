@@ -124,6 +124,11 @@ func TestAgentViewSaysWhetherTheTrialIsReadyToStart(t *testing.T) {
 	if p["ready_to_start"] != true || reasons(p) != "[]" {
 		t.Fatalf("checked trial: %v", p)
 	}
+	ready["warnings"], ready["notes"] = []any{"on this machine, not in the container"}, []any{"on this machine, not in the container"}
+	writeJSONFile(t, readinessPath(d.trial), ready)
+	if p, _ = plan(); p["ready_to_start"] != true || reasons(p) != "[]" {
+		t.Fatalf("a note is no reason: %v", p)
+	}
 	ready["warnings"] = []any{"task prompt still holds the placeholder text from ajx init"}
 	writeJSONFile(t, readinessPath(d.trial), ready)
 	p, _ = plan()

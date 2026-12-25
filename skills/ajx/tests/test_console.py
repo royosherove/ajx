@@ -1335,6 +1335,8 @@ class SettingsAndErrorsTest(DemoCase):
         self.assertEqual((plan()["ready_to_start"], plan()["not_ready"]), (True, []))
         write_json(console._readiness_path(self.trial), {**ready, "warnings": ["task prompt still holds the placeholder"]})
         self.assertEqual(plan()["not_ready"], ["Warning from the last check: task prompt still holds the placeholder"])
+        write_json(console._readiness_path(self.trial), {**ready, "warnings": ["on this machine"], "notes": ["on this machine"]})
+        self.assertEqual((plan()["ready_to_start"], plan()["not_ready"]), (True, []))   # a note is no reason
         write_json(console._readiness_path(self.trial), {**ready, "status": "not_ready", "problems": ["a", "b"]})
         self.assertEqual(plan()["not_ready"], ["The last setup check failed: a; b"])
         write_json(console._readiness_path(self.trial), {**ready, "status": "not_ready"})

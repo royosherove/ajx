@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -856,7 +857,7 @@ func startReadiness(sp M, loadErr string, complete bool, ready, process, output 
 	// are shown, each clipped, so the answer stays short.
 	words := func(key string) (shown []string, more int) {
 		for _, item := range util.List(ready[key]) {
-			if word, ok := item.(string); !ok {
+			if word, ok := item.(string); !ok || slices.Contains(util.List(ready["notes"]), item) { // a note is no reason
 				continue
 			} else if len(shown) < 10 {
 				shown = append(shown, clip(word, 200))
