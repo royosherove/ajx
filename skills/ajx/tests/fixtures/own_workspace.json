@@ -293,13 +293,13 @@
   },
   {
    "name": "hooks of the main checkout that the worktree has not, with a comment behind the path",
-   "make": "git init -q repo && cd repo && echo one > app.txt && git add . && git commit -qm one && mkdir .githooks && ln -s ../.. .githooks/up && echo gone > .githooks/shut && chmod 0 .githooks/shut && printf '#!/bin/sh\\nexit 1\\n' > .githooks/pre-commit && chmod +x .githooks/pre-commit && printf '[core]\\n\\thooksPath = \"%s\" # mine\\n' \"$PWD/.githooks\" >> .git/config && git worktree add -q ../wt -b w",
-   "fixture": "wt",
+   "make": "git init -q repo && cd repo && echo one > app.txt && git add . && git commit -qm one && mkdir .githooks && ln -s ../.. .githooks/up && mkdir tl && echo exit 1 > tl/c && ln -s ../tl .githooks/lib && echo gone > .githooks/shut && chmod 0 .githooks/shut && printf '#!/bin/sh\\n. \"$(dirname \"$0\")/lib/c\"\\n' > .githooks/pre-commit && chmod +x .githooks/pre-commit && chmod 444 .git/info/exclude && printf '[core]\\n\\thooksPath = \"%s\" # mine\\n' \"$PWD/.githooks\" >> .git/config && git worktree add -q ../par/wt -b w",
+   "fixture": "par",
    "persons": [
     "repo",
-    "wt"
+    "par/wt"
    ],
-   "work": "! git commit -q --allow-empty -m x && test -z \"$(git status --porcelain)\" && echo x > \"$(git rev-parse --git-path hooks)/pre-commit\""
+   "work": "cd wt && test -e .githooks/lib/c && ! git commit -q --allow-empty -m x && test -z \"$(git status --porcelain)\" && echo x > \"$(git rev-parse --git-path hooks)/pre-commit\""
   },
   {
    "name": "hooks in a folder of another repository stay",
