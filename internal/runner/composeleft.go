@@ -138,6 +138,9 @@ func (r *Run) composeLeft(ctx *plugin.Ctx) (left string, answered bool) {
 		homes = util.Strings(r.State["earlier_workspaces"])
 	}
 	saved := ""
+	if r.olderCompose() && !r.afterArchive() {
+		homes = append(homes, util.S(r.paths()["workspace"]))
+	}
 	if r.afterArchive() {
 		saved = resolvePath(util.S(r.archived()["workspace"]))
 		homes = append(homes, util.S(r.paths()["workspace"]))
@@ -181,6 +184,13 @@ func (r *Run) composeLeft(ctx *plugin.Ctx) (left string, answered bool) {
 			"; others can use that project too, so look before you remove them, then run the teardown again", true
 	}
 	return "", true
+}
+
+// olderCompose: an older ajx began this attempt. Its commands had no spec.OwnCompose, so their project
+// can have had another name.
+func (r *Run) olderCompose() bool {
+	_, known := r.State["compose_project"]
+	return !known && r.Ctx().Env[spec.ComposeName] == strings.ToLower(filepath.Base(util.S(r.paths()["workspace"])))
 }
 
 func hasComposeFile(folder string) bool {

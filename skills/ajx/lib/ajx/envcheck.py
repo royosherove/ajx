@@ -27,7 +27,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import erroroutput, known_values, owncopy, ownvars, plugins, spec as specmod
+from . import compose_name, erroroutput, known_values, owncopy, ownvars, plugins, spec as specmod
 from .auth_lines import ANSI, PASSED_TEST, auth_errors_of, auth_lines_seen, check_auth_errors_of
 from .base import AWS_CREDENTIAL_ENV, Auth, excerpt, for_agent, probe_failure, unchecked_probe
 from .util import child_env, env_name_matches, run_shell
@@ -186,10 +186,16 @@ def scratch_workspace(spec, tmp):
     return ws
 
 
+def own_compose(spec, cell, env):
+    """compose_name.own for doctor. The name is the same each time: a preflight finds what it left."""
+    compose_name.own(spec, cell, env, "ajx-doctor-" + hashlib.sha256(os.path.realpath(spec.get("path") or ".").encode()).hexdigest()[:8])
+
+
 def placeholder_ctx(spec, cell, auth, runner, tmp):
     """A full run ctx (see base.py) for doctor/validate, pointing at scratch dirs instead of a run."""
     tmp = Path(tmp)
     env = {**specmod.worker_env(spec, cell, auth), RUN_TOKEN_VAR: "doctor"}
+    own_compose(spec, cell, env)
     unset = list(auth.unset())
     if not specmod.environment_for(spec, cell) and cell.get("shell_startup") == "skip":
         quiet = tmp / "no-shell-startup"

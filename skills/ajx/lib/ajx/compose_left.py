@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 
-from . import first_place, util
+from . import compose_name, first_place, util
 from .spec import _inside
 
 SAYS_DOCKER = re.compile(r"(?a)\b(docker|compose)\b")
@@ -26,9 +26,15 @@ def after_archive(run):
                 and (not run.environment_profile or run.environment_profile["backend"] == "local"))
 
 
-def _trial_says(run, it, *keys):
+def trial_says(run, it, *keys):
     """One of these commands of the trial speaks of it. shortcut: a script behind a command is not read."""
     return any(it.search(cmd.get("run") or "") for key in keys for cmd in run.spec.get(key) or [])
+
+
+def older(run, ctx):
+    """An older ajx began this attempt. Its commands had no compose_name.own, so their project can have had another name."""
+    return "compose_project" not in run.state and (
+        (ctx.get("env") or {}).get(compose_name.NAME) == os.path.basename((run.state.get("paths") or {}).get("workspace") or "").lower())
 
 
 def _has_compose_file(folder):
@@ -45,7 +51,7 @@ def docker_doubt(run, check, ctx):
         return False
     argv = ((run.spec.get("adapters") or {}).get(run.cell.get("harness")) or {}).get("execute") or []
     worker = " ".join(map(str, argv)) if isinstance(argv, list) else ""
-    return bool(SAYS_DOCKER.search(worker)) or _trial_says(run, SAYS_DOCKER, "setup", "preflight", "verify", "teardown")
+    return bool(SAYS_DOCKER.search(worker)) or trial_says(run, SAYS_DOCKER, "setup", "preflight", "verify", "teardown")
 
 
 CONTAINERS = ("ps", "-a", "--filter", f"label={_PROJECT}", "--format", f'{{{{.Label "{_PROJECT}"}}}} {{{{.Label "{_PROJECT}.working_dir"}}}}')
@@ -109,6 +115,8 @@ def left(run, ctx):
     homes, saved = [], ""
     if not run.environment_profile or run.environment_profile["backend"] == "local":
         homes = list(run.state.get("earlier_workspaces") or ())
+    if older(run, ctx) and not after_archive(run):
+        homes.append(run.state["paths"]["workspace"])
     if after_archive(run):
         homes.append(run.state["paths"]["workspace"])
         saved = os.path.realpath(run.state["archived"]["workspace"])
@@ -135,7 +143,7 @@ def left(run, ctx):
         if of_home(lines, [home])[0] + nets + vols:
             remove.append(f"`docker compose -p {project} down -v`")
     if not answered:
-        speaks = _trial_says(run, SAYS_COMPOSE, "teardown") or docker and _has_compose_file(ctx["workspace"])
+        speaks = trial_says(run, SAYS_COMPOSE, "teardown") or docker and _has_compose_file(ctx["workspace"])
         return ("docker did not answer, so ajx cannot tell whether all that docker compose made is gone; run the teardown again when "
                 "docker answers, or look yourself and then add --cleaned-by-hand") if speaks else "", False
     if remove:
