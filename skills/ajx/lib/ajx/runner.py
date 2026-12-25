@@ -4813,7 +4813,7 @@ def _prepared_inside(spec, plan):
         run_id = f"{cell['id']}-r{rep}"
         state, prepare, execute, _ = _stages_of(spec, run_id)
         if state and "compose_project" not in state:
-            with suppress(TypeError, AttributeError):   # a damaged record is refused by itself
+            with suppress(ValueError, TypeError, AttributeError):   # a damaged record is refused by itself
                 warnings += filter(None, [compose_left.older_checks(Run(spec, cell, rep, None, read_only=True))])
         if prepare == "done" and not _has_begun(spec, state, prepare, execute):
             text, stop = root_inside.prepared_inside(spec, specmod.environment_for(spec, cell), run_id,
