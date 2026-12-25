@@ -313,6 +313,18 @@ func AccountWarnings(sp M, plan []PlanItem) (out []string) {
 			lost.add(auth.Base().Profile+"\n"+auth.Name(), util.Str(it.Cell["id"]))
 		}
 	}
+	_, file := ReporterKeyProblem(sp, nil)
+	unread := []string{file}
+	for _, it := range plan {
+		_, file := keyProblem(sp, it.Cell)
+		unread = append(unread, file)
+	}
+	for _, file := range util.Uniq(unread) {
+		if file == "" {
+			continue
+		}
+		out = append(out, "ajx cannot read your own settings in "+file+", so it cannot tell whether they name another address for the key of this trial")
+	}
 	for _, key := range lost.order {
 		profile, typ, _ := strings.Cut(key, "\n")
 		out = append(out, fmt.Sprintf("%s: args go to the worker only, not to the call in which the agent then tells how the work went: "+

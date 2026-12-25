@@ -202,6 +202,130 @@ harness = "{reporter}"
                 codex.narrate(ctx, "tell")
             self.assertEqual(run.call_count, 1)
 
+    def test_a_reporters_key_goes_nowhere_but_to_its_own_address(self):
+        cell = '[[cells]]\nid = "c"\nharness = "{0}"\nconfig = "user"\nauth = "inherit"\n{1}\n'
+        table = '[auth.report]\ntype = "{}"\nenv = {{ {} = "https://gateway.example/v1" }}\n'
+        corp = 'model_provider = "corp"\n[model_providers.corp]\nbase_url = "https://gateway.example/v1"\n'
+        claude = json.dumps({"env": {"ANTHROPIC_BASE_URL": "https://gateway.example/v1"}})
+        own_key = json.dumps({"env": {"ANTHROPIC_BASE_URL": "https://gateway.example/v1", "ANTHROPIC_AUTH_TOKEN": "another"}})
+        env = {"OPENAI_API_KEY": "made-up", "ANTHROPIC_API_KEY": "made-up", "HOME": str(self.root / "own")}
+        reads = "this agent does not read that file"
+        for agent, kind, variable, file, text, says in (
+                ("codex", "openai-api", "OPENAI_BASE_URL", ".codex/config.toml", corp + 'env_key = "OPENAI_API_KEY"\n', "model_provider in ~/"),
+                ("codex", "openai-api", "OPENAI_BASE_URL", ".codex/config.toml", corp + "requires_openai_auth = true\n", reads),
+                ("codex", "openai-api", "OPENAI_BASE_URL", ".codex/config.toml", 'openai_base_url = "https://gateway.example/v1"\n', "openai_base_url in ~/"),
+                ("codex", "openai-api", "OPENAI_BASE_URL", ".codex/config.toml", 'profile = "p"\n[profiles.p]\n' + corp + 'env_key = "OPENAI_API_KEY"\n', reads),
+                ("codex", "openai-api", "OPENAI_BASE_URL", ".codex/config.toml", corp + 'env_key = "CORP_KEY"\n', ""),
+                ("codex", "openai-api", "OPENAI_BASE_URL", ".codex/config.toml", 'model = "gpt"\nmodel_providers = 3\n', ""),
+                ("codex", "openai-api", "OPENAI_BASE_URL", ".codex/config.toml", 'openai_base_url = "https://api.openai.com/v1"\n', ""),
+                ("codex", "openai-api", "OPENAI_BASE_URL", ".codex/config.toml", "secret = = made", None),
+                ("claude-code", "anthropic-api", "ANTHROPIC_BASE_URL", ".claude/settings.json", claude, "ANTHROPIC_BASE_URL in ~/"),
+                ("claude-code", "anthropic-api", "ANTHROPIC_BASE_URL", ".claude/settings.json", own_key, ""),
+                ("claude-code", "anthropic-api", "ANTHROPIC_BASE_URL", ".claude/settings.json", "[]", ""),
+                ("claude-code", "anthropic-api", "ANTHROPIC_BASE_URL", ".claude/settings.json", '{"env": made', None)):
+            with self.subTest(agent=agent, text=text):
+                shutil.rmtree(self.root / "own", ignore_errors=True)
+                settings = self.root / "own" / file
+                settings.parent.mkdir(parents=True)
+                settings.write_text(text)
+                trial = self.trial(cell.format(agent, ""), reporter=f'{agent}"\nauth = "{kind}')
+                code, said = self.ajx("validate", trial, **env)
+                self.assertNotIn("gateway.example", said)
+                self.assertNotIn("made", said.replace(str(trial), ""))
+                self.assertEqual("ajx cannot read your own settings in ~/" in said, says is None, said)
+                self.assertEqual((code, reads in said), (2, True) if says else (0, False), said)
+                self.assertIn(says or "", said)
+                if says and says != reads:
+                    code, said = self.ajx("run", trial, **env)
+                    self.assertEqual((code, self.calls()), (2, []), said)
+                    trial = self.trial(cell.format(agent, table.format(kind, variable)), reporter=f'{agent}"\nauth = "report')
+                    code, said = self.ajx("run", trial, "--no-synthesis", **env)
+                    report = self.calls()[-1]
+                    self.assertTrue(code == 0 and report["reports"] and variable in report["env"], said)
+                    self.assertEqual("openai_base_url=" in " ".join(report["argv"]), agent == "codex")
+                    shutil.rmtree(trial.parent / "out")
+
+    def test_a_finished_attempt_gets_its_report_by_the_way_out(self):
+        own = self.root / "own"
+        cell = '[[cells]]\nid = "c"\nharness = "claude-code"\nconfig = "user"\nauth = "anthropic-api"\n'
+        env = {"ANTHROPIC_API_KEY": "made-up", "HOME": str(own)}
+        trial = self.trial(cell, reporter='claude-code"\nauth = "anthropic-api')
+        code, said = self.ajx("run", trial, "--stages", "prepare,execute,verify,teardown,normalize,narrate", **env)
+        self.assertEqual((code, len(self.calls())), (0, 2), said)
+        (own / ".claude").mkdir(parents=True)
+        (own / ".claude" / "settings.json").write_text('{"env": {"ANTHROPIC_BASE_URL": "https://gateway.example"}}')
+        said = self.ajx("run", trial, "--no-synthesis", **env)[1]
+        self.assertIn("this agent does not read that file", said)
+        self.assertEqual(self.calls(), [])
+        for auth, table in (("inherit", ""), ("report", '[auth.report]\ntype = "anthropic-api"\nenv = { ANTHROPIC_BASE_URL = "https://gateway.example" }\n')):
+            self.trial(cell + table, reporter=f'claude-code"\nauth = "{auth}')
+            shutil.copytree(trial.parent / "out", self.root / "kept", dirs_exist_ok=True)
+            code, said = self.ajx("run", trial, "--no-synthesis", **env)
+            self.assertEqual((code, [call["reports"] for call in self.calls()]), (0, [True]), said)
+            shutil.rmtree(trial.parent / "out")
+            shutil.copytree(self.root / "kept", trial.parent / "out")
+
+    def test_the_reporter_does_not_get_the_key_of_a_worker_with_another_address(self):
+        cell = '[[cells]]\nid = "c"\nharness = "claude-code"\nauth = "anthropic-api"\n'
+        for more, key, stopped in (('[env]\nANTHROPIC_BASE_URL = "https://gateway.example"\n', "made-up", True),
+                                   ('[env]\nANTHROPIC_BASE_URL = "https://gateway.example"\nANTHROPIC_API_KEY = "of-the-gateway"\n', "made-up", False),
+                                   ('[env]\nANTHROPIC_BASE_URL = "https://api.anthropic.com"\n', "made-up", False), ("", "made-up", False)):
+            trial = self.trial(cell + more, reporter='claude-code"\nauth = "anthropic-api')
+            code, said = self.ajx("validate", trial, ANTHROPIC_API_KEY=key)
+            self.assertEqual((code, "for the worker only" in said), (2, True) if stopped else (0, False), said)
+        code, said = self.ajx("validate", trial, ANTHROPIC_API_KEY="made-up", ANTHROPIC_BASE_URL="https://gateway.example")
+        self.assertEqual(code, 0, said)   # the shell's address goes along
+
+    def test_the_way_out_keeps_the_key_and_a_run_without_a_report_call_starts(self):
+        own = self.root / "own"
+        (own / ".claude").mkdir(parents=True)
+        settings = own / ".claude" / "settings.json"
+        settings.write_text('{"env": {"ANTHROPIC_BASE_URL": "https://gateway.example", "ANTHROPIC_API_KEY": "of-corp"}}')
+        cell = '[[cells]]\nid = "c"\nharness = "claude-code"\nconfig = "user"\nauth = "inherit"\n'
+        corp = '[auth.corp]\ntype = "anthropic-api"\nenv = { ANTHROPIC_API_KEY = "${CORPKEY}" }\n'
+        env = {"ANTHROPIC_API_KEY": "of-me", "CORPKEY": "of-corp", "HOME": str(own)}
+        trial = self.trial(cell + corp, reporter='claude-code"\nauth = "corp')
+        code, said = self.ajx("validate", trial, **env)
+        self.assertEqual(code, 2, said)
+        self.assertIn('[auth.report] as a copy of [auth.corp] with ANTHROPIC_BASE_URL = "..." added to its env', said)
+        code, said = self.ajx("run", trial, "--stages", "prepare,execute,verify,teardown,normalize", **env)
+        self.assertEqual((code, len(self.calls())), (0, 1), said)
+        self.trial(cell + corp.replace("${CORPKEY}", "of-corp"), reporter='claude-code"\nauth = "corp')
+        said = self.ajx("validate", trial, **env)[1]
+        self.assertIn("as a copy of [auth.corp]", said)
+        self.assertNotIn("of-corp", said)
+        self.trial(cell + corp, reporter='claude-code"\nauth = "corp')   # another key than the one for the gateway
+        self.assertEqual(self.ajx("validate", trial, **{**env, "CORPKEY": "of-mine"})[0], 0)
+        gateway = '[auth.gw]\ntype = "anthropic-api"\nenv = { ANTHROPIC_BASE_URL = "https://gateway.example" }\n'
+        settings.write_text('{"env": {"ANTHROPIC_BASE_URL": "https://gateway.example"}}')   # the reporter reads it, or needs no key
+        self.trial(cell.replace("inherit", "gw") + gateway, reporter='claude-code"\nauth = "inherit')
+        self.assertEqual(self.ajx("validate", trial, **env)[0], 0)
+        settings.write_text('{"env": {"CLAUDE_CODE_USE_BEDROCK": "1"}}')
+        self.assertEqual(self.ajx("validate", trial, **env)[0], 0)
+        settings.write_text('{"env": {"ANTHROPIC_API_KEY": "another of mine"}}')   # it wins over the shell's, for both of them
+        self.assertEqual(self.ajx("validate", trial, **env)[0], 2)
+        self.trial(cell.replace("inherit", "gw").replace('"user"', '"clean"') + gateway, reporter='claude-code"\nauth = "inherit')
+        self.assertEqual(self.ajx("validate", trial, **env)[0], 0)   # a clean worker has the shell's
+        for text in ('{"env": ', "{}"):
+            settings.write_text(text)
+            self.assertIn("for the worker only", self.ajx("validate", trial, **env)[1])
+        settings.write_text('{"env": {"ANTHROPIC_API_KEY": "of-corp"}}')   # worker and reporter take it from there
+        self.trial(cell + '[env]\nANTHROPIC_BASE_URL = "https://gateway.example"\n', reporter='claude-code"\nauth = "inherit')
+        self.assertIn("for the worker only", self.ajx("validate", trial, HOME=str(own))[1])
+        (own / ".codex").mkdir()
+        config, corp = own / ".codex" / "config.toml", corp.replace("anthropic-api", "openai-api").replace("ANTHROPIC", "OPENAI")
+        self.trial(cell.replace("claude-code", "codex") + corp, reporter='codex"\nauth = "corp')
+        config.write_text('model_provider = "corp"\n[model_providers.corp]\nbase_url = "https://gateway.example"\nenv_key = "CORPKEY"\n'
+                          "requires_openai_auth = true\n")
+        self.assertIn("model_provider in ~/", self.ajx("validate", trial, OPENAI_API_KEY="of-me", **env)[1])
+        config.write_text('openai_base_url = "https://gateway.example"\n')
+        self.assertEqual(self.ajx("validate", trial, OPENAI_API_KEY="of-me", **env)[0], 0)
+        self.assertEqual(self.ajx("validate", trial, OPENAI_API_KEY="of-corp", **env)[0], 2)
+        (own / ".codex" / "auth.json").write_text('{"tokens": {}}')   # that address gets the saved sign-in, not this key
+        self.assertEqual(self.ajx("validate", trial, OPENAI_API_KEY="of-corp", **env)[0], 0)
+        (own / ".codex" / "auth.json").write_text('{"OPENAI_API_KEY": "of-corp"}')
+        self.assertIn("openai_base_url in ~/", self.ajx("validate", trial, OPENAI_API_KEY="of-me", **env)[1])
+
     def test_another_reporter_takes_over_until_one_has_reported(self):
         cells = '[[cells]]\nid = "c"\nharness = "kiro-cli"\n'
         self.trial(cells)
