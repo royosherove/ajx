@@ -127,6 +127,12 @@ func noteCut(cut []Stray) {
 	}
 }
 
+func (l *Leftover) cutByEndNow() []Stray {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.cut
+}
+
 // killSession sends KILL to what still runs of the command (session.go says how
 // that is found) and gives their numbers. The session's number belongs to nobody
 // else as long as it has a member. EndNow and its wait ask within moments of each
@@ -145,7 +151,10 @@ func (l *Leftover) killSession() (left []string) {
 		return nil
 	}
 	members, refused := sessionMembers(l.pid, true)
-	noteCut(cutDocker(append(slices.Collect(maps.Keys(members)), refused...)))
+	if len(l.cut) == 0 {
+		l.cut = cutDocker(append(slices.Collect(maps.Keys(members)), refused...))
+		noteCut(l.cut)
+	}
 	for pid, m := range members {
 		_ = m.send(syscall.SIGKILL)
 		m.release()

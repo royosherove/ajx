@@ -1466,7 +1466,9 @@ func (r *Run) noteStray(s util.Stray) {
 // container: it is forgotten when the record of an earlier cleanup named it, because the
 // person was told there to look before they repeat that.
 func (r *Run) strays() []any {
-	if r.told == nil {
+	if r.told == nil && util.Get(r.State, "teardown", "status") == "unfinished" { // cut itself: this one tells it
+		r.told = []string{""}
+	} else if r.told == nil {
 		r.told = slices.DeleteFunc(util.Strings(util.Get(r.State, "teardown", "still_running")), func(name string) bool { return slices.Contains(r.cut, name) })
 		r.told = append(r.told, "")
 	}

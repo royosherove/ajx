@@ -411,6 +411,7 @@ func (t *tailWriter) String() string {
 // is kept.
 type Leftover struct {
 	pid   int
+	cut   []Stray // what killSession says of a container
 	mu    sync.Mutex
 	empty bool
 	over  bool
@@ -600,6 +601,9 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 		interrupted = true
 		strays = EndCommand(cmd.Process.Pid)
 		<-done
+	}
+	if len(strays) == 0 {
+		strays = rest.cutByEndNow()
 	}
 	for _, s := range strays { // first: what EndNow leaves on record is all that status can tell
 		if o.Stray != nil {

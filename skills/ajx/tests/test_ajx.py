@@ -23,7 +23,7 @@ sys.path.insert(0, str(HERE.parent / "lib"))
 
 import _guard  # noqa: E402
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables)
-from ajx import base, console, envcheck, evidence, mdlite, plugins, render, runner, spec as specmod  # noqa: E402
+from ajx import base, console, envcheck, evidence, leftover, mdlite, plugins, render, runner, spec as specmod  # noqa: E402
 from ajx.base import Harness, empty_telemetry, tool_event, text_event, finish_tool, unchecked_probe  # noqa: E402
 from ajx.util import now, read_json, write_json  # noqa: E402
 
@@ -593,6 +593,12 @@ harness = "fake"
             run.ctx()["stray"]({"pid": 0, "id": "", "name": "a container of `docker run`"})
             run.go()
             self.assertEqual((run.state["teardown"]["status"], run.state["teardown"]["still_running"]), ("failed", ["a container of `docker run`"]))
+            state = json.loads(json.dumps(run.state))
+            state["teardown"]["status"], state["stages"]["teardown"]["status"] = "unfinished", "running"
+            self.assertIn("a container of `docker run` may still run", leftover.cleanup_owed(run.run_dir, state))
+            killed = runner.Run(spec, spec["cells"][0], 1, [].append)   # in its cleanup: nobody was told
+            killed.state["teardown"]["status"] = "unfinished"
+            self.assertEqual(killed._strays(), ["a container of `docker run`"])
             again = runner.Run(spec, spec["cells"][0], 1, [].append)   # the person looked
             again.go()
             self.assertEqual(again.state["teardown"]["status"], "ok")

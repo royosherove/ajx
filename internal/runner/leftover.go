@@ -34,7 +34,7 @@ func CleanupOwed(runDir string, state M) string {
 		owed = append(owed, "no finished teardown is on record")
 	}
 	for _, s := range util.Maps(state["still_running"]) {
-		if util.Map(state["teardown"]) == nil && due("teardown") && util.Int(s["pid"], 0) == 0 { // a container that no record of a cleanup names: noteStray
+		if (!finished || util.Map(state["teardown"]) == nil) && util.Int(s["pid"], 0) == 0 { // a container (noteStray), else the ended cleanup names it
 			owed = append(owed, util.S(s["name"])+" may still run")
 		}
 	}

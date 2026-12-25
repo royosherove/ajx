@@ -2569,7 +2569,8 @@ class Run(held_sign_in.Holder):
         """The names of those of them that run now; the others are forgotten. Nobody can ask about a container: it is forgotten
         when the record of an earlier cleanup named it, because the person was told there to look before they repeat that."""
         if self._told is None:
-            self._told = [name for name in (self.state.get("teardown") or {}).get("still_running") or () if name not in self._cut]
+            before = self.state.get("teardown") or {}   # one that was cut itself has told nobody: this one does
+            self._told = [name for name in before.get("still_running") or () if name not in self._cut and before.get("status") != "unfinished"]
         kept = [stray for stray in self.state.pop("still_running", ()) if (stray_runs(stray) if stray["pid"] else stray["name"] not in self._told)]
         if kept:
             self.state["still_running"] = kept

@@ -102,12 +102,23 @@ func TestACutDockerRunIsToldUntilTheCleanupIsRepeated(t *testing.T) {
 	}
 	// The same after an ajx that was ended before its cleanup: the first cleanup is what tells it.
 	state := util.Map(util.DeepCopy(r.State))
-	delete(state, "teardown")
-	stages := util.Map(state["stages"])
-	delete(stages, "teardown")
-	stages["verify"] = M{"status": "running"}
-	if owed := CleanupOwed(r.RunDir, state); !strings.Contains(owed, "a container of `docker run` may still run") {
-		t.Errorf("owed: %q", owed)
+	util.Map(state["teardown"])["status"] = "unfinished"
+	for _, left := range []string{"running", "", "no record"} {
+		stages := util.Map(state["stages"])
+		if stages["teardown"] = (M{"status": left}); left != "running" {
+			delete(stages, "teardown")
+		}
+		if left == "no record" {
+			delete(state, "teardown")
+		}
+		if owed := CleanupOwed(r.RunDir, state); !strings.Contains(owed, "a container of `docker run` may still run") {
+			t.Errorf("%s: owed %q", left, owed)
+		}
+	}
+	killed := newRun(t, sp, nil) // in its cleanup: nobody was told
+	killed.State["teardown"] = M{"status": "unfinished", "still_running": []any{"a container of `docker run`"}}
+	if left := killed.strays(); len(left) != 1 {
+		t.Errorf("after a kill in the cleanup: %v", left)
 	}
 	again := newRun(t, sp, nil)
 	if _, err := again.Go(context.Background(), []string{"teardown"}, true); err != nil {
