@@ -678,18 +678,22 @@ func (r *Run) keeps(stages []string, asked bool) bool {
 	}
 	if r.Status("archive") == "running" { // a kill cut it as it began: it was ordered, or nobody had the wish
 		noted = false
-		util.MapOr(r.stages()["archive"])["status"] = "interrupted" // a wish from now on counts again
 	}
 	names := util.Contains(stages, "archive")
 	ordered := names && !util.Contains(stages, "teardown") && !util.Contains(stages, "release")
 	if known || asked || ordered || !noted { // an order can be refused, and then leaves a mark at the archive
 		r.State["workspace_kept"] = asked || noted
 	}
-	if asked && !noted && r.Status("prepare") != "" {
+	keep := asked || noted && !ordered
+	tried := keep && r.Status("archive") != "" && !r.done("archive") && r.archived()["workspace"] == nil
+	if tried { // refused or cut: nobody waits for it any more, so it is no failure
+		delete(r.stages(), "archive")
+	}
+	if tried || asked && !noted && r.Status("prepare") != "" {
 		_ = r.save() // perhaps no stage is left whose mark would do it; lastSave tries again
 	}
-	if asked || !noted || ordered {
-		return asked
+	if asked || !keep {
+		return keep
 	}
 	if at := util.S(r.paths()["workspace"]); exists(at) && (len(stages) == 0 || names) {
 		way := fmt.Sprintf("To move it into the reports, without what git ignores and without .git, which are then deleted: "+

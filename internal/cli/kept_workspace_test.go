@@ -140,10 +140,22 @@ func TestAnOrderedArchiveThatDidNotEnd(t *testing.T) {
 	if _, err := os.Stat(workspace); err != nil || state["workspace_kept"] != true {
 		t.Fatalf("the owed cleanup took the workspace: %v", err)
 	}
-	state["stages"].(map[string]any)["archive"] = map[string]any{"status": "running", "at": "2026-01-01T00:00:00Z"}
-	data, _ = json.Marshal(state)
-	os.WriteFile(path, data, 0o644)
-	run(t, "run", trial, "--no-synthesis", "--runs", "a-r1")
+	cut := map[string]any{"status": "running", "at": "2026-01-01T00:00:00Z"}
+	again := func(more ...string) int {
+		state = readJSONFile(t, path)
+		state["stages"].(map[string]any)["archive"] = cut
+		data, _ := json.Marshal(state)
+		os.WriteFile(path, data, 0o644)
+		code, _, _ := run(t, append([]string{"run", trial, "--no-synthesis", "--runs", "a-r1"}, more...)...)
+		return code
+	}
+	if code, stdout, _ := run(t, "run", trial, "--no-synthesis", "--runs", "a-r1"); code != 0 {
+		t.Fatalf("the refused archive still counts as a failure: %d\n%s", code, stdout)
+	}
+	if code := again("--keep-workspace"); code != 0 || stageStatus(t, out, "a-r1", "archive") != nil {
+		t.Fatalf("a wish after a cut archive: exit %d, archive %v", code, stageStatus(t, out, "a-r1", "archive"))
+	}
+	again()
 	if stageStatus(t, out, "a-r1", "archive") != "done" {
 		t.Fatalf("archive: %v", stageStatus(t, out, "a-r1", "archive"))
 	}

@@ -4517,15 +4517,18 @@ class Run(held_sign_in.Holder):
             why = "an older ajx did not note whether you asked to keep it"
         if self.status("archive") == "running":   # a kill cut it as it began: it was ordered, or nobody had the wish
             noted = False
-            self.state["stages"]["archive"]["status"] = "interrupted"   # a wish from now on counts again
         ordered = "archive" in stages and "teardown" not in stages and "release" not in stages
         if known or asked or ordered or not noted:   # an order can be refused, and then leaves a mark at the archive
             self.state["workspace_kept"] = asked or noted
-        if asked and not noted and self.status("prepare"):
+        keep = asked or noted and not ordered
+        tried = keep and self.status("archive") not in (None, "done") and not (self.state.get("archived") or {}).get("workspace")
+        if tried:   # refused or cut: nobody waits for it any more, so it is no failure
+            del self.state["stages"]["archive"]
+        if tried or asked and not noted and self.status("prepare"):
             with suppress(OSError):   # _last_save tries again
                 self.save()   # perhaps no stage is left whose mark would do it
-        if asked or not noted or ordered:
-            return asked
+        if asked or not keep:
+            return keep
         at = (self.state.get("paths") or {}).get("workspace")
         if at and os.path.exists(at) and (not stages or "archive" in stages):
             way = ("To move it into the reports, without what git ignores and without .git, which are then deleted: "

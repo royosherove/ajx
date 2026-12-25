@@ -177,10 +177,12 @@ harness = "claude-code"
         self.run_cli("--no-synthesis", "--runs", "a-r1", "--stages", "teardown,release,render,archive")
         state = read_json(file)
         self.assertEqual((Path(state["paths"]["workspace"]).exists(), state["workspace_kept"]), (True, True))
-        state["stages"]["archive"] = {"status": "running", "at": "2026-01-01T00:00:00Z"}
-        file.write_text(json.dumps(state))
-        self.run_cli("--no-synthesis", "--runs", "a-r1")
-        self.assertEqual(self.status("a-r1", "archive"), "done")
+        self.assertEqual(self.run_cli("--no-synthesis", "--runs", "a-r1").returncode, 0)   # the refused archive is no failure
+        for more, code, archive in (["--keep-workspace"], 0, None), ([], 0, "done"):
+            state = read_json(file)
+            state["stages"]["archive"] = {"status": "running", "at": "2026-01-01T00:00:00Z"}
+            file.write_text(json.dumps(state))
+            self.assertEqual((self.run_cli("--no-synthesis", "--runs", "a-r1", *more).returncode, self.status("a-r1", "archive")), (code, archive))
 
     def test_a_wish_to_keep_is_noted_when_no_stage_is_left(self):
         self.make()
