@@ -93,5 +93,18 @@
 {"execute": ["agent", "{prompt_file}"], "reader": ""},
 {"execute": ["python3", "agent.py", "{prompt_file}"], "reader": ""},
 {"execute": ["uvx", "--python", "python3", "agent", "-p", "{prompt}"], "reader": ""},
+{"execute": ["docker", "run", "--rm", "-u", "node", "-e", "TASK={prompt}", "img", "sh", "-c", "agent \"$TASK\""], "reader": ""},
+{"execute": ["docker", "exec", "-w", "/home/node", "-e", "TASK={prompt}", "box", "agent"], "reader": ""},
+{"execute": ["docker", "run", "--entrypoint", "node", "-e", "TASK={prompt}", "img", "agent.js"], "reader": ""},
+{"execute": ["docker", "run", "--entrypoint=node", "-e", "TASK={prompt}", "img", "agent.js"], "reader": ""},
+{"execute": ["docker", "run", "--rm", "node:22", "node", "-e", "run('{prompt}')"], "reader": "node"},
+{"execute": ["docker", "run", "--rm", "-u", "node", "img", "node", "-e", "x='{prompt}'"], "reader": "node"},
+{"execute": ["docker", "run", "-v", "/etc/ssh:/etc/ssh", "img", "claude", "-p", "{prompt}"], "reader": ""},
+{"execute": ["env", "GIT_SSH=/usr/bin/ssh", "claude", "{prompt}"], "reader": ""},
+{"execute": ["bwrap", "--ro-bind", "/etc/ssh", "/etc/ssh", "claude", "{prompt}"], "reader": ""},
+{"execute": ["/opt/homebrew/bin/ssh", "h", "agent", "{prompt}"], "reader": "ssh"},
+{"execute": ["docker", "run", "--entrypoint", "bash", "img", "-c", "claude \"$@\"", "claude", "-c", "-p", "{prompt}"], "reader": ""},
+{"execute": ["su", "me", "-c", "claude \"$@\"", "--", "claude", "-c", "{prompt}"], "reader": ""},
+{"execute": ["su", "-s", "/bin/bash", "me", "-l", "-c", "agent \"{prompt}\""], "reader": "su"},
 {"execute": ["bash", "-c", "agent \"$1\"", "agent", "{prompt}"], "reader": "", "args": ["-c", "x"]}
 ]

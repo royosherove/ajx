@@ -296,6 +296,8 @@ func (h *Declarative) codeProblem(key string, args []string) string {
 	own := ""
 	if posixShells[reader] {
 		own = `pass the text as an argument of its own, as in ["` + reader + `", "-c", "agent \"$1\"", "agent", "{prompt}"], or `
+	} else if reader == "script" { // its agent has a terminal, not standard input
+		own = `pass the text as a variable, with env = { TASK = "{prompt}" } and \"$TASK\" in the line, or `
 	}
 	return fmt.Sprintf(`%s reads the task text in [adapters.%s] %s as code, so words of the text can run as commands; `+
 		`%sgive it to the agent on standard input (prompt_via = "stdin", without {prompt})`, reader, h.Name(), key, own)

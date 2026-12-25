@@ -315,8 +315,8 @@ func codeReader(words []string, placeholder string, stdin bool) string {
 			if shell := shellNames[name] || language != nil; !text { // `bash {prompt_file}`: the file itself is what the shell runs
 				starts, sure := startsShell(words[:i], k, true)
 				found = shell && !userShells[name] && starts && sure
-			} else if sshPrograms[name] { // all its words are one line for a shell
-				found = runsWord(words, k)
+			} else if sshPrograms[name] { // all its words are one line for a shell; /etc/ssh is a folder
+				found = (words[k] == name || strings.HasSuffix(words[k], "bin/"+name)) && !strings.ContainsAny(words[k], ":=") && runsWord(words, k)
 			} else if shell { // the word can start with its option: `--command=agent {prompt}`
 				tail, option := slices.Clone(words[k+1:i]), longCommand
 				if start := firstOption.FindString(word); start != "" {
@@ -328,8 +328,13 @@ func codeReader(words []string, placeholder string, stdin bool) string {
 				for j := range tail {
 					tail[j] = option.ReplaceAllLiteralString(tail[j], "-c")
 				}
-				if entry || k > 0 && words[k-1] == "--entrypoint" {
-					found = awaits("su", tail)
+				entry = entry || k > 0 && words[k-1] == "--entrypoint"
+				if option == evalOption && (entry || k > 0 && strings.HasPrefix(words[k-1], "-")) && assignment.MatchString(word) {
+					continue // `docker run -u node -e TASK={prompt}`: a variable
+				}
+				if entry || name == "su" { // words of its own can stand before -c; behind the code are arguments
+					first := slices.IndexFunc(tail, clusterC.MatchString)
+					found = first >= 0 && !slices.ContainsFunc(tail[first:], func(w string) bool { return !strings.HasPrefix(w, "-") })
 				} else { // a program behind these two runs as it is
 					found = awaits(name, tail) && (name != "runuser" && name != "script" || oneWord.MatchString(tailText(tail)))
 				}

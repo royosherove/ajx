@@ -127,9 +127,11 @@ works in a container too:
 execute = ["bash", "-lc", "agent \"$1\"", "agent", "{prompt}"]
 ```
 
-The same holds for `resume`, for the code of `python -c`, `node -e` and the like,
-and for each word behind `ssh`. For an agent on another machine use
-`[runner] type = "wrapper"`.
+Write `\"$@\"` in place of `\"$1\"` when `model_args`, `effort_args` or a cell's
+`args` must reach the agent too. The same holds for `resume`, for the code of
+`python3 -c` or `node -e`, and for the words behind `ssh`. AJX knows the usual
+forms, not every one: keep the text out of any code yourself. For an agent on
+another machine use `[runner] type = "wrapper"`.
 
 The reporter stays fixed from its first result on. While every call of it
 failed, you can change `[reporter]` and make the analysis again in the same

@@ -179,11 +179,13 @@ class Declarative(Harness):
 
     def _code_problem(self, key, args):
         """Why the task text would run as commands in this command of the adapter, or ""."""
-        reader = code_reader([*(self.conf.get(key) or ()), *(args or ())], "{prompt}", self.conf.get("prompt_via") == "stdin")
+        words = self.conf.get(key)
+        reader = code_reader([*(words if isinstance(words, list) else ()), *(args or ())], "{prompt}", self.conf.get("prompt_via") == "stdin")
         if not reader:
             return ""
         own = (f'pass the text as an argument of its own, as in ["{reader}", "-c", "agent \\"$1\\"", "agent", "{{prompt}}"], or '
-               if reader in POSIX else "")
+               if reader in POSIX else 'pass the text as a variable, with env = { TASK = "{prompt}" } and \\"$TASK\\" in the line, or '
+               if reader == "script" else "")   # its agent has a terminal, not standard input
         return (f"{reader} reads the task text in [adapters.{self.plugin_name}] {key} as code, so words of the text can run as "
                 f'commands; {own}give it to the agent on standard input (prompt_via = "stdin", without {{prompt}})')
 
