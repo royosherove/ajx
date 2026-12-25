@@ -324,6 +324,10 @@ it: your own Codex, and every attempt or report call that still comes, can then 
 
 With `config = "user"` the worker uses your own folder, so a renewal stays; a Codex reporter still gets a copy.
 
+`required_env` works in a profile of any type: `ajx doctor` and the run ask for each variable, and its value is
+hidden in what a command prints. Only `type = "env"` also hands it on to an explicit environment; with
+another type give it there by name, as in `env = { MY_TOKEN = "${MY_TOKEN}" }`.
+
 Select `auth = "kiro"` on the Kiro cell. Required variable values come from the
 caller; do not write credentials into TOML.
 

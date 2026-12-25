@@ -20,7 +20,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _guard  # noqa: E402,F401
 
-from ajx import inputfiles, known_values, runner, spec as specmod  # noqa: E402
+from ajx import inputfiles, known_values, plugins, runner, spec as specmod  # noqa: E402
 from ajx.builtin.generic import HttpCheck  # noqa: E402
 
 AJX = Path(__file__).resolve().parents[1] / "bin" / "ajx"
@@ -225,6 +225,28 @@ class KnownValuesTest(unittest.TestCase):
                 self.assertIn("<redacted> <redacted>", (root / f"ajx-reports/p/t/runs/c-r1/{kind}.json").read_text())
                 if kind == "preflight":
                     self.assertIn("<redacted> <redacted>", text)
+
+    def test_required_env_counts_with_every_type(self):
+        """It is asked for and hidden, and handed on by none but "env"."""
+        for name in plugins.names("auth"):
+            cls = plugins.get("auth", name)
+            if not cls.__module__.startswith("ajx."):
+                continue
+            with self.subTest(name):
+                variable = "AJX_T_" + name.upper().replace("-", "_")
+                auth, missing = cls({"required_env": [variable]}), f"missing env var {variable}"
+                self.assertEqual(auth.problems().count(missing), 1)
+                with mock.patch.dict(os.environ, {variable: f"needed {name} 1"}):
+                    specmod.auth_env(auth)
+                    self.assertNotIn(missing, auth.problems())
+                self.assertEqual(known_values.hide(f"it is needed {name} 1."), "it is <redacted>.")
+                self.assertEqual(variable in auth.required_env, name == "env")
+                if name == "env":
+                    continue   # it reads the profile's own list only
+                own = type("Own", (cls,), {"required_env": (variable,)})({})   # a plugin's
+                self.assertIn(missing, own.problems())
+                with mock.patch.dict(os.environ, {variable: "x"}):
+                    self.assertNotIn(missing, own.problems())
 
     def test_what_another_cell_or_the_reporter_signs_in_with_is_hidden_too(self):
         loud = 'printf \'%s \' \\"$AJX_T_KEY\\" \\"$AJX_T_TWO\\" >&2; exit 3'

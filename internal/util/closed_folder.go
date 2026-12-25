@@ -50,6 +50,16 @@ func ClosedMode(root string, otherUser bool) fs.FileMode {
 	return 0o700
 }
 
+// CallersFolder: a real folder of the caller is there, no link to one.
+func CallersFolder(path string) bool {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return false
+	}
+	own, ok := st.Sys().(*syscall.Stat_t)
+	return st.IsDir() && ok && int(own.Uid) == os.Geteuid()
+}
+
 // MakeClosed makes path with that mode, whatever the umask. One that is there
 // already must be ours.
 func MakeClosed(path string, mode fs.FileMode) error {
@@ -61,7 +71,7 @@ func MakeClosed(path string, mode fs.FileMode) error {
 	if err != nil {
 		return err
 	}
-	if own, ok := st.Sys().(*syscall.Stat_t); !st.IsDir() || !ok || int(own.Uid) != os.Geteuid() {
+	if !CallersFolder(path) {
 		return fmt.Errorf("%s is there already and is not a folder of yours", path)
 	}
 	return os.Chmod(path, mode|st.Mode()&fs.ModeSetgid)
