@@ -13,6 +13,7 @@ func TestNoteProxy(t *testing.T) {
 		{"http://ada:8675309121", "at 8675309121", "at <redacted>"},
 		{"http://ann:P@Zebra71/w@h:1", "host Zebra71", "host <redacted>"},
 		{"http://ec2-user:Zq7made91@h", "/home/ec2-user/app", "/home/ec2-user/app"},
+		{"http://ann:Zq7%5Emade%Up93@h", "at Zq7^made%Up93", "at <redacted>"},
 		{"http://root@h:8080", "root on 8080", "root on 8080"},
 		{"http://pa.corp:8081,http://pb:8081", "port 8081", "port 8081"},
 		{" pc.corp:8082/ ", "port 8082 of pc.corp", "port 8082 of pc.corp"},

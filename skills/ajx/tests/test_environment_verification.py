@@ -193,11 +193,16 @@ class HostHttpVerificationTest(unittest.TestCase):
 
     def test_what_of_a_proxy_address_is_a_sign_in(self):
         """internal/spec/proxy_sign_in_test.go has the same cases."""
+        with mock.patch.multiple(known_values, _values=set(), _ready=None), mock.patch.object(
+                os, "fsencode", side_effect=UnicodeEncodeError("latin-1", "", 0, 1, "a locale without this character")):
+            _note_proxy("http_proxy", "http://ann:Zq7%E2%82%ACmade94@h")
+            self.assertEqual(known_values.hide("at Zq7\u20acmade94"), "at <redacted>")
         for address, text, want in (
                 ("http://abe:4f9ac0de71", "at 4f9ac0de71", "at <redacted>"),
                 ("http://ada:8675309121", "at 8675309121", "at <redacted>"),
                 ("http://ann:P@Zebra71/w@h:1", "host Zebra71", "host <redacted>"),
                 ("http://ec2-user:Zq7made91@h", "/home/ec2-user/app", "/home/ec2-user/app"),
+                ("http://ann:Zq7%5Emade%Up93@h", "at Zq7^made%Up93", "at <redacted>"),
                 ("http://root@h:8080", "root on 8080", "root on 8080"),
                 ("http://pa.corp:8081,http://pb:8081", "port 8081", "port 8081"),
                 (" pc.corp:8082/ ", "port 8082 of pc.corp", "port 8082 of pc.corp"),

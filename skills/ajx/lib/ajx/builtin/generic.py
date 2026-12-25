@@ -933,7 +933,7 @@ class HttpCheck(Check):
                 return None  # super() would read the address first
             try:
                 kind, _, _, host = urllib.request._parse_proxy(proxy)  # as super() reads it
-                if not host or type == "http" and kind not in (None, "http", "https"):
+                if not host or type == "http" and kind not in (None, "http", "https", "socks4", "socks5", "socks5h"):
                     raise ValueError
                 http.client.HTTPConnection(urllib.parse.unquote(host))  # reads the port, connects to nothing
             except (ValueError, http.client.InvalidURL):
