@@ -760,6 +760,7 @@ func (b *waysBack) pythons(sp M) {
 		}
 	}
 	used := map[string]bool{}
+	var later []func() // after the active ones and those on the PATH, which every command has
 	// use looks at what a command, or a file that it runs, names: raw is its text, text the same with the values of variables.
 	use := func(raw, text, by string, get func(string) string) {
 		if used[by+text] {
@@ -769,8 +770,18 @@ func (b *waysBack) pythons(sp M) {
 		inFile, cure := by != "a command of the trial", "Install your project in an environment among the starting files (the workspace then gets its own), and write its path as seen from the project"
 		names := func(venvs []string, as, cure string) {
 			for _, venv := range venvs {
-				if !inFile || !within(venv) { // a file that names the project itself has a warning of its own
-					look(venv, "Python environment %s, which "+strings.ReplaceAll(by+" names "+as, "%", "%%")+",", cure)
+				who := "Python environment %s, which " + strings.ReplaceAll(by+" names "+as, "%", "%%") + ","
+				if !inFile && as == "in full" {
+					look(venv, who, cure)
+				} else if as == "in full" || as == "with a variable" {
+					// A file that names the project itself has a warning of its own; a variable leads into the workspace there.
+					later = append(later, func() {
+						if !within(venv) {
+							look(venv, who, cure)
+						}
+					})
+				} else {
+					later = append(later, func() { look(venv, who, cure) })
 				}
 			}
 		}
@@ -805,12 +816,12 @@ func (b *waysBack) pythons(sp M) {
 				get := func(name string) string {
 					if name == "AJX_TRIAL_DIR" {
 						return filepath.Dir(util.S(sp["path"]))
-					} else if value := valueOf(sh, name); value != "" && !otherVars[name] && !within(value) { // what leads into the project leads into the workspace there
-						return value
+					} else if otherVars[name] {
+						return ""
 					}
-					return ""
+					return valueOf(sh, name)
 				}
-				text, set := withValues(run, get, nil)
+				text, set := withValues(lineComment.ReplaceAllString(run, "$1"), get, nil)
 				use(run, text, "a command of the trial", get)
 				for _, file := range filesRun(b.fixture, text) {
 					raw := lineComment.ReplaceAllString(smallText(file), "$1")
@@ -818,7 +829,7 @@ func (b *waysBack) pythons(sp M) {
 						continue
 					}
 					text, _ := withValues(raw, get, set)
-					use(raw, text, strings.TrimPrefix(file, b.fixture+"/")+", which a command of the trial runs,", get)
+					use(withoutPaths(raw), text, strings.TrimPrefix(file, b.fixture+"/")+", which a command of the trial runs,", get)
 				}
 			}
 		}
@@ -862,6 +873,9 @@ func (b *waysBack) pythons(sp M) {
 				look(venv, "Python environment %s, whose programs are on your PATH,", "Take it off the PATH, or uninstall your project from it, before you start ajx"+instead)
 			}
 		}
+	}
+	for _, look := range later {
+		look()
 	}
 }
 
@@ -1068,11 +1082,22 @@ func withValues(text string, get func(string) string, fixed map[string]string) (
 	}
 	text = strings.ReplaceAll(text, "\\\n", " ")
 	for _, m := range varSet.FindAllStringSubmatch(text, -1) {
-		if _, ok := set[m[1]]; !otherVars[m[1]] && !(strings.Contains(m[2], "?") && (ok || get(m[1]) != "")) {
+		if _, ok := set[m[1]]; !otherVars[m[1]] && !(strings.Contains(m[2], "?") && (ok || get(m[1]) != "")) { // V ?= x
 			set[m[1]] = fill(unquoted.Replace(m[3]))
 		}
 	}
-	return homeFolder.ReplaceAllString(fill(fill(fill(text))), "${1}"+strings.ReplaceAll(os.Getenv("HOME"), "$", "$$")+"/"), set
+	return homeFolder.ReplaceAllString(fill(fill(fill(withoutPaths(text)))), "${1}"+strings.ReplaceAll(os.Getenv("HOME"), "$", "$$")+"/"), set
+}
+
+// withoutPaths is text without the lines that give a path to a variable: where it is used, its value stands.
+func withoutPaths(text string) string {
+	return varSet.ReplaceAllStringFunc(text, func(all string) string {
+		m := varSet.FindStringSubmatch(all)
+		if value := unquoted.Replace(m[3]); otherVars[m[1]] || value == "" || !strings.ContainsAny(value[:1], "/~$") {
+			return all
+		}
+		return "\n"
+	})
 }
 
 // filesRun are the files that a command runs, one step down: the makefile of make, what a shell or Python is given, and
@@ -1101,7 +1126,7 @@ func filesRun(root, command string) []string {
 		if end := slices.IndexFunc(rest, func(w string) bool { return w != "" && strings.Contains(";&|()\n", w[:1]) }); end >= 0 {
 			rest = rest[:end]
 		}
-		switch name := filepath.Base(word); {
+		switch name := word[strings.LastIndex(word, "/")+1:]; {
 		case word == ")":
 			here = root
 		case (word == "cd" || word == "pushd") && len(rest) > 0:
@@ -1192,6 +1217,9 @@ func condaPlaces(name, home, path string) []string {
 	return named
 }
 
+// atCommand is before a program in a command, not in a quoted text, which may be a hint only.
+const atCommand = `(?m)(?:^|[;&|({]|-\w*c[ \t]+["'])(?:[^\n"';&|({]|"[^"\n]*"|'[^'\n]*')*?`
+
 // otherVars are not looked up: ajx looks at some by itself, and some are another folder in the workspace.
 var otherVars = map[string]bool{"PATH": true, "VIRTUAL_ENV": true, "CONDA_PREFIX": true, "CONDA_DEFAULT_ENV": true, "UV_PROJECT_ENVIRONMENT": true, "PWD": true, "OLDPWD": true}
 
@@ -1202,14 +1230,14 @@ var (
 	fullWord      = regexp.MustCompile(`(?:^|[^\w./-])(/[^\s"'` + "`" + `;:&|()<>$]+)`)
 	varUse        = regexp.MustCompile(`\$?\$(?:([A-Za-z_]\w*)|\{(\w+)(?::?-([^{}]*))?\}|\((\w+)\))`)
 	varSet        = regexp.MustCompile(`(?m)(?:^|[\s;&("'])([A-Za-z_]\w*)[ \t]*([?:]*)=[ \t]*((?:"[^"\n]*"|'[^'\n]*')?(?:\$\(\w+\)|\$\{[^{}\n]*\}|\\.|[^\s"'\\;&|()#])*)`)
-	lineComment   = regexp.MustCompile(`(?m)^[ \t]*#(?:[^!\n].*)?$|[ \t]#[ \t].*$|(^|[;&|])[ \t@-]*(?:echo|printf)[ \t]+(?:"[^"\n]*"|'[^'\n]*'|[^\n;&|"'])*`)
+	lineComment   = regexp.MustCompile(`(?m)^[ \t]*#(?:[^!\n].*)?$|[ \t]#[# \t].*$|\$\((?:info|warning|error)[ \t][^)\n]*\)|(^|[;&|{]|\b(?:then|else|do)[ \t])[ \t@2-]*(?:echo|printf|e?grep)[ \t]+(?:"[^"\n]*"|'[^'\n]*'|[^\n;&|"'])*`)
 	commandWord   = regexp.MustCompile(`(?:"[^"\n]*"|'[^'\n]*')(?:\\.|[^\s"'\\;&|()<>` + "`" + `])*|(?:\\.|[^\s"'\\;&|()<>` + "`" + `])+|[;&|()\n]`)
 	runsFile      = regexp.MustCompile(`^(?:\.|source|(?:ba|da|k|z)?sh|python[\d.]*)$`)
 	makeOption    = regexp.MustCompile(`(?m)^(-C|-f|--directory|--file|--makefile)[=\n]?(.+)$`)
-	condaLine     = regexp.MustCompile(`(?i)(?:conda|mamba)\w*["')}]*[ \t]([^\n;&|]*)`)
+	condaLine     = regexp.MustCompile(`(?i)` + atCommand + `(?:conda|mamba)\w*["')}]*[ \t]([^\n;&|]*)`)
 	condaRun      = regexp.MustCompile(`(?:^|[ \t])run(?:[ \t]|$)`)
 	condaName     = regexp.MustCompile(`(?:^|[ \t])(?:-n|-p|--name|--prefix)[ \t=]+("[^"\n]*"|'[^'\n]*'|[^\s"'()<>` + "`" + `]+)`)
-	activated     = regexp.MustCompile(`(?m)(?:^|[^\w.-])activate["']?[ \t]+(?:-\S+[ \t]+)*("[^"\n]*"|'[^'\n]*'|[^-\s"';&|()<>` + "`" + `][^\s"';&|()<>` + "`" + `]*)`)
+	activated     = regexp.MustCompile(atCommand + `(?:[^\w.-]|^)activate["']?[ \t]+(?:-\S+[ \t]+)*("[^"\n]*"|'[^'\n]*'|[^-\s"';&|()<>` + "`" + `][^\s"';&|()<>` + "`" + `]*)`)
 	unquoted      = strings.NewReplacer(`\`, "", `"`, "", "'", "")
 	metadataName  = regexp.MustCompile(`(?m)^Name:[ \t]*([\w.-]+)`)
 	nameParts     = regexp.MustCompile(`[-_.]+`)
