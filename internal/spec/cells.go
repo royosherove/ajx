@@ -313,8 +313,8 @@ func AccountWarnings(sp M, plan []PlanItem) (out []string) {
 	}
 	for _, key := range lost.order {
 		profile, typ, _ := strings.Cut(key, "\n")
-		out = append(out, fmt.Sprintf("%s: args go to the worker only, not to the call in which the agent then tells how the work went, so that "+
-			"call can use another model, provider or account. Write a model as model = \"...\" in the cell, and options that choose a provider or an "+
+		out = append(out, fmt.Sprintf("%s: args go to the worker only, not to the call in which the agent then tells how the work went: "+
+			"a model, provider or account that they choose does not hold there. Write a model as model = \"...\" in the cell, and options that choose a provider or an "+
 			"account as args = [...] in [auth.%s] (type = %q): each cell and reporter with that auth gets those", namedCells(lost.cells[key]), profile, typ))
 	}
 	return out

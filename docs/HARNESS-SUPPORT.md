@@ -110,8 +110,8 @@ most agents then deny what they would ask about.
 
 A cell's `args` go to the worker only. For `claude-code`, `codex`, `kiro-cli`,
 `gemini-cli` and `cursor-agent`, the call in which the agent then tells how the
-work went goes without them, and could use another model, provider or account.
-`validate`, `doctor` and `run` say so. Two places reach both calls: `model` in the
+work went goes without them: a model, provider or account that they choose does
+not hold there. `validate`, `doctor` and `run` say so. Two places reach both calls: `model` in the
 cell, and `args` in the `[auth.NAME]` table of its sign-in, which every cell and
 reporter with that `auth` gets:
 
@@ -127,8 +127,9 @@ type = "inherit"
 args = ["--settings", "/path/to/gateway.json"]
 ```
 
-For `codex` with the auth type `openai-api`, a provider, profile or address in the
-cell's `args` is refused before the start: a resumed Codex session does not keep
+For `codex` with an API key (the auth type `openai-api`, or a `CODEX_API_KEY` that the
+worker gets from the trial or from your own shell), a provider, profile or address in
+the cell's `args` is refused before the start: a resumed Codex session does not keep
 the address, so the key could go to another one.
 
 The task text is an argument for `kiro-cli`, `gemini-cli`, `cursor-agent` and

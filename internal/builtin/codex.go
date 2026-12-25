@@ -135,7 +135,7 @@ func (h *Codex) Narrate(ctx *plugin.Ctx, prompt string) (M, error) {
 		return nil, nil
 	}
 	drop := ctx.UnsetEnv
-	if ctx.EnvironmentProfile != nil { // the caller's own does not get there
+	if _, docker := ctx.Runner.(*DockerRunner); docker || ctx.EnvironmentProfile != nil { // the caller's own does not get there
 		drop = []string{codexKey}
 	}
 	if why := KeyWithoutProvider(ctx.Cell, ctx.Auth, ctx.Env, drop); why != "" { // an attempt from before ajx refused the trial
@@ -144,12 +144,13 @@ func (h *Codex) Narrate(ctx *plugin.Ctx, prompt string) (M, error) {
 	sid := util.Str(sidV)
 	// --sandbox belongs to exec, not to its resume subcommand (codex-rs/exec/src/cli.rs).
 	// So do --profile, --oss and --local-provider, which an auth profile's args can hold.
-	argv := []string{launchBinary(ctx, h), "exec", "--sandbox", "read-only"}
+	// They stand first: --image takes every word up to the next option.
+	argv := []string{launchBinary(ctx, h), "exec"}
 	common, err := h.commonArgs(ctx)
 	if err != nil {
 		return nil, err
 	}
-	argv = append(append(argv, common...), "resume", sid, "--json", "--skip-git-repo-check", "-")
+	argv = append(append(argv, common...), "--sandbox", "read-only", "resume", sid, "--json", "--skip-git-repo-check", "-")
 	env, err := h.cleanEnv(ctx)
 	if err != nil {
 		return nil, err

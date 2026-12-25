@@ -784,7 +784,8 @@ def _codex_key_problems(spec, cell):
         env = worker_env(spec, cell, auth)
     except Exception:  # noqa: BLE001 - a wrong setting or a plugin's own error: whoever needs the profile says it
         return []
-    why = key_without_provider(cell, auth, env, ("CODEX_API_KEY",) if environment_for(spec, cell) else auth.unset())   # the caller's own
+    apart = environment_for(spec, cell) or runner_type(spec, cell) == "docker"   # the caller's own does not get there
+    why = key_without_provider(cell, auth, env, ("CODEX_API_KEY",) if apart else auth.unset())
     return [why] if why else []
 
 
@@ -1161,7 +1162,7 @@ def account_warnings(spec, plan):
             auth = auth_for(spec, cell)
             lost.setdefault((auth.profile, auth.plugin_name), {})[cell["id"]] = None
     return [f"cell{'s' if len(ids) > 1 else ''} {', '.join(ids)}: args go to the worker only, not to the call in which the agent then tells how "
-            'the work went, so that call can use another model, provider or account. Write a model as model = "..." in the cell, and options '
+            'the work went: a model, provider or account that they choose does not hold there. Write a model as model = "..." in the cell, and options '
             f'that choose a provider or an account as args = [...] in [auth.{profile}] (type = "{kind}"): each cell and reporter with that '
             "auth gets those" for (profile, kind), ids in lost.items()]
 

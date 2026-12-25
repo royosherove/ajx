@@ -180,6 +180,8 @@ harness = "{reporter}"
                                    (["--oss"], {}, False), (["--add-dir", "/x"], {"CODEX_API_KEY": "made-up"}, False)):
             said = self.ajx("validate", self.trial(other.format("user", f"args = {json.dumps(args)}", "")), **env)[1]
             self.assertEqual((choose in said, "args go to the worker only" in said), (stopped, not stopped), said)
+        apart = self.trial(other.format("user", 'args = ["--oss"]\nrunner = { type = "docker", image = "x" }', ""))
+        self.assertNotIn(choose, self.ajx("validate", apart, CODEX_API_KEY="made-up")[1])
         limits = self.trial(cell.format("user", 'permission_args = ["--profile", "corp"]', ""))
         self.assertIn(choose, self.ajx("validate", limits)[1])
         kept = self.trial(cell.format("user", "", 'args = ["--profile", "corp"]'), name="kept")

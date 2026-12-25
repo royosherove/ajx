@@ -65,7 +65,8 @@ func SettingProblems(sp, cell M) []string {
 		if _, codex := h.(*builtin.Codex); codex {
 			if auth, err := AuthFor(sp, cell, ""); err == nil {
 				drop := auth.Unset()
-				if EnvironmentFor(sp, cell) != nil { // the caller's own does not get there
+				rn, _ := RunnerFor(sp, cell)
+				if _, docker := rn.(*builtin.DockerRunner); docker || EnvironmentFor(sp, cell) != nil { // the caller's own does not get there
 					drop = []string{"CODEX_API_KEY"}
 				}
 				if why := builtin.KeyWithoutProvider(cell, auth, WorkerEnv(sp, cell, auth), drop); why != "" {

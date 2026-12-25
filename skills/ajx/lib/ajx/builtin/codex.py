@@ -85,12 +85,15 @@ class Codex(Harness):
         sid = self.stage_state(ctx, "execute").get("session_id")
         if not sid:
             return None
-        drop = ("CODEX_API_KEY",) if ctx.get("environment_profile") else tuple(ctx.get("unset_env") or ())   # the caller's own
+        from .generic import DockerRunner
+        apart = ctx.get("environment_profile") or isinstance(ctx.get("runner"), DockerRunner)   # the caller's own does not get there
+        drop = ("CODEX_API_KEY",) if apart else tuple(ctx.get("unset_env") or ())
         if why := key_without_provider(ctx["cell"], ctx.get("auth"), ctx["env"], drop):
             raise RuntimeError(why)   # an attempt from before ajx refused the trial
         # --sandbox belongs to exec, not to its resume subcommand (codex-rs/exec/src/cli.rs).
         # So do --profile, --oss and --local-provider, which an auth profile's args can hold.
-        argv = [launch_binary(ctx, self), "exec", "--sandbox", "read-only", *self._common(ctx), "resume", sid,
+        # They stand first: --image takes every word up to the next option.
+        argv = [launch_binary(ctx, self), "exec", *self._common(ctx), "--sandbox", "read-only", "resume", sid,
                 "--json", "--skip-git-repo-check", "-"]
         with _provider_in_folder(ctx) as key:
             proc = self.run(launch_context(ctx), argv, "narrate", stdin_data=prompt, extra_env={**self.clean_env(ctx), **key})
