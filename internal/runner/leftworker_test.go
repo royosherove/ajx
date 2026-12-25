@@ -1,14 +1,17 @@
 package runner
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
@@ -79,6 +82,38 @@ func TestALeftRecordWithTheNumberOfAStranger(t *testing.T) {
 		}
 		record["host"] = host
 	}
+	control, err := os.MkdirTemp("/tmp", ".ajx-worker-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(control)
+	server, err := net.Listen("unix", filepath.Join(control, "control.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	over := make(chan struct{})
+	go func() { // an owner that ends after it answered: it gives no answer while it ends, and that is no doubt
+		defer close(over)
+		for until := time.Now().Add(800 * time.Millisecond); time.Now().Before(until); {
+			client, err := server.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = bufio.NewReader(client).ReadString('\n')
+			_, _ = fmt.Fprintf(client, `{"pid": %d, "ended": true}`+"\n", stranger.Process.Pid)
+			client.Close()
+		}
+		server.Close()
+		time.Sleep(400 * time.Millisecond)
+		_ = os.WriteFile(filepath.Join(control, "ended.json"), []byte(`{"token": "`+strings.Repeat("a", 64)+`"}`), 0o600)
+	}()
+	keep(M{"started": started, "socket": filepath.Join(control, "control.sock")})
+	if left := LeftWorkers(out, name); len(left) != 0 || exists(path) {
+		t.Errorf("an owner that ended just now: %v, record there %v", left, exists(path))
+	}
+	server.Close() // also when nobody asked it often enough
+	<-over
+	record["socket"] = "/nowhere/.ajx-worker-1/control.sock"
 	if !util.PidAlive(stranger.Process.Pid) {
 		t.Error("the stranger was ended")
 	}

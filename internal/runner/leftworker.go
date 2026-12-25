@@ -284,6 +284,9 @@ func (l LeftWorker) state() string {
 	// and gives no answer while it ends.
 	limits := map[string]time.Duration{util.WorkerChildRuns: 3 * time.Second, util.WorkerNotCertain: time.Second / 2}
 	for began := time.Now(); time.Since(began) < limits[state] && len(util.RecordedWorkerLeft(l.Path)) == 0; {
+		if state == util.WorkerChildRuns { // it answered, so no answer after that is its end
+			limits[util.WorkerNotCertain] = 3500 * time.Millisecond
+		}
 		time.Sleep(100 * time.Millisecond)
 		state = util.RecordedWorker(l.Path)
 	}

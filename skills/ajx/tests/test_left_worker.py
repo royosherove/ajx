@@ -8,6 +8,8 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -62,6 +64,30 @@ class LeftRecordTest(unittest.TestCase):
                 path.unlink()
                 self.assertEqual(left_worker.look(self.out, self.name), [])
         self.assertIsNone(self.stranger.poll())
+
+    def test_an_owner_that_ends_after_it_answered(self):
+        """It gives no answer while it ends: that is no doubt. internal/runner/leftworker_test.go has the same case."""
+        with tempfile.TemporaryDirectory(prefix=".ajx-worker-", dir="/tmp") as control:
+            path = self.keep(started=worker_owner.process_start(self.stranger.pid)[0], socket=control + "/control.sock")
+            server = socket.create_server(control + "/control.sock", family=socket.AF_UNIX)
+            server.settimeout(10)
+
+            def owner():
+                until = time.monotonic() + 0.8
+                while time.monotonic() < until:
+                    client = server.accept()[0]
+                    with client, client.makefile("rb") as lines:
+                        lines.readline()
+                        client.sendall(json.dumps({"pid": self.stranger.pid, "ended": True}).encode() + b"\n")
+                server.close()
+                time.sleep(0.4)
+                Path(control, "ended.json").write_text(json.dumps({"token": "a" * 64}), encoding="utf-8")
+
+            thread = threading.Thread(target=owner)
+            thread.start()
+            self.assertEqual(left_worker.look(self.out, self.name), [])
+            thread.join()
+            self.assertFalse(path.exists())
 
     def test_a_file_that_is_no_record(self):
         for text in ("", '{"version": 1, "pi', "[1]", '{"version":1,"pid":1}'):
