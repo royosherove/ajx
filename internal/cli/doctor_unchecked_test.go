@@ -119,13 +119,14 @@ func TestAStopTakesAHungProbeAlong(t *testing.T) {
 						t.Setenv("BASH_ENV", rc)
 					}
 					var started []int
+					var stopped time.Time // a slow machine can take long to start the program: only the stop is timed
 					sent := make(chan error, 1)
 					go func() {
 						for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
 							data, _ := os.ReadFile(pids)
 							var a, b int
 							if n, _ := fmt.Sscan(string(data), &a, &b); n == 2 && strings.HasSuffix(string(data), "\n") {
-								started = []int{a, b}
+								started, stopped = []int{a, b}, time.Now()
 								sent <- syscall.Kill(os.Getpid(), sig) // the command under test runs in this process
 								return
 							}
@@ -141,8 +142,8 @@ func TestAStopTakesAHungProbeAlong(t *testing.T) {
 					if command == "doctor" {
 						want = 128 + int(sig)
 					}
-					if took := time.Since(begun); code != want || took > 15*time.Second {
-						t.Errorf("exit %d after %s, want %d soon\n%s%s", code, took, want, text, diagnostic)
+					if took := time.Since(stopped); code != want || took > 15*time.Second {
+						t.Errorf("exit %d %s after the signal, want %d soon (the program began after %s)\n%s%s", code, took, want, stopped.Sub(begun), text, diagnostic)
 					}
 					if command == "doctor" && strings.Contains(text, "READY") {
 						t.Errorf("a stopped doctor gave a verdict:\n%s", text)
