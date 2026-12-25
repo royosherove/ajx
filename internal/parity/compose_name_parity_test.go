@@ -126,7 +126,7 @@ func TestParityFixedComposeName(t *testing.T) {
 		{"docker/compose.yml", web, "true", "", "docker/compose.yml"}, {"x", "\n", "docker compose --project-name shop down", "", "a command of the trial"},
 		{"docker/compose.dev.yml", web, "true", "", "docker/compose.dev.yml"}, {"package.json", "{\"scripts\": {\"down\": \"docker compose -f a.yml --profile x -p shop down\"}}\n", "true", "", "package.json"},
 		{"Makefile", "C = docker-compose\nDOCKER_COMPOSE = docker compose\ndown:\n\t$(DOCKER_COMPOSE) $(FLAGS) \\\n\t  -p shop down\n", "true", "", "Makefile"},
-		{"run.sh", "docker compose \\\n" + strings.Repeat("  --verbose \\\n", 4000) + " up\ndocker compose " + strings.Repeat("--file c.yml ", 4000) + "up\n", "true", "", ""}, // no hang
+		{"run.sh", "docker compose \\\n" + strings.Repeat("  --verbose \\\n", 4000) + " up\ndocker compose " + strings.Repeat("--file c.yml ", 4000) + "up\ndocker compose " + strings.Repeat("-a $b ", 4000) + "up\n", "true", "", ""}, // no hang
 		{".gitlab/ci/test.yml", "image: x\nservices:\n  - postgres:16\njob:\n  image: y\n", "true", "", ""}, {"deploy/render.yaml", "services:\n- type: web\n  image: x\n", "true", "", ""},
 		{"docker/dev.yml", "services: # ours\n\n  # the web\n  web:\n    build: .\n", "true", "", "docker/dev.yml"},
 		{"azure.yaml", "name: shop\nservices:\n  web:\n    project: ./web\n", "sudo --preserve-env=COMPOSE_PROJECT_NAME docker compose down; unset COMPOSE_PROJECT_NAME", "", ""},
