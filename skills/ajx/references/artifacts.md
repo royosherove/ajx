@@ -398,6 +398,9 @@ the attempt's first workspace folder: the name that compose takes there when not
   right in it; it does not see a compose file deeper down, or one that the worker makes. Set
   `COMPOSE_PROJECT_NAME = ""` in `[env]`, and compose takes the name from each folder or file again: a project of yours with
   that same name is then in reach of a cleanup.
+- A command that asks a stack of yours that runs already, such as a check with `docker compose exec db ...`, does not find it.
+  To use that one, set its name in `[env]`: `COMPOSE_PROJECT_NAME = "shop"`. Then the whole trial works on your stack, a cleanup
+  `down -v` too.
 - A command can still drop the name: `sudo docker compose` (write `sudo -E`), `-p`, and a script or Makefile that sets its
   own. Where no name is fixed, compose then takes that of the workspace folder, and nothing of yours is in reach. Where one is
   fixed, `down -v` deletes the data of your own stack of that name. So `ajx validate`, `ajx doctor` and `ajx run` say before a

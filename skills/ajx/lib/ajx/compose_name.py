@@ -34,9 +34,11 @@ def warnings(spec, cell, fixed):
                    "not the workspace's. Type `unset COMPOSE_FILE` first, or set it in [env]")
     fixture = spec["task"].get("fixture_dir")
     if env.get(NAME) != "" and (fixes := fixed()):   # "": the person chose what is fixed
-        out.append(f"the name of a docker compose project is fixed in {', '.join(fixes[:3])}. Every command gets another name, but a command that drops "
-                   "that (sudo without -E, a script or Makefile that sets its own, -p) reaches your own stack of the fixed name, and `down -v` deletes its "
-                   "data. Write sudo -E, and set no name in the script. If no command does that, all is well")
+        gets, needs = ("the one in [env]", "") if NAME in env else (
+            "another name", f'A command that needs your running stack does not find it: set {NAME} = "<its name>" in [env], and the whole trial works on that stack, its cleanup too. ')
+        out.append(f"the name of a docker compose project is fixed in {', '.join(fixes[:3])}. Every command gets {gets}. A command that drops that (sudo without "
+                   "-E, a script or Makefile that sets its own, -p) reaches your own stack of the fixed name, and `down -v` deletes its data: write sudo -E, "
+                   f"and set no name in the script. {needs}Else all is well")
     if NAME in env or not fixture:
         return out
     folders = ["the top folder"] if root_inside.compose_in(str(fixture)) else []

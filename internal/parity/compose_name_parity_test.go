@@ -139,7 +139,8 @@ func TestParityFixedComposeName(t *testing.T) {
 			for i, which := range []string{"py", "go"} {
 				r := runCLI(t, which, dir, append(args, dir+"trial.toml")...)
 				said[i] = strings.Join(regexp.MustCompile(`cell a: the name of a docker compose project is fixed in .*`).FindAllString(r.stdout+r.stderr, -1), "\n")
-				if c.told == "" && said[i] != "" || c.told != "" && !strings.Contains(said[i], "fixed in "+c.told+". Every") || strings.Contains(said[i], "shop") {
+				if c.told == "" && said[i] != "" || c.told != "" && !strings.Contains(said[i], "fixed in "+c.told+". Every") || strings.Contains(said[i], "shop") ||
+					c.told != "" && strings.Contains(said[i], "needs your running stack") != (c.more == "") {
 					t.Errorf("%s %v %+v: %q\n%s", which, args, c, said[i], r.stderr)
 				}
 			}

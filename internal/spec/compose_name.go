@@ -52,9 +52,12 @@ func composeWarnings(sp, cell M, fixedNames func() []string) (out []string) {
 	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
 	if name, set := env[ComposeName]; !set || name != "" { // "": the person chose what is fixed
 		if fixes := fixedNames(); len(fixes) > 0 {
-			out = append(out, "the name of a docker compose project is fixed in "+strings.Join(fixes[:min(3, len(fixes))], ", ")+". Every command gets another name, but a command that drops that "+
-				"(sudo without -E, a script or Makefile that sets its own, -p) reaches your own stack of the fixed name, and `down -v` deletes its data. "+
-				"Write sudo -E, and set no name in the script. If no command does that, all is well")
+			gets, needs := "another name", "A command that needs your running stack does not find it: set "+ComposeName+" = \"<its name>\" in [env], and the whole trial works on that stack, its cleanup too. "
+			if set {
+				gets, needs = "the one in [env]", ""
+			}
+			out = append(out, "the name of a docker compose project is fixed in "+strings.Join(fixes[:min(3, len(fixes))], ", ")+". Every command gets "+gets+". A command that drops that (sudo without -E, "+
+				"a script or Makefile that sets its own, -p) reaches your own stack of the fixed name, and `down -v` deletes its data: write sudo -E, and set no name in the script. "+needs+"Else all is well")
 		}
 	}
 	if _, set := env[ComposeName]; set || fixture == "" {
