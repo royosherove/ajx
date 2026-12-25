@@ -894,6 +894,7 @@ def runner_warnings(spec, plan):
     """Wrapper prefixes of which ajx cannot tell how they pass the worker's command on, or that may let git
     leave the workspace, and workspaces that stay open to other users, each with its cells."""
     from . import compose_name
+    from .real_things import real_things  # it imports this module
     planned, cells = {c["id"] for c, _ in plan}, {}
     beside = functools.cache(lambda: root_inside.root_says(spec))   # one look for all cells
     for c in spec["cells"]:
@@ -905,7 +906,7 @@ def runner_warnings(spec, plan):
                                    *([beside(), *compose_name.warnings(spec, c)] if root_inside.starts_here(spec, environment_for(spec, c)) else ()),
                                    "" if environment_for(spec, c) else closed_folder.deeper(spec)]):
             cells.setdefault(text, []).append(c["id"])
-    return [f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}: {text}" for text, ids in cells.items()]
+    return [f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}: {text}" for text, ids in cells.items()] + real_things(spec, plan)
 
 
 def root_problem(spec, plan):

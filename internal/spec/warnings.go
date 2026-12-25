@@ -296,7 +296,7 @@ func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 		}
 		out = append(out, fmt.Sprintf("%s %s: %s", word, strings.Join(cells[text], ", "), text))
 	}
-	return out
+	return append(out, RealThings(sp, plan)...)
 }
 
 // localPort finds the addresses of this machine in a shell command, with the
