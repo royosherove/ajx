@@ -1357,7 +1357,8 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 	idle := time.AfterFunc(10*time.Second, func() { os.Exit(1) })
 	started := false
 	var workerEnded, stopping atomic.Bool
-	var turn sync.Mutex // requests come through the line and through the socket
+	noted := make(chan struct{}) // closed when the worker's end is written down
+	var turn sync.Mutex          // requests come through the line and through the socket
 	answer := func(req map[string]string, c net.Conn) {
 		turn.Lock()
 		defer turn.Unlock()
@@ -1387,13 +1388,20 @@ func serveRecordedProcess(socket, token string, argv []string, follow bool) {
 						for line == nil && writeProcessJSON(filepath.Join(control, "result.json"), result) != nil {
 							time.Sleep(200 * time.Millisecond) // a full disk; ajx waits for this file
 						}
+						close(noted)
 					}
 					childEnded := make(chan os.Signal, 1)
 					signal.Notify(childEnded, syscall.SIGCHLD)
 					if err := kin.start(child); err != nil {
 						go ended(processResult{ExitCode: -1, Error: err.Error()})
 					} else {
-						go kin.watch(childEnded, closeBooks)
+						go kin.watch(childEnded, func() {
+							select { // this ends the owner: first the file that says when the worker ended
+							case <-noted:
+							case <-time.After(5 * time.Second):
+							}
+							closeBooks()
+						})
 						go func() {
 							code := <-kin.ended // the family collects the worker; exec's Wait must not
 							ended(processResult{ExitCode: code, PID: child.Process.Pid})
