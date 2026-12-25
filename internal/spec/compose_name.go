@@ -73,11 +73,12 @@ func composeWarnings(sp, cell M) (out []string) {
 }
 
 var (
-	sudoRuns    = regexp.MustCompile("\\bsudo\\b(?:\"[^\"\\n]*\"|'[^'\\n]*'|[^\\n;|&\"'])*")
+	sudoRuns    = regexp.MustCompile("\\bsudo\\b(?:\"[^\"]*\"|'[^']*'|[^\\n;|&\"'])*")
 	composeRuns = regexp.MustCompile(`\bcompose\s(?:[^\n]*\s)?(?:up|down|rm|stop|kill|restart|start|run|exec|create)\b`)
+	innerText   = regexp.MustCompile(`'[^']*'`) // what the shell behind sudo reads
 	composeWord = regexp.MustCompile(`\bcompose\b`)
 	keepsName   = regexp.MustCompile(`\s-[a-zA-Z]*E\b|\s--preserve-env(?:\s|$)|\bCOMPOSE_PROJECT_NAME\b`)
-	readsDotEnv = regexp.MustCompile(`(?m)(?:^\s*[-s]?include\s[^\n]*|(?:^|[\s;&|({])(?:\.|source)\s+\S*|\$\([^)\n]*)\.env(?:[^.\w-]|$)`)
+	readsDotEnv = regexp.MustCompile(`(?m)(?:^\s*[-s]?include\s[^\n]*|(?:^|[\s;&|({"'])(?:\.\s+(?:[^\s-]\S*)?|source\s[^\n;&|]*)|\b(?:export|env|eval)\s[^\n;&]*)\.env(?:[^.\w-]|$)`)
 	setsCompose = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?COMPOSE_PROJECT_NAME[ \t]*=[ \t]*["']?[^\s#"']`)
 )
 
@@ -86,14 +87,17 @@ var (
 func composeNameLost(sp, cell M, fixture string) (out []string) {
 	const lost = ": docker compose then works on a project that can be yours, and `down -v` removes that. "
 	root := Resolve(fixture)
-	text := lineComment.ReplaceAllString(strings.ReplaceAll(commandTexts(sp, cell, root), "\\\n", " "), "$1")
+	plain := func(text string) string {
+		return lineComment.ReplaceAllString(strings.ReplaceAll(text, "\\\n", " "), "$1")
+	}
+	text := plain(commandTexts(sp, cell, root))
 	says, runs := composeWord.MatchString(text), sudoRuns.FindAllString(text, -1)
 	if prefix := util.Strings(util.Get(util.Or(cell["runner"], sp["runner"]), "prefix")); says || fixture != "" && len(ComposeIn(fixture)) > 0 {
 		runs = append(runs, sudoRuns.FindAllString(strings.Join(prefix, " ")+" docker compose up", -1)...)
 	}
 	if slices.ContainsFunc(runs, func(run string) bool {
-		return !keepsName.MatchString(run) && (composeRuns.MatchString(run) ||
-			slices.ContainsFunc(filesRun(root, run), func(file string) bool { return composeRuns.MatchString(smallText(file)) }))
+		return !keepsName.MatchString(innerText.ReplaceAllString(run, "")) && (composeRuns.MatchString(run) ||
+			slices.ContainsFunc(filesRun(root, run), func(file string) bool { return composeRuns.MatchString(plain(smallText(file))) }))
 	}) {
 		out = append(out, "sudo drops "+ComposeName+lost+"Write sudo --preserve-env="+ComposeName+", or sudo -E")
 	}

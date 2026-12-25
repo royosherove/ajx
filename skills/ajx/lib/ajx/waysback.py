@@ -18,7 +18,7 @@ import shutil
 import urllib.parse
 from dataclasses import dataclass
 
-from . import root_inside, spec as specmod
+from . import spec as specmod
 from .owncopy import ABS_LITERAL, GIT_OWN, imported, is_venv, link_target, paths_in, site_entries, site_files, site_links, small_text, venv_made_at
 from .spec import _inside
 
@@ -766,7 +766,7 @@ def _files_run(root, command):
 
 def command_texts(spec, cell):
     """The commands of the trial that start on this machine for the cell, and the files that they run."""
-    text, here = "", root_inside.starts_here(spec, specmod.environment_for(spec, cell))
+    text, here = "", (specmod.environment_for(spec, cell) or {}).get("backend") != "container"
     for cmd in (*spec["setup"], *spec["preflight"], *spec["verify"], *spec["teardown"]):
         if (run := cmd.get("run") or "") and (here or cmd.get("location") == "host"):
             text += "\n".join([run, *(LINE_COMMENT.sub(r"\1", small_text(f)) for f in _files_run(os.path.realpath(spec["task"].get("fixture_dir") or "."), run)), ""])

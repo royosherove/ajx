@@ -46,10 +46,10 @@ def warnings(spec, cell):
     return out
 
 
-_SUDO = re.compile(r"""\bsudo\b(?:"[^"\n]*"|'[^'\n]*'|[^\n;|&"'])*""", re.A)
+_SUDO = re.compile(r"""\bsudo\b(?:"[^"]*"|'[^']*'|[^\n;|&"'])*""", re.A)
 _RUNS = re.compile(r"\bcompose\s(?:[^\n]*\s)?(?:up|down|rm|stop|kill|restart|start|run|exec|create)\b", re.A)
 _KEEPS = re.compile(r"\s-[a-zA-Z]*E\b|\s--preserve-env(?:\s|\Z)|\bCOMPOSE_PROJECT_NAME\b", re.A)
-_READS = re.compile(r"(?:^\s*[-s]?include\s[^\n]*|(?:^|[\s;&|({])(?:\.|source)\s+\S*|\$\([^)\n]*)\.env(?:[^.\w-]|$)", re.A | re.M)
+_READS = re.compile(r"""(?:^\s*[-s]?include\s[^\n]*|(?:^|[\s;&|({"'])(?:\.\s+(?:[^\s-]\S*)?|source\s[^\n;&|]*)|\b(?:export|env|eval)\s[^\n;&]*)\.env(?:[^.\w-]|$)""", re.A | re.M)
 _SETS = re.compile(r"""^[ \t]*(?:export[ \t]+)?COMPOSE_PROJECT_NAME[ \t]*=[ \t]*["']?[^\s#"']""", re.A | re.M)
 
 
@@ -57,13 +57,16 @@ def _name_lost(spec, cell, fixture):
     """Commands that use docker compose without the name that ajx sets.
     shortcut: a file behind sudo is looked for from the top of the starting files, also after a cd."""
     lost, out, root = ": docker compose then works on a project that can be yours, and `down -v` removes that. ", [], os.path.realpath(fixture or ".")
-    text = waysback.LINE_COMMENT.sub(r"\1", waysback.command_texts(spec, cell).replace("\\\n", " "))
+
+    def plain(text):
+        return waysback.LINE_COMMENT.sub(r"\1", text.replace("\\\n", " "))
+    text = plain(waysback.command_texts(spec, cell))
     says, runner = re.search(r"\bcompose\b", text, re.A), cell.get("runner") or spec.get("runner")
     if isinstance(runner, dict) and (says or fixture and root_inside.compose_in(fixture)):
         prefix = " ".join(map(str, runner.get("prefix") or ())) + " docker compose up"
     else:
         prefix = ""
-    if any(not _KEEPS.search(run) and (_RUNS.search(run) or any(_RUNS.search(waysback.small_text(file)) for file in waysback._files_run(root, run)))
+    if any(not _KEEPS.search(re.sub("'[^']*'", "", run)) and (_RUNS.search(run) or any(_RUNS.search(plain(waysback.small_text(file))) for file in waysback._files_run(root, run)))
            for run in _SUDO.findall(text) + _SUDO.findall(prefix)):
         out.append(f"sudo drops {NAME}{lost}Write sudo --preserve-env={NAME}, or sudo -E")
     if says and fixture and _READS.search(text) and _SETS.search(waysback.small_text(os.path.join(fixture, ".env"))):
