@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -16,7 +17,7 @@ import (
 func forgetSecrets(t *testing.T) {
 	clear := func() {
 		known.Lock()
-		known.values, known.long, known.short = nil, nil, nil
+		known.values, known.ready = nil, false
 		known.Unlock()
 	}
 	clear()
@@ -36,7 +37,7 @@ func TestHideEveryCommonForm(t *testing.T) {
 			t.Errorf("Hide(%q) = %q", text, got)
 		}
 	}
-	if got := Hide(base64.StdEncoding.EncodeToString([]byte("user:" + value))); got != "dXNlcjp<redacted>" {
+	if got := Hide(base64.StdEncoding.EncodeToString([]byte("user:" + value))); got != "dXNlcj<redacted>" {
 		t.Error(got)
 	}
 	NoteSecret("PIN", "4711ab", 1)
@@ -76,5 +77,40 @@ func TestNoteSecretLeavesRegionsAndPaths(t *testing.T) {
 	NoteSecret("SESSION_PROFILE", "a-session-thing", 1)
 	if got := Hide("us-north-77 " + dir + " a-session-thing"); got != "us-north-77 "+dir+" <redacted>" {
 		t.Error(got)
+	}
+}
+
+// A known value goes also from wrapped, columned and doubled base64 and hex, and
+// harmless text stays. skills/ajx/tests/test_known_values.py reads the same cases.
+func TestHideCodedSecrets(t *testing.T) {
+	forgetSecrets(t)
+	data, err := os.ReadFile("../../skills/ajx/tests/fixtures/coded-secrets.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table struct {
+		Long, Short string
+		Cases       []struct{ Name, Text, Want string }
+	}
+	if err := json.Unmarshal(data, &table); err != nil || len(table.Cases) == 0 {
+		t.Fatal(err, len(table.Cases))
+	}
+	NoteSecret("A_KEY", table.Long, 1)
+	NoteSecret("PIN", table.Short, 1)
+	for _, c := range table.Cases {
+		if got := Hide(c.Text); got != c.Want {
+			t.Errorf("%s: %q, not %q", c.Name, got, c.Want)
+		}
+	}
+}
+
+// A line that comes again is not hidden again: 100,000 of them take no minute.
+func TestAuthScanLooksOnceAtALine(t *testing.T) {
+	forgetSecrets(t)
+	NoteSecret("A_KEY", "CANARY-0001", 1)
+	var scan AuthScan
+	scan.Write([]byte(strings.Repeat("CANARY-0001: authentication failed\n", 3)))
+	if len(scan.seen) != 1 || len(scan.Lines()) != 1 || scan.Lines()[0] != "<redacted>: authentication failed" {
+		t.Error(scan.seen, scan.Lines())
 	}
 }

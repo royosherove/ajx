@@ -3,9 +3,11 @@ package util
 import (
 	"encoding/base64"
 	"encoding/hex"
+	"iter"
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -36,15 +38,16 @@ var (
 // shorter one only as a word of its own.
 const LongSecret = 8
 
-const beforeWord, afterWord = " \t\r\n\"'`=:,;([{<>&@", " \t\r\n\"'`,;)]}<>&@\\"
+const beforeWord, afterWord = "\x00 \t\r\n\"'`=:,;([{<>&@", "\x00 \t\r\n\"'`,;)]}<>&@\\"
 
 var known struct {
 	sync.Mutex
 	values map[string]bool
-	long   *strings.Replacer // made when first needed, as are the two below
+	ready  bool // the lists below are made when first needed
 	forms  []string
 	short  []string
 	lines  []string // of the values that have more than one
+	plain  []string // the forms of the long values that are no base64 or hex
 }
 
 // NamesASecret reports whether a variable's name says that it holds one.
@@ -104,7 +107,7 @@ func NoteSecret(name, value string, least int) {
 	for _, seen := range []string{value, strings.TrimSpace(value), strings.ReplaceAll(value, "\r\n", "\n"), toValidUTF8(value)} {
 		if !known.values[seen] {
 			known.values[seen] = true
-			known.long, known.short = nil, nil
+			known.ready = false
 		}
 	}
 }
@@ -145,8 +148,9 @@ func asciiOnly(text string) string {
 	return b.String()
 }
 
-// secretForms are the ways in which programs commonly print value, itself included.
-func secretForms(value string) []string {
+// secretForms are the ways in which programs commonly print value, itself
+// included; without coded those that are no base64 or hex.
+func secretForms(value string, coded bool) []string {
 	quoted := percent(value, "")
 	out := []string{value, quoted, percentCode.ReplaceAllStringFunc(quoted, strings.ToLower), strings.ReplaceAll(quoted, "%20", "+")}
 	for _, safe := range []string{"/", "!'()*", "$&+=:@", ";,/?:@&=+$!*'()#"} { // Python, JavaScript, Go, JavaScript for a whole url
@@ -155,7 +159,7 @@ func secretForms(value string) []string {
 	text := PyQuote(value)
 	text = text[1 : len(text)-1]
 	for _, t := range []string{text, asciiOnly(text)} {
-		out = append(out, t, strings.NewReplacer("&", `\u0026`, "<", `\u003c`, ">", `\u003e`).Replace(t))
+		out = append(out, t, strings.ReplaceAll(t, "/", `\/`), strings.NewReplacer("&", `\u0026`, "<", `\u003c`, ">", `\u003e`).Replace(t))
 	}
 	for _, q := range [][2]string{{"&quot;", "&#x27;"}, {"&#34;", "&#39;"}, {`"`, "'"}} {
 		out = append(out, strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, q[0], "'", q[1]).Replace(value))
@@ -166,14 +170,19 @@ func secretForms(value string) []string {
 	}
 	out = append(out, strings.ReplaceAll(value, "'", `'\''`), strings.ReplaceAll(value, "'", `'"'"'`),
 		shellDoubled.ReplaceAllString(value, `\$0`), shellEscaped.ReplaceAllString(value, `\$0`),
-		bashEscaped.ReplaceAllString(value, `\$0`), repr,
-		hex.EncodeToString([]byte(value)), strings.ToUpper(hex.EncodeToString([]byte(value))))
+		bashEscaped.ReplaceAllString(value, `\$0`), repr)
 	for _, line := range strings.FieldsFunc(value, func(r rune) bool { return r == '\n' || r == '\r' }) { // a key file, line by line
 		if line = strings.TrimSpace(line); RuneLen(line) >= 16 {
 			out = append(out, line)
 		}
 	}
-	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.URLEncoding} {
+	encodings := []*base64.Encoding{base64.StdEncoding, base64.URLEncoding}
+	if coded {
+		out = append(out, hex.EncodeToString([]byte(value)), strings.ToUpper(hex.EncodeToString([]byte(value))))
+	} else {
+		encodings = nil
+	}
+	for _, enc := range encodings {
 		for _, whole := range []string{enc.EncodeToString([]byte(value)), enc.EncodeToString([]byte(value + "\n"))} {
 			out = append(out, whole, strings.TrimRight(whole, "="))
 			for _, width := range []int{64, 76} { // openssl and base64 break the line
@@ -208,18 +217,23 @@ func longestFirst(items map[string]bool) []string {
 	return list
 }
 
-func knownSecrets() (*strings.Replacer, []string, []string) {
+// knownSecrets are the forms of the long values, the short values, and the forms
+// that are no base64 or hex.
+func knownSecrets() (forms, short, plain []string) {
 	known.Lock()
 	defer known.Unlock()
-	if known.long == nil {
-		long, short := map[string]bool{}, map[string]bool{}
+	if !known.ready {
+		long, short, plain := map[string]bool{}, map[string]bool{}, map[string]bool{}
 		for v := range known.values {
 			if RuneLen(v) < LongSecret {
 				short[v] = true
 				continue
 			}
-			for _, f := range secretForms(v) {
+			for _, f := range secretForms(v, true) {
 				long[f] = true
+			}
+			for _, f := range secretForms(v, false) {
+				plain[f] = true
 			}
 		}
 		lines := map[string]bool{}
@@ -233,54 +247,215 @@ func knownSecrets() (*strings.Replacer, []string, []string) {
 			}
 		}
 		known.lines = longestFirst(lines)
-		known.forms = longestFirst(long)
-		pairs := make([]string, 0, 2*len(long))
-		for _, f := range known.forms {
-			pairs = append(pairs, f, Redacted)
-		}
-		known.long, known.short = strings.NewReplacer(pairs...), longestFirst(short)
+		known.forms, known.plain = longestFirst(long), longestFirst(plain)
+		known.short, known.ready = longestFirst(short), true
 	}
-	return known.long, known.short, known.forms
+	return known.forms, known.short, known.plain
 }
 
-// Hide is text without the noted values.
+// span is a part of a text: from, to.
+type span [2]int
+
+// places are those where part stands in text.
+func places(text, part string) iter.Seq[int] {
+	return func(yield func(int) bool) {
+		for at := strings.Index(text, part); at >= 0 && yield(at); {
+			next := strings.Index(text[at+1:], part)
+			if next < 0 {
+				return
+			}
+			at += 1 + next
+		}
+	}
+}
+
+// words tells where a short value stands as a word of its own.
 // shortcut: a value under 8 characters goes only where it is a word of its own,
 // and one under 4 only after "=" and when it is not a number: hiding "1"
 // everywhere would leave nothing to read. Upgrade if short secrets inside longer
 // words matter.
+func words(text string, short []string) (found []span) {
+	for _, value := range short {
+		tiny, before := RuneLen(value) < 4, beforeWord
+		if tiny {
+			before = "="
+		}
+		if tiny && strings.Trim(value, "0123456789") == "" {
+			continue
+		}
+		for at := range places(text, value) {
+			end := at + len(value)
+			if (at == 0 && !tiny || at > 0 && strings.IndexByte(before, text[at-1]) >= 0) &&
+				(end == len(text) || strings.IndexByte(afterWord, text[end]) >= 0) {
+				found = append(found, span{at, end})
+			}
+		}
+	}
+	return found
+}
+
+// pieces tells where 12 or more characters in a row of a value stand (7 at an
+// end of the text, which can be cut there).
+func pieces(text string, values []string) (all []span) {
+	for _, value := range values {
+		var found []span
+		for i := 0; i+4 <= len(value); i += 4 {
+			for at := range places(text, value[i:i+4]) {
+				if slices.ContainsFunc(found, func(f span) bool { return f[0] <= at && at+4 <= f[1] }) {
+					continue
+				}
+				a, b, left, right := at, at+4, i, i+4
+				for a > 0 && left > 0 && text[a-1] == value[left-1] {
+					a, left = a-1, left-1
+				}
+				for b < len(text) && right < len(value) && text[b] == value[right] {
+					b, right = b+1, right+1
+				}
+				if b-a >= min(len(value), 12) || b-a >= 7 && (a < 3 || b > len(text)-4) {
+					found = append(found, span{a, b})
+				}
+			}
+		}
+		all = append(all, found...)
+	}
+	return all
+}
+
+// What stands between the pieces of one base64 or hex text: a line break written
+// as "\n", the columns of xxd, od and hexdump (offset and characters), and what a
+// log puts in front of each line.
+var (
+	codeDump = regexp.MustCompile(`(?mi)^((?:(?:.{0,80}?[^0-9a-z\n])?[0-9a-f]{6,16}[ \t])?[ \t]*)[0-9a-f]{2,64}(?:[ \t]+[0-9a-f]{2,64})*([ \t]+[|>].*|[ \t\r]*)$` +
+		`|^((?:(?:.{0,80}?[^0-9a-z\n])?[0-9a-f]{6,16}:)?[ \t]*)[0-9a-f]{2,64}(?: [0-9a-f]{2,64})*(  .*)$`)
+	codeLast   = regexp.MustCompile(`(?m)^(.*[^A-Za-z0-9+/_\n-])[A-Za-z0-9+/_-]+[^A-Za-z0-9+/_\n-]*$`)
+	codeBase64 = regexp.MustCompile(`([A-Za-z0-9+/_-]+)`)
+	codeHex    = regexp.MustCompile(`(?i)\b(?:0?x)?([0-9a-f]+)\b|([0-9a-f]{8,})`)
+	codeHexGap = regexp.MustCompile(`^[\s:,x\\]*$`)
+)
+
+var codeNoise = strings.NewReplacer(Redacted, strings.Repeat(" ", len(Redacted)), `\n`, " \n", `\r`, "  ", `\t`, "  ")
+
+// blanked is text with spaces for each group of pattern.
+func blanked(text string, pattern *regexp.Regexp) string {
+	out := []byte(text)
+	for _, m := range pattern.FindAllStringSubmatchIndex(text, -1) {
+		for g := 2; g < len(m); g += 2 {
+			for i := m[g]; i < m[g+1]; i++ {
+				out[i] = ' '
+			}
+		}
+	}
+	return string(out)
+}
+
+// coded tells where text holds a value in base64 or hex, or in that again. All
+// pieces are decoded as one text, from each place where a group can begin, so it
+// does not matter what stands before them and where the lines break.
+func coded(text string, long, short []string, layers int) (spans []span) {
+	blank := codeNoise.Replace(text)
+	dump, inDump := blanked(blank, codeDump), false
+	for view := range map[string]bool{blank: true, dump: true, blanked(blank, codeLast): true} {
+		for _, kind := range []struct {
+			pattern     *regexp.Regexp
+			fill        string
+			size, count int // characters of a group, and its bytes
+		}{{codeBase64, "A", 4, 3}, {codeHex, "0", 2, 1}, {codeHex, "0", 4, 2}} {
+			found := kind.pattern.FindAllStringSubmatchIndex(view, -1)
+			for _, gap := range []string{"", strings.Repeat(kind.fill, 4)} { // a short value has to be a word: once with a gap between the pieces
+				if gap != "" && len(short) == 0 {
+					continue
+				}
+				var stream strings.Builder
+				var from, to, starts []int
+				for i, m := range found {
+					a, b := max(m[2], m[len(m)-2]), max(m[3], m[len(m)-1])
+					if i > 0 && !(kind.fill == "0" && codeHexGap.MatchString(view[to[i-1]:a])) {
+						stream.WriteString(gap)
+					}
+					from, to, starts = append(from, a), append(to, b), append(starts, stream.Len())
+					stream.WriteString(view[a:b])
+				}
+				for skip := 0; skip < kind.size && stream.Len() >= 6; skip++ {
+					part := stream.String()[skip:]
+					part += strings.Repeat(kind.fill, (kind.size-len(part)%kind.size)%kind.size)
+					var data []byte
+					if kind.fill == "A" {
+						data, _ = base64.StdEncoding.DecodeString(strings.NewReplacer("-", "+", "_", "/").Replace(part))
+					} else {
+						data, _ = hex.DecodeString(part)
+					}
+					for i := 0; kind.count == 2 && i < len(data); i += 2 { // od -x and hexdump print the bytes of a number the other way round
+						data[i], data[i+1] = data[i+1], data[i]
+					}
+					inside := append(pieces(string(data), long), words(string(data), short)...)
+					if layers > 1 {
+						inside = append(inside, coded(string(data), long, short, layers-1)...)
+					}
+					for _, in := range inside {
+						if kind.count == 2 {
+							in = span{in[0] / 2 * 2, (in[1] + 1) / 2 * 2}
+						}
+						place := func(at int) int {
+							i := sort.SearchInts(starts, at+1) - 1
+							return min(from[i]+at-starts[i], to[i]-1)
+						}
+						// the first and the last character that hold a bit of it
+						first, last := place(in[0]*kind.size/kind.count+skip), place((in[1]*kind.size-1)/kind.count+skip)+1
+						line := len(text)
+						if i := strings.IndexByte(view[last:], '\n'); i >= 0 {
+							line = last + i
+						}
+						if view[last:line] != blank[last:line] { // the column of characters
+							last = line
+						}
+						spans = append(spans, span{first, last})
+						inDump = inDump || view == dump && dump != blank
+					}
+				}
+			}
+		}
+	}
+	if inDump { // that column in a first line without its beginning
+		spans = append(spans, pieces(text, long)...)
+	}
+	return spans
+}
+
+// without is text with Redacted for the spans; those that overlap go as one.
+func without(text string, spans []span) string {
+	slices.SortFunc(spans, func(a, b span) int { return slices.Compare(a[:], b[:]) })
+	var out strings.Builder
+	end := 0
+	for _, s := range spans {
+		if s[0] >= end {
+			out.WriteString(text[end:s[0]] + Redacted)
+		}
+		end = max(end, s[1])
+	}
+	return out.String() + text[end:]
+}
+
+// Hide is text without the noted values.
 func Hide(text string) string {
 	if text == "" {
 		return text
 	}
-	long, short, _ := knownSecrets()
-	text = long.Replace(text)
-	for _, value := range short {
-		tiny := RuneLen(value) < 4
-		if tiny && strings.Trim(value, "0123456789") == "" {
-			continue
-		}
-		before := beforeWord
-		if tiny {
-			before = "="
-		}
-		for at := 0; ; {
-			next := strings.Index(text[at:], value)
-			if next < 0 {
-				break
-			}
-			at += next
-			end := at + len(value)
-			opens := !tiny
-			if at > 0 {
-				opens = strings.IndexByte(before, text[at-1]) >= 0
-			}
-			if opens && (end == len(text) || strings.IndexByte(afterWord, text[end]) >= 0) {
-				text, end = text[:at]+Redacted+text[end:], at+len(Redacted)
-			}
-			at = end
+	forms, short, plain := knownSecrets()
+	if len(forms) == 0 && len(short) == 0 {
+		return text
+	}
+	words4 := short // no shorter one: "=x" stands in many a decoded byte
+	for len(words4) > 0 && RuneLen(words4[len(words4)-1]) < 4 {
+		words4 = words4[:len(words4)-1]
+	}
+	spans := coded(text, plain, words4, 2)
+	for _, form := range forms {
+		for at := range places(text, form) {
+			spans = append(spans, span{at, at + len(form)})
 		}
 	}
-	return text
+	text = without(text, spans)
+	return without(text, words(text, short))
 }
 
 // HideTail is Hide for the last keep characters of an output that is stored
@@ -292,7 +467,7 @@ func HideTail(text string, keep int) string {
 	if cut {
 		rest := strings.TrimLeft(text, "\ufffd") // a character that was cut
 		most := 0
-		_, _, forms := knownSecrets()
+		forms, _, _ := knownSecrets()
 		if len(rest) >= 4 {
 			for _, form := range forms {
 				for at := 1; at < len(form); at++ {
@@ -315,8 +490,11 @@ func HideTail(text string, keep int) string {
 
 // HideCut is Hide for a text that can end inside a value: the part of the value
 // that is there goes too.
-func HideCut(text string) string {
-	_, _, forms := knownSecrets()
+func HideCut(text string) string { return Hide(withoutEnd(text)) }
+
+// withoutEnd is text without the part of a value at its end.
+func withoutEnd(text string) string {
+	forms, _, _ := knownSecrets()
 	body := strings.TrimRight(text, "\ufffd") // a character that was cut
 	first := len(body)
 	for _, form := range forms {
@@ -333,13 +511,13 @@ func HideCut(text string) string {
 	if first < len(body) {
 		text = body[:first] + Redacted
 	}
-	return Hide(text)
+	return text
 }
 
 // HideLine is Hide for one line of an output, or a piece of a long one: it can
 // begin and end inside a value, or be one line of a value that has several.
 func HideLine(line string) string {
-	line = HideCut(line)
+	line = withoutEnd(line)
 	line = HideTail(line, RuneLen(line))
 	known.Lock()
 	lines := known.lines

@@ -150,6 +150,7 @@ type AuthScan struct {
 	mu     sync.Mutex
 	rest   []byte // the start of a line that has no end yet
 	lines  []string
+	seen   map[string]bool // the same before the values were hidden
 	passed int
 }
 
@@ -202,7 +203,19 @@ func (s *AuthScan) add(line []byte) {
 	if len(s.lines) >= authKept || !holdsOne(line, authPhrases) {
 		return
 	}
-	for _, found := range AuthErrorLines(HideLine(ansiCodes.ReplaceAllString(toValidUTF8(string(line)), ""))) {
+	text, fresh := ansiCodes.ReplaceAllString(toValidUTF8(string(line)), ""), false
+	for _, found := range AuthErrorLines(text) {
+		if !s.seen[found] && !(s.passed >= 5 && PassedTest.MatchString(found)) {
+			if s.seen == nil {
+				s.seen = map[string]bool{}
+			}
+			s.seen[found], fresh = true, true
+		}
+	}
+	if !fresh { // to hide takes its time: once for a line
+		return
+	}
+	for _, found := range AuthErrorLines(HideLine(text)) {
 		if !Contains(s.lines, found) && !(PassedTest.MatchString(found) && s.passed >= 5) {
 			if PassedTest.MatchString(found) {
 				s.passed++ // a long list of them must not fill the place of an error
