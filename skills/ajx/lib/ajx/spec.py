@@ -1460,6 +1460,9 @@ def _fixture_rule(spec, fixture, dst=None):
         out = []
         for name in names:
             path = os.path.join(folder, name)
+            if git_lock(path):
+                out.append(name)
+                continue
             link = os.path.islink(path)
             if link or os.path.isdir(path):
                 try:
@@ -1471,6 +1474,19 @@ def _fixture_rule(spec, fixture, dst=None):
         return out
 
     return left_out, ignore
+
+
+def git_lock(path):
+    """path, a file of the starting files, is the lock of a git command that is at work there. In a copy it would stop
+    the worker's git for ever."""
+    folder = path
+    while path.endswith(".lock") and folder != os.path.dirname(folder):
+        folder = os.path.dirname(folder)
+        if os.path.basename(folder) == ".git":
+            return os.path.isfile(folder + "/HEAD")
+        if os.path.lexists(folder + "/.git"):
+            break   # a file of a work tree, also of one that a tool keeps in .git
+    return False
 
 
 def fixture_leaves_out(spec):

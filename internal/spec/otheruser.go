@@ -138,6 +138,21 @@ func OtherUser(sp, cell M) (program, where string) {
 
 var workspaceName = regexp.MustCompile(`^[0-9a-f]{10}$`)
 
+// Beside are the names in trial.workspace_root that are none of ajx's own folders:
+// what `../x` leads to from a workspace that lies directly in it.
+func Beside(sp M) (names []string) {
+	root := Resolve(util.S(util.Get(sp, "trial", "workspace_root")))
+	output, trial := Resolve(util.S(util.Get(sp, "trial", "output_dir"))), Resolve(util.S(sp["path"]))
+	entries, _ := os.ReadDir(root)
+	for _, e := range entries {
+		at := filepath.Join(root, e.Name())
+		if !util.Contains([]string{".git", ".gitignore", ".DS_Store"}, e.Name()) && !workspaceName.MatchString(e.Name()) && (!inside(output, at) || inside(trial, at)) {
+			names = append(names, e.Name())
+		}
+	}
+	return names
+}
+
 // deeperWorkspace: there are files beside the workspaces, which `../x` does not
 // reach from a workspace that lies one folder deeper: a workspace_root in the
 // person's project. A shared temporary folder is not one.
@@ -148,9 +163,8 @@ func deeperWorkspace(sp M) string {
 		return ""
 	}
 	output := Resolve(util.S(util.Get(sp, "trial", "output_dir")))
-	entries, _ := os.ReadDir(root)
-	for _, e := range entries {
-		if util.Contains([]string{".git", ".gitignore", ".DS_Store"}, e.Name()) || workspaceName.MatchString(e.Name()) || inside(output, filepath.Join(Resolve(root), e.Name())) {
+	for _, name := range Beside(sp) {
+		if inside(output, filepath.Join(Resolve(root), name)) {
 			continue
 		}
 		if _, more := util.Admits(root); !more {
@@ -158,7 +172,7 @@ func deeperWorkspace(sp M) string {
 		}
 		return fmt.Sprintf("other users of this machine can enter trial.workspace_root (%s), so each workspace lies one folder deeper in it, in a closed "+
 			"one: a path such as ../%s does not lead from the workspace to what is in that folder. When the work needs such a "+
-			"path, close the folder, or one above it, to others (chmod o-rwx,g-rwx): the workspaces then lie directly in it", root, e.Name())
+			"path, close the folder, or one above it, to others (chmod o-rwx,g-rwx): the workspaces then lie directly in it", root, name)
 	}
 	return ""
 }

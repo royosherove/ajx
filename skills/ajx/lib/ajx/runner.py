@@ -44,7 +44,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import project_files
-from . import agent_configuration, closed_folder, compose_left, compose_name, envcheck, environments, first_place, image_user, inputfiles, older, outside_links, owncopy, ownvars, plugins, root_inside, waysback, reporter, render, spec as specmod
+from . import agent_configuration, closed_folder, compose_left, compose_name, envcheck, environments, first_place, git_checks, image_user, inputfiles, older, outside_links, owncopy, ownvars, plugins, root_inside, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import check_truth, held_sign_in, known_values, leftout, leftover, shellchecks, util, worker_owner
@@ -1717,6 +1717,7 @@ class Run(held_sign_in.Holder):
         self._gate = SimpleNamespace(open=True)  # see go()
         self.crowd = None  # the attempts of this call; None: this one runs outside run_matrix
         self._auth_cleaned = False  # the auth plugin's own cleanup was called: once per copy
+        self._beside_before = None  # what lay in a closed workspace_root before this attempt; None: not known
         self._git_asked = False     # whether git leaves the run folder out is settled
         self.out_dir = Path(spec["trial"]["output_dir"])
         self.run_dir = self.out_dir / "runs" / self.run_id
@@ -2186,7 +2187,7 @@ class Run(held_sign_in.Holder):
         paths = {"config_dir": str((sign_in_root / _rand()).resolve()),
                  "cache_dir": str((root / _rand()).resolve())}
         workspace = str((root / _rand()).resolve())
-        if closed_folder.admits(root)[1] and not self.environment_profile:
+        if not self._lies_directly(root):
             paths = {"workspace_parent": workspace, **paths}
             workspace = os.path.join(workspace, _rand())
         paths["workspace"] = workspace
@@ -2246,6 +2247,9 @@ class Run(held_sign_in.Holder):
             owncopy.own_copy(self.spec, paths["workspace"], links=not self.environment_profile)
             self.state["fixture_in_git"] = util.in_repository(self.spec["task"]["fixture_dir"])
             self.state["link_copies"] = outside_links.link_copies(self.spec)
+            self.state["changed_by_the_copy"] = changed = git_checks.changed_by_the_copy(self.spec, paths["workspace"])
+            if changed:
+                self.log(f"[{self.run_id}] WARNING {git_checks.changed_says(changed)}")
         if why := waysback.leads_back(self.spec, paths["workspace"], "setup"):
             raise RuntimeError(f"{why}; no [[setup]] and no worker was started")
         ctx = self.ctx()
@@ -2577,13 +2581,13 @@ class Run(held_sign_in.Holder):
         if run_json.is_file() and (read_json(self.run_dir / "verify.json", {}) or {}).get("outcome"):
             self._pages(self)  # from here on no page shows the older verdict, also when these checks are cut
         first_place.never_in_reports(self, first_place.asks_command(self, self._check_again()[0]) and first_place.saved_there(self))
-        with first_place.for_checks(self), first_place.noted(self):
-            self._ask_checks()
+        with first_place.for_checks(self), first_place.noted(self), git_checks.GitLog() as git_log:
+            self._ask_checks(git_log)
 
-    def _ask_checks(self):
+    def _ask_checks(self, git_log):
         self._check_leftovers = []
         ctx = {**self.ctx(), "left_running": self._check_leftovers}
-        ctx["check_env"] = {**(ctx.get("check_env") or {}), check_truth.CHECK_MARK: self.state.get("run_token") or ""}
+        ctx["check_env"] = {**(ctx.get("check_env") or {}), check_truth.CHECK_MARK: self.state.get("run_token") or "", **git_log.env(ctx.get("check_env") or {})}
         if compose_left.older(self, ctx) and not self.state.get("own_compose_worker"):   # what the worker of an older ajx started has the other name
             ctx["check_env"].pop(compose_name.NAME, None)
         self._checks_ran = True
@@ -2628,6 +2632,7 @@ class Run(held_sign_in.Holder):
             else:
                 self._files_gone(ctx, NO_VERDICT)
                 before, asked = self._ports(check), True
+                git_log.read()
                 try:
                     res = plugin.run(check, ctx)
                 except Exception as exc:  # noqa: BLE001
@@ -2639,7 +2644,7 @@ class Run(held_sign_in.Holder):
                     self._files_gone(ctx, NO_VERDICT)  # they went before it could start, or while it ran
             if asked:
                 res = dict(res)
-                note = "; ".join(filter(None, (self._judge(check, res, before, ctx), self.state.get("link_copies_note"))))
+                note = "; ".join(filter(None, (self._judge(check, res, before, ctx), self.state.get("link_copies_note"), self._beside_note(), git_checks.note(self, check, res, git_log.read()))))
                 check_stop()
             if settled:  # asked only for the server it starts, which a later check may need
                 results.append(first[i])
@@ -2833,6 +2838,47 @@ class Run(held_sign_in.Holder):
         os.makedirs(root, exist_ok=True)
         other = closed_folder.other_user(self.spec, self.cell, self.environment_profile)[0]
         closed_folder.make(parent, closed_folder.mode_in(root, bool(other)))
+
+    def _lies_directly(self, root):
+        """This attempt's workspace is made in root itself. What a worker makes beside its workspace (`git worktree add
+        ../feature`) must not meet another attempt: that one could pass by it, or fail. So each workspace lies in a folder of
+        its own, but where the person keeps files in a workspace_root that nobody else can enter: `../x` leads to these.
+        There an attempt does not start while something lies there that an earlier one left. (Go: internal/runner/beside.go.)"""
+        self._beside_before = None
+        if self.environment_profile:
+            return True   # it closes the workspace itself
+        if closed_folder.admits(root)[1]:
+            return False
+        left = {}   # what attempts left there, and which
+        for path in sorted(self.run_dir.parent.glob("*/state.json")):
+            try:
+                state = read_json(path)
+            except (OSError, ValueError, RecursionError):
+                continue
+            left.update(dict.fromkeys((state.get("left_beside") if isinstance(state, dict) else None) or (), path.parent.name))
+        self._beside_before = closed_folder.beside(self.spec)
+        theirs = [name for name in self._beside_before if name in left]
+        if len(theirs) == len(self._beside_before):
+            return False
+        if theirs:
+            raise RuntimeError(f"attempt {left[theirs[0]]} left {', '.join(theirs)} in trial.workspace_root ({root}), where this workspace would lie beside it, "
+                               "so its worker and checks could take that for their own. Take it away from there, then run the same command again")
+        return True
+
+    def _beside_new(self):
+        """What came into workspace_root since this attempt was prepared.
+        shortcut: another ajx process that goes on with the attempt does not know; keep the names on record when that
+        matters (they can be private)."""
+        return [name for name in closed_folder.beside(self.spec) if name not in self._beside_before] if self._beside_before is not None else []
+
+    def _beside_note(self):
+        """Attempts at once share the folder around their workspaces, and something new is in it."""
+        trial = self.spec["trial"]
+        if int(trial.get("parallel") or 1) < 2 or len(self.spec["cells"]) * int(trial.get("repetitions") or 1) < 2 or (self.state.get("paths") or {}).get("workspace_parent"):
+            return ""
+        names = self._beside_new()
+        return names and (f"{', '.join(names)} came into trial.workspace_root while attempts worked there side by side: what this check saw of it can be another attempt's. "
+                          "parallel = 1 prevents it")
 
     def _drop_workspace_parent(self):
         """Remove that folder once nothing is in it."""
@@ -4308,6 +4354,10 @@ class Run(held_sign_in.Holder):
                 try:
                     state = self._go(stages, keep_workspace)
                 finally:
+                    if (names := self._beside_new()) or self.state.get("left_beside") and self._beside_before is not None:
+                        self.state["left_beside"] = names
+                        with suppress(OSError):
+                            self.save()
                     if "run_dir_mode" in self.state and not self._checks_owed():   # given up, or refused: nothing runs in the saved folder any more
                         self._close_archived()
                 ended = True
@@ -5070,7 +5120,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 run._changed = f"its sign-in is not ready here: {'; '.join(problems)}"
         if not stages or "execute" in stages or "verify" in stages:   # said before a worker starts, as in validate and doctor
             starts = [item for item, run in zip(plan, runs) if run.status("execute") not in TERMINAL]
-            for warning in specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) + outside_links.warnings(spec) if starts else []):
+            for warning in specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) + outside_links.warnings(spec) + git_checks.warnings(spec) if starts else []):
                 log(f"WARNING {warning}")
             for warning in prepared_inside(spec, plan) if not dry_run else ():
                 log(f"WARNING {warning}")

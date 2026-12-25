@@ -55,10 +55,11 @@ type Run struct {
 	Override map[string]StageFunc
 
 	explicitRelease bool
-	workerRan       bool   // by this process
-	stopped         bool   // this run was interrupted: what follows is clean-up
-	cleanedByHand   bool   // MatrixOpts.CleanedByHand
-	waits           string // what a plain run must leave to the person: see useFirstPlace
+	workerRan       bool     // by this process
+	stopped         bool     // this run was interrupted: what follows is clean-up
+	besideBefore    []string // what lay in a closed workspace_root before this attempt; nil: not known
+	cleanedByHand   bool     // MatrixOpts.CleanedByHand
+	waits           string   // what a plain run must leave to the person: see useFirstPlace
 	waiting         map[string]bool
 	firstPlace      string // where the person put an archived workspace back: see useFirstPlace
 	owedInside      bool   // a cleanup command that is still owed runs in the attempt's environment
@@ -821,7 +822,9 @@ func (r *Run) stagePrepare() error {
 	}
 	// Unnamed random dirs: nothing in the path reveals an evaluation, a cell, or a sibling run.
 	keys := []string{"config_dir", "cache_dir", "workspace"}
-	if _, more := util.Admits(root); more && r.EnvironmentProfile == nil {
+	if directly, err := r.liesDirectly(root); err != nil {
+		return err
+	} else if !directly {
 		keys = append([]string{"workspace_parent"}, keys...)
 	}
 	signInRoot := root // of the two folders that a copy of the sign-in can lie in
@@ -934,6 +937,10 @@ func (r *Run) stagePrepare() error {
 		}
 		r.State["fixture_in_git"] = util.InRepository(fixture)
 		r.State["link_copies"] = spec.LinkCopies(r.Spec)
+		changed := spec.ChangedByTheCopy(r.Spec, workspace)
+		if r.State["changed_by_the_copy"] = changed; len(changed) > 0 {
+			r.Log(fmt.Sprintf("[%s] WARNING %s", r.RunID, spec.ChangedByTheCopySays(util.Strings(changed))))
+		}
 	}
 	if why := spec.LeadsBack(r.Spec, workspace, "setup"); why != "" {
 		return runtimeErr("%s; no [[setup]] and no worker was started", why)
@@ -1509,6 +1516,8 @@ func (r *Run) stageVerify() (err error) {
 			return err
 		}
 	}
+	gitSaid, logEnds := gitLog(ctx.CheckEnv)
+	defer logEnds()
 	results := []M{}
 	started := util.Now()
 	unknown := util.S(util.Get(r.State, "execute", "runner_problem")) // no end of the worker: nothing to judge
@@ -1545,6 +1554,7 @@ func (r *Run) stageVerify() (err error) {
 				return err
 			}
 			before, asked = r.ports(check), true
+			gitSaid()
 			res, err = runCheck(plug, check, ctx)
 			if util.Interrupted(err) || r.interrupted() {
 				return util.ErrInterrupted
@@ -1567,7 +1577,8 @@ func (r *Run) stageVerify() (err error) {
 		}
 		note := ""
 		if asked {
-			note = strings.TrimPrefix(strings.TrimSuffix(r.judge(check, res, before, ctx)+"; "+util.S(r.State["link_copies_note"]), "; "), "; ")
+			notes := []string{r.judge(check, res, before, ctx), util.S(r.State["link_copies_note"]), r.besideNote(), r.gitNote(check, res, gitSaid())}
+			note = strings.Join(slices.DeleteFunc(notes, func(text string) bool { return text == "" }), "; ")
 		}
 		if r.interrupted() {
 			return util.ErrInterrupted

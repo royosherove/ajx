@@ -6,10 +6,9 @@ through one is not seen through the other. ajx says so before a worker starts, a
 import os
 import re
 import stat
-import subprocess
 
 from . import spec as specmod
-from .owncopy import is_venv
+from .owncopy import ask_git, is_venv
 from .spec import _inside
 from .waysback import PAST_FILES
 
@@ -124,9 +123,9 @@ def _full_links_in_git(top):
 
     def add(listed, branch):
         found.extend((m[2], m[1], branch) for m in map(_IN_GIT.match, listed.split("\0")) if m)
-    add(_ask_git(top, "", "ls-files", "-s", "-z"), "")
+    add(ask_git(top, "", "ls-files", "-s", "-z"), "")
     for where in ("refs/heads", "refs/remotes"):
-        for line in _ask_git(top, "", "for-each-ref", "--sort=-committerdate", f"--count={_BRANCHES}", "--format=%(tree) %(refname:lstrip=2)", where).split("\n"):
+        for line in ask_git(top, "", "for-each-ref", "--sort=-committerdate", f"--count={_BRANCHES}", "--format=%(tree) %(refname:lstrip=2)", where).split("\n"):
             tree, _, name = line.partition(" ")
             if not tree or tree in branches:
                 continue
@@ -134,10 +133,10 @@ def _full_links_in_git(top):
             if last:
                 pairs += f"{last} {tree}\n"
             else:
-                add(_ask_git(top, "", "ls-tree", "-r", "-z", tree), name)
+                add(ask_git(top, "", "ls-tree", "-r", "-z", tree), name)
             last = tree
     if pairs:   # what each has that the one before it has not: one quick command for all
-        parts, name = _ask_git(top, pairs, "diff-tree", "--stdin", "-r", "-z", "--no-renames").split("\0"), ""
+        parts, name = ask_git(top, pairs, "diff-tree", "--stdin", "-r", "-z", "--no-renames").split("\0"), ""
         for start, path in zip(parts[::2], parts[1::2]):
             *begun, about = start.split("\n")   # the pairs that begin here, and what changed
             if begun:
@@ -147,7 +146,7 @@ def _full_links_in_git(top):
                 add(f"120000 {about[3]}\t{path}", name)
     if not found:
         return []
-    texts, out = os.fsencode(_ask_git(top, "".join(f"{link[1]}\n" for link in found), "cat-file", "--batch")), []
+    texts, out = os.fsencode(ask_git(top, "".join(f"{link[1]}\n" for link in found), "cat-file", "--batch")), []
     for name, _, branch in found:
         about, _, texts = texts.partition(b"\n")
         about = about.split()
@@ -156,18 +155,6 @@ def _full_links_in_git(top):
             if os.path.isabs(text):
                 out.append((name, text, branch))
     return out
-
-
-def _ask_git(top, given, *args):
-    """What a git command that only reads prints in the repository at top. It fetches nothing for a partial clone."""
-    env = {k: v for k, v in os.environ.items() if not re.fullmatch("GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)", k)}   # a hook's
-    try:
-        return os.fsdecode(subprocess.run(["git", "-c", "core.fsmonitor=false", *args], cwd=top,
-                                          env={**env, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none", "GIT_CEILING_DIRECTORIES": os.path.dirname(top)}, input=given.encode(), capture_output=True, timeout=20).stdout)
-    except subprocess.TimeoutExpired as slow:
-        return os.fsdecode(slow.stdout or b"")
-    except OSError:
-        return ""
 
 
 def link_copies(spec):

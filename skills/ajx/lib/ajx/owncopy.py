@@ -10,7 +10,8 @@ import os
 import re
 import shutil
 import stat
-from contextlib import contextmanager
+import subprocess
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from . import ownvars
@@ -47,6 +48,7 @@ class _OwnCopy:
     def __init__(self, fixture, workspace, typed, links, rest):
         self.fixture, self.workspace, self.typed = fixture, workspace, typed  # resolved; the fixture as the trial names it
         self.links, self.rest = links, rest
+        self.made, self.repos = [], []   # (link, the text of the one it is a copy of); the folders with a .git
 
     def walk(self):
         """Visits every folder of the workspace with the resolved folder it is a copy of. The copy followed
@@ -73,6 +75,8 @@ class _OwnCopy:
                 continue
             for entry in sorted(os.scandir(dst), key=lambda e: e.name):
                 source = os.path.join(src, entry.name)
+                if entry.name == ".git":
+                    self.repos.append(dst)
                 if entry.name == ".git" and not entry.is_dir():
                     if self.rest:
                         with _unsafe(source):
@@ -85,6 +89,20 @@ class _OwnCopy:
                     todo.append((source, entry.path, self.linked))
                 elif self.rest and ownvars.LIST_NAME.search(entry.name):
                     ownvars.own_list(entry.path, (self.fixture, self.typed), self.workspace)
+        self.settled()
+
+    def settled(self):
+        """Done when every link is in its place. A link gets the text it has in the starting files where that leads to the
+        same thing, and git's index the times of the copied files: else git calls untouched files changed."""
+        for path, text in self.made:
+            there = os.path.dirname(path) + "/" + text
+            if not os.path.isabs(text) and os.path.exists(path) and os.path.exists(there) and os.path.samefile(path, there):
+                _replace_by_link(path, text)
+        for top in self.repos if self.links else ():
+            ask_git(top, "", "-c", f"core.hooksPath={os.devnull}", "update-index", "-q", "--refresh")
+            if lock := ask_git(top, "", "rev-parse", "--git-path", "index.lock").strip():   # it took too long
+                with suppress(OSError):
+                    os.remove(_resolve_from(top, lock))
 
     def counterpart(self, path):
         """The workspace's copy of the resolved path, "" for what was not copied."""
@@ -110,6 +128,7 @@ class _OwnCopy:
                 continue  # ".." after a link: another place than it reads
             if not own or _inside(path, own) or not (os.path.isdir if folder else os.path.isfile)(own):
                 continue  # left out of the copy
+            self.made.append((path, text))
             _replace_by_link(path, os.path.relpath(own, os.path.dirname(path)))
             return True
         return False
@@ -362,6 +381,18 @@ def _unsafe(repository):
                            f"{exc}") from exc
 
 
+def ask_git(top, given, *args):
+    """What a git command prints in the repository at top. In the person's it only reads. It fetches nothing for a partial clone."""
+    env = {k: v for k, v in os.environ.items() if not re.fullmatch("GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)", k)}   # a hook's
+    try:
+        return os.fsdecode(subprocess.run(["git", "-c", "core.fsmonitor=false", *args], cwd=top,
+                                          env={**env, "GIT_NO_LAZY_FETCH": "1", "GIT_OPTIONAL_LOCKS": "0", "GIT_ALLOW_PROTOCOL": "none", "GIT_CEILING_DIRECTORIES": os.path.dirname(top)}, input=given.encode(), capture_output=True, timeout=20).stdout)
+    except subprocess.TimeoutExpired as slow:
+        return os.fsdecode(slow.stdout or b"")
+    except OSError:
+        return ""
+
+
 def _git_inside(copied, dst):
     """Points dst/.git at copied, the workspace's own copy of the repository it named."""
     file = os.path.join(dst, ".git")
@@ -446,7 +477,7 @@ def _replace_by_link(path, link):
     mode = stat.S_IMODE(os.stat(parent).st_mode)
     os.chmod(parent, mode | 0o700)
     try:
-        if os.path.isdir(path):
+        if os.path.isdir(path) and not os.path.islink(path):
             for folder, _, _ in os.walk(path):
                 os.chmod(folder, 0o700)
             shutil.rmtree(path)

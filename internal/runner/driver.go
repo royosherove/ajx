@@ -412,6 +412,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		}
 	}()
 	defer r.projectCloses()
+	defer r.noteBeside()
 	if ctx == nil {
 		ctx = context.Background()
 	}

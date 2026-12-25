@@ -178,6 +178,19 @@ func fixtureRule(sp M, fixture, dst string) (leftOut, leaveOut func(path string)
 	}
 }
 
+// GitLock: path, a file of the starting files, is the lock of a git command that is at
+// work there. In a copy it would stop the worker's git for ever.
+func GitLock(path string) bool {
+	for dir := path; strings.HasSuffix(path, ".lock") && dir != filepath.Dir(dir); {
+		if dir = filepath.Dir(dir); filepath.Base(dir) == ".git" {
+			return isFile(filepath.Join(dir, "HEAD"))
+		} else if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			break // a file of a work tree, also of one that a tool keeps in .git
+		}
+	}
+	return false
+}
+
 // FixtureLeavesOut is the test the copy uses to leave a folder or link out,
 // for a caller that copies nothing and only needs to know what would be copied.
 func FixtureLeavesOut(sp M) func(path string) bool {

@@ -43,6 +43,8 @@ def admits(folder):
 def mode_in(root, other_user):
     """The mode of the folder above a workspace in root. other_user: the trial runs something as another user, who must
     get through."""
+    if not admits(root)[1]:
+        return 0o755   # who gets as far as root is meant to
     if other_user:
         return 0o711   # its random names cannot be listed
     try:
@@ -141,21 +143,33 @@ def other_user(spec, cell, profile):
     return "", ""
 
 
+def beside(spec):
+    """The names in trial.workspace_root that are none of ajx's own folders: what `../x` leads to from a workspace that
+    lies directly in it."""
+    root = os.path.realpath(spec["trial"]["workspace_root"])
+    output, trial = (os.path.realpath(path or "/") + os.sep for path in (spec["trial"].get("output_dir"), spec.get("path")))
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return []
+    return [name for name in names if name not in (".git", ".gitignore", ".DS_Store") and not re.fullmatch("[0-9a-f]{10}", name)
+            and (not output.startswith(at := os.path.join(root, name) + os.sep) or trial.startswith(at))]
+
+
 def deeper(spec):
     """Files beside the workspaces, which `../x` does not reach from a workspace that lies one folder deeper: a
     workspace_root in the person's project. A shared temporary folder is not one."""
     root = spec["trial"]["workspace_root"]
     output = os.path.realpath(spec["trial"].get("output_dir") or "/") + os.sep
     try:
-        mode, names = os.stat(root).st_mode, sorted(os.listdir(root))
+        mode = os.stat(root).st_mode
     except OSError:
         return ""
-    beside = [name for name in names if name not in (".git", ".gitignore", ".DS_Store") and not re.fullmatch("[0-9a-f]{10}", name)
-              and not output.startswith(os.path.join(os.path.realpath(root), name) + os.sep)]
-    if mode & stat.S_ISVTX or not beside or not admits(root)[1]:
+    names = [name for name in beside(spec) if not output.startswith(os.path.join(os.path.realpath(root), name) + os.sep)]
+    if mode & stat.S_ISVTX or not names or not admits(root)[1]:
         return ""
     return (f"other users of this machine can enter trial.workspace_root ({root}), so each workspace lies one folder deeper in it, in a closed "
-            f"one: a path such as ../{beside[0]} does not lead from the workspace to what is in that folder. When the work needs such a "
+            f"one: a path such as ../{names[0]} does not lead from the workspace to what is in that folder. When the work needs such a "
             "path, close the folder, or one above it, to others (chmod o-rwx,g-rwx): the workspaces then lie directly in it")
 
 

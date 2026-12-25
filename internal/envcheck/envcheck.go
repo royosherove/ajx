@@ -297,6 +297,9 @@ func CopyTree(src, dst string, leaveOut func(path string) bool) error {
 	var errs []string
 	for _, e := range entries {
 		s, d := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
+		if spec.GitLock(s) {
+			continue
+		}
 		st, err := os.Stat(s)
 		if err != nil {
 			errs = append(errs, err.Error())

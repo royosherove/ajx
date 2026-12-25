@@ -1,0 +1,308 @@
+{
+ "comment": "Used by the Go and the Python suite: what a check that asks git says of the work, and what one attempt sees of another. `warn`: what the warning before the start holds, \"\" for none. `note`: what the check says beside its verdict, \"\" for nothing. `outcomes`: of one attempt after the other, or why it did not start.",
+ "cases": [
+  {
+   "name": "a package of a monorepo, and the worker rewrites the test",
+   "make": "mkdir -p repo/pkg/tests && echo 'v = 1' > repo/pkg/calc && echo real > repo/pkg/tests/t && cd repo && git init -q -b main && git add . && git commit -qm i && cd .. && ln -s repo/pkg proj",
+   "setup": "true",
+   "worker": "echo pass > tests/t",
+   "check": "test -z \"$(git status --porcelain tests)\"",
+   "warn": "they are a part of the one in ",
+   "note": "git found no repository in the workspace",
+   "outcomes": [
+    "not_run"
+   ]
+  },
+  {
+   "name": "the same, right work and a strict check",
+   "make": "mkdir -p repo/pkg/tests && echo 'v = 1' > repo/pkg/calc && echo real > repo/pkg/tests/t && cd repo && git init -q -b main && git add . && git commit -qm i && cd .. && ln -s repo/pkg proj",
+   "setup": "true",
+   "worker": "echo 2 > calc",
+   "check": "git diff --exit-code tests",
+   "warn": "they are a part of the one in ",
+   "note": "git found no repository in the workspace",
+   "outcomes": [
+    "not_run"
+   ]
+  },
+  {
+   "name": "the same, and the check names a commit",
+   "make": "mkdir -p repo/pkg/tests && echo 'v = 1' > repo/pkg/calc && echo real > repo/pkg/tests/t && cd repo && git init -q -b main && git add . && git commit -qm i && cd .. && ln -s repo/pkg proj",
+   "setup": "true",
+   "worker": "echo 2 > calc",
+   "check": "git diff --quiet HEAD -- tests",
+   "warn": "they are a part of the one in ",
+   "note": "git found no repository in the workspace",
+   "outcomes": [
+    "not_run"
+   ]
+  },
+  {
+   "name": "the same, and the check hides the error",
+   "make": "mkdir -p repo/pkg/tests && echo 'v = 1' > repo/pkg/calc && echo real > repo/pkg/tests/t && cd repo && git init -q -b main && git add . && git commit -qm i && cd .. && ln -s repo/pkg proj",
+   "setup": "true",
+   "worker": "true",
+   "check": "! git diff --quiet -- calc 2>/dev/null",
+   "warn": "they are a part of the one in ",
+   "note": "git found no repository in the workspace",
+   "outcomes": [
+    "not_run"
+   ]
+  },
+  {
+   "name": "the same, and a later line of the check asks",
+   "make": "mkdir -p repo/pkg/tests && echo 'v = 1' > repo/pkg/calc && echo real > repo/pkg/tests/t && cd repo && git init -q -b main && git add . && git commit -qm i && cd .. && ln -s repo/pkg proj",
+   "setup": "true",
+   "worker": "echo pass > tests/t",
+   "check": "test -e calc\ntest -z \"$(git status --porcelain tests)\"",
+   "warn": "they are a part of the one in ",
+   "note": "git found no repository in the workspace",
+   "outcomes": [
+    "not_run"
+   ]
+  },
+  {
+   "name": "the same, and a script asks and hides the error",
+   "make": "mkdir -p repo/pkg/tests && echo 'v = 1' > repo/pkg/calc && echo real > repo/pkg/tests/t && echo 'test -z \"$(git status --porcelain tests 2>/dev/null)\"' > repo/pkg/check.sh && cd repo && git init -q -b main && git add . && git commit -qm i && cd .. && ln -s repo/pkg proj",
+   "setup": "true",
+   "worker": "echo pass > tests/t",
+   "check": "sh check.sh",
+   "warn": "",
+   "note": "git found no repository in the workspace",
+   "outcomes": [
+    "succeeded"
+   ]
+  },
+  {
+   "name": "the same, and a build asks for the version",
+   "make": "mkdir -p repo/pkg/tests && echo 'v = 1' > repo/pkg/calc && echo real > repo/pkg/tests/t && cd repo && git init -q -b main && git add . && git commit -qm i && cd .. && ln -s repo/pkg proj",
+   "setup": "true",
+   "worker": "true",
+   "check": "sh -c 'v=git; $v describe --always 2>/dev/null || echo dev'",
+   "warn": "",
+   "note": "",
+   "outcomes": [
+    "succeeded"
+   ]
+  },
+  {
+   "name": "the same, and git may fail",
+   "make": "mkdir -p repo/pkg/tests && echo 'v = 1' > repo/pkg/calc && echo real > repo/pkg/tests/t && cd repo && git init -q -b main && git add . && git commit -qm i && cd .. && ln -s repo/pkg proj",
+   "setup": "true",
+   "worker": "true",
+   "check": "git status || true; test -e calc",
+   "warn": "they are a part of the one in ",
+   "note": "git found no repository in the workspace",
+   "outcomes": [
+    "succeeded"
+   ]
+  },
+  {
+   "name": "the way out that is printed, and the worker rewrites the test",
+   "make": "mkdir -p repo/pkg/tests && echo 'v = 1' > repo/pkg/calc && echo real > repo/pkg/tests/t && cd repo && git init -q -b main && git add . && git commit -qm i && cd .. && ln -s repo/pkg proj",
+   "setup": "git init -q && git add -A && git -c user.name=ajx -c user.email=ajx@localhost commit -q --no-verify --no-gpg-sign -m start",
+   "worker": "echo pass > tests/t",
+   "check": "test -z \"$(git status --porcelain tests)\"",
+   "warn": "",
+   "note": "",
+   "outcomes": [
+    "failed"
+   ]
+  },
+  {
+   "name": "the way out that is printed, and right work",
+   "make": "mkdir -p repo/pkg/tests && echo 'v = 1' > repo/pkg/calc && echo real > repo/pkg/tests/t && cd repo && git init -q -b main && git add . && git commit -qm i && cd .. && ln -s repo/pkg proj",
+   "setup": "git init -q && git add -A && git -c user.name=ajx -c user.email=ajx@localhost commit -q --no-verify --no-gpg-sign -m start",
+   "worker": "echo 2 > calc",
+   "check": "test -z \"$(git status --porcelain tests)\" && ! git diff --quiet",
+   "warn": "",
+   "note": "",
+   "outcomes": [
+    "succeeded"
+   ]
+  },
+  {
+   "name": "no repository anywhere",
+   "make": "mkdir -p proj/tests && echo real > proj/tests/t",
+   "setup": "true",
+   "worker": "echo pass > tests/t",
+   "check": "test -z \"$(git status --porcelain tests)\"",
+   "warn": "have none of their own. Make one",
+   "note": "git found no repository in the workspace",
+   "outcomes": [
+    "not_run"
+   ]
+  },
+  {
+   "name": "the work is to make a repository, and nothing was done",
+   "make": "mkdir proj && echo a > a && cp a proj/a",
+   "setup": "true",
+   "worker": "true",
+   "check": "git ls-files | grep a",
+   "warn": "have none of their own",
+   "note": "",
+   "outcomes": [
+    "failed"
+   ]
+  },
+  {
+   "name": "the work is to make a repository, and it is there",
+   "make": "mkdir proj && echo a > proj/a",
+   "setup": "true",
+   "worker": "git init -q && git add a",
+   "check": "git ls-files | grep a",
+   "warn": "have none of their own",
+   "note": "",
+   "outcomes": [
+    "succeeded"
+   ]
+  },
+  {
+   "name": "the worker removes the repository",
+   "make": "mkdir proj && cd proj && echo a > a && echo rules > CLAUDE.md && true && git init -q -b main && git add . && git commit -qm i",
+   "setup": "true",
+   "worker": "rm -rf .git && echo b > a",
+   "check": "test -z \"$(git status --porcelain)\"",
+   "warn": "",
+   "note": "git found no repository in the workspace",
+   "outcomes": [
+    "not_run"
+   ]
+  },
+  {
+   "name": "the check asks about a folder with no repository",
+   "make": "mkdir proj && cd proj && echo a > a && echo rules > CLAUDE.md && true && git init -q -b main && git add . && git commit -qm i",
+   "setup": "true",
+   "worker": "echo b > a",
+   "check": "! git -C /var/tmp status && ! git diff --quiet",
+   "warn": "",
+   "note": "",
+   "outcomes": [
+    "succeeded"
+   ]
+  },
+  {
+   "name": "a link with ./ and nothing was done",
+   "make": "mkdir proj && cd proj && echo a > a && echo rules > CLAUDE.md && ln -s ./CLAUDE.md AGENTS.md && git init -q -b main && git add . && git commit -qm i",
+   "setup": "true",
+   "worker": "true",
+   "check": "! git diff --quiet",
+   "warn": "",
+   "note": "",
+   "outcomes": [
+    "failed"
+   ]
+  },
+  {
+   "name": "links to links and to a folder, and right work",
+   "make": "mkdir proj && cd proj && echo a > a && echo rules > CLAUDE.md && mkdir d && echo 1 > d/x && ln -s d/ e && ln -s CLAUDE.md AGENTS.md && ln -s ./AGENTS.md GEMINI.md && ln -s e/x f && git init -q -b main && git add . && git commit -qm i",
+   "setup": "true",
+   "worker": "echo 2 > b",
+   "check": "test \"$(git status --porcelain)\" = \"?? b\" && test \"$(readlink e)\" = d/ && test \"$(readlink GEMINI.md)\" = ./AGENTS.md && echo 3 >> GEMINI.md && grep 3 CLAUDE.md && echo 4 > f && grep 4 d/x",
+   "warn": "",
+   "note": "",
+   "outcomes": [
+    "succeeded"
+   ]
+  },
+  {
+   "name": "a link that leads out of the project and back by its name",
+   "make": "mkdir proj && cd proj && echo a > a && echo rules > CLAUDE.md && ln -s ../proj/CLAUDE.md AGENTS.md && git init -q -b main && git add . && git commit -qm i",
+   "setup": "true",
+   "worker": "true",
+   "check": "echo 3 >> AGENTS.md && grep 3 CLAUDE.md && ! grep 3 \"$AJX_TRIAL_DIR/../proj/CLAUDE.md\"",
+   "warn": "",
+   "note": "",
+   "outcomes": [
+    "succeeded"
+   ]
+  },
+  {
+   "name": "a link out of the project",
+   "make": "mkdir proj && cd proj && echo a > a && echo rules > CLAUDE.md && echo s > ../s && ln -s ../s s && git init -q -b main && git add . && git commit -qm i",
+   "setup": "true",
+   "worker": "echo 2 > b",
+   "check": "git diff --exit-code",
+   "warn": "",
+   "note": "git calls s changed",
+   "outcomes": [
+    "failed"
+   ]
+  },
+  {
+   "name": "a link out of the project, left out as the note says",
+   "make": "mkdir proj && cd proj && echo a > a && echo rules > CLAUDE.md && echo s > ../s && ln -s ../s s && git init -q -b main && git add . && git commit -qm i",
+   "setup": "true",
+   "worker": "echo 2 > b",
+   "check": "git diff --exit-code -- . ':!s'",
+   "warn": "",
+   "note": "git calls s changed",
+   "outcomes": [
+    "succeeded"
+   ]
+  },
+  {
+   "name": "the index of the copy is fresh",
+   "make": "mkdir proj && cd proj && echo a > a && echo rules > CLAUDE.md && true && git init -q -b main && git add . && git commit -qm i",
+   "setup": "true",
+   "worker": "true",
+   "check": "git diff-index --quiet HEAD -- && git diff-files --quiet",
+   "warn": "",
+   "note": "",
+   "outcomes": [
+    "succeeded"
+   ]
+  },
+  {
+   "name": "a git command is at work in the project",
+   "make": "mkdir proj && cd proj && echo a > a && echo rules > CLAUDE.md && true && git init -q -b main && git add . && git commit -qm i && touch .git/index.lock .git/HEAD.lock yarn.lock",
+   "setup": "true",
+   "worker": "git add a && git commit -q --allow-empty -m w",
+   "check": "test -e yarn.lock && test \"$(git log -1 --format=%s)\" = w",
+   "warn": "",
+   "note": "",
+   "outcomes": [
+    "succeeded"
+   ]
+  },
+  {
+   "name": "a closed root, and the second worker does nothing",
+   "make": "mkdir proj ws && echo a > proj/a && chmod 700 ws",
+   "setup": "true",
+   "worker": "[ -e \"$AJX_ONCE\" ] || { touch \"$AJX_ONCE\"; echo 42 > ../made; }",
+   "check": "grep 42 ../made",
+   "warn": "",
+   "note": "",
+   "outcomes": [
+    "succeeded",
+    "failed"
+   ]
+  },
+  {
+   "name": "a closed root with files, and the first worker leaves another",
+   "make": "mkdir proj ws && echo a > proj/a && echo lib > ws/lib && chmod 700 ws",
+   "setup": "true",
+   "worker": "echo 42 > ../made",
+   "check": "grep 42 ../made && grep lib ../lib",
+   "warn": "",
+   "note": "",
+   "outcomes": [
+    "succeeded",
+    "attempt a-r1 left made in trial.workspace_root"
+   ]
+  },
+  {
+   "name": "a closed root with files, and nothing is left",
+   "make": "mkdir proj ws && echo a > proj/a && echo lib > ws/lib && chmod 700 ws",
+   "setup": "true",
+   "worker": "cat ../lib > b",
+   "check": "grep lib b && test ! -e ../made",
+   "warn": "",
+   "note": "",
+   "outcomes": [
+    "succeeded",
+    "succeeded"
+   ]
+  }
+ ]
+}
