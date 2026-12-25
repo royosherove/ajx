@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
-	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -170,14 +169,13 @@ func TestParityTaskTimeAfterAKill(t *testing.T) {
 // TestParityTaskTimeWhenTheStopIsCut: the second ajx is killed while it ends the
 // left worker. The end that it caused is not the end of the task.
 func TestParityTaskTimeWhenTheStopIsCut(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("on a Mac the worker's shell ends without its trap, on main too, and this test waits for the trap")
-	}
 	for _, first := range []string{"py", "go"} {
 		t.Run(first, func(t *testing.T) {
 			t.Parallel()
-			// The worker ends at once when it is asked, what it started does not.
-			dir := printedTrial(t, `trap 'echo > HERE/asked; exit 1' TERM; (trap "" TERM; echo $$ > HERE/worker.pid; while :; do sleep 0.1; done) & while :; do sleep 0.1; done`, "true", "true", "")
+			// The worker ends at once when it is asked, what it started does not. Its error output goes
+			// nowhere: dash and the bash of a Mac say "Terminated" there when their sleep ends, nobody
+			// reads it after the kill, and so the write ends the shell (SIGPIPE) before its trap.
+			dir := printedTrial(t, `exec 2>/dev/null; trap 'echo > HERE/asked; exit 1' TERM; (trap "" TERM; echo $$ > HERE/worker.pid; while :; do sleep 0.1; done) & while :; do sleep 0.1; done`, "true", "true", "")
 			worker := killedCommand(t, dir, append(ajxArgv(first), "run", "trial.toml", "--no-synthesis")...)
 			defer func() { _ = syscall.Kill(worker, syscall.SIGKILL) }()
 			end := exec.Command(ajxArgv("go")[0], "run", "trial.toml", "--end-left-worker")
