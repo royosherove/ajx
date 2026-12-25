@@ -116,6 +116,23 @@ says so before the run. Set `prompt_via = "stdin"` and leave `{prompt}` out, or 
 `{prompt_file}`. A `"--"` before `"{prompt}"` works only when nothing follows it:
 `model_args`, `effort_args`, `clean_args` and a cell's `args` come after `execute`.
 
+Do not put `{prompt}` inside a line that a shell runs, as in
+`["bash", "-lc", "agent \"{prompt}\""]`: words of the text in backticks or `$( )`
+would run as commands, also with single quotes around it. AJX refuses such an
+adapter before anything starts. Pass the text as an argument of its own, which
+works in a container too:
+
+```toml
+[adapters.agent]
+execute = ["bash", "-lc", "agent \"$1\"", "agent", "{prompt}"]
+```
+
+Write `\"$@\"` in place of `\"$1\"` when `model_args`, `effort_args` or a cell's
+`args` must reach the agent too. The same holds for `resume`, for the code of
+`python3 -c` or `node -e`, and for the words behind `ssh`. AJX knows the usual
+forms, not every one: keep the text out of any code yourself. For an agent on
+another machine use `[runner] type = "wrapper"`.
+
 The reporter stays fixed from its first result on. While every call of it
 failed, you can change `[reporter]` and make the analysis again in the same
 output folder: `ajx run <trial> --stages extract,measure,render`. For an agent that

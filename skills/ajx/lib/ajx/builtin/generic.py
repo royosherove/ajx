@@ -29,7 +29,7 @@ from ..outsearch import ABSENT, NOTES, OutputSearch, names_cr, without_mark
 from ..plugins import names as plugin_names, register
 from .codex import codex_account
 from ..util import check_stop, child_env, context_shell, docker_place, fill_all, docker_client_words, end_of, now, one_line, run_shell, say, whole, write_json
-from ..wrapper_prefix import Prefix
+from ..wrapper_prefix import POSIX, Prefix, code_reader
 
 
 # ----------------------------------------------------------------------------- auth
@@ -157,9 +157,13 @@ class Declarative(Harness):
         self.telemetry = "wall clock and stdout only (declarative adapter)"
 
     def prompt_argument(self, text, args=()):
-        """What can go wrong with this task text as an argument: ("option" or "long", the words) or None.
+        """What can go wrong with this task text as an argument: ("code", "option" or "long", the words) or None.
         shortcut: only Linux's limit for one argument is known here; macOS counts all arguments together, and a
         text over that limit fails there when the worker starts."""
+        for key in ("execute", "resume"):
+            problem = self._code_problem(key, args)
+            if problem:
+                return "code", problem
         words = [*self.conf["execute"], *(args or ())]
         for i, arg in enumerate(words):
             if not isinstance(arg, str) or "{prompt}" not in arg:
@@ -172,6 +176,18 @@ class Declarative(Harness):
                 return "option", (f'the task text starts with "-" and is passed as an argument, so {self.binary} may '
                                   "read it as an option")
         return None
+
+    def _code_problem(self, key, args):
+        """Why the task text would run as commands in this command of the adapter, or ""."""
+        words = self.conf.get(key)
+        reader = code_reader([*(words if isinstance(words, list) else ()), *(args or ())], "{prompt}", self.conf.get("prompt_via") == "stdin")
+        if not reader:
+            return ""
+        own = (f'pass the text as an argument of its own, as in ["{reader}", "-c", "agent \\"$1\\"", "agent", "{{prompt}}"], or '
+               if reader in POSIX else 'pass the text as a variable, with env = { TASK = "{prompt}" } and \\"$TASK\\" in the line, or '
+               if reader == "script" else "")   # its agent has a terminal, not standard input
+        return (f"{reader} reads the task text in [adapters.{self.plugin_name}] {key} as code, so words of the text can run as "
+                f'commands; {own}give it to the agent on standard input (prompt_via = "stdin", without {{prompt}})')
 
     def _model(self, cell):
         """The cell's model where it reaches the command."""
@@ -239,6 +255,12 @@ class Declarative(Harness):
         sid = self.stage_state(ctx, "execute").get("session_id")
         if not (self.conf.get("resume") and sid):
             return None
+        args = ctx["cell"].get("args")
+        problem = self._code_problem("resume", args)   # an attempt of an older ajx is not asked at the start
+        if not problem and re.search(r"[^\w.:@%+=,/-]", str(sid), re.A) and code_reader([*self.conf["resume"], *(args or ())], "{session_id}"):
+            problem = f"the session id that session_id_regex found has signs that a shell in [adapters.{self.plugin_name}] resume reads as its own"
+        if problem:
+            raise ValueError(problem)
         values = self._values(ctx, prompt, sid)
         argv = self._argv(ctx, self.conf["resume"], values, self.conf.get("no_tools_args") or [])
         proc = self.run(ctx, argv, "narrate", stdin_data=self._stdin(prompt), extra_env=self._env(ctx, values))
