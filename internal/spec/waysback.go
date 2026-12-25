@@ -808,6 +808,11 @@ func (b *waysBack) pythons(sp M) {
 			}
 			run := util.S(cmd["run"])
 			for _, sh := range asked {
+				if same := fmt.Sprint(run, "\x00", sh.cell["env"], sh.inherits, sh.cell == nil); used[same] { // most cells have the same variables
+					continue
+				} else {
+					used[same] = true
+				}
 				get := func(name string) string {
 					if name == "AJX_TRIAL_DIR" {
 						return filepath.Dir(util.S(sp["path"]))

@@ -446,10 +446,13 @@ class _WaysBack:
             for command in commands:
                 if contained and (command.get("location") or by_default) != "host":
                     continue   # what it names is in the container
-                run = str(command.get("run") or "")
+                run, done = str(command.get("run") or ""), []
                 for shell, _ in shells or [(os.environ, False)]:
                     env = {name: str(value) for name, value in shell.items() if name not in OTHER_VARS}
                     env["AJX_TRIAL_DIR"] = os.path.dirname(spec["path"])
+                    if env in done:   # most cells have the same variables
+                        continue
+                    done.append(env)
                     text, own_vars = _with_values(LINE_COMMENT.sub(r"\1", run), False, env, {})
                     use(run, text, "a command of the trial", env)
                     for file in _files_run(self.fixture, text):
