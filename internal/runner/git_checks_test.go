@@ -20,12 +20,11 @@ func TestWhatGitAnswersCounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var shared struct {
-		Cases []struct {
-			Name, Make, Setup, Worker, Check, Warn, Note string
-			Outcomes                                     []string
-		}
+	type gitCase struct {
+		Name, Make, Setup, Worker, Check, Warn, Note string
+		Outcomes                                     []string
 	}
+	var shared struct{ Cases []gitCase }
 	if err := json.Unmarshal(data, &shared); err != nil || len(shared.Cases) < 20 {
 		t.Fatal(err, len(shared.Cases))
 	}
@@ -34,7 +33,17 @@ func TestWhatGitAnswersCounts(t *testing.T) {
 		t.Setenv(name, value)
 	}
 	quote := func(s string) string { data, _ := json.Marshal(s); return string(data) }
+	groups, order := map[string][]gitCase{}, []string{} // cases of one project and one worker are checks of one attempt
 	for _, c := range shared.Cases {
+		key := strings.Join([]string{c.Make, c.Setup, c.Worker, fmt.Sprint(len(c.Outcomes))}, "\x00")
+		if groups[key] == nil {
+			order = append(order, key)
+		}
+		groups[key] = append(groups[key], c)
+	}
+	for _, key := range order {
+		group := groups[key]
+		c := group[0]
 		t.Run(strings.ReplaceAll(c.Name, ",", ""), func(t *testing.T) {
 			root := spec.Resolve(t.TempDir())
 			t.Setenv("AJX_ONCE", filepath.Join(root, "once"))
@@ -45,9 +54,14 @@ func TestWhatGitAnswersCounts(t *testing.T) {
 			}
 			trial := filepath.Join(root, "trial")
 			toml := fmt.Sprintf("[trial]\nid = \"t\"\nproduct = \"p\"\nworkspace_root = %q\nrepetitions = %d\n[task]\nprompt_file = \"task-prompt.md\"\n"+
-				"fixture_dir = \"../proj\"\n[[setup]]\nrun = %s\n[[verify]]\nname = \"c\"\nrun = %s\n[adapters.sh1]\nversion = [\"true\"]\n"+
+				"fixture_dir = \"../proj\"\n[[setup]]\nrun = %s\n[adapters.sh1]\nversion = [\"true\"]\n"+
 				"execute = [\"/bin/sh\", \"-c\", %s]\n[[cells]]\nid = \"a\"\nharness = \"sh1\"\n",
-				filepath.Join(root, "ws"), len(c.Outcomes), quote(c.Setup), quote(c.Check), quote(c.Worker))
+				filepath.Join(root, "ws"), len(c.Outcomes), quote(c.Setup), quote(c.Worker))
+			warn := ""
+			for _, one := range group {
+				toml += fmt.Sprintf("[[verify]]\nname = %s\nrun = %s\n", quote(one.Name), quote(one.Check))
+				warn = util.OrStr(warn, one.Warn)
+			}
 			if err := os.Mkdir(trial, 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -57,10 +71,10 @@ func TestWhatGitAnswersCounts(t *testing.T) {
 				}
 			}
 			sp := loadSpec(t, filepath.Join(trial, "trial.toml"))
-			if warned := strings.Join(spec.GitCheckWarnings(sp), "\n"); (warned == "") != (c.Warn == "") || !strings.Contains(warned, c.Warn) {
+			if warned := strings.Join(spec.GitCheckWarnings(sp), "\n"); (warned == "") != (warn == "") || !strings.Contains(warned, warn) {
 				t.Errorf("warnings: %q", warned)
 			}
-			for i, want := range c.Outcomes {
+			for i := range c.Outcomes {
 				r, err := NewRun(sp, util.Maps(sp["cells"])[0], i+1, func(string) {})
 				if err != nil {
 					t.Fatal(err)
@@ -70,14 +84,16 @@ func TestWhatGitAnswersCounts(t *testing.T) {
 					t.Fatal(err, state["stages"])
 				}
 				verify, _ := r.readMap("verify.json")
-				said := strings.Join(util.Strings(verify["check_notes"]), "\n")
-				for _, check := range util.Maps(verify["checks"]) {
-					if util.Truthy(check["not_made"]) {
-						said += util.S(check["detail"])
+				for n, check := range util.Maps(verify["checks"]) {
+					one, outcome, said := group[n], "failed", util.S(check["note"])
+					if util.Truthy(check["passed"]) {
+						outcome = "succeeded"
+					} else if util.Truthy(check["not_made"]) {
+						outcome, said = "not_run", util.S(check["detail"])
 					}
-				}
-				if verify["outcome"] != want || i == len(c.Outcomes)-1 && ((said == "") != (c.Note == "") || !strings.Contains(said, c.Note)) {
-					t.Errorf("attempt %d: %v, said %q, %v", i+1, verify["outcome"], said, verify["checks"])
+					if outcome != one.Outcomes[i] || i == len(one.Outcomes)-1 && ((said == "") != (one.Note == "") || !strings.Contains(said, one.Note)) {
+						t.Errorf("%s, attempt %d: %s, said %q, %v", one.Name, i+1, outcome, said, check)
+					}
 				}
 			}
 		})

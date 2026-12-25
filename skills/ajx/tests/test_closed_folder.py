@@ -27,6 +27,7 @@ class ClosedFolderTests(unittest.TestCase):
 
     def test_the_mode_follows_the_folder_around(self):
         with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
+            os.chown(tmp, -1, os.getegid())   # on a Mac it has the group of the folder above, and then nothing in it can be setgid
             os.chmod(tmp, 0o755)
             root = Path(tmp) / "root"
             root.mkdir()
