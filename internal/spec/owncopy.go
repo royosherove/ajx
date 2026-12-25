@@ -133,8 +133,16 @@ func (c ownCopy) walk(src, dst string) error {
 			if err := c.pdmPython(src, dst, to); err != nil {
 				return err
 			}
-		} else if c.rest && !linked && !e.IsDir() && (serverOf(to) > 0 && !inGit(src, e.Name()) || strings.HasSuffix(to, "/project/target/active.json")) {
-			if err := os.Remove(to); err != nil { // sbt's client goes to the server that the last one names
+		} else if c.rest && !e.IsDir() && strings.HasSuffix(to, "/project/target/active.json") {
+			if err := os.Remove(to); err != nil { // sbt's client goes to the server that it names
+				return err
+			}
+		} else if c.rest && !linked && serverOf(to, "") > 0 && !inGit(from) {
+			text := noProcess + "\n"
+			if e.Name() == "puma.state" {
+				text = "pid: " + text
+			}
+			if err := rewrite(to, text); err != nil { // there still, for a [[setup]] that removes it
 				return err
 			}
 		}
@@ -261,25 +269,28 @@ func (c ownCopy) pdmPython(src, dst, path string) error {
 // pidFile: a server that runs keeps its process id in such a file: a start in
 // the copy would say that it runs already, and a stop there would end the person's.
 var (
-	pidFile = regexp.MustCompile(`(?:(?:\A|\.)pid|\Amongod\.lock|\Apuma\.state)\z`)
-	pidLine = regexp.MustCompile(`(?m)^(?:pid: *)?([0-9]{1,9})[ \t\r]*$`)
+	pidFile = regexp.MustCompile(`(?:(?:\A|\.)(?i:pid)(?:\.oldbin|\.\d+)?|\Amongod\.lock|\Apuma\.state)\z`)
+	pidLine = regexp.MustCompile(`\A(?:(?:---\s)?pid:)?[ \t]*([0-9]{1,9})(?:\s|\z)`)
 )
 
-// serverOf is the living process that the file names, 0 for none.
-func serverOf(path string) int {
+const noProcess = "999999999" // no system gives such a number
+
+// serverOf is the living process that the file names, 0 for none. at: when the file was written, for the one that wrote it.
+func serverOf(path, at string) int {
 	if !pidFile.MatchString(filepath.Base(path)) {
 		return 0
 	}
 	if m := pidLine.FindStringSubmatch(smallText(path)); m != nil {
-		if pid, _ := strconv.Atoi(m[1]); pid > 1 && util.SameProcess(pid, "", "") {
+		if pid, _ := strconv.Atoi(m[1]); pid > 1 && util.SameProcess(pid, "", at) {
 			return pid
 		}
 	}
 	return 0
 }
 
-func inGit(dir, name string) bool {
-	return askGit(dir, time.Now().Add(20*time.Second), "", "ls-files", "--", ":(literal)"+name) != ""
+// inGit reports whether git tracks the file. From "/", for askGit looks for no repository above its folder.
+func inGit(path string) bool {
+	return askGit("/", time.Now().Add(20*time.Second), "", "-C", filepath.Dir(path), "ls-files", "--", ":(literal)"+filepath.Base(path)) != ""
 }
 
 // sameVenv is the name in folder of the Python environment env, or of the copy

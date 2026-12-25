@@ -125,9 +125,7 @@ each fresh workspace and follows links. It leaves out folders named
 inside the fixture, and links that lead to it or into it:
 `trial.output_dir`; the `ajx-reports` folder beside `trial.toml`; every folder
 named `.ajx-console` or `.ajx-workspaces` (a console demo's workspaces); Nx's record of
-its running daemon (`.nx/workspace-data/d`: `nx` in a workspace starts its own); the file in which a server that
-runs keeps its process id (`tmp/pids/server.pid`, `postmaster.pid`; not one that git tracks) and sbt's
-`project/target/active.json`, so that a stop in a workspace never ends the user's server; the
+its running daemon (`.nx/workspace-data/d`: `nx` in a workspace starts its own); the
 output folder of any other trial whose `trial.toml` is inside the fixture
 (known by its `matrix-plan.json`; an earlier `ajx ci --output` folder is one); `trial.workspace_root` and the temp folder
 (`TMPDIR`), with everything in them. A link to the workspace root or the temp
@@ -142,7 +140,9 @@ it, so keep answers the check compares against outside the fixture. A trial is
 refused, with the setting to change, when the fixture is itself the output
 folder, the workspace root or the temp folder, or holds a link that leads back
 to a folder that holds it.
-A workspace stands alone. A git worktree or submodule in the fixture becomes a
+A workspace stands alone. A file in which a server that runs keeps its process id (`tmp/pids/server.pid`,
+`postmaster.pid`; not one that git tracks) names no process there, and sbt's `project/target/active.json` is
+left out, so that a stop in a workspace never ends the user's. A git worktree or submodule in the fixture becomes a
 repository of the workspace's own, with the same branch, history and staged
 files, so the worker's `git commit`, `reset`, `checkout` or `stash` never
 changes the user's. Worktrees of a copied clone that are outside the fixture are

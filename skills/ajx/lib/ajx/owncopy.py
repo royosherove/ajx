@@ -89,8 +89,10 @@ class _OwnCopy:
                     ownvars.own_list(entry.path, (self.fixture, self.typed), self.workspace)
                 if self.rest and entry.name == ".pdm-python" and not os.path.islink(entry.path):
                     self.pdm_python(src, dst, entry.path)
-                if self.rest and not entry.is_dir() and not os.path.islink(entry.path) and (server_of(entry.path) and not _in_git(src, entry.name) or f"{dst}/{entry.name}".endswith("/project/target/active.json")):
-                    os.remove(entry.path)   # sbt's client goes to the server that the last one names
+                if self.rest and f"{dst}/{entry.name}".endswith("/project/target/active.json") and not entry.is_dir():
+                    os.remove(entry.path)   # sbt's client goes to the server that it names
+                elif self.rest and not os.path.islink(entry.path) and server_of(entry.path) and not in_git(source):
+                    _rewrite(entry.path, f"{'pid: ' * (entry.name == 'puma.state')}{NO_PROCESS}\n")   # there still, for a [[setup]] that removes it
 
     def pdm_python(self, src, dst, path):
         """Points the Python that each pdm command works with at the workspace's environment: also when the file names
@@ -472,18 +474,20 @@ def venv_made_at(folder, rel):
 
 # A server that runs keeps its process id in such a file: a start in the copy would say that it runs already, and a stop
 # there would end the person's.
-PID_FILE = re.compile(r"(?:(?:\A|\.)pid|\Amongod\.lock|\Apuma\.state)\Z")
+PID_FILE = re.compile(r"(?:(?:\A|\.)(?i:pid)(?:\.oldbin|\.\d+)?|\Amongod\.lock|\Apuma\.state)\Z", re.A)
+NO_PROCESS = 999999999   # no system gives such a number
 
 
-def server_of(path):
-    """The living process that the file names, 0 for none."""
-    m = re.search(r"^(?:pid: *)?([0-9]{1,9})[ \t\r]*$", small_text(path), re.M) if PID_FILE.search(os.path.basename(path)) else None
-    return int(m[1]) if m and int(m[1]) > 1 and same_process({"pid": m[1]}) else 0
+def server_of(path, at=None):
+    """The living process that the file names, 0 for none. at: when the file was written, for the one that wrote it."""
+    m = re.match(r"(?:(?:---\s)?pid:)?[ \t]*([0-9]{1,9})(?:\s|\Z)", small_text(path), re.A) if PID_FILE.search(os.path.basename(path)) else None
+    return int(m[1]) if m and int(m[1]) > 1 and same_process({"pid": m[1], "at": at}) else 0
 
 
-def _in_git(folder, name):
+def in_git(path):
+    """Whether git tracks the file. From "/", for _ask_git looks for no repository above its folder."""
     from .outside_links import _ask_git  # it imports this module
-    return bool(_ask_git(folder, time.monotonic() + 20, "", "ls-files", "--", f":(literal){name}"))
+    return bool(_ask_git("/", time.monotonic() + 20, "", "-C", os.path.dirname(path), "ls-files", "--", f":(literal){os.path.basename(path)}"))
 
 
 def same_venv(folder, env):

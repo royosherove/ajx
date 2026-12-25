@@ -628,8 +628,8 @@ func (b *waysBack) names(path, rel, own string) {
 	if !source && (!b.texts || pastFiles.MatchString(rel)) || slices.Contains(b.told, rel) || slices.ContainsFunc(b.found, func(f StartingFile) bool { return f.File == rel }) {
 		return
 	}
-	if pid := serverOf(path); pid > 0 { // OwnCopy leaves it out
-		b.database(path, rel, pid)
+	if serverOf(path, "") > 0 && !inGit(path) { // OwnCopy settles it
+		b.database(path, rel)
 		return
 	}
 	text := smallText(path)
@@ -665,17 +665,16 @@ func (b *waysBack) names(path, rel, own string) {
 }
 
 // database: a copy of the files that a database writes to is no good one.
-func (b *waysBack) database(path, rel string, pid int) {
-	if name := filepath.Base(path); name != "postmaster.pid" && name != "mongod.lock" && !isFile(filepath.Join(filepath.Dir(path), "ibdata1")) || settledIn(b.setup, rel) {
+func (b *waysBack) database(path, rel string) {
+	st, err := os.Stat(path)
+	if name := filepath.Base(path); err != nil || name != "postmaster.pid" && name != "mongod.lock" && !isFile(filepath.Join(filepath.Dir(path), "ibdata1")) {
 		return
 	}
 	dir := filepath.ToSlash(filepath.Dir(rel))
-	folder := dir
-	if strings.HasPrefix(dir, "-") { // no option
-		folder = "./" + dir
+	if pid := serverOf(path, util.FormatTS(st.ModTime())); pid > 0 && (dir == "." || !settledIn(b.setup, dir)) {
+		b.found = append(b.found, StartingFile{File: rel, Text: fmt.Sprintf("starting files: a database works in %s right now (process %d). A copy that is made while it writes can be broken: then it does not start in the workspace, and right work reads as failed. "+
+			"Stop it before you start ajx, or make a new one with [[setup]] (rm -rf %s first). In the copy %s names no process, so a stop there does not end yours", dir, pid, util.ShellQuote("./"+dir), rel)})
 	}
-	b.found = append(b.found, StartingFile{File: rel, Text: fmt.Sprintf("starting files: a database works in %s right now (process %d). A copy that is made while it writes can be broken: then it does not start in the workspace, and right work reads as failed. "+
-		"Stop it before you start ajx, or make a new one with [[setup]] (rm -rf %s first). The copy starts without %s, so a stop there does not end yours", dir, pid, util.ShellQuote(folder), rel)})
 }
 
 // toolMade: a build tool wrote it, which is looked at for itself.
