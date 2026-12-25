@@ -17,12 +17,12 @@ import (
 // The list for both CLIs is assets/real-things.json. The Python CLI does the same (real_things.py).
 
 var realThings = sync.OnceValue(func() (list struct {
-	Skip             *regexp.Regexp
-	Files, Variables []struct {
-		What                                       string
-		Name, Holds, Words, Files, Leads, Harmless *regexp.Regexp
-		Beside                                     bool `json:"beside_files"`
-		Copy                                       bool `json:"copy_leads"`
+	Skip, Dotenv, Assignment, Here *regexp.Regexp
+	Files, Variables               []struct {
+		What                                               string
+		Name, Holds, Words, Files, Leads, Harmless, Remote *regexp.Regexp
+		Beside                                             bool `json:"beside_files"`
+		Copy                                               bool `json:"copy_leads"`
 	}
 }) {
 	if err := json.Unmarshal([]byte(res.MustText("assets/real-things.json")), &list); err != nil {
@@ -45,10 +45,11 @@ func settledIn(setup, rel string) bool {
 }
 
 // RealThings is the one warning about what leads the planned attempts to real things, none for nothing.
-// shortcut: DATABASE_URL that only source code reads, a .env and a state above 8 MB are not seen; a [[setup]] with cd settles nothing.
+// shortcut: a database on this machine that only source code reads and a file above 8 MB are not seen; a [[setup]] with cd settles nothing.
 func RealThings(sp M, plan []PlanItem) []string {
 	list, typed := realThings(), util.S(util.Get(sp, "task", "fixture_dir"))
-	fixture, names, files, variables, setup := Resolve(typed), []string{}, []string{}, []string{}, ""
+	fixture, names, files, setup := Resolve(typed), []string{}, []string{}, ""
+	var given [][3]string // what a .env gives: the file, the variable, its value
 	for _, cmd := range util.Maps(sp["setup"]) {
 		if run := util.S(cmd["run"]); !otherFolder.MatchString(run) {
 			setup += run + "\n"
@@ -61,6 +62,11 @@ func RealThings(sp M, plan []PlanItem) []string {
 				return
 			}
 			names = append(names, rel)
+			if list.Dotenv.MatchString(rel) && !settledIn(setup, rel) {
+				for _, m := range list.Assignment.FindAllStringSubmatch(smallText(path), -1) {
+					given = append(given, [3]string{rel, m[1], m[2]})
+				}
+			}
 			for _, f := range list.Files {
 				if f.Name.MatchString(rel) && f.Holds.MatchString(smallText(path)) && !settledIn(setup, rel) {
 					files = append(files, rel+" ("+f.What+")")
@@ -69,6 +75,8 @@ func RealThings(sp M, plan []PlanItem) []string {
 		}
 		b.look(fixture)
 	}
+	named := map[string][]string{}  // the files of given that count, with their variables
+	var inShell, variables []string // the shell's variables that count, those of both
 	for _, item := range plan {
 		profile, text := EnvironmentFor(sp, item.Cell), ""
 		for _, cmd := range slices.Concat(util.Maps(sp["setup"]), util.Maps(sp["preflight"]), util.Maps(sp["verify"]), util.Maps(sp["teardown"])) {
@@ -85,17 +93,29 @@ func RealThings(sp M, plan []PlanItem) []string {
 			text += util.S(util.Get(sp, "task", "prompt_text")) + " " + strings.Join(util.Strings(util.Get(sp, "adapters", util.S(item.Cell["harness"]), "execute")), " ")
 		}
 		auth, err := AuthFor(sp, item.Cell, "")
-		if err != nil || strings.TrimSpace(text) == "" {
+		if err != nil {
 			continue
 		}
 		set, shell := WorkerEnv(sp, item.Cell, auth), util.Environ()
-		led := ShellLeadsBack(sp, "/workspace", shell)
+		led, all := ShellLeadsBack(sp, "/workspace", shell), slices.Clone(given)
 		for _, name := range util.SortedKeys(shell) {
+			if strings.TrimSpace(text) != "" && !util.Dropped(name, auth.Unset()) {
+				all = append(all, [3]string{"", name, shell[name]})
+			}
+		}
+		for _, one := range all {
+			file, name, value := one[0], one[1], one[2]
 			for _, v := range list.Variables {
-				if _, own := set[name]; !own && shell[name] != "" && v.Name.MatchString(name) && !util.Dropped(name, auth.Unset()) &&
-					v.Leads.MatchString(shell[name]) && !v.Harmless.MatchString(shell[name]) && (v.Copy || !slices.Contains(led, name)) &&
-					(!v.Beside || len(files) > 0) && (v.Words.MatchString(text) || slices.ContainsFunc(names, v.Files.MatchString)) {
-					variables = append(variables, name)
+				if _, own := set[name]; own || value == "" || !v.Name.MatchString(name) || !v.Leads.MatchString(value) || v.Harmless.MatchString(value) {
+					continue
+				}
+				host := v.Remote.FindStringSubmatch(value)
+				elsewhere := len(host) > 1 && !list.Here.MatchString(host[1]) // then no tool has to be in play
+				if file != "" && elsewhere {
+					named[file], variables = append(named[file], name), append(variables, name)
+				} else if file == "" && (v.Copy || !slices.Contains(led, name)) && (!v.Beside || len(files) > 0) &&
+					(elsewhere || v.Words.MatchString(text) || slices.ContainsFunc(names, v.Files.MatchString)) {
+					inShell, variables = append(inShell, name), append(variables, name)
 				}
 			}
 		}
@@ -104,11 +124,20 @@ func RealThings(sp M, plan []PlanItem) []string {
 	if len(files) > 0 {
 		cures = append(cures, "start from files without them (or override a backend in a [[setup]])")
 	}
+	for _, file := range util.SortedKeys(named) {
+		files = append(files, file+" ("+strings.Join(util.Uniq(named[file]), ", ")+")")
+	}
 	if len(files) > 3 {
 		files = append(files[:3], fmt.Sprintf("%d more files", len(files)-3))
 	}
-	if all := strings.Join(util.Uniq(variables), ", "); all != "" {
-		files, cures = append(files, all+" of your shell"), append(cures, "set "+all+" under [env] to something you can lose")
+	if len(inShell) > 0 {
+		files = append(files, strings.Join(util.Uniq(inShell), ", ")+" of your shell")
+	}
+	if len(variables) > 0 {
+		cures = append(cures, "set "+strings.Join(util.Uniq(variables), ", ")+" under [env] to something you can lose")
+	}
+	if len(named) > 0 {
+		cures[len(cures)-1] += " (most .env loaders keep that one; else start without the file)"
 	}
 	if len(files) == 0 {
 		return nil

@@ -27,9 +27,9 @@ class RealThingsTests(unittest.TestCase):
                 (root / "proj").mkdir()
                 for name, text in case.get("files", {}).items():
                     (root / "proj" / name).parent.mkdir(parents=True, exist_ok=True)
-                    (root / "proj" / name).write_text(text)
+                    (root / "proj" / name).write_text(text.replace("{at}", "@"))
                 env = {name: "" for name in os.environ if any(re.search(v["name"], name) for v in real_things.LIST["variables"])}
-                env.update({name: value.replace("@P@", str(root / "proj")) for name, value in case.get("env", {}).items()})
+                env.update({name: value.replace("@P@", str(root / "proj")).replace("{at}", "@") for name, value in case.get("env", {}).items()})
                 commands = lambda key, location: [{"type": "shell", "run": run, "location": location} for run in case.get(key, [])]  # noqa: E731
                 cell = {"id": "a", "harness": "sh1", **case.get("cell", {})}
                 spec = {"path": str(root / "trial/trial.toml"), "task": {"fixture_dir": str(root / "proj"), "prompt_text": case.get("prompt", "")},
@@ -42,6 +42,8 @@ class RealThingsTests(unittest.TestCase):
                 self.assertEqual(len(said), min(len(case["says"]), 1), said)
                 for words in case["says"]:
                     self.assertIn(words, said[0])
+                for piece in ("hunter", "corp-prod", "10.0.4.7", "shop"):
+                    self.assertFalse(said and piece in said[0], said)
                 for value in env.values():
                     self.assertFalse(said and len(value) > 4 and value in said[0], said)
 
