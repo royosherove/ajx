@@ -365,6 +365,14 @@ each command. A last `|| echo ...` makes a check pass always, and is named too. 
 name a check's program that is not on this machine's `PATH` now, unless a `[[setup]]`
 or `[[preflight]]` command may install it; a check inside an environment is not looked at.
 AJX reads the everyday shapes of a shell line, not every one: no warning is no proof.
+They warn, as `doctor` and `run` do, of what leads out of the copy to real things: a Terraform or OpenTofu
+state or shared backend among the starting files, and a variable of your shell such as `KUBECONFIG`,
+`TF_WORKSPACE`, `DOCKER_HOST` or `DATABASE_URL` when a command, the prompt or a starting file names its tool
+([the list](../skills/ajx/assets/real-things.json)). `terraform destroy` in a workspace then destroys your real
+resources: AJX runs commands as you and does not stop them. Start from files without the state, or remove it in a
+`[[setup]]` (`rm -f terraform.tfstate*`); for a backend, remove `.terraform` there and write an override beside it
+(`rm -rf .terraform; printf 'terraform {\n  backend "local" {}\n}\n' > backend_override.tf`); set a variable under `[env]` to something you can lose. The warning names files and
+variables, never a value. Not seen: a variable that only your source code reads, a `.env` file, `~/.kube/config`.
 They also warn when `[trial] max_budget_usd` is set and the
 harness of a planned cell does not enforce it (only `claude-code` does): the
 warning names the harness and its cells. For a harness declared in the trial
