@@ -254,6 +254,7 @@ func tokenWarning(sp, cell util.M) string {
 
 // RunnerWarnings names the planned cells whose wrapper prefix passes the
 // worker's command on in a way ajx cannot tell, or may let git leave the workspace,
+// those with an adapter in which a shell may read the task text,
 // and those whose workspace stays open to other users.
 func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 	planned := map[string]bool{}
@@ -270,6 +271,11 @@ func RunnerWarnings(sp util.M, plan []PlanItem) []string {
 			continue
 		}
 		texts := []string{openWorkspace(sp, c)}
+		if h, err := HarnessFor(sp, util.S(c["harness"])); err == nil {
+			if asked, ok := h.(interface{ PromptLine([]string) string }); ok { // [adapters.*]
+				texts = append(texts, asked.PromptLine(util.Strings(c["args"])))
+			}
+		}
 		if StartsHere(sp, c) {
 			texts = append(append(texts, beside()), composeWarnings(sp, c, fixed)...)
 		}

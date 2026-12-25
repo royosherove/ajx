@@ -61,7 +61,7 @@ def note(name, value, least=1):
     if value.startswith("/") and "\0" not in value and os.path.exists(value):
         return
     # A command prints it without its line end, a reader makes "\r\n" one, and bytes that are no text become a mark.
-    seen = {value, value.strip(), value.replace("\r\n", "\n"), os.fsencode(value).decode(errors="replace")}
+    seen = {value, value.strip(), value.replace("\r\n", "\n"), value.encode(errors="surrogateescape").decode(errors="replace")}
     with _lock:
         if not seen <= _values:
             _values.update(seen)
