@@ -133,15 +133,33 @@ harness = "claude-code"
                     file.write_text(json.dumps(state))
                 self.calls()
                 for more in ((), ("--cells", "a"), ("--stages", "render"), ("--stages", "teardown,release,render,archive"),
-                             ("--stages", "teardown,release,archive"), ("--stages", "release,archive"), ()):
+                             ("--stages", "teardown,release,archive"), ("--stages", "release,archive"),
+                             ("--stages", "execute,archive"), ("--stages", "render", "away"), ()):   # refused; its disk is not mounted
+                    gone, more = "away" in more, more[:2]
+                    if gone:
+                        workspace.rename(self.tmp / "away")
                     said = self.run_cli("--no-synthesis", "--runs", "a-r1", *more).stdout
-                    self.assertEqual(f"{workspace} stays as it is" in said, "render" not in more, f"{more}\n{said}")
+                    if gone:
+                        (self.tmp / "away").rename(workspace)
+                    self.assertEqual(f"{workspace} stays as it is" in said, not more or more[1] == "a" or "release" in more[1], f"{more}\n{said}")
                     self.assertEqual([path.is_file() and path.read_text() for path in mine], ["mine\n"] * 2, f"{more}\n{said}")
                 self.assertEqual(self.calls(), [])
                 self.run_cli("--no-synthesis", "--runs", "b-r1")   # another attempt is put away as ever
                 self.assertEqual((self.status("a-r1", "archive"), self.status("b-r1", "archive")), (None, "done"))
                 self.run_cli("--no-synthesis", "--runs", "a-r1", "--stages", "archive,render")
                 self.assertEqual((self.status("a-r1", "archive"), workspace.exists()), ("done", False))
+
+    def test_a_kept_workspace_of_a_failed_preparation_stays(self):
+        self.make()
+        self.block.touch()
+        self.run_cli("--no-synthesis", "--runs", "a-r1", "--keep-workspace")
+        mine = Path(read_json(self.out / "runs" / "a-r1" / "state.json")["paths"]["workspace"]) / "mine"
+        mine.touch()
+        self.assertIn("prepared again, in a new folder", self.run_cli("--no-synthesis", "--runs", "a-r1").stdout)
+        self.assertTrue(mine.exists())
+        self.block.unlink()
+        self.run_cli("--no-synthesis", "--runs", "a-r1")
+        self.assertEqual((mine.exists(), self.status("a-r1", "render"), self.status("a-r1", "archive")), (True, "done", None))
 
     def test_a_wish_to_keep_is_noted_when_no_stage_is_left(self):
         self.make()

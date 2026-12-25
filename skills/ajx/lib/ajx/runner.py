@@ -3968,6 +3968,7 @@ class Run(held_sign_in.Holder):
             self._purge_credentials()
             raise RuntimeError("setup may have changed resources and teardown is not confirmed; "
                                "retaining original paths for cleanup")
+        self.state["workspace_kept"] = False   # see _keeps
         paths = self.state.get("paths", {})
         moved = dict(self.state.get("archived") or {})
         # A confirmed release is durable; archiving no longer needs the backend to be available.
@@ -4505,27 +4506,30 @@ class Run(held_sign_in.Holder):
 
     def _keeps(self, stages, asked):
         """Whether the folders of this attempt stay where they are. Once asked for (--keep-workspace) that holds for every
-        later run: the person may have worked in them. Only an archive that is named without a cleanup takes them; the
-        commands that ajx prints for an owed cleanup name one too. An older ajx did not note the wish: then they stay as well."""
-        paths, stages = self.state.get("paths") or {}, stages or ()
-        at = next((paths[key] for key in ("workspace", "home_dir", "config_dir") if paths.get(key) and os.path.exists(paths[key])), "")
-        noted, why = self.state.get("workspace_kept"), "an earlier run was asked to keep it (--keep-workspace)"
-        if "workspace_kept" not in self.state:
+        later run: the person may have worked in them. Only an archive that is named without a cleanup takes them, and ends
+        the wish when it begins; the commands that ajx prints for an owed cleanup name one too. An older ajx did not note
+        the wish: then they stay as well."""
+        noted, stages = self.state.get("workspace_kept"), stages or ()
+        known, why = isinstance(noted, bool), "an earlier run was asked to keep it (--keep-workspace)"
+        if not known:
             killed = self.status("prepare") == "interrupted" and not self.state.get("interruption_cleanup")   # nobody worked there
             noted = bool(self.status("prepare")) and not killed and not self.status("archive")
             why = "an older ajx did not note whether you asked to keep it"
-        ordered = "archive" in stages and "teardown" not in stages and "release" not in stages
-        kept = noted is True and bool(at) and not ordered
-        if kept and not asked and (not stages or "archive" in stages):
-            self.log(f"[{self.run_id}] {at} stays as it is: {why}. To move it into the reports, without what git ignores and without "
-                     f".git, which are then deleted: `ajx run <trial> --runs {self.run_id} --stages archive,render`")
-        if (not stages or "prepare" in stages) and not self._skip("prepare") and not self._setup_cut():
-            kept = False   # it is prepared in new folders; the kept ones are left alone
-        self.state["workspace_kept"] = asked or kept
-        if asked and noted is not True and self.status("prepare"):
+        if known or asked or not noted:
+            self.state["workspace_kept"] = asked or noted
+        if asked and not noted and self.status("prepare"):
             with suppress(OSError):   # _last_save tries again
                 self.save()   # perhaps no stage is left whose mark would do it
-        return asked or kept
+        if asked or not noted or "archive" in stages and "teardown" not in stages and "release" not in stages:
+            return asked
+        at = (self.state.get("paths") or {}).get("workspace")
+        if at and os.path.exists(at) and (not stages or "archive" in stages):
+            way = ("To move it into the reports, without what git ignores and without .git, which are then deleted: "
+                   f"`ajx run <trial> --runs {self.run_id} --stages archive,render`")
+            if not self._skip("prepare") and not self._setup_cut():
+                way = "The attempt is prepared again, in a new folder"
+            self.log(f"[{self.run_id}] {at} stays as it is: {why}. {way}")
+        return True
 
     # The order inside one attempt, however its stages are named and in however many commands: setup, worker,
     # checks, cleanup. The native CLI's internal/runner/order.go is the same rule.

@@ -377,11 +377,11 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 			return r.State, err
 		}
 	}
-	ended := false
+	ended, archives := false, util.Contains(stages, "archive") // named, also when the workspace is kept
 	defer func() {
 		// Who runs stage by stage needs the sign-in once more: narrate resumes the agent's session.
 		var refused *StageRefusalError
-		if !((ended || errors.As(err, &refused)) && len(stages) > 0 && !util.Contains(stages, "archive") && r.done("prepare") && !isTerminal(r.Status("narrate"))) {
+		if !((ended || errors.As(err, &refused)) && len(stages) > 0 && !archives && r.done("prepare") && !isTerminal(r.Status("narrate"))) {
 			r.leaveNoSignIn()
 		} else if len(util.Map(r.State["archived"])) == 0 { // the process of the next stages would not know it
 			r.noteRenewal(r.liveRoot("config_dir"))
@@ -666,36 +666,35 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 }
 
 // keeps says whether the folders of this attempt stay where they are. Once asked for (--keep-workspace) that holds for
-// every later run: the person may have worked in them. Only an archive that is named without a cleanup takes them; the
-// commands that ajx prints for an owed cleanup name one too. An older ajx did not note the wish: then they stay as well.
+// every later run: the person may have worked in them. Only an archive that is named without a cleanup takes them, and
+// ends the wish when it begins; the commands that ajx prints for an owed cleanup name one too. An older ajx did not note
+// the wish: then they stay as well.
 func (r *Run) keeps(stages []string, asked bool) bool {
-	at := ""
-	for _, key := range []string{"config_dir", "home_dir", "workspace"} {
-		if path := util.S(r.paths()[key]); path != "" && exists(path) {
-			at = path
-		}
-	}
-	noted, known := r.State["workspace_kept"]
+	noted, known := r.State["workspace_kept"].(bool)
 	why := "an earlier run was asked to keep it (--keep-workspace)"
 	if !known { // a kill during prepare is no wish: nobody worked there
 		killed := r.Status("prepare") == "interrupted" && r.State["interruption_cleanup"] == nil
 		noted, why = r.Status("prepare") != "" && !killed && r.Status("archive") == "", "an older ajx did not note whether you asked to keep it"
 	}
-	names := util.Contains(stages, "archive")
-	ordered := names && !util.Contains(stages, "teardown") && !util.Contains(stages, "release")
-	kept := noted == true && at != "" && !ordered
-	if kept && !asked && (len(stages) == 0 || names) {
-		r.Log(fmt.Sprintf("[%s] %s stays as it is: %s. To move it into the reports, without what git ignores and without .git, which are "+
-			"then deleted: `ajx run <trial> --runs %s --stages archive,render`", r.RunID, at, why, r.RunID))
+	if known || asked || !noted {
+		r.State["workspace_kept"] = asked || noted
 	}
-	if (len(stages) == 0 || util.Contains(stages, "prepare")) && !r.skip("prepare") {
-		kept = false // it is prepared in new folders; the kept ones are left alone
-	}
-	r.State["workspace_kept"] = asked || kept
-	if asked && noted != true && r.Status("prepare") != "" {
+	if asked && !noted && r.Status("prepare") != "" {
 		_ = r.save() // perhaps no stage is left whose mark would do it; lastSave tries again
 	}
-	return asked || kept
+	names := util.Contains(stages, "archive")
+	if asked || !noted || names && !util.Contains(stages, "teardown") && !util.Contains(stages, "release") {
+		return asked
+	}
+	if at := util.S(r.paths()["workspace"]); exists(at) && (len(stages) == 0 || names) {
+		way := fmt.Sprintf("To move it into the reports, without what git ignores and without .git, which are then deleted: "+
+			"`ajx run <trial> --runs %s --stages archive,render`", r.RunID)
+		if !r.skip("prepare") {
+			way = "The attempt is prepared again, in a new folder"
+		}
+		r.Log(fmt.Sprintf("[%s] %s stays as it is: %s. %s", r.RunID, at, why, way))
+	}
+	return true
 }
 
 func without(stages []string, name string) []string {

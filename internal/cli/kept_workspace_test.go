@@ -44,9 +44,22 @@ func TestAKeptWorkspaceStays(t *testing.T) {
 			}
 			os.Remove(record)
 			for _, more := range [][]string{{}, {"--cells", "a"}, {"--stages", "render"}, {"--stages", "teardown,release,render,archive"},
-				{"--stages", "teardown,release,archive"}, {"--stages", "release,archive"}, {}} {
+				{"--stages", "teardown,release,archive"}, {"--stages", "release,archive"},
+				{"--stages", "execute,archive"}, {"--stages", "render", "away"}, {}} { // refused; its disk is not mounted
+				away := len(more) == 3
+				if away {
+					more = more[:2]
+					if err := os.Rename(workspace, workspace+".away"); err != nil {
+						t.Fatal(err)
+					}
+				}
 				code, stdout, stderr := run(t, append([]string{"run", trial, "--no-synthesis", "--runs", "a-r1"}, more...)...)
-				if strings.Contains(stdout, workspace+" "+line) != (len(more) == 0 || more[1] != "render") {
+				if away {
+					if err := os.Rename(workspace+".away", workspace); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if strings.Contains(stdout, workspace+" "+line) != (len(more) == 0 || strings.Contains(more[1], "release") || more[1] == "a") {
 					t.Errorf("%v: the line is wrong\n%s%s", more, stdout, stderr)
 				}
 				for _, path := range mine {
@@ -80,5 +93,29 @@ func TestAWishToKeepIsNotedLater(t *testing.T) {
 	run(t, "run", trial, "--no-synthesis", "--runs", "a-r1,b-r1")
 	if stageStatus(t, out, "a-r1", "archive") != nil || stageStatus(t, out, "b-r1", "archive") != "done" {
 		t.Fatalf("archive: %v, %v", stageStatus(t, out, "a-r1", "archive"), stageStatus(t, out, "b-r1", "archive"))
+	}
+}
+
+// A preparation that failed is made again in a new folder. The kept one stays, also when that fails too.
+func TestAKeptWorkspaceOfAFailedPreparationStays(t *testing.T) {
+	trial, out, _, block := namedStagesTrial(t, false)
+	os.WriteFile(block, nil, 0o644)
+	run(t, "run", trial, "--no-synthesis", "--runs", "a-r1", "--keep-workspace")
+	workspace := readJSONFile(t, filepath.Join(out, "runs", "a-r1", "state.json"))["paths"].(map[string]any)["workspace"].(string)
+	mine := filepath.Join(workspace, "mine")
+	if err := os.WriteFile(mine, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, fails := range []bool{true, false} {
+		if !fails {
+			os.Remove(block)
+		}
+		_, stdout, stderr := run(t, "run", trial, "--no-synthesis", "--runs", "a-r1")
+		if _, err := os.Stat(mine); err != nil || fails && !strings.Contains(stdout, "prepared again, in a new folder") {
+			t.Fatalf("%v\n%s%s", err, stdout, stderr)
+		}
+	}
+	if stageStatus(t, out, "a-r1", "render") != "done" || stageStatus(t, out, "a-r1", "archive") != nil {
+		t.Fatal("the attempt did not go on, or the wish is lost")
 	}
 }

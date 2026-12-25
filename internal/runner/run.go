@@ -2864,6 +2864,7 @@ func (r *Run) stageArchive() error {
 		_ = r.purgeCredentials(false)
 		return runtimeErr("setup may have changed resources and teardown is not confirmed; retaining original paths for cleanup")
 	}
+	r.State["workspace_kept"] = false // see keeps
 	paths := r.paths()
 	moved := util.Copy(r.archived())
 	// A confirmed release is durable; archiving no longer needs the backend to be available.
