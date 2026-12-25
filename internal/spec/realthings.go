@@ -47,7 +47,7 @@ func settledIn(setup, rel string) bool {
 // commandTexts are the commands of the trial that start on this machine for the cell, and the files that they run.
 func commandTexts(sp, cell M, fixture string) (text string) {
 	for _, cmd := range slices.Concat(util.Maps(sp["setup"]), util.Maps(sp["preflight"]), util.Maps(sp["verify"]), util.Maps(sp["teardown"])) {
-		if run := util.S(cmd["run"]); EnvironmentFor(sp, cell) == nil || cmd["location"] == "host" {
+		if run := util.S(cmd["run"]); StartsHere(sp, cell) || cmd["location"] == "host" {
 			text += run + "\n"
 			for _, file := range filesRun(fixture, run) {
 				text += lineComment.ReplaceAllString(smallText(file), "$1") + "\n"

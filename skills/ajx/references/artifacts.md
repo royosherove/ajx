@@ -50,7 +50,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `state.json` | `execute.requested` | Requested harness, model, effort, configuration, and auth profile |
 | `state.json` | `execute.attempts_at_once` | The most attempts of that call that were at work, with any stage, while this one did its task. The upper limit, `parallel`, when the task was cut off. Missing: an older ajx made the attempt |
 | `state.json` | `compose_project` | The name that docker compose gets for the project of this attempt, [see below](#each-attempt-has-its-own-docker-compose-project) |
-| `state.json` | `own_compose_worker` | The worker had that name too. Missing: an older ajx started it, and the checks look where it worked |
+| `state.json` | `own_compose_worker` | The worker had that name too. Missing beside `execute`: an older ajx started it, and the checks look where it worked |
 | `state.json` | `command_values` | Keyed digests of the `[env]` and `[auth]` values that the attempt's commands got, never the values: an owed cleanup is refused with others |
 | `state.json` | `shell_values` | Keyed digests of the variables that the text of the `[[teardown]]` commands names, never the values: a later cleanup says which are others |
 | `state.json` | `teardown.left_behind` | What docker still had of the attempt after a cleanup that was owed, that docker did not answer, or that the cleanup of an older ajx's attempt cannot be judged. The cleanup is not confirmed |
@@ -399,8 +399,8 @@ the attempt's first workspace folder: the name that compose takes there when not
   `COMPOSE_PROJECT_NAME = ""` in `[env]`, and compose takes the name from each folder or file again: a project of yours with
   that same name is then in reach of a cleanup.
 - A command can still leave the name behind: `-p`, `sudo docker compose`, and a script or Makefile that reads a `.env` which
-  sets another one. `ajx validate`, `ajx doctor` and `ajx run` tell of the last two before a start, as far as they stand in a
-  command, in a script or Makefile that it runs, or in the `prefix` of a runner. `sudo` drops variables: write
+  sets another one. `ajx validate`, `ajx doctor` and `ajx run` look for the last two before a start: in a command, in a script
+  or Makefile that it runs, and in the `prefix` of a runner. They do not see all, such as a `cd` before it. `sudo` drops variables: write
   `sudo --preserve-env=COMPOSE_PROJECT_NAME`, or `sudo -E`. Take the name out of the `.env`. A `container_name:` and a volume with a fixed `name:` are not changed either.
 - While your own stack runs, a stack of the attempt cannot take the same port of this machine.
 - A full path in the `COMPOSE_FILE` of your shell that leads out of the starting files gets a warning: compose

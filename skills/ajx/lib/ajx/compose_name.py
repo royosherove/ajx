@@ -46,19 +46,26 @@ def warnings(spec, cell):
     return out
 
 
-_SUDO = re.compile(r"\bsudo\b(?:[^\n;|&]*\bcompose\b|(?:\s+(?:-[ugh]\s+\S+|-\S+|\w+=\S*))*\s+(?:make|(?:ba|da|z)?sh|\.\.?/\S+)(?:\s|$))", re.A | re.M)   # or a script, make or a shell behind it
-_KEEPS = re.compile(r"\s-[a-zA-Z]*E\b|\s--preserve-env(?:\s|\Z|=\S*COMPOSE_PROJECT_NAME)|\bCOMPOSE_PROJECT_NAME=", re.A)
+_SUDO = re.compile(r"""\bsudo\b(?:"[^"\n]*"|'[^'\n]*'|[^\n;|&"'])*""", re.A)
+_RUNS = re.compile(r"\bcompose\s(?:[^\n]*\s)?(?:up|down|rm|stop|kill|restart|start|run|exec|create)\b", re.A)
+_KEEPS = re.compile(r"\s-[a-zA-Z]*E\b|\s--preserve-env(?:\s|\Z)|\bCOMPOSE_PROJECT_NAME\b", re.A)
+_READS = re.compile(r"(?:^\s*[-s]?include\s[^\n]*|(?:^|[\s;&|({])(?:\.|source)\s+\S*|\$\([^)\n]*)\.env(?:[^.\w-]|$)", re.A | re.M)
+_SETS = re.compile(r"""^[ \t]*(?:export[ \t]+)?COMPOSE_PROJECT_NAME[ \t]*=[ \t]*["']?[^\s#"']""", re.A | re.M)
 
 
 def _name_lost(spec, cell, fixture):
-    """Commands that use docker compose without the name that ajx sets."""
-    lost, out = ": docker compose then works on a project that can be yours, and `down -v` removes that. ", []
+    """Commands that use docker compose without the name that ajx sets.
+    shortcut: a file behind sudo is looked for from the top of the starting files, also after a cd."""
+    lost, out, root = ": docker compose then works on a project that can be yours, and `down -v` removes that. ", [], os.path.realpath(fixture or ".")
     text = waysback.LINE_COMMENT.sub(r"\1", waysback.command_texts(spec, cell).replace("\\\n", " "))
     says, runner = re.search(r"\bcompose\b", text, re.A), cell.get("runner") or spec.get("runner")
-    prefix = " ".join(map(str, runner.get("prefix") or ())) if isinstance(runner, dict) and (says or fixture and root_inside.compose_in(fixture)) else ""
-    if any(not _KEEPS.search(m[0]) for m in _SUDO.finditer(f"{text if says else ''}\n{prefix} compose")):
-        out.append(f"sudo drops {NAME}, which ajx sets{lost}Write sudo --preserve-env={NAME}, or sudo -E")
-    if says and re.search(r"\.env(?:[^.\w-]|\Z)", text, re.A) and re.search(
-            r"^\s*(?:export\s+)?COMPOSE_PROJECT_NAME\s*=\s*[^\s#]", waysback.small_text(os.path.join(fixture, ".env")), re.M | re.A):
+    if isinstance(runner, dict) and (says or fixture and root_inside.compose_in(fixture)):
+        prefix = " ".join(map(str, runner.get("prefix") or ())) + " docker compose up"
+    else:
+        prefix = ""
+    if any(not _KEEPS.search(run) and (_RUNS.search(run) or any(_RUNS.search(waysback.small_text(file)) for file in waysback._files_run(root, run)))
+           for run in _SUDO.findall(text) + _SUDO.findall(prefix)):
+        out.append(f"sudo drops {NAME}{lost}Write sudo --preserve-env={NAME}, or sudo -E")
+    if says and fixture and _READS.search(text) and _SETS.search(waysback.small_text(os.path.join(fixture, ".env"))):
         out.append(f"a command of the trial, or a file that it runs, reads a .env that sets {NAME}{lost}Take the name out of that file")
     return out
