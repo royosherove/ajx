@@ -365,6 +365,8 @@ func ExitCode(err error) (int, string, string) {
 		return 2, "stage_refused", "stage refused: " + sr.Error()
 	case errors.As(err, &pr):
 		return 1, "cleanup_unconfirmed", "cleanup unconfirmed: " + pr.Error()
+	case errors.Is(err, wizard.ErrStopped):
+		return 130, "interrupted", "ajx: " + err.Error()
 	case util.Interrupted(err):
 		return 130, "interrupted", "ajx: interrupted. Captured evidence is kept; rerun the same command to finish the remaining stages. A rerun repeats an interrupted cleanup only when the worker never started: `ajx status` shows it."
 	}

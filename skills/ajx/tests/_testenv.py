@@ -53,7 +53,7 @@ def put_back(call):
     try:
         call()
     except spec.SpecError as exc:
-        lines = [line for line in str(exc).split("\n") if line.startswith("  ") and "mkdir -p -m 700 " in line]
+        lines = [line for line in str(exc).split("\n") if line.startswith("  ") and "mkdir -m 700 " in line]
         assert lines, exc
         for line in lines:
             subprocess.run(["/bin/sh", "-c", line], check=True)

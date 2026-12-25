@@ -1476,7 +1476,7 @@ def cmd_status(args):
         print("No runs yet.")
     if not live and (problem := runner.lock_unusable(out) or runner.lock_unread(out)):
         print(f"{problem}.")
-    bad, cleanup, states, redo, waiting = int(bool(left_alone)), [], [], False, 0
+    bad, cleanup, first, states, redo, waiting = int(bool(left_alone)), [], [], [], False, 0
     try:
         inputs = (read_json(out / "matrix-plan.json", {}) or {}).get("task_inputs") or {}
     except (OSError, ValueError, AttributeError):
@@ -1566,7 +1566,10 @@ def cmd_status(args):
                                    + (f". First do what {held} says" if (held := held_sign_in.note_of(d)) else ""))
                     # With an environment, a folder made again is not the one its commands may run in.
                     lost = td == "skipped" and st.get("files_gone") and st.get("environment")
-                    redo = redo or not copied and not held and not lost and not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
+                    again = not copied and not held and not lost and not render.teardown_gone(st) and not render.left_container(st, d.name)  # that line has the command
+                    redo = redo or again
+                    if again and (step := leftover.before_cleanup(trial, d.name)):   # the command below is refused before this
+                        first.append(step)
             marks.append(mark)
             # a stage that was cut, the worker's too: the attempt is not a whole one, also when a rerun finished the rest
             bad += v in ("error", "interrupted") or s == "teardown" and mark in TEARDOWN_MARKS.values()
@@ -1626,6 +1629,8 @@ def cmd_status(args):
                 elif (st.get("environment_cleanup") or {}).get("status") == "deferred_teardown":
                     print(named(f"  {d.name}: the worker's files stay in {files} until its teardown ended well, which may need them: "
                                 f"`ajx run <trial> --runs {d.name} --stages teardown,release,render,archive`"))
+                elif st.get("workspace_kept") is True:
+                    print(f"  {d.name}: the worker's files stay in {files}, as asked with --keep-workspace")
                 elif needs:   # a plain rerun leaves them there again (an older ajx kept no names)
                     needs = needs if isinstance(needs, list) else ["teardown"]
                     print(named(f"  {d.name}: the worker's files stay in {files} until its {' and '.join(needs)} ended well, which may "
@@ -1655,6 +1660,8 @@ def cmd_status(args):
         print(line)
     for line in cleanup:
         print(named(f"CLEANUP NOT CONFIRMED {line}"))
+    for line in first:
+        print(named(f"First: {line}"))
     if cleanup and not redo and len(cleanup) == waiting:
         pass  # each line says what to do
     elif cleanup and not redo:

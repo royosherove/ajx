@@ -1,6 +1,7 @@
 package wizard
 
 import (
+	"errors"
 	"io"
 	"slices"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
 	"github.com/royosherove/ajx/internal/modelcatalog"
+	"github.com/royosherove/ajx/internal/testenv"
 )
 
 func TestMultilineFormEnterAddsLineAndTabContinues(t *testing.T) {
@@ -125,6 +127,50 @@ func TestModelPickerOffersHarnessChoicesAndAcceptsCustomAliases(t *testing.T) {
 			Out: &out, Accessible: true}
 		if err := askModel("Reporter model", tc.harness, &value, x); err != nil || value != tc.want {
 			t.Fatalf("%s custom model: got %q, %v; want %q\n%s", tc.harness, value, err, tc.want, out.String())
+		}
+	}
+}
+
+// Each form says when nobody answered it, whatever its preset is.
+func TestEndOfInputIsNoAnswer(t *testing.T) {
+	x := func() IO { return IO{In: strings.NewReader("y"), Out: io.Discard, Accessible: true} } // no Enter
+	if ok, err := Confirm(Options{Dir: t.TempDir()}, x()); ok || !errors.Is(err, ErrStopped) {
+		t.Errorf("Confirm: %v, %v", ok, err)
+	}
+	if step, err := NextStep(x()); step != "" || !errors.Is(err, ErrStopped) {
+		t.Errorf("NextStep: %q, %v", step, err)
+	}
+	if scope, err := UpdateChoice("", x()); scope != "" || !errors.Is(err, ErrStopped) {
+		t.Errorf("UpdateChoice: %q, %v", scope, err)
+	}
+}
+
+// The wizard asks about the first check; the others and their names stay.
+func TestWizardKeepsTheChecksItDoesNotAsk(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", testenv.SystemPath())
+	for name, c := range map[string]struct {
+		checks, names, answer []string
+		want, wantNames       []string
+	}{
+		"changed":   {[]string{"a", "file:b"}, []string{"A", "B"}, []string{"1", "c"}, []string{"shell:c", "file:b"}, []string{"A", "B"}},
+		"no first":  {[]string{"a", "file:b"}, []string{"A", "B"}, []string{"4"}, []string{"file:b"}, []string{"B"}},
+		"name only": {nil, []string{"A"}, []string{"1", "c"}, []string{"shell:c"}, []string{"A"}},
+	} {
+		o := Options{Dir: t.TempDir(), Harness: "kiro-cli", Checks: c.checks, CheckNames: c.names}
+		in := append(append([]string{"p", "T", "", "", "", "", ""}, c.answer...), "", "", "", "")
+		if err := Ask(&o, IO{In: &lineReader{lines: in}, Out: io.Discard, Accessible: true}); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !slices.Equal(o.Checks, c.want) || !slices.Equal(o.CheckNames, c.wantNames) {
+			t.Errorf("%s: %q %q", name, o.Checks, o.CheckNames)
+		}
+	}
+	// Flags that init refuses are refused before the questions.
+	for _, o := range []Options{{Checks: []string{"a", "b"}, CheckNames: []string{"A"}}, {Checks: []string{"a", "file:../b"}}} {
+		var out strings.Builder
+		if err := Ask(&o, IO{In: strings.NewReader(""), Out: &out, Accessible: true}); err == nil || errors.Is(err, ErrStopped) || out.Len() > 0 {
+			t.Errorf("%q: %v, asked %q", o.Checks, err, out.String())
 		}
 	}
 }
