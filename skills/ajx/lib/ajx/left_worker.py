@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import socket
 import subprocess
 import time
@@ -13,7 +14,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import reporter, runner, util, worker_owner
+from . import abandoned, leftover, older, render, reporter, runner, util, worker_owner
 
 
 COMPARISON = "the model call that compares the attempts"
@@ -169,16 +170,64 @@ def _container(record):
     return found["id"] if isinstance(found, dict) and re.fullmatch("[0-9a-f]{64}", str(found.get("id"))) else ""
 
 
-def _docker(record, *args):
-    """One docker command about the recorded container: (what it printed, why it failed)."""
+def _place(record):
+    """Which docker holds the recorded container; {}: not known."""
     env = record["container"].get("env")
-    env = {key: str(value) for key, value in (env if isinstance(env, dict) else {}).items() if key in ("DOCKER_HOST", "DOCKER_CONTEXT")}
+    return {key: str(value) for key, value in (env if isinstance(env, dict) else {}).items() if key in ("DOCKER_HOST", "DOCKER_CONTEXT") and value}
+
+
+def _docker(record, *args, wait=10):
+    """One docker command about the recorded container: (what it printed, why it failed)."""
+    env = _place(record)
+    here = {key: value for key, value in os.environ.items() if not env or key not in ("DOCKER_HOST", "DOCKER_CONTEXT")}
     try:
-        done = subprocess.run(["docker", *args, _container(record)], env={**os.environ, **env}, stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True, errors="replace", timeout=10, start_new_session=True)
+        done = subprocess.run(["docker", *args, _container(record)], env={**here, **env}, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, errors="replace", timeout=wait, start_new_session=True)
     except (OSError, subprocess.SubprocessError) as exc:
         return "", type(exc).__name__
     return done.stdout.strip(), done.stderr.strip()[-300:] or "no answer" if done.returncode else ""
+
+
+_SAID = {}   # container, or a docker that gave no answer -> (until when that counts, what it said, the problem)
+
+
+def container_left(run_dir):
+    """(whether it runs: True, or None when docker does not say; the words) of the docker runner's container that an attempt still
+    has on record; None: there is none, or docker says that it has ended. ajx takes that record away only when docker says that the
+    container is gone, so no answer is no end, whatever else the attempt's state says. It only looks."""
+    path = Path(run_dir) / "runner.container.json"
+    if not os.path.lexists(path):
+        return None
+    forget = f"`rm {shlex.quote(str(path))}`"
+    try:
+        record = {"container": json.loads(path.read_text(encoding="utf-8"))}
+    except (OSError, ValueError, RecursionError):
+        record = {}
+    cid = _container(record)
+    if not cid:
+        return None, f"its container record cannot be read, so its container may still run: look for it with `docker ps -a`, remove it, then type {forget}"
+    where, docker = _place(record), "docker"
+    if name := where.get("DOCKER_CONTEXT"):   # "default" means DOCKER_HOST, where the shell has one
+        docker = f"{'env -u DOCKER_HOST ' if name == 'default' else ''}docker --context {shlex.quote(name)}"
+    if host := where.get("DOCKER_HOST"):   # docker takes it before the other
+        docker = f"docker --host {shlex.quote(host)}"
+    known = [answer for key in (cid, docker) if (answer := _SAID.get(key)) and time.monotonic() < answer[0]]
+    if known:   # the page asks every second, and a docker that hangs takes long
+        _, said, problem = known[-1]
+    else:
+        began = time.monotonic()
+        said, problem = _docker(record, "container", "inspect", "--format", "{{.State.Running}}", wait=3)
+        _SAID[cid if said or "no such container" in problem.lower() else docker] = (6 * time.monotonic() - 5 * began, said, problem)
+    missing, end = "no such container" in problem.lower(), f"`{docker} rm -f {cid[:12]}`"
+    if said == "true":
+        return True, f"its container {cid[:12]} still runs: end it with {end}"
+    if said == "false" or missing and where:
+        return None
+    if missing:   # of an older ajx
+        return None, (f"its container {cid[:12]} is not in the docker that this shell names, and which docker made it is not on record: "
+                      f"if it was this one, type {forget}")
+    return None, (f"its container {cid[:12]} may still run, for docker does not say that it ended: end it with {end} once docker answers, "
+                  f"or, if that docker is gone for good, type {forget}")
 
 
 def _state(path, record):
@@ -253,7 +302,19 @@ def problems_of(spec, cli="ajx"):
 def end(out, named, log, every=True):
     """End them, each through its owner, which proves itself with the record's token: no process is signalled by its number.
     `every`: also what an attempt tells of. Returns (how many ended, how many may still run)."""
-    return _end(look(out, named, every), log)
+    ended, failed = _end(look(out, named, every), log)
+    for path in sorted(Path(out).glob("runs/*/state.json")) if every else ():   # the copy in /tmp went with its docker client
+        run_dir, state = path.parent, older.read(path)
+        words = leftover.container_left(run_dir, state)
+        if not words and abandoned.contained(run_dir, state) and not runner.copied_attempt(run_dir, state):
+            if util.worker_may_run(state):
+                words = "the end of its worker is not confirmed: `ajx status` names the command that ends it"
+            elif (state.get("environment_cleanup") or {}).get("status") != "deferred_teardown":   # that one is kept on purpose, its worker has ended
+                words = render.left_container(state, run_dir.name)
+        if words and not failed:
+            failed = 1
+            log(f"{run_dir.name}: {words}")
+    return ended, failed
 
 
 def end_comparison(out, named, log, holds=False):

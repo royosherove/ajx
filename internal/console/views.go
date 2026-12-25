@@ -645,6 +645,18 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 				"why":     "The ajx that ran this attempt is gone; " + left.Short() + ", with no time limit."}}, repair...)
 		}
 	}
+	box := runner.ContainerLeft(d, st)
+	if box != "" { // it has no button of its own: every command for the attempt ends it first
+		if len(repair) == 0 || util.Get(repair[0], "stages") == "extract,measure,render" {
+			set := stopStages
+			if util.Get(marks, "teardown", "status") == "done" {
+				set = "release,render"
+			}
+			repair = append([]any{M{"stages": set, "label": StageSets[set], "command": "ajx run <trial> --runs " + rid + " --stages " + set, "why": ""}}, repair...)
+		}
+		first := util.MapOr(repair[0])
+		first["why"] = strings.TrimSpace(util.S(first["why"]) + " I" + box[1:] + ".")
+	}
 	files, truncated := []any{}, false
 	if started && feedLimit > 0 {
 		files, truncated = outputs(d, st, util.S(util.Get(sp, "task", "fixture_dir")))
@@ -690,7 +702,7 @@ func runView(sp M, out, rid string, planned bool, feedLimit int) M {
 		"journey_provenance":  st["journey_provenance"],
 		"feed":                feedItems, "feed_note": note,
 		"links": links, "kept_pages": util.KeptPages(d),
-		"recovery": repair, "abandoned": abandoned, "worker_may_run": util.Or(older, nil),
+		"recovery": repair, "abandoned": abandoned, "worker_may_run": util.Or(older, nil), "container_left": util.Or(box, nil),
 		"teardown_owed":    listOr(util.Get(st, "teardown", "owed")),
 		"teardown_by_hand": util.Truthy(util.Get(st, "teardown", "by_hand")),
 	}

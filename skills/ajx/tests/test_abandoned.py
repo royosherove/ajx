@@ -7,11 +7,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 import _guard  # noqa: F401, E402  (no test starts a real agent program)
-from ajx import abandoned, envcheck, runner, worker_owner  # noqa: E402
+from ajx import abandoned, envcheck, left_worker, leftover, runner, worker_owner  # noqa: E402
 from ajx.util import now, write_json  # noqa: E402
 
 
@@ -89,6 +90,49 @@ class AbandonedTest(unittest.TestCase):
                 self.assertTrue(said.endswith(want), said)
                 self.assertEqual("may still run;" in said, call, said)
                 self.assertEqual("its cleanup ran" in said, teardown == "ok", said)
+
+    def test_only_docker_ends_a_worker_in_a_container(self):  # the same table as internal/runner/abandoned_test.go
+        gone, silent = "Error response from daemon: No such container: x", "Cannot connect to the Docker daemon"
+        here, runs, unsure, ended = {"DOCKER_CONTEXT": "here"}, worker_owner.RUNS, worker_owner.NOT_CERTAIN, worker_owner.HAS_ENDED
+        for i, (env, host, says, problem, worker, words) in enumerate((   # host: what this shell names
+                (here, "", "", silent, unsure, "end it with `docker --context here rm -f ID` once docker answers"),
+                (here, "tcp://other", "", silent, unsure, "is gone for good, type `rm "),
+                (here, "tcp://other", "true", "", runs, "still runs: end it with `docker --context here rm -f ID`"),
+                ({"DOCKER_CONTEXT": "default"}, "tcp://other", "true", "", runs, "`env -u DOCKER_HOST docker --context default rm -f ID`"),
+                ({"DOCKER_HOST": "unix:///a b"}, "tcp://other", "true", "", runs, "`docker --host 'unix:///a b' rm -f ID`"),
+                (here, "tcp://other", "", gone, ended, ""),
+                (here, "", "false", "", ended, ""),
+                (None, "", "", gone, unsure, "which docker made it is not on record"),   # an older ajx
+                (None, "", "true", "", runs, "`docker rm -f ID`"),
+                ("broken", "", "", gone, unsure, "its container record cannot be read"))):
+            with self.subTest(env=env, host=host, says=says, problem=problem), tempfile.TemporaryDirectory() as temp:
+                run = Path(temp) / "out" / "runs" / "a-r1"
+                run.mkdir(parents=True)
+                (Path(temp) / "docker").write_text("""#!/bin/sh
+[ "$DOCKER_CONTEXT$DOCKER_HOST" = "$WANT" ] || { echo "No such container, for another docker was asked" >&2; exit 1; }
+[ -z "$SAID" ] || { echo "$SAID"; exit 0; }
+echo "$PROBLEM" >&2; exit 1
+""")
+                (Path(temp) / "docker").chmod(0o755)
+                left_worker._SAID.clear()
+                mark = {"status": "running", "at": "2026-01-02T10:00:00.000Z"}
+                state = {"stages": {"prepare": {"status": "done"}, "execute": mark}, "execute": {"started_at": "2026-01-02T10:00:00.000Z", "runner_stop": None},
+                         "worker_cleanup": {"status": "stopped", "confirmed": True}}   # as an older ajx left it
+                write_json(run / "state.json", state)
+                write_json(run / "execute.process.json", {"version": 1, "pid": 99999999, "token": "a" * 64, "socket": "/x/control.sock", "stopped": True})
+                cid, want = f"{(1 << 60) + i:064x}", host if not isinstance(env, dict) else next(iter(env.values()))
+                (run / "runner.container.json").write_text("{" if env == "broken" else json.dumps({"id": cid, **({"env": env} if env else {})}))
+                with mock.patch.dict(os.environ, {"PATH": f"{temp}{os.pathsep}{os.environ['PATH']}", "DOCKER_HOST": host, "WANT": want, "SAID": says, "PROBLEM": problem}):
+                    self.assertEqual(abandoned.look(run, state)["worker"], worker)
+                    said = leftover.cleanup_owed(run, state).replace(cid[:12], "ID")
+                    self.assertTrue(words in said and bool(words) == bool(said), said)
+                    lines = []
+                    self.assertEqual(left_worker.end(run.parent.parent, None, lines.append), (0, int(bool(words))))
+                    self.assertEqual(len(lines), int(bool(words)))
+                    mark["status"], state["stages"]["narrate"] = "done", {"status": "running", "at": "2026-01-02T11:00:00.000Z"}   # of its journey
+                    write_json(run / "state.json", state)
+                    found = abandoned.look(run, state)
+                    self.assertEqual((found["worker"], found["call"]), (ended, bool(words)))
 
     def test_a_cut_check_takes_the_older_doubt_along(self):  # the same table as internal/envcheck/was_cut_test.go
         doubt = "2 check(s) hit credential errors; 1 check(s) in doubt; the worker reached the time limit"

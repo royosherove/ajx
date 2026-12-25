@@ -1420,6 +1420,11 @@ def _run_view(spec, out, rid, planned, feed_limit):
             recovery.insert(0, {"stages": STOP_STAGES, "label": STAGE_SETS[STOP_STAGES],
                                 "command": f"ajx run <trial> --runs {rid} --stages {STOP_STAGES}",
                                 "why": f"The ajx that ran this attempt is gone; {left['short']}, with no time limit."})
+    if box := leftover.container_left(d, st):   # it has no button of its own: every command for the attempt ends it first
+        what = STOP_STAGES if (marks.get("teardown") or {}).get("status") != "done" else "release,render"
+        if not recovery or recovery[0]["stages"] == "extract,measure,render":
+            recovery.insert(0, {"stages": what, "label": STAGE_SETS[what], "command": f"ajx run <trial> --runs {rid} --stages {what}", "why": ""})
+        recovery[0]["why"] = f"{recovery[0]['why']} I{box[1:]}.".strip()
     outputs, truncated = (_outputs(d, st, fixture=((spec or {}).get("task") or {}).get("fixture_dir"))
                           if started and feed_limit > 0 else ([], False))
     view = {
@@ -1476,7 +1481,7 @@ def _run_view(spec, out, rid, planned, feed_limit):
             ("report", "report.html"), ("journey", "pretty-journey.html"), ("asks", "asks.md"),
             ("journey_md", "journey.md")) if (d / name).is_file()},
         "kept_pages": kept_pages(d),
-        "recovery": recovery, "abandoned": left, "worker_may_run": may_run or None,
+        "recovery": recovery, "abandoned": left, "worker_may_run": may_run or None, "container_left": box or None,
         "teardown_owed": (st.get("teardown") or {}).get("owed") or [],
         "teardown_by_hand": bool((st.get("teardown") or {}).get("by_hand")),
     }
@@ -2092,6 +2097,7 @@ def since(trial, cursor=0, touch=True):
     return {
         "schema": SCHEMA, "trial": str(trial), "trial_error": trial_error, "since": cursor, "cursor": new_cursor,
         "headline": _headline(snap).rstrip(".") + "." + "".join(f" {r['abandoned']['text']}." for r in snap["runs"] if r["abandoned"])
+        + "".join(f" {r['id']}: {r['container_left']}." for r in snap["runs"] if r["container_left"])
         + (f" {snap['output']['left_call']}" if snap["output"]["left_call"] else "")
         + (f" A start was dropped: {snap['start_dropped']['reason']}." if snap["start_dropped"] else "") + (f" {len(messages)} message(s) for you." if messages else ""),
         "changes": [{"n": e["n"], "at": e.get("at"), "actor": e.get("actor"), "kind": e.get("kind"),

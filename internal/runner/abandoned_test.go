@@ -129,3 +129,69 @@ func TestWhatIsLeftOfAJourneyThatWasCut(t *testing.T) {
 		}
 	}
 }
+
+// TestOnlyDockerEndsAWorkerInAContainer: whatever the state says, a container on
+// record is open until docker says that it has ended. The same table as in
+// skills/ajx/tests/test_abandoned.py.
+func TestOnlyDockerEndsAWorkerInAContainer(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(`#!/bin/sh
+[ "$DOCKER_CONTEXT$DOCKER_HOST" = "$WANT" ] || { echo "No such container, for another docker was asked" >&2; exit 1; }
+[ -z "$SAID" ] || { echo "$SAID"; exit 0; }
+echo "$PROBLEM" >&2; exit 1
+`), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	const gone, silent = "Error response from daemon: No such container: x", "Cannot connect to the Docker daemon"
+	for i, c := range []struct{ env, host, said, problem, worker, words string }{ // host: what this shell names
+		{`,"env":{"DOCKER_CONTEXT":"here"}`, "", "", silent, util.WorkerNotCertain, "end it with `docker --context here rm -f ID` once docker answers"},
+		{`,"env":{"DOCKER_CONTEXT":"here"}`, "tcp://other", "", silent, util.WorkerNotCertain, "is gone for good, type `rm "},
+		{`,"env":{"DOCKER_CONTEXT":"here"}`, "tcp://other", "true", "", util.WorkerRuns, "still runs: end it with `docker --context here rm -f ID`"},
+		{`,"env":{"DOCKER_CONTEXT":"default"}`, "tcp://other", "true", "", util.WorkerRuns, "`env -u DOCKER_HOST docker --context default rm -f ID`"},
+		{`,"env":{"DOCKER_HOST":"unix:///a b"}`, "tcp://other", "true", "", util.WorkerRuns, "`docker --host 'unix:///a b' rm -f ID`"},
+		{`,"env":{"DOCKER_CONTEXT":"here"}`, "tcp://other", "", gone, util.WorkerHasEnded, ""},
+		{`,"env":{"DOCKER_CONTEXT":"here"}`, "", "false", "", util.WorkerHasEnded, ""},
+		{"", "", "", gone, util.WorkerNotCertain, "which docker made it is not on record"}, // an older ajx
+		{"", "", "true", "", util.WorkerRuns, "`docker rm -f ID`"},
+		{`,`, "", "", gone, util.WorkerNotCertain, "its container record cannot be read"},
+	} {
+		dockersSaid.Clear()
+		run := filepath.Join(t.TempDir(), "runs", "a-r1")
+		mark := M{"status": "running", "at": "2026-01-02T10:00:00.000Z"}
+		state := M{"stages": M{"prepare": M{"status": "done"}, "execute": mark}, "execute": M{"started_at": "2026-01-02T10:00:00.000Z", "runner_stop": nil},
+			"worker_cleanup": M{"status": "stopped", "confirmed": true}} // as an older ajx left it
+		if err := util.WriteJSON(filepath.Join(run, "state.json"), state); err != nil {
+			t.Fatal(err)
+		}
+		if err := util.WriteJSON(filepath.Join(run, "execute.process.json"), M{"version": 1, "pid": 99999999, "token": strings.Repeat("a", 64), "socket": "/x/control.sock", "stopped": true}); err != nil {
+			t.Fatal(err)
+		}
+		id, want := fmt.Sprintf("%064x", 1<<60+i), c.host
+		if at := strings.LastIndex(c.env, `":"`); at > 0 {
+			want = strings.TrimSuffix(c.env[at+3:], `"}`)
+		}
+		if err := os.WriteFile(filepath.Join(run, "runner.container.json"), []byte(`{"id":"`+id+`"`+c.env+`}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for name, value := range map[string]string{"DOCKER_HOST": c.host, "WANT": want, "SAID": c.said, "PROBLEM": c.problem} {
+			t.Setenv(name, value)
+		}
+		words, found := strings.ReplaceAll(CleanupOwed(run, state), id[:12], "ID"), AbandonedAttempt(run, state)
+		if found.Worker != c.worker || !strings.Contains(words, c.words) || (words == "") != (c.words == "") {
+			t.Errorf("%+v: %s; %s", c, found.Worker, words)
+		}
+		var said []string
+		ended, failed := EndLeftWorkers(filepath.Dir(filepath.Dir(run)), "", true, func(line string) { said = append(said, line) })
+		if ended != 0 || (failed == 0) != (c.words == "") || len(said) != failed {
+			t.Errorf("%+v: --end-left-worker %d %d %v", c, ended, failed, said)
+		}
+		mark["status"], state["stages"].(M)["narrate"] = "done", M{"status": "running", "at": "2026-01-02T11:00:00.000Z"} // of its journey
+		if err := util.WriteJSON(filepath.Join(run, "state.json"), state); err != nil {
+			t.Fatal(err)
+		}
+		if found := AbandonedAttempt(run, state); found.Worker != util.WorkerHasEnded || found.Call != (c.words != "") {
+			t.Errorf("%+v: in the journey %s %v", c, found.Worker, found.Call)
+		}
+	}
+}

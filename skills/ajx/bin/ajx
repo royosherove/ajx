@@ -1514,7 +1514,7 @@ def cmd_status(args):
         stopped = left or _nobodys(out, d, st)   # asked of the state as it was read
         copied = runner.copied_attempt(d, st)
         older_worker = "" if copied else older.note(st, d, live=bool(runner.lock_problem(out)))
-        owed = leftover.cleanup_owed(out, st) if stopped and not older_worker else ""
+        owed = leftover.cleanup_owed(d, st) if stopped and not older_worker else ""
         elsewhere = bool(copied and owed)   # what its records name belongs to the folder it was copied from
         owed = "" if copied else owed
         marks, bad_before, said_before = [], bad, len(cleanup)

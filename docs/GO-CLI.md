@@ -1232,7 +1232,9 @@ of `ajx ci --output DIR` add `--output DIR`. It also ends a worker whose reports
 still there; `ajx status` then names the command for its cleanup. (A worker in a container goes with
 its container, so a cleanup command inside it cannot run any more: use `ajx run`
 alone, which ends the worker and cleans up first.) Without its reports the cleanup of
-a worker cannot run, so look by hand for what it made. When you only moved the reports, put them back instead:
+a worker cannot run, so look by hand for what it made. When docker gave no answer to an
+earlier stop, it names the container and the command that removes it instead (exit 1): only
+docker's own word ends a worker in a container. When you only moved the reports, put them back instead:
 `ajx run` then ends the worker and finishes that attempt. No process is ended by
 its number alone. When ajx cannot reach the worker (after a restart, in a new
 container), it says so and names the note to delete.
