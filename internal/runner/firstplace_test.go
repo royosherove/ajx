@@ -208,11 +208,11 @@ func TestThePutBackFolderIsClosedAllTheTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := errors.Join(os.Chmod(filepath.Dir(top), 0o755), os.Chmod(top, 0o755), os.Mkdir(top+"/bin", 0o700)); err != nil {
+	if err := errors.Join(os.Chmod(filepath.Dir(top), 0o755), os.Chmod(top, 0o755), os.Mkdir(top+"/spies", 0o700)); err != nil {
 		t.Fatal(err)
 	}
 	spy := "#!/bin/sh\nfor to; do :; done\nls -ld \"$to\" > '" + top + "/during'\nexec " + real + " \"$@\"\n"
-	if err := os.WriteFile(top+"/bin/cp", []byte(spy), 0o700); err != nil {
+	if err := os.WriteFile(top+"/spies/cp", []byte(spy), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for name, c := range map[string]struct {
@@ -257,7 +257,7 @@ func TestThePutBackFolderIsClosedAllTheTime(t *testing.T) {
 		do(c.after)
 		_ = os.Remove(top + "/during")
 		cmd := exec.Command("/bin/sh", "-c", "umask 0; "+line)
-		cmd.Env = append(os.Environ(), "PATH="+top+"/bin:"+os.Getenv("PATH"))
+		cmd.Env = append(os.Environ(), "PATH="+top+"/spies:"+os.Getenv("PATH"))
 		said, err := cmd.CombinedOutput()
 		if c.stops {
 			if err == nil || exists(home+"/open") || exists(top+"/during") {

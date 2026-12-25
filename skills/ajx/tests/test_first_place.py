@@ -122,9 +122,9 @@ class FirstPlaceTests(unittest.TestCase):
 
     def test_the_new_folder_is_closed_all_the_time_and_never_somebody_elses(self):
         top, cp = self.root / "x", shutil.which("cp")
-        (top / "bin").mkdir(parents=True)
+        (top / "spies").mkdir(parents=True)
         self.root.chmod(0o755)
-        spy = top / "bin/cp"
+        spy = top / "spies/cp"
         spy.write_text(f"#!/bin/sh\nfor to; do :; done\nls -ld \"$to\" > '{top}/during'\nexec {cp} \"$@\"\n")
         spy.chmod(0o700)
         nothing = lambda root: None   # noqa: E731
@@ -152,7 +152,7 @@ class FirstPlaceTests(unittest.TestCase):
                 after(root)
                 (top / "during").unlink(missing_ok=True)
                 done = subprocess.run(["/bin/sh", "-c", "umask 0; " + line], capture_output=True, text=True,
-                                      env={**os.environ, "PATH": f"{top}/bin:{os.environ['PATH']}"})
+                                      env={**os.environ, "PATH": f"{top}/spies:{os.environ['PATH']}"})
                 if stops:
                     self.assertTrue(done.returncode and not (home / "open").exists() and not (top / "during").exists(), line)
                     continue
