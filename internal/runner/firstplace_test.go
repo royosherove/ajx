@@ -272,7 +272,7 @@ func TestThePutBackFolderIsClosedAllTheTime(t *testing.T) {
 		if _, more := util.Admits(root); more && !c.parent {
 			want = 0o700
 		}
-		for path, mode := range map[string]os.FileMode{home: want, saved: want, home + "/open": 0o775, home + "/open/.env": 0o664, filepath.Dir(home): map[bool]os.FileMode{true: 0o700, false: 0o755}[c.parent]} {
+		for path, mode := range map[string]os.FileMode{home: want, saved: c.saved, home + "/open": 0o775, home + "/open/.env": 0o664, filepath.Dir(home): map[bool]os.FileMode{true: 0o700, false: 0o755}[c.parent]} {
 			if st, err := os.Stat(path); err != nil || st.Mode().Perm() != mode {
 				t.Errorf("%s: %s is %v (%v), want %o\n%s", name, path, st.Mode(), err, mode, line)
 			}

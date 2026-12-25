@@ -161,8 +161,9 @@ def back_command(saved, home, parent=""):
     if not os.path.isdir(saved):
         return first
     sudo = "" if _readable(saved) else "sudo "
-    if not parent and closed_folder.admits(os.path.dirname(home))[1] and os.stat(saved).st_mode & 0o077:   # cp gives its mode to the new folder
-        first += f" && {sudo}chmod go-rwx {quote(saved)}"
+    if not parent and closed_folder.admits(os.path.dirname(home))[1] and os.stat(saved).st_mode & 0o077:
+        # "cp -a saved/." would give its mode to the new folder
+        return f"""{first} && {sudo}find {quote(saved)} -mindepth 1 -maxdepth 1 -exec sh -c 'cp -a "$@" "$0"' {quote(home)}/ {{}} +"""
     return f"{first} && {sudo}cp -a {quote(saved)}/. {quote(home)}/"
 
 

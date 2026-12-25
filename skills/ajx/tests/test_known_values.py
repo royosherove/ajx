@@ -241,6 +241,12 @@ class KnownValuesTest(unittest.TestCase):
                     self.assertNotIn(missing, auth.problems())
                 self.assertEqual(known_values.hide(f"it is needed {name} 1."), "it is <redacted>.")
                 self.assertEqual(variable in auth.required_env, name == "env")
+                if name == "env":
+                    continue   # it reads the profile's own list only
+                own = type("Own", (cls,), {"required_env": (variable,)})({})   # a plugin's
+                self.assertIn(missing, own.problems())
+                with mock.patch.dict(os.environ, {variable: "x"}):
+                    self.assertNotIn(missing, own.problems())
 
     def test_what_another_cell_or_the_reporter_signs_in_with_is_hidden_too(self):
         loud = 'printf \'%s \' \\"$AJX_T_KEY\\" \\"$AJX_T_TWO\\" >&2; exit 3'

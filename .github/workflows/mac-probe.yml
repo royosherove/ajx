@@ -31,6 +31,10 @@ jobs:
             for line in "mkdir -m 700 $d && cp -a $base/saved/. $d/" "mkdir -m 700 ${d}p && mkdir -m 700 ${d}p/x && cp -a $base/saved/. ${d}p/x/"; do $sh -c "umask 0; $line"; done
             stat -f '%Lp %N' $d ${d}p ${d}p/x $d/open $d/.env; if $sh -c "mkdir -m 700 $d && cp -a $base/saved/. $d/"; then exit 1; fi
           done; done
+          chmod 755 $base/saved
+          for sh in /bin/sh /bin/bash /bin/zsh; do d=$base/root/open$(basename $sh)
+            $sh -c "umask 0; mkdir -m 700 $d && find $base/saved -mindepth 1 -maxdepth 1 -exec sh -c 'cp -a \"\$@\" \"\$0\"' $d/ {} +"
+            stat -f '%Lp %N' $d $d/open $d/.env; test $(stat -f %Lp $d) = 700; test $(ls $d/open | wc -l) = 1500; done
           echo "closed ones read: $(wc -c < $base/read)"; test ! -s $base/read
           mkdir $base/root/control; cp -a $base/saved/. $base/root/control/; chmod 755 $base/root/control; sleep 1; touch $base/stop; wait $reader || true
           echo "control read: $(wc -c < $base/read)"; test -s $base/read

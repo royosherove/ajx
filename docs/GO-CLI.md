@@ -1104,8 +1104,9 @@ mkdir -m 700 <workspace_root>/<folder> && mkdir -m 700 <first place> && cp -a <r
 
 The copy is closed to other users of the machine from its first moment to its last; the rights inside it are the saved ones. Each
 `mkdir` stops at a folder that is there already, so nothing is copied into one that somebody else made in between. (The line names
-only the folders that are missing. It has `chmod go-rwx` for the saved folder too when that one is open and others can
-get to the first place: with an environment profile or an older ajx no closed folder is above it.)
+only the folders that are missing. When the saved folder is open and no closed folder is above the first place, as in an attempt of
+an older ajx, it copies with `find`, so that the new folder stays closed. A command that works there as another user, such as
+`docker run -u`, then needs a `chmod` of yours first.)
 
 Repeat the ajx command after it. What is owed then runs there, with the first path, name and `$PWD`. The command has `sudo`
 before `cp` when a container's user made files that you cannot read, and first moves aside what is at that place. ajx itself

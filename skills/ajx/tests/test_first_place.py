@@ -160,7 +160,7 @@ class FirstPlaceTests(unittest.TestCase):
                 self.assertTrue((top / "during").read_text().startswith("drwx------"), line)
                 # in a folder that others cannot get to, a container of another user can need the mode
                 want = 0o700 if not inside and closed_folder.admits(str(root))[1] else mode
-                for path, bits in ((home, want), (saved, want), (home / "open", 0o775),
+                for path, bits in ((home, want), (saved, mode), (home / "open", 0o775),
                                    (home / "open/.env", 0o664), (parent, 0o700 if inside else 0o755)):
                     self.assertEqual(oct(path.stat().st_mode & 0o777), oct(bits), f"{path}: {line}")
 

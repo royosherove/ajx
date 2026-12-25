@@ -223,8 +223,8 @@ func backCommand(saved, home, parent string) string {
 		}
 		return nil
 	})
-	if _, more := util.Admits(filepath.Dir(home)); parent == "" && more && st.Mode().Perm()&0o077 != 0 { // cp gives its mode to the new folder
-		first += " && " + sudo + "chmod go-rwx " + quote(saved)
+	if _, more := util.Admits(filepath.Dir(home)); parent == "" && more && st.Mode().Perm()&0o077 != 0 { // "cp -a saved/." would give its mode to the new folder
+		return first + " && " + sudo + "find " + quote(saved) + ` -mindepth 1 -maxdepth 1 -exec sh -c 'cp -a "$@" "$0"' ` + quote(home) + "/ {} +"
 	}
 	return first + " && " + sudo + "cp -a " + quote(saved) + "/. " + quote(home) + "/"
 }
