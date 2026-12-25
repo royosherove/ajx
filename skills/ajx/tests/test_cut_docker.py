@@ -1,11 +1,12 @@
 """A stop or a time limit ends docker's client only: ajx says that its container may still run. The native CLI's
 cut_docker_test.go and stray_test.go hold the same cases."""
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
 
-import _guard  # noqa: F401, E402  (no test starts a real agent program)
+import _guard  # noqa: E402  (no test starts a real agent program)
 
 from ajx import cut_docker, util  # noqa: E402
 
@@ -21,7 +22,7 @@ class CutDockerTest(unittest.TestCase):
         docker.parent.mkdir()
         docker.write_text("#!/bin/sh\ntrap '' TERM\necho up\nsleep 60\nexit 0\n")
         docker.chmod(0o755)
-        self.env = {"PATH": f"{docker.parent}:/usr/bin:/bin"}
+        self.env = {"PATH": f"{docker.parent}{os.pathsep}{_guard.system_path()}"}
 
     def test_which_words_start_a_container(self):
         for line, look in {

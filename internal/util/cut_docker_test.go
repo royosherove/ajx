@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/royosherove/ajx/internal/testenv"
 )
 
 func TestWhichWordsStartAContainer(t *testing.T) {
@@ -33,7 +35,7 @@ func standInDocker(t *testing.T) map[string]string {
 	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\ntrap '' TERM\necho up\nsleep 60\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return map[string]string{"PATH": dir + ":/usr/bin:/bin"}
+	return map[string]string{"PATH": dir + string(os.PathListSeparator) + testenv.SystemPath()}
 }
 
 func TestACutDockerRunIsNamed(t *testing.T) {
