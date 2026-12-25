@@ -97,7 +97,7 @@
   },
   {
    "name": "two Python environments of one Python",
-   "make": "for e in one two; do mkdir -p proj/$e/bin && echo home=/ > proj/$e/pyvenv.cfg && ln -s /bin/sh proj/$e/bin/python; done",
+   "make": "echo x > py && chmod +x py && for e in one two; do mkdir -p proj/$e/bin && echo home=/ > proj/$e/pyvenv.cfg && ln -s ../../../py proj/$e/bin/python; done",
    "setup": "true",
    "worker": "echo x > one/n",
    "check": "true",
@@ -146,6 +146,62 @@
    "warn": [
     "is not seen through the other."
    ],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "another word of the same size at the same time",
+   "make": "mkdir -p proj/a proj/b lib && echo 1 > lib/f && ln -s ../../lib proj/a/l && ln -s ../../lib proj/b/l",
+   "setup": "true",
+   "worker": "echo 2 > a/l/f && touch -r b/l/f a/l/f",
+   "check": "true",
+   "warn": [
+    "/lib): a/l, b/l. "
+   ],
+   "note": "a/l and b/l in f)",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "caches in a folder that the setup made in one copy",
+   "make": "mkdir -p proj/a proj/b lib && echo 1 > lib/f && ln -s ../../lib proj/a/l && ln -s ../../lib proj/b/l",
+   "setup": "mkdir a/l/node_modules && echo 1 > a/l/node_modules/i.js",
+   "worker": "mkdir -p a/l/node_modules/.vite a/l/node_modules/.cache && echo 1 > a/l/node_modules/.vite/x && echo 1 > a/l/.coverage",
+   "check": "true",
+   "warn": [
+    "/lib): a/l, b/l. "
+   ],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "a tracked link in a repository around the project",
+   "make": "mkdir -p proj/a lib && echo 1 > lib/f && ln -s \"$PWD/lib\" proj/a/full && git init -q && git add . && git commit -qm i",
+   "setup": "true",
+   "worker": "true",
+   "check": "true",
+   "warn": [],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "tracked links to a system file and into the project",
+   "make": "mkdir -p proj/a proj/lib && echo 1 > proj/lib/f && cd proj && ln -s /usr/bin/env a/env && ln -s \"$PWD/lib\" a/in && git init -q && git add . && git commit -qm i",
+   "setup": "true",
+   "worker": "true",
+   "check": "true",
+   "warn": [
+    "git tracks the link a/in with a full path ("
+   ],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "a package outside that links back to a link of the project",
+   "make": "mkdir -p proj/n react lib/n && echo 1 > react/i && echo 1 > lib/i && ln -s ../../react proj/n/react && ln -s ../../lib proj/n/lib && ln -s ../../proj/n/react lib/n/react",
+   "setup": "true",
+   "worker": "echo 2 > n/react/i",
+   "check": "grep 2 n/lib/n/react/i",
+   "warn": [],
    "note": "",
    "outcome": "succeeded"
   }

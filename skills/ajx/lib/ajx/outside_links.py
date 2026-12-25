@@ -11,10 +11,10 @@ import subprocess
 from . import spec as specmod
 from .owncopy import is_venv
 from .spec import _inside
-from .util import in_repository
 from .waysback import PAST_FILES
 
 _PROGRAMS = ("bin", "Scripts", "include")   # of a Python environment: links to its Python
+_CACHES = re.compile(r"(?:^|/)(?:\.vite|\.parcel-cache|\.coverage)\Z")   # more than PAST_FILES
 _NAMED = 3   # so many are named, the rest is counted
 
 
@@ -47,7 +47,7 @@ class _LinksOut:
             to, step = os.path.realpath(path), os.readlink(path)
             if os.path.isabs(step):
                 self.full.append((name, path, to))
-            if self.stays(path, to, os.path.normpath(os.path.join(folder, step)), linked):
+            if self.stays(path, to, os.path.normpath(os.path.join(real, step)), linked):
                 continue
             self.found.append((name, path, to))
             if os.path.isdir(path):
@@ -59,6 +59,17 @@ class _LinksOut:
         within = lambda place: _inside(place, self.fixture) or bool(linked) and _inside(place, linked)  # noqa: E731
         near = os.path.join(os.path.realpath(os.path.dirname(step)), os.path.basename(step))
         return within(to) or not is_venv(path) and any(within(p) and os.path.exists(p) and os.path.samefile(p, path) for p in (near, step))
+
+    def repository_of(self, folder):
+        """The folder of the repository that the workspace's copy of folder is in, "" for none: one around the project, or
+        around what a link leads to, was not copied."""
+        while _inside(folder, self.fixture):
+            if os.path.lexists(os.path.join(folder, ".git")):
+                return folder
+            if os.path.islink(folder):
+                break
+            folder = os.path.dirname(folder)
+        return ""
 
     def together(self):
         """The links that lead to one place, or into it, the outermost first."""
@@ -92,28 +103,28 @@ def warnings(spec):
     links, shared, tracked, asked = _LinksOut(spec), [], [], {}
     for first, *others in links.together():
         group = [first, *others]
-        # A link to a Python environment is a copy in any case.
-        cure = "" if any(is_venv(link[1]) for link in group) else " To have one, put that place in the project and let the links lead to it there."
+        # A link to a Python environment is a copy in any case, and a program can need what lies beside it.
+        cure = "" if any(is_venv(path) or os.path.isfile(path) and os.stat(path).st_mode & 0o111 for _, path, _ in group) else " To have one, put that place in the project and let the links lead to it there."
         shared.append(f"starting files: links lead to one place outside your project ({first[2]}): {', '.join(_first_of([link[0] for link in group]))}. "
                       f"Each gets its own copy in the workspace: what is changed through one is not seen through the other.{cure}")
     for name, path, _ in links.full:
-        folder, base = os.path.split(path)
-        if folder not in asked:
-            asked[folder] = _links_in_git(folder)
-        if base not in asked[folder]:
+        top = links.repository_of(os.path.dirname(path))
+        if not top or not os.access(path, os.W_OK):   # the worker cannot change it either
             continue
-        tracked.append(f"starting files: git tracks the link {name} with a full path ({os.readlink(path)}). The workspace has a copy there, but after `git reset --hard` or `git checkout .` in it "
+        if top not in asked:
+            asked[top] = _links_in_git(top)
+        if os.path.relpath(path, top) not in asked[top]:
+            continue
+        tracked.append(f"starting files: git tracks the link {name} with a full path ({os.readlink(path)}). In the workspace it leads to a copy, but after `git reset --hard` or `git checkout .` in it "
                        "the link leads to your own files, and the worker can change them. Make it a relative link and commit that, or take it out of git.")
     return [text if i < _NAMED else f"starting files: {text} of these links" for kind in (shared, tracked) for i, text in enumerate(_first_of(kind))]
 
 
-def _links_in_git(folder):
-    """The names in folder that git has as links."""
-    if not in_repository(folder):
-        return set()   # and no question: on a Mac without its developer tools `git` opens a window
+def _links_in_git(top):
+    """The links that git tracks in the repository at top, by their names there."""
     env = {k: v for k, v in os.environ.items() if not re.fullmatch("GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)", k)}   # a hook's
     try:
-        listed = subprocess.run(["git", "-c", "core.fsmonitor=false", "ls-files", "-s", "-z", "--", "."], cwd=folder, env=env,
+        listed = subprocess.run(["git", "-c", "core.fsmonitor=false", "ls-files", "-s", "-z"], cwd=top, env=env,
                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=20).stdout
     except (OSError, subprocess.SubprocessError):
         return set()
@@ -126,25 +137,26 @@ def link_copies(spec):
     return [[_same_as(first, link), link[0]] for first, *others in _LinksOut(spec).together() for link in others]
 
 
-def differ(workspace, pairs):
+def differ(workspace, pairs, since):
     """Where they differ, by the pair and the name below it: what both have there. The worker is no cause of what was so
-    before it."""
+    before it. since: a file changed before is the same as one of the same size and time; later, two can be written in one
+    tick of the clock."""
     out = {}
     for one, other in pairs or ():
-        _differ(os.path.join(workspace, one), os.path.join(workspace, other), "", f"{one} and {other}", out)
+        _differ(os.path.join(workspace, one), os.path.join(workspace, other), "", f"{one} and {other}", since, out)
     return out
 
 
-def _differ(a, b, rel, pair, out):
-    if rel and (os.path.basename(rel) == ".git" or PAST_FILES.search(rel) or PAST_FILES.search(rel + "/")):
+def _differ(a, b, rel, pair, since, out):
+    if rel and (os.path.basename(rel) == ".git" or PAST_FILES.search(rel) or PAST_FILES.search(rel + "/") or _CACHES.search(rel)):
         return   # what git and tools keep for themselves
     sa, sb = _stat(a, rel), _stat(b, rel)
     if sa is None and sb is None or sa and sb and os.path.samestat(sa, sb):
         return
     if sa and sb and stat.S_ISDIR(sa.st_mode) and stat.S_ISDIR(sb.st_mode):
         for name in {*_entries(a), *_entries(b)}:
-            _differ(os.path.join(a, name), os.path.join(b, name), os.path.join(rel, name), pair, out)
-    elif not (sa and sb and _same_thing(a, b, sa, sb)):
+            _differ(os.path.join(a, name), os.path.join(b, name), os.path.join(rel, name), pair, since, out)
+    elif not (sa and sb and _same_thing(a, b, sa, sb, since)):
         out[f"{pair} in {rel}" if rel else pair] = f"{_stamp(sa)} {_stamp(sb)}"
 
 
@@ -157,15 +169,17 @@ def _stat(path, rel):
 
 
 def _stamp(st):
+    if st and stat.S_ISDIR(st.st_mode):
+        return "folder"   # a cache in it changes its time
     return f"{st.st_size}:{st.st_mtime_ns}" if st else "-"
 
 
-def _same_thing(a, b, sa, sb):
+def _same_thing(a, b, sa, sb, since):
     if (stat.S_IFMT(sa.st_mode), sa.st_mode & 0o111, sa.st_size) != (stat.S_IFMT(sb.st_mode), sb.st_mode & 0o111, sb.st_size):
         return False
     if stat.S_ISLNK(sa.st_mode):
         return os.readlink(a) == os.readlink(b)
-    if not stat.S_ISREG(sa.st_mode) or sa.st_mtime_ns == sb.st_mtime_ns:
+    if not stat.S_ISREG(sa.st_mode) or sa.st_mtime_ns == sb.st_mtime_ns and max(sa.st_ctime, sb.st_ctime) < since - 1:   # the disk's clock is a little behind
         return True
     try:
         with open(a, "rb") as x, open(b, "rb") as y:

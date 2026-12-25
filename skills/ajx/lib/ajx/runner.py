@@ -2468,7 +2468,7 @@ class Run(held_sign_in.Holder):
                                  # tells an ajx that records a runner's container from an older one (older.worker)
                                  "runner_stop": None}
         self.state["agent_folders"] = inputfiles.agent_folders(self.spec, self.cell)
-        self.state["link_copies_before"] = outside_links.differ(ctx["workspace"], self.state.get("link_copies"))
+        self.state["link_copies_before"] = outside_links.differ(ctx["workspace"], self.state.get("link_copies"), time.time())
         self.save()
         problems = specmod.setting_problems(self.spec, self.cell)
         try:
@@ -2593,9 +2593,10 @@ class Run(held_sign_in.Holder):
         if refusal:
             raise RuntimeError(refusal)
         leads_back = waysback.leads_back(self.spec, ctx["workspace"], "check")
-        if self.state.get("link_copies") and self.state.get("link_copies_note") is None and os.path.exists(ctx["workspace"]):
+        if self.state.get("link_copies") and self.state.get("link_copies_before") is not None and self.state.get("link_copies_note") is None and os.path.exists(ctx["workspace"]):
             # Once, before the first check: a check can change files, and the reports leave some out.
-            self.state["link_copies_note"] = outside_links.note(self.state.get("link_copies_before"), outside_links.differ(ctx["workspace"], self.state["link_copies"]))
+            began = util.parse_ts(self.state["execute"]["started_at"]).timestamp() if (self.state.get("execute") or {}).get("started_at") else 0
+            self.state["link_copies_note"] = outside_links.note(self.state.get("link_copies_before"), outside_links.differ(ctx["workspace"], self.state["link_copies"], began))
             self.save()
         for i, check in enumerate(self.spec["verify"]):
             settled = first and not _no_verdict(first[i])

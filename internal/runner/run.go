@@ -1363,7 +1363,7 @@ func (r *Run) stageExecute() error {
 	exec["runner_stop"] = nil // tells an ajx that records a runner's container from an older one (util.OlderWorker)
 	r.State["execute"] = exec
 	r.State["agent_folders"] = spec.AgentFolders(r.Spec, r.Cell)
-	r.State["link_copies_before"] = spec.LinkCopiesDiffer(ctx.Workspace, util.List(r.State["link_copies"]))
+	r.State["link_copies_before"] = spec.LinkCopiesDiffer(ctx.Workspace, util.List(r.State["link_copies"]), time.Now())
 	if err := r.save(); err != nil {
 		return err
 	}
@@ -1492,9 +1492,10 @@ func (r *Run) stageVerify() (err error) {
 			util.S(util.Get(r.Spec, "task", "fixture_dir")))
 	}
 	r.missesWorld(ctx)
-	if pairs := util.List(r.State["link_copies"]); len(pairs) > 0 && r.State["link_copies_note"] == nil && exists(ctx.Workspace) {
+	if pairs := util.List(r.State["link_copies"]); len(pairs) > 0 && r.State["link_copies_before"] != nil && r.State["link_copies_note"] == nil && exists(ctx.Workspace) {
 		// Once, before the first check: a check can change files, and the reports leave some out.
-		r.State["link_copies_note"] = spec.LinkCopiesNote(util.MapOr(r.State["link_copies_before"]), spec.LinkCopiesDiffer(ctx.Workspace, pairs))
+		began, _ := util.ParseTS(util.S(r.execState()["started_at"]))
+		r.State["link_copies_note"] = spec.LinkCopiesNote(util.MapOr(r.State["link_copies_before"]), spec.LinkCopiesDiffer(ctx.Workspace, pairs, began))
 		if err := r.save(); err != nil {
 			return err
 		}

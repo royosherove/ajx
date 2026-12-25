@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import _guard  # noqa: F401  (no test starts a real agent program)
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 from ajx import outside_links, runner, spec as specmod  # noqa: E402
@@ -45,6 +47,7 @@ class OutsideLinksTests(unittest.TestCase):
     def verdict(self):
         run = runner.Run(self.spec, self.spec["cells"][0], 1, lambda line: None)
         run.go(["prepare", "execute", "verify", "teardown", "archive"])
+        self.assertIsNone(run.state["stages"]["prepare"].get("error"))
         verify = json.loads((run.run_dir / "verify.json").read_text())
         return verify["outcome"], "\n".join(verify["check_notes"])
 

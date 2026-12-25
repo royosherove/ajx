@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/royosherove/ajx/internal/util"
@@ -33,6 +34,7 @@ type outsideLinks struct {
 
 var (
 	envPrograms = regexp.MustCompile(`^(?:bin|Scripts|include)$`) // of a Python environment: links to its Python
+	moreCaches  = regexp.MustCompile(`(?:^|/)(?:\.vite|\.parcel-cache|\.coverage)$`)
 	gitHook     = regexp.MustCompile(`^GIT_(?:DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)=`)
 )
 
@@ -74,7 +76,7 @@ func (l *outsideLinks) look(dir, rel, linked string) {
 		if filepath.IsAbs(step) {
 			l.full = append(l.full, link)
 		} else {
-			step = filepath.Join(dir, step)
+			step = filepath.Join(real, step)
 		}
 		if l.stays(link, step, linked, st) {
 			continue
@@ -147,8 +149,8 @@ func OutsideLinkWarnings(sp M) []string {
 		names, cure := []string{}, " To have one, put that place in the project and let the links lead to it there."
 		for _, link := range g {
 			names = append(names, link.name)
-			if isVenv(link.path) {
-				cure = "" // a link to a Python environment is a copy in any case
+			if st, err := os.Stat(link.path); isVenv(link.path) || err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
+				cure = "" // a link to a Python environment is a copy in any case, and a program can need what lies beside it
 			}
 		}
 		shared = append(shared, fmt.Sprintf("starting files: links lead to one place outside your project (%s): %s. Each gets its own copy in the workspace: what is changed through one is not seen through the other.%s",
@@ -156,15 +158,18 @@ func OutsideLinkWarnings(sp M) []string {
 	}
 	asked := map[string]map[string]bool{}
 	for _, link := range l.full {
-		dir, name := filepath.Dir(link.path), filepath.Base(link.path)
-		if asked[dir] == nil {
-			asked[dir] = linksInGit(dir)
+		top := l.repositoryOf(filepath.Dir(link.path))
+		if top == "" || syscall.Access(link.path, 2) != nil { // the worker cannot change it either
+			continue
 		}
-		if !asked[dir][name] {
+		if asked[top] == nil {
+			asked[top] = linksInGit(top)
+		}
+		if name, _ := filepath.Rel(top, link.path); !asked[top][name] {
 			continue
 		}
 		text, _ := os.Readlink(link.path)
-		tracked = append(tracked, fmt.Sprintf("starting files: git tracks the link %s with a full path (%s). The workspace has a copy there, but after `git reset --hard` or `git checkout .` in it the link leads to your own files, "+
+		tracked = append(tracked, fmt.Sprintf("starting files: git tracks the link %s with a full path (%s). In the workspace it leads to a copy, but after `git reset --hard` or `git checkout .` in it the link leads to your own files, "+
 			"and the worker can change them. Make it a relative link and commit that, or take it out of git.", link.name, text))
 	}
 	var out []string
@@ -177,24 +182,34 @@ func OutsideLinkWarnings(sp M) []string {
 	return out
 }
 
-// linksInGit are the names in dir that git has as links.
-func linksInGit(dir string) map[string]bool {
-	names := map[string]bool{}
-	if !util.InRepository(dir) {
-		return names // and no question: on a Mac without its developer tools `git` opens a window
-	}
+// linksInGit are the links that git tracks in the repository at top, by their names there.
+func linksInGit(top string) map[string]bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-c", "core.fsmonitor=false", "ls-files", "-s", "-z", "--", ".")
-	cmd.Dir, cmd.WaitDelay = dir, time.Second
+	cmd := exec.CommandContext(ctx, "git", "-c", "core.fsmonitor=false", "ls-files", "-s", "-z")
+	cmd.Dir, cmd.WaitDelay = top, time.Second
 	cmd.Env = slices.DeleteFunc(os.Environ(), gitHook.MatchString)
 	listed, _ := cmd.Output()
+	names := map[string]bool{}
 	for _, line := range strings.Split(string(listed), "\x00") {
 		if about, name, ok := strings.Cut(line, "\t"); ok && strings.HasPrefix(about, "120000 ") {
 			names[name] = true
 		}
 	}
 	return names
+}
+
+// repositoryOf is the folder of the repository that the workspace's copy of dir is in, "" for none: one around the project, or
+// around what a link leads to, was not copied.
+func (l *outsideLinks) repositoryOf(dir string) string {
+	for at := dir; inside(at, l.fixture); at = filepath.Dir(at) {
+		if _, err := os.Lstat(filepath.Join(at, ".git")); err == nil {
+			return at
+		} else if st, err := os.Lstat(at); err != nil || st.Mode()&os.ModeSymlink != 0 {
+			break
+		}
+	}
+	return ""
 }
 
 // LinkCopies are the pairs of places in a workspace that are copies of one place: each with its two names.
@@ -209,19 +224,20 @@ func LinkCopies(sp M) []any {
 }
 
 // LinkCopiesDiffer is where they differ, by the pair and the name below it: what
-// both have there. The worker is no cause of what was so before it.
-func LinkCopiesDiffer(workspace string, pairs []any) M {
+// both have there. The worker is no cause of what was so before it. since: a file
+// changed before is the same as one of the same size and time; later, two can be written in one tick of the clock.
+func LinkCopiesDiffer(workspace string, pairs []any, since time.Time) M {
 	out := M{}
 	for _, p := range pairs {
 		if two := util.Strings(p); len(two) == 2 {
-			differ(filepath.Join(workspace, two[0]), filepath.Join(workspace, two[1]), "", two[0]+" and "+two[1], out)
+			differ(filepath.Join(workspace, two[0]), filepath.Join(workspace, two[1]), "", two[0]+" and "+two[1], since, out)
 		}
 	}
 	return out
 }
 
-func differ(a, b, rel, pair string, out M) {
-	if rel != "" && (filepath.Base(rel) == ".git" || pastFiles.MatchString(rel) || pastFiles.MatchString(rel+"/")) {
+func differ(a, b, rel, pair string, since time.Time, out M) {
+	if rel != "" && (filepath.Base(rel) == ".git" || pastFiles.MatchString(rel) || pastFiles.MatchString(rel+"/") || moreCaches.MatchString(rel)) {
 		return // what git and tools keep for themselves
 	}
 	sa, sb := statAt(a, rel), statAt(b, rel)
@@ -237,11 +253,11 @@ func differ(a, b, rel, pair string, out M) {
 			}
 		}
 		for name := range names {
-			differ(filepath.Join(a, name), filepath.Join(b, name), filepath.Join(rel, name), pair, out)
+			differ(filepath.Join(a, name), filepath.Join(b, name), filepath.Join(rel, name), pair, since, out)
 		}
 		return
 	}
-	if sa == nil || sb == nil || !sameThing(a, b, sa, sb) {
+	if sa == nil || sb == nil || !sameThing(a, b, sa, sb, since) {
 		if rel != "" {
 			pair += " in " + rel
 		}
@@ -265,21 +281,27 @@ func statAt(path, rel string) os.FileInfo {
 func stamp(st os.FileInfo) string {
 	if st == nil {
 		return "-"
+	} else if st.IsDir() {
+		return "folder" // a cache in it changes its time
 	}
 	return fmt.Sprintf("%d:%d", st.Size(), st.ModTime().UnixNano())
 }
 
-func sameThing(a, b string, sa, sb os.FileInfo) bool {
+func sameThing(a, b string, sa, sb os.FileInfo, since time.Time) bool {
 	if sa.Mode().Type() != sb.Mode().Type() || sa.Mode()&0o111 != sb.Mode()&0o111 || sa.Size() != sb.Size() {
 		return false
 	} else if sa.Mode()&os.ModeSymlink != 0 {
 		x, _ := os.Readlink(a)
 		y, _ := os.Readlink(b)
 		return x == y
-	} else if !sa.Mode().IsRegular() || sa.ModTime().Equal(sb.ModTime()) {
+	} else if !sa.Mode().IsRegular() || sa.ModTime().Equal(sb.ModTime()) && changedBefore(sa, since) && changedBefore(sb, since) {
 		return true
 	}
 	return sameContent(a, b)
+}
+
+func changedBefore(st os.FileInfo, since time.Time) bool {
+	return changedAt(st).Before(since.Add(-time.Second)) // the disk's clock is a little behind
 }
 
 func sameContent(a, b string) bool {
