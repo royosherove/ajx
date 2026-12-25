@@ -75,7 +75,8 @@ func RealThings(sp M, plan []PlanItem) []string {
 		}
 		b.look(fixture)
 	}
-	var named, inShell, variables []string // the files of given that count, the shell's variables, both
+	named := map[string][]string{}  // the files of given that count, with their variables
+	var inShell, variables []string // the shell's variables that count, those of both
 	for _, item := range plan {
 		profile, text := EnvironmentFor(sp, item.Cell), ""
 		for _, cmd := range slices.Concat(util.Maps(sp["setup"]), util.Maps(sp["preflight"]), util.Maps(sp["verify"]), util.Maps(sp["teardown"])) {
@@ -111,7 +112,7 @@ func RealThings(sp M, plan []PlanItem) []string {
 				host := v.Remote.FindStringSubmatch(value)
 				elsewhere := len(host) > 1 && !list.Here.MatchString(host[1]) // then no tool has to be in play
 				if file != "" && elsewhere {
-					named, variables = append(named, file+" ("+name+")"), append(variables, name)
+					named[file], variables = append(named[file], name), append(variables, name)
 				} else if file == "" && (v.Copy || !slices.Contains(led, name)) && (!v.Beside || len(files) > 0) &&
 					(elsewhere || v.Words.MatchString(text) || slices.ContainsFunc(names, v.Files.MatchString)) {
 					inShell, variables = append(inShell, name), append(variables, name)
@@ -123,13 +124,16 @@ func RealThings(sp M, plan []PlanItem) []string {
 	if len(files) > 0 {
 		cures = append(cures, "start from files without them (or override a backend in a [[setup]])")
 	}
-	if files = append(util.Uniq(named), files...); len(files) > 3 {
+	for _, file := range util.SortedKeys(named) {
+		files = append(files, file+" ("+strings.Join(util.Uniq(named[file]), ", ")+")")
+	}
+	if len(files) > 3 {
 		files = append(files[:3], fmt.Sprintf("%d more files", len(files)-3))
 	}
 	if len(inShell) > 0 {
 		files = append(files, strings.Join(util.Uniq(inShell), ", ")+" of your shell")
 	}
-	if slices.Sort(variables); len(variables) > 0 {
+	if len(variables) > 0 {
 		cures = append(cures, "set "+strings.Join(util.Uniq(variables), ", ")+" under [env] to something you can lose")
 	}
 	if len(named) > 0 {

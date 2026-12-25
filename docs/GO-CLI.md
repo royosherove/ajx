@@ -376,7 +376,8 @@ Write the paths so: after a `cd` in the same `[[setup]]` the warning stays. Set 
 you can lose. The warning names files and variables, never a value. A database address (`DATABASE_URL`, `PGHOST`,
 `MYSQL_HOST`, `REDIS_URL`, `MONGODB_URI`, `MONGO_URL`) on another machine is named whatever command reads it, also in
 a `.env` or `.env.*` among the starting files (`apps/api/.env (DATABASE_URL)`): a workspace gets that file too when git
-ignores it. Most `.env` loaders keep a value that `[env]` sets; one told to override does not. Not seen: a database on
+ignores it. Most `.env` loaders keep a value that `[env]` sets; one told to override, and a script that
+sources the file (`. ./.env`), do not: start without the file there. Not seen: `.env` when all cells run in a container, a database on
 this machine that only your source code reads, other names, `.envrc`, `~/.kube/config`.
 They also warn when `[trial] max_budget_usd` is set and the
 harness of a planned cell does not enforce it (only `claude-code` does): the

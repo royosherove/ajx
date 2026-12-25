@@ -29,7 +29,7 @@ def real_things(spec, plan):
     """The one warning about it for the planned attempts, none for nothing. shortcut: a database on this
     machine that only source code reads and a file above 8 MB are not seen; a [[setup]] with cd settles nothing."""
     fixture, names, files = spec["task"].get("fixture_dir"), [], []
-    given, named, in_shell = [], [], []   # what a .env gives (file, variable, value); those of them that count; the shell's variables
+    given, named, in_shell = [], {}, []   # what a .env gives (file, variable, value); the files that count, with their variables; the shell's variables
     setup = "".join(f"{run}\n" for cmd in spec["setup"] if not _has(r"\b(?:cd|pushd)\b", run := cmd.get("run") or ""))
 
     def seen(path, rel):
@@ -61,17 +61,17 @@ def real_things(spec, plan):
                 host = re.search(v["remote"], value, re.A)
                 elsewhere = host is not None and not _has(LIST["here"], host[1])   # then no tool has to be in play
                 if file and elsewhere:
-                    named.append((f"{file} ({name})", name))
+                    named.setdefault(file, {})[name] = True
                 elif not file and (v.get("copy_leads") or name not in led) and (files or not v.get("beside_files")) and (
                         elsewhere or _has(v["words"], text) or any(_has(v["files"], rel) for rel in names)):
                     in_shell.append(name)
     cures = ["start from files without them (or override a backend in a [[setup]])"] if files else []
-    files[:0] = dict.fromkeys(place for place, _ in named)
+    files += [f"{file} ({', '.join(sorted(named[file]))})" for file in sorted(named)]
     if len(files) > 3:
         files[3:] = [f"{len(files) - 3} more files"]
     if in_shell:
         files.append(f"{', '.join(dict.fromkeys(in_shell))} of your shell")
-    if variables := sorted({*in_shell, *(name for _, name in named)}):
+    if variables := sorted({*in_shell, *(name for of in named.values() for name in of)}):
         cures.append(f"set {', '.join(variables)} under [env] to something you can lose" + (" (most .env loaders keep that one; else start without the file)" if named else ""))
     return [f"commands in the workspace can reach real things outside it through {', '.join(files)}: what they change or delete there is changed for real, "
             f"and ajx does not stop them. To avoid that, {', and '.join(cures)}"] if files else []
