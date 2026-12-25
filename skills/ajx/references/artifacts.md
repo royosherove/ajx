@@ -392,8 +392,8 @@ the attempt's first workspace folder: the name that compose takes there when not
 
 `ajx doctor`, also the one in `ajx ci`, runs each `[[preflight]]` under a name of its own (`ajx-doctor-...`, another one each time).
 After them it removes the containers, networks, volumes and images of that project, so that the run finds its ports free.
-It does the same when a preflight failed, and after Ctrl-C. When docker still has some of it, doctor is `NOT READY` and prints the command that
-removes it. A stack under a name that the trial sets, and what `docker run` starts, stay as they are.
+It does the same when a preflight failed, and after Ctrl-C. When docker still has a container of it, doctor is `NOT READY`. It prints the command that
+removes what is left. A stack under a name that the trial sets, and what `docker run` starts, stay as they are.
 
 - A name that the trial sets (`[env]`, a cell's `env`, `[auth]`) stays. Attempts then share that project, with your own of that name too.
 - Containers are named after the project. A check that asks for `shop-db-1` finds yours, or none:
