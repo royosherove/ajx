@@ -773,14 +773,8 @@ func (b *waysBack) pythons(sp M) {
 				who := "Python environment %s, which " + strings.ReplaceAll(by+" names "+as, "%", "%%") + ","
 				if !inFile && as == "in full" {
 					look(venv, who, cure)
-				} else if as == "in full" || as == "with a variable" {
+				} else if byName := strings.HasPrefix(as, "as ") && !strings.Contains(as, "/"); byName || !within(venv) {
 					// A file that names the project itself has a warning of its own; a variable leads into the workspace there.
-					later = append(later, func() {
-						if !within(venv) {
-							look(venv, who, cure)
-						}
-					})
-				} else {
 					later = append(later, func() { look(venv, who, cure) })
 				}
 			}
