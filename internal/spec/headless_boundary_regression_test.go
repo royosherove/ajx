@@ -95,3 +95,18 @@ env={NUMBER=42, BOOLEAN=false}
 		t.Fatal(err)
 	}
 }
+
+// A task text that a shell would run stops each command that starts a worker,
+// and not one that reads finished attempts.
+func TestTaskTextInAShellLineStopsAStart(t *testing.T) {
+	path := write(t, t.TempDir(), "\n[adapters.test]\nexecute=['bash','-lc','agent \"{prompt}\"']\n[[cells]]\nid='custom'\nharness='test'\n")
+	if _, err := Load(path, LoadOpts{}); err == nil || !strings.Contains(err.Error(), "cell custom: bash reads the task text in [adapters.test] execute as code") ||
+		!strings.Contains(err.Error(), `as in ["bash", "-c", "agent \"$1\"", "agent", "{prompt}"]`) {
+		t.Fatal(err)
+	}
+	for _, o := range []LoadOpts{{Reads: true}, {CleanupOnly: true}} {
+		if _, err := Load(path, o); err != nil {
+			t.Fatal(o, err)
+		}
+	}
+}

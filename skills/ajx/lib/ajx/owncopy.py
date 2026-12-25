@@ -10,7 +10,7 @@ import os
 import re
 import shutil
 import stat
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from . import ownvars
@@ -209,8 +209,7 @@ class _OwnCopy:
                             own = os.path.normpath(os.path.join(dst, worktree if moved else "..")) + place[len(top):]
                             if not os.path.isdir(own) and os.path.isdir(place):
                                 # Not in this checkout: the hooks still run, from a copy that git does not list.
-                                own = os.path.join(dst, "hooks-of-checkout")
-                                _copy_into(place, own, lambda rel: False)
+                                _hooks_folder(place, own, place[len(top):], os.path.join(dst, "info", "exclude"))
                             return _quoted_path(own)
                     return None
                 place, to = os.path.normpath(os.path.join(dst, value)), worktree
@@ -499,6 +498,20 @@ _CORE = re.compile(r"^(\ufeff?[ \t]*(?:\[[^\]\n]*\][ \t]*)?)(worktree|bare|hooks
 
 def _quoted_path(path):
     return f'"{path}"' if "#" in path or ";" in path else path
+
+
+def _hooks_folder(place, own, name, exclude):
+    """Copies the hooks folder place to own and names it (name, in the repository) in exclude. Without what the person cannot
+    read, and without a link to a folder around it. What fails here stops no attempt: a hook does not run then."""
+    def leave_out(rel):
+        path = os.path.join(place, rel)
+        return _inside(os.path.realpath(place), os.path.realpath(path)) or not os.access(path, os.R_OK)
+    with suppress(OSError):
+        _copy_into(place, own, leave_out)
+    with suppress(OSError):
+        os.makedirs(os.path.dirname(exclude), exist_ok=True)
+        Path(exclude).touch()
+        _rewrite(exclude, _read(exclude) + f"\n{name}/\n")
 
 
 def _git_common(gitdir):

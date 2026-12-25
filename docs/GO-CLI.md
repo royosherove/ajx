@@ -508,13 +508,14 @@ the id it had then (`runner.image.json`). When some attempt has no recorded id, 
 `not_checked[]` when the names are the same, for a name can be given to another image, and when they cannot tell (a tag beside a digest).
 The same digest is the same image. A stopped attempt has no `run.json`: its tool permissions, skills and agent profile, time limit, runner, image, network, limits, mounted folders, package caches and kind of machine are then `not_checked[]`, and its product, harness, model, agent settings and task text count as different. The folders in a `[runner]`'s `mounts`, `-v`,
 `--mount` or `--env-file` are compared by path only, so `mounted folders` is then `not_checked[]` too. What `compare` never looks at is in `not_compared[]`, and on the
-line `Never compared:`. The pair is not fair either when the two output folders' records
-(`input-files.json`) differ in the files a check can read (every file of the trial
-folder) or in the starting files; then the text does not call the checks the same, and
+line `Never compared:`. One of them is what a command reads outside the trial folder: a check can call a script or a `make` target
+of your project, and ajx does not know it. Each check that runs a command is named there, and the first line of a fair pair says
+that it is fair only as far as ajx looked. The pair is not fair either when the two output folders' records
+(`input-files.json`) differ in the files in the trial folder (a check can read each of them) or in the starting files; then the text does not call the checks the same, and
 names each file with a short digest or `not there`. A folder without
 that record (an older ajx, a run folder copied out of its output folder), a saved output
 of ajx and a digest made with another key cannot be compared: `not_checked[]` then holds
-`files a check can read` or `starting files`. The text then names the conditions that are the same and the
+`files in the trial folder` or `starting files`. The text then names the conditions that are the same and the
 ones some run did not record (`not_checked[]`), and shows a hash by its first
 12 characters, or whole when two hashes start alike; the JSON holds it whole. A run that did not finish or did not pass its checks is named in
 `warnings[]`. Exit code 1 means a side cannot say what its asks were (no run,
@@ -1099,8 +1100,14 @@ anything runs (exit code 2) and names one command that puts the files back at th
 needs no such command, new attempts and the report included, and names the command at its end.)
 
 ```
-mkdir -p -m 700 <workspace_root>/<folder> && mkdir <first place> && cp -a <run folder>/workspace/. <first place>/
+mkdir -m 700 <workspace_root>/<folder> && mkdir -m 700 <first place> && cp -a <run folder>/workspace/. <first place>/
 ```
+
+The copy is closed to other users of the machine from its first moment to its last; the rights inside it are the saved ones. Each
+`mkdir` stops at a folder that is there already, so nothing is copied into one that somebody else made in between. (The line names
+only the folders that are missing. When the saved folder is open and no closed folder is above the first place, as in an attempt of
+an older ajx, it copies with `find`, so that the new folder stays closed. A command that works there as another user, such as
+`docker run -u`, then needs a `chmod` of yours first.)
 
 Repeat the ajx command after it. What is owed then runs there, with the first path, name and `$PWD`. The command has `sudo`
 before `cp` when a container's user made files that you cannot read, and first moves aside what is at that place. ajx itself
@@ -1275,6 +1282,10 @@ an environment profile: `--stages teardown,release,render,archive`). For the att
 finishes or cleans up named attempts in that folder. The exception
 is an attempt that stopped after `[[setup]]` had begun: its worker never started, so a rerun
 repeats the cleanup until it is `ok` and does nothing else.
+
+Once the files of the attempt are in the reports, that command first has to have them back at their first place:
+`status` names the command for it (`First: ...`), and the console shows it below "Retry task cleanup" and in Activity
+when a try did not start.
 
 A cleanup that failed or was cut is confirmed only when the attempt's own
 commands, as they were when it ran, have ended well. When one of them has left the

@@ -25,6 +25,8 @@ func TestParitySignInCopyIsGone(t *testing.T) {
 		{name: "head", shell: `"$@" 2>&1 | head -1 >/dev/null; exit ${PIPESTATUS[0]}`},
 		{name: "closed", shell: `"$@" >&- 2>&-`},
 		{name: "keep the workspace", shell: `"$@" >/dev/null 2>&1`, more: []string{"--keep-workspace"}},
+		{name: "keep the workspace and clean up with an archive named", shell: `"$@" --stages prepare,execute --keep-workspace >/dev/null 2>&1
+"$@" --stages verify,teardown,release,archive >/dev/null 2>&1`},
 		{name: "tee and Ctrl-C in the task", shell: `"$@" 2>&1 | tee log >/dev/null; exit ${PIPESTATUS[0]}`, slow: "execute", code: 130},
 		{name: "tee and Ctrl-C in the teardown", shell: `"$@" 2>&1 | tee log >/dev/null; exit ${PIPESTATUS[0]}`, slow: "teardown", code: 130},
 		// The hard end of `ajx ci` waits for nothing. (The Python CLI has no ci.)

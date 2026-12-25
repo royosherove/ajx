@@ -1595,8 +1595,17 @@ func describe(e M) string {
 	return py(k)
 }
 
+// entryText is an entry as the page and `ajx console since` tell it. One that did not start can
+// hold a command, so it stays whole: logTail reads no more than this.
+func entryText(e M) string {
+	if strings.HasPrefix(util.S(e["summary"]), notStarted) {
+		return clip(describe(e), 16384+600)
+	}
+	return clip(describe(e), 600)
+}
+
 func entryView(e M, texts map[int]any, replied map[int]bool) M {
-	view := M{"n": e["n"], "at": e["at"], "actor": e["actor"], "kind": e["kind"], "text": clip(describe(e), 600),
+	view := M{"n": e["n"], "at": e["at"], "actor": e["actor"], "kind": e["kind"], "text": entryText(e),
 		"reply_to": e["reply_to"]}
 	if util.Truthy(e["reply_to"]) && len(texts) > 0 {
 		rt, _ := intOf(e["reply_to"])
@@ -1651,6 +1660,7 @@ func snapshotOf(trial string, feedLimit int, skip map[int]bool, restarts *bool) 
 	// be shown with a journal cursor that predates that report.
 	journalProgress(trial, out, sp)
 	entries, _ = readEntries(trial, 0)
+	lastTries(runs, entries)
 	output := outputView(sp, out, runs)
 	_, same := againRuns(sp, out, "same-folder", entries)
 	_, fresh := againRuns(sp, out, "fresh-folder", entries)

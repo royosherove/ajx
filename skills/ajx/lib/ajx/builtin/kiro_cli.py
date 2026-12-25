@@ -15,7 +15,7 @@ def _restricted_auth_args(ctx):
         if flag == "--trust-tools":
             if not equals and i + 1 < len(args) and not args[i + 1].startswith("-"):
                 i += 1  # Remove the split-form tool list as well as its flag.
-        elif flag != "--trust-all-tools":
+        elif flag not in ("--trust-all-tools", "-a"):   # its short form
             restricted.append(args[i])
         i += 1
     return restricted
@@ -54,8 +54,7 @@ class KiroCli(Harness):
             argv += ["--model", cell["model"]]
         if cell.get("effort"):
             argv += ["--effort", cell["effort"]]
-        if configuration(ctx):
-            argv += auth_args(ctx)
+        argv += auth_args(ctx) if configuration(ctx) else _restricted_auth_args(ctx)   # the cell says what the worker may do
         argv, stdin = _with_prompt(argv + list(cell.get("args") or []) + launch_args(ctx, self), ctx["prompt_text"],
                                    headless=cell.get("permission_args") is not None)
         proc = self.run(launch_context(ctx), argv, "execute", stdin_data=stdin, extra_env=self.clean_env(ctx))
@@ -78,8 +77,7 @@ class KiroCli(Harness):
         argv = [launch_binary(ctx, self), "chat", "--output-format", "stream-json", "--resume-id", sid, "--trust-tools="]
         if ctx["cell"].get("model"):
             argv += ["--model", ctx["cell"]["model"]]
-        if configuration(ctx):
-            argv += _restricted_auth_args(ctx)
+        argv += _restricted_auth_args(ctx)
         argv, stdin = _with_prompt(argv + launch_args(ctx, self), prompt)
         proc = self.run(launch_context(ctx), argv, "narrate", stdin_data=stdin, extra_env=self.clean_env(ctx))
         proc.update(argv=self.safe_argv(ctx, argv, hide=(prompt,)), session_id=sid,

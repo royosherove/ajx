@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -447,7 +448,6 @@ func settleCore(text string, change func(key, value string) string) string {
 // than src has in the fixture, and its files are in worktree (seen from dst). Where no setting leads elsewhere, as in
 // a normal clone, nothing is written.
 func (c ownCopy) settleGit(src, dst, worktree string, moved bool) error {
-	var failed error
 	names := []string{"config", "config.worktree"}
 	for i := 0; i < len(names); i++ {
 		path := filepath.Join(dst, names[i])
@@ -495,8 +495,7 @@ func (c ownCopy) settleGit(src, dst, worktree string, moved bool) error {
 						}
 						own := filepath.Join(dst, files, strings.TrimPrefix(place, top))
 						if !isDir(own) && isDir(place) { // not in this checkout: the hooks still run, from a copy that git does not list
-							own = filepath.Join(dst, "hooks-of-checkout")
-							failed = copyInto(place, own, "", func(string) bool { return false })
+							hooksFolder(place, own, strings.TrimPrefix(place, top), filepath.Join(dst, "info", "exclude"))
 						}
 						return quotedPath(own)
 					}
@@ -521,9 +520,6 @@ func (c ownCopy) settleGit(src, dst, worktree string, moved bool) error {
 			}
 			return ""
 		})
-		if failed != nil {
-			return failed
-		}
 		if settled != string(text) {
 			if err := rewrite(path, settled); err != nil {
 				return err
@@ -572,6 +568,20 @@ func (c ownCopy) settleGit(src, dst, worktree string, moved bool) error {
 		return rewrite(path, settled)
 	}
 	return nil
+}
+
+// hooksFolder copies the hooks folder place to own and names it (rel, in the repository) in exclude. Without what the person
+// cannot read, and without a link to a folder around it. What fails here stops no attempt: a hook does not run then.
+func hooksFolder(place, own, rel, exclude string) {
+	_ = copyInto(place, own, "", func(rel string) bool {
+		path := filepath.Join(place, rel)
+		return inside(Resolve(place), Resolve(path)) || syscall.Access(path, 4) != nil
+	})
+	text, _ := os.ReadFile(exclude)
+	line := string(text) + "\n" + rel + "/\n"
+	if rewrite(exclude, line) != nil && os.MkdirAll(filepath.Dir(exclude), 0o755) == nil {
+		_ = os.WriteFile(exclude, []byte(line), 0o644)
+	}
 }
 
 // copyInto adds the files below src/rel to dst/rel. leaveOut takes a path below

@@ -419,3 +419,31 @@ func TestCloudProblemsUseTheBoundEnvironmentCheck(t *testing.T) {
 		t.Fatal(p)
 	}
 }
+
+// required_env is asked for and hidden with every type of sign-in, and handed on by none but "env".
+func TestRequiredEnvCountsWithEveryType(t *testing.T) {
+	for _, name := range plugin.Names("auth") {
+		if plugin.Source("auth", name) != "builtin" {
+			continue
+		}
+		t.Run(name, func(t *testing.T) {
+			variable := "AJX_T_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
+			auth := newAuth(t, name, M{"required_env": []any{variable}})
+			missing := "missing env var " + variable
+			if got := joined(auth.Problems(nil)); strings.Count(got, missing) != 1 {
+				t.Fatal(got)
+			}
+			t.Setenv(variable, "needed "+name+" 1")
+			plugin.AuthEnv(auth)
+			if got := joined(auth.Problems(nil)); strings.Contains(got, missing) {
+				t.Fatal(got)
+			}
+			if got := util.Hide("it is needed " + name + " 1."); got != "it is <redacted>." {
+				t.Fatal(got)
+			}
+			if util.Contains(auth.Base().RequiredEnv, variable) != (name == "env") {
+				t.Fatal("handed on to an explicit environment")
+			}
+		})
+	}
+}

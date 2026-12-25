@@ -60,7 +60,8 @@ MADE_FILES = re.compile(
 PROSE_FILES = re.compile(
     r"(?:\.(?:md|mdx|markdown|rst|adoc|asciidoc|org|rdoc|html?)|(?:^|/)(?:README|[Rr]eadme|CHANGE[A-Z]*|HISTORY|NEWS|LICEN[CS]E|COPYING|CONTRIBUTING|AUTHORS|INSTALL|TODO|NOTES|HACKING)(?:\.txt)?)\Z")
 AGENT_FILES = re.compile(r"(?:^|/)(?:(?:AGENTS?|CLAUDE|GEMINI|SKILL|copilot-instructions)(?:[.-]\w+)*\.md\Z|\.(?:agents|claude|codex|cursor|gemini|kiro)/)", re.I | re.A)
-FROM_HOME = r"""(?:~|\$HOME|\$\{HOME\}|\$\(HOME\))"?"""
+FROM_HOME = ("~", "$HOME", "${HOME}", "$(HOME)", '~"', '$HOME"', '${HOME}"', '$(HOME)"')   # "$HOME"/work/app
+ALIAS_FILES = re.compile(r"(?:\.(?:[cm]?[jt]sx?|vue|svelte|astro|css|s[ac]ss|less)|(?:^|/)[jt]sconfig[^/]*\.json)\Z")   # there "~/server/db" is the source folder of the project (Nuxt, Remix)
 PNPM_PROGRAM = re.compile(r"""\$basedir\w*"?/'?([^"'\n]+)""", re.A)
 MADE_TEXT = re.compile(r"generated (?:automatically )?(?:by|from)[^\n]*(?:config|cmake|\.in\b)", re.I | re.A)
 
@@ -139,8 +140,8 @@ class _WaysBack:
         self.told = []      # what a preset that is named includes
         self.called = {}    # see project_names
         self.naming = []    # the files that name the person's folder, and the path they name
-        homes = [home for home in (os.path.normpath(os.environ.get("HOME") or "/"), os.path.realpath(os.environ.get("HOME") or "/")) if texts and home != "/"]
-        self.from_home = dict.fromkeys(person[len(home):] for person in (self.fixture, self.typed) for home in homes if person != home and _inside(person, home))
+        homes = [home for home in (os.path.normpath(os.environ.get("HOME") or "/"), os.path.realpath(os.environ.get("HOME") or "/")) if texts and os.path.isabs(home) and home.strip("/")]
+        self.from_home = dict.fromkeys(name + person[len(home):] for person in (self.fixture, self.typed) for home in homes if person != home and _inside(person, home) for name in FROM_HOME)
         self.built, self.found = [], []
         self.seen = lambda path, rel: None  # gets each file, for real_things
 
@@ -336,14 +337,15 @@ class _WaysBack:
         text = small_text(path)
         text = text.replace("$ ", " ") if rel.endswith(".ninja") else text   # as ninja writes a space in a name
         prose = PROSE_FILES.search(rel) and not AGENT_FILES.search(rel)
-        for person, home in [(person, "") for person in dict.fromkeys((self.fixture, self.typed))] + [(part, FROM_HOME) for part in self.from_home if not own and not prose]:
+        for person in (*dict.fromkeys((self.fixture, self.typed)), *(() if own or prose else self.from_home)):
             if person == "/" or person not in text or "\0" in text:
                 continue
             # shortcut: only a path that is written out in the file; one put together from variables is not seen.
-            for m in re.finditer(r"(?:^|[^\w./-]|://|(-[A-Za-z]+))(" + home + re.escape(person) + r"(?:/[^\s\"'`,;:()<>]*)?)(?:[^\w.-]|$)", text, re.M | re.A):
-                if self.its_own(os.path.realpath(m[2])) or own and _inside(os.path.realpath(m[2]), os.path.realpath(own)):
+            for m in re.finditer(r"(?:^|[^\w./-]|://|(-[A-Za-z]+))(" + re.escape(person) + r"(?:/[^\s\"'`,;:()<>]*)?)(?:[^\w.-]|$)", text, re.M | re.A):
+                if self.its_own(os.path.realpath(m[2])) or own and _inside(os.path.realpath(m[2]), os.path.realpath(own)) \
+                        or person[0] == "~" and m[0][0] in "\"'`" and ALIAS_FILES.search(rel):
                     continue
-                if source and not m[1] and not home:
+                if source and not m[1] and os.path.isabs(person):
                     self.add(rel, re.escape(os.path.basename(rel)),
                              f"names {m[2]} in full: the tool takes its source from there, so a check would judge your source, not the worker's",
                              f"Write the path as seen from {rel}, or change it in the copy with [[setup]]")
@@ -502,7 +504,9 @@ class _WaysBack:
                 if within(folder) or folder in read:
                     continue
                 read.add(folder)
-                programs += self.programs(folder)
+                if (real := (os.path.realpath(folder),)) not in read:   # on the PATH under two names
+                    read.add(real)
+                    programs += self.programs(folder)
                 above, *behind = _pythons_of(folder)   # behind a link in it lies the person's own, also when the workspace has a copy
                 for venv in ([] if own(above) else [above]) + behind:
                     look(venv, "Python environment {}, whose programs are on your PATH,", "Take it off the PATH, or uninstall your project from it, before you start ajx" + instead)
