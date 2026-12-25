@@ -249,10 +249,10 @@ config = "clean"
 				if c.then != "" {
 					person(c.then)
 				}
-				next := map[string]string{"py": "go", "go": "py"}[which]
+				next, kept := map[string]string{"py": "go", "go": "py"}[which], strings.Contains(strings.Join(c.more, " "), "--keep-workspace")
 				for _, cli := range []string{next, which} {
 					var more []string
-					if c.unread || c.alike { // look opened it
+					if c.unread || c.alike || kept && c.stays { // look opened it; a kept one is put away only when told
 						more = []string{"--stages", "archive,render"}
 					}
 					code, out = ajx(cli, more...)
@@ -261,7 +261,11 @@ config = "clean"
 				if !c.stays { // the person looks, puts it back and deletes the note
 					person(`cd "` + dir + `"; f=$(grep -rl MADE-UP ws home | head -1); [ -L "$(dirname "$OWN")" ] && rm "$(dirname "$OWN")"
 						mkdir -p "$(dirname "$OWN")"; cp "$f" "$OWN.x"; rm -f "$OWN"; mv "$OWN.x" "$OWN"; find ws -type f -exec grep -q MADE-UP {} \; -delete; rm "` + note + `"`)
-					_, out = ajx(next)
+					var more []string
+					if kept {
+						more = []string{"--stages", "archive,render"}
+					}
+					_, out = ajx(next, more...)
 					if data, _ := os.ReadFile(at("repo/t/ajx-reports/p/t/runs/c-r1/state.json")); !strings.Contains(string(data), `"archived"`) {
 						t.Errorf("after the person looked: not archived\n%s", out)
 					}

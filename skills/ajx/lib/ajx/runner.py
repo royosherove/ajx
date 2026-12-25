@@ -4529,12 +4529,18 @@ class Run(held_sign_in.Holder):
                 self.save()   # perhaps no stage is left whose mark would do it
         if asked or not keep:
             return keep
+        held = held_sign_in.note_of(self.run_dir)
+        if held and (not stages or "archive" in stages):   # the run counts as failed until the sign-in is back
+            self.state["workspace_kept"] = True
+            self._mark_anyway("archive", "error", error=f"your Codex sign-in was moved or changed: see {held}")
         at = (self.state.get("paths") or {}).get("workspace")
         if at and os.path.exists(at) and (not stages or "archive" in stages):
             way = ("To move it into the reports, without what git ignores and without .git, which are then deleted: "
                    f"`ajx run <trial> --runs {self.run_id} --stages archive,render`")
             if not stages and not self._skip("prepare") and not self._setup_cut():
                 way = "The attempt is prepared again, in a new folder"
+            elif held:
+                way = f"First do what {held} says"
             self.log(f"[{self.run_id}] {at} stays as it is: {why}. {way}")
         return True
 
