@@ -122,3 +122,11 @@ func (r *Run) gitNote(check, res M, log []byte) string {
 	}
 	return ""
 }
+
+// linksChanged says which links could not stay as they are in the copy.
+func (r *Run) linksChanged(workspace string) {
+	changed := spec.ChangedByTheCopy(r.Spec, workspace)
+	if r.State["changed_by_the_copy"] = changed; len(changed) > 0 {
+		r.Log(fmt.Sprintf("[%s] WARNING %s", r.RunID, spec.ChangedByTheCopySays(util.Strings(changed))))
+	}
+}

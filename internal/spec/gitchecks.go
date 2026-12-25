@@ -29,10 +29,35 @@ var (
 	asksChange   = append(slices.Clone(compares), "ls-files", "ls-tree", "grep", "log", "show", "blame")
 	aboutVersion = []string{"describe", "rev-parse", "config", "remote", "symbolic-ref"} // a build asks these, and goes on without an answer
 	stepEnds     = regexp.MustCompile(`[;\n]`)
-	stopsAtOnce  = regexp.MustCompile(`(?m)^\s*set\s+-\w*e|\bexit\s+[1-9]|\bfalse\b|\w=["']?\$\(\s*git\s`)
+	stopsAtOnce  = regexp.MustCompile(`(?m)^\s*set\s+-\w*e|\bexit\s+[1-9]|\bfalse\b`)
+	// Git's answer decides: it is tested, asked for by an exit code, negated or searched.
+	decides = regexp.MustCompile(`(?:\btest\s|\[|\bcase\s)[^;\n]*\$\([^;\n)]*\bgit\s|\bgit\s[^;\n|&]*(?:--quiet|--exit-code|--error-unmatch|\s-q\b)|!\s*git\s|\bgit\s+grep\b|\bgit\s[^;\n&|]*\|\s*(?:grep|awk|cmp|diff)\b`)
+	keeps   = regexp.MustCompile(`\b(\w+)=["']?\$\([^;\n)]*\bgit\s`)
+	aCommit = regexp.MustCompile(`^(?:HEAD|@|main|master|origin/.*|[0-9a-f]{7,40})(?:[~^:.].*)?$`)
 	// Where git's answer is only shown, or may be none.
 	onlyShown = regexp.MustCompile(`(?:echo|printf)\s+"[^"]*"|[^;&|\n]*\|\s*(?:cat|head|tail|tee)\b[^;&|\n]*|[^;&|\n]*\|\|\s*(?:true|:|echo|printf)(?:\s[^;&\n]*|[;&\n]|$)`)
 )
+
+// longCheck: a longer command is not looked at for what decides it.
+const longCheck = 10000
+
+// hangsOnGit: the check passes or fails by what git answers. ends: git's own exit code can also be the check's.
+func hangsOnGit(run string) (hangs, ends bool) {
+	if len(run) > longCheck {
+		return false, false
+	}
+	rest := onlyShown.ReplaceAllString(run, " ")
+	if !oneOf(gitCommands(rest), asksChange) {
+		return false, false
+	}
+	steps := stepEnds.Split(strings.TrimSpace(rest), -1)
+	last, stops := steps[len(steps)-1], stopsAtOnce.MatchString(rest)
+	hangs = decides.MatchString(last) || stops && decides.MatchString(rest)
+	for _, m := range keeps.FindAllStringSubmatch(rest, -1) {
+		hangs = hangs || regexp.MustCompile(`(?:\btest\s|\[|\bcase\s)[^;\n]*\$\{?`+m[1]+`\b`).MatchString(rest)
+	}
+	return hangs, stops || oneOf(gitCommands(last), asksChange)
+}
 
 func gitCommands(run string) (names []string) {
 	for _, m := range gitFor.FindAllStringSubmatch(run, -1) {
@@ -57,7 +82,11 @@ func AsksWhatChanged(sp M) (checks []M) {
 
 // repositoryAbove is the top of the repository that the starting files are a part of; "" when they have their own, or none.
 func repositoryAbove(sp M) (above string, own bool) {
-	fixture := Resolve(util.S(util.Get(sp, "task", "fixture_dir")))
+	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
+	if fixture == "" {
+		return "", false
+	}
+	fixture = Resolve(fixture)
 	for dir := fixture; ; dir = filepath.Dir(dir) {
 		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
 			if home, _ := os.UserHomeDir(); dir == Resolve(home) || dir == "/" {
@@ -81,6 +110,9 @@ func noRepositoryCure(sp M) string {
 		return "the starting files have one, so it was removed or damaged since"
 	}
 	why, or, make := "the starting files (task.fixture_dir) have none of their own", "", "Unless the work is to make one, make it"
+	if util.S(util.Get(sp, "task", "fixture_dir")) == "" {
+		why = "the trial has no starting files (task.fixture_dir)"
+	}
 	if above != "" {
 		rel, _ := filepath.Rel(above, Resolve(util.S(util.Get(sp, "task", "fixture_dir"))))
 		why, make = why+", they are a part of the one in "+above, "Make one"
@@ -99,7 +131,11 @@ func GitCheckWarnings(sp M) []string {
 	}
 	for _, c := range AsksWhatChanged(sp) {
 		inOne := func(m []string) bool { // a repository in a folder of the starting files
-			_, err := os.Lstat(filepath.Join(fixture, m[1], ".git"))
+			at := m[1]
+			if !filepath.IsAbs(at) {
+				at = filepath.Join(fixture, at)
+			}
+			_, err := os.Lstat(filepath.Join(at, ".git"))
 			return err == nil
 		}
 		if !slices.ContainsFunc(goesTo.FindAllStringSubmatch(util.S(c["run"]), -1), inOne) {
@@ -114,14 +150,16 @@ func GitCheckWarnings(sp M) []string {
 // log (GIT_TRACE2_EVENT), or where it wrote none by the check's text and error output.
 func FoundNoRepository(log []byte, run, stderr string) (names []string) {
 	type call struct {
-		name        string
-		found, none bool
+		name                          string
+		found, failed, none, isCommit bool
+		code                          int
 	}
 	calls, order := map[string]*call{}, []*call{}
 	for _, line := range strings.Split(string(log), "\n") {
 		var e struct {
 			Event, Sid, Msg string
 			Argv            []string
+			Code            int
 		}
 		if json.Unmarshal([]byte(line), &e) != nil {
 			continue
@@ -136,13 +174,18 @@ func FoundNoRepository(log []byte, run, stderr string) (names []string) {
 			if m := gitFor.FindStringSubmatch("git " + strings.Join(e.Argv[min(1, len(e.Argv)):], " ")); m != nil {
 				c.name = m[1]
 			}
+			c.isCommit = slices.ContainsFunc(e.Argv, aCommit.MatchString)
 		case "def_repo":
 			c.found = true
 		case "error":
-			c.none = c.none || noRepository.MatchString(e.Msg)
+			c.failed, c.none = true, c.none || noRepository.MatchString(e.Msg)
+		case "exit":
+			c.code = e.Code
 		}
 	}
 	for _, c := range order {
+		// Git says it in the person's language: how it ended counts too. (`git diff a b` compares two files anywhere.)
+		c.none = c.none || c.failed && (oneOf([]string{c.name}, asksChange) || oneOf([]string{c.name}, aboutVersion[:2])) && (c.code >= 128 || c.isCommit)
 		if c.none && !c.found {
 			names = append(names, c.name)
 		}
@@ -161,12 +204,11 @@ func JudgeNoRepository(sp M, run string, passed bool, names []string) (note stri
 	}
 	own := gitCommands(run)
 	note = "git found no repository in the workspace, and this check asked it (git " + names[0] + "): " + noRepositoryCure(sp)
-	if rest := onlyShown.ReplaceAllString(run, " "); oneOf(names, asksChange) && oneOf(gitCommands(rest), asksChange) { // else another command can have answered
-		steps := stepEnds.Split(strings.TrimSpace(rest), -1)
+	if hangs, ends := hangsOnGit(run); oneOf(names, asksChange) && (hangs || ends) { // else another command can have answered
 		above, _ := repositoryAbove(sp)
 		// The work can have been to make one: then a failure is one.
 		wasAsked := above == "" || gitMade.MatchString(util.S(util.Get(sp, "task", "prompt_text"))) || !oneOf(names, compares)
-		void = (passed || !wasAsked) && (oneOf(gitCommands(steps[len(steps)-1]), asksChange) || stopsAtOnce.MatchString(rest))
+		void = passed && hangs || !passed && !wasAsked
 	}
 	if void || !passed && slices.ContainsFunc(names, func(name string) bool { return slices.Contains(compares, name) && slices.Contains(own, name) }) || passed && (len(own) > 0 || slices.ContainsFunc(names, func(name string) bool { return !slices.Contains(aboutVersion, name) })) {
 		return note, void

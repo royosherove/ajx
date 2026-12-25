@@ -935,9 +935,8 @@ func (r *Run) stagePrepare() error {
 		}
 		r.State["fixture_in_git"] = util.InRepository(fixture)
 		r.State["link_copies"] = spec.LinkCopies(r.Spec)
-		changed := spec.ChangedByTheCopy(r.Spec, workspace)
-		if r.State["changed_by_the_copy"] = changed; len(changed) > 0 {
-			r.Log(fmt.Sprintf("[%s] WARNING %s", r.RunID, spec.ChangedByTheCopySays(util.Strings(changed))))
+		if r.EnvironmentProfile == nil { // else its links come later
+			r.linksChanged(workspace)
 		}
 	}
 	if why := spec.LeadsBack(r.Spec, workspace, "setup"); why != "" {
@@ -972,6 +971,7 @@ func (r *Run) stagePrepare() error {
 		if err := spec.OwnLinks(r.Spec, workspace); err != nil {
 			return err
 		}
+		r.linksChanged(workspace)
 		r.State["environment_report"] = report
 		if err := r.writeJSON("environment.json", M{"execution_environment": report,
 			"agent_configuration": r.State["agent_configuration"]}); err != nil {

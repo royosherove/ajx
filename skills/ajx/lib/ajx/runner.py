@@ -2247,9 +2247,8 @@ class Run(held_sign_in.Holder):
             owncopy.own_copy(self.spec, paths["workspace"], links=not self.environment_profile)
             self.state["fixture_in_git"] = util.in_repository(self.spec["task"]["fixture_dir"])
             self.state["link_copies"] = outside_links.link_copies(self.spec)
-            self.state["changed_by_the_copy"] = changed = git_checks.changed_by_the_copy(self.spec, paths["workspace"])
-            if changed:
-                self.log(f"[{self.run_id}] WARNING {git_checks.changed_says(changed)}")
+            if not self.environment_profile:   # else its links come later
+                self._links_changed(paths["workspace"])
         if why := waysback.leads_back(self.spec, paths["workspace"], "setup"):
             raise RuntimeError(f"{why}; no [[setup]] and no worker was started")
         ctx = self.ctx()
@@ -2262,6 +2261,7 @@ class Run(held_sign_in.Holder):
             ctx = self.ctx()
             self.state["environment_report"] = self.runner.prepare(ctx)
             owncopy.own_copy(self.spec, paths["workspace"], rest=False)
+            self._links_changed(paths["workspace"])
             write_record(self.run_dir / "environment.json",
                        {"execution_environment": self.state["environment_report"],
                         "agent_configuration": self.state.get("agent_configuration")})
@@ -2838,6 +2838,12 @@ class Run(held_sign_in.Holder):
         os.makedirs(root, exist_ok=True)
         other = closed_folder.other_user(self.spec, self.cell, self.environment_profile)[0]
         closed_folder.make(parent, closed_folder.mode_in(root, bool(other)))
+
+    def _links_changed(self, workspace):
+        """Say which links could not stay as they are in the copy."""
+        self.state["changed_by_the_copy"] = changed = git_checks.changed_by_the_copy(self.spec, workspace)
+        if changed:
+            self.log(f"[{self.run_id}] WARNING {git_checks.changed_says(changed)}")
 
     def _lies_directly(self, root):
         """This attempt's workspace is made in root itself. What a worker makes beside its workspace (`git worktree add

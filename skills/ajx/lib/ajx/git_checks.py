@@ -19,7 +19,13 @@ _NO_REPOSITORY = re.compile(r"not a git repository|Could not access '(?:HEAD|@|m
 _COMPARES = {"status", "diff", "diff-index", "diff-files"}
 _ASKS_CHANGE = _COMPARES | {"ls-files", "ls-tree", "grep", "log", "show", "blame"}
 _ABOUT_VERSION = {"describe", "rev-parse", "config", "remote", "symbolic-ref"}   # a build asks these, and goes on without an answer
-_STOPS_AT_ONCE = re.compile(r"""^\s*set\s+-\w*e|\bexit\s+[1-9]|\bfalse\b|\w=["']?\$\(\s*git\s""", re.M | re.A)
+_STOPS_AT_ONCE = re.compile(r"^\s*set\s+-\w*e|\bexit\s+[1-9]|\bfalse\b", re.M | re.A)
+# Git's answer decides: it is tested, asked for by an exit code, negated or searched.
+_DECIDES = re.compile(r"(?:\btest\s|\[|\bcase\s)[^;\n]*\$\([^;\n)]*\bgit\s|\bgit\s[^;\n|&]*(?:--quiet|--exit-code|--error-unmatch|\s-q\b)|!\s*git\s"
+                      r"|\bgit\s+grep\b|\bgit\s[^;\n&|]*\|\s*(?:grep|awk|cmp|diff)\b", re.A)
+_KEEPS = re.compile(r"""\b(\w+)=["']?\$\([^;\n)]*\bgit\s""", re.A)
+_A_COMMIT = re.compile(r"(?:HEAD|@|main|master|origin/.*|[0-9a-f]{7,40})(?:[~^:.].*)?", re.A)
+_LONG_CHECK = 10000   # a longer command is not looked at for what decides it
 # Where git's answer is only shown, or may be none.
 _ONLY_SHOWN = re.compile(r"""(?:echo|printf)\s+"[^"]*"|[^;&|\n]*\|\s*(?:cat|head|tail|tee)\b[^;&|\n]*|[^;&|\n]*\|\|\s*(?:true|:|echo|printf)(?:\s[^;&\n]*|[;&\n]|\Z)""", re.A)
 _TRACE = "GIT_TRACE2_EVENT"
@@ -30,9 +36,24 @@ def _asks_change(spec):
     return [c for c in spec["verify"] if c["type"] == "shell" and _ASKS_CHANGE & set(_GIT_FOR.findall(c["run"])) and not _ELSEWHERE.search(c["run"])]
 
 
+def _hangs_on_git(run):
+    """(the check passes or fails by what git answers, git's own exit code can also be the check's)."""
+    if len(os.fsencode(run)) > _LONG_CHECK:
+        return False, False
+    rest = _ONLY_SHOWN.sub(" ", run)
+    if not _ASKS_CHANGE & set(_GIT_FOR.findall(rest)):
+        return False, False
+    last, stops = re.split(r"[;\n]", rest.strip())[-1], bool(_STOPS_AT_ONCE.search(rest))
+    hangs = bool(_DECIDES.search(last) or stops and _DECIDES.search(rest)
+                 or any(re.search(rf"(?:\btest\s|\[|\bcase\s)[^;\n]*\$\{{?{name}\b", rest, re.A) for name in _KEEPS.findall(rest)))
+    return hangs, stops or bool(_ASKS_CHANGE & set(_GIT_FOR.findall(last)))
+
+
 def _repository_above(spec):
     """(the top of the repository that the starting files are a part of, whether they have their own): "" for none."""
-    fixture = folder = os.path.realpath(spec["task"].get("fixture_dir") or ".")
+    if not spec["task"].get("fixture_dir"):
+        return "", False
+    fixture = folder = os.path.realpath(spec["task"]["fixture_dir"])
     while True:
         if os.path.lexists(os.path.join(folder, ".git")):
             own = folder == fixture
@@ -48,6 +69,8 @@ def _cure(spec):
     if own:
         return "the starting files have one, so it was removed or damaged since"
     why, other, make = "the starting files (task.fixture_dir) have none of their own", "", "Unless the work is to make one, make it"
+    if not spec["task"].get("fixture_dir"):
+        why = "the trial has no starting files (task.fixture_dir)"
     if above:
         why, make = f"{why}, they are a part of the one in {above}", "Make one"
         other = (f", or set task.fixture_dir to {above} and let the task and the checks work in "
@@ -109,14 +132,23 @@ def found_no_repository(log, run, stderr):
             event = json.loads(line)
         except ValueError:
             continue
-        call = calls.setdefault(event.get("sid"), {"name": "", "found": False, "none": False})
+        if not isinstance(event, dict):
+            continue
+        call = calls.setdefault(event.get("sid"), {"name": "", "found": False, "failed": False, "none": False, "commit": False, "code": 0})
         if event.get("event") == "start":
             if name := _GIT_FOR.match("git " + " ".join(event.get("argv", [])[1:])):
                 call["name"] = name[1]
+            call["commit"] = any(map(_A_COMMIT.fullmatch, event.get("argv", [])))
         elif event.get("event") == "def_repo":
             call["found"] = True
         elif event.get("event") == "error":
+            call["failed"] = True
             call["none"] = call["none"] or bool(_NO_REPOSITORY.search(event.get("msg") or ""))
+        elif event.get("event") == "exit":
+            call["code"] = event.get("code") or 0
+    for call in calls.values():   # git says it in the person's language: how it ended counts too. (`git diff a b` compares two files anywhere.)
+        if call["failed"] and call["name"] in _ASKS_CHANGE | {"describe", "rev-parse"} and (call["code"] >= 128 or call["commit"]):
+            call["none"] = True
     if not calls and _NO_REPOSITORY.search(stderr):
         return _GIT_FOR.findall(run)
     return [call["name"] for call in calls.values() if call["none"] and not call["found"]]
@@ -127,12 +159,11 @@ def judge(spec, run, passed, names):
     such an answer, so it means nothing that it passed or failed."""
     if not names:
         return "", False
-    own, void, rest = set(_GIT_FOR.findall(run)), False, _ONLY_SHOWN.sub(" ", run)
-    if _ASKS_CHANGE & set(names) and _ASKS_CHANGE & set(_GIT_FOR.findall(rest)):   # else another command can have answered
+    own, void, (hangs, ends) = set(_GIT_FOR.findall(run)), False, _hangs_on_git(run)
+    if _ASKS_CHANGE & set(names) and (hangs or ends):   # else another command can have answered
         # The work can have been to make one: then a failure is one.
         was_asked = not _repository_above(spec)[0] or _MADE.search(spec["task"].get("prompt_text") or "") or not _COMPARES & set(names)
-        last = re.split(r"[;\n]", rest.strip())[-1]
-        void = (passed or not was_asked) and bool(_ASKS_CHANGE & set(_GIT_FOR.findall(last)) or _STOPS_AT_ONCE.search(rest))
+        void = hangs if passed else not was_asked
     if void or not passed and _COMPARES & set(names) & own or passed and (own or set(names) - _ABOUT_VERSION):
         return f"git found no repository in the workspace, and this check asked it (git {names[0]}): {_cure(spec)}", void
     return "", False

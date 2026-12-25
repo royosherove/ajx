@@ -144,6 +144,9 @@ func Beside(sp M) (names []string) {
 	root := Resolve(util.S(util.Get(sp, "trial", "workspace_root")))
 	output, trial := Resolve(util.S(util.Get(sp, "trial", "output_dir"))), Resolve(util.S(sp["path"]))
 	entries, _ := os.ReadDir(root)
+	if inside(root, output) {
+		return nil // all of it is ajx's
+	}
 	for _, e := range entries {
 		at := filepath.Join(root, e.Name())
 		if !util.Contains([]string{".git", ".gitignore", ".DS_Store"}, e.Name()) && !workspaceName.MatchString(e.Name()) && (!inside(output, at) || inside(trial, at)) {
