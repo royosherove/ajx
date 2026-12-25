@@ -471,6 +471,46 @@
     "my#proj"
    ],
    "work": "make -q && echo worker > include/a.h && make && grep worker obj/m.o && ! grep -q '@R@/my' obj/m.d && grep -q '@R@/my' obj/not.d"
+  },
+  {
+   "name": "Nx's record of the running daemon and the Python that pdm works with",
+   "make": "mkdir -p proj/.nx/workspace-data/d proj/src/d proj/sub proj/.venv/bin mine/bin && cd proj && echo x > src/d/a && echo x > .nx/workspace-data/a.db && echo '{\"processId\": 1}' > .nx/workspace-data/d/server-process.json && : > .venv/pyvenv.cfg && echo \"VIRTUAL_ENV='$PWD/.venv'\" > .venv/bin/activate && printf %s \"$PWD/.venv/bin/python\" > .pdm-python && printf %s @R@/mine/bin/python > sub/.pdm-python && ln -s proj ../named",
+   "fixture": "named",
+   "persons": [
+    "proj"
+   ],
+   "work": "test ! -e .nx/workspace-data/d && test -f .nx/workspace-data/a.db && test -f src/d/a && test \"$(cat .pdm-python)\" = \"$PWD/.venv/bin/python\" && test \"$(cat sub/.pdm-python)\" = @R@/mine/bin/python"
+  },
+  {
+   "name": "a pdm project copied by hand",
+   "make": "mkdir -p proj/.nx/workspace-data/d proj/src/d proj/sub proj/.venv/bin mine/bin && cd proj && echo x > src/d/a && echo x > .nx/workspace-data/a.db && echo '{\"processId\": 1}' > .nx/workspace-data/d/server-process.json && : > .venv/pyvenv.cfg && echo \"VIRTUAL_ENV='$PWD/.venv'\" > .venv/bin/activate && printf %s \"$PWD/.venv/bin/python\" > .pdm-python && printf %s @R@/mine/bin/python > sub/.pdm-python && cp -r ../proj ../second",
+   "fixture": "second",
+   "persons": [
+    "proj",
+    "second"
+   ],
+   "work": "test ! -e .nx/workspace-data/d && test -f .nx/workspace-data/a.db && test -f src/d/a && test \"$(cat .pdm-python)\" = \"$PWD/.venv/bin/python\" && test \"$(cat sub/.pdm-python)\" = @R@/mine/bin/python"
+  },
+  {
+   "name": "a pdm part of a project copied by hand, a linked pdm project, a linked environment, a file behind a link",
+   "make": "mkdir -p proj/.venv/bin && : > proj/.venv/pyvenv.cfg && echo \"VIRTUAL_ENV='@R@/proj/.venv'\" > proj/.venv/bin/activate && mkdir -p lib/.venv/bin && : > lib/.venv/pyvenv.cfg && echo \"VIRTUAL_ENV='@R@/lib/.venv'\" > lib/.venv/bin/activate && mkdir -p far/.venv/bin && : > far/.venv/pyvenv.cfg && echo \"VIRTUAL_ENV='@R@/far/.venv'\" > far/.venv/bin/activate && mkdir -p proj/pkg proj/own && echo @R@/proj/.venv/bin/python > proj/pkg/.pdm-python && printf %s @R@/lib/.venv/bin/python > lib/.pdm-python && ln -s ../lib proj/lib && ln -s ../../far/.venv proj/own/env && printf %s @R@/far/.venv/bin/python > proj/own/.pdm-python && mkdir -p proj/q proj/r vs/a/bin && : > vs/a/pyvenv.cfg && cp -r vs/a vs/b && echo \"VIRTUAL_ENV='@R@/vs/b'\" > vs/b/bin/activate && ln -s ../../vs/b proj/r/b && echo @R@/vs/a/bin/python > proj/r/.pdm-python && ln -s ../../far/.venv proj/q/env && echo @R@/far/.venv/bin/python > proj/q/.pdm-python && cp proj/pkg/.pdm-python outside && ln -s ../outside proj/.pdm-python && cp -r proj second",
+   "fixture": "second",
+   "persons": [
+    "proj",
+    "second",
+    "lib",
+    "far"
+   ],
+   "work": "test \"$(cat .pdm-python)\" = \"$PWD/.venv/bin/python\" && test \"$(cat pkg/.pdm-python)\" = \"$PWD/.venv/bin/python\" && test \"$(cat r/.pdm-python)\" = @R@/vs/a/bin/python && test \"$(cat q/.pdm-python)\" = \"$PWD/q/env/bin/python\" && test \"$(cat lib/.pdm-python)\" = \"$PWD/lib/.venv/bin/python\""
+  },
+  {
+   "name": "an environment whose path has an apostrophe, copied by hand",
+   "make": "mkdir -p \"it's/.venv/bin\" && cd \"it's\" && : > .venv/pyvenv.cfg && ln -s @PYTHON@ .venv/bin/python && printf '%s\\n' \"VIRTUAL_ENV='@R@/it'\\\"'\\\"'s/.venv'\" > .venv/bin/activate && printf '#!%s\\nprint(1)\\n' \"$PWD/.venv/bin/python\" > .venv/bin/a && printf '%s\\n' '#!/bin/sh' \"'''exec' '@R@/it'\\\"'\\\"'s/.venv/bin/python' \\\"\\$0\\\" \\\"\\$@\\\"\" \"' '''\" > .venv/bin/b && printf %s \"$PWD/.venv/bin/python\" > .pdm-python && cp -r \"$PWD\" ../second",
+   "fixture": "second",
+   "persons": [
+    "second"
+   ],
+   "work": "! grep -r \"@R@/it\" .venv/bin/a .venv/bin/b .pdm-python && test \"$(cat .pdm-python)\" = \"$PWD/.venv/bin/python\""
   }
  ]
 }

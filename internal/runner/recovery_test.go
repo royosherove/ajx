@@ -394,3 +394,59 @@ func TestTeardownBeforeSetupDoesNotAnswerForALaterSetup(t *testing.T) {
 		t.Fatalf("setup's resource left: exists %v, %v", exists(made), statuses(r.State))
 	}
 }
+
+// v1.2.3 keeps the mark, gives the attempt a new token and runs [[setup]]: that is not run a second time.
+func TestThePreflightMarkOfAnOlderPrepareCountsForNothing(t *testing.T) {
+	state := M{"preflight_made": true, "setup_started": true, "teardown": M{"status": "ok"}, "run_token": "a", "prepare_token": "a"}
+	if !preflightGone(state) {
+		t.Fatal("its own mark does not count")
+	}
+	if state["run_token"] = "b"; preflightGone(state) || !SetupMayHaveRun(M{"setup": []any{M{}}}, state) {
+		t.Fatal("the attempt would run its setup again")
+	}
+}
+
+// What a [[preflight]] made under its run token is cleaned up under that token before the attempt is prepared
+// again with another one. A [[preflight]] that only looks starts no [[teardown]].
+func TestAFailedPreflightIsCleanedUpUnderItsOwnToken(t *testing.T) {
+	for name, c := range map[string]struct{ preflight, runs string }{ // runs: the teardowns after each run
+		"it makes something":          {`touch "ROOT/made/$AJX_RUN_TOKEN"; test -f ROOT/ready`, "1 2"},
+		"a script of it does":         {`sh "$AJX_TRIAL_DIR/pre.sh"`, "1 2"},
+		"behind a variable":           {`D="$AJX_TRIAL_DIR"; sh "$D/pre.sh"`, "1 2"},
+		"an earlier one made it":      {"touch \"ROOT/made/$AJX_RUN_TOKEN\"'\n[[preflight]]\nrun = 'test -f ROOT/ready", "1 2"},
+		"it only looks":               {`test -f ROOT/ready`, "0 1"},
+		"its cleanup fails once":      {`touch "ROOT/made/$AJX_RUN_TOKEN"; test -f ROOT/ready || { touch ROOT/stuck; false; }`, "0 1 2"},
+		"the one that makes is later": {"test -f ROOT/ready'\n[[preflight]]\nrun = 'touch \"ROOT/made/$AJX_RUN_TOKEN\"", "0 1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := resolvePath(t.TempDir())
+			at := func(text string) string { return strings.ReplaceAll(text, "ROOT", root) }
+			if err := errors.Join(os.Mkdir(at("ROOT/made"), 0o700), os.WriteFile(at("ROOT/pre.sh"), []byte(at("touch \"ROOT/made/$AJX_RUN_TOKEN\"; test -f ROOT/ready\n")), 0o600)); err != nil {
+				t.Fatal(err)
+			}
+			sp := loadSpec(t, writeTrial(t, root, at("[[preflight]]\nrun = '"+c.preflight+"'\n[[teardown]]\n"+
+				"run = 'if test -f ROOT/stuck; then exit 1; fi; rm -f \"ROOT/made/$AJX_RUN_TOKEN\"; echo x >> ROOT/cleaned'\n"), ""))
+			want := strings.Fields(c.runs)
+			for i, cleaned := range want {
+				run := newRun(t, sp, nil)
+				stubExtract(run)
+				if _, err := run.Go(context.Background(), nil, false); err != nil {
+					t.Fatal(err)
+				}
+				left, _ := os.ReadDir(at("ROOT/made"))
+				did, _ := os.ReadFile(at("ROOT/cleaned"))
+				confirmed := util.Get(run.State, "teardown", "status") == "ok"
+				if got := fmt.Sprint(strings.Count(string(did), "x")); got != cleaned || len(left) > 0 && confirmed || len(left) > 0 != (len(want) == 3 && i == 0) {
+					t.Fatalf("run %d: %s cleanups, want %s; left %v, confirmed %v", i+1, got, cleaned, left, confirmed)
+				}
+				if waits := WhyNotStarted(sp, run.Cell, 1); (waits != nil) != (len(left) > 0) || waits != nil && !strings.Contains(waits.Text(), "does not start yet") {
+					t.Fatalf("run %d: %v", i+1, waits)
+				}
+				if ran := run.Status("execute") != ""; ran != (i == len(want)-1) {
+					t.Fatalf("run %d: worker started: %v", i+1, ran)
+				}
+				_ = errors.Join(os.Remove(at("ROOT/stuck")), os.WriteFile(at("ROOT/ready"), nil, 0o600))
+			}
+		})
+	}
+}

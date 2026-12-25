@@ -48,7 +48,7 @@ func AbandonedAttempt(runDir string, state M) *Abandoned {
 	if again, at := runningStage(util.ReadMap(filepath.Join(runDir, "state.json"))); again != stage || at != began {
 		return nil
 	}
-	a := &Abandoned{Stage: stage, Worker: "not_started", Cleanup: "not_run", Held: HeldNote(runDir), Older: util.OlderWorker(state, runDir), NoRetry: stage == "prepare" && util.Truthy(state["setup_started"])}
+	a := &Abandoned{Stage: stage, Worker: "not_started", Cleanup: "not_run", Held: HeldNote(runDir), Older: util.OlderWorker(state, runDir), NoRetry: stage == "prepare" && util.Truthy(state["setup_started"]) && state["preflight_made"] != true}
 	switch util.S(util.Get(state, "stages", "teardown", "status")) {
 	case "done":
 		a.Cleanup = "ran"

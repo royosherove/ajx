@@ -374,7 +374,7 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 		for _, w := range append(append(spec.PortWarnings(sp, plan), spec.ShellWarnings(sp, plan)...), append(spec.OutsideLinkWarnings(sp), spec.GitCheckWarnings(sp)...)...) {
 			r.line("    WARNING %s", w)
 		}
-		for _, n := range spec.SharedHomeNotes(sp, plan) {
+		for _, n := range append(spec.SharedHomeNotes(sp, plan), spec.CheckPlaceNotes(sp, plan)...) {
 			r.line("    NOTE %s", n)
 		}
 		tmp := ""

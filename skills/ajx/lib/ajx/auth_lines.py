@@ -61,7 +61,7 @@ def _holds_one(data, words):
 
 class AuthScan:
     def __init__(self):
-        self._busy, self._rest, self._lines, self._passed = threading.Lock(), b"", [], 0
+        self._busy, self._rest, self._lines, self._passed, self._seen = threading.Lock(), b"", [], 0, set()
 
     def feed(self, chunk):
         with self._busy:
@@ -89,7 +89,12 @@ class AuthScan:
     def _add(self, line):
         from .envcheck import auth_error_lines
         if len(self._lines) < KEPT and _holds_one(line, PHRASES):
-            for found in auth_error_lines(known_values.hide_line(ANSI.sub("", line.decode(errors="replace")))):
+            line = ANSI.sub("", line.decode(errors="replace"))
+            for found in auth_error_lines(line, width=480):   # the end of a value that is cut there is dropped below
+                if found in self._seen or self._passed >= 5 and PASSED_TEST.search(found):
+                    continue   # to hide takes its time: once for a line, and only what is kept of it
+                self._seen.add(found)
+                found = known_values.hide_line(found)[:240]
                 passed = bool(PASSED_TEST.search(found))  # a long list of them must not fill the place of an error
                 if found not in self._lines and not (passed and self._passed >= 5):
                     self._lines.append(found)

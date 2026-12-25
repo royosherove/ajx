@@ -81,14 +81,14 @@ FIX_COLLISION_AWS = (
     "put them in [env] only when the model does not authenticate through AWS.")
 
 
-def auth_error_lines(*texts, limit=5):
+def auth_error_lines(*texts, limit=5, width=240):
     """Lines of command output that look like a credential or permission failure (heuristic)."""
     hits = []
     for text in texts:
         for line in ANSI.sub("", text or "").splitlines():
             line = line.strip()
-            if line and line[:240] not in hits and any(p.search(line) for p in AUTH_ERROR_PATTERNS):
-                hits.append(line[:240])
+            if line and line[:width] not in hits and any(p.search(line) for p in AUTH_ERROR_PATTERNS):
+                hits.append(line[:width])
     return hits[:limit]
 
 
@@ -758,6 +758,18 @@ def check_notes(verify, state):
     while a later check has not finished. The native CLI's envcheck.CheckNotes is the same rule."""
     checks = verify.get("checks") if isinstance(verify, dict) and not was_cut(state) else None
     return [f"{str(c.get('name') or '')[:120]}: {c['note']}" for c in checks or [] if isinstance(c, dict) and c.get("note")]
+
+
+def check_side(verify, state):
+    """Where the checks of a run in a container ran, to stand beside its verdict: "" without a container, and while no
+    verdict counts. The native CLI's envcheck.CheckSide is the same rule."""
+    checks = [c for c in verify.get("checks") or [] if isinstance(c, dict) and not c.get("not_made")] if isinstance(verify, dict) else []
+    if ((state or {}).get("environment") or {}).get("backend") != "container" or not checks or was_cut(state):
+        return ""
+    inside = sum((c.get("location") or (c.get("definition") or {}).get("location")) == "environment" for c in checks)
+    if inside in (0, len(checks)):
+        return "checked in the container" if inside else "checked on the machine that runs ajx, not in the container"
+    return f"{inside} of {len(checks)} checks ran in the container, the others on the machine that runs ajx"
 
 
 def verdict_doubt(outcome, checks_with_auth_errors, state, verify=None):
