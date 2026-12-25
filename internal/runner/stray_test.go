@@ -87,3 +87,44 @@ func TestAStoppedCommandThatEndsDuringTheTeardownLeavesItInDoubt(t *testing.T) {
 		t.Errorf("after it: %v", td)
 	}
 }
+
+// Nobody can ask about a container that a cut `docker run` may have left. The run that cut it does not confirm the cleanup; one
+// that the person starts after they looked does.
+func TestACutDockerRunIsToldUntilTheCleanupIsRepeated(t *testing.T) {
+	sp := loadSpec(t, writeTrial(t, t.TempDir(), "[[teardown]]\nrun = \"true\"\n", ""))
+	r := newRun(t, sp, nil)
+	r.Ctx().Stray(util.Stray{Name: "a container of `docker run`"})
+	if _, err := r.Go(context.Background(), []string{"prepare", "execute", "teardown"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if td := util.MapOr(r.State["teardown"]); td["status"] != "failed" || !strings.Contains(render.TeardownProblem("failed", r.State), "may still run and can still make things: a container of `docker run`") {
+		t.Errorf("teardown %v", td)
+	}
+	// The same after an ajx that was ended before its cleanup: the first cleanup is what tells it.
+	state := util.Map(util.DeepCopy(r.State))
+	util.Map(state["teardown"])["status"] = "unfinished"
+	for _, left := range []string{"running", "", "no record"} {
+		stages := util.Map(state["stages"])
+		if stages["teardown"] = (M{"status": left}); left != "running" {
+			delete(stages, "teardown")
+		}
+		if left == "no record" {
+			delete(state, "teardown")
+		}
+		if owed := CleanupOwed(r.RunDir, state); !strings.Contains(owed, "a container of `docker run` may still run") {
+			t.Errorf("%s: owed %q", left, owed)
+		}
+	}
+	killed := newRun(t, sp, nil) // in its cleanup: nobody was told
+	killed.State["teardown"] = M{"status": "unfinished", "still_running": []any{"a container of `docker run`"}}
+	if left := killed.strays(); len(left) != 1 {
+		t.Errorf("after a kill in the cleanup: %v", left)
+	}
+	again := newRun(t, sp, nil)
+	if _, err := again.Go(context.Background(), []string{"teardown"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if td := util.MapOr(again.State["teardown"]); td["status"] != "ok" || again.State["still_running"] != nil {
+		t.Errorf("after the person looked: %v", td)
+	}
+}

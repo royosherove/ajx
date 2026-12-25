@@ -69,6 +69,7 @@ type Run struct {
 	checkLeftovers  []*util.Leftover   // what the checks left running
 	checksRan       bool               // checks of this attempt ran since their processes were last ended
 	dockerSilent    bool               // docker gave no answer about a check
+	cut, told       []string           // the containers that commands stopped by this process may have left; those of an earlier cleanup's record
 	wanted          []string           // the stages of this call
 	projectOpen     bool               // see projectOpens
 	crowd           *crowd             // the attempts of this call; nil: this one runs outside RunMatrix
@@ -1455,14 +1456,34 @@ func (r *Run) stopCheckLeftovers() {
 // noteStray keeps what a stopped command left running, for the teardown's answer.
 func (r *Run) noteStray(s util.Stray) {
 	r.State["still_running"] = append(util.List(r.State["still_running"]), M{"pid": int64(s.PID), "id": s.ID, "name": s.Name})
+	if s.PID == 0 { // a container: util.EndCommand
+		r.cut = append(r.cut, s.Name)
+		r.Log(fmt.Sprintf("[%s] a command was stopped, but this may still run: %s. End it yourself", r.RunID, s.Name))
+		if td := util.Map(r.State["teardown"]); td != nil { // a stop that cuts the cleanup writes no other record
+			td["still_running"] = append(util.List(td["still_running"]), s.Name)
+			if td["status"] == "ok" { // a check that ran again after it
+				td["status"] = "failed"
+			}
+		}
+		_ = r.save() // a second Ctrl-C may not come back from here
+		return
+	}
 	r.Log(fmt.Sprintf("[%s] a command was stopped, but ajx could not end this process of it: %s. End it yourself", r.RunID, s.Name))
 }
 
-// strays names those of them that run now, and forgets the others.
+// strays names those of them that run now, and forgets the others. Nobody can ask about a
+// container: it is forgotten when the record of an earlier cleanup named it, because the
+// person was told there to look before they repeat that.
 func (r *Run) strays() []any {
+	if r.told == nil && util.Get(r.State, "teardown", "status") == "unfinished" { // cut itself: this one tells it
+		r.told = []string{""}
+	} else if r.told == nil {
+		r.told = slices.DeleteFunc(util.Strings(util.Get(r.State, "teardown", "still_running")), func(name string) bool { return slices.Contains(r.cut, name) })
+		r.told = append(r.told, "")
+	}
 	kept, names := []any{}, []any{}
 	for _, s := range util.Maps(r.State["still_running"]) {
-		if (util.Stray{PID: util.Int(s["pid"], 0), ID: util.S(s["id"])}).Runs() {
+		if (util.Stray{PID: util.Int(s["pid"], 0), ID: util.S(s["id"])}).Runs() || util.Int(s["pid"], 0) == 0 && !slices.Contains(r.told, util.S(s["name"])) {
 			kept, names = append(kept, s), append(names, util.S(s["name"]))
 		}
 	}
@@ -1849,7 +1870,7 @@ func (r *Run) stageTeardown() error {
 				rec = M{"status": "failed", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}}
 			}
 			rec["still_running"], r.State["teardown"] = left, rec
-			r.Log(fmt.Sprintf("[%s] cleanup is not confirmed: %s still runs, a command that ajx stopped, and can still make things. "+
+			r.Log(fmt.Sprintf("[%s] cleanup is not confirmed: %s may still run, of a command that ajx stopped, and can still make things. "+
 				"End it, look again at what it made, then repeat this", r.RunID, strings.Join(util.Strings(left), ", ")))
 			return r.save()
 		}
@@ -1878,6 +1899,9 @@ func (r *Run) stageTeardown() error {
 		// a rerun does not repeat a cleanup that a signal interrupted. (After a kill of ajx
 		// the stage is still "running", and a rerun does repeat it.)
 		r.State["teardown"] = M{"status": "unfinished", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}}
+		if len(beside) > 0 {
+			util.Map(r.State["teardown"])["still_running"] = slices.Clone(beside)
+		}
 		note()
 		if !exists(filepath.Join(r.RunDir, "teardown.json")) { // the notices link to it
 			if err := r.writeJSON("teardown.json", mapsList(results)); err != nil {

@@ -112,7 +112,7 @@ func TeardownGone(record M) bool {
 func teardownWords(status string, teardown M) string {
 	var more []string
 	if left := util.Strings(teardown["still_running"]); len(left) > 0 {
-		more = append(more, "a command that ajx stopped still runs and can still make things: "+strings.Join(left, ", ")+"; end it, then run the teardown again")
+		more = append(more, "a command that ajx stopped may still run and can still make things: "+strings.Join(left, ", ")+"; end it, then run the teardown again")
 	}
 	if left := util.S(teardown["left_behind"]); left != "" {
 		more = append(more, left)
