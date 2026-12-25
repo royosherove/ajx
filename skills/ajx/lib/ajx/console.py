@@ -2330,6 +2330,8 @@ def _again_preflight(trial, mode, plan):
         if reps > MAX_ATTEMPTS:
             raise _too_many()
         _refuse_output(_with_reps(spec, reps))
+    elif inside := specmod.root_problem(spec, specmod.run_plan(spec)):   # before a restart stops the run
+        raise ConsoleError(inside)
     return current, file_sha, rest
 
 
@@ -4389,8 +4391,13 @@ def copy_demo(dest, force=False):
     shutil.copytree(DEMO_DIR, dest, dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "ajx-reports", STATE_DIR))
     # The copy keeps its attempts' workspaces inside itself, so a run killed halfway leaves no folder
-    # in the system's temporary folder.
+    # in the system's temporary folder. Not in the person's project, where no new attempt may start (root_inside).
     trial = dest / "trial.toml"
+    spec, problem = load(trial)
+    if not problem:
+        spec["trial"]["workspace_root"] = str(dest / DEMO_WORKSPACES)
+        if specmod.root_problem(spec, specmod.run_plan(spec)):
+            return trial
     trial.write_text(set_value(trial.read_text(encoding="utf-8"), "trial", "workspace_root", str(dest / DEMO_WORKSPACES)),
                      encoding="utf-8")
     return trial

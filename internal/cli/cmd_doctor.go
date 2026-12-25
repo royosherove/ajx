@@ -365,7 +365,7 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			r.line("    WARNING %s", w)
 		}
 		r.doc["cell_warnings"] = strs(settings)
-		prefixes := spec.RunnerWarnings(sp, plan)
+		prefixes := append(spec.RunnerWarnings(sp, plan), runner.PreparedInside(sp, plan)...)
 		for _, w := range prefixes {
 			r.line("    WARNING %s", w)
 		}
@@ -412,6 +412,9 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 		for _, key := range []string{"workspace_root", "output_dir"} {
 			path := util.S(util.Get(sp, "trial", key))
 			problem := doctorDirectory(path)
+			if problem == "" && key == "workspace_root" && !r.ci { // ci asked before
+				problem = runner.RootProblem(sp, plan)
+			}
 			if problem == "" && key == "output_dir" && !r.ci {
 				err := runner.LockError(path, util.S(sp["_output_name"]))
 				left, call := runner.LeftProblem(sp)

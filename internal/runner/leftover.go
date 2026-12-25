@@ -136,7 +136,11 @@ func WhyNotStarted(sp, cell M, rep int) *NotStarted {
 		r.EnvironmentProfile != nil && r.done("archive") && (render.TeardownGone(r.State) || unprepared) &&
 			(!util.Truthy(r.State["environment"]) || cleanupConfirmed(r.State))
 	if !r.cleanedUp() && !idle {
-		way = fmt.Sprintf("`ajx run <trial> --runs %s` only finishes its cleanup. %s", r.RunID, way)
+		if r.inProject() != "" && r.cleansWithCommand() {
+			way = "Its cleanup is yours, for its folder lies inside your project: remove what the task made, then type " + r.byHandWay() + ". " + way
+		} else {
+			way = fmt.Sprintf("`ajx run <trial> --runs %s` only finishes its cleanup. %s", r.RunID, way)
+		}
 	}
 	return &NotStarted{r.RunID, why, spec.NameOutput(sp, way)}
 }

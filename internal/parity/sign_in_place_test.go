@@ -44,7 +44,7 @@ echo '{"type":"thread.started","thread_id":"th-1"}'
 // TestParitySignInCopyIsNotTakenAlong: a person commits the repository, or
 // uploads the output folder, while any call of a run is at work or after a hard
 // kill. No copy of the sign-in is ever there: not the worker's, though
-// workspace_root lies in the repository, and not that of any report call. What
+// workspace_root lies in the repository (a home folder, where that is allowed), and not that of any report call. What
 // a killed ajx left elsewhere is removed by the next run of either CLI. The
 // sign-in and the agent are made up.
 func TestParitySignInCopyIsNotTakenAlong(t *testing.T) {
@@ -98,7 +98,7 @@ config = "clean"
 					argv = []string{python, "-I", filepath.Join(root, "skills", "ajx", "bin", "ajx")}
 				}
 				cmd := exec.Command(argv[0], append(argv[1:], args...)...)
-				cmd.Env = append(env(), "HOME="+at("home"), "HERE="+dir, "PATH="+at("bin")+":"+os.Getenv("PATH"))
+				cmd.Env = append(env(), "HOME="+at("repo"), "CODEX_HOME="+at("home/.codex"), "HERE="+dir, "PATH="+at("bin")+":"+os.Getenv("PATH"))
 				return cmd
 			}
 			// what the calls saw: each stage's CODEX_HOME, none of them in the repository

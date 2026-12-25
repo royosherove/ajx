@@ -44,7 +44,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import project_files
-from . import agent_configuration, closed_folder, compose_left, envcheck, environments, first_place, image_user, inputfiles, older, owncopy, ownvars, plugins, waysback, reporter, render, spec as specmod
+from . import agent_configuration, closed_folder, compose_left, envcheck, environments, first_place, image_user, inputfiles, older, owncopy, ownvars, plugins, root_inside, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import check_truth, held_sign_in, known_values, leftout, leftover, shellchecks, util, worker_owner
@@ -2217,6 +2217,7 @@ class Run(held_sign_in.Holder):
         self.state.pop("archived", None)
         self.state.pop("first_place", None)
         self.first_place = ""
+        self.state["root_asked"] = root_inside.starts_here(self.spec, self.environment_profile)   # nobody asks for a container
         self.state.pop("workspace_mode", None)
         self.state.pop("files_gone", None)
         self.state["stages"].pop("archive", None)
@@ -3323,8 +3324,8 @@ class Run(held_sign_in.Holder):
         if not self.cleaned_by_hand:
             if self._asked_again(ctx):
                 return
-            if first_place.saved_apart(self) and not self.first_place and first_place.confirmed(self):
-                self.log(f"[{self.run_id}] teardown is confirmed, and the worker's files are in the reports now: no command ran again")
+            if not self.first_place and (first_place.saved_apart(self) or first_place.in_project(self)) and first_place.confirmed(self):
+                self.log(f"[{self.run_id}] teardown is confirmed: no command ran again")
                 return
             first_place.never_in_reports(self, first_place.cleans_with_command(self))
             with first_place.noted(self):
@@ -3341,7 +3342,7 @@ class Run(held_sign_in.Holder):
         results, owed = self._owed_teardown()
         extra = {**({"owed": owed} if owed else {}), **({"own_done": True} if self._own_cleanup_done() else {})}
         if self.cleaned_by_hand:
-            if self.done("prepare") and self.status("execute") not in TERMINAL:
+            if self.done("prepare") and self.status("execute") not in TERMINAL and not first_place.in_project(self):   # there no worker starts any more
                 raise RuntimeError("the worker of this attempt has not run yet, so there is nothing to confirm")
             self._ensure_worker_stopped()
             if left := self._strays():
@@ -4337,6 +4338,10 @@ class Run(held_sign_in.Holder):
         if self.status("prepare") in TERMINAL and self._setup_cut():
             if stages and "teardown" in stages:
                 self.state["stages"].pop("teardown", None)  # asked for by name: repeat it, also when a signal cut it
+            if self.waiting.get("teardown"):   # the folder stays until the person said that the cleanup is done
+                self._purge_credentials()
+                self.log(self.waits)
+                return self.state
             # Setup never runs twice in one attempt: only what is left of its cleanup is done.
             self._clean_up_unprepared(keep_workspace)
             if not cleanup_only(stages):
@@ -4415,6 +4420,8 @@ class Run(held_sign_in.Holder):
                 continue
             if self.waiting.get(stage):
                 if stage == "verify":
+                    if self.status(stage) == "running":   # cut by a kill, and not asked again
+                        self.mark(stage, "interrupted")
                     self.state["no_verdict"] = True   # the digest and the pages are made again once there is one
                 continue
             if stage == "verify" and (refusal := self._checks_refused()):
@@ -4755,9 +4762,70 @@ def _go_parallel(runs, parallel, stages, keep_workspace):
         future.result()
 
 
+def _has_begun(spec, state, prepare, execute):
+    """The worker, the setup or the environment profile of the attempt began. One that was cut before that is prepared
+    again, in a new folder (Run._skip)."""
+    return execute in (*TERMINAL, "running") or prepare == "interrupted" and setup_may_have_run(spec, state) or prepare != "done" and bool(
+        state.get("setup_started") or state.get("environment_contract_sha256"))
+
+
+def _stages_of(spec, run_id):
+    """The saved state of an attempt, and how far its stages prepare, execute and archive are."""
+    try:
+        state = read_json(Path(spec["trial"]["output_dir"]) / "runs" / run_id / "state.json", {}) or {}
+        return state, *((state.get("stages") or {}).get(name, {}).get("status") for name in ("prepare", "execute", "archive"))
+    except (OSError, ValueError, TypeError, AttributeError):   # a damaged record is refused by itself
+        return {}, None, None, None
+
+
+def _prepared_inside(spec, plan):
+    """root_inside.prepared_inside for each attempt of the plan whose worker would start for the first time in a folder that
+    is there already: (what stops, the warnings)."""
+    stops, warnings = [], []
+    for cell, rep in plan:
+        run_id = f"{cell['id']}-r{rep}"
+        state, prepare, execute, _ = _stages_of(spec, run_id)
+        if prepare == "done" and state.get("root_asked") is not True and not _has_begun(spec, state, prepare, execute):
+            text, stop = root_inside.prepared_inside(spec, specmod.environment_for(spec, cell), run_id,
+                                                     str((state.get("paths") or {}).get("workspace") or ""))
+            if text:
+                (stops if stop else warnings).append(text)
+    return stops, warnings
+
+
+def prepared_inside(spec, plan):
+    """Its warnings; root_problem names the others."""
+    return _prepared_inside(spec, plan)[1]
+
+
+def root_problem(spec, plan):
+    """Why no new attempt of the plan may start in trial.workspace_root (root_inside), nor in one of its
+    folders that is there already. It also says what has to be ended first: a refused run looks for no worker that was left."""
+    fresh, open_, running = [], [], ""
+    for cell, rep in plan:
+        run_id = f"{cell['id']}-r{rep}"
+        state, prepare, execute, archive = _stages_of(spec, run_id)
+        if not _has_begun(spec, state, prepare, execute):
+            if prepare != "done":
+                fresh.append((cell, rep))
+        elif archive != "done" and (state.get("teardown") or {}).get("status") != "ok" and not (   # else its folder was kept
+                prepare == "done" and ((state.get("stages") or {}).get("teardown") or {}).get("status") == "done"):   # repeated by name only
+            open_.append(run_id)
+            running = "; a worker may still run" if execute == "running" else running
+    inside = "; ".join(text for text in (specmod.root_problem(spec, fresh), *_prepared_inside(spec, plan)[0]) if text)
+    if inside and open_:
+        inside += (f". First, before you change the trial file, finish what was begun ({', '.join(open_)}{running}): "
+                   + specmod.name_output(spec, f"ajx run <trial> --runs {','.join(open_)}").replace("<trial>", shlex.quote(spec["path"]), 1))
+    if inside:
+        from . import left_worker
+        inside += "".join(f". Also: {left}" for left in left_worker.problems_of(spec) if left)
+    return inside
+
+
 def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
     """Raise when an attempt that would start has a cell that asks for something ajx would drop, that lacks its OpenAI
-    key, or that mounts a folder that is not there, or whose starting files lead back to the person's folder. An attempt whose worker, setup or environment profile
+    key, or that mounts a folder that is not there, or whose starting files lead back to the person's folder, or a new one
+    whose folder would lie in the person's project. An attempt whose worker, setup or environment profile
     began is not asked: a rerun only cleans it up. One whose worker would still start is. A folder that [[setup]] or [[preflight]]
     may still make is asked for right before the worker starts."""
     if spec.get("_cleanup_only") or stages and not {"prepare", "execute"} & set(stages):
@@ -4771,9 +4839,7 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
             prepare, execute = ((state.get("stages") or {}).get(name, {}).get("status") for name in ("prepare", "execute"))
         except (OSError, ValueError, TypeError, AttributeError):   # a damaged record is refused by itself
             state, prepare, execute = {}, None, None
-        began = execute in (*TERMINAL, "running") or prepare == "interrupted" or prepare != "done" and bool(
-            state.get("setup_started") or state.get("environment_contract_sha256"))
-        if began or only_runs is not None and attempt not in only_runs:
+        if _has_begun(spec, state, prepare, execute) or only_runs is not None and attempt not in only_runs:
             continue
         begins = True
         problems = specmod.setting_problems(spec, cell) + specmod.missing_keys(spec, cell, stages)
@@ -4783,8 +4849,10 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
             found.append(f"cell {cell['id']}: {'; '.join(problems)}")
     if begins:   # without early: asked again after [[setup]], in prepare
         found += [f.text for f in waysback.starting_files(spec) if f.early or f.stops and not spec["setup"]]
-    if found:
-        raise specmod.SpecError("; ".join(sorted(set(found))))
+    plan = [(c, r) for c, r in specmod.run_plan(spec, only_cells) if only_runs is None or f"{c['id']}-r{r}" in only_runs]
+    inside = [text for text in [root_problem(spec, plan)] if text]
+    if inside or found:
+        raise specmod.SpecError("; ".join(inside + sorted(set(found))))
 
 
 def refuse_output(spec, plan=None, stages=None):
@@ -4978,6 +5046,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
         if not stages or "execute" in stages:   # said before a worker starts, as in validate and doctor
             starts = [item for item, run in zip(plan, runs) if run.status("execute") not in TERMINAL]
             for warning in specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) if starts else []):
+                log(f"WARNING {warning}")
+            for warning in prepared_inside(spec, plan) if not dry_run else ():
                 log(f"WARNING {warning}")
         if not recovery:
             meta_before = meta.get("trial_sha256"), meta.get("planned_at")

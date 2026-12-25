@@ -171,7 +171,7 @@ func TestDoctorRemovesItsScratchFolderAlsoWhenACommandMadeItReadOnly(t *testing.
 	scratch := t.TempDir()
 	t.Setenv("TMPDIR", scratch)
 	path := headlessDoctorFixture(t, `['/bin/sh','-c','mkdir $HOME/mod && touch $HOME/mod/f && chmod 500 $HOME/mod && echo me']`,
-		"#!/bin/sh\necho synthetic-v1\n", "", "")
+		"#!/bin/sh\necho synthetic-v1\n", "/var/tmp", "")
 	rewrite(t, path, func(text string) string {
 		text = strings.Replace(text, "[reporter]\nharness='codex'\nauth='synthetic'\n", "[environments.here]\nbackend='local'\n[reporter]\nharness='codex'\nauth='quiet'\n[auth.quiet]\ntype='env'\nenv={CODEX_API_KEY='made-up'}\n", 1)
 		return strings.Replace(text, "id='worker'\n", "id='worker'\nenvironment='here'\nenv={PATH='"+filepath.Dir(path)+":/usr/bin:/bin'}\n", 1)

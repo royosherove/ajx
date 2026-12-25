@@ -617,7 +617,7 @@ def cmd_doctor(args):
             print(f"    WARNING {warning}")
         for warning in specmod.http_check_warnings(spec, specmod.run_plan(spec)):
             print(f"    WARNING {warning}")
-        for warning in specmod.runner_warnings(spec, specmod.run_plan(spec)):
+        for warning in specmod.runner_warnings(spec, specmod.run_plan(spec)) + runner.prepared_inside(spec, specmod.run_plan(spec)):
             print(f"    WARNING {warning}")
         plan = specmod.run_plan(spec)
         for warning in specmod.port_warnings(spec, plan) + specmod.shell_warnings(spec, plan):
@@ -637,6 +637,8 @@ def cmd_doctor(args):
         print(f"workspace_root={spec['trial']['workspace_root']} output_dir={spec['trial']['output_dir']}")
         for key in ("workspace_root", "output_dir"):
             problem = _doctor_directory(str(spec["trial"][key]))
+            if not problem and key == "workspace_root":
+                problem = runner.root_problem(spec, plan)
             if not problem and key == "output_dir":
                 left, call = left_worker.problems_of(spec, consolemod.CLI)
                 problem = runner.lock_problem(spec["trial"][key], spec["_output_name"]) or left
@@ -1199,7 +1201,7 @@ def _task_warnings(spec):
 
 def _trial_warnings(spec, plan):
     """The warnings about the trial as a whole, in the order validate and the dry run print them."""
-    return (_task_warnings(spec) + waysback.starting_file_warnings(spec) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
+    return (_task_warnings(spec) + waysback.starting_file_warnings(spec) + runner.prepared_inside(spec, plan) + specmod.check_warnings(spec) + specmod.budget_warnings(spec, plan)
             + specmod.runner_warnings(spec, plan) + specmod.cell_warnings(spec, plan)
             + specmod.lifetime_warnings(spec, plan) + specmod.http_check_warnings(spec, plan)
             + specmod.port_warnings(spec, plan) + specmod.shell_warnings(spec, plan))
@@ -1210,8 +1212,9 @@ def cmd_validate(args):
     specmod.note_secrets(spec)
     plan = specmod.run_plan(spec, _cells(args))
     dropped = [f"cell {c['id']}: {problem}" for c, _ in plan for problem in specmod.setting_problems(spec, c)]
-    if dropped:
-        raise specmod.SpecError("; ".join(sorted(set(dropped))))
+    inside = [text for text in [runner.root_problem(spec, plan)] if text]
+    if inside or dropped:
+        raise specmod.SpecError("; ".join(inside + sorted(set(dropped))))
     print(f"trial {spec['trial']['id']} product={spec['trial']['product']} trial_sha256={spec['sha256'][:16]}")
     print(f"prompt {spec['task']['prompt_path']} sha256={spec['task']['prompt_sha256']}")
     print(f"cells={len(spec['cells'])} repetitions={spec['trial']['repetitions']} runs={len(plan)} parallel={spec['trial']['parallel']}")
@@ -1548,6 +1551,7 @@ def cmd_status(args):
             waiting += 1
             bad += 1
             how = f". Run `ajx run <trial> --runs {d.name}`: it goes on where it stopped, clean-up included"
+            how = leftover.left_to_person(trial, d.name) or how
             if held := held_sign_in.note_of(d):
                 how = f". First do what {held} says"
             cleanup.append(named(f"{d.name}: {owed}" + ("" if left else how), d.name))  # left: its own line has the command

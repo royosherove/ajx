@@ -10,7 +10,7 @@ import shlex
 import stat
 from contextlib import contextmanager
 
-from . import closed_folder
+from . import closed_folder, root_inside
 from . import spec as specmod
 
 _ENDED = ("done", "error", "interrupted")
@@ -20,6 +20,14 @@ def saved_apart(run):
     """The workspace is in the reports, and not where the worker had it."""
     saved = (run.state.get("archived") or {}).get("workspace")
     return bool(saved) and saved != (run.state.get("paths") or {}).get("workspace")
+
+
+def in_project(run):
+    """The person's project that the first place of the workspace lies in, "" for none. No new attempt starts there
+    (root_inside), and none that asked so is meant: files that came later are no reason. An older ajx made this one, and no
+    command of the trial starts there any more."""
+    home = (run.state.get("paths") or {}).get("workspace") or ""
+    return "" if run.copied or run.state.get("root_asked") is True or not home else root_inside.place_inside(run.spec, run.environment_profile, home)[0]
 
 
 def asks_command(run, first):
@@ -38,14 +46,33 @@ def confirmed(run):
 
 
 def saved_there(run):
-    return os.path.exists((run.state.get("archived") or {}).get("workspace") or "")
+    return os.path.exists((run.state.get("archived") or {}).get("workspace") or (run.state.get("paths") or {}).get("workspace") or "")
+
+
+def _command_gone(run, cmd):
+    """The teardown command ran inside an environment that is gone. One that only waits for its teardown is there; and in the
+    person's project the cleanup is theirs in any case."""
+    return run._needs_released(cmd) and (run.state.get("environment_cleanup") or {}).get("confirmed") is True and not in_project(run)
+
+
+def by_hand_way(run):
+    """The command with which the person says that the cleanup is done."""
+    stages = "teardown,release,render,archive" if run.state.get("environment") else "teardown,render"
+    return specmod.name_output(run.spec, f"`ajx run <trial> --runs {run.run_id} --stages {stages} --cleaned-by-hand`")
+
+
+def left_to_person(run):
+    """The way on for the owed cleanup of an attempt whose folder lies in the person's project, as it follows "cleanup not
+    confirmed"; "" for every other attempt."""
+    return (". Its folder lies inside your project, where ajx starts no command: remove yourself what the task made, and say so: "
+            + by_hand_way(run)) if in_project(run) and cleans_with_command(run) else ""
 
 
 def cleans_with_command(run):
     """A teardown now runs a command on this machine."""
     profile = run.environment_profile
     return not (run.cleaned_by_hand or run._teardown_settled() or run._nothing_started() or run._asks_docker_only()) and any(
-        not run._needs_released(cmd) and (not profile or profile["backend"] == "local" or cmd.get("location") != "environment")
+        not _command_gone(run, cmd) and (not profile or profile["backend"] == "local" or cmd.get("location") != "environment")
         for cmd in run.spec["teardown"])
 
 
@@ -53,9 +80,10 @@ def owed(run, stages):
     """(the checks, the cleanup): what these stages (none: a plain run) would run with commands of the trial, of an attempt
     whose files are in the reports."""
     stages = stages or ()
-    if not saved_apart(run) or any(stage in stages and run.status(stage) in _ENDED for stage in ("prepare", "execute")):
+    project = in_project(run)
+    if not saved_apart(run) and not project or any(stage in stages and run.status(stage) in _ENDED for stage in ("prepare", "execute")):
         return False, False   # such stages pass over a finished attempt
-    cleans = run._teardown_runs(stages) and cleans_with_command(run) and not (confirmed(run) and not at_first_place(run))
+    cleans = run._teardown_runs(stages) and cleans_with_command(run) and not (confirmed(run) and (project or not at_first_place(run)))
     asks = ("verify" in stages or (not stages or run._teardown_runs(stages)) and run.status("execute") in _ENDED and not run._skip("verify")) \
         and not run._checks_refused() and asks_command(run, run._check_again()[0]) \
         and not (run.state.get("execute") or {}).get("runner_problem") and saved_there(run)
@@ -66,21 +94,32 @@ def put_back(run, stages):
     """Why these stages (none: a plain run) must wait until the person has put the files of the workspace back at their first
     place, and with which command; "": they need not. Returns (text, the checks wait, the cleanup waits)."""
     asks, cleans = owed(run, stages)
-    if not cleans and not asks or not run.copied and at_first_place(run):
+    if not cleans and not asks:
         return "", False, False
-    saved, home = run.state["archived"]["workspace"], (run.state.get("paths") or {}).get("workspace") or ""
+    saved, home = (run.state.get("archived") or {}).get("workspace"), (run.state.get("paths") or {}).get("workspace") or ""
+    project = in_project(run)
+    files = root_inside.place_inside(run.spec, run.environment_profile, home)[1] if home and not project and not run.copied else ""
+    if not run.copied and not project and at_first_place(run):
+        return "", False, False
     what = "its checks were not asked and its cleanup was not run" if cleans and asks else \
         "its cleanup was not run" if cleans else "its checks were not asked"
     why = (f"{run.run_id}: {what}. The worker's files are in the reports now ({saved}), and a command that runs there can reach your own "
            "things: the folder has another name, and tools like docker compose or npm look in the folders above it. ")
-    stages_again = "teardown,release,render,archive" if run.state.get("environment") else "teardown,render"
-    by_hand = (f". Or remove yourself what the task made, and say so: `ajx run <trial> --runs {run.run_id} --stages {stages_again} "
-               "--cleaned-by-hand`") if cleans else ""
+    by_hand = f". Or remove yourself what the task made, and say so: {by_hand_way(run)}" if cleans else ""
+    if not saved_apart(run):
+        return (f"{run.run_id}: {what}. The attempt has its folder ({home}) inside {project}, where a command can reach your own things: "
+                "tools like docker compose or npm look in the folders above it. So ajx runs none there. For a verdict use a new output_dir, "
+                "with a workspace_root outside your project" + by_hand), asks, cleans
     if run.copied:
         return why + ("This is a copy, and the first place of the files belongs to the folder it was copied from: ask there, or use a new "
                       f'output_dir. Only if this folder took its place: set "place" to "here" in {run.state_path} and run again'), asks, cleans
     if not home or os.path.dirname(home) == home:
         return why + "Their first place is not on record, so ajx cannot name it. For a verdict use a new output_dir" + by_hand, asks, cleans
+    if project:
+        return why + (f"Their first place ({home}) is inside {project}, so a command there can reach them too, and ajx runs none. For a "
+                      "verdict use a new output_dir, with a workspace_root outside your project") + by_hand, asks, cleans
+    if files:
+        why += f"Look first: their first place is inside {files}. When a project of yours is among them, a command there can reach it too. "
     return (why + f"Put them back at their first place, then repeat this command:\n  {back_command(saved, home)}\n"
             "ajx works there then, and leaves that folder to you" + by_hand), asks, cleans
 
@@ -222,7 +261,7 @@ def noted(run):
 
 
 def never_in_reports(run, commands):
-    """The last guard: a stage that would run a command of the trial in the reports."""
-    if commands and saved_apart(run) and not run.first_place:
+    """The last guard: a stage that would run a command of the trial in the reports, or in the person's project."""
+    if commands and not run.first_place and (saved_apart(run) or in_project(run)):
         raise specmod.SpecError(put_back(run, ("verify", "teardown"))[0]
-                                or "no command of the trial runs in the reports; run the same command again")
+                                or "no command of the trial runs there; run the same command again")

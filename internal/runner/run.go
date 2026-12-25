@@ -886,7 +886,7 @@ func (r *Run) stagePrepare() error {
 	// archive stage would leave these new dirs, and any copied credentials, in workspace_root.
 	delete(r.State, "archived")
 	delete(r.State, "first_place")
-	r.firstPlace = ""
+	r.firstPlace, r.State["root_asked"] = "", spec.StartsHere(r.Spec, r.Cell) // see inProject: nobody asks for a container
 	delete(r.State, "workspace_mode")
 	delete(r.State, "files_gone")
 	delete(r.stages(), "archive")
@@ -1787,8 +1787,8 @@ func (r *Run) stageTeardown() error {
 		if asked, err := r.askedAgain(teardown); asked {
 			return err
 		}
-		if r.savedApart() && r.firstPlace == "" && r.confirmed() {
-			r.Log(fmt.Sprintf("[%s] teardown is confirmed, and the worker's files are in the reports now: no command ran again", r.RunID))
+		if r.firstPlace == "" && (r.savedApart() || r.inProject() != "") && r.confirmed() {
+			r.Log(fmt.Sprintf("[%s] teardown is confirmed: no command ran again", r.RunID))
 			return nil
 		}
 		if err := r.neverInReports(r.cleansWithCommand()); err != nil {
@@ -1805,7 +1805,7 @@ func (r *Run) stageTeardown() error {
 		retry = "teardown,release,render,archive"
 	}
 	if r.cleanedByHand {
-		if !isTerminal(r.Status("execute")) && r.done("prepare") {
+		if !isTerminal(r.Status("execute")) && r.done("prepare") && r.inProject() == "" { // there no worker starts any more
 			return runtimeErr("the worker of this attempt has not run yet, so there is nothing to confirm")
 		}
 		if err := r.ensureWorkerStopped(); err != nil {

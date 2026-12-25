@@ -5,7 +5,7 @@ import os
 import socket
 from pathlib import Path
 
-from . import abandoned, inputfiles, older, render, runner, spec as specmod, util
+from . import abandoned, first_place, inputfiles, older, render, runner, spec as specmod, util
 
 
 def cleanup_owed(out, state):
@@ -105,8 +105,23 @@ def why_not_started(spec, cell, rep, changed=False):
             or run.environment_profile and run.done("archive") and (render.teardown_gone(run.state) or unprepared)
             and (not run.state.get("environment") or (run.state.get("environment_cleanup") or {}).get("confirmed") is True))
     if not changed and not idle and not run.cleaned_up():
-        way = f"`ajx run <trial> --runs {run.run_id}` only finishes its cleanup. {way}"
+        if first_place.in_project(run) and first_place.cleans_with_command(run):
+            way = ("Its cleanup is yours, for its folder lies inside your project: remove what the task made, then type "
+                   f"{first_place.by_hand_way(run)}. {way}")
+        else:
+            way = f"`ajx run <trial> --runs {run.run_id}` only finishes its cleanup. {way}"
     return f"{run.run_id}: its worker never starts: {why}. {specmod.name_output(spec, way)}"
+
+
+def left_to_person(spec, run_id):
+    """first_place.left_to_person for an attempt of the plan."""
+    for cell, rep in specmod.run_plan(spec) if spec else ():
+        if f"{cell['id']}-r{rep}" == run_id:
+            try:
+                return first_place.left_to_person(runner.Run(spec, cell, rep, None, read_only=True))
+            except Exception:  # noqa: BLE001 - another problem, told elsewhere
+                return ""
+    return ""
 
 
 def not_started(spec):

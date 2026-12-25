@@ -15,6 +15,7 @@ import (
 
 	"github.com/royosherove/ajx/internal/export"
 	"github.com/royosherove/ajx/internal/runner"
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -294,6 +295,8 @@ func againPreflight(trial, mode string, plan *string) (current, fileSha, rest st
 			!(errors.As(err, &worker) && runner.LockError(out) != nil) {
 			return "", "", "", Errorf("%s", err.Error())
 		}
+	} else if inside := spec.RootInside(sp, util.Maps(sp["cells"])...); inside != "" { // before a restart stops the run
+		return "", "", "", Errorf("%s", inside)
 	}
 	return current, fileSha, rest, nil
 }

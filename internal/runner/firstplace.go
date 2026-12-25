@@ -26,6 +26,19 @@ func (r *Run) savedApart() bool {
 	return saved != "" && saved != util.S(r.paths()["workspace"])
 }
 
+// inProject is the person's project that the first place of the workspace lies in, ""
+// for none. No new attempt starts there (spec.RootInside), and none that asked so is
+// meant: files that came later are no reason. An older ajx made this one, and no command
+// of the trial starts there any more.
+func (r *Run) inProject() string {
+	home := util.S(r.paths()["workspace"])
+	if r.copied || r.State["root_asked"] == true || home == "" {
+		return ""
+	}
+	project, _ := spec.PlaceInside(r.Spec, r.Cell, home)
+	return project
+}
+
 // asksCommand: a check of these runs a command of the trial (or a plugin, which can).
 // first: the recorded checks, where one with a verdict is not asked again.
 func (r *Run) asksCommand(first []M) bool {
@@ -52,20 +65,50 @@ func (r *Run) confirmed() bool {
 func (r *Run) cleansWithCommand() bool {
 	return !r.cleanedByHand && !r.teardownSettled() && !r.nothingStarted() && !r.asksDockerOnly(util.Maps(r.Spec["teardown"])) &&
 		slices.ContainsFunc(util.Maps(r.Spec["teardown"]), func(cmd M) bool {
-			return !r.needsReleased(cmd) && (r.EnvironmentProfile == nil || util.S(r.EnvironmentProfile["backend"]) == "local" || util.S(cmd["location"]) != "environment")
+			return !r.commandGone(cmd) && (r.EnvironmentProfile == nil || util.S(r.EnvironmentProfile["backend"]) == "local" || util.S(cmd["location"]) != "environment")
 		})
+}
+
+// commandGone: the teardown command ran inside an environment that is gone. One that only waits
+// for its teardown is there; and in the person's project the cleanup is theirs in any case.
+func (r *Run) commandGone(cmd M) bool {
+	return r.needsReleased(cmd) && cleanupConfirmed(r.State) && r.inProject() == ""
+}
+
+// byHandWay is the command with which the person says that the cleanup is done.
+func (r *Run) byHandWay() string {
+	return spec.NameOutput(r.Spec, "`ajx run <trial> --runs "+r.RunID+" --stages "+cleanupStages(r.State)+" --cleaned-by-hand`")
+}
+
+// LeftToPerson is the way on for the owed cleanup of an attempt whose folder lies in the
+// person's project, as it follows "cleanup not confirmed"; "" for every other attempt.
+func LeftToPerson(sp M, id string) string {
+	plan, err := spec.RunPlan(sp, nil)
+	if sp == nil || err != nil {
+		return ""
+	}
+	for _, it := range plan {
+		if fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep) != id {
+			continue
+		}
+		if r, err := loadRun(sp, it.Cell, it.Rep, func(string) {}, true); err == nil && r.inProject() != "" && r.cleansWithCommand() {
+			return ". Its folder lies inside your project, where ajx starts no command: remove yourself what the task made, and say so: " + r.byHandWay()
+		}
+	}
+	return ""
 }
 
 // owed says what these stages (none: a plain run) would run with commands of the trial, of an
 // attempt whose files are in the reports.
 func (r *Run) owed(stages []string) (asks, cleans bool) {
-	if !r.savedApart() || slices.ContainsFunc(NotRedoable, func(s string) bool { return util.Contains(stages, s) && isTerminal(r.Status(s)) }) {
+	apart, project := r.savedApart(), r.inProject()
+	if !apart && project == "" || slices.ContainsFunc(NotRedoable, func(s string) bool { return util.Contains(stages, s) && isTerminal(r.Status(s)) }) {
 		return false, false // such stages pass over a finished attempt
 	}
-	cleans = r.teardownRuns(stages) && r.cleansWithCommand() && !(r.confirmed() && !r.atFirstPlace())
+	cleans = r.teardownRuns(stages) && r.cleansWithCommand() && !(r.confirmed() && (project != "" || !r.atFirstPlace()))
 	first, _ := r.checkAgain()
 	asks = (util.Contains(stages, "verify") || (len(stages) == 0 || r.teardownRuns(stages)) && isTerminal(r.Status("execute")) && !r.skip("verify")) &&
-		r.checksRefused() == "" && r.asksCommand(first) && util.S(util.Get(r.State, "execute", "runner_problem")) == "" && exists(util.S(r.archived()["workspace"]))
+		r.checksRefused() == "" && r.asksCommand(first) && util.S(util.Get(r.State, "execute", "runner_problem")) == "" && exists(util.OrStr(util.S(r.archived()["workspace"]), util.S(r.paths()["workspace"])))
 	return asks, cleans
 }
 
@@ -74,10 +117,17 @@ func (r *Run) owed(stages []string) (asks, cleans bool) {
 // asks, cleans: the checks wait, the cleanup waits.
 func (r *Run) putBack(stages []string) (text string, asks, cleans bool) {
 	asks, cleans = r.owed(stages)
-	if !cleans && !asks || !r.copied && r.atFirstPlace() {
+	if !cleans && !asks {
 		return "", false, false
 	}
 	saved, home := util.S(r.archived()["workspace"]), util.S(r.paths()["workspace"])
+	project, files := r.inProject(), ""
+	if project == "" && !r.copied && home != "" {
+		_, files = spec.PlaceInside(r.Spec, r.Cell, home)
+	}
+	if !r.copied && project == "" && r.atFirstPlace() {
+		return "", false, false
+	}
 	what := "its checks were not asked"
 	if cleans && asks {
 		what = "its checks were not asked and its cleanup was not run"
@@ -88,7 +138,12 @@ func (r *Run) putBack(stages []string) (text string, asks, cleans bool) {
 		"things: the folder has another name, and tools like docker compose or npm look in the folders above it. "
 	byHand := ""
 	if cleans {
-		byHand = ". Or remove yourself what the task made, and say so: `ajx run <trial> --runs " + r.RunID + " --stages " + cleanupStages(r.State) + " --cleaned-by-hand`"
+		byHand = ". Or remove yourself what the task made, and say so: " + r.byHandWay()
+	}
+	if !r.savedApart() {
+		return r.RunID + ": " + what + ". The attempt has its folder (" + home + ") inside " + project + ", where a command can reach your own things: " +
+			"tools like docker compose or npm look in the folders above it. So ajx runs none there. For a verdict use a new output_dir, with a " +
+			"workspace_root outside your project" + byHand, asks, cleans
 	}
 	if r.copied {
 		return why + "This is a copy, and the first place of the files belongs to the folder it was copied from: ask there, or use a new " +
@@ -96,6 +151,13 @@ func (r *Run) putBack(stages []string) (text string, asks, cleans bool) {
 	}
 	if home == "" || filepath.Dir(home) == home {
 		return why + "Their first place is not on record, so ajx cannot name it. For a verdict use a new output_dir" + byHand, asks, cleans
+	}
+	if project != "" {
+		return why + "Their first place (" + home + ") is inside " + project + ", so a command there can reach them too, and ajx runs none. For a " +
+			"verdict use a new output_dir, with a workspace_root outside your project" + byHand, asks, cleans
+	}
+	if files != "" {
+		why += "Look first: their first place is inside " + files + ". When a project of yours is among them, a command there can reach it too. "
 	}
 	return why + "Put them back at their first place, then repeat this command:\n  " + backCommand(saved, home) + "\n" +
 		"ajx works there then, and leaves that folder to you" + byHand, asks, cleans
@@ -240,13 +302,14 @@ func (r *Run) inFirstPlace() (ended func()) {
 	}
 }
 
-// neverInReports is the last guard: a stage that would run a command of the trial in the reports.
+// neverInReports is the last guard: a stage that would run a command of the trial in the
+// reports, or in the person's project.
 func (r *Run) neverInReports(commands bool) error {
-	if commands && r.savedApart() && r.firstPlace == "" {
+	if commands && r.firstPlace == "" && (r.savedApart() || r.inProject() != "") {
 		if why, _, _ := r.putBack([]string{"verify", "teardown"}); why != "" {
 			return spec.Errorf("%s", why)
 		}
-		return runtimeErr("no command of the trial runs in the reports; run the same command again")
+		return runtimeErr("no command of the trial runs there; run the same command again")
 	}
 	return nil
 }

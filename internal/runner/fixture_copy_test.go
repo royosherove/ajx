@@ -75,7 +75,6 @@ func TestTrialInsideItsFixtureCopiesTheFixtureOnceEveryAttempt(t *testing.T) {
 	defer delete(StageOverrides, "extract")
 	for _, c := range []struct{ name, workspaceRoot string }{
 		{"workspaces elsewhere", filepath.Join(resolvePath(t.TempDir()), "ws")},
-		{"workspace root inside the fixture", "zwork"}, // read from the working folder: the repo
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			repo, path := nestedTrial(t, c.workspaceRoot, 2)

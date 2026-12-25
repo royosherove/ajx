@@ -41,7 +41,7 @@ class PlaceTest(unittest.TestCase):
             '[task]\nprompt_file = "task-prompt.md"\n'
             '[adapters.shtool]\nexecute = ["sh", "-c", "echo top > top.txt"]\n'
             '[[cells]]\nid = "s"\nharness = "shtool"\n'
-            f'[[verify]]\nname = "top"\nrun = "pwd >> {self.tmp}/checked; grep -q top top.txt"\n{extra}')
+            f'[[verify]]\nname = "top"\nrun = "pwd >> {self.tmp}/.checked; grep -q top top.txt"\n{extra}')
 
     def go(self, folder, stages=None, **kw):
         spec = specmod.load(folder / "trial.toml", cleanup_only=runner.cleanup_only(stages))
@@ -93,11 +93,11 @@ class PlaceTest(unittest.TestCase):
         self.first.rename(renamed)
         shutil.copytree(self.second, self.first)   # a folder of the old name: nobody may look there
         (self.first / RUN / "workspace" / "top.txt").write_text("wrong\n")
-        (self.tmp / "checked").unlink(missing_ok=True)
+        (self.tmp / ".checked").unlink(missing_ok=True)
         self.refused(self.second, "the first place of the files belongs to the folder it was copied from", ["verify", "render"])
         _testenv.put_back(lambda: self.go(renamed, ["verify", "render"]))
         self.assertEqual(self.outcome(renamed), "succeeded")
-        self.assertEqual((self.tmp / "checked").read_text().strip(),
+        self.assertEqual((self.tmp / ".checked").read_text().strip(),
                          json.loads((renamed / RUN / "state.json").read_text())["paths"]["workspace"])
         self.refused(self.second, "Use that folder", ["teardown"])
         self.go(renamed, ["teardown"])

@@ -50,7 +50,7 @@ func TestCoordinatorProcessInspectionSeesOwnGroup(t *testing.T) {
 
 func TestDoctorCoordinatorLongTMPDIRUsesRuntimeFallback(t *testing.T) {
 	offline(t)
-	trial := headlessDoctorFixture(t, `['/bin/echo','synthetic-identity']`, "#!/bin/sh\necho synthetic-v1\n", "", "")
+	trial := headlessDoctorFixture(t, `['/bin/echo','synthetic-identity']`, "#!/bin/sh\necho synthetic-v1\n", "/var/tmp", "")
 	longTMP := filepath.Join(t.TempDir(), strings.Repeat("x", 110))
 	if err := os.Mkdir(longTMP, 0o700); err != nil {
 		t.Fatal(err)

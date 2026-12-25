@@ -59,8 +59,7 @@ func nestedDemo(t *testing.T, settings func(repo string) string) (base string, r
 
 const nestedOut = "trials/demo/ajx-reports/orders-cli/console-demo"
 
-// TestParityTrialInsideItsFixture: with the trial inside its fixture, and
-// with the workspace root inside it too, both CLIs give every attempt the
+// TestParityTrialInsideItsFixture: with the trial inside its fixture both CLIs give every attempt the
 // person's files once: no report, no earlier workspace, no console state, and
 // the person's own folders named ajx-reports and runs are still there.
 func TestParityTrialInsideItsFixture(t *testing.T) {
@@ -71,7 +70,6 @@ func TestParityTrialInsideItsFixture(t *testing.T) {
 		{"workspaces elsewhere", func(repo, n string) string {
 			return `workspace_root = "` + repo + `-ws"` + "\nrepetitions = " + n
 		}},
-		{"workspace root inside the fixture", func(repo, n string) string { return "workspace_root = \"zwork\"\nrepetitions = " + n }},
 	} {
 		_, repos, dirs := nestedDemo(t, func(repo string) string { return c.settings(repo, "2") })
 		var lists [2]string
@@ -95,7 +93,7 @@ func TestParityTrialInsideItsFixture(t *testing.T) {
 				for _, name := range listFiles(t, filepath.Join(repos[i], nestedOut, "runs")) {
 					if run, file, ok := strings.Cut(name, "/workspace/"); ok && !strings.Contains(file, "__pycache__") {
 						lines = append(lines, run+": "+file)
-						for _, own := range []string{"ajx-reports/orders-cli/", ".ajx-console/", "zwork/"} {
+						for _, own := range []string{"ajx-reports/orders-cli/", ".ajx-console/"} {
 							if strings.Contains(file, own) {
 								t.Errorf("%s: %s copied ajx's own %s into a workspace: %s", c.name, which, own, name)
 							}

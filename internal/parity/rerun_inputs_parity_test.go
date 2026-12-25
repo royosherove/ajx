@@ -63,7 +63,7 @@ func rerunFolder(t *testing.T, first string, edits ...string) (base, trial, orig
 	dir := filepath.Join(base, "trial")
 	copyTree(t, example("console-demo"), dir)
 	copyTree(t, filepath.Join(dir, "fixture"), filepath.Join(dir, "fixture2"))
-	ws := filepath.Join(realpath(base), "ws")
+	ws := filepath.Join(realpath(t.TempDir()), "ws") // the trial folder is the starting files of some
 	if err := os.MkdirAll(ws, 0o755); err != nil {
 		t.Fatal(err)
 	}

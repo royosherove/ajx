@@ -89,13 +89,14 @@ echo $$ > "$HERE/started"
 [ -z "$SLOW" ] || exec sleep 300
 echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}'
 `, 0o755)
-				output, workspace := "", at("ws")
+				output, workspace := "", filepath.Join(realpath(t.TempDir()), "ws")
 				if c.output != "" {
 					output = `output_dir = "` + c.output + `"`
 				}
 				if c.workspace != "" {
 					workspace = at(c.workspace)
 				}
+				t.Cleanup(func() { _ = exec.Command("chmod", "-R", "u+rwX", workspace).Run() }) // a module cache in it is read-only
 				path := at("bin") + ":" + os.Getenv("PATH")
 				write("repo/trial.toml", `[trial]
 id = "t"
@@ -138,6 +139,9 @@ environment = "dev"
 				}
 				cmd := exec.Command(args[0], append(args[1:], c.more...)...)
 				cmd.Dir, cmd.Env = repo, append(env(), "PATH="+path)
+				if c.workspace != "" {
+					cmd.Env = append(cmd.Env, "HOME="+repo) // workspaces may lie in a repository only when that is a home folder
+				}
 				var said strings.Builder
 				cmd.Stdout, cmd.Stderr, cmd.WaitDelay = &said, &said, 5*time.Second
 				if err := cmd.Start(); err != nil {

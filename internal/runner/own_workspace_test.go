@@ -43,7 +43,15 @@ func TestTheWorkerNeverReachesThePersonsOwn(t *testing.T) {
 	}
 	for _, c := range shared.Cases {
 		t.Run(c.Name, func(t *testing.T) {
-			root := resolvePath(t.TempDir())
+			made, err := os.MkdirTemp("/var/tmp", "ajx-test-") // a case can set TMPDIR: then what is above the old one would count
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				_ = exec.Command("chmod", "-R", "u+rwX", made).Run()
+				_ = os.RemoveAll(made)
+			})
+			root, scratch := resolvePath(made), t.TempDir()
 			for name, value := range map[string]string{"GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1",
 				"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"} {
 				t.Setenv(name, value)
@@ -91,7 +99,7 @@ func TestTheWorkerNeverReachesThePersonsOwn(t *testing.T) {
 				t.Errorf("the worker's commands failed: %v %s", err, setup)
 			}
 			// Doctor's own copy stands alone too.
-			if ws, err := envcheck.ScratchWorkspace(sp, t.TempDir()); err != nil {
+			if ws, err := envcheck.ScratchWorkspace(sp, scratch); err != nil {
 				t.Error(err)
 			} else if st, err := os.Stat(filepath.Join(ws, ".git")); err == nil && !st.IsDir() {
 				t.Error("doctor's workspace has a .git that leads elsewhere")

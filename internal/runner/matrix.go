@@ -74,7 +74,8 @@ func CheckFixture(sp M, o MatrixOpts) error {
 
 // CheckStart refuses to start an attempt whose cell asks for something ajx
 // would drop, lacks its OpenAI key, or mounts a folder that is not there, or whose
-// starting files lead back to the person's folder. An attempt whose worker,
+// starting files lead back to the person's folder, or a new one whose folder
+// would lie in the person's project. An attempt whose worker,
 // setup or environment profile began is not asked: a rerun only cleans it up. One
 // whose worker would still start is. A folder that [[setup]] or [[preflight]] may
 // still make is asked for right before the worker starts.
@@ -95,9 +96,8 @@ func CheckStart(sp M, o MatrixOpts) error {
 	for _, it := range plan {
 		id := util.Str(it.Cell["id"])
 		state := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", fmt.Sprintf("%s-r%d", id, it.Rep), "state.json"))
-		prepare, execute := util.S(util.Get(state, "stages", "prepare", "status")), util.S(util.Get(state, "stages", "execute", "status"))
-		if isTerminal(execute) || execute == "running" || prepare == "interrupted" || prepare != "done" &&
-			(util.Truthy(state["setup_started"]) || util.Truthy(state["environment_contract_sha256"])) {
+		prepare := util.S(util.Get(state, "stages", "prepare", "status"))
+		if hasBegun(sp, state) {
 			continue
 		}
 		begins = true
@@ -116,10 +116,89 @@ func CheckStart(sp M, o MatrixOpts) error {
 			}
 		}
 	}
+	if inside := RootProblem(sp, plan); inside != "" {
+		found = append([]string{inside}, found...)
+	}
 	if len(found) > 0 {
 		return spec.Errorf("%s", strings.Join(util.Uniq(found), "; "))
 	}
 	return nil
+}
+
+// hasBegun: the worker, the setup or the environment profile of the attempt began.
+// One that was cut before that is prepared again, in a new folder (Run.skip).
+func hasBegun(sp, state M) bool {
+	prepare, execute := util.S(util.Get(state, "stages", "prepare", "status")), util.S(util.Get(state, "stages", "execute", "status"))
+	return isTerminal(execute) || execute == "running" || prepare == "interrupted" && SetupMayHaveRun(sp, state) || prepare != "done" &&
+		(util.Truthy(state["setup_started"]) || util.Truthy(state["environment_contract_sha256"]))
+}
+
+// preparedInside asks spec.PreparedInside for each attempt of the plan whose worker
+// would start for the first time in a folder that is there already.
+func preparedInside(sp M, plan []spec.PlanItem) (stops, warnings []string) {
+	for _, it := range plan {
+		id := fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep)
+		state := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", id, "state.json"))
+		if util.S(util.Get(state, "stages", "prepare", "status")) != "done" || hasBegun(sp, state) || state["root_asked"] == true {
+			continue
+		}
+		if text, stop := spec.PreparedInside(sp, it.Cell, id, util.S(util.Get(state, "paths", "workspace"))); stop {
+			stops = append(stops, text)
+		} else if text != "" {
+			warnings = append(warnings, text)
+		}
+	}
+	return stops, warnings
+}
+
+// PreparedInside are its warnings; RootProblem names the others.
+func PreparedInside(sp M, plan []spec.PlanItem) []string {
+	_, warnings := preparedInside(sp, plan)
+	return warnings
+}
+
+// RootProblem is why no new attempt of the plan may start in trial.workspace_root
+// (spec.RootInside), nor in one of its folders that is there already. It also says what has
+// to be ended first: a refused run looks for no worker that was left.
+func RootProblem(sp M, plan []spec.PlanItem) string {
+	var fresh []M
+	var open []string
+	running := ""
+	for _, it := range plan {
+		id := fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep)
+		state := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", id, "state.json"))
+		if !hasBegun(sp, state) {
+			if util.S(util.Get(state, "stages", "prepare", "status")) != "done" {
+				fresh = append(fresh, it.Cell)
+			}
+		} else if util.S(util.Get(state, "stages", "archive", "status")) != "done" &&
+			util.S(util.Get(state, "teardown", "status")) != "ok" && // else its folder was kept
+			!(util.S(util.Get(state, "stages", "prepare", "status")) == "done" && util.S(util.Get(state, "stages", "teardown", "status")) == "done") { // a failed cleanup is repeated by name only
+			open = append(open, id)
+			if util.S(util.Get(state, "stages", "execute", "status")) == "running" {
+				running = "; a worker may still run"
+			}
+		}
+	}
+	found, _ := preparedInside(sp, plan)
+	if inside := spec.RootInside(sp, fresh...); inside != "" {
+		found = append([]string{inside}, found...)
+	}
+	if len(found) == 0 {
+		return ""
+	}
+	inside := strings.Join(found, "; ")
+	if len(open) > 0 {
+		inside += ". First, before you change the trial file, finish what was begun (" + strings.Join(open, ", ") + running + "): " +
+			strings.Replace(spec.NameOutput(sp, "ajx run <trial> --runs "+strings.Join(open, ",")), "<trial>", util.ShellQuote(util.S(sp["path"])), 1)
+	}
+	problem, call := LeftProblem(sp)
+	for _, left := range []string{problem, call} {
+		if left != "" {
+			inside += ". Also: " + left
+		}
+	}
+	return inside
 }
 
 // matrixInspection is a read-only snapshot taken while the caller holds the
@@ -603,6 +682,9 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		warnings := spec.RunnerWarnings(sp, starts)
 		if len(starts) > 0 {
 			warnings = append(warnings, spec.StartingFileWarnings(sp)...)
+		}
+		if !o.DryRun {
+			warnings = append(warnings, PreparedInside(sp, plan)...)
 		}
 		for _, w := range warnings {
 			log("WARNING " + w)

@@ -315,7 +315,9 @@ and a copy that Codex will likely renew during the run is `NOT CHECKED`: see
 [the Codex sign-in](../skills/ajx/references/environments.md#the-codex-sign-in).
 A stop (Ctrl-C, `TERM`, `HUP`) ends `doctor` without a verdict, together with the
 program it was waiting for. `trial.workspace_root` and `trial.output_dir`
-must be folders a run can write to (also with `--offline`), and `doctor` names
+must be folders a run can write to (also with `--offline`), `trial.workspace_root` must
+[lie outside your project](../skills/ajx/references/artifacts.md#keep-the-workspaces-outside-your-project)
+(`validate`, `run` and `ci` end with exit code 2 when it does not), and `doctor` names
 what a run would refuse in the output folder, with the run's own words: a file AJX
 did not write under a name it writes, an attempt's folder without its `state.json`,
 attempts older than a changed file or setting, or another `ajx` at work there. It also says when a run
@@ -1093,8 +1095,9 @@ you need it no more. A folder there that lacks files of the saved one, or has fe
 A cleanup that is confirmed is not run again from the reports, unless the trial has a command now that this attempt never ran, or a
 `[[preflight]]` ran again since.
 In a copy of the trial folder (`cp -r`) nothing owed runs: the first place belongs to the folder it was copied from. A
-`file_exists` or `http` check runs no command, so it is asked without this. (With a `workspace_root` inside your project the first place
-lies in it as well, and tools that look above find your files there, as they did when the attempt was made: use one outside.) For a cleanup there is the other way as well:
+`file_exists` or `http` check runs no command, so it is asked without this. When the first
+place lies inside your project itself (an attempt of an older ajx: no new one starts there), ajx names no command to put the files back
+and runs nothing there. For a cleanup there is the other way as well:
 remove what the task made yourself, and repeat the command with `--cleaned-by-hand`.
 
 After such a cleanup ajx asks docker, and only asks: does it still have containers, networks or volumes of the project that

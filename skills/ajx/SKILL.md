@@ -153,11 +153,14 @@ user's folder. A link from one file or folder of the fixture to another
 the workspace; a link out of the fixture, or to a Python environment, becomes a
 copy. If AJX cannot make such a copy, the attempt
 stops before the worker starts. In a workspace that
-has no repository, git finds none, also when `trial.workspace_root` is inside
-one. That last part is a variable (`GIT_CEILING_DIRECTORIES`): with a wrapper
-runner that drops variables (`sudo`, `ssh`), keep `trial.workspace_root`
-outside every repository; `ajx validate` warns of it. `git push` still reaches the remote the repository
+has no repository, git finds none. `git push` still reaches the remote the repository
 names.
+Keep `trial.workspace_root` outside the user's project, as the default `/tmp` is: a
+tool that looks for its project in the folders above (`docker compose down -v`, `npm
+run`, `cargo`) would find the user's own. AJX starts no new attempt when it lies in
+the fixture, in a git repository, or in a folder that holds the trial or the fixture
+beside other files (exit 2; `validate` and `doctor` say so too). See
+[artifacts](references/artifacts.md#keep-the-workspaces-outside-your-project).
 Variables of the user's shell that hold a path into the fixture (`PYTHONPATH`,
 `NODE_PATH`, `XDG_CACHE_HOME`, `TMPDIR`, the project's `bin` on the `PATH`, `-I` in
 `CFLAGS`; direnv sets them) lead worker, setup, checks and cleanup to the same path in

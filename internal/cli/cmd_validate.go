@@ -8,6 +8,7 @@ import (
 
 	"github.com/royosherove/ajx/internal/advice"
 	"github.com/royosherove/ajx/internal/envcheck"
+	"github.com/royosherove/ajx/internal/runner"
 	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 	"github.com/royosherove/ajx/internal/wizard"
@@ -15,7 +16,7 @@ import (
 
 func cmdValidate(ns *Namespace) (int, error) {
 	r := newReport("validate", ns.Bool("json"))
-	code, err := validate(ns.Str("trial"), splitList(ns.Str("cells")), r)
+	code, err := validate(ns.Str("trial"), splitList(ns.Str("cells")), r, true)
 	if err != nil {
 		return code, err
 	}
@@ -25,10 +26,11 @@ func cmdValidate(ns *Namespace) (int, error) {
 	return code, nil
 }
 
-// Validate runs `ajx validate` and returns its lines and document.
+// Validate runs `ajx validate` and returns its lines and document, for a caller
+// that asks by itself where the attempts would start: it knows their output folder.
 func Validate(trial string, cells []string) ([]string, util.M, error) {
 	r := newReport("validate", true)
-	_, err := validate(trial, cells, r)
+	_, err := validate(trial, cells, r, false)
 	return r.lines, r.doc, err
 }
 
@@ -72,7 +74,7 @@ func taskWarnings(sp util.M) []string {
 // trialWarnings are the warnings about the trial as a whole, in the order
 // validate and the dry run print them.
 func trialWarnings(sp util.M, plan []spec.PlanItem) []string {
-	warnings := append(taskWarnings(sp), spec.StartingFileWarnings(sp)...)
+	warnings := append(append(taskWarnings(sp), spec.StartingFileWarnings(sp)...), runner.PreparedInside(sp, plan)...)
 	warnings = append(append(warnings, spec.CheckWarnings(sp)...), spec.BudgetWarnings(sp, plan)...)
 	warnings = append(append(warnings, spec.RunnerWarnings(sp, plan)...), spec.CellWarnings(sp, plan)...)
 	warnings = append(append(warnings, spec.LifetimeWarnings(sp, plan)...), spec.HTTPCheckWarnings(sp, plan)...)
@@ -81,7 +83,7 @@ func trialWarnings(sp util.M, plan []spec.PlanItem) []string {
 
 func runID(cell util.M, rep int) string { return fmt.Sprintf("%s-r%d", util.Str(cell["id"]), rep) }
 
-func validate(trial string, cells []string, r *report) (int, error) {
+func validate(trial string, cells []string, r *report, place bool) (int, error) {
 	sp, err := spec.Load(trial, spec.LoadOpts{})
 	if err != nil {
 		return 2, err
@@ -95,6 +97,9 @@ func validate(trial string, cells []string, r *report) (int, error) {
 		return 2, spec.Errorf("%s", strings.Join(problems, "; "))
 	}
 	var dropped []string
+	if inside := runner.RootProblem(sp, plan); inside != "" && place {
+		dropped = append(dropped, inside)
+	}
 	for _, item := range plan {
 		for _, problem := range spec.SettingProblems(sp, item.Cell) {
 			dropped = append(dropped, "cell "+util.Str(item.Cell["id"])+": "+problem)

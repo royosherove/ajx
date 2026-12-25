@@ -1,5 +1,6 @@
 """Trial file (trial.toml) loading, validation and plugin resolution."""
 
+import functools
 import json
 import os
 import random
@@ -10,7 +11,7 @@ import tomllib
 import urllib.parse
 from pathlib import Path
 
-from . import closed_folder, erroroutput, known_values, plugins, printed, shellchecks
+from . import closed_folder, erroroutput, known_values, plugins, printed, root_inside, shellchecks
 from .base import env_refs
 from .util import codex_home, env_name_matches, read_json, sha256_bytes, sha256_file
 
@@ -893,15 +894,21 @@ def runner_warnings(spec, plan):
     """Wrapper prefixes of which ajx cannot tell how they pass the worker's command on, or that may let git
     leave the workspace, and workspaces that stay open to other users, each with its cells."""
     planned, cells = {c["id"] for c, _ in plan}, {}
+    beside = functools.cache(lambda: root_inside.beside_files(spec))   # one look for all cells
     for c in spec["cells"]:
         prefix = wrapper_prefix(spec, c)
         if c["id"] not in planned:
             continue
         texts = [prefix.warning(), _token_warning(spec, c), _workspace_in_repository(spec)] if prefix else []
-        for text in filter(None, [*texts, closed_folder.warning(spec, c, environment_for(spec, c)),
+        for text in filter(None, [*texts, closed_folder.warning(spec, c, environment_for(spec, c)), beside() if root_inside.starts_here(spec, environment_for(spec, c)) else "",
                                    "" if environment_for(spec, c) else closed_folder.deeper(spec)]):
             cells.setdefault(text, []).append(c["id"])
     return [f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}: {text}" for text, ids in cells.items()]
+
+
+def root_problem(spec, plan):
+    """Why no new attempt of these cells may start: trial.workspace_root lies in the person's project (root_inside)."""
+    return root_inside.problem(spec) if any(root_inside.starts_here(spec, environment_for(spec, c)) for c, _ in plan) else ""
 
 
 def environment_for(spec, cell):

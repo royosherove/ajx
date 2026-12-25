@@ -1933,6 +1933,19 @@ func TestTheDemoCopyKeepsItsWorkspacesInItsOwnFolder(t *testing.T) {
 	}
 }
 
+// A restart stops the working run after this: what a start would refuse is asked before.
+func TestRunAgainInTheProjectIsRefusedBeforeAnythingStops(t *testing.T) {
+	d := newDemo(t, "0")
+	if err := os.Mkdir(filepath.Join(d.tmp, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range AgainModes {
+		if _, _, _, err := againPreflight(d.trial, mode, d.plan()); err == nil || !strings.Contains(err.Error(), "is inside the git repository "+d.tmp) {
+			t.Errorf("%s: %v", mode, err)
+		}
+	}
+}
+
 func TestTrialFileAndShort(t *testing.T) {
 	d := newDemo(t, "0")
 	if got, err := TrialFile(filepath.Dir(d.trial)); err != nil || got != d.trial {

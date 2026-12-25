@@ -121,7 +121,7 @@ func TestParityStopsAtATerminal(t *testing.T) {
 						os.WriteFile(filepath.Join(dir, name, "trial.toml"), []byte(`[trial]
 id = "t"
 product = "p"
-workspace_root = "`+filepath.Join(dir, "ws")+`"
+workspace_root = "`+filepath.Join(realpath(t.TempDir()), "ws")+`"
 [task]
 prompt_file = "task-prompt.md"
 [adapters.slow]
