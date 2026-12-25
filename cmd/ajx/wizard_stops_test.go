@@ -101,6 +101,7 @@ func TestWizardCountsOnlyAnswersOfAPerson(t *testing.T) {
 		at        string // the question of the act
 		code      string // -2: by SIGINT itself, which a shell shows as 130
 		written   bool
+		editor    bool // Ctrl-E at the task, and a Ctrl-C in there
 		manyLines bool // the first check has two lines
 	}{
 		"kill at Replace":                 {act: "stop TERM", at: review, code: "130"},
@@ -113,6 +114,7 @@ func TestWizardCountsOnlyAnswersOfAPerson(t *testing.T) {
 		"Ctrl-C at Replace":               {act: "\x03", at: review, code: "1"},
 		"kill at the first question":      {act: "stop TERM", at: "New AJX trial", code: "130"},
 		"a check of two lines":            {act: "stop TERM", at: next, code: "130", written: true, manyLines: true},
+		"Ctrl-C in the editor":            {act: "stop TERM", at: review, code: "130", editor: true},
 		"kill at the last menu":           {act: "stop TERM", at: next, code: "130", written: true},
 		"lines: kill at Replace":          {lineBased: true, act: "stop TERM", at: review, code: "-15"},
 		"lines: both signals, 5 ms":       {lineBased: true, act: "stop TERM 0.005 HUP", at: review},
@@ -142,16 +144,22 @@ func TestWizardCountsOnlyAnswersOfAPerson(t *testing.T) {
 			if c.at == "Product" || c.at == "New AJX trial" {
 				steps = [][2]string{{c.at, c.act}}
 			}
+			if c.editor {
+				at := [][2]string{{"What should the user", "\x05"}, {"in the editor", "\x03"}, {"What should the user", "\t"}, {"", "\t"}}
+				steps = append(append(append([][2]string{}, steps[:1]...), at...), steps[3:]...)
+			}
+			editor := filepath.Join(dir, "editor")
+			os.WriteFile(editor, []byte("#!/bin/sh\ntrap 'exit 0' INT\necho in the editor\nsleep 20 & wait\n"), 0o755)
 			plan, _ := json.Marshal(steps)
 			first := "test -s a_1.csv"
 			if c.manyLines {
-				first = "true\n" + first
+				first = "true\t\n" + first
 			}
 			cmd := exec.Command(py, "-I", "-c", atQuestions, string(plan), bin, "init", "t", "--wizard", "--force", "--product", "p",
 				"--harness", "kiro-cli", "--reporter", "kiro-cli", "--task", "T",
 				"--check", first, "--check", "file:b.csv", "--check-name", "first one", "--check-name", "second one")
 			cmd.Dir = dir
-			cmd.Env = []string{"HOME=" + dir, "PATH=" + testenv.SystemPath(), "TMPDIR=" + dir, "TERM=xterm-256color", "LANG=C.UTF-8"}
+			cmd.Env = []string{"HOME=" + dir, "PATH=" + testenv.SystemPath(), "TMPDIR=" + dir, "TERM=xterm-256color", "LANG=C.UTF-8", "EDITOR=" + editor}
 			if strings.HasPrefix(name, "dumb") {
 				cmd.Env = append(cmd.Env, "TERM=dumb") // the last one counts
 			} else if c.lineBased {
@@ -182,7 +190,7 @@ func TestWizardCountsOnlyAnswersOfAPerson(t *testing.T) {
 				}
 				return
 			}
-			if c.manyLines != strings.Contains(string(a), `run = "true\ntest -s a_1.csv"`) {
+			if c.manyLines != strings.Contains(string(a), `run = "true\t\ntest -s a_1.csv"`) {
 				t.Errorf("the first check changed\n%s", a)
 			}
 			if n := len(regexp.MustCompile(`(?m)^\[\[verify\]\]`).FindAll(a, -1)); n != 2 || !strings.Contains(string(a), `"second one"`) {

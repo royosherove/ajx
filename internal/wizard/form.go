@@ -10,8 +10,10 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -106,16 +108,26 @@ func (x IO) run(f *huh.Form) error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	f = x.apply(f.WithProgramOptions(tea.WithOutput(os.Stderr), tea.WithoutSignalHandler()))
+	// Ctrl-E opens an editor, and the form reads no message until it ends. A
+	// Ctrl-C typed there is for what runs in it, but reaches ajx too.
+	var editor atomic.Bool
+	f = x.apply(f.WithProgramOptions(tea.WithOutput(os.Stderr), tea.WithoutSignalHandler(), tea.WithFilter(func(_ tea.Model, m tea.Msg) tea.Msg {
+		editor.Store(fmt.Sprintf("%T", m) == "tea.execMsg")
+		return m
+	})))
 	done := make(chan error, 1)
 	go func() { done <- f.RunWithContext(ctx) }()
 	var err error
+wait:
 	select {
 	case err = <-done:
 	case <-ended:
 		fmt.Fprintln(cmp.Or[io.Writer](x.Out, os.Stdout)) // after the question's line
 		return ErrStopped
 	case sig := <-stops:
+		if sig == syscall.SIGINT && editor.Load() {
+			goto wait
+		}
 		util.NoteStop(sig)
 		cancel()
 		select { // the form puts the terminal back
@@ -406,8 +418,13 @@ func Ask(o *Options, x IO) error {
 		if strings.Contains(checkValue, "\n") { // a one-line field would join the lines into another command
 			field = huh.NewText().Title(title).Description(description + "\nEnter: new line · Tab: continue").Lines(4).Value(&checkValue).Validate(valid)
 		}
+		given := checkValue
 		if err := run(field); err != nil {
 			return err
+		}
+		// The fields turn a tab into spaces: a check that nobody edited stays as it was.
+		if strings.ContainsAny(given, "\t\r") && slices.Equal(strings.Fields(given), strings.Fields(checkValue)) {
+			checkValue = given
 		}
 	}
 	limits := []huh.Field{
