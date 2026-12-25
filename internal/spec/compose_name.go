@@ -61,7 +61,8 @@ func composeWarnings(sp, cell M, fixedNames func() (names, volumes []string)) (o
 		}
 	}
 	if _, volumes := fixedNames(); len(volumes) > 0 {
-		out = append(out, "a docker volume has a name of its own in "+strings.Join(volumes[:min(3, len(volumes))], ", ")+", so an attempt that starts it works on your own data. Give each attempt another one: write name: ${COMPOSE_PROJECT_NAME}_data, without `external: true`. If a variable in the name gets another value than yours in [env], all is well")
+		out = append(out, "a docker volume has a name of its own in "+strings.Join(volumes[1:min(4, len(volumes))], ", ")+", so an attempt that starts it works on your own data. Give each attempt another one, and keep yours: "+
+			"write name: \"${AJX_RUN_TOKEN:+${COMPOSE_PROJECT_NAME}_}"+volumes[0]+"\", without `external: true`, and so for each such volume. If a variable in the name gets another value than yours in [env], all is well")
 	}
 	if _, set := env[ComposeName]; set || fixture == "" {
 		return out
@@ -94,12 +95,13 @@ var (
 	topVolumes  = regexp.MustCompile(`(?m)^["']?volumes["']?[ \t]*:[ \t\r]*(?:#[^\n]*)?(?:\{|(?:\n[ \t\r]*)*\n[ \t]+[^- \t\r\n])[^\n]*(?:\n(?:[ \t\r][^\n]*)?)*`)
 	ownVolume   = regexp.MustCompile(`(?:^|[\s{,"'])(?:external["']?[ \t]*:[ \t]*["']?(?:[Tt]rue|TRUE|yes|on)\b|name["']?[ \t]*:(?:\$\{[^{}\n]*\}|[^\n#},])*)`)
 	endComment  = regexp.MustCompile(`[ \t]#[^\n]*`)
+	volumeName  = regexp.MustCompile(`(?m)name["']?[ \t]*:[ \t]*["']?([\w.-]+)["']?[ \t\r]*$`)
 	ofService   = regexp.MustCompile(`["']?\b(?:image|build|extends)["']?[ \t]*:`)
 )
 
 // fixedNames are the places that give a compose project a name of their own: files of settings and scripts, a compose file in a
 // subfolder (compose takes the folder's name), and the commands of the trial. Not how a command drops ajx's name: that has no end of spellings.
-// volumes: compose files with a volume that is the same for every project.
+// volumes: the name of a volume that is the same for every project, then the compose files with such a one.
 // shortcut: three folders down, no source code.
 func fixedNames(sp M) (found, volumes []string) {
 	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
@@ -121,8 +123,15 @@ func fixedNames(sp M) (found, volumes []string) {
 				if fixesName.MatchString(text) || rel != "" && (services || slices.Contains(ComposeIn(dir), path)) || topName.MatchString(text) && (services || topInclude.MatchString(text)) {
 					found = append(found, rel+e.Name())
 				}
-				if (topServices.MatchString(text) || strings.Contains(e.Name(), "compose")) && slices.ContainsFunc(ownVolume.FindAllString(endComment.ReplaceAllString(topVolumes.FindString(text), ""), -1), func(own string) bool { return !strings.Contains(own, ComposeName) }) {
-					volumes = append(volumes, rel+e.Name())
+				if topServices.MatchString(text) || strings.Contains(e.Name(), "compose") {
+					own := slices.DeleteFunc(ownVolume.FindAllString(endComment.ReplaceAllString(topVolumes.FindString(text), ""), -1), func(own string) bool { return strings.Contains(own, ComposeName) })
+					if len(own) > 0 {
+						if len(volumes) == 0 {
+							name := append(volumeName.FindStringSubmatch(strings.Join(own, "\n")), "", "<its name>")
+							volumes = append(volumes, name[1])
+						}
+						volumes = append(volumes, rel+e.Name())
+					}
 				}
 			}
 		}
