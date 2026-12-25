@@ -693,7 +693,7 @@ func (b *waysBack) pythons(sp M) {
 	}
 	within := func(path string) bool { return inside(Resolve(path), b.fixture) || inside(filepath.Clean(path), typed) }
 	own := func(venv string) bool { return linked[Resolve(venv)] || within(venv) }
-	leads := func(venv string) (at, whose string) { // where its editable install of the project leads, "" for none
+	leads := func(venv string) (at, copied string) { // where its editable install of the project leads, "" for none, and the name of another copy
 		if real := Resolve(venv); real == "/" || had[real] { // "/" where /bin is a link: that is /usr
 			return "", ""
 		} else {
@@ -705,14 +705,18 @@ func (b *waysBack) pythons(sp M) {
 			places = append(places, i.root)
 		}
 		if i := slices.IndexFunc(places, b.among); i >= 0 {
-			return imported(places[i]), "your source"
+			return imported(places[i]), ""
 		} else if i := slices.IndexFunc(made, b.copyOf); i >= 0 {
-			return made[i].root + ", another copy of your project " + made[i].name + " or one of the same name", "that one"
+			return made[i].root, made[i].name
 		}
 		return "", ""
 	}
 	look := func(venv, who, cure string) {
-		if at, whose := leads(venv); at != "" {
+		if at, copied := leads(venv); at != "" {
+			whose := "your source"
+			if copied != "" {
+				at, whose = at+", another copy of your project "+copied+" or one of the same name", "that one"
+			}
 			b.found = append(b.found, StartingFile{File: venv, Text: fmt.Sprintf("the %s has an editable install that leads to %s: a worker or a check "+
 				"that uses it can import %s, not the workspace's. %s", fmt.Sprintf(who, venv), at, whose, cure)})
 		}
@@ -834,7 +838,7 @@ func (b *waysBack) pythons(sp M) {
 	}
 	places = util.Uniq(places)
 	for _, venv := range places {
-		if isDir(filepath.Join(venv, "conda-meta")) { // it looks where pip installs for the user, too
+		if isDir(filepath.Join(venv, "conda-meta")) && isFile(filepath.Join(venv, "bin/python3")) { // it looks where pip installs for the user, too
 			named = append(named, filepath.Join(venv, "bin/python3"))
 		}
 	}
@@ -882,10 +886,9 @@ func (b *waysBack) pythons(sp M) {
 		look()
 	}
 	var known []string
-	workspaces := Resolve(util.S(util.Get(sp, "trial", "workspace_root")))
 	for _, venv := range places {
 		if !within(venv) {
-			if at, whose := leads(venv); at != "" && (whose == "your source" || !inside(Resolve(venv), workspaces)) { // not what an attempt made for itself
+			if at, copied := leads(venv); at != "" && (copied == "" || !inside(Resolve(venv), Resolve(at))) { // not what an attempt made in its own copy
 				known = append(known, venv)
 			}
 		}
@@ -1230,7 +1233,7 @@ func knownPlaces(project string, value func(string) string) (out []string) {
 	}
 	for _, dir := range []string{home, filepath.Dir(project)} {
 		for _, name := range []string{"env", "envs", "venv", "venvs", ".venv", ".venvs", "virtualenvs", ".virtualenvs"} {
-			out = append(append(out, filepath.Join(dir, name)), under(filepath.Join(dir, name))...)
+			out = append(append(out, filepath.Join("/", dir, name)), under(filepath.Join("/", dir, name))...)
 		}
 	}
 	out = append(out, under(value("WORKON_HOME"))...)

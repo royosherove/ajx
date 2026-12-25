@@ -388,7 +388,7 @@ class _WaysBack:
             return within(venv) or os.path.realpath(venv) in linked
 
         def leads(venv):
-            """Where its editable install of the project leads, and whose that is; "" for none."""
+            """Where its editable install of the project leads, "" for none, and the name of another copy."""
             if (real := os.path.realpath(venv)) == "/" or real in had:   # "/" where /bin is a link: that is /usr
                 return "", ""
             had.add(real)
@@ -396,11 +396,12 @@ class _WaysBack:
             at = imported(next(filter(self.among, _editable_places(venv) + site_links(venv) + [root for _, root in made]), ""))
             if not at:
                 name, root = next((i for i in made if self.copy_of(*i)), ("", ""))
-                return (f"{root}, another copy of your project {name} or one of the same name", "that one") if root else ("", "")
-            return at, "your source"
+                return root, name
+            return at, ""
 
         def look(venv, who, cure):
-            at, whose = leads(venv)
+            at, copied = leads(venv)
+            at, whose = (f"{at}, another copy of your project {copied} or one of the same name", "that one") if copied else (at, "your source")
             if at:
                 self.found.append(StartingFile(venv, (
                     f"the {who.format(venv)} has an editable install that leads to {at}: a worker or a check "
@@ -459,7 +460,7 @@ class _WaysBack:
         # With the person's own variables, which a command can have beside the declared ones.
         shown = {str([env.get(name) for name in ("CONDA_EXE", "HOME", "MAMBA_EXE", "PATH", "PYENV_ROOT", "WORKON_HOME")]): env for env, _ in asked + [(os.environ, False)] * bool(asked)}
         places = sorted({venv for env in shown.values() for venv in _known_places(self.fixture, env)}, key=os.fsencode)
-        named += [f"{venv}/bin/python3" for venv in places if os.path.isdir(f"{venv}/conda-meta")]   # it looks where pip installs for the user, too
+        named += [f"{venv}/bin/python3" for venv in places if os.path.isdir(f"{venv}/conda-meta") and os.path.isfile(f"{venv}/bin/python3")]   # it looks where pip installs for the user, too
         instead = ". If the task needs your project installed, install it in an environment among the starting files and use that one (the workspace then gets its own)"
         read = set()
         for env, users in shells:
@@ -482,9 +483,8 @@ class _WaysBack:
                     look(venv, "Python environment {}, whose programs are on your PATH,", "Take it off the PATH, or uninstall your project from it, before you start ajx" + instead)
         for call in later:
             look(*call)
-        workspaces = os.path.realpath(spec["trial"]["workspace_root"])
-        known = [venv for venv in places if not within(venv) and ((whose := leads(venv)[1]) == "your source"
-                 or whose and not _inside(os.path.realpath(venv), workspaces))]   # not what an attempt made for itself
+        known = [venv for venv in places if not within(venv) and (to := leads(venv))[0]
+                 and not (to[1] and _inside(os.path.realpath(venv), os.path.realpath(to[0])))]   # not what an attempt made in its own copy
         if known:
             more = f" and {len(known) - 5} more" if len(known) > 5 else ""
             self.found.append(StartingFile(known[0], (
