@@ -22,4 +22,4 @@ jobs:
           python-version: '3.13'
       - run: go test -count=1 ./...
       - if: always()
-        run: python -I -m unittest discover -s skills/ajx/tests -p 'test_o*.py'
+        run: python -I -m unittest discover -s skills/ajx/tests -p 'test_*.py'
