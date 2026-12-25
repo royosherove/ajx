@@ -204,7 +204,7 @@ func TestParityComposeFileThatCameLater(t *testing.T) {
 			args := []string{"run", trial, "--runs", "a-r1", "--stages", "verify,teardown,render"}
 			r := runCLI(t, which, dir, args...)
 			for _, line := range strings.Split(r.stderr, "\n") {
-				if strings.Contains(line, "mkdir -p") {
+				if strings.Contains(line, "mkdir -m 700 ") {
 					typed(t, which, dir, strings.TrimSpace(line))
 					r = runCLI(t, which, dir, args...)
 				}
