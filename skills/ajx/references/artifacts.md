@@ -411,7 +411,7 @@ the attempt's first workspace folder: the name that compose takes there when not
 - A volume with a `name:` of its own, or with `external: true`, is one volume for every project: what an attempt writes there it
   writes into your own data, also while your stack is down. `ajx validate`, `ajx doctor` and `ajx run` say so before a start. Write
   `name: ${COMPOSE_PROJECT_NAME}_pgdata`: your project `shop` keeps its volume when that is `shop_pgdata`, and each attempt gets
-  another one. With any other old name your own stack would start with an empty volume: then
+  another one. Without `external: true` your own `down -v` deletes it too. With any other old name your own stack would start with an empty volume: then
   write `name: ${PGDATA_VOLUME:-old_name}` and set `PGDATA_VOLUME` in `[env]`: then all attempts share that one.
 - While your own stack runs, a stack of the attempt cannot take the same port of this machine.
 - A full path in the `COMPOSE_FILE` of your shell that leads out of the starting files gets a warning: compose

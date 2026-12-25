@@ -62,7 +62,7 @@ _FIXES = re.compile(r"""(?:^|[^\w$])COMPOSE_PROJECT_NAME["']?[ \t]*(?:[:?+]{0,2}
 _TOP_NAME, _TOP_INCLUDE = (re.compile(rf"""^["']?{key}["']?[ \t]*:""", re.M) for key in ("name", "include"))
 _TOP_SERVICES = re.compile(r"""^["']?services["']?[ \t]*:[ \t\r]*(?:#.*)?(?:\{|(?:\n[ \t\r]*)*\n[ \t]+[^- \t\r\n])""", re.M)   # a list of services is of another tool
 _TOP_VOLUMES = re.compile(r"""^["']?volumes["']?[ \t]*:[ \t\r]*(?:#[^\n]*)?(?:\{|(?:\n[ \t\r]*)*\n[ \t]+[^- \t\r\n])[^\n]*(?:\n(?:[ \t\r][^\n]*)?)*""", re.M)
-_OWN_VOLUME = re.compile(r"""(?:^|[\s{,"'])(?:external["']?[ \t]*:[ \t]*["']?(?:[Tt]rue|TRUE|yes|on)\b|name["']?[ \t]*:(?:\$\{[^}\n]*\}|[^\n#},])*)""", re.A)
+_OWN_VOLUME = re.compile(r"""(?:^|[\s{,"'])(?:external["']?[ \t]*:[ \t]*["']?(?:[Tt]rue|TRUE|yes|on)\b|name["']?[ \t]*:(?:\$\{[^{}\n]*\}|[^\n#},])*)""", re.A)
 _END_COMMENT = re.compile(r"[ \t]#[^\n]*")
 _OF_SERVICE = re.compile(r"""["']?\b(?:image|build|extends)["']?[ \t]*:""", re.A)
 
@@ -90,7 +90,7 @@ def fixed_names(spec):
                     if _FIXES.search(text) or rel and (services or entry.path in root_inside.compose_in(folder)) \
                             or _TOP_NAME.search(text) and (services or _TOP_INCLUDE.search(text)):
                         found.append(rel + entry.name)
-                    block = _TOP_VOLUMES.search(text)
+                    block = ("compose" in entry.name or _TOP_SERVICES.search(text)) and _TOP_VOLUMES.search(text)
                     if block and any(NAME not in own for own in _OWN_VOLUME.findall(_END_COMMENT.sub("", block[0]))):
                         volumes.append(rel + entry.name)
     if fixture:

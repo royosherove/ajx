@@ -92,7 +92,7 @@ var (
 	topInclude  = regexp.MustCompile(`(?m)^["']?include["']?[ \t]*:`)
 	topServices = regexp.MustCompile(`(?m)^["']?services["']?[ \t]*:[ \t\r]*(?:#.*)?(?:\{|(?:\n[ \t\r]*)*\n[ \t]+[^- \t\r\n])`) // a list of services is of another tool
 	topVolumes  = regexp.MustCompile(`(?m)^["']?volumes["']?[ \t]*:[ \t\r]*(?:#[^\n]*)?(?:\{|(?:\n[ \t\r]*)*\n[ \t]+[^- \t\r\n])[^\n]*(?:\n(?:[ \t\r][^\n]*)?)*`)
-	ownVolume   = regexp.MustCompile(`(?:^|[\s{,"'])(?:external["']?[ \t]*:[ \t]*["']?(?:[Tt]rue|TRUE|yes|on)\b|name["']?[ \t]*:(?:\$\{[^}\n]*\}|[^\n#},])*)`)
+	ownVolume   = regexp.MustCompile(`(?:^|[\s{,"'])(?:external["']?[ \t]*:[ \t]*["']?(?:[Tt]rue|TRUE|yes|on)\b|name["']?[ \t]*:(?:\$\{[^{}\n]*\}|[^\n#},])*)`)
 	endComment  = regexp.MustCompile(`[ \t]#[^\n]*`)
 	ofService   = regexp.MustCompile(`["']?\b(?:image|build|extends)["']?[ \t]*:`)
 )
@@ -121,7 +121,7 @@ func fixedNames(sp M) (found, volumes []string) {
 				if fixesName.MatchString(text) || rel != "" && (services || slices.Contains(ComposeIn(dir), path)) || topName.MatchString(text) && (services || topInclude.MatchString(text)) {
 					found = append(found, rel+e.Name())
 				}
-				if slices.ContainsFunc(ownVolume.FindAllString(endComment.ReplaceAllString(topVolumes.FindString(text), ""), -1), func(own string) bool { return !strings.Contains(own, ComposeName) }) {
+				if (topServices.MatchString(text) || strings.Contains(e.Name(), "compose")) && slices.ContainsFunc(ownVolume.FindAllString(endComment.ReplaceAllString(topVolumes.FindString(text), ""), -1), func(own string) bool { return !strings.Contains(own, ComposeName) }) {
 					volumes = append(volumes, rel+e.Name())
 				}
 			}

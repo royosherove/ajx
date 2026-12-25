@@ -174,9 +174,11 @@ func TestParityVolumeOfThePerson(t *testing.T) {
 		}
 		diff(t, volumes, said[0], said[1])
 		put(t, dir+"fixture/compose.yml", web+"volumes:\n  data:\n")
+		put(t, dir+"fixture/values.yaml", volumes)                                                   // of another tool
+		put(t, dir+"fixture/odd.yml", web+"volumes:\n  a:\n    name: "+strings.Repeat("${", 100000)) // no hang
 		put(t, dir+"fixture/docker-compose.prod.yml", "services:\n  web:\n    restart: always\n"+volumes)
 		for _, which := range []string{"py", "go"} {
-			if r := runCLI(t, which, dir, "validate", dir+"trial.toml"); strings.Contains(r.stdout, "name of its own in docker-compose.prod.yml") != told {
+			if r := runCLI(t, which, dir, "validate", dir+"trial.toml"); strings.Contains(r.stdout, "name of its own in docker-compose.prod.yml, odd.yml, so") != told || strings.Contains(r.stdout, "values.yaml") {
 				t.Errorf("%s: an override file with %q: %s", which, volumes, r.stdout)
 			}
 		}
