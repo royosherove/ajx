@@ -1596,7 +1596,11 @@ func describe(e M) string {
 }
 
 func entryView(e M, texts map[int]any, replied map[int]bool) M {
-	view := M{"n": e["n"], "at": e["at"], "actor": e["actor"], "kind": e["kind"], "text": clip(describe(e), 600),
+	limit := 600
+	if strings.HasPrefix(util.S(e["summary"]), notStarted) { // it can hold a command
+		limit = 16384 // as much as logTail reads
+	}
+	view := M{"n": e["n"], "at": e["at"], "actor": e["actor"], "kind": e["kind"], "text": clip(describe(e), limit),
 		"reply_to": e["reply_to"]}
 	if util.Truthy(e["reply_to"]) && len(texts) > 0 {
 		rt, _ := intOf(e["reply_to"])
@@ -1651,6 +1655,7 @@ func snapshotOf(trial string, feedLimit int, skip map[int]bool, restarts *bool) 
 	// be shown with a journal cursor that predates that report.
 	journalProgress(trial, out, sp)
 	entries, _ = readEntries(trial, 0)
+	lastTries(runs, entries)
 	output := outputView(sp, out, runs)
 	_, same := againRuns(sp, out, "same-folder", entries)
 	_, fresh := againRuns(sp, out, "fresh-folder", entries)

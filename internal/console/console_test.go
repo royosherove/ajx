@@ -2016,6 +2016,40 @@ func attemptBytes(t *testing.T, dir string) string {
 // A button on one attempt acts on that attempt only: the page names the
 // exact command and every model call it can make, the server starts that
 // command, and the other attempt's files stay byte for byte the same.
+// The button of an attempt shows why its last try did not start, whole, until something newer happened.
+func TestARecoveryButtonSaysWhyItsLastTryDidNotStart(t *testing.T) {
+	const why = "did not start: demo-r1: put them back:\n  mkdir /a"
+	job := func(n int, run string) M {
+		return M{"n": n, "kind": "job_started", "job": "stages", "run": run, "stages": "teardown,render"}
+	}
+	end := func(n int, summary string) M {
+		return M{"n": n + 1, "at": "2026-01-02T00:00:05.000Z", "kind": "job_finished", "job": "stages", "job_n": n, "summary": summary}
+	}
+	for name, c := range map[string]struct {
+		entries []M
+		ran     string
+		want    any
+	}{
+		"refused":            {[]M{job(1, "demo-r1"), end(1, why)}, "2026-01-02T00:00:01.000Z", why},
+		"another attempt":    {[]M{job(1, "demo-r2"), end(1, why)}, "2026-01-02T00:00:01.000Z", nil},
+		"it ran":             {[]M{job(1, "demo-r1"), end(1, "finished")}, "2026-01-02T00:00:01.000Z", nil},
+		"a new try":          {[]M{job(1, "demo-r1"), end(1, why), job(3, "demo-r1")}, "2026-01-02T00:00:01.000Z", nil},
+		"it ran in a shell":  {[]M{job(1, "demo-r1"), end(1, why)}, "2026-01-02T00:00:09.000Z", nil},
+		"no start on record": {[]M{end(1, why)}, "2026-01-02T00:00:01.000Z", nil},
+	} {
+		runs := []M{{"id": "demo-r1", "stages": []any{M{"name": "teardown", "at": c.ran}}, "recovery": []any{M{"stages": "teardown,render"}, M{"stages": "extract,measure,render"}}}}
+		lastTries(runs, c.entries)
+		buttons := util.Maps(runs[0]["recovery"])
+		if got := util.Get(buttons[0], "last_try", "text"); got != c.want || buttons[1]["last_try"] != nil {
+			t.Errorf("%s: %v, want %v; the other button %v", name, got, c.want, buttons[1])
+		}
+	}
+	long := "did not start: " + strings.Repeat("x", 5000)
+	if got := util.S(entryView(end(1, long), nil, nil)["text"]); !strings.HasSuffix(got, long) {
+		t.Errorf("Activity cut it: %d", len(got))
+	}
+}
+
 func TestARecoveryButtonActsOnItsAttemptOnly(t *testing.T) {
 	ts := newTestServer(t, "0")
 	ts.set("trial", "repetitions", 2, 0)
@@ -2090,7 +2124,10 @@ func TestARefusedStartIsNotAFinishedRun(t *testing.T) {
 		{"", nil, "finished"},
 		{"[10:00:00] [demo-r1] stage prepare: running\nlocked: printed by a tool\n", 0, "finished"},
 		{"[10:00:00] [demo-r1] stage prepare: running\ncleanup unconfirmed: the worker may be alive\n", nil, "ended with an error: the worker may be alive"},
-		{"trial file error\n", 2, "did not start: the trial file has an error (see the log)"},
+		{"trial file error\n", 2, "did not start: ajx refused it (see the log)"},
+		{"trial file error: demo-r1: put them back:\n  mkdir /a && cp -a " + strings.Repeat("/long", 800) + " /a\nthen go on\n", 2,
+			"did not start: demo-r1: put them back:\n  mkdir /a && cp -a " + strings.Repeat("/long", 800) + " /a\nthen go on"},
+		{"locked: old words\n[10:00:00] [demo-r1] stage prepare: running\nall ok\n", nil, "finished"},
 		{"[10:00:00] [demo-r1] stage execute: running\najx: interrupted. Captured evidence is kept\n", 130, "was stopped; the evidence so far is kept"},
 	} {
 		os.MkdirAll(filepath.Join(StateDir(d.trial), "logs"), 0o755)

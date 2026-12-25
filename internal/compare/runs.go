@@ -28,7 +28,8 @@ type Run struct {
 
 	Product, ProductVersion                string
 	Harness, Model, Task, Checks, Reporter string
-	Asked                                  string // the model that was asked for: it counts where Model is not recorded
+	CheckCommands                          []string // the names of the recorded checks that run a command, or a plugin
+	Asked                                  string   // the model that was asked for: it counts where Model is not recorded
 	HarnessVersion, Settings               string
 	Profile, TimeLimit, Permissions        string
 	// Where the worker ran. Image is the image's name; see sameImage.
@@ -98,6 +99,9 @@ func ReadRun(dir string) Run {
 		for _, c := range util.Maps(checks) {
 			lines = append(lines, util.Compact(util.M{"name": c["name"], "type": c["type"], "definition": c["definition"],
 				"scope": c["scope"], "location": c["location"]}))
+			if c["type"] != "file_exists" && c["type"] != "http" {
+				r.CheckCommands = append(r.CheckCommands, text(c["name"]))
+			}
 		}
 		if len(lines) != len(checks) {
 			lines = append(lines, util.Compact(checks)) // entries that are not checks still tell two lists apart

@@ -700,7 +700,7 @@ _REFUSAL_LINE = re.compile(r"(trial file error|console|locked|stage refused|clea
 
 
 def _refusal(trial, log):
-    """Read a command's log: the reason ajx gave on its last line when it refused or failed (None when it did
+    """Read a command's log: the reason ajx gave at its end when it refused or failed (None when it did
     not), and whether an attempt was touched before that. A run that refuses at once and one that ends well can
     both be left without an exit code, so the code alone does not tell them apart."""
     lines = [line for line in _log_tail(trial, log) if line.strip()]
@@ -708,10 +708,12 @@ def _refusal(trial, log):
         return None, False
     with open(state_dir(trial) / "logs" / Path(str(log)).name, encoding="utf-8", errors="replace") as fh:
         touched = bool(_ATTEMPT_LINE.search(fh.read(16 << 20)))
+    for i in range(len(lines) - 1, -1, -1):
+        if _ATTEMPT_LINE.match(lines[i]):
+            break
+        if found := _REFUSAL_LINE.fullmatch(lines[i].strip()):   # a command to type stands on a line of its own
+            return "\n".join([found.group(2), *lines[i + 1:]]).strip(), touched
     last = lines[-1].strip()
-    found = _REFUSAL_LINE.fullmatch(last)
-    if found:
-        return found.group(2), touched
     # A program that broke ends with the error's own line; a run that only printed a traceback goes on after it.
     broke = "Traceback (most recent call last):" in lines and re.match(r"[A-Za-z_][\w.]*(Error|Exception)\b", last)
     return (last if broke else None), touched
@@ -728,18 +730,21 @@ def _verified_words(run):
     return outcome + (f" ({doubt})" if doubt else "")
 
 
+_NOT_STARTED = "did not start: "   # begins the summary of a command that ajx refused
+
+
 def _job_summary(trial, job, code, log=None):
     """What a finished command left behind, in words, rather than its exit code."""
     reason, touched = _refusal(trial, log)
     if code == 0:
         reason = None   # it ended well, whatever its last line looks like
     if reason and not touched:
-        return "did not start: " + _clip(reason, 1000)
+        return _NOT_STARTED + reason   # whole: a command that is cut does something else
     if not reason:
         if code in (130, -2):
             return "was stopped; the evidence so far is kept"
         if code == 2:
-            return "did not start: the trial file has an error (see the log)"
+            return _NOT_STARTED + "ajx refused it (see the log)"
         if code == 3:
             return "did not start: another ajx run holds this output folder"
     try:
@@ -758,6 +763,25 @@ def _job_summary(trial, job, code, log=None):
             "ended without cleaning up" if job != "report" and any(r["abandoned"] for r in runs) else
             "finished" if code in (0, None) or job == "report" else "finished with problems")
     return lead + ((". " if reason else ": ") + "; ".join(parts) if parts else "")
+
+
+def _last_tries(runs, entries):
+    """Put beside each button of an attempt why its last try did not start, until another command for the attempt begins or
+    its cleanup ran since."""
+    tries, asked = {}, {}
+    for e in entries:
+        if e.get("job") != "stages":
+            continue
+        if e.get("kind") == "job_started":
+            asked[e["n"]] = e
+            tries.pop(e.get("run"), None)
+        elif e.get("kind") == "job_finished" and e.get("job_n") in asked and str(e.get("summary")).startswith(_NOT_STARTED):
+            tries[asked[e["job_n"]].get("run")] = {"stages": asked[e["job_n"]].get("stages"), "at": e["at"], "text": e["summary"]}
+    for r in runs:
+        last = tries.get(r["id"])
+        for x in r["recovery"] if last else ():
+            if x["stages"] == last["stages"] and not any((s.get("at") or "") > last["at"] for s in r["stages"]):
+                x["last_try"] = {"at": last["at"], "text": last["text"]}
 
 
 def finish_job(trial, job_n, pid, exit_code=None, job=None, log=None):
@@ -1895,7 +1919,8 @@ def describe(e):
 
 def _entry_view(e, texts=None, replied=()):
     view = {"n": e.get("n"), "at": e.get("at"), "actor": e.get("actor"), "kind": e.get("kind"),
-            "text": _clip(describe(e), 600), "reply_to": e.get("reply_to")}
+            # one that did not start can hold a command: as much as _log_tail reads
+            "text": _clip(describe(e), 16384 if str(e.get("summary")).startswith(_NOT_STARTED) else 600), "reply_to": e.get("reply_to")}
     if e.get("reply_to") and texts:
         view["reply_to_text"] = _clip(texts.get(e["reply_to"]), 160) or None
     if e.get("kind") == "message":
@@ -1968,6 +1993,7 @@ def snapshot(trial, *, feed_limit=14, skip=(), restarting=None):
     runs = _runs(spec, out, feed_limit)
     journal_progress(trial, out, spec)
     entries, _ = read_entries(trial)
+    _last_tries(runs, entries)
     output = _output(spec, out, runs)
     output["run_again"] = {mode.replace("-", "_"): _again_runs(spec, out, mode, entries)[1] for mode in AGAIN_MODES}
     process = _process(trial, entries, job, out, ready, restarting)
