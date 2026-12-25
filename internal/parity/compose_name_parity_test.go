@@ -151,6 +151,40 @@ func TestParityFixedComposeName(t *testing.T) {
 	}
 }
 
+// TestParityVolumeOfThePerson: a volume with one name for every project is told, unless the name of the project is in it.
+func TestParityVolumeOfThePerson(t *testing.T) {
+	const web = "services:\n  web:\n    image: x\n    volumes: [\"data:/d\"]\n"
+	for volumes, told := range map[string]bool{
+		"volumes:\n  data:\n    name: shop_pgdata\n": true, "volumes: {data: {name: shop_pgdata}}\n": true, "volumes:\n  data:\n    external: true\n": true,
+		"volumes:\n  a:\n\n  # ours\n  data:\n    external:\n      name: shop\n": true, "volumes:\n  data:\n    name: ${COMPOSE_PROJECT_NAME}_pgdata\n": false,
+		"volumes:\n  data:\n    name: ${V:-shop}\n  b:\n": true, "volumes:\n  data:\nnetworks:\n  default:\n    name: shop\n    external: true\n": false,
+		"volumes:\n  data:\n    external: false\n": false, "": false, "volumes:\n  data:\n    external: \"True\"\n": true,
+		"volumes:\n  data:\n    name: shop  # was ${COMPOSE_PROJECT_NAME}_x\n": true, "volumes:\n  data:  # name: shop\n  db-name:\n    labels: {com.x.name: shop}\n": false,
+		"volumes: {a: {name: \"${COMPOSE_PROJECT_NAME}_a\"}, b: {name: shop}}\n": true, "volumes: {a: {name: \"${COMPOSE_PROJECT_NAME}_a\"}}\n": false,
+	} {
+		dir := printedTrial(t, "true", "true", "true", "")
+		put(t, dir+"fixture/compose.yml", web+volumes)
+		var said [2]string
+		for i, which := range []string{"py", "go"} {
+			r := runCLI(t, which, dir, "validate", dir+"trial.toml")
+			said[i] = strings.Join(regexp.MustCompile(`cell a: a docker volume has a name of its own in compose.yml.*`).FindAllString(r.stdout+r.stderr, -1), "\n")
+			if r.code != 0 || (said[i] != "") != told || strings.Contains(said[i], "shop") {
+				t.Errorf("%s %q: %q\n%s", which, volumes, said[i], r.stderr)
+			}
+		}
+		diff(t, volumes, said[0], said[1])
+		put(t, dir+"fixture/compose.yml", web+"volumes:\n  data:\n")
+		put(t, dir+"fixture/values.yaml", volumes)                                                   // of another tool
+		put(t, dir+"fixture/odd.yml", web+"volumes:\n  a:\n    name: "+strings.Repeat("${", 100000)) // no hang
+		put(t, dir+"fixture/docker-compose.prod.yml", "services:\n  web:\n    restart: always\n"+volumes)
+		for _, which := range []string{"py", "go"} {
+			if r := runCLI(t, which, dir, "validate", dir+"trial.toml"); strings.Contains(r.stdout, "name of its own in docker-compose.prod.yml, odd.yml, so") != told || strings.Contains(r.stdout, "values.yaml") {
+				t.Errorf("%s: an override file with %q: %s", which, volumes, r.stdout)
+			}
+		}
+	}
+}
+
 // TestParityComposeChecksOfAnOlderAttempt: where an older ajx ran the worker, validate, doctor and a run say
 // before the checks which project they reach. Where it only prepared the attempt, all commands have one name.
 func TestParityComposeChecksOfAnOlderAttempt(t *testing.T) {

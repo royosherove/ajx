@@ -29,7 +29,7 @@ func OwnCompose(sp, cell M, env map[string]string, workspace string) {
 }
 
 // composeWarnings tell what the person's shell and several compose folders do to the trial.
-func composeWarnings(sp, cell M, fixedNames func() []string) (out []string) {
+func composeWarnings(sp, cell M, fixedNames func() (names, volumes []string)) (out []string) {
 	auth, _ := AuthFor(sp, cell, "")
 	env := WorkerEnv(sp, cell, auth)
 	shell := func(name string) string {
@@ -51,7 +51,7 @@ func composeWarnings(sp, cell M, fixedNames func() []string) (out []string) {
 	}
 	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
 	if name, set := env[ComposeName]; !set || name != "" { // "": the person chose what is fixed
-		if fixes := fixedNames(); len(fixes) > 0 {
+		if fixes, _ := fixedNames(); len(fixes) > 0 {
 			gets, needs := "another name", "A command that needs your running stack does not find it: set "+ComposeName+" = \"<its name>\" in [env], and the whole trial works on that stack, its cleanup too. "
 			if set {
 				gets, needs = "the one in [env]", ""
@@ -59,6 +59,9 @@ func composeWarnings(sp, cell M, fixedNames func() []string) (out []string) {
 			out = append(out, "the name of a docker compose project is fixed in "+strings.Join(fixes[:min(3, len(fixes))], ", ")+". Every command gets "+gets+". A command that drops that (sudo without -E, "+
 				"a script or Makefile that sets its own, -p) reaches your own stack of the fixed name, and `down -v` deletes its data: write sudo -E, and set no name in the script. "+needs+"Else all is well")
 		}
+	}
+	if _, volumes := fixedNames(); len(volumes) > 0 {
+		out = append(out, "a docker volume has a name of its own in "+strings.Join(volumes[:min(3, len(volumes))], ", ")+", so an attempt that starts it works on your own data. Give each attempt another one: write name: ${COMPOSE_PROJECT_NAME}_data, without `external: true`. If a variable in the name gets another value than yours in [env], all is well")
 	}
 	if _, set := env[ComposeName]; set || fixture == "" {
 		return out
@@ -88,13 +91,17 @@ var (
 	topName     = regexp.MustCompile(`(?m)^["']?name["']?[ \t]*:`)
 	topInclude  = regexp.MustCompile(`(?m)^["']?include["']?[ \t]*:`)
 	topServices = regexp.MustCompile(`(?m)^["']?services["']?[ \t]*:[ \t\r]*(?:#.*)?(?:\{|(?:\n[ \t\r]*)*\n[ \t]+[^- \t\r\n])`) // a list of services is of another tool
+	topVolumes  = regexp.MustCompile(`(?m)^["']?volumes["']?[ \t]*:[ \t\r]*(?:#[^\n]*)?(?:\{|(?:\n[ \t\r]*)*\n[ \t]+[^- \t\r\n])[^\n]*(?:\n(?:[ \t\r][^\n]*)?)*`)
+	ownVolume   = regexp.MustCompile(`(?:^|[\s{,"'])(?:external["']?[ \t]*:[ \t]*["']?(?:[Tt]rue|TRUE|yes|on)\b|name["']?[ \t]*:(?:\$\{[^{}\n]*\}|[^\n#},])*)`)
+	endComment  = regexp.MustCompile(`[ \t]#[^\n]*`)
 	ofService   = regexp.MustCompile(`["']?\b(?:image|build|extends)["']?[ \t]*:`)
 )
 
 // fixedNames are the places that give a compose project a name of their own: files of settings and scripts, a compose file in a
 // subfolder (compose takes the folder's name), and the commands of the trial. Not how a command drops ajx's name: that has no end of spellings.
+// volumes: compose files with a volume that is the same for every project.
 // shortcut: three folders down, no source code.
-func fixedNames(sp M) (found []string) {
+func fixedNames(sp M) (found, volumes []string) {
 	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
 	leaveOut := FixtureLeavesOut(sp)
 	var look func(dir, rel string, depth int)
@@ -114,6 +121,9 @@ func fixedNames(sp M) (found []string) {
 				if fixesName.MatchString(text) || rel != "" && (services || slices.Contains(ComposeIn(dir), path)) || topName.MatchString(text) && (services || topInclude.MatchString(text)) {
 					found = append(found, rel+e.Name())
 				}
+				if (topServices.MatchString(text) || strings.Contains(e.Name(), "compose")) && slices.ContainsFunc(ownVolume.FindAllString(endComment.ReplaceAllString(topVolumes.FindString(text), ""), -1), func(own string) bool { return !strings.Contains(own, ComposeName) }) {
+					volumes = append(volumes, rel+e.Name())
+				}
 			}
 		}
 	}
@@ -122,8 +132,8 @@ func fixedNames(sp M) (found []string) {
 	}
 	for _, cmd := range slices.Concat(util.Maps(sp["setup"]), util.Maps(sp["preflight"]), util.Maps(sp["verify"]), util.Maps(sp["teardown"])) {
 		if fixesName.MatchString(hashLine.ReplaceAllString(util.S(cmd["run"]), "")) {
-			return append(found, "a command of the trial")
+			return append(found, "a command of the trial"), volumes
 		}
 	}
-	return found
+	return found, volumes
 }
