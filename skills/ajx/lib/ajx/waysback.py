@@ -131,6 +131,7 @@ class _WaysBack:
         self.called = {}    # see project_names
         self.naming = []    # the files that name the person's folder, and the path they name
         self.built, self.found = [], []
+        self.seen = lambda path, rel: None  # gets each file, for real_things
 
     def walk(self):
         self.visit(self.root, ".")
@@ -304,6 +305,7 @@ class _WaysBack:
 
     def names(self, path, rel, own=""):
         """A file that names the person's folder by its full path. own: a folder whose own paths say nothing."""
+        self.seen(path, rel)
         source = SOURCE_FILES.search(rel) and not self.links
         if not source and (not self.texts or PAST_FILES.search(rel)) or rel in self.told or any(f.file == rel for f in self.found):
             return

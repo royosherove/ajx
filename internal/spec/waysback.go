@@ -192,6 +192,7 @@ type waysBack struct {
 	called         map[string][]string // see projectNames
 	naming         [][2]string         // the files that name the person's folder, and the path they name
 	found          []StartingFile
+	seen           func(path, rel string) // gets each file, for RealThings
 }
 
 // look walks dir. The copy has what is behind a link as its own.
@@ -576,6 +577,9 @@ func (b *waysBack) own(thing, file, place, dir, note string) {
 
 // names: a file that names the person's folder by its full path. own: a folder whose own paths say nothing.
 func (b *waysBack) names(path, rel, own string) {
+	if b.seen != nil {
+		b.seen(path, rel)
+	}
 	source := sourceFiles.MatchString(rel) && len(b.links) == 0
 	if !source && (!b.texts || pastFiles.MatchString(rel)) || slices.Contains(b.told, rel) || slices.ContainsFunc(b.found, func(f StartingFile) bool { return f.File == rel }) {
 		return
