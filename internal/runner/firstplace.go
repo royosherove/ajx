@@ -199,20 +199,35 @@ func (r *Run) putBack(stages []string) (text string, asks, cleans bool) {
 	if files != "" {
 		why += "Look first: their first place is inside " + files + ". When a project of yours is among them, a command there can reach it too. "
 	}
-	return why + "Put them back at their first place with this command, then try again:\n  " + backCommand(saved, home) + "\n" +
+	return why + "Put them back at their first place with this command, then try again:\n  " + backCommand(saved, home, util.S(r.paths()["workspace_parent"])) + "\n" +
 		orByHand("ajx works there then, and leaves that folder to you.", byHand), asks, cleans
 }
 
-// backCommand puts the files back. It never writes into a folder that is there.
-func backCommand(saved, home string) string {
+// backCommand puts the files back, closed to other users of the machine from the first moment to
+// the last. It never writes into a folder that is there: another user can have made it. parent:
+// the folder of ajx that keeps others out, "" when there is none (see makeWorkspaceParent).
+func backCommand(saved, home, parent string) string {
 	quote, first := util.ShellQuote, ""
 	if st, err := os.Lstat(home); err == nil && st.Mode()&os.ModeSymlink != 0 { // by an older ajx that was killed
 		first = "rm " + quote(home) + " && "
 	} else if err == nil {
 		first = "mv " + quote(home) + " " + quote(freeName(home+".old-")) + " && "
 	}
-	first += "mkdir -p -m 700 " + quote(filepath.Dir(home)) + " && mkdir " + quote(home)
-	if !isDir(saved) {
+	above := ""
+	for dir := filepath.Dir(home); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		mode := "755"
+		if dir == parent {
+			if mode = "700"; util.CallersFolder(dir) {
+				break
+			}
+		} else if exists(dir) {
+			break
+		}
+		above = "mkdir -m " + mode + " " + quote(dir) + " && " + above
+	}
+	first += above + "mkdir -m 700 " + quote(home)
+	st, err := os.Stat(saved)
+	if err != nil || !st.IsDir() {
 		return first
 	}
 	sudo := ""
@@ -229,6 +244,9 @@ func backCommand(saved, home string) string {
 		}
 		return nil
 	})
+	if _, more := util.Admits(filepath.Dir(home)); parent == "" && more && st.Mode().Perm()&0o077 != 0 { // "cp -a saved/." would give its mode to the new folder
+		return first + " && " + sudo + "find " + quote(saved) + ` -mindepth 1 -maxdepth 1 -exec sh -c 'cp -a "$@" "$0"' ` + quote(home) + "/ {} +"
+	}
 	return first + " && " + sudo + "cp -a " + quote(saved) + "/. " + quote(home) + "/"
 }
 
