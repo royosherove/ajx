@@ -66,6 +66,7 @@ func TestParityMovedSignIn(t *testing.T) {
 		{name: "killed after it went over another name and a new sign-in", act: `mv "$OWN" "$CODEX_HOME/b.json"; rm "$CODEX_HOME/auth.json"`, kill: true,
 			then: `echo '{"auth_mode":"chatgpt","tokens":{"refresh_token":"NEW"},"last_refresh":"2099-01-02T00:00:00Z"}' > "$OWN"`},
 		{name: "keep the workspace", act: `mv "$OWN" auth.json`, more: []string{"--keep-workspace"}},
+		{name: "keep the workspace by stages", act: `mv "$OWN" auth.json`, more: []string{"--stages", "prepare,execute", "--keep-workspace"}},
 		{name: "by stages", act: `mv "$OWN" auth.json`, more: []string{"--stages", "prepare,execute"}},
 		{name: "killed after it went over the copy", act: `mv -f "$OWN" "$CODEX_HOME/auth.json"`, kill: true},
 		{name: "killed after it went into the workspace", act: `mv "$OWN" n.txt`, kill: true},
@@ -243,16 +244,30 @@ config = "clean"
 				}
 				code, out := ajx(which, c.more...)
 				look("the run", out, code, !c.kill && c.more == nil)
+				if strings.Contains(strings.Join(c.more, " "), "--keep-workspace") && !c.stays {
+					for _, again := range [][]string{nil, {"--stages", "verify"}, {"--stages", "render"}, {"--keep-workspace"}, {"--stages", "archive,render"}} {
+						if again != nil {
+							if again[len(again)-1] != "render" { // the note went and the sign-in is not back
+								_ = os.Remove(note)
+							}
+							code, out = ajx(which, again...)
+						}
+						state, _ := os.ReadFile(at("repo/t/ajx-reports/p/t/runs/c-r1/state.json"))
+						if code == 0 || !strings.Contains(string(state), `"workspace_kept": true`) { // 2: verify is refused after the cleanup
+							t.Errorf("a kept attempt without its sign-in, %v: exit %d\n%s", again, code, out)
+						}
+					}
+				}
 				if c.kill { // the stand-in goes on without ajx: wait for its end
 					time.Sleep(300 * time.Millisecond)
 				}
 				if c.then != "" {
 					person(c.then)
 				}
-				next := map[string]string{"py": "go", "go": "py"}[which]
+				next, kept := map[string]string{"py": "go", "go": "py"}[which], strings.Contains(strings.Join(c.more, " "), "--keep-workspace")
 				for _, cli := range []string{next, which} {
 					var more []string
-					if c.unread || c.alike { // look opened it
+					if c.unread || c.alike || kept && c.stays { // look opened it; a kept one is put away only when told
 						more = []string{"--stages", "archive,render"}
 					}
 					code, out = ajx(cli, more...)
@@ -261,7 +276,14 @@ config = "clean"
 				if !c.stays { // the person looks, puts it back and deletes the note
 					person(`cd "` + dir + `"; f=$(grep -rl MADE-UP ws home | head -1); [ -L "$(dirname "$OWN")" ] && rm "$(dirname "$OWN")"
 						mkdir -p "$(dirname "$OWN")"; cp "$f" "$OWN.x"; rm -f "$OWN"; mv "$OWN.x" "$OWN"; find ws -type f -exec grep -q MADE-UP {} \; -delete; rm "` + note + `"`)
-					_, out = ajx(next)
+					var more []string
+					if kept { // it stays, and only an order puts it away
+						if code, out := ajx(next); code != 0 || !strings.Contains(out, "stays as it is") {
+							t.Errorf("a kept workspace after the person looked: exit %d\n%s", code, out)
+						}
+						more = []string{"--stages", "archive,render"}
+					}
+					_, out = ajx(next, more...)
 					if data, _ := os.ReadFile(at("repo/t/ajx-reports/p/t/runs/c-r1/state.json")); !strings.Contains(string(data), `"archived"`) {
 						t.Errorf("after the person looked: not archived\n%s", out)
 					}
