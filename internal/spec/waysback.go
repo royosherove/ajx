@@ -805,7 +805,7 @@ func (b *waysBack) pythons(sp M) {
 				get := func(name string) string {
 					if name == "AJX_TRIAL_DIR" {
 						return filepath.Dir(util.S(sp["path"]))
-					} else if value := valueOf(sh, name); !otherVars[name] && !within(value) { // what leads into the project leads into the workspace there
+					} else if value := valueOf(sh, name); value != "" && !otherVars[name] && !within(value) { // what leads into the project leads into the workspace there
 						return value
 					}
 					return ""
@@ -814,7 +814,7 @@ func (b *waysBack) pythons(sp M) {
 				use(run, text, "a command of the trial", get)
 				for _, file := range filesRun(b.fixture, text) {
 					raw := lineComment.ReplaceAllString(smallText(file), "$1")
-					if len(raw) > 1<<20 || strings.Contains(raw, "\x00") || isVenv(filepath.Dir(filepath.Dir(file))) { // an environment's own programs name it
+					if len(raw) > 1<<18 || strings.Contains(raw, "\x00") || isVenv(filepath.Dir(filepath.Dir(file))) { // an environment's own programs name it
 						continue
 					}
 					text, _ := withValues(raw, get, set)
@@ -1142,13 +1142,15 @@ func condaNames(text string) []string {
 	var out []string
 	for _, m := range condaLine.FindAllStringSubmatch(text, -1) {
 		for _, name := range condaName.FindAllStringSubmatch(m[1], -1) {
-			if condaRun.MatchString(m[1]) {
+			if condaRun.MatchString(m[1]) && !slices.Contains(out, unquoted.Replace(name[1])) {
 				out = append(out, unquoted.Replace(name[1]))
 			}
 		}
 	}
 	for _, m := range activated.FindAllStringSubmatch(text, -1) {
-		out = append(out, unquoted.Replace(m[1]))
+		if name := unquoted.Replace(m[1]); !slices.Contains(out, name) {
+			out = append(out, name)
+		}
 	}
 	return out
 }

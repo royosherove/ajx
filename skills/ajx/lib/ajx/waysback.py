@@ -451,7 +451,7 @@ class _WaysBack:
                     use(run, text, "a command of the trial", env)
                     for file in _files_run(self.fixture, text):
                         raw = LINE_COMMENT.sub(r"\1", small_text(file))
-                        if len(raw) <= 1 << 20 and "\0" not in raw and not is_venv(os.path.dirname(os.path.dirname(file))):   # an environment's own programs name it
+                        if len(raw) <= 1 << 18 and "\0" not in raw and not is_venv(os.path.dirname(os.path.dirname(file))):   # an environment's own programs name it
                             use(raw, _with_values(raw, env, own_vars)[0], f"{file.removeprefix(self.fixture + '/')}, which a command of the trial runs,", env)
         instead = ". If the task needs your project installed, install it in an environment among the starting files and use that one (the workspace then gets its own)"
         read = set()
@@ -729,7 +729,7 @@ def _files_run(root, command):
 def _conda_names(text):
     """The environments that conda, mamba or micromamba is told to use in text: a name or a path."""
     lines = [line for line in CONDA_LINE.findall(text) if re.search(r"(?:^|[ \t])run(?:[ \t]|$)", line)]
-    return [_unquoted(name) for name in [name for line in lines for name in CONDA_NAME.findall(line)] + ACTIVATED.findall(text)]
+    return list(dict.fromkeys(_unquoted(name) for name in [name for line in lines for name in CONDA_NAME.findall(line)] + ACTIVATED.findall(text)))
 
 
 def _conda_places(name, home):
