@@ -94,8 +94,23 @@ func (r *WrapperRunner) ShowsOnly() string {
 	words := util.Strings(r.Conf["prefix"])
 	for i, word := range words {
 		mounts := strings.Contains(word, "{workspace}") && (strings.Contains(word, "{workspace}:") || givesView.MatchString(word) || i > 0 && givesView.MatchString(words[i-1]))
-		if mounts || sandboxes[filepath.Base(word)] {
+		if name := filepath.Base(word); mounts || sandboxes[name] || name == "devcontainer" {
 			return word
+		}
+	}
+	return ""
+}
+
+// MayShowOnly is a program in the prefix that ajx does not know and that is
+// given the workspace, "" for none: it can be a script that mounts it.
+func (r *WrapperRunner) MayShowOnly() string {
+	program := ""
+	for i, word := range util.Strings(r.Conf["prefix"]) {
+		name := filepath.Base(word)
+		if known := keepsApart[name] || onlyStarts[name] || joinsArgs[name] || shellNames[name]; !known && (i == 0 || strings.Contains(word, "/") && !strings.Contains(word, "{workspace}")) {
+			program = word
+		} else if program != "" && strings.Contains(word, "{workspace}") {
+			return program
 		}
 	}
 	return ""

@@ -89,20 +89,26 @@ class Outside:
         """Lets a package find what the project has beside the links to it: with a copy at the link's place it did, and outside
         it finds what was installed above it, which no link leads to. The packages of the project come last, after all that
         was copied."""
-        own, seen = os.path.join(self.shared, "node_modules"), set()
+        own = os.path.join(self.shared, "node_modules")
         if os.path.lexists(own):
             return
-        for _, path, _ in sorted(links, key=lambda link: os.fsencode(link[2])):
-            folder = os.path.realpath(os.path.dirname(path)) if os.path.isdir(path) else ""
-            while folder and _inside(folder, self.workspace) and folder not in seen:
+        folders = [os.path.realpath(os.path.dirname(path)) for _, path, _ in sorted(links, key=lambda link: os.fsencode(link[2])) if os.path.isdir(path)]
+        for packages in (True, False):
+            self.beside([folder for folder in folders if ("/node_modules/" in folder + "/") == packages], own)
+
+    def beside(self, folders, own):
+        """Links in own what is installed at folders and above them: what is near before what is at the top."""
+        seen = set()
+        for folder in folders:   # it grows
+            if _inside(folder, self.workspace) and folder not in seen:
                 seen.add(folder)
+                folders.append(os.path.dirname(folder))
                 source = os.path.join(folder, "node_modules")
                 for name in _packages_in(source):
                     place = os.path.join(own, name)
                     if not os.path.lexists(place):
                         os.makedirs(os.path.dirname(place), exist_ok=True)
                         os.symlink(os.path.relpath(os.path.join(source, name), os.path.dirname(place)), place)
-                folder = os.path.dirname(folder)
 
     def neighbours(self):
         """Puts a package beside those that it has beside it outside, when they were copied too: pnpm gives each package
@@ -283,15 +289,23 @@ def leads_back(spec, workspace, next, places, was=""):
     if was or not os.path.isdir(shared):
         return waysback.leads_back(spec, workspace, next, was)
     out, looked = [waysback.leads_back(spec, workspace, next, shared)], set()
+    fixture, own = spec["task"].get("fixture_dir"), (os.path.realpath(workspace), shared)
     for place, of in places or ():
         at = os.path.join(shared, of)
-        if not os.path.isdir(at):   # a file: with what lies beside it
-            at = os.path.dirname(at)
-        if at in looked or "/node_modules/" in f"/{place}" or not os.path.isdir(at):
+        if at in looked or "/node_modules/" in f"/{place}" or not fixture:
             continue
-        looked.add(at)
-        if why := waysback.leads_back(spec, at, next, workspace):
-            out.append(f"behind the link {place}: {why}")
+        look = waysback._WaysBack(fixture, at, True, lambda folder, names: (), "")
+        look.its_own = lambda real: any(_inside(real, folder) for folder in own)
+        if not os.path.isdir(at):   # a file: alone, by the name that it has in the workspace
+            look.names(at, place)
+            behind = ""
+        else:
+            looked.add(at)
+            look.walk()
+            behind = f"behind the link {place}: "
+        why = [f.text for f in look.found if f.early or f.stops and next != "setup" and (next != "teardown" or not waysback.SOURCE_FILES.search(f.file))]
+        if why:
+            out.append(behind + "; ".join(why))
     return "; ".join(dict.fromkeys(filter(None, out)))
 
 

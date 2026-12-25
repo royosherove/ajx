@@ -31,7 +31,7 @@ func TestWhatSeveralLinksLeadToIsOne(t *testing.T) {
 	if err := json.Unmarshal(data, &shared); err != nil {
 		t.Fatal(err)
 	}
-	if len(shared.Cases) != 24 {
+	if len(shared.Cases) != 28 {
 		t.Fatalf("%d cases", len(shared.Cases))
 	}
 	for _, c := range shared.Cases {

@@ -264,6 +264,50 @@
    "worker": "true",
    "check": ".venv/bin/python3 -c 1",
    "kept": "test \"$(ls ../../../../../../ws | wc -l)\" = 0"
+  },
+  {
+   "setup": "true",
+   "error": "",
+   "stays": false,
+   "outcome": "succeeded",
+   "name": "a settings file beside a linked package that was built in place",
+   "make": "mkdir -p proj/a/node_modules proj/b lib/build && echo 1 > set.json && printf 'CMAKE_HOME_DIRECTORY:INTERNAL=%s/lib\\nCMAKE_CACHEFILE_DIR:INTERNAL=%s/lib/build\\n' \"$PWD\" \"$PWD\" > lib/build/CMakeCache.txt && ln -s ../../../lib proj/a/node_modules/lib && ln -s ../../set.json proj/a/set.json && ln -s ../../set.json proj/b/set.json",
+   "worker": "echo 2 > a/set.json",
+   "check": "grep 2 b/set.json",
+   "kept": ""
+  },
+  {
+   "setup": "true",
+   "error": "a/go.mod in the workspace names ",
+   "stays": false,
+   "outcome": "",
+   "name": "a shared file that leads back under the name of its link",
+   "make": "mkdir -p proj/a proj/b proj/core o && printf 'module m\\nreplace c => %s/core\\n' \"$PWD/proj\" > o/base.mod && ln -s ../../o/base.mod proj/a/go.mod && ln -s ../../o/base.mod proj/b/go.mod",
+   "worker": "touch started",
+   "check": "true",
+   "kept": ""
+  },
+  {
+   "setup": "true",
+   "error": "",
+   "stays": false,
+   "outcome": "succeeded",
+   "name": "a shared folder that names another in full and workspaces in the project",
+   "make": "mkdir -p proj/a proj/b proj/.runs/ws g h && ln -s proj/.runs/ws ws && echo 1 > h/f && echo 'module g' > g/go.mod && for p in a b; do ln -s ../../g proj/$p/g && ln -s ../../h proj/$p/h; done",
+   "worker": "printf 'module g\\nreplace h => %s\\n' \"$(cd -P b/h && pwd)\" > a/g/go.mod",
+   "check": "grep replace b/g/go.mod",
+   "kept": ""
+  },
+  {
+   "setup": "true",
+   "error": "",
+   "stays": false,
+   "outcome": "succeeded",
+   "name": "a package finds the version beside its link before the one at the top",
+   "make": "mkdir -p proj/a/node_modules/re proj/b proj/c proj/node_modules/re m/kit m/aaa && echo 18 > proj/a/node_modules/re/f && echo 17 > proj/node_modules/re/f && ln -s ../../../m/kit proj/a/node_modules/kit && ln -s ../../m/aaa proj/b/aaa && ln -s ../../m/aaa proj/c/aaa",
+   "worker": "true",
+   "check": "cd -P a/node_modules/kit && while test ! -e node_modules/re/f; do test \"$PWD\" != / && cd .. || exit 1; done; grep 18 node_modules/re/f",
+   "kept": ""
   }
  ]
 }

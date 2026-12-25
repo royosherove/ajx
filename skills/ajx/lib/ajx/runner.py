@@ -2254,6 +2254,10 @@ class Run(held_sign_in.Holder):
             raise RuntimeError(f"several links in the starting files lead to one place outside them, and the runner ({shows_only}) can hide that "
                                "from the worker: ajx keeps it beside the workspace, not in it. Put it among the starting files, or let only one "
                                "link lead there; no [[setup]] and no worker was started")
+        may_show_only = getattr(self.runner, "may_show_only", lambda: "")()
+        if may_show_only and os.path.isdir(shared_links.shared_folder(paths["workspace"])):
+            self.log(f"[{self.run_id}] several links in the starting files lead to one place outside them, which lies beside the workspace. If the runner "
+                     f"({may_show_only}) shows the worker the workspace alone, these links lead nowhere there: let it show {{workspace}}-shared too")
         if why := shared_links.leads_back(self.spec, paths["workspace"], "setup", self.state.get("shared_links")):
             raise RuntimeError(f"{why}; no [[setup]] and no worker was started")
         ctx = self.ctx()

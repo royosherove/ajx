@@ -123,13 +123,29 @@ func (c *ownCopy) fallback(lead []startingLink) error {
 	if _, err := os.Lstat(own); err == nil {
 		return nil
 	}
-	seen := map[string]bool{}
+	var packages, others []string
 	for _, l := range lead {
-		if !isDir(l.to) {
+		if dir := Resolve(filepath.Dir(l.to)); !isDir(l.to) {
 			continue
+		} else if strings.Contains(dir+"/", "/node_modules/") {
+			packages = append(packages, dir)
+		} else {
+			others = append(others, dir)
 		}
-		for dir := Resolve(filepath.Dir(l.to)); inside(dir, c.workspace) && !seen[dir]; dir = filepath.Dir(dir) {
+	}
+	if err := c.beside(packages, own); err != nil {
+		return err
+	}
+	return c.beside(others, own)
+}
+
+// beside links in own what is installed at dirs and above them: what is near before what is at the top.
+func (c *ownCopy) beside(dirs []string, own string) error {
+	seen := map[string]bool{}
+	for ; len(dirs) > 0; dirs = dirs[1:] {
+		if dir := dirs[0]; inside(dir, c.workspace) && !seen[dir] {
 			seen[dir] = true
+			dirs = append(dirs, filepath.Dir(dir))
 			from := filepath.Join(dir, "node_modules")
 			for _, name := range packagesIn(from) {
 				place := filepath.Join(own, name)
@@ -410,14 +426,30 @@ func SharedLeadsBack(sp M, workspace, next string, places []SharedPlace, was str
 	looked := map[string]bool{}
 	for _, p := range places {
 		at := filepath.Join(shared, p[1])
-		if !isDir(at) { // a file: with what lies beside it
-			at = filepath.Dir(at)
+		if looked[at] || strings.Contains("/"+p[0], "/node_modules/") {
+			continue
 		}
-		if looked[at] || strings.Contains("/"+p[0], "/node_modules/") || !isDir(at) {
+		if !isDir(at) { // a file: alone, by the name that it has in the workspace
+			add(fileLeadsBack(sp, at, p[0], next, workspace, shared), "")
 			continue
 		}
 		looked[at] = true
 		add(LeadsBack(sp, at, next, workspace, shared), p[0])
+	}
+	return strings.Join(out, "; ")
+}
+
+// fileLeadsBack is LeadsBack for one file, whose name in the workspace is name.
+func fileLeadsBack(sp M, path, name, next string, own ...string) string {
+	if next != "worker" && next != "check" {
+		return "" // where a tool only takes source from
+	}
+	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
+	b := waysBack{fixture: Resolve(fixture), typed: fixture, root: own[0], copied: true, was: own}
+	b.names(path, name, "")
+	var out []string
+	for _, f := range b.found {
+		out = append(out, f.Text)
 	}
 	return strings.Join(out, "; ")
 }

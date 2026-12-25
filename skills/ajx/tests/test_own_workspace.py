@@ -134,8 +134,12 @@ class OwnWorkspaceTests(unittest.TestCase):
             argv = DockerRunner({"image": "i"}).wrap(["x"], {"workspace": str(self.root / "ws"), "spec": {"path": str(self.root / "t.toml")}}, {})
             self.assertEqual(f"{shared}:{shared}" in argv, there, argv)
         for prefix, word in ((["nice", "-n", "5"], ""), (["ssh", "h", "cd {workspace} &&"], ""), (["env", "ROOT={workspace}"], ""), (["env", "-C", "{workspace}"], ""), (["docker", "exec", "-v", "{workspace}:/w"], "{workspace}:/w"), (["/usr/bin/bwrap", "--dev", "/dev"], "/usr/bin/bwrap"),
-                             (["box", "--bind={workspace}"], "--bind={workspace}")):
+                             (["box", "--bind={workspace}"], "--bind={workspace}"), (["devcontainer", "exec", "--workspace-folder", "{workspace}"], "devcontainer"),
+                             (["/x/box.sh", "{workspace}"], "")):
             self.assertEqual(WrapperRunner({"prefix": prefix}).shows_only(), word)
+        for prefix, word in ((["/x/box.sh", "{workspace}"], "/x/box.sh"), (["nice", "/x/box.sh", "{workspace}"], "/x/box.sh"), (["/x/box.sh"], ""),
+                             (["env", "-C", "{workspace}"], ""), (["ssh", "h", "cd {workspace} &&"], "")):
+            self.assertEqual(WrapperRunner({"prefix": prefix}).may_show_only(), word)
 
     def test_a_dependency_list_in_a_read_only_folder_is_settled(self):
         """A folder that nobody may write in, as a package manager leaves it, does not stop the copy."""

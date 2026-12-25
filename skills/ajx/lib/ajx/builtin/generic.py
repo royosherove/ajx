@@ -31,7 +31,7 @@ from ..plugins import names as plugin_names, register
 from ..shared_links import shared_as, shared_folder
 from .codex import codex_account
 from ..util import check_stop, child_env, context_shell, fill_all, docker_client_words, end_of, now, one_line, run_shell, say, whole, write_json
-from ..wrapper_prefix import SANDBOXES, Prefix
+from ..wrapper_prefix import APART, JOINS, ONLY_STARTS, SANDBOXES, SHELLS, Prefix
 
 
 # ----------------------------------------------------------------------------- auth
@@ -705,9 +705,21 @@ class WrapperRunner(Runner):
         """The word of the prefix that can give the worker a view of the workspace without what lies beside it, "" for none."""
         words = [str(word) for word in self.conf.get("prefix") or []]
         for i, word in enumerate(words):
-            if os.path.basename(word) in SANDBOXES or "{workspace}" in word and (
+            if os.path.basename(word) in SANDBOXES | {"devcontainer"} or "{workspace}" in word and (
                     "{workspace}:" in word or _GIVES_VIEW.search(word) or i and _GIVES_VIEW.search(words[i - 1])):
                 return word
+        return ""
+
+    def may_show_only(self):
+        """A program in the prefix that ajx does not know and that is given the workspace, "" for none: it can be a script that
+        mounts it."""
+        program = ""
+        for i, word in enumerate(str(word) for word in self.conf.get("prefix") or []):
+            known = os.path.basename(word) in APART | ONLY_STARTS | JOINS | SHELLS
+            if not known and (i == 0 or "/" in word and "{workspace}" not in word):
+                program = word
+            elif program and "{workspace}" in word:
+                return program
         return ""
 
     def wrap(self, argv, ctx, env):

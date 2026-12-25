@@ -941,6 +941,10 @@ func (r *Run) stagePrepare() error {
 		return runtimeErr("several links in the starting files lead to one place outside them, and the runner (%s) can hide that from the worker: "+
 			"ajx keeps it beside the workspace, not in it. Put it among the starting files, or let only one link lead there; no [[setup]] and no worker was started", box.ShowsOnly())
 	}
+	if box, ok := r.Runner.(interface{ MayShowOnly() string }); ok && isDir(util.SharedLinks(workspace)) && box.MayShowOnly() != "" {
+		r.Log(fmt.Sprintf("[%s] several links in the starting files lead to one place outside them, which lies beside the workspace. If the runner (%s) shows "+
+			"the worker the workspace alone, these links lead nowhere there: let it show %s too", r.RunID, box.MayShowOnly(), util.SharedLinks("{workspace}")))
+	}
 	if why := spec.SharedLeadsBack(r.Spec, workspace, "setup", r.sharedPlaces("shared_links"), ""); why != "" {
 		return runtimeErr("%s; no [[setup]] and no worker was started", why)
 	}

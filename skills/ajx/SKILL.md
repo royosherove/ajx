@@ -156,7 +156,8 @@ in two packages, a shared settings file), it is one for the worker too: while th
 outside lies in a folder beside the workspace (`<workspace>-shared`), and each link leads there. So a change
 through one link is seen through all. In the reports each link's place has a copy of its own. A
 `file_exists` check with `**` counts such a file once. A wrapper runner that can show the worker the workspace alone
-(`bwrap`, or a prefix that mounts `{workspace}`) stops there: put the folder among the starting files. If AJX cannot make such a copy, the attempt
+(`bwrap`, `devcontainer`, or a prefix that mounts `{workspace}`) stops there: put the folder among the starting files. With a
+script of your own that is given `{workspace}`, AJX prints a line: let it show `{workspace}-shared` too. If AJX cannot make such a copy, the attempt
 stops before the worker starts. In a workspace that
 has no repository, git finds none, also when `trial.workspace_root` is inside
 one. That last part is a variable (`GIT_CEILING_DIRECTORIES`): with a wrapper
