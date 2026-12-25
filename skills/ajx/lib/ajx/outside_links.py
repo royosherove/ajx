@@ -6,11 +6,10 @@ through one is not seen through the other. ajx says so before a worker starts, a
 import os
 import re
 import stat
-import subprocess
 import time
 
 from . import spec as specmod
-from .owncopy import is_venv
+from .owncopy import ask_git, git_dir_of, hooks_in, hooks_path, is_venv
 from .spec import _inside
 from .waysback import PAST_FILES
 
@@ -19,7 +18,6 @@ _CACHES = re.compile(r"(?:^|/)(?:\.vite|\.parcel-cache|\.coverage)\Z")   # more 
 _PYTHON = re.compile(r"(?:^|/)(?:bin|Scripts)/python[0-9.]*\Z")
 _IN_GIT = re.compile(r"120000 (?:blob )?([0-9a-f]+)[^\t]*\t(.+)\Z", re.S)   # of ls-files and ls-tree
 _NAMED = 3   # so many are named, the rest is counted
-_BRANCHES = 200   # the newest, of the local ones and of the remote ones: under 1 s where each has 300 files of its own
 
 
 class _LinksOut:
@@ -101,49 +99,97 @@ def warnings(spec):
         cure = "" if any(is_venv(path) or os.path.isfile(path) and os.stat(path).st_mode & 0o111 for _, path, _ in group) else " To have one, put that place in the project and let the links lead to it there."
         shared.append(f"starting files: links lead to one place outside your project ({first[2]}): {', '.join(_first_of([link[0] for link in group]))}. "
                       f"Each gets its own copy in the workspace: what is changed through one is not seen through the other.{cure}")
+    hooks, unseen = [], {}   # unseen: why, and the repositories
     for rel, top in links.repos:
-        told = set()
-        for name, text, branch in _full_links_in_git(top):
-            if name in told or not (os.path.isdir(text) or os.path.isfile(text)) or not os.access(text, os.W_OK):
-                continue   # not W_OK: the worker cannot change it either
+        told, (in_git, why), gitdir = set(), _full_links_in_git(top), git_dir_of(top)
+        if why:
+            unseen.setdefault(why, []).append(top)
+        place = hooks_path(gitdir)[0]
+        if place and os.path.isdir(place) and _changeable(place) and place not in hooks and not hooks_in(place, gitdir, links.fixture)[0]:
+            hooks.append(place)
+        for name, text, branch in in_git:
+            if name in told or not _changeable(text):
+                continue
             path = os.path.join(top, name)
             env, programs = os.path.split(os.path.dirname(path))
             if programs in _PROGRAMS and is_venv(env) or branch and _PYTHON.search(name):
                 continue
             told.add(name)
             when = "In the workspace it leads to a copy, but after `git reset --hard` or `git checkout .` in it"
-            if branch:
+            if branch.startswith("refs/tags/"):
+                when = f"It is in the tag {branch.removeprefix('refs/tags/')}: after `git checkout` of that tag in the workspace"
+            elif branch == "refs/stash":
+                when = "It is in the stash: after `git stash pop` in the workspace"
+            elif branch:
                 when = f"It is on the branch {branch}: after `git checkout` or `git merge` of that branch in the workspace"
             elif not os.path.islink(path) or os.readlink(path) != text:
                 when = "Your folder does not have it now, but after `git reset --hard` or `git checkout .` in the workspace"
             tracked.append(f"starting files: git tracks the link {os.path.join(rel, name)} with a full path ({text}). {when} the link leads to your own files, "
                            "and the worker can change them. Make it a relative link and commit that, or take it out of git.")
-    return [text if i < _NAMED else f"starting files: {text} of these links" for kind in (shared, tracked) for i, text in enumerate(_first_of(kind))]
+    out = [text if i < _NAMED else f"starting files: {text} of these links" for kind in (shared, tracked) for i, text in enumerate(_first_of(kind))]
+    for why, (words, way_out) in _UNSEEN.items():
+        if why in unseen:
+            out.append(f"starting files: ajx could not look for all links with a full path in the git repository {', '.join(_first_of(unseen[why]))}: {words}. "
+                       f"When the worker checks such a link out, it leads to your own files, and the worker can change them. {way_out}")
+    if hooks and not any("core.hooksPath" in str(step.get("run")) for step in spec.get("setup") or ()):   # the way out
+        out.append(f"starting files: git takes its hooks from {', '.join(_first_of(hooks))} (core.hooksPath), outside the workspace. A worker that installs or changes a hook writes there, "
+                   "and it then runs for you too. With `git config core.hooksPath .git/hooks` in [[setup]] the workspace has hooks of its own.")
+    return out
+
+
+_UNSEEN = {   # and the way out
+    "owner": ("it belongs to another user, and git does not read it for you", "If you trust it, add it to safe.directory in your git settings."),
+    "time": ("it has so much that 20 seconds were not enough", "A clone made with `git clone --single-branch --no-tags` has less."),
+    "unread": ("some of its branches, tags or stashes are not here in full, as in a partial clone", "Take a full clone as the starting files."),
+}
+
+
+def _changeable(path):
+    """It is there, and the person, so the worker too, can change it."""
+    return (os.path.isdir(path) or os.path.isfile(path)) and os.access(path, os.W_OK)
 
 
 def _full_links_in_git(top):
-    """The links with a full path that the index of the repository at top or its HEAD holds, then those of its branches:
-    (name, text, branch). Tags, the stash and older commits are not looked at, nor what a partial clone has not fetched."""
-    found, branches, pairs, last, until = [], {}, [], "", time.monotonic() + 20   # found: with the object that holds the text
+    """The links with a full path that the index of the repository at top or its HEAD holds, then those of its branches, tags
+    and stashes: (name, text, the branch, refs/tags/... or refs/stash). Older commits are not looked at. And what kept ajx
+    from seeing them all: "" or a key of _UNSEEN."""
+    found, branches, pairs, last = [], {}, [], ""   # found: with the object that holds the text
+    until, problems = time.monotonic() + 20, []
+
+    def ask(given, *args, optional=False):
+        said, problem = ask_git(top, until, given, *args)
+        if problem and not (optional and problem == "unread"):
+            problems.append(problem)
+        return said
 
     def add(listed, branch):
         found.extend((m[2], m[1], branch) for m in map(_IN_GIT.match, listed.split("\0")) if m)
-    add(_ask_git(top, until, "", "ls-files", "-s", "-z"), "")
-    add(_ask_git(top, until, "", "ls-tree", "-r", "-z", "HEAD"), "")
-    for kind in (["--branches"], ["--exclude=*/HEAD", "--remotes"]):
-        for line in _ask_git(top, until, "", "-c", "log.showSignature=false", "-c", "i18n.logOutputEncoding=UTF-8", "log", "--ignore-missing", "--no-walk", f"--max-count={_BRANCHES}",
-                             "--format=%T %S", *kind).split("\n"):
-            tree, known, name = line.partition(" ")
-            if not known or tree in branches:
+    add(ask("", "ls-files", "-s", "-z"), "")
+    if problems and problems[0] != "time":   # unread: git finds no repository here, in the workspace neither
+        return [], problems[0].removesuffix("unread")
+    add(ask("", "ls-tree", "-r", "-z", "HEAD", optional=True), "")   # before the first commit there is none
+    kinds = [("%T %S", "--no-walk", "--branches", "--exclude=*/HEAD", "--remotes"), ("%T refs/tags/%S", "--no-walk", "--tags"),
+             ("%T refs/stash %P", "-g", "refs/stash")]
+    for form, *kind in kinds:
+        listed = ask("", "-c", "log.showSignature=false", "-c", "i18n.logOutputEncoding=UTF-8", "log", "--ignore-missing",
+                     f"--format={form}", *kind, "--", optional="-g" in kind)   # there may be no stash
+        for line in listed.split("\n"):
+            words = line.split()
+            if len(words) < 2:
                 continue
-            branches[tree] = name.removeprefix("refs/heads/").removeprefix("refs/remotes/")
+            if len(words) == 5:   # `git stash -u` keeps the files that git did not track in a third parent
+                kinds.append(("%T refs/stash", "--no-walk", words[4]))
+            tree = words[0]
+            if tree in branches:
+                continue
+            branches[tree] = words[1]
             if last:
                 pairs.append(f"{last} {tree}\n")
             else:
-                add(_ask_git(top, until, "", "ls-tree", "-r", "-z", tree), branches[tree])
+                add(ask("", "ls-tree", "-r", "-z", tree), branches[tree])
             last = tree
     for at in range(0, len(pairs), 10):   # what each has that the one before it has not, ten at a time: it can be much
-        parts, name = _ask_git(top, until, "".join(pairs[at:at + 10]), "diff-tree", "--stdin", "-r", "-z", "--no-renames").split("\0"), ""
+        parts, name = ask("".join(pairs[at:at + 10]), "diff-tree", "--stdin", "-r", "-z", "--no-renames").split("\0"), ""
         for start, path in zip(parts[::2], parts[1::2]):
             *begun, about = start.split("\n")   # the pairs that begin here, and what changed
             if begun:
@@ -151,34 +197,21 @@ def _full_links_in_git(top):
             about = about.split()
             if len(about) == 5 and about[1] == "120000":
                 add(f"120000 {about[3]}\t{path}", name)
-    if not found:
-        return []
-    texts, out = os.fsencode(_ask_git(top, time.monotonic() + 20, "".join(f"{link[1]}\n" for link in found), "cat-file", "--batch")), []
-    at = 0
-    for name, text, branch in found:
-        end = texts.find(b"\n", at) + 1 or len(texts)
+    until, out, at = time.monotonic() + 20, [], 0
+    texts = os.fsencode(ask("".join(f"{link[1]}\n" for link in found), "cat-file", "--batch")) if found else b""
+    for name, object_id, branch in found:
+        end, text = texts.find(b"\n", at) + 1 or len(texts), ""
         about, at = texts[at:end].split(), end
-        if len(about) == 3 and about[0] == text.encode():
+        if len(about) == 3 and about[0] == object_id.encode():
             if (stop := at + int(about[2])) < len(texts):
                 text, at = os.fsdecode(texts[at:stop]), stop + 1
         elif not branch and os.path.islink(os.path.join(top, name)):   # git does not have it here, the folder has
             text = os.readlink(os.path.join(top, name))
         if os.path.isabs(text):
             out.append((name, text, branch))
-    return out
-
-
-def _ask_git(top, until, given, *args):
-    """What a git command that only reads prints in the repository at top. It fetches nothing for a partial clone."""
-    env = {k: v for k, v in os.environ.items() if not re.fullmatch("GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)", k)}   # a hook's
-    env |= {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none", "GIT_CEILING_DIRECTORIES": os.path.dirname(top)}
-    try:
-        return os.fsdecode(subprocess.run(["git", "-c", "core.fsmonitor=false", *args], cwd=top, env=env, input=given.encode(), capture_output=True,
-                                          timeout=max(0, until - time.monotonic())).stdout)
-    except subprocess.TimeoutExpired as slow:
-        return os.fsdecode(slow.stdout or b"")
-    except OSError:
-        return ""
+        elif not text:
+            problems.append("unread")
+    return out, problems[0] if problems else ""
 
 
 def link_copies(spec):

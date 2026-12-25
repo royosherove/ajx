@@ -32,6 +32,7 @@ class OutsideLinksTests(unittest.TestCase):
                     f'fixture_dir = "../proj"\n[[setup]]\nrun = {json.dumps(case["setup"])}\n[[verify]]\nname = "c"\nrun = {json.dumps(case["check"])}\n'
                     f'[adapters.sh1]\nversion = ["true"]\nexecute = ["/bin/sh", "-c", {json.dumps(case["worker"])}]\n[[cells]]\nid = "a"\nharness = "sh1"\n')
                 self.spec = specmod.load(self.root / "trial/trial.toml")
+                os.environ.update(case.get("env", {}))
                 warned = outside_links.warnings(self.spec)
                 self.assertEqual(len(warned), len(case["warn"]), warned)
                 for text, want in zip(warned, case["warn"]):

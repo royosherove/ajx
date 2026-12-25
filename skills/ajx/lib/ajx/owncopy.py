@@ -10,6 +10,8 @@ import os
 import re
 import shutil
 import stat
+import subprocess
+import time
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
@@ -66,6 +68,7 @@ class _OwnCopy:
                     continue
                 with _unsafe(src):  # a .git folder, a bare repository
                     self.settle_git(src, dst, None, moved=False)
+                    self.own_hooks(src, dst, os.path.dirname(dst))
                 # Below it: the repositories of submodules, also those not checked out, and worktrees that a tool
                 # keeps there.
                 todo += [(os.path.realpath(f"{src}/{entry.name}"), entry.path, self.linked) for entry in os.scandir(dst)
@@ -76,7 +79,9 @@ class _OwnCopy:
                 if entry.name == ".git" and not entry.is_dir():
                     if self.rest:
                         with _unsafe(source):
+                            gitdir = git_dir_of(src)
                             self.git_file(src, dst)
+                            self.own_hooks(gitdir, git_dir_of(dst), dst)
                 elif os.path.islink(source):
                     if not self.relink(source, entry.path) and entry.is_dir():
                         target = os.path.realpath(source)
@@ -153,44 +158,40 @@ class _OwnCopy:
             self.settle_git(gitdir, file, "..", moved=True)  # its own config.worktree
         self.settle_git(common, base, worktree, moved=True)
 
+    def own_hooks(self, gitdir, dst, top):
+        """Makes core.hooksPath in dst, the copy of the repository gitdir with its files in top, lead to the workspace's own
+        folder. Git says what the setting is: it can stand in any file. A hooks folder that is elsewhere stays
+        (outside_links.warnings)."""
+        place, origin = hooks_path(dst)
+        what, rel = hooks_in(place, gitdir, self.fixture) if place else ("", "")
+        if not what or _inside(os.path.realpath(place), self.workspace):
+            return
+        common = _git_common(dst)
+        own = {"git": common, "fixture": self.workspace, "checkout": top}[what] + rel
+        if what == "checkout" and not os.path.isdir(own) and os.path.isdir(place):
+            # Not in this checkout: the hooks still run, from a copy that git does not list.
+            _hooks_folder(place, own, rel, os.path.join(common, "info", "exclude"))
+        if not _inside(os.path.realpath(origin), self.workspace):   # the person's own file: a setting that comes after it
+            origin = os.path.join(dst, "config.worktree")
+            if not os.path.isfile(origin):
+                origin = os.path.join(common, "config")
+            _rewrite(origin, (_read(origin) if os.path.isfile(origin) else "") + "\n[core]\n\thooksPath = x\n")
+        ask_git(dst, time.monotonic() + 20, "", "config", "-f", origin, "--replace-all", "core.hooksPath", own)
+
     def settle_git(self, src, dst, worktree, moved):
-        """Makes the settings of dst, the copy of the repository src, describe the copy: its files and hooks are
+        """Makes the settings of dst, the copy of the repository src, describe the copy: its files are
         in the workspace, and an object store it borrows from is still found. moved: dst has another place in the
         workspace than src has in the fixture, and its files are in worktree (seen from dst). Where no setting
         leads elsewhere, as in a normal clone, nothing is written."""
-        names = ["config", "config.worktree"]
-        for name in names:   # and the files beside them that they take settings from
+        for name in ("config", "config.worktree"):
             path = os.path.join(dst, name)
             if not os.path.exists(path):
                 continue
             text = _read(path)
-            for more in map(os.path.normpath, _INCLUDE.findall(text)):
-                if more not in names and not os.path.isabs(more) and not more.startswith("..") and os.path.isfile(os.path.join(dst, more)):
-                    names.append(more)
-
             def change(key, value):
                 if key == "bare":
                     return "false" if moved and value.lower() != "false" else None
-                if key == "hookspath" and (m := _QUOTED.match(value)):
-                    value = m[1] or m[2] or ""   # what stands behind it is a comment
                 value = value.strip('"')
-                if key == "hookspath":
-                    if value.startswith("~/"):
-                        value = os.path.expanduser(value)
-                    if not os.path.isabs(value):
-                        return None
-                    for place in (os.path.normpath(value), os.path.realpath(value)):  # it, or the way to it, may be a link
-                        if _inside(place, src):
-                            return _quoted_path(dst + place[len(src):])
-                        if _inside(place, self.fixture):
-                            return _quoted_path(self.workspace + place[len(self.fixture):])
-                        if top := _checkout_of(place, src):   # the main checkout, seen from a worktree
-                            own = os.path.normpath(os.path.join(dst, worktree if moved else "..")) + place[len(top):]
-                            if not os.path.isdir(own) and os.path.isdir(place):
-                                # Not in this checkout: the hooks still run, from a copy that git does not list.
-                                _hooks_folder(place, own, place[len(top):], os.path.join(dst, "info", "exclude"))
-                            return _quoted_path(own)
-                    return None
                 place, to = os.path.normpath(os.path.join(dst, value)), worktree
                 if not moved:
                     to = (os.path.relpath(self.workspace + place[len(self.fixture):], dst)
@@ -468,14 +469,8 @@ def is_venv(folder):
 
 
 _SECTION = re.compile(r"^\ufeff?[ \t]*\[([^\]\n]*)\]", re.M)
-_QUOTED = re.compile(r'(?:"([^"\\]*)"|([^"#;\\]*?))[ \t]*(?:[#;].*)?\Z', re.S)
-_INCLUDE = re.compile(r'^[ \t]*(?:\[include[^\]\n]*\][ \t]*)?path[ \t]*=[ \t]*"?([^"\r\n]+?)"?[ \t\r]*$', re.I | re.M)
-_CORE = re.compile(r"^(\ufeff?[ \t]*(?:\[[^\]\n]*\][ \t]*)?)(worktree|bare|hooksPath)[ \t]*(?:=((?:\\\r?\n|\\.|[^\\\n])*))?$",
+_CORE = re.compile(r"^(\ufeff?[ \t]*(?:\[[^\]\n]*\][ \t]*)?)(worktree|bare)[ \t]*(?:=((?:\\\r?\n|\\.|[^\\\n])*))?$",
                    re.I | re.M | re.A)
-
-
-def _quoted_path(path):
-    return f'"{path}"' if "#" in path or ";" in path else path
 
 
 def _hooks_folder(place, own, name, exclude):
@@ -497,21 +492,57 @@ def _git_common(gitdir):
     return _resolve_from(gitdir, _read(f"{gitdir}/commondir").strip()) if os.path.isfile(f"{gitdir}/commondir") else gitdir
 
 
-def _checkout_of(place, src):
-    """The folder around place that the repository src has its files in, a worktree's too; "" for none."""
-    top = place
-    while top != os.path.dirname(top):
-        repo = os.path.join(top, ".git")
-        if os.path.isfile(repo) and os.access(repo, os.R_OK):
-            repo = _resolve_from(top, _read(repo).removeprefix("gitdir:").strip())
-        if os.path.isdir(repo):
-            return top if _git_common(os.path.realpath(repo)) == _git_common(src) else ""
-        top = os.path.dirname(top)
-    return ""
+def git_dir_of(top):
+    """The folder of the repository that has its files in top, "" for none."""
+    repo = os.path.join(top, ".git")
+    if os.path.isfile(repo) and os.access(repo, os.R_OK):
+        repo = _resolve_from(top, _read(repo).removeprefix("gitdir:").strip())
+    return os.path.realpath(repo) if os.path.isdir(repo) else ""
+
+
+def ask_git(top, until, given, *args):
+    """What a git command prints in the repository at top, and what kept it from its end: "" for nothing, "owner", "time" or
+    "unread". It fetches nothing for a partial clone."""
+    env = {k: v for k, v in os.environ.items() if not re.fullmatch("GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)", k)}   # a hook's
+    env |= {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none", "GIT_CEILING_DIRECTORIES": os.path.dirname(top), "LC_ALL": "C"}
+    try:
+        done = subprocess.run(["git", "-c", "core.fsmonitor=false", *args], cwd=top, env=env, input=given.encode(), capture_output=True,
+                              timeout=max(0, until - time.monotonic()))
+    except subprocess.TimeoutExpired as slow:
+        return os.fsdecode(slow.stdout or b""), "time"
+    except OSError:
+        return "", "unread"
+    foreign = b"dubious ownership" in done.stderr or b"unsafe repository" in done.stderr
+    return os.fsdecode(done.stdout), "owner" if foreign else "unread" if done.returncode or b"error: " in done.stderr else ""   # diff-tree goes on without a tree that is not here
+
+
+def hooks_path(gitdir):
+    """The full path that git takes core.hooksPath for in the repository gitdir, "" for none, and the file that sets it."""
+    if not gitdir:
+        return "", ""
+    said, _ = ask_git(gitdir, time.monotonic() + 20, "", f"--git-dir={gitdir}", "config", "--show-origin", "-z", "--path", "--get", "core.hooksPath")
+    origin, _, place = said.removesuffix("\0").partition("\0")
+    return (os.path.normpath(place), origin.removeprefix("file:")) if os.path.isabs(place) else ("", "")
+
+
+def hooks_in(place, gitdir, fixture):
+    """In what the hooks folder place of the repository gitdir lies that the workspace has a copy of: "git", the repository;
+    "fixture"; "checkout", a folder that the repository has its files in, a worktree's too. And the path in it."""
+    common = _git_common(gitdir)
+    for path in (place, os.path.realpath(place)):   # the folder, or the way to it, may be a link
+        for what, folder in (("git", common), ("fixture", fixture)):
+            if _inside(path, folder):
+                return what, path[len(folder):]
+        top = path
+        while top != os.path.dirname(top) and not git_dir_of(top):
+            top = os.path.dirname(top)
+        if (repo := git_dir_of(top)) and _git_common(repo) == common:
+            return "checkout", path[len(top):]
+    return "", ""
 
 
 def _settle_core(text, change):
-    """Gives core.worktree, core.bare and core.hooksPath in the text of a git config the values that change(key, value)
+    """Gives core.worktree and core.bare in the text of a git config the values that change(key, value)
     returns; None leaves one as it is."""
     def settle(m):
         sections = _SECTION.findall(text[:m.end(1)])
