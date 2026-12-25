@@ -659,10 +659,18 @@ func urllibProxy(req *http.Request) (*url.URL, error) {
 	if proxy == "" || urllibBypass(req.URL.Host, proxies) {
 		return nil, nil
 	}
+	written := proxy
 	if !strings.Contains(proxy, "://") {
 		proxy = "http://" + proxy
 	}
-	return url.Parse(proxy)
+	name := ""
+	for variable, value := range util.Environ() {
+		if value == written && strings.EqualFold(variable, req.URL.Scheme+"_proxy") {
+			name = max(name, variable) // the lowercase one, which wins
+		}
+	}
+	parsed, err := url.Parse(proxy)
+	return util.ReadProxy(name, parsed, err)
 }
 
 // NoteURL notes the values that a url's ${VAR} references bring.
@@ -675,6 +683,10 @@ func NoteURL(written string) {
 // whyFailed says what went wrong. The error's own text can repeat any piece of
 // the url, cut at any place, so for a url with a variable it is not used.
 func whyFailed(written string, err error) string {
+	var proxy util.ProxyUnread
+	if errors.As(err, &proxy) {
+		return proxy.Error()
+	}
 	if len(plugin.EnvRefs(written)) == 0 {
 		return pyErrorText(err)
 	}
