@@ -73,7 +73,7 @@ var (
 
 	// A package of Yarn's Plug'n'Play in a cache outside the project, and the commands that look all of them up anew.
 	pnpPlace = regexp.MustCompile(`"packageLocation": *"((?:\.\./)+(?:[^"/]+/)*?)[^"/]*\.zip/`)
-	pnpCure  = regexp.MustCompile(`(?m)\byarn[\w.-]*(?:[ \t]+(?:--cwd[ \t]+\S+|-\S+|workspaces))*[ \t]+(?:install|add|up|dedupe|focus)(?:[\s;&|)}>'"]|$)|(?:^|[;&|({'"]|\b(?:corepack|then|do|else|env|exec|time|node)[ \t])[ \t]*(?:\w+=\S*[ \t]+)*(?:[\w./-]*/)?yarn[\w.-]*(?:[ \t]+--[a-gi-uw-z]\S*)*[ \t]*(?:$|[;&|)}#>'"\r]|\d>)`)
+	pnpCure  = regexp.MustCompile(`(?m)\byarn(?:[@-]?[\d.]+)?(?:\.c?js)?(?:[ \t]+(?:--cwd[ \t]+[^\s-]\S*|-\S+|workspaces|workspace[ \t]+[^\s-]\S*))*[ \t]+(?:install|add|up|remove|rebuild|dedupe|focus)(?:[\s;&|)}>'"]|$)|(?:^|[;&({]|\|\||[ \t]-\w*c[ \t]+['"]|\b(?:corepack|npx(?:[ \t]+-y)?|then|do|else|env|exec|command|sudo|nohup|time|node)[ \t])[ \t]*(?:\w+=\S*[ \t]+)*(?:[\w./-]*/)?yarn(?:[@-]?[\d.]+)?(?:\.c?js)?(?:[ \t]+(?:--cwd[ \t]+[^\s-]\S*|--[a-gi-uw-z]\S*))*[ \t]*(?:$|[;&|)}#>'"\r]|\d>)`)
 )
 
 const (
@@ -361,7 +361,7 @@ func madeAt(place, rel string) string {
 // venvMadeAt is madeAt for the Python environment dir, which names its place in its activate script.
 func venvMadeAt(dir, rel string) string {
 	for _, m := range venvAssign.FindAllStringSubmatch(smallText(filepath.Join(dir, "bin", "activate")), -1) {
-		if made := madeAt(m[2], rel); filepath.IsAbs(m[2]) && made != "" {
+		if made := madeAt(strings.ReplaceAll(m[2], `'"'"'`, "'"), rel); filepath.IsAbs(m[2]) && made != "" {
 			return made
 		}
 	}
@@ -821,6 +821,10 @@ func (b *waysBack) pythons(sp M) {
 		if venv := filepath.Join(b.fixture, e.Name()); isVenv(venv) {
 			named = append(named, filepath.Join(venv, "bin/python3"))
 		}
+	}
+	python := filepath.Clean(strings.TrimSpace(smallText(filepath.Join(b.fixture, ".pdm-python"))))
+	if env := filepath.Dir(filepath.Dir(python)); len(shells) > 0 && filepath.IsAbs(python) && !own(env) && sameVenv(b.fixture, env) == "" {
+		look(env, "Python environment %s, which .pdm-python names for each pdm command,", "Give the project an environment of its own inside its folder (.venv) and install it there with pdm: the workspace then gets its own")
 	}
 	used := map[string]bool{}
 	var later []func() // after the active ones and those on the PATH, which every command has

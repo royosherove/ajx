@@ -96,10 +96,8 @@ class _OwnCopy:
             return
         rel = ownvars.PathMap(self.typed, self.workspace, None).below(python)
         own, env = "" if rel is None else self.workspace + rel, os.path.dirname(os.path.dirname(python))
-        name = os.path.basename(env)
-        while name and not own:
-            local = os.path.join(src, name)
-            if is_venv(local) and is_venv(f"{dst}/{name}") and (os.path.realpath(env) == os.path.realpath(local) or venv_made_at(local, name) == os.path.dirname(env)):
+        while not own:
+            if is_venv(f"{dst}/{(name := same_venv(src, env))}") and name:
                 own = f"{dst}/{name}/bin/{os.path.basename(python)}"
             if dst == self.workspace or self.linked and src == self.linked[0]:
                 break
@@ -464,8 +462,17 @@ def made_at(place, rel):
 
 def venv_made_at(folder, rel):
     """made_at for a Python environment, which names its place in its activate script."""
-    places = (value for _, value in _VENV_ASSIGN.findall(small_text(f"{folder}/bin/activate")) if os.path.isabs(value))
+    places = (value.replace("'\"'\"'", "'") for _, value in _VENV_ASSIGN.findall(small_text(f"{folder}/bin/activate")) if os.path.isabs(value))
     return next(filter(None, (made_at(place, rel) for place in places)), "")
+
+
+def same_venv(folder, env):
+    """The name in folder of the Python environment env, or of the copy of env that was made with the folder by hand; "" for none."""
+    for path in [os.path.join(folder, os.path.basename(env)), *filter(os.path.islink, paths_in(folder))]:
+        name = os.path.basename(path)
+        if name and is_venv(path) and (os.path.realpath(env) == os.path.realpath(path) or venv_made_at(path, name) == os.path.dirname(env)):
+            return name
+    return ""
 
 
 def _replace_by_link(path, link):

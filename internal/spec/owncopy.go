@@ -242,16 +242,32 @@ func (c ownCopy) pdmPython(src, dst, path string) error {
 		return rewrite(path, c.workspace+rel)
 	}
 	env := filepath.Dir(filepath.Dir(python))
-	for name := filepath.Base(env); name != "/"; src, dst = filepath.Dir(src), filepath.Dir(dst) {
-		local, own := filepath.Join(src, name), filepath.Join(dst, name)
-		if isVenv(local) && isVenv(own) && (Resolve(env) == Resolve(local) || venvMadeAt(local, name) == filepath.Dir(env)) {
-			return rewrite(path, filepath.Join(own, "bin", filepath.Base(python)))
+	for ; ; src, dst = filepath.Dir(src), filepath.Dir(dst) {
+		if name := sameVenv(src, env); name != "" && isVenv(filepath.Join(dst, name)) {
+			return rewrite(path, filepath.Join(dst, name, "bin", filepath.Base(python)))
 		}
 		if dst == c.workspace || src == c.linked {
-			break
+			return nil
 		}
 	}
-	return nil
+}
+
+// sameVenv is the name in folder of the Python environment env, or of the copy
+// of env that was made with the folder by hand; "" for none.
+func sameVenv(folder, env string) string {
+	names := []string{filepath.Base(env)}
+	entries, _ := os.ReadDir(folder)
+	for _, e := range entries {
+		if e.Type()&os.ModeSymlink != 0 {
+			names = append(names, e.Name())
+		}
+	}
+	for _, name := range names {
+		if path := filepath.Join(folder, name); name != "/" && isVenv(path) && (Resolve(env) == Resolve(path) || venvMadeAt(path, name) == filepath.Dir(env)) {
+			return name
+		}
+	}
+	return ""
 }
 
 // ---------------------------------------------------------------- git

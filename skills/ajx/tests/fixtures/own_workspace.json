@@ -493,7 +493,7 @@
   },
   {
    "name": "a pdm part of a project copied by hand, a linked pdm project, a linked environment, a file behind a link",
-   "make": "mkdir -p proj/.venv/bin && : > proj/.venv/pyvenv.cfg && echo \"VIRTUAL_ENV='@R@/proj/.venv'\" > proj/.venv/bin/activate && mkdir -p lib/.venv/bin && : > lib/.venv/pyvenv.cfg && echo \"VIRTUAL_ENV='@R@/lib/.venv'\" > lib/.venv/bin/activate && mkdir -p far/.venv/bin && : > far/.venv/pyvenv.cfg && echo \"VIRTUAL_ENV='@R@/far/.venv'\" > far/.venv/bin/activate && mkdir -p proj/pkg proj/own && echo @R@/proj/.venv/bin/python > proj/pkg/.pdm-python && printf %s @R@/lib/.venv/bin/python > lib/.pdm-python && ln -s ../lib proj/lib && ln -s ../../far/.venv proj/own/env && printf %s @R@/far/.venv/bin/python > proj/own/.pdm-python && ln -s ../far/.venv proj/.venv2 && cp proj/pkg/.pdm-python outside && ln -s ../outside proj/.pdm-python && cp -r proj second",
+   "make": "mkdir -p proj/.venv/bin && : > proj/.venv/pyvenv.cfg && echo \"VIRTUAL_ENV='@R@/proj/.venv'\" > proj/.venv/bin/activate && mkdir -p lib/.venv/bin && : > lib/.venv/pyvenv.cfg && echo \"VIRTUAL_ENV='@R@/lib/.venv'\" > lib/.venv/bin/activate && mkdir -p far/.venv/bin && : > far/.venv/pyvenv.cfg && echo \"VIRTUAL_ENV='@R@/far/.venv'\" > far/.venv/bin/activate && mkdir -p proj/pkg proj/own && echo @R@/proj/.venv/bin/python > proj/pkg/.pdm-python && printf %s @R@/lib/.venv/bin/python > lib/.pdm-python && ln -s ../lib proj/lib && ln -s ../../far/.venv proj/own/env && printf %s @R@/far/.venv/bin/python > proj/own/.pdm-python && mkdir -p proj/q && ln -s ../../far/.venv proj/q/env && echo @R@/far/.venv/bin/python > proj/q/.pdm-python && cp proj/pkg/.pdm-python outside && ln -s ../outside proj/.pdm-python && cp -r proj second",
    "fixture": "second",
    "persons": [
     "proj",
@@ -501,7 +501,7 @@
     "lib",
     "far"
    ],
-   "work": "test \"$(cat .pdm-python)\" = \"$PWD/.venv/bin/python\" && test \"$(cat pkg/.pdm-python)\" = \"$PWD/.venv/bin/python\" && test \"$(cat lib/.pdm-python)\" = \"$PWD/lib/.venv/bin/python\""
+   "work": "test \"$(cat .pdm-python)\" = \"$PWD/.venv/bin/python\" && test \"$(cat pkg/.pdm-python)\" = \"$PWD/.venv/bin/python\" && test \"$(cat q/.pdm-python)\" = \"$PWD/q/env/bin/python\" && test \"$(cat lib/.pdm-python)\" = \"$PWD/lib/.venv/bin/python\""
   }
  ]
 }
