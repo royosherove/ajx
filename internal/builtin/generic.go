@@ -303,6 +303,30 @@ func (h *Declarative) codeProblem(key string, args []string) string {
 		`%sgive it to the agent on standard input (prompt_via = "stdin", without {prompt})`, reader, h.Name(), key, own)
 }
 
+// PromptLine is one line on a command in which a shell may read the task
+// text, or "".
+func (h *Declarative) PromptLine(args []string) string {
+	for _, key := range []string{"execute", "resume"} {
+		var words []string
+		for _, k := range []string{key, "model_args", "effort_args", "clean_args", "no_tools_args"} {
+			words = append(words, util.Strings(h.Conf[k])...)
+		}
+		kind, word := textInLine(append(words, args...))
+		where := "[adapters." + h.Name() + "] " + key
+		if kind == "ssh" {
+			return where + " has " + util.OneLine(word, 60) + " in front of the task text. When it runs ssh, a shell on the other side reads the text, and " +
+				`words of the task can run as commands. The text on standard input ends this line: prompt_via = "stdin", ` +
+				"without {prompt}"
+		} else if kind != "" {
+			return where + " has the task text and other words in one part (" + util.OneLine(word, 60) + "). When a shell reads this part, words of the " +
+				`task can run as commands. Safe then: the text on standard input (prompt_via = "stdin", without {prompt}), or ` +
+				`["bash", "-c", "agent \"$1\"", "agent", "{prompt}"]. For an agent that only reads its arguments, "{prompt}" as a ` +
+				"part of its own ends this line"
+		}
+	}
+	return ""
+}
+
 // model is the cell's model where it reaches the command.
 func (h *Declarative) model(ctx *plugin.Ctx) string {
 	if util.Contains(h.Takes, "model") || strings.Contains(strings.Join(cellList(ctx, "args"), " "), "{model}") {

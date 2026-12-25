@@ -29,7 +29,7 @@ from ..outsearch import ABSENT, NOTES, OutputSearch, names_cr, without_mark
 from ..plugins import names as plugin_names, register
 from .codex import codex_account
 from ..util import check_stop, child_env, context_shell, docker_place, fill_all, docker_client_words, end_of, now, one_line, run_shell, say, whole, write_json
-from ..wrapper_prefix import POSIX, Prefix, code_reader
+from ..wrapper_prefix import POSIX, Prefix, code_reader, text_in_line
 
 
 # ----------------------------------------------------------------------------- auth
@@ -188,6 +188,23 @@ class Declarative(Harness):
                if reader == "script" else "")   # its agent has a terminal, not standard input
         return (f"{reader} reads the task text in [adapters.{self.plugin_name}] {key} as code, so words of the text can run as "
                 f'commands; {own}give it to the agent on standard input (prompt_via = "stdin", without {{prompt}})')
+
+    def prompt_line(self, args=()):
+        """One line on a command in which a shell may read the task text, or ""."""
+        for key in ("execute", "resume"):
+            parts = [self.conf.get(k) for k in (key, "model_args", "effort_args", "clean_args", "no_tools_args")]
+            kind, word = text_in_line([w for part in (*parts, args) if isinstance(part, (list, tuple)) for w in part]) or ("", "")
+            where = f"[adapters.{self.plugin_name}] {key}"
+            if kind == "ssh":
+                return (f"{where} has {one_line(word, 60)} in front of the task text. When it runs ssh, a shell on the other side reads the text, and "
+                        'words of the task can run as commands. The text on standard input ends this line: prompt_via = "stdin", '
+                        "without {prompt}")
+            if kind:
+                return (f"{where} has the task text and other words in one part ({one_line(word, 60)}). When a shell reads this part, words of the "
+                        'task can run as commands. Safe then: the text on standard input (prompt_via = "stdin", without {prompt}), or '
+                        '["bash", "-c", "agent \\"$1\\"", "agent", "{prompt}"]. For an agent that only reads its arguments, "{prompt}" as a '
+                        "part of its own ends this line")
+        return ""
 
     def _model(self, cell):
         """The cell's model where it reaches the command."""

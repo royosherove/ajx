@@ -22,11 +22,19 @@ func TestTaskTextIsNoCodeOfAShell(t *testing.T) {
 		Args    []string
 		Stdin   bool
 		Reader  string
+		Line    *string
 	}
 	if err := json.Unmarshal(data, &cases); err != nil || len(cases) < 60 {
 		t.Fatal(err, len(cases))
 	}
 	for _, c := range cases {
+		if c.Line != nil { // not stopped, but said before the start
+			words := append(util.Strings(c.Execute), c.Args...)
+			if kind, _ := textInLine(words); kind != *c.Line {
+				t.Errorf("%q: says %q, want %q", words, kind, *c.Line)
+			}
+			continue
+		}
 		conf := M{"execute": c.Execute}
 		if c.Stdin {
 			conf["prompt_via"] = "stdin"
@@ -60,6 +68,15 @@ func TestNarrationGivesAShellNoCode(t *testing.T) {
 		_, err := NewDeclarative("x", M{"execute": []any{"x"}, "resume": c.resume}).Narrate(ctx, "say `id`")
 		if len(f.argvs) != c.starts || (err == nil) != (c.starts == 1) {
 			t.Errorf("%q %q: %d starts, %v", util.Strings(c.resume), c.sid, len(f.argvs), err)
+		}
+	}
+}
+
+func TestALineForTheTextInAnyListOfAnAdapter(t *testing.T) {
+	for _, key := range []string{"resume", "model_args", "clean_args"} {
+		h := NewDeclarative("x", M{"execute": []any{"x"}, key: []any{"-c", "x {prompt}"}}).(*Declarative)
+		if said := h.PromptLine(nil); !strings.Contains(said, "words of the task can run as commands") {
+			t.Errorf("%s: %q", key, said)
 		}
 	}
 }
