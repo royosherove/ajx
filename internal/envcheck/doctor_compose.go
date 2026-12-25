@@ -17,19 +17,19 @@ func DoctorProject(tmp string) string {
 // By label, not with `docker compose down`: that reads compose files and wants their variables. Each
 // container of compose says whether it is a oneoff; one that only inherits the project from its image does
 // not. An image goes only when compose named it after the project. A trial that sets the name itself is
-// left alone. SETTLED: after a cut command docker can still be at work on its last request. (Python:
+// left alone. The second look: after a cut command docker can still be at work on its last request. (Python:
 // doctor_compose.py.)
 const (
 	askCompose = `[ "$COMPOSE_PROJECT_NAME" = OURS ] && command -v docker >/dev/null || exit 0
 of=label=com.docker.compose.project=OURS
 ask() {
   c=$(docker ps -aq --filter $of --filter label=com.docker.compose.oneoff) && n=$(docker network ls -q --filter $of) &&
-  v=$(docker volume ls -q --filter $of) && i=$(docker image ls --filter 'reference=OURS-*' --format '{{.Repository}}:{{.Tag}}') || exit 3
+  v=$(docker volume ls -q --filter $of && docker volume ls -q --filter name=OURS_) && i=$(docker image ls --filter 'reference=OURS*' --format '{{.Repository}}:{{.Tag}}') || exit 3
   [ -z "$c$n$v" ]
 }
 `
 	removeCompose = `for try in 1 2 3; do
-  ask && SETTLED && break
+  ask && sleep 2 && ask && break
   [ -z "$c" ] || docker rm -fv $c
   [ -z "$n" ] || docker network rm $n
   [ -z "$v" ] || docker volume rm $v
@@ -45,12 +45,12 @@ var saysDocker = regexp.MustCompile(`\b(docker|compose)\b`)
 // would hold the ports that the run needs. run runs a command where they ran; cut: a stop or a time limit ended
 // one. It says what is wrong when that did not work; left: docker still has containers of it.
 func RemoveCompose(commands []M, tmp string, cut bool, run func(cmd M) M) (problem string, left bool) {
-	first, settled := `ask && [ -z "$i" ]`, "true"
+	first := `ask && [ -z "$i" ]`
 	if cut {
-		first, settled = "ask; exit 1", "sleep 2 && ask"
+		first = "ask; exit 1"
 	}
 	script := func(text string, limit int, where any) any {
-		text = strings.NewReplacer("OURS", DoctorProject(tmp), "SETTLED", settled).Replace(askCompose + text)
+		text = strings.ReplaceAll(askCompose+text, "OURS", DoctorProject(tmp))
 		return run(M{"run": text, "timeout": limit, "location": where})["exit_code"]
 	}
 	says, silent, used, asked := false, false, false, map[string]bool{}
@@ -75,5 +75,6 @@ func RemoveCompose(commands []M, tmp string, cut bool, run func(cmd M) M) (probl
 	default:
 		return "", false
 	}
-	return problem + "`docker compose -p " + DoctorProject(tmp) + " down -v`", left
+	of := DoctorProject(tmp) // `down` leaves what `docker compose run` made
+	return problem + "`docker rm -fv $(docker ps -aq --filter label=com.docker.compose.oneoff=True --filter label=com.docker.compose.project=" + of + "); docker compose -p " + of + " down -v`", left
 }

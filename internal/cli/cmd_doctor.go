@@ -1638,7 +1638,9 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 		cut := err != nil || slices.ContainsFunc(recs, func(rec util.M) bool { return util.Truthy(rec["timed_out"]) })
 		problem, left := envcheck.RemoveCompose(here, tmp, cut, run(context.Background())) // also after a stop
 		spec.NotePreflights(sp, from, util.Now())
-		if left {
+		if problem != "" && ctx.Err() != nil {
+			fmt.Fprintln(Stderr, "ajx: "+problem) // r.line says nothing after a stop
+		} else if left {
 			r.line("    FAILED docker compose: %s", problem)
 			ok = false
 		} else if problem != "" {

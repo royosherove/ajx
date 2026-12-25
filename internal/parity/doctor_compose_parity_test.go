@@ -30,11 +30,11 @@ esac
 		{"its time is over", up + "; sleep 30", "timeout = 1\n", "", "1", "", false},
 		{"the trial sets the name", up, "[env]\nCOMPOSE_PROJECT_NAME = \"mine\"\n", "", "0", "", true},
 		{"docker keeps it", up, "", "stuck", "1", "FAILED docker compose: docker still has the docker compose stack of a [[preflight]], and the run may need its ports. " +
-			"Remove it: `docker compose -p NAME down -v`", true},
+			"Remove it: `docker rm -fv $(docker ps -aq --filter label=com.docker.compose.oneoff=True --filter label=com.docker.compose.project=NAME); docker compose -p NAME down -v`", true},
 		{"something else uses the network", up, "", "used", "0", "WARNING docker still has a network or volume of the docker compose stack of a [[preflight]], " +
-			"because something else uses it. When that has ended, type `docker compose -p NAME down -v`", false},
+			"because something else uses it. When that has ended, type `docker rm -fv $(docker ps -aq --filter label=com.docker.compose.oneoff=True --filter label=com.docker.compose.project=NAME); docker compose -p NAME down -v`", false},
 		{"docker is silent", up, "", "silent", "0", "WARNING docker did not answer, so a docker compose stack of a [[preflight]] may be left. " +
-			"When docker answers, type `docker compose -p NAME down -v`", true},
+			"When docker answers, type `docker rm -fv $(docker ps -aq --filter label=com.docker.compose.oneoff=True --filter label=com.docker.compose.project=NAME); docker compose -p NAME down -v`", true},
 		{"docker is silent, no compose", "true", "", "silent", "0", "", false},
 	} {
 		names := map[string]bool{}

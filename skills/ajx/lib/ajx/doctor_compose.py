@@ -15,18 +15,18 @@ def project(tmp):
 
 # By label, not with `docker compose down`: that reads compose files and wants their variables. Each container of
 # compose says whether it is a oneoff; one that only inherits the project from its image does not. An image goes only
-# when compose named it after the project. A trial that sets the name itself is left alone. SETTLED: after a cut command
+# when compose named it after the project. A trial that sets the name itself is left alone. The second look: after a cut command
 # docker can still be at work on its last request.
 _ASK = """[ "$COMPOSE_PROJECT_NAME" = OURS ] && command -v docker >/dev/null || exit 0
 of=label=com.docker.compose.project=OURS
 ask() {
   c=$(docker ps -aq --filter $of --filter label=com.docker.compose.oneoff) && n=$(docker network ls -q --filter $of) &&
-  v=$(docker volume ls -q --filter $of) && i=$(docker image ls --filter 'reference=OURS-*' --format '{{.Repository}}:{{.Tag}}') || exit 3
+  v=$(docker volume ls -q --filter $of && docker volume ls -q --filter name=OURS_) && i=$(docker image ls --filter 'reference=OURS*' --format '{{.Repository}}:{{.Tag}}') || exit 3
   [ -z "$c$n$v" ]
 }
 """
 _REMOVE = """for try in 1 2 3; do
-  ask && SETTLED && break
+  ask && sleep 2 && ask && break
   [ -z "$c" ] || docker rm -fv $c
   [ -z "$n" ] || docker network rm $n
   [ -z "$v" ] || docker volume rm $v
@@ -39,10 +39,10 @@ ask && exit 0
 def remove(commands, tmp, cut, run):
     """run runs a command where these preflight commands ran; cut: a stop or a time limit ended one. Returns (what is wrong
     when that did not work, whether docker still has containers of it)."""
-    first, settled = ("ask; exit 1", "sleep 2 && ask") if cut else ('ask && [ -z "$i" ]', "true")
+    first = "ask; exit 1" if cut else 'ask && [ -z "$i" ]'
 
     def script(text, limit, where):
-        text = (_ASK + text).replace("OURS", project(tmp)).replace("SETTLED", settled)
+        text = (_ASK + text).replace("OURS", project(tmp))
         return run({"run": text, "timeout": limit, "location": where})["exit_code"]
     left = used = silent = False
     with noted_stops():   # a further Ctrl-C does not cut the removal
@@ -60,4 +60,6 @@ def remove(commands, tmp, cut, run):
         problem = "docker did not answer, so a docker compose stack of a [[preflight]] may be left. When docker answers, type "
     else:
         return "", False
-    return f"{problem}`docker compose -p {project(tmp)} down -v`", left
+    of = project(tmp)   # `down` leaves what `docker compose run` made
+    return (f"{problem}`docker rm -fv $(docker ps -aq --filter label=com.docker.compose.oneoff=True --filter label=com.docker.compose.project={of}); "
+            f"docker compose -p {of} down -v`"), left
