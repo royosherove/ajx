@@ -81,13 +81,20 @@ def _no_verdict(check):
 
 
 CLEANED_UP_FIRST = "this attempt was cleaned up before its worker started, so nothing is prepared for it any more"
+PREFLIGHT_OPEN = "an earlier run stopped after a [[preflight]] that uses $AJX_RUN_TOKEN had begun, and what that made is cleaned up first"
+
+
+def _preflight_gone(state):
+    """What a [[preflight]] made is cleaned up, and no [[setup]] ran (see Run._preflight_owes). An older ajx keeps the mark
+    and runs [[setup]]."""
+    return bool(state.get("preflight_made")) and older.key_known(state, "preflight_made") and (state.get("teardown") or {}).get("status") == "ok"
 
 
 def setup_may_have_run(spec, state):
     """A [[setup]] command of this attempt was started. An ajx that did not record that cannot say; then a trial
     with [[setup]] may have run it. Such an attempt is never prepared again."""
     if older.key_known(state, "setup_started"):
-        return bool(state["setup_started"])
+        return bool(state["setup_started"]) and not _preflight_gone(state)
     return bool((spec or {}).get("setup"))
 
 
@@ -447,7 +454,7 @@ def recorded_versions(spec):
 
 def _changed_the_machine(state):
     """Whether an attempt ran something that can install a product or build an image."""
-    return bool(state.get("setup_started")) or "execute" in inputfiles._dict(state.get("stages"))
+    return bool(state.get("setup_started")) and not state.get("preflight_made") or "execute" in inputfiles._dict(state.get("stages"))
 
 
 def met(spec):
@@ -479,7 +486,7 @@ def met(spec):
         status = lambda stage: inputfiles._dict(inputfiles._dict(state.get("stages")).get(stage)).get("status")  # noqa: E731
         if image.get("id") and isinstance(image["id"], str):
             images.add((str(image.get("image")), image["id"]))
-        elif state.get("setup_started") and (status("prepare") != "done" or cid in docker and status("execute") != "done"):
+        elif state.get("setup_started") and not state.get("preflight_made") and (status("prepare") != "done" or cid in docker and status("execute") != "done"):
             cut_images.add(run.name)
     return {"versions": sorted(versions), "images": sorted(map(list, images)), "cut_versions": sorted(cut_versions),
             "cut_images": sorted(cut_images)}
@@ -2291,7 +2298,7 @@ class Run(held_sign_in.Holder):
             self.save()
             preflight = envcheck.run_preflight(self.spec["preflight"], ctx["workspace"], self._shell_env(ctx),
                                                stop_on_failure=True,
-                                               executor=lambda cmd: (check_stop(), self._command(cmd, ctx))[1])
+                                               executor=lambda cmd: (check_stop(), self._preflight_owes(cmd, ctx), self._command(cmd, ctx))[2])
             write_record(self.run_dir / "preflight.json", preflight)
             failed = [c for c in preflight if not c["passed"]]
             if failed:
@@ -2306,7 +2313,7 @@ class Run(held_sign_in.Holder):
             with self._trial_commands():
                 for cmd in self.spec["setup"]:
                     check_stop()  # a parallel run was stopped: start no further command
-                    if not self.state.get("setup_started"):
+                    if not self.state.get("setup_started") or self.state.pop("preflight_made", None):   # now it is never prepared again
                         self.state["setup_started"] = self.state["commands_started"] = True  # on disk first: a command can make something and then fail
                         self.save()
                     res = self._command(cmd, ctx)
@@ -2379,7 +2386,7 @@ class Run(held_sign_in.Holder):
         try:
             self._has_room()  # the paid worker's transcript would be lost
         except RuntimeError:
-            if self.state.get("setup_started") or self.environment_profile:
+            if self.state.get("setup_started") and not self.state.get("preflight_made") or self.environment_profile:
                 raise RuntimeError(f"the worker was not started: the disk that holds {self.run_dir} is full. This attempt "
                                    "cannot be prepared again: make room there, then use a new output_dir") from None
             raise
@@ -4195,6 +4202,7 @@ class Run(held_sign_in.Holder):
                 attempt("credentials", self._purge_credentials)
             if not keep_workspace:
                 self._files_left()
+            self._preflight_cleaned()
 
     def _take_over_older(self):
         """From here on this ajx records the containers of an attempt that an older one began."""
@@ -4207,6 +4215,8 @@ class Run(held_sign_in.Holder):
         if not older.key_known(self.state, "archive_tried") and self.status("archive") not in (None, "done"):
             self.state["archive_tried"] = True
             self.state["archive_error"] = self.state["stages"]["archive"].get("error")
+        if not older.key_known(self.state, "preflight_made"):
+            self.state.pop("preflight_made", None)   # it may have run [[setup]] since
         if self.state.get("run_token"):
             self.state["prepare_token"] = self.state["run_token"]
 
@@ -4384,7 +4394,7 @@ class Run(held_sign_in.Holder):
                 return self.state
             # Setup never runs twice in one attempt: only what is left of its cleanup is done.
             self._clean_up_unprepared(keep_workspace)
-            if not cleanup_only(stages):
+            if self._setup_cut() and not cleanup_only(stages):
                 self.log(f"[{self.run_id}] the worker was not started: {self.why_not_started()}. {self.fresh_attempt()}")
             return self.state
         if self.environment_profile and self.status("prepare") == "interrupted":
@@ -4589,6 +4599,7 @@ class Run(held_sign_in.Holder):
             self.state["setup_started"] = True  # by an older ajx: what it may have set up is cleaned up, and the way on is named
         if not self.done("prepare"):
             return
+        self._preflight_cleaned()
         moved = self.state.get("archived") or self.state.get("environment_cleanup")
         if not moved and (not self._cleanup_began() or self.done("teardown") and not self.spec["teardown"]):
             self._forget_teardown()  # it had no command: nothing was taken away
@@ -4668,7 +4679,11 @@ class Run(held_sign_in.Holder):
             if (not moved and (not self._cleanup_began() or self.done("teardown") and not self.spec["teardown"])
                     or not setup_may_have_run(self.spec, self.state) and not self.environment_profile):
                 return ""
-            return CLEANED_UP_FIRST
+            return PREFLIGHT_OPEN if self.state.get("preflight_made") and not self.environment_profile else CLEANED_UP_FIRST
+        if began and self.state.get("preflight_made"):
+            if not self.environment_profile:
+                return PREFLIGHT_OPEN
+            began = False
         if self.state["stages"]["prepare"].get("error") == CLEANED_UP_FIRST and (began or self.environment_profile):
             return CLEANED_UP_FIRST
         if began or prepare == "interrupted" and not self.environment_profile and setup_may_have_run(self.spec, self.state):
@@ -4703,6 +4718,29 @@ class Run(held_sign_in.Holder):
         """A [[setup]] command was started and prepare did not finish."""
         return bool(self.state.get("setup_started")) and not self.done("prepare")
 
+    def _preflight_owes(self, cmd, ctx):
+        """A [[preflight]] that uses the run token can make what only the [[teardown]] of this attempt finds, and a new
+        prepare gives it another token. So its cleanup is owed before it starts, as for [[setup]]. One that only looks
+        owes nothing."""
+        if self.state.get("setup_started") or not self.spec["teardown"] \
+                or not waysback.uses_run_token(self.spec, cmd["run"], ctx["workspace"]):
+            return
+        self.state.pop("teardown", None)   # of an earlier prepare
+        self.state["stages"].pop("teardown", None)
+        self.state["setup_started"] = self.state["preflight_made"] = True
+        self.save()
+
+    def _preflight_cleaned(self):
+        """What such a [[preflight]] made is gone, and no [[setup]] ran: the attempt can be prepared again. (Not one with a
+        named environment, which is made only once.)"""
+        if self.environment_profile or not _preflight_gone(self.state) or self.status("execute"):
+            return
+        self.state["setup_started"] = False
+        self.state.pop("preflight_made")
+        if not self.done("prepare"):
+            self.log(f"[{self.run_id}] the cleanup after its [[preflight]] is confirmed; the next `ajx run` prepares this attempt again")
+        self.save()
+
     def _clean_up_unprepared(self, keep_workspace=False):
         """Close an attempt whose prepare did not finish; a rerun repeats what is not confirmed yet."""
         steps = []
@@ -4723,6 +4761,7 @@ class Run(held_sign_in.Holder):
                 self._purge_credentials()  # a kept workspace never keeps copied credentials
             except RuntimeError as exc:
                 self.log(f"[{self.run_id}] {known_values.message(exc)}")
+        self._preflight_cleaned()
 
     def _safe_or_stop(self, stage, keep_workspace):
         """_safe, and a signal takes the cleanup path of any other stage."""
@@ -4928,6 +4967,7 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
         if problems:
             found.append(f"cell {cell['id']}: {'; '.join(problems)}")
     if begins:   # without early: asked again after [[setup]], in prepare
+        found += [why for why in [specmod.reporter_key_problem(spec, stages)[0]] if why]
         found += [f.text for f in waysback.starting_files(spec) if f.early or f.stops and not spec["setup"]]
     plan = [(c, r) for c, r in specmod.run_plan(spec, only_cells) if only_runs is None or f"{c['id']}-r{r}" in only_runs]
     inside = [text for text in [root_problem(spec, plan)] if text]
@@ -5129,6 +5169,8 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 log(f"WARNING {warning}")
             for warning in prepared_inside(spec, plan) if not dry_run else ():
                 log(f"WARNING {warning}")
+            for note in specmod.check_place_notes(spec, starts) if not dry_run else ():
+                log(f"NOTE {note}")
         if not recovery:
             meta_before = meta.get("trial_sha256"), meta.get("planned_at")
             contract = cells_contract(spec)   # a cell that is out of the plan today can come back

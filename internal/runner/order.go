@@ -16,7 +16,7 @@ import (
 // Such an attempt is never prepared again.
 func SetupMayHaveRun(sp, state M) bool {
 	if util.OlderKeyKnown(state, "setup_started") {
-		return util.Truthy(state["setup_started"])
+		return util.Truthy(state["setup_started"]) && !preflightGone(state)
 	}
 	return len(util.List(sp["setup"])) > 0
 }
@@ -53,6 +53,9 @@ func (r *Run) cleanupCounts(stages []string, keep bool) error {
 	}
 	if !r.done("prepare") {
 		return nil
+	}
+	if err := r.preflightCleaned(); err != nil {
+		return err
 	}
 	moved := util.Truthy(r.State["archived"]) || util.Truthy(r.State["environment_cleanup"])
 	if !moved && (!r.cleanupBegan() || r.done("teardown") && len(util.List(r.Spec["teardown"])) == 0) {

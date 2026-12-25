@@ -110,6 +110,9 @@ func CheckStart(sp M, o MatrixOpts) error {
 		}
 	}
 	if begins {
+		if why, _ := spec.ReporterKeyProblem(sp, o.Stages); why != "" {
+			found = append(found, why)
+		}
 		for _, f := range spec.StartingFiles(sp) {
 			if f.Early || f.Stops && len(util.List(sp["setup"])) == 0 { // else asked again after it, in prepare
 				found = append(found, f.Text)
@@ -703,6 +706,11 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		}
 		for _, w := range warnings {
 			log("WARNING " + w)
+		}
+		if !o.DryRun {
+			for _, n := range spec.CheckPlaceNotes(sp, starts) {
+				log("NOTE " + n)
+			}
 		}
 	}
 	if !recovery {

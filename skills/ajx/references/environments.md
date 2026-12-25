@@ -235,8 +235,26 @@ variable that its `env_key` or `env_http_headers` names.
 AJX does not give Codex a gateway's key without its address, so the address belongs beside the key: write `OPENAI_BASE_URL` in
 the `env` of the auth profile, with a profile of its own for each address (OpenAI's own is `https://api.openai.com/v1`).
 `validate`, `doctor` and `run` refuse before any start when that is empty, when a cell's `env` names another one, or when the
-profile has none and the trial names one anywhere else (`OPENAI_BASE_URL`, a `base_url`, `--env-file`). AJX does not see an address that is only in your own `~/.codex/config.toml`, in an
+profile has none and the trial names one anywhere else (`OPENAI_BASE_URL`, a `base_url`, `--env-file`). AJX does not see an address that is only in an
 image, or in a script that a runner starts. A command of your own from `[adapters.*]` gets the second name only when there is no address.
+
+The reporter and a clean cell do not read your own settings, so an address that stands only there does not reach them. When
+`~/.codex/config.toml` (`openai_base_url`, or the provider of `model_provider`) or the `env` of `~/.claude/settings.json`
+(`ANTHROPIC_BASE_URL`) sends the same key to another address, AJX refuses before the start and names the setting and the file,
+never its value. So it does when the trial names `ANTHROPIC_BASE_URL` for the worker only and the reporter has the same key. Give the
+reporter a sign-in of its own, as a copy of the old one with the address added; a finished attempt gets its report that way too:
+
+```toml
+[reporter]
+harness = "claude-code"
+auth = "report"
+
+[auth.report]
+type = "anthropic-api"
+env = { ANTHROPIC_BASE_URL = "https://gateway.example.com" }
+```
+
+For Codex the type is `openai-api` and the variable `OPENAI_BASE_URL`. A settings file that AJX cannot read is named in one line and stops nothing.
 
 An agent that says it is signed out, or whose sign-in has ended, is `NOT READY`. A sign-in that is there, or a
 key that is set, is `READY`: whether the provider accepts it shows only in a model call, so the `READY` line says
@@ -395,6 +413,18 @@ globs must stay beneath the workspace. Only regular files can satisfy a file
 check, reached without symlinks; a symlink that the starting files have counts
 as what it leads to in the workspace, one that the worker made never does. `**`
 goes into no linked folder.
+
+What a `[[setup]]` makes in the container may not work on the host: a `.venv`
+points to the container's Python, a build folder to its compiler. A check on the
+host that uses it can fail right work, and pass work that is broken in the
+container. When a `[[setup]]` runs in the container and a shell check has no
+`location`, `ajx validate`, `ajx doctor` and `ajx run` name that check in one
+`NOTE` line. It is about where the check runs, not a fault: write
+`location = "environment"` to check in the container, or `location = "host"` if
+the host is right, and the line is gone. Checks that only use programs such as
+`test`, `grep` or `curl` of another address are not named. Beside each verdict
+of an attempt in a container, `ajx run`, `ajx status` and the reports say where
+the checks ran.
 
 A check on the host may start a server in the background for the checks after
 it. The check is judged by its own exit code, and ajx stops the server after

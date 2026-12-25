@@ -645,7 +645,7 @@ func checkPlan(ctx context.Context, trial, actor, plan string, env ...string) (M
 		steps = []any{}
 	}
 	result := M{"status": status, "plan": plan, "checked_at": util.Now(), "steps": steps, "problems": problems,
-		"warnings": warnings, "needs_ack": accept && (account || unchecked), "unchecked": unchecked, "note": note}
+		"warnings": warnings, "notes": notes, "needs_ack": accept && (account || unchecked), "unchecked": unchecked, "note": note}
 	_ = writePrivate(readinessPath(trial), result)
 	entry := M{"plan": util.Clip(plan, 12), "status": status}
 	if unchecked {

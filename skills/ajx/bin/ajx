@@ -622,7 +622,7 @@ def cmd_doctor(args):
         plan = specmod.run_plan(spec)
         for warning in specmod.port_warnings(spec, plan) + specmod.shell_warnings(spec, plan) + outside_links.warnings(spec):
             print(f"    WARNING {warning}")
-        for note in specmod.shared_home_notes(spec, plan):
+        for note in specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan):
             print(f"    NOTE {note}")
         link = runner.broken_link(spec)
         if link:  # no copy of the starting files can be made, here or in a run
@@ -899,6 +899,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
         probs = [] if offline else _problems(auth)
         profile = specmod.environment_for(spec, cell)
         dropped, late_mounts = specmod.setting_problems(spec, cell), specmod.missing_mounts(spec, cell)
+        dropped += [why for why in [specmod.reporter_key_problem(spec)[0]] if why]
         if not spec["setup"] and not spec["preflight"]:
             dropped, late_mounts = dropped + late_mounts, []
         agent = harness.binary
@@ -1244,6 +1245,7 @@ def cmd_validate(args):
     specmod.note_secrets(spec)
     plan = specmod.run_plan(spec, _cells(args))
     dropped = [f"cell {c['id']}: {problem}" for c, _ in plan for problem in specmod.setting_problems(spec, c)]
+    dropped += [why for why in [specmod.reporter_key_problem(spec)[0]] if why]
     inside = [text for text in [runner.root_problem(spec, plan)] if text]
     if inside or dropped:
         raise specmod.SpecError("; ".join(inside + sorted(set(dropped))))
@@ -1261,7 +1263,7 @@ def cmd_validate(args):
     print(f"output_dir={spec['trial']['output_dir']}")
     for warning in _trial_warnings(spec, plan) + envcheck.shell_syntax_warnings(spec):
         print(f"WARNING {warning}")
-    for note in specmod.shared_home_notes(spec, plan):
+    for note in specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan):
         print(f"NOTE {note}")
     wanted = {c["id"] for c, _ in plan}
     with tempfile.TemporaryDirectory() as tmp:  # probes the agent's tool shell; runs no identity commands
@@ -1430,7 +1432,8 @@ def _run(args):
         # must not be edited: it gets no such warning.
         for warning in ([] if runner.cleanup_only(stages) else _trial_warnings(spec, specmod.run_plan(spec, _cells(args)))):
             print(f"WARNING {warning}", file=sys.stderr)
-        for note in ([] if runner.cleanup_only(stages) else specmod.shared_home_notes(spec, specmod.run_plan(spec, _cells(args)))):
+        plan = [] if runner.cleanup_only(stages) else specmod.run_plan(spec, _cells(args))
+        for note in specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan):
             print(f"NOTE {note}", file=sys.stderr)
         print(json.dumps(meta, indent=2))
         return 0
@@ -1607,6 +1610,8 @@ def cmd_status(args):
             verified += f" ({doubt})"
         if verify.get("checks_not_made") and not envcheck.was_cut(st):
             verified += f" ({len(verify['checks_not_made'])} check(s) could not be made)"
+        if side := envcheck.check_side(verify, st):
+            verified += f" [{side}]"
         gone = [] if envcheck.was_cut(st) else [f"{c.get('name')}: {c['no_program']}" for c in verify.get("checks") or [] if isinstance(c, dict) and c.get("no_program")]
         for words, notes in ("; in doubt: check ", envcheck.check_notes(verify, st)), ("; check ", gone):
             if notes:
@@ -1667,7 +1672,7 @@ def cmd_status(args):
     elif cleanup and not redo:
         print("Resources the task created may still exist: check for them by hand.")
     elif cleanup:
-        print(named("Resources the task created may still exist. A plain rerun repeats this cleanup only when [[setup]] began and the worker never started. After fixing the cause: "
+        print(named("Resources the task created may still exist. A plain rerun repeats this cleanup only when the worker never started. After fixing the cause: "
                     "ajx run <trial> --runs <attempt> --stages teardown,render "
                     "(with an environment profile: --stages teardown,release,render,archive)"))
     if since and since.changed:

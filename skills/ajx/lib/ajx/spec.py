@@ -426,6 +426,7 @@ def _load(path, raw, cleanup_only, readiness, starts, output=None):
         "reporter": reporter, "env": {str(k): str(v) for k, v in (raw.get("env") or {}).items()},
         "adapters": adapters, "auth": auth_profiles, "runner": runner, "cells": [], **profiles,
         "_misspelt_tables": _misspelt_tables(raw),
+        "_verify_as_written": raw.get("verify") or [],  # without the defaults
         "_configuration_environment": environments.normalize_profiles(
             {"ajx-local": {"backend": "local"}}, base)["ajx-local"],
         "_cleanup_only": cleanup_only,
@@ -797,18 +798,46 @@ def missing_keys(spec, cell, stages=None):
     return _openai_problems(spec, cell, lambda auth: auth.missing_key({}, auth.unset()), stages)
 
 
-def _codex_key_problems(spec, cell):
+def _key_problem(spec, cell):
+    """(why the key of the worker would go to an address that is not its own, a settings file that ajx cannot read)"""
     from .builtin.codex import Codex, key_without_provider
-    if not isinstance(harness_for(spec, cell["harness"]), Codex):
-        return []
+    from .builtin.own_address import NO_CALLERS_KEY, key_elsewhere
     try:
-        auth = auth_for(spec, cell)
+        harness, auth = harness_for(spec, cell["harness"]), auth_for(spec, cell)
         env = worker_env(spec, cell, auth)
     except Exception:  # noqa: BLE001 - a wrong setting or a plugin's own error: whoever needs the profile says it
-        return []
-    apart = environment_for(spec, cell) or runner_type(spec, cell) == "docker"   # the caller's own does not get there
-    why = key_without_provider(cell, auth, env, ("CODEX_API_KEY",) if apart else auth.unset())
-    return [why] if why else []
+        return "", ""
+    drop = auth.unset() if shares_home(spec, cell) else NO_CALLERS_KEY   # the caller's own does not get there
+    if isinstance(harness, Codex) and (why := key_without_provider(cell, auth, env, drop)):
+        return why, ""
+    return key_elsewhere(cell, harness, auth, env, drop)
+
+
+def reporter_key_problem(spec, stages=None):
+    """(why no report call may start with this trial, a settings file that ajx cannot read), for stages with such a call. A
+    run whose worker is done asks it too."""
+    from .builtin.claude_code import ClaudeCode
+    from .builtin.own_address import NO_CALLERS_KEY, key_elsewhere, workers_key_elsewhere
+    if stages and "extract" not in stages:
+        return "", ""
+    reporter = {**(spec.get("reporter") or {}), "id": "reporter", "config": "clean"}   # reporter._reporter_ctx
+    try:
+        harness, auth = harness_for(spec, reporter["harness"]), auth_for(spec, reporter)
+        env = auth_env(auth)
+    except Exception:  # noqa: BLE001 - as above
+        return "", ""
+    why, unread = key_elsewhere(reporter, harness, auth, env, auth.unset())
+    for cell in (spec.get("cells") or ()) if isinstance(harness, ClaudeCode) and not why else ():
+        try:
+            if isinstance(harness_for(spec, cell["harness"]), ClaudeCode):
+                own = auth_for(spec, cell)
+                # shortcut: a docker runner that mounts ~/.claude does read it, until one asks for more
+                here = shares_home(spec, cell)
+                why = why or workers_key_elsewhere(reporter, auth, env, worker_env(spec, cell, own), own.unset() if here else NO_CALLERS_KEY,
+                                                   here and (cell["config"] == "user" or not own.isolates_config))
+        except Exception:  # noqa: BLE001 - as above
+            continue
+    return f"reporter: {why}" if why else "", unread
 
 
 def setting_problems(spec, cell):
@@ -823,7 +852,7 @@ def setting_problems(spec, cell):
            for table, items in (("cell", cell), ("[trial]", spec.get("trial") or {})) for key in sorted(items)
            for want in ("environment", "agent_configuration", "runner") if _misspelt(key, want) or (table, key, want) == ("[trial]", "runner", "runner")]
     out += spec.get("_misspelt_tables") or []
-    out = sorted(out + _openai_problems(spec, cell, lambda auth: auth.refusal()) + _codex_key_problems(spec, cell))
+    out = sorted(out + _openai_problems(spec, cell, lambda auth: auth.refusal()) + [why for why in [_key_problem(spec, cell)[0]] if why])
     if environment_for(spec, cell):
         return out
     conf = cell.get("runner") or spec.get("runner") or {}
@@ -1186,7 +1215,10 @@ def account_warnings(spec, plan):
         if name not in (spec.get("adapters") or {}) and _shipped(spec, name) and harness.can_resume and harness.takes and cell["args"]:
             auth = auth_for(spec, cell)
             lost.setdefault((auth.profile, auth.plugin_name), {})[cell["id"]] = None
-    return [f"cell{'s' if len(ids) > 1 else ''} {', '.join(ids)}: args go to the worker only, not to the call in which the agent then tells how "
+    unread = dict.fromkeys(file for file in [reporter_key_problem(spec)[1], *(_key_problem(spec, cell)[1] for cell, _ in plan)] if file)
+    return [f"ajx cannot read your own settings in {file}, so it cannot tell whether they name another address for the key of this trial"
+            for file in unread] + [
+            f"cell{'s' if len(ids) > 1 else ''} {', '.join(ids)}: args go to the worker only, not to the call in which the agent then tells how "
             'the work went: a model, provider or account that they choose does not hold there. Write a model as model = "..." in the cell, and options '
             f'that choose a provider or an account as args = [...] in [auth.{profile}] (type = "{kind}"): each cell and reporter with that '
             "auth gets those" for (profile, kind), ids in lost.items()]
@@ -1348,6 +1380,26 @@ def shared_home_notes(spec, plan):
             "[environments.<name>] profile (ajx docs environments)"]
 
 
+# Programs that say the same about the workspace, or about an address elsewhere, on this machine as in the container.
+_SAME_ON_BOTH_SIDES = frozenset("test [ [[ grep cat ls head tail wc sort uniq cut diff cmp cd echo printf true curl wget : false exit set".split())
+_OWN_TO_A_SIDE = re.compile(r"(?:\blocalhost|\b127\.[0-9.]+|\b0\.0\.0\.0|::1\]?)[:/]|\$\{?HOME\b|~/", re.A)  # each side has its own, whatever program asks for it
+
+
+def check_place_notes(spec, plan):
+    """One line for the shell checks that run on this machine because the trial file does not say where, while a
+    [[setup]] prepares the project in a container: what it makes there (a .venv, a build folder) may not work here.
+    shortcut: programs are known by name only; a check whose every program is in _SAME_ON_BOTH_SIDES is not named."""
+    cells = sorted({c["id"] for c, _ in plan if (environment_for(spec, c) or {}).get("backend") == "container"})
+    checks = [repr(str(c["name"])) for c, written in zip(spec["verify"], spec["_verify_as_written"]) if c["type"] == "shell" and "location" not in written
+              and (_OWN_TO_A_SIDE.search(c["run"]) or any(p.words and p.words[0] not in _SAME_ON_BOTH_SIDES for p in erroroutput.command_parts(c["run"])))]
+    if not cells or not checks or not any(cmd["location"] == "environment" for cmd in spec["setup"]):
+        return []
+    return [f"on this machine, not in the container, run these checks: {', '.join(checks)}. But [[setup]] prepares the project in the "
+            f"container ({', '.join(cells)}), and what it makes there, such as a .venv or a build folder, may not work here: right work "
+            'can fail, and wrong work can pass. To check in the container, write location = "environment" in the [[verify]]. If this '
+            'machine is right, write location = "host", and this line is gone']
+
+
 def run_as_you():
     """The setting that makes a container's worker use the caller's ids."""
     return f'"--user", "{os.getuid()}:{os.getgid()}" in args'
@@ -1493,9 +1545,10 @@ def fixture_problem(spec, copying=False):
 
 def _fixture_rule(spec, fixture, dst=None):
     """The one rule for what a copy of the resolved fixture leaves out: ajx's own folders when they are
-    inside the fixture or a link in it leads to them or into them, Python's caches, and dst, the copy's own
-    target. Returns (left_out, ignore): left_out takes the resolved path of a folder or of a link's target;
-    ignore is the function shutil.copytree calls."""
+    inside the fixture or a link in it leads to them or into them, Python's caches, Nx's record of the daemon
+    that runs for the person (nx in the copy would ask that one, and `nx reset` end it), and dst, the copy's
+    own target. Returns (left_out, ignore): left_out takes the resolved path of a folder or of a link's
+    target; ignore is the function shutil.copytree calls."""
     output, reports, console, workspaces, temp = _own_folders(spec)
     # A fixture inside the first three (an archived workspace used as the next starting point) is the
     # person's choice and is copied whole. The shared folders are left out whole only where the fixture holds
@@ -1510,6 +1563,7 @@ def _fixture_rule(spec, fixture, dst=None):
     def left_out(real):
         return (any(_inside(real, d) for d in own) or real in shared
                 or os.path.basename(real) in (".ajx-console", ".ajx-workspaces", "__pycache__")
+                or os.path.basename(real) == "d" and os.path.isfile(os.path.join(real, "server-process.json"))
                 or _output_of_trial_in(real, fixture))
 
     def ignore(folder, names):
