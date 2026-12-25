@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/royosherove/ajx/internal/spec"
 	"github.com/royosherove/ajx/internal/util"
 )
 
@@ -143,6 +144,9 @@ func copyTree(src, dst string, leaveOut func(path string) bool) error {
 	}
 	for _, e := range entries {
 		s, d := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
+		if spec.GitLock(s) {
+			continue
+		}
 		info, err := os.Stat(s) // follow symlinks (copytree symlinks=False)
 		if err != nil {
 			return err

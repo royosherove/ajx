@@ -176,9 +176,14 @@ def _hash_file(path, limit=None):
 
 
 def _changed_at(info):
-    """When the file's content, name or mode last changed: a copy or an unpacked archive can carry an old
-    modification time."""
-    return max(info.st_mtime, info.st_ctime)
+    """When the file's content, name or mode last changed, in nanoseconds: a copy or an unpacked archive can carry an
+    old modification time."""
+    return max(info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _ns(text):
+    """A recorded time in nanoseconds: as a float, a file's time at the very edge of a window falls on either side."""
+    return round(parse_ts(text).timestamp() * 1_000_000) * 1000
 
 
 def _hash_ends(path, size):
@@ -520,7 +525,7 @@ def _older_plan_lies(spec, planned, run_dir, counts):
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return False
     try:
-        return _changed_at(os.stat(spec["path"])) > parse_ts(first).timestamp()
+        return _changed_at(os.stat(spec["path"])) > _ns(first)
     except OSError:
         return True
 
@@ -860,15 +865,14 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
         to_it = there and any(os.path.samestat(o, info) for o in outputs)
         answer = then and key in said   # it held an answer of doctor when the attempts were made
         new = not then and not ended   # a command of the attempts did not write it either
+        # It was empty when a run ended: a command of the trial made it, or ajx's output came later (`| tail > out.txt`).
+        waited = not then and bool(ended) and ended[1] == "unsure" and _empty_mark(ended[0], secret, key)
         if there and not only and mark != old:
-            if new or answer or key in opened:
+            if new or waited or answer or key in opened:
                 if not info.st_size and to_it:
                     printed.note_empty(real)
                     continue
                 if not info.st_size and (key in opened or answer and _just_made(info) or notes.empty(real)) or _only_printed(notes, real, info, mark):
-                    continue
-                if new and _just_made(info):   # for `| tee logs/run.txt`, or by the person just now
-                    c.unsure.append(f"{name} (new)")
                     continue
             if key in saved and (not info.st_size or _only_printed(notes, real, info, mark)):
                 c.unsure.append(f"{name} (another output of ajx)")
@@ -895,7 +899,7 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
             continue   # ajx writes there now, or it belongs to another trial
         # Where doctor's answer may lie: beside the trial, not in a starting file, also not behind a link.
         beside = there and not starting and label == "trial" and not (fixture and specmod._inside(real, fixture))
-        if beside and (new or answer) and _doctor_said(real, info):
+        if beside and (new or waited or answer) and _doctor_said(real, info):
             continue
         at = _changed_at(info) if there else _folder_time(path)
         content = not then or not there or old.removesuffix(" x") != mark.removesuffix(" x")
@@ -917,6 +921,8 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
         elif by_command or before_checks or as_it_ended:
             c.ended[f"{label}/{key}"] = [*end, "unsure"]
             c.unsure.append(f"{name} ({what} while the attempts ran)")
+        elif new and there and not only and _just_made(info):   # for `| tee logs/run.txt`, or by the person just now
+            c.unsure.append(f"{name} ({what})")
         elif then or only or not log and _in_held_folder(key, held):
             c.ended[f"{label}/{key}"] = [*end, "changed"]
             c.changed.append(f"{name} ({what})")
@@ -934,6 +940,12 @@ def _texts(value):
     return [v for v in value if isinstance(v, str) and "\0" not in v] if isinstance(value, list) else []
 
 
+def _empty_mark(mark, secret, name):
+    """Whether mark, sealed with secret or not, is the one of an empty file."""
+    empty = [f"{hashlib.sha256().hexdigest()} 0{executable}" for executable in ("", " x")]
+    return mark in empty or bool(secret) and mark in [_seal(secret, name, text) for text in empty]
+
+
 def _only_starting(path, base, fixture):
     """path is in a folder of starting files and nothing else."""
     return bool(fixture) and specmod._inside(path, fixture) and not specmod._inside(base, fixture)
@@ -944,7 +956,7 @@ def _folder_time(path):
     folder = os.path.dirname(path)
     while True:
         try:
-            return os.stat(folder).st_mtime
+            return os.stat(folder).st_mtime_ns
         except OSError:
             if folder == os.path.dirname(folder):
                 return 0
@@ -1092,7 +1104,7 @@ class _CommandTimes:
     @staticmethod
     def _time(text):
         try:
-            return parse_ts(text).timestamp()
+            return _ns(text)
         except (AttributeError, TypeError, ValueError, OverflowError):
             return None
 
@@ -1102,7 +1114,7 @@ class _CommandTimes:
             return
         self.ran.append((start, end))
         if end > self.ended:
-            self.windows.append((start - 0.025, end + 0.001))
+            self.windows.append((start - 25_000_000, end + 1_000_000))
 
     def _add_cut(self, since, found):
         since, found = self._time(since), self._time(found)
@@ -1122,11 +1134,11 @@ class _CommandTimes:
         # How long a killed command went on is not known: while no attempt has a verdict from before, a change since
         # then can do no harm. Else it gets twice the time of the longest command, and 5 s.
         for since, found in self.cuts:
-            if at < since - 0.025:
+            if at < since - 25_000_000:
                 continue
             # not a command of the cleanup that came later
             longest = max((b - a for a, b in self.ran if a < found), default=0)
-            if self.first_verify is None or at < self.first_verify or at < since + 2 * longest + 5:
+            if self.first_verify is None or at < self.first_verify or at < since + 2 * longest + 5_000_000_000:
                 return True
         return any(a <= at <= b for a, b in self.windows)
 
@@ -1136,7 +1148,7 @@ class _CommandTimes:
         its time says."""
         if self.first_verify is not None and self.first_verify < self.ended:
             return False
-        return (self.recorded is not None and at >= self.recorded - 0.025
+        return (self.recorded is not None and at >= self.recorded - 25_000_000
                 and (self.first_verify is None or at < self.first_verify))
 
 

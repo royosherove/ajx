@@ -1,0 +1,206 @@
+"""A check that asks git what changed says nothing where git finds no repository: `test -z "$(git status --porcelain
+tests)"` passes whatever the worker did. The workspace has none when the starting files are one folder of a larger
+repository. What git itself answered counts, not how the check is written: git tells it in its own event log, also when
+the check hides the error. Go: internal/spec/gitchecks.go."""
+import json
+import os
+import re
+import shutil
+import tempfile
+
+from .outside_links import _IN_GIT, _first_of
+from .owncopy import ask_git
+
+_GIT_FOR = re.compile(r"(?:^|[^\w.-])git\s+(?:-[cC]\s+\S+\s+|-\S+\s+)*([a-z][a-z-]*)", re.A)
+_ELSEWHERE = re.compile(r"--no-index|--git-dir|\bGIT_DIR=|\bgit\s+(?:init|clone)\b", re.A)
+_MADE = re.compile(r"\bgit\s+(?:init|clone)\b", re.A)
+_GOES_TO = re.compile(r"""(?:\bcd|\s-C)\s+["']?([\w./-]+)""", re.A)
+_NO_REPOSITORY = re.compile(r"not a git repository|Could not access '(?:HEAD|@|main|master|origin/|[0-9a-f]{7,40}')", re.I)
+_COMPARES = {"status", "diff", "diff-index", "diff-files"}
+_ASKS_CHANGE = _COMPARES | {"ls-files", "ls-tree", "grep", "log", "show", "blame"}
+_ABOUT_VERSION = {"describe", "rev-parse", "config", "remote", "symbolic-ref"}   # a build asks these, and goes on without an answer
+_STOPS_AT_ONCE = re.compile(r"^\s*set\s+-\w*e|\bexit\s+[1-9]|\bfalse\b", re.M | re.A)
+# Git's answer decides: it is tested, asked for by an exit code, negated or searched.
+_DECIDES = re.compile(r"(?:\btest\s|\[|\bcase\s)[^;\n]*\$\([^;\n)]*\bgit\s|\bgit\s[^;\n|&]*(?:--quiet|--exit-code|--error-unmatch|\s-q\b)|!\s*git\s"
+                      r"|\bgit\s+grep\b|\bgit\s[^;\n&|]*\|\s*(?:grep|awk|cmp|diff)\b", re.A)
+_KEEPS = re.compile(r"""\b(\w+)=["']?\$\([^;\n)]*\bgit\s""", re.A)
+_A_COMMIT = re.compile(r"(?:HEAD|@|main|master|origin/.*|[0-9a-f]{7,40})(?:[~^:.].*)?", re.A)
+_LONG_CHECK = 10000   # a longer command is not looked at for what decides it
+# Where git's answer is only shown, or may be none.
+_ONLY_SHOWN = re.compile(r"""(?:echo|printf)\s+"[^"]*"|[^;&|\n]*\|\s*(?:cat|head|tail|tee)\b[^;&|\n]*|[^;&|\n]*\|\|\s*(?:true|:|echo|printf)(?:\s[^;&\n]*|[;&\n]|\Z)""", re.A)
+_TRACE = "GIT_TRACE2_EVENT"
+
+
+def _asks_change(spec):
+    """The shell checks whose own text asks git about the files in the workspace."""
+    return [c for c in spec["verify"] if c["type"] == "shell" and _ASKS_CHANGE & set(_GIT_FOR.findall(c["run"])) and not _ELSEWHERE.search(c["run"])]
+
+
+def _hangs_on_git(run):
+    """(the check passes or fails by what git answers, git's own exit code can also be the check's)."""
+    if len(os.fsencode(run)) > _LONG_CHECK:
+        return False, False
+    rest = _ONLY_SHOWN.sub(" ", run)
+    if not _ASKS_CHANGE & set(_GIT_FOR.findall(rest)):
+        return False, False
+    last, stops = re.split(r"[;\n]", rest.strip())[-1], bool(_STOPS_AT_ONCE.search(rest))
+    hangs = bool(_DECIDES.search(last) or stops and _DECIDES.search(rest)
+                 or any(re.search(rf"(?:\btest\s|\[|\bcase\s)[^;\n]*\$\{{?{name}\b", rest, re.A) for name in _KEEPS.findall(rest)))
+    return hangs, stops or bool(_ASKS_CHANGE & set(_GIT_FOR.findall(last)))
+
+
+def _repository_above(spec):
+    """(the top of the repository that the starting files are a part of, whether they have their own): "" for none."""
+    if not spec["task"].get("fixture_dir"):
+        return "", False
+    fixture = folder = os.path.realpath(spec["task"]["fixture_dir"])
+    while True:
+        if os.path.lexists(os.path.join(folder, ".git")):
+            own = folder == fixture
+            return "" if own or folder in ("/", os.path.realpath(os.path.expanduser("~"))) else folder, own   # of dotfiles: no project
+        if folder == os.path.dirname(folder):
+            return "", False
+        folder = os.path.dirname(folder)
+
+
+def _cure(spec):
+    """Why there is none, and the way out."""
+    above, own = _repository_above(spec)
+    if own:
+        return "the starting files have one, so it was removed or damaged since"
+    why, other, make = "the starting files (task.fixture_dir) have none of their own", "", "Unless the work is to make one, make it"
+    if not spec["task"].get("fixture_dir"):
+        why = "the trial has no starting files (task.fixture_dir)"
+    if above:
+        why, make = f"{why}, they are a part of the one in {above}", "Make one"
+        other = (f", or set task.fixture_dir to {above} and let the task and the checks work in "
+                 + os.path.relpath(os.path.realpath(spec["task"]["fixture_dir"]), above))
+    return (f"{why}. {make} before the worker starts, with [[setup]] run = 'git init -q && git add -A && git -c user.name=ajx -c user.email=ajx@localhost "
+            f"commit -q --no-verify --no-gpg-sign -m start'{other}")
+
+
+def warnings(spec):
+    """For validate, doctor and a run before its worker starts."""
+    fixture = spec["task"].get("fixture_dir")
+    if not fixture or _repository_above(spec)[1] or _MADE.search(spec["task"].get("prompt_text") or "") or any(_MADE.search(c["run"]) for c in spec["setup"]):
+        return []
+    for check in _asks_change(spec):
+        if not any(os.path.lexists(os.path.join(fixture, to, ".git")) for to in _GOES_TO.findall(check["run"])):   # one in a folder of the starting files
+            return [f"the check {check['name']!r} asks git about the files, but the workspace has no git repository, so its answer says nothing about the work: {_cure(spec)}"]
+    return []
+
+
+class GitLog:
+    """Has git write down what it answers to a check."""
+
+    folder = None
+
+    def env(self, env):
+        """The variable for that, unless the person has set it: env is that of the checks."""
+        if not os.environ.get(_TRACE) and not env.get(_TRACE):
+            try:
+                self.folder = tempfile.mkdtemp(prefix="ajx-git-")
+                return {_TRACE: os.path.join(self.folder, "log")}
+            except OSError:
+                pass
+        return {}
+
+    def read(self):
+        """What is new in it."""
+        try:
+            with open(os.path.join(self.folder or "/nowhere", "log"), "rb") as fh:
+                text = fh.read()
+            os.remove(os.path.join(self.folder, "log"))
+            return text.decode("utf-8", "replace")
+        except OSError:
+            return ""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        if self.folder:
+            shutil.rmtree(self.folder, ignore_errors=True)
+
+
+def found_no_repository(log, run, stderr):
+    """The git commands that found no repository, by git's event log, or where it wrote none by the check's text and error
+    output."""
+    calls = {}
+    for line in log.split("\n"):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        call = calls.setdefault(event.get("sid"), {"name": "", "found": False, "failed": False, "none": False, "commit": False, "code": 0})
+        if event.get("event") == "start":
+            if name := _GIT_FOR.match("git " + " ".join(event.get("argv", [])[1:])):
+                call["name"] = name[1]
+            call["commit"] = any(map(_A_COMMIT.fullmatch, event.get("argv", [])))
+        elif event.get("event") == "def_repo":
+            call["found"] = True
+        elif event.get("event") == "error":
+            call["failed"] = True
+            call["none"] = call["none"] or bool(_NO_REPOSITORY.search(event.get("msg") or ""))
+        elif event.get("event") == "exit":
+            call["code"] = event.get("code") or 0
+    for call in calls.values():   # git says it in the person's language: how it ended counts too. (`git diff a b` compares two files anywhere.)
+        if call["failed"] and call["name"] in _ASKS_CHANGE | {"describe", "rev-parse"} and (call["code"] >= 128 or call["commit"]):
+            call["none"] = True
+    if not calls and _NO_REPOSITORY.search(stderr):
+        return _GIT_FOR.findall(run)
+    return [call["name"] for call in calls.values() if call["none"] and not call["found"]]
+
+
+def judge(spec, run, passed, names):
+    """What it means for a check that the git commands `names` found no repository: (note, void). void: the check hangs on
+    such an answer, so it means nothing that it passed or failed."""
+    if not names:
+        return "", False
+    own, void, (hangs, ends) = set(_GIT_FOR.findall(run)), False, _hangs_on_git(run)
+    if _ASKS_CHANGE & set(names) and (hangs or ends):   # else another command can have answered
+        # The work can have been to make one: then a failure is one.
+        was_asked = not _repository_above(spec)[0] or _MADE.search(spec["task"].get("prompt_text") or "") or not _COMPARES & set(names)
+        void = hangs if passed else not was_asked
+    if void or not passed and _COMPARES & set(names) & own or passed and (own or set(names) - _ABOUT_VERSION):
+        return f"git found no repository in the workspace, and this check asked it (git {names[0]}): {_cure(spec)}", void
+    return "", False
+
+
+def changed_by_the_copy(spec, workspace):
+    """The links that git calls changed in a new workspace: they could not stay as they are. Git only lists them: a
+    command that compares writes the index of a repository, and starts its filters."""
+    if not _repository_above(spec)[1] or not _asks_change(spec):
+        return []
+
+    def text(root, name):
+        return os.readlink(path) if os.path.islink(path := os.path.join(root, name)) else ""
+    links = [m[2] for m in map(_IN_GIT.match, ask_git(str(workspace), None, "", "ls-files", "-s", "-z")[0].split("\0")) if m]
+    return [name for name in links if (was := text(spec["task"]["fixture_dir"], name)) and was != text(workspace, name)]
+
+
+def changed_says(names):
+    """The line before the worker, and the note on a check that asks git."""
+    leave = "".join(f" ':!{name}'" for name in names[:3]) + (" ..." if len(names) > 3 else "")
+    return (f"git calls {', '.join(_first_of(names))} changed in the workspace before the worker starts: a link with a full path, or one that "
+            "leads out of the project, cannot stay as it is in a copy. A check that asks git what changed sees that too. Commit a relative link to a place in "
+            f"the project instead, or leave it out of the check (`git diff --exit-code -- .{leave}`)")
+
+
+def note(run, check, res, log):
+    """The note on a check that asked git, which found no repository, or calls files changed that the worker did not touch.
+    Where that voids the check, res says so."""
+    if check["type"] != "shell":
+        return ""
+    if names := found_no_repository(log, check["run"], res.get("stderr") or ""):
+        if os.path.isfile(os.path.join(run.ctx()["workspace"], ".git", "HEAD")):
+            return ""   # it asked about another folder
+        text, void = judge(run.spec, check["run"], res["passed"], names)
+        if void:
+            res.update(passed=False, not_made=True, detail=f"could not check: {text}")
+            run.log(f"[{run.run_id}] could not check {check['name']!r}: {text}")
+        return text
+    names = run.state.get("changed_by_the_copy")
+    return changed_says(names) if names and any(c["name"] == check["name"] for c in _asks_change(run.spec)) else ""

@@ -44,7 +44,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import project_files
-from . import agent_configuration, closed_folder, compose_left, compose_name, envcheck, environments, first_place, image_user, inputfiles, older, outside_links, owncopy, ownvars, plugins, root_inside, waysback, reporter, render, spec as specmod
+from . import agent_configuration, closed_folder, compose_left, compose_name, envcheck, environments, first_place, git_checks, image_user, inputfiles, older, outside_links, owncopy, ownvars, plugins, root_inside, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import check_truth, held_sign_in, known_values, leftout, leftover, shellchecks, util, worker_owner
@@ -81,13 +81,20 @@ def _no_verdict(check):
 
 
 CLEANED_UP_FIRST = "this attempt was cleaned up before its worker started, so nothing is prepared for it any more"
+PREFLIGHT_OPEN = "an earlier run stopped after a [[preflight]] that uses $AJX_RUN_TOKEN had begun, and what that made is cleaned up first"
+
+
+def _preflight_gone(state):
+    """What a [[preflight]] made is cleaned up, and no [[setup]] ran (see Run._preflight_owes). An older ajx keeps the mark
+    and runs [[setup]]."""
+    return bool(state.get("preflight_made")) and older.key_known(state, "preflight_made") and (state.get("teardown") or {}).get("status") == "ok"
 
 
 def setup_may_have_run(spec, state):
     """A [[setup]] command of this attempt was started. An ajx that did not record that cannot say; then a trial
     with [[setup]] may have run it. Such an attempt is never prepared again."""
     if older.key_known(state, "setup_started"):
-        return bool(state["setup_started"])
+        return bool(state["setup_started"]) and not _preflight_gone(state)
     return bool((spec or {}).get("setup"))
 
 
@@ -447,7 +454,7 @@ def recorded_versions(spec):
 
 def _changed_the_machine(state):
     """Whether an attempt ran something that can install a product or build an image."""
-    return bool(state.get("setup_started")) or "execute" in inputfiles._dict(state.get("stages"))
+    return bool(state.get("setup_started")) and not state.get("preflight_made") or "execute" in inputfiles._dict(state.get("stages"))
 
 
 def met(spec):
@@ -479,7 +486,7 @@ def met(spec):
         status = lambda stage: inputfiles._dict(inputfiles._dict(state.get("stages")).get(stage)).get("status")  # noqa: E731
         if image.get("id") and isinstance(image["id"], str):
             images.add((str(image.get("image")), image["id"]))
-        elif state.get("setup_started") and (status("prepare") != "done" or cid in docker and status("execute") != "done"):
+        elif state.get("setup_started") and not state.get("preflight_made") and (status("prepare") != "done" or cid in docker and status("execute") != "done"):
             cut_images.add(run.name)
     return {"versions": sorted(versions), "images": sorted(map(list, images)), "cut_versions": sorted(cut_versions),
             "cut_images": sorted(cut_images)}
@@ -1692,6 +1699,7 @@ def copied_attempt(run_dir, state):
 
 class Run(held_sign_in.Holder):
     _check_leftovers = ()  # what the checks left running (util.Leftover)
+    _cut, _told = (), None  # the containers that commands stopped by this process may have left; those of an earlier cleanup's record
     _checks_ran = False    # checks of this attempt ran since their processes were last ended
     _keeping = False       # the folders stay where they are in this run: see _keeps
     docker_silent = False  # docker gave no answer about a check
@@ -1718,6 +1726,7 @@ class Run(held_sign_in.Holder):
         self._gate = SimpleNamespace(open=True)  # see go()
         self.crowd = None  # the attempts of this call; None: this one runs outside run_matrix
         self._auth_cleaned = False  # the auth plugin's own cleanup was called: once per copy
+        self._beside_before = None  # what lay in a closed workspace_root before this attempt; None: not known
         self._git_asked = False     # whether git leaves the run folder out is settled
         self.out_dir = Path(spec["trial"]["output_dir"])
         self.run_dir = self.out_dir / "runs" / self.run_id
@@ -2187,7 +2196,7 @@ class Run(held_sign_in.Holder):
         paths = {"config_dir": str((sign_in_root / _rand()).resolve()),
                  "cache_dir": str((root / _rand()).resolve())}
         workspace = str((root / _rand()).resolve())
-        if closed_folder.admits(root)[1] and not self.environment_profile:
+        if not self._lies_directly(root):
             paths = {"workspace_parent": workspace, **paths}
             workspace = os.path.join(workspace, _rand())
         paths["workspace"] = workspace
@@ -2247,6 +2256,8 @@ class Run(held_sign_in.Holder):
             owncopy.own_copy(self.spec, paths["workspace"], links=not self.environment_profile)
             self.state["fixture_in_git"] = util.in_repository(self.spec["task"]["fixture_dir"])
             self.state["link_copies"] = outside_links.link_copies(self.spec)
+            if not self.environment_profile:   # else its links come later
+                self._links_changed(paths["workspace"])
         if why := waysback.leads_back(self.spec, paths["workspace"], "setup"):
             raise RuntimeError(f"{why}; no [[setup]] and no worker was started")
         ctx = self.ctx()
@@ -2259,6 +2270,7 @@ class Run(held_sign_in.Holder):
             ctx = self.ctx()
             self.state["environment_report"] = self.runner.prepare(ctx)
             owncopy.own_copy(self.spec, paths["workspace"], rest=False)
+            self._links_changed(paths["workspace"])
             write_record(self.run_dir / "environment.json",
                        {"execution_environment": self.state["environment_report"],
                         "agent_configuration": self.state.get("agent_configuration")})
@@ -2290,7 +2302,7 @@ class Run(held_sign_in.Holder):
             self.save()
             preflight = envcheck.run_preflight(self.spec["preflight"], ctx["workspace"], self._shell_env(ctx),
                                                stop_on_failure=True,
-                                               executor=lambda cmd: (check_stop(), self._command(cmd, ctx))[1])
+                                               executor=lambda cmd: (check_stop(), self._preflight_owes(cmd, ctx), self._command(cmd, ctx))[2])
             write_record(self.run_dir / "preflight.json", preflight)
             failed = [c for c in preflight if not c["passed"]]
             if failed:
@@ -2305,7 +2317,7 @@ class Run(held_sign_in.Holder):
             with self._trial_commands():
                 for cmd in self.spec["setup"]:
                     check_stop()  # a parallel run was stopped: start no further command
-                    if not self.state.get("setup_started"):
+                    if not self.state.get("setup_started") or self.state.pop("preflight_made", None):   # now it is never prepared again
                         self.state["setup_started"] = self.state["commands_started"] = True  # on disk first: a command can make something and then fail
                         self.save()
                     res = self._command(cmd, ctx)
@@ -2378,7 +2390,7 @@ class Run(held_sign_in.Holder):
         try:
             self._has_room()  # the paid worker's transcript would be lost
         except RuntimeError:
-            if self.state.get("setup_started") or self.environment_profile:
+            if self.state.get("setup_started") and not self.state.get("preflight_made") or self.environment_profile:
                 raise RuntimeError(f"the worker was not started: the disk that holds {self.run_dir} is full. This attempt "
                                    "cannot be prepared again: make room there, then use a new output_dir") from None
             raise
@@ -2553,12 +2565,25 @@ class Run(held_sign_in.Holder):
     def _note_stray(self, stray):
         """Keep what a stopped command left running, for the teardown's answer."""
         self.state.setdefault("still_running", []).append(stray)
+        if not stray["pid"]:   # cut_docker.named
+            self._cut = [*self._cut, stray["name"]]
+            self.log(f"[{self.run_id}] a command was stopped, but this may still run: {stray['name']}. End it yourself")
+            if record := self.state.get("teardown"):   # a stop that cuts the cleanup writes no other record
+                record["still_running"] = [*(record.get("still_running") or ()), stray["name"]]
+                if record.get("status") == "ok":   # a check that ran again after it
+                    record["status"] = "failed"
+            self.save()
+            return
         self.log(f"[{self.run_id}] a command was stopped, but ajx could not end this process of it: {stray['name']}. "
                  "End it yourself")
 
     def _strays(self):
-        """The names of those of them that run now; the others are forgotten."""
-        kept = [stray for stray in self.state.pop("still_running", ()) if stray_runs(stray)]
+        """The names of those of them that run now; the others are forgotten. Nobody can ask about a container: it is forgotten
+        when the record of an earlier cleanup named it, because the person was told there to look before they repeat that."""
+        if self._told is None:
+            before = self.state.get("teardown") or {}   # one that was cut itself has told nobody: this one does
+            self._told = [name for name in before.get("still_running") or () if name not in self._cut and before.get("status") != "unfinished"]
+        kept = [stray for stray in self.state.pop("still_running", ()) if (stray_runs(stray) if stray["pid"] else stray["name"] not in self._told)]
         if kept:
             self.state["still_running"] = kept
         return [stray["name"] for stray in kept]
@@ -2578,13 +2603,13 @@ class Run(held_sign_in.Holder):
         if run_json.is_file() and (read_json(self.run_dir / "verify.json", {}) or {}).get("outcome"):
             self._pages(self)  # from here on no page shows the older verdict, also when these checks are cut
         first_place.never_in_reports(self, first_place.asks_command(self, self._check_again()[0]) and first_place.saved_there(self))
-        with first_place.for_checks(self), first_place.noted(self):
-            self._ask_checks()
+        with first_place.for_checks(self), first_place.noted(self), git_checks.GitLog() as git_log:
+            self._ask_checks(git_log)
 
-    def _ask_checks(self):
+    def _ask_checks(self, git_log):
         self._check_leftovers = []
         ctx = {**self.ctx(), "left_running": self._check_leftovers}
-        ctx["check_env"] = {**(ctx.get("check_env") or {}), check_truth.CHECK_MARK: self.state.get("run_token") or ""}
+        ctx["check_env"] = {**(ctx.get("check_env") or {}), check_truth.CHECK_MARK: self.state.get("run_token") or "", **git_log.env(ctx.get("check_env") or {})}
         if compose_left.older(self, ctx) and not self.state.get("own_compose_worker"):   # what the worker of an older ajx started has the other name
             ctx["check_env"].pop(compose_name.NAME, None)
         self._checks_ran = True
@@ -2629,6 +2654,7 @@ class Run(held_sign_in.Holder):
             else:
                 self._files_gone(ctx, NO_VERDICT)
                 before, asked = self._ports(check), True
+                git_log.read()
                 try:
                     res = plugin.run(check, ctx)
                 except Exception as exc:  # noqa: BLE001
@@ -2640,7 +2666,7 @@ class Run(held_sign_in.Holder):
                     self._files_gone(ctx, NO_VERDICT)  # they went before it could start, or while it ran
             if asked:
                 res = dict(res)
-                note = "; ".join(filter(None, (self._judge(check, res, before, ctx), self.state.get("link_copies_note"))))
+                note = "; ".join(filter(None, (self._judge(check, res, before, ctx), self.state.get("link_copies_note"), self._beside_note(), git_checks.note(self, check, res, git_log.read()))))
                 check_stop()
             if settled:  # asked only for the server it starts, which a later check may need
                 results.append(first[i])
@@ -2834,6 +2860,55 @@ class Run(held_sign_in.Holder):
         os.makedirs(root, exist_ok=True)
         other = closed_folder.other_user(self.spec, self.cell, self.environment_profile)[0]
         closed_folder.make(parent, closed_folder.mode_in(root, bool(other)))
+
+    def _links_changed(self, workspace):
+        """Say which links could not stay as they are in the copy."""
+        self.state["changed_by_the_copy"] = changed = git_checks.changed_by_the_copy(self.spec, workspace)
+        if changed:
+            self.log(f"[{self.run_id}] WARNING {git_checks.changed_says(changed)}")
+
+    def _lies_directly(self, root):
+        """This attempt's workspace is made in root itself. What a worker makes beside its workspace (`git worktree add
+        ../feature`) must not meet another attempt: that one could pass by it, or fail. So each workspace lies in a folder of
+        its own, but where the person keeps files in a workspace_root that nobody else can enter: `../x` leads to these.
+        There attempts do share that folder: closed_folder.deeper says so before the start, and a check carries a note when
+        something lies there that another attempt can have left. (Go: internal/runner/beside.go.)"""
+        self._beside_before = None
+        self.state.pop("met_beside", None)
+        if self.environment_profile:
+            return True   # it closes the workspace itself
+        if closed_folder.admits(root)[1] or closed_folder.temporary(root):
+            return False
+        left = set()   # what came there while attempts ran
+        for path in self.run_dir.parent.glob("*/state.json"):
+            try:
+                state = read_json(path)
+            except (OSError, ValueError, RecursionError):
+                continue
+            left.update((state.get("left_beside") if isinstance(state, dict) else None) or ())
+        self._beside_before = closed_folder.beside(self.spec)
+        met = [name for name in self._beside_before if name in left]
+        if len(met) == len(self._beside_before):
+            return False
+        self.state["met_beside"] = met
+        return True
+
+    def _beside_new(self):
+        """What came into workspace_root since this attempt was prepared.
+        shortcut: another ajx process that goes on with the attempt does not know; keep the names on record when that
+        matters (they can be private)."""
+        return [name for name in closed_folder.beside(self.spec) if name not in self._beside_before] if self._beside_before is not None else []
+
+    def _beside_note(self):
+        """Something lies beside the workspace that another attempt can have left."""
+        trial = self.spec["trial"]
+        if self.environment_profile or (self.state.get("paths") or {}).get("workspace_parent"):
+            return ""
+        names = list(self.state.get("met_beside") or ())
+        if int(trial.get("parallel") or 1) > 1 and len(self.spec["cells"]) * int(trial.get("repetitions") or 1) > 1:
+            names += self._beside_new()
+        return names and (f"{', '.join(names)} came into trial.workspace_root while another attempt ran, and this workspace lies beside it: what this check saw of it "
+                          "can be that attempt's work")
 
     def _drop_workspace_parent(self):
         """Remove that folder once nothing is in it."""
@@ -3373,7 +3448,7 @@ class Run(held_sign_in.Holder):
                 if record.get("status") in (None, "ok", "skipped"):
                     record = {"status": "failed", "commands": 0, "failed": [], "auth_errors": []}
                 self.state["teardown"] = {**record, "still_running": left}
-                self.log(f"[{self.run_id}] cleanup is not confirmed: {', '.join(left)} still runs, a command that ajx stopped, "
+                self.log(f"[{self.run_id}] cleanup is not confirmed: {', '.join(left)} may still run, of a command that ajx stopped, "
                          "and can still make things. End it, look again at what it made, then repeat this")
                 self.save()
                 return
@@ -3397,7 +3472,8 @@ class Run(held_sign_in.Holder):
             # (a second Ctrl-C, a signal) leaves this record, so nothing reads it as confirmed:
             # a rerun does not repeat a cleanup that a signal interrupted. (After a kill of ajx
             # the stage is still "running", and a rerun does repeat it.)
-            self.state["teardown"] = {"status": "unfinished", "commands": 0, "failed": [], "auth_errors": [], **extra}
+            self.state["teardown"] = {"status": "unfinished", "commands": 0, "failed": [], "auth_errors": [], **extra,
+                                      **({"still_running": list(beside)} if beside else {})}
             try:
                 if not (self.run_dir / "teardown.json").exists():  # the notices link to it
                     write_record(self.run_dir / "teardown.json", results)
@@ -4180,6 +4256,7 @@ class Run(held_sign_in.Holder):
                 attempt("credentials", self._purge_credentials)
             if not keep_workspace:
                 self._files_left()
+            self._preflight_cleaned()
 
     def _take_over_older(self):
         """From here on this ajx records the containers of an attempt that an older one began."""
@@ -4192,6 +4269,8 @@ class Run(held_sign_in.Holder):
         if not older.key_known(self.state, "archive_tried") and self.status("archive") not in (None, "done"):
             self.state["archive_tried"] = True
             self.state["archive_error"] = self.state["stages"]["archive"].get("error")
+        if not older.key_known(self.state, "preflight_made"):
+            self.state.pop("preflight_made", None)   # it may have run [[setup]] since
         if self.state.get("run_token"):
             self.state["prepare_token"] = self.state["run_token"]
 
@@ -4310,6 +4389,10 @@ class Run(held_sign_in.Holder):
                 try:
                     state = self._go(stages, keep_workspace)
                 finally:
+                    if (names := self._beside_new()) or self.state.get("left_beside") and self._beside_before is not None:
+                        self.state["left_beside"] = names
+                        with suppress(OSError):
+                            self.save()
                     if "run_dir_mode" in self.state and not self._checks_owed():   # given up, or refused: nothing runs in the saved folder any more
                         self._close_archived()
                 ended = True
@@ -4369,7 +4452,7 @@ class Run(held_sign_in.Holder):
                 return self.state
             # Setup never runs twice in one attempt: only what is left of its cleanup is done.
             self._clean_up_unprepared(keep_workspace)
-            if not cleanup_only(stages):
+            if self._setup_cut() and not cleanup_only(stages):
                 self.log(f"[{self.run_id}] the worker was not started: {self.why_not_started()}. {self.fresh_attempt()}")
             return self.state
         if self.environment_profile and self.status("prepare") == "interrupted":
@@ -4574,6 +4657,7 @@ class Run(held_sign_in.Holder):
             self.state["setup_started"] = True  # by an older ajx: what it may have set up is cleaned up, and the way on is named
         if not self.done("prepare"):
             return
+        self._preflight_cleaned()
         moved = self.state.get("archived") or self.state.get("environment_cleanup")
         if not moved and (not self._cleanup_began() or self.done("teardown") and not self.spec["teardown"]):
             self._forget_teardown()  # it had no command: nothing was taken away
@@ -4653,7 +4737,11 @@ class Run(held_sign_in.Holder):
             if (not moved and (not self._cleanup_began() or self.done("teardown") and not self.spec["teardown"])
                     or not setup_may_have_run(self.spec, self.state) and not self.environment_profile):
                 return ""
-            return CLEANED_UP_FIRST
+            return PREFLIGHT_OPEN if self.state.get("preflight_made") and not self.environment_profile else CLEANED_UP_FIRST
+        if began and self.state.get("preflight_made"):
+            if not self.environment_profile:
+                return PREFLIGHT_OPEN
+            began = False
         if self.state["stages"]["prepare"].get("error") == CLEANED_UP_FIRST and (began or self.environment_profile):
             return CLEANED_UP_FIRST
         if began or prepare == "interrupted" and not self.environment_profile and setup_may_have_run(self.spec, self.state):
@@ -4688,6 +4776,29 @@ class Run(held_sign_in.Holder):
         """A [[setup]] command was started and prepare did not finish."""
         return bool(self.state.get("setup_started")) and not self.done("prepare")
 
+    def _preflight_owes(self, cmd, ctx):
+        """A [[preflight]] that uses the run token can make what only the [[teardown]] of this attempt finds, and a new
+        prepare gives it another token. So its cleanup is owed before it starts, as for [[setup]]. One that only looks
+        owes nothing."""
+        if self.state.get("setup_started") or not self.spec["teardown"] \
+                or not waysback.uses_run_token(self.spec, cmd["run"], ctx["workspace"]):
+            return
+        self.state.pop("teardown", None)   # of an earlier prepare
+        self.state["stages"].pop("teardown", None)
+        self.state["setup_started"] = self.state["preflight_made"] = True
+        self.save()
+
+    def _preflight_cleaned(self):
+        """What such a [[preflight]] made is gone, and no [[setup]] ran: the attempt can be prepared again. (Not one with a
+        named environment, which is made only once.)"""
+        if self.environment_profile or not _preflight_gone(self.state) or self.status("execute"):
+            return
+        self.state["setup_started"] = False
+        self.state.pop("preflight_made")
+        if not self.done("prepare"):
+            self.log(f"[{self.run_id}] the cleanup after its [[preflight]] is confirmed; the next `ajx run` prepares this attempt again")
+        self.save()
+
     def _clean_up_unprepared(self, keep_workspace=False):
         """Close an attempt whose prepare did not finish; a rerun repeats what is not confirmed yet."""
         steps = []
@@ -4708,6 +4819,7 @@ class Run(held_sign_in.Holder):
                 self._purge_credentials()  # a kept workspace never keeps copied credentials
             except RuntimeError as exc:
                 self.log(f"[{self.run_id}] {known_values.message(exc)}")
+        self._preflight_cleaned()
 
     def _safe_or_stop(self, stage, keep_workspace):
         """_safe, and a signal takes the cleanup path of any other stage."""
@@ -4913,6 +5025,7 @@ def refuse_start(spec, only_cells=None, only_runs=None, stages=None):
         if problems:
             found.append(f"cell {cell['id']}: {'; '.join(problems)}")
     if begins:   # without early: asked again after [[setup]], in prepare
+        found += [why for why in [specmod.reporter_key_problem(spec, stages)[0]] if why]
         found += [f.text for f in waysback.starting_files(spec) if f.early or f.stops and not spec["setup"]]
     plan = [(c, r) for c, r in specmod.run_plan(spec, only_cells) if only_runs is None or f"{c['id']}-r{r}" in only_runs]
     inside = [text for text in [root_problem(spec, plan)] if text]
@@ -5110,10 +5223,12 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 run._changed = f"its sign-in is not ready here: {'; '.join(problems)}"
         if not stages or "execute" in stages or "verify" in stages:   # said before a worker starts, as in validate and doctor
             starts = [item for item, run in zip(plan, runs) if run.status("execute") not in TERMINAL]
-            for warning in specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) + outside_links.warnings(spec) if starts else []):
+            for warning in specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) + outside_links.warnings(spec) + git_checks.warnings(spec) if starts else []):
                 log(f"WARNING {warning}")
             for warning in prepared_inside(spec, plan) if not dry_run else ():
                 log(f"WARNING {warning}")
+            for note in specmod.check_place_notes(spec, starts) if not dry_run else ():
+                log(f"NOTE {note}")
         if not recovery:
             meta_before = meta.get("trial_sha256"), meta.get("planned_at")
             contract = cells_contract(spec)   # a cell that is out of the plan today can come back

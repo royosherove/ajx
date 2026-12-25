@@ -333,7 +333,7 @@ def teardown_gone(record):
 def _teardown_words(status, teardown):
     more = []
     if left := teardown.get("still_running"):
-        more.append(f"a command that ajx stopped still runs and can still make things: {', '.join(left)}; end it, then run the teardown again")
+        more.append(f"a command that ajx stopped may still run and can still make things: {', '.join(left)}; end it, then run the teardown again")
     if teardown.get("left_behind"):
         more.append(teardown["left_behind"])
     alone = more and status == "failed" and not teardown.get("failed")
@@ -449,6 +449,7 @@ def _verification_scope(verify, state):
         envcheck.verdict_doubt(None, verify.get("checks_with_auth_errors"), state, verify)]
     left = f", {len(verify['checks_not_made'])} could not be made" if verify.get("checks_not_made") and not envcheck.was_cut(state) else ""
     return "; ".join([*filter(None, doubts), f"{verify.get('passed', 0)}/{verify.get('total', 0)} ajx checks passed{left}",
+                      *filter(None, [envcheck.check_side(verify, state)]),
                       "; ".join(c["name"] for c in verify["checks"])])
 
 
@@ -749,6 +750,7 @@ def _cell_row(run_dir):
         "declared": _short_text(run.get("task_outcome_declared") or "", 160), "verified": verified,
         "verified_doubt": envcheck.verdict_doubt(verified, auth_errors, state, verify) or None,
         "worker_problem": envcheck.worker_problem(state) if verified in ("worker_failed", "failed", "partial") else None,
+        "check_side": envcheck.check_side(verify, state),
         "stop_reason": run.get("task_stop_reason") or execute.get("stop_reason"),
         "elapsed_seconds": s.get("elapsed_seconds"),
         "tool_calls": s.get("tool_calls"), "tool_status": s.get("tool_status"), "failed_tool_calls": s.get("failed_tool_calls"),
@@ -1037,7 +1039,7 @@ def _matrix_report(spec, synthesize, log, fresh, changed_since, kept_only):
         profiles = [value for _, value in report_ui.configuration_values(r)]
         md.append(f"| {_cell(r['run_id'])} | {_cell(r['harness'])} {_cell(r['harness_version'])} | {_cell(r['model_id'] or r['model_requested'] or 'default')} | {r['config']} | "
                   f"{_profile_md(' / '.join(profiles[:2]))} | {_profile_md(' / '.join(profiles[2:6]))} | {_profile_md(profiles[6])} | "
-                  f"**{r['verified']}**{_beside(r['verified_doubt'])} | {_cell(r['declared'], 90)} | {r['stop_reason']} | {_mm(r['elapsed_seconds'])} | "
+                  f"**{r['verified']}**{_beside(r['verified_doubt'])}{_beside(r['check_side'])} | {_cell(r['declared'], 90)} | {r['stop_reason']} | {_mm(r['elapsed_seconds'])} | "
                   f"{_fmt(r['tool_calls'])} ({r['tool_status']}) | {_fmt(r['failed_tool_calls'])} | {_fmt(r['retries'])} | {_fmt(r['output_tokens'])} ({r['usage_status']}) | "
                   f"{_asks_md(r)} | {r['journey_provenance'] or 'missing'} | [report](runs/{quote(r['dir'], safe='')}/report.html) |")
     if any(r["errors"] for r in rows):

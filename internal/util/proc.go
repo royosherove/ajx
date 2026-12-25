@@ -97,6 +97,7 @@ type StreamOpts struct {
 	ReapAfterExit bool
 	// Container is where the agent itself runs, when argv is only its docker client.
 	Container *LeftContainer
+	Stray     func(Stray) // given the container that may outlive a docker client in there: see cutDocker
 }
 
 // RunStreaming runs argv in its own process group (session), stamping each
@@ -410,6 +411,7 @@ func (t *tailWriter) String() string {
 // is kept.
 type Leftover struct {
 	pid   int
+	cut   []Stray // what killSession says of a container
 	mu    sync.Mutex
 	empty bool
 	over  bool
@@ -430,7 +432,7 @@ func (l *Leftover) alive() bool {
 // kill ends all of it at once.
 func (l *Leftover) kill() []Stray {
 	if l.alive() {
-		return EndSession(l.pid)
+		return EndCommand(l.pid)
 	}
 	return nil
 }
@@ -592,20 +594,23 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 		}
 		tick.Stop()
 	case <-timeUp:
-		strays = EndSession(cmd.Process.Pid)
+		strays = EndCommand(cmd.Process.Pid)
 		<-done
 		res["timed_out"] = true
 	case <-ctx.Done():
 		interrupted = true
-		strays = EndSession(cmd.Process.Pid)
+		strays = EndCommand(cmd.Process.Pid)
 		<-done
 	}
-	HoldIfEnding()
-	for _, s := range strays {
+	if len(strays) == 0 {
+		strays = rest.cutByEndNow()
+	}
+	for _, s := range strays { // first: what EndNow leaves on record is all that status can tell
 		if o.Stray != nil {
 			o.Stray(s)
 		}
 	}
+	HoldIfEnding()
 	if !interrupted && res["timed_out"] == false && (held || o.Left != nil) && rest.alive() {
 		go rest.watch()
 		if o.Left != nil {
@@ -1725,6 +1730,11 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 		ask := familyAsk
 		if timedOut {
 			ask = familyAskAtLimit
+		}
+		if o.Stray != nil && (interrupted || timedOut) {
+			for _, s := range cutDocker(below(rec.PID)) {
+				o.Stray(s)
+			}
 		}
 		lost = stopRecordedProcess(path, ask)
 		if lost != nil && interrupted && !granted {

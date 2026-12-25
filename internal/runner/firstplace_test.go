@@ -2,7 +2,9 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -67,6 +69,9 @@ func TestAFolderThatIsNotWholeIsNotUsed(t *testing.T) {
 			t.Fatal(err)
 		}
 		return st.Sys().(*syscall.Stat_t).Ino
+	}
+	if err := os.MkdirAll(filepath.Dir(home), 0o700); err != nil {
+		t.Fatal(err)
 	}
 	for name, spoil := range map[string]func() error{
 		"nothing in it":  func() error { return os.Mkdir(home, 0o700) },
@@ -194,6 +199,86 @@ func TestAConfirmedCleanupDoesNotSpeakForALaterPreflight(t *testing.T) {
 		putBackAsPrinted(t, err)
 		if state, err := cleanUp(t, sp); err != nil || exists(root+"/made") || util.Get(state, "teardown", "status") != "ok" {
 			t.Fatal(err, exists(root+"/made"), state["teardown"])
+		}
+	}
+}
+
+// Nobody else can open the new folder while the printed command copies, nor afterwards, and
+// it copies nothing into a folder that somebody made first.
+func TestThePutBackFolderIsClosedAllTheTime(t *testing.T) {
+	top := resolvePath(t.TempDir())
+	real, err := exec.LookPath("cp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.Chmod(filepath.Dir(top), 0o755), os.Chmod(top, 0o755), os.Mkdir(top+"/spies", 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	spy := "#!/bin/sh\nfor to; do :; done\nls -ld \"$to\" > '" + top + "/during'\nexec " + real + " \"$@\"\n"
+	if err := os.WriteFile(top+"/spies/cp", []byte(spy), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		saved         os.FileMode
+		parent        bool
+		before, after func(root string) error // before the line is made, and between that and its use
+		stops         bool
+	}{
+		"a profile":            {saved: 0o700},
+		"an older ajx":         {saved: 0o755},
+		"a closed parent":      {saved: 0o755, parent: true},
+		"the parent is there":  {saved: 0o700, parent: true, before: func(root string) error { return os.MkdirAll(root+"/p", 0o700) }},
+		"no root":              {saved: 0o700, parent: true, before: os.RemoveAll},
+		"a parent in between":  {saved: 0o700, parent: true, stops: true, after: func(root string) error { return os.Mkdir(root+"/p", 0o777) }},
+		"a parent of others":   {saved: 0o700, parent: true, stops: true, before: func(root string) error { return os.Symlink(top, root+"/p") }},
+		"the place in between": {saved: 0o700, stops: true, after: func(root string) error { return os.Mkdir(root+"/w s", 0o777) }},
+		"a root in between": {saved: 0o700, stops: true, before: os.RemoveAll,
+			after: func(root string) error { return os.Mkdir(root, 0o777) }},
+	} {
+		root, saved := filepath.Join(top, name, "root"), filepath.Join(top, name, "it's saved")
+		home, parent := root+"/w s", ""
+		if c.parent {
+			parent = root + "/p"
+			home = parent + "/w s"
+		}
+		do := func(act func(string) error) {
+			if act == nil {
+				return
+			}
+			if err := act(root); err != nil {
+				t.Fatal(name, err)
+			}
+		}
+		do(func(root string) error { return os.MkdirAll(root, 0o755) })
+		do(func(string) error { return os.MkdirAll(saved+"/open", 0o755) })
+		do(func(string) error { return os.WriteFile(saved+"/open/.env", []byte("x"), 0o644) })
+		do(func(string) error {
+			return errors.Join(os.Chmod(saved+"/open/.env", 0o664), os.Chmod(saved+"/open", 0o775), os.Chmod(saved, c.saved))
+		})
+		do(c.before)
+		line := backCommand(saved, home, parent)
+		do(c.after)
+		_ = os.Remove(top + "/during")
+		cmd := exec.Command("/bin/sh", "-c", "umask 0; "+line)
+		cmd.Env = append(os.Environ(), "PATH="+top+"/spies:"+os.Getenv("PATH"))
+		said, err := cmd.CombinedOutput()
+		if c.stops {
+			if err == nil || exists(home+"/open") || exists(top+"/during") {
+				t.Errorf("%s: %v %s\n%s", name, err, said, line)
+			}
+			continue
+		}
+		if err != nil || !strings.HasPrefix(readFile(t, top+"/during"), "drwx------") {
+			t.Errorf("%s: %v %s\n%s\n%s", name, err, said, line, readFile(t, top+"/during"))
+		}
+		want := c.saved // in a folder that others cannot get to, a container of another user can need it
+		if _, more := util.Admits(root); more && !c.parent {
+			want = 0o700
+		}
+		for path, mode := range map[string]os.FileMode{home: want, saved: c.saved, home + "/open": 0o775, home + "/open/.env": 0o664, filepath.Dir(home): map[bool]os.FileMode{true: 0o700, false: 0o755}[c.parent]} {
+			if st, err := os.Stat(path); err != nil || st.Mode().Perm() != mode {
+				t.Errorf("%s: %s is %v (%v), want %o\n%s", name, path, st.Mode(), err, mode, line)
+			}
 		}
 	}
 }

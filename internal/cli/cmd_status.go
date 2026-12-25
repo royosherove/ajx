@@ -181,6 +181,7 @@ type runRow struct {
 	outcome  any
 	problem  string // why the worker did not end well ("" = it did)
 	doubt    string // what must stand beside the outcome
+	side     string // where the checks of a container's attempt ran
 	authErrs []string
 	notes    []string // what envcheck.CheckNotes says
 	lacking  []string // checks that did not find a program they need
@@ -484,6 +485,9 @@ func readRun(d string) (runRow, []string, error) {
 	if n := len(util.List(verify["checks_not_made"])); n > 0 && row.outcome != "check_cut" {
 		row.verified += fmt.Sprintf(" (%d check(s) could not be made)", n)
 	}
+	if row.side = envcheck.CheckSide(verify, state); row.side != "" {
+		row.verified += " [" + row.side + "]"
+	}
 	var gone []string
 	for _, c := range util.Maps(verify["checks"]) {
 		if util.Truthy(c["no_program"]) && row.outcome != "check_cut" {
@@ -755,7 +759,7 @@ func status(path string, tail int, skills bool) (int, error) {
 	} else if !slices.ContainsFunc(rows, func(r runRow) bool { return r.redo }) {
 		outln("Resources the task created may still exist: check for them by hand.")
 	} else {
-		outln(name("Resources the task created may still exist. A plain rerun repeats this cleanup only when [[setup]] began and the worker never started. After fixing the cause: " +
+		outln(name("Resources the task created may still exist. A plain rerun repeats this cleanup only when the worker never started. After fixing the cause: " +
 			"ajx run <trial> --runs <attempt> --stages teardown,render " +
 			"(with an environment profile: --stages teardown,release,render,archive)"))
 	}
@@ -819,7 +823,7 @@ func statusDoc(path string, tail *int, skills bool) (int, util.M, error) {
 			confirmed = false
 		}
 		rec := util.M{"run_id": filepath.Base(d), "dir": d, "stages": row.stages, "marks": strs(row.marks),
-			"verified": row.outcome, "worker_problem": nilIfEmpty(row.problem), "checks_with_auth_errors": strs(row.authErrs), "checks_without_program": strs(row.lacking), "check_notes": strs(row.notes), "teardown_status": nilIfEmpty(row.teardown),
+			"verified": row.outcome, "check_side": nilIfEmpty(row.side), "worker_problem": nilIfEmpty(row.problem), "checks_with_auth_errors": strs(row.authErrs), "checks_without_program": strs(row.lacking), "check_notes": strs(row.notes), "teardown_status": nilIfEmpty(row.teardown),
 			"cleanup_confirmed": confirmed, "started": row.started, "runner_state": row.liveness, "left_running": nilIfEmpty(name(onlyCleansUp(row.servers, d, trial, refused))), "stage_errors": stageErrors(row.state),
 			"active_stages": activeStages(row, time.Now()), "output_lost": nilIfEmpty(envcheck.OutputLost(row.state)), "never_started": nilIfEmpty(neverStarted(trial, row, refused)), "abandoned": nil, "project_folder": nil}
 		if record := util.Map(row.state["project_folder"]); record != nil {

@@ -58,4 +58,4 @@ class GitHubToken(Auth):
         import os
         env = {**os.environ, **self.env()}
         ok = any(env.get(v) for v in ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"))
-        return [] if ok else ["none of COPILOT_GITHUB_TOKEN / GH_TOKEN / GITHUB_TOKEN is set"]
+        return self.missing(env) + ([] if ok else ["none of COPILOT_GITHUB_TOKEN / GH_TOKEN / GITHUB_TOKEN is set"])

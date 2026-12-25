@@ -189,7 +189,7 @@ func TestRules(t *testing.T) {
 		{"account in a container", "", "identity_cmd = \"true\"", verify + strong + container + boxed +
 			"[[preflight]]\nrun = \"true\"\n[[teardown]]\nrun = \"true\"\n", "x\n", nil},
 		{"every check inside the worker", "", "", strong + container + boxed +
-			"[[verify]]\nname = \"made\"\nrun = \"test -f out.txt\"\nlocation = \"environment\"\n", "x\n", []string{"checks"}},
+			"[[verify]]\nname = \"made\"\nrun = \"test -f out.txt\"\nlocation = \"environment\"\n", "x\n", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			items := load(t, tc.trial, tc.task, tc.rest, tc.prompt)

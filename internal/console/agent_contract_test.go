@@ -98,20 +98,19 @@ func TestAgentViewSaysWhetherTheTrialIsReadyToStart(t *testing.T) {
 	if want == "" || p["complete"] != true || p["ready_to_start"] != false || !strings.Contains(reasons(p), util.PyJSON(want)) {
 		t.Fatalf("no checks: want %q in %v", want, p)
 	}
-	// checks that all run inside the worker's environment: the checklist's other sentence
+	// checks that all run inside the worker's environment are no reason, and the checklist does not advise to move them
 	inside := strings.Replace(withChecks, "[[verify]]\n", "[[verify]]\nlocation = \"environment\"\n", 1)
 	if err := os.WriteFile(d.trial, []byte(inside), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	p, _ = plan()
-	want = ""
 	for _, item := range advice.For(d.spec()) {
-		if item.ID == "checks" && item.State == advice.Todo {
-			want = item.Text
+		if item.ID == "checks" && (item.State != advice.Done || !strings.Contains(item.Text, "inside its environment")) {
+			t.Fatalf("checks inside only: %v", item)
 		}
 	}
-	if want == "" || want != checksInsideOnly || !strings.Contains(reasons(p), util.PyJSON(want)) {
-		t.Fatalf("checks inside only: want %q in %v", want, p)
+	if strings.Contains(reasons(p), "environment") {
+		t.Fatalf("checks inside only: %v", p)
 	}
 	if err := os.WriteFile(d.trial, []byte(withChecks), 0o644); err != nil {
 		t.Fatal(err)
@@ -124,6 +123,11 @@ func TestAgentViewSaysWhetherTheTrialIsReadyToStart(t *testing.T) {
 	p, _ = plan()
 	if p["ready_to_start"] != true || reasons(p) != "[]" {
 		t.Fatalf("checked trial: %v", p)
+	}
+	ready["warnings"], ready["notes"] = []any{"on this machine, not in the container"}, []any{"on this machine, not in the container"}
+	writeJSONFile(t, readinessPath(d.trial), ready)
+	if p, _ = plan(); p["ready_to_start"] != true || reasons(p) != "[]" {
+		t.Fatalf("a note is no reason: %v", p)
 	}
 	ready["warnings"] = []any{"task prompt still holds the placeholder text from ajx init"}
 	writeJSONFile(t, readinessPath(d.trial), ready)

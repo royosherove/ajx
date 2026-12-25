@@ -208,7 +208,7 @@ func (b *BaseHarness) Run(ctx *Ctx, argv []string, stage string, o RunOpts) (M, 
 		ctx.RunDir+"/"+stage+".raw.jsonl", ctx.RunDir+"/"+stage+".stderr.txt",
 		time.Duration(timeout)*time.Second,
 		util.StreamOpts{Env: fullEnv, StdinData: o.StdinData, ReapAfterExit: stage != "execute",
-			Container: containerOf(ctx.Runner, fullArgv, fullEnv)})
+			Container: containerOf(ctx.Runner, fullArgv, fullEnv), Stray: ctx.Stray})
 	if call != "" {
 		util.EndCall(call, ctx.Say)
 		if proc != nil && proc["process_record"] != nil { // of the owner, which is over
@@ -332,7 +332,7 @@ func AuthEnv(auth Auth) map[string]string {
 	for name, value := range env {
 		util.NoteSecret(name, value, util.LongSecret)
 	}
-	names := append([]string{}, b.RequiredEnv...)
+	names := append(append([]string{}, b.RequiredEnv...), util.Strings(b.Conf["required_env"])...)
 	for _, name := range b.ModelEnv {
 		if util.NamesASecret(name) {
 			names = append(names, name)
@@ -592,17 +592,29 @@ func (a *AuthBase) Unset() []string {
 func (a *AuthBase) Prepare(ctx *Ctx) error { return nil }
 func (a *AuthBase) Cleanup(ctx *Ctx) error { return nil }
 
-func (a *AuthBase) Problems(env map[string]string) []string {
-	explicit := env != nil
-	if env == nil {
-		env = util.MergeEnv(util.Environ(), a.self().Env())
-	}
-	var out []string
+// Missing names the required variables that have no value. The profile can name some with any type
+// of sign-in. Only type "env" hands those on to an explicit environment: with another one it is the
+// caller's environment that must have them.
+func (a *AuthBase) Missing(env map[string]string) (out []string) {
 	for _, v := range a.RequiredEnv {
 		if env[v] == "" {
 			out = append(out, "missing env var "+v)
 		}
 	}
+	for _, v := range util.Strings(a.Conf["required_env"]) {
+		if !util.Contains(a.RequiredEnv, v) && env[v] == "" && os.Getenv(v) == "" {
+			out = append(out, "missing env var "+v)
+		}
+	}
+	return out
+}
+
+func (a *AuthBase) Problems(env map[string]string) []string {
+	explicit := env != nil
+	if env == nil {
+		env = util.MergeEnv(util.Environ(), a.self().Env())
+	}
+	out := a.Missing(env)
 	confEnv := util.Map(a.Conf["env"])
 	for _, key := range util.SortedKeys(confEnv) {
 		if _, ok := env[key]; explicit && !ok {

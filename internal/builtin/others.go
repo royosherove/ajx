@@ -442,12 +442,13 @@ type GitHubToken struct{ *plugin.AuthBase }
 
 func (a *GitHubToken) Problems(env map[string]string) []string {
 	e := util.MergeEnv(util.Environ(), a.Env())
+	out := a.Missing(e)
 	for _, v := range []string{"COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"} {
 		if e[v] != "" {
-			return nil
+			return out
 		}
 	}
-	return []string{"none of COPILOT_GITHUB_TOKEN / GH_TOKEN / GITHUB_TOKEN is set"}
+	return append(out, "none of COPILOT_GITHUB_TOKEN / GH_TOKEN / GITHUB_TOKEN is set")
 }
 
 func registerCopilot() {

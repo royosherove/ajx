@@ -55,10 +55,11 @@ type Run struct {
 	Override map[string]StageFunc
 
 	explicitRelease bool
-	workerRan       bool   // by this process
-	stopped         bool   // this run was interrupted: what follows is clean-up
-	cleanedByHand   bool   // MatrixOpts.CleanedByHand
-	waits           string // what a plain run must leave to the person: see useFirstPlace
+	workerRan       bool     // by this process
+	stopped         bool     // this run was interrupted: what follows is clean-up
+	besideBefore    []string // what lay in a closed workspace_root before this attempt; nil: not known
+	cleanedByHand   bool     // MatrixOpts.CleanedByHand
+	waits           string   // what a plain run must leave to the person: see useFirstPlace
 	waiting         map[string]bool
 	firstPlace      string // where the person put an archived workspace back: see useFirstPlace
 	owedInside      bool   // a cleanup command that is still owed runs in the attempt's environment
@@ -69,6 +70,7 @@ type Run struct {
 	checkLeftovers  []*util.Leftover   // what the checks left running
 	checksRan       bool               // checks of this attempt ran since their processes were last ended
 	dockerSilent    bool               // docker gave no answer about a check
+	cut, told       []string           // the containers that commands stopped by this process may have left; those of an earlier cleanup's record
 	wanted          []string           // the stages of this call
 	projectOpen     bool               // see projectOpens
 	crowd           *crowd             // the attempts of this call; nil: this one runs outside RunMatrix
@@ -822,7 +824,7 @@ func (r *Run) stagePrepare() error {
 	}
 	// Unnamed random dirs: nothing in the path reveals an evaluation, a cell, or a sibling run.
 	keys := []string{"config_dir", "cache_dir", "workspace"}
-	if _, more := util.Admits(root); more && r.EnvironmentProfile == nil {
+	if !r.liesDirectly(root) {
 		keys = append([]string{"workspace_parent"}, keys...)
 	}
 	signInRoot := root // of the two folders that a copy of the sign-in can lie in
@@ -935,6 +937,9 @@ func (r *Run) stagePrepare() error {
 		}
 		r.State["fixture_in_git"] = util.InRepository(fixture)
 		r.State["link_copies"] = spec.LinkCopies(r.Spec)
+		if r.EnvironmentProfile == nil { // else its links come later
+			r.linksChanged(workspace)
+		}
 	}
 	if why := spec.LeadsBack(r.Spec, workspace, "setup"); why != "" {
 		return runtimeErr("%s; no [[setup]] and no worker was started", why)
@@ -968,6 +973,7 @@ func (r *Run) stagePrepare() error {
 		if err := spec.OwnLinks(r.Spec, workspace); err != nil {
 			return err
 		}
+		r.linksChanged(workspace)
 		r.State["environment_report"] = report
 		if err := r.writeJSON("environment.json", M{"execution_environment": report,
 			"agent_configuration": r.State["agent_configuration"]}); err != nil {
@@ -1028,9 +1034,13 @@ func (r *Run) stagePrepare() error {
 			return err
 		}
 		var interruptedCmd bool
+		var unsaved error
 		preflight, err := envcheck.RunPreflight(ctx.Context(), pre, ctx.Workspace, r.shellEnv(ctx), envcheck.PreflightOpts{
 			StopOnFailure: true,
 			Executor: func(cmd M) M {
+				if unsaved = r.preflightOwes(cmd, ctx.Workspace); unsaved != nil {
+					return M{"interrupted": true}
+				}
 				res, err := r.command(cmd, ctx, "environment")
 				if err != nil {
 					interruptedCmd = true
@@ -1038,6 +1048,9 @@ func (r *Run) stagePrepare() error {
 				return res
 			},
 		})
+		if unsaved != nil {
+			return unsaved
+		}
 		if err != nil {
 			return err
 		}
@@ -1081,6 +1094,7 @@ func (r *Run) stagePrepare() error {
 		// A setup command can mutate resources before it fails or AJX dies.
 		// Persist that cleanup is owed before invoking the first command.
 		r.State["setup_started"], r.State["commands_started"] = true, true
+		delete(r.State, "preflight_made") // from here on it is never prepared again
 		if err := r.save(); err != nil {
 			return err
 		}
@@ -1235,7 +1249,7 @@ func (r *Run) stagePrepare() error {
 		}
 	}
 	if err := r.hasRoom(); err != nil { // the paid worker's transcript would be lost
-		if r.setupStarted() || r.EnvironmentProfile != nil {
+		if r.setupStarted() && r.State["preflight_made"] != true || r.EnvironmentProfile != nil {
 			return runtimeErr("the worker was not started: the disk that holds %s is full. This attempt cannot be prepared again: "+
 				"make room there, then use a new output_dir", r.RunDir)
 		}
@@ -1447,14 +1461,34 @@ func (r *Run) stopCheckLeftovers() {
 // noteStray keeps what a stopped command left running, for the teardown's answer.
 func (r *Run) noteStray(s util.Stray) {
 	r.State["still_running"] = append(util.List(r.State["still_running"]), M{"pid": int64(s.PID), "id": s.ID, "name": s.Name})
+	if s.PID == 0 { // a container: util.EndCommand
+		r.cut = append(r.cut, s.Name)
+		r.Log(fmt.Sprintf("[%s] a command was stopped, but this may still run: %s. End it yourself", r.RunID, s.Name))
+		if td := util.Map(r.State["teardown"]); td != nil { // a stop that cuts the cleanup writes no other record
+			td["still_running"] = append(util.List(td["still_running"]), s.Name)
+			if td["status"] == "ok" { // a check that ran again after it
+				td["status"] = "failed"
+			}
+		}
+		_ = r.save() // a second Ctrl-C may not come back from here
+		return
+	}
 	r.Log(fmt.Sprintf("[%s] a command was stopped, but ajx could not end this process of it: %s. End it yourself", r.RunID, s.Name))
 }
 
-// strays names those of them that run now, and forgets the others.
+// strays names those of them that run now, and forgets the others. Nobody can ask about a
+// container: it is forgotten when the record of an earlier cleanup named it, because the
+// person was told there to look before they repeat that.
 func (r *Run) strays() []any {
+	if r.told == nil && util.Get(r.State, "teardown", "status") == "unfinished" { // cut itself: this one tells it
+		r.told = []string{""}
+	} else if r.told == nil {
+		r.told = slices.DeleteFunc(util.Strings(util.Get(r.State, "teardown", "still_running")), func(name string) bool { return slices.Contains(r.cut, name) })
+		r.told = append(r.told, "")
+	}
 	kept, names := []any{}, []any{}
 	for _, s := range util.Maps(r.State["still_running"]) {
-		if (util.Stray{PID: util.Int(s["pid"], 0), ID: util.S(s["id"])}).Runs() {
+		if (util.Stray{PID: util.Int(s["pid"], 0), ID: util.S(s["id"])}).Runs() || util.Int(s["pid"], 0) == 0 && !slices.Contains(r.told, util.S(s["name"])) {
 			kept, names = append(kept, s), append(names, util.S(s["name"]))
 		}
 	}
@@ -1510,6 +1544,8 @@ func (r *Run) stageVerify() (err error) {
 			return err
 		}
 	}
+	gitSaid, logEnds := gitLog(ctx.CheckEnv)
+	defer logEnds()
 	results := []M{}
 	started := util.Now()
 	unknown := util.S(util.Get(r.State, "execute", "runner_problem")) // no end of the worker: nothing to judge
@@ -1546,6 +1582,7 @@ func (r *Run) stageVerify() (err error) {
 				return err
 			}
 			before, asked = r.ports(check), true
+			gitSaid()
 			res, err = runCheck(plug, check, ctx)
 			if util.Interrupted(err) || r.interrupted() {
 				return util.ErrInterrupted
@@ -1568,7 +1605,8 @@ func (r *Run) stageVerify() (err error) {
 		}
 		note := ""
 		if asked {
-			note = strings.TrimPrefix(strings.TrimSuffix(r.judge(check, res, before, ctx)+"; "+util.S(r.State["link_copies_note"]), "; "), "; ")
+			notes := []string{r.judge(check, res, before, ctx), util.S(r.State["link_copies_note"]), r.besideNote(), r.gitNote(check, res, gitSaid())}
+			note = strings.Join(slices.DeleteFunc(notes, func(text string) bool { return text == "" }), "; ")
 		}
 		if r.interrupted() {
 			return util.ErrInterrupted
@@ -1841,7 +1879,7 @@ func (r *Run) stageTeardown() error {
 				rec = M{"status": "failed", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}}
 			}
 			rec["still_running"], r.State["teardown"] = left, rec
-			r.Log(fmt.Sprintf("[%s] cleanup is not confirmed: %s still runs, a command that ajx stopped, and can still make things. "+
+			r.Log(fmt.Sprintf("[%s] cleanup is not confirmed: %s may still run, of a command that ajx stopped, and can still make things. "+
 				"End it, look again at what it made, then repeat this", r.RunID, strings.Join(util.Strings(left), ", ")))
 			return r.save()
 		}
@@ -1870,6 +1908,9 @@ func (r *Run) stageTeardown() error {
 		// a rerun does not repeat a cleanup that a signal interrupted. (After a kill of ajx
 		// the stage is still "running", and a rerun does repeat it.)
 		r.State["teardown"] = M{"status": "unfinished", "commands": int64(0), "failed": []any{}, "auth_errors": []any{}}
+		if len(beside) > 0 {
+			util.Map(r.State["teardown"])["still_running"] = slices.Clone(beside)
+		}
 		note()
 		if !exists(filepath.Join(r.RunDir, "teardown.json")) { // the notices link to it
 			if err := r.writeJSON("teardown.json", mapsList(results)); err != nil {

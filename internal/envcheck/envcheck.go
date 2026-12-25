@@ -297,6 +297,9 @@ func CopyTree(src, dst string, leaveOut func(path string) bool) error {
 	var errs []string
 	for _, e := range entries {
 		s, d := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
+		if spec.GitLock(s) {
+			continue
+		}
 		st, err := os.Stat(s)
 		if err != nil {
 			errs = append(errs, err.Error())
@@ -1460,6 +1463,30 @@ func CheckNotes(verify, state M) (notes []string) {
 		}
 	}
 	return notes
+}
+
+// CheckSide says where the checks of a run in a container ran, to stand beside
+// its verdict: "" without a container, and while no verdict counts.
+func CheckSide(verify, state M) string {
+	total, inside := 0, 0
+	for _, c := range util.Maps(verify["checks"]) {
+		if util.Truthy(c["not_made"]) {
+			continue
+		}
+		total++
+		if util.Or(c["location"], util.Get(c, "definition", "location")) == "environment" {
+			inside++
+		}
+	}
+	switch {
+	case util.S(util.Get(state, "environment", "backend")) != "container" || total == 0 || WasCut(state):
+		return ""
+	case inside == 0:
+		return "checked on the machine that runs ajx, not in the container"
+	case inside == total:
+		return "checked in the container"
+	}
+	return fmt.Sprintf("%d of %d checks ran in the container, the others on the machine that runs ajx", inside, total)
 }
 
 // InDoubt is how many checks have such a note; what holds check_notes is

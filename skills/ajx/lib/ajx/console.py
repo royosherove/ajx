@@ -1004,13 +1004,14 @@ def _check(trial, actor, plan, env, stop):
     warnings = [line[len("WARNING "):] for line in said if line.startswith("WARNING ")]
     accept = bool(warnings)
     warnings = sorted(warnings, key=lambda w: not w.startswith("NOT CHECKED "))  # those first: a start hangs on them
-    warnings = warnings[:12] + [line[len("NOTE "):] for line in said if line.startswith("NOTE ")]  # to know, nothing to accept
+    notes = [line[len("NOTE "):] for line in said if line.startswith("NOTE ")]  # to know, nothing to accept
+    warnings = warnings[:12] + notes
     problems = [line for line in lines if _PROBLEM.search(line) and not line.startswith(("WARNING ", "NOTE "))][:12]
     account = bool(spec and (spec["task"].get("identity_cmd") or spec["preflight"]))
     left = next((line.partition(" Not checked: ")[2] for line in lines if line.startswith("READY: ")), "")
     note = f"Not checked: {left}" if left else ""  # what READY did not prove
     result = {"status": "ready" if ok else "not_ready", "plan": plan, "checked_at": now(), "steps": steps,
-              "problems": problems, "warnings": warnings, "needs_ack": accept and (account or unchecked),
+              "problems": problems, "warnings": warnings, "notes": notes, "needs_ack": accept and (account or unchecked),
               "unchecked": unchecked, "note": note}
     _write_private(_readiness_path(trial), result)
     record(trial, actor, "checked", plan=plan[:12], status=result["status"], **({"unchecked": True} if unchecked else {}))
@@ -1935,8 +1936,6 @@ def _entry_view(e, texts=None, replied=()):
 
 # The "checks" item of the Best result checklist (internal/advice in the Go CLI; a test compares the words).
 NO_SUCCESS_CHECK = "No success check: AJX can only report what the worker said it did."
-CHECKS_INSIDE_ONLY = ("Every check runs inside the worker's environment, where the worker could change what "
-                      "the check sees.")
 
 
 def _start_readiness(spec, error, complete, ready, process, output, lock):
@@ -1958,17 +1957,15 @@ def _start_readiness(spec, error, complete, ready, process, output, lock):
         reasons.append("The runner of an earlier start is no longer active. Inspect the interrupted attempt first.")
     if lock:
         reasons.append(lock)
-    checks = [c for c in spec.get("verify") or [] if isinstance(c, dict)]
-    if not checks:
+    if not any(isinstance(c, dict) for c in spec.get("verify") or []):
         reasons.append(NO_SUCCESS_CHECK)
-    elif all(c.get("type") == "shell" and c.get("location") == "environment" for c in checks):
-        reasons.append(CHECKS_INSIDE_ONLY)
 
     def words(key):
         """A hand-edited check file: only a list counts and only its strings are words. At most
         ten are shown, each clipped, so the answer stays short."""
-        value = ready.get(key)
-        found = [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+        value, notes = ready.get(key), ready.get("notes")
+        notes = notes if isinstance(notes, list) else []   # a note is no reason
+        found = [item for item in value if isinstance(item, str) and item not in notes] if isinstance(value, list) else []
         return [_clip(item, 200) for item in found[:10]], max(len(found) - 10, 0)
     if not ready.get("current") or ready.get("status") not in ("ready", "not_ready"):
         reasons.append("The setup has not been checked for this plan. A start checks it first: "

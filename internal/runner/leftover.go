@@ -33,6 +33,11 @@ func CleanupOwed(runDir string, state M) string {
 	if len(commands) > 0 && started && !finished && due("teardown") {
 		owed = append(owed, "no finished teardown is on record")
 	}
+	for _, s := range util.Maps(state["still_running"]) {
+		if (!finished || util.Map(state["teardown"]) == nil) && util.Int(s["pid"], 0) == 0 { // a container (noteStray), else the ended cleanup names it
+			owed = append(owed, util.S(s["name"])+" may still run")
+		}
+	}
 	if name := util.S(util.Get(state, "environment", "name")); name != "" && len(util.MapOr(state["environment_cleanup"])) == 0 && due("release") {
 		owed = append(owed, "its container "+name+" may still run")
 	}
@@ -155,7 +160,9 @@ func WhyNotStarted(sp, cell M, rep int) *NotStarted {
 	idle := unprepared && render.TeardownProblems[util.S(util.Get(r.State, "teardown", "status"))] != "" ||
 		r.EnvironmentProfile != nil && r.done("archive") && (render.TeardownGone(r.State) || unprepared) &&
 			(!util.Truthy(r.State["environment"]) || cleanupConfirmed(r.State))
-	if !r.cleanedUp() && !idle {
+	if why == preflightOpen && r.inProject() == "" {
+		way = fmt.Sprintf("`ajx run <trial> --runs %s` finishes its cleanup; once that is confirmed, the same command starts it. If it cannot end well, remove yourself what was made, then type %s", r.RunID, r.byHandWay())
+	} else if !r.cleanedUp() && !idle {
 		if r.inProject() != "" && r.cleansWithCommand() {
 			way = "Its cleanup is yours, for its folder lies inside " + r.inProject() + ": remove what the task made, then type " + r.byHandWay() + ". " + way
 		} else {
@@ -164,6 +171,8 @@ func WhyNotStarted(sp, cell M, rep int) *NotStarted {
 	}
 	return &NotStarted{r.RunID, why, spec.NameOutput(sp, way)}
 }
+
+const preflightOpen = "an earlier run stopped after a [[preflight]] that uses $AJX_RUN_TOKEN had begun, and what that made is cleaned up first"
 
 // whyNotStarted is the same rule that Go follows: [[setup]] and an environment
 // are made only once in one attempt, and what a cleanup took away is not made again.
@@ -178,11 +187,15 @@ func (r *Run) whyNotStarted() string {
 		if !moved && (!r.cleanupBegan() || r.done("teardown") && len(util.List(r.Spec["teardown"])) == 0) ||
 			!SetupMayHaveRun(r.Spec, r.State) && r.EnvironmentProfile == nil {
 			return ""
+		} else if r.EnvironmentProfile == nil && r.State["preflight_made"] == true {
+			return preflightOpen
 		}
 		return cleanedUpFirst
+	case r.EnvironmentProfile == nil && r.State["preflight_made"] == true && r.setupStarted():
+		return preflightOpen
 	case util.S(util.Get(r.stages(), "prepare", "error")) == cleanedUpFirst && (r.setupStarted() || r.EnvironmentProfile != nil):
 		return cleanedUpFirst
-	case r.setupStarted(), prepare == "interrupted" && r.EnvironmentProfile == nil && SetupMayHaveRun(r.Spec, r.State):
+	case r.setupStarted() && r.State["preflight_made"] != true, prepare == "interrupted" && r.EnvironmentProfile == nil && SetupMayHaveRun(r.Spec, r.State):
 		return setup
 	case r.EnvironmentProfile != nil && prepare == "error":
 		return "the environment of an earlier run could not be prepared, and ajx makes it only once in one attempt"
@@ -242,5 +255,8 @@ func AttemptsNotStarted(sp M) (never []*NotStarted, others int) {
 
 // Text is what a command says that starts nothing.
 func (n *NotStarted) Text() string {
+	if n.Why == preflightOpen {
+		return n.RunID + ": its worker does not start yet: " + n.Why + ". " + n.Way
+	}
 	return n.RunID + ": its worker never starts: " + n.Why + ". " + n.Way
 }
