@@ -680,6 +680,8 @@ def auth_for(spec, cell, override=None):
         auth.codex = isinstance(harness, Codex)
         auth.own_folder = cell.get("config") == "user" and not cell.get("agent_configuration")
         auth.trial = (cell.get("env") or {}, spec.get("env") or {})
+        if any(one["id"] == cell["id"] for one in spec["cells"]):   # not the reporter
+            auth.cell_args = (*(cell.get("args") or ()), *(cell.get("permission_args") or ()))
         auth.keeps_back = lambda: _keeps_back(spec, cell)
         auth.unsure = lambda: _lost_address(spec, cell, auth)
     if cell.get("environment") or cell.get("agent_configuration"):
@@ -773,6 +775,20 @@ def missing_keys(spec, cell, stages=None):
     return _openai_problems(spec, cell, lambda auth: auth.missing_key({}, auth.unset()), stages)
 
 
+def _codex_key_problems(spec, cell):
+    from .builtin.codex import Codex, key_without_provider
+    if not isinstance(harness_for(spec, cell["harness"]), Codex):
+        return []
+    try:
+        auth = auth_for(spec, cell)
+        env = worker_env(spec, cell, auth)
+    except Exception:  # noqa: BLE001 - a wrong setting or a plugin's own error: whoever needs the profile says it
+        return []
+    apart = environment_for(spec, cell) or runner_type(spec, cell) == "docker"   # the caller's own does not get there
+    why = key_without_provider(cell, auth, env, ("CODEX_API_KEY",) if apart else auth.unset())
+    return [why] if why else []
+
+
 def setting_problems(spec, cell):
     """What a cell asks for and ajx would drop, so the worker would run somewhere else, or with other limits, than the
     trial file says. A trial with one loads (its recorded results stay readable), but `ajx validate`, `ajx doctor`
@@ -785,7 +801,7 @@ def setting_problems(spec, cell):
            for table, items in (("cell", cell), ("[trial]", spec.get("trial") or {})) for key in sorted(items)
            for want in ("environment", "agent_configuration", "runner") if _misspelt(key, want) or (table, key, want) == ("[trial]", "runner", "runner")]
     out += spec.get("_misspelt_tables") or []
-    out = sorted(out + _openai_problems(spec, cell, lambda auth: auth.refusal()))
+    out = sorted(out + _openai_problems(spec, cell, lambda auth: auth.refusal()) + _codex_key_problems(spec, cell))
     if environment_for(spec, cell):
         return out
     conf = cell.get("runner") or spec.get("runner") or {}
@@ -1137,6 +1153,21 @@ def cell_warnings(spec, plan):
             out.append(f"{named([c['id'] for c in group])} start the same command{why}: a difference between their "
                        "results is chance, not a setting")
     return out
+
+
+def account_warnings(spec, plan):
+    """Cells whose args reach the worker and not the call that resumes its session for its own account of the work. An
+    [adapters.*] agent passes them on, copilot-cli has no such call, and of a plugin ajx cannot tell."""
+    lost = {}
+    for cell, _ in plan:
+        name, harness = cell["harness"], harness_for(spec, cell["harness"])
+        if name not in (spec.get("adapters") or {}) and _shipped(spec, name) and harness.can_resume and harness.takes and cell["args"]:
+            auth = auth_for(spec, cell)
+            lost.setdefault((auth.profile, auth.plugin_name), {})[cell["id"]] = None
+    return [f"cell{'s' if len(ids) > 1 else ''} {', '.join(ids)}: args go to the worker only, not to the call in which the agent then tells how "
+            'the work went: a model, provider or account that they choose does not hold there. Write a model as model = "..." in the cell, and options '
+            f'that choose a provider or an account as args = [...] in [auth.{profile}] (type = "{kind}"): each cell and reporter with that '
+            "auth gets those" for (profile, kind), ids in lost.items()]
 
 
 def check_warnings(spec):

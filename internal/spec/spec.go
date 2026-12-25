@@ -1331,6 +1331,7 @@ func AuthFor(spec, cell M, override string) (plugin.Auth, error) {
 	if a, ok := auth.(*builtin.OpenAIAPI); ok {
 		_, a.Codex = h.(*builtin.Codex)
 		if slices.ContainsFunc(util.List(spec["cells"]), func(c any) bool { return util.Str(util.MapOr(c)["id"]) == util.Str(cell["id"]) }) { // the reporter has no prefix
+			a.CellArgs = append(util.Strings(cell["args"]), util.Strings(cell["permission_args"])...)
 			if prefix, err := wrapperPrefix(spec, cell); err == nil && prefix != nil {
 				a.KeepsBack = prefix.KeepsBack("CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_HOME")
 			}
