@@ -86,7 +86,7 @@ def _around(spec, root):
         if any(_same(here, os.path.realpath(place)) for place in ("/tmp", "/var/tmp", "/home", "/Users")) or _MAC_TEMP.fullmatch(here):
             continue
         home, about = _home(here), _holds(here, trial) or bool(fixture) and _holds(here, fixture)
-        names = _your_files(spec, here, trial, output, root)
+        names = [] if _above_temp(here, root, trial, fixture) else _your_files(spec, here, trial, output, root)
         if fixture and _same(here, fixture):
             project, outside = f"the folder of the starting files, {here}", here
         elif os.path.lexists(os.path.join(here, ".git")) and not home:
@@ -124,6 +124,14 @@ def _loose(folder):
     except OSError:
         pass
     return _same(folder, os.path.realpath(os.environ.get("TMPDIR") or "/tmp"))
+
+
+def _above_temp(folder, root, trial, fixture):
+    """folder is above the temporary folder, and the root and all of the trial are in that: files there are no reason (a CI
+    machine keeps its scripts there)."""
+    temp = os.path.realpath(os.environ.get("TMPDIR") or "/tmp")
+    return not _same(folder, temp) and _holds(folder, temp) and _holds(temp, root) and _holds(temp, trial) and (
+        not fixture or _holds(temp, fixture))
 
 
 def _around_home(folder, root, trial, fixture):

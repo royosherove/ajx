@@ -123,7 +123,10 @@ func around(sp M, root string) (project, outside, files string) {
 		}
 		_, err := os.Lstat(filepath.Join(dir, ".git"))
 		home, about := isHome(dir), holds(dir, trial) || fixture != "" && holds(dir, fixture)
-		names := yourFiles(sp, dir, trial, output, root)
+		var names []string
+		if !aboveTemp(dir, root, trial, fixture) {
+			names = yourFiles(sp, dir, trial, output, root)
+		}
 		switch {
 		case fixture != "" && sameFile(dir, fixture):
 			project, outside = "the folder of the starting files, "+dir, dir
@@ -156,6 +159,13 @@ func holds(dir, path string) bool {
 func loose(dir string) bool {
 	st, err := os.Stat(dir)
 	return err == nil && st.Mode()&os.ModeSticky != 0 || sameFile(dir, Resolve(os.TempDir()))
+}
+
+// aboveTemp: dir is above the temporary folder, and the root and all of the trial
+// are in that: files there are no reason (a CI machine keeps its scripts there).
+func aboveTemp(dir, root, trial, fixture string) bool {
+	temp := Resolve(os.TempDir())
+	return !sameFile(dir, temp) && holds(dir, temp) && holds(temp, root) && holds(temp, trial) && (fixture == "" || holds(temp, fixture))
 }
 
 // aroundHome: dir is above the home folder, and the root or all of the trial is

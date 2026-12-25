@@ -27,7 +27,12 @@ func TestWhereTheWorkspaceRootMayLie(t *testing.T) {
 	if err := json.Unmarshal(data, &shared); err != nil || len(shared.Cases) < 30 {
 		t.Fatal(err, len(shared.Cases))
 	}
-	base := Resolve(t.TempDir())
+	base, err := os.MkdirTemp("/var/tmp", "ajx-test-") // nothing of the machine is above it, whatever TMPDIR is
+	if err != nil {
+		t.Fatal(err)
+	}
+	base = Resolve(base)
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
 	for i, c := range shared.Cases {
 		t.Run(c.Name, func(t *testing.T) {
 			top := filepath.Join(base, strconv.Itoa(i))

@@ -62,7 +62,7 @@ class RootInsideTests(unittest.TestCase):
     def test_where_the_workspace_root_may_lie(self):
         self.assertGreaterEqual(len(CASES), 30)
         for case in CASES:
-            with self.subTest(case["name"]), tempfile.TemporaryDirectory() as tmp:
+            with self.subTest(case["name"]), tempfile.TemporaryDirectory(dir="/var/tmp", prefix="ajx-test-") as tmp:
                 top = Path(tmp).resolve()
                 refusal, warning = self.look(case, top)
                 if "refuse" in case:

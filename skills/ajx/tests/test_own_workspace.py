@@ -31,7 +31,7 @@ class Idle(Harness):
 
 class OwnWorkspaceTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
+        tmp = tempfile.TemporaryDirectory(dir="/var/tmp", prefix="ajx-test-")   # a case can set TMPDIR
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
 
