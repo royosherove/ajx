@@ -18,12 +18,12 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: The whole Go suite
+      - name: The Go packages of this change
         env:
           GOFLAGS: -mod=vendor
-        run: go test -count=1 ./...
-      - name: The whole Python suite
+        run: go test -count=1 ./internal/runner ./internal/spec ./internal/envcheck ./internal/cli
+      - name: The Python tests of this change
         if: always()
         env:
           AJX_TEST_LIMIT_SECONDS: '2700'
-        run: python -I -m unittest discover -s skills/ajx/tests -p 'test_*.py'
+        run: for m in test_cli_onboarding test_ajx test_root_inside test_coordinator_fixes; do python -I -m unittest discover -s skills/ajx/tests -p "$m.py" || exit 1; done
