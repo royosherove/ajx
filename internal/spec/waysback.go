@@ -1132,7 +1132,7 @@ func filesRun(root, command string) []string {
 		case (word == "cd" || word == "pushd") && len(rest) > 0:
 			here = at(rest[0])
 		case name == "make" || name == "gmake":
-			before, files := here, []string{"GNUmakefile", "makefile", "Makefile"}
+			before, files := here, []string{"GNUmakefile", "Makefile", "makefile"} // a Mac finds the last under both names
 			for _, m := range makeOption.FindAllStringSubmatch(strings.Join(rest, "\n"), -1) {
 				if strings.HasSuffix(m[1], "file") || m[1] == "-f" {
 					files = []string{m[2]}

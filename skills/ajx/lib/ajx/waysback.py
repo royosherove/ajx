@@ -718,7 +718,7 @@ def _files_run(root, command):
         elif word in ("cd", "pushd") and rest:
             here = at(rest[0])
         elif name in ("make", "gmake"):
-            before, files = here, ("GNUmakefile", "makefile", "Makefile")
+            before, files = here, ("GNUmakefile", "Makefile", "makefile")   # a Mac finds the last under both names
             for option, given in MAKE_OPTION.findall("\n".join(rest)):
                 if option.endswith("file") or option == "-f":
                     files = (given,)
