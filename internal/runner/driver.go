@@ -463,6 +463,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		return r.State, err
 	}
 	keepWorkspace = r.keeps(stages, keepWorkspace)
+	r.keeping = keepWorkspace
 	if err := r.cleanupCounts(stages, keepWorkspace); err != nil {
 		return r.State, err
 	}
@@ -701,11 +702,14 @@ func (r *Run) keeps(stages []string, asked bool) bool {
 	if asked || !keep {
 		return keep
 	}
+	held := HeldNote(r.RunDir)
 	if at := util.S(r.paths()["workspace"]); exists(at) && (len(stages) == 0 || names) {
 		way := fmt.Sprintf("To move it into the reports, without what git ignores and without .git, which are then deleted: "+
 			"`ajx run <trial> --runs %s --stages archive,render`", r.RunID)
 		if len(stages) == 0 && !r.skip("prepare") {
 			way = "The attempt is prepared again, in a new folder"
+		} else if held != "" {
+			way = "First do what " + held + " says"
 		}
 		r.Log(fmt.Sprintf("[%s] %s stays as it is: %s. %s", r.RunID, at, why, way))
 	}
