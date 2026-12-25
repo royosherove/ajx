@@ -1551,6 +1551,7 @@ def cmd_status(args):
             waiting += 1
             bad += 1
             how = f". Run `ajx run <trial> --runs {d.name}`: it goes on where it stopped, clean-up included"
+            how = leftover.left_to_person(trial, d.name) or how
             if held := held_sign_in.note_of(d):
                 how = f". First do what {held} says"
             cleanup.append(named(f"{d.name}: {owed}" + ("" if left else how), d.name))  # left: its own line has the command

@@ -60,7 +60,6 @@ type Run struct {
 	cleanedByHand   bool   // MatrixOpts.CleanedByHand
 	waits           string // what a plain run must leave to the person: see useFirstPlace
 	waiting         map[string]bool
-	madeNow         bool   // prepared by this process
 	firstPlace      string // where the person put an archived workspace back: see useFirstPlace
 	owedInside      bool   // a cleanup command that is still owed runs in the attempt's environment
 	goctx           context.Context
@@ -887,7 +886,7 @@ func (r *Run) stagePrepare() error {
 	// archive stage would leave these new dirs, and any copied credentials, in workspace_root.
 	delete(r.State, "archived")
 	delete(r.State, "first_place")
-	r.firstPlace, r.madeNow = "", true
+	r.firstPlace, r.State["root_asked"] = "", true
 	delete(r.State, "workspace_mode")
 	delete(r.State, "files_gone")
 	delete(r.stages(), "archive")
@@ -1806,7 +1805,7 @@ func (r *Run) stageTeardown() error {
 		retry = "teardown,release,render,archive"
 	}
 	if r.cleanedByHand {
-		if !isTerminal(r.Status("execute")) && r.done("prepare") {
+		if !isTerminal(r.Status("execute")) && r.done("prepare") && r.inProject() == "" { // there no worker starts any more
 			return runtimeErr("the worker of this attempt has not run yet, so there is nothing to confirm")
 		}
 		if err := r.ensureWorkerStopped(); err != nil {

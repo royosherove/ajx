@@ -1695,7 +1695,6 @@ class Run(held_sign_in.Holder):
     _checks_ran = False    # checks of this attempt ran since their processes were last ended
     docker_silent = False  # docker gave no answer about a check
     waits, waiting = "", {}  # what a plain run must leave to the person: see first_place.use
-    made_now = False  # prepared by this process
     first_place = ""  # where the person put an archived workspace back: see first_place.use
     _wanted = STAGES  # the stages of this call
     cleaned_by_hand = False  # see run_matrix
@@ -2217,7 +2216,7 @@ class Run(held_sign_in.Holder):
         # archive stage would leave these new dirs, and any copied credentials, in workspace_root.
         self.state.pop("archived", None)
         self.state.pop("first_place", None)
-        self.first_place, self.made_now = "", True
+        self.first_place, self.state["root_asked"] = "", True
         self.state.pop("workspace_mode", None)
         self.state.pop("files_gone", None)
         self.state["stages"].pop("archive", None)
@@ -3342,7 +3341,7 @@ class Run(held_sign_in.Holder):
         results, owed = self._owed_teardown()
         extra = {**({"owed": owed} if owed else {}), **({"own_done": True} if self._own_cleanup_done() else {})}
         if self.cleaned_by_hand:
-            if self.done("prepare") and self.status("execute") not in TERMINAL:
+            if self.done("prepare") and self.status("execute") not in TERMINAL and not first_place.in_project(self):   # there no worker starts any more
                 raise RuntimeError("the worker of this attempt has not run yet, so there is nothing to confirm")
             self._ensure_worker_stopped()
             if left := self._strays():
@@ -4338,6 +4337,10 @@ class Run(held_sign_in.Holder):
         if self.status("prepare") in TERMINAL and self._setup_cut():
             if stages and "teardown" in stages:
                 self.state["stages"].pop("teardown", None)  # asked for by name: repeat it, also when a signal cut it
+            if self.waiting.get("teardown"):   # the folder stays until the person said that the cleanup is done
+                self._purge_credentials()
+                self.log(self.waits)
+                return self.state
             # Setup never runs twice in one attempt: only what is left of its cleanup is done.
             self._clean_up_unprepared(keep_workspace)
             if not cleanup_only(stages):
@@ -4416,6 +4419,8 @@ class Run(held_sign_in.Holder):
                 continue
             if self.waiting.get(stage):
                 if stage == "verify":
+                    if self.status(stage) == "running":   # cut by a kill, and not asked again
+                        self.mark(stage, "interrupted")
                     self.state["no_verdict"] = True   # the digest and the pages are made again once there is one
                 continue
             if stage == "verify" and (refusal := self._checks_refused()):
@@ -4779,7 +4784,7 @@ def _prepared_inside(spec, plan):
     for cell, rep in plan:
         run_id = f"{cell['id']}-r{rep}"
         state, prepare, execute, _ = _stages_of(spec, run_id)
-        if prepare == "done" and not _has_begun(spec, state, prepare, execute):
+        if prepare == "done" and state.get("root_asked") is not True and not _has_begun(spec, state, prepare, execute):
             text, stop = root_inside.prepared_inside(spec, specmod.environment_for(spec, cell), run_id,
                                                      str((state.get("paths") or {}).get("workspace") or ""))
             if text:
@@ -4802,7 +4807,8 @@ def root_problem(spec, plan):
         if not _has_begun(spec, state, prepare, execute):
             if prepare != "done":
                 fresh.append((cell, rep))
-        elif archive != "done" and (state.get("teardown") or {}).get("status") != "ok":   # else its folder was kept
+        elif archive != "done" and (state.get("teardown") or {}).get("status") != "ok" and not (   # else its folder was kept
+                prepare == "done" and ((state.get("stages") or {}).get("teardown") or {}).get("status") == "done"):   # repeated by name only
             open_.append(run_id)
             running = "; a worker may still run" if execute == "running" else running
     inside = "; ".join(text for text in (specmod.root_problem(spec, fresh), *_prepared_inside(spec, plan)[0]) if text)

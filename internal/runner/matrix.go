@@ -139,7 +139,7 @@ func preparedInside(sp M, plan []spec.PlanItem) (stops, warnings []string) {
 	for _, it := range plan {
 		id := fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep)
 		state := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", id, "state.json"))
-		if util.S(util.Get(state, "stages", "prepare", "status")) != "done" || hasBegun(sp, state) {
+		if util.S(util.Get(state, "stages", "prepare", "status")) != "done" || hasBegun(sp, state) || state["root_asked"] == true {
 			continue
 		}
 		if text, stop := spec.PreparedInside(sp, it.Cell, id, util.S(util.Get(state, "paths", "workspace"))); stop {
@@ -172,7 +172,8 @@ func RootProblem(sp M, plan []spec.PlanItem) string {
 				fresh = append(fresh, it.Cell)
 			}
 		} else if util.S(util.Get(state, "stages", "archive", "status")) != "done" &&
-			util.S(util.Get(state, "teardown", "status")) != "ok" { // else its folder was kept
+			util.S(util.Get(state, "teardown", "status")) != "ok" && // else its folder was kept
+			!(util.S(util.Get(state, "stages", "prepare", "status")) == "done" && util.S(util.Get(state, "stages", "teardown", "status")) == "done") { // a failed cleanup is repeated by name only
 			open = append(open, id)
 			if util.S(util.Get(state, "stages", "execute", "status")) == "running" {
 				running = "; a worker may still run"

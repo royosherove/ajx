@@ -1,6 +1,7 @@
 package parity
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -58,7 +59,7 @@ func TestParityWorkspaceRootInTheProject(t *testing.T) {
 		if r := runCLI(t, which, dir, "run", trial, "--no-synthesis"); r.code != 1 {
 			t.Fatalf("%s: a run with a cleanup that fails: exit %d\n%s", which, r.code, r.stdout+r.stderr)
 		}
-		put(t, dir+".git/HEAD", "") // as if an older ajx had made the attempt there
+		madeInTheProject(t, dir)
 		_ = os.Remove(dir + "block")
 		if r := runCLI(t, which, dir, "run", trial, "--runs", "a-r1", "--stages", "teardown,render"); r.code != 2 || exists(dir+"cleaned") ||
 			!strings.Contains(r.stderr, "is inside the git repository") || !strings.Contains(r.stderr, "--cleaned-by-hand") || strings.Contains(r.stderr, "cp -a") {
@@ -99,7 +100,7 @@ func TestParityRootInTheProjectNamesWhatToFinishFirst(t *testing.T) {
 			t.Fatalf("%s: no worker", which)
 		}
 		defer func() { _ = syscall.Kill(worker, syscall.SIGKILL) }()
-		put(t, dir+".git/HEAD", "")
+		madeInTheProject(t, dir)
 		r := runCLI(t, which, dir, "run", trial, "--no-synthesis")
 		command := names.FindString(r.stderr)
 		if r.code != 2 || command == "" || !strings.Contains(r.stderr, "a worker may still run") {
@@ -115,7 +116,7 @@ func TestParityRootInTheProjectNamesWhatToFinishFirst(t *testing.T) {
 		if r := runCLI(t, which, dir, "run", trial, "--stages", "prepare"); r.code != 0 {
 			t.Fatalf("%s: prepare: exit %d\n%s", which, r.code, r.stderr)
 		}
-		put(t, dir+".git/HEAD", "")
+		madeInTheProject(t, dir)
 		data, _ = os.ReadFile(trial)
 		put(t, trial, strings.Replace(string(data), dir+"ws", filepath.Join(realpath(t.TempDir()), "ws"), 1))
 		r = runCLI(t, which, dir, "run", trial, "--no-synthesis")
@@ -130,7 +131,7 @@ func TestParityRootInTheProjectNamesWhatToFinishFirst(t *testing.T) {
 			put(t, dir+"block", "")
 			runCLI(t, which, dir, append([]string{"run", trial, "--no-synthesis"}, stages...)...)
 			_ = os.Remove(dir + "block")
-			put(t, dir+".git/HEAD", "")
+			madeInTheProject(t, dir)
 			named := runCLI(t, which, dir, "run", trial, "--runs", "a-r1", "--stages", "teardown,render")
 			plain := runCLI(t, which, dir, "run", trial, "--no-synthesis")
 			if _, err := os.Lstat(dir + "cleaned"); err == nil || named.code != 2 || !strings.Contains(named.stderr, "inside the git repository") {
@@ -160,4 +161,19 @@ func TestParityCIGoesOnInTheProject(t *testing.T) {
 	if started, _ := os.ReadFile(dir + "started"); again.code != first.code || again.code == 2 || string(started) != "x\n" {
 		t.Errorf("exit %d, then %d; started %q\n%s", first.code, again.code, started, again.stdout+again.stderr)
 	}
+}
+
+// madeInTheProject makes the folder a repository, and the attempt one of an ajx
+// that did not ask where a workspace lies.
+func madeInTheProject(t *testing.T, dir string) {
+	t.Helper()
+	put(t, dir+".git/HEAD", "")
+	file := dir + "own/runs/a-r1/state.json"
+	state := readJSON(file)
+	delete(state, "root_asked")
+	data, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, file, string(data))
 }

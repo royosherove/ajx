@@ -478,6 +478,11 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		return r.State, nil
 	}
 	if r.setupStarted() && isTerminal(r.Status("prepare")) && !r.done("prepare") {
+		if r.waiting["teardown"] { // the folder stays until the person said that the cleanup is done
+			err := r.purgeCredentials(false)
+			r.Log(r.waits)
+			return r.State, err
+		}
 		err := r.cleanupFailedPrepare(keepWorkspace)
 		if err == nil {
 			r.logNotStarted(stages)
@@ -581,6 +586,11 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		}
 		if r.waiting[stage] {
 			if stage == "verify" {
+				if r.Status(stage) == "running" { // cut by a kill, and not asked again
+					if err := r.mark(stage, "interrupted", nil); err != nil {
+						return r.State, err
+					}
+				}
 				r.State["no_verdict"] = true // the digest and the pages are made again once there is one
 			}
 			continue

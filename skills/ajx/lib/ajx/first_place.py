@@ -24,9 +24,10 @@ def saved_apart(run):
 
 def in_project(run):
     """The person's project that the first place of the workspace lies in, "" for none. No new attempt starts there
-    (root_inside), so an older ajx made this one, and no command of the trial starts there any more."""
+    (root_inside), and none that asked so is meant: files that came later are no reason. An older ajx made this one, and no
+    command of the trial starts there any more."""
     home = (run.state.get("paths") or {}).get("workspace") or ""
-    return "" if run.copied or run.made_now or not home else root_inside.place_inside(run.spec, run.environment_profile, home)[0]
+    return "" if run.copied or run.state.get("root_asked") is True or not home else root_inside.place_inside(run.spec, run.environment_profile, home)[0]
 
 
 def asks_command(run, first):
@@ -48,11 +49,30 @@ def saved_there(run):
     return os.path.exists((run.state.get("archived") or {}).get("workspace") or (run.state.get("paths") or {}).get("workspace") or "")
 
 
+def _command_gone(run, cmd):
+    """The teardown command ran inside an environment that is gone. One that only waits for its teardown is there; and in the
+    person's project the cleanup is theirs in any case."""
+    return run._needs_released(cmd) and (run.state.get("environment_cleanup") or {}).get("confirmed") is True and not in_project(run)
+
+
+def by_hand_way(run):
+    """The command with which the person says that the cleanup is done."""
+    stages = "teardown,release,render,archive" if run.state.get("environment") else "teardown,render"
+    return specmod.name_output(run.spec, f"`ajx run <trial> --runs {run.run_id} --stages {stages} --cleaned-by-hand`")
+
+
+def left_to_person(run):
+    """The way on for the owed cleanup of an attempt whose folder lies in the person's project, as it follows "cleanup not
+    confirmed"; "" for every other attempt."""
+    return (". Its folder lies inside your project, where ajx starts no command: remove yourself what the task made, and say so: "
+            + by_hand_way(run)) if in_project(run) else ""
+
+
 def cleans_with_command(run):
     """A teardown now runs a command on this machine."""
     profile = run.environment_profile
     return not (run.cleaned_by_hand or run._teardown_settled() or run._nothing_started() or run._asks_docker_only()) and any(
-        not run._needs_released(cmd) and (not profile or profile["backend"] == "local" or cmd.get("location") != "environment")
+        not _command_gone(run, cmd) and (not profile or profile["backend"] == "local" or cmd.get("location") != "environment")
         for cmd in run.spec["teardown"])
 
 
@@ -85,10 +105,7 @@ def put_back(run, stages):
         "its cleanup was not run" if cleans else "its checks were not asked"
     why = (f"{run.run_id}: {what}. The worker's files are in the reports now ({saved}), and a command that runs there can reach your own "
            "things: the folder has another name, and tools like docker compose or npm look in the folders above it. ")
-    stages_again = "teardown,release,render,archive" if run.state.get("environment") else "teardown,render"
-    by_hand = (f". Or remove yourself what the task made, and say so: `ajx run <trial> --runs {run.run_id} --stages {stages_again} "
-               "--cleaned-by-hand`") if cleans else ""
-    by_hand = specmod.name_output(run.spec, by_hand)
+    by_hand = f". Or remove yourself what the task made, and say so: {by_hand_way(run)}" if cleans else ""
     if not saved_apart(run):
         return (f"{run.run_id}: {what}. The attempt has its folder ({home}) inside {project}, where a command can reach your own things: "
                 "tools like docker compose or npm look in the folders above it. So ajx runs none there. For a verdict use a new output_dir, "

@@ -258,6 +258,11 @@ func onlyCleansUp(line, dir string, trial util.M, refused func() string) string 
 	if !strings.Contains(line, "`ajx run <trial> --runs ") {
 		return line
 	}
+	if plain := fmt.Sprintf(goesOn, filepath.Base(dir)); strings.Contains(line, plain) {
+		if hand := runner.LeftToPerson(trial, filepath.Base(dir)); hand != "" {
+			return strings.Replace(line, plain, hand, 1)
+		}
+	}
 	what := ""
 	for _, it := range runner.Unplanned(trial, filepath.Dir(filepath.Dir(dir))) {
 		if fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep) == filepath.Base(dir) {
