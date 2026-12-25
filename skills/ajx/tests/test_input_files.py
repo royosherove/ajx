@@ -318,7 +318,7 @@ class InputFilesTest(unittest.TestCase):
         (self.root / "expected.csv").write_text("NEVER\n")
         record = json.loads((self.out / inputfiles.INPUTS_FILE).read_text())
         (self.out / inputfiles.INPUTS_FILE).write_text(json.dumps({**record, "ended_at": "2020-06-01T00:00:00.000Z"}))
-        with mock.patch.object(inputfiles, "_changed_at", lambda info: time.time() + 1):
+        with mock.patch.object(inputfiles, "_changed_at", lambda info: time.time_ns() + 10**9):
             for name, results, changed in (("later", later, ["expected.csv (changed)"]), ("longer", longer, [])):
                 with self.subTest(name):
                     (path.parent / "setup.json").write_text(json.dumps(results))
@@ -331,7 +331,7 @@ class InputFilesTest(unittest.TestCase):
         self.run_matrix()
         verify = json.loads((self.out / "runs" / "demo-r1" / "verify.json").read_text())
         (self.root / "expected.csv").write_text("NEVER\n")   # the clock of a disk can lag by a tick
-        early = inputfiles.parse_ts(verify["window"]["start"]).timestamp() - 0.002
+        early = inputfiles._ns(verify["window"]["start"]) - 2_000_000
         with mock.patch.object(inputfiles, "_changed_at", lambda info: early):
             self.assertEqual(self.since().changed, ["expected.csv (changed)"])
 

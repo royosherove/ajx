@@ -228,7 +228,7 @@ def _same_thing(a, b, sa, sb, since):
         return False
     if stat.S_ISLNK(sa.st_mode):
         return os.readlink(a) == os.readlink(b)
-    if not stat.S_ISREG(sa.st_mode) or sa.st_mtime_ns == sb.st_mtime_ns and max(sa.st_ctime, sb.st_ctime) < since - 1:   # the disk's clock is a little behind
+    if not stat.S_ISREG(sa.st_mode) or sa.st_mtime_ns == sb.st_mtime_ns and max(sa.st_mtime, sa.st_ctime, sb.st_ctime) < since - 1:   # the disk's clock is a little behind
         return True
     try:
         with open(a, "rb") as x, open(b, "rb") as y:

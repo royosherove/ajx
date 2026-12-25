@@ -1085,10 +1085,6 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 				if f.info.Size() == 0 && (opened[key] || answer && justMade(f.info) || printed.Empty(f.path)) || onlyPrinted(printed, f, util.S(r.now[key])) {
 					continue
 				}
-				if isNew && justMade(f.info) { // made for `| tee logs/run.txt`, or by the person just now
-					c.Unsure = append(c.Unsure, show(key)+" (new)")
-					continue
-				}
 			}
 			if saved[key] && (f.info.Size() == 0 || onlyPrinted(printed, f, util.S(r.now[key]))) {
 				c.Unsure = append(c.Unsure, show(key)+" (another output of ajx)")
@@ -1174,6 +1170,8 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		case byCommand || beforeChecks || asItEnded:
 			note("unsure")
 			c.Unsure = append(c.Unsure, show(key)+strings.TrimSuffix(what, ")")+" while the attempts ran)")
+		case isNew && there && !only && justMade(f.info): // made for `| tee logs/run.txt`, or by the person just now
+			c.Unsure = append(c.Unsure, show(key)+what)
 		case then || only || !log && inHeldFolder(key, held):
 			note("changed")
 			c.Changed = append(c.Changed, show(key)+what)
