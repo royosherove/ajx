@@ -14,7 +14,7 @@ import (
 // screen: not when the address cannot be read, and not when the command of a
 // check repeats it. The check names the variable that is wrong.
 func TestParityProxyPasswordStaysOut(t *testing.T) {
-	secret := "Zq7" + "madeUp" + "proxy9"
+	secret := "Zq7" + "madeUp" + "proxy90"
 	unread := func(name string) string {
 		return "request failed: the proxy address in " + name + " cannot be read; write it as http://user:password@host:port, and " +
 			"percent-encode each character of the user name and password that is not a letter, a digit or one of - . _ ~"
@@ -30,6 +30,7 @@ func TestParityProxyPasswordStaysOut(t *testing.T) {
 		{"https_proxy", "https", "http://" + secret + "/1@127.0.0.1:1", false},
 		{"https_proxy", "https", "http://ann:12?" + secret + "@127.0.0.1:1", false},
 		{"http_proxy", "http", "http://ann:" + secret, true}, // the host was forgotten
+		{"http_proxy", "http", "http:/ann:" + secret, true},
 		{"http_proxy", "http", "http://" + secret + ":x-oauth-basic@127.0.0.1:1x", true},
 	} {
 		for _, which := range []string{"py", "go"} {

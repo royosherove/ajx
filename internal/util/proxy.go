@@ -16,9 +16,11 @@ func (e ProxyUnread) Error() string {
 
 // ReadProxy passes on the proxy address that was parsed from a variable. An
 // "@" behind the host means that a / ? or # of the password ended the sign-in
-// early: what stands as the host is a piece of the sign-in then.
+// early: what stands as the host is a piece of the sign-in then. A host "http:"
+// comes from an address with one slash, or one that was parsed after "http://".
 func ReadProxy(variable string, proxy *url.URL, err error) (*url.URL, error) {
-	if err != nil || proxy != nil && (proxy.Host == "" || strings.Contains(proxy.Opaque+proxy.EscapedPath()+proxy.RawQuery+proxy.EscapedFragment(), "@")) {
+	if err != nil || proxy != nil && (proxy.Host == "" || proxy.Host == "http:" || proxy.Host == "https:" ||
+		strings.Contains(proxy.Opaque+proxy.EscapedPath()+proxy.RawQuery+proxy.EscapedFragment(), "@")) {
 		return nil, ProxyUnread{variable}
 	}
 	return proxy, nil

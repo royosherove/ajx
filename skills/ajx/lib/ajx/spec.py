@@ -594,17 +594,18 @@ def note_typed(spec, env):
 
 def _note_proxy(name, address):
     """The sign-in of a proxy's address, whole and in the pieces that / ? # @ : make of it: curl repeats an address
-    that it cannot read, or the piece that it took for the host. A user name with a digit can be a token."""
+    that it cannot read, or the piece that it took for the host. A long user name can be a token."""
+    address = address.strip()
     address = address.partition("://")[2] if "://" in address else address
     if "@" in address:
         address = address.rpartition("@")[0]
-    elif not re.fullmatch(r"[^:/\[]+:[^/]*[^0-9/][^/]*/?", address):   # "user:password" where "host:port" belongs
+    elif re.search(r"^(\[.*|[^:]*|[0-9a-fA-F:.]+|[^:/]*:([0-9]{0,5}|[0-9]{1,5}[/?#].*))$", address):   # no sign-in; else "user:password" stands where the host belongs
         return
     user, _, password = address.partition(":")
     found = [(name + "_PASSWORD", password)]
-    if not password or re.search("[0-9]", user):
+    if not password or len(user.encode(errors="surrogateescape")) >= 16:
         found.append((name, user))
-    found += [(name, piece) for _, part in found[:] for piece in re.split("[/?#@:]", part)]
+    found += [(name + "_PASSWORD", piece) for _, part in found[:] for piece in re.split("[/?#@:]", part)]
     for key, value in found:
         known_values.note(key, value)
         known_values.note(key, urllib.parse.unquote(value))

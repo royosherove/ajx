@@ -1539,30 +1539,32 @@ func noteTyped(spec M, env map[string]string) {
 	}
 }
 
-// hostForgotten is "user:password" where a proxy's address has "host:port".
-var hostForgotten = regexp.MustCompile(`^[^:/\[]+:[^/]*[^0-9/][^/]*/?$`)
+// onlyHost is a proxy's address without a sign-in; one without "@" that is not
+// so has "user:password" where the host belongs.
+var onlyHost = regexp.MustCompile(`^(\[.*|[^:]*|[0-9a-fA-F:.]+|[^:/]*:([0-9]{0,5}|[0-9]{1,5}[/?#].*))$`)
 
 // noteProxy notes the sign-in of a proxy's address, whole and in the pieces
 // that / ? # @ : make of it: curl repeats an address that it cannot read, or
-// the piece that it took for the host. A user name with a digit can be a token.
+// the piece that it took for the host. A long user name can be a token.
 func noteProxy(name, address string) {
+	address = strings.TrimSpace(address)
 	if _, rest, found := strings.Cut(address, "://"); found {
 		address = rest
 	}
 	if at := strings.LastIndex(address, "@"); at >= 0 {
 		address = address[:at]
-	} else if !hostForgotten.MatchString(address) {
+	} else if onlyHost.MatchString(address) {
 		return
 	}
 	user, password, _ := strings.Cut(address, ":")
 	util.NoteURLSecret(name+"_PASSWORD", password)
 	pieces := password
-	if password == "" || strings.ContainsAny(user, "0123456789") {
+	if password == "" || len(user) >= 16 {
 		util.NoteURLSecret(name, user)
 		pieces += "/" + user
 	}
 	for _, piece := range strings.FieldsFunc(pieces, func(r rune) bool { return strings.ContainsRune("/?#@:", r) }) {
-		util.NoteURLSecret(name, piece)
+		util.NoteURLSecret(name+"_PASSWORD", piece)
 	}
 }
 

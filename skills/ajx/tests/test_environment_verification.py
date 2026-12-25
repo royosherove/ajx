@@ -186,6 +186,8 @@ class HostHttpVerificationTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"http_proxy": f"https://{host}"}, clear=True):  # the url is wrong, not the proxy
             result = HttpCheck().run({"url": "http://app.example.test/a b", "timeout": 5}, {})
         self.assertNotIn("proxy address", result["detail"])
+        with mock.patch.dict(os.environ, {"http_proxy": "http:/ann:zedqy", "no_proxy": "*"}, clear=True):
+            self.assertTrue(HttpCheck().run({"url": proxy, "timeout": 5}, {})["passed"])
 
     def test_explicit_environment_https_failure_does_not_contact_ambient_proxy(self):
         origin, _ = self.server(b"plain-http-only")
