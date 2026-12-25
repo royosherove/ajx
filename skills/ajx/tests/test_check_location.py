@@ -95,6 +95,41 @@ class CheckLocationTest(unittest.TestCase):
                 else:
                     self.assertNotIn("container", scope)
 
+    def test_checks_that_run_here_while_setup_runs_in_the_container_are_named_in_one_line(self):
+        place = lambda location: f"\nlocation = {json.dumps(location)}\n" if location else "\n"  # noqa: E731
+        for case in SHARED["cases"]:
+            with self.subTest(case["name"]), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary).resolve()
+                (root / "p.md").write_text("Do it.\n")
+                (root / "trial.toml").write_text(
+                    '[trial]\nid = "t"\nproduct = "p"\nrepetitions = 2\n[task]\nprompt_file = "p.md"\n'
+                    + "".join(f"[[setup]]\nrun = {json.dumps(run)}{place(location)}" for run, location in case["setup"])
+                    + "".join(f"[[verify]]\nname = {json.dumps(name)}\nrun = {json.dumps(run)}{place(location)}" for name, run, location in case["verify"])
+                    + '[environments.here]\nbackend = "local"\n[environments.box]\nbackend = "container"\n'
+                    f'image = "sha256:{"a" * 64}"\n[auth.k]\ntype = "env"\nisolates_config = true\n'
+                    f'[[cells]]\nid = "a"\nharness = "claude-code"\nauth = "k"\nenvironment = "{case["environment"]}"\n')
+                spec = specmod.load(root / "trial.toml")
+                said = specmod.check_place_notes(spec, specmod.run_plan(spec))
+                self.assertEqual(len(said), min(len(case["told"]), 1), said)
+                if said:
+                    self.assertIn(f"run these checks: {', '.join(map(repr, case['told']))}. But [[setup]] prepares the project in the container (a),", said[0])
+                    self.assertIn('location = "environment"', said[0])
+
+    def test_the_side_of_the_checks_stands_beside_the_verdict_of_a_container(self):
+        for case in SHARED["sides"]:
+            with self.subTest(case):
+                checks = [{"name": "tests", "location": location} for location in case["locations"]]
+                if where := case.get("defined") or case.get("not_made"):
+                    checks.append({"name": "tests", "not_made": "not_made" in case, "definition": {"location": where}})
+                verify = {"checks": checks, "outcome": "failed", "passed": 0, "total": len(checks)}
+                state = {"environment": {"backend": case["backend"]}, "stages": {"verify": {"status": case.get("verify", "")}}}
+                self.assertEqual(envcheck.check_side(verify, state), case["said"])
+                scope = render._verification_scope(verify, state)
+                if case["said"]:
+                    self.assertIn(f" ajx checks passed; {case['said']}; tests", scope)
+                else:
+                    self.assertNotIn("container", scope)
+
     def test_scaffold_and_example_say_where_a_shell_check_runs(self):
         path = str(SKILL / "bin" / "ajx")
         module_spec = importlib.util.spec_from_file_location("ajx_cli_check_location", path,
