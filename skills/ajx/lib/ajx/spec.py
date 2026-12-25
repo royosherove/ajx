@@ -592,6 +592,24 @@ def note_typed(spec, env):
             note_url(check.get("url"))
 
 
+def _note_proxy(name, address):
+    """The sign-in of a proxy's address, whole and in the pieces that / ? # @ : make of it: curl repeats an address
+    that it cannot read, or the piece that it took for the host. A user name with a digit can be a token."""
+    address = address.partition("://")[2] if "://" in address else address
+    if "@" in address:
+        address = address.rpartition("@")[0]
+    elif not re.fullmatch(r"[^:/\[]+:[^/]*[^0-9/][^/]*/?", address):   # "user:password" where "host:port" belongs
+        return
+    user, _, password = address.partition(":")
+    found = [(name + "_PASSWORD", password)]
+    if not password or re.search("[0-9]", user):
+        found.append((name, user))
+    found += [(name, piece) for _, part in found[:] for piece in re.split("[/?#@:]", part)]
+    for key, value in found:
+        known_values.note(key, value)
+        known_values.note(key, urllib.parse.unquote(value))
+
+
 def note_secrets(spec):
     """Before the first command: one cell's command can print what another cell or the reporter signs in with, and
     what the caller's shell has for the sign-ins that ajx knows. A plugin's env() is not asked: it can sign in,
@@ -601,10 +619,8 @@ def note_secrets(spec):
     for name, value in os.environ.items():
         if known_values.names_a_secret(name) and env_name_matches(name, known):
             known_values.note(name, value, known_values.LONG)
-        # The password in a proxy's address, or the user name when it stands alone: curl repeats an address that it cannot read.
-        if name.lower().endswith("_proxy") and (sign_in := re.match(r"(?:.*?://)?(?:[^:]*:)?(.+?):?@[^@]*$", value)):
-            known_values.note(name, sign_in[1])
-            known_values.note(name, urllib.parse.unquote(sign_in[1]))
+        if name.lower().endswith("_proxy") and name.lower() != "no_proxy":
+            _note_proxy(name, value)
     for cell in (*spec["cells"], {**spec["reporter"], "id": "reporter"}):
         note_typed(spec, {**spec["env"], **(cell.get("env") or {})})
         try:

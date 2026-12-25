@@ -1539,9 +1539,32 @@ func noteTyped(spec M, env map[string]string) {
 	}
 }
 
-// proxySignIn finds the password in a proxy's address, or the user name when it
-// stands alone: curl repeats an address that it cannot read.
-var proxySignIn = regexp.MustCompile(`^(?:.*?://)?(?:[^:]*:)?(.+?):?@[^@]*$`)
+// hostForgotten is "user:password" where a proxy's address has "host:port".
+var hostForgotten = regexp.MustCompile(`^[^:/\[]+:[^/]*[^0-9/][^/]*/?$`)
+
+// noteProxy notes the sign-in of a proxy's address, whole and in the pieces
+// that / ? # @ : make of it: curl repeats an address that it cannot read, or
+// the piece that it took for the host. A user name with a digit can be a token.
+func noteProxy(name, address string) {
+	if _, rest, found := strings.Cut(address, "://"); found {
+		address = rest
+	}
+	if at := strings.LastIndex(address, "@"); at >= 0 {
+		address = address[:at]
+	} else if !hostForgotten.MatchString(address) {
+		return
+	}
+	user, password, _ := strings.Cut(address, ":")
+	util.NoteURLSecret(name+"_PASSWORD", password)
+	pieces := password
+	if password == "" || strings.ContainsAny(user, "0123456789") {
+		util.NoteURLSecret(name, user)
+		pieces += "/" + user
+	}
+	for _, piece := range strings.FieldsFunc(pieces, func(r rune) bool { return strings.ContainsRune("/?#@:", r) }) {
+		util.NoteURLSecret(name, piece)
+	}
+}
 
 // NoteSecrets comes before the first command: one cell's command can print what
 // another cell or the reporter signs in with, and what the caller's shell has
@@ -1557,8 +1580,8 @@ func NoteSecrets(spec M) {
 		if util.NamesASecret(name) && cloudauth.Matches(name, known) {
 			util.NoteSecret(name, value, util.LongSecret)
 		}
-		if signIn := proxySignIn.FindStringSubmatch(value); signIn != nil && strings.HasSuffix(strings.ToLower(name), "_proxy") {
-			util.NoteURLSecret(name, signIn[1])
+		if strings.HasSuffix(strings.ToLower(name), "_proxy") && !strings.EqualFold(name, "no_proxy") {
+			noteProxy(name, value)
 		}
 	}
 	reporter := util.Copy(util.MapOr(spec["reporter"]))

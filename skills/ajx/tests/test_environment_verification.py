@@ -183,6 +183,9 @@ class HostHttpVerificationTest(unittest.TestCase):
                             f"request failed: the proxy address in {name} cannot be read; "), result["detail"])
                         self.assertNotRegex(result["detail"], "zed|qy|ann:")
         self.assertEqual(len(calls), 4)
+        with mock.patch.dict(os.environ, {"http_proxy": f"https://{host}"}, clear=True):  # the url is wrong, not the proxy
+            result = HttpCheck().run({"url": "http://app.example.test/a b", "timeout": 5}, {})
+        self.assertNotIn("proxy address", result["detail"])
 
     def test_explicit_environment_https_failure_does_not_contact_ambient_proxy(self):
         origin, _ = self.server(b"plain-http-only")

@@ -929,20 +929,17 @@ class HttpCheck(Check):
 
     class _Proxy(urllib.request.ProxyHandler):
         def proxy_open(self, req, proxy, type):
-            target = req.host
-            try:
-                answer = super().proxy_open(req, proxy, type)
-                if req.host != target:
-                    http.client.HTTPConnection(req.host)  # reads the port
-                    if not req.host:
-                        raise ValueError("no host")
-                return answer
-            except (ValueError, http.client.InvalidURL, urllib.error.URLError) as exc:
-                if isinstance(exc, urllib.error.HTTPError) or isinstance(getattr(exc, "reason", ""), Exception):  # it was read
-                    raise
-                raise HttpCheck._ProxyUnread(max((name for name, value in os.environ.items()  # the lowercase one wins
-                                                  if value == proxy and name.lower() == f"{type}_proxy"),
-                                                 default=f"{type}_proxy")) from None
+            if not (req.host and urllib.request.proxy_bypass(req.host)):
+                try:
+                    kind, _, _, host = urllib.request._parse_proxy(proxy)  # as super() reads it
+                    if not host or type == "http" and kind not in (None, "http", "https"):
+                        raise ValueError
+                    http.client.HTTPConnection(urllib.parse.unquote(host))  # reads the port, connects to nothing
+                except (ValueError, http.client.InvalidURL):
+                    raise HttpCheck._ProxyUnread(max((name for name, value in os.environ.items()  # the lowercase one wins
+                                                      if value == proxy and name.lower() == f"{type}_proxy"),
+                                                     default=f"{type}_proxy")) from None
+            return super().proxy_open(req, proxy, type)
 
     @staticmethod
     def _request(url):

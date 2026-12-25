@@ -29,6 +29,8 @@ func TestParityProxyPasswordStaysOut(t *testing.T) {
 		{"HTTP_PROXY", "http", "http://ann:" + secret + "/1#2@127.0.0.1:1", false},
 		{"https_proxy", "https", "http://" + secret + "/1@127.0.0.1:1", false},
 		{"https_proxy", "https", "http://ann:12?" + secret + "@127.0.0.1:1", false},
+		{"http_proxy", "http", "http://ann:" + secret, true}, // the host was forgotten
+		{"http_proxy", "http", "http://" + secret + ":x-oauth-basic@127.0.0.1:1x", true},
 	} {
 		for _, which := range []string{"py", "go"} {
 			t.Run(which+" "+c.name+" "+strings.ReplaceAll(c.proxy, secret, "S"), func(t *testing.T) {
@@ -47,7 +49,7 @@ type = "http"
 url = "%[3]s://app.example.test/"
 timeout = 5
 [[verify]]
-run = 'echo "syntax in $%[2]s"; echo "syntax in $%[2]s" >&2'
+run = 'echo "syntax in $%[2]s"; echo "syntax in $%[2]s" >&2; echo "no host $(printf %%s "$%[2]s" | sed "s,.*\\(Zq7[^/?#@:]*\\).*,\\1,")"'
 [[cells]]
 id = "s"
 harness = "quick"
