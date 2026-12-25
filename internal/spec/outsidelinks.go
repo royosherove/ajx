@@ -215,7 +215,7 @@ func fullLinksInGit(top string) (out []gitLink) {
 	add(askGit(top, until, "", "ls-tree", "-r", "-z", "HEAD"), "")
 	branch, last, pairs := map[string]string{}, "", []string{} // branch: by its files
 	for _, kind := range [][]string{{"--branches"}, {"--exclude=*/HEAD", "--remotes"}} {
-		for _, line := range strings.Split(askGit(top, until, "", append([]string{"-c", "log.showSignature=false", "log", "--ignore-missing", "--no-walk",
+		for _, line := range strings.Split(askGit(top, until, "", append([]string{"-c", "log.showSignature=false", "-c", "i18n.logOutputEncoding=UTF-8", "log", "--ignore-missing", "--no-walk",
 			fmt.Sprintf("--max-count=%d", branchesAsked), "--format=%T %S"}, kind...)...), "\n") {
 			tree, name, ok := strings.Cut(line, " ")
 			if !ok || branch[tree] != "" {
@@ -244,11 +244,11 @@ func fullLinksInGit(top string) (out []gitLink) {
 	if len(found) == 0 {
 		return nil
 	}
-	ids := ""
+	var ids strings.Builder
 	for _, link := range found {
-		ids += link.text + "\n"
+		ids.WriteString(link.text + "\n")
 	}
-	texts := askGit(top, limit(), ids, "cat-file", "--batch")
+	texts := askGit(top, limit(), ids.String(), "cat-file", "--batch")
 	for _, link := range found {
 		about, rest, _ := strings.Cut(texts, "\n")
 		words := strings.Fields(about)

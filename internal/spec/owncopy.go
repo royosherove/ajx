@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/royosherove/ajx/internal/util"
 )
@@ -467,8 +468,7 @@ func (c ownCopy) settleGit(src, dst, worktree string, moved bool) error {
 						}
 						own := filepath.Join(dst, files, strings.TrimPrefix(place, top))
 						if !isDir(own) && isDir(place) { // not in this checkout: the hooks still run, from a copy that git does not list
-							own = filepath.Join(dst, "hooks-of-checkout")
-							failed = copyInto(place, own, "", func(string) bool { return false })
+							failed = c.hooksFolder(place, own, filepath.Join(dst, "info", "exclude"))
 						}
 						return quotedPath(own)
 					}
@@ -544,6 +544,23 @@ func (c ownCopy) settleGit(src, dst, worktree string, moved bool) error {
 		return rewrite(path, settled)
 	}
 	return nil
+}
+
+// hooksFolder copies the hooks folder place to own and says so in exclude. Without what the person cannot read, and without
+// links to folders: one can lead to a folder around it.
+func (c ownCopy) hooksFolder(place, own, exclude string) error {
+	if err := copyInto(place, own, "", func(rel string) bool {
+		path := filepath.Join(place, rel)
+		st, err := os.Lstat(path)
+		return err != nil || st.Mode()&os.ModeSymlink != 0 && isDir(path) || syscall.Access(path, 4) != nil
+	}); err != nil {
+		return err
+	}
+	text, _ := os.ReadFile(exclude)
+	if err := os.MkdirAll(filepath.Dir(exclude), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(exclude, []byte(string(text)+"\n"+strings.TrimPrefix(own, c.workspace)+"/\n"), 0o644)
 }
 
 // copyInto adds the files below src/rel to dst/rel. leaveOut takes a path below

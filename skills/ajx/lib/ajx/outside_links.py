@@ -131,7 +131,7 @@ def _full_links_in_git(top):
     add(_ask_git(top, until, "", "ls-files", "-s", "-z"), "")
     add(_ask_git(top, until, "", "ls-tree", "-r", "-z", "HEAD"), "")
     for kind in (["--branches"], ["--exclude=*/HEAD", "--remotes"]):
-        for line in _ask_git(top, until, "", "-c", "log.showSignature=false", "log", "--ignore-missing", "--no-walk", f"--max-count={_BRANCHES}",
+        for line in _ask_git(top, until, "", "-c", "log.showSignature=false", "-c", "i18n.logOutputEncoding=UTF-8", "log", "--ignore-missing", "--no-walk", f"--max-count={_BRANCHES}",
                              "--format=%T %S", *kind).split("\n"):
             tree, known, name = line.partition(" ")
             if not known or tree in branches:
@@ -154,12 +154,13 @@ def _full_links_in_git(top):
     if not found:
         return []
     texts, out = os.fsencode(_ask_git(top, time.monotonic() + 20, "".join(f"{link[1]}\n" for link in found), "cat-file", "--batch")), []
+    at = 0
     for name, text, branch in found:
-        about, _, texts = texts.partition(b"\n")
-        about = about.split()
+        end = texts.find(b"\n", at) + 1 or len(texts)
+        about, at = texts[at:end].split(), end
         if len(about) == 3 and about[0] == text.encode():
-            if (size := int(about[2])) < len(texts):
-                text, texts = os.fsdecode(texts[:size]), texts[size + 1:]
+            if (stop := at + int(about[2])) < len(texts):
+                text, at = os.fsdecode(texts[at:stop]), stop + 1
         elif not branch and os.path.islink(os.path.join(top, name)):   # git does not have it here, the folder has
             text = os.readlink(os.path.join(top, name))
         if os.path.isabs(text):

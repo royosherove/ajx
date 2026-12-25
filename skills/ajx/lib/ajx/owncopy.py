@@ -188,8 +188,7 @@ class _OwnCopy:
                             own = os.path.normpath(os.path.join(dst, worktree if moved else "..")) + place[len(top):]
                             if not os.path.isdir(own) and os.path.isdir(place):
                                 # Not in this checkout: the hooks still run, from a copy that git does not list.
-                                own = os.path.join(dst, "hooks-of-checkout")
-                                _copy_into(place, own, lambda rel: False)
+                                self.hooks_folder(place, own, os.path.join(dst, "info", "exclude"))
                             return _quoted_path(own)
                     return None
                 place, to = os.path.normpath(os.path.join(dst, value)), worktree
@@ -230,6 +229,17 @@ class _OwnCopy:
                     lines[i] = full if os.path.isdir(full) else line
             if "\n".join(lines) != text:
                 _rewrite(path, "\n".join(lines))
+
+    def hooks_folder(self, place, own, exclude):
+        """Copies the hooks folder place to own and says so in exclude. Without what the person cannot read, and without
+        links to folders: one can lead to a folder around it."""
+        def leave_out(rel):
+            path = os.path.join(place, rel)
+            return os.path.islink(path) and os.path.isdir(path) or not os.access(path, os.R_OK)
+        _copy_into(place, own, leave_out)
+        os.makedirs(os.path.dirname(exclude), exist_ok=True)
+        with open(exclude, "ab") as handle:
+            handle.write(b"\n" + os.fsencode(own[len(self.workspace):]) + b"/\n")
 
     # ------------------------------------------------------------------ Python environments
 
