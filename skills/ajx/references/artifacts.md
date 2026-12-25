@@ -50,6 +50,7 @@ An older artifact may lack fields introduced by a later AJX version.
 | `state.json` | `execute.requested` | Requested harness, model, effort, configuration, and auth profile |
 | `state.json` | `execute.attempts_at_once` | The most attempts of that call that were at work, with any stage, while this one did its task. The upper limit, `parallel`, when the task was cut off. Missing: an older ajx made the attempt |
 | `state.json` | `compose_project` | The name that docker compose gets for the project of this attempt, [see below](#each-attempt-has-its-own-docker-compose-project) |
+| `state.json` | `own_compose_worker` | The worker had that name too. Missing beside `execute`: an older ajx started it, and the checks look where it worked |
 | `state.json` | `command_values` | Keyed digests of the `[env]` and `[auth]` values that the attempt's commands got, never the values: an owed cleanup is refused with others |
 | `state.json` | `shell_values` | Keyed digests of the variables that the text of the `[[teardown]]` commands names, never the values: a later cleanup says which are others |
 | `state.json` | `teardown.left_behind` | What docker still had of the attempt after a cleanup that was owed, that docker did not answer, or that the cleanup of an older ajx's attempt cannot be judged. The cleanup is not confirmed |
@@ -397,13 +398,22 @@ the attempt's first workspace folder: the name that compose takes there when not
   right in it; it does not see a compose file deeper down, or one that the worker makes. Set
   `COMPOSE_PROJECT_NAME = ""` in `[env]`, and compose takes the name from each folder or file again: a project of yours with
   that same name is then in reach of a cleanup.
-- A command can still leave the name behind: `-p`, `sudo docker compose` (`sudo` drops variables; write `sudo -E`), and
-  a script or Makefile that exports another one. A `container_name:` and a volume with a fixed `name:` are not changed either.
+- A command that asks a stack of yours that runs already, such as a check with `docker compose exec db ...`, does not find it.
+  To use that one, set its name in `[env]`: `COMPOSE_PROJECT_NAME = "shop"`. Then the whole trial works on your stack, a cleanup
+  `down -v` too.
+- A command can still drop the name: `sudo docker compose` (write `sudo -E`), `-p`, and a script or Makefile that sets its
+  own. Where no name is fixed, compose then takes that of the workspace folder, and nothing of yours is in reach. Where one is
+  fixed, `down -v` deletes the data of your own stack of that name. So `ajx validate`, `ajx doctor` and `ajx run` say before a
+  start where a name is fixed: a `name:` in a compose file, a value of `COMPOSE_PROJECT_NAME` in a file of settings, script or
+  Makefile, `-p`, and a compose file in a subfolder, which has the name of its folder. They look three folders down, in files up
+  to 256 KB, not in source code. A path in a command to a compose project outside the starting files is not looked at.
+  A `container_name:` and a volume with a fixed `name:` are not changed either.
 - While your own stack runs, a stack of the attempt cannot take the same port of this machine.
 - A full path in the `COMPOSE_FILE` of your shell that leads out of the starting files gets a warning: compose
   takes that file, and the folders that it names, in the attempt's project.
 - An attempt that an older AJX began had no such name. Its cleanup runs with it now, so it cannot take
-  your project, and says that things can be left under the other name; its checks look where its worker worked.
+  your project, and says that things can be left under the other name; its checks look where its worker worked. So a check that stops
+  its project can reach yours: `ajx validate`, `ajx doctor` and `ajx run` say so first.
 
 ## Decode captured process output
 

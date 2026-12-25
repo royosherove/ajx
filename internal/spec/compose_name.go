@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -28,7 +29,7 @@ func OwnCompose(sp, cell M, env map[string]string, workspace string) {
 }
 
 // composeWarnings tell what the person's shell and several compose folders do to the trial.
-func composeWarnings(sp, cell M) (out []string) {
+func composeWarnings(sp, cell M, fixedNames func() []string) (out []string) {
 	auth, _ := AuthFor(sp, cell, "")
 	env := WorkerEnv(sp, cell, auth)
 	shell := func(name string) string {
@@ -49,6 +50,16 @@ func composeWarnings(sp, cell M) (out []string) {
 			"Type `unset COMPOSE_FILE` first, or set it in [env]")
 	}
 	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
+	if name, set := env[ComposeName]; !set || name != "" { // "": the person chose what is fixed
+		if fixes := fixedNames(); len(fixes) > 0 {
+			gets, needs := "another name", "A command that needs your running stack does not find it: set "+ComposeName+" = \"<its name>\" in [env], and the whole trial works on that stack, its cleanup too. "
+			if set {
+				gets, needs = "the one in [env]", ""
+			}
+			out = append(out, "the name of a docker compose project is fixed in "+strings.Join(fixes[:min(3, len(fixes))], ", ")+". Every command gets "+gets+". A command that drops that (sudo without -E, "+
+				"a script or Makefile that sets its own, -p) reaches your own stack of the fixed name, and `down -v` deletes its data: write sudo -E, and set no name in the script. "+needs+"Else all is well")
+		}
+	}
 	if _, set := env[ComposeName]; set || fixture == "" {
 		return out
 	}
@@ -68,4 +79,51 @@ func composeWarnings(sp, cell M) (out []string) {
 			"the same name is in reach")
 	}
 	return out
+}
+
+var (
+	settingFile = regexp.MustCompile(`(?i)^\.?[^.]+$|\.env|makefile|\.(?:ya?ml(?:\..*)?|(?:ba|z|k|fi)?sh|mk|mak|just|jsonc?|toml|ini|cfg|properties)$`)
+	hashLine    = regexp.MustCompile(`(?m)^[ \t]*#.*$`)
+	fixesName   = regexp.MustCompile(`(?m)(?:^|[^\w$])COMPOSE_PROJECT_NAME["']?[ \t]*(?:[:?+]{0,2}=|:)[ \t]*["']?[^ \t\r\n"'#)-]|\{COMPOSE_PROJECT_NAME:?[-=][^}]|\bset(?:[ \t]+-[^ \t\r\n]+)+[ \t]+COMPOSE_PROJECT_NAME[ \t]+[^ \t\r\n]|(?i:compose|\bdc\b)[ \t\r\n\\"',)}]+(?:[-$][^ \t\r\n\\"',)}]+[ \t\r\n\\"',)}]+(?:[^-$ \t\r\n\\"',)}][^ \t\r\n\\"',)}]*[ \t\r\n\\"',)}]+)?)*(?:-p|--project-name)`)
+	topName     = regexp.MustCompile(`(?m)^["']?name["']?[ \t]*:`)
+	topInclude  = regexp.MustCompile(`(?m)^["']?include["']?[ \t]*:`)
+	topServices = regexp.MustCompile(`(?m)^["']?services["']?[ \t]*:[ \t\r]*(?:#.*)?(?:\{|(?:\n[ \t\r]*)*\n[ \t]+[^- \t\r\n])`) // a list of services is of another tool
+	ofService   = regexp.MustCompile(`["']?\b(?:image|build|extends)["']?[ \t]*:`)
+)
+
+// fixedNames are the places that give a compose project a name of their own: files of settings and scripts, a compose file in a
+// subfolder (compose takes the folder's name), and the commands of the trial. Not how a command drops ajx's name: that has no end of spellings.
+// shortcut: three folders down, no source code.
+func fixedNames(sp M) (found []string) {
+	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
+	leaveOut := FixtureLeavesOut(sp)
+	var look func(dir, rel string, depth int)
+	look = func(dir, rel string, depth int) {
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			path := filepath.Join(dir, e.Name())
+			if st, err := os.Stat(path); err != nil {
+				continue
+			} else if st.IsDir() { // also through a link, as the copy
+				if depth < 3 && e.Name() != ".git" && e.Name() != "node_modules" && !leaveOut(path) {
+					look(path, rel+e.Name()+"/", depth+1)
+				}
+			} else if st.Size() <= 1<<18 && settingFile.MatchString(e.Name()) {
+				text := hashLine.ReplaceAllString(smallText(path), "")
+				services := topServices.MatchString(text) && ofService.MatchString(text)
+				if fixesName.MatchString(text) || rel != "" && (services || slices.Contains(ComposeIn(dir), path)) || topName.MatchString(text) && (services || topInclude.MatchString(text)) {
+					found = append(found, rel+e.Name())
+				}
+			}
+		}
+	}
+	if fixture != "" {
+		look(Resolve(fixture), "", 0)
+	}
+	for _, cmd := range slices.Concat(util.Maps(sp["setup"]), util.Maps(sp["preflight"]), util.Maps(sp["verify"]), util.Maps(sp["teardown"])) {
+		if fixesName.MatchString(hashLine.ReplaceAllString(util.S(cmd["run"]), "")) {
+			return append(found, "a command of the trial")
+		}
+	}
+	return found
 }

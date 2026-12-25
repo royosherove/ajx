@@ -37,6 +37,15 @@ def older(run, ctx):
         (ctx.get("env") or {}).get(compose_name.NAME) == os.path.basename((run.state.get("paths") or {}).get("workspace") or "").lower())
 
 
+def older_checks(run):
+    """What to know before a start about the compose checks of such an attempt; "" when none is asked there."""
+    if run.state.get("own_compose_worker") or not run.status("execute") or run.status("verify") == "done" or run._checks_refused() \
+            or not trial_says(run, SAYS_COMPOSE, "verify") or not older(run, run.ctx()):
+        return ""
+    return (f"{run.run_id}: an older ajx ran its worker without a docker compose project of its own, so its checks use the name that your files or your "
+            "shell give. A check that stops or removes that project reaches your own stack of the same name: look with `docker compose ls -a` first")
+
+
 def _has_compose_file(folder):
     try:
         return any(_COMPOSE_FILE.fullmatch(name) for name in os.listdir(folder))
