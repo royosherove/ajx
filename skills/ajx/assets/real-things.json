@@ -1,21 +1,26 @@
 {
-  "comment": "What leads a command in a workspace to real things outside it, for both CLIs. files: a starting file with this name that holds this text. variables: one of the person's shell that counts when its tool is in play (words: in a command or the prompt; files: a starting file with this name), its value matches leads and not harmless. beside_files: only with one of files. copy_leads: also when its path is mapped into the workspace.",
-  "skip": "(?:^|/)(?:testdata|fixtures|test-fixtures|\\.terraform/(?:modules|providers))/",
+  "comment": "What leads a command in a workspace to real things outside it, for both CLIs. files: a starting file with this name that holds this text. variables: one of the person's shell that counts when its tool is in play (words: in a command or the prompt; files: a starting file with this name), its value matches leads and not harmless. beside_files: only with one of files. copy_leads: also when its path is mapped into the workspace. remote: the host in a value; a dotted one that is not here (this machine, or an example's) counts with no tool in play, and in a starting file named as dotenv says.",
+  "skip": "(?:^|/)(?:testdata|fixtures|test-fixtures|\\.terraform/(?:modules|providers))/|(?:^|/)\\.env\\.(?:.*\\.)?(?:example|sample|template|dist)$",
+  "dotenv": "(?:^|/)\\.env(?:\\.[^/]+)?$",
+  "assignment": "(?m)^[ \\t]*(?:export[ \\t]+)?(\\w+)[ \\t]*=[ \\t]*[\"']?([^\"'\\s]+)",
+  "here": "(?i)^(?:127\\.[\\d.]+|0\\.0\\.0\\.0|172\\.17\\.0\\.1|localhost\\.localdomain|(?:.+\\.)?docker\\.internal|.+\\.localhost|(?:.+\\.)?example(?:\\.(?:com|net|org))?|.+\\.(?:invalid|test))$",
   "files": [
     {"what": "Terraform state", "name": "\\.tfstate$", "holds": "\"mode\":\\s*\"managed\"|\"primary\":\\s*\\{|\"encrypted_data\":"},
     {"what": "Terraform backend", "name": "\\.(?:tf|tofu)(?:\\.json)?$|(?:^|/)\\.terraform/terraform\\.tfstate$", "holds": "(?m)^[ \\t]*(?:(?:backend[ \\t]+\"?(?:azurerm|consul|cos|gcs|http|kubernetes|oci|oss|pg|remote|s3)\"?|cloud)[ \\t]*\\{|backend[ \\t]+\"?local\"?[ \\t]*\\{[^}]{0,900}\\bpath[ \\t]*=[ \\t]*\"/)|\"backend\":\\s*\\{\\s*(?:\"type\":\\s*)?\"(?:(?:azurerm|cloud|consul|cos|gcs|http|kubernetes|oci|oss|pg|remote|s3)\"|local\"[^}]{0,900}\"path\":\\s*\"/)"}
   ],
   "variables": [
-    {"name": "^(?:TF_WORKSPACE)$", "words": "(?i)\\b(?:terraform|tofu|terragrunt)\\b", "files": "\\.(?:tf|tofu)(?:\\.json)?$", "harmless": "^default$", "beside_files": true, "leads": ""},
-    {"name": "^(?:TF_DATA_DIR)$", "words": "(?i)\\b(?:terraform|tofu|terragrunt)\\b", "files": "\\.(?:tf|tofu)(?:\\.json)?$", "leads": "^/", "harmless": "^$"},
-    {"name": "^(?:TF_CLI_ARGS\\w*)$", "words": "(?i)\\b(?:terraform|tofu|terragrunt)\\b", "files": "\\.(?:tf|tofu)(?:\\.json)?$", "leads": "-state[= ]+[\"']?/|-backend-config", "harmless": "^$"},
-    {"name": "^(?:KUBECONFIG)$", "words": "(?i)\\b(?:kubectl|helm|helmfile|kustomize|kubernetes|k8s|skaffold)\\b", "files": "(?:^|/)(?:Chart|kustomization|skaffold|helmfile)\\.ya?ml$", "harmless": "^/dev/null$", "copy_leads": true, "leads": ""},
-    {"name": "^(?:DOCKER_HOST)$", "words": "(?i)\\b(?:docker|docker-compose)\\b", "files": "(?:^|/)(?:Dockerfile[^/]*|(?:docker-)?compose[^/]*\\.ya?ml)$", "harmless": "^(?:unix|npipe|fd):|^tcp://(?:docker|localhost|127\\.[\\d.]+|\\[::1\\])(?::|$)", "leads": ""},
-    {"name": "^(?:DOCKER_CONTEXT)$", "words": "(?i)\\b(?:docker|docker-compose)\\b", "files": "(?:^|/)(?:Dockerfile[^/]*|(?:docker-)?compose[^/]*\\.ya?ml)$", "harmless": "^(?:default|desktop-linux|rootless|orbstack|colima.*)$", "leads": ""},
-    {"name": "^(?:PULUMI_STACK)$", "words": "(?i)\\b(?:pulumi)\\b", "files": "(?:^|/)Pulumi\\.ya?ml$", "leads": "", "harmless": "^$"},
-    {"name": "^(?:DATABASE_URL)$", "words": "(?i)\\b(?:databases?|db:\\w+|postgres|postgresql|psql|dropdb|mysql|mariadb|prisma|drizzle|alembic|knex|sequelize|typeorm|rails|rake|manage\\.py)\\b", "files": "(?:^|/)(?:schema\\.prisma|alembic\\.ini|database\\.yml|drizzle\\.config\\.\\w+|knexfile\\.\\w+)$", "harmless": "^(?:sqlite[\\w+]*:(?:/{2,3})?|file:)(?:[^/]|$)", "leads": ""},
-    {"name": "^(?:PG(?:HOST|SERVICE|DATABASE))$", "words": "(?i)\\b(?:postgres|postgresql|psql|dropdb|createdb|pg_\\w+)\\b", "harmless": "^(?:localhost$|127\\.|::1$|/)", "leads": "", "files": "^$"},
-    {"name": "^(?:MYSQL_HOST)$", "words": "(?i)\\b(?:mysql\\w*|mariadb\\S*)\\b", "harmless": "^(?:localhost$|127\\.|::1$)", "leads": "", "files": "^$"},
-    {"name": "^(?:REDIS_URL)$", "words": "(?i)\\b(?:redis|redis-cli)\\b", "leads": "", "harmless": "^$", "files": "^$"}
+    {"name": "^(?:TF_WORKSPACE)$", "words": "(?i)\\b(?:terraform|tofu|terragrunt)\\b", "files": "\\.(?:tf|tofu)(?:\\.json)?$", "harmless": "^default$", "beside_files": true, "leads": "", "remote": "^$"},
+    {"name": "^(?:TF_DATA_DIR)$", "words": "(?i)\\b(?:terraform|tofu|terragrunt)\\b", "files": "\\.(?:tf|tofu)(?:\\.json)?$", "leads": "^/", "harmless": "^$", "remote": "^$"},
+    {"name": "^(?:TF_CLI_ARGS\\w*)$", "words": "(?i)\\b(?:terraform|tofu|terragrunt)\\b", "files": "\\.(?:tf|tofu)(?:\\.json)?$", "leads": "-state[= ]+[\"']?/|-backend-config", "harmless": "^$", "remote": "^$"},
+    {"name": "^(?:KUBECONFIG)$", "words": "(?i)\\b(?:kubectl|helm|helmfile|kustomize|kubernetes|k8s|skaffold)\\b", "files": "(?:^|/)(?:Chart|kustomization|skaffold|helmfile)\\.ya?ml$", "harmless": "^/dev/null$", "copy_leads": true, "leads": "", "remote": "^$"},
+    {"name": "^(?:DOCKER_HOST)$", "words": "(?i)\\b(?:docker|docker-compose)\\b", "files": "(?:^|/)(?:Dockerfile[^/]*|(?:docker-)?compose[^/]*\\.ya?ml)$", "harmless": "^(?:unix|npipe|fd):|^tcp://(?:docker|localhost|127\\.[\\d.]+|\\[::1\\])(?::|$)", "leads": "", "remote": "^$"},
+    {"name": "^(?:DOCKER_CONTEXT)$", "words": "(?i)\\b(?:docker|docker-compose)\\b", "files": "(?:^|/)(?:Dockerfile[^/]*|(?:docker-)?compose[^/]*\\.ya?ml)$", "harmless": "^(?:default|desktop-linux|rootless|orbstack|colima.*)$", "leads": "", "remote": "^$"},
+    {"name": "^(?:PULUMI_STACK)$", "words": "(?i)\\b(?:pulumi)\\b", "files": "(?:^|/)Pulumi\\.ya?ml$", "leads": "", "harmless": "^$", "remote": "^$"},
+    {"name": "^(?:DATABASE_URL)$", "words": "(?i)\\b(?:databases?|db:\\w+|postgres|postgresql|psql|dropdb|mysql|mariadb|prisma|drizzle|alembic|knex|sequelize|typeorm|rails|rake|manage\\.py)\\b", "files": "(?:^|/)(?:schema\\.prisma|alembic\\.ini|database\\.yml|drizzle\\.config\\.\\w+|knexfile\\.\\w+)$", "harmless": "^(?:sqlite[\\w+]*:(?:/{2,3})?|file:)(?:[^/]|$)", "leads": "", "remote": "^[\\w+.:-]+://(?:[^/?#\\s]*@)?([\\w-]+(?:\\.[\\w-]+)+)\\.?(?:[:/?#,\\s]|$)"},
+    {"name": "^PGHOST$", "words": "(?i)\\b(?:postgres|postgresql|psql|dropdb|createdb|pg_\\w+)\\b", "harmless": "^(?:localhost$|127\\.|::1$|/)", "leads": "", "files": "^$", "remote": "^([\\w-]+(?:\\.[\\w-]+)+)\\.?$"},
+    {"name": "^PG(?:SERVICE|DATABASE)$", "words": "(?i)\\b(?:postgres|postgresql|psql|dropdb|createdb|pg_\\w+)\\b", "harmless": "^(?:localhost$|127\\.|::1$|/)", "leads": "", "files": "^$", "remote": "^$"},
+    {"name": "^(?:MYSQL_HOST)$", "words": "(?i)\\b(?:mysql\\w*|mariadb\\S*)\\b", "harmless": "^(?:localhost$|127\\.|::1$)", "leads": "", "files": "^$", "remote": "^([\\w-]+(?:\\.[\\w-]+)+)\\.?$"},
+    {"name": "^(?:REDIS_URL)$", "words": "(?i)\\b(?:redis|redis-cli)\\b", "leads": "", "harmless": "^$", "files": "^$", "remote": "^[\\w+.:-]+://(?:[^/?#\\s]*@)?([\\w-]+(?:\\.[\\w-]+)+)\\.?(?:[:/?#,\\s]|$)"},
+    {"name": "^MONGO(?:DB_URI|_URL)$", "words": "(?i)\\b(?:mongo|mongosh|mongodb)\\b", "leads": "", "harmless": "^$", "files": "^$", "remote": "^[\\w+.:-]+://(?:[^/?#\\s]*@)?([\\w-]+(?:\\.[\\w-]+)+)\\.?(?:[:/?#,\\s]|$)"}
   ]
 }

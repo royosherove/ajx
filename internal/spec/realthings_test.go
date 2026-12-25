@@ -31,6 +31,7 @@ func TestWhatLeadsToRealThingsIsToldInOneWarning(t *testing.T) {
 	for _, c := range shared.Cases {
 		t.Run(c.Name, func(t *testing.T) {
 			root := Resolve(t.TempDir())
+			fill := strings.NewReplacer("@P@", root+"/proj", "{at}", "@").Replace
 			for name := range util.Environ() {
 				for _, v := range realThings().Variables {
 					if v.Name.MatchString(name) {
@@ -39,7 +40,7 @@ func TestWhatLeadsToRealThingsIsToldInOneWarning(t *testing.T) {
 				}
 			}
 			for name, value := range c.Env {
-				t.Setenv(name, strings.ReplaceAll(value, "@P@", root+"/proj"))
+				t.Setenv(name, fill(value))
 			}
 			if err := os.Mkdir(filepath.Join(root, "proj"), 0o755); err != nil {
 				t.Fatal(err)
@@ -49,7 +50,7 @@ func TestWhatLeadsToRealThingsIsToldInOneWarning(t *testing.T) {
 				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+				if err := os.WriteFile(path, []byte(fill(text)), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -75,6 +76,11 @@ func TestWhatLeadsToRealThingsIsToldInOneWarning(t *testing.T) {
 			for _, words := range c.Says {
 				if !strings.Contains(said[0], words) {
 					t.Errorf("no %q in %q", words, said[0])
+				}
+			}
+			for _, piece := range []string{"hunter", "corp-prod", "10.0.4.7", "shop"} {
+				if len(said) > 0 && strings.Contains(said[0], piece) {
+					t.Errorf("a piece of a value is shown: %q", said[0])
 				}
 			}
 			for _, value := range c.Env {
