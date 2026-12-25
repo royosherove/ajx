@@ -85,6 +85,25 @@ class _OwnCopy:
                     todo.append((source, entry.path, self.linked))
                 elif self.rest and ownvars.LIST_NAME.search(entry.name):
                     ownvars.own_list(entry.path, (self.fixture, self.typed), self.workspace)
+                if self.rest and entry.name == ".pdm-python" and not os.path.islink(entry.path):
+                    self.pdm_python(src, dst, entry.path)
+
+    def pdm_python(self, src, dst, path):
+        """Points the Python that each pdm command works with at the workspace's environment: also when the file names
+        that by the place that a link leads to, or by the one where it was before somebody copied the project."""
+        python = os.path.normpath(small_text(path).strip())
+        if not os.path.isabs(python) or "\0" in python:
+            return
+        rel = ownvars.PathMap(self.typed, self.workspace, None).below(python)
+        own, env = "" if rel is None else self.workspace + rel, os.path.dirname(os.path.dirname(python))
+        while not own:
+            if is_venv(f"{dst}/{(name := same_venv(src, env))}") and name:
+                own = f"{dst}/{name}/bin/{os.path.basename(python)}"
+            if dst == self.workspace or self.linked and src == self.linked[0]:
+                break
+            src, dst = os.path.dirname(src), os.path.dirname(dst)
+        if own:
+            _rewrite(path, own)
 
     def counterpart(self, path):
         """The workspace's copy of the resolved path, "" for what was not copied."""
@@ -312,10 +331,11 @@ class _OwnCopy:
                 continue
             texts[path] = text
             if name == "activate":
-                roots |= {value for _, value in _VENV_ASSIGN.findall(text) if os.path.isabs(value)}
+                roots |= {name for _, value in _VENV_ASSIGN.findall(text) if os.path.isabs(value) for name in (value, value.replace("'\"'\"'", "'"))}
             m = _VENV_SHEBANG.match(text) or _VENV_EXEC.match(text)
             if m and (os.path.realpath(m[1]) == src or os.path.normpath(m[1]) == own):
                 roots.add(m[1])
+        roots |= {root.replace("'", "'\"'\"'") for root in roots}   # as a shell takes it between '
         longest = "|".join(re.escape(root) for root in sorted(roots, key=len, reverse=True))
         old = re.compile(rf"(?:{longest})(?=[^\w.-]|\Z)", re.ASCII)
 
@@ -442,8 +462,17 @@ def made_at(place, rel):
 
 def venv_made_at(folder, rel):
     """made_at for a Python environment, which names its place in its activate script."""
-    places = (value for _, value in _VENV_ASSIGN.findall(small_text(f"{folder}/bin/activate")) if os.path.isabs(value))
+    places = (value.replace("'\"'\"'", "'") for _, value in _VENV_ASSIGN.findall(small_text(f"{folder}/bin/activate")) if os.path.isabs(value))
     return next(filter(None, (made_at(place, rel) for place in places)), "")
+
+
+def same_venv(folder, env):
+    """The name in folder of the Python environment env, or of the copy of env that was made with the folder by hand; "" for none."""
+    for path in [os.path.join(folder, os.path.basename(env)), *filter(os.path.islink, paths_in(folder))]:
+        name = os.path.basename(path)
+        if name and is_venv(path) and (os.path.realpath(env) == os.path.realpath(path) or name == os.path.basename(env) and venv_made_at(path, name) == os.path.dirname(env)):
+            return name
+    return ""
 
 
 def _replace_by_link(path, link):

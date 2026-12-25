@@ -19,7 +19,7 @@ import urllib.parse
 from dataclasses import dataclass
 
 from . import spec as specmod
-from .owncopy import ABS_LITERAL, GIT_OWN, imported, is_venv, link_target, paths_in, site_entries, site_files, site_links, small_text, venv_made_at
+from .owncopy import ABS_LITERAL, GIT_OWN, imported, is_venv, link_target, paths_in, same_venv, site_entries, site_files, site_links, small_text, venv_made_at
 from .spec import _inside
 
 # Where a tool writes down where it worked: the file, and patterns for its source, for the folder it worked in and for more
@@ -34,6 +34,9 @@ RECORDS = (
     ("CMakePresets.json", None, None, PRESET),
     ("CMakeUserPresets.json", None, None, PRESET),
 )
+# A package of Yarn's Plug'n'Play in a cache outside the project, and the commands that look all of them up anew.
+PNP_PLACE = re.compile(r'"packageLocation": *"((?:\.\./)+(?:[^"/]+/)*?)[^"/]*\.zip/')
+PNP_CURE = re.compile(r"""\byarn(?:pkg|-berry|[@-]?[\d.]+|@\w+)?(?:\.c?js)?(?:[ \t]+(?:--cwd[ \t]+[^\s-]\S*|-\S+|workspaces|workspace[ \t]+[^\s-]\S*))*[ \t]+(?:install|add|up|remove|rebuild|dedupe|focus)(?:[\s;&|)}>'"]|$)|(?:^|[;&({]|\|\||[ \t]-\w*c[ \t]+['"]|\b(?:corepack|npx(?:[ \t]+-y)?|then|do|else|env|exec|command|sudo|nohup|time|node)[ \t])[ \t]*(?:\w+=\S*[ \t]+)*(?:[\w./-]*/)?yarn(?:pkg|-berry|[@-]?[\d.]+|@\w+)?(?:\.c?js)?(?:[ \t]+(?:--cwd[ \t]+[^\s-]\S*|--[a-gi-uw-z]\S*))*[ \t]*(?:$|[;&|)}#>'"\r]|\d>)""", re.M | re.A)
 CONFIG_FILES = re.compile(r'^config_files="([^"]*)"', re.M)
 PATH_FLAG = re.compile(r"""(?:^|[\s"'=])-(?:L|(?:I|isystem|iquote|idirafter|include)\s*)["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))""", re.A)
 NO_COMPILER = re.compile(r"^\s*#|(?:^|[\s=/])perl\s|\bPERL\b|\bTEST_LOG_DRIVER\b", re.A)
@@ -47,8 +50,8 @@ CARGO = re.compile(r"^(?:# env-dep:(CARGO_BIN_EXE_)?\w+=|cargo::?(?!warning=)[\w
 SOURCE_FILES = re.compile(r"(?:^|/)(?:go\.mod|go\.work|Cargo\.toml|\.cargo/config(?:\.toml)?|package\.json)\Z")
 # They only tell what was, or are ajx's or git's own (owncopy): nothing works with a path in them.
 PAST_FILES = re.compile(
-    r"(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.cache|\.tox|\.nox|\.next|\.nuxt|\.turbo|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info)/|"
-    r"(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|\.git|trial\.toml|\.\w+_history|\.[\w.]+cache|tags|TAGS|clover\.xml|l?cov(?:erage)?(?:[._-][\w.-]*)?\.(?:json|xml|info|out)|(?:TEST-|junit)[^/]*\.xml))\Z", re.A)
+    r"(?:^|/)(?:__pycache__|\.(?:pytest|mypy|ruff)_cache|\.cache|\.tox|\.nox|\.next|\.nuxt|\.turbo|\.nx/(?:cache|workspace-data)|\.pdm-build|\.nyc_output|\.idea|htmlcov|lcov-report|test-results|[\w.-]+\.egg-info)/|"
+    r"(?:\.(?:log(?:\.\d+)?|map|tsbuildinfo|lcov|sarif|prof)|(?:^|/)(?:CMakeConfigureLog\.yaml|nohup\.out|\.git|\.pdm-python|trial\.toml|\.\w+_history|\.[\w.]+cache|tags|TAGS|clover\.xml|l?cov(?:erage)?(?:[._-][\w.-]*)?\.(?:json|xml|info|out)|(?:TEST-|junit)[^/]*\.xml))\Z", re.A)
 # What CMake and configure write among the source when they build there.
 MADE_FILES = re.compile(
     r"(?:^|/)(?:CMakeFiles|_deps|[\w.-]+-prefix|\.deps|\.libs)/|(?:\.(?:l?a|lo|pc|ninja)|(?:^|/)(?:GNUm|[Mm])akefile(?:\.in)?|(?:^|/)(?:libtool|configmake\.h|config\.status|CMakeCache\.txt|"
@@ -231,6 +234,8 @@ class _WaysBack:
                 if not _inside(real := os.path.realpath(f"{folder}/../{place}"), self.fixture) and os.path.exists(real):
                     self.own(rel, f"{rel}/Makefile", f"Node's files by counting folders up from your project ({place}): in a copy that leads nowhere, so a build there fails", folder, f"{rel}/Makefile")
                     return True
+        if self.texts and not self.links and not PNP_CURE.search(LINE_COMMENT.sub(r"\1", self.setup.replace("\\\n", " "))):
+            self.pnp(folder, rel)
         for file, source, made, more in RECORDS:
             part = any(above in (".", rel) or rel.startswith(above + "/") for above in self.built)
             if not (raw := small_text(f"{folder}/{file}")) or file == "build.ninja" and part:   # of a build that is named already
@@ -279,6 +284,17 @@ class _WaysBack:
                      f"or to your folder in one{clone}, or remove what the build made first ({DISTCLEAN}). "
                      "A plain cp -r is not clean: it takes the old build along, and that still leads there")
         return False
+
+    def pnp(self, folder, rel):
+        """Yarn's Plug'n'Play counts folders up from the project to its cache: only a word, for Yarn alone knows its cache."""
+        for name in (".pnp.cjs", ".pnp.data.json"):
+            place = next((p for p in PNP_PLACE.findall(small_text(f"{folder}/{name}")) if not _inside(os.path.realpath(f"{folder}/{p}"), self.fixture)), "")
+            if place:
+                run = f"cd {_shell_path(rel)} && " * (rel != ".") + "yarn install --immutable"
+                self.found.append(StartingFile(os.path.normpath(f"{rel}/{name}"), (
+                    f"starting files: {os.path.normpath(f'{rel}/{name}')} looks up packages outside your project, by counting folders up from it ({place}). A copy lies in another place, and from there "
+                    f"that can lead nowhere: yarn then fails, and right work reads as failed. Add a [[setup]] with run = {json.dumps(run, ensure_ascii=False)}")))
+                return
 
     def used_in_flags(self, folder, status, at, made):
         """The full path that a Makefile of an otherwise healthy configure gives to the compiler: one that it only defines, as
@@ -433,6 +449,10 @@ class _WaysBack:
                 shells.append((os.environ, False))
         # Each Python that is named, or lies in an environment of the project.
         named = [f"{venv}/bin/python3" for venv in paths_in(self.fixture) if is_venv(venv)]
+        python = os.path.normpath(small_text(f"{self.fixture}/.pdm-python").strip())
+        env = os.path.dirname(os.path.dirname(python))
+        if shells and os.path.isabs(python) and "\0" not in python and not own(env) and not same_venv(self.fixture, env) and not re.search(r"\.pdm-python|\bpdm (?:use|venv)\b", self.setup, re.A):
+            look(env, "Python environment {}, which .pdm-python names for each pdm command,", "Give the project an environment of its own inside its folder (.venv) and install it there with pdm: the workspace then gets its own")
         used, later = set(), []   # later: after the active ones and those on the PATH, which every command has
 
         cure = "Install your project in an environment among the starting files (the workspace then gets its own), and write its path as seen from the project"
