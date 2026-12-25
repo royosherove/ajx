@@ -161,6 +161,14 @@ replace it. Nothing there is replaced without that answer, and not at all when
 the new trial would use the report folder of attempts that are there: a run refuses a new plan beside them. If the folder holds only a `task-prompt.md`, it can become
 the task of the new trial. The plan shown at the end is always the one on disk.
 
+With several `--check` flags the wizard asks about the first one only. The others stay, each
+with its `--check-name`, and the summary lists them all.
+
+Only an answer that you give counts. A stop signal, a closed terminal or the end of the input
+(Ctrl-D with `ACCESSIBLE=1`) at a question ends `ajx init` and `ajx update` with exit code 130 (in the
+line-by-line version a signal ends them directly: a shell shows 143 for `TERM`), and nothing is written, opened or installed after it. Ctrl-C in the full-screen form cancels: `ajx init`
+exits 1, `ajx update` changes nothing, and the last menu, after the files are written, just exits.
+
 In the task and materials fields, **Enter adds a new line** and **Tab continues**.
 Paste several URLs or put one URL on each line. **Shift+Tab goes back** without
 discarding your text. Single-line questions still use Enter to continue.
