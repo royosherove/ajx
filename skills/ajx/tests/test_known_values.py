@@ -86,7 +86,7 @@ class KnownValuesTest(unittest.TestCase):
         table = json.loads((Path(__file__).parent / "fixtures" / "coded-secrets.json").read_text())   # known_test.go reads it too
         known_values.note("A_KEY", table["long"])
         known_values.note("PIN", table["short"])
-        for value in (table["url"], "-----BEGIN PRIVATE" + " KEY-----\nmade-up-0001-of-no-use\n-----END PRIVATE" + " KEY-----\n"):
+        for value in (*table["others"], "-----BEGIN PRIVATE" + " KEY-----\nmade-up-0001-of-no-use\n-----END PRIVATE" + " KEY-----\n"):
             known_values.note("B_KEY", value)
         for case in table["cases"]:
             self.assertEqual(known_values.hide(case["text"]), case["want"], case["name"])

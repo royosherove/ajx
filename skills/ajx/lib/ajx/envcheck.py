@@ -81,14 +81,14 @@ FIX_COLLISION_AWS = (
     "put them in [env] only when the model does not authenticate through AWS.")
 
 
-def auth_error_lines(*texts, limit=5):
+def auth_error_lines(*texts, limit=5, width=240):
     """Lines of command output that look like a credential or permission failure (heuristic)."""
     hits = []
     for text in texts:
         for line in ANSI.sub("", text or "").splitlines():
             line = line.strip()
-            if line and line[:240] not in hits and any(p.search(line) for p in AUTH_ERROR_PATTERNS):
-                hits.append(line[:240])
+            if line and line[:width] not in hits and any(p.search(line) for p in AUTH_ERROR_PATTERNS):
+                hits.append(line[:width])
     return hits[:limit]
 
 

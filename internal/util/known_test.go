@@ -89,15 +89,18 @@ func TestHideCodedSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	var table struct {
-		Long, Short, URL string
-		Cases            []struct{ Name, Text, Want string }
+		Long, Short string
+		Others      []string
+		Cases       []struct{ Name, Text, Want string }
 	}
 	if err := json.Unmarshal(data, &table); err != nil || len(table.Cases) == 0 {
 		t.Fatal(err, len(table.Cases))
 	}
 	NoteSecret("A_KEY", table.Long, 1)
 	NoteSecret("PIN", table.Short, 1)
-	NoteSecret("B_KEY", table.URL, 1)
+	for _, value := range table.Others {
+		NoteSecret("B_KEY", value, 1)
+	}
 	NoteSecret("B_KEY", "-----BEGIN PRIVATE"+" KEY-----\nmade-up-0001-of-no-use\n-----END PRIVATE"+" KEY-----\n", 1)
 	for _, c := range table.Cases {
 		if got := Hide(c.Text); got != c.Want {

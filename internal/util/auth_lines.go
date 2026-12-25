@@ -76,6 +76,10 @@ func AuthErrorLines(texts ...string) []string { return AuthErrorLinesN(5, texts.
 
 // AuthErrorLinesN is AuthErrorLines with an explicit limit.
 func AuthErrorLinesN(limit int, texts ...string) []string {
+	return authErrorLines(limit, 240, texts...)
+}
+
+func authErrorLines(limit, width int, texts ...string) []string {
 	hits := []string{}
 	for _, text := range texts {
 		for _, line := range SplitLines(ansiCodes.ReplaceAllString(text, "")) {
@@ -83,7 +87,7 @@ func AuthErrorLinesN(limit int, texts ...string) []string {
 			if line == "" {
 				continue
 			}
-			clipped := Clip(line, 240)
+			clipped := Clip(line, width)
 			if Contains(hits, clipped) {
 				continue
 			}
@@ -203,7 +207,7 @@ func (s *AuthScan) add(line []byte) {
 	if len(s.lines) >= authKept || !holdsOne(line, authPhrases) {
 		return
 	}
-	for _, found := range AuthErrorLines(ansiCodes.ReplaceAllString(toValidUTF8(string(line)), "")) {
+	for _, found := range authErrorLines(5, 480, ansiCodes.ReplaceAllString(toValidUTF8(string(line)), "")) { // the end of a value that is cut there is dropped below
 		if s.seen[found] || s.passed >= 5 && PassedTest.MatchString(found) {
 			continue // to hide takes its time: once for a line, and only what is kept of it
 		}
@@ -211,7 +215,7 @@ func (s *AuthScan) add(line []byte) {
 			s.seen = map[string]bool{}
 		}
 		s.seen[found] = true
-		found = HideLine(found)
+		found = Clip(HideLine(found), 240)
 		if !Contains(s.lines, found) && !(PassedTest.MatchString(found) && s.passed >= 5) {
 			if PassedTest.MatchString(found) {
 				s.passed++ // a long list of them must not fill the place of an error

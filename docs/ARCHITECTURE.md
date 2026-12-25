@@ -32,7 +32,7 @@ The same values are hidden in what the trial's own commands print (`[[preflight]
 `[[teardown]]`, the identity and version commands), in the terminal and in every file, also when they are
 printed in a common encoding (base64, percent, JSON, HTML, shell quotes, hex). Base64 and hex are decoded, up to two
 layers deep (base64 in base64), with line breaks, log prefixes and the columns of `xxd`, `od`, `hexdump` and `curl --trace`;
-what is public in a value (`postgres://`, the host of a webhook, a `BEGIN` line, the header of a JWT) can stay there. So are the variables of
+what is public in a value (`postgres://`, the host of an address, a `BEGIN` line, the header of a JWT, the names in a JSON file) can stay there. So are the variables of
 `required_env`, a `${VAR}` in the `url` of an `http` check, and an `[env]` or cell `env` value of 6 or more
 characters whose name says that it is a secret (`KEY`, `TOKEN`, `PASSWORD` and the like), and what your shell has for a sign-in
 that AJX knows (`ANTHROPIC_API_KEY`, `AWS_SESSION_TOKEN` and the like). The limits: a value of

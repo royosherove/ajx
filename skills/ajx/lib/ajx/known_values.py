@@ -111,7 +111,7 @@ def _compiled():
                       order({part.strip() for v in _values if len(v.splitlines()) > 1 for part in v.splitlines()
                              if len(part.strip()) >= 4}),
                       _probes(as_bytes({f for v in _values if len(v) >= LONG
-                                         for part in {p for p in _PUBLIC.split(v) if len(p) >= LONG} or {v} for f in forms(part, coded=False)})),
+                                         for part in _own_parts(v) for f in forms(part, coded=False)})),
                       as_bytes({v for v in _values if 4 <= len(v) < LONG}))   # "=x" stands in many a decoded byte
         return _ready
 
@@ -138,36 +138,53 @@ def _words(text, short):
                 yield at, end
 
 
-# What many values begin with, or hold, and what is no secret: harmless base64 holds it too.
-_PUBLIC = re.compile(r"-----[A-Z0-9 ]+-----|^[a-z][a-z0-9+.-]*://(?:[^/@:]+(?::[0-9]+)?/)?|^eyJ[A-Za-z0-9_-]+\.")
+# What many values hold and what is no secret: harmless base64 holds it too. The BEGIN line and what each RSA key begins
+# with, the header of a JWT, a kind of key, and the names and addresses in a JSON file.
+_PUBLIC = re.compile(r"-----[A-Z0-9 ]+-----(?:(?:\s|\\n)*[A-Za-z0-9+/]{0,14}ANBgkqhkiG9w0BAQEFAA)?|^eyJ(?:hbGci|0eXAi|raWQi)[A-Za-z0-9_-]*\.|^sk-ant-[a-z]+[0-9]+-"
+                     r"|https?://[^\"@\s]*\"|[\s,{]*\"\w+\"\s*:\s*\"?", re.A)
+_URL = re.compile(r"(?s)^([a-z][a-z0-9+.-]*)://(?:(.*)@)?([^/@?#]*)([^?#]*)(.*)$")
+
+
+def _own_parts(value):
+    """`value` without what is public in it: of an address the sign-in, or without one the path."""
+    url, parts = _URL.match(value), _PUBLIC.split(value)
+    if url:
+        scheme, login, host, path, query = url.groups()
+        web = scheme in ("http", "https") and "." in host   # else the "host" can be the secret
+        parts = [login, query] if login else [path + query if web else host + path + query]
+    return {part for part in parts if len(part) >= LONG} or {value}
 
 
 def _probes(values):
-    """Every fourth place of the values: {the 4 characters there: [(value, place)]}"""
+    """Every fourth place of the values: {the 4 characters there: [(value, place)]}, of the same 4 the first eight."""
     out = {}
-    for value in values:
+    for value in sorted(values):
+        seen = {}
         for i in range(0, len(value) - 3, 4):
-            out.setdefault(value[i:i + 4], []).append((value, i))
+            four = value[i:i + 4]
+            seen[four] = seen.get(four, 0) + 1
+            if seen[four] <= 8:
+                out.setdefault(four, []).append((value, i))
     return out
 
 
 def _pieces(text, probes):
-    """Where 12 or more characters in a row of a value stand, or 7 at an end of the text that cuts the value."""
+    """Where 12 or more characters in a row of a value stand, or 7 at an end of the text that cuts the value. Spaces do not count."""
     found, seen = [], {}
     there = probes.keys() & {text[i:i + 4] for i in range(len(text) - 3)}
-    for value, i in sorted(pair for probe in there for pair in probes[probe]):
+    for at, value, i in sorted((at, *pair) for four in there for at in _places(text, four) for pair in probes[four]):
         covered = seen.setdefault(value, bytearray(len(text)))
-        for at in _places(text, value[i:i + 4]):
-            if covered[at] and covered[at + 3]:
-                continue
-            a, b, left, right = at, at + 4, i, i + 4
-            while a and left and text[a - 1] == value[left - 1]:
-                a, left = a - 1, left - 1
-            while b < len(text) and right < len(value) and text[b] == value[right]:
-                b, right = b + 1, right + 1
-            if b - a >= min(len(value), 12) or b - a >= 7 and (a < 3 and left or b > len(text) - 4 and right < len(value)):
-                covered[a:b] = b"\1" * (b - a)
-                found.append((a, b))
+        if covered[at] and covered[at + 3]:
+            continue
+        a, b, left, right = at, at + 4, i, i + 4
+        while a and left and text[a - 1] == value[left - 1]:
+            a, left = a - 1, left - 1
+        while b < len(text) and right < len(value) and text[b] == value[right]:
+            b, right = b + 1, right + 1
+        size = b - a - text.count(" ", a, b)
+        if b - a == len(value) or size >= 12 or size >= 7 and (a < 3 and left or b > len(text) - 4 and right < len(value)):
+            covered[a:b] = b"\1" * (b - a)
+            found.append((a, b))
     return found
 
 
@@ -190,7 +207,7 @@ def _column(text):
     out, column, sign, found = [], 0, "", []
     for line in text.split("\n"):
         before, sign = sign, line[:1]
-        if sign == before and sign in ("+", "-"):   # git diff
+        if sign in ("+", "-") and before in ("+", "-", " "):   # git diff
             line = " " + line[1:]
         found.append((line, {(m.start(), m[0]) for m in _BASE64_END.finditer(line)}))
     for i, (line, pieces) in enumerate(found):
@@ -215,10 +232,11 @@ def _coded(text, probes, short, layers=2):
         for pattern, fill, size, count, turned in (_BASE64, "A", 4, 3, False), (_HEX, "0", 2, 1, False), (_HEX, "0", 2, 1, True):
             found = [m.span(m.lastindex or 0) for m in pattern.finditer(view)]
             longest, whole = (max((b - a for a, b in found), default=0), sum(b - a for a, b in found))
-            for gap in {"", fill * 4 if short and longest > 5 or short and size == 2 else ""} if whole > 5 else ():   # a short value has to be a word: once with a gap between the pieces
+            # A short value has to be a word: also with a gap between the pieces, and between those of a row of hex.
+            for gap, rows in (("", True), (fill * 4, True), (fill * 4, False))[:3 if short and size == 2 else 2 if short and longest > 5 else 1] if whole > 5 else ():
                 stream, starts, end = "", [], 0
                 for a, b in found:
-                    if stream and not (fill == "0" and _HEX_GAP.fullmatch(view, end, a)):
+                    if stream and not (rows and fill == "0" and _HEX_GAP.fullmatch(view, end, a)):
                         stream += gap
                     starts.append(len(stream))
                     piece, end = view[a:b], b

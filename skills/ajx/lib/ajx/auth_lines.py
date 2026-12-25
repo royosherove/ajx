@@ -90,11 +90,11 @@ class AuthScan:
         from .envcheck import auth_error_lines
         if len(self._lines) < KEPT and _holds_one(line, PHRASES):
             line = ANSI.sub("", line.decode(errors="replace"))
-            for found in auth_error_lines(line):
+            for found in auth_error_lines(line, width=480):   # the end of a value that is cut there is dropped below
                 if found in self._seen or self._passed >= 5 and PASSED_TEST.search(found):
                     continue   # to hide takes its time: once for a line, and only what is kept of it
                 self._seen.add(found)
-                found = known_values.hide_line(found)
+                found = known_values.hide_line(found)[:240]
                 passed = bool(PASSED_TEST.search(found))  # a long list of them must not fill the place of an error
                 if found not in self._lines and not (passed and self._passed >= 5):
                     self._lines.append(found)

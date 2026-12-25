@@ -45,8 +45,8 @@ var known struct {
 	ready  bool // the lists below are made when first needed
 	forms  []string
 	short  []string
-	lines  []string // of the values that have more than one
-	plain  []string // the forms of the long values that are no base64 or hex, without what is public
+	lines  []string           // of the values that have more than one
+	plain  map[string][]probe // of the forms of the long values that are no base64 or hex, without what is public
 }
 
 // NamesASecret reports whether a variable's name says that it holds one.
@@ -217,9 +217,9 @@ func longestFirst(items map[string]bool) []string {
 	return list
 }
 
-// knownSecrets are the forms of the long values, the short values, and the forms
-// that are no base64 or hex.
-func knownSecrets() (forms, short, plain []string) {
+// knownSecrets are the forms of the long values, the short values, and the places
+// to look for in decoded bytes.
+func knownSecrets() (forms, short []string, plain map[string][]probe) {
 	known.Lock()
 	defer known.Unlock()
 	if !known.ready {
@@ -249,7 +249,7 @@ func knownSecrets() (forms, short, plain []string) {
 			}
 		}
 		known.lines = longestFirst(lines)
-		known.forms, known.plain = longestFirst(long), longestFirst(plain)
+		known.forms, known.plain = longestFirst(long), probesOf(plain)
 		known.short, known.ready = longestFirst(short), true
 	}
 	return known.forms, known.short, known.plain
@@ -296,13 +296,31 @@ func words(text string, short []string) (found []span) {
 	return found
 }
 
-// publicPart is what many values begin with, or hold, and what is no secret:
-// harmless base64 holds it too.
-var publicPart = regexp.MustCompile(`-----[A-Z0-9 ]+-----|^[a-z][a-z0-9+.-]*://(?:[^/@:]+(?::[0-9]+)?/)?|^eyJ[A-Za-z0-9_-]+\.`)
+// publicPart is what many values hold and what is no secret: harmless base64
+// holds it too. The BEGIN line and what each RSA key begins with, the header of a
+// JWT, a kind of key, and the names and addresses in a JSON file.
+var (
+	publicPart = regexp.MustCompile(`-----[A-Z0-9 ]+-----(?:(?:\s|\\n)*[A-Za-z0-9+/]{0,14}ANBgkqhkiG9w0BAQEFAA)?|^eyJ(?:hbGci|0eXAi|raWQi)[A-Za-z0-9_-]*\.|^sk-ant-[a-z]+[0-9]+-` +
+		`|https?://[^"@\s]*"|[\s,{]*"\w+"\s*:\s*"?`)
+	urlParts = regexp.MustCompile(`(?s)^([a-z][a-z0-9+.-]*)://(?:(.*)@)?([^/@?#]*)([^?#]*)(.*)$`)
+)
 
-// ownParts is value without what is public in it.
+// ownParts is value without what is public in it: of an address the sign-in, or
+// without one the path.
 func ownParts(value string) (out []string) {
-	for _, part := range publicPart.Split(value, -1) {
+	parts := publicPart.Split(value, -1)
+	if m := urlParts.FindStringSubmatch(value); m != nil {
+		scheme, login, host, path, query := m[1], m[2], m[3], m[4], m[5]
+		switch {
+		case login != "":
+			parts = []string{login, query}
+		case (scheme == "http" || scheme == "https") && strings.Contains(host, "."):
+			parts = []string{path + query}
+		default: // the "host" can be the secret
+			parts = []string{host + path + query}
+		}
+	}
+	for _, part := range parts {
 		if RuneLen(part) >= LongSecret {
 			out = append(out, part)
 		}
@@ -313,32 +331,55 @@ func ownParts(value string) (out []string) {
 	return out
 }
 
-// pieces tells where 12 or more characters in a row of a value stand, or 7 at an
-// end of the text that cuts the value.
-func pieces(text string, values []string) (found []span) {
-	for _, value := range values {
-		var covered []bool
+// probe is a place in a value.
+type probe struct {
+	value string
+	at    int
+}
+
+// probesOf are every fourth place of the values, by the 4 characters there; of
+// the same 4 the first eight.
+func probesOf(values map[string]bool) map[string][]probe {
+	out := map[string][]probe{}
+	for _, value := range SortedKeys(values) {
+		seen := map[string]int{}
 		for i := 0; i+4 <= len(value); i += 4 {
-			for at := range places(text, value[i:i+4]) {
-				if covered != nil && covered[at] && covered[at+3] {
-					continue
+			four := value[i : i+4]
+			if seen[four]++; seen[four] <= 8 {
+				out[four] = append(out[four], probe{value, i})
+			}
+		}
+	}
+	return out
+}
+
+// pieces tells where 12 or more characters in a row of a value stand, or 7 at an
+// end of the text that cuts the value. Spaces do not count.
+func pieces(text string, probes map[string][]probe) (found []span) {
+	seen := map[string][]bool{}
+	for at := 0; at+4 <= len(text); at++ {
+		for _, p := range probes[text[at:at+4]] {
+			covered := seen[p.value]
+			if covered != nil && covered[at] && covered[at+3] {
+				continue
+			}
+			a, b, left, right := at, at+4, p.at, p.at+4
+			for a > 0 && left > 0 && text[a-1] == p.value[left-1] {
+				a, left = a-1, left-1
+			}
+			for b < len(text) && right < len(p.value) && text[b] == p.value[right] {
+				b, right = b+1, right+1
+			}
+			size := b - a - strings.Count(text[a:b], " ")
+			if b-a == len(p.value) || size >= 12 || size >= 7 && (a < 3 && left > 0 || b > len(text)-4 && right < len(p.value)) {
+				if covered == nil {
+					covered = make([]bool, len(text))
+					seen[p.value] = covered
 				}
-				a, b, left, right := at, at+4, i, i+4
-				for a > 0 && left > 0 && text[a-1] == value[left-1] {
-					a, left = a-1, left-1
+				for i := a; i < b; i++ {
+					covered[i] = true
 				}
-				for b < len(text) && right < len(value) && text[b] == value[right] {
-					b, right = b+1, right+1
-				}
-				if b-a >= min(len(value), 12) || b-a >= 7 && (a < 3 && left > 0 || b > len(text)-4 && right < len(value)) {
-					if covered == nil {
-						covered = make([]bool, len(text))
-					}
-					for i := a; i < b; i++ {
-						covered[i] = true
-					}
-					found = append(found, span{a, b})
-				}
+				found = append(found, span{a, b})
 			}
 		}
 	}
@@ -388,7 +429,7 @@ func column(text string) string {
 	for n, line := range lines {
 		before := sign
 		sign = line[:min(1, len(line))]
-		if sign == before && (sign == "+" || sign == "-") { // git diff
+		if (sign == "+" || sign == "-") && (before == "+" || before == "-" || before == " ") { // git diff
 			lines[n] = " " + line[1:]
 		}
 		found[n+1] = codeBase64End.FindAllStringIndex(lines[n], -1)
@@ -431,7 +472,7 @@ var codings = []struct {
 // coded tells where text holds a value in base64 or hex, or in that again. All
 // pieces are decoded as one text, from each place where a group can begin, so it
 // does not matter what stands before them and where the lines break.
-func coded(text string, long, short []string, layers int) (spans []span) {
+func coded(text string, long map[string][]probe, short []string, layers int) (spans []span) {
 	blank, inDump := codeLines.Replace(text), false
 	views := map[string]bool{blank: false} // true: a dump
 	if strings.Contains(text, "\n") {
@@ -451,14 +492,16 @@ func coded(text string, long, short []string, layers int) (spans []span) {
 				found, longest, whole = append(found, span{a, b}), max(longest, b-a), whole+b-a
 			}
 			turned := func(f span) bool { n := f[1] - f[0]; return kind.turned && n >= 4 && n <= 16 && n%2 == 0 }
-			for _, gap := range []string{"", strings.Repeat(kind.fill, 4)} { // a short value has to be a word: once with a gap between the pieces
-				if whole < 6 || gap != "" && (len(short) == 0 || longest < 6 && kind.size == 4) {
+			// A short value has to be a word: also with a gap between the pieces, and between those of a row of hex.
+			for mode := range 3 {
+				if whole < 6 || mode > 0 && (len(short) == 0 || kind.size == 4 && (mode == 2 || longest < 6)) {
 					continue
 				}
+				gap := strings.Repeat(kind.fill, 4*min(mode, 1))
 				var stream []byte
 				var starts []int
 				for i, f := range found {
-					if i > 0 && !(kind.size == 2 && codeHexGap.MatchString(view[found[i-1][1]:f[0]])) {
+					if i > 0 && !(mode < 2 && kind.size == 2 && codeHexGap.MatchString(view[found[i-1][1]:f[0]])) {
 						stream = append(stream, gap...)
 					}
 					starts = append(starts, len(stream))
