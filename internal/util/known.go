@@ -46,7 +46,7 @@ var known struct {
 	forms  []string
 	short  []string
 	lines  []string           // of the values that have more than one
-	plain  map[string][]probe // of the forms of the long values that are no base64 or hex, without what is public
+	plain  map[string][]probe // of the forms of the long values that are no base64 or hex
 }
 
 // NamesASecret reports whether a variable's name says that it holds one.
@@ -232,10 +232,8 @@ func knownSecrets() (forms, short []string, plain map[string][]probe) {
 			for _, f := range secretForms(v, true) {
 				long[f] = true
 			}
-			for _, part := range ownParts(v) {
-				for _, f := range secretForms(part, false) {
-					plain[f] = true
-				}
+			for _, f := range secretForms(v, false) {
+				plain[f] = true
 			}
 		}
 		lines := map[string]bool{}
@@ -298,43 +296,20 @@ func words(text string, short []string) (found []span) {
 
 // publicPart is what many values hold and what is no secret: harmless base64
 // holds it too. The BEGIN line and what each RSA key begins with, the header of a
-// JWT, a kind of key, and the names and addresses in a JSON file.
-var (
-	publicPart = regexp.MustCompile(`-----[A-Z0-9 ]+-----(?:(?:\s|\\n)*[A-Za-z0-9+/]{0,14}ANBgkqhkiG9w0BAQEFAA)?|^eyJ(?:hbGci|0eXAi|raWQi)[A-Za-z0-9_-]*\.|^sk-ant-[a-z]+[0-9]+-` +
-		`|https?://[^"@\s]*"|[\s,{]*"\w+"\s*:\s*"?`)
-	urlParts = regexp.MustCompile(`(?s)^([a-z][a-z0-9+.-]*)://(?:(.*)@)?([^/@?#]*)([^?#]*)(.*)$`)
-)
+// JWT, a kind of key, the names and Google's addresses in a JSON file, a scheme and
+// a host. A part of a host with 12 characters or more can be a secret.
+const publicHost = `(?:[A-Za-z0-9-]{1,11}\.)+[A-Za-z]{2,11}(?::[0-9]{1,5})?`
 
-// ownParts is value without what is public in it: of an address the sign-in, or
-// without one the path.
-func ownParts(value string) (out []string) {
-	parts := publicPart.Split(value, -1)
-	if m := urlParts.FindStringSubmatch(value); m != nil {
-		scheme, login, host, path, query := m[1], m[2], m[3], m[4], m[5]
-		switch {
-		case login != "":
-			parts = []string{login, query}
-		case (scheme == "http" || scheme == "https") && strings.Contains(host, "."):
-			parts = []string{path + query}
-		default: // the "host" can be the secret
-			parts = []string{host + path + query}
-		}
-	}
-	for _, part := range parts {
-		if RuneLen(part) >= LongSecret {
-			out = append(out, part)
-		}
-	}
-	if out == nil {
-		out = []string{value}
-	}
-	return out
-}
+var publicPart = regexp.MustCompile(`-----(?:[A-Z0-9+]|\\? |%20)+-----|MII[A-Za-z0-9+/]{2,11}ANBgkqhkiG9w0BAQEFAA|^eyJ(?:hbGci|0eXAi|raWQi)[A-Za-z0-9_-]*\.` +
+	`|^sk-ant-[a-z]+[0-9]+-|https://[a-z0-9]{1,11}\.google(?:apis)?\.com/[a-z0-9/]{0,24}|[\s\v,{\\]*"[a-z_]{1,30}\\?"[\s\v\\]*:[\s\v\\]*"?` +
+	`|[a-z][a-z0-9+.-]{0,11}(?::|%3[Aa])(?:\\?/|%2[Ff]){2}(?:` + publicHost + `)?|(?:@|%40)` + publicHost)
 
-// probe is a place in a value.
+// probe is a place in a value; counts has how many characters before each place
+// of it are no space and not public.
 type probe struct {
-	value string
-	at    int
+	value  string
+	counts []int
+	at     int
 }
 
 // probesOf are every fourth place of the values, by the 4 characters there; of
@@ -342,19 +317,27 @@ type probe struct {
 func probesOf(values map[string]bool) map[string][]probe {
 	out := map[string][]probe{}
 	for _, value := range SortedKeys(values) {
-		seen := map[string]int{}
+		counts, seen := make([]int, len(value)+1), map[string]int{}
+		for i, c := range []byte(publicPart.ReplaceAllStringFunc(value, func(m string) string { return strings.Repeat(" ", len(m)) })) {
+			counts[i+1] = counts[i]
+			if c != ' ' {
+				counts[i+1]++
+			}
+		}
+		public := counts[len(value)] < LongSecret // nothing much else in it: only the whole of it is looked for
 		for i := 0; i+4 <= len(value); i += 4 {
 			four := value[i : i+4]
-			if seen[four]++; seen[four] <= 8 {
-				out[four] = append(out[four], probe{value, i})
+			if seen[four]++; seen[four] <= 8 && (public || counts[i] < counts[i+4]) {
+				out[four] = append(out[four], probe{value, counts, i})
 			}
 		}
 	}
 	return out
 }
 
-// pieces tells where 12 or more characters in a row of a value stand, or 7 at an
-// end of the text that cuts the value. Spaces do not count.
+// pieces tells where a whole value stands, or 12 or more characters in a row of
+// one, or 7 at an end of the text that cuts it. Spaces and what is public do not
+// count.
 func pieces(text string, probes map[string][]probe) (found []span) {
 	seen := map[string][]bool{}
 	for at := 0; at+4 <= len(text); at++ {
@@ -370,7 +353,7 @@ func pieces(text string, probes map[string][]probe) (found []span) {
 			for b < len(text) && right < len(p.value) && text[b] == p.value[right] {
 				b, right = b+1, right+1
 			}
-			size := b - a - strings.Count(text[a:b], " ")
+			size := p.counts[right] - p.counts[left]
 			if b-a == len(p.value) || size >= 12 || size >= 7 && (a < 3 && left > 0 || b > len(text)-4 && right < len(p.value)) {
 				if covered == nil {
 					covered = make([]bool, len(text))

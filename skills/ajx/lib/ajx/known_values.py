@@ -10,6 +10,7 @@ internal/util/known.go is the same code."""
 import base64
 import bisect
 import html
+import itertools
 import json
 import os
 import re
@@ -110,8 +111,7 @@ def _compiled():
             _ready = (order(found), order(v for v in _values if len(v) < LONG),
                       order({part.strip() for v in _values if len(v.splitlines()) > 1 for part in v.splitlines()
                              if len(part.strip()) >= 4}),
-                      _probes(as_bytes({f for v in _values if len(v) >= LONG
-                                         for part in _own_parts(v) for f in forms(part, coded=False)})),
+                      _probes(as_bytes({f for v in _values if len(v) >= LONG for f in forms(v, coded=False)})),
                       as_bytes({v for v in _values if 4 <= len(v) < LONG}))   # "=x" stands in many a decoded byte
         return _ready
 
@@ -139,49 +139,48 @@ def _words(text, short):
 
 
 # What many values hold and what is no secret: harmless base64 holds it too. The BEGIN line and what each RSA key begins
-# with, the header of a JWT, a kind of key, and the names and addresses in a JSON file.
-_PUBLIC = re.compile(r"-----[A-Z0-9 ]+-----(?:(?:\s|\\n)*[A-Za-z0-9+/]{0,14}ANBgkqhkiG9w0BAQEFAA)?|^eyJ(?:hbGci|0eXAi|raWQi)[A-Za-z0-9_-]*\.|^sk-ant-[a-z]+[0-9]+-"
-                     r"|https?://[^\"@\s]*\"|[\s,{]*\"\w+\"\s*:\s*\"?", re.A)
-_URL = re.compile(r"(?s)^([a-z][a-z0-9+.-]*)://(?:(.*)@)?([^/@?#]*)([^?#]*)(.*)$")
-
-
-def _own_parts(value):
-    """`value` without what is public in it: of an address the sign-in, or without one the path."""
-    url, parts = _URL.match(value), _PUBLIC.split(value)
-    if url:
-        scheme, login, host, path, query = url.groups()
-        web = scheme in ("http", "https") and "." in host   # else the "host" can be the secret
-        parts = [login, query] if login else [path + query if web else host + path + query]
-    return {part for part in parts if len(part) >= LONG} or {value}
+# with, the header of a JWT, a kind of key, the names and Google's addresses in a JSON file, a scheme and a host. A part of a
+# host with 12 characters or more can be a secret.
+_HOST = r"(?:[A-Za-z0-9-]{1,11}\.)+[A-Za-z]{2,11}(?::[0-9]{1,5})?"
+_PUBLIC = re.compile(r"-----(?:[A-Z0-9+]|\\? |%20)+-----|MII[A-Za-z0-9+/]{2,11}ANBgkqhkiG9w0BAQEFAA|^eyJ(?:hbGci|0eXAi|raWQi)[A-Za-z0-9_-]*\."
+                     r"|^sk-ant-[a-z]+[0-9]+-|https://[a-z0-9]{1,11}\.google(?:apis)?\.com/[a-z0-9/]{0,24}|[\s,{\\]*\"[a-z_]{1,30}\\?\"[\s\\]*:[\s\\]*\"?"
+                     r"|[a-z][a-z0-9+.-]{0,11}(?::|%3[Aa])(?:\\?/|%2[Ff]){2}(?:" + _HOST + r")?|(?:@|%40)" + _HOST, re.A)
 
 
 def _probes(values):
-    """Every fourth place of the values: {the 4 characters there: [(value, place)]}, of the same 4 the first eight."""
-    out = {}
+    """(the values, each with how many of its characters before a place are no space and not public; every fourth place of them:
+    {the 4 characters there: [(which value, place)]}, of the same 4 the first eight)"""
+    known, out = [], {}
     for value in sorted(values):
-        seen = {}
+        counts = [c != " " for c in value]
+        for m in _PUBLIC.finditer(value):
+            counts[m.start():m.end()] = [False] * len(m[0])
+        counts, seen = [0, *itertools.accumulate(counts)], {}
+        public = counts[-1] < LONG   # nothing much else in it: only the whole of it is looked for
         for i in range(0, len(value) - 3, 4):
             four = value[i:i + 4]
             seen[four] = seen.get(four, 0) + 1
-            if seen[four] <= 8:
-                out.setdefault(four, []).append((value, i))
-    return out
+            if seen[four] <= 8 and (public or counts[i] < counts[i + 4]):
+                out.setdefault(four, []).append((len(known), i))
+        known.append((value, counts))
+    return known, out
 
 
 def _pieces(text, probes):
-    """Where 12 or more characters in a row of a value stand, or 7 at an end of the text that cuts the value. Spaces do not count."""
-    found, seen = [], {}
-    there = probes.keys() & {text[i:i + 4] for i in range(len(text) - 3)}
-    for at, value, i in sorted((at, *pair) for four in there for at in _places(text, four) for pair in probes[four]):
-        covered = seen.setdefault(value, bytearray(len(text)))
+    """Where a whole value stands, or 12 or more characters in a row of one, or 7 at an end of the text that cuts it. Spaces
+    and what is public do not count."""
+    (known, places), found, seen = probes, [], {}
+    there = places.keys() & {text[i:i + 4] for i in range(len(text) - 3)}
+    for at, which, i in sorted((at, *place) for four in there for at in _places(text, four) for place in places[four]):
+        covered = seen.setdefault(which, bytearray(len(text)))
         if covered[at] and covered[at + 3]:
             continue
-        a, b, left, right = at, at + 4, i, i + 4
+        (value, counts), a, b, left, right = known[which], at, at + 4, i, i + 4
         while a and left and text[a - 1] == value[left - 1]:
             a, left = a - 1, left - 1
         while b < len(text) and right < len(value) and text[b] == value[right]:
             b, right = b + 1, right + 1
-        size = b - a - text.count(" ", a, b)
+        size = counts[right] - counts[left]
         if b - a == len(value) or size >= 12 or size >= 7 and (a < 3 and left or b > len(text) - 4 and right < len(value)):
             covered[a:b] = b"\1" * (b - a)
             found.append((a, b))
