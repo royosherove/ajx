@@ -53,6 +53,12 @@ PAST_FILES = re.compile(
 MADE_FILES = re.compile(
     r"(?:^|/)(?:CMakeFiles|_deps|[\w.-]+-prefix|\.deps|\.libs)/|(?:\.(?:l?a|lo|pc|ninja)|(?:^|/)(?:GNUm|[Mm])akefile(?:\.in)?|(?:^|/)(?:libtool|configmake\.h|config\.status|CMakeCache\.txt|"
     r"compile_commands\.json|install_manifest\.txt|DartConfiguration\.tcl|(?:cmake_install|CTestTestfile|CPack\w*Config)\.cmake))\Z", re.A)
+# Read by people, who do not follow a "cd ~/work/app" in it; an agent follows one in its instructions.
+PROSE_FILES = re.compile(
+    r"(?:\.(?:md|mdx|markdown|rst|adoc|asciidoc|org|rdoc|html?)|(?:^|/)(?:README|[Rr]eadme|CHANGE[A-Z]*|HISTORY|NEWS|LICEN[CS]E|COPYING|CONTRIBUTING|AUTHORS|INSTALL|TODO|NOTES|HACKING)(?:\.txt)?)\Z")
+AGENT_FILES = re.compile(r"(?:^|/)(?:(?:AGENTS?|CLAUDE|GEMINI|SKILL|copilot-instructions)(?:[.-]\w+)*\.md\Z|\.(?:agents|claude|codex|cursor|gemini|kiro)/)", re.I | re.A)
+FROM_HOME = r"""(?:~|\$HOME|\$\{HOME\}|\$\(HOME\))"?"""
+PNPM_PROGRAM = re.compile(r"""\$basedir\w*"?/'?([^"'\n]+)""", re.A)
 MADE_TEXT = re.compile(r"generated (?:automatically )?(?:by|from)[^\n]*(?:config|cmake|\.in\b)", re.I | re.A)
 
 
@@ -130,6 +136,8 @@ class _WaysBack:
         self.told = []      # what a preset that is named includes
         self.called = {}    # see project_names
         self.naming = []    # the files that name the person's folder, and the path they name
+        homes = [home for home in (os.path.normpath(os.environ.get("HOME") or "/"), os.path.realpath(os.environ.get("HOME") or "/")) if texts and home != "/"]
+        self.from_home = dict.fromkeys(person[len(home):] for person in (self.fixture, self.typed) for home in homes if person != home and _inside(person, home))
         self.built, self.found = [], []
         self.seen = lambda path, rel: None  # gets each file, for real_things
 
@@ -304,26 +312,27 @@ class _WaysBack:
         self.found[-1].own, self.found[-1].note = thing, note
 
     def names(self, path, rel, own=""):
-        """A file that names the person's folder by its full path. own: a folder whose own paths say nothing."""
+        """A file that names the person's folder by its full path, or from the home folder. own: a folder whose own paths say nothing."""
         self.seen(path, rel)
         source = SOURCE_FILES.search(rel) and not self.links
         if not source and (not self.texts or PAST_FILES.search(rel)) or rel in self.told or any(f.file == rel for f in self.found):
             return
         text = small_text(path)
         text = text.replace("$ ", " ") if rel.endswith(".ninja") else text   # as ninja writes a space in a name
-        for person in dict.fromkeys((self.fixture, self.typed)):
+        prose = PROSE_FILES.search(rel) and not AGENT_FILES.search(rel)
+        for person, home in [(person, "") for person in dict.fromkeys((self.fixture, self.typed))] + [(part, FROM_HOME) for part in self.from_home if not own and not prose]:
             if person == "/" or person not in text or "\0" in text:
                 continue
             # shortcut: only a path that is written out in the file; one put together from variables is not seen.
-            for m in re.finditer(r"(?:^|[^\w./-]|://|(-[A-Za-z]+))(" + re.escape(person) + r"(?:/[^\s\"'`,;:()<>]*)?)(?:[^\w.-]|$)", text, re.M | re.A):
+            for m in re.finditer(r"(?:^|[^\w./-]|://|(-[A-Za-z]+))(" + home + re.escape(person) + r"(?:/[^\s\"'`,;:()<>]*)?)(?:[^\w.-]|$)", text, re.M | re.A):
                 if self.its_own(os.path.realpath(m[2])) or own and _inside(os.path.realpath(m[2]), os.path.realpath(own)):
                     continue
-                if source and not m[1]:
+                if source and not m[1] and not home:
                     self.add(rel, re.escape(os.path.basename(rel)),
                              f"names {m[2]} in full: the tool takes its source from there, so a check would judge your source, not the worker's",
                              f"Write the path as seen from {rel}, or change it in the copy with [[setup]]")
                 elif self.texts and not self.tool_made(path, rel, text):
-                    self.naming.append((rel, m[2]))
+                    self.naming.append((rel, m[2].replace('"', "")))
                 return
 
     def tool_made(self, path, rel, text):
@@ -349,7 +358,7 @@ class _WaysBack:
             first, last = (files[:3], f"{len(files) - 3} more files") if len(files) > 3 else (files[:-1], files[-1])
             who = f"{', '.join(first)} and {last} name {self.fixture}"
         self.found.append(StartingFile(files[0], (
-            f"starting files: {who} in full, and so does each copy: what uses that path works in your folder, not in the workspace, and may "
+            f"starting files: {who} {'in full' if all(os.path.isabs(place) for _, place in self.naming) else 'as a fixed place'}, and so does each copy: what uses that path works in your folder, not in the workspace, and may "
             "change it there. Write the path as seen from the project, or change it in the copy with [[setup]]")))
 
     def environment(self, folder, rel):
@@ -461,7 +470,7 @@ class _WaysBack:
         places = sorted({venv for env in shown.values() for venv in _known_places(self.fixture, env)}, key=os.fsencode)
         named += [f"{venv}/bin/python3" for venv in places if os.path.isdir(f"{venv}/conda-meta") and os.path.isfile(f"{venv}/bin/python3")]   # it looks where pip installs for the user, too
         instead = ". If the task needs your project installed, install it in an environment among the starting files and use that one (the workspace then gets its own)"
-        read = set()
+        read, programs = set(), []
         for env, users in shells:
             for name in ("VIRTUAL_ENV", "CONDA_PREFIX"):
                 if os.path.isabs(venv := str(env.get(name, ""))) and not own(venv):
@@ -477,11 +486,18 @@ class _WaysBack:
                 if within(folder) or folder in read:
                     continue
                 read.add(folder)
+                programs += self.programs(folder)
                 above, *behind = _pythons_of(folder)   # behind a link in it lies the person's own, also when the workspace has a copy
                 for venv in ([] if own(above) else [above]) + behind:
                     look(venv, "Python environment {}, whose programs are on your PATH,", "Take it off the PATH, or uninstall your project from it, before you start ajx" + instead)
         for call in later:
             look(*call)
+        if programs:
+            more = f", {len(programs) - 3} more" if len(programs) > 3 else ""
+            self.found.append(StartingFile(programs[0][0], (
+                f"programs on your PATH lead into your own project: {', '.join(f'{path} (to {to})' for path, to in programs[:3])}{more}. "
+                "A worker, a check or a script of the project that calls one by its name runs your files, not the workspace's, and can change them. "
+                f"Call it by its path as seen from the project ({_shell_path('./' + programs[0][1])}), in the project's scripts too. If nothing calls it by its name, all is well")))
         known = []
         for venv in places:
             at, copied = leads(venv)
@@ -496,6 +512,15 @@ class _WaysBack:
                 f"outside it: {', '.join(known[:5])}{more}. A worker or a check that uses one, by its name too, tests the files that it leads to, not the workspace's. "
                 "If none is used, all is well. Else install your project in an environment inside the project folder and give its path "
                 "(.venv/bin/pytest, conda run -p ./env pytest): each workspace then gets its own")))
+
+    def programs(self, folder):
+        """The programs in a folder of the PATH that lead into the starting files, and where: links (npm link, yarn link, a
+        link by hand), and the scripts that pnpm writes in their place. Those of an environment are looked at with it."""
+        out, pnpm = [], any(os.path.isdir(f"{folder}/{place}") for place in ("global", "../global"))
+        for path in paths_in(os.path.normpath(folder)):
+            places = [path] if os.path.islink(path) else [os.path.join(os.path.realpath(folder), to) for to in PNPM_PROGRAM.findall(small_text(path))] if pnpm else []
+            out += [(path, to[len(self.fixture) + 1:]) for to in map(_real, places) if _inside(to, self.fixture) and os.path.isfile(to) and os.access(path, os.X_OK) and not is_venv(os.path.dirname(os.path.dirname(to)))][:1]
+        return out
 
     def among(self, path):
         """Whether path is one of the starting files, also when it is a link that leads on: the workspace has a copy of it."""

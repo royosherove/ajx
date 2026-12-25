@@ -20,8 +20,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
-      - run: AJX_PARITY=1 go test -count=1 ./internal/parity -run 'ParityEditableLibrary'
       - if: always()
         run: go test -count=1 ./...
       - if: always()
-        run: python -I -m unittest discover -s skills/ajx/tests -p 'test_real_things.py'
+        run: python -I -m unittest discover -s skills/ajx/tests -p 'test_waysback.py'
