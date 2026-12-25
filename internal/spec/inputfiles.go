@@ -1076,8 +1076,10 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 		only := onlyStarting(path, base, fixture)
 		answer := then && util.Contains(said, key) // it held an answer of doctor when the attempts were made
 		isNew := !then && len(ended) == 0          // a command of the attempts did not write it either
+		// It was empty when a run ended: a command of the trial made it, or ajx's output came later (`| tail > out.txt`).
+		waited := !then && len(ended) == 2 && ended[1] == "unsure" && emptyMark(endMarkOf(ended), key256, key)
 		if there && !only && mark != old {
-			if isNew || opened[key] || answer {
+			if isNew || waited || opened[key] || answer {
 				if f.info.Size() == 0 && isOutput(f.path) {
 					util.NoteEmpty(f.path)
 					continue
@@ -1124,7 +1126,7 @@ func (c *InputCheck) compareFiles(r inputRoot, base, fixture string, own map[str
 			continue // ajx writes there now
 		case there && !only && otherTrial(f.path):
 			continue
-		case beside && (isNew || answer) && doctorSaid(f):
+		case beside && (isNew || waited || answer) && doctorSaid(f):
 			continue
 		case there:
 			at = changedAt(f.info)
@@ -1201,6 +1203,18 @@ func endMarkOf(ended []any) string {
 	}
 	return ""
 }
+
+// emptyMark reports whether mark, sealed with key or not, is the one of an empty file.
+func emptyMark(mark, key, name string) bool {
+	for _, empty := range []string{emptyDigest + " 0", emptyDigest + " 0 x"} {
+		if mark == empty || key != "" && mark == sealMark(key, name, empty) {
+			return true
+		}
+	}
+	return false
+}
+
+var emptyDigest = fmt.Sprintf("%x", sha256.Sum256(nil))
 
 // onlyStarting: path is in a folder of starting files and nothing else.
 func onlyStarting(path, base, fixture string) bool {

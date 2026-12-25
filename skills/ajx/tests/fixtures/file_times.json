@@ -72,6 +72,8 @@
   {"name": "a file with text, asked at once", "text": "x\n", "window": [-1000, 1000], "began": 500, "unsure": ["cases/new.flag (new while the attempts ran)"]},
   {"name": "an empty file from after the attempts, made for `| tee`", "text": "", "window": [-9000, -1000], "began": 500, "unsure": ["cases/new.flag (new)"]},
   {"name": "an empty file from after the attempts, asked later", "text": "", "window": [-9000, -1000], "began": 5000, "changed": ["cases/new.flag (new)"]},
+  {"name": "an answer of doctor in a file that was empty when a run ended", "text": "{\"command\": \"doctor\", \"schema_version\": 1, \"exit_code\": 0, \"checks\": [\"one\", \"one\", \"one\", \"one\", \"one\", \"one\", \"one\", \"one\", \"one\", \"one\", \"one\", \"one\", \"one\", \"one\", \"one\", \"one\", \"one\", \"one\", \"one\", \"one\"]}", "window": [-9000, -1000], "began": 5000, "noted_empty": true},
+  {"name": "words of a person in a file that was empty when a run ended", "text": "x\n", "window": [-9000, -1000], "began": 500, "noted_empty": true, "changed": ["cases/new.flag (new)"]},
   {"name": "a file with text from after the attempts", "text": "x\n", "window": [-9000, -1000], "began": 500, "changed": ["cases/new.flag (new)"]}
  ]
 }

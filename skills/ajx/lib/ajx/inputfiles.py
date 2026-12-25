@@ -865,8 +865,10 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
         to_it = there and any(os.path.samestat(o, info) for o in outputs)
         answer = then and key in said   # it held an answer of doctor when the attempts were made
         new = not then and not ended   # a command of the attempts did not write it either
+        # It was empty when a run ended: a command of the trial made it, or ajx's output came later (`| tail > out.txt`).
+        waited = not then and bool(ended) and ended[1] == "unsure" and _empty_mark(ended[0], secret, key)
         if there and not only and mark != old:
-            if new or answer or key in opened:
+            if new or waited or answer or key in opened:
                 if not info.st_size and to_it:
                     printed.note_empty(real)
                     continue
@@ -897,7 +899,7 @@ def _compare_files(c, label, root, today, seen, base, fixture, own, times, outpu
             continue   # ajx writes there now, or it belongs to another trial
         # Where doctor's answer may lie: beside the trial, not in a starting file, also not behind a link.
         beside = there and not starting and label == "trial" and not (fixture and specmod._inside(real, fixture))
-        if beside and (new or answer) and _doctor_said(real, info):
+        if beside and (new or waited or answer) and _doctor_said(real, info):
             continue
         at = _changed_at(info) if there else _folder_time(path)
         content = not then or not there or old.removesuffix(" x") != mark.removesuffix(" x")
@@ -936,6 +938,12 @@ def _keys_of(keys, label):
 
 def _texts(value):
     return [v for v in value if isinstance(v, str) and "\0" not in v] if isinstance(value, list) else []
+
+
+def _empty_mark(mark, secret, name):
+    """Whether mark, sealed with secret or not, is the one of an empty file."""
+    empty = [f"{hashlib.sha256().hexdigest()} 0{executable}" for executable in ("", " x")]
+    return mark in empty or bool(secret) and mark in [_seal(secret, name, text) for text in empty]
 
 
 def _only_starting(path, base, fixture):

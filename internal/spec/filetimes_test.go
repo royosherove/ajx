@@ -29,6 +29,7 @@ type fileTimes struct {
 		Name, Text      string
 		Window          [2]int // the command's start and end, and when this ajx began: milliseconds from the file's own time
 		Began           int
+		NotedEmpty      bool `json:"noted_empty"` // the end of the run saw the file, empty
 		Changed, Unsure []string
 	}
 }
@@ -93,7 +94,11 @@ func TestANewFileIsJudgedByItsTimeNotByWhenAjxLooks(t *testing.T) {
 			processStart = info.ModTime().Add(time.Duration(c.Began) * time.Millisecond)
 			writeJSON(t, M{"window": M{"start": at(c.Window[0]), "end": at(c.Window[1])}}, out, "runs", "a-r1", "verify.json")
 			writeJSON(t, M{}, out, "runs", "a-r1", "state.json")
-			writeJSON(t, M{"schema_version": 1, "recorded_at": at(-10000), "ajx_files": []any{}, "files": M{"trial": M{"cases/a.json": "x"}}}, out, InputsFile)
+			during := M{}
+			if c.NotedEmpty {
+				during["trial/cases/new.flag"] = []any{emptyDigest + " 0", "unsure"}
+			}
+			writeJSON(t, M{"schema_version": 1, "during": during, "ended_at": at(-9500), "recorded_at": at(-10000), "ajx_files": []any{}, "files": M{"trial": M{"cases/a.json": "x"}}}, out, InputsFile)
 			check := CheckInputs(M{"path": filepath.Join(root, "trial.toml"), "trial": M{"output_dir": out, "workspace_root": t.TempDir()}})
 			ours := func(names []string) (found []string) {
 				for _, name := range names {

@@ -1,5 +1,6 @@
 """A file's time against the times in which the attempts ran: the cases of internal/spec/filetimes_test.go."""
 
+import hashlib
 import json
 import os
 import sys
@@ -59,7 +60,9 @@ class FileTimesTest(unittest.TestCase):
 
             write({"window": {"start": at(case["window"][0]), "end": at(case["window"][1])}}, out, "runs", "a-r1", "verify.json")
             write({}, out, "runs", "a-r1", "state.json")
-            write({"schema_version": 1, "recorded_at": at(-10000), "ajx_files": [], "files": {"trial": {"cases/a.json": "x"}}}, out, inputfiles.INPUTS_FILE)
+            during = {"trial/cases/new.flag": [f"{hashlib.sha256().hexdigest()} 0", "unsure"]} if case.get("noted_empty") else {}
+            write({"schema_version": 1, "during": during, "ended_at": at(-9500), "recorded_at": at(-10000),
+                   "ajx_files": [], "files": {"trial": {"cases/a.json": "x"}}}, out, inputfiles.INPUTS_FILE)
             with self.subTest(case["name"]), mock.patch.object(inputfiles, "_compare_settings"), \
                     mock.patch.object(inputfiles, "_compare_agent_folders"), \
                     mock.patch.object(inputfiles, "_STARTED", info.st_mtime + case["began"] / 1000):
