@@ -151,7 +151,7 @@ func TestWizardCountsOnlyAnswersOfAPerson(t *testing.T) {
 			ends := "20"
 			if c.editor == "opens" { // the form still reads for half a second and keeps the Ctrl-C
 				ends = "1"
-				steps = slices.Concat(steps[:1], [][2]string{{"What should the user", "\x05"}, {"", "\x03"}, {"in the editor", ""},
+				steps = slices.Concat(steps[:1], [][2]string{{"What should the user", "\x05"}, {"", "\x03\x03"},
 					{"What should the user", "\t"}, {"", "\t"}}, steps[3:])
 			} else if c.editor == "is open" { // "stop INT": a busy machine reads the signal of the Ctrl-C only after the editor ended
 				steps = slices.Concat(steps[:1], [][2]string{{"What should the user", "\x05"}, {"in the editor", "\x03"},

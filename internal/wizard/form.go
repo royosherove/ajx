@@ -108,22 +108,25 @@ func (x IO) run(f *huh.Form) error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	// Ctrl-E opens an editor. A Ctrl-C typed there is for what runs in it, but
-	// its signal reaches ajx too, on a busy machine only after the editor ended.
-	// So SIGINT does not count from then on: in the form Ctrl-C is a key. That key,
-	// typed while the editor opens, waits and would cancel the form after it.
+	// Ctrl-E in a text field opens an editor. A Ctrl-C typed there is for what
+	// runs in it, but its signal reaches ajx too, on a busy machine only after
+	// the editor ended. So SIGINT does not count from then on: in the form Ctrl-C
+	// is a key. That key, typed while the editor opens, waits and would cancel the
+	// form after it: it counts again half a second after the editor's text came.
 	var editor atomic.Bool
-	open := false
+	var deaf time.Time
 	f = x.apply(f.WithProgramOptions(tea.WithOutput(os.Stderr), tea.WithoutSignalHandler(), tea.WithFilter(func(_ tea.Model, m tea.Msg) tea.Msg {
-		switch fmt.Sprintf("%T", m) {
-		case "tea.execMsg":
-			editor.Store(true)
-			open = true
-		case "huh.updateValueMsg": // what the editor wrote
-			open = false
+		if fmt.Sprintf("%T", m) == "huh.updateValueMsg" { // sent also when no editor could start
+			deaf = time.Now().Add(500 * time.Millisecond)
 		}
-		if k, ok := m.(tea.KeyPressMsg); ok && open && k.String() == "ctrl+c" {
-			return nil
+		if k, ok := m.(tea.KeyPressMsg); ok {
+			if _, text := f.GetFocusedField().(*huh.Text); text && k.String() == "ctrl+e" {
+				editor.Store(true)
+				deaf = time.Now().Add(1000 * time.Hour)
+			}
+			if k.String() == "ctrl+c" && time.Now().Before(deaf) {
+				return nil
+			}
 		}
 		return m
 	})))
