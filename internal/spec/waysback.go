@@ -1,6 +1,7 @@
 package spec
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -680,8 +681,8 @@ func (b *waysBack) environment(dir, rel string) {
 }
 
 // pythons names the Python environments outside the starting files that a worker or a check can use and that import the
-// person's source: the active one, those with a program on the PATH, those that a command of the trial names in full.
-// Files alone tell: no Python and no shim is asked.
+// person's source: the active one, those with a program on the PATH, those that a command of the trial or a file that it
+// runs names (in full, with a variable, by the name that conda knows). Files alone tell: no Python, no conda and no shim is asked.
 func (b *waysBack) pythons(sp M) {
 	typed, had, linked := filepath.Clean(b.typed), map[string]bool{}, map[string]bool{}
 	entries, _ := os.ReadDir(b.fixture)
@@ -690,9 +691,8 @@ func (b *waysBack) pythons(sp M) {
 			linked[Resolve(filepath.Join(b.fixture, e.Name()))] = true
 		}
 	}
-	own := func(venv string) bool {
-		return linked[Resolve(venv)] || inside(Resolve(venv), b.fixture) || inside(filepath.Clean(venv), typed)
-	}
+	within := func(path string) bool { return inside(Resolve(path), b.fixture) || inside(filepath.Clean(path), typed) }
+	own := func(venv string) bool { return linked[Resolve(venv)] || within(venv) }
 	look := func(venv, who, cure string) {
 		if real := Resolve(venv); real == "/" || had[real] { // "/" where /bin is a link: that is /usr
 			return
@@ -724,28 +724,6 @@ func (b *waysBack) pythons(sp M) {
 	here := func(cmd M, byDefault string) bool {
 		return !contained || util.OrStr(util.S(cmd["location"]), byDefault) == "host"
 	}
-	var named []string // each Python that is named in full, or lies in an environment of the project
-	for _, e := range entries {
-		if venv := filepath.Join(b.fixture, e.Name()); isVenv(venv) {
-			named = append(named, filepath.Join(venv, "bin/python3"))
-		}
-	}
-	for _, step := range []struct {
-		commands  []M
-		byDefault string
-	}{{util.Maps(sp["setup"]), "environment"}, {checks, "host"}} {
-		for _, cmd := range step.commands {
-			if !here(cmd, step.byDefault) {
-				continue
-			}
-			venvs, pythons := namedPythons(util.S(cmd["run"]))
-			named = append(named, pythons...)
-			for _, venv := range venvs {
-				look(venv, "Python environment %s, which a command of the trial names in full,", "Install your project in an environment among the "+
-					"starting files (the workspace then gets its own), and write its path as seen from the project")
-			}
-		}
-	}
 	// What the worker's and the checks' shells have: with an environment profile the worker has only what the trial declares,
 	// and a check on this machine the PATH that ajx has.
 	type shell struct {
@@ -765,20 +743,101 @@ func (b *waysBack) pythons(sp M) {
 			}
 		}
 	}
+	valueOf := func(sh shell, name string) string {
+		for _, declared := range []M{util.Map(sh.cell["env"]), util.Map(sp["env"])} {
+			if v, ok := declared[name]; ok && sh.cell != nil {
+				return PyStr(v)
+			}
+		}
+		if !sh.inherits {
+			return ""
+		}
+		return os.Getenv(name)
+	}
+	var named []string // each Python that is named, or lies in an environment of the project
+	for _, e := range entries {
+		if venv := filepath.Join(b.fixture, e.Name()); isVenv(venv) {
+			named = append(named, filepath.Join(venv, "bin/python3"))
+		}
+	}
+	used := map[string]bool{}
+	var later []func() // after the active ones and those on the PATH, which every command has
+	// use looks at what a command, or a file that it runs, names: raw is its text, text the same with the values of variables.
+	use := func(raw, text, by string, get func(string) string) {
+		if used[by+text] {
+			return
+		}
+		used[by+text] = true
+		inFile, cure := by != "a command of the trial", "Install your project in an environment among the starting files (the workspace then gets its own), and write its path as seen from the project"
+		names := func(venvs []string, as, cure string) {
+			for _, venv := range venvs {
+				who := "Python environment %s, which " + strings.ReplaceAll(by+" names "+as, "%", "%%") + ","
+				if !inFile && as == "in full" {
+					look(venv, who, cure)
+				} else if byName := strings.HasPrefix(as, "as ") && !strings.Contains(as, "/"); byName || !within(venv) {
+					// A file that names the project itself has a warning of its own; a variable leads into the workspace there.
+					later = append(later, func() { look(venv, who, cure) })
+				}
+			}
+		}
+		venvs, pythons := namedPythons(raw)
+		named = append(named, pythons...)
+		names(venvs, "in full", cure)
+		venvs, pythons = namedPythons(text)
+		named = append(named, pythons...)
+		names(venvs, "with a variable", cure)
+		for _, name := range condaNames(text) {
+			venvs := condaPlaces(name, get("HOME"), os.Getenv("PATH"))
+			for _, venv := range venvs {
+				named = append(named, filepath.Join(venv, "bin/python3"))
+			}
+			names(venvs, "as "+name, cure+" in place of the name (conda run -p ./env, conda activate ./env)")
+		}
+	}
+	asked := shells
+	if len(asked) == 0 { // a [[setup]] on this machine beside a container
+		asked = []shell{{nil, true, false}}
+	}
+	for _, step := range []struct {
+		commands  []M
+		byDefault string
+	}{{util.Maps(sp["setup"]), "environment"}, {checks, "host"}} {
+		for _, cmd := range step.commands {
+			if !here(cmd, step.byDefault) {
+				continue
+			}
+			run := util.S(cmd["run"])
+			for _, sh := range asked {
+				if same := fmt.Sprint(run, "\x00", sh.cell["env"], sh.inherits, sh.cell == nil); used[same] { // most cells have the same variables
+					continue
+				} else {
+					used[same] = true
+				}
+				get := func(name string) string {
+					if name == "AJX_TRIAL_DIR" {
+						return filepath.Dir(util.S(sp["path"]))
+					} else if otherVars[name] {
+						return ""
+					}
+					return valueOf(sh, name)
+				}
+				text, set := withValues(lineComment.ReplaceAllString(run, "$1"), false, get, nil)
+				use(run, text, "a command of the trial", get)
+				for _, file := range filesRun(b.fixture, text) {
+					raw := lineComment.ReplaceAllString(smallText(file), "$1")
+					if len(raw) > 1<<18 || strings.Contains(raw, "\x00") || isVenv(filepath.Dir(filepath.Dir(file))) { // an environment's own programs name it
+						continue
+					}
+					text, _ := withValues(raw, makeName.MatchString(file), get, set)
+					use(withoutPaths(raw), text, strings.TrimPrefix(file, b.fixture+"/")+", which a command of the trial runs,", get)
+				}
+			}
+		}
+	}
 	const instead = ". If the task needs your project installed, install it in an environment among the starting files and use that one (the workspace then gets its own)"
 	read := map[string]bool{}
 	for _, sh := range shells {
-		value := func(name string) string {
-			for _, declared := range []M{util.Map(sh.cell["env"]), util.Map(sp["env"])} {
-				if v, ok := declared[name]; ok && sh.cell != nil {
-					return PyStr(v)
-				}
-			}
-			if !sh.inherits {
-				return ""
-			}
-			return os.Getenv(name)
-		}
+		value := func(name string) string { return valueOf(sh, name) }
 		for _, name := range []string{"VIRTUAL_ENV", "CONDA_PREFIX"} {
 			if venv := value(name); filepath.IsAbs(venv) && !own(venv) {
 				look(venv, "active Python environment %s", "Deactivate it before you start ajx"+instead)
@@ -803,7 +862,7 @@ func (b *waysBack) pythons(sp M) {
 			}
 		}
 		for _, bin := range bins {
-			if read[bin] || inside(Resolve(bin), b.fixture) || inside(filepath.Clean(bin), typed) {
+			if read[bin] || within(bin) {
 				continue
 			}
 			read[bin] = true
@@ -814,6 +873,9 @@ func (b *waysBack) pythons(sp M) {
 				look(venv, "Python environment %s, whose programs are on your PATH,", "Take it off the PATH, or uninstall your project from it, before you start ajx"+instead)
 			}
 		}
+	}
+	for _, look := range later {
+		look()
 	}
 }
 
@@ -994,11 +1056,207 @@ func namedPythons(command string) (out, pythons []string) {
 	return out, pythons
 }
 
+// withValues is text with each variable as its value: one that the text sets, else what get says; fixed: what the command
+// that runs this file sets. A text that sets one more than once (for another system, for another target) comes once
+// with the first values, once with the second, up to the fourth. Then the first values that the text sets itself.
+func withValues(text string, makefile bool, get func(string) string, fixed map[string]string) (string, map[string]string) {
+	var set map[string]string
+	room := 1 << 20 // a value can hold others many times over
+	fill := func(text string) string {
+		return varUse.ReplaceAllStringFunc(text, func(use string) string {
+			m := varUse.FindStringSubmatch(use)
+			name := m[1] + m[2] + m[4]
+			value := cmp.Or(fixed[name], set[name], get(name), m[3])
+			if room -= len(value); value == "" || room < 0 || strings.Contains(value, use) {
+				return use
+			}
+			return value
+		})
+	}
+	text = strings.ReplaceAll(text, "\\\n", " ")
+	pass := func(n int) (filled string, more bool) { // with the value n of each name, or its last
+		set = map[string]string{}
+		times := map[string]int{}
+		for _, line := range strings.Split(text, "\n") {
+			found := varSet.FindAllStringSubmatch(line, -1)
+			if m := makeSet.FindStringSubmatch(line); makefile && m != nil { // the whole line, with its blanks
+				found = [][]string{m}
+			}
+			for _, m := range found {
+				had := times[m[1]]
+				if m[3] == "" || otherVars[m[1]] || strings.Contains(m[2], "?") && (had > 0 || get(m[1]) != "") { // V ?= x
+					continue
+				}
+				times[m[1]]++
+				if had <= n {
+					set[m[1]] = fill(fill(unquoted.Replace(m[3])))
+				}
+				more = more || had > n
+			}
+		}
+		return homeFolder.ReplaceAllString(fill(fill(fill(withoutPaths(text)))), "${1}"+strings.ReplaceAll(os.Getenv("HOME"), "$", "$$")+"/"), more
+	}
+	with, more := pass(0)
+	first := set
+	for n := 1; more && n < 4; n++ {
+		var next string
+		next, more = pass(n)
+		with += "\n" + next
+	}
+	return with, first
+}
+
+// withoutPaths is text without the lines that give a path to a variable: where it is used, its value stands.
+func withoutPaths(text string) string {
+	return varSet.ReplaceAllStringFunc(text, func(all string) string {
+		m := varSet.FindStringSubmatch(all)
+		if value := unquoted.Replace(m[3]); otherVars[m[1]] || value == "" || !strings.ContainsAny(value[:1], "/~$") || strings.Contains(value, " ") { // out=$(conda run ...)
+			return all
+		}
+		return "\n"
+	})
+}
+
+// filesRun are the files that a command runs, one step down: the makefile of make, what a shell or Python is given, and
+// programs named by their path.
+func filesRun(root, command string) []string {
+	var out, words []string
+	var split func(text string)
+	split = func(text string) {
+		for _, word := range commandWord.FindAllString(text, -1) {
+			words = append(words, unquoted.Replace(word))
+			if strings.ContainsAny(word[:1], `"'`) && strings.Contains(word, " ") { // bash -c 'make test'
+				split(unquoted.Replace(word))
+			}
+		}
+	}
+	split(command)
+	here := root
+	at := func(path string) string {
+		if filepath.IsAbs(path) {
+			return filepath.Clean(path)
+		}
+		return filepath.Join(here, path)
+	}
+	for i, word := range words {
+		rest := words[i+1:]
+		if end := slices.IndexFunc(rest, func(w string) bool { return w != "" && strings.Contains(";&|()\n", w[:1]) }); end >= 0 {
+			rest = rest[:end]
+		}
+		switch name := word[strings.LastIndex(word, "/")+1:]; {
+		case word == ")":
+			here = root
+		case (word == "cd" || word == "pushd") && len(rest) > 0:
+			here = at(rest[0])
+		case name == "make" || name == "gmake":
+			before, files := here, []string{"GNUmakefile", "Makefile", "makefile"} // a Mac finds the last under both names
+			for _, m := range makeOption.FindAllStringSubmatch(strings.Join(rest, "\n"), -1) {
+				if strings.HasSuffix(m[1], "file") || m[1] == "-f" {
+					files = []string{m[2]}
+				} else {
+					here = at(m[2])
+				}
+			}
+			if i := slices.IndexFunc(files, func(file string) bool { return isFile(at(file)) }); i >= 0 {
+				out = append(out, at(files[i]))
+			}
+			here = before
+		case runsFile.MatchString(name):
+			for _, file := range rest {
+				if flag := strings.HasPrefix(file, "-"); flag && strings.ContainsAny(file[len(file)-1:], "cm") {
+					break // a text or a module, not a file
+				} else if !flag && isFile(at(file)) {
+					out = append(out, at(file))
+					break
+				}
+			}
+		case strings.Contains(word, "/"):
+			if st, err := os.Stat(at(word)); err == nil && st.Mode().IsRegular() && st.Mode()&0o111 != 0 {
+				out = append(out, at(word))
+			}
+		}
+	}
+	return out
+}
+
+// condaNames are the environments that conda, mamba or micromamba is told to use in text: a name or a path.
+func condaNames(text string) []string {
+	var out []string
+	for _, m := range condaLine.FindAllStringSubmatch(text, -1) {
+		for _, name := range condaName.FindAllStringSubmatch(m[1], -1) {
+			if condaRun.MatchString(m[1]) && !slices.Contains(out, unquoted.Replace(name[1])) {
+				out = append(out, unquoted.Replace(name[1]))
+			}
+		}
+	}
+	for _, m := range activated.FindAllStringSubmatch(text, -1) {
+		if name := unquoted.Replace(m[1]); !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// condaPlaces are the environments that name can mean: those on the person's own list, and those beside a conda on the PATH.
+func condaPlaces(name, home, path string) []string {
+	if strings.Contains(name, "/") {
+		return slices.DeleteFunc([]string{name}, func(venv string) bool { return !filepath.IsAbs(venv) || !isVenv(venv) })
+	}
+	var all, roots []string
+	if filepath.IsAbs(home) {
+		all = strings.Split(smallText(filepath.Join(home, ".conda/environments.txt")), "\n")
+	}
+	for _, bin := range strings.Split(path, ":") {
+		for _, program := range []string{"conda", "mamba", "micromamba"} {
+			if file := filepath.Join(bin, program); filepath.IsAbs(bin) && isFile(file) {
+				roots = append(roots, filepath.Dir(filepath.Clean(bin)), filepath.Dir(filepath.Dir(Resolve(file))))
+			}
+		}
+	}
+	for _, root := range roots {
+		entries, _ := os.ReadDir(filepath.Join(root, "envs"))
+		for _, e := range entries {
+			all = append(all, filepath.Join(root, "envs", e.Name()))
+		}
+	}
+	var named []string
+	for _, venv := range all {
+		if venv = strings.TrimSpace(venv); filepath.IsAbs(venv) && isVenv(venv) {
+			if filepath.Base(venv) == name {
+				named = append(named, venv)
+			}
+			roots = append(roots, filepath.Dir(filepath.Dir(venv)))
+		}
+	}
+	if name == "base" {
+		return slices.DeleteFunc(roots, func(root string) bool { return !isVenv(root) })
+	}
+	return named
+}
+
+// atCommand is before a program in a command, not in a quoted text, which may be a hint only.
+const atCommand = `(?m)(?:^|[;&|({` + "`" + `]|-\w*c[ \t]+["'])(?:[^\n"';&|({]|"[^"\n]*"|'[^'\n]*')*?`
+
+// otherVars are not looked up: ajx looks at some by itself, and some are another folder in the workspace.
+var otherVars = map[string]bool{"PATH": true, "VIRTUAL_ENV": true, "CONDA_PREFIX": true, "CONDA_DEFAULT_ENV": true, "UV_PROJECT_ENVIRONMENT": true, "PWD": true, "OLDPWD": true}
+
 var (
 	homeFolder    = regexp.MustCompile(`(^|[^\w./-])(?:~|\$HOME|\$\{HOME\})"?/`)
 	binProgram    = regexp.MustCompile(`/bin(?:["']?/([\w.+-]*)|[^\w.-]|$)`)
 	binStart      = regexp.MustCompile(`(?:^|[^\w./-])(/)`)
 	fullWord      = regexp.MustCompile(`(?:^|[^\w./-])(/[^\s"'` + "`" + `;:&|()<>$]+)`)
+	varUse        = regexp.MustCompile(`\$?\$(?:([A-Za-z_]\w*)|\{(\w+)(?::?-([^{}]*))?\}|\((\w+)\))`)
+	varSet        = regexp.MustCompile(`(?m)(?:^|[\s;&("'])([A-Za-z_]\w*)[ \t]*([?:]*)=[ \t]*((?:"[^"\n]*"|'[^'\n]*')?(?:\$\([^()\n]*\)|` + "`[^`\n]*`" + `|\$\{[^{}\n]*\}|\\.|[^\s"'\\;&|()#])*)`)
+	lineComment   = regexp.MustCompile(`(?m)^[ \t]*#(?:[^!\n].*)?$|[ \t]#[# \t].*$|\$\((?:info|warning|error)[ \t][^)\n]*\)|(^|[;&|{]|\b(?:then|else|do)[ \t])[ \t@2-]*(?:echo|printf|e?grep)[ \t]+(?:"[^"\n]*"|'[^'\n]*'|[^\n;&|"'])*`)
+	makeSet       = regexp.MustCompile(`^ *(?:(?:export|override)[ \t]+)?([A-Za-z_]\w*)[ \t]*([?:]*)=[ \t]*(.*)$`)
+	makeName      = regexp.MustCompile(`(?i)(?:makefile|\.mk|\.make)$`)
+	commandWord   = regexp.MustCompile(`(?:"[^"\n]*"|'[^'\n]*')(?:\\.|[^\s"'\\;&|()<>` + "`" + `])*|(?:\\.|[^\s"'\\;&|()<>` + "`" + `])+|[;&|()\n]`)
+	runsFile      = regexp.MustCompile(`^(?:\.|source|(?:ba|da|k|z)?sh|python[\d.]*)$`)
+	makeOption    = regexp.MustCompile(`(?m)^(-C|-f|--directory|--file|--makefile)[=\n]?(.+)$`)
+	condaLine     = regexp.MustCompile(`(?i)` + atCommand + `(?:conda|mamba)\w*["')}` + "`" + `]*[ \t]([^\n;&|]*)`)
+	condaRun      = regexp.MustCompile(`(?:^|[ \t])run(?:[ \t]|$)`)
+	condaName     = regexp.MustCompile(`(?:^|[ \t])(?:-n|-p|--name|--prefix)[ \t=]+("[^"\n]*"|'[^'\n]*'|[^\s"'()<>` + "`" + `]+)`)
+	activated     = regexp.MustCompile(atCommand + `(?:[^\w.-]|^)activate["']?[ \t]+(?:-\S+[ \t]+)*("[^"\n]*"|'[^'\n]*'|[^-\s"';&|()<>` + "`" + `][^\s"';&|()<>` + "`" + `]*)`)
 	unquoted      = strings.NewReplacer(`\`, "", `"`, "", "'", "")
 	metadataName  = regexp.MustCompile(`(?m)^Name:[ \t]*([\w.-]+)`)
 	nameParts     = regexp.MustCompile(`[-_.]+`)

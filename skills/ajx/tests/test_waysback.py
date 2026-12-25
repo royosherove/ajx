@@ -36,6 +36,8 @@ class WaysBackTests(unittest.TestCase):
         path = Path(os.path.normpath(self.root / name))
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(self.fill(text).encode())
+        if text.startswith("#!"):
+            path.chmod(0o755)
 
     def ajx(self, command):
         """The CLI on trial/trial.toml, with a stand-in for the reporter's program."""
@@ -62,8 +64,8 @@ class WaysBackTests(unittest.TestCase):
                 for name, to in case.get("links", {}).items():
                     (self.root / name).parent.mkdir(parents=True, exist_ok=True)
                     (self.root / name).symlink_to(self.fill(to))
-                env = {name: self.fill(case.get("env", {}).get(name, value)) for name, value in
-                       {"VIRTUAL_ENV": "", "CONDA_PREFIX": "", "UV_PROJECT_ENVIRONMENT": "", "PYTHONNOUSERSITE": "", "PATH": "", "HOME": "/nowhere"}.items()}
+                env = {name: self.fill(value) for name, value in
+                       {"VIRTUAL_ENV": "", "CONDA_PREFIX": "", "UV_PROJECT_ENVIRONMENT": "", "PYTHONNOUSERSITE": "", "PATH": "", "HOME": "/nowhere", **case.get("env", {})}.items()}
                 if case.get("active"):
                     self.write("far/venv/pyvenv.cfg", "")
                     self.write("far/venv/lib/python3.13/site-packages/a.pth", "@P@/src\n")
