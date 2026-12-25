@@ -4,9 +4,11 @@ Then a cleanup `docker compose down -v` takes the person's own containers and vo
 when nothing is fixed. (Go: internal/spec/compose_name.go.)"""
 import contextlib
 import os
+import re
 
 from . import ownvars, root_inside
 from . import spec as specmod
+from .owncopy import small_text
 
 NAME = "COMPOSE_PROJECT_NAME"   # the variable that wins over all of these
 
@@ -17,7 +19,7 @@ def own(spec, cell, env, workspace):
         env[NAME] = os.path.basename(str(workspace)).lower()
 
 
-def warnings(spec, cell):
+def warnings(spec, cell, fixed):
     """What the person's shell and several compose folders do to the trial."""
     env, out = specmod.worker_env(spec, cell, specmod.auth_for(spec, cell)), []
     shell = {name: value for name, value in os.environ.items()
@@ -31,6 +33,12 @@ def warnings(spec, cell):
         out.append("COMPOSE_FILE of your shell leads out of the starting files: docker compose takes that file and the folders that it names, "
                    "not the workspace's. Type `unset COMPOSE_FILE` first, or set it in [env]")
     fixture = spec["task"].get("fixture_dir")
+    if env.get(NAME) != "" and (fixes := fixed()):   # "": the person chose what is fixed
+        gets, needs = ("the one in [env]", "") if NAME in env else (
+            "another name", f'A command that needs your running stack does not find it: set {NAME} = "<its name>" in [env], and the whole trial works on that stack, its cleanup too. ')
+        out.append(f"the name of a docker compose project is fixed in {', '.join(fixes[:3])}. Every command gets {gets}. A command that drops that (sudo without "
+                   "-E, a script or Makefile that sets its own, -p) reaches your own stack of the fixed name, and `down -v` deletes its data: write sudo -E, "
+                   f"and set no name in the script. {needs}Else all is well")
     if NAME in env or not fixture:
         return out
     folders = ["the top folder"] if root_inside.compose_in(str(fixture)) else []
@@ -42,3 +50,41 @@ def warnings(spec, cell):
                    f'name, and services of the same name replace each other. If that is wrong, set {NAME} = "" in [env]: compose then takes the '
                    "name from each folder or file again, and a project of yours with the same name is in reach")
     return out
+
+
+_SETTING_FILE = re.compile(r"^\.?[^.]+\Z|\.env|makefile|\.(?:ya?ml(?:\..*)?|(?:ba|z|k|fi)?sh|mk|mak|just|jsonc?|toml|ini|cfg|properties)\Z", re.A | re.I)
+_HASH_LINE = re.compile(r"^[ \t]*#.*$", re.M)
+_FIXES = re.compile(r"""(?:^|[^\w$])COMPOSE_PROJECT_NAME["']?[ \t]*(?:[:?+]{0,2}=|:)[ \t]*["']?[^ \t\r\n"'#)-]|\{COMPOSE_PROJECT_NAME:?[-=][^}]|\bset(?:[ \t]+-[^ \t\r\n]+)+[ \t]+COMPOSE_PROJECT_NAME[ \t]+[^ \t\r\n]|(?i:compose|\bdc\b)[ \t\r\n\\"',)}]+(?:[-$][^ \t\r\n\\"',)}]+[ \t\r\n\\"',)}]+(?:[^-$ \t\r\n\\"',)}][^ \t\r\n\\"',)}]*[ \t\r\n\\"',)}]+)?)*(?:-p|--project-name)""", re.A | re.M)
+_TOP_NAME, _TOP_INCLUDE = (re.compile(rf"""^["']?{key}["']?[ \t]*:""", re.M) for key in ("name", "include"))
+_TOP_SERVICES = re.compile(r"""^["']?services["']?[ \t]*:[ \t\r]*(?:#.*)?(?:\{|(?:\n[ \t\r]*)*\n[ \t]+[^- \t\r\n])""", re.M)   # a list of services is of another tool
+_OF_SERVICE = re.compile(r"""["']?\b(?:image|build|extends)["']?[ \t]*:""", re.A)
+
+
+def fixed_names(spec):
+    """The places that give a compose project a name of their own: files of settings and scripts, a compose file in a subfolder
+    (compose takes the folder's name), and the commands of the trial. Not how a command drops ajx's name: that has no end of
+    spellings. shortcut: three folders down, no source code."""
+    fixture = spec["task"].get("fixture_dir")
+    found, leave_out = [], specmod.fixture_leaves_out(spec) if fixture else None
+
+    def look(folder, rel, depth):
+        try:
+            entries = sorted(os.scandir(folder), key=lambda entry: os.fsencode(entry.name))
+        except OSError:
+            return
+        for entry in entries:
+            with contextlib.suppress(OSError):
+                if entry.is_dir():   # also through a link, as the copy
+                    if depth < 3 and entry.name not in (".git", "node_modules") and not leave_out(folder, [entry.name]):
+                        look(entry.path, f"{rel}{entry.name}/", depth + 1)
+                elif _SETTING_FILE.search(entry.name) and entry.stat().st_size <= 1 << 18:
+                    text = _HASH_LINE.sub("", small_text(entry.path))
+                    services = _TOP_SERVICES.search(text) and _OF_SERVICE.search(text)
+                    if _FIXES.search(text) or rel and (services or entry.path in root_inside.compose_in(folder)) \
+                            or _TOP_NAME.search(text) and (services or _TOP_INCLUDE.search(text)):
+                        found.append(rel + entry.name)
+    if fixture:
+        look(os.path.realpath(fixture), "", 0)
+    if any(_FIXES.search(_HASH_LINE.sub("", cmd.get("run") or "")) for key in ("setup", "preflight", "verify", "teardown") for cmd in spec[key]):
+        found.append("a command of the trial")
+    return found

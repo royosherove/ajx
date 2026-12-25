@@ -1367,6 +1367,7 @@ func (r *Run) stageExecute() error {
 	}
 	exec["runner_stop"] = nil // tells an ajx that records a runner's container from an older one (util.OlderWorker)
 	r.State["execute"] = exec
+	r.State["own_compose_worker"] = true // so its checks have the name too, also when an older ajx prepared the attempt
 	r.State["agent_folders"] = spec.AgentFolders(r.Spec, r.Cell)
 	r.State["link_copies_before"] = spec.LinkCopiesDiffer(ctx.Workspace, util.List(r.State["link_copies"]), time.Now())
 	if err := r.save(); err != nil {
@@ -1490,7 +1491,7 @@ func (r *Run) stageVerify() (err error) {
 	}
 	defer r.inFirstPlace()()
 	ctx.CheckEnv = util.MergeEnv(ctx.CheckEnv, map[string]string{util.CheckMark: util.S(r.State["run_token"])})
-	if r.olderCompose() { // what the worker of an older ajx started has the other name
+	if r.olderCompose() && r.State["own_compose_worker"] != true { // what the worker of an older ajx started has the other name
 		delete(ctx.CheckEnv, spec.ComposeName)
 	}
 	r.checksRan = true

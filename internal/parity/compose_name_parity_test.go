@@ -115,3 +115,78 @@ func TestParitySeveralComposeFolders(t *testing.T) {
 func warnings(text string) string {
 	return strings.Join(regexp.MustCompile(`(?m)^.*COMPOSE_.*$`).FindAllString(text, -1), "\n")
 }
+
+// TestParityFixedComposeName: a name that is fixed in the starting files or in a command is told, however a command would drop ajx's.
+func TestParityFixedComposeName(t *testing.T) {
+	const web, env = "services: {web: {image: x}}\n", "COMPOSE_PROJECT_NAME=shop\n"
+	for _, c := range []struct{ file, text, teardown, more, told string }{
+		{"compose.yml", "name: shop\n" + web, "make down", "", "compose.yml"}, {"stack.yaml", web + "\"name\": shop\n", "true", "", "stack.yaml"},
+		{".env", env, "true", "", ".env"}, {"docker/.env.local", "export " + env, "true", "", "docker/.env.local"}, {"a/b/c/down.sh", env, "true", "", "a/b/c/down.sh"},
+		{"Makefile", "P ?= shop\ndown:\n\tdocker compose -f x.yml -p $(P) down\n", "make down", "", "Makefile"}, {"down", "docker compose -p ${COMPOSE_PROJECT_NAME:-shop} down\n", "true", "", "down"},
+		{"docker/compose.yml", web, "true", "", "docker/compose.yml"}, {"x", "\n", "docker compose --project-name shop down", "", "a command of the trial"},
+		{"docker/compose.dev.yml", web, "true", "", "docker/compose.dev.yml"}, {"package.json", "{\"scripts\": {\"down\": \"docker compose -f a.yml --profile x -p shop down\"}}\n", "true", "", "package.json"},
+		{"Makefile", "C = docker-compose\nDOCKER_COMPOSE = docker compose\ndown:\n\t$(DOCKER_COMPOSE) $(FLAGS) \\\n\t  -p shop down\n", "true", "", "Makefile"},
+		{"run.sh", "docker compose \\\n" + strings.Repeat("  --verbose \\\n", 4000) + " up\ndocker compose " + strings.Repeat("--file c.yml ", 4000) + "up\ndocker compose " + strings.Repeat("-a $b ", 4000) + "up\n", "true", "", ""}, // no hang
+		{".gitlab/ci/test.yml", "image: x\nservices:\n  - postgres:16\njob:\n  image: y\n", "true", "", ""}, {"deploy/render.yaml", "services:\n- type: web\n  image: x\n", "true", "", ""},
+		{"docker/dev.yml", "services: # ours\n\n  # the web\n  web:\n    build: .\n", "true", "", "docker/dev.yml"},
+		{"azure.yaml", "name: shop\nservices:\n  web:\n    project: ./web\n", "sudo --preserve-env=COMPOSE_PROJECT_NAME docker compose down; unset COMPOSE_PROJECT_NAME", "", ""},
+		{"compose.yml", web, "sudo docker compose down -v", "", ""}, {".env", "# " + env + "PORT=1\n", "docker compose down", "", ""}, {"a/b/c/d/.env", env, "true", "", ""},
+		{"ci.yml", "name: shop\njobs: {}\n", "docker compose exec web mkdir -p /x; docker compose run -p 80:80 web", "", ""}, {"README.md", env, "echo $COMPOSE_PROJECT_NAME", "", ""},
+		{".env", env, "true", "[env]\nCOMPOSE_PROJECT_NAME = \"\"\n", ""}, {".env", env, "true", "[env]\nCOMPOSE_PROJECT_NAME = \"mine\"\n", ".env"},
+	} {
+		dir := printedTrial(t, "true", "true", c.teardown, c.more)
+		put(t, dir+"fixture/"+c.file, c.text)
+		for _, args := range [][]string{{"validate"}, {"doctor", "--offline"}, {"run", "--dry-run"}} {
+			var said [2]string
+			for i, which := range []string{"py", "go"} {
+				r := runCLI(t, which, dir, append(args, dir+"trial.toml")...)
+				said[i] = strings.Join(regexp.MustCompile(`cell a: the name of a docker compose project is fixed in .*`).FindAllString(r.stdout+r.stderr, -1), "\n")
+				if c.told == "" && said[i] != "" || c.told != "" && !strings.Contains(said[i], "fixed in "+c.told+". Every") || strings.Contains(said[i], "shop") ||
+					c.told != "" && strings.Contains(said[i], "needs your running stack") != (c.more == "") {
+					t.Errorf("%s %v %+v: %q\n%s", which, args, c, said[i], r.stderr)
+				}
+			}
+			diff(t, c.file, said[0], said[1])
+		}
+	}
+}
+
+// TestParityComposeChecksOfAnOlderAttempt: where an older ajx ran the worker, validate, doctor and a run say
+// before the checks which project they reach. Where it only prepared the attempt, all commands have one name.
+func TestParityComposeChecksOfAnOlderAttempt(t *testing.T) {
+	const say, told = "echo [$COMPOSE_PROJECT_NAME] >> HERE/names", "a-r1: an older ajx ran its worker without a docker compose project of its own"
+	for i, which := range []string{"py", "go"} {
+		other := []string{"go", "py"}[i]
+		for _, c := range []struct {
+			stages, check string
+			told          bool
+		}{{"prepare", "true docker compose ps", false}, {"prepare,execute", "true docker compose ps", true}, {"prepare,execute", "true", false}} {
+			dir := printedTrial(t, say+"; echo x > out.txt", say+"; "+c.check, "true", "")
+			trial, file := dir+"trial.toml", dir+"own/runs/a-r1/state.json"
+			runCLI(t, which, dir, "run", trial, "--stages", c.stages)
+			state := readJSON(file)
+			own := "[" + filepath.Base(state["paths"].(map[string]any)["workspace"].(string)) + "]\n"
+			delete(state, "compose_project") // as an older ajx left it
+			delete(state, "own_compose_worker")
+			data, _ := json.Marshal(state)
+			put(t, file, string(data))
+			said := map[string]string{}
+			for _, args := range [][]string{{"validate", trial}, {"doctor", trial, "--offline"}, {"run", trial, "--no-synthesis"}, {"validate", trial}} {
+				r := runCLI(t, other, dir, args...)
+				line := regexp.MustCompile(`a-r1: an older ajx ran its worker .*`).FindAllString(r.stdout+r.stderr, -1)
+				after := args[0] == "validate" && said["run"] != "" // its checks are made
+				if want := c.told && !after; len(line) != map[bool]int{true: 1}[want] || want && !strings.HasPrefix(line[0], told) {
+					t.Errorf("%s then %s %v %+v: %q\n%s", which, other, args[0], c, line, r.stdout+r.stderr)
+				}
+				said[args[0]] = args[0] + strings.Join(line, "")
+			}
+			want := own + own
+			if c.stages != "prepare" {
+				want = own + "[]\n"
+			}
+			if data, _ := os.ReadFile(dir + "names"); string(data) != want {
+				t.Errorf("%s then %s %+v: the worker and the check had %q, want %q", which, other, c, data, want)
+			}
+		}
+	}
+}

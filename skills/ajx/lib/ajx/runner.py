@@ -2471,6 +2471,7 @@ class Run(held_sign_in.Holder):
                                  **({"attempts_at_once": self.crowd.limit} if self.crowd else {}),  # until the task ends
                                  # tells an ajx that records a runner's container from an older one (older.worker)
                                  "runner_stop": None}
+        self.state["own_compose_worker"] = True   # so its checks have the name too, also when an older ajx prepared the attempt
         self.state["agent_folders"] = inputfiles.agent_folders(self.spec, self.cell)
         self.state["link_copies_before"] = outside_links.differ(ctx["workspace"], self.state.get("link_copies"), time.time())
         self.save()
@@ -2583,7 +2584,7 @@ class Run(held_sign_in.Holder):
         self._check_leftovers = []
         ctx = {**self.ctx(), "left_running": self._check_leftovers}
         ctx["check_env"] = {**(ctx.get("check_env") or {}), check_truth.CHECK_MARK: self.state.get("run_token") or ""}
-        if compose_left.older(self, ctx):   # what the worker of an older ajx started has the other name
+        if compose_left.older(self, ctx) and not self.state.get("own_compose_worker"):   # what the worker of an older ajx started has the other name
             ctx["check_env"].pop(compose_name.NAME, None)
         self._checks_ran = True
         if self.environment_profile:  # the worker was there, and git would start what it left in its repository
@@ -4811,6 +4812,9 @@ def _prepared_inside(spec, plan):
     for cell, rep in plan:
         run_id = f"{cell['id']}-r{rep}"
         state, prepare, execute, _ = _stages_of(spec, run_id)
+        if state and "compose_project" not in state:
+            with suppress(ValueError, TypeError, AttributeError):   # a damaged record is refused by itself
+                warnings += filter(None, [compose_left.older_checks(Run(spec, cell, rep, None, read_only=True))])
         if prepare == "done" and not _has_begun(spec, state, prepare, execute):
             text, stop = root_inside.prepared_inside(spec, specmod.environment_for(spec, cell), run_id,
                                                      str((state.get("paths") or {}).get("workspace") or ""), state.get("root_asked") is True)
@@ -5064,7 +5068,7 @@ def run_matrix(spec, only_cells=None, stages=None, keep_workspace=False, log=pri
                 run._changed = run._other_values()
             if recovery and not run._changed and (problems := run.auth.problems()):
                 run._changed = f"its sign-in is not ready here: {'; '.join(problems)}"
-        if not stages or "execute" in stages:   # said before a worker starts, as in validate and doctor
+        if not stages or "execute" in stages or "verify" in stages:   # said before a worker starts, as in validate and doctor
             starts = [item for item, run in zip(plan, runs) if run.status("execute") not in TERMINAL]
             for warning in specmod.runner_warnings(spec, starts) + (waysback.starting_file_warnings(spec) + outside_links.warnings(spec) if starts else []):
                 log(f"WARNING {warning}")

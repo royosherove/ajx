@@ -149,6 +149,11 @@ func preparedInside(sp M, plan []spec.PlanItem) (stops, warnings []string) {
 	for _, it := range plan {
 		id := fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep)
 		state := savedState(sp, id)
+		if len(state) > 0 && state["compose_project"] == nil {
+			if r, err := loadRun(sp, it.Cell, it.Rep, func(string) {}, true); err == nil && r.olderChecks() != "" {
+				warnings = append(warnings, r.olderChecks())
+			}
+		}
 		if util.S(util.Get(state, "stages", "prepare", "status")) != "done" || hasBegun(sp, state) {
 			continue
 		}
@@ -682,7 +687,7 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 			}
 		}
 	}
-	if len(o.Stages) == 0 || util.Contains(o.Stages, "execute") { // said before a worker starts, as in validate and doctor
+	if len(o.Stages) == 0 || util.Contains(o.Stages, "execute") || util.Contains(o.Stages, "verify") { // said before a worker starts, as in validate and doctor
 		var starts []spec.PlanItem
 		for i, run := range runs {
 			if !isTerminal(run.Status("execute")) {

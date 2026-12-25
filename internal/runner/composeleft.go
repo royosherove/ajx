@@ -190,7 +190,18 @@ func (r *Run) composeLeft(ctx *plugin.Ctx) (left string, answered bool) {
 // can have had another name.
 func (r *Run) olderCompose() bool {
 	_, known := r.State["compose_project"]
-	return !known && r.Ctx().Env[spec.ComposeName] == strings.ToLower(filepath.Base(util.S(r.paths()["workspace"])))
+	env := spec.WorkerEnv(r.Spec, r.Cell, r.Auth)
+	spec.OwnCompose(r.Spec, r.Cell, env, util.S(r.paths()["workspace"]))
+	return !known && env[spec.ComposeName] == strings.ToLower(filepath.Base(util.S(r.paths()["workspace"])))
+}
+
+// olderChecks says before a start where the compose checks of such an attempt work; "" when none is asked there.
+func (r *Run) olderChecks() string {
+	if r.State["own_compose_worker"] == true || r.Status("execute") == "" || r.Status("verify") == "done" || r.checksRefused() != "" || !r.trialSays(saysCompose, "verify") || !r.olderCompose() {
+		return ""
+	}
+	return r.RunID + ": an older ajx ran its worker without a docker compose project of its own, so its checks use the name that your files or your shell give. " +
+		"A check that stops or removes that project reaches your own stack of the same name: look with `docker compose ls -a` first"
 }
 
 func hasComposeFile(folder string) bool {

@@ -897,13 +897,14 @@ def runner_warnings(spec, plan):
     from .real_things import real_things  # it imports this module
     planned, cells = {c["id"] for c, _ in plan}, {}
     beside = functools.cache(lambda: root_inside.root_says(spec))   # one look for all cells
+    fixed = functools.cache(lambda: compose_name.fixed_names(spec))
     for c in spec["cells"]:
         prefix = wrapper_prefix(spec, c)
         if c["id"] not in planned:
             continue
         texts = [prefix.warning(), _token_warning(spec, c), _workspace_in_repository(spec)] if prefix else []
         for text in filter(None, [*texts, closed_folder.warning(spec, c, environment_for(spec, c)),
-                                   *([beside(), *compose_name.warnings(spec, c)] if root_inside.starts_here(spec, environment_for(spec, c)) else ()),
+                                   *([beside(), *compose_name.warnings(spec, c, fixed)] if root_inside.starts_here(spec, environment_for(spec, c)) else ()),
                                    "" if environment_for(spec, c) else closed_folder.deeper(spec)]):
             cells.setdefault(text, []).append(c["id"])
     return [f"{'cells' if len(ids) > 1 else 'cell'} {', '.join(ids)}: {text}" for text, ids in cells.items()] + real_things(spec, plan)
