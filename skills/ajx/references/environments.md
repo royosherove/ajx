@@ -242,7 +242,7 @@ The reporter and a clean cell do not read your own settings, so an address that 
 `~/.codex/config.toml` (`openai_base_url`, or the provider of `model_provider`) or the `env` of `~/.claude/settings.json`
 (`ANTHROPIC_BASE_URL`) sends the same key to another address, AJX refuses before the start and names the setting and the file,
 never its value. So it does when the trial names `ANTHROPIC_BASE_URL` for the worker only and the reporter has the same key. Give the
-reporter a sign-in of its own, with the key as the old one names it; a finished attempt gets its report that way too:
+reporter a sign-in of its own, as a copy of the old one with the address added; a finished attempt gets its report that way too:
 
 ```toml
 [reporter]

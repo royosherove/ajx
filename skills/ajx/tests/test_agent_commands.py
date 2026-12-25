@@ -287,12 +287,12 @@ harness = "{reporter}"
         trial = self.trial(cell + corp, reporter='claude-code"\nauth = "corp')
         code, said = self.ajx("validate", trial, **env)
         self.assertEqual(code, 2, said)
-        self.assertIn('env = { ANTHROPIC_API_KEY = "${CORPKEY}", ANTHROPIC_BASE_URL = "..." }', said)
+        self.assertIn('[auth.report] as a copy of [auth.corp] with ANTHROPIC_BASE_URL = "..." added to its env', said)
         code, said = self.ajx("run", trial, "--stages", "prepare,execute,verify,teardown,normalize", **env)
         self.assertEqual((code, len(self.calls())), (0, 1), said)
         self.trial(cell + corp.replace("${CORPKEY}", "of-corp"), reporter='claude-code"\nauth = "corp')
         said = self.ajx("validate", trial, **env)[1]
-        self.assertIn('ANTHROPIC_API_KEY = "as in [auth.corp]"', said)
+        self.assertIn("as a copy of [auth.corp]", said)
         self.assertNotIn("of-corp", said)
         self.trial(cell + corp, reporter='claude-code"\nauth = "corp')   # another key than the one for the gateway
         self.assertEqual(self.ajx("validate", trial, **{**env, "CORPKEY": "of-mine"})[0], 0)
@@ -302,8 +302,21 @@ harness = "{reporter}"
         self.assertEqual(self.ajx("validate", trial, **env)[0], 0)
         settings.write_text('{"env": {"CLAUDE_CODE_USE_BEDROCK": "1"}}')
         self.assertEqual(self.ajx("validate", trial, **env)[0], 0)
-        settings.unlink()
-        self.assertIn("for the worker only", self.ajx("validate", trial, **env)[1])
+        settings.write_text('{"env": {"ANTHROPIC_API_KEY": "another of mine"}}')   # it wins over the shell's
+        self.assertEqual(self.ajx("validate", trial, **env)[0], 0)
+        for text in ('{"env": ', "{}"):
+            settings.write_text(text)
+            self.assertIn("for the worker only", self.ajx("validate", trial, **env)[1])
+        (own / ".codex").mkdir()
+        config, corp = own / ".codex" / "config.toml", corp.replace("anthropic-api", "openai-api").replace("ANTHROPIC", "OPENAI")
+        self.trial(cell.replace("claude-code", "codex") + corp, reporter='codex"\nauth = "corp')
+        config.write_text('model_provider = "corp"\n[model_providers.corp]\nbase_url = "https://gateway.example"\nenv_key = "CORPKEY"\n'
+                          "requires_openai_auth = true\n")
+        self.assertIn("model_provider in ~/", self.ajx("validate", trial, OPENAI_API_KEY="of-me", **env)[1])
+        config.write_text('openai_base_url = "https://gateway.example"\n')
+        self.assertEqual(self.ajx("validate", trial, OPENAI_API_KEY="of-me", **env)[0], 0)
+        (own / ".codex" / "auth.json").write_text('{"OPENAI_API_KEY": "of-corp"}')
+        self.assertIn("openai_base_url in ~/", self.ajx("validate", trial, OPENAI_API_KEY="of-me", **env)[1])
 
     def test_another_reporter_takes_over_until_one_has_reported(self):
         cells = '[[cells]]\nid = "c"\nharness = "kiro-cli"\n'

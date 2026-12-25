@@ -376,10 +376,15 @@ func TestParityReportersKeyStaysWithItsAddress(t *testing.T) {
 		{"claude-code", "claude-subscription", claude, `{"env": {"ANTHROPIC_BASE_URL": "https://gateway.example"}}`, "config = \"user\"\n", "-"},
 		{"claude-code", "anthropic-api", claude, `{"env": 3}`, "config = \"user\"\n", "-"},
 		{"claude-code", "anthropic-api", claude, `{"env"`, "config = \"user\"\n", "ajx cannot read your own settings in ~/.claude/settings.json"},
-		{"claude-code", "p", claude, `{"env": {"ANTHROPIC_BASE_URL": "https://gateway.example", "ANTHROPIC_API_KEY": "made-up\n"}}`, "config = \"user\"\n[auth.p]\ntype = \"anthropic-api\"\nenv = { ANTHROPIC_API_KEY = \"${SAME_KEY}\" }\n", `ANTHROPIC_API_KEY = "${SAME_KEY}", ANTHROPIC_BASE_URL = "..."`},
+		{"claude-code", "p", claude, `{"env": {"ANTHROPIC_BASE_URL": "https://gateway.example", "ANTHROPIC_API_KEY": "made-up\n"}}`, "config = \"user\"\n[auth.p]\ntype = \"anthropic-api\"\nenv = { ANTHROPIC_API_KEY = \"${SAME_KEY}\" }\n", `as a copy of [auth.p] with ANTHROPIC_BASE_URL = "..." added to its env`},
 		{"claude-code", "p", claude, `{"env": {"ANTHROPIC_BASE_URL": "https://gateway.example"}}`, "config = \"user\"\n[auth.p]\ntype = \"anthropic-api\"\nenv = { ANTHROPIC_API_KEY = \"${OTHER_KEY}\" }\n", "-"},
 		{"codex", "p", codex, corp + "env_key = \"OPENAI_API_KEY\"\n", "config = \"user\"\n[auth.p]\ntype = \"openai-api\"\nenv = { OPENAI_API_KEY = \"${OTHER_KEY}\" }\n", "-"},
 		{"claude-code", "inherit", claude, `{"env": {"ANTHROPIC_BASE_URL": "https://gateway.example"}}`, "env = { ANTHROPIC_BASE_URL = \"https://gateway.example\" }\nauth = \"anthropic-api\"\n", "-"},
+		{"claude-code", "anthropic-api", claude, `{"env": {"ANTHROPIC_BASE_URL": "https://gateway.example", "ANTHROPIC_AUTH_TOKEN": "made-up"}}`, "config = \"user\"\n", "reporter: ANTHROPIC_BASE_URL in"},
+		{"claude-code", "inherit", claude, `{"env": `, "env = { ANTHROPIC_BASE_URL = \"https://gateway.example\" }\nauth = \"anthropic-api\"\n", "for the worker only"},
+		{"claude-code", "inherit", claude, `{"env": {"ANTHROPIC_API_KEY": "another"}}`, "env = { ANTHROPIC_BASE_URL = \"https://gateway.example\" }\nauth = \"anthropic-api\"\n", "-"},
+		{"codex", "p", codex, corp + "env_key = \"OTHER_KEY\"\nrequires_openai_auth = true\n", "config = \"user\"\n[auth.p]\ntype = \"openai-api\"\nenv = { OPENAI_API_KEY = \"${OTHER_KEY}\" }\n", "reporter: model_provider in"},
+		{"codex", "openai-api", codex, corp + "env_key = \"CODEX_API_KEY\"\n", "auth = \"inherit\"\n", `cell c: model_provider in ~/.codex/config.toml`},
 		{"claude-code", "anthropic-api", claude, "", "env = { ANTHROPIC_BASE_URL = \"https://gateway.example\" }\nauth = \"anthropic-api\"\n", "for the worker only"},
 	} {
 		os.RemoveAll(own)
@@ -389,7 +394,7 @@ func TestParityReportersKeyStaysWithItsAddress(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(own, x.file), []byte(x.text), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		c.env = []string{"HOME=" + own, "OPENAI_API_KEY=made-up", "SAME_KEY=made-up", "OTHER_KEY=another", "CODEX_API_KEY=made-up", "ANTHROPIC_API_KEY=made-up"}
+		c.env = []string{"HOME=" + own, "OPENAI_API_KEY=made-up", "SAME_KEY=made-up", "OTHER_KEY=k-of-mine", "CODEX_API_KEY=made-up", "ANTHROPIC_API_KEY=made-up"}
 		c.reporter, c.auth = x.agent, x.auth
 		c.cells = fmt.Sprintf("[[cells]]\nid = \"c\"\nharness = %q\n%s", x.agent, x.cell)
 		py, gov := c.both(t, fmt.Sprint(i), "validate")

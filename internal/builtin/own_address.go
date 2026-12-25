@@ -56,7 +56,7 @@ func codexKeyElsewhere(cell M, auth plugin.Auth, env map[string]string, drop []s
 	if key == "" || !clean && !util.Contains(args, "--ignore-user-config") {
 		return "", ""
 	}
-	cure := addressCure(cell, auth, openaiBase, "openai-api", "https://api.openai.com/v1", ", or use the auth type codex-provider")
+	cure := addressCure(cell, auth, openaiBase, "openai-api", "https://api.openai.com/v1", codexKeyHeld(auth, key), ", or use the auth type codex-provider")
 	if slices.ContainsFunc(args, choosesProfile.MatchString) {
 		return "the args of auth " + auth.Base().Profile + " name a profile of your own Codex folder, which this agent does not read" + cure, ""
 	}
@@ -82,46 +82,53 @@ func codexSendsElsewhere(conf M, key string) string {
 	profile := util.MapOr(util.MapOr(conf["profiles"])[util.S(conf["profile"])])
 	provider := util.OrStr(text(profile["model_provider"]), util.OrStr(text(conf["model_provider"]), "openai"))
 	setting, address := "openai_base_url", text(conf["openai_base_url"])
-	names := []string{codexKey} // the key that is meant for it: the first that is set
-	if os.Getenv(codexKey) == "" {
+	names := []string{codexKey}        // the key that is meant for it: the first that is set
+	saved := os.Getenv(codexKey) == "" // then the one that `codex login` saved
+	if saved {
 		names = []string{openaiKey}
 	}
 	if provider != "openai" {
 		def := util.MapOr(util.MapOr(conf["model_providers"])[provider])
 		setting, address = "model_provider", text(def["base_url"])
-		if def["requires_openai_auth"] != true {
-			names = []string{text(def["env_key"])}
+		if own := text(def["env_key"]); own != "" || def["requires_openai_auth"] != true { // it goes first
+			names, saved = []string{own}, false
 		}
 		for _, v := range util.MapOr(def["env_http_headers"]) {
 			names = append(names, text(v))
 		}
 	}
-	if address == "" || openaiAddress.MatchString(address) || !slices.ContainsFunc(names, func(name string) bool {
-		return name != "" && strings.TrimSpace(os.Getenv(name)) == key
-	}) {
+	if address == "" || openaiAddress.MatchString(address) {
 		return ""
 	}
-	return setting
+	if slices.ContainsFunc(names, func(name string) bool { return name != "" && strings.TrimSpace(os.Getenv(name)) == key }) {
+		return setting
+	}
+	if data, _ := ownSettings(filepath.Join(util.OwnCodexHome(), "auth.json")); saved && data != "" {
+		if v, err := newScope().decode([]byte(data)); err == nil && text(util.MapOr(v)[openaiKey]) == key {
+			return setting
+		}
+	}
+	return ""
 }
 
 func claudeKeyElsewhere(cell M, auth plugin.Auth, env map[string]string, drop []string, clean bool) (why, unread string) {
 	if !clean || !auth.Base().IsolatesConfig && !util.Truthy(cell["agent_configuration"]) { // it reads them
 		return "", ""
 	}
-	token, key := givenKey(claudeKeys[0], env, drop), givenKey(claudeKeys[1], env, drop)
-	if token+key == "" || claudeHasAddress(auth, env, drop, nil) {
+	keys := claudeKeysOf(M{}, env, drop)
+	if len(keys) == 0 || claudeHasAddress(auth, env, drop, nil) {
 		return "", ""
 	}
 	own, file, bad := claudeSettings()
 	if bad {
 		return "", file
 	}
-	ownToken, ownKey := strings.TrimSpace(util.S(own[claudeKeys[0]])), strings.TrimSpace(util.S(own[claudeKeys[1]]))
-	if ownToken+ownKey == "" {
-		ownToken, ownKey = strings.TrimSpace(os.Getenv(claudeKeys[0])), strings.TrimSpace(os.Getenv(claudeKeys[1]))
+	theirs := claudeKeysOf(own, nil, claudeKeys)
+	if len(theirs) == 0 {
+		theirs = claudeKeysOf(own, nil, nil)
 	}
 	address := strings.TrimSpace(util.S(own["ANTHROPIC_BASE_URL"]))
-	if address == "" || anthropicAddress.MatchString(address) || (token == "" || token != ownToken) && (key == "" || key != ownKey) {
+	if address == "" || anthropicAddress.MatchString(address) || !sameKey(keys, theirs) {
 		return "", "" // another key than the one for that address
 	}
 	more := ""
@@ -129,7 +136,7 @@ func claudeKeyElsewhere(cell M, auth plugin.Auth, env map[string]string, drop []
 		more = `, or write auth = "inherit" there: with that it reads the file`
 	}
 	return "ANTHROPIC_BASE_URL in " + file + " sends this key to another address, and this agent does not read that file" +
-		addressCure(cell, auth, "ANTHROPIC_BASE_URL", auth.Name(), "https://api.anthropic.com", more), ""
+		addressCure(cell, auth, "ANTHROPIC_BASE_URL", auth.Name(), "https://api.anthropic.com", "", more), ""
 }
 
 // WorkersKeyElsewhere is why the Claude Code reporter may not get this key: a
@@ -140,21 +147,30 @@ func WorkersKeyElsewhere(reporter M, auth plugin.Auth, env map[string]string, dr
 		return ""
 	}
 	if !auth.Base().IsolatesConfig { // it reads the person's own settings
-		var bad bool
-		if own, _, bad = claudeSettings(); bad {
-			return ""
-		}
+		own, _, _ = claudeSettings() // one that cannot be read names no address
 	}
 	if claudeHasAddress(auth, env, drop, own) {
 		return ""
 	}
+	if !sameKey(claudeKeysOf(own, env, drop), claudeKeysOf(M{}, worker, workerDrop)) {
+		return ""
+	}
+	return "the trial names ANTHROPIC_BASE_URL for the worker only, and the reporter has the same key" +
+		addressCure(reporter, auth, "ANTHROPIC_BASE_URL", auth.Name(), "https://api.anthropic.com", "", "")
+}
+
+// claudeKeysOf are the keys that Claude Code gets: its settings win over the variables.
+func claudeKeysOf(own M, env map[string]string, drop []string) (keys []string) {
 	for _, name := range claudeKeys {
-		if key := givenKey(name, env, drop); key != "" && key == givenKey(name, worker, workerDrop) {
-			return "the trial names ANTHROPIC_BASE_URL for the worker only, and the reporter has the same key" +
-				addressCure(reporter, auth, "ANTHROPIC_BASE_URL", auth.Name(), "https://api.anthropic.com", "")
+		if key := util.OrStr(strings.TrimSpace(util.S(own[name])), givenKey(name, env, drop)); key != "" {
+			keys = append(keys, key)
 		}
 	}
-	return ""
+	return keys
+}
+
+func sameKey(a, b []string) bool {
+	return slices.ContainsFunc(a, func(key string) bool { return util.Contains(b, key) })
 }
 
 // claudeHasAddress: this call knows where its key goes, or needs none.
@@ -190,29 +206,41 @@ func givenKey(name string, env map[string]string, drop []string) string {
 func isReporter(cell M) bool { return cell["id"] == "reporter" && cell["environment"] == nil }
 
 // addressCure: the reporter gets a sign-in of its own, so that a finished attempt
-// stays as it was recorded. It names the variable that holds the key, never the key.
-func addressCure(cell M, auth plugin.Auth, variable, typ, itself, more string) string {
-	name, conf, names := auth.Base().Profile, util.MapOr(auth.Base().Conf["env"]), claudeKeys
-	if typ == "openai-api" {
-		if names = []string{openaiKey, codexKey}; auth.Name() != typ { // that type takes the key under its own name
-			conf = M{openaiKey: util.Or(conf[codexKey], "${"+codexKey+"}")}
+// stays as it was recorded. It never tells a key. held: the caller's own variable
+// that holds the key, for a type that takes it under another name.
+func addressCure(cell M, auth plugin.Auth, variable, typ, itself, held, more string) string {
+	name, table := auth.Base().Profile, "[auth."+auth.Base().Profile+"]"
+	text := ", so the key of auth " + name + " would go to the provider's own address (" + itself + "). Write the right one as " + variable + " in "
+	added := variable + ` = "..."`
+	if auth.Name() == typ && len(auth.Base().Conf) > 0 { // the old table can hold more that counts: its key, unset, args
+		if isReporter(cell) {
+			return text + `a sign-in for the reporter alone: auth = "report" under [reporter], and [auth.report] as a copy of ` + table +
+				" with " + added + " added to its env" + more
 		}
+		return text + table + ": add " + added + " to its env" + more
 	}
-	env := ""
-	for _, key := range names {
-		if v, ok := conf[key]; ok {
-			if !oneRef.MatchString(util.S(v)) { // it can hold the key itself
-				v = "as in [auth." + name + "]"
-			}
-			env += key + ` = "` + util.S(v) + `", `
+	if auth.Name() != typ {
+		if held == "" {
+			held = "the key itself, or a ${VARIABLE} that holds it"
 		}
+		added = `OPENAI_API_KEY = "` + held + `", ` + added
 	}
-	env = "env = { " + env + variable + ` = "..." }` + more
-	text := ", so the key of auth " + name + " would go to the provider's own address (" + itself + "). Write the right one as " + variable
 	if isReporter(cell) {
-		return text + ` in a sign-in for the reporter alone: auth = "report" under [reporter], and [auth.report] with type = "` + typ + `" and ` + env
+		text, table = text+`a sign-in for the reporter alone: auth = "report" under [reporter], and `, "[auth.report]"
 	}
-	return text + " in [auth." + name + `], with type = "` + typ + `" and ` + env
+	return text + table + ` with type = "` + typ + `" and env = { ` + added + " }" + more
+}
+
+// codexKeyHeld is how the trial can name this key again: the reference in the
+// profile, or the caller's own variable; "" when it stands elsewhere.
+func codexKeyHeld(auth plugin.Auth, key string) string {
+	if v := util.S(util.MapOr(auth.Base().Conf["env"])[codexKey]); oneRef.MatchString(v) {
+		return v
+	}
+	if strings.TrimSpace(os.Getenv(codexKey)) == key {
+		return "${" + codexKey + "}"
+	}
+	return ""
 }
 
 // ownSettings is the text of a settings file; unread is its name when it is there
