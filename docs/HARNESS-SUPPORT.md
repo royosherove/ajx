@@ -108,6 +108,30 @@ in the message; any other key AJX does not know is named.
 `permission_args = []` passes no approval option. In a run without a terminal
 most agents then deny what they would ask about.
 
+A cell's `args` go to the worker only. For `claude-code`, `codex`, `kiro-cli`,
+`gemini-cli` and `cursor-agent`, the call in which the agent then tells how the
+work went goes without them: a model, provider or account that they choose does
+not hold there. `validate`, `doctor` and `run` say so. Two places reach both calls: `model` in the
+cell, and `args` in the `[auth.NAME]` table of its sign-in, which every cell and
+reporter with that `auth` gets:
+
+```toml
+[[cells]]
+id = "gateway"
+harness = "claude-code"
+auth = "gateway"
+model = "haiku"
+
+[auth.gateway]
+type = "inherit"
+args = ["--settings", "/path/to/gateway.json"]
+```
+
+For `codex` with an API key (the auth type `openai-api`, or a `CODEX_API_KEY` that the
+worker gets from the trial or from your own shell), a provider, profile or address in
+the cell's `args` is refused before the start: a resumed Codex session does not keep
+the address, so the key could go to another one.
+
 The task text is an argument for `kiro-cli`, `gemini-cli`, `cursor-agent` and
 `copilot-cli`. A text that starts with `-`, or is longer than 100,000 bytes, goes
 to them on standard input, so it is neither read as an option nor too long for
@@ -115,6 +139,31 @@ the system. For an `[adapters.NAME]` that passes `{prompt}` as an argument, AJX
 says so before the run. Set `prompt_via = "stdin"` and leave `{prompt}` out, or use
 `{prompt_file}`. A `"--"` before `"{prompt}"` works only when nothing follows it:
 `model_args`, `effort_args`, `clean_args` and a cell's `args` come after `execute`.
+
+Do not put `{prompt}` inside a line that a shell runs, as in
+`["bash", "-lc", "agent \"{prompt}\""]`: words of the text in backticks or `$( )`
+would run as commands, also with single quotes around it. AJX refuses such an
+adapter before anything starts. Pass the text as an argument of its own, which
+works in a container too:
+
+```toml
+[adapters.agent]
+execute = ["bash", "-lc", "agent \"$1\"", "agent", "{prompt}"]
+```
+
+Write `\"$@\"` in place of `\"$1\"` when `model_args`, `effort_args` or a cell's
+`args` must reach the agent too. The same holds for `resume`, for the code of
+`python3 -c` or `node -e`, and for the words behind `ssh`. For an agent on
+another machine use `[runner] type = "wrapper"`.
+
+AJX cannot know every program that hands a line to a shell. When `{prompt}` stands
+in one part with other words, as in `"Do this: {prompt}"`, or anywhere behind a word
+`ssh`, `validate`, `doctor`, `run` and `ci` say so in one line and go on. For
+`["sg", "docker", "-c", "agent {prompt}"]` the line is right: give the text on
+standard input. For an agent that only reads its arguments it is harmless, and ends
+when `"{prompt}"` is a part of its own, with the other words in the task file.
+No line is no proof: a program that joins its arguments for a shell, as in
+`["watch", "agent", "{prompt}"]`, runs words of the text too.
 
 The reporter stays fixed from its first result on. While every call of it
 failed, you can change `[reporter]` and make the analysis again in the same
