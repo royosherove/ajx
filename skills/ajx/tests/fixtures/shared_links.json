@@ -263,7 +263,7 @@
    "make": "mkdir -p proj/a proj/b o/s && echo 1 > o/f && echo 1 > o/s/f && ln -s ../../o proj/a/l && ln -s ../../o proj/b/l && cd proj && @PYTHON@ -m venv --without-pip .venv",
    "worker": "true",
    "check": ".venv/bin/python3 -c 1",
-   "kept": "test \"$(ls ../../../../../../ws | wc -l)\" = 0"
+   "kept": "for up in ../../../../../.. ../../../../../../..; do test ! -d $up/ws || { test -z \"$(ls $up/ws)\" && seen=1; } || exit 1; done; test -n \"$seen\""
   },
   {
    "setup": "true",
