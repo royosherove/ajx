@@ -483,6 +483,10 @@ class SnapshotTest(DemoCase):
                 (f"trial file error: {why}\n", None, f"did not start: {why}"),
                 (f"trial file error: {why}\n", 2, f"did not start: {why}"),
                 ("Traceback (most recent call last):\n  File x\nOSError: no room\n", None, "did not start: OSError: no room"),
+                ("trial file error\n", 2, "did not start: ajx refused it (see the log)"),
+                (f"trial file error: demo-r1: put them back:\n  mkdir /a && cp -a {'/long' * 800} /a\nthen go on\n", 2,
+                 f"did not start: demo-r1: put them back:\n  mkdir /a && cp -a {'/long' * 800} /a\nthen go on"),
+                ("locked: old words\n" + touched + "all ok\n", None, "finished"),
                 (touched + "x\n" * 20000 + f"trial file error: {why}\n", 2, f"ended with an error: {why}"),
                 (touched + "all ok\n", None, "finished"), ("", None, "finished"),
                 (touched + "Traceback (most recent call last):\nValueError: x\ndemo-r1  ok  succeeded\n", None, "finished"),
@@ -490,6 +494,9 @@ class SnapshotTest(DemoCase):
                 (touched + "ajx: interrupted. Captured evidence is kept\n", 130, "was stopped; the evidence so far is kept")):
             (logs / "r.log").write_text(log)
             self.assertEqual(console._job_summary(self.trial, "run", code, "r.log"), want)
+        long = "did not start: " + "x" * 5000   # the agent reads it whole
+        console.record(self.trial, "console", "job_finished", job="stages", summary=long)
+        self.assertIn(long, json.dumps(console.since(self.trial, touch=False)["changes"]))
         page = self.out() / "index.html"
         page.parent.mkdir(parents=True, exist_ok=True)
         page.write_text("mine")
@@ -2850,6 +2857,27 @@ class InterruptedCleanupRecoveryTest(unittest.TestCase):
                                            {"status": "released", "confirmed": True, "teardown_repeatable": False}), [])
         self.assertEqual(console._recovery(Path("demo-r1"), {"teardown": {"status": "running"}}, "unfinished", None), [])
         self.assertEqual(console._recovery(Path("demo-r1"), {"teardown": {"status": "done"}}, "ok", None), [])
+
+
+class LastTryTest(unittest.TestCase):
+    def test_a_button_says_why_its_last_try_did_not_start(self):
+        why = "did not start: demo-r1: put them back:\n  mkdir /a"
+        job = lambda n, run: {"n": n, "at": "2026-01-02T00:00:04.000Z", "kind": "job_started", "job": "stages", "run": run, "stages": "teardown,render"}  # noqa: E731
+        end = lambda n, text: {"n": n + 1, "at": "2026-01-02T00:00:05.000Z", "kind": "job_finished", "job": "stages",  # noqa: E731
+                               "job_n": n, "summary": text}
+        early, late = "2026-01-02T00:00:01.000Z", "2026-01-02T00:00:09.000Z"
+        for entries, ran, want in (([job(1, "demo-r1"), end(1, why)], early, why), ([job(1, "demo-r2"), end(1, why)], early, None),
+                                   ([job(1, "demo-r1"), end(1, "finished")], early, None),
+                                   ([job(1, "demo-r1"), end(1, why), job(3, "demo-r1")], early, None),
+                                   ([job(1, "demo-r1"), {**end(1, why), "at": None}], early, None), ([job(1, ["demo-r1"]), end(1, why)], early, None),
+                                   ([job(1, "demo-r1"), end(1, why)], late, None), ([end(1, why)], early, None)):
+            run = {"id": "demo-r1", "stages": [{"name": "teardown", "at": ran}, {"name": "render", "at": None}],
+                   "recovery": [{"stages": "teardown,render"}, {"stages": "extract,measure,render"}]}
+            console._last_tries([run], entries)
+            self.assertEqual((run["recovery"][0].get("last_try") or {}).get("text"), want, entries)
+            self.assertNotIn("last_try", run["recovery"][1])
+        long = "did not start: " + "x" * 5000
+        self.assertTrue(console._entry_view(end(1, long))["text"].endswith(long))
 
 
 class StopAllCommandTest(unittest.TestCase):
