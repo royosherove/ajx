@@ -50,7 +50,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, abandoned, agent_configuration, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, held_sign_in, image_user, inputfiles, known_values, left_worker, leftover, older, outside_links, owncopy, plugins, printed, project_files, render, root_inside, runner, sign_in, spec as specmod, util, waysback  # noqa: E402,E501
+from ajx import __version__, abandoned, agent_configuration, compose_name, console as consolemod, doctor_compose, envcheck, export as exportmod, export_issue as issuemod, held_sign_in, image_user, inputfiles, known_values, left_worker, leftover, older, outside_links, owncopy, plugins, printed, project_files, render, root_inside, runner, sign_in, spec as specmod, util, waysback  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_command, probe_failure, unchecked_probe, which  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
@@ -1118,7 +1118,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
             add_group(rn.child_env(ctx["check_env"], ctx["unset_env"]), cell, checks["task_identity"], ctx, False, unsigned)
         else:
             env = specmod.worker_env(spec, cell, auth)
-            envcheck.own_compose(spec, cell, env)
+            compose_name.own(spec, cell, env, doctor_compose.project(tmp))
             owncopy.own_env(spec, ws, env, True, auth.unset())
             add_group(envcheck.command_env(env, auth.unset(), "doctor", spec), cell,
                       checks["task_identity"], elsewhere=elsewhere)
@@ -1154,7 +1154,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
                 if differs:
                     print("    WARNING this differs from the worker's tool shell identity: verify and teardown act as a "
                           "different identity than the agent and may not see what it created")
-        here, executor, late = spec["preflight"], None, []
+        here, late = spec["preflight"], []
         if group["ctx"]:
             if group["container"]:
                 for i, cmd in enumerate(here):
@@ -1164,14 +1164,19 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
                         late.append("an earlier preflight runs inside the container first" if any(map(inside, here[:i])) else "")
                 here = [cmd for cmd in here if not inside(cmd)]
 
-            def executor(cmd, group=group, ws=ws):
-                if inside(cmd):
-                    return run_shell(cmd["run"], ws, timeout=cmd["timeout"], env=group["env"])
-                return context_shell(cmd["run"], group["ctx"], timeout=cmd["timeout"], location="host")
-        started = now()
+        def executor(cmd, group=group, ws=ws):
+            if not group["ctx"] or inside(cmd):
+                return run_shell(cmd["run"], ws, timeout=cmd["timeout"], env=group["env"])
+            return context_shell(cmd["run"], group["ctx"], timeout=cmd["timeout"], location="host")
+        started, cut = now(), True
         try:
             records = envcheck.run_preflight(here, ws, group["env"], executor=executor)
+            cut = any(rec["timed_out"] for rec in records)
         finally:   # also when Ctrl-C cuts it: the command may have written by then
+            problem, left = doctor_compose.remove(here, tmp, cut, executor)
+            if problem:
+                print(f"    FAILED docker compose: {problem}" if left else f"    WARNING {problem}")
+            ok &= not left
             inputfiles.note_preflights(spec, started, now())
         for i, rec in enumerate(records):
             before = group["before"] if rec.get("location") != "host" else late[i] if late else ""

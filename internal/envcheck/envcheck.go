@@ -347,17 +347,12 @@ func copyFile(src, dst string, st os.FileInfo) error {
 	return os.Chtimes(dst, st.ModTime(), st.ModTime())
 }
 
-// OwnCompose is spec.OwnCompose for doctor. The name is the same each time: a preflight finds what it left.
-func OwnCompose(sp, cell M, env map[string]string) {
-	spec.OwnCompose(sp, cell, env, "ajx-doctor-"+util.Sha256Bytes([]byte(spec.Resolve(util.S(sp["path"]))))[:8])
-}
-
 // PlaceholderCtx is a full run ctx for doctor/validate, pointing at scratch
 // dirs instead of a run. Set Go on the result for cancellation.
 func PlaceholderCtx(sp, cell M, auth plugin.Auth, runner plugin.Runner, tmp string) *plugin.Ctx {
 	env := spec.WorkerEnv(sp, cell, auth)
 	env[RunTokenVar] = "doctor"
-	OwnCompose(sp, cell, env)
+	spec.OwnCompose(sp, cell, env, DoctorProject(tmp))
 	var unset []string
 	if auth != nil {
 		unset = append(unset, auth.Unset()...)
