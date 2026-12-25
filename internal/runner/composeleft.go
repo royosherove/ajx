@@ -186,11 +186,11 @@ func (r *Run) composeLeft(ctx *plugin.Ctx) (left string, answered bool) {
 	return "", true
 }
 
-// olderCompose: an older ajx began this attempt, and its cleanup speaks of compose. Its commands had
-// no spec.OwnCompose, so their project can have had another name.
+// olderCompose: an older ajx began this attempt. Its commands had no spec.OwnCompose, so their project
+// can have had another name.
 func (r *Run) olderCompose() bool {
 	_, known := r.State["compose_project"]
-	return !known && r.trialSays(saysCompose, "teardown") && r.Ctx().Env[spec.ComposeName] == strings.ToLower(filepath.Base(util.S(r.paths()["workspace"])))
+	return !known && r.Ctx().Env[spec.ComposeName] == strings.ToLower(filepath.Base(util.S(r.paths()["workspace"])))
 }
 
 func hasComposeFile(folder string) bool {

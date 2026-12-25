@@ -2583,6 +2583,8 @@ class Run(held_sign_in.Holder):
         self._check_leftovers = []
         ctx = {**self.ctx(), "left_running": self._check_leftovers}
         ctx["check_env"] = {**(ctx.get("check_env") or {}), check_truth.CHECK_MARK: self.state.get("run_token") or ""}
+        if compose_left.older(self, ctx):   # what the worker of an older ajx started has the other name
+            ctx["check_env"].pop(compose_name.NAME, None)
         self._checks_ran = True
         if self.environment_profile:  # the worker was there, and git would start what it left in its repository
             try:
@@ -3344,7 +3346,7 @@ class Run(held_sign_in.Holder):
                 self.log(f"[{self.run_id}] teardown is confirmed: no command ran again")
                 return
             first_place.never_in_reports(self, first_place.cleans_with_command(self))
-            if compose_left.older(self, ctx):
+            if compose_left.older(self, ctx) and compose_left.trial_says(self, compose_left.SAYS_COMPOSE, "teardown"):
                 self.log(f"[{self.run_id}] WARNING an older ajx began this attempt without a docker compose project of its own. This cleanup uses its own, so "
                          "what was made can be left under the name that your files or your shell give: look with `docker compose ls -a` and `docker volume ls`")
             with first_place.noted(self):

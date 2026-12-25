@@ -1490,6 +1490,9 @@ func (r *Run) stageVerify() (err error) {
 	}
 	defer r.inFirstPlace()()
 	ctx.CheckEnv = util.MergeEnv(ctx.CheckEnv, map[string]string{util.CheckMark: util.S(r.State["run_token"])})
+	if r.olderCompose() { // what the worker of an older ajx started has the other name
+		delete(ctx.CheckEnv, spec.ComposeName)
+	}
 	r.checksRan = true
 	if mr := r.managed(); r.EnvironmentProfile != nil && mr != nil {
 		// The worker was there, and git would start what it left in its repository.
@@ -1810,7 +1813,7 @@ func (r *Run) stageTeardown() error {
 			return err
 		}
 		defer r.inFirstPlace()()
-		if r.olderCompose() {
+		if r.olderCompose() && r.trialSays(saysCompose, "teardown") {
 			r.Log(fmt.Sprintf("[%s] WARNING an older ajx began this attempt without a docker compose project of its own. This cleanup uses its own, so what "+
 				"was made can be left under the name that your files or your shell give: look with `docker compose ls -a` and `docker volume ls`", r.RunID))
 		}

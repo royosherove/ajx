@@ -397,11 +397,13 @@ the attempt's first workspace folder: the name that compose takes there when not
   right in it; it does not see a compose file deeper down, or one that the worker makes. Set
   `COMPOSE_PROJECT_NAME = ""` in `[env]`, and compose takes the name from each folder or file again: a project of yours with
   that same name is then in reach of a cleanup.
-- `-p`, a `container_name:` and a volume with a fixed `name:` are not changed by this.
+- A command can still leave the name behind: `-p`, `sudo docker compose` (`sudo` drops variables; write `sudo -E`), and
+  a script or Makefile that exports another one. A `container_name:` and a volume with a fixed `name:` are not changed either.
+- While your own stack runs, a stack of the attempt cannot take the same port of this machine.
 - A full path in the `COMPOSE_FILE` of your shell that leads out of the starting files gets a warning: compose
   takes that file, and the folders that it names, in the attempt's project.
 - An attempt that an older AJX began had no such name. Its cleanup runs with it now, so it cannot take
-  your project, and says that things can be left under the other name.
+  your project, and says that things can be left under the other name; its checks look where its worker worked.
 
 ## Decode captured process output
 
