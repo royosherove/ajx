@@ -546,8 +546,11 @@ func doctorCodexSignIns(sp util.M, r *report) {
 // (spec.RootInside). A run makes them in trial.workspace_root, so TMPDIR is no fault.
 func doctorScratch(sp util.M) (string, error) {
 	var refused error
-	for _, parent := range []string{"", "/tmp", "/var/tmp"} {
+	for _, parent := range []string{"", "/tmp", "/var/tmp", util.S(util.Get(sp, "trial", "workspace_root"))} {
 		tmp, err := os.MkdirTemp(parent, "ajx-doctor-")
+		if err != nil && refused != nil {
+			continue // not a place for it, or not there yet
+		}
 		if err != nil {
 			return "", err
 		}

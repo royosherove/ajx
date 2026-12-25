@@ -95,7 +95,7 @@ func CheckStart(sp M, o MatrixOpts) error {
 	begins := false
 	for _, it := range plan {
 		id := util.Str(it.Cell["id"])
-		state := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", fmt.Sprintf("%s-r%d", id, it.Rep), "state.json"))
+		state := savedState(sp, fmt.Sprintf("%s-r%d", id, it.Rep))
 		prepare := util.S(util.Get(state, "stages", "prepare", "status"))
 		if hasBegun(sp, state) {
 			continue
@@ -125,6 +125,16 @@ func CheckStart(sp M, o MatrixOpts) error {
 	return nil
 }
 
+// savedState is the record of an attempt, with the [[setup]] that an older ajx did not note.
+func savedState(sp M, id string) M {
+	dir := filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", id)
+	state := util.ReadMap(filepath.Join(dir, "state.json"))
+	if util.OlderSetupBegan(state, sp, dir) {
+		state["setup_started"] = true
+	}
+	return state
+}
+
 // hasBegun: the worker, the setup or the environment profile of the attempt began.
 // One that was cut before that is prepared again, in a new folder (Run.skip).
 func hasBegun(sp, state M) bool {
@@ -138,7 +148,7 @@ func hasBegun(sp, state M) bool {
 func preparedInside(sp M, plan []spec.PlanItem) (stops, warnings []string) {
 	for _, it := range plan {
 		id := fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep)
-		state := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", id, "state.json"))
+		state := savedState(sp, id)
 		if util.S(util.Get(state, "stages", "prepare", "status")) != "done" || hasBegun(sp, state) {
 			continue
 		}
@@ -166,7 +176,7 @@ func RootProblem(sp M, plan []spec.PlanItem) string {
 	running := ""
 	for _, it := range plan {
 		id := fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep)
-		state := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", id, "state.json"))
+		state := savedState(sp, id)
 		if !hasBegun(sp, state) {
 			if util.S(util.Get(state, "stages", "prepare", "status")) != "done" {
 				fresh = append(fresh, it.Cell)

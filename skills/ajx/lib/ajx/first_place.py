@@ -100,7 +100,7 @@ def owed(run, stages):
 def _move(run):
     """The first way on, when nothing but files that can be moved stops the commands."""
     files = around(run).movable
-    return f" Move {files} away and run the same command again, and it goes on. If it stays there:" if files else ""
+    return f" Move {files} away and run the same command again. If it stays there:" if files else ""
 
 
 def put_back(run, stages):
@@ -274,6 +274,6 @@ def noted(run):
 
 def never_in_reports(run, commands):
     """The last guard: a stage that would run a command of the trial in the reports, or in the person's project."""
-    if commands and not run.first_place and (saved_apart(run) or in_project(run)):
+    if commands and (not run.first_place and saved_apart(run) or in_project(run)):
         raise specmod.SpecError(put_back(run, ("verify", "teardown"))[0]
                                 or "no command of the trial runs there; run the same command again")

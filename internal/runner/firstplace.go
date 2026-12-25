@@ -117,7 +117,7 @@ func (r *Run) owed(stages []string) (asks, cleans bool) {
 // move is the first way on, when nothing but files that can be moved stops the commands.
 func (r *Run) move() string {
 	if files := r.around().Movable(); files != "" {
-		return " Move " + files + " away and run the same command again, and it goes on. If it stays there:"
+		return " Move " + files + " away and run the same command again. If it stays there:"
 	}
 	return ""
 }
@@ -314,7 +314,7 @@ func (r *Run) inFirstPlace() (ended func()) {
 // neverInReports is the last guard: a stage that would run a command of the trial in the
 // reports, or in the person's project.
 func (r *Run) neverInReports(commands bool) error {
-	if commands && r.firstPlace == "" && (r.savedApart() || r.inProject() != "") {
+	if commands && (r.firstPlace == "" && r.savedApart() || r.inProject() != "") {
 		if why, _, _ := r.putBack([]string{"verify", "teardown"}); why != "" {
 			return spec.Errorf("%s", why)
 		}

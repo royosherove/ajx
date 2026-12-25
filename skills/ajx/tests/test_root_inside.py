@@ -82,6 +82,21 @@ class RootInsideTests(unittest.TestCase):
                              ({"environment_contract_sha256": "x", "setup_started": False}, True)):
             self.assertEqual(bool(runner._has_begun({"setup": [{}]}, state, "interrupted", None)), begun, state)
 
+    def test_the_refusal_names_an_attempt_that_an_older_ajx_cut_in_setup(self):
+        """With a changed trial file it could not be ended any more. The Go suite has the same test."""
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp).resolve()
+            self.put(top / "compose.yml", "services: {}\n")
+            self.put(top / "task-prompt.md", "x\n")
+            self.put(top / "trial.toml", (
+                f'[trial]\nid = "t"\nproduct = "p"\noutput_dir = "own"\nrepetitions = 2\nworkspace_root = "{top}/ws"\n[task]\nprompt_file = '
+                '"task-prompt.md"\n[[setup]]\nrun = "true"\n[[cells]]\nid = "a"\nharness = "claude-code"\n'))
+            self.put(top / "own/runs/a-r1/state.json", '{"stages": {"prepare": {"status": "running"}}, "owned_paths": []}')
+            spec = specmod.load(top / "trial.toml")
+            said = runner.root_problem(spec, specmod.run_plan(spec))
+            self.assertIn(str(top / "compose.yml"), said)
+            self.assertIn("finish what was begun (a-r1)", said)
+
 
 if __name__ == "__main__":
     unittest.main()

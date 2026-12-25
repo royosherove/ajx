@@ -796,6 +796,9 @@ func (r *Run) stagePrepare() error {
 	if r.EnvironmentProfile == nil && r.Runner.Name() == "local" && !r.Harness.Available() {
 		return runtimeErr("harness binary %s not found on PATH", binaryRepr(r.Harness))
 	}
+	if inside := spec.RootInside(r.Spec, r.Cell); inside != "" { // it can have come while other attempts ran
+		return spec.Errorf("%s", inside)
+	}
 	root := util.S(util.Get(r.Spec, "trial", "workspace_root"))
 	if err := util.AgentFolders(root, nil); err != nil {
 		return err

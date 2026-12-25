@@ -213,7 +213,15 @@ func TestParityComposeFileThatCameLater(t *testing.T) {
 				t.Errorf("%s %v: with the file away: exit %d\n%s", which, stages, r.code, r.stdout+r.stderr)
 			}
 		}
-		dir := printedTrial(t, above+"; echo 'services: {}' > compose.yml", "touch HERE/checked", "touch HERE/cleaned", "")
+		// the second attempt is asked again right before it begins
+		dir := printedTrial(t, above, "true", "true", "[[setup]]\nrun = \"echo x >> HERE/setups\"\n")
+		data, _ := os.ReadFile(dir + "trial.toml")
+		put(t, dir+"trial.toml", strings.Replace(string(data), "timeout_seconds", "repetitions = 2\ntimeout_seconds", 1))
+		r := runCLI(t, which, dir, "run", dir+"trial.toml", "--no-synthesis")
+		if setups, _ := os.ReadFile(dir + "setups"); string(setups) != "x\n" || !strings.Contains(r.stdout, "[a-r2] prepare failed: trial.workspace_root") {
+			t.Errorf("%s: two attempts: setups %q\n%s", which, setups, r.stdout+r.stderr)
+		}
+		dir = printedTrial(t, above+"; echo 'services: {}' > compose.yml", "touch HERE/checked", "touch HERE/cleaned", "")
 		if r := runCLI(t, which, dir, "run", dir+"trial.toml", "--no-synthesis"); !here(dir+"checked") || !here(dir+"cleaned") {
 			t.Errorf("%s: a compose file of its own: exit %d\n%s", which, r.code, r.stdout+r.stderr)
 		}
