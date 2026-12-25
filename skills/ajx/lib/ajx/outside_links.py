@@ -15,13 +15,17 @@ from .waysback import PAST_FILES
 
 _PROGRAMS = ("bin", "Scripts", "include")   # of a Python environment: links to its Python
 _CACHES = re.compile(r"(?:^|/)(?:\.vite|\.parcel-cache|\.coverage)\Z")   # more than PAST_FILES
+_PYTHON = re.compile(r"(?:^|/)(?:bin|Scripts|include)/python[^/]*\Z")
+_IN_GIT = re.compile(r"120000 (?:blob )?([0-9a-f]+)[^\t]*\t(.+)\Z", re.S)   # of ls-files and ls-tree
 _NAMED = 3   # so many are named, the rest is counted
+_BRANCHES = 200   # the newest, of the local ones and of the remote ones: under 1 s where each has 300 files of its own
 
 
 class _LinksOut:
-    """found: (name, path, real), each has a copy of a place outside. full: with a full path, wherever it leads."""
+    """found: (name, path, real), each has a copy of a place outside. repos: (name, path) of the folders
+    with a repository that the workspace has a copy of."""
     def __init__(self, spec):
-        self.found, self.full, self.open = [], [], set()
+        self.found, self.repos, self.open = [], [], set()
         if fixture := spec["task"].get("fixture_dir"):
             self.fixture, self.leave_out = os.path.realpath(fixture), specmod.fixture_leaves_out(spec)
             self.look(self.fixture, "", "")
@@ -36,6 +40,8 @@ class _LinksOut:
         for entry in _entries(folder):   # the copy reports what it cannot read
             name = os.path.join(rel, entry)
             path = os.path.join(folder, entry)
+            if entry == ".git" and not self.leave_out(folder, [entry]):
+                self.repos.append((rel, folder))
             if entry == ".git" or env and entry in _PROGRAMS or self.leave_out(folder, [entry]):
                 continue
             if not os.path.islink(path):
@@ -45,8 +51,6 @@ class _LinksOut:
             if not os.path.isdir(path) and not os.path.isfile(path):
                 continue
             to, step = os.path.realpath(path), os.readlink(path)
-            if os.path.isabs(step):
-                self.full.append((name, path, to))
             if self.stays(path, to, os.path.normpath(os.path.join(real, step)), linked):
                 continue
             self.found.append((name, path, to))
@@ -59,17 +63,6 @@ class _LinksOut:
         within = lambda place: _inside(place, self.fixture) or bool(linked) and _inside(place, linked)  # noqa: E731
         near = os.path.join(os.path.realpath(os.path.dirname(step)), os.path.basename(step))
         return within(to) or not is_venv(path) and any(within(p) and os.path.exists(p) and os.path.samefile(p, path) for p in (near, step))
-
-    def repository_of(self, folder):
-        """The folder of the repository that the workspace's copy of folder is in, "" for none: one around the project, or
-        around what a link leads to, was not copied."""
-        while _inside(folder, self.fixture):
-            if os.path.lexists(os.path.join(folder, ".git")):
-                return folder
-            if os.path.islink(folder):
-                break
-            folder = os.path.dirname(folder)
-        return ""
 
     def together(self):
         """The links that lead to one place, or into it, the outermost first."""
@@ -100,36 +93,81 @@ def _first_of(items):
 
 def warnings(spec):
     """For validate, doctor and a run before its worker starts."""
-    links, shared, tracked, asked = _LinksOut(spec), [], [], {}
+    links, shared, tracked = _LinksOut(spec), [], []
     for first, *others in links.together():
         group = [first, *others]
         # A link to a Python environment is a copy in any case, and a program can need what lies beside it.
         cure = "" if any(is_venv(path) or os.path.isfile(path) and os.stat(path).st_mode & 0o111 for _, path, _ in group) else " To have one, put that place in the project and let the links lead to it there."
         shared.append(f"starting files: links lead to one place outside your project ({first[2]}): {', '.join(_first_of([link[0] for link in group]))}. "
                       f"Each gets its own copy in the workspace: what is changed through one is not seen through the other.{cure}")
-    for name, path, _ in links.full:
-        top = links.repository_of(os.path.dirname(path))
-        if not top or not os.access(path, os.W_OK):   # the worker cannot change it either
-            continue
-        if top not in asked:
-            asked[top] = _links_in_git(top)
-        if os.path.relpath(path, top) not in asked[top]:
-            continue
-        tracked.append(f"starting files: git tracks the link {name} with a full path ({os.readlink(path)}). In the workspace it leads to a copy, but after `git reset --hard` or `git checkout .` in it "
-                       "the link leads to your own files, and the worker can change them. Make it a relative link and commit that, or take it out of git.")
+    for rel, top in links.repos:
+        told = set()
+        for name, text, branch in _full_links_in_git(top):
+            if name in told or not (os.path.isdir(text) or os.path.isfile(text)) or not os.access(text, os.W_OK) or _PYTHON.search(name):
+                continue   # not W_OK: the worker cannot change it either
+            told.add(name)
+            path = os.path.join(top, name)
+            when = "In the workspace it leads to a copy, but after `git reset --hard` or `git checkout .` in it"
+            if branch:
+                when = f"It is on the branch {branch}: after `git checkout` or `git merge` of that branch in the workspace"
+            elif not os.path.islink(path) or os.readlink(path) != text:
+                when = "Your folder does not have it now, but after `git reset --hard` or `git checkout .` in the workspace"
+            tracked.append(f"starting files: git tracks the link {os.path.join(rel, name)} with a full path ({text}). {when} the link leads to your own files, "
+                           "and the worker can change them. Make it a relative link and commit that, or take it out of git.")
     return [text if i < _NAMED else f"starting files: {text} of these links" for kind in (shared, tracked) for i, text in enumerate(_first_of(kind))]
 
 
-def _links_in_git(top):
-    """The links that git tracks in the repository at top, by their names there."""
+def _full_links_in_git(top):
+    """The links with a full path that the index of the repository at top holds, then those of its branches: (name, text,
+    branch). Tags, the stash and older commits are not looked at."""
+    found, branches, pairs, last = [], {}, "", ""   # found: with the object that holds the text
+
+    def add(listed, branch):
+        found.extend((m[2], m[1], branch) for m in map(_IN_GIT.match, listed.split("\0")) if m)
+    add(_ask_git(top, "", "ls-files", "-s", "-z"), "")
+    for where in ("refs/heads", "refs/remotes"):
+        for line in _ask_git(top, "", "for-each-ref", "--sort=-committerdate", f"--count={_BRANCHES}", "--format=%(tree) %(refname:lstrip=2)", where).split("\n"):
+            tree, _, name = line.partition(" ")
+            if not tree or tree in branches:
+                continue
+            branches[tree] = name
+            if last:
+                pairs += f"{last} {tree}\n"
+            else:
+                add(_ask_git(top, "", "ls-tree", "-r", "-z", tree), name)
+            last = tree
+    if pairs:   # what each has that the one before it has not: one quick command for all
+        parts, name = _ask_git(top, pairs, "diff-tree", "--stdin", "-r", "-z", "--no-renames").split("\0"), ""
+        for start, path in zip(parts[::2], parts[1::2]):
+            *begun, about = start.split("\n")   # the pairs that begin here, and what changed
+            if begun:
+                name = branches.get(begun[-1].partition(" ")[2], "")
+            about = about.split()
+            if len(about) == 5 and about[1] == "120000":
+                add(f"120000 {about[3]}\t{path}", name)
+    if not found:
+        return []
+    texts, out = os.fsencode(_ask_git(top, "".join(f"{link[1]}\n" for link in found), "cat-file", "--batch")), []
+    for name, _, branch in found:
+        about, _, texts = texts.partition(b"\n")
+        about = about.split()
+        if len(about) == 3 and int(about[2]) < len(texts):   # else git does not have it here
+            text, texts = os.fsdecode(texts[:int(about[2])]), texts[int(about[2]) + 1:]
+            if os.path.isabs(text):
+                out.append((name, text, branch))
+    return out
+
+
+def _ask_git(top, given, *args):
+    """What a git command that only reads prints in the repository at top. It fetches nothing for a partial clone."""
     env = {k: v for k, v in os.environ.items() if not re.fullmatch("GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)", k)}   # a hook's
     try:
-        listed = subprocess.run(["git", "-c", "core.fsmonitor=false", "ls-files", "-s", "-z"], cwd=top, env=env,
-                                stdin=subprocess.DEVNULL, capture_output=True, timeout=20).stdout
-    except (OSError, subprocess.SubprocessError):
-        return set()
-    lines = (os.fsdecode(line).partition("\t") for line in listed.split(b"\0"))
-    return {name for about, _, name in lines if about.startswith("120000 ")}
+        return os.fsdecode(subprocess.run(["git", "-c", "core.fsmonitor=false", *args], cwd=top,
+                                          env={**env, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none", "GIT_CEILING_DIRECTORIES": os.path.dirname(top)}, input=given.encode(), capture_output=True, timeout=20).stdout)
+    except subprocess.TimeoutExpired as slow:
+        return os.fsdecode(slow.stdout or b"")
+    except OSError:
+        return ""
 
 
 def link_copies(spec):

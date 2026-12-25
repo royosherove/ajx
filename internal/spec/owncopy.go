@@ -267,10 +267,7 @@ func (c ownCopy) gitFile(src, dst string) error {
 			return gitInside(copied, dst)
 		}
 	}
-	common := gitdir
-	if text, err := os.ReadFile(filepath.Join(gitdir, "commondir")); err == nil {
-		common = resolveFrom(gitdir, strings.TrimSpace(string(text)))
-	}
+	common := gitCommon(gitdir)
 	if err := os.Remove(file); err != nil {
 		return err
 	}
@@ -303,6 +300,31 @@ func (c ownCopy) gitFile(src, dst string) error {
 		}
 	}
 	return c.settleGit(common, base, worktree, true)
+}
+
+// gitCommon is the repository that the worktree's own folder gitdir belongs to; any other is its own.
+func gitCommon(gitdir string) string {
+	if text, err := os.ReadFile(filepath.Join(gitdir, "commondir")); err == nil {
+		return resolveFrom(gitdir, strings.TrimSpace(string(text)))
+	}
+	return gitdir
+}
+
+// checkoutOf is the folder around place that the repository src has its files in, a worktree's too; "" for none.
+func checkoutOf(place, src string) string {
+	for top := place; top != filepath.Dir(top); top = filepath.Dir(top) {
+		repo := filepath.Join(top, ".git")
+		if text, err := os.ReadFile(repo); err == nil {
+			repo = resolveFrom(top, strings.TrimSpace(strings.TrimPrefix(string(text), "gitdir:")))
+		}
+		if isDir(repo) {
+			if gitCommon(Resolve(repo)) == gitCommon(src) {
+				return top
+			}
+			break
+		}
+	}
+	return ""
 }
 
 func resolveFrom(dir, path string) string {
@@ -359,6 +381,7 @@ func copyRepo(common, gitdir, base, file string, leaveOut func(rel string) bool)
 
 var (
 	gitSection = regexp.MustCompile(`(?m)^\x{FEFF}?[ \t]*\[([^\]\n]*)\]`)
+	gitInclude = regexp.MustCompile(`(?im)^[ \t]*(?:\[include[^\]\n]*\][ \t]*)?path[ \t]*=[ \t]*"?([^"\r\n]+?)"?[ \t\r]*$`)
 	gitCore    = regexp.MustCompile(`(?im)^(\x{FEFF}?[ \t]*(?:\[[^\]\n]*\][ \t]*)?)(worktree|bare|hooksPath)[ \t]*(?:=((?:\\\r?\n|\\.|[^\\\n])*))?$`)
 )
 
@@ -388,13 +411,19 @@ func settleCore(text string, change func(key, value string) string) string {
 // than src has in the fixture, and its files are in worktree (seen from dst). Where no setting leads elsewhere, as in
 // a normal clone, nothing is written.
 func (c ownCopy) settleGit(src, dst, worktree string, moved bool) error {
-	for _, name := range []string{"config", "config.worktree"} {
-		path := filepath.Join(dst, name)
+	names := []string{"config", "config.worktree"}
+	for i := 0; i < len(names); i++ {
+		path := filepath.Join(dst, names[i])
 		text, err := os.ReadFile(path)
 		if os.IsNotExist(err) {
 			continue
 		} else if err != nil {
 			return err
+		}
+		for _, m := range gitInclude.FindAllStringSubmatch(string(text), -1) { // a file beside it that it takes settings from
+			if more := filepath.Clean(m[1]); filepath.IsLocal(more) && isFile(filepath.Join(dst, more)) && !util.Contains(names, more) {
+				names = append(names, more)
+			}
 		}
 		settled := settleCore(string(text), func(key, value string) string {
 			if key == "bare" {
@@ -406,6 +435,9 @@ func (c ownCopy) settleGit(src, dst, worktree string, moved bool) error {
 			value = strings.Trim(value, `"`)
 			place := filepath.Clean(value)
 			if key == "hookspath" {
+				if home, err := os.UserHomeDir(); err == nil && strings.HasPrefix(value, "~/") {
+					place = filepath.Join(home, value[2:])
+				}
 				if !filepath.IsAbs(place) {
 					return ""
 				}
@@ -414,6 +446,12 @@ func (c ownCopy) settleGit(src, dst, worktree string, moved bool) error {
 						return filepath.Join(dst, strings.TrimPrefix(place, src))
 					} else if inside(place, c.fixture) {
 						return filepath.Join(c.workspace, strings.TrimPrefix(place, c.fixture))
+					} else if top := checkoutOf(place, src); top != "" { // the main checkout, seen from a worktree
+						files := ".."
+						if moved {
+							files = worktree
+						}
+						return filepath.Join(dst, files, strings.TrimPrefix(place, top))
 					}
 				}
 				return ""

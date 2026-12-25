@@ -134,9 +134,7 @@ class _OwnCopy:
             if os.path.isdir(copied):
                 _git_inside(copied, dst)
                 return
-        common = gitdir
-        if os.path.isfile(f"{gitdir}/commondir"):
-            common = _resolve_from(gitdir, _read(f"{gitdir}/commondir").strip())
+        common = _git_common(gitdir)
         os.remove(file)
         if common == gitdir:  # a submodule, or `git init --separate-git-dir`
             # Submodules are copied where they are checked out.
@@ -160,17 +158,23 @@ class _OwnCopy:
         in the workspace, and an object store it borrows from is still found. moved: dst has another place in the
         workspace than src has in the fixture, and its files are in worktree (seen from dst). Where no setting
         leads elsewhere, as in a normal clone, nothing is written."""
-        for name in ("config", "config.worktree"):
+        names = ["config", "config.worktree"]
+        for name in names:   # and the files beside them that they take settings from
             path = os.path.join(dst, name)
             if not os.path.exists(path):
                 continue
             text = _read(path)
+            for more in map(os.path.normpath, _INCLUDE.findall(text)):
+                if more not in names and not os.path.isabs(more) and not more.startswith("..") and os.path.isfile(os.path.join(dst, more)):
+                    names.append(more)
 
             def change(key, value):
                 if key == "bare":
                     return "false" if moved and value.lower() != "false" else None
                 value = value.strip('"')
                 if key == "hookspath":
+                    if value.startswith("~/"):
+                        value = os.path.expanduser(value)
                     if not os.path.isabs(value):
                         return None
                     for place in (os.path.normpath(value), os.path.realpath(value)):  # it, or the way to it, may be a link
@@ -178,6 +182,8 @@ class _OwnCopy:
                             return dst + place[len(src):]
                         if _inside(place, self.fixture):
                             return self.workspace + place[len(self.fixture):]
+                        if top := _checkout_of(place, src):   # the main checkout, seen from a worktree
+                            return os.path.normpath(os.path.join(dst, worktree if moved else "..")) + place[len(top):]
                     return None
                 place, to = os.path.normpath(os.path.join(dst, value)), worktree
                 if not moved:
@@ -456,8 +462,27 @@ def is_venv(folder):
 
 
 _SECTION = re.compile(r"^\ufeff?[ \t]*\[([^\]\n]*)\]", re.M)
+_INCLUDE = re.compile(r'^[ \t]*(?:\[include[^\]\n]*\][ \t]*)?path[ \t]*=[ \t]*"?([^"\r\n]+?)"?[ \t\r]*$', re.I | re.M)
 _CORE = re.compile(r"^(\ufeff?[ \t]*(?:\[[^\]\n]*\][ \t]*)?)(worktree|bare|hooksPath)[ \t]*(?:=((?:\\\r?\n|\\.|[^\\\n])*))?$",
                    re.I | re.M | re.A)
+
+
+def _git_common(gitdir):
+    """The repository that the worktree's own folder gitdir belongs to; any other is its own."""
+    return _resolve_from(gitdir, _read(f"{gitdir}/commondir").strip()) if os.path.isfile(f"{gitdir}/commondir") else gitdir
+
+
+def _checkout_of(place, src):
+    """The folder around place that the repository src has its files in, a worktree's too; "" for none."""
+    top = place
+    while top != os.path.dirname(top):
+        repo = os.path.join(top, ".git")
+        if os.path.isfile(repo):
+            repo = _resolve_from(top, _read(repo).removeprefix("gitdir:").strip())
+        if os.path.isdir(repo):
+            return top if _git_common(os.path.realpath(repo)) == _git_common(src) else ""
+        top = os.path.dirname(top)
+    return ""
 
 
 def _settle_core(text, change):

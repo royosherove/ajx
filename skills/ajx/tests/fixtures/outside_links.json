@@ -128,6 +128,52 @@
    "outcome": "succeeded"
   },
   {
+   "name": "a tracked link with a full path that is not in the folder now",
+   "make": "mkdir proj lib && echo 1 > lib/f && cd proj && git init -q -b main && echo a > a && git add . && git commit -qm i && ln -s \"${PWD%/proj}/lib\" l && git add . && git commit -qm l && rm l",
+   "setup": "true",
+   "worker": "git checkout -q . && test -L l",
+   "check": "test -e l/f",
+   "warn": [
+    "git tracks the link l with a full path ("
+   ],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "a link with a full path on another branch only",
+   "make": "mkdir proj lib && echo 1 > lib/f && cd proj && git init -q -b main && echo a > a && git add . && git commit -qm i && git branch before && git checkout -q -b other && ln -s \"${PWD%/proj}/lib\" l && git add . && git commit -qm l && git checkout -q -b later main && echo b > b && git add . && git commit -qm b && git checkout -q main",
+   "setup": "true",
+   "worker": "git merge -q other && test -L l",
+   "check": "test -e l/f",
+   "warn": [
+    "It is on the branch other: "
+   ],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "a link with a full path on a remote branch only",
+   "make": "mkdir proj lib && echo 1 > lib/f && cd proj && git init -q -b main && echo a > a && git add . && git commit -qm i && ln -s \"${PWD%/proj}/lib\" l && git add . && git commit -qm l && git update-ref refs/remotes/origin/far HEAD && git reset -q --hard HEAD~1",
+   "setup": "true",
+   "worker": "git checkout -q far -- 2>/dev/null || git checkout -q origin/far && test -L l",
+   "check": "test -e l/f",
+   "warn": [
+    "It is on the branch origin/far: "
+   ],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
+   "name": "links on another branch that lead to nothing of the person",
+   "make": "mkdir proj lib && echo 1 > lib/f && cd proj && git init -q -b main && echo a > a && git add . && git commit -qm i && git checkout -q -b other && mkdir .venv .venv/bin && echo home=/ > .venv/pyvenv.cfg && echo x > ../py && ln -s \"${PWD%/proj}/py\" .venv/bin/python3 && ln -s /nowhere/f gone && ln -s ../lib rel && ln -s /dev/null null && git add . && git commit -qm l && git mv rel rel2 && git commit -qm m && git checkout -q main",
+   "setup": "true",
+   "worker": "true",
+   "check": "true",
+   "warn": [],
+   "note": "",
+   "outcome": "succeeded"
+  },
+  {
    "name": "the place is in the project as the warning says",
    "make": "mkdir -p proj/a proj/b proj/lib && echo 1 > proj/lib/f && ln -s ../lib proj/a/l && ln -s ../lib proj/b/l",
    "setup": "true",
