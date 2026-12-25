@@ -91,6 +91,13 @@ class KnownValuesTest(unittest.TestCase):
         for case in table["cases"]:
             self.assertEqual(known_values.hide(case["text"]), case["want"], case["name"])
 
+    def test_a_password_with_an_at_sign_is_no_host_and_the_rest_of_the_address_stays(self):
+        password, rest = "P@" + "made0004.Up-of-no-use", "db.example" + ".org/acme/list.git"
+        known_values.note("A_URL", f"db://app:{password}@{rest}")
+        encoded = lambda text: base64.b64encode(text.encode()).decode()  # noqa: E731
+        self.assertEqual(known_values.hide(encoded(f"it is {password} now")), "aXQgaXMg<redacted>gbm93")
+        self.assertEqual(known_values.hide(encoded(f"see https://{rest} now")), encoded(f"see https://{rest} now"))
+
     def test_the_scan_for_sign_in_errors_hides_a_line_once(self):
         known_values.note("A_KEY", "CANARY-0001")
         scan = auth_lines.AuthScan()

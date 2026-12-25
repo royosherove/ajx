@@ -113,6 +113,7 @@ func NoteSecret(name, value string, least int) {
 
 var (
 	percentPair  = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+	structured   = regexp.MustCompile(`[\n"]|://`) // a file or an address
 	percentCode  = regexp.MustCompile(`%..`)
 	shellDoubled = regexp.MustCompile("[$\"`\\\\]")
 	shellEscaped = regexp.MustCompile(`[^A-Za-z0-9_@%+=:,./-]`)
@@ -149,17 +150,27 @@ func asciiOnly(text string) string {
 }
 
 // secretForms are the ways in which programs commonly print value, itself
-// included; without coded those that are no base64 or hex.
+// included; without coded those that can stand in base64 or hex: of a file or an
+// address only itself and as JSON.
 func secretForms(value string, coded bool) []string {
-	quoted := percent(value, "")
-	out := []string{value, quoted, percentCode.ReplaceAllStringFunc(quoted, strings.ToLower), strings.ReplaceAll(quoted, "%20", "+")}
-	for _, safe := range []string{"/", "!'()*", "$&+=:@", ";,/?:@&=+$!*'()#"} { // Python, JavaScript, Go, JavaScript for a whole url
-		out = append(out, percent(value, safe))
-	}
+	out := []string{value}
 	text := PyQuote(value)
 	text = text[1 : len(text)-1]
 	for _, t := range []string{text, asciiOnly(text)} {
 		out = append(out, t, strings.ReplaceAll(t, "/", `\/`), strings.NewReplacer("&", `\u0026`, "<", `\u003c`, ">", `\u003e`).Replace(t))
+	}
+	for _, line := range strings.FieldsFunc(value, func(r rune) bool { return r == '\n' || r == '\r' }) { // a key file, line by line
+		if line = strings.TrimSpace(line); RuneLen(line) >= 16 {
+			out = append(out, line)
+		}
+	}
+	if !coded && structured.MatchString(value) {
+		return slices.DeleteFunc(out, func(f string) bool { return RuneLen(f) < LongSecret })
+	}
+	quoted := percent(value, "")
+	out = append(out, quoted, percentCode.ReplaceAllStringFunc(quoted, strings.ToLower), strings.ReplaceAll(quoted, "%20", "+"))
+	for _, safe := range []string{"/", "!'()*", "$&+=:@", ";,/?:@&=+$!*'()#"} { // Python, JavaScript, Go, JavaScript for a whole url
+		out = append(out, percent(value, safe))
 	}
 	for _, q := range [][2]string{{"&quot;", "&#x27;"}, {"&#34;", "&#39;"}, {`"`, "'"}} {
 		out = append(out, strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, q[0], "'", q[1]).Replace(value))
@@ -171,11 +182,6 @@ func secretForms(value string, coded bool) []string {
 	out = append(out, strings.ReplaceAll(value, "'", `'\''`), strings.ReplaceAll(value, "'", `'"'"'`),
 		shellDoubled.ReplaceAllString(value, `\$0`), shellEscaped.ReplaceAllString(value, `\$0`),
 		bashEscaped.ReplaceAllString(value, `\$0`), repr)
-	for _, line := range strings.FieldsFunc(value, func(r rune) bool { return r == '\n' || r == '\r' }) { // a key file, line by line
-		if line = strings.TrimSpace(line); RuneLen(line) >= 16 {
-			out = append(out, line)
-		}
-	}
 	encodings := []*base64.Encoding{base64.StdEncoding, base64.URLEncoding}
 	if coded {
 		out = append(out, hex.EncodeToString([]byte(value)), strings.ToUpper(hex.EncodeToString([]byte(value))))
@@ -196,13 +202,7 @@ func secretForms(value string, coded bool) []string {
 			out = append(out, text[(before*8+5)/6:(before+len(value))*8/6])
 		}
 	}
-	kept := out[:0]
-	for _, f := range out {
-		if RuneLen(f) >= LongSecret {
-			kept = append(kept, f)
-		}
-	}
-	return kept
+	return slices.DeleteFunc(out, func(f string) bool { return RuneLen(f) < LongSecret })
 }
 
 // everydayWords can stand in a variable: hiding them blanks ordinary output and
@@ -232,8 +232,16 @@ func knownSecrets() (forms, short []string, plain map[string][]probe) {
 			for _, f := range secretForms(v, true) {
 				long[f] = true
 			}
-			for _, f := range secretForms(v, false) {
-				plain[f] = true
+			parts := []string{v}
+			for _, pattern := range signIn {
+				for _, m := range pattern.FindAllStringSubmatch(v, -1) {
+					parts = append(parts, m[1])
+				}
+			}
+			for _, part := range parts {
+				for _, f := range secretForms(part, false) {
+					plain[f] = true
+				}
 			}
 		}
 		lines := map[string]bool{}
@@ -294,15 +302,27 @@ func words(text string, short []string) (found []span) {
 	return found
 }
 
-// publicPart is what many values hold and what is no secret: harmless base64
-// holds it too. The BEGIN line and what each RSA key begins with, the header of a
-// JWT, a kind of key, the names and Google's addresses in a JSON file, a scheme and
-// a host. A part of a host with 12 characters or more can be a secret.
-const publicHost = `(?:[A-Za-z0-9-]{1,11}\.)+[A-Za-z]{2,11}(?::[0-9]{1,5})?`
+// publicHost is a host with a path of small letters. A part of a host with a
+// digit or a capital and more than 12 characters can be a secret, and so can what
+// stands before an "@".
+const publicHost = `(?:(?:[A-Za-z0-9-]{1,12}|[a-z-]{1,30}[0-9]{0,3})\.){1,9}[A-Za-z]{2,11}(?::[0-9]{1,5})?(?:\\?/[a-z_.-]{1,30}){0,9}/?`
 
-var publicPart = regexp.MustCompile(`-----(?:[A-Z0-9+]|\\? |%20)+-----|MII[A-Za-z0-9+/]{2,11}ANBgkqhkiG9w0BAQEFAA|^eyJ(?:hbGci|0eXAi|raWQi)[A-Za-z0-9_-]*\.` +
-	`|^sk-ant-[a-z]+[0-9]+-|https://[a-z0-9]{1,11}\.google(?:apis)?\.com/[a-z0-9/]{0,24}|[\s\v,{\\]*"[a-z_]{1,30}\\?"[\s\v\\]*:[\s\v\\]*"?` +
-	`|[a-z][a-z0-9+.-]{0,11}(?::|%3[Aa])(?:\\?/|%2[Ff]){2}(?:` + publicHost + `)?|(?:@|%40)` + publicHost)
+// publicParts are what many values hold and what is no secret: harmless base64
+// holds it too. The BEGIN line and what each RSA key begins with, the header of a
+// JWT, a kind of key, the names and Google's addresses in a JSON file, a scheme,
+// a host. signIn is that of an address, or its password, or a password in a JSON
+// file; they are looked for on their own too.
+var (
+	publicParts = []*regexp.Regexp{
+		regexp.MustCompile(`(-----(?:BEGIN|END)(?:[A-Z0-9+]|\\? |%20)+-----|MII[A-Za-z0-9+/]{2,11}ANBgkqhkiG9w0BAQEFAA|^eyJ(?:hbGci|0eXAi|raWQi)[A-Za-z0-9_-]*\.` +
+			`|^sk-ant-[a-z]+[0-9]+-|(?:^|\n)[A-Za-z_]{1,40}=|service_account|googleapis\.com|https://[a-z0-9]{1,11}\.google(?:apis)?\.com/[a-z0-9/]{0,24}` +
+			`|[\s\v,{\\]{0,40}"(?:[A-Za-z_.-]|x509){1,40}\\?"[\s\v\\]{0,9}:[\s\v\\]{0,9}"?|[a-z][a-z0-9+.-]{0,11}(?::|%3[Aa])(?:\\?/|%2[Ff]){2})`),
+		regexp.MustCompile(`(?:\\?/|%2[Ff]){2}(` + publicHost + `)(?:[^A-Za-z0-9@.-]|$)`),
+		regexp.MustCompile(`(?:/|%2[Ff])[^\s\v";]{0,400}((?:@|%40)` + publicHost + `)(?:[^A-Za-z0-9@.-]|$)`)}
+	signIn = []*regexp.Regexp{
+		regexp.MustCompile(`(?s)^[a-z][a-z0-9+.-]*://(?:[^:/@\s\v]*:)?(.{8,})@[^@]*$`),
+		regexp.MustCompile(`(?i)(?:pass|secret|token|key)[a-z_]{0,20}"[\s\v]{0,9}:[\s\v]{0,9}"([^"\\]{8,200})"`)}
+)
 
 // probe is a place in a value; counts has how many characters before each place
 // of it are no space and not public.
@@ -318,11 +338,20 @@ func probesOf(values map[string]bool) map[string][]probe {
 	out := map[string][]probe{}
 	for _, value := range SortedKeys(values) {
 		counts, seen := make([]int, len(value)+1), map[string]int{}
-		for i, c := range []byte(publicPart.ReplaceAllStringFunc(value, func(m string) string { return strings.Repeat(" ", len(m)) })) {
+		own := []byte(value)
+		for _, pattern := range publicParts {
+			for _, m := range pattern.FindAllStringSubmatchIndex(value, -1) {
+				copy(own[m[2]:m[3]], strings.Repeat(" ", m[3]-m[2]))
+			}
+		}
+		for i, c := range own {
 			counts[i+1] = counts[i]
 			if c != ' ' {
 				counts[i+1]++
 			}
+		}
+		if counts[len(value)] < 4 {
+			continue
 		}
 		public := counts[len(value)] < LongSecret // nothing much else in it: only the whole of it is looked for
 		for i := 0; i+4 <= len(value); i += 4 {

@@ -71,20 +71,23 @@ def note(name, value, least=1):
 
 
 def forms(value, coded=True):
-    """The ways in which programs commonly print `value`, itself included; without `coded` those that are no base64 or hex."""
+    """The ways in which programs commonly print `value`, itself included; without `coded` those that can stand in base64
+    or hex: of a file or an address only itself and as JSON."""
     raw = value.encode("utf-8", "surrogateescape")
-    quoted = urllib.parse.quote(raw, safe="")
-    out = {value, quoted, re.sub("%..", lambda m: m.group().lower(), quoted), quoted.replace("%20", "+"),
-           # Python, JavaScript, Go, JavaScript for a whole url
-           *(urllib.parse.quote(raw, safe=safe) for safe in ("/", "!'()*", "$&+=:@", ";,/?:@&=+$!*'()#"))}
+    out = {value} | {line.strip() for line in value.splitlines() if len(line.strip()) >= 16}   # a key file, line by line
     for text in (json.dumps(value)[1:-1], json.dumps(value, ensure_ascii=False)[1:-1]):
         out |= {text, text.replace("/", "\\/"), text.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")}
+    if not coded and re.search(r"[\n\"]|://", value):
+        return {f for f in out if len(f) >= LONG}
+    quoted = urllib.parse.quote(raw, safe="")
+    out |= {quoted, re.sub("%..", lambda m: m.group().lower(), quoted), quoted.replace("%20", "+"),
+            # Python, JavaScript, Go, JavaScript for a whole url
+            *(urllib.parse.quote(raw, safe=safe) for safe in ("/", "!'()*", "$&+=:@", ";,/?:@&=+$!*'()#"))}
     for double, single in (("&quot;", "&#x27;"), ("&#34;", "&#39;"), ('"', "'")):
         out.add(html.escape(value, quote=False).replace('"', double).replace("'", single))
     out |= {value.replace("'", "'\\''"), value.replace("'", "'\"'\"'"), re.sub(r'([$"`\\])', r"\\\1", value),
             re.sub(r"([^A-Za-z0-9_@%+=:,./-])", r"\\\1", value), re.sub(r"""([\s!"$&'()*,;<>?\[\\\]^`{|}])""", r"\\\1", value),
             repr(value)[1:-1]}
-    out |= {line.strip() for line in value.splitlines() if len(line.strip()) >= 16}   # a key file, line by line
     if coded:
         out |= {raw.hex(), raw.hex().upper()}
     for encode in (base64.standard_b64encode, base64.urlsafe_b64encode) if coded else ():
@@ -111,7 +114,7 @@ def _compiled():
             _ready = (order(found), order(v for v in _values if len(v) < LONG),
                       order({part.strip() for v in _values if len(v.splitlines()) > 1 for part in v.splitlines()
                              if len(part.strip()) >= 4}),
-                      _probes(as_bytes({f for v in _values if len(v) >= LONG for f in forms(v, coded=False)})),
+                      _probes(as_bytes({f for v in _values if len(v) >= LONG for part in (v, *(p for pattern in _SIGN_IN for p in pattern.findall(v))) for f in forms(part, coded=False)})),
                       as_bytes({v for v in _values if 4 <= len(v) < LONG}))   # "=x" stands in many a decoded byte
         return _ready
 
@@ -139,12 +142,18 @@ def _words(text, short):
 
 
 # What many values hold and what is no secret: harmless base64 holds it too. The BEGIN line and what each RSA key begins
-# with, the header of a JWT, a kind of key, the names and Google's addresses in a JSON file, a scheme and a host. A part of a
-# host with 12 characters or more can be a secret.
-_HOST = r"(?:[A-Za-z0-9-]{1,11}\.)+[A-Za-z]{2,11}(?::[0-9]{1,5})?"
-_PUBLIC = re.compile(r"-----(?:[A-Z0-9+]|\\? |%20)+-----|MII[A-Za-z0-9+/]{2,11}ANBgkqhkiG9w0BAQEFAA|^eyJ(?:hbGci|0eXAi|raWQi)[A-Za-z0-9_-]*\."
-                     r"|^sk-ant-[a-z]+[0-9]+-|https://[a-z0-9]{1,11}\.google(?:apis)?\.com/[a-z0-9/]{0,24}|[\s,{\\]*\"[a-z_]{1,30}\\?\"[\s\\]*:[\s\\]*\"?"
-                     r"|[a-z][a-z0-9+.-]{0,11}(?::|%3[Aa])(?:\\?/|%2[Ff]){2}(?:" + _HOST + r")?|(?:@|%40)" + _HOST, re.A)
+# with, the header of a JWT, a kind of key, the names and Google's addresses in a JSON file, a scheme, a host with a path of
+# small letters. A part of a host with a digit or a capital and more than 12 characters can be a secret, and so can what
+# stands before an "@".
+_HOST = r"(?:(?:[A-Za-z0-9-]{1,12}|[a-z-]{1,30}[0-9]{0,3})\.){1,9}[A-Za-z]{2,11}(?::[0-9]{1,5})?(?:\\?/[a-z_.-]{1,30}){0,9}/?"
+_PUBLIC = [re.compile(part, re.A) for part in (
+    r"(-----(?:BEGIN|END)(?:[A-Z0-9+]|\\? |%20)+-----|MII[A-Za-z0-9+/]{2,11}ANBgkqhkiG9w0BAQEFAA|^eyJ(?:hbGci|0eXAi|raWQi)[A-Za-z0-9_-]*\."
+    r"|^sk-ant-[a-z]+[0-9]+-|(?:^|\n)[A-Za-z_]{1,40}=|service_account|googleapis\.com|https://[a-z0-9]{1,11}\.google(?:apis)?\.com/[a-z0-9/]{0,24}"
+    r"|[\s,{\\]{0,40}\"(?:[A-Za-z_.-]|x509){1,40}\\?\"[\s\\]{0,9}:[\s\\]{0,9}\"?|[a-z][a-z0-9+.-]{0,11}(?::|%3[Aa])(?:\\?/|%2[Ff]){2})",
+    r"(?:\\?/|%2[Ff]){2}(" + _HOST + r")(?:[^A-Za-z0-9@.-]|$)", r"(?:/|%2[Ff])[^\s\";]{0,400}((?:@|%40)" + _HOST + r")(?:[^A-Za-z0-9@.-]|$)")]
+# The sign-in of an address, or its password; a password in a JSON file. Looked for on their own too.
+_SIGN_IN = (re.compile(r"(?s)^[a-z][a-z0-9+.-]*://(?:[^:/@\s]*:)?(.{8,})@[^@]*$"),
+            re.compile(r"(?i)(?:pass|secret|token|key)[a-z_]{0,20}\"\s{0,9}:\s{0,9}\"([^\"\\]{8,200})\"", re.A))
 
 
 def _probes(values):
@@ -153,9 +162,11 @@ def _probes(values):
     known, out = [], {}
     for value in sorted(values):
         counts = [c != " " for c in value]
-        for m in _PUBLIC.finditer(value):
-            counts[m.start():m.end()] = [False] * len(m[0])
+        for m in (m for pattern in _PUBLIC for m in pattern.finditer(value)):
+            counts[m.start(1):m.end(1)] = [False] * len(m[1])
         counts, seen = [0, *itertools.accumulate(counts)], {}
+        if counts[-1] < 4:
+            continue
         public = counts[-1] < LONG   # nothing much else in it: only the whole of it is looked for
         for i in range(0, len(value) - 3, 4):
             four = value[i:i + 4]

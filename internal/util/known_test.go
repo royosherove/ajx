@@ -109,6 +109,19 @@ func TestHideCodedSecrets(t *testing.T) {
 	}
 }
 
+func TestHideAPasswordWithAnAtSign(t *testing.T) {
+	forgetSecrets(t)
+	password, rest := "P@"+"made0004.Up-of-no-use", "db.example"+".org/acme/list.git"
+	NoteSecret("A_URL", "db://app:"+password+"@"+rest, 1)
+	encoded := func(text string) string { return base64.StdEncoding.EncodeToString([]byte(text)) }
+	if got := Hide(encoded("it is " + password + " now")); got != "aXQgaXMg<redacted>gbm93" {
+		t.Error(got)
+	}
+	if text := encoded("see https://" + rest + " now"); Hide(text) != text { // it is public
+		t.Error(Hide(text))
+	}
+}
+
 // A line that comes again is not hidden again: 100,000 of them take no minute.
 func TestAuthScanLooksOnceAtALine(t *testing.T) {
 	forgetSecrets(t)
