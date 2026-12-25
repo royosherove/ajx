@@ -14,9 +14,10 @@ func UpdateChoice(summary string, x IO) (string, error) {
 		huh.NewOption("CLI only — keep my current skill", "cli"),
 		huh.NewOption("Cancel", "cancel"),
 	).Value(&choice)
-	err := x.apply(huh.NewForm(huh.NewGroup(field))).Run()
-	if errors.Is(err, huh.ErrUserAborted) {
+	if err := x.run(huh.NewForm(huh.NewGroup(field))); errors.Is(err, ErrAborted) {
 		return "cancel", nil
+	} else if err != nil {
+		return "", err
 	}
-	return choice, err
+	return choice, nil
 }

@@ -161,6 +161,14 @@ replace it. Nothing there is replaced without that answer, and not at all when
 the new trial would use the report folder of attempts that are there: a run refuses a new plan beside them. If the folder holds only a `task-prompt.md`, it can become
 the task of the new trial. The plan shown at the end is always the one on disk.
 
+With several `--check` flags the wizard asks about the first one only. The others stay, each
+with its `--check-name`, and the summary lists them all.
+
+Only an answer that you give counts. A stop signal, a closed terminal or the end of the input
+(Ctrl-D with `ACCESSIBLE=1`) at a question ends `ajx init` and `ajx update` with exit code 130 (in the
+line-by-line version a signal ends them directly: a shell shows 143 for `TERM`), and nothing is written, opened or installed after it. Ctrl-C in the full-screen form cancels: `ajx init`
+exits 1, `ajx update` changes nothing, and the last menu, after the files are written, just exits.
+
 In the task and materials fields, **Enter adds a new line** and **Tab continues**.
 Paste several URLs or put one URL on each line. **Shift+Tab goes back** without
 discarding your text. Single-line questions still use Enter to continue.
@@ -1102,8 +1110,14 @@ anything runs (exit code 2) and names one command that puts the files back at th
 needs no such command, new attempts and the report included, and names the command at its end.)
 
 ```
-mkdir -p -m 700 <workspace_root>/<folder> && mkdir <first place> && cp -a <run folder>/workspace/. <first place>/
+mkdir -m 700 <workspace_root>/<folder> && mkdir -m 700 <first place> && cp -a <run folder>/workspace/. <first place>/
 ```
+
+The copy is closed to other users of the machine from its first moment to its last; the rights inside it are the saved ones. Each
+`mkdir` stops at a folder that is there already, so nothing is copied into one that somebody else made in between. (The line names
+only the folders that are missing. When the saved folder is open and no closed folder is above the first place, as in an attempt of
+an older ajx, it copies with `find`, so that the new folder stays closed. A command that works there as another user, such as
+`docker run -u`, then needs a `chmod` of yours first.)
 
 Repeat the ajx command after it. What is owed then runs there, with the first path, name and `$PWD`. The command has `sudo`
 before `cp` when a container's user made files that you cannot read, and first moves aside what is at that place. ajx itself

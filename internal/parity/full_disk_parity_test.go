@@ -203,6 +203,7 @@ func TestParityRerunFinishesACutArchive(t *testing.T) {
 		path := filepath.Join(dir, attempt, "state.json")
 		state := readJSON(path)
 		state["stages"].(map[string]any)["archive"] = map[string]any{"status": "interrupted", "at": "2026-01-01T00:00:00Z"}
+		state["workspace_kept"] = false // the flag only stands in for the stop here
 		data, _ := json.Marshal(state)
 		if err := os.WriteFile(path, data, 0o644); err != nil {
 			t.Fatal(err)
