@@ -72,8 +72,8 @@ var (
 	buildTool   = regexp.MustCompile(`\b(?:rm|cmake|configure|meson|cargo)\b`)
 
 	// A package of Yarn's Plug'n'Play in a cache outside the project, and the commands that look all of them up anew.
-	pnpPlace = regexp.MustCompile(`"packageLocation": *"((?:\.\./)+[^"]*?)[^"/]*\.zip/`)
-	pnpCure  = regexp.MustCompile(`(?m)\byarn\S*[ \t](?:[^;&|\n]*[ \t])?(?:install|focus)\b|(?:^|[;&|(]|corepack[ \t])[ \t]*(?:\w+=\S*[ \t]+)*yarn(?:[ \t]+-\S+)*[ \t]*(?:$|[;&|)#])`)
+	pnpPlace = regexp.MustCompile(`"packageLocation": *"((?:\.\./)+(?:[^"/]+/)*?)[^"/]*\.zip/`)
+	pnpCure  = regexp.MustCompile(`(?m)\byarn[\w.-]*(?:[ \t]+(?:--cwd[ \t]+\S+|-\S+|workspaces))*[ \t]+(?:install|add|up|dedupe|focus)(?:[\s;&|)}>'"]|$)|(?:^|[;&|({'"]|\b(?:corepack|then|do|else|env|exec|time|node)[ \t])[ \t]*(?:\w+=\S*[ \t]+)*(?:[\w./-]*/)?yarn[\w.-]*(?:[ \t]+--[a-gi-uw-z]\S*)*[ \t]*(?:$|[;&|)}#>'"\r]|\d>)`)
 )
 
 const (
@@ -389,7 +389,7 @@ func (b *waysBack) build(dir, rel string) bool {
 			}
 		}
 	}
-	if b.texts && len(b.links) == 0 && !pnpCure.MatchString(b.setup) {
+	if b.texts && len(b.links) == 0 && !pnpCure.MatchString(lineComment.ReplaceAllString(strings.ReplaceAll(b.setup, "\\\n", " "), "$1")) {
 		b.pnp(dir, rel)
 	}
 	for _, tool := range records {

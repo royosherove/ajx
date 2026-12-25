@@ -35,8 +35,8 @@ RECORDS = (
     ("CMakeUserPresets.json", None, None, PRESET),
 )
 # A package of Yarn's Plug'n'Play in a cache outside the project, and the commands that look all of them up anew.
-PNP_PLACE = re.compile(r'"packageLocation": *"((?:\.\./)+[^"]*?)[^"/]*\.zip/')
-PNP_CURE = re.compile(r"\byarn\S*[ \t](?:[^;&|\n]*[ \t])?(?:install|focus)\b|(?:^|[;&|(]|corepack[ \t])[ \t]*(?:\w+=\S*[ \t]+)*yarn(?:[ \t]+-\S+)*[ \t]*(?:$|[;&|)#])", re.M | re.A)
+PNP_PLACE = re.compile(r'"packageLocation": *"((?:\.\./)+(?:[^"/]+/)*?)[^"/]*\.zip/')
+PNP_CURE = re.compile(r"""\byarn[\w.-]*(?:[ \t]+(?:--cwd[ \t]+\S+|-\S+|workspaces))*[ \t]+(?:install|add|up|dedupe|focus)(?:[\s;&|)}>'"]|$)|(?:^|[;&|({'"]|\b(?:corepack|then|do|else|env|exec|time|node)[ \t])[ \t]*(?:\w+=\S*[ \t]+)*(?:[\w./-]*/)?yarn[\w.-]*(?:[ \t]+--[a-gi-uw-z]\S*)*[ \t]*(?:$|[;&|)}#>'"\r]|\d>)""", re.M | re.A)
 CONFIG_FILES = re.compile(r'^config_files="([^"]*)"', re.M)
 PATH_FLAG = re.compile(r"""(?:^|[\s"'=])-(?:L|(?:I|isystem|iquote|idirafter|include)\s*)["']?(?:\$[({](\w+)[)}]|(/[^\s"'\\]+))""", re.A)
 NO_COMPILER = re.compile(r"^\s*#|(?:^|[\s=/])perl\s|\bPERL\b|\bTEST_LOG_DRIVER\b", re.A)
@@ -233,7 +233,7 @@ class _WaysBack:
                 if not _inside(real := os.path.realpath(f"{folder}/../{place}"), self.fixture) and os.path.exists(real):
                     self.own(rel, f"{rel}/Makefile", f"Node's files by counting folders up from your project ({place}): in a copy that leads nowhere, so a build there fails", folder, f"{rel}/Makefile")
                     return True
-        if self.texts and not self.links and not PNP_CURE.search(self.setup):
+        if self.texts and not self.links and not PNP_CURE.search(LINE_COMMENT.sub(r"\1", self.setup.replace("\\\n", " "))):
             self.pnp(folder, rel)
         for file, source, made, more in RECORDS:
             part = any(above in (".", rel) or rel.startswith(above + "/") for above in self.built)

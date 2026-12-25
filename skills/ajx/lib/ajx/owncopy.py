@@ -85,14 +85,27 @@ class _OwnCopy:
                     todo.append((source, entry.path, self.linked))
                 elif self.rest and ownvars.LIST_NAME.search(entry.name):
                     ownvars.own_list(entry.path, (self.fixture, self.typed), self.workspace)
-                elif self.rest and entry.name == ".pdm-python":   # the Python that each pdm command works with
-                    python, paths = small_text(entry.path).strip(), ownvars.PathMap(self.typed, self.workspace, None)
-                    venv = os.path.join(src, os.path.basename(os.path.dirname(os.path.dirname(python))))
-                    if made := venv_made_at(venv, os.path.relpath(venv, self.fixture)):   # copied by hand: it still names that folder's
-                        paths.folders.append(made)
-                    rel = paths.below(python)
-                    if rel is not None:
-                        _rewrite(entry.path, self.workspace + rel)
+                if self.rest and entry.name == ".pdm-python" and not os.path.islink(entry.path):
+                    self.pdm_python(src, dst, entry.path)
+
+    def pdm_python(self, src, dst, path):
+        """Points the Python that each pdm command works with at the workspace's environment: also when the file names
+        that by the place that a link leads to, or by the one where it was before somebody copied the project."""
+        python = os.path.normpath(small_text(path).strip())
+        if not os.path.isabs(python) or "\0" in python:
+            return
+        rel = ownvars.PathMap(self.typed, self.workspace, None).below(python)
+        own, env = "" if rel is None else self.workspace + rel, os.path.dirname(os.path.dirname(python))
+        name = os.path.basename(env)
+        while name and not own:
+            local = os.path.join(src, name)
+            if is_venv(local) and is_venv(f"{dst}/{name}") and (os.path.realpath(env) == os.path.realpath(local) or venv_made_at(local, name) == os.path.dirname(env)):
+                own = f"{dst}/{name}/bin/{os.path.basename(python)}"
+            if dst == self.workspace or self.linked and src == self.linked[0]:
+                break
+            src, dst = os.path.dirname(src), os.path.dirname(dst)
+        if own:
+            _rewrite(path, own)
 
     def counterpart(self, path):
         """The workspace's copy of the resolved path, "" for what was not copied."""
@@ -325,6 +338,7 @@ class _OwnCopy:
             m = _VENV_SHEBANG.match(text) or _VENV_EXEC.match(text)
             if m and (os.path.realpath(m[1]) == src or os.path.normpath(m[1]) == own):
                 roots.add(m[1])
+        roots |= {root.replace("'", "'\"'\"'") for root in roots}   # as a shell takes it between '
         longest = "|".join(re.escape(root) for root in sorted(roots, key=len, reverse=True))
         old = re.compile(rf"(?:{longest})(?=[^\w.-]|\Z)", re.ASCII)
 

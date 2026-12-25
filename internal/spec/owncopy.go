@@ -126,16 +126,9 @@ func (c ownCopy) walk(src, dst string) error {
 			if err := c.ownList(to); err != nil {
 				return err
 			}
-		} else if c.rest && !linked && e.Name() == ".pdm-python" { // the Python that each pdm command works with
-			python, paths := strings.TrimSpace(smallText(to)), newPathMap([]string{c.fixture, c.typed}, c.workspace, nil)
-			venv := filepath.Join(src, filepath.Base(filepath.Dir(filepath.Dir(python))))
-			if made := venvMadeAt(venv, strings.TrimPrefix(venv, c.fixture+"/")); made != "" { // copied by hand: it still names that folder's
-				paths.folders = append(paths.folders, made)
-			}
-			if rel, ok := paths.below(python); ok {
-				if err := rewrite(to, c.workspace+rel); err != nil {
-					return err
-				}
+		} else if c.rest && !linked && e.Name() == ".pdm-python" {
+			if err := c.pdmPython(src, dst, to); err != nil {
+				return err
 			}
 		}
 	}
@@ -234,6 +227,30 @@ func rewrite(path, text string) error {
 		return err
 	}
 	return os.Chmod(path, st.Mode().Perm())
+}
+
+// pdmPython points the Python that each pdm command works with at the
+// workspace's environment: also when the file names that by the place that a
+// link leads to, or by the one where it was before somebody copied the project.
+func (c ownCopy) pdmPython(src, dst, path string) error {
+	python := filepath.Clean(strings.TrimSpace(smallText(path)))
+	if !filepath.IsAbs(python) || strings.Contains(python, "\x00") {
+		return nil
+	}
+	if rel, ok := newPathMap([]string{c.fixture, c.typed}, c.workspace, nil).below(python); ok {
+		return rewrite(path, c.workspace+rel)
+	}
+	env := filepath.Dir(filepath.Dir(python))
+	for name := filepath.Base(env); name != "/"; src, dst = filepath.Dir(src), filepath.Dir(dst) {
+		local, own := filepath.Join(src, name), filepath.Join(dst, name)
+		if isVenv(local) && isVenv(own) && (Resolve(env) == Resolve(local) || venvMadeAt(local, name) == filepath.Dir(env)) {
+			return rewrite(path, filepath.Join(own, "bin", filepath.Base(python)))
+		}
+		if dst == c.workspace || src == c.linked {
+			break
+		}
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------- git
@@ -710,6 +727,9 @@ func (c ownCopy) venv(src, dst string) error {
 		if m := venvProgram(text); m != nil && (Resolve(m[1]) == src || filepath.Clean(m[1]) == own) {
 			roots = append(roots, m[1])
 		}
+	}
+	for _, root := range roots { // as a shell takes it between '
+		roots = append(roots, strings.ReplaceAll(root, "'", `'"'"'`))
 	}
 	sort.Slice(roots, func(i, j int) bool { return len(roots[i]) > len(roots[j]) })
 	for i, root := range roots {
