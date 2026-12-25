@@ -424,28 +424,26 @@ class _WaysBack:
         named = [f"{venv}/bin/python3" for venv in paths_in(self.fixture) if is_venv(venv)]
         used, later = set(), []   # later: after the active ones and those on the PATH, which every command has
 
-        def use(raw, text, by):
-            """What a command, or a file that it runs, names. raw: its text; text: the same with the values of variables."""
-            if (by, text) in used:
-                return
-            used.add((by, text))
-            in_file, by = by != "a command of the trial", re.sub("[{}]", r"\g<0>\g<0>", by)
-            cure = "Install your project in an environment among the starting files (the workspace then gets its own), and write its path as seen from the project"
-            for found, how in ((raw, "in full"), (text, "with a variable")):
-                venvs, pythons = _named_pythons(found)
+        cure = "Install your project in an environment among the starting files (the workspace then gets its own), and write its path as seen from the project"
+
+        def use(text, by):
+            """What a command, or a file that it runs, names, with the values of variables in its text."""
+            if (by, text) not in used:
+                used.add((by, text))
+                venvs, pythons, by = *_named_pythons(text), re.sub("[{}]", r"\g<0>\g<0>", by)
                 named.extend(pythons)
-                for venv in venvs:
-                    call = (venv, f"Python environment {{}}, which {by} names {how},", cure)
-                    if how == "in full" and not in_file:
-                        look(*call)
-                    elif not within(venv):   # a file that names the project itself has a warning of its own; a variable leads into the workspace there
-                        later.append(call)
+                # A file that names the project itself has a warning of its own; a variable leads into the workspace there.
+                later.extend((venv, f"Python environment {{}}, which {by},", cure) for venv in venvs if not within(venv))
         asked = shells or [(os.environ, False)] * any(command.get("location") == "host" for command in spec["setup"])   # beside a container
         for commands, by_default in ((spec["setup"], "environment"), (checks, "host")):
             for command in commands:
                 if contained and (command.get("location") or by_default) != "host":
                     continue   # what it names is in the container
                 run, done = str(command.get("run") or ""), []
+                venvs, pythons = _named_pythons(run)
+                named += pythons
+                for venv in venvs:
+                    look(venv, "Python environment {}, which a command of the trial names in full,", cure)
                 for shell, _ in asked:
                     env = {name: str(value) for name, value in shell.items() if name not in OTHER_VARS}
                     env["AJX_TRIAL_DIR"] = os.path.dirname(spec["path"])
@@ -453,11 +451,15 @@ class _WaysBack:
                         continue
                     done.append(env)
                     text, own_vars = _with_values(LINE_COMMENT.sub(r"\1", run), False, env, {})
-                    use(run, text, "a command of the trial")
+                    use(text, "a command of the trial names with a variable")
                     for file in _files_run(self.fixture, text):
                         raw = LINE_COMMENT.sub(r"\1", small_text(file))
                         if len(raw) <= 1 << 18 and "\0" not in raw and not is_venv(os.path.dirname(os.path.dirname(file))):   # an environment's own programs name it
-                            use(_without_paths(raw), _with_values(raw, MAKE_NAME.search(file), env, own_vars)[0], f"{file.removeprefix(self.fixture + '/')}, which a command of the trial runs,")
+                            use(_with_values(raw, MAKE_NAME.search(file), env, own_vars)[0], f"{file.removeprefix(self.fixture + '/')}, which a command of the trial runs, names")
+        # With the person's own variables, which a command can have beside the declared ones.
+        shown = {str([env.get(name) for name in ("CONDA_EXE", "HOME", "MAMBA_EXE", "PATH", "PYENV_ROOT", "WORKON_HOME")]): env for env, _ in asked + [(os.environ, False)] * bool(asked)}
+        places = sorted({venv for env in shown.values() for venv in _known_places(self.fixture, env)}, key=os.fsencode)
+        named += [f"{venv}/bin/python3" for venv in places if os.path.isdir(f"{venv}/conda-meta")]   # it looks where pip installs for the user, too
         instead = ". If the task needs your project installed, install it in an environment among the starting files and use that one (the workspace then gets its own)"
         read = set()
         for env, users in shells:
@@ -480,10 +482,9 @@ class _WaysBack:
                     look(venv, "Python environment {}, whose programs are on your PATH,", "Take it off the PATH, or uninstall your project from it, before you start ajx" + instead)
         for call in later:
             look(*call)
-        known, workspaces = [], os.path.realpath(spec["trial"]["workspace_root"])
-        for env in {str([env.get(name) for name in ("CONDA_EXE", "MAMBA_EXE", "PATH", "PYENV_ROOT", "WORKON_HOME")]): env for env, _ in asked}.values():
-            known += [venv for venv in _known_places(self.fixture, env) if os.path.realpath(venv) not in had and not within(venv)
-                      and not _inside(os.path.realpath(venv), workspaces) and leads(venv)[0]]
+        workspaces = os.path.realpath(spec["trial"]["workspace_root"])
+        known = [venv for venv in places if not within(venv) and ((whose := leads(venv)[1]) == "your source"
+                 or whose and not _inside(os.path.realpath(venv), workspaces))]   # not what an attempt made for itself
         if known:
             more = f" and {len(known) - 5} more" if len(known) > 5 else ""
             self.found.append(StartingFile(known[0], (
@@ -674,7 +675,7 @@ MAKE_NAME = re.compile(r"(?:makefile|\.mk|\.make)$", re.I)
 LINE_COMMENT = re.compile(r"""^[ \t]*#(?:[^!\n].*)?$|[ \t]#[# \t].*$|\$\((?:info|warning|error)[ \t][^)\n]*\)|(^|[;&|{]|\b(?:then|else|do)[ \t])[ \t@2-]*(?:echo|printf|e?grep)[ \t]+(?:"[^"\n]*"|'[^'\n]*'|[^\n;&|"'])*""", re.M | re.A)
 WORD = re.compile(r"""(?:"[^"\n]*"|'[^'\n]*')(?:\\.|[^\s"'\\;&|()<>`])*|(?:\\.|[^\s"'\\;&|()<>`])+|[;&|()\n]""", re.A)
 RUNS_FILE = re.compile(r"(?:\.|source|(?:ba|da|k|z)?sh|python[\d.]*)\Z", re.A)
-MAKE_OPTION = re.compile(r"^(-\w*?C|-f|--directory|--file|--makefile)[=\n]?(.+)$", re.M | re.A)
+MAKE_OPTION = re.compile(r"^(-[a-eg-zBRS]*C|-f|--directory|--file|--makefile)[=\n]?(.+)$", re.M)
 
 
 def _unquoted(text):
@@ -706,7 +707,8 @@ def _with_values(text, makefile, env, fixed):
                     own[name] = VAR_USE.sub(value, VAR_USE.sub(value, _unquoted(given)))
                 more = more or times[name] > n
                 times[name] += 1
-        filled = _without_paths(text)
+        # A path that a variable gets counts where it is used.
+        filled = VAR_SET.sub(lambda m: m[0] if m[1] in OTHER_VARS or _unquoted(m[3])[:1] not in tuple("/~$") or " " in m[3] else "\n", text)
         for _ in range(3):
             filled = VAR_USE.sub(value, filled)
         out.append(re.sub(r"""(^|[^\w./-])(?:~|\$HOME|\$\{HOME\})"?/""", lambda m: f"{m[1]}{os.environ.get('HOME', '')}/", filled, flags=re.A))
@@ -714,11 +716,6 @@ def _with_values(text, makefile, env, fixed):
         if not more:
             break
     return "\n".join(out), first
-
-
-def _without_paths(text):
-    """The text without the lines that give a path to a variable: where it is used, its value stands."""
-    return VAR_SET.sub(lambda m: m[0] if m[1] in OTHER_VARS or _unquoted(m[3])[:1] not in tuple("/~$") or " " in m[3] else "\n", text)
 
 
 def _files_run(root, command):
@@ -767,11 +764,11 @@ def _known_places(project, env):
     """The folders where people and their tools keep Python environments: conda, virtualenvwrapper, pyenv, mise, asdf, and
     folders of the usual names in the home folder and beside the project. Not every one is an environment. poetry, pipenv and
     hatch make another environment for each project folder, so a workspace does not get the person's: theirs are not here."""
-    home, programs, roots = os.environ.get("HOME", ""), [env.get("CONDA_EXE"), env.get("MAMBA_EXE")], []   # roots can have more environments in envs
+    home, programs, roots = env.get("HOME") or "", [env.get("CONDA_EXE"), env.get("MAMBA_EXE")], []   # roots can have more environments in envs
 
     def above(path):
         return os.path.dirname(os.path.dirname(os.path.normpath(path)))
-    for venv in map(str.strip, small_text(f"{home}/.conda/environments.txt").split("\n")):
+    for venv in (line.strip(" \t\r") for line in small_text(f"{home}/.conda/environments.txt").split("\n")):
         roots += [venv, above(venv)]
     programs += [f"{folder}/{name}" for folder in str(env.get("PATH", "")).split(":") for name in ("conda", "mamba", "micromamba")]
     for program in filter(os.path.isfile, map(str, filter(None, programs))):
@@ -782,7 +779,7 @@ def _known_places(project, env):
     for folder in (home, os.path.dirname(project)):
         for name in ("env", "envs", "venv", "venvs", ".venv", ".venvs", "virtualenvs", ".virtualenvs"):
             out += [f"{folder}/{name}", *paths_in(f"{folder}/{name}")]
-    return sorted({os.path.normpath(venv) for venv in out if os.path.isabs(venv) and "\0" not in venv}, key=os.fsencode)
+    return [os.path.normpath(f"/{venv.lstrip('/')}") for venv in out if os.path.isabs(venv) and "\0" not in venv]
 
 
 def _editable_places(venv):
