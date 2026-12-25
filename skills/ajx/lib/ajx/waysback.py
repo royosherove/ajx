@@ -8,6 +8,7 @@ starts empty in the copy. What is written to (a place to install in, a preset's 
 [[setup]], which would write there already. ajx never says how to build: whatever it said would be wrong for somebody. The
 Go CLI does the same (internal/spec/waysback.go)."""
 
+import collections
 import itertools
 import json
 import os
@@ -674,8 +675,8 @@ def _unquoted(text):
 
 def _with_values(text, makefile, env, fixed):
     """The text with each variable as its value: one that the text sets, else what env says; fixed: what the command that
-    runs this file sets. A text that sets one twice (for another system, for another target) comes with the first values, and
-    again with the last. Then what the text sets itself."""
+    runs this file sets. A text that sets one more than once (for another system, for another target) comes once with
+    the first values, once with the second, up to the fourth. Then the first values that the text sets itself."""
     own, room = {}, 1 << 20   # a value can hold others many times over
 
     def value(use):
@@ -685,19 +686,26 @@ def _with_values(text, makefile, env, fixed):
         room -= len(os.fsencode(found))
         return use[0] if not found or room < 0 or use[0] in found else found
     text = text.replace("\\\n", " ")
-    out = []
-    for last in (True, False):
-        own = {}
+    out, first = [], None
+    for n in range(4):   # with the value n of each name, or its last
+        own, times, more = {}, collections.Counter(), False
         for line in text.split("\n"):
             whole = MAKE_SET.match(line) if makefile else None   # the whole line, with its blanks
             for name, how, given in [whole.groups()] if whole else VAR_SET.findall(line):
-                if given and name not in OTHER_VARS and (last or not own.get(name)) and not ("?" in how and (own.get(name) or env.get(name))):
+                if not given or name in OTHER_VARS or "?" in how and (times[name] or env.get(name)):
+                    continue
+                if times[name] <= n:
                     own[name] = VAR_USE.sub(value, VAR_USE.sub(value, _unquoted(given)))
+                more = more or times[name] > n
+                times[name] += 1
         filled = _without_paths(text)
         for _ in range(3):
             filled = VAR_USE.sub(value, filled)
-        out.insert(0, re.sub(r"""(^|[^\w./-])(?:~|\$HOME|\$\{HOME\})"?/""", lambda m: f"{m[1]}{os.environ.get('HOME', '')}/", filled, flags=re.A))
-    return "\n".join(dict.fromkeys(out)), own
+        out.append(re.sub(r"""(^|[^\w./-])(?:~|\$HOME|\$\{HOME\})"?/""", lambda m: f"{m[1]}{os.environ.get('HOME', '')}/", filled, flags=re.A))
+        first = own if first is None else first
+        if not more:
+            break
+    return "\n".join(out), first
 
 
 def _without_paths(text):

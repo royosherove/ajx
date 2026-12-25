@@ -1052,8 +1052,8 @@ func namedPythons(command string) (out, pythons []string) {
 }
 
 // withValues is text with each variable as its value: one that the text sets, else what get says; fixed: what the command
-// that runs this file sets. A text that sets one twice (for another system, for another target) comes with the first
-// values, and again with the last. Then what the text sets itself.
+// that runs this file sets. A text that sets one more than once (for another system, for another target) comes once
+// with the first values, once with the second, up to the fourth. Then the first values that the text sets itself.
 func withValues(text string, makefile bool, get func(string) string, fixed map[string]string) (string, map[string]string) {
 	var set map[string]string
 	room := 1 << 20 // a value can hold others many times over
@@ -1069,27 +1069,36 @@ func withValues(text string, makefile bool, get func(string) string, fixed map[s
 		})
 	}
 	text = strings.ReplaceAll(text, "\\\n", " ")
-	pass := func(last bool) string {
+	pass := func(n int) (filled string, more bool) { // with the value n of each name, or its last
 		set = map[string]string{}
+		times := map[string]int{}
 		for _, line := range strings.Split(text, "\n") {
 			found := varSet.FindAllStringSubmatch(line, -1)
 			if m := makeSet.FindStringSubmatch(line); makefile && m != nil { // the whole line, with its blanks
 				found = [][]string{m}
 			}
 			for _, m := range found {
-				had := set[m[1]] != ""
-				if m[3] != "" && !otherVars[m[1]] && (last || !had) && !(strings.Contains(m[2], "?") && (had || get(m[1]) != "")) { // V ?= x
+				had := times[m[1]]
+				if m[3] == "" || otherVars[m[1]] || strings.Contains(m[2], "?") && (had > 0 || get(m[1]) != "") { // V ?= x
+					continue
+				}
+				times[m[1]]++
+				if had <= n {
 					set[m[1]] = fill(fill(unquoted.Replace(m[3])))
 				}
+				more = more || had > n
 			}
 		}
-		return homeFolder.ReplaceAllString(fill(fill(fill(withoutPaths(text)))), "${1}"+strings.ReplaceAll(os.Getenv("HOME"), "$", "$$")+"/")
+		return homeFolder.ReplaceAllString(fill(fill(fill(withoutPaths(text)))), "${1}"+strings.ReplaceAll(os.Getenv("HOME"), "$", "$$")+"/"), more
 	}
-	with := pass(true)
-	if first := pass(false); first != with {
-		with = first + "\n" + with
+	with, more := pass(0)
+	first := set
+	for n := 1; more && n < 4; n++ {
+		var next string
+		next, more = pass(n)
+		with += "\n" + next
 	}
-	return with, set
+	return with, first
 }
 
 // withoutPaths is text without the lines that give a path to a variable: where it is used, its value stands.
