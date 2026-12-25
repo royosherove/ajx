@@ -25,7 +25,7 @@ func TestLinksToOnePlaceOutsideAreTold(t *testing.T) {
 			Env                                             map[string]string
 		}
 	}
-	if err := json.Unmarshal(data, &shared); err != nil || len(shared.Cases) != 33 {
+	if err := json.Unmarshal(data, &shared); err != nil || len(shared.Cases) != 34 {
 		t.Fatal(err, len(shared.Cases))
 	}
 	for name, value := range map[string]string{"GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t",
@@ -47,7 +47,7 @@ func TestLinksToOnePlaceOutsideAreTold(t *testing.T) {
 			sp := loadSpec(t, writeTrial(t, root, "fixture_dir = \"proj\"\n[[setup]]\nrun = "+quote(c.Setup)+"\n[[verify]]\nname = \"c\"\nrun = "+quote(c.Check)+"\n"+
 				"[adapters.sh1]\nversion = [\"true\"]\nexecute = [\"/bin/sh\", \"-c\", "+quote(c.Worker)+"]\n", "[[cells]]\nid = \"a\"\nharness = \"sh1\"\n"))
 			for name, value := range c.Env {
-				t.Setenv(name, value)
+				t.Setenv(name, strings.ReplaceAll(value, "@R@", root))
 			}
 			warned := spec.OutsideLinkWarnings(sp)
 			if len(warned) != len(c.Warn) {

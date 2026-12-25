@@ -335,6 +335,8 @@ func gitDirOf(top string) string {
 	return Resolve(repo)
 }
 
+const inShell = "command line:" // the origin of a setting in GIT_CONFIG_COUNT: it wins over each file
+
 // hooksPath is the full path that git takes core.hooksPath for in the repository gitdir, "" for none, and the file that sets it.
 func hooksPath(gitdir string) (place, origin string) {
 	if gitdir == "" {
@@ -374,7 +376,7 @@ func (c ownCopy) hooksIn(place, gitdir string) (what, rel string) {
 func (c ownCopy) ownHooks(gitdir, dst, top string) error {
 	place, origin := hooksPath(dst)
 	what, rel := c.hooksIn(place, gitdir)
-	if place == "" || what == "" || inside(Resolve(place), c.workspace) {
+	if place == "" || what == "" || origin == inShell || inside(Resolve(place), c.workspace) {
 		return nil
 	}
 	common := gitCommon(dst)
@@ -400,9 +402,6 @@ func (c ownCopy) ownHooks(gitdir, dst, top string) error {
 	}
 	_ = os.Remove(origin + ".lock") // of a git that was at work in the starting files
 	askGit(dst, time.Now().Add(20*time.Second), "", "config", "-f", origin, "--replace-all", "core.hooksPath", own)
-	if still, _ := hooksPath(dst); !inside(Resolve(still), c.workspace) {
-		return fmt.Errorf("its core.hooksPath still leads to %s", place)
-	}
 	return nil
 }
 

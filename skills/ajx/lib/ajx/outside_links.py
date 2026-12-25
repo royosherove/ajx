@@ -9,7 +9,7 @@ import stat
 import time
 
 from . import spec as specmod
-from .owncopy import ask_git, git_dir_of, hooks_in, hooks_path, is_venv
+from .owncopy import IN_SHELL, ask_git, git_dir_of, hooks_in, hooks_path, is_venv
 from .spec import _inside
 from .waysback import PAST_FILES
 
@@ -99,15 +99,18 @@ def warnings(spec):
         cure = "" if any(is_venv(path) or os.path.isfile(path) and os.stat(path).st_mode & 0o111 for _, path, _ in group) else " To have one, put that place in the project and let the links lead to it there."
         shared.append(f"starting files: links lead to one place outside your project ({first[2]}): {', '.join(_first_of([link[0] for link in group]))}. "
                       f"Each gets its own copy in the workspace: what is changed through one is not seen through the other.{cure}")
+    way = "With `git config core.hooksPath .githooks` your project has a hooks folder of its own, and these hooks no longer run in it."
     hooks, unseen = [], {}   # unseen: why, and the repositories
     for rel, top in links.repos:
         told, (in_git, why), gitdir = set(), _full_links_in_git(top), git_dir_of(top)
         if why:
             unseen.setdefault(why, []).append(top)
-        place = hooks_path(gitdir)[0]
-        if (place and os.path.isdir(place) and place not in hooks and not hooks_in(place, gitdir, links.fixture)[0]
+        place, origin = hooks_path(gitdir)
+        if (place and os.path.isdir(place) and place not in hooks and (origin == IN_SHELL or not hooks_in(place, gitdir, links.fixture)[0])
                 and any(_changeable(os.path.join(place, name)) for name in ["", *_entries(place)])):
             hooks.append(place)
+            if origin == IN_SHELL:
+                way = "GIT_CONFIG_COUNT or GIT_CONFIG_PARAMETERS in your shell says so: without it the workspace has hooks of its own."
         for name, text, branch in in_git:
             if name in told or not _changeable(text):
                 continue
@@ -124,7 +127,7 @@ def warnings(spec):
             elif branch.startswith("refs/stash@"):
                 stash = branch.removeprefix("refs/")
                 when = f"It is in {stash}: after `git stash pop {stash}` in the workspace"
-                cure = f"`git stash drop {stash}` takes that stash away."
+                cure = f"`git stash drop {stash}` takes that stash away; begin with the highest number, as the others move up."
             elif branch:
                 when = f"It is on the branch {branch}: after `git checkout` or `git merge` of that branch in the workspace"
             elif not os.path.islink(path) or os.readlink(path) != text:
@@ -138,7 +141,7 @@ def warnings(spec):
                        f"When the worker checks such a link out, it leads to your own files, and the worker can change them. {way_out}")
     if hooks:
         out.append(f"starting files: git takes its hooks from {', '.join(_first_of(hooks))} (core.hooksPath), outside the workspace. A worker that installs or changes a hook writes there, "
-                   "and it then runs for you too. With `git config core.hooksPath .githooks` your project has a hooks folder of its own, and these hooks no longer run in it.")
+                   f"and it then runs for you too. {way}")
     return out
 
 

@@ -161,6 +161,7 @@ func OutsideLinkWarnings(sp M) []string {
 			g[0].real, strings.Join(firstOf(names), ", "), cure))
 	}
 	var hooks []string
+	way := "With `git config core.hooksPath .githooks` your project has a hooks folder of its own, and these hooks no longer run in it."
 	unseen := map[string][]string{} // why: the repositories
 	for _, repo := range l.repos {
 		told := map[string]bool{}
@@ -169,11 +170,13 @@ func OutsideLinkWarnings(sp M) []string {
 			unseen[why] = append(unseen[why], repo.path)
 		}
 		gitdir := gitDirOf(repo.path)
-		if place, _ := hooksPath(gitdir); place != "" && isDir(place) && !util.Contains(hooks, place) {
-			if what, _ := (ownCopy{fixture: l.fixture}).hooksIn(place, gitdir); what == "" {
+		if place, origin := hooksPath(gitdir); place != "" && isDir(place) && !util.Contains(hooks, place) {
+			if what, _ := (ownCopy{fixture: l.fixture}).hooksIn(place, gitdir); what == "" || origin == inShell {
 				inIt, _ := os.ReadDir(place)
 				if changeable(place) || slices.ContainsFunc(inIt, func(e os.DirEntry) bool { return changeable(filepath.Join(place, e.Name())) }) {
-					hooks = append(hooks, place)
+					if hooks = append(hooks, place); origin == inShell {
+						way = "GIT_CONFIG_COUNT or GIT_CONFIG_PARAMETERS in your shell says so: without it the workspace has hooks of its own."
+					}
 				}
 			}
 		}
@@ -194,7 +197,7 @@ func OutsideLinkWarnings(sp M) []string {
 				cure = "`git tag -d` takes the tag away."
 			} else if stash, ok := strings.CutPrefix(link.branch, "refs/stash@"); ok {
 				when = "It is in stash@" + stash + ": after `git stash pop stash@" + stash + "` in the workspace"
-				cure = "`git stash drop stash@" + stash + "` takes that stash away."
+				cure = "`git stash drop stash@" + stash + "` takes that stash away; begin with the highest number, as the others move up."
 			} else if link.branch != "" {
 				when = "It is on the branch " + link.branch + ": after `git checkout` or `git merge` of that branch in the workspace"
 			} else if here != link.text {
@@ -219,7 +222,7 @@ func OutsideLinkWarnings(sp M) []string {
 	}
 	if len(hooks) > 0 {
 		out = append(out, fmt.Sprintf("starting files: git takes its hooks from %s (core.hooksPath), outside the workspace. A worker that installs or changes a hook writes there, "+
-			"and it then runs for you too. With `git config core.hooksPath .githooks` your project has a hooks folder of its own, and these hooks no longer run in it.", strings.Join(firstOf(hooks), ", ")))
+			"and it then runs for you too. %s", strings.Join(firstOf(hooks), ", "), way))
 	}
 	return out
 }

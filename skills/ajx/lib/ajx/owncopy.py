@@ -164,7 +164,7 @@ class _OwnCopy:
         (outside_links.warnings)."""
         place, origin = hooks_path(dst)
         what, rel = hooks_in(place, gitdir, self.fixture) if place else ("", "")
-        if not what or _inside(os.path.realpath(place), self.workspace):
+        if not what or origin == IN_SHELL or _inside(os.path.realpath(place), self.workspace):
             return
         common, real = _git_common(dst), os.path.realpath(dst)
         problem = ask_git(dst, time.monotonic() + 20, "", f"--git-dir={dst}", "rev-parse", "--git-dir")[1]
@@ -184,8 +184,6 @@ class _OwnCopy:
         with suppress(FileNotFoundError):
             os.remove(origin + ".lock")   # of a git that was at work in the starting files
         ask_git(dst, time.monotonic() + 20, "", "config", "-f", origin, "--replace-all", "core.hooksPath", own)
-        if not _inside(os.path.realpath(hooks_path(dst)[0]), self.workspace):
-            raise OSError(f"its core.hooksPath still leads to {place}")
 
     def settle_git(self, src, dst, worktree, moved):
         """Makes the settings of dst, the copy of the repository src, describe the copy: its files are
@@ -524,6 +522,9 @@ def ask_git(top, until, given, *args):
         return "", "unread"
     foreign = b"dubious ownership" in done.stderr or b"unsafe repository" in done.stderr
     return os.fsdecode(done.stdout), "owner" if foreign else "none" if b"not a git repository" in done.stderr or b"invalid gitfile" in done.stderr else "unread" if done.returncode or b"error: Could not read" in done.stderr else ""   # diff-tree goes on without a tree that is not here
+
+
+IN_SHELL = "command line:"   # the origin of a setting in GIT_CONFIG_COUNT: it wins over each file
 
 
 def hooks_path(gitdir):

@@ -275,6 +275,23 @@
    "outcome": "succeeded"
   },
   {
+   "name": "hooks in the project and the setting in the shell",
+   "make": "mkdir proj proj/hk && cd proj && git init -q && git worktree list",
+   "setup": "true",
+   "worker": "true",
+   "check": "true",
+   "warn": [
+    "GIT_CONFIG_COUNT or GIT_CONFIG_PARAMETERS in your shell says so"
+   ],
+   "note": "",
+   "outcome": "succeeded",
+   "env": {
+    "GIT_CONFIG_COUNT": "1",
+    "GIT_CONFIG_KEY_0": "core.hooksPath",
+    "GIT_CONFIG_VALUE_0": "@R@/proj/hk"
+   }
+  },
+  {
    "name": "hooks in a folder that is not there, and in one of the project",
    "make": "mkdir proj lib && echo 1 > lib/f && cd proj && git init -q -b main && echo a > a && git add . && git commit -qm i && mkdir .hk && git config core.hooksPath \"$PWD/.hk\" && git init -q in && git -C in config core.hooksPath /nowhere/hooks",
    "setup": "true",
