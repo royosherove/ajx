@@ -50,7 +50,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ajx import __version__, abandoned, agent_configuration, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, held_sign_in, image_user, inputfiles, known_values, left_worker, leftover, older, owncopy, plugins, printed, project_files, render, runner, sign_in, spec as specmod, util, waysback  # noqa: E402,E501
+from ajx import __version__, abandoned, agent_configuration, console as consolemod, envcheck, export as exportmod, export_issue as issuemod, held_sign_in, image_user, inputfiles, known_values, left_worker, leftover, older, owncopy, plugins, printed, project_files, render, root_inside, runner, sign_in, spec as specmod, util, waysback  # noqa: E402,E501
 from ajx.base import NO_PROGRAM, probe_command, probe_failure, unchecked_probe, which  # noqa: E402
 from ajx.environments import ask_tool  # noqa: E402
 from ajx.util import child_env, context_shell, now, parse_ts, read_json, run_shell  # noqa: E402
@@ -702,11 +702,19 @@ def _doctor_codex_sign_ins(spec, unchecked):
 
 def _doctor_scratch(spec):
     """doctor's scratch folder: in TMPDIR, or in /tmp when an environment profile refuses folders there
-    (a system folder, a colon in the name). A run makes them in trial.workspace_root, so TMPDIR is no fault."""
-    cell = next((c for c in spec["cells"] if specmod.environment_for(spec, c)), None)
-    for parent in (None, "/tmp"):
-        tmp = tempfile.TemporaryDirectory(dir=parent)
+    (a system folder, a colon in the name) or when a [[preflight]] would start inside a project of the person
+    (root_inside). A run makes them in trial.workspace_root, so TMPDIR is no fault."""
+    cell, refused = next((c for c in spec["cells"] if specmod.environment_for(spec, c)), None), None
+    for parent in (None, "/tmp", "/var/tmp", spec["trial"]["workspace_root"]):
         try:
+            tmp = tempfile.TemporaryDirectory(dir=parent)
+        except OSError:
+            if not refused:
+                raise
+            continue   # not a place for it, or not there yet
+        try:
+            if spec["preflight"] and (inside := root_inside.for_new(spec, os.path.realpath(tmp.name)).project):
+                raise ValueError(f"a [[preflight]] would start inside {inside}")
             if cell:  # the answer is about the folder: one cell is enough
                 envcheck.environment_ctx(spec, cell, specmod.auth_for(spec, cell), specmod.runner_for(spec, cell), tmp.name)
             return tmp

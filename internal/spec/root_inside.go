@@ -5,90 +5,177 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/royosherove/ajx/internal/util"
 )
 
 // The worker, the checks and the cleanup start in a folder below
 // trial.workspace_root, and many tools look for their project in the folders
-// above the one they start in. With a root inside the person's project they
-// find that one: a cleanup `docker compose down -v` takes the person's own
-// containers and volumes. So no new attempt starts there. The rule asks for no
-// tool by name: the root lies in the starting files, in a git repository, or
-// in a folder that holds the trial or the starting files beside files of the
-// person. Loose files are ordinary in a home folder, in a shared one and in
-// the trial's own folder: there they get a warning that names them, and a home
-// folder may be a repository. The Python CLI does the same (root_inside.py).
+// above the one they start in. A cleanup `docker compose down -v` below the
+// person's compose.yml takes the person's own containers and volumes. So each
+// folder from the root up to / is asked, /tmp too. No new attempt starts in the
+// starting files, in a git repository (a home folder, a temporary one and / may
+// be one: git itself looks no higher than the workspace), below a compose file,
+// or below a project file in a folder that holds the trial, unless the starting
+// files have their own (or, for a compose file, any). Any other project file gets a
+// warning, and any other file means nothing. The Python CLI does the same (root_inside.py).
 
-const finds = ": a tool that the worker, a check or the cleanup starts there (docker compose, npm, cargo) would find "
+// composeFiles are the names that docker compose looks for by itself.
+var composeFiles = []string{"compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"}
 
-// RootInside is why no new attempt of these cells may start: trial.workspace_root
-// lies in the person's project; "" when it does not.
+// projectFiles are names by which an everyday tool finds its project from a folder below.
+var projectFiles = []string{"package.json", "node_modules", "pnpm-workspace.yaml", "Cargo.toml", "go.work", "go.mod", "pyproject.toml", "pytest.ini",
+	"justfile", "Taskfile.yml", "Rakefile", "Vagrantfile", "Pulumi.yaml"}
+
+// above is a reason that lies in one folder above a workspace: files are the ones
+// that make it, none for a repository and for the starting files.
+type above struct {
+	dir, text string
+	files     []string
+	compose   bool
+}
+
+// Place is what of the person's is around a folder where commands of a trial start.
+type Place struct{ stops, warns []above }
+
+// Project names what stops a command there, "" for nothing.
+func (p Place) Project() string { return named(p.stops) }
+
+// Files names the project files that only warn.
+func (p Place) Files() string { return named(p.warns) }
+
+// Movable are the files without which nothing stops there; "" when they are not all.
+func (p Place) Movable() string { return movable(p.stops) }
+
+func named(all []above) string {
+	var texts []string
+	for _, a := range all {
+		texts = append(texts, a.text)
+	}
+	return strings.Join(texts, " and inside ")
+}
+
+func movable(all []above) string {
+	var files []string
+	for _, a := range all {
+		if a.files == nil {
+			return ""
+		}
+		files = append(files, a.files...)
+	}
+	return strings.Join(files, " and ")
+}
+
+func harm(all []above) string {
+	switch {
+	case slices.ContainsFunc(all, func(a above) bool { return a.compose }):
+		return ": in a workspace without a compose file docker compose takes the one above, and a cleanup `docker compose down -v` removes its containers and volumes"
+	case slices.ContainsFunc(all, func(a above) bool { return a.files != nil }):
+		return ": in a workspace without such a file a tool (npm, cargo, vagrant) takes the one above. It can change that, and right work can then read failed"
+	}
+	return ": a tool that looks for its project in the folders above finds yours there, and can change it"
+}
+
+// RootInside is why no new attempt of these cells may start in trial.workspace_root; "" when they may.
 func RootInside(sp M, cells ...M) string {
 	if !slices.ContainsFunc(cells, func(cell M) bool { return StartsHere(sp, cell) }) {
 		return ""
 	}
+	return rootSays(sp, true)
+}
+
+// rootSays is the refusal of trial.workspace_root, or else, without stopsOnly, the warning about it.
+func rootSays(sp M, stopsOnly bool) string {
 	root := Resolve(util.S(util.Get(sp, "trial", "workspace_root")))
-	project, outside, _ := around(sp, root)
-	if project == "" {
+	place := ForNew(sp, root)
+	all := place.stops
+	if len(all) == 0 && !stopsOnly {
+		all = place.warns
+	}
+	if len(all) == 0 {
 		return ""
 	}
-	return refusal(root, project, outside)
-}
-
-func refusal(root, project, outside string) string {
-	return fmt.Sprintf("trial.workspace_root (%s) is inside %s%syour own project and change it. Set workspace_root = \"/tmp\", or a folder "+
-		"outside %s. Attempts made before keep their folder", root, project, finds, outside)
-}
-
-// besideFiles warns of a workspace root below folders with files that are no
-// project by the rule above. The refusal itself is for attempts that were made
-// before, and for doctor.
-func besideFiles(sp M) string {
-	root := Resolve(util.S(util.Get(sp, "trial", "workspace_root")))
-	project, outside, files := around(sp, root)
-	if project != "" {
-		return refusal(root, project, outside)
+	var ways []string
+	if free := FreeRoot(sp); free != "" {
+		ways = append(ways, fmt.Sprintf("set workspace_root = %q", free))
 	}
-	if files != "" {
-		return fmt.Sprintf("trial.workspace_root (%s) is inside %s%sa project of yours among them and change it. Is there one? Then set "+
-			"workspace_root to a folder outside", root, files, finds)
+	if last := all[len(all)-1].dir; last != filepath.Dir(last) {
+		ways = append(ways, "set it to a folder outside "+last)
+	}
+	if files := movable(all); files != "" {
+		ways = append(ways, "move "+files+" away")
+	} else if len(ways) == 0 { // a file in / and more below it
+		ways = append(ways, "first move "+movable(all[len(all)-1:])+" away")
+	}
+	return fmt.Sprintf("trial.workspace_root (%s) is inside %s%s. To go on, %s. Attempts made before keep their folder", root, named(all), harm(all),
+		strings.Join(ways, ", or "))
+}
+
+// FreeRoot is a workspace root that a run can use, about which there is nothing to say; "" when none of the usual ones is.
+func FreeRoot(sp M) string {
+	for _, root := range []string{"/tmp", "/var/tmp", filepath.Join(util.Home(), "ajx-workspaces")} {
+		if place := ForNew(sp, Resolve(root)); len(place.stops)+len(place.warns) == 0 && writable(root) {
+			return root
+		}
 	}
 	return ""
 }
 
-// PlaceInside says what of the person's is around the workspace of an attempt that
-// was made before: a project, or folders with files; both "" for nothing, and when no command
-// of the cell starts on this machine.
-func PlaceInside(sp, cell M, workspace string) (project, files string) {
-	if !StartsHere(sp, cell) {
-		return "", ""
+// ForNew is what a new attempt finds: with a compose file in the starting files docker compose
+// looks no higher. Should the worker remove it, no check and no cleanup starts (PlaceInside).
+func ForNew(sp M, root string) Place {
+	place := Around(sp, root)
+	if fixture := util.S(util.Get(sp, "task", "fixture_dir")); fixture != "" && len(ComposeIn(fixture)) > 0 {
+		place.stops = slices.DeleteFunc(place.stops, func(a above) bool { return a.compose })
 	}
-	project, _, files = around(sp, Resolve(filepath.Dir(workspace)))
-	return project, files
+	return place
 }
 
-// PreparedInside says that an attempt was prepared before in a folder inside the
-// person's project, where its worker does not start (stops), or below folders with
-// files; "" for neither, and when the warning about trial.workspace_root says it.
-func PreparedInside(sp, cell M, id, workspace string) (text string, stops bool) {
+// PlaceInside says what of the person's is around the workspace of an attempt that was made
+// before; nothing when no command of the cell starts on this machine. asked: this ajx asked for
+// its place before it began. Of what came later only a compose file counts: a stack can be lost.
+// None does when the workspace, or when that is gone what was saved of it, has its own at the top.
+func PlaceInside(sp, cell M, workspace, saved string, asked bool) Place {
+	if !StartsHere(sp, cell) {
+		return Place{}
+	}
+	place := Around(sp, Resolve(filepath.Dir(workspace)))
+	if _, err := os.Stat(workspace); err != nil {
+		workspace = saved
+	}
+	own := workspace != "" && len(ComposeIn(workspace)) > 0
+	place.stops = slices.DeleteFunc(place.stops, func(a above) bool { return asked && !a.compose || own && a.compose })
+	if asked {
+		place.warns = nil
+	}
+	return place
+}
+
+// PreparedInside says that an attempt was prepared before in a folder where its worker
+// does not start (stops), or below a project file; "" for neither, and when the warning
+// about trial.workspace_root says it.
+func PreparedInside(sp, cell M, id, workspace string, asked bool) (text string, stops bool) {
 	if workspace == "" {
 		return "", false
 	}
-	project, files := PlaceInside(sp, cell, workspace)
-	if project != "" {
-		return fmt.Sprintf("%s was prepared in %s, inside %s%syour own project and change it. So its worker does not start there. For another "+
-			"attempt set a new trial.output_dir", id, workspace, project, finds), true
+	place := PlaceInside(sp, cell, workspace, "", asked)
+	if len(place.stops) > 0 {
+		text = fmt.Sprintf("%s was prepared in %s, inside %s%s. So its worker does not start there. For another attempt set a new trial.output_dir",
+			id, workspace, place.Project(), harm(place.stops))
+		if files := place.Movable(); files != "" {
+			text += ", or move " + files + " away"
+		}
+		return text, true
 	}
-	if _, _, beside := around(sp, Resolve(util.S(util.Get(sp, "trial", "workspace_root")))); files == "" || files == beside {
-		return "", false
+	if files := place.Files(); files != "" && files != Around(sp, Resolve(util.S(util.Get(sp, "trial", "workspace_root")))).Files() {
+		return fmt.Sprintf("%s was prepared in %s, and its worker starts there. That is inside %s%s. To go on without that, set a new trial.output_dir",
+			id, workspace, files, harm(place.warns)), false
 	}
-	return fmt.Sprintf("%s was prepared in %s, and its worker starts there. That is inside %s%sa project of yours among them and change it. Is "+
-		"there one? Then set a new trial.output_dir", id, workspace, files, finds), false
+	return "", false
 }
 
 // StartsHere reports whether a command of the cell starts in the workspace on
@@ -107,39 +194,65 @@ func StartsHere(sp, cell M) bool {
 	return false
 }
 
-// around looks at root and every folder above it. project is the one furthest
-// out that is the person's project, and outside its path: a folder outside it is
-// outside all. files names the folders that only hold files.
-func around(sp M, root string) (project, outside, files string) {
+// Around looks at root and every folder above it, the innermost first.
+func Around(sp M, root string) (place Place) {
 	trial, fixture := Resolve(filepath.Dir(util.S(sp["path"]))), util.S(util.Get(sp, "task", "fixture_dir"))
 	if fixture != "" {
 		fixture = Resolve(fixture)
 	}
-	output := Resolve(util.S(util.Get(sp, "trial", "output_dir")))
-	var beside []string
-	for dir := root; dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-		if sameFile(dir, "/tmp") || sameFile(dir, "/var/tmp") || sameFile(dir, Resolve("/home")) || sameFile(dir, Resolve("/Users")) || macTemp.MatchString(dir) {
+	for dir, below := root, ""; dir != below; dir, below = filepath.Dir(dir), dir {
+		_, git := os.Lstat(filepath.Join(dir, ".git"))
+		own := true
+		if fixture != "" && sameFile(dir, fixture) {
+			place.stops = append(place.stops, above{dir: dir, text: "the folder of the starting files, " + dir})
+		} else if git == nil && !isHome(dir) && !temporary(dir) && dir != "/" {
+			place.stops = append(place.stops, above{dir: dir, text: "the git repository " + dir})
+		} else {
+			own = false
+		}
+		if files := ComposeIn(dir); len(files) > 0 {
+			place.stops = append(place.stops, above{dir, "the folder of " + strings.Join(files, " and "), files, true})
+		}
+		if files := there(dir, projectFiles); files == nil || own {
 			continue
-		}
-		_, err := os.Lstat(filepath.Join(dir, ".git"))
-		home, about := isHome(dir), holds(dir, trial) || fixture != "" && holds(dir, fixture)
-		var names []string
-		if !aboveTemp(dir, root, trial, fixture) {
-			names = yourFiles(sp, dir, trial, output, root)
-		}
-		switch {
-		case fixture != "" && sameFile(dir, fixture):
-			project, outside = "the folder of the starting files, "+dir, dir
-		case err == nil && !home:
-			project, outside = "the git repository "+dir, dir
-		case len(names) == 0:
-		case about && !home && !loose(dir) && !aroundHome(dir, root, trial, fixture) && !sameFile(dir, trial) && !sameFile(dir, output):
-			project, outside = dir+", which holds this trial or its starting files beside other files ("+strings.Join(names, ", ")+")", dir
-		default:
-			beside = append(beside, dir+", which holds files ("+strings.Join(names, ", ")+")")
+		} else if a := (above{dir, "the folder of " + strings.Join(files, " and "), files, false}); (holds(dir, trial) || fixture != "" && holds(dir, fixture)) && !sharedFolder(dir) &&
+			(fixture == "" || len(there(fixture, baseNames(files))) < len(files)) {
+			place.stops = append(place.stops, a)
+		} else {
+			place.warns = append(place.warns, a)
 		}
 	}
-	return project, outside, strings.Join(beside, ", and ")
+	return place
+}
+
+// ComposeIn are the compose files in dir that hold something.
+func ComposeIn(dir string) []string {
+	return slices.DeleteFunc(there(dir, composeFiles), func(path string) bool { st, err := os.Stat(path); return err != nil || st.Size() == 0 })
+}
+
+func baseNames(files []string) (names []string) {
+	for _, file := range files {
+		names = append(names, filepath.Base(file))
+	}
+	return names
+}
+
+// writable: a run can make its folders in path, or can make path.
+func writable(path string) bool {
+	if _, err := os.Stat(path); err != nil {
+		path = filepath.Dir(path)
+	}
+	return filepath.IsAbs(path) && syscall.Access(path, 2) == nil
+}
+
+func there(dir string, names []string) (found []string) {
+	for _, name := range names {
+		path := filepath.Join(dir, name)
+		if st, err := os.Stat(path); err == nil && st.IsDir() == (name == "node_modules") {
+			found = append(found, path)
+		}
+	}
+	return found
 }
 
 // holds reports whether path is dir or below it, also in another spelling (a
@@ -155,27 +268,15 @@ func holds(dir, path string) bool {
 	}
 }
 
-// loose: a folder that many programs or people put files in.
-func loose(dir string) bool {
+// sharedFolder: many programs or people put files there, so a project file in it says
+// nothing about the trials below.
+func sharedFolder(dir string) bool {
 	st, err := os.Stat(dir)
-	return err == nil && st.Mode()&os.ModeSticky != 0 || sameFile(dir, Resolve(os.TempDir()))
+	return dir == "/" || err == nil && st.Mode()&os.ModeSticky != 0 || temporary(dir) || isHome(dir)
 }
 
-// aboveTemp: dir is above the temporary folder, and the root and all of the trial
-// are in that: files there are no reason (a CI machine keeps its scripts there).
-func aboveTemp(dir, root, trial, fixture string) bool {
-	temp := Resolve(os.TempDir())
-	return !sameFile(dir, temp) && holds(dir, temp) && holds(temp, root) && holds(temp, trial) && (fixture == "" || holds(temp, fixture))
-}
-
-// aroundHome: dir is above the home folder, and the root or all of the trial is
-// in there: what lies loose beside home folders is not the person's.
-func aroundHome(dir, root, trial, fixture string) bool {
-	if util.Home() == "" {
-		return false
-	}
-	home := Resolve(util.Home())
-	return !sameFile(dir, home) && holds(dir, home) && (holds(home, root) || holds(home, trial) && (fixture == "" || holds(home, fixture)))
+func temporary(dir string) bool {
+	return sameFile(dir, Resolve("/tmp")) || sameFile(dir, Resolve("/var/tmp")) || sameFile(dir, Resolve(os.TempDir()))
 }
 
 // isHome: the person's home folder, or the one of another person. A folder
@@ -195,46 +296,4 @@ func isHome(dir string) bool {
 	}
 	return runtime.GOOS == "darwin" && sameFile(above, "/Users") ||
 		slices.ContainsFunc(homes, func(home string) bool { return home != "" && sameFile(dir, Resolve(home)) })
-}
-
-// macTemp is the temporary folder that a Mac gives each person.
-var macTemp = regexp.MustCompile(`^(?:/private)?/var/folders/[^/]+/[^/]+/T$`)
-
-// ownReport are the files that ajx writes into an output folder.
-var ownReport = regexp.MustCompile(`^(?:index\.html|matrix(?:-plan)?\.json|ci-[\w-]+\.json|junit\.xml|input-files\.json)$`)
-
-var trialTable = regexp.MustCompile(`(?m)^[ \t]*\[trial\]`)
-
-// yourFiles names up to three files in dir that can be a tool's project file:
-// not hidden, not empty, not text for people (.md, .txt, .log, .out), not a trial
-// file, and not this trial's prompt.
-func yourFiles(sp M, dir, trial, output, root string) []string {
-	_, err := os.Stat(filepath.Join(dir, "matrix-plan.json"))
-	reports := err == nil || sameFile(dir, output) // also those of an earlier output folder
-	own := func(name string) bool {
-		return reports && ownReport.MatchString(name) ||
-			name == "expected.csv" && sameFile(dir, trial) && root == filepath.Join(dir, demoWorkspaces) // the console demo's
-	}
-	var found []string
-	entries, _ := os.ReadDir(dir) // sorted
-	for _, e := range entries {
-		name, path := e.Name(), filepath.Join(dir, e.Name())
-		if strings.HasPrefix(name, ".") || util.Contains([]string{".md", ".txt", ".log", ".out"}, strings.ToLower(filepath.Ext(name))) || own(name) {
-			continue
-		}
-		if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() || st.Size() <= 4 { // Python tries a temp folder with a file of 4 bytes
-			continue
-		}
-		if sameFile(dir, trial) && (sameFile(path, util.S(sp["path"])) || sameFile(path, util.S(util.Get(sp, "task", "prompt_path")))) {
-			continue
-		}
-		if strings.HasSuffix(name, ".toml") && trialTable.MatchString(smallText(path)) { // another trial
-			continue
-		}
-		if len(found) == 3 {
-			return append(found, "...")
-		}
-		found = append(found, strings.ReplaceAll(name, "\n", " "))
-	}
-	return found
 }

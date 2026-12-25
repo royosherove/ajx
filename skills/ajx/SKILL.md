@@ -158,8 +158,9 @@ names.
 Keep `trial.workspace_root` outside the user's project, as the default `/tmp` is: a
 tool that looks for its project in the folders above (`docker compose down -v`, `npm
 run`, `cargo`) would find the user's own. AJX starts no new attempt when it lies in
-the fixture, in a git repository, or in a folder that holds the trial or the fixture
-beside other files (exit 2; `validate` and `doctor` say so too). See
+the fixture, in a git repository, below a compose file (also one in `/tmp`), or below a
+project file such as `package.json` in a folder that holds the trial (exit 2; `validate`
+and `doctor` say so too, and name a place that will do). See
 [artifacts](references/artifacts.md#keep-the-workspaces-outside-your-project).
 Variables of the user's shell that hold a path into the fixture (`PYTHONPATH`,
 `NODE_PATH`, `XDG_CACHE_HOME`, `TMPDIR`, the project's `bin` on the `PATH`, `-I` in

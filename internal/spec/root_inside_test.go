@@ -19,9 +19,9 @@ func TestWhereTheWorkspaceRootMayLie(t *testing.T) {
 	}
 	var shared struct {
 		Cases []struct {
-			Name, Trial, Fixture, Root, Cwd, Tmpdir, Profile, Text, Refuse, Warn, Home, Sticky, Output string
-			Files                                                                                      []string
-			Links                                                                                      map[string]string
+			Name, Trial, Fixture, Root, Cwd, Tmpdir, Profile, Text, Refuse, Names, Warn, Home, Sticky, Output string
+			Files                                                                                             []string
+			Links                                                                                             map[string]string
 		}
 	}
 	if err := json.Unmarshal(data, &shared); err != nil || len(shared.Cases) < 30 {
@@ -102,11 +102,12 @@ func TestWhereTheWorkspaceRootMayLie(t *testing.T) {
 				}
 				return
 			}
-			refusal, warning := RootInside(sp, cell), besideFiles(sp)
-			if c.Refuse == "" && refusal != "" || c.Refuse != "" && !strings.Contains(refusal, "or a folder outside "+at(c.Refuse)+". ") {
+			refusal, warning := RootInside(sp, cell), rootSays(sp, false)
+			left := strings.Contains(strings.Replace(refusal, ", or move ", ". ", 1), "set it to a folder outside "+at(c.Refuse)+". ")
+			if c.Refuse == "" && refusal != "" || c.Refuse != "" && !(left && strings.Contains(refusal, at(c.Names))) {
 				t.Errorf("refused with %q, want a folder outside %q", refusal, c.Refuse)
 			}
-			if c.Refuse == "" && (c.Warn == "" && warning != "" || !strings.Contains(warning, at(c.Warn)+", which holds files") && c.Warn != "") {
+			if c.Refuse == "" && (c.Warn == "" && warning != "" || !strings.Contains(warning, "inside the folder of "+at(c.Warn)+": ") && c.Warn != "") {
 				t.Errorf("warned with %q, want %q", warning, c.Warn)
 			}
 		})
