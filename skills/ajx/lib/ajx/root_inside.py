@@ -50,24 +50,29 @@ def beside_files(spec):
             "Then set workspace_root to a folder outside") if files else ""
 
 
-def place_inside(spec, workspace):
-    """What of the person's is around the workspace of an attempt that was made before: (a project, folders with files)."""
+def place_inside(spec, profile, workspace):
+    """What of the person's is around the workspace of an attempt that was made before: (a project, folders with files);
+    nothing when no command of the cell starts on this machine."""
+    if not starts_here(spec, profile):
+        return "", ""
     project, _, files = _around(spec, os.path.realpath(os.path.dirname(workspace)))
     return project, files
 
 
 def prepared_inside(spec, profile, run_id, workspace):
-    """An attempt that was prepared before in a folder inside the person's project, when trial.workspace_root is
-    another one now."""
-    folder = os.path.realpath(os.path.dirname(workspace))
-    if not workspace or not starts_here(spec, profile):
-        return ""
-    project, _, files = _around(spec, folder)
-    now, _, beside = _around(spec, os.path.realpath(spec["trial"]["workspace_root"]))
-    if not project + files or project + files == now + beside:   # the second: said of trial.workspace_root
-        return ""
-    return (f"{run_id} was prepared in {workspace}, and its worker starts there. That is inside {project or files}{FINDS}your own "
-            "project and change it. For an attempt elsewhere, set another trial.output_dir")
+    """An attempt that was prepared before in a folder inside the person's project, where its worker does not start (stops),
+    or below folders with files. Returns (text, stops); "" for neither, and when the warning about trial.workspace_root
+    says it."""
+    if not workspace:
+        return "", False
+    project, files = place_inside(spec, profile, workspace)
+    if project:
+        return (f"{run_id} was prepared in {workspace}, inside {project}{FINDS}your own project and change it. So its worker does not "
+                "start there. For another attempt set a new trial.output_dir"), True
+    if not files or files == _around(spec, os.path.realpath(spec["trial"]["workspace_root"]))[2]:
+        return "", False
+    return (f"{run_id} was prepared in {workspace}, and its worker starts there. That is inside {files}{FINDS}a project of yours "
+            "among them and change it. Is there one? Then set a new trial.output_dir"), False
 
 
 def _around(spec, root):

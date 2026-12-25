@@ -26,6 +26,18 @@ func (r *Run) savedApart() bool {
 	return saved != "" && saved != util.S(r.paths()["workspace"])
 }
 
+// inProject is the person's project that the first place of the workspace lies in, ""
+// for none. No new attempt starts there (spec.RootInside), so an older ajx made this
+// one, and no command of the trial starts there any more.
+func (r *Run) inProject() string {
+	home := util.S(r.paths()["workspace"])
+	if r.copied || r.madeNow || home == "" {
+		return ""
+	}
+	project, _ := spec.PlaceInside(r.Spec, r.Cell, home)
+	return project
+}
+
 // asksCommand: a check of these runs a command of the trial (or a plugin, which can).
 // first: the recorded checks, where one with a verdict is not asked again.
 func (r *Run) asksCommand(first []M) bool {
@@ -59,13 +71,14 @@ func (r *Run) cleansWithCommand() bool {
 // owed says what these stages (none: a plain run) would run with commands of the trial, of an
 // attempt whose files are in the reports.
 func (r *Run) owed(stages []string) (asks, cleans bool) {
-	if !r.savedApart() || slices.ContainsFunc(NotRedoable, func(s string) bool { return util.Contains(stages, s) && isTerminal(r.Status(s)) }) {
+	apart, project := r.savedApart(), r.inProject()
+	if !apart && project == "" || slices.ContainsFunc(NotRedoable, func(s string) bool { return util.Contains(stages, s) && isTerminal(r.Status(s)) }) {
 		return false, false // such stages pass over a finished attempt
 	}
-	cleans = r.teardownRuns(stages) && r.cleansWithCommand() && !(r.confirmed() && !r.atFirstPlace())
+	cleans = r.teardownRuns(stages) && r.cleansWithCommand() && !(r.confirmed() && (project != "" || !r.atFirstPlace()))
 	first, _ := r.checkAgain()
 	asks = (util.Contains(stages, "verify") || (len(stages) == 0 || r.teardownRuns(stages)) && isTerminal(r.Status("execute")) && !r.skip("verify")) &&
-		r.checksRefused() == "" && r.asksCommand(first) && util.S(util.Get(r.State, "execute", "runner_problem")) == "" && exists(util.S(r.archived()["workspace"]))
+		r.checksRefused() == "" && r.asksCommand(first) && util.S(util.Get(r.State, "execute", "runner_problem")) == "" && exists(util.OrStr(util.S(r.archived()["workspace"]), util.S(r.paths()["workspace"])))
 	return asks, cleans
 }
 
@@ -78,9 +91,9 @@ func (r *Run) putBack(stages []string) (text string, asks, cleans bool) {
 		return "", false, false
 	}
 	saved, home := util.S(r.archived()["workspace"]), util.S(r.paths()["workspace"])
-	project, files := "", ""
-	if !r.copied && home != "" { // no new attempt starts there (spec.RootInside), and no owed command
-		project, files = spec.PlaceInside(r.Spec, home)
+	project, files := r.inProject(), ""
+	if project == "" && !r.copied && home != "" {
+		_, files = spec.PlaceInside(r.Spec, r.Cell, home)
 	}
 	if !r.copied && project == "" && r.atFirstPlace() {
 		return "", false, false
@@ -96,6 +109,12 @@ func (r *Run) putBack(stages []string) (text string, asks, cleans bool) {
 	byHand := ""
 	if cleans {
 		byHand = ". Or remove yourself what the task made, and say so: `ajx run <trial> --runs " + r.RunID + " --stages " + cleanupStages(r.State) + " --cleaned-by-hand`"
+		byHand = spec.NameOutput(r.Spec, byHand)
+	}
+	if !r.savedApart() {
+		return r.RunID + ": " + what + ". The attempt has its folder (" + home + ") inside " + project + ", where a command can reach your own things: " +
+			"tools like docker compose or npm look in the folders above it. So ajx runs none there. For a verdict use a new output_dir, with a " +
+			"workspace_root outside your project" + byHand, asks, cleans
 	}
 	if r.copied {
 		return why + "This is a copy, and the first place of the files belongs to the folder it was copied from: ask there, or use a new " +
@@ -254,13 +273,14 @@ func (r *Run) inFirstPlace() (ended func()) {
 	}
 }
 
-// neverInReports is the last guard: a stage that would run a command of the trial in the reports.
+// neverInReports is the last guard: a stage that would run a command of the trial in the
+// reports, or in the person's project.
 func (r *Run) neverInReports(commands bool) error {
-	if commands && r.savedApart() && r.firstPlace == "" {
+	if commands && r.firstPlace == "" && (r.savedApart() || r.inProject() != "") {
 		if why, _, _ := r.putBack([]string{"verify", "teardown"}); why != "" {
 			return spec.Errorf("%s", why)
 		}
-		return runtimeErr("no command of the trial runs in the reports; run the same command again")
+		return runtimeErr("no command of the trial runs there; run the same command again")
 	}
 	return nil
 }

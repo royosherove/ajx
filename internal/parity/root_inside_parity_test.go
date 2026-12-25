@@ -82,8 +82,8 @@ func TestParityWorkspaceRootInTheProject(t *testing.T) {
 
 // TestParityRootInTheProjectNamesWhatToFinishFirst: a worker that an ajx killed
 // with SIGKILL left runs on. The refusal of the next attempt names the command
-// that ends it, and that works; an attempt that was only prepared goes on in
-// its folder, which is said also when workspace_root is another one now.
+// that ends it, and that works. An attempt that was only prepared starts no
+// worker there, and one that is not in the reports yet no cleanup.
 func TestParityRootInTheProjectNamesWhatToFinishFirst(t *testing.T) {
 	names := regexp.MustCompile(`ajx run \S+ --runs a-r1`)
 	for _, which := range []string{"py", "go"} {
@@ -119,8 +119,31 @@ func TestParityRootInTheProjectNamesWhatToFinishFirst(t *testing.T) {
 		data, _ = os.ReadFile(trial)
 		put(t, trial, strings.Replace(string(data), dir+"ws", filepath.Join(realpath(t.TempDir()), "ws"), 1))
 		r = runCLI(t, which, dir, "run", trial, "--no-synthesis")
-		if !strings.Contains(r.stdout+r.stderr, "WARNING a-r1 was prepared in "+dir+"ws/") {
+		if _, err := os.Lstat(dir + "started"); r.code != 2 || err == nil || !strings.Contains(r.stderr, "a-r1 was prepared in "+dir+"ws/") {
 			t.Errorf("%s: a prepared attempt: exit %d\n%s", which, r.code, r.stdout+r.stderr)
+		}
+
+		// an attempt that is not in the reports: its cleanup is owed, and stays in the project
+		for _, stages := range [][]string{{"--keep-workspace"}, {"--stages", "prepare,execute,verify,teardown,render"}} {
+			dir = printedTrial(t, "echo x > out.txt", "test -s out.txt", "! test -e HERE/block && touch HERE/cleaned", "")
+			trial = dir + "trial.toml"
+			put(t, dir+"block", "")
+			runCLI(t, which, dir, append([]string{"run", trial, "--no-synthesis"}, stages...)...)
+			_ = os.Remove(dir + "block")
+			put(t, dir+".git/HEAD", "")
+			named := runCLI(t, which, dir, "run", trial, "--runs", "a-r1", "--stages", "teardown,render")
+			plain := runCLI(t, which, dir, "run", trial, "--no-synthesis")
+			if _, err := os.Lstat(dir + "cleaned"); err == nil || named.code != 2 || !strings.Contains(named.stderr, "inside the git repository") {
+				t.Errorf("%s %v: the cleanup ran in the project: exit %d\n%s\n%s", which, stages, named.code, named.stdout+named.stderr, plain.stdout)
+			}
+			hand := regexp.MustCompile("`(ajx run <trial>[^`]+--cleaned-by-hand)`").FindStringSubmatch(named.stderr)
+			if hand == nil {
+				t.Fatalf("%s: no command for the person: %s", which, named.stderr)
+			}
+			said := typed(t, which, dir, strings.Replace(hand[1], "<trial>", trial, 1))
+			if after := runCLI(t, which, dir, "status", trial).stdout; strings.Contains(after, "CLEANUP NOT") {
+				t.Errorf("%s %v: after the named command: %s\n%s", which, stages, said, after)
+			}
 		}
 	}
 }

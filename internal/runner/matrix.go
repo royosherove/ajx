@@ -133,25 +133,32 @@ func hasBegun(sp, state M) bool {
 		(util.Truthy(state["setup_started"]) || util.Truthy(state["environment_contract_sha256"]))
 }
 
-// PreparedInside warns of each attempt whose worker would start for the first
-// time in a folder that an earlier ajx prepared inside the person's project.
-func PreparedInside(sp M, plan []spec.PlanItem) []string {
-	var found []string
+// preparedInside asks spec.PreparedInside for each attempt of the plan whose worker
+// would start for the first time in a folder that is there already.
+func preparedInside(sp M, plan []spec.PlanItem) (stops, warnings []string) {
 	for _, it := range plan {
 		id := fmt.Sprintf("%s-r%d", util.Str(it.Cell["id"]), it.Rep)
 		state := util.ReadMap(filepath.Join(util.S(util.Get(sp, "trial", "output_dir")), "runs", id, "state.json"))
 		if util.S(util.Get(state, "stages", "prepare", "status")) != "done" || hasBegun(sp, state) {
 			continue
 		}
-		if text := spec.PreparedInside(sp, it.Cell, id, util.S(util.Get(state, "paths", "workspace"))); text != "" {
-			found = append(found, text)
+		if text, stop := spec.PreparedInside(sp, it.Cell, id, util.S(util.Get(state, "paths", "workspace"))); stop {
+			stops = append(stops, text)
+		} else if text != "" {
+			warnings = append(warnings, text)
 		}
 	}
-	return found
+	return stops, warnings
+}
+
+// PreparedInside are its warnings; RootProblem names the others.
+func PreparedInside(sp M, plan []spec.PlanItem) []string {
+	_, warnings := preparedInside(sp, plan)
+	return warnings
 }
 
 // RootProblem is why no new attempt of the plan may start in trial.workspace_root
-// (spec.RootInside). One that has its folder goes on there. It also says what has
+// (spec.RootInside), nor in one of its folders that is there already. It also says what has
 // to be ended first: a refused run looks for no worker that was left.
 func RootProblem(sp M, plan []spec.PlanItem) string {
 	var fresh []M
@@ -172,10 +179,14 @@ func RootProblem(sp M, plan []spec.PlanItem) string {
 			}
 		}
 	}
-	inside := spec.RootInside(sp, fresh...)
-	if inside == "" {
+	found, _ := preparedInside(sp, plan)
+	if inside := spec.RootInside(sp, fresh...); inside != "" {
+		found = append([]string{inside}, found...)
+	}
+	if len(found) == 0 {
 		return ""
 	}
+	inside := strings.Join(found, "; ")
 	if len(open) > 0 {
 		inside += ". First, before you change the trial file, finish what was begun (" + strings.Join(open, ", ") + running + "): " +
 			strings.Replace(spec.NameOutput(sp, "ajx run <trial> --runs "+strings.Join(open, ",")), "<trial>", util.ShellQuote(util.S(sp["path"])), 1)

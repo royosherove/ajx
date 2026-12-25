@@ -1695,6 +1695,7 @@ class Run(held_sign_in.Holder):
     _checks_ran = False    # checks of this attempt ran since their processes were last ended
     docker_silent = False  # docker gave no answer about a check
     waits, waiting = "", {}  # what a plain run must leave to the person: see first_place.use
+    made_now = False  # prepared by this process
     first_place = ""  # where the person put an archived workspace back: see first_place.use
     _wanted = STAGES  # the stages of this call
     cleaned_by_hand = False  # see run_matrix
@@ -2216,7 +2217,7 @@ class Run(held_sign_in.Holder):
         # archive stage would leave these new dirs, and any copied credentials, in workspace_root.
         self.state.pop("archived", None)
         self.state.pop("first_place", None)
-        self.first_place = ""
+        self.first_place, self.made_now = "", True
         self.state.pop("workspace_mode", None)
         self.state.pop("files_gone", None)
         self.state["stages"].pop("archive", None)
@@ -3323,8 +3324,8 @@ class Run(held_sign_in.Holder):
         if not self.cleaned_by_hand:
             if self._asked_again(ctx):
                 return
-            if first_place.saved_apart(self) and not self.first_place and first_place.confirmed(self):
-                self.log(f"[{self.run_id}] teardown is confirmed, and the worker's files are in the reports now: no command ran again")
+            if not self.first_place and (first_place.saved_apart(self) or first_place.in_project(self)) and first_place.confirmed(self):
+                self.log(f"[{self.run_id}] teardown is confirmed: no command ran again")
                 return
             first_place.never_in_reports(self, first_place.cleans_with_command(self))
             with first_place.noted(self):
@@ -4771,22 +4772,29 @@ def _stages_of(spec, run_id):
         return {}, None, None, None
 
 
-def prepared_inside(spec, plan):
-    """A warning for each attempt whose worker would start for the first time in a folder that an earlier ajx prepared
-    inside the person's project."""
-    found = []
+def _prepared_inside(spec, plan):
+    """root_inside.prepared_inside for each attempt of the plan whose worker would start for the first time in a folder that
+    is there already: (what stops, the warnings)."""
+    stops, warnings = [], []
     for cell, rep in plan:
         run_id = f"{cell['id']}-r{rep}"
         state, prepare, execute, _ = _stages_of(spec, run_id)
         if prepare == "done" and not _has_begun(spec, state, prepare, execute):
-            found.append(root_inside.prepared_inside(spec, specmod.environment_for(spec, cell), run_id,
-                                                     str((state.get("paths") or {}).get("workspace") or "")))
-    return [text for text in found if text]
+            text, stop = root_inside.prepared_inside(spec, specmod.environment_for(spec, cell), run_id,
+                                                     str((state.get("paths") or {}).get("workspace") or ""))
+            if text:
+                (stops if stop else warnings).append(text)
+    return stops, warnings
+
+
+def prepared_inside(spec, plan):
+    """Its warnings; root_problem names the others."""
+    return _prepared_inside(spec, plan)[1]
 
 
 def root_problem(spec, plan):
-    """Why no new attempt of the plan may start in trial.workspace_root (root_inside). One that has its folder goes on
-    there. It also says what has to be ended first: a refused run looks for no worker that was left."""
+    """Why no new attempt of the plan may start in trial.workspace_root (root_inside), nor in one of its
+    folders that is there already. It also says what has to be ended first: a refused run looks for no worker that was left."""
     fresh, open_, running = [], [], ""
     for cell, rep in plan:
         run_id = f"{cell['id']}-r{rep}"
@@ -4797,7 +4805,7 @@ def root_problem(spec, plan):
         elif archive != "done" and (state.get("teardown") or {}).get("status") != "ok":   # else its folder was kept
             open_.append(run_id)
             running = "; a worker may still run" if execute == "running" else running
-    inside = specmod.root_problem(spec, fresh)
+    inside = "; ".join(text for text in (specmod.root_problem(spec, fresh), *_prepared_inside(spec, plan)[0]) if text)
     if inside and open_:
         inside += (f". First, before you change the trial file, finish what was begun ({', '.join(open_)}{running}): "
                    + specmod.name_output(spec, f"ajx run <trial> --runs {','.join(open_)}").replace("<trial>", shlex.quote(spec["path"]), 1))

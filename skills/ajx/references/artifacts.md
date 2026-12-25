@@ -357,9 +357,11 @@ folder, take a folder there that is in no project, such as `~/ajx-workspaces`.
 - With a container profile (`backend = "container"`) and no command with
   `location = "host"`, nothing starts in the workspace on this machine, so any
   `workspace_root` will do.
-- Attempts that were made before keep their folder: `ajx run` ends, checks and cleans
-  them up as before, with a warning. Changing `workspace_root` does not touch them, and
-  new attempts then start in the new place.
+- Attempts that an older AJX made in your project keep their folder. `ajx run` ends a
+  worker that was left and finishes the report, but starts no worker, check or cleanup
+  there any more. When a cleanup is owed, it says so: remove yourself what the task made,
+  then type the command it names (`--cleaned-by-hand`). A verdict needs a new
+  `output_dir`. After you change `workspace_root`, new attempts start in the new place.
 - AJX cannot tell a project without git from a folder with loose files, so it stops for
   both. It does not see a project whose only files are hidden.
 

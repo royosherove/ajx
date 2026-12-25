@@ -62,26 +62,33 @@ func besideFiles(sp M) string {
 }
 
 // PlaceInside says what of the person's is around the workspace of an attempt that
-// was made before: a project, or folders with files; both "" for nothing.
-func PlaceInside(sp M, workspace string) (project, files string) {
+// was made before: a project, or folders with files; both "" for nothing, and when no command
+// of the cell starts on this machine.
+func PlaceInside(sp, cell M, workspace string) (project, files string) {
+	if !startsHere(sp, cell) {
+		return "", ""
+	}
 	project, _, files = around(sp, Resolve(filepath.Dir(workspace)))
 	return project, files
 }
 
-// PreparedInside warns of an attempt that was prepared before in a folder inside
-// the person's project, when trial.workspace_root is another one now.
-func PreparedInside(sp, cell M, id, workspace string) string {
-	folder := Resolve(filepath.Dir(workspace))
-	if workspace == "" || !startsHere(sp, cell) {
-		return ""
+// PreparedInside says that an attempt was prepared before in a folder inside the
+// person's project, where its worker does not start (stops), or below folders with
+// files; "" for neither, and when the warning about trial.workspace_root says it.
+func PreparedInside(sp, cell M, id, workspace string) (text string, stops bool) {
+	if workspace == "" {
+		return "", false
 	}
-	project, _, files := around(sp, folder)
-	now, _, beside := around(sp, Resolve(util.S(util.Get(sp, "trial", "workspace_root"))))
-	if project+files == "" || project+files == now+beside { // the second: said of trial.workspace_root
-		return ""
+	project, files := PlaceInside(sp, cell, workspace)
+	if project != "" {
+		return fmt.Sprintf("%s was prepared in %s, inside %s%syour own project and change it. So its worker does not start there. For another "+
+			"attempt set a new trial.output_dir", id, workspace, project, finds), true
 	}
-	return fmt.Sprintf("%s was prepared in %s, and its worker starts there. That is inside %s%syour own project and change it. For an attempt "+
-		"elsewhere, set another trial.output_dir", id, workspace, util.OrStr(project, files), finds)
+	if _, _, beside := around(sp, Resolve(util.S(util.Get(sp, "trial", "workspace_root")))); files == "" || files == beside {
+		return "", false
+	}
+	return fmt.Sprintf("%s was prepared in %s, and its worker starts there. That is inside %s%sa project of yours among them and change it. Is "+
+		"there one? Then set a new trial.output_dir", id, workspace, files, finds), false
 }
 
 // startsHere reports whether a command of the cell starts in the workspace on
