@@ -122,6 +122,9 @@ func TestParityComposeNameThatIsLost(t *testing.T) {
 	for _, c := range []struct{ teardown, makefile, env, more, told string }{
 		{"sudo " + down, "", "", "", "sudo"}, {"sudo -n " + down, "", "", "", "sudo"}, {"true; sudo docker \\\\\n compose down", "", "", "", "sudo"},
 		{"make down", "down:\n\tsudo " + down + "\n", "", "", "sudo"},
+		{"sudo -u root " + down, "", "", "", "sudo"}, {"sudo docker-compose down -v", "", "", "", "sudo"}, {"sudo sh -c 'cd . && " + down + "'", "", "", "", "sudo"},
+		{"sudo -n make down", "down:\n\t" + down + "\n", "", "", "sudo"}, {"sudo -E make down", "down:\n\t" + down + "\n", "", "", ""}, {"sudo -u root ./down.sh; " + down, "", "", "", "sudo"},
+		{"sudo make x", "x:\n\ttrue\n", "", "", ""}, {"sudo chmod +x ./a.sh; sudo chown -R me data; " + down, "", "", "", ""},
 		{"sudo -E " + down, "", "", "", ""}, {"sudo -nE " + down, "", "", "", ""}, {"sudo --preserve-env=COMPOSE_PROJECT_NAME " + down, "", "", "", ""},
 		{"sudo --preserve-env=HOME " + down, "", "", "", "sudo"}, {"sudo COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME " + down, "", "", "", ""},
 		{"sudo true; " + down, "", "", "", ""}, {"# sudo " + down, "", "", "", ""}, {"sudo rm -rf x", "", "", "", ""},
@@ -143,5 +146,45 @@ func TestParityComposeNameThatIsLost(t *testing.T) {
 			}
 		}
 		diff(t, c.teardown, said[0], said[1])
+	}
+}
+
+// TestParityComposeChecksOfAnOlderAttempt: where an older ajx ran the worker, validate, doctor and a run say
+// before the checks which project they reach. Where it only prepared the attempt, all commands have one name.
+func TestParityComposeChecksOfAnOlderAttempt(t *testing.T) {
+	const say, told = "echo [$COMPOSE_PROJECT_NAME] >> HERE/names", "a-r1: an older ajx ran its worker without a docker compose project of its own"
+	for i, which := range []string{"py", "go"} {
+		other := []string{"go", "py"}[i]
+		for _, c := range []struct {
+			stages, check string
+			told          bool
+		}{{"prepare", "true docker compose ps", false}, {"prepare,execute", "true docker compose ps", true}, {"prepare,execute", "true", false}} {
+			dir := printedTrial(t, say+"; echo x > out.txt", say+"; "+c.check, "true", "")
+			trial, file := dir+"trial.toml", dir+"own/runs/a-r1/state.json"
+			runCLI(t, which, dir, "run", trial, "--stages", c.stages)
+			state := readJSON(file)
+			own := "[" + filepath.Base(state["paths"].(map[string]any)["workspace"].(string)) + "]\n"
+			delete(state, "compose_project") // as an older ajx left it
+			delete(state, "own_compose_worker")
+			data, _ := json.Marshal(state)
+			put(t, file, string(data))
+			said := map[string]string{}
+			for _, args := range [][]string{{"validate", trial}, {"doctor", trial, "--offline"}, {"run", trial, "--no-synthesis"}, {"validate", trial}} {
+				r := runCLI(t, other, dir, args...)
+				line := regexp.MustCompile(`a-r1: an older ajx ran its worker .*`).FindAllString(r.stdout+r.stderr, -1)
+				after := args[0] == "validate" && said["run"] != "" // its checks are made
+				if want := c.told && !after; len(line) != map[bool]int{true: 1}[want] || want && !strings.HasPrefix(line[0], told) {
+					t.Errorf("%s then %s %v %+v: %q\n%s", which, other, args[0], c, line, r.stdout+r.stderr)
+				}
+				said[args[0]] = args[0] + strings.Join(line, "")
+			}
+			want := own + own
+			if c.stages != "prepare" {
+				want = own + "[]\n"
+			}
+			if data, _ := os.ReadFile(dir + "names"); string(data) != want {
+				t.Errorf("%s then %s %+v: the worker and the check had %q, want %q", which, other, c, data, want)
+			}
+		}
 	}
 }

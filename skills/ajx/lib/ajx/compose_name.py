@@ -46,7 +46,7 @@ def warnings(spec, cell):
     return out
 
 
-_SUDO = re.compile(r"\bsudo\b([^\n;|&]*)\bcompose\b", re.A)
+_SUDO = re.compile(r"\bsudo\b(?:[^\n;|&]*\bcompose\b|(?:\s+(?:-[ugh]\s+\S+|-\S+|\w+=\S*))*\s+(?:make|(?:ba|da|z)?sh|\.\.?/\S+)(?:\s|$))", re.A | re.M)   # or a script, make or a shell behind it
 _KEEPS = re.compile(r"\s-[a-zA-Z]*E\b|\s--preserve-env(?:\s|\Z|=\S*COMPOSE_PROJECT_NAME)|\bCOMPOSE_PROJECT_NAME=", re.A)
 
 
@@ -56,7 +56,7 @@ def _name_lost(spec, cell, fixture):
     text = waysback.LINE_COMMENT.sub(r"\1", waysback.command_texts(spec, cell).replace("\\\n", " "))
     says, runner = re.search(r"\bcompose\b", text, re.A), cell.get("runner") or spec.get("runner")
     prefix = " ".join(map(str, runner.get("prefix") or ())) if isinstance(runner, dict) and (says or fixture and root_inside.compose_in(fixture)) else ""
-    if any(not _KEEPS.search(m[1]) for m in _SUDO.finditer(f"{text}\n{prefix} compose")):
+    if any(not _KEEPS.search(m[0]) for m in _SUDO.finditer(f"{text if says else ''}\n{prefix} compose")):
         out.append(f"sudo drops {NAME}, which ajx sets{lost}Write sudo --preserve-env={NAME}, or sudo -E")
     if says and re.search(r"\.env(?:[^.\w-]|\Z)", text, re.A) and re.search(
             r"^\s*(?:export\s+)?COMPOSE_PROJECT_NAME\s*=\s*[^\s#]", waysback.small_text(os.path.join(fixture, ".env")), re.M | re.A):

@@ -73,7 +73,7 @@ func composeWarnings(sp, cell M) (out []string) {
 }
 
 var (
-	sudoCompose = regexp.MustCompile(`\bsudo\b([^\n;|&]*)\bcompose\b`)
+	sudoCompose = regexp.MustCompile(`(?m)\bsudo\b(?:[^\n;|&]*\bcompose\b|(?:\s+(?:-[ugh]\s+\S+|-\S+|\w+=\S*))*\s+(?:make|(?:ba|da|z)?sh|\.\.?/\S+)(?:\s|$))`) // or a script, make or a shell behind it
 	keepsName   = regexp.MustCompile(`\s-[a-zA-Z]*E\b|\s--preserve-env(?:\s|$|=\S*COMPOSE_PROJECT_NAME)|\bCOMPOSE_PROJECT_NAME=`)
 	composeWord = regexp.MustCompile(`\bcompose\b`)
 	readsDotEnv = regexp.MustCompile(`\.env(?:[^.\w-]|$)`)
@@ -84,11 +84,14 @@ var (
 func composeNameLost(sp, cell M, fixture string) (out []string) {
 	const lost = ": docker compose then works on a project that can be yours, and `down -v` removes that. "
 	text := lineComment.ReplaceAllString(strings.ReplaceAll(commandTexts(sp, cell, Resolve(fixture)), "\\\n", " "), "$1")
-	runs := sudoCompose.FindAllStringSubmatch(text, -1)
-	if prefix := util.Strings(util.Get(util.Or(cell["runner"], sp["runner"]), "prefix")); composeWord.MatchString(text) || fixture != "" && len(ComposeIn(fixture)) > 0 {
-		runs = append(runs, sudoCompose.FindAllStringSubmatch(strings.Join(prefix, " ")+" compose", -1)...)
+	var runs []string
+	if composeWord.MatchString(text) {
+		runs = sudoCompose.FindAllString(text, -1)
 	}
-	if slices.ContainsFunc(runs, func(m []string) bool { return !keepsName.MatchString(m[1]) }) {
+	if prefix := util.Strings(util.Get(util.Or(cell["runner"], sp["runner"]), "prefix")); composeWord.MatchString(text) || fixture != "" && len(ComposeIn(fixture)) > 0 {
+		runs = append(runs, sudoCompose.FindAllString(strings.Join(prefix, " ")+" compose", -1)...)
+	}
+	if slices.ContainsFunc(runs, func(run string) bool { return !keepsName.MatchString(run) }) {
 		out = append(out, "sudo drops "+ComposeName+", which ajx sets"+lost+"Write sudo --preserve-env="+ComposeName+", or sudo -E")
 	}
 	if composeWord.MatchString(text) && readsDotEnv.MatchString(text) && setsCompose.MatchString(smallText(filepath.Join(fixture, ".env"))) {
