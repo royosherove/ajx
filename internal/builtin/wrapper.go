@@ -293,6 +293,8 @@ var (
 	evalOption   = regexp.MustCompile(`^(?:-\w*[eEr]|--eval)$`)
 	longCommand  = regexp.MustCompile(`^(?:--command|-Command)$`)
 	firstOption  = regexp.MustCompile(`^-[-\w]+`)
+	// {prompt} alone, or as the value of one option or variable: `--prompt={prompt}`, `TASK={prompt}`
+	ownPart = regexp.MustCompile(`^(?:-*\w[-\w.]*[=:]?|-*)\{prompt\}$`)
 )
 
 // codeReader is the program that reads the text of this placeholder as code,
@@ -345,6 +347,26 @@ func codeReader(words []string, placeholder string, stdin bool) string {
 		}
 	}
 	return ""
+}
+
+// textInLine is what to say of a command that codeReader lets pass and that
+// can still lead to a shell: kind "ssh" and that word, "line" and the word that
+// holds other text around {prompt}, or "". No list of programs: whatever runs
+// the word, it is said.
+func textInLine(words []string) (kind, word string) {
+	far := ""
+	for _, word := range words {
+		if own := ownPart.MatchString(word); strings.Contains(word, "{prompt}") && (far != "" || !own) {
+			if far != "" {
+				return "ssh", far
+			}
+			return "line", word
+		}
+		if far == "" && sshPrograms[programName(word)] && !strings.ContainsAny(word, ":=") {
+			far = word
+		}
+	}
+	return "", ""
 }
 
 func tailText(tail []string) string {
