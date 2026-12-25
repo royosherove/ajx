@@ -742,9 +742,13 @@ class Holder:
     def _sign_ins_checked(self):
         """Write down at the end of a process that all is as it was."""
         if not util.worker_may_run(self.state):
-            with suppress(SignInHeldError):
+            try:
                 self._refuse_when_held()
                 self._look_for_copies()
+            except SignInHeldError as exc:
+                if self._keeping:   # no archive says it: the run counts as failed until the sign-in is back
+                    self.state["workspace_kept"], self.state["archive_tried"] = True, self.state.get("archive_tried") is True
+                    self._mark_anyway("archive", "error", error=str(exc))
 
     def _look_for_copies(self):
         """Called when all is as it was, before ajx's own copy goes. Only now is it known what a copy in the workspace holds:
