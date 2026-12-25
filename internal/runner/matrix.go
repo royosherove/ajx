@@ -704,6 +704,11 @@ func runMatrixLocked(ctx context.Context, sp M, o MatrixOpts) (M, error) {
 		for _, w := range warnings {
 			log("WARNING " + w)
 		}
+		if !o.DryRun {
+			for _, n := range spec.CheckPlaceNotes(sp, starts) {
+				log("NOTE " + n)
+			}
+		}
 	}
 	if !recovery {
 		order := make([]any, len(plan))

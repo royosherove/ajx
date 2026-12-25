@@ -231,7 +231,7 @@ func runCmd(ctx context.Context, ns *Namespace) (int, error) {
 					fmt.Fprintf(Stderr, "WARNING %s\n", w)
 				}
 			}
-			for _, n := range spec.SharedHomeNotes(sp, plan) {
+			for _, n := range append(spec.SharedHomeNotes(sp, plan), spec.CheckPlaceNotes(sp, plan)...) {
 				notes = append(notes, n)
 				if !jsonMode {
 					fmt.Fprintf(Stderr, "NOTE %s\n", n)

@@ -426,6 +426,7 @@ def _load(path, raw, cleanup_only, readiness, starts, output=None):
         "reporter": reporter, "env": {str(k): str(v) for k, v in (raw.get("env") or {}).items()},
         "adapters": adapters, "auth": auth_profiles, "runner": runner, "cells": [], **profiles,
         "_misspelt_tables": _misspelt_tables(raw),
+        "_verify_as_written": raw.get("verify") or [],  # without the defaults
         "_configuration_environment": environments.normalize_profiles(
             {"ajx-local": {"backend": "local"}}, base)["ajx-local"],
         "_cleanup_only": cleanup_only,
@@ -1346,6 +1347,26 @@ def shared_home_notes(spec, plan):
     return [f"{shared} attempts use the same home folder: what one installs there (a tool in ~/.local/bin, a setting) "
             "the next one finds, so it can pass or be faster for that reason. For a home per attempt, give the cells an "
             "[environments.<name>] profile (ajx docs environments)"]
+
+
+# Programs that say the same about the workspace, or about an address elsewhere, on this machine as in the container.
+_SAME_ON_BOTH_SIDES = frozenset("test [ [[ grep cat ls head tail wc sort uniq cut diff cmp cd echo printf true curl wget : false exit set".split())
+_OWN_TO_A_SIDE = re.compile(r"(?:\blocalhost|\b127\.[0-9.]+|\b0\.0\.0\.0|::1\]?)[:/]|\$\{?HOME\b|~/", re.A)  # each side has its own, whatever program asks for it
+
+
+def check_place_notes(spec, plan):
+    """One line for the shell checks that run on this machine because the trial file does not say where, while a
+    [[setup]] prepares the project in a container: what it makes there (a .venv, a build folder) may not work here.
+    shortcut: programs are known by name only; a check whose every program is in _SAME_ON_BOTH_SIDES is not named."""
+    cells = sorted({c["id"] for c, _ in plan if (environment_for(spec, c) or {}).get("backend") == "container"})
+    checks = [repr(str(c["name"])) for c, written in zip(spec["verify"], spec["_verify_as_written"]) if c["type"] == "shell" and "location" not in written
+              and (_OWN_TO_A_SIDE.search(c["run"]) or any(p.words and p.words[0] not in _SAME_ON_BOTH_SIDES for p in erroroutput.command_parts(c["run"])))]
+    if not cells or not checks or not any(cmd["location"] == "environment" for cmd in spec["setup"]):
+        return []
+    return [f"on this machine, not in the container, run these checks: {', '.join(checks)}. But [[setup]] prepares the project in the "
+            f"container ({', '.join(cells)}), and what it makes there, such as a .venv or a build folder, may not work here: right work "
+            'can fail, and wrong work can pass. To check in the container, write location = "environment" in the [[verify]]. If this '
+            'machine is right, write location = "host", and this line is gone']
 
 
 def run_as_you():

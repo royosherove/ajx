@@ -872,6 +872,9 @@ func verificationScope(verify, state M) string {
 		return "no checks defined"
 	}
 	var names []string
+	if side := envcheck.CheckSide(verify, state); side != "" {
+		names = append(names, side)
+	}
 	for _, c := range util.List(verify["checks"]) {
 		names = append(names, pyfmt.Str(pyfmt.Index(c, "name")))
 	}
@@ -1505,6 +1508,7 @@ func cellRow(sc *pyfmt.Scope, runDir string) (M, error) {
 		"runner":          run["runner"],
 		"product_version": rec(getd(run, "product", M{}))["version"],
 		"declared":        shortText(pyfmt.Str(util.Or(run["task_outcome_declared"], "")), 160), "verified": verified, "verified_doubt": doubt, "worker_problem": workerProblem,
+		"check_side":  envcheck.CheckSide(verify, state),
 		"stop_reason": util.Or(run["task_stop_reason"], rec(state["execute"])["stop_reason"]), "elapsed_seconds": s["elapsed_seconds"],
 		"tool_calls": s["tool_calls"], "tool_status": s["tool_status"], "failed_tool_calls": s["failed_tool_calls"],
 		"retries": s["retries_after_error"], "output_tokens": s["output_tokens"], "usage_status": s["usage_status"],
@@ -1837,7 +1841,7 @@ func MatrixData(sp M, o MatrixOpts) (matrix M, err error) {
 		md = append(md, "| "+cell(r["run_id"], 0)+" | "+cell(r["harness"], 0)+" "+cell(r["harness_version"], 0)+" | "+
 			cell(util.Or(r["model_id"], r["model_requested"], "default"), 0)+" | "+pyfmt.Str(r["config"])+" | "+
 			ProfileMD(strings.Join(profiles[:2], " / "))+" | "+ProfileMD(strings.Join(profiles[2:6], " / "))+" | "+ProfileMD(profiles[6])+" | "+
-			"**"+pyfmt.Str(r["verified"])+"**"+besideVerdict(r["verified_doubt"])+" | "+cell(r["declared"], 90)+" | "+pyfmt.Str(r["stop_reason"])+" | "+mm(r["elapsed_seconds"])+" | "+
+			"**"+pyfmt.Str(r["verified"])+"**"+besideVerdict(r["verified_doubt"])+besideVerdict(r["check_side"])+" | "+cell(r["declared"], 90)+" | "+pyfmt.Str(r["stop_reason"])+" | "+mm(r["elapsed_seconds"])+" | "+
 			fmtv(r["tool_calls"], "")+" ("+pyfmt.Str(r["tool_status"])+") | "+fmtv(r["failed_tool_calls"], "")+" | "+fmtv(r["retries"], "")+" | "+
 			fmtv(r["output_tokens"], "")+" ("+pyfmt.Str(r["usage_status"])+") | "+
 			asksMD(r)+" | "+pyfmt.Str(util.Or(r["journey_provenance"], "missing"))+

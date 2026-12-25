@@ -622,7 +622,7 @@ def cmd_doctor(args):
         plan = specmod.run_plan(spec)
         for warning in specmod.port_warnings(spec, plan) + specmod.shell_warnings(spec, plan) + outside_links.warnings(spec):
             print(f"    WARNING {warning}")
-        for note in specmod.shared_home_notes(spec, plan):
+        for note in specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan):
             print(f"    NOTE {note}")
         link = runner.broken_link(spec)
         if link:  # no copy of the starting files can be made, here or in a run
@@ -1261,7 +1261,7 @@ def cmd_validate(args):
     print(f"output_dir={spec['trial']['output_dir']}")
     for warning in _trial_warnings(spec, plan) + envcheck.shell_syntax_warnings(spec):
         print(f"WARNING {warning}")
-    for note in specmod.shared_home_notes(spec, plan):
+    for note in specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan):
         print(f"NOTE {note}")
     wanted = {c["id"] for c, _ in plan}
     with tempfile.TemporaryDirectory() as tmp:  # probes the agent's tool shell; runs no identity commands
@@ -1430,7 +1430,8 @@ def _run(args):
         # must not be edited: it gets no such warning.
         for warning in ([] if runner.cleanup_only(stages) else _trial_warnings(spec, specmod.run_plan(spec, _cells(args)))):
             print(f"WARNING {warning}", file=sys.stderr)
-        for note in ([] if runner.cleanup_only(stages) else specmod.shared_home_notes(spec, specmod.run_plan(spec, _cells(args)))):
+        plan = [] if runner.cleanup_only(stages) else specmod.run_plan(spec, _cells(args))
+        for note in specmod.shared_home_notes(spec, plan) + specmod.check_place_notes(spec, plan):
             print(f"NOTE {note}", file=sys.stderr)
         print(json.dumps(meta, indent=2))
         return 0
@@ -1607,6 +1608,8 @@ def cmd_status(args):
             verified += f" ({doubt})"
         if verify.get("checks_not_made") and not envcheck.was_cut(st):
             verified += f" ({len(verify['checks_not_made'])} check(s) could not be made)"
+        if side := envcheck.check_side(verify, st):
+            verified += f" [{side}]"
         gone = [] if envcheck.was_cut(st) else [f"{c.get('name')}: {c['no_program']}" for c in verify.get("checks") or [] if isinstance(c, dict) and c.get("no_program")]
         for words, notes in ("; in doubt: check ", envcheck.check_notes(verify, st)), ("; check ", gone):
             if notes:

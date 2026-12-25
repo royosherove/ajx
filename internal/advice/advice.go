@@ -252,8 +252,7 @@ func For(sp util.M) []Item {
 		add("checks", checksTitle, edit("add a [[verify]] check of the requested outcome"),
 			"No success check: AJX can only report what the worker said it did.")
 	case inside:
-		add("checks", checksTitle, edit(`set location = "host" on a [[verify]] check`),
-			"Every check runs inside the worker's environment, where the worker could change what the check sees.")
+		add("checks", checksTitle, nil, plural(len(checks), "check")+", run after the worker stops, inside its environment.")
 	default:
 		add("checks", checksTitle, nil, plural(len(checks), "check")+", run after the worker stops. The worker never sees them.")
 	}
