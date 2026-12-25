@@ -50,8 +50,7 @@ func keyProblem(sp, cell M) (why, unread string) {
 		return "", ""
 	}
 	env, drop := WorkerEnv(sp, cell, auth), auth.Unset()
-	rn, _ := RunnerFor(sp, cell)
-	if _, docker := rn.(*builtin.DockerRunner); docker || EnvironmentFor(sp, cell) != nil { // the caller's own does not get there
+	if !SharesHome(sp, cell) { // the caller's own does not get there
 		drop = builtin.NoCallersKey
 	}
 	if _, codex := h.(*builtin.Codex); codex {
@@ -94,8 +93,12 @@ func workersKeyElsewhere(sp, reporter M, auth plugin.Auth) string {
 		if h, err := HarnessFor(sp, util.S(c["harness"])); err == nil {
 			if _, claude := h.(*builtin.ClaudeCode); claude {
 				if of, err := AuthFor(sp, c, ""); err == nil {
-					if why := builtin.WorkersKeyElsewhere(reporter, auth, plugin.AuthEnv(auth), auth.Unset(), WorkerEnv(sp, c, of), of.Unset(),
-						EnvironmentFor(sp, c) == nil && (c["config"] == "user" || !of.Base().IsolatesConfig)); why != "" {
+					drop := of.Unset()
+					if !SharesHome(sp, c) { // shortcut: a docker runner that mounts ~/.claude does read it, until one asks for more
+						drop = builtin.NoCallersKey
+					}
+					if why := builtin.WorkersKeyElsewhere(reporter, auth, plugin.AuthEnv(auth), auth.Unset(), WorkerEnv(sp, c, of), drop,
+						SharesHome(sp, c) && (c["config"] == "user" || !of.Base().IsolatesConfig)); why != "" {
 						return why
 					}
 				}

@@ -386,6 +386,9 @@ func TestParityReportersKeyStaysWithItsAddress(t *testing.T) {
 		{"codex", "p", codex, corp + "env_key = \"OTHER_KEY\"\nrequires_openai_auth = true\n", "config = \"user\"\n[auth.p]\ntype = \"openai-api\"\nenv = { OPENAI_API_KEY = \"${OTHER_KEY}\" }\n", "reporter: model_provider in"},
 		{"codex", "openai-api", codex, corp + "env_key = \"CODEX_API_KEY\"\n", "auth = \"inherit\"\n", `cell c: model_provider in ~/.codex/config.toml`},
 		{"claude-code", "inherit", claude, `{"env": {"ANTHROPIC_API_KEY": "another"}}`, "config = \"user\"\nenv = { ANTHROPIC_BASE_URL = \"https://gateway.example\" }\nauth = \"inherit\"\n", "for the worker only"},
+		{"claude-code", "inherit", claude, `{"env": {"ANTHROPIC_API_KEY": "another"}}`, "runner = { type = \"docker\", image = \"x\" }\nenv = { ANTHROPIC_BASE_URL = \"https://gateway.example\", ANTHROPIC_API_KEY = \"of-the-trial\" }\nauth = \"inherit\"\n", "-"},
+		{"claude-code", "inherit", claude, "", "runner = { type = \"docker\", image = \"x\" }\nenv = { ANTHROPIC_BASE_URL = \"https://gateway.example\", ANTHROPIC_AUTH_TOKEN = \"of-the-trial\" }\nauth = \"inherit\"\n", "-"},
+		{"claude-code", "inherit", claude, "", "runner = { type = \"docker\", image = \"x\" }\nenv = { ANTHROPIC_BASE_URL = \"https://gateway.example\", ANTHROPIC_API_KEY = \"made-up\" }\nauth = \"inherit\"\n", "for the worker only"},
 		{"claude-code", "anthropic-api", claude, "", "env = { ANTHROPIC_BASE_URL = \"https://gateway.example\" }\nauth = \"anthropic-api\"\n", "for the worker only"},
 	} {
 		os.RemoveAll(own)

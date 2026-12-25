@@ -784,8 +784,7 @@ def _key_problem(spec, cell):
         env = worker_env(spec, cell, auth)
     except Exception:  # noqa: BLE001 - a wrong setting or a plugin's own error: whoever needs the profile says it
         return "", ""
-    boxed = environment_for(spec, cell) or runner_type(spec, cell) == "docker"   # the caller's own does not get there
-    drop = NO_CALLERS_KEY if boxed else auth.unset()
+    drop = auth.unset() if shares_home(spec, cell) else NO_CALLERS_KEY   # the caller's own does not get there
     if isinstance(harness, Codex) and (why := key_without_provider(cell, auth, env, drop)):
         return why, ""
     return key_elsewhere(cell, harness, auth, env, drop)
@@ -795,7 +794,7 @@ def reporter_key_problem(spec, stages=None):
     """(why no report call may start with this trial, a settings file that ajx cannot read), for stages with such a call. A
     run whose worker is done asks it too."""
     from .builtin.claude_code import ClaudeCode
-    from .builtin.own_address import key_elsewhere, workers_key_elsewhere
+    from .builtin.own_address import NO_CALLERS_KEY, key_elsewhere, workers_key_elsewhere
     if stages and "extract" not in stages:
         return "", ""
     reporter = {**(spec.get("reporter") or {}), "id": "reporter", "config": "clean"}   # reporter._reporter_ctx
@@ -809,8 +808,10 @@ def reporter_key_problem(spec, stages=None):
         try:
             if isinstance(harness_for(spec, cell["harness"]), ClaudeCode):
                 own = auth_for(spec, cell)
-                why = why or workers_key_elsewhere(reporter, auth, env, worker_env(spec, cell, own), own.unset(),
-                                                   not environment_for(spec, cell) and (cell["config"] == "user" or not own.isolates_config))
+                # shortcut: a docker runner that mounts ~/.claude does read it, until one asks for more
+                here = shares_home(spec, cell)
+                why = why or workers_key_elsewhere(reporter, auth, env, worker_env(spec, cell, own), own.unset() if here else NO_CALLERS_KEY,
+                                                   here and (cell["config"] == "user" or not own.isolates_config))
         except Exception:  # noqa: BLE001 - as above
             continue
     return f"reporter: {why}" if why else "", unread
