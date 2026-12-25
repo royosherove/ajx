@@ -34,7 +34,7 @@ def trial_says(run, it, *keys):
 def older(run, ctx):
     """An older ajx began this attempt. Its commands had no compose_name.own, so their project can have had another name."""
     return "compose_project" not in run.state and (
-        ctx["env"].get(compose_name.NAME) == os.path.basename((run.state.get("paths") or {}).get("workspace") or "").lower())
+        (ctx.get("env") or {}).get(compose_name.NAME) == os.path.basename((run.state.get("paths") or {}).get("workspace") or "").lower())
 
 
 def _has_compose_file(folder):
