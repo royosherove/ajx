@@ -15,13 +15,14 @@ def project(tmp):
 
 # By label, not with `docker compose down`: that reads compose files and wants their variables. Each container of
 # compose says whether it is a oneoff; one that only inherits the project from its image does not. An image goes only
-# when compose named it after the project. A trial that sets the name itself is left alone. The second look: after a cut command
+# when compose named it after the project. A trial that sets the name itself is left alone. A volume goes by its name,
+# not by the label: one with a fixed `name:` can hold the person's data by now. The second look: after a cut command
 # docker can still be at work on its last request.
 _ASK = """[ "$COMPOSE_PROJECT_NAME" = OURS ] && command -v docker >/dev/null || exit 0
 of=label=com.docker.compose.project=OURS
 ask() {
   c=$(docker ps -aq --filter $of --filter label=com.docker.compose.oneoff) && n=$(docker network ls -q --filter $of) &&
-  v=$(docker volume ls -q --filter $of && docker volume ls -q --filter name=OURS_) && i=$(docker image ls --filter 'reference=OURS*' --format '{{.Repository}}:{{.Tag}}') || exit 3
+  v=$(docker volume ls -q --filter name=^OURS_) && i=$(docker image ls --filter 'reference=OURS*' --format '{{.Repository}}:{{.Tag}}') || exit 3
   [ -z "$c$n$v" ]
 }
 """
@@ -62,4 +63,4 @@ def remove(commands, tmp, cut, run):
         return "", False
     of = project(tmp)   # `down` leaves what `docker compose run` made
     return (f"{problem}`docker rm -fv $(docker ps -aq --filter label=com.docker.compose.oneoff=True --filter label=com.docker.compose.project={of}); "
-            f"docker compose -p {of} down -v`"), left
+            f"docker compose -p {of} down; docker volume rm $(docker volume ls -q --filter name=^{of}_)`"), left
