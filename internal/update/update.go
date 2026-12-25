@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/royosherove/ajx/internal/util"
 )
 
 const Releases = "https://github.com/royosherove/ajx/releases"
@@ -48,8 +51,18 @@ type Status struct {
 }
 
 func Client() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = func(req *http.Request) (*url.URL, error) {
+		name := "HTTPS_PROXY" // releases come over https; this one wins in ProxyFromEnvironment
+		if os.Getenv(name) == "" {
+			name = "https_proxy"
+		}
+		proxy, err := http.ProxyFromEnvironment(req)
+		return util.ReadProxy(name, proxy, err)
+	}
 	return &http.Client{
-		Timeout: 30 * time.Second,
+		Transport: transport,
+		Timeout:   30 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 || req.URL.Scheme != "https" {
 				return fmt.Errorf("refusing an insecure or excessive release redirect")
