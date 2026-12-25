@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,10 +17,13 @@ sys.path.insert(0, str(ROOT / "lib"))
 
 import _guard  # noqa: F401, E402  (no test starts a real agent program)
 import _testenv  # noqa: F401, E402  (own HOME, TMPDIR and sign-in variables)
-from ajx import render, spec as specmod  # noqa: E402
+from ajx import plugins, render, spec as specmod  # noqa: E402
+from ajx.builtin.codex import Codex  # noqa: E402
+from ajx.builtin.generic import Declarative  # noqa: E402
+from ajx.wrapper_prefix import text_in_line  # noqa: E402
 
 PROGRAMS = {"kiro-cli": "kiro-cli", "gemini-cli": "gemini", "cursor-agent": "cursor-agent", "copilot-cli": "copilot",
-            "codex": "codex", "other": "other"}
+            "codex": "codex", "claude-code": "claude", "other": "other"}
 OTHER = '[adapters.other]\nexecute = ["other", "{prompt}"]\nversion = ["other", "--version"]\n'
 BULLETS = "- Create made.txt\n- Then stop\n"
 FRONT = "---\ntitle: a task\n---\nCreate made.txt\n"
@@ -129,6 +133,75 @@ harness = "{reporter}"
         self.assertEqual((code, len(self.calls())), (0, 3), said)
         self.assertIn("self-narrated", self.state(trial, "c-r1")["journey_provenance"])
 
+    def test_what_the_account_goes_without_is_said_and_the_way_out_reaches_it(self):
+        cell = '[[cells]]\nid = "c"\nharness = "{}"\nauth = "me"\n{}\n[auth.me]\ntype = "inherit"\n{}\n'
+        said_so = "cell c: args go to the worker only"
+        for name, option in (("claude-code", "--settings"), ("codex", "--profile"), ("kiro-cli", "--agent"),
+                             ("gemini-cli", "--extensions"), ("cursor-agent", "--endpoint")):
+            args = f'args = ["{option}", "corp"]'
+            with self.subTest(agent=name):
+                trial = self.trial(cell.format(name, args, ""), name=f"{name}-lost")
+                for command in ("validate", "doctor", "run"):
+                    said = self.ajx(command, trial, *(["--no-synthesis"] if command == "run" else []))[1]
+                    self.assertEqual(said.count(said_so), 1, (command, said))
+                    self.assertIn('args = [...] in [auth.me] (type = "inherit")', said)
+                self.assertEqual([option in call["argv"] for call in self.calls()[:2]], [True, False])
+                self.assertNotIn(said_so, self.ajx("run", trial, "--stages", "extract")[1])
+                self.calls()
+                trial = self.trial(cell.format(name, 'model = "small"', args), name=f"{name}-kept")
+                self.assertNotIn(said_so, self.ajx("validate", trial)[1])
+                said = self.ajx("run", trial, "--no-synthesis")[1]
+                self.assertNotIn(said_so, said)
+                for call in self.calls()[:2]:
+                    at = call["argv"].index(option)
+                    self.assertEqual((call["argv"][at + 1], "small" in call["argv"]), ("corp", True), call["argv"])
+                self.assertIn("self-narrated", self.state(trial, "c-r1")["journey_provenance"], said)
+        for name in ("copilot-cli", "other"):   # no such call; an adapter's own table says what it gets
+            trial = self.trial(cell.format(name, 'args = ["--model", "small"]', ""), name=name)
+            self.assertNotIn(said_so, self.ajx("validate", trial)[1])
+
+    def test_a_key_never_goes_to_another_address_than_the_workers(self):
+        cell = '[[cells]]\nid = "c"\nharness = "codex"\nauth = "corp"\nconfig = "{}"\n{}\n[auth.corp]\ntype = "openai-api"\n{}\n'
+        choose = "the cell's own options choose where Codex sends its calls"
+        for config, args, stopped in (
+                ("user", ["--profile", "corp"], True), ("clean", ["-pcorp"], True), ("user", ["--oss"], True),
+                ("user", ["--local-provider=ollama"], True), ("user", ["-c", 'model_provider="corp"'], True),
+                ("user", ['-cmodel_provider="corp"'], True), ("user", ["--config=profile=corp"], True),
+                ("user", ["-c", "model_providers = {}"], True), ("user", ["--ignore-user-config"], True),
+                ("clean", ["--ignore-user-config"], False), ("user", ["-m", "profile-model"], False),
+                ("user", ["-c", 'model_reasoning_effort="low"'], False), ("user", ["--add-dir", "/x/model_provider"], False)):
+            with self.subTest(config=config, args=args):
+                trial = self.trial(cell.format(config, f"args = {json.dumps(args)}", ""))
+                for command in ("validate", "run"):
+                    code, said = self.ajx(command, trial, OPENAI_API_KEY="made-up")
+                    self.assertEqual((choose in said, code == 0 or not stopped), (stopped, not stopped), said)
+                self.assertEqual(self.calls() == [], stopped)
+                shutil.rmtree(trial.parent / "out", ignore_errors=True)
+        other = cell.replace("openai-api", "inherit")   # the key is the caller's own
+        for args, env, stopped in ((["--oss"], {"CODEX_API_KEY": "made-up"}, True), (["-c", "profiles.x.model_provider=y"], {"CODEX_API_KEY": "made-up"}, True),
+                                   (["--oss"], {}, False), (["--add-dir", "/x"], {"CODEX_API_KEY": "made-up"}, False)):
+            said = self.ajx("validate", self.trial(other.format("user", f"args = {json.dumps(args)}", "")), **env)[1]
+            self.assertEqual((choose in said, "args go to the worker only" in said), (stopped, not stopped), said)
+        apart = self.trial(other.format("user", 'args = ["--oss"]\nrunner = { type = "docker", image = "x" }', ""))
+        self.assertNotIn(choose, self.ajx("validate", apart, CODEX_API_KEY="made-up")[1])
+        limits = self.trial(cell.format("user", 'permission_args = ["--profile", "corp"]', ""))
+        self.assertIn(choose, self.ajx("validate", limits)[1])
+        kept = self.trial(cell.format("user", "", 'args = ["--profile", "corp"]'), name="kept")
+        code, said = self.ajx("run", kept, "--no-synthesis", OPENAI_API_KEY="made-up")
+        self.assertEqual((code, ["--profile" in call["argv"] for call in self.calls()[:2]]), (0, [True, True]), said)
+
+    def test_codex_resumes_in_an_environment_that_does_not_get_the_callers_key(self):
+        auth = plugins.get("auth", "inherit")({})
+        auth.profile = "me"
+        codex, ctx = Codex(), {"cell": {"id": "c", "args": ["--oss"], "config": "clean"}, "auth": auth, "env": {}, "config_dir": "x"}
+        with mock.patch.dict(os.environ, CODEX_API_KEY="made-up"), mock.patch.object(codex, "run", return_value={}) as run, \
+                mock.patch.object(codex, "stage_state", return_value={"session_id": "sid"}):
+            codex.narrate({**ctx, "environment_profile": {"backend": "local"}}, "tell")
+            self.assertEqual(run.call_count, 1)
+            with self.assertRaisesRegex(RuntimeError, "could go to another address"):
+                codex.narrate(ctx, "tell")
+            self.assertEqual(run.call_count, 1)
+
     def test_another_reporter_takes_over_until_one_has_reported(self):
         cells = '[[cells]]\nid = "c"\nharness = "kiro-cli"\n'
         self.trial(cells)
@@ -217,6 +290,68 @@ harness = "{reporter}"
         self.calls()
         self.ajx("run", path, "--no-synthesis")
         self.assertEqual(self.calls()[0]["prompt"], BULLETS)
+
+    def test_the_task_text_is_no_code_of_a_shell(self):   # Go reads the same cases: internal/builtin/code_reader_test.go
+        for case in json.loads((ROOT / "tests" / "fixtures" / "code-reader.json").read_text()):
+            with self.subTest(**case):
+                if "line" in case:   # not stopped, but said before the start
+                    self.assertEqual((text_in_line([*case["execute"], *case.get("args", [])]) or [""])[0], case["line"])
+                    continue
+                conf = {"execute": case["execute"], **({"prompt_via": "stdin"} if case.get("stdin") else {})}
+                kind, said = Declarative("x", conf).prompt_argument("some text", case.get("args")) or ("", "")
+                self.assertEqual((kind, said.split(" ")[0]), ("code", case["reader"]) if case["reader"] else ("", ""))
+
+    def test_a_task_text_in_a_shell_line_stops_every_start(self):
+        task = "Say `touch RAN` and $(touch RAN) and ' \" ;\n"
+        line = '["bash", "-c", "other \\"{prompt}\\""]'
+        right = '["bash", "-c", "other \\"$1\\"", "agent", "{prompt}"]'
+        for name, execute, resume, key in (("a", line, right, "execute"), ("b", right, line, "resume")):
+            trial = self.trial('[[cells]]\nid = "c"\nharness = "other"\n', task, name=name)
+            text = trial.read_text()
+            trial.write_text(text.replace('["other", "{prompt}"]', f"{execute}\nresume = {resume}"))
+            for args in (["validate", trial], ["doctor", "--offline", trial], ["run", trial]):
+                code, said = self.ajx(*args)
+                self.assertEqual(code, 2, said)
+                self.assertIn(f"cell c: bash reads the task text in [adapters.other] {key} as code", said)
+                self.assertIn('as in ["bash", "-c", "agent \\"$1\\"", "agent", "{prompt}"]', said)
+            self.assertEqual(self.calls(), [])
+            specmod.load(trial, cleanup_only=True)   # what is finished stays readable
+            specmod.load(trial, starts=False)
+            trial.write_text(text.replace('["other", "{prompt}"]', right))
+            code, said = self.ajx("run", trial, "--stages", "prepare,execute")
+            self.assertEqual((code, self.calls()[0]["prompt"]), (0, task), said)
+            self.assertEqual(list(self.root.rglob("RAN")), [])
+
+    def test_a_line_before_the_start_for_a_text_a_shell_may_read(self):
+        cells = '[[cells]]\nid = "c"\nharness = "other"\n'
+        one, far = "WARNING cell c: [adapters.other] execute has the task text and other words in one part", "has ssh in front of the task text"
+        for name, execute, words in (("a", '["other", "Do this: {prompt}"]', one), ("b", '["env", "other", "ssh", "{prompt}"]', far),
+                                     ("c", '["other", "{prompt}"]', "")):
+            trial = self.trial(cells, name=name)
+            trial.write_text(trial.read_text().replace('["other", "{prompt}"]', execute))
+            for args in (["validate", trial], ["doctor", "--offline", trial], ["run", trial, "--stages", "prepare,execute"]):
+                code, said = self.ajx(*args)
+                self.assertEqual(said.count("words of the task can run as commands"), 1 if words else 0, said)
+                self.assertIn(words, said)
+            self.assertEqual((code, len(self.calls())), (0, 1), said)   # it is said, and the worker starts
+        for key in ("resume", "model_args", "clean_args"):
+            self.assertIn("words of the task can run as commands", Declarative("x", {"execute": ["x"], key: ["-c", "x {prompt}"]}).prompt_line())
+
+    def test_a_narration_gives_a_shell_no_code(self):   # an attempt of an older ajx is not asked at the start
+        line = ["bash", "-c", 'agent --session {session_id} "$1"', "agent", "{prompt}"]
+        for resume, sid, starts in ((["bash", "-c", 'agent "{prompt}"'], "abcdef12", 0), (line, "a`id`", 0),
+                                    (line, "abc-12_3", 1), (["agent", "{session_id}", "{prompt}"], "a`id`", 1)):
+            with self.subTest(resume=resume, sid=sid):
+                agent, ran = Declarative("x", {"execute": ["x"], "resume": resume}), []
+                agent.stage_state = lambda ctx, stage, sid=sid: {"session_id": sid}
+                agent.run = lambda ctx, argv, *a, **k: ran.append(argv) or {}
+                agent.safe_argv = lambda ctx, argv, **k: argv
+                ctx = {"cell": {"args": [], "config": "user"}, "run_dir": self.root, "workspace": self.root, "config_dir": ""}
+                if starts:
+                    agent.narrate(ctx, "say `id`")
+                else:
+                    self.assertRaises(ValueError, agent.narrate, ctx, "say `id`")
+                self.assertEqual(len(ran), starts)
 
     @unittest.skipUnless(sys.platform == "linux", "Linux limits one argument")
     def test_a_text_too_long_for_a_declared_agent_is_refused_before_the_run(self):

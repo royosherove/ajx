@@ -3998,6 +3998,7 @@ class Run(held_sign_in.Holder):
             except BaseException as cleanup_exc:
                 exc.add_note(f"Credential purge also failed: {type(cleanup_exc).__name__}")
             raise
+        self.state["workspace_kept"] = False   # see _keeps
         copied = held_sign_in.content(os.path.join(self._live_root("config_dir"), "auth.json"))   # Codex can have renewed it
         self._found = None
         self._purge_credentials()
@@ -4371,6 +4372,7 @@ class Run(held_sign_in.Holder):
                 raise ValueError(f"unknown stage(s) {unknown}; stages are {list(STAGES)}")
         self.refuse_values(stages)
         first_place.use(self, stages)
+        keep_workspace = self._keeps(stages, keep_workspace)
         self._cleanup_counts(stages, keep_workspace)
         if self.status("prepare") in TERMINAL and self._setup_cut():
             if stages and "teardown" in stages:
@@ -4506,7 +4508,7 @@ class Run(held_sign_in.Holder):
                 if stage == "release":
                     self._log_container()
                 if stage == "prepare":
-                    self._clean_up_unprepared()
+                    self._clean_up_unprepared(keep_workspace)
                     break
             except BaseException as exc:
                 self._gate.open = False
@@ -4516,6 +4518,40 @@ class Run(held_sign_in.Holder):
             self.log(self.waits)
             self._close_archived()   # the reports are done, and nobody knows when the person comes back
         return self.state
+
+    def _keeps(self, stages, asked):
+        """Whether the folders of this attempt stay where they are. Once asked for (--keep-workspace) that holds for every
+        later run: the person may have worked in them. Only an archive that is named without a cleanup takes them, and ends
+        the wish when it begins; the commands that ajx prints for an owed cleanup name one too. An older ajx did not note
+        the wish: then they stay as well."""
+        noted, stages = self.state.get("workspace_kept"), stages or ()
+        known, why = isinstance(noted, bool), "an earlier run was asked to keep it (--keep-workspace)"
+        if not known:
+            killed = self.status("prepare") == "interrupted" and not self.state.get("interruption_cleanup")   # nobody worked there
+            noted = bool(self.status("prepare")) and not killed and not self.status("archive")
+            why = "an older ajx did not note whether you asked to keep it"
+        if self.status("archive") == "running":   # a kill cut it as it began: it was ordered, or nobody had the wish
+            noted = False
+        ordered = "archive" in stages and "teardown" not in stages and "release" not in stages
+        if known or asked or ordered or not noted:   # an order can be refused, and then leaves a mark at the archive
+            self.state["workspace_kept"] = asked or noted
+        keep = asked or noted and not ordered
+        tried = keep and self.status("archive") not in (None, "done") and not (self.state.get("archived") or {}).get("workspace")
+        if tried:   # refused or cut: nobody waits for it any more, so it is no failure
+            del self.state["stages"]["archive"]
+        if tried or asked and not noted and self.status("prepare"):
+            with suppress(OSError):   # _last_save tries again
+                self.save()   # perhaps no stage is left whose mark would do it
+        if asked or not keep:
+            return keep
+        at = (self.state.get("paths") or {}).get("workspace")
+        if at and os.path.exists(at) and (not stages or "archive" in stages):
+            way = ("To move it into the reports, without what git ignores and without .git, which are then deleted: "
+                   f"`ajx run <trial> --runs {self.run_id} --stages archive,render`")
+            if not stages and not self._skip("prepare") and not self._setup_cut():
+                way = "The attempt is prepared again, in a new folder"
+            self.log(f"[{self.run_id}] {at} stays as it is: {why}. {way}")
+        return True
 
     # The order inside one attempt, however its stages are named and in however many commands: setup, worker,
     # checks, cleanup. The native CLI's internal/runner/order.go is the same rule.

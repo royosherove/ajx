@@ -164,7 +164,7 @@ func Since(trial string, cursor int, touch bool) (M, error) {
 	changes := []any{}
 	for _, e := range entries {
 		changes = append(changes, M{"n": e["n"], "at": e["at"], "actor": e["actor"], "kind": e["kind"],
-			"text": clip(describe(e), 600)})
+			"text": entryText(e)})
 	}
 	runs := []any{}
 	for _, r := range util.Maps(snap["runs"]) {
