@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -169,22 +170,26 @@ func LifetimeWarnings(sp util.M, plan []PlanItem) []string {
 
 var hereURL = regexp.MustCompile(`(?i)^[^:/]+://(?:[^/@]*@)?(?:localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[::1?\])(?::([^/?#]*))?(?:[/?#]|$)`)
 
+func containerCells(sp util.M, plan []PlanItem) (cells []string) {
+	for _, it := range plan {
+		if id := util.Str(it.Cell["id"]); util.S(EnvironmentFor(sp, it.Cell)["backend"]) == "container" && !util.Contains(cells, id) {
+			cells = append(cells, id)
+		}
+	}
+	sort.Strings(cells)
+	return cells
+}
+
 // HTTPCheckWarnings names each http check that asks this machine by a local
 // address for a planned worker that lives in a container: no port of such a
 // container is open here. It is silent when a setup command on this machine
 // names the port, for the server can then be here. The Python CLI's
 // http_check_warnings says the same.
 func HTTPCheckWarnings(sp util.M, plan []PlanItem) []string {
-	var cells []string
-	for _, it := range plan {
-		if id := util.Str(it.Cell["id"]); util.S(EnvironmentFor(sp, it.Cell)["backend"]) == "container" && !util.Contains(cells, id) {
-			cells = append(cells, id)
-		}
-	}
+	cells := containerCells(sp, plan)
 	if len(cells) == 0 {
 		return nil
 	}
-	sort.Strings(cells)
 	var out []string
 	for _, c := range util.Maps(sp["verify"]) {
 		found := hereURL.FindStringSubmatch(util.S(c["url"]))
@@ -444,6 +449,35 @@ func SharedHomeNotes(sp util.M, plan []PlanItem) []string {
 	return []string{fmt.Sprintf("%d attempts use the same home folder: what one installs there (a tool in ~/.local/bin, a setting) "+
 		"the next one finds, so it can pass or be faster for that reason. For a home per attempt, give the cells an "+
 		"[environments.<name>] profile (ajx docs environments)", shared)}
+}
+
+// sameOnBothSides are programs that say the same about the workspace, or about
+// an address elsewhere, on this machine as in the container.
+var sameOnBothSides = strings.Fields("test [ [[ grep cat ls head tail wc sort uniq cut diff cmp cd echo printf true curl wget")
+
+// CheckPlaceNotes names in one line the shell checks that run on this machine
+// because the trial file does not say where, while a [[setup]] prepares the
+// project in a container: what it makes there (a .venv, a build folder) may
+// not work here. The Python CLI's check_place_notes says the same.
+// shortcut: programs are known by name only; a check whose every program is in sameOnBothSides is not named.
+func CheckPlaceNotes(sp util.M, plan []PlanItem) []string {
+	cells, written := containerCells(sp, plan), util.List(sp["_verify_as_written"])
+	differs := func(p shellPart) bool { return len(p.words) > 0 && !slices.Contains(sameOnBothSides, p.words[0]) }
+	var checks []string
+	for i, c := range util.Maps(sp["verify"]) {
+		run := util.S(c["run"])
+		if c["type"] == "shell" && util.Map(written[i])["location"] == nil && (len(LocalPorts(run)) > 0 || slices.ContainsFunc(shellParts(run), differs)) {
+			checks = append(checks, Repr(util.Str(c["name"])))
+		}
+	}
+	prepared := slices.ContainsFunc(util.Maps(sp["setup"]), func(cmd util.M) bool { return cmd["location"] == "environment" })
+	if !prepared || len(cells) == 0 || len(checks) == 0 {
+		return nil
+	}
+	return []string{fmt.Sprintf("on this machine, not in the container, run these checks: %s. But [[setup]] prepares the project in the container (%s), and what it "+
+		"makes there, such as a .venv or a build folder, may not work here: right work can fail, and wrong work can pass. To check in the "+
+		"container, write location = \"environment\" in the [[verify]]. If this machine is right, write location = \"host\", and this line is gone",
+		strings.Join(checks, ", "), strings.Join(cells, ", "))}
 }
 
 // RunAsYou is the setting that makes a container's worker use the caller's ids.

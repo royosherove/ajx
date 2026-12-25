@@ -796,12 +796,8 @@ func runViews(sp M, out string, feedLimit int) []M {
 }
 
 // The "checks" item of the Best result checklist (internal/advice; a test
-// compares the words): a trial with no [[verify]], and one whose checks all
-// run where the worker could change what they see.
-const (
-	noSuccessCheck   = "No success check: AJX can only report what the worker said it did."
-	checksInsideOnly = "Every check runs inside the worker's environment, where the worker could change what the check sees."
-)
+// compares the words): a trial with no [[verify]].
+const noSuccessCheck = "No success check: AJX can only report what the worker said it did."
 
 // startReadiness says whether the trial is ready to start, and why not. It
 // reads what the page's Start card reads (startState in console.js): the trial
@@ -853,17 +849,8 @@ func startReadiness(sp M, loadErr string, complete bool, ready, process, output 
 	if lock != "" {
 		reasons = append(reasons, lock)
 	}
-	checks, inside := util.Maps(sp["verify"]), true
-	for _, c := range checks {
-		if util.S(c["type"]) != "shell" || util.S(c["location"]) != "environment" {
-			inside = false
-		}
-	}
-	switch {
-	case len(checks) == 0:
+	if len(util.Maps(sp["verify"])) == 0 {
 		reasons = append(reasons, noSuccessCheck)
-	case inside:
-		reasons = append(reasons, checksInsideOnly)
 	}
 	// A hand-edited check file: only a list counts and only its strings are words. At most ten
 	// are shown, each clipped, so the answer stays short.

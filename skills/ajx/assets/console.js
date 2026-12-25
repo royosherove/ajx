@@ -1516,9 +1516,7 @@
       const nc = m.checks.length, inside = nc && m.checks.every((c) => c.type === "cmd" && c.where === "worker");
       I.push(!nc
         ? { id: "checks", st: "bad", t: "Check the actual outcome", w: "No success check: AJX can only report what the worker said it did.", fix: "Add a file check", fn: (x) => { x.checks.push(newCheck("file")); }, open: "checks", focus: `cp:checks.${nc}.path`, show: "checks" }
-        : inside
-          ? { id: "checks", st: "warn", t: "Check the actual outcome", w: "Every check runs inside the worker's environment, where the worker could change what the check sees.", fix: "Run the checks on your machine", fn: (x) => { for (const c of x.checks) c.where = "host"; }, show: "checks" }
-          : { id: "checks", st: "ok", t: "Check the actual outcome", w: `${plural(nc, "check")}, run after the worker stops. The worker never sees them.` });
+        : { id: "checks", st: "ok", t: "Check the actual outcome", w: `${plural(nc, "check")}, run after the worker stops${inside ? ", inside its environment" : ". The worker never sees them"}.` });
       const lint = lintOf(m.task.prompt);
       I.push(lint.length
         ? { id: "neutral", st: "warn", t: "The task prompt is neutral", w: `${lint.map((l) => `“${l.match}” ${l.why}`).join("; ")}. A worker that knows it is observed may act differently.`, show: "task" }

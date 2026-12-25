@@ -1,0 +1,25 @@
+{"about": "Which shell checks are told to run on this machine while [[setup]] runs in the container. commands: run, location (\"\": not written). sides: what stands beside a verdict. Shared by the Go suite (internal/spec, internal/render) and test_check_location.py.",
+ "cases": [
+  {"name": "a venv of the container", "setup": [["python3 -m venv .venv", ""]], "verify": [["tests", ".venv/bin/python -m pytest -q", ""]], "environment": "box", "told": ["tests"]},
+  {"name": "a build folder and a plain test", "setup": [["cmake -S . -B build", ""]], "verify": [["app", "cmake --build build && build/app", ""], ["file", "test -f build/app", ""]], "environment": "box", "told": ["app"]},
+  {"name": "two checks, one line", "setup": [["npm ci", ""]], "verify": [["unit", "npm test", ""], ["lint", "npm run lint", ""]], "environment": "box", "told": ["unit", "lint"]},
+  {"name": "a program in a substitution", "setup": [["npm ci", ""]], "verify": [["out", "test \"$(node cli.js)\" = ok", ""]], "environment": "box", "told": ["out"]},
+  {"name": "a server of the container", "setup": [["npm ci", ""]], "verify": [["page", "curl -fsS http://localhost:3000/", ""]], "environment": "box", "told": ["page"]},
+  {"name": "from outside", "setup": [["npm ci", ""]], "verify": [["page", "curl -fsS https://example.com/ | grep -q ok", ""], ["file", "/usr/bin/test -s out.csv && ! grep -q bad out.csv", ""]], "environment": "box", "told": []},
+  {"name": "this machine is written", "setup": [["npm ci", ""]], "verify": [["unit", "npm test", "host"]], "environment": "box", "told": []},
+  {"name": "the container is written", "setup": [["npm ci", ""]], "verify": [["unit", "npm test", "environment"]], "environment": "box", "told": []},
+  {"name": "only the one without a place", "setup": [["npm ci", ""]], "verify": [["unit", "npm test", "host"], ["lint", "npm run lint", ""]], "environment": "box", "told": ["lint"]},
+  {"name": "setup on this machine", "setup": [["npm ci", "host"]], "verify": [["unit", "npm test", ""]], "environment": "box", "told": []},
+  {"name": "no setup", "setup": [], "verify": [["unit", "npm test", ""]], "environment": "box", "told": []},
+  {"name": "no container", "setup": [["npm ci", ""]], "verify": [["unit", "npm test", ""]], "environment": "here", "told": []}
+ ],
+ "sides": [
+  {"backend": "container", "locations": ["host"], "said": "checked on the machine that runs ajx, not in the container"},
+  {"backend": "container", "locations": [null, "host"], "said": "checked on the machine that runs ajx, not in the container"},
+  {"backend": "container", "locations": ["environment"], "said": "checked in the container"},
+  {"backend": "container", "locations": ["host", "environment", "host"], "said": "1 of 3 checks ran in the container, the others on the machine that runs ajx"},
+  {"backend": "container", "locations": [], "said": ""},
+  {"backend": "container", "locations": ["host"], "verify": "running", "said": ""},
+  {"backend": "local", "locations": ["host"], "said": ""},
+  {"backend": null, "locations": ["host"], "said": ""}
+ ]}

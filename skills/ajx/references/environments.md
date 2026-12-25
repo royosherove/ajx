@@ -392,6 +392,18 @@ check, reached without symlinks; a symlink that the starting files have counts
 as what it leads to in the workspace, one that the worker made never does. `**`
 goes into no linked folder.
 
+What a `[[setup]]` makes in the container may not work on the host: a `.venv`
+points to the container's Python, a build folder to its compiler. A check on the
+host that uses it can fail right work, and pass work that is broken in the
+container. When a `[[setup]]` runs in the container and a shell check has no
+`location`, `ajx validate`, `ajx doctor` and `ajx run` name that check in one
+`NOTE` line. It is about where the check runs, not a fault: write
+`location = "environment"` to check in the container, or `location = "host"` if
+the host is right, and the line is gone. Checks that only use programs such as
+`test`, `grep` or `curl` of another address are not named. Beside each verdict
+of an attempt in a container, `ajx run`, `ajx status` and the reports say where
+the checks ran.
+
 A check on the host may start a server in the background for the checks after
 it. The check is judged by its own exit code, and ajx stops the server after
 teardown. On Linux that holds also for one that detached itself (`setsid`, a

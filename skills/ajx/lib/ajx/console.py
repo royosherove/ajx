@@ -1905,8 +1905,6 @@ def _entry_view(e, texts=None, replied=()):
 
 # The "checks" item of the Best result checklist (internal/advice in the Go CLI; a test compares the words).
 NO_SUCCESS_CHECK = "No success check: AJX can only report what the worker said it did."
-CHECKS_INSIDE_ONLY = ("Every check runs inside the worker's environment, where the worker could change what "
-                      "the check sees.")
 
 
 def _start_readiness(spec, error, complete, ready, process, output, lock):
@@ -1928,11 +1926,8 @@ def _start_readiness(spec, error, complete, ready, process, output, lock):
         reasons.append("The runner of an earlier start is no longer active. Inspect the interrupted attempt first.")
     if lock:
         reasons.append(lock)
-    checks = [c for c in spec.get("verify") or [] if isinstance(c, dict)]
-    if not checks:
+    if not any(isinstance(c, dict) for c in spec.get("verify") or []):
         reasons.append(NO_SUCCESS_CHECK)
-    elif all(c.get("type") == "shell" and c.get("location") == "environment" for c in checks):
-        reasons.append(CHECKS_INSIDE_ONLY)
 
     def words(key):
         """A hand-edited check file: only a list counts and only its strings are words. At most

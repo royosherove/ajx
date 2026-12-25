@@ -824,6 +824,7 @@ func load(path string, o LoadOpts, read func(string) string) (M, error) {
 		"_own_output_dir":            own,
 		"_output_name":               OutputName(path, written),
 		"_misspelt_tables":           misspeltTables(raw),
+		"_verify_as_written":         iterItems(raw["verify"]), // without the defaults
 	}
 
 	if hasSaved { // the cleanup works with what is saved; what the trial says today is only compared (Today)

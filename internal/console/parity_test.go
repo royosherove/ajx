@@ -367,7 +367,7 @@ func TestReadyToStartMatchesPython(t *testing.T) {
 		{"checking", withChecks, check("checking", sha, nil, nil), false},
 		{"another plan", withChecks, check("ready", "other", []any{}, []any{}), false},
 		{"no checks", noChecks, check("ready", shaOf(noChecks), []any{}, []any{}), false},
-		{"checks inside only", inside, check("ready", shaOf(inside), []any{}, []any{}), false},
+		{"checks inside only", inside, check("ready", shaOf(inside), []any{}, []any{}), true},
 		{"hand-edited: null and odd items", withChecks, check("ready", sha, []any{}, []any{nil, true, 1.5, M{"a": 1}, "x: "}), false},
 		{"hand-edited: null problem", withChecks, check("not_ready", sha, []any{nil, "doctor: "}, []any{}), false},
 		{"hand-edited: warnings no list", withChecks, M{"status": "ready", "plan": sha, "warnings": "abc", "problems": 7}, true},
