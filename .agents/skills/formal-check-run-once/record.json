@@ -5,7 +5,7 @@
     "url": "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar",
     "sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
   },
-  "sync_commit": "eb074f2137a24f77b2f15398545eff23d4f51f48",
+  "sync_commit": "2c0958c7b9cf2c3127dd0da3c38b6ff58d66ccd5",
   "checks": [
     {
       "id": "go",
@@ -483,7 +483,7 @@
     {
       "file": "internal/runner/driver.go",
       "function": "Run.Go",
-      "sha256": "d365590851fcb2aeb19cc5b5e81172d872f3abe4faeccbaef5752876309baf18"
+      "sha256": "29b19219316399c40a32e45e72436de5622be195009ad9872ac922bb646903d3"
     },
     {
       "file": "internal/runner/driver.go",
@@ -638,7 +638,7 @@
     {
       "file": "skills/ajx/lib/ajx/runner.py",
       "function": "Run._go",
-      "sha256": "f264d91c4d579ec3fbd214bd9ed066dfe561a1b99a3759208bf64f045ada827e"
+      "sha256": "744c3fb81e55f85e5a0b73c86acfa424914d936b65b7a30ee615be196c43c53e"
     },
     {
       "file": "skills/ajx/lib/ajx/runner.py",
@@ -788,7 +788,7 @@
     {
       "file": "internal/runner/processes.go",
       "function": "Run.cleanupFailedPrepare",
-      "sha256": "6498290771919cd65b56b4821d0f35e2194fa7985f025a437c9a482a0b2c7ed8"
+      "sha256": "9f6561cb2c89c56230730f7a8c9aa6137a893e3cdf6299d02ffc0ec889bca809"
     },
     {
       "file": "internal/runner/runner.go",

@@ -154,6 +154,86 @@ run = 'if test -f ROOT/stuck; then exit 1; fi; rm -f "ROOT/made/$AJX_RUN_TOKEN";
                         self.assertIn(f"refusing to redo ['{stages}']", res.stdout)
                 self.assertEqual(sorted((self.tmp / "ws").iterdir()), kept)
 
+    def test_a_kept_workspace_stays_until_an_archive_is_named_by_itself(self):
+        for older in (False, True):   # it did not note the wish; here with an environment profile, too
+            with self.subTest(older=older):
+                self.make(profile=older)
+                (self.tmp / "project").mkdir()
+                (self.tmp / "project" / ".gitignore").write_text("*.log\n")
+                self.trial.write_text(self.trial.read_text().replace("[task]\n", '[task]\nfixture_dir = "project"\n', 1))
+                self.run_cli("--no-synthesis", "--keep-workspace", "--runs", "a-r1")
+                file = self.out / "runs" / "a-r1" / "state.json"
+                state = read_json(file)
+                self.assertIs(state["workspace_kept"], True)
+                workspace = Path(state["paths"]["workspace"])
+                mine = [workspace / "notes.log", workspace / ".git" / "mine"]
+                for path in mine:
+                    path.parent.mkdir(exist_ok=True)
+                    path.write_text("mine\n")
+                if older:
+                    del state["workspace_kept"]
+                    file.write_text(json.dumps(state))
+                self.calls()
+                for more in ((), ("--cells", "a"), ("--stages", "render"), ("--stages", "teardown,release,render,archive"),
+                             ("--stages", "teardown,release,archive"), ("--stages", "release,archive"),
+                             ("--stages", "execute,archive"), ("--stages", "render", "away"), ()):   # refused; its disk is not mounted
+                    gone, more = "away" in more, more[:2]
+                    if gone:
+                        workspace.rename(self.tmp / "away")
+                    said = self.run_cli("--no-synthesis", "--runs", "a-r1", *more).stdout
+                    if gone:
+                        (self.tmp / "away").rename(workspace)
+                    self.assertEqual(f"{workspace} stays as it is" in said, not more or more[1] == "a" or "release" in more[1], f"{more}\n{said}")
+                    self.assertEqual([path.is_file() and path.read_text() for path in mine], ["mine\n"] * 2, f"{more}\n{said}")
+                self.assertEqual(self.calls(), [])
+                self.run_cli("--no-synthesis", "--runs", "b-r1")   # another attempt is put away as ever
+                self.assertEqual((self.status("a-r1", "archive"), self.status("b-r1", "archive")), (None, "done"))
+                self.run_cli("--no-synthesis", "--runs", "a-r1", "--stages", "archive,render")
+                self.assertEqual((self.status("a-r1", "archive"), workspace.exists()), ("done", False))
+
+    def test_a_kept_workspace_of_a_failed_preparation_stays(self):
+        self.make()
+        self.block.touch()
+        self.run_cli("--no-synthesis", "--runs", "a-r1", "--keep-workspace")
+        mine = Path(read_json(self.out / "runs" / "a-r1" / "state.json")["paths"]["workspace"]) / "mine"
+        mine.touch()
+        self.assertIn("prepared again, in a new folder", self.run_cli("--no-synthesis", "--runs", "a-r1").stdout)
+        self.assertTrue(mine.exists())
+        self.block.unlink()
+        self.run_cli("--no-synthesis", "--runs", "a-r1")
+        self.assertEqual((mine.exists(), self.status("a-r1", "render"), self.status("a-r1", "archive")), (True, "done", None))
+
+    def test_an_ordered_archive_that_did_not_end(self):
+        """One that waits for the teardown does not end the wish; one that a kill cut is finished by a plain run."""
+        self.make(profile=True)
+        down = self.tmp / "down"
+        self.trial.write_text(self.trial.read_text().replace("[reporter]\n", f'[[teardown]]\nrun = "test ! -f {down}"\n[reporter]\n', 1))
+        down.touch()
+        self.run_cli("--no-synthesis", "--runs", "a-r1", "--keep-workspace")
+        file = self.out / "runs" / "a-r1" / "state.json"
+        state = read_json(file)
+        del state["workspace_kept"]   # as an older ajx leaves it
+        file.write_text(json.dumps(state))
+        self.run_cli("--no-synthesis", "--runs", "a-r1", "--stages", "archive,render")
+        down.unlink()
+        self.run_cli("--no-synthesis", "--runs", "a-r1", "--stages", "teardown,release,render,archive")
+        state = read_json(file)
+        self.assertEqual((Path(state["paths"]["workspace"]).exists(), state["workspace_kept"]), (True, True))
+        self.assertEqual(self.run_cli("--no-synthesis", "--runs", "a-r1").returncode, 0)   # the refused archive is no failure
+        for more, code, archive in (["--keep-workspace"], 0, None), ([], 0, "done"):
+            state = read_json(file)
+            state["stages"]["archive"] = {"status": "running", "at": "2026-01-01T00:00:00Z"}
+            file.write_text(json.dumps(state))
+            self.assertEqual((self.run_cli("--no-synthesis", "--runs", "a-r1", *more).returncode, self.status("a-r1", "archive")), (code, archive))
+
+    def test_a_wish_to_keep_is_noted_when_no_stage_is_left(self):
+        self.make()
+        self.run_cli("--no-synthesis", "--runs", "a-r1,b-r1", "--stages",
+                     "prepare,execute,verify,teardown,normalize,narrate,release,extract,measure,render")
+        self.run_cli("--no-synthesis", "--runs", "a-r1", "--keep-workspace")
+        self.run_cli("--no-synthesis", "--runs", "a-r1,b-r1")
+        self.assertEqual((self.status("a-r1", "archive"), self.status("b-r1", "archive")), (None, "done"))
+
     def test_narrate_again_in_a_kept_workspace(self):
         self.make()
         self.assertEqual(self.run_cli("--runs", "a-r1", "--keep-workspace").returncode, 0)

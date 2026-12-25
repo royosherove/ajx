@@ -411,6 +411,8 @@ func readRun(d string) (runRow, []string, error) {
 			if util.Get(state, "environment_cleanup", "status") == "deferred_teardown" {
 				row.note = filepath.Base(d) + ": the worker's files stay in " + src + " until its teardown ended well, which may need them: `ajx run <trial> --runs " +
 					filepath.Base(d) + " --stages teardown,release,render,archive`"
+			} else if state["workspace_kept"] == true {
+				row.note = filepath.Base(d) + ": the worker's files stay in " + src + ", as asked with --keep-workspace"
 			} else if util.Truthy(state["workspace_waits"]) { // a plain rerun leaves them there again
 				waits := util.OrStr(strings.Join(util.Strings(state["workspace_waits"]), ","), "teardown") // an older ajx kept no names
 				row.note = filepath.Base(d) + ": the worker's files stay in " + src + " until its " + strings.ReplaceAll(waits, ",", " and ") +
@@ -738,9 +740,14 @@ func status(path string, tail int, skills bool) (int, error) {
 		outln("CLEANUP NOT CONFIRMED " + name(line))
 	}
 	owed := 0
-	for _, r := range rows {
+	for i, r := range rows {
 		if r.owed {
 			owed++
+		}
+		if r.redo { // the command below is refused before this
+			if first := runner.BeforeCleanup(trial, filepath.Base(dirs[i])); first != "" {
+				outln("First: " + name(first))
+			}
 		}
 	}
 	if len(cleanup) == owed {

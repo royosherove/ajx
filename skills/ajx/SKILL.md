@@ -152,7 +152,8 @@ user's folder. A link from one file or folder of the fixture to another
 (`node_modules/.bin`, a workspace package in `node_modules`) is the same link in
 the workspace; a link out of the fixture, or to a Python environment, becomes a
 copy. Two links to one place outside are two copies: `validate`, `doctor` and `run` warn of it, and when the copies differ
-after the worker, each check carries a note (in doubt; the verdict stands). If AJX cannot make such a copy, the attempt
+after the worker, each check carries a note (in doubt; the verdict stands). They warn too of a link with a full path
+that git tracks, here or on a branch: git puts it back as it was, and it leads to the user's files. If AJX cannot make such a copy, the attempt
 stops before the worker starts. In a workspace that
 has no repository, git finds none. `git push` still reaches the remote the repository
 names.
@@ -193,7 +194,9 @@ after `[[setup]]`. But where a command would write into the user's folder, no `[
 `[[teardown]]` starts either: a place to install in that lies there, a source outside the fixture,
 `build.ninja`, a preset. A build or a cargo target behind a link that leads out of the fixture
 counts as one in the fixture. A full path into the fixture in any other text file of up to 8 MB
-(one warning for all of them; logs, caches and reports are left out), an
+(one warning for all of them; logs, caches and reports are left out), the same path from the home folder
+(`~/work/app`, `$HOME/...`, `${HOME}/...`, `$(HOME)/...`; not in a README or other prose, but in `AGENTS.md` and the like), a
+program on the `PATH` that is a link into the fixture, or pnpm's script for one (`npm link`, `pnpm link`: call it by its path, `./bin/cli.js`), an
 editable install of a folder outside the fixture, and a Python environment outside it that
 has the project, or another copy of it (a project of the same name), installed in editable mode and
 that a run can use (it is active, a program of it is on the `PATH`, `pip` installed there for the
