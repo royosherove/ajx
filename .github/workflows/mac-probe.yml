@@ -1,0 +1,31 @@
+name: Mac probe
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    env:
+      CGO_ENABLED: '0'
+      GOFLAGS: -mod=vendor
+      GOPROXY: 'off'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: First run, then nine more
+        run: go test -count=10 -v -timeout 8m ./internal/cli/ -run 'TestAStopTakesAHungProbeAlong$'
+      - name: Ten more on a busy machine
+        run: |
+          pids=""
+          for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do sh -c 'while :; do :; done' & pids="$pids $!"; done
+          code=0
+          go test -count=10 -v -timeout 8m ./internal/cli/ -run 'TestAStopTakesAHungProbeAlong$' || code=$?
+          # shellcheck disable=SC2086
+          kill $pids
+          exit "$code"

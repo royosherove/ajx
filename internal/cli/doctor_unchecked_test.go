@@ -142,6 +142,7 @@ func TestAStopTakesAHungProbeAlong(t *testing.T) {
 					if command == "doctor" {
 						want = 128 + int(sig)
 					}
+					t.Logf("start %s stop %s", stopped.Sub(begun), time.Since(stopped))
 					if took := time.Since(stopped); code != want || took > 15*time.Second {
 						t.Errorf("exit %d %s after the signal, want %d soon (the program began after %s)\n%s%s", code, took, want, stopped.Sub(begun), text, diagnostic)
 					}
