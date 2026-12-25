@@ -184,8 +184,8 @@
    "outcome": "succeeded"
   },
   {
-   "name": "tracked links to a system file and into the project",
-   "make": "mkdir -p proj/a proj/lib && echo 1 > proj/lib/f && cd proj && ln -s /usr/bin/env a/env && ln -s \"$PWD/lib\" a/in && git init -q && git add . && git commit -qm i",
+   "name": "tracked links to a file that nobody may write and into the project",
+   "make": "mkdir -p proj/a proj/lib && echo 1 > proj/lib/f && echo 1 > shut && chmod 444 shut && cd proj && ln -s \"${PWD%/proj}/shut\" a/shut && ln -s \"$PWD/lib\" a/in && git init -q && git add . && git commit -qm i",
    "setup": "true",
    "worker": "true",
    "check": "true",
