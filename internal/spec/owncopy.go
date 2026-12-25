@@ -381,9 +381,17 @@ func copyRepo(common, gitdir, base, file string, leaveOut func(rel string) bool)
 
 var (
 	gitSection = regexp.MustCompile(`(?m)^\x{FEFF}?[ \t]*\[([^\]\n]*)\]`)
+	gitQuoted  = regexp.MustCompile(`(?s)^(?:"([^"\\]*)"|([^"#;\\]*?))[ \t]*(?:[#;].*)?$`)
 	gitInclude = regexp.MustCompile(`(?im)^[ \t]*(?:\[include[^\]\n]*\][ \t]*)?path[ \t]*=[ \t]*"?([^"\r\n]+?)"?[ \t\r]*$`)
 	gitCore    = regexp.MustCompile(`(?im)^(\x{FEFF}?[ \t]*(?:\[[^\]\n]*\][ \t]*)?)(worktree|bare|hooksPath)[ \t]*(?:=((?:\\\r?\n|\\.|[^\\\n])*))?$`)
 )
+
+func quotedPath(path string) string {
+	if strings.ContainsAny(path, "#;") {
+		return `"` + path + `"`
+	}
+	return path
+}
 
 // settleCore gives core.worktree, core.bare and core.hooksPath in the text of a git config the
 // values that change returns; "" leaves one as it is.
@@ -411,6 +419,7 @@ func settleCore(text string, change func(key, value string) string) string {
 // than src has in the fixture, and its files are in worktree (seen from dst). Where no setting leads elsewhere, as in
 // a normal clone, nothing is written.
 func (c ownCopy) settleGit(src, dst, worktree string, moved bool) error {
+	var failed error
 	names := []string{"config", "config.worktree"}
 	for i := 0; i < len(names); i++ {
 		path := filepath.Join(dst, names[i])
@@ -432,6 +441,11 @@ func (c ownCopy) settleGit(src, dst, worktree string, moved bool) error {
 				}
 				return ""
 			}
+			if key == "hookspath" { // what stands behind it is a comment
+				if m := gitQuoted.FindStringSubmatch(value); m != nil {
+					value = m[1] + m[2]
+				}
+			}
 			value = strings.Trim(value, `"`)
 			place := filepath.Clean(value)
 			if key == "hookspath" {
@@ -443,15 +457,20 @@ func (c ownCopy) settleGit(src, dst, worktree string, moved bool) error {
 				}
 				for _, place := range []string{place, Resolve(place)} { // the folder, or the way to it, may be a link
 					if inside(place, src) {
-						return filepath.Join(dst, strings.TrimPrefix(place, src))
+						return quotedPath(filepath.Join(dst, strings.TrimPrefix(place, src)))
 					} else if inside(place, c.fixture) {
-						return filepath.Join(c.workspace, strings.TrimPrefix(place, c.fixture))
+						return quotedPath(filepath.Join(c.workspace, strings.TrimPrefix(place, c.fixture)))
 					} else if top := checkoutOf(place, src); top != "" { // the main checkout, seen from a worktree
 						files := ".."
 						if moved {
 							files = worktree
 						}
-						return filepath.Join(dst, files, strings.TrimPrefix(place, top))
+						own := filepath.Join(dst, files, strings.TrimPrefix(place, top))
+						if !isDir(own) && isDir(place) { // not in this checkout: the hooks still run, from a copy that git does not list
+							own = filepath.Join(dst, "hooks-of-checkout")
+							failed = copyInto(place, own, "", func(string) bool { return false })
+						}
+						return quotedPath(own)
 					}
 				}
 				return ""
@@ -474,6 +493,9 @@ func (c ownCopy) settleGit(src, dst, worktree string, moved bool) error {
 			}
 			return ""
 		})
+		if failed != nil {
+			return failed
+		}
 		if settled != string(text) {
 			if err := rewrite(path, settled); err != nil {
 				return err

@@ -171,6 +171,8 @@ class _OwnCopy:
             def change(key, value):
                 if key == "bare":
                     return "false" if moved and value.lower() != "false" else None
+                if key == "hookspath" and (m := _QUOTED.match(value)):
+                    value = m[1] or m[2] or ""   # what stands behind it is a comment
                 value = value.strip('"')
                 if key == "hookspath":
                     if value.startswith("~/"):
@@ -179,11 +181,16 @@ class _OwnCopy:
                         return None
                     for place in (os.path.normpath(value), os.path.realpath(value)):  # it, or the way to it, may be a link
                         if _inside(place, src):
-                            return dst + place[len(src):]
+                            return _quoted_path(dst + place[len(src):])
                         if _inside(place, self.fixture):
-                            return self.workspace + place[len(self.fixture):]
+                            return _quoted_path(self.workspace + place[len(self.fixture):])
                         if top := _checkout_of(place, src):   # the main checkout, seen from a worktree
-                            return os.path.normpath(os.path.join(dst, worktree if moved else "..")) + place[len(top):]
+                            own = os.path.normpath(os.path.join(dst, worktree if moved else "..")) + place[len(top):]
+                            if not os.path.isdir(own) and os.path.isdir(place):
+                                # Not in this checkout: the hooks still run, from a copy that git does not list.
+                                own = os.path.join(dst, "hooks-of-checkout")
+                                _copy_into(place, own, lambda rel: False)
+                            return _quoted_path(own)
                     return None
                 place, to = os.path.normpath(os.path.join(dst, value)), worktree
                 if not moved:
@@ -462,9 +469,14 @@ def is_venv(folder):
 
 
 _SECTION = re.compile(r"^\ufeff?[ \t]*\[([^\]\n]*)\]", re.M)
+_QUOTED = re.compile(r'(?:"([^"\\]*)"|([^"#;\\]*?))[ \t]*(?:[#;].*)?\Z', re.S)
 _INCLUDE = re.compile(r'^[ \t]*(?:\[include[^\]\n]*\][ \t]*)?path[ \t]*=[ \t]*"?([^"\r\n]+?)"?[ \t\r]*$', re.I | re.M)
 _CORE = re.compile(r"^(\ufeff?[ \t]*(?:\[[^\]\n]*\][ \t]*)?)(worktree|bare|hooksPath)[ \t]*(?:=((?:\\\r?\n|\\.|[^\\\n])*))?$",
                    re.I | re.M | re.A)
+
+
+def _quoted_path(path):
+    return f'"{path}"' if "#" in path or ";" in path else path
 
 
 def _git_common(gitdir):
@@ -477,7 +489,7 @@ def _checkout_of(place, src):
     top = place
     while top != os.path.dirname(top):
         repo = os.path.join(top, ".git")
-        if os.path.isfile(repo):
+        if os.path.isfile(repo) and os.access(repo, os.R_OK):
             repo = _resolve_from(top, _read(repo).removeprefix("gitdir:").strip())
         if os.path.isdir(repo):
             return top if _git_common(os.path.realpath(repo)) == _git_common(src) else ""

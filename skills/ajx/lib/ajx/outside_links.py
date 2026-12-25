@@ -7,6 +7,7 @@ import os
 import re
 import stat
 import subprocess
+import time
 
 from . import spec as specmod
 from .owncopy import is_venv
@@ -15,7 +16,7 @@ from .waysback import PAST_FILES
 
 _PROGRAMS = ("bin", "Scripts", "include")   # of a Python environment: links to its Python
 _CACHES = re.compile(r"(?:^|/)(?:\.vite|\.parcel-cache|\.coverage)\Z")   # more than PAST_FILES
-_PYTHON = re.compile(r"(?:^|/)(?:bin|Scripts|include)/python[^/]*\Z")
+_PYTHON = re.compile(r"(?:^|/)(?:bin|Scripts)/python[0-9.]*\Z")
 _IN_GIT = re.compile(r"120000 (?:blob )?([0-9a-f]+)[^\t]*\t(.+)\Z", re.S)   # of ls-files and ls-tree
 _NAMED = 3   # so many are named, the rest is counted
 _BRANCHES = 200   # the newest, of the local ones and of the remote ones: under 1 s where each has 300 files of its own
@@ -103,10 +104,13 @@ def warnings(spec):
     for rel, top in links.repos:
         told = set()
         for name, text, branch in _full_links_in_git(top):
-            if name in told or not (os.path.isdir(text) or os.path.isfile(text)) or not os.access(text, os.W_OK) or _PYTHON.search(name):
+            if name in told or not (os.path.isdir(text) or os.path.isfile(text)) or not os.access(text, os.W_OK):
                 continue   # not W_OK: the worker cannot change it either
-            told.add(name)
             path = os.path.join(top, name)
+            env, programs = os.path.split(os.path.dirname(path))
+            if programs in _PROGRAMS and is_venv(env) or branch and _PYTHON.search(name):
+                continue
+            told.add(name)
             when = "In the workspace it leads to a copy, but after `git reset --hard` or `git checkout .` in it"
             if branch:
                 when = f"It is on the branch {branch}: after `git checkout` or `git merge` of that branch in the workspace"
@@ -118,26 +122,28 @@ def warnings(spec):
 
 
 def _full_links_in_git(top):
-    """The links with a full path that the index of the repository at top holds, then those of its branches: (name, text,
-    branch). Tags, the stash and older commits are not looked at."""
-    found, branches, pairs, last = [], {}, "", ""   # found: with the object that holds the text
+    """The links with a full path that the index of the repository at top or its HEAD holds, then those of its branches:
+    (name, text, branch). Tags, the stash and older commits are not looked at, nor what a partial clone has not fetched."""
+    found, branches, pairs, last, until = [], {}, [], "", time.monotonic() + 20   # found: with the object that holds the text
 
     def add(listed, branch):
         found.extend((m[2], m[1], branch) for m in map(_IN_GIT.match, listed.split("\0")) if m)
-    add(_ask_git(top, "", "ls-files", "-s", "-z"), "")
-    for where in ("refs/heads", "refs/remotes"):
-        for line in _ask_git(top, "", "for-each-ref", "--sort=-committerdate", f"--count={_BRANCHES}", "--format=%(tree) %(refname:lstrip=2)", where).split("\n"):
-            tree, _, name = line.partition(" ")
-            if not tree or tree in branches:
+    add(_ask_git(top, until, "", "ls-files", "-s", "-z"), "")
+    add(_ask_git(top, until, "", "ls-tree", "-r", "-z", "HEAD"), "")
+    for kind in (["--branches"], ["--exclude=*/HEAD", "--remotes"]):
+        for line in _ask_git(top, until, "", "-c", "log.showSignature=false", "log", "--ignore-missing", "--no-walk", f"--max-count={_BRANCHES}",
+                             "--format=%T %S", *kind).split("\n"):
+            tree, known, name = line.partition(" ")
+            if not known or tree in branches:
                 continue
-            branches[tree] = name
+            branches[tree] = name.removeprefix("refs/heads/").removeprefix("refs/remotes/")
             if last:
-                pairs += f"{last} {tree}\n"
+                pairs.append(f"{last} {tree}\n")
             else:
-                add(_ask_git(top, "", "ls-tree", "-r", "-z", tree), name)
+                add(_ask_git(top, until, "", "ls-tree", "-r", "-z", tree), branches[tree])
             last = tree
-    if pairs:   # what each has that the one before it has not: one quick command for all
-        parts, name = _ask_git(top, pairs, "diff-tree", "--stdin", "-r", "-z", "--no-renames").split("\0"), ""
+    for at in range(0, len(pairs), 10):   # what each has that the one before it has not, ten at a time: it can be much
+        parts, name = _ask_git(top, until, "".join(pairs[at:at + 10]), "diff-tree", "--stdin", "-r", "-z", "--no-renames").split("\0"), ""
         for start, path in zip(parts[::2], parts[1::2]):
             *begun, about = start.split("\n")   # the pairs that begin here, and what changed
             if begun:
@@ -147,23 +153,27 @@ def _full_links_in_git(top):
                 add(f"120000 {about[3]}\t{path}", name)
     if not found:
         return []
-    texts, out = os.fsencode(_ask_git(top, "".join(f"{link[1]}\n" for link in found), "cat-file", "--batch")), []
-    for name, _, branch in found:
+    texts, out = os.fsencode(_ask_git(top, time.monotonic() + 20, "".join(f"{link[1]}\n" for link in found), "cat-file", "--batch")), []
+    for name, text, branch in found:
         about, _, texts = texts.partition(b"\n")
         about = about.split()
-        if len(about) == 3 and int(about[2]) < len(texts):   # else git does not have it here
-            text, texts = os.fsdecode(texts[:int(about[2])]), texts[int(about[2]) + 1:]
-            if os.path.isabs(text):
-                out.append((name, text, branch))
+        if len(about) == 3 and about[0] == text.encode():
+            if (size := int(about[2])) < len(texts):
+                text, texts = os.fsdecode(texts[:size]), texts[size + 1:]
+        elif not branch and os.path.islink(os.path.join(top, name)):   # git does not have it here, the folder has
+            text = os.readlink(os.path.join(top, name))
+        if os.path.isabs(text):
+            out.append((name, text, branch))
     return out
 
 
-def _ask_git(top, given, *args):
+def _ask_git(top, until, given, *args):
     """What a git command that only reads prints in the repository at top. It fetches nothing for a partial clone."""
     env = {k: v for k, v in os.environ.items() if not re.fullmatch("GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR)", k)}   # a hook's
+    env |= {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none", "GIT_CEILING_DIRECTORIES": os.path.dirname(top)}
     try:
-        return os.fsdecode(subprocess.run(["git", "-c", "core.fsmonitor=false", *args], cwd=top,
-                                          env={**env, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none", "GIT_CEILING_DIRECTORIES": os.path.dirname(top)}, input=given.encode(), capture_output=True, timeout=20).stdout)
+        return os.fsdecode(subprocess.run(["git", "-c", "core.fsmonitor=false", *args], cwd=top, env=env, input=given.encode(), capture_output=True,
+                                          timeout=max(0, until - time.monotonic())).stdout)
     except subprocess.TimeoutExpired as slow:
         return os.fsdecode(slow.stdout or b"")
     except OSError:

@@ -34,7 +34,7 @@ type outsideLinks struct {
 }
 
 var (
-	envPython   = regexp.MustCompile(`(?:^|/)(?:bin|Scripts|include)/python[^/]*$`)
+	envPython   = regexp.MustCompile(`(?:^|/)(?:bin|Scripts)/python[0-9.]*$`)
 	linkInGit   = regexp.MustCompile(`(?s)^120000 (?:blob )?([0-9a-f]+)[^\t]*\t(.+)$`) // of ls-files and ls-tree
 	envPrograms = regexp.MustCompile(`^(?:bin|Scripts|include)$`)                      // of a Python environment: links to its Python
 	moreCaches  = regexp.MustCompile(`(?:^|/)(?:\.vite|\.parcel-cache|\.coverage)$`)
@@ -167,8 +167,11 @@ func OutsideLinkWarnings(sp M) []string {
 		told := map[string]bool{}
 		for _, link := range fullLinksInGit(repo.path) {
 			st, err := os.Stat(link.text)
-			if told[link.name] || err != nil || !st.IsDir() && !st.Mode().IsRegular() || syscall.Access(link.text, 2) != nil || // the worker cannot change it either
-				envPython.MatchString(link.name) {
+			if told[link.name] || err != nil || !st.IsDir() && !st.Mode().IsRegular() || syscall.Access(link.text, 2) != nil { // the worker cannot change it either
+				continue
+			}
+			if at := filepath.Dir(filepath.Join(repo.path, link.name)); envPrograms.MatchString(filepath.Base(at)) && isVenv(filepath.Dir(at)) ||
+				link.branch != "" && envPython.MatchString(link.name) {
 				continue
 			}
 			told[link.name] = true
@@ -195,36 +198,39 @@ func OutsideLinkWarnings(sp M) []string {
 
 type gitLink struct{ name, text, branch string }
 
-// fullLinksInGit are the links with a full path that the index of the repository at top holds, then those of its branches.
-// Tags, the stash and older commits are not looked at.
+// fullLinksInGit are the links with a full path that the index of the repository at top or its HEAD holds, then those of its
+// branches. Tags, the stash and older commits are not looked at, nor what a partial clone has not fetched.
 func fullLinksInGit(top string) (out []gitLink) {
 	var found []gitLink // text: the object that holds it
-	ids, pairs := "", ""
 	add := func(listed, branch string) {
 		for _, line := range strings.Split(listed, "\x00") {
 			if m := linkInGit.FindStringSubmatch(line); m != nil {
-				found, ids = append(found, gitLink{m[2], m[1], branch}), ids+m[1]+"\n"
+				found = append(found, gitLink{m[2], m[1], branch})
 			}
 		}
 	}
-	add(askGit(top, "", "ls-files", "-s", "-z"), "")
-	branch, last := map[string]string{}, "" // by its files
-	for _, where := range []string{"refs/heads", "refs/remotes"} {
-		for _, line := range strings.Split(askGit(top, "", "for-each-ref", "--sort=-committerdate", fmt.Sprintf("--count=%d", branchesAsked), "--format=%(tree) %(refname:lstrip=2)", where), "\n") {
-			tree, name, _ := strings.Cut(line, " ")
-			if tree == "" || branch[tree] != "" {
+	limit := func() time.Time { return time.Now().Add(20 * time.Second) }
+	until := limit()
+	add(askGit(top, until, "", "ls-files", "-s", "-z"), "")
+	add(askGit(top, until, "", "ls-tree", "-r", "-z", "HEAD"), "")
+	branch, last, pairs := map[string]string{}, "", []string{} // branch: by its files
+	for _, kind := range [][]string{{"--branches"}, {"--exclude=*/HEAD", "--remotes"}} {
+		for _, line := range strings.Split(askGit(top, until, "", append([]string{"-c", "log.showSignature=false", "log", "--ignore-missing", "--no-walk",
+			fmt.Sprintf("--max-count=%d", branchesAsked), "--format=%T %S"}, kind...)...), "\n") {
+			tree, name, ok := strings.Cut(line, " ")
+			if !ok || branch[tree] != "" {
 				continue
 			}
-			if branch[tree] = name; last == "" {
-				add(askGit(top, "", "ls-tree", "-r", "-z", tree), name)
+			if branch[tree] = strings.TrimPrefix(strings.TrimPrefix(name, "refs/heads/"), "refs/remotes/"); last == "" {
+				add(askGit(top, until, "", "ls-tree", "-r", "-z", tree), branch[tree])
 			} else {
-				pairs += last + " " + tree + "\n"
+				pairs = append(pairs, last+" "+tree+"\n")
 			}
 			last = tree
 		}
 	}
-	if pairs != "" { // what each has that the one before it has not: one quick command for all
-		name, parts := "", strings.Split(askGit(top, pairs, "diff-tree", "--stdin", "-r", "-z", "--no-renames"), "\x00")
+	for ; len(pairs) > 0; pairs = pairs[min(10, len(pairs)):] { // what each has that the one before it has not, ten at a time: it can be much
+		name, parts := "", strings.Split(askGit(top, until, strings.Join(pairs[:min(10, len(pairs))], ""), "diff-tree", "--stdin", "-r", "-z", "--no-renames"), "\x00")
 		for i := 0; i+1 < len(parts); i += 2 {
 			lines := strings.Split(parts[i], "\n") // the pairs that begin here, and what changed
 			if n := len(lines); n > 1 {
@@ -235,28 +241,34 @@ func fullLinksInGit(top string) (out []gitLink) {
 			}
 		}
 	}
-	if ids == "" {
+	if len(found) == 0 {
 		return nil
 	}
-	texts := askGit(top, ids, "cat-file", "--batch")
+	ids := ""
+	for _, link := range found {
+		ids += link.text + "\n"
+	}
+	texts := askGit(top, limit(), ids, "cat-file", "--batch")
 	for _, link := range found {
 		about, rest, _ := strings.Cut(texts, "\n")
-		texts = rest
-		if words := strings.Fields(about); len(words) == 3 { // else git does not have it here
+		words := strings.Fields(about)
+		if len(words) == 3 && words[0] == link.text {
 			if size, _ := strconv.Atoi(words[2]); size < len(rest) {
-				link.text, texts = rest[:size], rest[size+1:]
-				if filepath.IsAbs(link.text) {
-					out = append(out, link)
-				}
+				link.text, rest = rest[:size], rest[size+1:]
 			}
+		} else if link.branch == "" { // git does not have it here, the folder can
+			link.text, _ = os.Readlink(filepath.Join(top, link.name))
+		}
+		if texts = rest; filepath.IsAbs(link.text) {
+			out = append(out, link)
 		}
 	}
 	return out
 }
 
 // askGit is what a git command that only reads prints in the repository at top. It fetches nothing for a partial clone.
-func askGit(top, input string, args ...string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+func askGit(top string, until time.Time, input string, args ...string) string {
+	ctx, cancel := context.WithDeadline(context.Background(), until)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.fsmonitor=false"}, args...)...)
 	cmd.Dir, cmd.WaitDelay, cmd.Stdin = top, time.Second, strings.NewReader(input)
