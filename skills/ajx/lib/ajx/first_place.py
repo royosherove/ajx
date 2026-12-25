@@ -78,7 +78,12 @@ def left_to_person(run):
 def before_cleanup(run):
     """The step that comes before the named cleanup of an attempt, which is refused until then; "" when it runs at once."""
     stages = ("teardown", "release", "render", "archive") if run.state.get("environment") else ("teardown", "render")
-    return must_put_back(run, stages).replace("its cleanup was not run", "its cleanup does not run now", 1)
+    try:
+        run.refuse_values(stages)
+        why = must_put_back(run, stages)
+    except specmod.SpecError as exc:   # refused first
+        why = str(exc)
+    return why.replace("its cleanup was not run", "its cleanup does not run now", 1)
 
 
 def cleans_with_command(run):

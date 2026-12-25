@@ -1917,10 +1917,15 @@ def describe(e):
     return str(k)
 
 
+def _entry_text(e):
+    """An entry as the page and `ajx console since` tell it. One that did not start can hold a command, so it stays whole:
+    _log_tail reads no more than this."""
+    return _clip(describe(e), 16384 + 600 if str(e.get("summary")).startswith(_NOT_STARTED) else 600)
+
+
 def _entry_view(e, texts=None, replied=()):
     view = {"n": e.get("n"), "at": e.get("at"), "actor": e.get("actor"), "kind": e.get("kind"),
-            # one that did not start can hold a command: as much as _log_tail reads
-            "text": _clip(describe(e), 16384 if str(e.get("summary")).startswith(_NOT_STARTED) else 600), "reply_to": e.get("reply_to")}
+            "text": _entry_text(e), "reply_to": e.get("reply_to")}
     if e.get("reply_to") and texts:
         view["reply_to_text"] = _clip(texts.get(e["reply_to"]), 160) or None
     if e.get("kind") == "message":
@@ -2127,7 +2132,7 @@ def since(trial, cursor=0, touch=True):
         + (f" {snap['output']['left_call']}" if snap["output"]["left_call"] else "")
         + (f" A start was dropped: {snap['start_dropped']['reason']}." if snap["start_dropped"] else "") + (f" {len(messages)} message(s) for you." if messages else ""),
         "changes": [{"n": e["n"], "at": e.get("at"), "actor": e.get("actor"), "kind": e.get("kind"),
-                     "text": _clip(describe(e), 600)} for e in entries],
+                     "text": _entry_text(e)} for e in entries],
         "messages_for_agent": messages,
         "plan": {"sha": short, "complete": snap["plan"]["complete"], "approval": snap["plan"]["approval"],
                  "ready_to_start": snap["plan"]["ready_to_start"], "not_ready": snap["plan"]["not_ready"]},

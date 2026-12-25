@@ -494,6 +494,9 @@ class SnapshotTest(DemoCase):
                 (touched + "ajx: interrupted. Captured evidence is kept\n", 130, "was stopped; the evidence so far is kept")):
             (logs / "r.log").write_text(log)
             self.assertEqual(console._job_summary(self.trial, "run", code, "r.log"), want)
+        long = "did not start: " + "x" * 5000   # the agent reads it whole
+        console.record(self.trial, "console", "job_finished", job="stages", summary=long)
+        self.assertIn(long, json.dumps(console.since(self.trial, touch=False)["changes"]))
         page = self.out() / "index.html"
         page.parent.mkdir(parents=True, exist_ok=True)
         page.write_text("mine")

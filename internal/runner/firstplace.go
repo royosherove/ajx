@@ -100,7 +100,12 @@ func BeforeCleanup(sp M, id string) string {
 	if r == nil {
 		return ""
 	}
-	return strings.Replace(r.mustPutBack(strings.Split(cleanupStages(r.State), ",")), "its cleanup was not run", "its cleanup does not run now", 1)
+	stages := strings.Split(cleanupStages(r.State), ",")
+	why := r.mustPutBack(stages)
+	if err := r.valuesProblem(stages); err != nil { // refused first
+		why = err.Error()
+	}
+	return strings.Replace(why, "its cleanup was not run", "its cleanup does not run now", 1)
 }
 
 // attemptOf is an attempt of this plan, to look at only; nil when it is not in it or cannot be read.

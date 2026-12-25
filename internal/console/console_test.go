@@ -2048,6 +2048,12 @@ func TestARecoveryButtonSaysWhyItsLastTryDidNotStart(t *testing.T) {
 	if got := util.S(entryView(end(1, long), nil, nil)["text"]); !strings.HasSuffix(got, long) {
 		t.Errorf("Activity cut it: %d", len(got))
 	}
+	d := newDemo(t, "0") // and what the agent reads
+	record(d.trial, "console", "job_finished", M{"job": "stages", "summary": long})
+	doc, err := Since(d.trial, 0, false)
+	if err != nil || !strings.Contains(util.Compact(doc["changes"]), long) {
+		t.Errorf("console since cut it: %v", err)
+	}
 }
 
 func TestARecoveryButtonActsOnItsAttemptOnly(t *testing.T) {

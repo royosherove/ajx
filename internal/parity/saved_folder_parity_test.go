@@ -86,6 +86,21 @@ func TestParityStatusNamesTheStepBeforeAFailedCleanup(t *testing.T) {
 	}
 }
 
+// TestParityStatusSaysThatOtherValuesHoldTheCleanupUp: before the files count, the cleanup is refused for its values.
+func TestParityStatusSaysThatOtherValuesHoldTheCleanupUp(t *testing.T) {
+	for _, which := range []string{"py", "go"} {
+		dir := printedTrial(t, "true", "true", "[ -e HERE/online ] && rm HERE/res-$WHO", "env = { WHO = \"me\" }\n")
+		put(t, dir+"res-me", "")
+		runCLI(t, which, dir, "run", "trial.toml", "--no-synthesis")
+		put(t, dir+"trial.toml", strings.Replace(readFile(dir+"trial.toml"), "\"me\"", "\"you\"", 1))
+		py, goes := runCLI(t, "py", dir, "status", "trial.toml").stdout, runCLI(t, "go", dir, "status", "trial.toml").stdout
+		diff(t, "status", py, goes)
+		if _, first, _ := strings.Cut(goes, "\nFirst: a-r1: its cleanup does not run now: "); !strings.Contains(first, "Put the values back") || strings.Contains(first, "mkdir") {
+			t.Errorf("%s:\n%s", which, goes)
+		}
+	}
+}
+
 func onceWith(t *testing.T, which, dir, variable string, args ...string) (string, int) {
 	t.Helper()
 	argv := []string{goBin}
