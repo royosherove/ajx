@@ -414,10 +414,11 @@ removes what is left. A volume with a `name:` of its own in the compose file sta
   to 256 KB, not in source code. A path in a command to a compose project outside the starting files is not looked at.
   A `container_name:` is not changed either.
 - A volume with a `name:` of its own, or with `external: true`, is one volume for every project: what an attempt writes there it
-  writes into your own data, also while your stack is down. `ajx validate`, `ajx doctor` and `ajx run` say so before a start. Write
-  `name: ${COMPOSE_PROJECT_NAME}_pgdata`: your project `shop` keeps its volume when that is `shop_pgdata`, and each attempt gets
-  another one. Without `external: true` your own `down -v` deletes it too. With any other old name your own stack would start with an empty volume: then
-  write `name: ${PGDATA_VOLUME:-old_name}` and set `PGDATA_VOLUME` in `[env]`: then all attempts share that one.
+  writes into your own data, also while your stack is down. `ajx validate`, `ajx doctor` and `ajx run` say so before a start. Put
+  `${AJX_RUN_TOKEN:+${COMPOSE_PROJECT_NAME}_}` in front of its name, as in `name: "${AJX_RUN_TOKEN:+${COMPOSE_PROJECT_NAME}_}shop_pgdata"`.
+  Only AJX sets `AJX_RUN_TOKEN`: your own stack keeps `shop_pgdata`, and each attempt gets another volume. `external: true` must go,
+  for an attempt has no such volume yet. Compose can then warn at your own `up` that the volume already exists, and goes on with it. When it
+  asks whether to recreate the volume, say no, and do not use `up -y`: your data would be lost. Your own `down -v` can delete the volume now. `sudo` without `-E` drops both variables: the attempt then works on your volume.
 - While your own stack runs, a stack of the attempt cannot take the same port of this machine.
 - A full path in the `COMPOSE_FILE` of your shell that leads out of the starting files gets a warning: compose
   takes that file, and the folders that it names, in the attempt's project.

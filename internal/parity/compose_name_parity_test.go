@@ -1,6 +1,7 @@
 package parity
 
 import (
+	"cmp"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -157,8 +158,9 @@ func TestParityVolumeOfThePerson(t *testing.T) {
 	for volumes, told := range map[string]bool{
 		"volumes:\n  data:\n    name: shop_pgdata\n": true, "volumes: {data: {name: shop_pgdata}}\n": true, "volumes:\n  data:\n    external: true\n": true,
 		"volumes:\n  a:\n\n  # ours\n  data:\n    external:\n      name: shop\n": true, "volumes:\n  data:\n    name: ${COMPOSE_PROJECT_NAME}_pgdata\n": false,
-		"volumes:\n  data:\n    name: ${V:-shop}\n  b:\n": true, "volumes:\n  data:\nnetworks:\n  default:\n    name: shop\n    external: true\n": false,
-		"volumes:\n  data:\n    external: false\n": false, "": false, "volumes:\n  data:\n    external: \"True\"\n": true,
+		"volumes:\n  data:\n    name: \"${AJX_RUN_TOKEN:+${COMPOSE_PROJECT_NAME}_}shop_pgdata\"\n": false,
+		"volumes:\n  data:\n    name: ${V:-shop}\n  b:\n":                                          true, "volumes:\n  data:\nnetworks:\n  default:\n    name: shop\n    external: true\n": false,
+		"volumes:\n  data:\n    external: false\n": false, "volumes:\n  data:\n    labels:\n      name: shop # label\n    name: shop # label\n": true, "": false, "volumes:\n  data:\n    external: \"True\"\n": true,
 		"volumes:\n  data:\n    name: shop  # was ${COMPOSE_PROJECT_NAME}_x\n": true, "volumes:\n  data:  # name: shop\n  db-name:\n    labels: {com.x.name: shop}\n": false,
 		"volumes: {a: {name: \"${COMPOSE_PROJECT_NAME}_a\"}, b: {name: shop}}\n": true, "volumes: {a: {name: \"${COMPOSE_PROJECT_NAME}_a\"}}\n": false,
 	} {
@@ -168,7 +170,7 @@ func TestParityVolumeOfThePerson(t *testing.T) {
 		for i, which := range []string{"py", "go"} {
 			r := runCLI(t, which, dir, "validate", dir+"trial.toml")
 			said[i] = strings.Join(regexp.MustCompile(`cell a: a docker volume has a name of its own in compose.yml.*`).FindAllString(r.stdout+r.stderr, -1), "\n")
-			if r.code != 0 || (said[i] != "") != told || strings.Contains(said[i], "shop") {
+			if r.code != 0 || (said[i] != "") != told || told && !strings.Contains(said[i], `write name: "${AJX_RUN_TOKEN:+${COMPOSE_PROJECT_NAME}_}`+cmp.Or(regexp.MustCompile(`shop\w*`).FindString(strings.NewReplacer("${V:-shop}", "", "shop # label", "").Replace(volumes)), "<its name, or its key if it has none>")+`", without`) {
 				t.Errorf("%s %q: %q\n%s", which, volumes, said[i], r.stderr)
 			}
 		}
