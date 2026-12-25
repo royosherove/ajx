@@ -165,8 +165,8 @@ With several `--check` flags the wizard asks about the first one only. The other
 with its `--check-name`, and the summary lists them all.
 
 Only an answer that you give counts. A stop signal, a closed terminal or the end of the input
-(Ctrl-D with `ACCESSIBLE=1`) at a question ends `ajx init` and `ajx update` with exit code 130, and
-nothing is written, opened or installed after it. Ctrl-C in the full-screen form cancels: `ajx init`
+(Ctrl-D with `ACCESSIBLE=1`) at a question ends `ajx init` and `ajx update` with exit code 130 (in the
+line-by-line version a signal ends them directly: a shell shows 143 for `TERM`), and nothing is written, opened or installed after it. Ctrl-C in the full-screen form cancels: `ajx init`
 exits 1, `ajx update` changes nothing, and the last menu, after the files are written, just exits.
 
 In the task and materials fields, **Enter adds a new line** and **Tab continues**.

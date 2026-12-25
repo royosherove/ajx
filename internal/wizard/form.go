@@ -45,7 +45,10 @@ type IO struct {
 	Accessible bool
 }
 
-func (x IO) lineBased() bool { return x.Accessible || os.Getenv("ACCESSIBLE") != "" }
+// lineBased: huh asks line by line in a dumb terminal too.
+func (x IO) lineBased() bool {
+	return x.Accessible || os.Getenv("ACCESSIBLE") != "" || os.Getenv("TERM") == "dumb"
+}
 
 // apply sets the theme and IO. huh v2 (Bubble Tea v2) asks the terminal for
 // its background only while a form runs and never blocks on the answer; the
@@ -97,8 +100,10 @@ func (x IO) run(f *huh.Form) error {
 		x.In = answers{cmp.Or[io.Reader](x.In, os.Stdin), ended}
 	}
 	stops := make(chan os.Signal, 1)
-	signal.Notify(stops, util.StopSignals...)
-	defer signal.Stop(stops)
+	if !lineBased { // there a signal ends ajx by itself: no terminal to put back
+		signal.Notify(stops, util.StopSignals...)
+		defer signal.Stop(stops)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	f = x.apply(f.WithProgramOptions(tea.WithOutput(os.Stderr), tea.WithoutSignalHandler()))
@@ -113,16 +118,13 @@ func (x IO) run(f *huh.Form) error {
 	case sig := <-stops:
 		util.NoteStop(sig)
 		cancel()
-		if lineBased {
-			fmt.Fprintln(cmp.Or[io.Writer](x.Out, os.Stdout))
-		} else { // the form puts the terminal back
-			select {
-			case <-done:
-			case <-time.After(2 * time.Second):
-			}
+		select { // the form puts the terminal back
+		case <-done:
+		case <-time.After(2 * time.Second):
 		}
 		return ErrStopped
 	}
+	signal.Stop(stops) // from here on a signal ends ajx; one before it is in stops
 	select {
 	case sig := <-stops: // it came with the answer
 		util.NoteStop(sig)
@@ -393,13 +395,18 @@ func Ask(o *Options, x IO) error {
 			// The line-based form prints titles only: say it all there.
 			title += ". " + strings.ReplaceAll(description, "\n", " ")
 		}
-		if err := run(huh.NewInput().Title(title).Description(description).Value(&checkValue).Validate(func(s string) error {
+		valid := func(s string) error {
 			if strings.TrimSpace(s) == "" {
 				return errors.New("enter the check (or Esc and start again to choose no check)")
 			}
 			_, err := ParseCheck(checkPrefix(checkKind) + s)
 			return err
-		})); err != nil {
+		}
+		var field huh.Field = huh.NewInput().Title(title).Description(description).Value(&checkValue).Validate(valid)
+		if strings.Contains(checkValue, "\n") { // a one-line field would join the lines into another command
+			field = huh.NewText().Title(title).Description(description + "\nEnter: new line · Tab: continue").Lines(4).Value(&checkValue).Validate(valid)
+		}
+		if err := run(field); err != nil {
 			return err
 		}
 	}

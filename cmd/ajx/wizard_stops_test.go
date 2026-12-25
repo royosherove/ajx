@@ -89,7 +89,7 @@ func TestWizardCountsOnlyAnswersOfAPerson(t *testing.T) {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	full := [][2]string{{"New AJX trial", "\r"}, {"What should the user", "\t"}, {"Materials", "\t"}, {"Worker agent", "\r"}, {"Worker model", "\r"},
-		{"Reporter", "\r"}, {"Reporter model", "\r"}, {"How does AJX check", "\r"}, {"Command to run", "\r"},
+		{"Reporter", "\r"}, {"Reporter model", "\r"}, {"How does AJX check", "\r"}, {"Command to run", "\t\r"},
 		{"Time limit", "\r"}, {"", "\r"}, {"", "\r"}, {"", "\r"}}
 	lines := [][2]string{{"Product", "p\r"}, {"What should the user", "T\r"}, {"Materials", "\r"}, {"Worker agent", "\r"}, {"Worker model", "\r"},
 		{"Reporter", "\r"}, {"Reporter model", "\r"}, {"How does AJX check", "\r"}, {"Command to run", "test -s a_1.csv\r"},
@@ -101,6 +101,7 @@ func TestWizardCountsOnlyAnswersOfAPerson(t *testing.T) {
 		at        string // the question of the act
 		code      string // -2: by SIGINT itself, which a shell shows as 130
 		written   bool
+		manyLines bool // the first check has two lines
 	}{
 		"kill at Replace":                 {act: "stop TERM", at: review, code: "130"},
 		"kill -INT at Replace":            {act: "stop INT", at: review, code: "-2"},
@@ -111,11 +112,13 @@ func TestWizardCountsOnlyAnswersOfAPerson(t *testing.T) {
 		"the terminal closes":             {act: "close", at: review},
 		"Ctrl-C at Replace":               {act: "\x03", at: review, code: "1"},
 		"kill at the first question":      {act: "stop TERM", at: "New AJX trial", code: "130"},
+		"a check of two lines":            {act: "stop TERM", at: next, code: "130", written: true, manyLines: true},
 		"kill at the last menu":           {act: "stop TERM", at: next, code: "130", written: true},
-		"lines: kill at Replace":          {lineBased: true, act: "stop TERM", at: review, code: "130"},
+		"lines: kill at Replace":          {lineBased: true, act: "stop TERM", at: review, code: "-15"},
 		"lines: both signals, 5 ms":       {lineBased: true, act: "stop TERM 0.005 HUP", at: review},
 		"lines: Ctrl-D at Replace":        {lineBased: true, act: "eof", at: review, code: "130"},
 		"lines: Ctrl-D at first question": {lineBased: true, act: "eof", at: "Product", code: "130"},
+		"dumb: Ctrl-D at the last menu":   {lineBased: true, act: "eof", at: next, code: "130", written: true},
 		"lines: Ctrl-D at the last menu":  {lineBased: true, act: "eof", at: next, code: "130", written: true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -140,12 +143,18 @@ func TestWizardCountsOnlyAnswersOfAPerson(t *testing.T) {
 				steps = [][2]string{{c.at, c.act}}
 			}
 			plan, _ := json.Marshal(steps)
+			first := "test -s a_1.csv"
+			if c.manyLines {
+				first = "true\n" + first
+			}
 			cmd := exec.Command(py, "-I", "-c", atQuestions, string(plan), bin, "init", "t", "--wizard", "--force", "--product", "p",
 				"--harness", "kiro-cli", "--reporter", "kiro-cli", "--task", "T",
-				"--check", "test -s a_1.csv", "--check", "file:b.csv", "--check-name", "first one", "--check-name", "second one")
+				"--check", first, "--check", "file:b.csv", "--check-name", "first one", "--check-name", "second one")
 			cmd.Dir = dir
 			cmd.Env = []string{"HOME=" + dir, "PATH=" + testenv.SystemPath(), "TMPDIR=" + dir, "TERM=xterm-256color", "LANG=C.UTF-8"}
-			if c.lineBased {
+			if strings.HasPrefix(name, "dumb") {
+				cmd.Env = append(cmd.Env, "TERM=dumb") // the last one counts
+			} else if c.lineBased {
 				cmd.Env = append(cmd.Env, "ACCESSIBLE=1")
 			}
 			timer := time.AfterFunc(2*time.Minute, func() { cmd.Process.Kill() })
@@ -159,7 +168,7 @@ func TestWizardCountsOnlyAnswersOfAPerson(t *testing.T) {
 				t.Errorf("want exit %s\n%s", c.code, out)
 			}
 			if c.at != "Product" && c.at != "New AJX trial" {
-				for _, want := range []string{"shell: test -s a_1.csv (first one)", "file_exists: b.csv (second one)", "The others stay as they are."} {
+				for _, want := range []string{"test -s a_1.csv (first one)", "file_exists: b.csv (second one)", "The others stay as they are."} {
 					if !strings.Contains(out, want) {
 						t.Errorf("the review does not show %q\n%s", want, out)
 					}
@@ -172,6 +181,9 @@ func TestWizardCountsOnlyAnswersOfAPerson(t *testing.T) {
 					t.Errorf("the person's files were replaced\n%s", out)
 				}
 				return
+			}
+			if c.manyLines != strings.Contains(string(a), `run = "true\ntest -s a_1.csv"`) {
+				t.Errorf("the first check changed\n%s", a)
 			}
 			if n := len(regexp.MustCompile(`(?m)^\[\[verify\]\]`).FindAll(a, -1)); n != 2 || !strings.Contains(string(a), `"second one"`) {
 				t.Errorf("%d checks in trial.toml, want 2 with their names\n%s", n, a)
