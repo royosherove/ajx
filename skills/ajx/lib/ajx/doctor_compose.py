@@ -37,19 +37,32 @@ ask && exit 0
 [ -z "$c" ] && exit 2 || exit 1"""
 
 
-def remove(commands, tmp, cut, run):
-    """run runs a command where these preflight commands ran; cut: a stop or a time limit ended one. Returns (what is wrong
-    when that did not work, whether docker still has containers of it)."""
+# Commands that start no program of the trial, so no stack: only then docker is not asked. Any other one can start compose
+# without a word of it: a script, a Makefile, a tool of the person's.
+_LOOK = r"\s*(?:true|(?:test|\[|command -v) (?:[^;&|<`(\n]|>&)*)\s*"
+_LOOKS = re.compile(f"{_LOOK}(?:&&{_LOOK})*", re.A)
+
+
+def remove(commands, tmp, cut, run, silences):
+    """run runs a command where these preflight commands ran; cut: a stop or a time limit ended one. silences: when docker
+    did not answer this doctor in time. It gets one second from then on: enough for another docker, or one that is back.
+    Returns (what is wrong when that did not work, whether docker still has containers of it)."""
+    if all(_LOOKS.fullmatch(cmd["run"]) for cmd in commands):
+        return "", False
     first = "ask; exit 1" if cut else 'ask && [ -z "$i" ]'
 
     def script(text, limit, where):
         text = (_ASK + text).replace("OURS", project(tmp))
-        return run({"run": text, "timeout": limit, "location": where})["exit_code"]
-    left = used = silent = False
+        rec = run({"run": text, "timeout": limit, "location": where})
+        return "late" if rec["timed_out"] else rec["exit_code"]
+    left = used = silent = late = False
     with noted_stops():   # a further Ctrl-C does not cut the removal
         for where in dict.fromkeys(cmd.get("location") for cmd in commands):
-            code = script(first, 10, where)
-            silent = silent or code not in (0, 1)
+            code = script(first, 1 if silences else 10, where)
+            silent = silent or code not in (0, 1, "late")
+            if code == "late":
+                late = late or not silences
+                silences.append(where)
             if code == 1:
                 code = script(_REMOVE, 120, where)
                 left, used = left or code not in (0, 2), used or code == 2
@@ -57,6 +70,8 @@ def remove(commands, tmp, cut, run):
         problem = "docker still has the docker compose stack of a [[preflight]], and the run may need its ports. Remove it: "
     elif used:
         problem = "docker still has a network or volume of the docker compose stack of a [[preflight]], because something else uses it. When that has ended, type "
+    elif late:
+        problem = "docker did not answer in 10 seconds. If a [[preflight]] started a docker compose stack, it may be left. When docker answers, type "
     elif silent and any(re.search(r"(?a)\b(docker|compose)\b", cmd["run"]) for cmd in commands):   # shortcut: a script behind a command is not read
         problem = "docker did not answer, so a docker compose stack of a [[preflight]] may be left. When docker answers, type "
     else:

@@ -628,7 +628,7 @@ def cmd_doctor(args):
         if link:  # no copy of the starting files can be made, here or in a run
             print(f"    FAILED starting files: {link} is a link that leads nowhere")
             ok = False
-        with contextlib.nullcontext() if link else _doctor_scratch(spec) as tmp:
+        with contextlib.nullcontext() if link else _removed_after(_doctor_scratch(spec)) as tmp:
             ok &= not link and _doctor_cells(spec, Path(tmp), skipped if offline else None, unchecked, failed_sign_ins, late_sign_ins, not_proven)
         if not offline:
             _doctor_codex_sign_ins(spec, unchecked)
@@ -729,6 +729,23 @@ def _os_error(exc):
     """An OSError's reason the way the native CLI words it: in lower case."""
     reason = exc.strerror or str(exc)
     return reason[:1].lower() + reason[1:]
+
+
+@contextlib.contextmanager
+def _removed_after(scratch):
+    """Remove doctor's scratch folder at the end. What cannot be removed is told, and decides nothing: a container of a
+    [[preflight]] writes files of root into the folders that it is given."""
+    try:
+        yield scratch.name
+    finally:
+        try:
+            scratch.cleanup()
+        except OSError:
+            shutil.rmtree(scratch.name, ignore_errors=True)   # cleanup ends at the first one
+        if os.path.lexists(scratch.name):
+            print(f"    WARNING doctor's temporary folder {scratch.name} stays: a part of it cannot be removed, most likely files that a container of a "
+                  "[[preflight]] wrote as root. It can hold copies of your starting files. Remove it: "
+                  f"`sudo rm -rf {shlex.quote(os.path.abspath(scratch.name))}`")
 
 
 def _doctor_directory(path):
@@ -1124,6 +1141,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
                       checks["task_identity"], elsewhere=elsewhere)
     if not (ident_cmd or spec["preflight"]):
         return ok
+    silences = []
     for group in groups.values():
         if group["container"] and not spec["preflight"]:
             continue  # its task identity is listed with the cell
@@ -1173,7 +1191,7 @@ def _doctor_cells(spec, tmp, skipped=None, unchecked=None, failed_sign_ins=None,
             records = envcheck.run_preflight(here, ws, group["env"], executor=executor)
             cut = any(rec["timed_out"] for rec in records)
         finally:   # also when Ctrl-C cuts it: the command may have written by then
-            problem, left = doctor_compose.remove(here, tmp, cut, executor)
+            problem, left = doctor_compose.remove(here, tmp, cut, executor, silences)
             if problem:
                 print(f"    FAILED docker compose: {problem}" if left else f"    WARNING {problem}")
             ok &= not left
