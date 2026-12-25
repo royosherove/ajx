@@ -22,6 +22,8 @@ def cleanup_owed(run_dir, state):
     finished = teardown in ("done", "interrupted") or inputfiles._dict(state.get("teardown")).get("status") == "ok"
     if commands and not finished and "teardown" in due and (teardown or status.get("prepare") == "done" or state.get("setup_started")):
         owed.append("no finished teardown is on record")
+    if not state.get("teardown") and "teardown" in due:   # a container that no record of a cleanup names: Run._note_stray
+        owed += [f"{stray['name']} may still run" for stray in state.get("still_running") or () if not stray["pid"]]
     if inputfiles._dict(state.get("environment")).get("name") and not state.get("environment_cleanup") and "release" in due:
         owed.append(f"its container {state['environment']['name']} may still run")
     if box := left_worker.container_left(run_dir):

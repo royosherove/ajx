@@ -9,7 +9,7 @@ import _guard  # noqa: F401, E402  (no test starts a real agent program)
 
 from ajx import cut_docker, util  # noqa: E402
 
-LOOK = "look with `docker --host 'unix:///x y' ps`"
+LOOK = "look with `docker ps`"
 
 
 class CutDockerTest(unittest.TestCase):
@@ -21,23 +21,23 @@ class CutDockerTest(unittest.TestCase):
         docker.parent.mkdir()
         docker.write_text("#!/bin/sh\ntrap '' TERM\necho up\nsleep 60\nexit 0\n")
         docker.chmod(0o755)
-        self.env = {"PATH": f"{docker.parent}:/usr/bin:/bin", "DOCKER_HOST": "unix:///x y"}
+        self.env = {"PATH": f"{docker.parent}:/usr/bin:/bin"}
 
     def test_which_words_start_a_container(self):
         for line, look in {
-                "docker run --rm x": "docker ps", "/usr/bin/docker container run x": "docker ps", "docker -H unix:///a run x": "docker -H unix:///a ps",
-                "docker --context=b -D run x": "docker --context=b -D ps", "docker compose -f run.yml run --rm s": "docker ps", "docker-compose run s": "docker ps",
+                "docker run --rm x": "docker ps", "/usr/bin/docker container run x": "docker ps", "docker -H unix:///a run x": "docker ps",
+                "docker --context=b -D run x": "docker ps", "docker compose -f run.yml run --rm s": "docker ps", "docker-compose run s": "docker ps",
                 "/x/docker-compose compose -p a run s": "docker ps", "sudo docker run x": "docker ps", "/bin/sh /x/docker run x": "docker ps",
-                "podman run x": "podman ps", "docker exec c npm run x": "", "docker ps": "", "docker build run": "", "docker compose up": "",
+                "podman --url u run x": "podman ps", "docker exec c npm run x": "", "docker ps": "", "docker build run": "", "docker compose up": "",
                 "docker compose exec s run": "", "docker start -a run": "", "npm run docker": "", "docker logs -f run": ""}.items():
             found = cut_docker._RUN.match(line.replace(" ", "\0") + "\0")
-            self.assertEqual(" ".join([found[1], *found[2].split("\0")[:-1], "ps"]) if found else "", look, line)
+            self.assertEqual(f"{found[1]} ps" if found else "", look, line)
 
     def test_a_cut_docker_run_is_named(self):
-        for command, named in {"docker run --rm x": 1, "docker run x | cat": 1, "docker run x & wait": 1, "docker logs -f x": 0}.items():
+        for command, named in {"docker -H tcp://u:pass-word@h run --rm x": 1, "docker run x | cat": 1, "docker run x & wait": 1, "docker logs -f x": 0}.items():
             said = []
             self.assertTrue(util.run_shell(command, self.tmp, timeout=1, env=self.env, stray=said.append)["timed_out"])
-            self.assertEqual([(one["pid"], LOOK in one["name"]) for one in said], [(0, True)] * named, command)
+            self.assertEqual([(one["pid"], LOOK in one["name"] and "pass-word" not in one["name"]) for one in said], [(0, True)] * named, command)
 
     def test_one_in_the_background_that_a_later_stop_ends(self):
         left = []

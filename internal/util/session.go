@@ -199,10 +199,12 @@ func EndSession(session int) (left []Stray) {
 
 // EndCommand is EndSession for a command of the trial: it also gives the container that may
 // outlive a docker client in there.
-func EndCommand(cmd *exec.Cmd) []Stray { return endCommand(cmd.Process.Pid, cmd.Env) }
-
-func endCommand(session int, env []string) []Stray {
-	left, cut := endSession(session, func(pids []int) []Stray { return cutDocker(pids, env) })
+func EndCommand(session int) []Stray {
+	left, cut := endSession(session, func(pids []int) []Stray {
+		cut := cutDocker(pids)
+		noteCut(cut) // before their end: EndNow can come in between
+		return cut
+	})
 	return append(left, cut...)
 }
 

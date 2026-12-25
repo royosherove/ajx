@@ -19,6 +19,7 @@ var ending = struct {
 	on      bool
 	groups  map[*Leftover]bool
 	records map[string]bool // launch records of workers, the ended ones too
+	cut     string          // the first container that may outlive what this process ended: where to look is the same for all
 }{groups: map[*Leftover]bool{}, records: map[string]bool{}}
 
 // StartGroup starts cmd, which leads a process group of its own, and notes the
@@ -34,7 +35,7 @@ func StartGroup(cmd *exec.Cmd) (*Leftover, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	l := &Leftover{pid: cmd.Process.Pid, env: cmd.Env}
+	l := &Leftover{pid: cmd.Process.Pid}
 	ending.groups[l] = true
 	return l, nil
 }
@@ -80,10 +81,9 @@ func EndNow() (wait func(limit time.Duration) []string) {
 	for _, l := range groups {
 		l.killSession()
 	}
-	var cut []Stray
 	for path, answer := range left {
 		if rec, err := readLaunch(path); err == nil && rec.PID > 1 && !rec.Stopped {
-			cut = append(cut, cutDocker(below(rec.PID), nil)...)
+			noteCut(cutDocker(below(rec.PID)))
 		}
 		go func() { answer <- workerLeft(path, StopRecordedProcess(path)) }()
 	}
@@ -99,12 +99,11 @@ func EndNow() (wait func(limit time.Duration) []string) {
 				said = append(said, "a command may still run: end it with `kill -9 "+strings.Join(left, " ")+"`")
 			}
 		}
-		for _, l := range groups {
-			cut = append(cut, l.cut...)
+		ending.mu.Lock()
+		if ending.cut != "" {
+			said = append(said, ending.cut+" may still run")
 		}
-		for _, s := range cut {
-			said = append(said, s.Name+" may still run")
-		}
+		ending.mu.Unlock()
 		for path, answer := range left {
 			var text string
 			select {
@@ -117,6 +116,14 @@ func EndNow() (wait func(limit time.Duration) []string) {
 			}
 		}
 		return said
+	}
+}
+
+func noteCut(cut []Stray) {
+	ending.mu.Lock()
+	defer ending.mu.Unlock()
+	if len(cut) > 0 && ending.cut == "" {
+		ending.cut = cut[0].Name
 	}
 }
 
@@ -138,9 +145,7 @@ func (l *Leftover) killSession() (left []string) {
 		return nil
 	}
 	members, refused := sessionMembers(l.pid, true)
-	if l.cut == nil {
-		l.cut = cutDocker(append(slices.Collect(maps.Keys(members)), refused...), l.env)
-	}
+	noteCut(cutDocker(append(slices.Collect(maps.Keys(members)), refused...)))
 	for pid, m := range members {
 		_ = m.send(syscall.SIGKILL)
 		m.release()

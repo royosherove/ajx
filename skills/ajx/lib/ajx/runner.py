@@ -1692,7 +1692,7 @@ def copied_attempt(run_dir, state):
 
 class Run(held_sign_in.Holder):
     _check_leftovers = ()  # what the checks left running (util.Leftover)
-    _cut = ()              # the containers that commands stopped by this process may have left
+    _cut, _told = (), None  # the containers that commands stopped by this process may have left; those of an earlier cleanup's record
     _checks_ran = False    # checks of this attempt ran since their processes were last ended
     docker_silent = False  # docker gave no answer about a check
     waits, waiting = "", {}  # what a plain run must leave to the person: see first_place.use
@@ -2554,19 +2554,23 @@ class Run(held_sign_in.Holder):
         """Keep what a stopped command left running, for the teardown's answer."""
         self.state.setdefault("still_running", []).append(stray)
         if not stray["pid"]:   # cut_docker.named
-            self._cut = [*self._cut, stray]
+            self._cut = [*self._cut, stray["name"]]
             self.log(f"[{self.run_id}] a command was stopped, but this may still run: {stray['name']}. End it yourself")
             if record := self.state.get("teardown"):   # a stop that cuts the cleanup writes no other record
                 record["still_running"] = [*(record.get("still_running") or ()), stray["name"]]
+                if record.get("status") == "ok":   # a check that ran again after it
+                    record["status"] = "failed"
             self.save()
             return
         self.log(f"[{self.run_id}] a command was stopped, but ajx could not end this process of it: {stray['name']}. "
                  "End it yourself")
 
     def _strays(self):
-        """The names of those of them that run now; the others are forgotten. A container that a run before this one named is:
-        nobody can ask about it, and the person was told to look before they repeat the cleanup."""
-        kept = [stray for stray in self.state.pop("still_running", ()) if (stray in self._cut if not stray["pid"] else stray_runs(stray))]
+        """The names of those of them that run now; the others are forgotten. Nobody can ask about a container: it is forgotten
+        when the record of an earlier cleanup named it, because the person was told there to look before they repeat that."""
+        if self._told is None:
+            self._told = [name for name in (self.state.get("teardown") or {}).get("still_running") or () if name not in self._cut]
+        kept = [stray for stray in self.state.pop("still_running", ()) if (stray_runs(stray) if stray["pid"] else stray["name"] not in self._told)]
         if kept:
             self.state["still_running"] = kept
         return [stray["name"] for stray in kept]
@@ -3405,7 +3409,8 @@ class Run(held_sign_in.Holder):
             # (a second Ctrl-C, a signal) leaves this record, so nothing reads it as confirmed:
             # a rerun does not repeat a cleanup that a signal interrupted. (After a kill of ajx
             # the stage is still "running", and a rerun does repeat it.)
-            self.state["teardown"] = {"status": "unfinished", "commands": 0, "failed": [], "auth_errors": [], **extra}
+            self.state["teardown"] = {"status": "unfinished", "commands": 0, "failed": [], "auth_errors": [], **extra,
+                                      **({"still_running": list(beside)} if beside else {})}
             try:
                 if not (self.run_dir / "teardown.json").exists():  # the notices link to it
                     write_record(self.run_dir / "teardown.json", results)

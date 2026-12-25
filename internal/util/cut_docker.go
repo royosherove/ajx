@@ -19,8 +19,8 @@ import (
 // still run and where to look, and ends none.
 // shortcut: a client that ended before the stop is not seen. The same as cut_docker.py.
 
-const dockerOptions = `((?:(?:-[Hclfp]|--(?:host|config|context|log-level|tlscacert|tlscert|tlskey|file|project-name|project-directory|profile|env-file|` +
-	`parallel|ansi|progress))\x00[^\x00]*\x00|-[^\x00]*\x00)*)`
+const dockerOptions = `(?:(?:-[Hclfp]|--(?:host|config|context|log-level|tlscacert|tlscert|tlskey|file|project-name|project-directory|profile|env-file|` +
+	`parallel|ansi|progress|url|connection|root|runroot))\x00[^\x00]*\x00|-[^\x00]*\x00)*`
 
 // dockerRun is the words of a process up to `run`, each with a \0 behind it. One can stand
 // before docker: sudo, or the shell of a script of that name.
@@ -53,28 +53,15 @@ func wordsOf(pids []int) (words []string) {
 	return words
 }
 
-// cutDocker says what may still run once these processes of a command with the variables
-// env (nil: ajx's own) have ended.
-func cutDocker(pids []int, env []string) []Stray {
+// cutDocker says what may still run once these processes of a command have ended. It
+// repeats nothing of their words: an address can hold a password.
+func cutDocker(pids []int) []Stray {
 	for _, words := range wordsOf(pids) {
-		found := dockerRun.FindStringSubmatch(words)
-		if found == nil {
-			continue
+		if found := dockerRun.FindStringSubmatch(words); found != nil {
+			tool := strings.Replace(found[1], "com.docker.cli", "docker", 1)
+			return []Stray{{Name: "a container of `" + tool + " run`, cut at " + Now() + " (ajx cannot tell which one: look with `" + tool +
+				" ps` at the docker that the command used)"}}
 		}
-		if env == nil {
-			env = os.Environ()
-		}
-		vars := map[string]string{}
-		for _, pair := range env {
-			name, value, _ := strings.Cut(pair, "=")
-			vars[name] = value
-		}
-		tool := strings.Replace(found[1], "com.docker.cli", "docker", 1)
-		_, look := DockerPlace(vars)
-		if found[2] != "" || tool != "docker" {
-			look = ShellJoin(append([]string{tool}, strings.FieldsFunc(found[2], func(c rune) bool { return c == 0 })...))
-		}
-		return []Stray{{Name: "a container of `" + tool + " run`, cut at " + Now() + " (ajx cannot tell which one: look with `" + look + " ps`)"}}
 	}
 	return nil
 }

@@ -5,14 +5,13 @@ was: other people's start in the same seconds. So it says that one may still run
 shortcut: a client that ended before the stop is not seen. (Go: internal/util/cut_docker.go.)"""
 import os
 import re
-import shlex
 import subprocess
 import sys
 
 from . import worker_owner
 
-_OPTIONS = (r"((?:(?:-[Hclfp]|--(?:host|config|context|log-level|tlscacert|tlscert|tlskey|file|project-name|project-directory|profile|env-file|"
-            r"parallel|ansi|progress))\0[^\0]*\0|-[^\0]*\0)*)")
+_OPTIONS = (r"(?:(?:-[Hclfp]|--(?:host|config|context|log-level|tlscacert|tlscert|tlskey|file|project-name|project-directory|profile|env-file|"
+            r"parallel|ansi|progress|url|connection|root|runroot))\0[^\0]*\0|-[^\0]*\0)*")
 # The words of a process up to `run`, each with a \0 behind it. One can stand before docker: sudo, or the shell of a script of that name.
 _RUN = re.compile(r"(?:[^\0]*\0)?(?:[^\0]*/)?(docker|podman|nerdctl|com\.docker\.cli)(?:-compose)?\0" + _OPTIONS + r"(?:(?:container|compose)\0" + _OPTIONS + ")*run\0")
 
@@ -34,14 +33,14 @@ def _words(pids):
         yield from ("\0".join(line.split()) + "\0" for line in out.splitlines())
 
 
-def named(pids, docker):
-    """What may still run once these processes of a command have ended, as strays of util.end_session. `docker`: the client as a
-    person types it for the docker of the command's variables (util.docker_place)."""
+def named(pids):
+    """What may still run once these processes of a command have ended, as strays of util.end_session. It repeats nothing of
+    their words: an address can hold a password."""
     for words in _words(list(pids)):
         if found := _RUN.match(words):
-            tool, options = found[1].replace("com.docker.cli", "docker"), found[2].split("\0")[:-1]
-            look = shlex.join([tool, *options, "ps"]) if options or tool != "docker" else docker + " ps"
-            return [{"pid": 0, "id": "", "name": f"a container of `{tool} run`, cut at {worker_owner._stamp()} (ajx cannot tell which one: look with `{look}`)"}]
+            tool = found[1].replace("com.docker.cli", "docker")
+            return [{"pid": 0, "id": "", "name": f"a container of `{tool} run`, cut at {worker_owner._stamp()} (ajx cannot tell which one: look with `{tool} ps` "
+                                                 "at the docker that the command used)"}]
     return []
 
 

@@ -411,8 +411,6 @@ func (t *tailWriter) String() string {
 // is kept.
 type Leftover struct {
 	pid   int
-	env   []string // the command's
-	cut   []Stray  // cutDocker's answer of killSession
 	mu    sync.Mutex
 	empty bool
 	over  bool
@@ -433,7 +431,7 @@ func (l *Leftover) alive() bool {
 // kill ends all of it at once.
 func (l *Leftover) kill() []Stray {
 	if l.alive() {
-		return endCommand(l.pid, l.env)
+		return EndCommand(l.pid)
 	}
 	return nil
 }
@@ -595,20 +593,20 @@ func RunShell(ctx context.Context, command, cwd string, timeout time.Duration, o
 		}
 		tick.Stop()
 	case <-timeUp:
-		strays = EndCommand(cmd)
+		strays = EndCommand(cmd.Process.Pid)
 		<-done
 		res["timed_out"] = true
 	case <-ctx.Done():
 		interrupted = true
-		strays = EndCommand(cmd)
+		strays = EndCommand(cmd.Process.Pid)
 		<-done
 	}
-	HoldIfEnding()
-	for _, s := range strays {
+	for _, s := range strays { // first: what EndNow leaves on record is all that status can tell
 		if o.Stray != nil {
 			o.Stray(s)
 		}
 	}
+	HoldIfEnding()
 	if !interrupted && res["timed_out"] == false && (held || o.Left != nil) && rest.alive() {
 		go rest.watch()
 		if o.Left != nil {
@@ -1730,7 +1728,7 @@ func runRecordedStreaming(ctx context.Context, path string, argv []string, cwd, 
 			ask = familyAskAtLimit
 		}
 		if o.Stray != nil && (interrupted || timedOut) {
-			for _, s := range cutDocker(below(rec.PID), cmd.Env) {
+			for _, s := range cutDocker(below(rec.PID)) {
 				o.Stray(s)
 			}
 		}
