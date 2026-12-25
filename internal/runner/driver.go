@@ -457,6 +457,7 @@ func (r *Run) Go(ctx context.Context, stages []string, keepWorkspace bool) (stat
 		return r.State, err
 	}
 	keepWorkspace = r.keeps(stages, keepWorkspace)
+	r.keeping = keepWorkspace
 	if err := r.cleanupCounts(stages, keepWorkspace); err != nil {
 		return r.State, err
 	}
@@ -696,10 +697,6 @@ func (r *Run) keeps(stages []string, asked bool) bool {
 		return keep
 	}
 	held := HeldNote(r.RunDir)
-	if held != "" && (len(stages) == 0 || names) { // the run counts as failed until the sign-in is back
-		r.State["workspace_kept"] = true
-		_ = r.mark("archive", "error", M{"error": errHeld.Error() + ": see " + held})
-	}
 	if at := util.S(r.paths()["workspace"]); exists(at) && (len(stages) == 0 || names) {
 		way := fmt.Sprintf("To move it into the reports, without what git ignores and without .git, which are then deleted: "+
 			"`ajx run <trial> --runs %s --stages archive,render`", r.RunID)

@@ -243,6 +243,17 @@ config = "clean"
 				}
 				code, out := ajx(which, c.more...)
 				look("the run", out, code, !c.kill && c.more == nil)
+				if strings.Contains(strings.Join(c.more, " "), "--keep-workspace") && !c.stays {
+					for _, again := range [][]string{nil, {"--stages", "render"}, {"--keep-workspace"}, {"--stages", "archive,render"}} {
+						if again != nil {
+							code, out = ajx(which, again...)
+						}
+						state, _ := os.ReadFile(at("repo/t/ajx-reports/p/t/runs/c-r1/state.json"))
+						if code != 1 || !strings.Contains(string(state), `"workspace_kept": true`) {
+							t.Errorf("a kept attempt without its sign-in, %v: exit %d\n%s", again, code, out)
+						}
+					}
+				}
 				if c.kill { // the stand-in goes on without ajx: wait for its end
 					time.Sleep(300 * time.Millisecond)
 				}
@@ -262,7 +273,10 @@ config = "clean"
 					person(`cd "` + dir + `"; f=$(grep -rl MADE-UP ws home | head -1); [ -L "$(dirname "$OWN")" ] && rm "$(dirname "$OWN")"
 						mkdir -p "$(dirname "$OWN")"; cp "$f" "$OWN.x"; rm -f "$OWN"; mv "$OWN.x" "$OWN"; find ws -type f -exec grep -q MADE-UP {} \; -delete; rm "` + note + `"`)
 					var more []string
-					if kept {
+					if kept { // it stays, and only an order puts it away
+						if code, out := ajx(next); code != 0 || !strings.Contains(out, "stays as it is") {
+							t.Errorf("a kept workspace after the person looked: exit %d\n%s", code, out)
+						}
 						more = []string{"--stages", "archive,render"}
 					}
 					_, out = ajx(next, more...)
