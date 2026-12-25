@@ -115,3 +115,33 @@ func TestParitySeveralComposeFolders(t *testing.T) {
 func warnings(text string) string {
 	return strings.Join(regexp.MustCompile(`(?m)^.*COMPOSE_.*$`).FindAllString(text, -1), "\n")
 }
+
+// TestParityComposeNameThatIsLost: sudo drops the name, a .env that a script reads sets another one.
+func TestParityComposeNameThatIsLost(t *testing.T) {
+	const down, env = "docker compose down -v", "COMPOSE_PROJECT_NAME=shop\n"
+	for _, c := range []struct{ teardown, makefile, env, more, told string }{
+		{"sudo " + down, "", "", "", "sudo"}, {"sudo -n " + down, "", "", "", "sudo"}, {"true; sudo docker \\\\\n compose down", "", "", "", "sudo"},
+		{"make down", "down:\n\tsudo " + down + "\n", "", "", "sudo"},
+		{"sudo -E " + down, "", "", "", ""}, {"sudo -nE " + down, "", "", "", ""}, {"sudo --preserve-env=COMPOSE_PROJECT_NAME " + down, "", "", "", ""},
+		{"sudo --preserve-env=HOME " + down, "", "", "", "sudo"}, {"sudo COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME " + down, "", "", "", ""},
+		{"sudo true; " + down, "", "", "", ""}, {"# sudo " + down, "", "", "", ""}, {"sudo rm -rf x", "", "", "", ""},
+		{"make down", "include .env\ndown:\n\t" + down + "\n", env, "", ".env"}, {". ./.env; " + down, "", env, "", ".env"},
+		{down, "", env, "", ""}, {"make down", "include .env\ndown:\n\t" + down + "\n", "PORT=1\n", "", ""}, {". ./.env; true", "", env, "", ""},
+		{down, "", "", "[runner]\ntype = \"wrapper\"\nprefix = [\"sudo\", \"-n\"]\n", "sudo"}, {down, "", "", "[runner]\ntype = \"wrapper\"\nprefix = [\"sudo\", \"-E\"]\n", ""},
+		{"true", "", "", "[runner]\ntype = \"wrapper\"\nprefix = [\"sudo\", \"-n\"]\n", ""},
+	} {
+		dir := printedTrial(t, "true", "true", c.teardown, c.more)
+		put(t, dir+"fixture/Makefile", c.makefile)
+		put(t, dir+"fixture/.env", c.env)
+		var said [2]string
+		for i, which := range []string{"py", "go"} {
+			r := runCLI(t, which, dir, "validate", dir+"trial.toml")
+			said[i] = strings.Join(regexp.MustCompile(`cell a: .*docker compose then works on a project that can be yours.*`).FindAllString(r.stdout, -1), "\n")
+			want := map[string]string{"": "", "sudo": "sudo drops COMPOSE_PROJECT_NAME", ".env": "reads a .env that sets COMPOSE_PROJECT_NAME"}[c.told]
+			if r.code != 0 || !strings.Contains(said[i], want) || want == "" && said[i] != "" || strings.Contains(r.stdout, "shop") {
+				t.Errorf("%s %+v: %q\n%s", which, c, said[i], r.stderr)
+			}
+		}
+		diff(t, c.teardown, said[0], said[1])
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -49,6 +50,7 @@ func composeWarnings(sp, cell M) (out []string) {
 			"Type `unset COMPOSE_FILE` first, or set it in [env]")
 	}
 	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
+	out = append(out, composeNameLost(sp, cell, fixture)...)
 	if _, set := env[ComposeName]; set || fixture == "" {
 		return out
 	}
@@ -66,6 +68,31 @@ func composeWarnings(sp, cell M) (out []string) {
 		out = append(out, "the starting files have docker compose files in several folders ("+strings.Join(folders, ", ")+"). In an attempt they share one project name, and services "+
 			"of the same name replace each other. If that is wrong, set "+ComposeName+" = \"\" in [env]: compose then takes the name from each folder or file again, and a project of yours with "+
 			"the same name is in reach")
+	}
+	return out
+}
+
+var (
+	sudoCompose = regexp.MustCompile(`\bsudo\b([^\n;|&]*)\bcompose\b`)
+	keepsName   = regexp.MustCompile(`\s-[a-zA-Z]*E\b|\s--preserve-env(?:\s|$|=\S*COMPOSE_PROJECT_NAME)|\bCOMPOSE_PROJECT_NAME=`)
+	composeWord = regexp.MustCompile(`\bcompose\b`)
+	readsDotEnv = regexp.MustCompile(`\.env(?:[^.\w-]|$)`)
+	setsCompose = regexp.MustCompile(`(?m)^\s*(?:export\s+)?COMPOSE_PROJECT_NAME\s*=\s*[^\s#]`)
+)
+
+// composeNameLost tells of commands that use docker compose without the name that ajx sets.
+func composeNameLost(sp, cell M, fixture string) (out []string) {
+	const lost = ": docker compose then works on a project that can be yours, and `down -v` removes that. "
+	text := lineComment.ReplaceAllString(strings.ReplaceAll(commandTexts(sp, cell, Resolve(fixture)), "\\\n", " "), "$1")
+	runs := sudoCompose.FindAllStringSubmatch(text, -1)
+	if prefix := util.Strings(util.Get(util.Or(cell["runner"], sp["runner"]), "prefix")); composeWord.MatchString(text) || fixture != "" && len(ComposeIn(fixture)) > 0 {
+		runs = append(runs, sudoCompose.FindAllStringSubmatch(strings.Join(prefix, " ")+" compose", -1)...)
+	}
+	if slices.ContainsFunc(runs, func(m []string) bool { return !keepsName.MatchString(m[1]) }) {
+		out = append(out, "sudo drops "+ComposeName+", which ajx sets"+lost+"Write sudo --preserve-env="+ComposeName+", or sudo -E")
+	}
+	if composeWord.MatchString(text) && readsDotEnv.MatchString(text) && setsCompose.MatchString(smallText(filepath.Join(fixture, ".env"))) {
+		out = append(out, "a command of the trial, or a file that it runs, reads a .env that sets "+ComposeName+lost+"Take the name out of that file")
 	}
 	return out
 }

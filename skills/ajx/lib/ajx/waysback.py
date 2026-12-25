@@ -760,6 +760,15 @@ def _files_run(root, command):
     return out
 
 
+def command_texts(spec, cell):
+    """The commands of the trial that start on this machine for the cell, and the files that they run."""
+    text, profile = "", specmod.environment_for(spec, cell)
+    for cmd in (*spec["setup"], *spec["preflight"], *spec["verify"], *spec["teardown"]):
+        if (run := cmd.get("run") or "") and (not profile or cmd.get("location") == "host"):
+            text += "\n".join([run, *(LINE_COMMENT.sub(r"\1", small_text(f)) for f in _files_run(os.path.realpath(spec["task"].get("fixture_dir") or "."), run)), ""])
+    return text
+
+
 def _conda_names(text):
     """The environments that conda, mamba or micromamba is told to use in text: a name or a path."""
     lines = [line for line in CONDA_LINE.findall(text) if re.search(r"(?:^|[ \t])run(?:[ \t]|$)", line)]

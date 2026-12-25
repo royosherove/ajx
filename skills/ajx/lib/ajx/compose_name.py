@@ -4,8 +4,9 @@ Then a cleanup `docker compose down -v` takes the person's own containers and vo
 when nothing is fixed. (Go: internal/spec/compose_name.go.)"""
 import contextlib
 import os
+import re
 
-from . import ownvars, root_inside
+from . import ownvars, root_inside, waysback
 from . import spec as specmod
 
 NAME = "COMPOSE_PROJECT_NAME"   # the variable that wins over all of these
@@ -31,6 +32,7 @@ def warnings(spec, cell):
         out.append("COMPOSE_FILE of your shell leads out of the starting files: docker compose takes that file and the folders that it names, "
                    "not the workspace's. Type `unset COMPOSE_FILE` first, or set it in [env]")
     fixture = spec["task"].get("fixture_dir")
+    out += _name_lost(spec, cell, str(fixture or ""))
     if NAME in env or not fixture:
         return out
     folders = ["the top folder"] if root_inside.compose_in(str(fixture)) else []
@@ -41,4 +43,22 @@ def warnings(spec, cell):
         out.append(f"the starting files have docker compose files in several folders ({', '.join(folders)}). In an attempt they share one project "
                    f'name, and services of the same name replace each other. If that is wrong, set {NAME} = "" in [env]: compose then takes the '
                    "name from each folder or file again, and a project of yours with the same name is in reach")
+    return out
+
+
+_SUDO = re.compile(r"\bsudo\b([^\n;|&]*)\bcompose\b", re.A)
+_KEEPS = re.compile(r"\s-[a-zA-Z]*E\b|\s--preserve-env(?:\s|\Z|=\S*COMPOSE_PROJECT_NAME)|\bCOMPOSE_PROJECT_NAME=", re.A)
+
+
+def _name_lost(spec, cell, fixture):
+    """Commands that use docker compose without the name that ajx sets."""
+    lost, out = ": docker compose then works on a project that can be yours, and `down -v` removes that. ", []
+    text = waysback.LINE_COMMENT.sub(r"\1", waysback.command_texts(spec, cell).replace("\\\n", " "))
+    says, runner = re.search(r"\bcompose\b", text, re.A), cell.get("runner") or spec.get("runner")
+    prefix = " ".join(map(str, runner.get("prefix") or ())) if isinstance(runner, dict) and (says or fixture and root_inside.compose_in(fixture)) else ""
+    if any(not _KEEPS.search(m[1]) for m in _SUDO.finditer(f"{text}\n{prefix} compose")):
+        out.append(f"sudo drops {NAME}, which ajx sets{lost}Write sudo --preserve-env={NAME}, or sudo -E")
+    if says and re.search(r"\.env(?:[^.\w-]|\Z)", text, re.A) and re.search(
+            r"^\s*(?:export\s+)?COMPOSE_PROJECT_NAME\s*=\s*[^\s#]", waysback.small_text(os.path.join(fixture, ".env")), re.M | re.A):
+        out.append(f"a command of the trial, or a file that it runs, reads a .env that sets {NAME}{lost}Take the name out of that file")
     return out
