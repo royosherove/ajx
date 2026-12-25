@@ -58,6 +58,7 @@ PROSE_FILES = re.compile(
     r"(?:\.(?:md|mdx|markdown|rst|adoc|asciidoc|org|rdoc|html?)|(?:^|/)(?:README|[Rr]eadme|CHANGE[A-Z]*|HISTORY|NEWS|LICEN[CS]E|COPYING|CONTRIBUTING|AUTHORS|INSTALL|TODO|NOTES|HACKING)(?:\.txt)?)\Z")
 AGENT_FILES = re.compile(r"(?:^|/)(?:(?:AGENTS?|CLAUDE|GEMINI|SKILL|copilot-instructions)(?:[.-]\w+)*\.md\Z|\.(?:agents|claude|codex|cursor|gemini|kiro)/)", re.I | re.A)
 FROM_HOME = ("~", "$HOME", "${HOME}", "$(HOME)", '~"', '$HOME"', '${HOME}"', '$(HOME)"')   # "$HOME"/work/app
+ALIAS_FILES = re.compile(r"(?:\.(?:[cm]?[jt]sx?|vue|svelte|astro|css|s[ac]ss|less)|(?:^|/)[jt]sconfig[^/]*\.json)\Z")   # there "~/server/db" is the source folder of the project (Nuxt, Remix)
 PNPM_PROGRAM = re.compile(r"""\$basedir\w*"?/'?([^"'\n]+)""", re.A)
 MADE_TEXT = re.compile(r"generated (?:automatically )?(?:by|from)[^\n]*(?:config|cmake|\.in\b)", re.I | re.A)
 
@@ -325,7 +326,8 @@ class _WaysBack:
                 continue
             # shortcut: only a path that is written out in the file; one put together from variables is not seen.
             for m in re.finditer(r"(?:^|[^\w./-]|://|(-[A-Za-z]+))(" + re.escape(person) + r"(?:/[^\s\"'`,;:()<>]*)?)(?:[^\w.-]|$)", text, re.M | re.A):
-                if self.its_own(os.path.realpath(m[2])) or own and _inside(os.path.realpath(m[2]), os.path.realpath(own)):
+                if self.its_own(os.path.realpath(m[2])) or own and _inside(os.path.realpath(m[2]), os.path.realpath(own)) \
+                        or person[0] == "~" and m[0][0] in "\"'`" and ALIAS_FILES.search(rel):
                     continue
                 if source and not m[1] and os.path.isabs(person):
                     self.add(rel, re.escape(os.path.basename(rel)),

@@ -90,6 +90,7 @@ var (
 	// proseFiles are read by people, who do not follow a "cd ~/work/app" in them; an agent follows one in its instructions.
 	proseFiles  = regexp.MustCompile(`(?:\.(?:md|mdx|markdown|rst|adoc|asciidoc|org|rdoc|html?)|(?:^|/)(?:README|[Rr]eadme|CHANGE[A-Z]*|HISTORY|NEWS|LICEN[CS]E|COPYING|CONTRIBUTING|AUTHORS|INSTALL|TODO|NOTES|HACKING)(?:\.txt)?)$`)
 	agentFiles  = regexp.MustCompile(`(?i)(?:^|/)(?:(?:AGENTS?|CLAUDE|GEMINI|SKILL|copilot-instructions)(?:[.-]\w+)*\.md$|\.(?:agents|claude|codex|cursor|gemini|kiro)/)`)
+	aliasFiles  = regexp.MustCompile(`(?:\.(?:[cm]?[jt]sx?|vue|svelte|astro|css|s[ac]ss|less)|(?:^|/)[jt]sconfig[^/]*\.json)$`) // there "~/server/db" is the source folder of the project (Nuxt, Remix)
 	pnpmProgram = regexp.MustCompile(`\$basedir\w*"?/'?([^"'\n]+)`)
 	madeText    = regexp.MustCompile(`(?i)generated (?:automatically )?(?:by|from)[^\n]*(?:config|cmake|\.in\b)`)
 )
@@ -614,7 +615,7 @@ func (b *waysBack) names(path, rel, own string) {
 		// shortcut: only a path that is written out in the file; one put together from variables is not seen.
 		found := regexp.MustCompile(`(?m)(?:^|[^\w./-]|://|(-[A-Za-z]+))(` + literal(folder) + "(?:/[^\\s\"'`,;:()<>]*)?)(?:[^\\w.-]|$)")
 		for _, m := range found.FindAllStringSubmatch(text, -1) {
-			if b.itsOwn(m[2]) || own != "" && inside(Resolve(m[2]), Resolve(own)) {
+			if b.itsOwn(m[2]) || own != "" && inside(Resolve(m[2]), Resolve(own)) || folder[0] == '~' && strings.ContainsAny(m[0][:1], "\"'`") && aliasFiles.MatchString(rel) {
 				continue
 			}
 			if !source || m[1] != "" || !filepath.IsAbs(folder) {
