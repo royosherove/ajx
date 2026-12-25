@@ -317,7 +317,7 @@ class DockerRunnerCancelTest(StandInDockerCase):
                 root.mkdir()
                 trial = write_trial(root, ["sh", "-c", "echo up > up.txt; exec sleep 60"])
                 (self.docker / "calls").unlink(missing_ok=True)
-                code = run_cli_and_signal(trial, signals, lambda: any((root / "workspaces").glob("*/up.txt")))
+                code = run_cli_and_signal(trial, signals, lambda: any((root / "workspaces").rglob("up.txt")))
                 self.assertEqual(code, 130)
                 self.assertEqual(self.alive(), [])
                 self.assertIn("\nrm -f -v ", self.calls())
@@ -327,7 +327,7 @@ class DockerRunnerCancelTest(StandInDockerCase):
         trial = write_trial(self.root, ["sh", "-c", "echo up > up.txt; exec sleep 60"],
                             extra="parallel = 2\nrepetitions = 2")
         code = run_cli_and_signal(trial, [signal.SIGINT],
-                                  lambda: len(list((self.root / "workspaces").glob("*/up.txt"))) == 2)
+                                  lambda: len(list((self.root / "workspaces").rglob("up.txt"))) == 2)
         self.assertEqual(code, 130)
         self.assertEqual(self.alive(), [])
         self.assertEqual(self.calls().count("\nrm -f -v "), 2)
@@ -391,7 +391,7 @@ class RealDockerRunnerTest(unittest.TestCase):
                 shutil.rmtree(self.root / "workspaces", ignore_errors=True)
                 shutil.rmtree(self.root / "ajx-reports", ignore_errors=True)
                 code = run_cli_and_signal(self.trial(), signals,
-                                          lambda: any((self.root / "workspaces").glob("*/up.txt")))
+                                          lambda: any((self.root / "workspaces").rglob("up.txt")))
                 self.assertEqual(code, 130)
                 self.assert_gone()
 

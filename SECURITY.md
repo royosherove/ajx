@@ -38,7 +38,12 @@ not affected, whatever user they run as, but for the last case below.
 The workspace then lies one folder deeper, so `../x` does not lead to files that
 you keep in `workspace_root`, nor `../../x` to those beside it. `validate`,
 `doctor` and `run` say so when there are files in `workspace_root` itself. Close
-that folder, or one above it, to others, and the workspaces lie directly in it.
+that folder, or one above it, to others, and the workspaces lie directly in it, as
+long as there are files in it. There they share that folder: what an attempt makes
+beside its workspace the next one meets. `validate`, `doctor` and `run` say so, and
+a check carries a note when something came there while another attempt ran. In a
+closed folder without files of yours each workspace has a folder of its own around
+it too, and `../x` is nowhere but there, also for a `[[setup]]`.
 
 It stays open, or open to some, in these cases:
 

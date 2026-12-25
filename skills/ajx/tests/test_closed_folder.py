@@ -26,11 +26,12 @@ class ClosedFolderTests(unittest.TestCase):
                 self.assertEqual(closed_folder.switches_user(text, "me", "prefix" in case), case["program"])
 
     def test_the_mode_follows_the_folder_around(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
+            os.chown(tmp, -1, os.getegid())   # on a Mac it has the group of the folder above, and then nothing in it can be setgid
             os.chmod(tmp, 0o755)
             root = Path(tmp) / "root"
             root.mkdir()
-            for mode, other, want in ((0o755, False, 0o700), (0o1777, False, 0o700), (0o755, True, 0o711), (0o750, False, 0o700),
+            for mode, other, want in ((0o755, False, 0o700), (0o1777, False, 0o700), (0o755, True, 0o711), (0o700, False, 0o755),
                                       (0o2775, False, 0o750), (0o2777, False, 0o700)):
                 with self.subTest(root=oct(mode), other=other):
                     root.chmod(mode)
@@ -59,9 +60,10 @@ class ClosedFolderTests(unittest.TestCase):
             self.assertEqual(closed_folder.deeper(spec), "")
             (Path(tmp) / "lib").mkdir()
             self.assertIn("a path such as ../lib does not lead", closed_folder.deeper(spec))
-            for mode in (0o1777, 0o700):
+            for mode, said in ((0o1777, ""), (0o700, "such as lib), so the workspaces lie directly in it")):
                 os.chmod(tmp, mode)
-                self.assertEqual(closed_folder.deeper(spec), "")
+                self.assertIn(said, closed_folder.deeper(spec))
+                self.assertEqual(bool(said), bool(closed_folder.deeper(spec)))
 
     def test_an_open_workspace_is_said(self):
         with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:   # every user can get there; TMPDIR on a Mac is closed

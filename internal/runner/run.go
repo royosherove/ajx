@@ -55,10 +55,11 @@ type Run struct {
 	Override map[string]StageFunc
 
 	explicitRelease bool
-	workerRan       bool   // by this process
-	stopped         bool   // this run was interrupted: what follows is clean-up
-	cleanedByHand   bool   // MatrixOpts.CleanedByHand
-	waits           string // what a plain run must leave to the person: see useFirstPlace
+	workerRan       bool     // by this process
+	stopped         bool     // this run was interrupted: what follows is clean-up
+	besideBefore    []string // what lay in a closed workspace_root before this attempt; nil: not known
+	cleanedByHand   bool     // MatrixOpts.CleanedByHand
+	waits           string   // what a plain run must leave to the person: see useFirstPlace
 	waiting         map[string]bool
 	firstPlace      string // where the person put an archived workspace back: see useFirstPlace
 	owedInside      bool   // a cleanup command that is still owed runs in the attempt's environment
@@ -823,7 +824,7 @@ func (r *Run) stagePrepare() error {
 	}
 	// Unnamed random dirs: nothing in the path reveals an evaluation, a cell, or a sibling run.
 	keys := []string{"config_dir", "cache_dir", "workspace"}
-	if _, more := util.Admits(root); more && r.EnvironmentProfile == nil {
+	if !r.liesDirectly(root) {
 		keys = append([]string{"workspace_parent"}, keys...)
 	}
 	signInRoot := root // of the two folders that a copy of the sign-in can lie in
@@ -936,6 +937,9 @@ func (r *Run) stagePrepare() error {
 		}
 		r.State["fixture_in_git"] = util.InRepository(fixture)
 		r.State["link_copies"] = spec.LinkCopies(r.Spec)
+		if r.EnvironmentProfile == nil { // else its links come later
+			r.linksChanged(workspace)
+		}
 	}
 	if why := spec.LeadsBack(r.Spec, workspace, "setup"); why != "" {
 		return runtimeErr("%s; no [[setup]] and no worker was started", why)
@@ -969,6 +973,7 @@ func (r *Run) stagePrepare() error {
 		if err := spec.OwnLinks(r.Spec, workspace); err != nil {
 			return err
 		}
+		r.linksChanged(workspace)
 		r.State["environment_report"] = report
 		if err := r.writeJSON("environment.json", M{"execution_environment": report,
 			"agent_configuration": r.State["agent_configuration"]}); err != nil {
@@ -1539,6 +1544,8 @@ func (r *Run) stageVerify() (err error) {
 			return err
 		}
 	}
+	gitSaid, logEnds := gitLog(ctx.CheckEnv)
+	defer logEnds()
 	results := []M{}
 	started := util.Now()
 	unknown := util.S(util.Get(r.State, "execute", "runner_problem")) // no end of the worker: nothing to judge
@@ -1575,6 +1582,7 @@ func (r *Run) stageVerify() (err error) {
 				return err
 			}
 			before, asked = r.ports(check), true
+			gitSaid()
 			res, err = runCheck(plug, check, ctx)
 			if util.Interrupted(err) || r.interrupted() {
 				return util.ErrInterrupted
@@ -1597,7 +1605,8 @@ func (r *Run) stageVerify() (err error) {
 		}
 		note := ""
 		if asked {
-			note = strings.TrimPrefix(strings.TrimSuffix(r.judge(check, res, before, ctx)+"; "+util.S(r.State["link_copies_note"]), "; "), "; ")
+			notes := []string{r.judge(check, res, before, ctx), util.S(r.State["link_copies_note"]), r.besideNote(), r.gitNote(check, res, gitSaid())}
+			note = strings.Join(slices.DeleteFunc(notes, func(text string) bool { return text == "" }), "; ")
 		}
 		if r.interrupted() {
 			return util.ErrInterrupted

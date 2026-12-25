@@ -138,27 +138,53 @@ func OtherUser(sp, cell M) (program, where string) {
 
 var workspaceName = regexp.MustCompile(`^[0-9a-f]{10}$`)
 
+// Beside are the names in trial.workspace_root that are none of ajx's own folders:
+// what `../x` leads to from a workspace that lies directly in it.
+func Beside(sp M) (names []string) {
+	root := Resolve(util.S(util.Get(sp, "trial", "workspace_root")))
+	output, trial := Resolve(util.S(util.Get(sp, "trial", "output_dir"))), Resolve(util.S(sp["path"]))
+	entries, _ := os.ReadDir(root)
+	if inside(root, output) {
+		return nil // all of it is ajx's
+	}
+	for _, e := range entries {
+		at := filepath.Join(root, e.Name())
+		if !util.Contains([]string{".git", ".gitignore", ".DS_Store"}, e.Name()) && !workspaceName.MatchString(e.Name()) && (!inside(output, at) || inside(trial, at)) {
+			names = append(names, e.Name())
+		}
+	}
+	return names
+}
+
+// TemporaryFolder: what lies in it is of many programs, and nobody means it by `../x`.
+func TemporaryFolder(root string) bool {
+	st, err := os.Stat(root)
+	return err == nil && st.Mode()&os.ModeSticky != 0 || Resolve(root) == Resolve(os.TempDir())
+}
+
 // deeperWorkspace: there are files beside the workspaces, which `../x` does not
 // reach from a workspace that lies one folder deeper: a workspace_root in the
 // person's project. A shared temporary folder is not one.
 func deeperWorkspace(sp M) string {
 	root := util.S(util.Get(sp, "trial", "workspace_root"))
-	st, err := os.Stat(root)
-	if err != nil || st.Mode()&os.ModeSticky != 0 {
+	if TemporaryFolder(root) {
 		return ""
 	}
 	output := Resolve(util.S(util.Get(sp, "trial", "output_dir")))
-	entries, _ := os.ReadDir(root)
-	for _, e := range entries {
-		if util.Contains([]string{".git", ".gitignore", ".DS_Store"}, e.Name()) || workspaceName.MatchString(e.Name()) || inside(output, filepath.Join(Resolve(root), e.Name())) {
+	_, more := util.Admits(root)
+	closed := !more
+	for _, name := range Beside(sp) {
+		if !closed && inside(output, filepath.Join(Resolve(root), name)) {
 			continue
 		}
-		if _, more := util.Admits(root); !more {
-			return ""
+		if closed {
+			return fmt.Sprintf("there are files in trial.workspace_root (%s, such as %s), so the workspaces lie directly in it, where ../%s leads to them: what an "+
+				"attempt makes there too, as `git worktree add ../feature` does, the next one meets. When the work does not need these files, set "+
+				"trial.workspace_root to an empty folder: each workspace then has a folder of its own around it", root, name, name)
 		}
 		return fmt.Sprintf("other users of this machine can enter trial.workspace_root (%s), so each workspace lies one folder deeper in it, in a closed "+
 			"one: a path such as ../%s does not lead from the workspace to what is in that folder. When the work needs such a "+
-			"path, close the folder, or one above it, to others (chmod o-rwx,g-rwx): the workspaces then lie directly in it", root, e.Name())
+			"path, close the folder, or one above it, to others (chmod o-rwx,g-rwx): the workspaces then lie directly in it", root, name)
 	}
 	return ""
 }

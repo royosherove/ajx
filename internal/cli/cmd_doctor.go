@@ -371,7 +371,7 @@ func doctor(trial string, r *report, offline bool) (int, error) {
 			r.line("    WARNING %s", w)
 		}
 		r.doc["runner_warnings"] = strs(prefixes)
-		for _, w := range append(append(spec.PortWarnings(sp, plan), spec.ShellWarnings(sp, plan)...), spec.OutsideLinkWarnings(sp)...) {
+		for _, w := range append(append(spec.PortWarnings(sp, plan), spec.ShellWarnings(sp, plan)...), append(spec.OutsideLinkWarnings(sp), spec.GitCheckWarnings(sp)...)...) {
 			r.line("    WARNING %s", w)
 		}
 		for _, n := range append(spec.SharedHomeNotes(sp, plan), spec.CheckPlaceNotes(sp, plan)...) {
