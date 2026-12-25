@@ -740,9 +740,14 @@ func status(path string, tail int, skills bool) (int, error) {
 		outln("CLEANUP NOT CONFIRMED " + name(line))
 	}
 	owed := 0
-	for _, r := range rows {
+	for i, r := range rows {
 		if r.owed {
 			owed++
+		}
+		if r.redo { // the command below is refused before this
+			if first := runner.BeforeCleanup(trial, filepath.Base(dirs[i])); first != "" {
+				outln("First: " + name(first))
+			}
 		}
 	}
 	if len(cleanup) == owed {

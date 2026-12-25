@@ -128,10 +128,20 @@ def why_not_started(spec, cell, rep, changed=False):
 
 def left_to_person(spec, run_id):
     """first_place.left_to_person for an attempt of the plan."""
-    for cell, rep in specmod.run_plan(spec) if spec else ():
+    return _asked_of(spec, specmod.run_plan(spec) if spec else (), run_id, first_place.left_to_person)
+
+
+def before_cleanup(spec, run_id):
+    """first_place.before_cleanup for an attempt on record, also one that the trial file no longer plans."""
+    plan = [*specmod.run_plan(spec), *runner.unplanned(spec, spec["trial"]["output_dir"])] if spec else ()
+    return _asked_of(spec, plan, run_id, first_place.before_cleanup)
+
+
+def _asked_of(spec, plan, run_id, ask):
+    for cell, rep in plan:
         if f"{cell['id']}-r{rep}" == run_id:
             try:
-                return first_place.left_to_person(runner.Run(spec, cell, rep, None, read_only=True))
+                return ask(runner.Run(spec, cell, rep, None, read_only=True))
             except Exception:  # noqa: BLE001 - another problem, told elsewhere
                 return ""
     return ""
