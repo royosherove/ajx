@@ -44,7 +44,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import project_files
-from . import agent_configuration, closed_folder, compose_left, envcheck, environments, first_place, image_user, inputfiles, older, outside_links, owncopy, ownvars, plugins, root_inside, waysback, reporter, render, spec as specmod
+from . import agent_configuration, closed_folder, compose_left, compose_name, envcheck, environments, first_place, image_user, inputfiles, older, outside_links, owncopy, ownvars, plugins, root_inside, waysback, reporter, render, spec as specmod
 from .auth_lines import SEEN, auth_errors_of
 from .evidence import assign_ids, build_digest, isolation_scan, measure_run
 from . import check_truth, held_sign_in, known_values, leftout, leftover, shellchecks, util, worker_owner
@@ -2115,6 +2115,7 @@ class Run(held_sign_in.Holder):
         paths = self.state.get("paths", {})
         archived = self.state.get("archived", {})
         env = specmod.worker_env(self.spec, self.cell, self.auth)
+        compose_name.own(self.spec, self.cell, env, paths.get("workspace"))
         if self.state.get("run_token"):  # what the worker tags with it, a teardown finds by it
             env[envcheck.RUN_TOKEN_VAR] = self.state["run_token"]
         unset = list(self.auth.unset())
@@ -2226,6 +2227,7 @@ class Run(held_sign_in.Holder):
         self.state["archive_tried"] = False
         self.state.setdefault("setup_started", False)   # its absence marks an older ajx (older.setup_began)
         self.state["run_token"] = self.state["prepare_token"] = _rand()   # see older.key_known
+        self.state["compose_project"] = os.path.basename(str(paths["workspace"])).lower()   # its absence marks an older ajx (compose_left.older)
         self._note_ports()
         self.save()
         if self.spec["task"]["fixture_dir"]:
@@ -2581,6 +2583,8 @@ class Run(held_sign_in.Holder):
         self._check_leftovers = []
         ctx = {**self.ctx(), "left_running": self._check_leftovers}
         ctx["check_env"] = {**(ctx.get("check_env") or {}), check_truth.CHECK_MARK: self.state.get("run_token") or ""}
+        if compose_left.older(self, ctx):   # what the worker of an older ajx started has the other name
+            ctx["check_env"].pop(compose_name.NAME, None)
         self._checks_ran = True
         if self.environment_profile:  # the worker was there, and git would start what it left in its repository
             try:
@@ -3342,6 +3346,9 @@ class Run(held_sign_in.Holder):
                 self.log(f"[{self.run_id}] teardown is confirmed: no command ran again")
                 return
             first_place.never_in_reports(self, first_place.cleans_with_command(self))
+            if compose_left.older(self, ctx) and compose_left.trial_says(self, compose_left.SAYS_COMPOSE, "teardown"):
+                self.log(f"[{self.run_id}] WARNING an older ajx began this attempt without a docker compose project of its own. This cleanup uses its own, so "
+                         "what was made can be left under the name that your files or your shell give: look with `docker compose ls -a` and `docker volume ls`")
             with first_place.noted(self):
                 self._clean_up_now(ctx)
         else:

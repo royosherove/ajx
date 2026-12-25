@@ -1520,6 +1520,7 @@ func doctorCells(sp util.M, tmp string, r *report, offline bool) (bool, error) {
 			addGroup(managed.ChildEnv(pctx.CheckEnv, pctx.UnsetEnv), cell, ti, pctx, false, unsigned, false)
 		} else {
 			env := spec.WorkerEnv(sp, cell, auth)
+			envcheck.OwnCompose(sp, cell, env)
 			spec.OwnEnv(sp, ws, env, true, auth.Unset())
 			addGroup(envcheck.CommandEnv(env, auth.Unset(), "doctor", sp), cell, ti, nil, false, false, elsewhere)
 		}
