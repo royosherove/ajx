@@ -57,7 +57,7 @@ class CheckLocationTest(unittest.TestCase):
             self.assertEqual(check["location"], "host")
             self.assertIn(f"pwd={workspace}\n", check["stdout"])
             self.assertIn(f"trial={root}\n", check["stdout"])
-            self.assertEqual(Path(workspace).parent, root / "ws")
+            self.assertEqual(Path(workspace).parent.parent, root / "ws")
 
     def test_scaffold_and_example_say_where_a_shell_check_runs(self):
         path = str(SKILL / "bin" / "ajx")
