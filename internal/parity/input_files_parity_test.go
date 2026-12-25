@@ -142,6 +142,9 @@ func TestParityChangeAfterAKilledSetup(t *testing.T) {
 		if r := runCLI(t, "py", base, "status", trial); !strings.Contains(r.stdout, changed) {
 			t.Errorf("%s, before the cleanup:\n%s", which, r.stdout)
 		}
+		if r := runCLI(t, which, base, "run", trial, "--runs", "demo-r2", "--stages", "teardown,render", "--no-synthesis"); !putBack(t, r.stderr) {
+			t.Fatalf("%s: %+v", which, r)
+		}
 		if r := runCLI(t, which, base, "run", trial, "--runs", "demo-r2", "--stages", "teardown,render", "--no-synthesis"); !strings.Contains(r.stdout+r.stderr, "demo-r2] stage teardown: done") {
 			t.Fatalf("%s: no cleanup: %d\n%s\n%s", which, r.code, r.stdout, r.stderr)
 		}

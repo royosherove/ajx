@@ -174,11 +174,12 @@ func TestRunOneAttemptLeavesTheOtherAttemptsAlone(t *testing.T) {
 			}
 
 			os.Remove(record)
-			if code, stdout, stderr := run(t, "run", trial, "--runs", "a-r2", "--stages", "teardown,render"); code != 0 {
+			// its cleanup is confirmed and its files are in the reports: no command runs again
+			if code, stdout, stderr := run(t, "run", trial, "--runs", "a-r2", "--stages", "teardown,render"); code != 0 || !strings.Contains(stdout, "[a-r2] teardown is confirmed") {
 				t.Fatalf("cleanup of one attempt: %d\n%s\n%s", code, stdout, stderr)
 			}
-			if lineCount(marker) != 7 {
-				t.Fatalf("teardown ran %d more time(s), want 1", lineCount(marker)-6)
+			if lineCount(marker) != 6 {
+				t.Fatalf("teardown ran %d more time(s), want none", lineCount(marker)-6)
 			}
 			if got := modelCalls(t, record); len(got) != 0 {
 				t.Fatalf("cleanup made model calls: %v", got)

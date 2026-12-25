@@ -113,7 +113,7 @@ class RunOneAttemptTest(OneAttemptCase):
         self.record.unlink()
         res = self.run_cli("--runs", "a-r2", "--stages", "teardown,render")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertEqual(self.teardowns(), 7)
+        self.assertEqual(self.teardowns(), 6)   # it is confirmed and its files are in the reports: no command runs again
         self.assertEqual(self.model_calls(), [])
         self.assertEqual(self.changed(after, self.files()), ["a-r2"])
 

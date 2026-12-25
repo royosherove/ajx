@@ -17,10 +17,10 @@ import (
 	"github.com/royosherove/ajx/internal/util"
 )
 
-// docker compose names its project after the folder it works in. Owed checks and
-// cleanups run in the saved folder, which has another name than the first one, so
-// compose finds nothing there and says that all is well. ajx changes no command
-// for it: it asks docker what is left. The same rules as compose_left.py.
+// docker compose names its project after the folder it works in. A cleanup that is
+// owed can miss what the attempt made (an older ajx ran it in the saved folder), and
+// compose says then that all is well. ajx changes no command for it: it asks docker
+// what is left. The same rules as compose_left.py.
 
 var (
 	saysDocker  = regexp.MustCompile(`\b(docker|compose)\b`)
@@ -33,10 +33,9 @@ var reachesOut = regexp.MustCompile(`\b(?:docker|podman|nerdctl|devcontainer|cur
 
 const composeProject = "com.docker.compose.project"
 
-// inSavedFolder: the commands run where the archive put the workspace.
-func (r *Run) inSavedFolder(ctx *plugin.Ctx) bool {
-	home := util.S(r.paths()["workspace"])
-	return home != "" && home != ctx.Workspace && util.S(r.archived()["workspace"]) == ctx.Workspace &&
+// afterArchive: the workspace went into the reports; the commands run where the person put it back.
+func (r *Run) afterArchive() bool {
+	return util.S(r.paths()["workspace"]) != "" && r.savedApart() &&
 		(r.EnvironmentProfile == nil || util.S(r.EnvironmentProfile["backend"]) == "local")
 }
 
@@ -53,10 +52,10 @@ func (r *Run) trialSays(it *regexp.Regexp, keys ...string) bool {
 	return false
 }
 
-// dockerDoubt: a failed check in the saved folder says nothing about the work when
+// dockerDoubt: a failed check after the archive says nothing about the work when
 // it, or another command of the trial, speaks of docker. A file is there or not.
 func (r *Run) dockerDoubt(check M, ctx *plugin.Ctx) bool {
-	if !r.inSavedFolder(ctx) || check["type"] == "file_exists" {
+	if !r.afterArchive() || check["type"] == "file_exists" {
 		return false
 	}
 	worker := strings.Join(util.Strings(util.Get(r.Spec, "adapters", util.S(r.Cell["harness"]), "execute")), " ")
@@ -76,13 +75,14 @@ func askDocker(docker string, env []string, args ...string) ([]string, bool) {
 }
 
 // ofHome sorts the lines of composeContainers: how many containers are of a project that
-// has its name from one of the folders, and which other projects started some in there.
-func ofHome(lines, homes []string) (own int, others []string) {
+// has its name from one of the folders, and which other projects started some in there, or in
+// saved ("": none), where an older ajx ran commands. The name of that one proves nothing.
+func ofHome(lines, homes []string, saved string) (own int, others []string) {
 	for _, line := range lines {
 		name, folder, _ := strings.Cut(line, " ")
 		if slices.ContainsFunc(homes, func(home string) bool { return name == filepath.Base(home) }) {
 			own++
-		} else if slices.ContainsFunc(homes, func(home string) bool { return within(folder, home) }) {
+		} else if slices.ContainsFunc(homes, func(home string) bool { return within(folder, home) }) || saved != "" && within(folder, saved) {
 			others = append(others, name)
 		}
 	}
@@ -91,11 +91,11 @@ func ofHome(lines, homes []string) (own int, others []string) {
 }
 
 // keepsGoneFolder: the check asks a server or a container, and a container still has the
-// workspace that was copied to another disk: it keeps the folder that is gone.
+// workspace that was copied to another disk, or put back since: it keeps the folder that was there first.
 // shortcut: a server that only a script behind the check asks is not seen.
 func (r *Run) keepsGoneFolder(check M, ctx *plugin.Ctx) bool {
 	home := util.S(r.paths()["workspace"])
-	if r.dockerSilent || !r.inSavedFolder(ctx) || check["type"] != "http" && !reachesOut.MatchString(util.S(check["run"])) || !otherDisk(filepath.Dir(home), ctx.Workspace) {
+	if r.dockerSilent || !r.afterArchive() || check["type"] != "http" && !reachesOut.MatchString(util.S(check["run"])) || r.firstPlace == "" && !otherDisk(filepath.Dir(home), ctx.Workspace) {
 		return false
 	}
 	docker, env := r.dockerOf(ctx)
@@ -137,14 +137,16 @@ func (r *Run) composeLeft(ctx *plugin.Ctx) (left string, answered bool) {
 	if r.EnvironmentProfile == nil || util.S(r.EnvironmentProfile["backend"]) == "local" {
 		homes = util.Strings(r.State["earlier_workspaces"])
 	}
-	if r.inSavedFolder(ctx) {
+	saved := ""
+	if r.afterArchive() {
+		saved = resolvePath(util.S(r.archived()["workspace"]))
 		homes = append(homes, util.S(r.paths()["workspace"]))
 	}
 	if len(homes) == 0 {
 		return "", true
 	}
 	docker, env := r.dockerOf(ctx)
-	if docker == "" && !r.inSavedFolder(ctx) { // the cleanup ran in its own place, and without docker no preflight used it
+	if docker == "" && !r.afterArchive() { // the cleanup ran in its own place, and without docker no preflight used it
 		return "", true
 	}
 	answered = docker != ""
@@ -156,11 +158,11 @@ func (r *Run) composeLeft(ctx *plugin.Ctx) (left string, answered bool) {
 	}
 	var remove []string
 	lines, networks, volumes := ask(composeContainers...), 0, 0
-	containers, others := ofHome(lines, homes)
+	containers, others := ofHome(lines, homes, saved)
 	for _, home := range homes {
 		project := filepath.Base(home)
 		of := "label=" + composeProject + "=" + project
-		own, _ := ofHome(lines, []string{home})
+		own, _ := ofHome(lines, []string{home}, "")
 		nets, vols := len(ask("network", "ls", "-q", "--filter", of)), len(ask("volume", "ls", "-q", "--filter", of))
 		if networks, volumes = networks+nets, volumes+vols; own+nets+vols > 0 {
 			remove = append(remove, "`docker compose -p "+project+" down -v`")
@@ -201,16 +203,10 @@ func dockerIn(path string) string {
 // kept it from being confirmed. Docker is asked again, and no command is repeated.
 // (Not after a cleanup beside a silent docker: what it was to remove can be there still.)
 func (r *Run) askedAgain(teardown []M) (bool, error) {
-	before := util.MapOr(r.State["teardown"])
-	if known := util.S(before["left_behind"]); known == "" || strings.HasPrefix(known, "docker did not answer") || util.Truthy(before["failed"]) || util.Truthy(before["auth_errors"]) || util.Truthy(before["still_running"]) || util.Truthy(before["owed"]) {
+	if !r.asksDockerOnly(teardown) {
 		return false, nil
 	}
-	saved, _ := ReadJSON(filepath.Join(r.RunDir, "teardown.json"), nil)
-	for _, cmd := range teardown {
-		if !slices.ContainsFunc(util.Maps(saved), func(rec M) bool { return spec.AsToday(r.Spec, rec["cmd"]) == cmd["run"] }) {
-			return false, nil
-		}
-	}
+	before := util.MapOr(r.State["teardown"])
 	if err := r.ensureWorkerStopped(); err != nil {
 		return true, err
 	}
@@ -225,4 +221,20 @@ func (r *Run) askedAgain(teardown []M) (bool, error) {
 		r.Log(fmt.Sprintf("[%s] cleanup is confirmed: docker has nothing of it any more. No command ran", r.RunID))
 	}
 	return true, r.save()
+}
+
+func (r *Run) asksDockerOnly(teardown []M) bool {
+	before := util.MapOr(r.State["teardown"])
+	if known := util.S(before["left_behind"]); known == "" || strings.HasPrefix(known, "docker did not answer") || util.Truthy(before["failed"]) || util.Truthy(before["auth_errors"]) || util.Truthy(before["still_running"]) || util.Truthy(before["owed"]) {
+		return false
+	}
+	return r.allRan(teardown)
+}
+
+// allRan: each of these commands is on record.
+func (r *Run) allRan(teardown []M) bool {
+	saved, _ := ReadJSON(filepath.Join(r.RunDir, "teardown.json"), nil)
+	return !slices.ContainsFunc(teardown, func(cmd M) bool {
+		return !slices.ContainsFunc(util.Maps(saved), func(rec M) bool { return spec.AsToday(r.Spec, rec["cmd"]) == cmd["run"] })
+	})
 }

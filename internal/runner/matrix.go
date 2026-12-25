@@ -383,7 +383,7 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 		}
 	}
 	// A worker that may still run is asked about before anything is written or started.
-	var ids, reasons []string
+	var ids, reasons, back []string
 	for _, it := range plan {
 		run, err := loadRun(sp, it.Cell, it.Rep, nil, true)
 		if err != nil {
@@ -396,6 +396,9 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 			if err := run.valuesProblem(o.Stages); err != nil {
 				return nil, err
 			}
+			if why := run.mustPutBack(o.Stages); why != "" {
+				back = append(back, why)
+			}
 		}
 		if reason := util.OlderWorker(run.State, run.RunDir); reason != "" && !run.copied {
 			if len(ids) > 0 {
@@ -406,6 +409,9 @@ func inspectMatrix(sp M, o MatrixOpts) (*matrixInspection, error) {
 	}
 	if len(ids) > 0 {
 		return nil, &ProcessRecoveryError{RunID: ids[0], Reason: strings.Join(reasons, "\n")}
+	}
+	if len(back) > 0 { // all at once, so that one look and one paste do
+		return nil, spec.Errorf("%s", strings.Join(back, "\n"))
 	}
 	// Refuse the entire explicit replay request before updating provenance or
 	// starting any newly added cells/repetitions in the same matrix.
