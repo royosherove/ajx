@@ -682,7 +682,7 @@ func (b *waysBack) environment(dir, rel string) {
 
 // pythons names the Python environments outside the starting files that a worker or a check can use and that import the
 // person's source: the active one, those with a program on the PATH, those that a command of the trial or a file that it
-// runs names (in full, with a variable, by the name that conda knows). Files alone tell: no Python, no conda and no shim is asked.
+// runs names by a path. Then in one line those where tools keep them, however a command calls them. Files alone tell: no Python, no conda and no shim is asked.
 func (b *waysBack) pythons(sp M) {
 	typed, had, linked := filepath.Clean(b.typed), map[string]bool{}, map[string]bool{}
 	entries, _ := os.ReadDir(b.fixture)
@@ -693,26 +693,29 @@ func (b *waysBack) pythons(sp M) {
 	}
 	within := func(path string) bool { return inside(Resolve(path), b.fixture) || inside(filepath.Clean(path), typed) }
 	own := func(venv string) bool { return linked[Resolve(venv)] || within(venv) }
-	look := func(venv, who, cure string) {
+	leads := func(venv string) (at, whose string) { // where its editable install of the project leads, "" for none
 		if real := Resolve(venv); real == "/" || had[real] { // "/" where /bin is a link: that is /usr
-			return
+			return "", ""
 		} else {
 			had[real] = true
 		}
-		at, whose, made := "", "your source", editableInstalls(venv)
+		made := editableInstalls(venv)
 		places := append(editablePlaces(venv), siteLinks(venv)...)
 		for _, i := range made {
 			places = append(places, i.root)
 		}
 		if i := slices.IndexFunc(places, b.among); i >= 0 {
-			at = imported(places[i])
+			return imported(places[i]), "your source"
 		} else if i := slices.IndexFunc(made, b.copyOf); i >= 0 {
-			at, whose = made[i].root+", another copy of your project "+made[i].name+" or one of the same name", "that one"
-		} else {
-			return
+			return made[i].root + ", another copy of your project " + made[i].name + " or one of the same name", "that one"
 		}
-		b.found = append(b.found, StartingFile{File: venv, Text: fmt.Sprintf("the %s has an editable install that leads to %s: a worker or a check "+
-			"that uses it can import %s, not the workspace's. %s", fmt.Sprintf(who, venv), at, whose, cure)})
+		return "", ""
+	}
+	look := func(venv, who, cure string) {
+		if at, whose := leads(venv); at != "" {
+			b.found = append(b.found, StartingFile{File: venv, Text: fmt.Sprintf("the %s has an editable install that leads to %s: a worker or a check "+
+				"that uses it can import %s, not the workspace's. %s", fmt.Sprintf(who, venv), at, whose, cure)})
+		}
 	}
 	checks, cells := util.Maps(sp["verify"]), util.Maps(sp["cells"])
 	if len(cells) == 0 {
@@ -763,39 +766,28 @@ func (b *waysBack) pythons(sp M) {
 	used := map[string]bool{}
 	var later []func() // after the active ones and those on the PATH, which every command has
 	// use looks at what a command, or a file that it runs, names: raw is its text, text the same with the values of variables.
-	use := func(raw, text, by string, get func(string) string) {
+	use := func(raw, text, by string) {
 		if used[by+text] {
 			return
 		}
 		used[by+text] = true
-		inFile, cure := by != "a command of the trial", "Install your project in an environment among the starting files (the workspace then gets its own), and write its path as seen from the project"
-		names := func(venvs []string, as, cure string) {
+		const cure = "Install your project in an environment among the starting files (the workspace then gets its own), and write its path as seen from the project"
+		for _, as := range []string{"in full", "with a variable"} {
+			venvs, pythons := namedPythons(raw)
+			raw, named = text, append(named, pythons...)
 			for _, venv := range venvs {
 				who := "Python environment %s, which " + strings.ReplaceAll(by+" names "+as, "%", "%%") + ","
-				if !inFile && as == "in full" {
+				if by == "a command of the trial" && as == "in full" {
 					look(venv, who, cure)
-				} else if byName := strings.HasPrefix(as, "as ") && !strings.Contains(as, "/"); byName || !within(venv) {
+				} else if !within(venv) {
 					// A file that names the project itself has a warning of its own; a variable leads into the workspace there.
 					later = append(later, func() { look(venv, who, cure) })
 				}
 			}
 		}
-		venvs, pythons := namedPythons(raw)
-		named = append(named, pythons...)
-		names(venvs, "in full", cure)
-		venvs, pythons = namedPythons(text)
-		named = append(named, pythons...)
-		names(venvs, "with a variable", cure)
-		for _, name := range condaNames(text) {
-			venvs := condaPlaces(name, get("HOME"), os.Getenv("PATH"))
-			for _, venv := range venvs {
-				named = append(named, filepath.Join(venv, "bin/python3"))
-			}
-			names(venvs, "as "+name, cure+" in place of the name (conda run -p ./env, conda activate ./env)")
-		}
 	}
 	asked := shells
-	if len(asked) == 0 { // a [[setup]] on this machine beside a container
+	if len(asked) == 0 && slices.ContainsFunc(util.Maps(sp["setup"]), func(cmd M) bool { return here(cmd, "environment") }) { // beside a container
 		asked = []shell{{nil, true, false}}
 	}
 	for _, step := range []struct {
@@ -822,14 +814,14 @@ func (b *waysBack) pythons(sp M) {
 					return valueOf(sh, name)
 				}
 				text, set := withValues(lineComment.ReplaceAllString(run, "$1"), false, get, nil)
-				use(run, text, "a command of the trial", get)
+				use(run, text, "a command of the trial")
 				for _, file := range filesRun(b.fixture, text) {
 					raw := lineComment.ReplaceAllString(smallText(file), "$1")
 					if len(raw) > 1<<18 || strings.Contains(raw, "\x00") || isVenv(filepath.Dir(filepath.Dir(file))) { // an environment's own programs name it
 						continue
 					}
 					text, _ := withValues(raw, makeName.MatchString(file), get, set)
-					use(withoutPaths(raw), text, strings.TrimPrefix(file, b.fixture+"/")+", which a command of the trial runs,", get)
+					use(withoutPaths(raw), text, strings.TrimPrefix(file, b.fixture+"/")+", which a command of the trial runs,")
 				}
 			}
 		}
@@ -876,6 +868,31 @@ func (b *waysBack) pythons(sp M) {
 	}
 	for _, look := range later {
 		look()
+	}
+	var known []string
+	workspaces := Resolve(util.S(util.Get(sp, "trial", "workspace_root")))
+	for _, sh := range asked {
+		if same := fmt.Sprint(sh.cell["env"], sh.inherits, sh.cell == nil); used[same] {
+			continue
+		} else {
+			used[same] = true
+		}
+		for _, venv := range knownPlaces(b.fixture, func(name string) string { return valueOf(sh, name) }) {
+			if !had[Resolve(venv)] && !within(venv) && !inside(Resolve(venv), workspaces) {
+				if at, _ := leads(venv); at != "" {
+					known = append(known, venv)
+				}
+			}
+		}
+	}
+	if len(known) > 0 {
+		first, all := known[0], strings.Join(known, ", ")
+		if len(known) > 5 {
+			all = fmt.Sprintf("%s and %d more", strings.Join(known[:5], ", "), len(known)-5)
+		}
+		b.found = append(b.found, StartingFile{File: first, Text: fmt.Sprintf("your project (or another copy of it, or one of the same name) is installed in editable mode (pip install -e) "+
+			"in Python environments outside it: %s. A worker or a check that uses one, by its name too, tests the files that it leads to, not the workspace's. If none is used, all is well. "+
+			"Else install your project in an environment inside the project folder and give its path (.venv/bin/pytest, conda run -p ./env pytest): each workspace then gets its own", all)})
 	}
 }
 
@@ -1179,63 +1196,44 @@ func filesRun(root, command string) []string {
 	return out
 }
 
-// condaNames are the environments that conda, mamba or micromamba is told to use in text: a name or a path.
-func condaNames(text string) []string {
-	var out []string
-	for _, m := range condaLine.FindAllStringSubmatch(text, -1) {
-		for _, name := range condaName.FindAllStringSubmatch(m[1], -1) {
-			if condaRun.MatchString(m[1]) && !slices.Contains(out, unquoted.Replace(name[1])) {
-				out = append(out, unquoted.Replace(name[1]))
-			}
-		}
-	}
-	for _, m := range activated.FindAllStringSubmatch(text, -1) {
-		if name := unquoted.Replace(m[1]); !slices.Contains(out, name) {
-			out = append(out, name)
-		}
-	}
-	return out
-}
-
-// condaPlaces are the environments that name can mean: those on the person's own list, and those beside a conda on the PATH.
-func condaPlaces(name, home, path string) []string {
-	if strings.Contains(name, "/") {
-		return slices.DeleteFunc([]string{name}, func(venv string) bool { return !filepath.IsAbs(venv) || !isVenv(venv) })
-	}
-	var all, roots []string
-	if filepath.IsAbs(home) {
-		all = strings.Split(smallText(filepath.Join(home, ".conda/environments.txt")), "\n")
-	}
-	for _, bin := range strings.Split(path, ":") {
-		for _, program := range []string{"conda", "mamba", "micromamba"} {
-			if file := filepath.Join(bin, program); filepath.IsAbs(bin) && isFile(file) {
-				roots = append(roots, filepath.Dir(filepath.Clean(bin)), filepath.Dir(filepath.Dir(Resolve(file))))
-			}
-		}
-	}
-	for _, root := range roots {
-		entries, _ := os.ReadDir(filepath.Join(root, "envs"))
+// knownPlaces are the folders where people and their tools keep Python environments: conda, virtualenvwrapper, pyenv, mise, asdf,
+// and folders of the usual names in the home folder and beside the project. Not every one is an environment. poetry, pipenv
+// and hatch make another environment for each project folder, so a workspace does not get the person's: theirs are not here.
+func knownPlaces(project string, value func(string) string) (out []string) {
+	under := func(dir string) (out []string) {
+		entries, _ := os.ReadDir(dir)
 		for _, e := range entries {
-			all = append(all, filepath.Join(root, "envs", e.Name()))
+			out = append(out, filepath.Join(dir, e.Name()))
+		}
+		return out
+	}
+	above := func(path string) string { return filepath.Dir(filepath.Dir(path)) }
+	home, programs, roots := os.Getenv("HOME"), []string{value("CONDA_EXE"), value("MAMBA_EXE")}, []string{} // roots can have more environments in envs
+	for _, venv := range strings.Split(smallText(home+"/.conda/environments.txt"), "\n") {
+		roots = append(roots, strings.TrimSpace(venv), above(venv))
+	}
+	for _, bin := range strings.Split(value("PATH"), ":") {
+		programs = append(programs, bin+"/conda", bin+"/mamba", bin+"/micromamba")
+	}
+	for _, program := range programs {
+		if isFile(program) {
+			roots = append(roots, above(program), above(Resolve(program)))
 		}
 	}
-	var named []string
-	for _, venv := range all {
-		if venv = strings.TrimSpace(venv); filepath.IsAbs(venv) && isVenv(venv) {
-			if filepath.Base(venv) == name {
-				named = append(named, venv)
-			}
-			roots = append(roots, filepath.Dir(filepath.Dir(venv)))
+	for _, versions := range []string{cmp.Or(value("PYENV_ROOT"), home+"/.pyenv") + "/versions", home + "/.local/share/mise/installs/python", home + "/.asdf/installs/python"} {
+		roots = append(roots, under(versions)...)
+	}
+	for _, root := range util.Uniq(roots) {
+		out = append(append(out, root), under(root+"/envs")...)
+	}
+	for _, dir := range []string{home, filepath.Dir(project)} {
+		for _, name := range []string{"env", "envs", "venv", "venvs", ".venv", ".venvs", "virtualenvs", ".virtualenvs"} {
+			out = append(append(out, filepath.Join(dir, name)), under(filepath.Join(dir, name))...)
 		}
 	}
-	if name == "base" {
-		return slices.DeleteFunc(roots, func(root string) bool { return !isVenv(root) })
-	}
-	return named
+	out = append(out, under(value("WORKON_HOME"))...)
+	return slices.DeleteFunc(util.Uniq(out), func(venv string) bool { return !filepath.IsAbs(venv) })
 }
-
-// atCommand is before a program in a command, not in a quoted text, which may be a hint only.
-const atCommand = `(?m)(?:^|[;&|({` + "`" + `]|-\w*c[ \t]+["'])(?:[^\n"';&|({]|"[^"\n]*"|'[^'\n]*')*?`
 
 // otherVars are not looked up: ajx looks at some by itself, and some are another folder in the workspace.
 var otherVars = map[string]bool{"PATH": true, "VIRTUAL_ENV": true, "CONDA_PREFIX": true, "CONDA_DEFAULT_ENV": true, "UV_PROJECT_ENVIRONMENT": true, "PWD": true, "OLDPWD": true}
@@ -1252,11 +1250,7 @@ var (
 	makeName      = regexp.MustCompile(`(?i)(?:makefile|\.mk|\.make)$`)
 	commandWord   = regexp.MustCompile(`(?:"[^"\n]*"|'[^'\n]*')(?:\\.|[^\s"'\\;&|()<>` + "`" + `])*|(?:\\.|[^\s"'\\;&|()<>` + "`" + `])+|[;&|()\n]`)
 	runsFile      = regexp.MustCompile(`^(?:\.|source|(?:ba|da|k|z)?sh|python[\d.]*)$`)
-	makeOption    = regexp.MustCompile(`(?m)^(-C|-f|--directory|--file|--makefile)[=\n]?(.+)$`)
-	condaLine     = regexp.MustCompile(`(?i)` + atCommand + `(?:conda|mamba)\w*["')}` + "`" + `]*[ \t]([^\n;&|]*)`)
-	condaRun      = regexp.MustCompile(`(?:^|[ \t])run(?:[ \t]|$)`)
-	condaName     = regexp.MustCompile(`(?:^|[ \t])(?:-n|-p|--name|--prefix)[ \t=]+("[^"\n]*"|'[^'\n]*'|[^\s"'()<>` + "`" + `]+)`)
-	activated     = regexp.MustCompile(atCommand + `(?:[^\w.-]|^)activate["']?[ \t]+(?:-\S+[ \t]+)*("[^"\n]*"|'[^'\n]*'|[^-\s"';&|()<>` + "`" + `][^\s"';&|()<>` + "`" + `]*)`)
+	makeOption    = regexp.MustCompile(`(?m)^(-\w*?C|-f|--directory|--file|--makefile)[=\n]?(.+)$`)
 	unquoted      = strings.NewReplacer(`\`, "", `"`, "", "'", "")
 	metadataName  = regexp.MustCompile(`(?m)^Name:[ \t]*([\w.-]+)`)
 	nameParts     = regexp.MustCompile(`[-_.]+`)
