@@ -50,7 +50,7 @@ func (r agentRun) read(t *testing.T, name string) map[string]any {
 	return readJSON(filepath.Join(r.dir, "out", "runs", "c-r1", name))
 }
 
-var runFolderRe = regexp.MustCompile(`(/ws/|AJX_RUN_TOKEN=\\")[0-9a-f]+|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}`) // new in each run
+var runFolderRe = regexp.MustCompile(`(/ws/|AJX_RUN_TOKEN=\\")[0-9a-f]+(?:/[0-9a-f]{10}\b)?|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}`) // new in each run
 
 type agentCase struct {
 	bin, base, text, cells, reporter string
