@@ -44,13 +44,11 @@ class GitChecksTests(unittest.TestCase):
         for rep, want in enumerate(case["outcomes"], 1):
             run = runner.Run(spec, spec["cells"][0], rep, lambda line: None)
             run.go(["prepare", "execute", "verify", "teardown", "archive"])
-            if why := run.state["stages"]["prepare"].get("error"):
-                self.assertIn(want, why)
-                continue
             verify = json.loads((run.run_dir / "verify.json").read_text())
             said = "\n".join(verify["check_notes"] + [c["detail"] for c in verify["checks"] if c.get("not_made")])
-            self.assertEqual((verify["outcome"], bool(said)), (want, bool(case["note"])), verify["checks"])
-            self.assertIn(case["note"], said)
+            self.assertEqual(verify["outcome"], want, verify["checks"])
+        self.assertEqual(bool(said), bool(case["note"]), said)
+        self.assertIn(case["note"], said)
         self.assertEqual(self.files(root / "proj"), before)
 
     @staticmethod

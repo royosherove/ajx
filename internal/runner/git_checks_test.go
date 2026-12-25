@@ -66,11 +66,8 @@ func TestWhatGitAnswersCounts(t *testing.T) {
 					t.Fatal(err)
 				}
 				state, err := r.Go(context.Background(), []string{"prepare", "execute", "verify", "teardown", "archive"}, false)
-				if why := util.S(util.Get(state, "stages", "prepare", "error")); err != nil || why != "" {
-					if err != nil || !strings.Contains(why, want) {
-						t.Error(err, why)
-					}
-					continue
+				if err != nil {
+					t.Fatal(err, state["stages"])
 				}
 				verify, _ := r.readMap("verify.json")
 				said := strings.Join(util.Strings(verify["check_notes"]), "\n")
@@ -79,7 +76,7 @@ func TestWhatGitAnswersCounts(t *testing.T) {
 						said += util.S(check["detail"])
 					}
 				}
-				if verify["outcome"] != want || (said == "") != (c.Note == "") || !strings.Contains(said, c.Note) {
+				if verify["outcome"] != want || i == len(c.Outcomes)-1 && ((said == "") != (c.Note == "") || !strings.Contains(said, c.Note)) {
 					t.Errorf("attempt %d: %v, said %q, %v", i+1, verify["outcome"], said, verify["checks"])
 				}
 			}

@@ -153,22 +153,31 @@ func Beside(sp M) (names []string) {
 	return names
 }
 
+// TemporaryFolder: what lies in it is of many programs, and nobody means it by `../x`.
+func TemporaryFolder(root string) bool {
+	st, err := os.Stat(root)
+	return err == nil && st.Mode()&os.ModeSticky != 0 || Resolve(root) == Resolve(os.TempDir())
+}
+
 // deeperWorkspace: there are files beside the workspaces, which `../x` does not
 // reach from a workspace that lies one folder deeper: a workspace_root in the
 // person's project. A shared temporary folder is not one.
 func deeperWorkspace(sp M) string {
 	root := util.S(util.Get(sp, "trial", "workspace_root"))
-	st, err := os.Stat(root)
-	if err != nil || st.Mode()&os.ModeSticky != 0 {
+	if TemporaryFolder(root) {
 		return ""
 	}
 	output := Resolve(util.S(util.Get(sp, "trial", "output_dir")))
+	_, more := util.Admits(root)
+	closed := !more
 	for _, name := range Beside(sp) {
-		if inside(output, filepath.Join(Resolve(root), name)) {
+		if !closed && inside(output, filepath.Join(Resolve(root), name)) {
 			continue
 		}
-		if _, more := util.Admits(root); !more {
-			return ""
+		if closed {
+			return fmt.Sprintf("there are files in trial.workspace_root (%s, such as %s), so the workspaces lie directly in it, where ../%s leads to them: what an "+
+				"attempt makes there too, as `git worktree add ../feature` does, the next one meets. When the work does not need these files, set "+
+				"trial.workspace_root to an empty folder: each workspace then has a folder of its own around it", root, name, name)
 		}
 		return fmt.Sprintf("other users of this machine can enter trial.workspace_root (%s), so each workspace lies one folder deeper in it, in a closed "+
 			"one: a path such as ../%s does not lead from the workspace to what is in that folder. When the work needs such a "+

@@ -822,9 +822,7 @@ func (r *Run) stagePrepare() error {
 	}
 	// Unnamed random dirs: nothing in the path reveals an evaluation, a cell, or a sibling run.
 	keys := []string{"config_dir", "cache_dir", "workspace"}
-	if directly, err := r.liesDirectly(root); err != nil {
-		return err
-	} else if !directly {
+	if !r.liesDirectly(root) {
 		keys = append([]string{"workspace_parent"}, keys...)
 	}
 	signInRoot := root // of the two folders that a copy of the sign-in can lie in

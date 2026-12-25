@@ -14,38 +14,37 @@ import (
 // What a worker makes beside its workspace (`git worktree add ../feature`) must
 // not meet another attempt: that one could pass by it, or fail. So each workspace
 // lies in a folder of its own, but where the person keeps files in a
-// workspace_root that nobody else can enter: `../x` leads to these. There an attempt
-// does not start while something lies there that an earlier one left.
+// workspace_root that nobody else can enter: `../x` leads to these. There attempts
+// do share that folder: spec.RunnerWarnings says so before the start, and a check
+// carries a note when something lies there that another attempt can have left.
 // Python: Run._lies_directly and the like.
 
 // liesDirectly: this attempt's workspace is made in root itself.
-func (r *Run) liesDirectly(root string) (bool, error) {
+func (r *Run) liesDirectly(root string) bool {
 	r.besideBefore = nil
+	delete(r.State, "met_beside")
 	if r.EnvironmentProfile != nil {
-		return true, nil // it closes the workspace itself
+		return true // it closes the workspace itself
 	}
-	if _, more := util.Admits(root); more {
-		return false, nil
+	if _, more := util.Admits(root); more || spec.TemporaryFolder(root) {
+		return false
 	}
-	left := map[string]string{} // what attempts left there, and which
+	left := map[string]bool{} // what came there while attempts ran
 	runs := filepath.Dir(r.RunDir)
 	entries, _ := os.ReadDir(runs)
 	for _, e := range entries {
 		for _, name := range util.Strings(util.ReadMap(filepath.Join(runs, e.Name(), "state.json"))["left_beside"]) {
-			left[name] = e.Name()
+			left[name] = true
 		}
 	}
 	names := spec.Beside(r.Spec)
-	theirs := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return left[name] == "" })
+	met := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return !left[name] })
 	r.besideBefore = append([]string{}, names...)
-	if len(theirs) == len(names) {
-		return false, nil
+	if len(met) == len(names) {
+		return false
 	}
-	if len(theirs) > 0 {
-		return false, runtimeErr("attempt %s left %s in trial.workspace_root (%s), where this workspace would lie beside it, so its worker and checks "+
-			"could take that for their own. Take it away from there, then run the same command again", left[theirs[0]], strings.Join(theirs, ", "), root)
-	}
-	return true, nil
+	r.State["met_beside"] = anyList(met)
+	return true
 }
 
 // besideNew is what came into workspace_root since this attempt was prepared.
@@ -64,18 +63,21 @@ func (r *Run) noteBeside() {
 	}
 }
 
-// besideNote: attempts at once share the folder around their workspaces, and something new is in it.
+// besideNote: something lies beside the workspace that another attempt can have left.
 func (r *Run) besideNote() string {
-	attempts := len(util.List(r.Spec["cells"])) * util.Int(util.Get(r.Spec, "trial", "repetitions"), 1)
-	if util.Int(util.Get(r.Spec, "trial", "parallel"), 1) < 2 || attempts < 2 || r.paths()["workspace_parent"] != nil {
+	if r.EnvironmentProfile != nil || r.paths()["workspace_parent"] != nil {
 		return ""
 	}
-	names := r.besideNew()
+	names := util.Strings(r.State["met_beside"])
+	attempts := len(util.List(r.Spec["cells"])) * util.Int(util.Get(r.Spec, "trial", "repetitions"), 1)
+	if util.Int(util.Get(r.Spec, "trial", "parallel"), 1) > 1 && attempts > 1 {
+		names = append(names, r.besideNew()...)
+	}
 	if len(names) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("%s came into trial.workspace_root while attempts worked there side by side: what this check saw of it can be another attempt's. "+
-		"parallel = 1 prevents it", strings.Join(names, ", "))
+	return fmt.Sprintf("%s came into trial.workspace_root while another attempt ran, and this workspace lies beside it: what this check saw of it can be that "+
+		"attempt's work", strings.Join(names, ", "))
 }
 
 // gitLog has git write down what it answers to a check (spec.FoundNoRepository). It returns

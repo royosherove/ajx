@@ -99,7 +99,10 @@ class _OwnCopy:
             if not os.path.isabs(text) and os.path.exists(path) and os.path.exists(there) and os.path.samefile(path, there):
                 _replace_by_link(path, text)
         for top in self.repos if self.links else ():
-            ask_git(top, "", "-c", f"core.hooksPath={os.devnull}", "update-index", "-q", "--refresh")
+            # No program of the project starts for this. shortcut: files with a filter (Git LFS) still look changed to `git diff-index`.
+            named = ask_git(top, "", "config", "-z", "--name-only", "--get-regexp", r"^filter\..*\.(clean|process|required)$").split("\0")
+            off = [arg for name in named if name for arg in ("-c", name + ("=false" if name.endswith(".required") else "="))]
+            ask_git(top, "", "-c", f"core.hooksPath={os.devnull}", *off, "update-index", "-q", "--refresh")
             if lock := ask_git(top, "", "rev-parse", "--git-path", "index.lock").strip():   # it took too long
                 with suppress(OSError):
                     os.remove(_resolve_from(top, lock))

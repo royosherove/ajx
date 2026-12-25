@@ -26,10 +26,12 @@ var (
 	goesTo       = regexp.MustCompile(`(?:\bcd|\s-C)\s+["']?([\w./-]+)`)
 	noRepository = regexp.MustCompile(`(?i)not a git repository|Could not access '(?:HEAD|@|main|master|origin/|[0-9a-f]{7,40}')`)
 	compares     = []string{"status", "diff", "diff-index", "diff-files"}
-	asksChange   = append(slices.Clone(compares), "ls-files")
+	asksChange   = append(slices.Clone(compares), "ls-files", "ls-tree", "grep", "log", "show", "blame")
 	aboutVersion = []string{"describe", "rev-parse", "config", "remote", "symbolic-ref"} // a build asks these, and goes on without an answer
 	stepEnds     = regexp.MustCompile(`[;\n]`)
-	stopsAtOnce  = regexp.MustCompile(`(?m)^\s*set\s+-\w*e`)
+	stopsAtOnce  = regexp.MustCompile(`(?m)^\s*set\s+-\w*e|\bexit\s+[1-9]|\bfalse\b|\w=["']?\$\(\s*git\s`)
+	// Where git's answer is only shown, or may be none.
+	onlyShown = regexp.MustCompile(`(?:echo|printf)\s+"[^"]*"|[^;&|\n]*\|\s*(?:cat|head|tail|tee)\b[^;&|\n]*|[^;&|\n]*\|\|\s*(?:true|:|echo|printf)(?:\s[^;&\n]*|[;&\n]|$)`)
 )
 
 func gitCommands(run string) (names []string) {
@@ -43,7 +45,7 @@ func oneOf(names, of []string) bool {
 	return slices.ContainsFunc(names, func(name string) bool { return slices.Contains(of, name) })
 }
 
-// AsksWhatChanged are the shell checks whose own text asks git what changed in the workspace.
+// AsksWhatChanged are the shell checks whose own text asks git about the files in the workspace.
 func AsksWhatChanged(sp M) (checks []M) {
 	for _, c := range util.Maps(sp["verify"]) {
 		if run := util.S(c["run"]); c["type"] == "shell" && oneOf(gitCommands(run), asksChange) && !gitElsewhere.MatchString(run) {
@@ -78,13 +80,13 @@ func noRepositoryCure(sp M) string {
 	if own {
 		return "the starting files have one, so it was removed or damaged since"
 	}
-	why, or := "the starting files (task.fixture_dir) have none of their own", ""
+	why, or, make := "the starting files (task.fixture_dir) have none of their own", "", "Unless the work is to make one, make it"
 	if above != "" {
 		rel, _ := filepath.Rel(above, Resolve(util.S(util.Get(sp, "task", "fixture_dir"))))
-		why += ", they are a part of the one in " + above
+		why, make = why+", they are a part of the one in "+above, "Make one"
 		or = fmt.Sprintf(", or set task.fixture_dir to %s and let the task and the checks work in %s", above, rel)
 	}
-	return why + ". Make one before the worker starts, with [[setup]] run = 'git init -q && git add -A && git -c user.name=ajx -c user.email=ajx@localhost " +
+	return why + ". " + make + " before the worker starts, with [[setup]] run = 'git init -q && git add -A && git -c user.name=ajx -c user.email=ajx@localhost " +
 		"commit -q --no-verify --no-gpg-sign -m start'" + or
 }
 
@@ -101,7 +103,7 @@ func GitCheckWarnings(sp M) []string {
 			return err == nil
 		}
 		if !slices.ContainsFunc(goesTo.FindAllStringSubmatch(util.S(c["run"]), -1), inOne) {
-			return []string{fmt.Sprintf("the check %s asks git what changed, but the workspace has no git repository, so its answer says nothing about the work: %s",
+			return []string{fmt.Sprintf("the check %s asks git about the files, but the workspace has no git repository, so its answer says nothing about the work: %s",
 				Repr(util.Str(c["name"])), noRepositoryCure(sp))}
 		}
 	}
@@ -159,33 +161,35 @@ func JudgeNoRepository(sp M, run string, passed bool, names []string) (note stri
 	}
 	own := gitCommands(run)
 	note = "git found no repository in the workspace, and this check asked it (git " + names[0] + "): " + noRepositoryCure(sp)
-	if oneOf(names, asksChange) && oneOf(own, asksChange) && !strings.Contains(run, "||") { // else another command can have answered
-		steps := stepEnds.Split(strings.TrimSpace(run), -1)
+	if rest := onlyShown.ReplaceAllString(run, " "); oneOf(names, asksChange) && oneOf(gitCommands(rest), asksChange) { // else another command can have answered
+		steps := stepEnds.Split(strings.TrimSpace(rest), -1)
 		above, _ := repositoryAbove(sp)
 		// The work can have been to make one: then a failure is one.
 		wasAsked := above == "" || gitMade.MatchString(util.S(util.Get(sp, "task", "prompt_text"))) || !oneOf(names, compares)
-		void = (passed || !wasAsked) && (oneOf(gitCommands(steps[len(steps)-1]), asksChange) || stopsAtOnce.MatchString(run))
+		void = (passed || !wasAsked) && (oneOf(gitCommands(steps[len(steps)-1]), asksChange) || stopsAtOnce.MatchString(rest))
 	}
-	if void || passed && (len(own) > 0 || slices.ContainsFunc(names, func(name string) bool { return !slices.Contains(aboutVersion, name) })) {
+	if void || !passed && slices.ContainsFunc(names, func(name string) bool { return slices.Contains(compares, name) && slices.Contains(own, name) }) || passed && (len(own) > 0 || slices.ContainsFunc(names, func(name string) bool { return !slices.Contains(aboutVersion, name) })) {
 		return note, void
 	}
 	return "", false
 }
 
-// ChangedByTheCopy are the files that git calls changed in a new workspace and not in the starting files.
+// ChangedByTheCopy are the links that git calls changed in a new workspace: they could not stay as they are. Git only
+// lists them: a command that compares writes the index of a repository, and starts its filters.
 func ChangedByTheCopy(sp M, workspace string) []any {
 	out := []any{}
 	fixture := Resolve(util.S(util.Get(sp, "task", "fixture_dir")))
 	if _, own := repositoryAbove(sp); !own || len(AsksWhatChanged(sp)) == 0 {
 		return out
 	}
-	ask := func(top string) []string {
-		return strings.Split(askGit(top, "", "diff", "--name-only", "--no-ext-diff", "--no-textconv", "--no-renames", "-z"), "\x00")
-	}
-	before := ask(fixture)
-	for _, name := range ask(workspace) {
-		if name != "" && !slices.Contains(before, name) {
-			out = append(out, name)
+	for _, listed := range strings.Split(askGit(workspace, "", "ls-files", "-s", "-z"), "\x00") {
+		m := linkInGit.FindStringSubmatch(listed)
+		if m == nil {
+			continue
+		}
+		was, err := os.Readlink(filepath.Join(fixture, m[2]))
+		if is, _ := os.Readlink(filepath.Join(workspace, m[2])); err == nil && is != was {
+			out = append(out, m[2])
 		}
 	}
 	return out
@@ -193,7 +197,14 @@ func ChangedByTheCopy(sp M, workspace string) []any {
 
 // ChangedByTheCopySays is the line before the worker, and the note on a check that asks git.
 func ChangedByTheCopySays(names []string) string {
-	return fmt.Sprintf("git calls %s changed in the workspace before the worker starts: in a copy it cannot stay as it is (a link with a full path or "+
-		"one that leads out of the project, a folder that ajx leaves out). A check that asks git what changed sees that too. Commit a relative link to a place in "+
-		"the project instead, or leave it out of the check (`git diff --exit-code -- . ':!%s'`)", strings.Join(firstOf(names), ", "), names[0])
+	leave := ""
+	for _, name := range names[:min(len(names), linksNamed)] {
+		leave += " ':!" + name + "'"
+	}
+	if len(names) > linksNamed {
+		leave += " ..."
+	}
+	return fmt.Sprintf("git calls %s changed in the workspace before the worker starts: a link with a full path, or one that "+
+		"leads out of the project, cannot stay as it is in a copy. A check that asks git what changed sees that too. Commit a relative link to a place in "+
+		"the project instead, or leave it out of the check (`git diff --exit-code -- .%s`)", strings.Join(firstOf(names), ", "), leave)
 }

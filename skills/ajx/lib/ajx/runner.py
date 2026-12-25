@@ -2843,26 +2843,26 @@ class Run(held_sign_in.Holder):
         """This attempt's workspace is made in root itself. What a worker makes beside its workspace (`git worktree add
         ../feature`) must not meet another attempt: that one could pass by it, or fail. So each workspace lies in a folder of
         its own, but where the person keeps files in a workspace_root that nobody else can enter: `../x` leads to these.
-        There an attempt does not start while something lies there that an earlier one left. (Go: internal/runner/beside.go.)"""
+        There attempts do share that folder: closed_folder.deeper says so before the start, and a check carries a note when
+        something lies there that another attempt can have left. (Go: internal/runner/beside.go.)"""
         self._beside_before = None
+        self.state.pop("met_beside", None)
         if self.environment_profile:
             return True   # it closes the workspace itself
-        if closed_folder.admits(root)[1]:
+        if closed_folder.admits(root)[1] or closed_folder.temporary(root):
             return False
-        left = {}   # what attempts left there, and which
-        for path in sorted(self.run_dir.parent.glob("*/state.json")):
+        left = set()   # what came there while attempts ran
+        for path in self.run_dir.parent.glob("*/state.json"):
             try:
                 state = read_json(path)
             except (OSError, ValueError, RecursionError):
                 continue
-            left.update(dict.fromkeys((state.get("left_beside") if isinstance(state, dict) else None) or (), path.parent.name))
+            left.update((state.get("left_beside") if isinstance(state, dict) else None) or ())
         self._beside_before = closed_folder.beside(self.spec)
-        theirs = [name for name in self._beside_before if name in left]
-        if len(theirs) == len(self._beside_before):
+        met = [name for name in self._beside_before if name in left]
+        if len(met) == len(self._beside_before):
             return False
-        if theirs:
-            raise RuntimeError(f"attempt {left[theirs[0]]} left {', '.join(theirs)} in trial.workspace_root ({root}), where this workspace would lie beside it, "
-                               "so its worker and checks could take that for their own. Take it away from there, then run the same command again")
+        self.state["met_beside"] = met
         return True
 
     def _beside_new(self):
@@ -2872,13 +2872,15 @@ class Run(held_sign_in.Holder):
         return [name for name in closed_folder.beside(self.spec) if name not in self._beside_before] if self._beside_before is not None else []
 
     def _beside_note(self):
-        """Attempts at once share the folder around their workspaces, and something new is in it."""
+        """Something lies beside the workspace that another attempt can have left."""
         trial = self.spec["trial"]
-        if int(trial.get("parallel") or 1) < 2 or len(self.spec["cells"]) * int(trial.get("repetitions") or 1) < 2 or (self.state.get("paths") or {}).get("workspace_parent"):
+        if self.environment_profile or (self.state.get("paths") or {}).get("workspace_parent"):
             return ""
-        names = self._beside_new()
-        return names and (f"{', '.join(names)} came into trial.workspace_root while attempts worked there side by side: what this check saw of it can be another attempt's. "
-                          "parallel = 1 prevents it")
+        names = list(self.state.get("met_beside") or ())
+        if int(trial.get("parallel") or 1) > 1 and len(self.spec["cells"]) * int(trial.get("repetitions") or 1) > 1:
+            names += self._beside_new()
+        return names and (f"{', '.join(names)} came into trial.workspace_root while another attempt ran, and this workspace lies beside it: what this check saw of it "
+                          "can be that attempt's work")
 
     def _drop_workspace_parent(self):
         """Remove that folder once nothing is in it."""

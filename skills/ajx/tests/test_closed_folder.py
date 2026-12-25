@@ -59,9 +59,10 @@ class ClosedFolderTests(unittest.TestCase):
             self.assertEqual(closed_folder.deeper(spec), "")
             (Path(tmp) / "lib").mkdir()
             self.assertIn("a path such as ../lib does not lead", closed_folder.deeper(spec))
-            for mode in (0o1777, 0o700):
+            for mode, said in ((0o1777, ""), (0o700, "such as lib), so the workspaces lie directly in it")):
                 os.chmod(tmp, mode)
-                self.assertEqual(closed_folder.deeper(spec), "")
+                self.assertIn(said, closed_folder.deeper(spec))
+                self.assertEqual(bool(said), bool(closed_folder.deeper(spec)))
 
     def test_an_open_workspace_is_said(self):
         with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:   # every user can get there; TMPDIR on a Mac is closed

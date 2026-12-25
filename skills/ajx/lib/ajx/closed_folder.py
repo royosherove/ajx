@@ -4,6 +4,7 @@ starting files, which a worker's build, git or a container of another user can n
 import os
 import re
 import stat
+import tempfile
 
 _BETWEEN_WORDS = re.compile("[ \t()\"'`]+")
 _BETWEEN_STEPS = re.compile("[\r\n;&|]+")
@@ -156,18 +157,29 @@ def beside(spec):
             and (not output.startswith(at := os.path.join(root, name) + os.sep) or trial.startswith(at))]
 
 
+def temporary(root):
+    """What lies in it is of many programs, and nobody means it by `../x`."""
+    try:
+        if os.stat(root).st_mode & stat.S_ISVTX:
+            return True
+    except OSError:
+        pass
+    return os.path.realpath(root) == os.path.realpath(tempfile.gettempdir())
+
+
 def deeper(spec):
     """Files beside the workspaces, which `../x` does not reach from a workspace that lies one folder deeper: a
     workspace_root in the person's project. A shared temporary folder is not one."""
     root = spec["trial"]["workspace_root"]
     output = os.path.realpath(spec["trial"].get("output_dir") or "/") + os.sep
-    try:
-        mode = os.stat(root).st_mode
-    except OSError:
+    closed = not admits(root)[1]
+    names = [name for name in beside(spec) if closed or not output.startswith(os.path.join(os.path.realpath(root), name) + os.sep)]
+    if not names or temporary(root):
         return ""
-    names = [name for name in beside(spec) if not output.startswith(os.path.join(os.path.realpath(root), name) + os.sep)]
-    if mode & stat.S_ISVTX or not names or not admits(root)[1]:
-        return ""
+    if closed:
+        return (f"there are files in trial.workspace_root ({root}, such as {names[0]}), so the workspaces lie directly in it, where ../{names[0]} leads to them: what an "
+                "attempt makes there too, as `git worktree add ../feature` does, the next one meets. When the work does not need these files, set "
+                "trial.workspace_root to an empty folder: each workspace then has a folder of its own around it")
     return (f"other users of this machine can enter trial.workspace_root ({root}), so each workspace lies one folder deeper in it, in a closed "
             f"one: a path such as ../{names[0]} does not lead from the workspace to what is in that folder. When the work needs such a "
             "path, close the folder, or one above it, to others (chmod o-rwx,g-rwx): the workspaces then lie directly in it")

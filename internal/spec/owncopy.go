@@ -66,7 +66,19 @@ func (c ownCopy) settled() error {
 	}
 	for _, top := range c.made.repos {
 		if c.links {
-			askGit(top, "", "-c", "core.hooksPath="+os.DevNull, "update-index", "-q", "--refresh")
+			args := []string{"-c", "core.hooksPath=" + os.DevNull}
+			// No program of the project starts for this. shortcut: files with a filter (Git LFS) still look changed to `git diff-index`.
+			for _, name := range strings.Split(askGit(top, "", "config", "-z", "--name-only", "--get-regexp", `^filter\..*\.(clean|process|required)$`), "\x00") {
+				if strings.HasSuffix(name, ".required") {
+					name += "=false"
+				} else if name != "" {
+					name += "="
+				}
+				if name != "" {
+					args = append(args, "-c", name)
+				}
+			}
+			askGit(top, "", append(args, "update-index", "-q", "--refresh")...)
 			if lock := strings.TrimSpace(askGit(top, "", "rev-parse", "--git-path", "index.lock")); lock != "" { // it took too long
 				_ = os.Remove(resolveFrom(top, lock))
 			}

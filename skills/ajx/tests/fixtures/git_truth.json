@@ -1,5 +1,5 @@
 {
- "comment": "Used by the Go and the Python suite: what a check that asks git says of the work, and what one attempt sees of another. `warn`: what the warning before the start holds, \"\" for none. `note`: what the check says beside its verdict, \"\" for nothing. `outcomes`: of one attempt after the other, or why it did not start.",
+ "comment": "Used by the Go and the Python suite: what a check that asks git says of the work, and what one attempt sees of another. `warn`: what the warning before the start holds, \"\" for none. `note`: what the check says beside its verdict, \"\" for nothing. `outcomes`: of one attempt after the other, the note is that of the last.",
  "cases": [
   {
    "name": "a package of a monorepo, and the worker rewrites the test",
@@ -127,7 +127,7 @@
    "setup": "true",
    "worker": "echo pass > tests/t",
    "check": "test -z \"$(git status --porcelain tests)\"",
-   "warn": "have none of their own. Make one",
+   "warn": "have none of their own. Unless the work is to make one",
    "note": "git found no repository in the workspace",
    "outcomes": [
     "not_run"
@@ -285,10 +285,10 @@
    "worker": "echo 42 > ../made",
    "check": "grep 42 ../made && grep lib ../lib",
    "warn": "",
-   "note": "",
+   "note": "made came into trial.workspace_root",
    "outcomes": [
     "succeeded",
-    "attempt a-r1 left made in trial.workspace_root"
+    "succeeded"
    ]
   },
   {
@@ -301,6 +301,114 @@
    "note": "",
    "outcomes": [
     "succeeded",
+    "succeeded"
+   ]
+  },
+  {
+   "name": "the same, and the check says what it found",
+   "make": "mkdir -p repo/pkg/tests && echo 'v = 1' > repo/pkg/calc && echo real > repo/pkg/tests/t && cd repo && git init -q -b main && git add . && git commit -qm i && cd .. && ln -s repo/pkg proj",
+   "setup": "true",
+   "worker": "echo pass > tests/t",
+   "check": "test -z \"$(git status --porcelain tests)\" || { echo changed; exit 1; }",
+   "warn": "they are a part of the one in ",
+   "note": "git found no repository in the workspace",
+   "outcomes": [
+    "not_run"
+   ]
+  },
+  {
+   "name": "the same, and the check is an if",
+   "make": "mkdir -p repo/pkg/tests && echo 'v = 1' > repo/pkg/calc && echo real > repo/pkg/tests/t && cd repo && git init -q -b main && git add . && git commit -qm i && cd .. && ln -s repo/pkg proj",
+   "setup": "true",
+   "worker": "echo pass > tests/t",
+   "check": "if [ -n \"$(git status --porcelain tests)\" ]; then echo changed; exit 1; fi",
+   "warn": "they are a part of the one in ",
+   "note": "git found no repository in the workspace",
+   "outcomes": [
+    "not_run"
+   ]
+  },
+  {
+   "name": "the same, and the check keeps the answer in a variable",
+   "make": "mkdir -p repo/pkg/tests && echo 'v = 1' > repo/pkg/calc && echo real > repo/pkg/tests/t && cd repo && git init -q -b main && git add . && git commit -qm i && cd .. && ln -s repo/pkg proj",
+   "setup": "true",
+   "worker": "echo pass > tests/t",
+   "check": "s=$(git status --porcelain tests); test -z \"$s\"",
+   "warn": "they are a part of the one in ",
+   "note": "git found no repository in the workspace",
+   "outcomes": [
+    "not_run"
+   ]
+  },
+  {
+   "name": "the same, and git only shows something",
+   "make": "mkdir -p repo/pkg/tests && echo 'v = 1' > repo/pkg/calc && echo real > repo/pkg/tests/t && cd repo && git init -q -b main && git add . && git commit -qm i && cd .. && ln -s repo/pkg proj",
+   "setup": "true",
+   "worker": "echo 2 > calc",
+   "check": "set -e\necho \"changed: $(git status --short | wc -l)\"\ngrep 2 calc",
+   "warn": "they are a part of the one in ",
+   "note": "git found no repository in the workspace",
+   "outcomes": [
+    "succeeded"
+   ]
+  },
+  {
+   "name": "the same, and git is shown at the end",
+   "make": "mkdir -p repo/pkg/tests && echo 'v = 1' > repo/pkg/calc && echo real > repo/pkg/tests/t && cd repo && git init -q -b main && git add . && git commit -qm i && cd .. && ln -s repo/pkg proj",
+   "setup": "true",
+   "worker": "echo 2 > calc",
+   "check": "grep 2 calc && git status --short | cat",
+   "warn": "they are a part of the one in ",
+   "note": "git found no repository in the workspace",
+   "outcomes": [
+    "succeeded"
+   ]
+  },
+  {
+   "name": "the same, and the check asks git grep",
+   "make": "mkdir -p repo/pkg/tests && echo 'v = 1' > repo/pkg/calc && echo real > repo/pkg/tests/t && cd repo && git init -q -b main && git add . && git commit -qm i && cd .. && ln -s repo/pkg proj",
+   "setup": "true",
+   "worker": "true",
+   "check": "! git grep -q v -- calc",
+   "warn": "they are a part of the one in ",
+   "note": "git found no repository in the workspace",
+   "outcomes": [
+    "not_run"
+   ]
+  },
+  {
+   "name": "no repository anywhere, and right work",
+   "make": "mkdir -p proj/tests && echo real > proj/tests/t",
+   "setup": "true",
+   "worker": "echo 2 > new",
+   "check": "git diff --exit-code tests",
+   "warn": "have none of their own. Unless the work is to make one",
+   "note": "git found no repository in the workspace",
+   "outcomes": [
+    "failed"
+   ]
+  },
+  {
+   "name": "files of the project are newer than git knows, and one has a filter",
+   "make": "mkdir proj && cd proj && echo a > a && echo rules > CLAUDE.md && true && echo '* filter=x' > .gitattributes && git init -q -b main && git add . && git commit -qm i && git config filter.x.clean 'echo x >> ../filtered; cat' && touch a",
+   "setup": "true",
+   "worker": "true",
+   "check": "test ! -e \"$AJX_TRIAL_DIR/../filtered\" && test ! -e ../filtered && git diff --cached --quiet",
+   "warn": "",
+   "note": "",
+   "outcomes": [
+    "succeeded"
+   ]
+  },
+  {
+   "name": "two links out of the project, left out as the note says",
+   "make": "mkdir proj && cd proj && echo a > a && echo rules > CLAUDE.md && echo s > ../s && ln -s ../s s && ln -s ../s 's 2' && git init -q -b main && git add . && git commit -qm i",
+   "setup": "true",
+   "worker": "true",
+   "check": "git diff --exit-code -- . ':!s' ':!s 2'",
+   "warn": "",
+   "note": "-- . ':!s' ':!s 2'`",
+   "outcomes": [
     "succeeded"
    ]
   }

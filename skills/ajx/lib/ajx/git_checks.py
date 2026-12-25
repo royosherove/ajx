@@ -8,7 +8,7 @@ import re
 import shutil
 import tempfile
 
-from .outside_links import _first_of
+from .outside_links import _IN_GIT, _first_of
 from .owncopy import ask_git
 
 _GIT_FOR = re.compile(r"(?:^|[^\w.-])git\s+(?:-[cC]\s+\S+\s+|-\S+\s+)*([a-z][a-z-]*)", re.A)
@@ -17,14 +17,16 @@ _MADE = re.compile(r"\bgit\s+(?:init|clone)\b", re.A)
 _GOES_TO = re.compile(r"""(?:\bcd|\s-C)\s+["']?([\w./-]+)""", re.A)
 _NO_REPOSITORY = re.compile(r"not a git repository|Could not access '(?:HEAD|@|main|master|origin/|[0-9a-f]{7,40}')", re.I)
 _COMPARES = {"status", "diff", "diff-index", "diff-files"}
-_ASKS_CHANGE = _COMPARES | {"ls-files"}
+_ASKS_CHANGE = _COMPARES | {"ls-files", "ls-tree", "grep", "log", "show", "blame"}
 _ABOUT_VERSION = {"describe", "rev-parse", "config", "remote", "symbolic-ref"}   # a build asks these, and goes on without an answer
-_STOPS_AT_ONCE = re.compile(r"^\s*set\s+-\w*e", re.M | re.A)
+_STOPS_AT_ONCE = re.compile(r"""^\s*set\s+-\w*e|\bexit\s+[1-9]|\bfalse\b|\w=["']?\$\(\s*git\s""", re.M | re.A)
+# Where git's answer is only shown, or may be none.
+_ONLY_SHOWN = re.compile(r"""(?:echo|printf)\s+"[^"]*"|[^;&|\n]*\|\s*(?:cat|head|tail|tee)\b[^;&|\n]*|[^;&|\n]*\|\|\s*(?:true|:|echo|printf)(?:\s[^;&\n]*|[;&\n]|\Z)""", re.A)
 _TRACE = "GIT_TRACE2_EVENT"
 
 
 def _asks_change(spec):
-    """The shell checks whose own text asks git what changed in the workspace."""
+    """The shell checks whose own text asks git about the files in the workspace."""
     return [c for c in spec["verify"] if c["type"] == "shell" and _ASKS_CHANGE & set(_GIT_FOR.findall(c["run"])) and not _ELSEWHERE.search(c["run"])]
 
 
@@ -45,12 +47,12 @@ def _cure(spec):
     above, own = _repository_above(spec)
     if own:
         return "the starting files have one, so it was removed or damaged since"
-    why, other = "the starting files (task.fixture_dir) have none of their own", ""
+    why, other, make = "the starting files (task.fixture_dir) have none of their own", "", "Unless the work is to make one, make it"
     if above:
-        why += f", they are a part of the one in {above}"
+        why, make = f"{why}, they are a part of the one in {above}", "Make one"
         other = (f", or set task.fixture_dir to {above} and let the task and the checks work in "
                  + os.path.relpath(os.path.realpath(spec["task"]["fixture_dir"]), above))
-    return (f"{why}. Make one before the worker starts, with [[setup]] run = 'git init -q && git add -A && git -c user.name=ajx -c user.email=ajx@localhost "
+    return (f"{why}. {make} before the worker starts, with [[setup]] run = 'git init -q && git add -A && git -c user.name=ajx -c user.email=ajx@localhost "
             f"commit -q --no-verify --no-gpg-sign -m start'{other}")
 
 
@@ -61,7 +63,7 @@ def warnings(spec):
         return []
     for check in _asks_change(spec):
         if not any(os.path.lexists(os.path.join(fixture, to, ".git")) for to in _GOES_TO.findall(check["run"])):   # one in a folder of the starting files
-            return [f"the check {check['name']!r} asks git what changed, but the workspace has no git repository, so its answer says nothing about the work: {_cure(spec)}"]
+            return [f"the check {check['name']!r} asks git about the files, but the workspace has no git repository, so its answer says nothing about the work: {_cure(spec)}"]
     return []
 
 
@@ -125,33 +127,35 @@ def judge(spec, run, passed, names):
     such an answer, so it means nothing that it passed or failed."""
     if not names:
         return "", False
-    own, void = set(_GIT_FOR.findall(run)), False
-    if _ASKS_CHANGE & set(names) and _ASKS_CHANGE & own and "||" not in run:   # else another command can have answered
+    own, void, rest = set(_GIT_FOR.findall(run)), False, _ONLY_SHOWN.sub(" ", run)
+    if _ASKS_CHANGE & set(names) and _ASKS_CHANGE & set(_GIT_FOR.findall(rest)):   # else another command can have answered
         # The work can have been to make one: then a failure is one.
         was_asked = not _repository_above(spec)[0] or _MADE.search(spec["task"].get("prompt_text") or "") or not _COMPARES & set(names)
-        last = re.split(r"[;\n]", run.strip())[-1]
-        void = (passed or not was_asked) and bool(_ASKS_CHANGE & set(_GIT_FOR.findall(last)) or _STOPS_AT_ONCE.search(run))
-    if void or passed and (own or set(names) - _ABOUT_VERSION):
+        last = re.split(r"[;\n]", rest.strip())[-1]
+        void = (passed or not was_asked) and bool(_ASKS_CHANGE & set(_GIT_FOR.findall(last)) or _STOPS_AT_ONCE.search(rest))
+    if void or not passed and _COMPARES & set(names) & own or passed and (own or set(names) - _ABOUT_VERSION):
         return f"git found no repository in the workspace, and this check asked it (git {names[0]}): {_cure(spec)}", void
     return "", False
 
 
 def changed_by_the_copy(spec, workspace):
-    """The files that git calls changed in a new workspace and not in the starting files."""
+    """The links that git calls changed in a new workspace: they could not stay as they are. Git only lists them: a
+    command that compares writes the index of a repository, and starts its filters."""
     if not _repository_above(spec)[1] or not _asks_change(spec):
         return []
 
-    def ask(top):
-        return ask_git(top, "", "diff", "--name-only", "--no-ext-diff", "--no-textconv", "--no-renames", "-z").split("\0")
-    before = ask(os.path.realpath(spec["task"]["fixture_dir"]))
-    return [name for name in ask(str(workspace)) if name and name not in before]
+    def text(root, name):
+        return os.readlink(path) if os.path.islink(path := os.path.join(root, name)) else ""
+    links = [m[2] for m in map(_IN_GIT.match, ask_git(str(workspace), "", "ls-files", "-s", "-z").split("\0")) if m]
+    return [name for name in links if (was := text(spec["task"]["fixture_dir"], name)) and was != text(workspace, name)]
 
 
 def changed_says(names):
     """The line before the worker, and the note on a check that asks git."""
-    return (f"git calls {', '.join(_first_of(names))} changed in the workspace before the worker starts: in a copy it cannot stay as it is (a link with a full path or "
-            "one that leads out of the project, a folder that ajx leaves out). A check that asks git what changed sees that too. Commit a relative link to a place in "
-            f"the project instead, or leave it out of the check (`git diff --exit-code -- . ':!{names[0]}'`)")
+    leave = "".join(f" ':!{name}'" for name in names[:3]) + (" ..." if len(names) > 3 else "")
+    return (f"git calls {', '.join(_first_of(names))} changed in the workspace before the worker starts: a link with a full path, or one that "
+            "leads out of the project, cannot stay as it is in a copy. A check that asks git what changed sees that too. Commit a relative link to a place in "
+            f"the project instead, or leave it out of the check (`git diff --exit-code -- .{leave}`)")
 
 
 def note(run, check, res, log):
