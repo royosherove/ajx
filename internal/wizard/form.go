@@ -101,18 +101,30 @@ func (x IO) run(f *huh.Form) error {
 	if lineBased {
 		x.In = answers{cmp.Or[io.Reader](x.In, os.Stdin), ended}
 	}
-	stops := make(chan os.Signal, 1)
+	stops := make(chan os.Signal, 4)
 	if !lineBased { // there a signal ends ajx by itself: no terminal to put back
 		signal.Notify(stops, util.StopSignals...)
 		defer signal.Stop(stops)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	// Ctrl-E opens an editor, and the form reads no message until it ends. A
-	// Ctrl-C typed there is for what runs in it, but reaches ajx too.
+	// Ctrl-E opens an editor. A Ctrl-C typed there is for what runs in it, but
+	// its signal reaches ajx too, on a busy machine only after the editor ended.
+	// So SIGINT does not count from then on: in the form Ctrl-C is a key. That key,
+	// typed while the editor opens, waits and would cancel the form after it.
 	var editor atomic.Bool
+	open := false
 	f = x.apply(f.WithProgramOptions(tea.WithOutput(os.Stderr), tea.WithoutSignalHandler(), tea.WithFilter(func(_ tea.Model, m tea.Msg) tea.Msg {
-		editor.Store(fmt.Sprintf("%T", m) == "tea.execMsg")
+		switch fmt.Sprintf("%T", m) {
+		case "tea.execMsg":
+			editor.Store(true)
+			open = true
+		case "huh.updateValueMsg": // what the editor wrote
+			open = false
+		}
+		if k, ok := m.(tea.KeyPressMsg); ok && open && k.String() == "ctrl+c" {
+			return nil
+		}
 		return m
 	})))
 	done := make(chan error, 1)
@@ -136,12 +148,12 @@ wait:
 		}
 		return ErrStopped
 	}
-	signal.Stop(stops) // from here on a signal ends ajx; one before it is in stops
-	select {
-	case sig := <-stops: // it came with the answer
-		util.NoteStop(sig)
-		return ErrStopped
-	default:
+	signal.Stop(stops)   // from here on a signal ends ajx; one before it is in stops
+	for len(stops) > 0 { // it came with the answer
+		if sig := <-stops; sig != syscall.SIGINT || !editor.Load() {
+			util.NoteStop(sig)
+			return ErrStopped
+		}
 	}
 	switch {
 	case errors.Is(err, huh.ErrUserAborted):
