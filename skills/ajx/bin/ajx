@@ -1659,7 +1659,7 @@ def cmd_status(args):
     elif cleanup and not redo:
         print("Resources the task created may still exist: check for them by hand.")
     elif cleanup:
-        print(named("Resources the task created may still exist. A plain rerun repeats this cleanup only when [[setup]] began and the worker never started. After fixing the cause: "
+        print(named("Resources the task created may still exist. A plain rerun repeats this cleanup only when the worker never started. After fixing the cause: "
                     "ajx run <trial> --runs <attempt> --stages teardown,render "
                     "(with an environment profile: --stages teardown,release,render,archive)"))
     if since and since.changed:

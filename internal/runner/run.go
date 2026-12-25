@@ -1027,9 +1027,13 @@ func (r *Run) stagePrepare() error {
 			return err
 		}
 		var interruptedCmd bool
+		var unsaved error
 		preflight, err := envcheck.RunPreflight(ctx.Context(), pre, ctx.Workspace, r.shellEnv(ctx), envcheck.PreflightOpts{
 			StopOnFailure: true,
 			Executor: func(cmd M) M {
+				if unsaved = r.preflightOwes(cmd, ctx.Workspace); unsaved != nil {
+					return M{"interrupted": true}
+				}
 				res, err := r.command(cmd, ctx, "environment")
 				if err != nil {
 					interruptedCmd = true
@@ -1037,6 +1041,9 @@ func (r *Run) stagePrepare() error {
 				return res
 			},
 		})
+		if unsaved != nil {
+			return unsaved
+		}
 		if err != nil {
 			return err
 		}
@@ -1080,6 +1087,7 @@ func (r *Run) stagePrepare() error {
 		// A setup command can mutate resources before it fails or AJX dies.
 		// Persist that cleanup is owed before invoking the first command.
 		r.State["setup_started"], r.State["commands_started"] = true, true
+		delete(r.State, "preflight_made") // from here on it is never prepared again
 		if err := r.save(); err != nil {
 			return err
 		}

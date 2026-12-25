@@ -174,6 +174,9 @@ func (r *Run) cleanupInterrupted(stage string, keepWorkspace bool) error {
 	if !keepWorkspace {
 		r.filesLeft()
 	}
+	if err := r.preflightCleaned(); err != nil && saveErr == nil {
+		saveErr = err
+	}
 	return saveErr
 }
 

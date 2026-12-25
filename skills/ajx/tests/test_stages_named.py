@@ -61,6 +61,38 @@ harness = "claude-code"
             text += f'[[cells]]\nid = "{cell}"\nharness = "claude-code"\n{within}'
         self.trial.write_text(text)
 
+    def test_a_failed_preflight_is_cleaned_up_under_its_own_token(self):
+        """Before the attempt is prepared again with another token. One that only looks starts no [[teardown]]."""
+        make, look = 'touch "ROOT/made/$AJX_RUN_TOKEN"', "test ! -f ROOT/block"
+        for name, (preflight, cleaned) in {   # the teardowns after each run
+                "it makes something": (f"{make}; {look}", [1, 2]), "a script of it does": ('sh "$AJX_TRIAL_DIR/pre.sh"', [1, 2]),
+                "an earlier one made it": (f"{make}'\n[[preflight]]\nrun = '{look}", [1, 2]), "it only looks": (look, [0, 1]),
+                "its cleanup fails once": (make + "; " + look + " || { touch ROOT/stuck; false; }", [0, 1, 2]),
+                "the one that makes is later": (f"{look}'\n[[preflight]]\nrun = '{make}", [0, 1])}.items():
+            with self.subTest(name):
+                self.make()
+                (self.tmp / "made").mkdir()
+                (self.tmp / "pre.sh").write_text(f"{make}; {look}\n".replace("ROOT", str(self.tmp)))
+                text = self.trial.read_text()
+                start, end = text.index("[[preflight]]"), text.index("[[verify]]")
+                self.trial.write_text(text[:start] + f"""[[preflight]]
+run = '{preflight}'
+[[teardown]]
+run = 'if test -f ROOT/stuck; then exit 1; fi; rm -f "ROOT/made/$AJX_RUN_TOKEN"; echo x >> ROOT/cleaned'
+""".replace("ROOT", str(self.tmp)) + text[end:])
+                self.block.touch()
+                for i, count in enumerate(cleaned):
+                    res = self.run_cli("--runs", "a-r1")
+                    did, left = self.tmp / "cleaned", list((self.tmp / "made").iterdir())
+                    self.assertEqual(did.read_text().count("x") if did.exists() else 0, count, res.stdout + res.stderr)
+                    self.assertEqual(bool(left), len(cleaned) == 3 and i == 0, res.stdout)
+                    confirmed = (read_json(self.out / "runs" / "a-r1" / "state.json").get("teardown") or {}).get("status") == "ok"
+                    self.assertFalse(left and confirmed)
+                    self.assertEqual("a-r1: its worker does not start yet" in self.cli("status", self.trial).stdout, bool(left))
+                    self.assertEqual(self.status("a-r1", "execute"), "done" if i == len(cleaned) - 1 else None, res.stdout)
+                    (self.tmp / "stuck").unlink(missing_ok=True)
+                    self.block.unlink(missing_ok=True)
+
     def cli(self, *args, fail=""):
         return subprocess.run([sys.executable, str(AJX), *map(str, args)], capture_output=True, text=True, timeout=180,
                               env={**self.env, "AJX_FAKE_FAIL": fail})

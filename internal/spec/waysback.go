@@ -1141,6 +1141,17 @@ func withValues(text string, makefile bool, get func(string) string, fixed map[s
 	return with, first
 }
 
+// UsesRunToken: a command of the trial, or a file that it runs in this workspace, names $AJX_RUN_TOKEN.
+// shortcut: what that file runs in turn is not read.
+func UsesRunToken(sp M, command, workspace string) bool {
+	const name = "AJX_RUN_TOKEN"
+	dir := filepath.Dir(util.S(sp["path"]))
+	command = strings.NewReplacer("${AJX_TRIAL_DIR}", dir, "$AJX_TRIAL_DIR", dir).Replace(command)
+	return strings.Contains(command, name) || slices.ContainsFunc(filesRun(workspace, command), func(file string) bool {
+		return strings.Contains(smallText(file), name)
+	})
+}
+
 // filesRun are the files that a command runs, one step down: the makefile of make, what a shell or Python is given, and
 // programs named by their path.
 func filesRun(root, command string) []string {

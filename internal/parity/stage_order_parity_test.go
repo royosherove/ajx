@@ -160,6 +160,12 @@ func TestParityAStopThenTheAdvisedCommand(t *testing.T) {
 			{"stop-preflight", "", "130 | | <nil>"},
 			{"", "", "1 | preflight setup worker check teardown | succeeded"},
 		}},
+		"in a preflight that uses the run token": {func(s string) string {
+			return strings.Replace(s, `run = "if test -e WORLD/stop-preflight`, `run = ": $AJX_RUN_TOKEN; if test -e WORLD/stop-preflight`, 1)
+		}, []step{
+			{"stop-preflight", "", "130 | teardown | <nil>"},
+			{"", "", "1 | teardown preflight setup worker check teardown | succeeded"},
+		}},
 		"in the setup": {nil, []step{
 			{"stop-setup", "", "130 | preflight teardown | <nil>"},
 			{"", "", "1 | preflight teardown | <nil>"},

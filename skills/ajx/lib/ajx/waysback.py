@@ -722,6 +722,14 @@ def _with_values(text, makefile, env, fixed):
     return "\n".join(out), first
 
 
+def uses_run_token(spec, command, workspace):
+    """A command of the trial, or a file that it runs in this workspace, names $AJX_RUN_TOKEN. shortcut: what that file
+    runs in turn is not read."""
+    for name in ("${AJX_TRIAL_DIR}", "$AJX_TRIAL_DIR"):
+        command = command.replace(name, os.path.dirname(str(spec["path"])))
+    return any("AJX_RUN_TOKEN" in text for text in (command, *map(small_text, _files_run(str(workspace), command))))
+
+
 def _files_run(root, command):
     """The files that a command runs, one step down: the makefile of make, what a shell or Python is given, and programs
     named by their path."""
