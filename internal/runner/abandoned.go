@@ -90,13 +90,17 @@ func attemptWorker(runDir string, state M) (string, []string) {
 	if util.Get(state, "stages", "execute", "status") != "running" && !isFile(record) { // it came back, and no launch is on record
 		worker = util.WorkerHasEnded
 	}
-	backend := util.S(util.Get(state, "environment", "backend"))
-	contained := util.Get(util.ReadMap(filepath.Join(runDir, "environment.json")), "runner", "type") == "docker" ||
-		backend != "" && backend != "local"
-	if worker == util.WorkerHasEnded && contained { // only the client on this side has ended
+	if worker == util.WorkerHasEnded && contained(runDir, state) { // only the client on this side has ended
 		return util.WorkerNotCertain, nil
 	}
 	return worker, left
+}
+
+// contained: the worker is in a container, and the process on record is its docker client.
+func contained(runDir string, state M) bool {
+	backend := util.S(util.Get(state, "environment", "backend"))
+	return backend != "" && backend != "local" ||
+		util.Get(util.ReadMap(filepath.Join(runDir, "environment.json")), "runner", "type") == "docker"
 }
 
 func runningStage(state M) (stage, began string) {

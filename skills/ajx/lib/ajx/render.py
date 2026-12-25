@@ -920,7 +920,7 @@ def report_lock(out, log):
     reads the kept synthesis instead of paying for its own. Not to be taken twice. The kernel drops the lock when
     the process ends. A file system that cannot lock gives no lock: the report is still right, and may
     then cost a second call. The same file as LockReport in internal/render/synthesis.go."""
-    fd = None
+    fd, holds = None, False
     if fcntl and (out / "runs").is_dir():  # no runs, no synthesis: leave no file in a folder that may be another tool's
         try:
             fd = os.open(out / ".report.lock", os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644)
@@ -930,11 +930,15 @@ def report_lock(out, log):
         if fd is not None:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                holds = True
             except BlockingIOError:
                 log("another ajx is making this matrix report; waiting for it")
                 fcntl.flock(fd, fcntl.LOCK_EX)
+                holds = True
             except OSError:
                 pass
+        from . import left_worker   # it imports the runner, which imports this module
+        left_worker.end_comparison(out, None, log, holds)   # what a killed report left
         yield
     finally:
         if fd is not None:

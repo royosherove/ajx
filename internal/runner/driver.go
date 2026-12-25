@@ -242,7 +242,11 @@ func (r *Run) detectInterrupted() error {
 		ex := util.Copy(r.execState())
 		ex["stop_reason"] = "interrupted"
 		ex["interrupted"] = true
-		ex["stopped_at"] = util.Now()
+		// When the task ended is not known: this is only when somebody looked. Its owner saw it, but of a
+		// container only the docker client.
+		if task := util.RecordedTask(r.processRecordPath()); task != nil && !contained(r.RunDir, r.State) && !util.Truthy(ex["stopped_at"]) {
+			ex["started_at"], ex["stopped_at"] = task.StartedAt, task.StoppedAt
+		}
 		r.State["execute"] = ex
 		if err := r.mark("execute", "interrupted", M{"note": "ajx was not running when this run was resumed; the worker " +
 			"may have been killed or finished unobserved"}); err != nil {

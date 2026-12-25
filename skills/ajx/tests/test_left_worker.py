@@ -1,7 +1,9 @@
 """A worker whose ajx was killed and whose reports are gone, and the model calls that a start says it makes. The parity
 tests run both CLIs through it (internal/parity/left_worker_parity_test.go)."""
 
+import fcntl
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -13,7 +15,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _guard  # noqa: E402,F401
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from ajx import left_worker, runner, spec as specmod, worker_owner  # noqa: E402
+from ajx import left_worker, runner, spec as specmod, util, worker_owner  # noqa: E402
 
 
 class LeftRecordTest(unittest.TestCase):
@@ -66,6 +68,47 @@ class LeftRecordTest(unittest.TestCase):
             with self.subTest(text):
                 self.keep(text)
                 self.assertEqual(left_worker.look(self.out, self.name), [])
+
+
+    def test_a_comparison_on_record(self):
+        """internal/runner/leftworker_test.go has the same cases."""
+        gone = {"pid": os.getpid(), "started": "another start", "at": "2026-01-01T00:00:00Z"}
+        runs = {"pid": os.getpid(), "started": worker_owner.process_start(os.getpid())[0], "at": util.now()}
+        first = self.dir / "first" / "synthesize.process.json"
+        path = self.out / "synthesis" / "synthesize.process.json"
+        for what, more, told in (("its ajx is gone", {"by": gone}, True), ("its ajx is at work", {"by": runs}, False),
+                                 ("of another machine", {"by": gone, "host": "elsewhere"}, False), ("a copy", {"by": gone, "record": str(first)}, False),
+                                 ("of an older ajx", {}, True), ("an older ajx at work", {"lock": True}, False),
+                                 ("in another container", {"by": gone, "lock": True}, False),   # its number says nothing here
+                                 ("it has ended", {"by": gone, "stopped": True}, False), ("beside another run", {"by": gone, "beside": True}, True)):
+            with self.subTest(what):
+                record = {"version": 1, "pid": self.stranger.pid, "host": socket.gethostname(), "started": worker_owner.process_start(self.stranger.pid)[0],
+                          "token": "b" * 64, "socket": "/nowhere/.ajx-worker-1/control.sock", "stopped": False, **more}
+                for file in (path, first):
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_text(json.dumps(record), encoding="utf-8")
+                (self.out / ".lock").unlink(missing_ok=True)
+                if "beside" in more:   # the parent stands for another ajx
+                    (self.out / ".lock").write_text(json.dumps({"pid": os.getppid(), "host": socket.gethostname(), "at": util.now()}), encoding="utf-8")
+                with open(self.out / ".report.lock", "w") as lock:
+                    if "lock" in more:
+                        fcntl.flock(lock, fcntl.LOCK_EX)
+                    problem, call = left_worker.texts(self.out, None, "/t/trial.toml", True)
+                self.assertEqual(problem, "")
+                self.assertEqual(call.startswith(left_worker.COMPARISON + ", started "), told, call)
+                self.assertEqual(f"delete {path} and go on." in call, told, call)
+        self.assertIsNone(self.stranger.poll())
+
+    def test_the_next_launch_drops_the_notes_of_what_has_ended(self):
+        """internal/util/left_test.go has the same cases."""
+        over = subprocess.Popen(["true"], start_new_session=True)
+        over.wait()
+        for what, more, stays in (("ended", {"pid": over.pid}, False), ("runs", {}, True), ("ended in a container", {"pid": over.pid, "container": {"id": "c" * 64}}, True),
+                                  ("on another machine", {"pid": over.pid, "host": "elsewhere"}, True)):
+            with self.subTest(what):
+                path = self.keep(**more)
+                worker_owner._drop_ended_copies()
+                self.assertEqual(path.exists(), stays)
 
 
 class ReportCallsTest(unittest.TestCase):

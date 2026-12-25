@@ -622,3 +622,12 @@ func TestALeftWorkerIsNoConfirmedCleanup(t *testing.T) {
 		}
 	}
 }
+
+// TestJUnitGivesNoTimeThatNobodyMeasured: after a kill the end of a task can be unknown. That is not 0 seconds.
+func TestJUnitGivesNoTimeThatNobodyMeasured(t *testing.T) {
+	text := JUnit(util.M{"trial": util.M{"id": "t"}, "runs": []any{
+		util.M{"cell": "a", "run_id": "a-r1", "execute_seconds": nil}, util.M{"cell": "a", "run_id": "a-r2", "execute_seconds": 1.5}}})
+	if !strings.Contains(text, `name="a-r1">`) || !strings.Contains(text, `name="a-r2" time="1.500">`) {
+		t.Error(text)
+	}
+}
