@@ -456,7 +456,7 @@ func SharedHomeNotes(sp util.M, plan []PlanItem) []string {
 var sameOnBothSides = strings.Fields("test [ [[ grep cat ls head tail wc sort uniq cut diff cmp cd echo printf true curl wget : false exit set")
 
 // ownToASide is what each side has for itself, whatever program asks for it.
-var ownToASide = regexp.MustCompile(`(?i)localhost|127\.0\.0\.1|\$\{?HOME\b|~/`)
+var ownToASide = regexp.MustCompile(`(?:\blocalhost|\b127\.[0-9.]+|\b0\.0\.0\.0|::1\]?)[:/]|\$\{?HOME\b|~/`)
 
 // CheckPlaceNotes names in one line the shell checks that run on this machine
 // because the trial file does not say where, while a [[setup]] prepares the

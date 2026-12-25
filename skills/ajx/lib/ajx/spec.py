@@ -1297,7 +1297,7 @@ def shared_home_notes(spec, plan):
 
 # Programs that say the same about the workspace, or about an address elsewhere, on this machine as in the container.
 _SAME_ON_BOTH_SIDES = frozenset("test [ [[ grep cat ls head tail wc sort uniq cut diff cmp cd echo printf true curl wget : false exit set".split())
-_OWN_TO_A_SIDE = re.compile(r"(?i)localhost|127\.0\.0\.1|\$\{?HOME\b|~/", re.A)  # each side has its own, whatever program asks for it
+_OWN_TO_A_SIDE = re.compile(r"(?:\blocalhost|\b127\.[0-9.]+|\b0\.0\.0\.0|::1\]?)[:/]|\$\{?HOME\b|~/", re.A)  # each side has its own, whatever program asks for it
 
 
 def check_place_notes(spec, plan):
