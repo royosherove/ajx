@@ -27,8 +27,8 @@ func OwnCompose(sp, cell M, env map[string]string, workspace string) {
 	}
 }
 
-// composeOfShell tells what the compose variables of the person's shell do to the trial.
-func composeOfShell(sp, cell M) (out []string) {
+// composeWarnings tell what the person's shell and several compose folders do to the trial.
+func composeWarnings(sp, cell M) (out []string) {
 	auth, _ := AuthFor(sp, cell, "")
 	env := WorkerEnv(sp, cell, auth)
 	shell := func(name string) string {
@@ -47,6 +47,25 @@ func composeOfShell(sp, cell M) (out []string) {
 	if slices.ContainsFunc(strings.Split(files, cmp.Or(shell("COMPOSE_PATH_SEPARATOR"), ":")), func(path string) bool { return filepath.IsAbs(path) && !inside(path, there) }) {
 		out = append(out, "COMPOSE_FILE of your shell leads out of the starting files: docker compose takes that file and the folders that it names, not the workspace's. "+
 			"Type `unset COMPOSE_FILE` first, or set it in [env]")
+	}
+	fixture := util.S(util.Get(sp, "task", "fixture_dir"))
+	if _, set := env[ComposeName]; set || fixture == "" {
+		return out
+	}
+	folders := []string{}
+	if len(ComposeIn(fixture)) > 0 {
+		folders = append(folders, "the top folder")
+	}
+	entries, _ := os.ReadDir(fixture) // shortcut: one folder down; what lies deeper is in the docs
+	for _, e := range entries {
+		if e.IsDir() && len(ComposeIn(filepath.Join(fixture, e.Name()))) > 0 {
+			folders = append(folders, e.Name())
+		}
+	}
+	if len(folders) > 1 {
+		out = append(out, "the starting files have docker compose files in several folders ("+strings.Join(folders, ", ")+"). In an attempt they share one project name, and services "+
+			"of the same name replace each other. If that is wrong, set "+ComposeName+" = \"\" in [env]: compose then takes the name from each folder or file again, and a project of yours with "+
+			"the same name is in reach")
 	}
 	return out
 }

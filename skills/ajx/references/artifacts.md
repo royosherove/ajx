@@ -393,7 +393,10 @@ the attempt's first workspace folder: the name that compose takes there when not
 - Containers are named after the project. A check that asks for `shop-db-1` finds yours, or none:
   write `docker compose exec db ...` in place of `docker exec shop-db-1 ...`.
 - Compose files in two folders are one project under one name. When both have a service of the same name, the second `up`
-  replaces the container of the first. Give each command its own `-p`, such as `-p "$COMPOSE_PROJECT_NAME-api"`, in `up` and `down` alike.
+  replaces the container of the first. AJX says so before the start for the top folder of the starting files and the folders
+  right in it; it does not see a compose file deeper down, or one that the worker makes. Set
+  `COMPOSE_PROJECT_NAME = ""` in `[env]`, and compose takes the name from each folder or file again: a project of yours with
+  that same name is then in reach of a cleanup.
 - `-p`, a `container_name:` and a volume with a fixed `name:` are not changed by this.
 - A full path in the `COMPOSE_FILE` of your shell that leads out of the starting files gets a warning: compose
   takes that file, and the folders that it names, in the attempt's project.

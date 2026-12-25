@@ -75,6 +75,43 @@ func TestParityComposeFileOfTheShell(t *testing.T) {
 	}
 }
 
+// TestParitySeveralComposeFolders: one line before the start, unless the trial sets the name.
+func TestParitySeveralComposeFolders(t *testing.T) {
+	for _, c := range []struct {
+		files, more string
+		told        string
+	}{
+		{"compose.yml api/docker-compose.yaml", "", "(the top folder, api)"},
+		{"b/compose.yml a/compose.yaml c/x.txt", "", "(a, b)"},
+		{"api/compose.yml api/docker-compose.yml", "", ""},
+		{"a/compose.prod.yml b/compose.yml deep/er/compose.yml", "", ""},
+		{"compose.yml api/compose.yml", "[env]\nCOMPOSE_PROJECT_NAME = \"\"\n", ""},
+	} {
+		dir := printedTrial(t, "true", "true", "true", c.more)
+		for _, file := range strings.Fields(c.files) {
+			put(t, dir+"fixture/"+file, "services: {}\n")
+		}
+		if err := os.Symlink(dir+"fixture/api", dir+"fixture/link"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(dir+"fixture/closed", 0); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"validate"}, {"doctor", "--offline"}, {"run", "--dry-run"}} {
+			var said [2]string
+			for i, which := range []string{"py", "go"} {
+				r := runCLI(t, which, dir, append(args, dir+"trial.toml")...)
+				said[i] = regexp.MustCompile(`cell a: the starting files have docker compose.*`).FindString(r.stdout + r.stderr)
+				if (said[i] != "") != (c.told != "") || !strings.Contains(said[i], c.told) {
+					t.Errorf("%s %v %s: %q\n%s", which, args, c.files, said[i], r.stdout+r.stderr)
+				}
+			}
+			diff(t, c.files, said[0], said[1])
+		}
+		_ = os.Chmod(dir+"fixture/closed", 0o700)
+	}
+}
+
 func warnings(text string) string {
 	return strings.Join(regexp.MustCompile(`(?m)^.*COMPOSE_.*$`).FindAllString(text, -1), "\n")
 }

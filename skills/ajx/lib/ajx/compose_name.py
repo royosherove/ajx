@@ -2,6 +2,7 @@
 unless something fixes another: the person's shell, a .env, a "name:" in the compose file, the subfolder that this lies in.
 Then a cleanup `docker compose down -v` takes the person's own containers and volumes. So each attempt gets the name that it has
 when nothing is fixed. (Go: internal/spec/compose_name.go.)"""
+import contextlib
 import os
 
 from . import ownvars, root_inside
@@ -16,12 +17,11 @@ def own(spec, cell, env, workspace):
         env[NAME] = os.path.basename(str(workspace)).lower()
 
 
-def of_shell(spec, cell):
-    """What the compose variables of the person's shell do to the trial."""
-    if specmod.environment_for(spec, cell):
-        return []
+def warnings(spec, cell):
+    """What the person's shell and several compose folders do to the trial."""
     env, out = specmod.worker_env(spec, cell, specmod.auth_for(spec, cell)), []
-    shell = {name: value for name, value in os.environ.items() if name.startswith("COMPOSE_") and name not in env}
+    shell = {name: value for name, value in os.environ.items()
+             if name.startswith("COMPOSE_") and name not in env and not specmod.environment_for(spec, cell)}
     if shell.get(NAME):
         out.append(f"{NAME} of your shell is not used: each attempt has a docker compose project of its own. To use it, set it in [env]")
     files, there = shell.get("COMPOSE_FILE", ""), "/ajx-workspace"   # a path into the starting files becomes one into the workspace (own_vars)
@@ -30,4 +30,15 @@ def of_shell(spec, cell):
     if any(os.path.isabs(path) and not specmod._inside(path, there) for path in files.split(shell.get("COMPOSE_PATH_SEPARATOR") or ":")):
         out.append("COMPOSE_FILE of your shell leads out of the starting files: docker compose takes that file and the folders that it names, "
                    "not the workspace's. Type `unset COMPOSE_FILE` first, or set it in [env]")
+    fixture = spec["task"].get("fixture_dir")
+    if NAME in env or not fixture:
+        return out
+    folders = ["the top folder"] if root_inside.compose_in(str(fixture)) else []
+    with contextlib.suppress(OSError):   # shortcut: one folder down; what lies deeper is in the docs
+        folders += [entry.name for entry in sorted(os.scandir(fixture), key=lambda entry: os.fsencode(entry.name))
+                    if entry.is_dir(follow_symlinks=False) and root_inside.compose_in(entry.path)]
+    if len(folders) > 1:
+        out.append(f"the starting files have docker compose files in several folders ({', '.join(folders)}). In an attempt they share one project "
+                   f'name, and services of the same name replace each other. If that is wrong, set {NAME} = "" in [env]: compose then takes the '
+                   "name from each folder or file again, and a project of yours with the same name is in reach")
     return out
